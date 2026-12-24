@@ -50,6 +50,10 @@ final class SettingsStore: ObservableObject {
         var authority: ChannelAuthority? = nil
     }
     private struct OpeningInvite { let raw: String; let request: String }
+    private enum HubNamePreview {
+        case requesting(url: OpaqueString, request: String)
+        case resolved(url: OpaqueString, name: String)
+    }
     private struct ChannelTarget: Hashable { let hub: String; let channel: String }
     private struct ChannelReview {
         let target: ChannelTarget
@@ -93,6 +97,7 @@ final class SettingsStore: ObservableObject {
     @Published private(set) var firstSignalApp: String?
 
     private var inviteInput: OpeningInvite?
+    @Published private var hubNamePreview: HubNamePreview?
     private var pairRequest: (id: String, review: ChannelReview)?
     private var submittedFields: [String: [AppStore.Editor: AppStore.Draft]] = [:]
     private var channelRequests: [ChannelTarget: ChannelRequest] = [:]
@@ -138,6 +143,7 @@ final class SettingsStore: ObservableObject {
     func close() {
         guard isOpen else { return }
         if case .waiting(_, let request) = subscription { app?.retire(request) }
+        clearHubNamePreview()
         isOpen = false
         subscription = .closed
         channelAuthority = nil
@@ -219,6 +225,9 @@ final class SettingsStore: ObservableObject {
         if pairRequest?.id == result.requestID {
             pairRequest = nil
             pairCode = nil
+        }
+        if case .requesting(_, let request) = hubNamePreview, request == result.requestID {
+            hubNamePreview = nil
         }
         if inviteInput?.request == result.requestID, result.outcome != .accepted {
             inviteInput = nil
@@ -566,13 +575,16 @@ final class SettingsStore: ObservableObject {
 
     func editHub(_ key: HubField, text: String, original: String) { app?.edit(.settingsHubField(key), text: text, original: original) }
 
+    @discardableResult
     func saveHub(original: Hub?, name: String, url: String, auth: HubFormAuthMode,
                  user: String? = nil, token: String? = nil, tokenURL: String? = nil,
-                 issuer: String? = nil, clientID: String? = nil, redirectPort: Int? = nil) {
-        guard let app, original.map({ row in hubs.contains { $0.name == row.name && ControlFence($0) == ControlFence(row) } }) != false else { return }
+                 issuer: String? = nil, clientID: String? = nil, redirectPort: Int? = nil) -> Bool {
+        guard let app, original.map({ row in hubs.contains { $0.name == row.name && ControlFence($0) == ControlFence(row) } }) != false else { return false }
         let authoredURL = url.trimmedWhitespace
-        guard !name.trimmedWhitespace.isEmpty, Self.validInviteURL(authoredURL) || original?.is_builtin == true else { return }
-        var fields: [String: Any] = ["name": name.trimmedWhitespace, "name_explicit": true]
+        let explicitName = name.trimmedWhitespace
+        guard (original == nil || !explicitName.isEmpty), Self.validInviteURL(authoredURL) || original?.is_builtin == true else { return false }
+        var fields: [String: Any] = ["name_explicit": !explicitName.isEmpty]
+        if !explicitName.isEmpty { fields["name"] = explicitName }
         if original?.is_builtin != true, original?.formProfile.url.utf8.elementsEqual(authoredURL.utf8) != true { fields["url"] = authoredURL }
         if let original {
             fields["edit"] = true; fields["original_name"] = original.name
@@ -584,7 +596,7 @@ final class SettingsStore: ObservableObject {
         if auth == .token, let token, !token.trimmedWhitespace.isEmpty {
             guard tokenURL?.utf8.elementsEqual(authoredURL.utf8) == true else {
                 error = "Re-enter the token for the current Hub URL. Tokens are not transferred between destinations."
-                return
+                return false
             }
             fields["token"] = token
             fields["token_url"] = authoredURL
@@ -592,12 +604,30 @@ final class SettingsStore: ObservableObject {
         if auth == .oidc {
             fields["issuer"] = issuer; fields["client_id"] = clientID; fields["redirect_port"] = redirectPort
         }
-        if let id = send(.init(.setupSaveHub, fields: fields)) {
-            submittedFields[id] = app.drafts.filter { editor, _ in
-                guard case .settingsHubField(let key) = editor else { return false }
-                return key.name == (original?.name ?? "")
-            }
+        guard let id = send(.init(.setupSaveHub, fields: fields)) else { return false }
+        submittedFields[id] = app.drafts.filter { editor, _ in
+            guard case .settingsHubField(let key) = editor else { return false }
+            return key.name == (original?.name ?? "")
         }
+        return true
+    }
+
+    func previewHubName(for endpoint: String) {
+        clearHubNamePreview()
+        guard let app, !app.draftEditFenceActive, Self.validInviteURL(endpoint),
+              let id = app.submit(.init(.pasteHubInvite, fields: ["invite": endpoint, "parse_only": true])) else { return }
+        hubNamePreview = .requesting(url: .init(wrappedValue: endpoint), request: id)
+    }
+
+    func clearHubNamePreview() {
+        let previous = hubNamePreview
+        hubNamePreview = nil
+        if case .requesting(_, let request) = previous { app?.retire(request) }
+    }
+
+    func suggestedHubName(for url: String) -> String? {
+        guard case .resolved(let endpoint, let name) = hubNamePreview, endpoint.wrappedValue.utf8.elementsEqual(url.utf8) else { return nil }
+        return name
     }
 
     func reviewInvite(_ pasted: String) {
@@ -618,7 +648,7 @@ final class SettingsStore: ObservableObject {
         }
     }
 
-    private static func validInviteURL(_ raw: String) -> Bool {
+    static func validInviteURL(_ raw: String) -> Bool {
         guard !raw.contains(where: \.isWhitespace), !raw.contains("\\"), let url = URL(string: raw),
               let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme), url.host?.isEmpty == false,
               url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else { return false }
@@ -626,8 +656,13 @@ final class SettingsStore: ObservableObject {
     }
 
     func applyInvite(_ config: HubInviteConfig, request: String?) {
-        guard inviteInput?.request == request, request != nil else { return }
-        invite = .init(config: config)
+        guard let request else { return }
+        if case .requesting(let endpoint, let expected) = hubNamePreview, request == expected,
+           let name = config.resolved_name ?? config.name, !name.isEmpty {
+            hubNamePreview = .resolved(url: endpoint, name: name)
+        } else if inviteInput?.request == request {
+            invite = .init(config: config)
+        }
     }
 
     func joinInvite(_ displayed: InviteReview, editedURL: String? = nil) {

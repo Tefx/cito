@@ -36,7 +36,7 @@ struct QuickSearchComposer: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: "To: \(address)").font(.system(.callout, design: .monospaced))
                     if browsingAway && !draft.text.isEmpty {
-                        Text(verbatim: "Pinned to \(address)").font(.caption).foregroundStyle(.secondary)
+                        Text(verbatim: "Pinned to \(address)").font(.caption).foregroundStyle(NativeSurfaceTokens.secondary)
                             .lineLimit(1).truncationMode(.middle)
                     }
                 }
@@ -49,7 +49,7 @@ struct QuickSearchComposer: View {
             ComposerField(editor: draft.pin.editor, text: Binding(get: { store.draft?.text ?? "" }, set: { text in
                 guard store.draft?.pin == draft.pin, editable else { return }
                 store.editComposer(text)
-            }), isEditable: editable, onSubmit: submit)
+            }), isEditable: editable, onSubmit: submit, onCancel: store.requestComposerDismissal)
             .frame(height: editorHeight(width: editorWidth))
             .background {
                 GeometryReader { geometry in
@@ -69,11 +69,11 @@ struct QuickSearchComposer: View {
             case .accepted: Text("Sent")
             case .ready:
                 if checking { verificationDetail }
-                else if !connected { Text("Hub unavailable").foregroundStyle(.secondary) }
+                else if !connected { Text("Hub unavailable").foregroundStyle(NativeSurfaceTokens.secondary) }
             }
             HStack {
                 Spacer(minLength: 4)
-                Button("Cancel", action: store.closeComposer)
+                Button("Cancel", action: store.requestComposerDismissal)
                     .disabled(app.draftEditFenceActive || sending)
                 Button(checking ? "Check Send Status" : "Send ↵", action: submit)
                     .buttonStyle(.borderedProminent)
@@ -87,7 +87,7 @@ struct QuickSearchComposer: View {
 
     private var verificationDetail: some View {
         Text(store.sendProtectionExpired ? "Send verification expired. Editing and sending may duplicate the message." : "Delivery is unconfirmed.")
-            .foregroundStyle(.secondary)
+            .foregroundStyle(NativeSurfaceTokens.secondary)
     }
 
     private var addressHeight: CGFloat {

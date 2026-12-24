@@ -14,24 +14,18 @@ struct ApprovalsView: View {
     private var recent: [ManagementApproval] { app.approvals.recent.filter(inScope) }
 
     var body: some View {
-        let cards = offers + recent
+        let scoped = offers + recent
+        let reviewed = scoped.first { $0.id == selected }
+        let cards = reviewed.map { current in [current] + scoped.filter { $0.id != current.id } } ?? scoped
         if !cards.isEmpty {
             let pending = Dictionary(app.approvalCards.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             let urgent = offers.contains { pending[$0.id]?.urgent == true }
             DisclosureGroup(isExpanded: Binding(get: { expanded ?? (heightLimit >= 100 || selected != nil) }, set: { expanded = $0 })) {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 8) {
-                            ForEach(cards, id: \.id) { offer in
-                                card(offer, pending: pending[offer.id]).id(offer.id)
-                            }
-                        }.padding(2)
-                    }
-                    .scrollIndicators(.visible)
-                    .frame(maxHeight: heightLimit)
-                    .onAppear { if let selected { proxy.scrollTo(selected, anchor: .top) } }
-                    .onChange(of: selected) { id in if let id { proxy.scrollTo(id, anchor: .top) } }
-                }
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        ForEach(cards, id: \.id) { offer in card(offer, pending: pending[offer.id]) }
+                    }.padding(2)
+                }.scrollIndicators(.visible).frame(maxHeight: heightLimit)
             } label: {
                 HStack {
                     Text("Management Approvals").font(.headline).accessibilityAddTraits(.isHeader)
@@ -39,7 +33,7 @@ struct ApprovalsView: View {
                     if urgent { Label("Urgent", systemImage: "exclamationmark.triangle.fill").font(.caption.weight(.semibold)) }
                 }
             }
-            .onChange(of: selected) { id in if id != nil { expanded = true } }
+            .disclosureGroupStyle(LegibleDisclosureStyle())
             .padding(.horizontal, 10).padding(.vertical, 6)
             Divider()
         }
@@ -51,16 +45,19 @@ struct ApprovalsView: View {
         let model = pending ?? AppStore.ApprovalCard(approval: approval, urgent: false)
         let outline: Color = model.urgent
             ? (colorScheme == .dark ? Color(red: 1, green: 0.67, blue: 0.7) : NativeSurfaceTokens.urgentBackground)
-            : Color.secondary
-        return VStack(alignment: .leading, spacing: 6) {
+            : NativeSurfaceTokens.secondary
+        let highlighted = approval.id == selected
+        return VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline) {
                 metadata("Hub", approval.hub).font(.subheadline.weight(.semibold))
                 Spacer(minLength: 4)
+                if highlighted { Label("In Review", systemImage: "scope").font(.caption.weight(.semibold)) }
                 status(approval, urgent: model.urgent)
             }
-            if let requester = model.requester, !requester.isEmpty { metadata("Requester", requester) }
-            if let id = approval.requester_listener_id { metadata("Requester ID", id) }
-            if let id = approval.requester_host_id { metadata("Requester device", id) }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) { requesterDetails(approval, model: model) }.fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: 2) { requesterDetails(approval, model: model) }
+            }
             switch approval.target {
             case .node(let listener, _): metadata("Session", listener)
             case .attachment(let listener, let device, _):
@@ -75,27 +72,35 @@ struct ApprovalsView: View {
                 ViewThatFits(in: .horizontal) {
                     HStack { decisions(approval) }.fixedSize(horizontal: true, vertical: false)
                     VStack(alignment: .leading) { decisions(approval) }
-                }.disabled(pending == nil || app.draftEditFenceActive || app.hub(approval.hub)?.can_manage_trust != true)
+                }.controlSize(.small).disabled(pending == nil || app.draftEditFenceActive || app.hub(approval.hub)?.can_manage_trust != true)
             }
             if let note = model.untrustedNote, !note.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     Label("Untrusted note", systemImage: "exclamationmark.bubble").font(.caption.weight(.semibold))
                     Text(verbatim: note).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 }
-                .padding(7).frame(maxWidth: .infinity, alignment: .leading)
+                .padding(5).frame(maxWidth: .infinity, alignment: .leading)
                 .background(NativeSurfaceTokens.opaqueSurface, in: RoundedRectangle(cornerRadius: 5))
-                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.secondary))
+                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(NativeSurfaceTokens.secondary))
             }
         }
-        .padding(8)
+        .padding(7)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(NativeSurfaceTokens.background(reduceTransparency: reduceTransparency), in: RoundedRectangle(cornerRadius: 7))
-        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(outline, lineWidth: model.urgent ? 2 : 1))
+        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(outline, lineWidth: model.urgent || highlighted ? 2 : 1).allowsHitTesting(false))
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(highlighted ? .isSelected : [])
+    }
+
+    @ViewBuilder private func requesterDetails(_ approval: ManagementApproval, model: AppStore.ApprovalCard) -> some View {
+        if let requester = model.requester, !requester.isEmpty { metadata("Requester", requester) }
+        if let id = approval.requester_listener_id { metadata("Requester ID", id) }
+        if let id = approval.requester_host_id { metadata("Requester device", id) }
     }
 
     private func metadata(_ label: String, _ raw: String) -> some View {
         let value = "\(label): \(singleLineDisplayText(raw))"
-        return Text(verbatim: value).lineLimit(1).help(value).textSelection(.enabled)
+        return Text(verbatim: value).font(.caption).lineLimit(1).help(value).textSelection(.enabled)
     }
 
     @ViewBuilder private func status(_ approval: ManagementApproval, urgent: Bool) -> some View {
@@ -115,7 +120,7 @@ struct ApprovalsView: View {
                         .background(NativeSurfaceTokens.urgentBackground, in: Capsule())
                         .overlay(Capsule().strokeBorder(NativeSurfaceTokens.urgentForeground))
                 } else {
-                    Text("Expires in \(time)").font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                    Text("Expires in \(time)").font(.caption).monospacedDigit().foregroundStyle(NativeSurfaceTokens.secondary)
                 }
             }
         case .approved:

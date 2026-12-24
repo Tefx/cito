@@ -46,6 +46,10 @@ final class WorkspaceStore: ObservableObject {
         let authority: ControlFence
         let selection: DirectorySelection
     }
+    struct ApprovalReview: Equatable, Identifiable {
+        let id = UUID()
+        let approval: ManagementApproval.ID
+    }
     enum DirectorySelection: Equatable {
         case peer(OpaqueString), candidate(hub: String, harness: String, session: OpaqueString)
     }
@@ -77,7 +81,7 @@ final class WorkspaceStore: ObservableObject {
     @Published private(set) var activity: ActivityPage?
     @Published private(set) var unreadCount: Int?
     @Published private(set) var scopedUnreadCount: Int?
-    @Published private(set) var selectedApproval: ManagementApproval.ID?
+    @Published private(set) var approvalReview: ApprovalReview?
     @Published private(set) var draft: ComposerAttempts.Draft?
     @Published private(set) var composerStatus = ComposerStatus.ready
     @Published private(set) var composerDisplayTarget: String?
@@ -275,7 +279,13 @@ final class WorkspaceStore: ObservableObject {
         refresh()
     }
 
-    func reviewApproval(_ id: ManagementApproval.ID?) { selectedApproval = id }
+    func reviewApproval(_ approval: ManagementApproval) {
+        var next = query
+        next.mode = .activity
+        if !next.hub.isEmpty, next.hub != approval.hub { next.hub = approval.hub }
+        changeQuery(next)
+        approvalReview = .init(approval: approval.id)
+    }
 
     private func activityMatches(_ page: ActivityPage) -> Bool {
         query.mode == .activity && page.activity != nil && page.activity_hub == query.hub &&
@@ -325,6 +335,53 @@ final class WorkspaceStore: ObservableObject {
         }
     }
 
+    var visibleCandidates: [DirectoryCandidate] {
+        selectedDeviceFilter == .all ? directory?.local_candidates ?? [] : []
+    }
+
+    var directoryActionPeer: RemotePeer? {
+        guard isOpen, query.mode == .directory, !queryPending else { return nil }
+        switch directorySelection {
+        case .peer(let id): return visiblePeers.first { $0.scoped_id.utf8.elementsEqual(id.wrappedValue.utf8) }
+        case .candidate: return nil
+        case nil:
+            let peers = visiblePeers
+            guard peers.count == 1, visibleCandidates.isEmpty else { return nil }
+            // Don't infer uniqueness from a truncated page.
+            guard (directory?.matched_count ?? self.peers.count) <= self.peers.count else { return nil }
+            return peers.first
+        }
+    }
+
+    /// Consume Escape before the window's navigation/close behavior. A reply belongs to Inbox.
+    func handleDirectoryEscape(cancelRename: () -> Bool) -> Bool {
+        guard isOpen, query.mode == .directory else { return false }
+        if cancelRename() { return true }
+        if let draft, draft.pin.reply == nil {
+            requestComposerDismissal()
+            return true
+        }
+        guard !query.text.wrappedValue.isEmpty else { return false }
+        var next = query
+        next.text = .init(wrappedValue: "")
+        changeQuery(next)
+        focusSearch()
+        return true
+    }
+
+    func requestComposerDismissal() {
+        guard let app, let draft, !app.draftEditFenceActive, composerStatus != .sending else { return }
+        if draft.text.isEmpty { closeComposer(); return }
+        let current = { [weak self, weak app] in
+            self?.draft?.pin == draft.pin && self?.draft?.text.utf8.elementsEqual(draft.text.utf8) == true &&
+                self?.composerStatus != .sending && app?.draftEditFenceActive == false
+        }
+        app.enqueue(.init(surface: draft.pin.reply == nil ? .directory : .inbox,
+                          title: "Discard this message draft?", detail: "Your unsent text will be lost.",
+                          acceptTitle: "Discard Draft", defaultAction: .cancel, destructive: true,
+                          isCurrent: current, complete: { [weak self] in if $0 { self?.closeComposer() } }))
+    }
+
     func selectDirectory(_ selection: DirectorySelection?) {
         guard selection != directorySelection else { return }
         if let enrollment { app?.retire(enrollment.id) }
@@ -348,7 +405,8 @@ final class WorkspaceStore: ObservableObject {
 
     @discardableResult
     func copyAddress(_ peer: RemotePeer) -> Bool {
-        guard !queryPending, let live = peers.first(where: { $0.scoped_id.utf8.elementsEqual(peer.scoped_id.utf8) }),
+        guard isOpen, query.mode == .directory, !queryPending,
+              let live = visiblePeers.first(where: { $0.scoped_id.utf8.elementsEqual(peer.scoped_id.utf8) }),
               live.directoryCopyAddress.utf8.elementsEqual(peer.directoryCopyAddress.utf8), !live.directoryCopyAddress.isEmpty,
               copyText(live.directoryCopyAddress) else { return false }
         app?.emit(.init(.recordDirectoryReference, fields: ["scoped_id": live.scoped_id]))

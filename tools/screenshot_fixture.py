@@ -35,17 +35,17 @@ def session(ident, title, host, hostname, repo, branch, harness="pi", online=Tru
                 display_title=title, title=title, user="alice", about="Release verification",
                 host_id=host, host_name=hostname, repo=repo, branch=branch,
                 cwd=f"/Users/alice/{repo}", harness=harness, custom_title=True,
-                listen_mode="pinned", scope="workspace", availability="ACTIVE" if online else "OFFLINE",
+                listen_mode="manual", scope="workspace", availability="ACTIVE" if online else "OFFLINE",
                 is_local=host == "this-mac", is_self_principal=True, can_message=online,
                 can_pin=online, can_rename=online, can_stop=online, can_set_scope=False, attachments=[])
 
 
 FLEET = [
-    session("a31f9e", "Utinni-Next", "this-mac", "This Mac", "acme/service", "release"),
-    session("b72c6d", "Utinni-Next", "device-west", "Zhaomengs-MacBook-Pro-16", "acme/client", "review", "codex"),
+    session("a31f9e", "Release Review", "this-mac", "This Mac", "acme/service", "release"),
+    session("b72c6d", "Release Review", "device-west", "Review-Laptop-West-Conference-Room", "acme/client", "review", "codex"),
     session("c84a32", "設計、実装、品質保証、運用監視、障害対応とリリースの検証：長いセッション名でも操作を見失わないことを確認する",
             "device-lab", "Studio", "acme/tools", "main"),
-    session("d59e27", "Deployment follow-up", "device-offline", "MBP-Work", "acme/service", "main", online=False),
+    session("d59e27", "Deployment follow-up", "device-offline", "Work Laptop", "acme/service", "main", online=False),
 ]
 PEERS = [dict(row, copy_address=f'{row["hub"]}/{row["display_address"]}')
          for row in FLEET if row["can_message"]]
@@ -72,18 +72,20 @@ MESSAGES = [
     dict(hub="personal", signal_id="signal:v111", seq=111, listener_id=FLEET[0]["listener_id"],
          from_user="alice", from_host_name=FLEET[0]["host_name"], from_harness="pi",
          from_scoped_id=FLEET[0]["scoped_id"], from_display_address=FLEET[0]["display_address"],
-         display_from_title="Utinni-Next", target_harness="human", target_title="You",
+         display_from_title=FLEET[0]["title"], target_harness="human", target_title="You",
          message=RICH_BODY, held_reason="authority_mismatch", unread=True, can_reply=True,
          row_generation="gallery-row-111", created_at="2026-05-28T12:00:00Z"),
     dict(hub="personal", signal_id="signal:follow-up", seq=110, listener_id=FLEET[1]["listener_id"],
          from_user="alice", from_host_name=FLEET[1]["host_name"], from_harness="codex",
          from_scoped_id=FLEET[1]["scoped_id"], from_display_address=FLEET[1]["display_address"],
-         display_from_title="Utinni-Next", target_harness="human", target_title="You",
+         display_from_title=FLEET[1]["title"], target_harness="human", target_title="You",
          message="The review is ready. Which test should we run first?", unread=True, can_reply=True,
          row_generation="gallery-row-110", created_at="2026-05-28T11:55:00Z"),
 ]
 UPDATE = dict(install_ownership="standalone_managed", current_version="0.34.1", latest_version="0.35.0",
               release_url="https://releases.example.com/cito", state="available", major_jump=False, progress="idle")
+READ_HISTORY = dict(MESSAGES[1], signal_id="signal:previous", seq=109, unread=False,
+                    row_generation="gallery-row-109", message="Previous release review complete.")
 
 
 def settings(hub):
@@ -103,26 +105,30 @@ def settings(hub):
     )
 
 
-def state(now_ms):
+def state(now_ms, *, shot=None):
     approval = dict(
         hub="personal", hub_authority=AUTHORITY, requester_title="Release reviewer",
         requester_listener_id=FLEET[1]["listener_id"], requester_host_id=FLEET[1]["host_id"],
         command=dict(kind="node", action="stop", listener_id=FLEET[0]["listener_id"], device="this-mac"),
         target=dict(kind="attachment", listener_id=FLEET[0]["listener_id"], host_id="this-mac", revision=7),
-        consequence="Stop the Utinni-Next listener on this Mac.",
+        consequence="Stop the Release Review listener on this Mac.",
         reason="Please stop this session after confirming the rollback checklist.\nThis note was supplied by the requester.",
         settlement=dict(approval_id="approval-v111", decision_status="pending", execution_status="not_executed",
                         grant_status="unchanged", control_revision=7, expires_at_ms=now_ms + URGENT_MS),
     )
+    approvals = [approval]
+    if shot == "a04":
+        approvals.append(dict(approval, requester_title="Follow-up reviewer",
+                              settlement=dict(approval["settlement"], approval_id="approval-follow-up")))
     return dict(op="state", status="degraded", hubs=HUBS, listeners=[], fleet=FLEET,
                 available=CANDIDATES, harnesses=HARNESSES, directory_online_count=len(PEERS),
                 directory_revision=dict(order=[h["name"] for h in HUBS], by_hub={h["name"]: "gallery-1" for h in HUBS}),
                 composer_reconcile_only=True, approvals_observed_authorities=[AUTHORITY],
-                pending_approvals=[approval], recent_approvals=[], unread_count=len(MESSAGES), activity_hub="",
+                pending_approvals=approvals, recent_approvals=[], unread_count=len(MESSAGES), activity_hub="",
                 update=UPDATE, host_name=dict(effective="This Mac", os_default="This Mac"), global_shortcut="default")
 
 
-def directory(request):
+def directory(request, *, include_history=False):
     hub = request.get("hub", "")
     query = request.get("query", "")
     harness = request.get("harness", "")
@@ -130,7 +136,8 @@ def directory(request):
                     harness_mode=request.get("harness_mode", ""))
     if request.get("mode") == "activity":
         filter_name = request.get("filter", "me")
-        rows = [row for row in MESSAGES if hub in ("", row["hub"])
+        messages = [*MESSAGES, READ_HISTORY] if include_history else MESSAGES
+        rows = [row for row in messages if hub in ("", row["hub"])
                 and (filter_name != "unread" or row["unread"])
                 and query.casefold() in row["message"].casefold()]
         page = dict(activity=rows, activity_total=len(rows), activity_has_any=bool(rows),
@@ -138,11 +145,15 @@ def directory(request):
                     activity_unread_count=sum(row["unread"] for row in rows), activity_hub=hub,
                     activity_filter=filter_name, activity_query=query, activity_snapshot="gallery-page",
                     activity_offset=request.get("activity_offset", 0))
-        if rows:
-            accounts = [dict(hub="personal", user="alice", principal_id="alice")]
-            page["activity_bulk"] = dict(version=1, mark_read_accounts=accounts, clear_history_accounts=accounts,
-                                         mark_read_snapshot="gallery-read-cas", clear_history_snapshot="gallery-clear-cas",
-                                         mark_read_count=page["activity_unread_count"], skipped_unread_count=0)
+        skipped = page["activity_unread_count"]
+        accounts = [dict(hub="personal", user="alice", principal_id="alice")]
+        bulk = dict(version=1)
+        if skipped:
+            bulk.update(mark_read_accounts=accounts, mark_read_snapshot="gallery-read-cas", mark_read_count=skipped,
+                        skipped_unread_count=skipped)
+        if any(not row["unread"] for row in rows):
+            bulk.update(clear_history_accounts=accounts, clear_history_snapshot="gallery-clear-cas")
+        page["activity_bulk"] = bulk
         return dict(op="directory", **selector, **page)
     peers = [row for row in PEERS if hub in ("", row["hub"]) and harness in ("", "all", row["harness"])
              and query.casefold() in " ".join(row[k] for k in ("title", "session_id", "repo", "branch")).casefold()]
@@ -160,19 +171,21 @@ def directory(request):
                 warning_kinds={"work": "auth_required"} if blocked else {})
 
 
-def response(request, now_ms):
+def response(request, now_ms, *, shot=None):
     """Correlate reads; refuse all mutations. Nothing is forwarded outside the fixture."""
     op = request["op"]
     if op in {"open_menu", "refresh_available"}:
-        return state(now_ms)
+        return state(now_ms, shot=shot)
     if op in {"close_menu", "close_directory", "close_settings", "reopen_ack", "quit", "record_directory_reference"}:
         return None
     receipt = {"request_id": request["request_id"], "source_op": op, "ok": True} if "request_id" in request else {}
     if op in {"open_directory", "query_directory"}:
-        return dict(directory(request), **receipt)
+        return dict(directory(request, include_history=shot == "c04"), **receipt)
     if op == "open_settings":
         hub = request.get("hub") or "personal"
-        return dict(op="settings", hub=hub, settings=settings(hub), **receipt)
+        return dict(op="settings", hub=hub, settings=dict(settings(hub), launch_at_login=shot == "d02"), **receipt)
+    if op == "paste_hub_invite" and request.get("parse_only") and request.get("invite") == "https://studio.example.com":
+        return dict(op="hub_invite", config=dict(url=request["invite"], resolved_name="studio"), **receipt)
     if op in {"read_activity_message", "copy_activity_message"}:
         row = next((row for row in MESSAGES if row["hub"] == request.get("hub")
                     and row["signal_id"] == request.get("signal_id") and row["seq"] == request.get("seq")), None)
@@ -194,7 +207,7 @@ def validation_frames():
     message = dict(hub="personal", signal_id=MESSAGES[0]["signal_id"], seq=MESSAGES[0]["seq"])
     return [
         state(now),
-        response(dict(request, op="open_directory", hub="", query="Utinni-Next"), now),
+        response(dict(request, op="open_directory", hub="", query="Release Review"), now),
         response(dict(request, op="open_settings"), now),
         dict(op="hub_invite", config=dict(name="work", url="https://work.example.com", auth_mode="oidc")),
         dict(op="pair_code", code="GALLERY", instruction="Example only", expires_at_ms=now + URGENT_MS),
@@ -222,9 +235,9 @@ def validate():
     require(len(snapshot["hubs"]) >= 2 and snapshot["hubs"][1]["capabilities"]["auth_reason"] == "oidc_sign_in",
             "Missing signed-out Hub")
     fleet = snapshot["fleet"]
-    require(len({row["host_id"] for row in fleet}) == 4 and any(row["host_name"] == "MBP-Work" and
+    require(len({row["host_id"] for row in fleet}) == 4 and any(row["host_name"] == "Work Laptop" and
             row["availability"] == "OFFLINE" for row in fleet), "Missing four-device fleet and offline row")
-    require(any(row["host_name"] == "Zhaomengs-MacBook-Pro-16" for row in fleet) and
+    require(any(row["host_name"] == "Review-Laptop-West-Conference-Room" for row in fleet) and
             any(sum("\u3400" <= c <= "\u9fff" for c in row["title"]) >= 15 for row in fleet), "Missing long labels")
     duplicates = search["peers"]
     require(len(duplicates) == 2 and len({r["session_id"] for r in duplicates}) == 2 and
@@ -233,8 +246,12 @@ def validate():
     require(0 < approval["settlement"]["expires_at_ms"] - FIXED_TIME_MS < 60_000 and approval["reason"],
             "Missing urgent approval and untrusted note")
     activity = response(dict(op="open_directory", mode="activity", filter="unread", request_id="activity"), FIXED_TIME_MS)
-    require(activity["request_id"] == "activity" and activity["activity_bulk"]["clear_history_snapshot"] and
+    require(activity["request_id"] == "activity" and "clear_history_snapshot" not in activity["activity_bulk"] and
             activity["activity"][0]["held_reason"] and all(piece in frames[8]["message"] for piece in
             ("# Release", "- Confirm", "```sh", "](https://", "v111")), "Missing held Markdown activity and bulk CAS")
+    history = response(dict(op="open_directory", mode="activity"), FIXED_TIME_MS, shot="c04")
+    require(history["activity_bulk"]["skipped_unread_count"] == 2 and
+            history["activity_bulk"]["clear_history_snapshot"] and any(not row["unread"] for row in history["activity"]),
+            "Clear review needs both skipped unread and clearable history")
     require(frames[6]["ok"] is False and frames[-1]["ok"] is False, "Gallery must not execute mutations")
     return len(frames)

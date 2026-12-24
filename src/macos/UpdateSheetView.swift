@@ -24,9 +24,9 @@ struct UpdateSheetView: View {
                             LabeledContent("Latest Release", value: "v\(latest)")
                         }
                     }
-                    Text(ownershipDetail).foregroundStyle(.secondary)
+                    Text(ownershipDetail).foregroundStyle(NativeSurfaceTokens.secondary)
                     if let update = app.update { updateStatus(update) }
-                    else { Text("Waiting for update information…").foregroundStyle(.secondary) }
+                    else { Text("Waiting for update information…").foregroundStyle(NativeSurfaceTokens.secondary) }
                     Link("Release Notes", destination: validatedReleaseURL(app.update?.release_url, releases: Self.releases))
                 }
                 if let review = majorReview, review == app.candidate {

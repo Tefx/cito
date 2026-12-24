@@ -30,8 +30,9 @@ struct InboxView: View {
                 }
                 if active {
                     if !drilledIn {
-                        ApprovalsView(app: app, hub: store.query.hub, selected: store.selectedApproval,
-                                      heightLimit: min(205, geometry.size.height * 0.34))
+                        ApprovalsView(app: app, hub: store.query.hub, selected: store.approvalReview?.approval,
+                                      heightLimit: min(220, geometry.size.height * 0.38))
+                            .id(store.approvalReview?.id)
                     }
                     if let error = store.error ?? replyError {
                         HStack {
@@ -44,8 +45,11 @@ struct InboxView: View {
                         HStack(spacing: 0) {
                             activityList.frame(width: floor(geometry.size.width * 0.38))
                             Divider()
-                            if let selected { reader(selected) }
-                            else { placeholder("Select a message to read it.") }
+                            VStack(spacing: 0) {
+                                if let selected { reader(selected) }
+                                else { placeholder("Select a message to read it.") }
+                                replyComposer(away: store.draft?.pin.reply != selected?.activityIdentity, height: geometry.size.height)
+                            }
                         }
                     } else if reading, let selected {
                         Button { reading = false } label: { Label("Back to Activity", systemImage: "chevron.left") }
@@ -54,17 +58,8 @@ struct InboxView: View {
                     } else {
                         activityList
                     }
-                    if let draft = store.draft, let parent = draft.pin.reply {
-                        let away = parent != selected?.activityIdentity || (!split && !reading)
-                        HStack(spacing: 0) {
-                            Color.clear.frame(width: split && !away ? floor(geometry.size.width * 0.38) : 0)
-                                .accessibilityHidden(true)
-                            VStack(spacing: 0) {
-                                Divider()
-                                QuickSearchComposer(store: store, app: app, draft: draft, browsingAway: away,
-                                    windowHeight: geometry.size.height)
-                            }
-                        }
+                    if !split {
+                        replyComposer(away: !reading || store.draft?.pin.reply != selected?.activityIdentity, height: geometry.size.height)
                     }
                 } else {
                     placeholder("Activate Inbox to review Activity.")
@@ -75,7 +70,14 @@ struct InboxView: View {
         .background(NativeSurfaceTokens.background(reduceTransparency: reduceTransparency))
         .onChange(of: store.query) { _ in reading = false; replyError = nil }
         .onChange(of: store.selectedActivity) { _ in replyError = nil }
-        .onChange(of: store.selectedApproval) { approval in if approval != nil { reading = false } }
+        .onChange(of: store.approvalReview) { review in if review != nil { reading = false } }
+    }
+
+    @ViewBuilder private func replyComposer(away: Bool, height: CGFloat) -> some View {
+        if let draft = store.draft, draft.pin.reply != nil {
+            Divider()
+            QuickSearchComposer(store: store, app: app, draft: draft, browsingAway: away, windowHeight: height)
+        }
     }
 
     private var toolbar: some View {
@@ -87,7 +89,7 @@ struct InboxView: View {
             TextField("Search Activity", text: Binding(get: { active ? store.query.text.wrappedValue : "" }, set: { text in
                 change { $0.text = .init(wrappedValue: text) }
             }), prompt: Text("Search Activity").foregroundColor(.primary))
-                .textFieldStyle(.roundedBorder).disabled(!active)
+                .textFieldStyle(.roundedBorder).searchFieldOutline().disabled(!active)
         }
     }
 
@@ -122,7 +124,7 @@ struct InboxView: View {
                let matching = store.scopedUnreadCount {
                 Text("\(matching) unread in this view")
             }
-        }.monospacedDigit().font(.caption).foregroundStyle(.secondary)
+        }.monospacedDigit().font(.caption).foregroundStyle(NativeSurfaceTokens.secondary)
     }
 
     private var activityList: some View {
@@ -139,16 +141,17 @@ struct InboxView: View {
                                         .accessibilityLabel("Unread")
                                 }
                                 Text(verbatim: singleLineDisplayText(item.readerSender)).fontWeight(item.unread ? .semibold : .medium).lineLimit(1)
-                                if item.activityHeldReason != nil {
-                                    Text("Held").font(.caption.weight(.semibold))
-                                }
                                 Spacer(minLength: 0)
                             }
+                            if let reason = item.activityHeldReason {
+                                Text(verbatim: "Held: \(reason)").font(.caption.weight(.semibold)).lineLimit(1)
+                                    .help(reason).accessibilityLabel("Held").accessibilityValue(reason)
+                            }
                             let subtitle = singleLineDisplayText(item.readerDestination) + " · " + singleLineDisplayText(activityDateLabel(item.created_at))
-                            Text(verbatim: subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1).help(subtitle)
+                            Text(verbatim: subtitle).font(.caption).foregroundStyle(NativeSurfaceTokens.secondary).lineLimit(1).help(subtitle)
                             InboxActivityExcerpt(source: .init(wrappedValue: item.message))
                             if store.query.hub.isEmpty && app.hubs.lazy.filter(\.enabled).count > 1 {
-                                Text(verbatim: singleLineDisplayText(item.hub)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                Text(verbatim: singleLineDisplayText(item.hub)).font(.caption).foregroundStyle(NativeSurfaceTokens.secondary).lineLimit(1)
                             }
                         }.padding(.vertical, 3).tag(item.inboxRowID)
                     }
@@ -194,7 +197,7 @@ struct InboxView: View {
     }
 
     private func placeholder(_ text: String) -> some View {
-        Text(text).foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+        Text(text).foregroundStyle(NativeSurfaceTokens.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

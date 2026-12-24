@@ -44,7 +44,7 @@ struct InboxReader: View {
             if details {
                 detailView
             } else {
-                if preview { Text("Message preview").font(.caption.weight(.semibold)).foregroundStyle(.secondary) }
+                if preview { Text("Message preview").font(.caption.weight(.semibold)).foregroundStyle(NativeSurfaceTokens.secondary) }
                 SelectableAttributedText(source: source, truncated: preview, canCopyRaw: canCopy, onCopyRaw: copyRaw)
                     .frame(maxWidth: .infinity, minHeight: 44, maxHeight: .infinity)
             }
@@ -61,16 +61,16 @@ struct InboxReader: View {
                 if let reason = item.activityHeldReason {
                     Label("Held", systemImage: "pause.fill").font(.caption.weight(.semibold))
                         .padding(.horizontal, 6).padding(.vertical, 2)
-                        .overlay(Capsule().strokeBorder(Color.secondary))
+                        .overlay(Capsule().strokeBorder(NativeSurfaceTokens.secondary))
                         .help(reason).accessibilityHint(reason)
                 }
                 Spacer(minLength: 0)
             }
             let route = "To: \(singleLineDisplayText(item.readerDestination)) · \(singleLineDisplayText(activityDateLabel(item.created_at)))"
-            Text(verbatim: route).font(.caption).foregroundStyle(.secondary).lineLimit(1).help(route)
+            Text(verbatim: route).font(.caption).foregroundStyle(NativeSurfaceTokens.secondary).lineLimit(1).help(route)
             if let parent = item.reply_preview, !parent.isEmpty {
                 let summary = "In reply to: \(singleLineDisplayText(parent))"
-                Text(verbatim: summary).font(.caption).foregroundStyle(.secondary).lineLimit(1).help(summary)
+                Text(verbatim: summary).font(.caption).foregroundStyle(NativeSurfaceTokens.secondary).lineLimit(1).help(summary)
             }
         }
     }

@@ -278,10 +278,13 @@ private func directoryStore() throws {
     workspace.selectDevice(.device(.init(wrappedValue: "desktop")))
     try expect(workspace.visiblePeers.count == 1 && f.written.isEmpty)
     var clipboard: [String] = []
+    workspace.copyText = { clipboard.append($0); return true }
+    try expect(!workspace.copyAddress(external) && clipboard.isEmpty && f.written.isEmpty)
+    workspace.selectDevice(.all)
     workspace.copyText = { clipboard.append($0); return false }
     try expect(!workspace.copyAddress(external) && f.written.isEmpty)
     workspace.copyText = { clipboard.append($0); return true }
-    try expect(workspace.copyAddress(external))
+    try expect(workspace.copyAddress(external) && workspace.isOpen)
     try expect(clipboard == ["canonical-rank-second", "canonical-rank-second"])
     try expect(f.action(.recordDirectoryReference)["scoped_id"] as? String == "personal:rank-second")
     try f.snapshot(fields: ["directory_revision": ["order": ["personal"], "by_hub": ["personal": "revision-one"]]])
@@ -315,6 +318,76 @@ private func directoryStore() throws {
     try expect(workspace.visiblePeers.isEmpty && workspace.selectedDeviceFilter == .device(id))
     workspace.selectDevice(.all)
     try expect(workspace.visiblePeers.map(\.session_id) == ["unrelated"])
+}
+
+@MainActor
+private func directoryActionsAndEscape() throws {
+    let f = StoreFixture(), workspace = f.app.workspace
+    try f.snapshot()
+    var query = workspace.query
+    query.text = .init(wrappedValue: "project")
+    workspace.changeQuery(query)
+    workspace.open()
+    let rows = [storePeer("first"), storePeer("second")]
+    try f.directory(f.action(.openDirectory), fields: ["peers": rows])
+    try expect(workspace.directoryActionPeer == nil)
+    workspace.selectDirectory(.peer(.init(wrappedValue: "work:second")))
+    try expect(workspace.directoryActionPeer?.session_id == "second")
+    workspace.selectDirectory(nil)
+    workspace.refresh()
+    try f.directory(f.action(.queryDirectory), fields: ["peers": [rows[1]], "matched_count": 2])
+    try expect(workspace.directoryActionPeer == nil, "One visible row is not unique on a truncated page")
+    workspace.refresh()
+    try f.directory(f.action(.queryDirectory), fields: ["peers": [rows[1]]])
+    try expect(workspace.directoryActionPeer?.session_id == "second")
+    try expect(workspace.openComposer(hub: "work", target: "work:second", display: "Second"))
+    workspace.editComposer("Unsent text")
+    try expect(workspace.handleDirectoryEscape(cancelRename: { true }) && f.app.confirmation == nil)
+    try expect(workspace.draft?.text == "Unsent text" && workspace.query.text == query.text)
+    try expect(workspace.handleDirectoryEscape(cancelRename: { false }))
+    let discard = try f.app.confirmation.unwrap("Dirty draft needs explicit review")
+    try expect(discard.defaultAction == .cancel && workspace.draft?.text == "Unsent text")
+    f.app.resolveConfirmation(discard.id, accepted: false)
+    try expect(workspace.handleDirectoryEscape(cancelRename: { false }))
+    f.app.resolveConfirmation(try f.app.confirmation.unwrap("No draft review").id, accepted: true)
+    try expect(workspace.draft == nil && workspace.query.text == query.text)
+    try expect(workspace.handleDirectoryEscape(cancelRename: { false }) && workspace.query.text.wrappedValue.isEmpty)
+    try expect(f.action(.queryDirectory)["query"] as? String == "")
+    try expect(!workspace.handleDirectoryEscape(cancelRename: { false }) && workspace.isOpen)
+}
+
+@MainActor
+private func crossHubApprovalReview() throws {
+    let f = StoreFixture(), app = f.app, workspace = app.workspace
+    let hubs = [storeHub(), storeHub("personal")]
+    let offers = [storeApproval(f, id: "same-id", hub: "work"), storeApproval(f, id: "same-id", hub: "personal")]
+    try f.snapshot(hubs: hubs, fields: ["pending_approvals": offers])
+    let personal = try app.pendingApprovals.first { $0.hub == "personal" }.unwrap("Missing selected offer")
+    let work = try app.pendingApprovals.first { $0.hub == "work" }.unwrap("Missing sibling offer")
+    try expect(work.id != personal.id)
+    var query = workspace.query
+    query.hub = "work"
+    workspace.changeQuery(query)
+    workspace.open(mode: .activity)
+    _ = try f.action(.openDirectory)
+    var opened = 0
+    app.onReviewApproval = {
+        opened += 1
+        workspace.open(mode: .activity)
+    }
+    try expect(app.menu.selectedApproval(in: app.pendingApprovals) == nil)
+    app.menu.chooseApproval(personal.id)
+    let chosen = try app.menu.selectedApproval(in: app.pendingApprovals).unwrap("Choice did not resolve")
+    try expect(chosen.id == personal.id && app.menu.selectedApproval(in: [work]) == nil)
+    app.menu.review(chosen)
+    let review = try workspace.approvalReview.unwrap("No exact approval focus target")
+    try expect(review.approval == personal.id && workspace.query.hub == "personal" && opened == 1)
+    try expect(f.action(.queryDirectory)["hub"] as? String == "personal")
+    app.menu.review(personal)
+    try expect(workspace.approvalReview?.id != review.id && opened == 2 && f.written.isEmpty)
+    f.now += 60
+    app.menu.review(work)
+    try expect(workspace.approvalReview?.approval == personal.id && opened == 2 && f.written.isEmpty)
 }
 
 @MainActor
@@ -468,6 +541,29 @@ private func settingsStore() throws {
 }
 
 @MainActor
+private func addHubWithOptionalName() throws {
+    let f = StoreFixture(), settings = f.app.settings
+    let oldURL = "https://old.example.com", url = "https://hub.example.com:443"
+    settings.previewHubName(for: oldURL)
+    let old = try f.action(.pasteHubInvite)
+    settings.previewHubName(for: url)
+    let active = try f.action(.pasteHubInvite)
+    try expect(active["invite"] as? String == url && active["parse_only"] as? Bool == true)
+    try f.receive(.hubInvite, ["request_id": old["request_id"]!, "source_op": "paste_hub_invite", "config": ["resolved_name": "old"]])
+    try expect(settings.suggestedHubName(for: url) == nil)
+    try f.receive(.hubInvite, ["request_id": active["request_id"]!, "source_op": "paste_hub_invite", "config": ["resolved_name": "hub"]])
+    try expect(settings.suggestedHubName(for: url) == "hub" && settings.suggestedHubName(for: oldURL) == nil && settings.invite == nil)
+    try expect(!settings.saveHub(original: nil, name: "", url: "https://user@hub.example.com", auth: .auto))
+    try expect(settings.saveHub(original: nil, name: "  ", url: url, auth: .auto))
+    let save = try f.action(.setupSaveHub)
+    try expect(save["name"] == nil && save["name_explicit"] as? Bool == false && save["url"] as? String == url)
+    try f.receive(.settings, ["request_id": save["request_id"]!, "source_op": "setup_save_hub", "committed": true])
+    try expect(settings.saveHub(original: nil, name: "Chosen", url: url, auth: .auto))
+    let explicit = try f.action(.setupSaveHub)
+    try expect(explicit["name"] as? String == "Chosen" && explicit["name_explicit"] as? Bool == true)
+}
+
+@MainActor
 private func inviteStore() throws {
     let f = StoreFixture(), settings = f.app.settings
     try f.snapshot()
@@ -583,13 +679,16 @@ func storeTests() -> [(String, @MainActor () throws -> Void)] {
     [("Store Composer intent and 1800-second boundary", composerStore),
      ("Store staged restart generation and all editor fences", restartStore),
      ("Store approval identity, deadline, urgency, and strip priority", menuApprovals),
+     ("Store exact cross-Hub approval review", crossHubApprovalReview),
      ("Store Fleet device expansion and discovery defaults", menuFleet),
      ("Store Device Stop stale revalidation and remote CAS", deviceStopStore),
      ("Store Directory visit, revision, query bytes, and clipboard", directoryStore),
+     ("Store Directory actionable selection and innermost Escape", directoryActionsAndEscape),
      ("Store Listen-to-compose receipt gate", enrollmentStore),
      ("Store Activity identity, explicit read, bulk proof, and paging", activityStore),
      ("Store committed reply acknowledgement", replyStore),
      ("Store Settings subscription, Hub guard, host name, and port", settingsStore),
+     ("Store optional Hub name preview and save", addHubWithOptionalName),
      ("Store non-mutating invite review", inviteStore),
      ("Store personal destination, service, Inbox, and attachment independence", channelStore),
      ("Store grant inventory revalidation and reviewed-ID revocation", grantStore)]

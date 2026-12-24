@@ -24,14 +24,31 @@ struct SettingsHubEditor: View {
     private var name: String { binding(.name).wrappedValue.trimmedWhitespace }
     private var token: String { binding(.token).wrappedValue }
     private var redirectPort: String { binding(.port).wrappedValue.trimmedWhitespace }
+    private var previewEndpoint: OpaqueString? {
+        original == nil && name.isEmpty && validEndpoint && !saveRequested
+            ? .init(wrappedValue: endpoint) : nil
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             Form {
                 Section(original == nil ? "Add Hub" : "Edit Hub") {
-                    TextField("Name", text: binding(.name))
+                    TextField(original == nil ? "Name (optional)" : "Name", text: binding(.name))
                     if builtIn { LabeledContent("Hub URL", value: original?.resolvedEndpoint ?? "Local") }
-                    else { TextField("Hub URL", text: binding(.url), prompt: Text("https://hub.example.com")) }
+                    else {
+                        TextField("Hub URL", text: binding(.url),
+                                  prompt: Text(verbatim: "https://hub.example.com").foregroundColor(NativeSurfaceTokens.secondary))
+                    }
+                    if let previewEndpoint {
+                        if let proposed = store.suggestedHubName(for: previewEndpoint.wrappedValue) {
+                            LabeledContent("Suggested name") {
+                                Text(verbatim: singleLineDisplayText(proposed))
+                                    .foregroundStyle(NativeSurfaceTokens.secondary).textSelection(.enabled)
+                            }
+                        } else {
+                            Text("Leave the name blank to let Cito name this Hub from its URL.").foregroundStyle(NativeSurfaceTokens.secondary)
+                        }
+                    }
                     if !builtIn {
                         Picker("Access", selection: binding(.auth)) {
                             Text("Automatic").tag(HubFormAuthMode.auto.rawValue)
@@ -45,9 +62,9 @@ struct SettingsHubEditor: View {
                             SecureField("Access Token", text: binding(.token), prompt: Text(canKeepToken ? "Leave blank to keep saved token" : "Enter a token for this URL"))
                                 .disabled(!validEndpoint)
                             Text("If the Hub URL changes, enter its token again. Cito does not transfer tokens to a different URL.")
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(NativeSurfaceTokens.secondary)
                         case .oidc:
-                            TextField("Issuer URL", text: binding(.issuer), prompt: Text("https://id.example.com"))
+                            TextField("Issuer URL", text: binding(.issuer), prompt: Text(verbatim: "https://id.example.com").foregroundColor(NativeSurfaceTokens.secondary))
                             TextField("Client ID", text: binding(.clientID))
                             TextField("Redirect Port", text: binding(.port), prompt: Text("Optional"))
                         case .auto, .none: EmptyView()
@@ -76,6 +93,14 @@ struct SettingsHubEditor: View {
         }.frame(width: 480, height: 410)
             .background(Color(nsColor: .windowBackgroundColor))
             .onChange(of: app.confirmation?.id) { _ in if app.restartIsOffered { dismiss() } }
+            .task(id: previewEndpoint) {
+                guard let previewEndpoint else { store.clearHubNamePreview(); return }
+                guard store.suggestedHubName(for: previewEndpoint.wrappedValue) == nil else { return }
+                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+                guard !Task.isCancelled else { return }
+                store.previewHubName(for: previewEndpoint.wrappedValue)
+            }
+            .onDisappear(perform: store.clearHubNamePreview)
     }
 
     private func initial(_ field: Field) -> String {
@@ -107,19 +132,14 @@ struct SettingsHubEditor: View {
         }
     }
 
-    private var validEndpoint: Bool {
-        guard !endpoint.contains(where: \.isWhitespace), !endpoint.contains("\\"), let url = URL(string: endpoint),
-              ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host?.isEmpty == false,
-              url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else { return false }
-        return url.port.map { (1...65535).contains($0) } ?? true
-    }
+    private var validEndpoint: Bool { SettingsStore.validInviteURL(endpoint) }
 
     private var canKeepToken: Bool {
         original?.has_saved_token == true && profile?.url.utf8.elementsEqual(endpoint.utf8) == true
     }
 
     private var valid: Bool {
-        guard !name.isEmpty, builtIn || validEndpoint else { return false }
+        guard original == nil || !name.isEmpty, builtIn || validEndpoint else { return false }
         if auth == .token {
             if token.trimmedWhitespace.isEmpty { return canKeepToken }
             return tokenEndpoint == OpaqueString(wrappedValue: endpoint)
@@ -135,7 +155,8 @@ struct SettingsHubEditor: View {
 
     private var savedProfile: Bool {
         guard let submitted, submitted.hasDrafts, !hasDrafts else { return false }
-        return store.hubs.contains { $0.name == submitted.name && (builtIn || $0.formProfile.url.utf8.elementsEqual(submitted.endpoint.utf8)) }
+        return store.hubs.contains { (submitted.name.isEmpty || $0.name == submitted.name) &&
+            (builtIn || $0.formProfile.url.utf8.elementsEqual(submitted.endpoint.utf8)) }
     }
 
     private var hasDrafts: Bool {
@@ -146,12 +167,12 @@ struct SettingsHubEditor: View {
         guard valid, isCurrent, !app.draftEditFenceActive else { return }
         let access = auth
         let submission = HubSubmission(name: name, endpoint: endpoint, hasDrafts: hasDrafts)
-        store.saveHub(original: original, name: name, url: endpoint, auth: access,
+        guard store.saveHub(original: original, name: name, url: endpoint, auth: access,
                       user: access == .token ? binding(.user).wrappedValue : nil,
                       token: access == .token ? token : nil, tokenURL: tokenEndpoint?.wrappedValue,
                       issuer: access == .oidc ? binding(.issuer).wrappedValue : nil,
                       clientID: access == .oidc ? binding(.clientID).wrappedValue : nil,
-                      redirectPort: access == .oidc ? Int(redirectPort) : nil)
+                      redirectPort: access == .oidc ? Int(redirectPort) : nil) else { return }
         submitted = submission
     }
 
@@ -236,7 +257,7 @@ struct SettingsInviteReview: View {
             if let account = review.config.user { LabeledContent("Account", value: account) }
             if review.usesInviteToken { Text("This invite contains a token for the reviewed endpoint. The token is not displayed.") }
             if review.config.review?.rejoin == true { Text("This invite reconnects an existing profile.") }
-            Text("To join a different endpoint, copy and review its URL separately.").foregroundStyle(.secondary)
+            Text("To join a different endpoint, copy and review its URL separately.").foregroundStyle(NativeSurfaceTokens.secondary)
         }
     }
 }

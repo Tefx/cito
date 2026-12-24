@@ -3,18 +3,34 @@ import SwiftUI
 @MainActor
 struct MenuPopoverView: View {
     @ObservedObject var store: MenuStore
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.displayScale) private var scale
     let openDirectory: (MenuStore.DirectoryDevice?) -> Void
     let openInbox: () -> Void
     let openSettings: () -> Void
     let quit: () -> Void
 
     var body: some View {
-        if let app = store.app {
-            MenuPopoverContent(store: store, app: app, workspace: app.workspace,
-                               openDirectory: openDirectory, openInbox: openInbox, openSettings: openSettings, quit: quit)
-        } else {
-            Text("Waiting for Cito…").frame(width: 360, height: 40)
+        // Back the dark material at its perimeter so its edge survives a white desktop.
+        // The backing is not a text color or a substitute for the dark content surface.
+        let darkBacking = colorScheme == .dark && !reduceTransparency
+        Group {
+            if let app = store.app {
+                MenuPopoverContent(store: store, app: app, workspace: app.workspace,
+                                   openDirectory: openDirectory, openInbox: openInbox, openSettings: openSettings, quit: quit)
+            } else {
+                Text("Waiting for Cito…").frame(maxWidth: .infinity, minHeight: 40)
+            }
         }
+        .background {
+            if !reduceTransparency { Rectangle().fill(NativeSurfaceTokens.material) }
+        }
+        .background(NativeSurfaceTokens.opaqueSurface)
+        .padding(darkBacking ? 1 / scale : 0)
+        .background { if darkBacking { NativeSurfaceTokens.darkVibrancyOnWhite } }
+        .frame(width: 360)
+        .fixedSize(horizontal: true, vertical: true)
     }
 }
 
@@ -27,7 +43,6 @@ private struct MenuPopoverContent: View {
     let openInbox: () -> Void
     let openSettings: () -> Void
     let quit: () -> Void
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.displayScale) private var scale
     @FocusState private var renameFocused: Bool
     @State private var copyFeedback: SessionRowID?
@@ -41,7 +56,7 @@ private struct MenuPopoverContent: View {
                 separator
             }
             VStack(alignment: .leading, spacing: 3) {
-                if store.currentHub == nil { Text("Waiting for an enabled Hub…").foregroundStyle(.secondary) }
+                if store.currentHub == nil { Text("Waiting for an enabled Hub…").foregroundStyle(NativeSurfaceTokens.secondary) }
                 ForEach(store.devices) { device in
                     deviceRow(device)
                     if store.expandedDevices.contains(device.id) {
@@ -63,11 +78,7 @@ private struct MenuPopoverContent: View {
             footer
         }
         .foregroundStyle(.primary)
-        .frame(width: 360)
-        .background {
-            if reduceTransparency { Color(nsColor: .windowBackgroundColor) }
-            else { Rectangle().fill(.regularMaterial).background(Color(nsColor: .windowBackgroundColor)) }
-        }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .onChange(of: store.selectedHub) { _ in copyFeedback = nil }
     }
 
@@ -78,7 +89,7 @@ private struct MenuPopoverContent: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            Circle().fill(store.currentHub?.readiness == .connected ? Color.green : .secondary)
+            Circle().fill(store.currentHub?.readiness == .connected ? Color(nsColor: CitoPalette.connectedMark) : NativeSurfaceTokens.secondary)
                 .frame(width: 7, height: 7).accessibilityLabel(store.currentHub?.readiness.label ?? "Waiting for a Hub")
             Text("Cito").font(.headline)
             let hubs = app.hubs.filter(\.enabled)
@@ -122,14 +133,31 @@ private struct MenuPopoverContent: View {
             Image(systemName: "exclamationmark.circle").foregroundStyle(.primary).accessibilityHidden(true)
             switch strip {
             case .pendingApprovals(let approvals):
-                if let approval = approvals.first {
-                    Text(approvals.count == 1 ? "Approval pending" : "\(approvals.count) approvals pending").font(.callout.weight(.medium))
-                    Spacer(minLength: 0)
-                    Button("Review") { store.review(approval) }.help("Review the pending request and its consequence")
-                    Button("Deny", role: .destructive) { store.deny(approval) }
-                        .disabled(app.draftEditFenceActive || app.hub(approval.hub)?.can_manage_trust != true)
-                        .help("Deny the first pending request")
+                let approval = store.selectedApproval(in: approvals)
+                if approvals.count > 1 || approval == nil {
+                    Menu {
+                        ForEach(approvals, id: \.id) { request in
+                            Button {
+                                store.chooseApproval(request.id)
+                            } label: {
+                                if approval?.id == request.id { Label(approvalLabel(request), systemImage: "checkmark") }
+                                else { Text(verbatim: approvalLabel(request)) }
+                            }
+                        }
+                    } label: {
+                        let title = approval.map { singleLineDisplayText($0.requester_title ?? $0.hub) }
+                        Text(verbatim: title ?? (approvals.count == 1 ? "Choose request" : "Choose among \(approvals.count) requests"))
+                            .lineLimit(1)
+                    }.accessibilityLabel("Approval request").help(approval.map(approvalLabel) ?? "Choose an approval request")
+                } else {
+                    Text("Approval pending").font(.callout.weight(.medium))
                 }
+                Spacer(minLength: 0)
+                Button("Review") { if let approval { store.review(approval) } }
+                    .disabled(approval == nil).help("Review the selected request and its consequence")
+                Button("Deny", role: .destructive) { if let approval { store.deny(approval) } }
+                    .disabled(app.draftEditFenceActive || approval.flatMap { app.hub($0.hub)?.can_manage_trust } != true)
+                    .help("Deny the selected request")
             case .currentHub(let attention):
                 let parts = [attention.readiness?.label, attention.inboxPaused ? "Inbox paused" : nil,
                              attention.thisMacDetached ? "This Mac detached" : nil].compactMap { $0 }
@@ -158,6 +186,11 @@ private struct MenuPopoverContent: View {
         }.controlSize(.small)
     }
 
+    private func approvalLabel(_ approval: ManagementApproval) -> String {
+        [approval.hub, approval.requester_title ?? "", approval.settlement.approval_id]
+            .map(singleLineDisplayText).filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
     private func deviceRow(_ device: MenuStore.Device) -> some View {
         let opened = store.expandedDevices.contains(device.id)
         return HStack(spacing: 8) {
@@ -178,7 +211,7 @@ private struct MenuPopoverContent: View {
             Spacer(minLength: 0)
             if let enabled = device.autoListen {
                 Toggle(isOn: Binding(get: { enabled }, set: { store.setAutoListen(device, enabled: $0) })) { Text("Auto") }
-                    .toggleStyle(.switch).controlSize(.mini).fixedSize()
+                    .toggleStyle(OutlinedToggleStyle(mark: .switch)).controlSize(.mini).fixedSize()
                     .accessibilityLabel("Auto Listen on \(device.title)")
                     .disabled(!device.canManage || app.draftEditFenceActive || (device.id != .thisMac && !device.online))
             }
@@ -223,9 +256,8 @@ private struct MenuPopoverContent: View {
                         }
                     }.help(title)
                 }
-                row.menuSubtitle
-            }
-            Spacer(minLength: 0)
+                row.menuSubtitle(includeHost: device.id != .thisMac)
+            }.frame(maxWidth: .infinity, alignment: .leading)
             if editing {
                 Button("Cancel", action: store.cancelRename)
                 Button("Save", action: store.submitRename).disabled(app.drafts[.rename]?.dirty != true)
@@ -273,7 +305,7 @@ private struct MenuPopoverContent: View {
             }.buttonStyle(.plain).accessibilityValue(store.availableExpanded ? "Expanded" : "Collapsed")
             if store.availableExpanded {
                 if store.available.isEmpty {
-                    Text("No sessions available to listen on this Mac.").font(.caption).foregroundStyle(.secondary)
+                    Text("No sessions available to listen on this Mac.").font(.caption).foregroundStyle(NativeSurfaceTokens.secondary)
                     HStack {
                         Button("Refresh", action: store.refreshAvailable)
                         Button("Agent Apps…") { navigate(.apps) }
@@ -286,8 +318,8 @@ private struct MenuPopoverContent: View {
                         MenuPopoverIcon(meta: meta)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(title).lineLimit(1).help(title)
-                            if row.needs_reload == true { Text(row.reload_hint ?? "Reload the app to listen.").font(.caption).foregroundStyle(.secondary) }
-                            else { Text(row.cwd).font(.caption).foregroundStyle(.secondary).lineLimit(1).help(row.cwd) }
+                            if row.needs_reload == true { Text(row.reload_hint ?? "Reload the app to listen.").font(.caption).foregroundStyle(NativeSurfaceTokens.secondary) }
+                            else { Text(row.cwd).font(.caption).foregroundStyle(NativeSurfaceTokens.secondary).lineLimit(1).help(row.cwd) }
                         }
                         Spacer(minLength: 0)
                         if let hub = store.currentHub {
@@ -306,7 +338,7 @@ private struct MenuPopoverContent: View {
         return HStack(spacing: 6) {
             Button { openDirectory(nil) } label: { Label("Quick Search", systemImage: "magnifyingglass") }
                 .keyboardShortcut("k").help("Quick Search (⌘K)")
-            Text("⌘K").font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
+            Text("⌘K").font(.caption).foregroundStyle(NativeSurfaceTokens.secondary).accessibilityHidden(true)
             Spacer(minLength: 0)
             Button(action: openInbox) {
                 HStack(spacing: 3) {
@@ -423,24 +455,22 @@ private extension FleetEntry {
               session: session_id.map(OpaqueString.init(wrappedValue:)))
     }
 
-    var menuSubtitle: some View {
+    func menuSubtitle(includeHost: Bool) -> some View {
         let repoName = repo ?? cwd.map { ($0 as NSString).lastPathComponent }
         let location = [repoName, branch].compactMap { $0 }.filter { !$0.isEmpty }.map(singleLineDisplayText).joined(separator: "/")
         let host = singleLineDisplayText(host_name.split(separator: ".").first.map(String.init) ?? "")
         let rawID = singleLineDisplayText(session_id ?? listener_id)
         let id = rawID.isEmpty ? nil : "#" + String(rawID.prefix(8))
         let full = [location, host, rawID.isEmpty ? "" : "#" + rawID].filter { !$0.isEmpty }.joined(separator: " · ")
-        return HStack(spacing: 2) {
-            if !location.isEmpty { Text(location).truncationMode(.middle) }
-            if !host.isEmpty {
-                if !location.isEmpty { Text("·").fixedSize() }
-                Text(host).truncationMode(.tail).frame(maxWidth: 54, alignment: .leading)
+        let context = [location, includeHost ? host : ""].filter { !$0.isEmpty }.joined(separator: " · ")
+        let detail = [context, id ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+        return ViewThatFits(in: .horizontal) {
+            Text(verbatim: detail).fixedSize(horizontal: true, vertical: false)
+            HStack(spacing: 3) {
+                Text(verbatim: context).truncationMode(.tail)
+                if let id { Text(verbatim: id).monospacedDigit().fixedSize() }
             }
-            if let id {
-                if !location.isEmpty || !host.isEmpty { Text("·").fixedSize() }
-                Text(id).monospacedDigit().fixedSize()
-            }
-        }.lineLimit(1).font(.caption).foregroundStyle(Color.primary.opacity(0.88))
+        }.lineLimit(1).font(.caption).foregroundStyle(NativeSurfaceTokens.secondary)
             .help(full).accessibilityElement(children: .ignore).accessibilityLabel(full)
     }
 }

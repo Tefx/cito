@@ -2,21 +2,12 @@ import AppKit
 import Combine
 import SwiftUI
 
-private struct PopoverRoot: View {
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    let content: MenuPopoverView
-    var body: some View {
-        content.frame(width: 360).fixedSize(horizontal: true, vertical: true)
-            .background(NativeSurfaceTokens.background(reduceTransparency: reduceTransparency))
-    }
-}
-
 @MainActor
 final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopoverDelegate, NSMenuItemValidation {
     let store: AppStore
     private let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let popover = NSPopover()
-    private var popoverHost: NSHostingController<PopoverRoot>?
+    private var popoverHost: NSHostingController<MenuPopoverView>?
     private var popoverScroll: NSScrollView?
     private var pendingPopoverResize = false
     private var mouseOpenedPopover = false
@@ -58,7 +49,7 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
     func applicationDidFinishLaunching(_ notification: Notification) {
         installMainMenu()
         installPopover()
-        hotKey = .init { [weak self] in MainActor.assumeIsolated { self?.openDirectory() } }
+        hotKey = .init { [weak self] in MainActor.assumeIsolated { self?.openQuickSearch() } }
         store.settings.bindShortcut = { [weak self] in self?.hotKey?.bind($0) == true }
         store.$shortcut.sink { [weak self] preference in
             DispatchQueue.main.async {
@@ -119,13 +110,16 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(showLastSent) { return store.workspace.lastSent != nil }
+        if menuItem.action == #selector(openInboxShortcut) {
+            menuItem.title = settingsIsKey ? "Channels" : "Inbox"
+        }
         return true
     }
 
     private func installPopover() {
-        let host = NSHostingController(rootView: PopoverRoot(content: MenuPopoverView(store: store.menu,
+        let host = NSHostingController(rootView: MenuPopoverView(store: store.menu,
             openDirectory: { [weak self] device in self?.openDirectory(device: device) }, openInbox: { [weak self] in self?.openInbox() },
-            openSettings: { [weak self] in self?.openSettings() }, quit: { NSApp.terminate(nil) })))
+            openSettings: { [weak self] in self?.openSettings() }, quit: { NSApp.terminate(nil) }))
         host.sizingOptions = []
         let owner = NSViewController()
         let scroll = NSScrollView()
@@ -206,14 +200,23 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
     }
 
     @objc private func openDirectoryShortcut() { openDirectory() }
-    @objc private func openInboxShortcut() { openInbox() }
+    private var settingsIsKey: Bool { windows[.settings]?.isKeyWindow == true }
+
+    @objc private func openInboxShortcut() {
+        if settingsIsKey { store.settings.open(tab: .channels) }
+        else { openInbox() }
+    }
     @objc private func openSettingsShortcut() { openSettings() }
 
-    private func openDirectory(device: MenuStore.DirectoryDevice? = nil) {
+    private func openQuickSearch() {
+        let front = NSWorkspace.shared.frontmostApplication
+        let returnTo = front?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : front
+        openDirectory(returnTo: returnTo)
+    }
+
+    private func openDirectory(device: MenuStore.DirectoryDevice? = nil, returnTo: NSRunningApplication? = nil) {
         guard !terminating else { return }
-        if let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != ProcessInfo.processInfo.processIdentifier {
-            caller = front
-        }
+        caller = returnTo
         if let device { store.workspace.openDeviceDirectory(device) }
         show(.directory)
         store.workspace.focusSearch()
@@ -222,16 +225,17 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
     private func openInbox() { show(.inbox) }
     private func openSettings() { show(.settings) }
 
-    private func copyAndRestore(_ peer: RemotePeer) {
-        guard store.workspace.copyAddress(peer) else { return }
-        closeDirectory(restoringCaller: true)
+    private func copyAndRestore(_ peer: RemotePeer) -> Bool {
+        guard store.workspace.copyAddress(peer) else { return false }
+        if caller != nil { closeDirectory(restoringCaller: true) }
+        return true
     }
 
     private func closeDirectory(restoringCaller: Bool) {
-        windows[.directory]?.performClose(nil)
+        guard let window = windows[.directory], windowShouldClose(window) else { return }
         let previous = caller
-        caller = nil
-        if restoringCaller { previous?.activate(options: [.activateIgnoringOtherApps]) }
+        window.performClose(nil)
+        if restoringCaller, previous?.isTerminated == false { previous?.activate(options: [.activateIgnoringOtherApps]) }
     }
 
     private func show(_ surface: ConfirmationRequest.Surface) {
@@ -268,7 +272,7 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
             panel.hidesOnDeactivate = false
             panel.title = "Directory"
             panel.contentViewController = NSHostingController(rootView: QuickSearchView(store: store.workspace,
-                copyAddress: { [weak self] in self?.copyAndRestore($0) }, close: { [weak self] in self?.closeDirectory(restoringCaller: true) }))
+                copyAddress: { [weak self] in self?.copyAndRestore($0) ?? false }, close: { [weak self] in self?.closeDirectory(restoringCaller: true) }))
             panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
             window = panel
         case .inbox:
@@ -308,6 +312,7 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
     func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow else { return }
         if window === windows[.settings] { store.settings.close() }
+        if window === windows[.directory] { caller = nil }
         if window === windows[.directory] || window === windows[.inbox] {
             let other: ConfirmationRequest.Surface = window === windows[.directory] ? .inbox : .directory
             if windows[other]?.isVisible == true { store.workspace.open(mode: other == .directory ? .directory : .activity) }
@@ -359,18 +364,7 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
         guard request.isCurrent() else { store.resolveConfirmation(request.id, accepted: false); return }
         show(request.surface)
         let parent = window(for: request.surface)
-        let alert = NSAlert()
-        alert.messageText = request.title
-        attachDetail(request.detail, to: alert)
-        alert.alertStyle = request.destructive ? .warning : .informational
-        let acceptFirst = request.defaultAction == .accept
-        let primary = alert.addButton(withTitle: acceptFirst ? request.acceptTitle : "Cancel")
-        let secondary = alert.addButton(withTitle: acceptFirst ? "Cancel" : request.acceptTitle)
-        let accept = acceptFirst ? primary : secondary
-        let cancel = acceptFirst ? secondary : primary
-        if request.destructive { accept.hasDestructiveAction = true }
-        primary.keyEquivalent = "\r"
-        secondary.keyEquivalent = acceptFirst ? "\u{1b}" : ""
+        let (alert, primary, cancel) = Self.makeConfirmationAlert(request)
         let responder = parent.firstResponder
         activeSheet = .confirmation
         confirmationKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak alert, weak cancel] event in
@@ -379,7 +373,7 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
             cancel?.performClick(nil)
             return nil
         }
-        let acceptResponse: NSApplication.ModalResponse = acceptFirst ? .alertFirstButtonReturn : .alertSecondButtonReturn
+        let acceptResponse: NSApplication.ModalResponse = request.defaultAction == .accept ? .alertFirstButtonReturn : .alertSecondButtonReturn
         alert.beginSheetModal(for: parent) { [weak self, weak parent, weak responder] result in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -400,7 +394,23 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
         alert.window.makeFirstResponder(primary)
     }
 
-    private func attachDetail(_ detail: String, to alert: NSAlert) {
+    static func makeConfirmationAlert(_ request: ConfirmationRequest) -> (NSAlert, NSButton, NSButton) {
+        let alert = NSAlert()
+        alert.messageText = request.title
+        attachDetail(request.detail, to: alert)
+        alert.alertStyle = request.destructive ? .warning : .informational
+        let acceptFirst = request.defaultAction == .accept
+        let primary = alert.addButton(withTitle: acceptFirst ? request.acceptTitle : "Cancel")
+        let secondary = alert.addButton(withTitle: acceptFirst ? "Cancel" : request.acceptTitle)
+        let cancel = acceptFirst ? secondary : primary
+        // The warning alert and explicit verb describe the consequence. The
+        // system's red-on-red destructive button is illegible in light appearance.
+        primary.keyEquivalent = "\r"
+        secondary.keyEquivalent = acceptFirst ? "\u{1b}" : ""
+        return (alert, primary, cancel)
+    }
+
+    private static func attachDetail(_ detail: String, to alert: NSAlert) {
         let font = NSFont.systemFont(ofSize: NSFont.systemFontSize)
         let size = (detail as NSString).boundingRect(with: NSSize(width: 370, height: CGFloat.greatestFiniteMagnitude),
                                                       options: .usesLineFragmentOrigin, attributes: [.font: font])
@@ -424,7 +434,7 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
         else { show(.settings); parent = window(for: .settings) }
         let alert = NSAlert()
         alert.messageText = notice.title
-        attachDetail(notice.detail, to: alert)
+        Self.attachDetail(notice.detail, to: alert)
         alert.addButton(withTitle: "OK")
         activeSheet = .notice
         alert.beginSheetModal(for: parent) { [weak self] _ in

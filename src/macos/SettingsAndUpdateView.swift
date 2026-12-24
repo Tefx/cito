@@ -11,7 +11,7 @@ struct SettingsAndUpdateView: View {
         VStack(spacing: 0) {
             HStack(spacing: 14) {
                 preference(.apps, title: "Apps", icon: "square.grid.2x2", shortcut: "1")
-                preference(.channels, title: "Channels", icon: "tray", shortcut: "2", modifiers: [.command, .shift])
+                preference(.channels, title: "Channels", icon: "tray")
                 preference(.hubs, title: "Hubs", icon: "network", shortcut: "3")
             }.padding(6).accessibilityElement(children: .contain).accessibilityLabel("Settings preferences")
             Divider()
@@ -32,25 +32,29 @@ struct SettingsAndUpdateView: View {
         .onAppear { handleTab(store.tab) }
     }
 
-    private func preference(_ tab: SettingsStore.Tab, title: String, icon: String, shortcut: KeyEquivalent,
-                            modifiers: EventModifiers = .command) -> some View {
+    private func preference(_ tab: SettingsStore.Tab, title: String, icon: String, shortcut: KeyEquivalent? = nil) -> some View {
         let selected = (store.tab == .updates ? lastTab : store.tab) == tab
-        return Button { store.open(tab: tab) } label: {
+        let button = Button { store.open(tab: tab) } label: {
             VStack(spacing: 3) {
                 Image(systemName: icon).font(.title3)
                 Text(title).font(.caption)
-            }.frame(minWidth: 66, minHeight: 38)
+            }.foregroundStyle(selected ? NativeSurfaceTokens.primary : NativeSurfaceTokens.secondary)
+                .frame(minWidth: 66, minHeight: 38)
                 .contentShape(Rectangle())
         }.buttonStyle(.borderless)
             .background { if selected { RoundedRectangle(cornerRadius: 6).fill(.quaternary) } }
             .overlay {
                 if selected {
-                    RoundedRectangle(cornerRadius: 6).strokeBorder(Color(nsColor: .secondaryLabelColor))
+                    RoundedRectangle(cornerRadius: 6).strokeBorder(NativeSurfaceTokens.secondary, lineWidth: 1.5)
                         .allowsHitTesting(false)
                 }
             }
             .accessibilityAddTraits(selected ? .isSelected : [])
-            .keyboardShortcut(shortcut, modifiers: modifiers)
+        // ⌘2 is owned by the application menu, which routes it by key window.
+        return Group {
+            if let shortcut { button.keyboardShortcut(shortcut, modifiers: .command) }
+            else { button.help("Channels (⌘2)") }
+        }
     }
 
     private var footer: some View {
@@ -68,11 +72,12 @@ struct SettingsAndUpdateView: View {
 
     private var loginToggle: some View {
         Toggle("Start Cito at Login", isOn: Binding(get: { store.payload?.launch_at_login ?? false }, set: { store.setLaunchAtLogin($0) }))
+            .toggleStyle(OutlinedToggleStyle(mark: .checkbox))
             .disabled(store.payload == nil || app.draftEditFenceActive).fixedSize()
     }
 
     private var version: some View {
-        Text(app.update.map { "v\($0.current_version)" } ?? "").foregroundStyle(.secondary).monospacedDigit().fixedSize()
+        Text(app.update.map { "v\($0.current_version)" } ?? "").foregroundStyle(NativeSurfaceTokens.secondary).monospacedDigit().fixedSize()
     }
 
     private var updatesButton: some View {

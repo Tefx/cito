@@ -35,6 +35,9 @@ enum CitoPalette {
     static let secondaryText = adaptive(
         NSColor(srgbRed: 0.28, green: 0.29, blue: 0.31, alpha: 1),
         NSColor(srgbRed: 0.78, green: 0.79, blue: 0.82, alpha: 1))
+    static let connectedMark = adaptive(
+        NSColor(srgbRed: 0.17, green: 0.40, blue: 0.25, alpha: 1),
+        NSColor(srgbRed: 0.38, green: 0.81, blue: 0.53, alpha: 1))
 }
 
 enum CitoMetrics {
@@ -183,7 +186,7 @@ enum NativeSurfaceTokens {
     static let material: Material = .regularMaterial
     static let opaqueSurface = Color(nsColor: .windowBackgroundColor)
     static let primary = Color.primary
-    static let secondary = Color.secondary
+    static let secondary = Color(nsColor: CitoPalette.secondaryText)
     static let darkVibrancyOnWhite = Color(red: 126.0 / 255, green: 126.0 / 255, blue: 126.0 / 255)
 
     static func background(reduceTransparency: Bool) -> AnyShapeStyle {
@@ -197,6 +200,77 @@ enum NativeSurfaceTokens {
     static func isUrgent(expiresAt: Date, now: Date) -> Bool {
         let remaining = expiresAt.timeIntervalSince(now)
         return remaining > 0 && remaining < 60
+    }
+}
+
+struct LegibleDisclosureStyle: DisclosureGroupStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Button { configuration.isExpanded.toggle() } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: configuration.isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(NativeSurfaceTokens.secondary)
+                        .frame(width: 12).accessibilityHidden(true)
+                    configuration.label.foregroundStyle(NativeSurfaceTokens.primary)
+                }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityValue(configuration.isExpanded ? "Expanded" : "Collapsed")
+            if configuration.isExpanded { configuration.content }
+        }
+    }
+}
+
+extension View {
+    func searchFieldOutline() -> some View {
+        overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(NativeSurfaceTokens.secondary).allowsHitTesting(false))
+    }
+}
+
+/// SwiftUI's inactive-window switches and checkboxes can lose their outlines.
+/// Keep the same state marks in key and non-key windows, and expose a native toggle to accessibility.
+struct OutlinedToggleStyle: ToggleStyle {
+    enum Mark { case checkbox, `switch` }
+    let mark: Mark
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        Button { configuration.isOn.toggle() } label: {
+            HStack(spacing: 6) {
+                if mark == .checkbox { checkbox(configuration.isOn) }
+                configuration.label
+                if mark == .switch { track(configuration.isOn) }
+            }
+            .foregroundStyle(NativeSurfaceTokens.primary)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .opacity(isEnabled ? 1 : 0.55)
+        .accessibilityRepresentation {
+            Toggle(isOn: configuration.$isOn) { configuration.label }.toggleStyle(.checkbox)
+        }
+    }
+
+    private func checkbox(_ isOn: Bool) -> some View {
+        RoundedRectangle(cornerRadius: 3).strokeBorder(NativeSurfaceTokens.secondary, lineWidth: 1.5)
+            .frame(width: 14, height: 14)
+            .overlay {
+                if isOn {
+                    Image(systemName: "checkmark").font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(NativeSurfaceTokens.primary)
+                }
+            }
+    }
+
+    private func track(_ isOn: Bool) -> some View {
+        let ink = NativeSurfaceTokens.secondary
+        return Capsule().fill(isOn ? ink : NativeSurfaceTokens.opaqueSurface)
+            .overlay { Capsule().strokeBorder(ink, lineWidth: 1.5) }
+            .overlay(alignment: isOn ? .trailing : .leading) {
+                Circle().fill(isOn ? NativeSurfaceTokens.opaqueSurface : ink).frame(width: 10, height: 10).padding(3)
+            }
+            .frame(width: 32, height: 16)
     }
 }
 

@@ -47,7 +47,25 @@ class Shot:
 
     @property
     def checks(self):
-        return {self.text: "normal_text", self.control: "ui_component"}
+        return {self.text: "normal_text", self.control: "ui_component", **REPAIR_CHECKS.get(self.key, {})}
+
+
+REPAIR_CHECKS = {
+    "a01": {"Dark popover backing on white": "ui_component"},
+    "a03": {"Command-K hint": "normal_text", "Auto track vs surround": "ui_component", "Auto thumb vs track": "ui_component"},
+    "b02": {"Coverage chevron": "ui_component"},
+    "b03": {"Coverage chevron": "ui_component"},
+    "c01": {"Untrusted note outline": "ui_component"},
+    "c02": {"Unselected timestamp": "normal_text", "Held reason": "normal_text"},
+    "c03": {"Unselected timestamp": "normal_text"},
+    "c04": {"Clear History action label": "normal_text"},
+    "d01": {"Selected tab text": "normal_text", "Unselected Channels text": "normal_text",
+            "Remote MCP guidance": "normal_text", "Installed version": "normal_text", "Login checkbox border": "ui_component"},
+    "d02": {"Selected tab text": "normal_text", "Shared Inbox guidance": "normal_text",
+            "Attachment guidance": "normal_text", "Installed version": "normal_text",
+            "Login checkbox border": "ui_component", "Login checkbox checkmark": "ui_component"},
+    "d03": {"Suggested Hub name": "normal_text"},
+}
 
 
 SHOTS = (
@@ -58,12 +76,12 @@ SHOTS = (
     Shot("a03", "Light menu on dark", "Popover", "Light", "Open the status popover over a pure black desktop.",
          "Session title on material", "Status control on material", backdrop=0),
     Shot("a04", "Degraded + approval + available", "Popover", "Dark",
-         "Show the Work sign-in warning, pending approval strip, and expanded Available section on the same popover.",
+         "Show the Work sign-in warning, choose a pending approval, and expand Available on the same popover.",
          "Degraded warning text", "Review control", urgent=True),
     Shot("a05", "Session More menu", "Popover", "Dark", "Open a session’s native More (⋯) menu and leave it tracking.",
          "Menu item text", "More control", overlay="menu"),
     Shot("b01", "Transient Quick Search", "Directory", "Dark",
-         "From another app press Control–Option–K. Search Utinni-Next; show both distinct routes and no composer.",
+         "From another app press Control–Option–K. Search Release Review; show both distinct routes and no composer.",
          "Duplicate route context", "Search field boundary"),
     Shot("b02", "Split Directory and Inspector", "Directory", "Light",
          "Open full Directory (not Quick Search), resize to 780×520 pt, and select a row with the grouped Inspector visible.",
@@ -79,7 +97,7 @@ SHOTS = (
          "List row text", "Search field boundary", reduce_transparency=True),
     Shot("c01", "Urgent approval + Markdown", "Inbox", "Dark",
          "Open a split Inbox and select the v111 message. Show its code block and list, plus the urgent approval and remote note.",
-         "Expiring soon text", "Approval action boundary", urgent=True),
+         "Expiring soon text", "Urgent card outline", urgent=True),
     Shot("c02", "Held + explicit Mark Read", "Inbox", "Light",
          "Keep the v111 message unread and show both the Held pill and the explicit Mark Read action in split Inbox.",
          "Held pill text", "Mark Read control"),
@@ -94,7 +112,7 @@ SHOTS = (
     Shot("d02", "Settings Channels", "Settings", "Light", "Show the Channels tab for the personal Hub.",
          "Personal destination text", "Channel control"),
     Shot("d03", "Settings Hubs + Hub form", "Settings", "Light",
-         "Show Hubs and open its native Add Hub or Edit Hub sheet without saving.",
+         "Show Hubs, open Add Hub, and enter https://studio.example.com with the optional Name empty. Do not save.",
          "Hub form label", "Hub form control", overlay="sheet"),
     Shot("d04", "Update + legacy scrollbars", "Settings", "Dark",
          "Set Show scroll bars to Always in the disposable desktop account; open the Update sheet over Settings.",
@@ -127,7 +145,7 @@ def companion(binary, scratch, shot):
                         with lock:
                             process.stdin.close()
                         return
-                    frame = response(request, time.time_ns() // 1_000_000)
+                    frame = response(request, time.time_ns() // 1_000_000, shot=shot.key)
                     if frame is not None:
                         push(frame)
             except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -143,7 +161,7 @@ def companion(binary, scratch, shot):
         thread = threading.Thread(target=serve, name="gallery-daemon")
         thread.start()
         try:
-            push(state(time.time_ns() // 1_000_000))
+            push(state(time.time_ns() // 1_000_000, shot=shot.key))
             yield process.pid, push, check
         finally:
             with lock:
@@ -300,7 +318,7 @@ def capture_offscreen(output):
         elif key == "d04":
             w, h = 460, 370
         now = FIXED_TIME_MS
-        snapshot_frame = state(now)
+        snapshot_frame = state(now, shot=key)
         if key not in {"a04", "c01"}:
             snapshot_frame["pending_approvals"] = []
         request = dict(hub="", mode="directory", harness="all", harness_mode="all", request_id="offscreen")
@@ -308,9 +326,9 @@ def capture_offscreen(output):
             request.update(op="open_settings", hub="personal")
         else:
             request.update(op="open_directory", mode="activity" if key.startswith("c") else "directory",
-                           query="Utinni-Next" if key == "b01" else "")
+                           query="Release Review" if key == "b01" else "")
         shot_input.append(dict(key=key, width=w, height=h, dark=shot.appearance == "Dark", opaque=shot.reduce_transparency,
-                               state=snapshot_frame, response=response(request, now)))
+                               state=snapshot_frame, response=response(request, now, shot=key)))
     with tempfile.TemporaryDirectory(prefix="cito-gallery-") as tmp:
         scratch = Path(tmp)
         binary = scratch / "offscreen-gallery"
@@ -325,9 +343,8 @@ def capture_offscreen(output):
                   "a05": "Base popover only; a tracking NSMenu is not in the view backing store.",
                   "b01": "Search results only; activation, shortcut and input unproven.",
                   "b05": "Opaque AppKit host; the system Reduce Transparency setting was not changed.",
-                  "c01": "The remote note is below the captured scroll position.",
                   "c04": "Native alert content only; attachment to the compact Inbox unproven.",
-                  "d03": "Hub editor content only; sheet attachment unproven.",
+                  "d03": "Hub editor content with a valid URL and synthetic name preview; sheet attachment unproven.",
                   "d04": "Update content only; sheet attachment and legacy scrollbar setting unproven."}
     evidence = {}
     from PIL import Image
@@ -375,7 +392,7 @@ def capture(args, output):
                 while True:
                     input(f"Press Return for a {args.delay:g}s countdown, then foreground the target and point inside its main window. ")
                     if shot.urgent:
-                        push(state(time.time_ns() // 1_000_000))
+                        push(state(time.time_ns() // 1_000_000, shot=shot.key))
                     time.sleep(args.delay)
                     check()
                     try:

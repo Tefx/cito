@@ -21,7 +21,7 @@ struct SettingsHubsView: View {
                     HStack { add; join }
                     VStack(alignment: .leading) { add; join }
                 }.disabled(app.draftEditFenceActive)
-                if store.hubs.isEmpty { Text("No Hub profiles are available.").foregroundStyle(.secondary) }
+                if store.hubs.isEmpty { Text("No Hub profiles are available.").foregroundStyle(NativeSurfaceTokens.secondary) }
                 ForEach(Array(store.hubs.enumerated()), id: \.element.name) { index, hub in
                     hubRow(hub, index: index)
                 }
@@ -45,17 +45,18 @@ struct SettingsHubsView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(hub.name).fontWeight(.semibold)
-                if hub.is_default { Text("Default").font(.caption).foregroundStyle(.secondary) }
+                if hub.is_default { Text("Default").font(.caption).foregroundStyle(NativeSurfaceTokens.secondary) }
                 Spacer()
                 Text(hub.readiness.label).font(.callout)
             }
             if !hub.resolvedEndpoint.isEmpty {
                 Text(hub.resolvedEndpoint).font(.caption.monospaced()).textSelection(.enabled)
             }
-            if let detail = hub.diagnostic { Text(detail).foregroundStyle(.secondary) }
+            if let detail = hub.diagnostic { Text(detail).foregroundStyle(NativeSurfaceTokens.secondary) }
             if let user = hub.user, !user.isEmpty { LabeledContent("Account", value: user) }
             HStack {
                 Toggle("Enabled", isOn: Binding(get: { hub.enabled }, set: { store.setHubEnabled(hub, enabled: $0) }))
+                    .toggleStyle(OutlinedToggleStyle(mark: .checkbox))
                     .disabled(hub.enabled && !store.canDisableOrRemove(hub))
                     .help(hub.enabled && !store.canDisableOrRemove(hub) ? "At least one Hub must stay enabled." : "Enable or disable this Hub")
                 Spacer(minLength: 4)
@@ -85,16 +86,16 @@ struct SettingsHubsView: View {
                 LabeledContent("Current Name", value: name.effective)
                 if name.env_override {
                     Text("The environment overrides the host name. Change it there to edit the effective name.")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(NativeSurfaceTokens.secondary)
                 } else {
                     TextField("Override", text: app.settingsText(.settingsHostName, original: name.configured ?? "", change: store.editHostName),
                               prompt: Text(name.os_default)).onSubmit(store.applyHostName)
                         .disabled(app.draftEditFenceActive)
                     Button("Apply Host Name", action: store.applyHostName)
                         .disabled(app.drafts[.settingsHostName]?.dirty != true || app.draftEditFenceActive)
-                    Text("Leave blank to use the system name.").foregroundStyle(.secondary)
+                    Text("Leave blank to use the system name.").foregroundStyle(NativeSurfaceTokens.secondary)
                 }
-            } else { Text("Host name information is unavailable.").foregroundStyle(.secondary) }
+            } else { Text("Host name information is unavailable.").foregroundStyle(NativeSurfaceTokens.secondary) }
         }
     }
 
@@ -102,6 +103,7 @@ struct SettingsHubsView: View {
         Section("Share This Mac as a Hub") {
             if let host = store.liveHost {
                 Toggle("Share This Mac", isOn: Binding(get: { host.enabled }, set: { store.setHostSharing($0, from: host) }))
+                    .toggleStyle(OutlinedToggleStyle(mark: .checkbox))
                     .disabled(app.draftEditFenceActive)
                 LabeledContent("Listener", value: host.running ? "Running on port \(host.port)" : "Stopped")
                 if host.running {
@@ -121,7 +123,7 @@ struct SettingsHubsView: View {
                 Button("Apply Port", action: store.applyHostPort)
                     .disabled(app.drafts[.settingsHostPort]?.dirty != true || app.draftEditFenceActive)
                 if let error = store.portError ?? host.action_error ?? host.error { Text(error).textSelection(.enabled) }
-            } else { Text("Hub sharing information is unavailable.").foregroundStyle(.secondary) }
+            } else { Text("Hub sharing information is unavailable.").foregroundStyle(NativeSurfaceTokens.secondary) }
         }
     }
 

@@ -31,6 +31,7 @@ struct SettingsChannelsView: View {
                 }
                 if let read = inbox.acknowledgeOnDelivery {
                     Toggle("Auto-Mark-Read", isOn: Binding(get: { read }, set: { store.updateInbox(inbox, ackOnDelivery: $0) }))
+                        .toggleStyle(OutlinedToggleStyle(mark: .checkbox))
                         .help("Mark incoming signals read when a destination delivers them.")
                         .disabled(app.draftEditFenceActive)
                 }
@@ -40,7 +41,7 @@ struct SettingsChannelsView: View {
                     }.disabled(app.draftEditFenceActive)
                 }
             } else {
-                Text("Connect to the Hub to manage its Shared Inbox.").foregroundStyle(.secondary)
+                Text("Connect to the Hub to manage its Shared Inbox.").foregroundStyle(NativeSurfaceTokens.secondary)
             }
         }
     }
@@ -54,7 +55,7 @@ struct SettingsChannelsView: View {
                 case .detached: LabeledContent("Inbox Delivery", value: "Detached")
                 case .unknown: LabeledContent("Inbox Delivery", value: "Unavailable")
                 }
-                if attachment.cleanup_pending == true { Text("Previous attachment cleanup is pending.").foregroundStyle(.secondary) }
+                if attachment.cleanup_pending == true { Text("Previous attachment cleanup is pending.").foregroundStyle(NativeSurfaceTokens.secondary) }
                 if attachment.can_attach || attachment.can_detach {
                     let attach = attachment.can_attach
                     Button(attach ? "Attach This Mac" : "Detach This Mac…", role: attach ? nil : .destructive) {
@@ -62,7 +63,7 @@ struct SettingsChannelsView: View {
                     }.disabled(app.draftEditFenceActive)
                 }
             } else {
-                Text("The Hub has not reported this Mac’s attachment.").foregroundStyle(.secondary)
+                Text("The Hub has not reported this Mac’s attachment.").foregroundStyle(NativeSurfaceTokens.secondary)
             }
         }
     }
@@ -92,7 +93,7 @@ struct SettingsChannelsView: View {
         Section(title) {
             let rows = store.channels(scope)
             if rows.isEmpty && store.channelInventory?.status == .current {
-                Text(scope == .personal ? "No personal destinations are available." : "No Hub services are available.").foregroundStyle(.secondary)
+                Text(scope == .personal ? "No personal destinations are available." : "No Hub services are available.").foregroundStyle(NativeSurfaceTokens.secondary)
             }
             ForEach(rows, id: \.id) { row in
                 SettingsChannelView(store: store, app: app, row: row, scope: scope)
@@ -127,7 +128,7 @@ private struct SettingsPairingDetails: View {
             } else {
                 VStack(alignment: .leading, spacing: 6) {
                     if let url = safeHTTPSURL(url) { Link(label ?? "Open pairing page", destination: url) }
-                    if manualDisclosure { DisclosureGroup("Pair Manually") { manual } }
+                    if manualDisclosure { DisclosureGroup("Pair Manually") { manual }.disclosureGroupStyle(LegibleDisclosureStyle()) }
                     else { manual }
                 }
             }
@@ -172,6 +173,7 @@ private struct SettingsChannelView: View {
             if personal || row.error_origin == "hub" { Text(row.detail) }
             if personal, row.configured, editable {
                 Toggle("Enabled", isOn: Binding(get: { row.enabled }, set: { act(.enable($0)) }))
+                    .toggleStyle(OutlinedToggleStyle(mark: .checkbox))
             }
             if editable {
                 ForEach(fields, id: \.key) { field in
@@ -209,6 +211,7 @@ private struct SettingsChannelView: View {
             }
             if let steps = row.setup_guide, !steps.isEmpty {
                 DisclosureGroup("Setup Guide") { ForEach(Array(steps.enumerated()), id: \.offset) { _, step in Text(step) } }
+                    .disclosureGroupStyle(LegibleDisclosureStyle())
             }
             if let url = safeHTTPSURL(row.setupGuideUrl) { Link("Open Setup Guide", destination: url) }
         }
@@ -222,9 +225,10 @@ private struct SettingsChannelView: View {
         case "secret": SecureField(field.label, text: binding, prompt: Text(field.configured ? field.configured_placeholder ?? "Leave blank to keep saved value" : field.placeholder))
         case "boolean":
             Toggle(field.label, isOn: Binding(get: { binding.wrappedValue.lowercased() == "true" }, set: { binding.wrappedValue = String($0) }))
+                .toggleStyle(OutlinedToggleStyle(mark: .checkbox))
         default: TextField(field.label, text: binding, prompt: Text(field.placeholder))
         }
-        if let help = field.help_text { Text(help).font(.caption).foregroundStyle(.secondary) }
+        if let help = field.help_text { Text(help).font(.caption).foregroundStyle(NativeSurfaceTokens.secondary) }
     }
 
     private func value(_ field: ChannelFieldItem) -> String {

@@ -51,6 +51,7 @@ final class MenuStore: ObservableObject {
     @Published private(set) var selectedHub: String?
     @Published private(set) var devices: [Device] = []
     @Published private(set) var alertStrips: [AlertStrip] = []
+    @Published private(set) var approvalChoice: ManagementApproval.ID?
     @Published private(set) var available: [Candidate] = []
     @Published private(set) var availableExpanded = true
     @Published private(set) var expandedDevices = Set<DeviceID>()
@@ -69,7 +70,10 @@ final class MenuStore: ObservableObject {
     var canToggleAllDevices: Bool { devices.contains { !$0.sessions.isEmpty } }
 
     func open() { app?.emit(.init(.openMenu, fields: currentHub.map { ["hub": $0.name] } ?? [:])) }
-    func close() { app?.emit(.init(.closeMenu)) }
+    func close() {
+        approvalChoice = nil
+        app?.emit(.init(.closeMenu))
+    }
     func refreshAvailable() { app?.emit(.init(.refreshAvailable, fields: currentHub.map { ["hub": $0.name] } ?? [:])) }
 
     func apply(_ snapshot: StateFrame.Snapshot) {
@@ -186,6 +190,16 @@ final class MenuStore: ObservableObject {
         let others = app.hubs.filter { $0.enabled && $0.name != current?.name && attention($0) != nil }.map(\.name)
         if !others.isEmpty, strips.count < 2 { strips.append(.otherHubs(others)) }
         alertStrips = strips
+    }
+
+    func chooseApproval(_ id: ManagementApproval.ID) {
+        guard app?.pendingApprovals.contains(where: { $0.id == id }) == true else { return }
+        approvalChoice = id
+    }
+
+    func selectedApproval(in approvals: [ManagementApproval]) -> ManagementApproval? {
+        if let approvalChoice { return approvals.first { $0.id == approvalChoice } }
+        return approvals.count == 1 ? approvals.first : nil
     }
 
     func review(_ approval: ManagementApproval) { app?.reviewApproval(approval) }

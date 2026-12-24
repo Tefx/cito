@@ -42,6 +42,10 @@ struct OffscreenGallery {
         switch key.first {
         case "a":
             if key == "a04" {
+                guard let other = app.pendingApprovals.first(where: { $0.settlement.approval_id == "approval-follow-up" }) else {
+                    throw RenderError.fixture(key)
+                }
+                app.menu.chooseApproval(other.id)
                 for device in app.menu.devices where !device.sessions.isEmpty && !app.menu.expandedDevices.contains(device.id) {
                     app.menu.toggleDevice(device.id)
                 }
@@ -60,11 +64,11 @@ struct OffscreenGallery {
             if key == "b02" || key == "b03", let peer = workspace.peers.first {
                 workspace.selectDirectory(.peer(.init(wrappedValue: peer.scoped_id)))
                 if key == "b03", let hub = peer.hub {
-                    workspace.openComposer(hub: hub, target: peer.scoped_id, display: peer.title)
+                    workspace.openComposer(hub: hub, target: peer.scoped_id, display: peer.directoryCopyAddress)
                     workspace.editComposer("The release review is ready. Please verify the rollback test before proceeding.")
                 }
             }
-            content = AnyView(QuickSearchView(store: workspace, copyAddress: { _ in }, close: {}))
+            content = AnyView(QuickSearchView(store: workspace, copyAddress: { _ in false }, close: {}))
         case "c":
             workspace.open(mode: .activity)
             try receiveReadback()
@@ -75,15 +79,13 @@ struct OffscreenGallery {
                 workspace.editComposer("I can verify the rollback before the release.")
             }
             if key == "c04" {
-                guard let review = workspace.bulkReview(.clearHistory) else { throw RenderError.fixture(key) }
+                guard let review = workspace.bulkReview(.clearHistory), review.skippedUnread == 2,
+                      workspace.activityRows.filter(\.unread).count == review.skippedUnread else { throw RenderError.fixture(key) }
                 workspace.confirmBulk(review)
                 guard let request = app.confirmation else { throw RenderError.fixture(key) }
-                let alert = NSAlert()
+                let (alert, primary, cancel) = AppShell.makeConfirmationAlert(request)
+                guard primary === cancel else { throw RenderError.fixture(key) }
                 alert.icon = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: "Warning")
-                alert.messageText = request.title
-                alert.informativeText = request.detail
-                alert.addButton(withTitle: request.acceptTitle)
-                alert.addButton(withTitle: "Cancel")
                 alert.layout()
                 try snapshot(alert.window.contentView!, key: key, output: output, appearance: appearance)
                 return
@@ -93,6 +95,14 @@ struct OffscreenGallery {
             let tab: SettingsStore.Tab = switch key { case "d02": .channels; case "d03": .hubs; default: .apps }
             app.settings.open(tab: tab, hub: "personal")
             try receiveReadback()
+            if key == "d03" {
+                let endpoint = "https://studio.example.com"
+                app.settings.editHub(.init(name: "", key: "url"), text: endpoint, original: "")
+                app.settings.previewHubName(for: endpoint)
+                guard let request = writes.last?.requestID else { throw RenderError.fixture(key) }
+                try receive(["op": "hub_invite", "source_op": "paste_hub_invite", "request_id": request,
+                             "config": ["url": endpoint, "resolved_name": "studio"]])
+            }
             content = switch key {
             case "d03": AnyView(SettingsHubEditor(store: app.settings, app: app, original: nil))
             case "d04": AnyView(UpdateSheetView(store: app.settings, app: app, close: {}))

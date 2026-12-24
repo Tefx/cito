@@ -344,7 +344,7 @@ final class AppStore: ObservableObject {
 
     func reviewApproval(_ approval: ManagementApproval) {
         guard approvals.pending(at: now()).contains(where: { $0.sameReview(as: approval) }) else { return }
-        workspace.reviewApproval(approval.id)
+        workspace.reviewApproval(approval)
         onReviewApproval()
     }
 

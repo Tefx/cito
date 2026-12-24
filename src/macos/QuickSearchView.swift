@@ -3,10 +3,10 @@ import SwiftUI
 @MainActor
 struct QuickSearchView: View {
     @ObservedObject var store: WorkspaceStore
-    let copyAddress: (RemotePeer) -> Void
+    let copyAddress: (RemotePeer) -> Bool
     let close: () -> Void
 
-    init(store: WorkspaceStore, copyAddress: @escaping (RemotePeer) -> Void, close: @escaping () -> Void) {
+    init(store: WorkspaceStore, copyAddress: @escaping (RemotePeer) -> Bool, close: @escaping () -> Void) {
         self.store = store
         self.copyAddress = copyAddress
         self.close = close
@@ -23,7 +23,7 @@ struct QuickSearchView: View {
 private struct QuickSearchContent: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var app: AppStore
-    let copyAddress: (RemotePeer) -> Void
+    let copyAddress: (RemotePeer) -> Bool
     let close: () -> Void
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @FocusState private var searches: Bool
@@ -34,7 +34,7 @@ private struct QuickSearchContent: View {
     private var hubs: [Hub] { app.hubs.filter(\.enabled) }
     private var active: Bool { store.isOpen && store.query.mode == .directory }
     private var candidates: [DirectoryCandidate] {
-        store.selectedDeviceFilter == .all ? store.directory?.local_candidates ?? [] : []
+        store.visibleCandidates
     }
     private var selection: Binding<WorkspaceStore.DirectorySelection?> {
         Binding(get: { store.directorySelection }, set: { id in store.selectDirectory(id) })
@@ -72,10 +72,8 @@ private struct QuickSearchContent: View {
                                     store.selectDirectory(peerID(peer)); inspecting = true
                                 }
                             }.disabled(!store.visiblePeers.contains(where: rename.owns))
-                            Button("Cancel Rename") {
-                                if app.drafts[.rename]?.generation == rename.generation { app.discard(.rename) }
-                                self.rename = nil
-                            }.disabled(app.draftEditFenceActive || rename.request.map(app.isPending) == true)
+                            Button("Cancel Rename", action: cancelRename)
+                                .disabled(app.draftEditFenceActive || rename.request.map(app.isPending) == true)
                         }.controlSize(.small).padding(6)
                     }
                     if !split && inspecting && hasSelection {
@@ -103,6 +101,11 @@ private struct QuickSearchContent: View {
                 }
             }
             .onExitCommand {
+                if store.handleDirectoryEscape(cancelRename: {
+                    guard rename != nil else { return false }
+                    cancelRename()
+                    return true
+                }) { return }
                 if !split && inspecting { back() } else { close() }
             }
         }
@@ -127,15 +130,12 @@ private struct QuickSearchContent: View {
 
     private var searchField: some View {
         HStack {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+            Image(systemName: "magnifyingglass").foregroundStyle(NativeSurfaceTokens.secondary).accessibilityHidden(true)
             TextField("Search Directory", text: Binding(get: { active ? store.query.text.wrappedValue : "" }, set: { text in
                 change { $0.text = .init(wrappedValue: text) }
             }), prompt: Text("Search Directory").foregroundColor(.primary))
             .textFieldStyle(.roundedBorder)
-            .overlay {
-                RoundedRectangle(cornerRadius: 5).strokeBorder(Color(nsColor: .secondaryLabelColor))
-                    .allowsHitTesting(false)
-            }
+            .searchFieldOutline()
             .focused($searches)
             .onSubmit(copyOrInspect)
             if store.queryPending && active { ProgressView().controlSize(.small).accessibilityLabel("Searching") }
@@ -148,7 +148,7 @@ private struct QuickSearchContent: View {
                 Text("All").tag(DirectoryScopeFilter.all)
                 Text("Mine").tag(DirectoryScopeFilter.mine)
             }
-            .pickerStyle(.segmented).labelsHidden().frame(width: 77)
+            .pickerStyle(.segmented).labelsHidden().frame(width: 82).padding(.trailing, 5)
             typeMenu
             if store.showsDeviceFilter { deviceMenu }
             QuickSearchHubMenu(hubs: hubs, selected: store.query.hub) { hub in change { $0.hub = hub } }
@@ -231,7 +231,7 @@ private struct QuickSearchContent: View {
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }.frame(maxHeight: 72)
-                }.padding(6)
+                }.disclosureGroupStyle(LegibleDisclosureStyle()).padding(6)
             }
             if store.visiblePeers.isEmpty && candidates.isEmpty {
                 placeholder(store.queryPending ? "Searching…" : "No matching sessions or people.")
@@ -240,14 +240,25 @@ private struct QuickSearchContent: View {
                     List(selection: selection) {
                         ForEach(store.visiblePeers, id: \.directoryRowKey) { peer in
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(verbatim: displayTitle(peer)).fontWeight(.medium).lineLimit(1)
+                                let title = displayTitle(peer)
+                                Text(verbatim: title).fontWeight(.medium).lineLimit(1).help(title)
                                 let subtitle = WorkspaceStore.subtitle(peer, allHubs: store.query.hub.isEmpty, hubCount: hubs.count)
                                 Text(verbatim: subtitle).font(.caption).lineLimit(2).help(subtitle)
                                 let snippet = peer.display_about ?? peer.about
                                 if !snippet.isEmpty {
                                     Text(verbatim: snippet).font(.caption).lineLimit(2).help(snippet)
                                 }
-                            }.padding(.vertical, 3).tag(peerID(peer)).id(peerID(peer))
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 3)
+                            .contentShape(Rectangle())
+                            .contextMenu {
+                                peerInspector(peer).rowActions(activate: {
+                                    guard active, !store.queryPending, store.visiblePeers.contains(peer) else { return false }
+                                    store.selectDirectory(peerID(peer))
+                                    return true
+                                }, inspect: { inspecting = true; searches = false })
+                            }
+                            .tag(peerID(peer)).id(peerID(peer))
                         }
                         if !candidates.isEmpty {
                             Section("Available on This Mac") {
@@ -269,12 +280,12 @@ private struct QuickSearchContent: View {
 
     @ViewBuilder private var inspector: some View {
         if let peer = selectedPeer {
-            QuickSearchInspector(store: store, app: app, peer: peer, title: displayTitle(peer), rename: $rename, message: compose)
+            peerInspector(peer)
         } else if let candidate = selectedCandidate {
             Form {
                 Section {
                     Text(verbatim: singleLineDisplayText(candidate.title)).font(.headline).textSelection(.enabled)
-                    Text(verbatim: candidateDetail(candidate)).foregroundStyle(.secondary).textSelection(.enabled)
+                    Text(verbatim: candidateDetail(candidate)).foregroundStyle(NativeSurfaceTokens.secondary).textSelection(.enabled)
                 }
                 Section("Listen Mode") {
                     if candidate.canListen && candidate.blockedRoute(app.hub(candidate.hub)?.readiness) == nil {
@@ -294,9 +305,20 @@ private struct QuickSearchContent: View {
         }
     }
 
+    private func peerInspector(_ peer: RemotePeer) -> QuickSearchInspector {
+        QuickSearchInspector(store: store, app: app, peer: peer, title: displayTitle(peer), rename: $rename,
+                             message: compose, copy: copyAddress)
+    }
+
+    private func cancelRename() {
+        guard let rename, !app.draftEditFenceActive, rename.request.map(app.isPending) != true else { return }
+        if app.drafts[.rename]?.generation == rename.generation { app.discard(.rename) }
+        self.rename = nil
+    }
+
     private func footer(split: Bool) -> some View {
         HStack(spacing: 6) {
-            Text(verbatim: summary).font(.caption).foregroundStyle(.secondary).lineLimit(1).help(summary)
+            Text(verbatim: summary).font(.caption).foregroundStyle(NativeSurfaceTokens.secondary).lineLimit(1).help(summary)
             Spacer(minLength: 0)
             if !split && !inspecting {
                 Button("Inspect…") { inspecting = true; searches = false }
@@ -324,9 +346,7 @@ private struct QuickSearchContent: View {
         return "\(shown) online" + (local > 0 ? " · \(local) local" : "")
     }
 
-    private var actionablePeer: RemotePeer? {
-        hasSelection ? selectedPeer : store.visiblePeers.first
-    }
+    private var actionablePeer: RemotePeer? { store.directoryActionPeer }
     private var canCompose: Bool {
         guard active, !store.queryPending, !app.draftEditFenceActive else { return false }
         if let candidate = selectedCandidate {
@@ -357,11 +377,11 @@ private struct QuickSearchContent: View {
         guard active, !store.queryPending else { return }
         if let peer = actionablePeer, !peer.directoryCopyAddress.isEmpty {
             store.selectDirectory(peerID(peer))
-            // The frozen shell callback copies and records before restoring the caller.
-            // If it fails the window stays open with the selectable address.
-            inspecting = true
-            searches = false
-            copyAddress(peer)
+            if !copyAddress(peer) {
+                inspecting = true
+                searches = false
+                actionError = "Could not copy automatically. Select and copy the address in the Inspector."
+            }
         } else if hasSelection {
             inspecting = true
             searches = false
@@ -403,7 +423,7 @@ private struct QuickSearchContent: View {
     }
 
     private func placeholder(_ text: String) -> some View {
-        Text(text).foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+        Text(text).foregroundStyle(NativeSurfaceTokens.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

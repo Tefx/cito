@@ -107,9 +107,11 @@ struct ComposerField: NSViewRepresentable {
     @Binding var text: String
     let isEditable: Bool
     let onSubmit: () -> Void
+    var onCancel: (() -> Void)? = nil
 
     final class TextView: NSTextView {
         var submit: (() -> Void)?
+        var cancel: (() -> Void)?
         var commitMarkedText: (() -> Void)?
         var editor: UUID?
         var modelText: String?
@@ -121,11 +123,15 @@ struct ComposerField: NSViewRepresentable {
                 if !hasMarkedText() { commitMarkedText?() }
                 return
             }
+            let modifiers = event.modifierFlags.intersection([.command, .control, .shift, .option])
+            if event.keyCode == 53, modifiers.isEmpty, let cancel {
+                if !event.isARepeat { cancel() }
+                return
+            }
             guard [36, 76].contains(event.keyCode), isEditable else {
                 super.keyDown(with: event)
                 return
             }
-            let modifiers = event.modifierFlags.intersection([.command, .control, .shift, .option])
             switch modifiers {
             case []:
                 if !event.isARepeat { submit?() }
@@ -173,6 +179,7 @@ struct ComposerField: NSViewRepresentable {
         guard let view = scroll.documentView as? TextView else { return }
         context.coordinator.text = $text
         view.submit = onSubmit
+        view.cancel = onCancel
         view.isEditable = isEditable
         // Text Services owns the marked range until the original key event
         // commits it. Unrelated published state does not write through here.

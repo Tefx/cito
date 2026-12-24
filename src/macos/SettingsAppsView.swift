@@ -11,7 +11,9 @@ struct SettingsAppsView: View {
     var body: some View {
         Form {
             Section("Quick Search Shortcut") {
-                LabeledContent("Global Shortcut", value: store.shortcut.binding?.title ?? "Off")
+                LabeledContent("Global Shortcut") {
+                    Text(store.shortcut.binding?.title ?? "Off").foregroundStyle(NativeSurfaceTokens.secondary)
+                }
                 HStack {
                     Button(recording ? "Cancel Recording" : "Record Shortcut…") {
                         recording.toggle()
@@ -25,7 +27,7 @@ struct SettingsAppsView: View {
                     ShortcutRecorderView(isRecording: true, onRecord: record, onCancel: { recording = false })
                         .frame(height: 1)
                 }
-                if let error = recordingError ?? store.shortcutError { Text(error).foregroundStyle(.secondary) }
+                if let error = recordingError ?? store.shortcutError { Text(error).foregroundStyle(NativeSurfaceTokens.secondary) }
             }
             if let guide = store.firstSignalStep { firstSignal(guide) }
             Section("Agent Apps") {
@@ -34,7 +36,7 @@ struct SettingsAppsView: View {
                 ForEach(store.apps, id: \.id) { row in appRow(row) }
             }
             Section("Remote MCP") {
-                if store.remoteMCP.isEmpty { Text("No connected Hub advertises a remote MCP URL.").foregroundStyle(.secondary) }
+                if store.remoteMCP.isEmpty { Text("No connected Hub advertises a remote MCP URL.").foregroundStyle(NativeSurfaceTokens.secondary) }
                 ForEach(store.remoteMCP, id: \.hub) { endpoint in
                     VStack(alignment: .leading, spacing: 5) {
                         Text(endpoint.hub).fontWeight(.medium)
@@ -56,14 +58,14 @@ struct SettingsAppsView: View {
                 Spacer(minLength: 4)
                 Text(status(row))
             }
-            if !row.detail.isEmpty { Text(row.detail).foregroundStyle(.secondary) }
+            if !row.detail.isEmpty { Text(row.detail).foregroundStyle(NativeSurfaceTokens.secondary) }
+            else if row.needs_reload == true { Text("Reload the app to finish connecting.") }
             if row.needs_reload == true {
-                Text("Reload the app to finish connecting.")
                 if let command = app.menu.harnesses.first(where: { $0.id == row.id })?.reload_command {
                     Text(command).font(.caption.monospaced()).textSelection(.enabled)
                 }
             }
-            if let surfaces = row.surfaces, !surfaces.isEmpty { Text(surfaces).foregroundStyle(.secondary) }
+            if let surfaces = row.surfaces, !surfaces.isEmpty { Text(surfaces).foregroundStyle(NativeSurfaceTokens.secondary) }
             HStack {
                 Button(row.isConfigured ? "Check & Repair" : "Connect") {
                     if !row.isConfigured { store.startFirstSignalGuide(app: row.id) }
