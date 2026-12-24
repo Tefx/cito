@@ -300,11 +300,7 @@ fn debug_ui_build_reuses_fresh_output_and_release_always_rebuilds() {
     let main = src.join("main.swift");
     let peer = src.join("Peer.swift");
     let ui = bin.join("cito-ui-darwin-arm64");
-    fs::write(
-        &main,
-        "#if CITO_HEADLESS_ORACLE\nprint(message, \"with oracle\")\n#else\nprint(message, \"without oracle\")\n#endif\n",
-    )
-    .unwrap();
+    fs::write(&main, "print(message)\n").unwrap();
     fs::write(&peer, "let message = \"rebuilt\"\n").unwrap();
     let private = out_dir.join("cito-ui");
     let stamp = |path: &Path, secs| {
@@ -349,14 +345,10 @@ fn debug_ui_build_reuses_fresh_output_and_release_always_rebuilds() {
             )));
         }
         if rebuild {
-            let (rebuilt, expected) = if profile == "release" {
-                (&ui, "rebuilt without oracle\n")
-            } else {
-                (&private, "rebuilt with oracle\n")
-            };
+            let rebuilt = if profile == "release" { &ui } else { &private };
             assert_eq!(
                 f.command(rebuilt.to_str().unwrap(), &[], ""),
-                (true, expected.into(), String::new())
+                (true, "rebuilt\n".into(), String::new())
             );
         } else {
             assert_eq!(fs::read(&private).unwrap(), b"fresh private output");
@@ -610,6 +602,18 @@ fn relocatable_signed_app_and_installed_shims_work_without_node() {
     f.env
         .insert("PATH".into(), "/usr/bin:/bin:/usr/sbin:/sbin".into());
     f.env.remove("CITO_UI_HEADLESS");
+    // Assemble the bundle from this checkout's build, not the previously
+    // staged repository companion. Keep the staging directory in the fixture.
+    let package = f.dir.join("package/bin");
+    fs::create_dir_all(&package).unwrap();
+    let native = package.join("cito-native");
+    fs::copy(NATIVE, &native).unwrap();
+    fs::copy(super::ui::built_ui(), package.join("cito-ui-darwin-arm64")).unwrap();
+    fs::copy(
+        root().join("bin/AppIcon.icns"),
+        package.join("AppIcon.icns"),
+    )
+    .unwrap();
     let caller = f.provider("delivered_unconfirmed");
     let (ok, out, err) = f.command(
         NATIVE,
@@ -618,9 +622,17 @@ fn relocatable_signed_app_and_installed_shims_work_without_node() {
     );
     assert!(ok, "{out} {err}");
     f.env.insert("CITO_DISABLE_UI".into(), "0".into());
-    let old_daemon = f.daemon(&[]);
+    let old_daemon = f.spawn(native.to_str().unwrap(), &["daemon"], &[]);
+    wait(|| {
+        assert!(!f.exited(old_daemon), "{}", f.output(old_daemon, true));
+        try_http(f.port, "/health", None).is_ok_and(|(status, health)| {
+            status == 200
+                && health["pid"] == f.pid(old_daemon)
+                && health["stateDir"] == json!(f.state)
+        })
+    });
     let (ok, out, err) = f.command(
-        NATIVE,
+        native.to_str().unwrap(),
         &[
             "setup",
             "--build-app",
@@ -793,6 +805,7 @@ fn relocatable_signed_app_and_installed_shims_work_without_node() {
         "HeadlessOracle",
         "CITO_UI_HEADLESS",
         "CITO_UI_RECEIPT_TIMEOUT",
+        "CITO_UI_TEST_COMMANDS_FD",
     ] {
         assert!(
             !bytes
@@ -802,16 +815,12 @@ fn relocatable_signed_app_and_installed_shims_work_without_node() {
         );
     }
     let helper = f.spawn(binary.to_str().unwrap(), &["--daemon-stdio"], &[]);
-    // A clean companion confirms staged restart requests on its production pipe.
-    // Distinct decisions bracket the unsupported oracle command on the main run loop.
+    // Use the daemon snapshot with the update fields of a standalone offer.
     let mut state = snapshot;
     assert_eq!(state["op"], "state");
+    state["update"]["install_ownership"] = json!("standalone_managed");
     state["update"]["progress"] = json!("staged");
     for request in ["before", "after"] {
-        if request == "after" {
-            f.send(helper, json!({"op":"test_inspect_menu"}));
-            state["hubs"] = json!([]);
-        }
         state["update"]["restart_request"] = json!(request);
         f.send(helper, state.clone());
         wait(|| {
@@ -825,12 +834,15 @@ fn relocatable_signed_app_and_installed_shims_work_without_node() {
     }
     assert!(!f.exited(helper), "{}", f.output(helper, true));
     f.eof(helper);
-    wait(|| f.exited(helper));
-    f.stop(helper);
-    for output in [f.output(helper, false), f.output(helper, true)] {
-        assert!(!output.contains("invalid frame envelope"), "{output}");
-        assert!(!output.contains("cito-ui: menu "), "{output}");
-    }
+    assert!(f
+        .wait_for_exit(helper, std::time::Duration::from_secs(5))
+        .success());
+    assert_eq!(f.frames_for(helper, "quit").count(), 0);
+    let diagnostics = f.output(helper, true);
+    assert!(
+        !diagnostics.contains("Invalid daemon frame"),
+        "{diagnostics}"
+    );
     for (source, manifest) in bundled_manifests(&root().join("plugins")) {
         for plugins in [
             app.join("Contents/Resources/plugins"),

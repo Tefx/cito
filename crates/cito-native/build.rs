@@ -23,12 +23,6 @@ fn main() {
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .filter(|path| path.is_file() && path.extension().is_some_and(|ext| ext == "swift"))
-        .filter(|path| {
-            !release
-                || path
-                    .file_name()
-                    .is_none_or(|name| name != "HeadlessOracle.swift")
-        })
         .collect();
     sources.sort();
     println!("cargo:rerun-if-changed={}", source_dir.display());
@@ -62,9 +56,6 @@ fn main() {
         "-target",
         "arm64-apple-macos13.0",
     ];
-    if !release {
-        args.push("-DCITO_HEADLESS_ORACLE");
-    }
     args.extend(sources.iter().map(|source| source.to_str().unwrap()));
     args.extend(["-o", temporary.to_str().unwrap()]);
     run("/usr/bin/swiftc", &args);
