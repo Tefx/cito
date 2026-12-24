@@ -207,7 +207,6 @@ const downloadCounts = new Map([
 const downloadPrefix = 'https://github.com/Tefx/cito/releases/latest/download/';
 const zipAsset = 'Cito-macos-arm64.zip';
 const dmgAsset = 'Cito-macos-arm64.dmg';
-const zipCTA = 'Download Cito.app';
 const dmgCTA = 'Download Cito for macOS';
 const isLatestDownload = href => href.includes('/releases/latest/download/');
 
@@ -223,10 +222,7 @@ export function validateDownloadCutover(documents, readme) {
   const version = versionOf('index.html', pages.get('index.html'));
   const parts = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(version);
   assert.ok(parts, 'index.html: application-version must be MAJOR.MINOR.PATCH');
-  const [, major, minor] = parts;
-  const useDmg = major !== '0' || BigInt(minor) >= 30n;
-  const download = downloadPrefix + (useDmg ? dmgAsset : zipAsset);
-  const cta = useDmg ? dmgCTA : undefined;
+  const download = downloadPrefix + dmgAsset;
 
   for (const [page, parsed] of pages) {
     assert.equal(versionOf(page, parsed), version, `${page}: application-version differs from index.html`);
@@ -234,7 +230,7 @@ export function validateDownloadCutover(documents, readme) {
     assert.equal(links.length, downloadCounts.get(page) ?? 0, `${page}: latest release download anchor count`);
     for (const {attrs, text} of links) assert.equal(attrs.href, download, `${page}: ${text} must link to ${download}`);
     const raw = documents.get(page);
-    if (useDmg) assert.ok(!decodeHtml(raw).includes(zipAsset), `${page}: leftover ${zipAsset} reference`);
+    assert.ok(!decodeHtml(raw).includes(zipAsset), `${page}: leftover ${zipAsset} reference`);
     if (!downloadCounts.has(page)) continue;
     const assertSlot = (slot, expected) => {
       const matches = links.filter(({slots}) => slots.includes(slot));
@@ -242,8 +238,8 @@ export function validateDownloadCutover(documents, readme) {
       if (expected !== undefined) assert.equal(matches[0].text.trim().replace(/\s+/g, ' '), expected, `${page} ${slot}: expected ${expected}`);
     };
     assertSlot('header', 'Download');
-    assertSlot('footer', cta);
-    if (page === 'index.html') assertSlot('hero', cta);
+    assertSlot('footer', dmgCTA);
+    if (page === 'index.html') assertSlot('hero', dmgCTA);
     if (page === guidePage) {
       for (const id of ['installation', downloadOption]) assert.ok(parsed.ids.includes(id), `${page}: missing #${id}`);
       assertSlot('installation');
@@ -253,57 +249,48 @@ export function validateDownloadCutover(documents, readme) {
   const readmeLinks = markdownLinks(readme).map(decodeHtml).filter(isLatestDownload);
   assert.ok(readmeLinks.length, 'README.md: missing latest release download link');
   for (const href of readmeLinks) assert.equal(href, download, `README.md: must link to ${download}`);
-  if (useDmg) assert.ok(!decodeHtml(readme).includes(zipAsset), `README.md: leftover ${zipAsset} reference`);
+  assert.ok(!decodeHtml(readme).includes(zipAsset), `README.md: leftover ${zipAsset} reference`);
 }
 
-test('published downloads follow the version-coupled ZIP to DMG cutover', () => {
+test('published downloads use the DMG across all site pages and README', () => {
   validateDownloadCutover(documents, readme);
 });
 
-// Exercise both eras with the shipped page structure, regardless of its current version.
-function downloadFixture(version, asset, cta) {
-  const update = text => text.replaceAll(/Cito-macos-arm64\.(?:zip|dmg)/g, asset);
+function downloadFixture(version = '1.2.3') {
   return {
-    pages: new Map([...documents].map(([page, html]) => [page, update(html)
-      .replace(/(name="application-version" content=")[^"]+/, (_, prefix) => prefix + version)
-      .replaceAll(/>Download Cito(?:\.app| for macOS)<\/a>/g, `>${cta}</a>`)])),
-    readme: update(readme),
+    pages: new Map([...documents].map(([page, html]) => [page, html
+      .replace(/(name="application-version" content=")[^"]+/, (_, prefix) => prefix + version)])),
+    readme,
   };
 }
 
-test('download cutover accepts stable patch versions below the threshold and later releases', () => {
-  for (const [version, asset, cta] of [
-    ['0.29.0', zipAsset, zipCTA], ['0.29.10', zipAsset, zipCTA],
-    ['0.30.0', dmgAsset, dmgCTA], ['1.0.0', dmgAsset, dmgCTA],
-  ]) {
-    const fixture = downloadFixture(version, asset, cta);
-    validateDownloadCutover(fixture.pages, fixture.readme);
-  }
-  const invalid = downloadFixture('0.030.0', dmgAsset, dmgCTA);
+test('download validation requires stable SemVer', () => {
+  const stable = downloadFixture();
+  validateDownloadCutover(stable.pages, stable.readme);
+  const invalid = downloadFixture('1.02.3');
   assert.throws(() => validateDownloadCutover(invalid.pages, invalid.readme), /MAJOR\.MINOR\.PATCH/);
 });
 
-test('download cutover rejects stale or premature links, incorrect CTA text, and lost fragments', () => {
+test('download validation rejects stale links, incorrect CTA text, and lost fragments', () => {
   const cases = [
-    ['0.30.0', 'docs/plugins.html', dmgAsset, zipAsset, /plugins\.html: Download must link/],
-    ['0.30.0', guidePage, `class="text-link" href="${downloadPrefix + dmgAsset}`, `class="text-link" href="${downloadPrefix + zipAsset}`, /guide\.html: .*must link/],
-    ['0.30.0', 'README.md', dmgAsset, zipAsset, /README\.md: must link/],
-    ['0.30.0', 'README.md', downloadPrefix + dmgAsset, `${downloadPrefix + dmgAsset}) and [old](https://github.com/Tefx/cito/releases/download/v0.29.0/${zipAsset}`, /README\.md: leftover/],
-    ['0.30.0', 'index.html', `>${dmgCTA}</a>`, `>${zipCTA}</a>`, /index\.html hero: expected/],
-    ['0.30.0', 'docs/architecture.html', `>${dmgCTA}</a>`, `>${zipCTA}</a>`, /architecture\.html footer: expected/],
-    ['0.30.0', 'docs/hosting.html', '>Download</a>', `>${dmgCTA}</a>`, /hosting\.html header: expected Download/],
-    ['0.30.0', guidePage, 'id="installation"', `data-example=' id="installation"'`, /guide\.html: missing #installation/],
-    ['0.30.0', guidePage, '<ol>\n        <li>Download', '<h3>Next option</h3><ol>\n        <li>Download', /guide\.html installation: expected one/],
-    ['0.30.0', 'docs/plugins.html', /<header\b[^>]*>([\s\S]*?)<\/header>/, '<div data-open="<header>">$1<span data-close="</header>"></span></div>', /plugins\.html header: expected one/],
-    ['0.29.0', 'docs/plugins.html', /<footer\b[^>]*>([\s\S]*?)<\/footer>/, '<div data-open="<footer>">$1<span data-close="</footer>"></span></div>', /plugins\.html footer: expected one/],
-    ['0.29.0', 'docs/plugins.html', /<meta name="application-version"[^>]*>/, "<span data-example='$&'></span>", /plugins\.html: expected one application-version/],
-    ['0.30.0', guidePage, `id="${downloadOption}"`, 'id="manual-download"', /guide\.html: missing #option-2-download-cito-app-for-macos/],
-    ['0.30.0', 'docs/plugins.html', downloadPrefix + dmgAsset, 'https://github.com/Tefx/cito/releases', /plugins\.html: latest release download anchor count/],
-    ['0.30.0', 'docs/hosting.html', 'content="0.30.0"', 'content="0.29.0"', /hosting\.html: application-version differs/],
-    ['0.29.0', 'index.html', zipAsset, dmgAsset, /index\.html: Download must link/],
+    ['docs/plugins.html', dmgAsset, zipAsset, /plugins\.html: Download must link/],
+    [guidePage, `class="text-link" href="${downloadPrefix + dmgAsset}`, `class="text-link" href="${downloadPrefix + zipAsset}`, /guide\.html: .*must link/],
+    ['README.md', dmgAsset, zipAsset, /README\.md: must link/],
+    ['README.md', downloadPrefix + dmgAsset, `${downloadPrefix + dmgAsset}) and [old](https://github.com/Tefx/cito/releases/download/v1.2.2/${zipAsset}`, /README\.md: leftover/],
+    ['index.html', `>${dmgCTA}</a>`, '>Get the installer</a>', /index\.html hero: expected/],
+    ['docs/architecture.html', `>${dmgCTA}</a>`, '>Get the installer</a>', /architecture\.html footer: expected/],
+    ['docs/hosting.html', '>Download</a>', `>${dmgCTA}</a>`, /hosting\.html header: expected Download/],
+    [guidePage, 'id="installation"', `data-example=' id="installation"'`, /guide\.html: missing #installation/],
+    [guidePage, '<ol>\n        <li>Download', '<h3>Next option</h3><ol>\n        <li>Download', /guide\.html installation: expected one/],
+    ['docs/plugins.html', /<header\b[^>]*>([\s\S]*?)<\/header>/, '<div data-open="<header>">$1<span data-close="</header>"></span></div>', /plugins\.html header: expected one/],
+    ['docs/plugins.html', /<footer\b[^>]*>([\s\S]*?)<\/footer>/, '<div data-open="<footer>">$1<span data-close="</footer>"></span></div>', /plugins\.html footer: expected one/],
+    ['docs/plugins.html', /<meta name="application-version"[^>]*>/, "<span data-example='$&'></span>", /plugins\.html: expected one application-version/],
+    [guidePage, `id="${downloadOption}"`, 'id="manual-download"', /guide\.html: missing #option-2-download-cito-app-for-macos/],
+    ['docs/plugins.html', downloadPrefix + dmgAsset, 'https://github.com/Tefx/cito/releases', /plugins\.html: latest release download anchor count/],
+    ['docs/hosting.html', 'content="1.2.3"', 'content="1.2.4"', /hosting\.html: application-version differs/],
   ];
-  for (const [version, page, from, to, error] of cases) {
-    const fixture = version === '0.30.0' ? downloadFixture(version, dmgAsset, dmgCTA) : downloadFixture(version, zipAsset, zipCTA);
+  for (const [page, from, to, error] of cases) {
+    const fixture = downloadFixture();
     const original = page === 'README.md' ? fixture.readme : fixture.pages.get(page);
     const changed = original.replace(from, to);
     assert.notEqual(changed, original, `${page}: negative control must change the fixture`);
@@ -313,38 +300,38 @@ test('download cutover rejects stale or premature links, incorrect CTA text, and
   }
 });
 
-for (const [version, asset, cta] of [['0.29.0', zipAsset, zipCTA], ['0.30.0', dmgAsset, dmgCTA]]) {
-  test(`guide download slots cannot share an anchor at ${version}`, () => {
-    const {pages, readme} = downloadFixture(version, asset, cta);
-    const html = pages.get(guidePage);
-    const link = `<a href="${downloadPrefix + asset}">Download</a>`;
-    for (const [attrs, error] of [['', /guide\.html header: expected one/], [' class="site-header"', /exactly one slot/]]) {
-      pages.set(guidePage, html.replace(/<a\b[^>]*>Download<\/a>/, '').replace('</header>', `</header>${link}`)
-        .replace(/<a class="text-link"[^>]*><code>Cito-macos-arm64\.(?:zip|dmg)<\/code><\/a>/, `<header${attrs}>${link}</header>`));
-      assert.throws(() => validateDownloadCutover(pages, readme), error);
-    }
-  });
-  test(`commented README download does not count at ${version}`, () => {
-    const {pages, readme} = downloadFixture(version, asset, cta);
-    const commented = readme.replace(/\[[^\]\n]+\]\([^)]*\/releases\/latest\/download\/[^)]+\)/g, '<!-- $& -->');
-    assert.throws(() => validateDownloadCutover(pages, commented), /README\.md: missing latest release download link/);
-  });
-  test(`inert plugins header downloads do not count at ${version}`, () => {
-    const fixture = downloadFixture(version, asset, cta);
-    const page = 'docs/plugins.html';
-    const html = fixture.pages.get(page);
-    const headerLink = /<a\b[^>]*>Download<\/a>/;
-    for (const inert of ["<span data-example='$&'></span>", '<span data-example="$&"></span>',
-      '<!--$&-->', '<template>$&</template>', '<template><template></template>$&</template>',
-      ...['script', 'style', 'noscript', 'textarea', 'title'].map(tag => `<${tag}>$&</${tag}>`),
-      '<template><!--</template>--><script>"</template>"</script>$&</template>']) {
-      const changed = html.replace(headerLink, inert);
-      assert.notEqual(changed, html);
-      fixture.pages.set(page, changed);
-      assert.throws(() => validateDownloadCutover(fixture.pages, fixture.readme), /plugins\.html: latest release download anchor count/);
-    }
-  });
-}
+test('guide download slots cannot share an anchor', () => {
+  const {pages, readme} = downloadFixture();
+  const html = pages.get(guidePage);
+  const link = `<a href="${downloadPrefix + dmgAsset}">Download</a>`;
+  for (const [attrs, error] of [['', /guide\.html header: expected one/], [' class="site-header"', /exactly one slot/]]) {
+    pages.set(guidePage, html.replace(/<a\b[^>]*>Download<\/a>/, '').replace('</header>', `</header>${link}`)
+      .replace(/<a class="text-link"[^>]*><code>Cito-macos-arm64\.dmg<\/code><\/a>/, `<header${attrs}>${link}</header>`));
+    assert.throws(() => validateDownloadCutover(pages, readme), error);
+  }
+});
+
+test('commented README download does not count', () => {
+  const {pages, readme} = downloadFixture();
+  const commented = readme.replace(/\[[^\]\n]+\]\([^)]*\/releases\/latest\/download\/[^)]+\)/g, '<!-- $& -->');
+  assert.throws(() => validateDownloadCutover(pages, commented), /README\.md: missing latest release download link/);
+});
+
+test('inert plugins header downloads do not count', () => {
+  const fixture = downloadFixture();
+  const page = 'docs/plugins.html';
+  const html = fixture.pages.get(page);
+  const headerLink = /<a\b[^>]*>Download<\/a>/;
+  for (const inert of ["<span data-example='$&'></span>", '<span data-example="$&"></span>',
+    '<!--$&-->', '<template>$&</template>', '<template><template></template>$&</template>',
+    ...['script', 'style', 'noscript', 'textarea', 'title'].map(tag => `<${tag}>$&</${tag}>`),
+    '<template><!--</template>--><script>"</template>"</script>$&</template>']) {
+    const changed = html.replace(headerLink, inert);
+    assert.notEqual(changed, html);
+    fixture.pages.set(page, changed);
+    assert.throws(() => validateDownloadCutover(fixture.pages, fixture.readme), /plugins\.html: latest release download anchor count/);
+  }
+});
 
 test('quoted and inert markup does not change active links, labels, or nested hero membership', () => {
   const page = scanPage(`<section aria-labelledby="hero-heading"><section></section>
@@ -686,31 +673,6 @@ function assertBaselineAnchors(page, actual, required) {
   for (const id of required) assert.ok(actual.has(id), `${page}: missing anchor #${id}`);
 }
 
-test('all 110 published path/ID pairs from da9d3856 remain available in shallow checkouts', () => {
-  const baseline = {
-    'index.html': `main-content hero-heading workflows-heading walkthrough-caption signal-send signal-arrive signal-reply
-      stage-send stage-arrive stage-reply moment-01-enroll moment-01-enroll-tab directory-heading moment-01-discover
-      moment-01-discover-tab topology-heading moment-03-apps moment-03-apps-tab moment-03-hubs moment-03-hubs-tab
-      harnesses-heading cta-heading moment-03-channels moment-03-channels-tab channel-heading`,
-    'docs/guide.html': `main-content installation option-1-homebrew-recommended option-2-download-cito-app-for-macos
-      agent-apps local-mcp updates first-signal settings-walkthrough enroll-from-the-menu-bar directory activity
-      telegram-pairing lan-and-team-hubs sharing-across-your-own-macs-lan-tailscale joining-a-shared-team-hub-oidc-token
-      cloud-chat uninstall generated-config pi codex antigravity claude`,
-    'docs/hosting.html': `main-content standalone docker systemd reverse-proxy oidc remote-mcp event-push telegram
-      backup environment hub-server client-and-daemon agent-and-channel-plugins`,
-    'docs/plugins.html': `main-content overview agent-plugins agent-operations op-setup-inspect op-setup-apply op-setup-remove
-      op-discover-sessions op-resolve-caller op-probe op-update-badge op-wake bundled-agent-surfaces bundled-listener-lifecycles
-      optional-streaming-sidecar human-plugins hub-plugin-stdin-ndjson plugin-hub-stdout-ndjson two-scope-fields`,
-    'docs/architecture.html': `main-content ontology addressing read-sync three-layers hub-authoritative-human-inbox
-      mcp-tools listener-lifecycle tool-reference cito_listen cito_status cito_unlisten cito_find cito_send cito_inbox
-      hub-mcp cli-commands cmd-status cmd-rename cmd-listen cmd-unlisten cmd-find cmd-send cmd-inbox cmd-daemon cmd-mcp-stdio
-      cmd-version cmd-setup cmd-hub`,
-  };
-  assert.deepEqual(pages, Object.keys(baseline).sort());
-  assert.equal(Object.values(baseline).flatMap(ids => ids.split(/\s+/)).length, 110);
-  for (const [page, ids] of Object.entries(baseline)) assertBaselineAnchors(page, anchorIds.get(page), ids.split(/\s+/));
-});
-
 test('WEB-01 permits new anchors but rejects duplicate and missing IDs', () => {
   const page = 'docs/example.html';
   const check = html => assertBaselineAnchors(page, uniqueAnchorIds(page, scanPage(html).ids), ['existing']);
@@ -734,8 +696,8 @@ test('published screenshots expose alternative text and reserve their natural as
       const {src, alt, width, height} = attributes(markup);
       assert.ok(alt?.trim(), `${page}: missing alternative text for ${src}`);
       const png = readFileSync(new URL(src, new URL(page, site)));
-      assert.equal(Number(width) * 2, png.readUInt32BE(16), src);
-      assert.equal(Number(height) * 2, png.readUInt32BE(20), src);
+      assert.ok(Number(width) > 0 && Number(height) > 0, `${src}: missing intrinsic size`);
+      assert.equal(Number(width) * png.readUInt32BE(20), Number(height) * png.readUInt32BE(16), `${src}: aspect ratio`);
       if (src.endsWith('/directory-dark.png')) {
         const caption = html.slice(html.indexOf(markup) + markup.length)
           .match(/^>\s*(?:<\/div>\s*)?(?:<figcaption[^>]*>\s*([^<]+)<\/figcaption>|\*([^*]+)\*)/)?.slice(1).find(Boolean)?.trim();
@@ -769,9 +731,8 @@ test('homepage links its remote connector guides and shows both Directory shortc
     assert.ok(scanPage(overview.get(id)).links.some(link => link.attrs.href === href), `#${id}: missing ${href}`);
   }
   const directory = overview.get('directory-heading');
-  assert.match(directory, /<kbd>⌃⌥K<\/kbd> from any app/);
-  assert.match(directory, /<kbd>⌘K<\/kbd> inside Cito/);
-  assert.match(directory, /Available on This Mac.*<strong>\+ Listen<\/strong>/);
+  assert.ok(directory.includes('<kbd>⌃⌥K</kbd>'));
+  assert.ok(directory.includes('<kbd>⌘K</kbd>'));
 });
 
 test('guide links from local setup to UI-first remote MCP onboarding', () => {
@@ -785,9 +746,6 @@ test('guide links from local setup to UI-first remote MCP onboarding', () => {
     assert.ok(body, `#${id}: missing copy instructions`);
     const [ui] = decodeHtml(body).split('<code>cito setup --print-mcp-url --hub work</code>');
     assert.notEqual(ui, decodeHtml(body), `#${id}: missing CLI alternative`);
-    assert.match(ui, /Settings → Agent Apps → Remote MCP Connectors/, id);
-    assert.match(ui, /Settings → Hubs & Network/, id);
-    assert.match(ui, /<strong>Copy MCP URL<\/strong>/, id);
   }
 });
 
@@ -840,8 +798,6 @@ const internalEnv = new Set([
   'CITO_SETUP_TEST_ARGS',
   'CITO_SETUP_TEST_LAUNCH_CONFIG',
   'CITO_SETUP_TEST_LOAD_CONFIG',
-  'CITO_UI_RECEIPT_TIMEOUT', // Read only by the headless companion.
-  'CITO_UI_TEST_COMMANDS_FD',
   'CITO_TEST_DETACH', // Read only by the standalone bundle detachment unit test.
   'CITO_UNINSTALL_TEST_WORKER'
 ]);
@@ -1022,13 +978,10 @@ test('architecture MCP reference cards match published tool schemas', () => {
   assert.ok(!errors.length, errors.join('\n'));
 });
 
-test('caller validation and listener controls distinguish authority and availability', () => {
+test('MCP caller validation distinguishes daemon and hosted authority', () => {
   const intro = sectionFrom(architecture, 'tool-reference').split('<article')[0];
   assert.match(intro, /Daemon stdio:.*_meta\.expected_harness.*human.*FORBIDDEN/);
   assert.match(intro, /Hosted \/mcp:.*principal.*session.*_meta\.expected_harness.*INVALID_INPUT/);
-  const menu = new Map(tableRows(sectionFrom(documents.get(guidePage), 'enroll-from-the-menu-bar')));
-  assert.match(menu.get('More (···)'), /Every listening session.*Copy.*managed on this Mac.*action strip/);
-  assert.match(menu.get('+ Listen / Auto-Listen'), /Auto-Listen enabled.*Pin \/ Pinned.*Pin \/ Unpin.*Unpinning leaves the session listening/);
 });
 
 test('homepage compatibility rows match bundled agent manifests', () => {

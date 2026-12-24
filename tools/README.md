@@ -1,0 +1,33 @@
+# Native screenshot gallery
+
+The gallery starts a separately compiled `cito-ui` with `--daemon-stdio` and feeds it synthetic daemon projections. It uses the real SwiftUI companion and WindowServer; it does not start a daemon, contact a Hub, execute changes, or exercise real delivery. Run the real daemon/companion checks separately (see [verification](../docs/DESIGN.md#81-verification-must)).
+
+## Validate without a desktop
+
+```sh
+python3 -m py_compile tools/*.py
+python3 tools/capture_screenshots.py --validate-fixture
+python3 tools/capture_screenshots.py --dry-run
+```
+
+## Capture 18 scenarios
+
+Use a disposable macOS desktop account, a 2× Retina display, a build containing the complete native surfaces, Python 3.9+, Pillow 10.1+ and the Swift compiler. Authorize Screen Recording for the invoking terminal beforehand. Do not use the installed application, a desktop containing private material, or one with another app already using Cito's shortcut. The script does not grant permissions or change global settings.
+
+```sh
+python3 tools/capture_screenshots.py --ui-binary /path/to/build/cito-ui
+```
+
+The tool opens a separate fixture companion for each shot. Use the displayed instructions to invoke the production shortcuts and controls, resize windows and stage menus or sheets. Prepare the solid desktop backdrops, appearance and accessibility settings in the disposable account and restore them afterward. After arming a shot, you have eight seconds by default (`--delay` overrides it) to return to and point inside the target window, away from an open menu or sheet. Use a neutral pointer location that does not expose unwanted tooltips. For popovers and overlays, the tool captures the actual screen region, so other visible content must not overlap the crop. Review the PNG at the reported path without closing the fixture companion; type `yes` only if the intended scenario is present and the capture contains no private content. Retake or abort rather than accepting a placeholder or incorrect appearance. An incomplete capture is not sign-off.
+
+The default output is `target/route-b-signoff/screenshots/`. Use `--output-dir` for another clean directory; the tool refuses to overwrite existing gallery artifacts. It never updates published screenshots automatically. The original PNGs remain at 2×; `contact-sheet.png` is a separate 4-column × 5-row preview. `capture-manifest.json` records window IDs, point and pixel sizes, and image digests.
+
+## Measure contrast
+
+The tool writes `contrast-samples.json` and an initially unreviewed `contrast-report.json`. In a pixel inspector, use the **original PNG**, not the contact sheet. For each named check, enter `[x, y]` coordinates (origin at the upper left) for the solid interior of the glyph/control and its immediately adjacent background. Avoid antialiasing fringes and translucent pixels. Add extra pairs for normal text, large text or UI components where the backdrop varies; sample the weakest areas, not just the most legible ones. Use `normal_text`, `large_text`, or `ui_component` for each check's category.
+
+```sh
+python3 tools/capture_screenshots.py --audit-only
+```
+
+Use the same `--output-dir` if you specified one at capture time. The audit converts embedded profiles to sRGB, computes WCAG relative luminance from the PNG samples, and writes raw coordinates, sampled colors, ratios and outcomes. Missing samples, changed PNGs and ratios below 4.5:1 for normal text or 3:1 for large text and meaningful UI components fail the command. These are targeted checks for the reviewed pairs, not an automated accessibility certification.

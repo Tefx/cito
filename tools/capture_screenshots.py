@@ -1,0 +1,363 @@
+#!/usr/bin/env python3
+"""purpose: Capture the real 18-shot macOS companion gallery for visual sign-off.
+usage: python3 tools/capture_screenshots.py --ui-binary PATH; see tools/README.md.
+effects: Runs only the supplied companion over private pipes, captures real windows,
+         and writes PNG evidence under target/route-b-signoff/screenshots by default.
+requires: Python 3.9+; live capture also needs macOS, swiftc, Pillow, an unlocked
+          2× display, preauthorized Screen Recording, and a desktop operator.
+"""
+
+from __future__ import annotations
+
+import argparse
+from contextlib import contextmanager
+from dataclasses import dataclass
+import json
+import os
+from pathlib import Path
+from shutil import copyfile
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+from screenshot_fixture import ndjson, response, state, validate
+from wcag_contrast import audit, digest, png_srgb, ratio
+
+ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_OUTPUT = ROOT / "target/route-b-signoff/screenshots"
+
+
+@dataclass(frozen=True)
+class Shot:
+    key: str
+    label: str
+    surface: str
+    appearance: str
+    instructions: str
+    text: str
+    control: str
+    overlay: str | None = None
+    size: tuple[int, int] | None = None
+    backdrop: int | None = None
+    reduce_transparency: bool = False
+    legacy_scrollbars: bool = False
+    urgent: bool = False
+
+    @property
+    def checks(self):
+        return {self.text: "normal_text", self.control: "ui_component"}
+
+
+SHOTS = (
+    Shot("a01", "Dark menu on pure white", "Popover", "Dark", "Open the status popover over a pure white desktop.",
+         "Session title on material", "Status control on material", backdrop=255),
+    Shot("a02", "Dark menu on pure black", "Popover", "Dark", "Open the status popover over a pure black desktop.",
+         "Session title on material", "Status control on material", backdrop=0),
+    Shot("a03", "Light menu on dark", "Popover", "Light", "Open the status popover over a pure black desktop.",
+         "Session title on material", "Status control on material", backdrop=0),
+    Shot("a04", "Degraded + approval + available", "Popover", "Dark",
+         "Show the Work sign-in warning, pending approval strip, and expanded Available section on the same popover.",
+         "Degraded warning text", "Review control", urgent=True),
+    Shot("a05", "Session More menu", "Popover", "Dark", "Open a session’s native More (⋯) menu and leave it tracking.",
+         "Menu item text", "More control", overlay="menu"),
+    Shot("b01", "Transient Quick Search", "Directory", "Dark",
+         "From another app press Control–Option–K. Search Utinni-Next; show both distinct routes and no composer.",
+         "Duplicate route context", "Search field boundary"),
+    Shot("b02", "Split Directory and Inspector", "Directory", "Light",
+         "Open full Directory (not Quick Search), resize to 780×520 pt, and select a row with the grouped Inspector visible.",
+         "Inspector group label", "Inspector control", size=(780, 520)),
+    Shot("b03", "On-demand composer", "Directory", "Light",
+         "Select a messageable session; press Shift–Return. Type a draft without sending. Show intact To and expanded composer.",
+         "To destination", "Composer focus boundary"),
+    Shot("b04", "Narrow Directory device filter", "Directory", "Dark",
+         "Resize full Directory to 540×420 pt and filter by a device; make its selected filter visible.",
+         "Filtered device label", "Device filter control", size=(540, 420)),
+    Shot("b05", "Reduce Transparency", "Directory", "Dark",
+         "Enable Reduce Transparency in the disposable desktop account; open Directory with opaque surfaces.",
+         "List row text", "Search field boundary", reduce_transparency=True),
+    Shot("c01", "Urgent approval + Markdown", "Inbox", "Dark",
+         "Open a split Inbox and select the v111 message. Show its code block and list, plus the urgent approval and remote note.",
+         "Expiring soon text", "Approval action boundary", urgent=True),
+    Shot("c02", "Held + explicit Mark Read", "Inbox", "Light",
+         "Keep the v111 message unread and show both the Held pill and the explicit Mark Read action in split Inbox.",
+         "Held pill text", "Mark Read control"),
+    Shot("c03", "Inline reply", "Inbox", "Light",
+         "Open an eligible message and activate its in-place Reply. Type an unsent draft without opening another surface.",
+         "Reply destination text", "Reply focus boundary"),
+    Shot("c04", "Narrow Inbox CAS confirmation", "Inbox", "Light",
+         "Set Inbox below 720 pt, open a message by drilling in from its list, then open the protected bulk confirmation. Do not confirm.",
+         "Confirmation scope text", "Confirmation control", overlay="sheet"),
+    Shot("d01", "Settings Apps", "Settings", "Light", "Show the Apps tab, including the shortcut and app inventory.",
+         "App status text", "Selected tab indicator"),
+    Shot("d02", "Settings Channels", "Settings", "Light", "Show the Channels tab for the personal Hub.",
+         "Personal destination text", "Channel control"),
+    Shot("d03", "Settings Hubs + Hub form", "Settings", "Light",
+         "Show Hubs and open its native Add Hub or Edit Hub sheet without saving.",
+         "Hub form label", "Hub form control", overlay="sheet"),
+    Shot("d04", "Update + legacy scrollbars", "Settings", "Dark",
+         "Set Show scroll bars to Always in the disposable desktop account; open the Update sheet over Settings.",
+         "Update version text", "Update control", overlay="sheet", legacy_scrollbars=True),
+)
+
+
+@contextmanager
+def companion(binary, scratch, shot):
+    env = {key: os.environ[key] for key in ("PATH", "TMPDIR", "LANG") if key in os.environ}
+    env.update(HOME=str(scratch), CITO_STATE_DIR=str(scratch / "state"))
+    errors = []
+    lock = threading.Lock()
+    # These are process argument defaults, not persistent `defaults write` operations.
+    stderr_path = scratch / "companion.stderr"
+    with stderr_path.open("wb") as stderr, subprocess.Popen(
+        [str(binary), "--daemon-stdio", "-AppleInterfaceStyle", shot.appearance], cwd=scratch, env=env,
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr, encoding="utf-8", bufsize=1,
+    ) as process:
+        def push(frame):
+            with lock:
+                process.stdin.write(ndjson(frame))
+                process.stdin.flush()
+
+        def serve():
+            try:
+                for line in process.stdout:
+                    request = json.loads(line)
+                    if request["op"] == "quit":
+                        with lock:
+                            process.stdin.close()
+                        return
+                    frame = response(request, time.time_ns() // 1_000_000)
+                    if frame is not None:
+                        push(frame)
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                errors.append(str(exc))
+
+        def check():
+            if errors:
+                raise RuntimeError(f"Fixture transport failed: {errors[0]}")
+            detail = stderr_path.read_text(errors="replace").strip()
+            if process.poll() is not None or "Invalid daemon frame" in detail:
+                raise RuntimeError(f"Companion exited or rejected a projection: {detail}")
+
+        thread = threading.Thread(target=serve, name="gallery-daemon")
+        thread.start()
+        try:
+            push(state(time.time_ns() // 1_000_000))
+            yield process.pid, push, check
+        finally:
+            with lock:
+                process.stdin.close()
+            try:
+                process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                process.terminate()
+                try:
+                    process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+            thread.join()
+
+
+def snapshot(helper, pid):
+    result = subprocess.run([str(helper), str(pid)], capture_output=True, text=True, timeout=10)
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip() or f"WindowServer probe exited {result.returncode}")
+    return json.loads(result.stdout)
+
+
+def rect(value):
+    (x, y), (w, h) = value
+    return round(x), round(y), round(w), round(h)
+
+
+def contains(outer, inner):
+    x, y, w, h = outer
+    a, b, c, d = inner
+    return x <= a <= a + c <= x + w and y <= b <= b + d <= y + h
+
+
+def union(a, b):
+    x, y = min(a[0], b[0]), min(a[1], b[1])
+    return x, y, max(a[0] + a[2], b[0] + b[2]) - x, max(a[1] + a[3], b[1] + b[3]) - y
+
+
+def locate(shot, observation):
+    windows = [(window, rect(window["bounds"])) for window in observation["windows"]]
+    windows = [(window, bounds) for window, bounds in windows if bounds[2] >= 140 and bounds[3] >= 60]
+    cursor = (*observation["cursor"], 0, 0)
+    prefix = {"Directory": ("Directory", "Quick Search"), "Inbox": ("Inbox",),
+              "Settings": ("Cito Settings", "Settings"), "Popover": ()}[shot.surface]
+    if prefix:
+        parents = [(window, bounds) for window, bounds in windows if window["title"].startswith(prefix)]
+    else:
+        parents = [(window, bounds) for window, bounds in windows if 300 <= bounds[2] <= 460]
+    # The operator points at the primary surface, not at the overlay or status item.
+    matches = [(window, bounds) for window, bounds in parents if contains(bounds, cursor)]
+    if len(matches) != 1:
+        raise ValueError(f"Point inside one visible {shot.surface} window; found {len(matches)} matching windows")
+    parent, bounds = matches[0]
+    if shot.size:
+        w, h = shot.size
+        if abs(bounds[2] - w) > 4 or not h - 4 <= bounds[3] <= h + 36:
+            raise ValueError(f"Expected {w}×{h} pt (allowing a native title bar); got {bounds[2]}×{bounds[3]} pt")
+    if shot.key == "c04" and bounds[2] >= 720:
+        raise ValueError("Compact Inbox must be narrower than 720 pt")
+    if shot.reduce_transparency != observation["reduceTransparency"]:
+        raise ValueError("Reduce Transparency does not match this shot")
+    if shot.legacy_scrollbars and not observation["legacyScrollbars"]:
+        raise ValueError("This shot requires Show scroll bars: Always")
+    area = bounds
+    overlay_ids = []
+    if shot.overlay:
+        above = windows[:windows.index((parent, bounds))]
+        for window, overlay in above:
+            # Native sheets overlap their parent; a native menu may adjoin its popover.
+            x, y, w, h = bounds
+            overlap = (x - 24 < overlay[0] + overlay[2] and overlay[0] < x + w + 24 and
+                       y - 24 < overlay[1] + overlay[3] and overlay[1] < y + h + 24)
+            appropriate_layer = window["layer"] > parent["layer"] if shot.overlay == "menu" else window["layer"] == parent["layer"]
+            if overlap and appropriate_layer:
+                area = union(area, overlay)
+                overlay_ids.append(window["id"])
+        if not overlay_ids:
+            raise ValueError(f"No separate WindowServer {shot.overlay} found above this window")
+    if shot.backdrop is not None:
+        x, y, w, h = area
+        area = x, y, w, h + 16
+    if not any(display["scale"] == 2 and contains(rect(display["bounds"]), area) for display in observation["displays"]):
+        raise ValueError("The capture must fit entirely on one 2× Retina display")
+    return parent["id"], overlay_ids, area
+
+
+def take(helper, pid, shot, path):
+    window, overlays, area = locate(shot, snapshot(helper, pid))
+    composite = shot.surface == "Popover" or bool(overlays)
+    target = "-R" + ",".join(map(str, area)) if composite else f"-l{window}"
+    subprocess.run(["/usr/sbin/screencapture", "-x", "-o", "-t", "png", target, str(path)],
+                   check=True, timeout=15)
+    image = png_srgb(path)
+    if image.size != (area[2] * 2, area[3] * 2):
+        raise ValueError(f"Expected a 2× WindowServer PNG for {area[2:]} pt, got {image.size} px")
+    if shot.backdrop is not None:
+        expected = (shot.backdrop,) * 3 + (255,)
+        if image.crop((0, image.height - 4, image.width, image.height)).getcolors() != [(image.width * 4, expected)]:
+            raise ValueError("The compositor crop does not have the required pure-color backdrop below the popover")
+    return dict(window_id=window, overlay_ids=overlays, size_points=area[2:], size_pixels=image.size)
+
+
+def contact_sheet(output):
+    from PIL import Image, ImageDraw, ImageFont
+
+    cell_w, cell_h, gutter, caption = 440, 325, 12, 26
+    sheet = Image.new("RGB", (cell_w * 4, cell_h * 5), "#17191d")
+    draw = ImageDraw.Draw(sheet)
+    font = ImageFont.load_default(size=15)
+    for i, shot in enumerate(SHOTS):
+        image = png_srgb(output / f"{shot.key}.png")
+        image.thumbnail((cell_w - 2 * gutter, cell_h - caption - gutter), Image.Resampling.LANCZOS)
+        x, y = (i % 4) * cell_w, (i // 4) * cell_h
+        sheet.paste(image, (x + (cell_w - image.width) // 2, y + gutter), image)
+        draw.text((x + gutter, y + cell_h - caption + 5), f"{shot.key.upper()}  {shot.label}",
+                  font=font, fill="white")
+    sheet.save(output / "contact-sheet.png")
+
+
+def capture(args, output):
+    if sys.platform != "darwin" or not sys.stdin.isatty():
+        raise ValueError("Live capture requires an interactive macOS Retina desktop")
+    binary = args.ui_binary.resolve(strict=True)
+    if binary.is_relative_to(Path("/Applications/Cito.app")) or not binary.is_file() or not os.access(binary, os.X_OK):
+        raise ValueError("Use a separately built executable, not /Applications/Cito.app")
+    if any((output / name).exists() or (output / name).is_symlink() for name in
+           [*(f"{shot.key}.png" for shot in SHOTS), "contact-sheet.png", "capture-manifest.json",
+            "contrast-samples.json", "contrast-report.json"]):
+        raise ValueError("Output directory contains gallery files; choose a clean --output-dir")
+    output.mkdir(parents=True, exist_ok=True)
+    evidence = {}
+    with tempfile.TemporaryDirectory(prefix="cito-gallery-") as tmp:
+        scratch = Path(tmp)
+        helper = scratch / "window-snapshot"
+        subprocess.run(["/usr/bin/swiftc", str(ROOT / "tools/window_snapshot.swift"), "-o", str(helper)],
+                       check=True, timeout=90)
+        snapshot(helper, 0)  # Fail before starting the companion if screen recording isn't authorized.
+        for shot in SHOTS:
+            print(f"\n{shot.key.upper()} — {shot.label} ({shot.appearance}; {shot.surface})")
+            print(shot.instructions)
+            input("Prepare this desktop setting, then press Return to start the fixture companion. ")
+            path = scratch / "capture.png"
+            with companion(binary, scratch, shot) as (pid, push, check):
+                while True:
+                    input(f"Press Return for a {args.delay:g}s countdown, then foreground the target and point inside its main window. ")
+                    if shot.urgent:
+                        push(state(time.time_ns() // 1_000_000))
+                    time.sleep(args.delay)
+                    check()
+                    try:
+                        result = take(helper, pid, shot, path)
+                    except (ValueError, subprocess.CalledProcessError) as exc:
+                        print(f"Capture not accepted: {exc}", file=sys.stderr)
+                        continue
+                    candidate = output / f"{shot.key}.png"
+                    copyfile(path, candidate)
+                    path.unlink()
+                    print(candidate)
+                    if input("Inspect the PNG for the stated scenario, appearance, privacy and legibility. Type yes to keep it: ").strip() == "yes":
+                        evidence[shot.key] = dict(result, label=shot.label, appearance=shot.appearance, sha256=digest(candidate))
+                        break
+                    candidate.unlink()
+    contact_sheet(output)
+    (output / "capture-manifest.json").write_text(json.dumps(evidence, indent=2) + "\n")
+    annotations = {shot.key: dict(sha256=evidence[shot.key]["sha256"], checks=[
+        dict(label=label, kind=kind, foreground=None, background=None) for label, kind in shot.checks.items()
+    ]) for shot in SHOTS}
+    (output / "contrast-samples.json").write_text(json.dumps(annotations, indent=2) + "\n")
+    audit(output, SHOTS, annotations)
+    print(f"Captured {len(SHOTS)} windows in {output}. Annotate contrast-samples.json and run --audit-only for contrast sign-off.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--dry-run", action="store_true", help="validate and print all 18 cases; no desktop access")
+    modes.add_argument("--validate-fixture", action="store_true", help="validate all 11 NDJSON ops; no desktop access")
+    modes.add_argument("--audit-only", action="store_true", help="read existing PNGs and run contrast measurements")
+    parser.add_argument("--ui-binary", type=Path, help="path to the compiled cito-ui (required for live capture)")
+    parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument("--contrast-samples", type=Path, help="reviewed pixel-pair annotations for --audit-only")
+    parser.add_argument("--delay", type=float, default=8, help="seconds to prepare after triggering a capture (1–30)")
+    args = parser.parse_args()
+    if args.dry_run or args.validate_fixture:
+        frame_count = validate()
+        if len(SHOTS) != 18 or len({shot.key for shot in SHOTS}) != 18 or ratio((0, 0, 0), (255, 255, 255)) != 21:
+            raise ValueError("Gallery coverage or contrast calculation drift")
+        print(f"Validated {frame_count} NDJSON operations and {len(SHOTS)} gallery scenarios (no desktop access).")
+        if args.dry_run:
+            for shot in SHOTS:
+                print(f"{shot.key.upper()} {shot.label}: {shot.instructions}")
+        return 0
+    output = args.output_dir.resolve()
+    site_assets = ROOT / "site/assets/screenshots"
+    if args.output_dir == DEFAULT_OUTPUT and output.is_relative_to(site_assets.resolve()):
+        parser.error("Default output must not resolve into the published screenshot directory")
+    if not 1 <= args.delay <= 30:
+        parser.error("--delay must be between 1 and 30 seconds")
+    if args.audit_only:
+        samples = args.contrast_samples or output / "contrast-samples.json"
+        passed = audit(output, SHOTS, json.loads(samples.read_text()))
+        print(f"Contrast {'passed' if passed else 'failed or not sampled'}: {output / 'contrast-report.json'}")
+        return 0 if passed else 1
+    if not args.ui_binary:
+        parser.error("live capture requires --ui-binary")
+    capture(args, output)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, RuntimeError, ImportError, EOFError, subprocess.SubprocessError) as exc:
+        sys.exit(f"Capture failed: {exc}")
+    except KeyboardInterrupt:
+        sys.exit(130)
