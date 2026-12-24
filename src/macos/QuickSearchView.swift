@@ -5,16 +5,11 @@ struct QuickSearchView: View {
     @ObservedObject var store: WorkspaceStore
     let copyAddress: (RemotePeer) -> Bool
     let close: () -> Void
-
-    init(store: WorkspaceStore, copyAddress: @escaping (RemotePeer) -> Bool, close: @escaping () -> Void) {
-        self.store = store
-        self.copyAddress = copyAddress
-        self.close = close
-    }
+    var installEscape: ((() -> Void)?) -> Void = { _ in }
 
     var body: some View {
         if let app = store.app {
-            QuickSearchContent(store: store, app: app, copyAddress: copyAddress, close: close)
+            QuickSearchContent(store: store, app: app, copyAddress: copyAddress, close: close, installEscape: installEscape)
         }
     }
 }
@@ -25,6 +20,7 @@ private struct QuickSearchContent: View {
     @ObservedObject var app: AppStore
     let copyAddress: (RemotePeer) -> Bool
     let close: () -> Void
+    let installEscape: ((() -> Void)?) -> Void
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @FocusState private var searches: Bool
     @State private var inspecting = false
@@ -93,21 +89,17 @@ private struct QuickSearchContent: View {
                         Divider()
                         QuickSearchComposer(store: store, app: app, draft: draft,
                             browsingAway: selectedPeer.map { !draft.pin.target.utf8.elementsEqual($0.scoped_id.utf8) } ?? true,
-                            windowHeight: geometry.size.height)
+                            windowHeight: geometry.size.height, onEscape: { escape(split: split) })
                     }
                     footer(split: split).padding(8)
                 } else {
                     placeholder("Activate Directory to search.")
                 }
             }
-            .onExitCommand {
-                if store.handleDirectoryEscape(cancelRename: {
-                    guard rename != nil else { return false }
-                    cancelRename()
-                    return true
-                }) { return }
-                if !split && inspecting { back() } else { close() }
-            }
+            .onExitCommand { escape(split: split) }
+            .onAppear { installEscape { escape(split: split) } }
+            .onChange(of: split) { value in installEscape { escape(split: value) } }
+            .onDisappear { installEscape(nil) }
         }
         .background(NativeSurfaceTokens.background(reduceTransparency: reduceTransparency))
         .defaultFocus($searches, true)
@@ -261,7 +253,7 @@ private struct QuickSearchContent: View {
                             .tag(peerID(peer)).id(peerID(peer))
                         }
                         if !candidates.isEmpty {
-                            Section("Available on This Mac") {
+                            Section {
                                 ForEach(candidates, id: \.directoryRowKey) { candidate in
                                     VStack(alignment: .leading, spacing: 3) {
                                         Text(verbatim: singleLineDisplayText(candidate.title)).fontWeight(.medium).lineLimit(1)
@@ -269,6 +261,8 @@ private struct QuickSearchContent: View {
                                         Text(verbatim: detail).font(.caption).lineLimit(1).help(detail)
                                     }.padding(.vertical, 3).tag(candidateID(candidate)).id(candidateID(candidate))
                                 }
+                            } header: {
+                                Text("Available on This Mac").foregroundColor(NativeSurfaceTokens.secondary)
                             }
                         }
                     }.listStyle(.plain)
@@ -308,6 +302,15 @@ private struct QuickSearchContent: View {
     private func peerInspector(_ peer: RemotePeer) -> QuickSearchInspector {
         QuickSearchInspector(store: store, app: app, peer: peer, title: displayTitle(peer), rename: $rename,
                              message: compose, copy: copyAddress)
+    }
+
+    private func escape(split: Bool) {
+        if store.handleDirectoryEscape(searchFocused: searches, cancelRename: {
+            guard rename != nil else { return false }
+            cancelRename()
+            return true
+        }) { return }
+        if !split && inspecting { back() } else { close() }
     }
 
     private func cancelRename() {

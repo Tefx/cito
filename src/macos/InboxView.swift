@@ -76,7 +76,8 @@ struct InboxView: View {
     @ViewBuilder private func replyComposer(away: Bool, height: CGFloat) -> some View {
         if let draft = store.draft, draft.pin.reply != nil {
             Divider()
-            QuickSearchComposer(store: store, app: app, draft: draft, browsingAway: away, windowHeight: height)
+            QuickSearchComposer(store: store, app: app, draft: draft, browsingAway: away, windowHeight: height,
+                                onEscape: store.requestComposerDismissal)
         }
     }
 

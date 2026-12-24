@@ -2,6 +2,43 @@ import AppKit
 import Combine
 import SwiftUI
 
+/// A return caller belongs to the window opening, not to later activations.
+struct DirectoryVisit<Caller> {
+    private(set) var caller: Caller?
+
+    mutating func open(reusing: Bool, returnTo: Caller?) {
+        if !reusing { caller = returnTo }
+    }
+
+    func completeCopy(_ copied: Bool, closePicker: () -> Void) -> Bool {
+        guard copied else { return false }
+        if caller != nil { closePicker() }
+        return true
+    }
+
+    mutating func close() { caller = nil }
+}
+
+@MainActor
+private final class DirectoryPanel: NSPanel {
+    var onEscape: (() -> Void)?
+
+    override func sendEvent(_ event: NSEvent) {
+        // A native field editor can consume Escape before SwiftUI sees
+        // cancelOperation. Give marked-text composition and sheets priority.
+        if event.type == .keyDown, event.keyCode == 53, attachedSheet == nil,
+           event.modifierFlags.intersection([.shift, .option, .command, .control]).isEmpty,
+           (firstResponder as? NSTextInputClient)?.hasMarkedText() != true, let onEscape {
+            if !event.isARepeat { onEscape() }
+        } else { super.sendEvent(event) }
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        if attachedSheet == nil, (firstResponder as? NSTextInputClient)?.hasMarkedText() != true, let onEscape { onEscape() }
+        else { super.cancelOperation(sender) }
+    }
+}
+
 @MainActor
 final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopoverDelegate, NSMenuItemValidation {
     let store: AppStore
@@ -16,7 +53,7 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
     private var approvalTimer: Timer?
     private var hotKey: GlobalHotKey.Registration?
     private var lastShortcut: GlobalHotKey.Preference?
-    private var caller: NSRunningApplication?
+    private var directoryVisit = DirectoryVisit<NSRunningApplication>()
     private var subscriptions = Set<AnyCancellable>()
     private var activeSheet: ActiveSheet?
     private enum ActiveSheet { case confirmation, update(NSWindow), notice }
@@ -216,7 +253,7 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
 
     private func openDirectory(device: MenuStore.DirectoryDevice? = nil, returnTo: NSRunningApplication? = nil) {
         guard !terminating else { return }
-        caller = returnTo
+        directoryVisit.open(reusing: windows[.directory]?.isVisible == true, returnTo: returnTo)
         if let device { store.workspace.openDeviceDirectory(device) }
         show(.directory)
         store.workspace.focusSearch()
@@ -226,14 +263,12 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
     private func openSettings() { show(.settings) }
 
     private func copyAndRestore(_ peer: RemotePeer) -> Bool {
-        guard store.workspace.copyAddress(peer) else { return false }
-        if caller != nil { closeDirectory(restoringCaller: true) }
-        return true
+        directoryVisit.completeCopy(store.workspace.copyAddress(peer)) { closeDirectory(restoringCaller: true) }
     }
 
     private func closeDirectory(restoringCaller: Bool) {
         guard let window = windows[.directory], windowShouldClose(window) else { return }
-        let previous = caller
+        let previous = directoryVisit.caller
         window.performClose(nil)
         if restoringCaller, previous?.isTerminated == false { previous?.activate(options: [.activateIgnoringOtherApps]) }
     }
@@ -266,13 +301,15 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
         let window: NSWindow
         switch surface {
         case .directory:
-            let panel = NSPanel(contentRect: .init(x: 0, y: 0, width: 700, height: 510),
-                                styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: true)
+            let panel = DirectoryPanel(contentRect: .init(x: 0, y: 0, width: 700, height: 510),
+                                       styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: true)
             panel.isFloatingPanel = true
             panel.hidesOnDeactivate = false
             panel.title = "Directory"
             panel.contentViewController = NSHostingController(rootView: QuickSearchView(store: store.workspace,
-                copyAddress: { [weak self] in self?.copyAndRestore($0) ?? false }, close: { [weak self] in self?.closeDirectory(restoringCaller: true) }))
+                copyAddress: { [weak self] in self?.copyAndRestore($0) ?? false },
+                close: { [weak self] in self?.closeDirectory(restoringCaller: true) },
+                installEscape: { [weak panel] in panel?.onEscape = $0 }))
             panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
             window = panel
         case .inbox:
@@ -312,7 +349,7 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
     func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow else { return }
         if window === windows[.settings] { store.settings.close() }
-        if window === windows[.directory] { caller = nil }
+        if window === windows[.directory] { directoryVisit.close() }
         if window === windows[.directory] || window === windows[.inbox] {
             let other: ConfirmationRequest.Surface = window === windows[.directory] ? .inbox : .directory
             if windows[other]?.isVisible == true { store.workspace.open(mode: other == .directory ? .directory : .activity) }

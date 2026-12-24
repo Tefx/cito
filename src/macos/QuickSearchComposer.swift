@@ -8,6 +8,7 @@ struct QuickSearchComposer: View {
     let draft: ComposerAttempts.Draft
     let browsingAway: Bool
     let windowHeight: CGFloat
+    let onEscape: () -> Void
     @State private var editorWidth: CGFloat = 280
 
     private var lineLimit: Int { windowHeight < 270 ? 1 : (windowHeight < 330 ? 2 : 4) }
@@ -49,7 +50,7 @@ struct QuickSearchComposer: View {
             ComposerField(editor: draft.pin.editor, text: Binding(get: { store.draft?.text ?? "" }, set: { text in
                 guard store.draft?.pin == draft.pin, editable else { return }
                 store.editComposer(text)
-            }), isEditable: editable, onSubmit: submit, onCancel: store.requestComposerDismissal)
+            }), isEditable: editable, onSubmit: submit, onCancel: onEscape)
             .frame(height: editorHeight(width: editorWidth))
             .background {
                 GeometryReader { geometry in

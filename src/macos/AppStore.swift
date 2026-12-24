@@ -315,7 +315,10 @@ final class AppStore: ObservableObject {
             refreshApprovals()
         }
         workspace.settle(settlement)
-        settings.settle(settlement)
+        let resolvedHubName: String?
+        if case .settings(let payload) = frame { resolvedHubName = payload.config?.resolved_name }
+        else { resolvedHubName = nil }
+        settings.settle(settlement, resolvedHubName: resolvedHubName)
         menu.settle(settlement)
         if settlement.op == .confirmStagedRestart,
            settlement.outcome == .failed || settlement.outcome == .authorityChanged {

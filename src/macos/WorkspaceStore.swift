@@ -20,17 +20,29 @@ final class WorkspaceStore: ObservableObject {
         var harnessMode = "all"
     }
     struct BulkReview: Equatable {
-        let action: OutboundRequest.ActivityBulkAction
+        enum Effect: Equatable {
+            case markRead(acknowledged: Int, skipped: Int)
+            case clearHistory(hidden: Int, acknowledged: Int)
+        }
+        let effect: Effect
         let scope: Query
         let accounts: [ProtectedActivityBulk.Account]
-        let count: Int?
-        let skippedUnread: Int?
         let token: OpaqueString
         let context: DirectoryQueryAttempt.Scope
+        var action: OutboundRequest.ActivityBulkAction {
+            switch effect {
+            case .markRead: .markRead
+            case .clearHistory: .clearHistory
+            }
+        }
         var consequence: String {
-            switch action {
-            case .markRead: "Mark the reviewed unread messages read across devices. This does not remove history."
-            case .clearHistory: "Permanently remove reviewed messages from local history. Unread messages are skipped."
+            switch effect {
+            case .markRead(let acknowledged, let skipped):
+                "Mark the reviewed unread messages read across devices. This does not remove history.\n" +
+                    "Unread messages to mark read: \(acknowledged)." + (skipped > 0 ? "\nUnread messages skipped: \(skipped)." : "")
+            case .clearHistory(let hidden, let acknowledged):
+                "Hide the reviewed records from local history. Acknowledgements sync across devices.\n" +
+                    "History records to hide: \(hidden).\nUnread messages to acknowledge (mark read): \(acknowledged)."
             }
         }
     }
@@ -354,18 +366,17 @@ final class WorkspaceStore: ObservableObject {
     }
 
     /// Consume Escape before the window's navigation/close behavior. A reply belongs to Inbox.
-    func handleDirectoryEscape(cancelRename: () -> Bool) -> Bool {
+    func handleDirectoryEscape(searchFocused: Bool, cancelRename: () -> Bool) -> Bool {
         guard isOpen, query.mode == .directory else { return false }
-        if cancelRename() { return true }
-        if let draft, draft.pin.reply == nil {
-            requestComposerDismissal()
+        if searchFocused, !query.text.wrappedValue.isEmpty {
+            var next = query
+            next.text = .init(wrappedValue: "")
+            changeQuery(next)
             return true
         }
-        guard !query.text.wrappedValue.isEmpty else { return false }
-        var next = query
-        next.text = .init(wrappedValue: "")
-        changeQuery(next)
-        focusSearch()
+        if cancelRename() { return true }
+        guard let draft, draft.pin.reply == nil else { return false }
+        requestComposerDismissal()
         return true
     }
 
@@ -483,15 +494,29 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func bulkReview(_ action: OutboundRequest.ActivityBulkAction) -> BulkReview? {
-        guard !queryPending, let scope = queryScope, let proof = activity?.activity_bulk else { return nil }
-        let (token, accounts, count, skipped) = switch action {
-        case .markRead: (proof.markReadToken, proof.mark_read_accounts, proof.mark_read_count, Optional<Int>.none)
-        case .clearHistory: (proof.clearHistoryToken, proof.clear_history_accounts, activity?.activity_total,
-                             proof.skipped_unread_count)
+        guard !queryPending, let scope = queryScope, let activity, let proof = activity.activity_bulk else { return nil }
+        let acknowledged = proof.mark_read_count ?? 0
+        let skipped = proof.skipped_unread_count ?? 0
+        let effect: BulkReview.Effect
+        let token: String?
+        let accounts: [ProtectedActivityBulk.Account]?
+        switch action {
+        case .markRead:
+            guard acknowledged > 0, skipped >= 0 else { return nil }
+            effect = .markRead(acknowledged: acknowledged, skipped: skipped)
+            token = proof.markReadToken
+            accounts = proof.mark_read_accounts
+        case .clearHistory:
+            // A Clear token proves there are no retained rows. All unread rows
+            // in that membership are acknowledged before their history is hidden.
+            guard let hidden = activity.activity_total, hidden > 0, skipped == 0,
+                  acknowledged >= 0, acknowledged <= hidden, activity.activity_unread_count == acknowledged else { return nil }
+            effect = .clearHistory(hidden: hidden, acknowledged: acknowledged)
+            token = proof.clearHistoryToken
+            accounts = proof.clear_history_accounts
         }
-        guard let token, let accounts else { return nil }
-        return .init(action: action, scope: query, accounts: accounts, count: count, skippedUnread: skipped,
-                     token: .init(wrappedValue: token), context: scope)
+        guard let token, let accounts, !accounts.isEmpty else { return nil }
+        return .init(effect: effect, scope: query, accounts: accounts, token: .init(wrappedValue: token), context: scope)
     }
 
     func confirmBulk(_ review: BulkReview) {
@@ -499,11 +524,9 @@ final class WorkspaceStore: ObservableObject {
         let mark = review.action == .markRead
         let accounts = review.accounts.map { "\(singleLineDisplayText($0.user)) (\($0.hub))" }.joined(separator: ", ")
         let scope = review.scope.hub.isEmpty ? "All Hubs" : review.scope.hub
-        let count = review.count.map { "Reviewed messages: \($0)." } ?? ""
-        let skipped = review.skippedUnread.map { "Unread messages skipped: \($0)." } ?? ""
         let search = singleLineDisplayText(review.scope.text.wrappedValue)
         let detail = [review.consequence, "Scope: \(scope), \(review.scope.filter.rawValue).", search.isEmpty ? "" : "Search: \(search)",
-                      "Accounts: \(accounts).", count, skipped].filter { !$0.isEmpty }.joined(separator: "\n")
+                      "Accounts: \(accounts)."].filter { !$0.isEmpty }.joined(separator: "\n")
         app.enqueue(.init(surface: .inbox, title: mark ? "Mark all reviewed messages read?" : "Clear reviewed history?",
                           detail: detail, acceptTitle: mark ? "Mark All Read" : "Clear History",
                           defaultAction: mark ? .accept : .cancel, destructive: !mark,

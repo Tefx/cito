@@ -94,16 +94,14 @@ struct QuickSearchInspector: View {
     }
 
     private var properties: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 6) {
-                fields
-            }.padding(8).frame(maxWidth: .infinity, alignment: .leading)
-        }.scrollIndicators(.visible)
+        Form {
+            fields
+        }.formStyle(.grouped).scrollIndicators(.visible).controlSize(.small)
     }
 
     private var fields: some View {
-        Group {
-            Section {
+        Section {
+            Group {
                 HStack(alignment: .firstTextBaseline) {
                     Text(verbatim: title).font(.headline).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 4)
@@ -125,16 +123,19 @@ struct QuickSearchInspector: View {
                     }
                 }
             }
-            Divider()
-            Text("Address").font(.caption.weight(.semibold)).accessibilityAddTraits(.isHeader)
-            Text(verbatim: peer.directoryCopyAddress).font(.system(.body, design: .monospaced))
-                .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            Button("Copy Address") {
-                copyNote = copy(peer) ? "Copied" : "Could not copy automatically. Select and copy the address above."
-            }.disabled(!live || peer.directoryCopyAddress.isEmpty)
-            if let copyNote { Text(verbatim: copyNote).font(.caption).foregroundStyle(NativeSurfaceTokens.secondary) }
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Address").font(.caption.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 4)
+                    Button("Copy Address") {
+                        copyNote = copy(peer) ? "Copied" : "Could not copy automatically. Select and copy the address below."
+                    }.disabled(!live || peer.directoryCopyAddress.isEmpty)
+                }
+                Text(verbatim: peer.directoryCopyAddress).font(.system(.body, design: .monospaced))
+                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                if let copyNote { Text(verbatim: copyNote).font(.caption).foregroundStyle(NativeSurfaceTokens.secondary) }
+            }
             if let scope = peer.scope.flatMap(SessionVisibility.init(rawValue:)) {
-                Divider()
                 VStack(alignment: .leading, spacing: 4) {
                     Text(SessionVisibility.label).font(.caption.weight(.semibold)).accessibilityAddTraits(.isHeader)
                     Picker("Visibility", selection: Binding(get: { scope }, set: { visibility in
@@ -146,7 +147,6 @@ struct QuickSearchInspector: View {
                         .disabled(!manage || !canSetVisibility)
                 }
             }
-            Divider()
             VStack(alignment: .leading, spacing: 5) {
                 LabeledContent("Listen Mode", value: pinned ? "Pinned" : (peer.listen_mode == "auto" ? "Automatic" : "Unknown"))
                 if peer.can_pin == true && peer.is_self_principal == true {
@@ -168,7 +168,6 @@ struct QuickSearchInspector: View {
                 }
             }
         }
-        .controlSize(.small)
     }
 
     private var managementStatus: String {

@@ -85,7 +85,8 @@ MESSAGES = [
 UPDATE = dict(install_ownership="standalone_managed", current_version="0.34.1", latest_version="0.35.0",
               release_url="https://releases.example.com/cito", state="available", major_jump=False, progress="idle")
 READ_HISTORY = dict(MESSAGES[1], signal_id="signal:previous", seq=109, unread=False,
-                    row_generation="gallery-row-109", message="Previous release review complete.")
+                    acknowledged_at_ms=FIXED_TIME_MS, message="Previous release review complete.")
+del READ_HISTORY["row_generation"]
 
 
 def settings(hub):
@@ -128,7 +129,7 @@ def state(now_ms, *, shot=None):
                 update=UPDATE, host_name=dict(effective="This Mac", os_default="This Mac"), global_shortcut="default")
 
 
-def directory(request, *, include_history=False):
+def directory(request, *, include_history=False, retained_ids=()):
     hub = request.get("hub", "")
     query = request.get("query", "")
     harness = request.get("harness", "")
@@ -137,21 +138,27 @@ def directory(request, *, include_history=False):
     if request.get("mode") == "activity":
         filter_name = request.get("filter", "me")
         messages = [*MESSAGES, READ_HISTORY] if include_history else MESSAGES
-        rows = [row for row in messages if hub in ("", row["hub"])
-                and (filter_name != "unread" or row["unread"])
-                and query.casefold() in row["message"].casefold()]
-        page = dict(activity=rows, activity_total=len(rows), activity_has_any=bool(rows),
-                    unread_count=sum(row["unread"] for row in MESSAGES),
-                    activity_unread_count=sum(row["unread"] for row in rows), activity_hub=hub,
+        scoped = [row for row in messages if hub in ("", row["hub"])]
+        rows = [row for row in scoped if (filter_name != "unread" or row["unread"])
+                and query.strip().casefold() in row["message"].casefold()]
+        unread = sum(row["unread"] for row in rows)
+        page = dict(activity=rows, activity_total=len(rows), activity_has_any=bool(scoped),
+                    unread_count=sum(row["unread"] for row in scoped),
+                    activity_unread_count=unread, activity_hub=hub,
                     activity_filter=filter_name, activity_query=query, activity_snapshot="gallery-page",
-                    activity_offset=request.get("activity_offset", 0))
-        skipped = page["activity_unread_count"]
+                    activity_offset=request.get("activity_offset", 0), activity_next_offset=None)
+        # Match Activity projection presence/count semantics. Tokens are opaque
+        # fixture stand-ins; the gallery never sends them to a real daemon.
+        current = [row for row in rows if row["signal_id"] not in retained_ids]
+        eligible = sum(row["unread"] for row in current)
+        skipped = unread - eligible
         accounts = [dict(hub="personal", user="alice", principal_id="alice")]
-        bulk = dict(version=1)
+        bulk = dict(version=1, mark_read_snapshot=None, clear_history_snapshot=None)
+        if eligible:
+            bulk.update(mark_read_accounts=accounts, mark_read_snapshot="gallery-read-cas", mark_read_count=eligible)
         if skipped:
-            bulk.update(mark_read_accounts=accounts, mark_read_snapshot="gallery-read-cas", mark_read_count=skipped,
-                        skipped_unread_count=skipped)
-        if any(not row["unread"] for row in rows):
+            bulk["skipped_unread_count"] = skipped
+        if rows and len(current) == len(rows):
             bulk.update(clear_history_accounts=accounts, clear_history_snapshot="gallery-clear-cas")
         page["activity_bulk"] = bulk
         return dict(op="directory", **selector, **page)
@@ -246,12 +253,18 @@ def validate():
     require(0 < approval["settlement"]["expires_at_ms"] - FIXED_TIME_MS < 60_000 and approval["reason"],
             "Missing urgent approval and untrusted note")
     activity = response(dict(op="open_directory", mode="activity", filter="unread", request_id="activity"), FIXED_TIME_MS)
-    require(activity["request_id"] == "activity" and "clear_history_snapshot" not in activity["activity_bulk"] and
+    require(activity["request_id"] == "activity" and activity["activity_bulk"]["clear_history_snapshot"] and
             activity["activity"][0]["held_reason"] and all(piece in frames[8]["message"] for piece in
             ("# Release", "- Confirm", "```sh", "](https://", "v111")), "Missing held Markdown activity and bulk CAS")
     history = response(dict(op="open_directory", mode="activity"), FIXED_TIME_MS, shot="c04")
-    require(history["activity_bulk"]["skipped_unread_count"] == 2 and
-            history["activity_bulk"]["clear_history_snapshot"] and any(not row["unread"] for row in history["activity"]),
-            "Clear review needs both skipped unread and clearable history")
+    require(history["activity_total"] == 3 and history["activity_unread_count"] == 2 and
+            history["activity_bulk"]["mark_read_count"] == 2 and "skipped_unread_count" not in history["activity_bulk"] and
+            history["activity_bulk"]["clear_history_snapshot"], "Clear must review three records and two acknowledgements")
+    for retained in (READ_HISTORY, MESSAGES[1]):
+        bulk = directory(dict(mode="activity", filter="all"), include_history=True,
+                         retained_ids=(retained["signal_id"],))["activity_bulk"]
+        require(bulk["clear_history_snapshot"] is None and "clear_history_accounts" not in bulk and
+                bulk.get("skipped_unread_count", 0) == int(retained["unread"]) and
+                bulk["mark_read_count"] == 2 - int(retained["unread"]), "Any retained record must prevent protected Clear")
     require(frames[6]["ok"] is False and frames[-1]["ok"] is False, "Gallery must not execute mutations")
     return len(frames)

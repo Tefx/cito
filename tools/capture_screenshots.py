@@ -53,8 +53,8 @@ class Shot:
 REPAIR_CHECKS = {
     "a01": {"Dark popover backing on white": "ui_component"},
     "a03": {"Command-K hint": "normal_text", "Auto track vs surround": "ui_component", "Auto thumb vs track": "ui_component"},
-    "b02": {"Coverage chevron": "ui_component"},
-    "b03": {"Coverage chevron": "ui_component"},
+    "b02": {"Coverage chevron": "ui_component", "Available on This Mac": "normal_text"},
+    "b03": {"Coverage chevron": "ui_component", "Available on This Mac": "normal_text"},
     "c01": {"Untrusted note outline": "ui_component"},
     "c02": {"Unselected timestamp": "normal_text", "Held reason": "normal_text"},
     "c03": {"Unselected timestamp": "normal_text"},
@@ -65,6 +65,14 @@ REPAIR_CHECKS = {
             "Attachment guidance": "normal_text", "Installed version": "normal_text",
             "Login checkbox border": "ui_component", "Login checkbox checkmark": "ui_component"},
     "d03": {"Suggested Hub name": "normal_text"},
+}
+
+
+# Reviewed glyph interior and adjacent white for the fixed 2× backing-store
+# layout. WindowServer captures have separate geometry and need manual pairs.
+BACKING_STORE_PAIRS = {
+    "b02": {"Available on This Mac": ((57, 608), (15, 605))},
+    "b03": {"Available on This Mac": ((57, 608), (15, 605))},
 }
 
 
@@ -296,9 +304,13 @@ def prepare_output(output):
 def write_reports(output, evidence, *, offscreen=False):
     contact_sheet(output, offscreen=offscreen)
     (output / "capture-manifest.json").write_text(json.dumps(evidence, indent=2) + "\n")
-    annotations = {shot.key: dict(sha256=evidence[shot.key]["sha256"], checks=[
-        dict(label=label, kind=kind, foreground=None, background=None) for label, kind in shot.checks.items()
-    ]) for shot in SHOTS}
+    def checks(shot):
+        pairs = BACKING_STORE_PAIRS.get(shot.key, {}) if offscreen else {}
+        for label, kind in shot.checks.items():
+            foreground, background = pairs.get(label, (None, None))
+            yield dict(label=label, kind=kind, foreground=foreground, background=background)
+
+    annotations = {shot.key: dict(sha256=evidence[shot.key]["sha256"], checks=list(checks(shot))) for shot in SHOTS}
     (output / "contrast-samples.json").write_text(json.dumps(annotations, indent=2) + "\n")
     audit(output, SHOTS, annotations)
 

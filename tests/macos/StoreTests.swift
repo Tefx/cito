@@ -342,18 +342,51 @@ private func directoryActionsAndEscape() throws {
     try expect(workspace.directoryActionPeer?.session_id == "second")
     try expect(workspace.openComposer(hub: "work", target: "work:second", display: "Second"))
     workspace.editComposer("Unsent text")
-    try expect(workspace.handleDirectoryEscape(cancelRename: { true }) && f.app.confirmation == nil)
-    try expect(workspace.draft?.text == "Unsent text" && workspace.query.text == query.text)
-    try expect(workspace.handleDirectoryEscape(cancelRename: { false }))
-    let discard = try f.app.confirmation.unwrap("Dirty draft needs explicit review")
+    let pinnedDraft = workspace.draft?.pin
+    var renameCancels = 0
+    func cancelRename() -> Bool { renameCancels += 1; return true }
+    try expect(workspace.handleDirectoryEscape(searchFocused: false, cancelRename: cancelRename))
+    try expect(renameCancels == 1 && f.app.confirmation == nil && workspace.query.text == query.text)
+    try expect(workspace.handleDirectoryEscape(searchFocused: true, cancelRename: cancelRename))
+    try expect(renameCancels == 1 && f.app.confirmation == nil && workspace.isOpen)
+    try expect(workspace.draft?.text == "Unsent text" && workspace.draft?.pin == pinnedDraft && workspace.query.text.wrappedValue.isEmpty)
+    try expect(f.action(.queryDirectory)["query"] as? String == "")
+    try expect(workspace.handleDirectoryEscape(searchFocused: true, cancelRename: { false }))
+    let discard = try f.app.confirmation.unwrap("Empty search should review the dirty draft")
     try expect(discard.defaultAction == .cancel && workspace.draft?.text == "Unsent text")
     f.app.resolveConfirmation(discard.id, accepted: false)
-    try expect(workspace.handleDirectoryEscape(cancelRename: { false }))
-    f.app.resolveConfirmation(try f.app.confirmation.unwrap("No draft review").id, accepted: true)
+    workspace.changeQuery(query)
+    _ = try f.action(.queryDirectory)
+    try expect(workspace.handleDirectoryEscape(searchFocused: false, cancelRename: { false }))
+    f.app.resolveConfirmation(try f.app.confirmation.unwrap("Unfocused search should review the dirty draft").id, accepted: true)
     try expect(workspace.draft == nil && workspace.query.text == query.text)
-    try expect(workspace.handleDirectoryEscape(cancelRename: { false }) && workspace.query.text.wrappedValue.isEmpty)
-    try expect(f.action(.queryDirectory)["query"] as? String == "")
-    try expect(!workspace.handleDirectoryEscape(cancelRename: { false }) && workspace.isOpen)
+    try expect(!workspace.handleDirectoryEscape(searchFocused: false, cancelRename: { false }) && workspace.isOpen)
+}
+
+@MainActor
+private func directoryHotkeyReuse() throws {
+    let f = StoreFixture(), workspace = f.app.workspace
+    try f.snapshot()
+    var visit = DirectoryVisit<String>()
+    visit.open(reusing: false, returnTo: nil)
+    workspace.open()
+    try f.directory(f.action(.openDirectory), fields: ["peers": [storePeer("picker")]])
+    let peer = try workspace.directoryActionPeer.unwrap("No copy target")
+    visit.open(reusing: true, returnTo: "Editor")
+    try expect(visit.caller == nil, "Hotkey attached a caller to an ordinary Directory window")
+    workspace.copyText = { $0 == "canonical-picker" }
+    var closeCount = 0
+    func closePicker() { closeCount += 1 }
+    try expect(visit.completeCopy(workspace.copyAddress(peer), closePicker: closePicker) && closeCount == 0 && workspace.isOpen)
+    try expect(f.action(.recordDirectoryReference)["scoped_id"] as? String == "work:picker")
+    visit.close()
+    visit.open(reusing: false, returnTo: "Editor")
+    visit.open(reusing: true, returnTo: "Other Editor")
+    try expect(visit.caller == "Editor", "Reusing the picker replaced its original caller")
+    try expect(!visit.completeCopy(false, closePicker: closePicker) && closeCount == 0)
+    try expect(visit.completeCopy(workspace.copyAddress(peer), closePicker: closePicker) && closeCount == 1)
+    visit.close()
+    try expect(visit.caller == nil)
 }
 
 @MainActor
@@ -423,11 +456,11 @@ private func activityStore() throws {
     let initial = try f.action(.openDirectory)
     var rows = [storeRow("\u{e9}"), storeRow("e\u{301}"), storeRow("\u{e9}", seq: 8), storeRow("\u{e9}", outbound: true)]
     rows[2]["message_truncated"] = true
-    let review: [String: Any] = ["version": 1, "mark_read_snapshot": "mark-proof", "clear_history_snapshot": "clear-proof",
+    let review: [String: Any] = ["version": 1, "mark_read_snapshot": "mark-proof", "clear_history_snapshot": NSNull(),
                                  "mark_read_accounts": [["hub": "work", "user": "alice", "principal_id": "alice"]],
-                                 "clear_history_accounts": [["hub": "work", "user": "alice", "principal_id": "alice"]],
                                  "mark_read_count": 3, "skipped_unread_count": 2]
-    try f.activity(initial, rows: rows, fields: ["activity_bulk": review, "activity_next_offset": 80, "activity_total": 90])
+    try f.activity(initial, rows: rows, fields: ["activity_bulk": review, "activity_next_offset": 80,
+                                               "activity_total": 90, "activity_unread_count": 5])
     try expect(Set(workspace.activityRows.map(WorkspaceStore.ActivityRowID.init)).count == 4 && workspace.unreadCount == 8)
     let row = workspace.activityRows[2]
     workspace.selectActivity(.init(row))
@@ -454,11 +487,13 @@ private func activityStore() throws {
     let ack = try f.action(.ackSignals)
     try expect(ack["seq"] as? Int == 8 && ack["expected_row_generation"] as? String == "generation-8")
     let bulk = try workspace.bulkReview(.markRead).unwrap("No protected mark proof")
-    try expect(bulk.count == 3 && bulk.accounts.first?.user == "alice")
-    try expect(workspace.bulkReview(.clearHistory)?.skippedUnread == 2)
+    try expect(bulk.effect == .markRead(acknowledged: 3, skipped: 2) && bulk.accounts.first?.user == "alice")
+    try expect(workspace.bulkReview(.clearHistory) == nil)
     workspace.confirmBulk(bulk)
     let confirm = try f.app.confirmation.unwrap("No mark all confirmation")
     try expect(confirm.defaultAction == .accept && !confirm.destructive && f.written.isEmpty)
+    try expect(confirm.detail.contains("Unread messages to mark read: 3.\nUnread messages skipped: 2.") &&
+               confirm.detail.contains("This does not remove history."))
     f.app.resolveConfirmation(confirm.id, accepted: true)
     try expect(f.action(.markActivityRead)["activity_snapshot"] as? String == "mark-proof")
     workspace.moveActivityPage(forward: true)
@@ -478,6 +513,42 @@ private func activityStore() throws {
     try expect(workspace.unreadCount == 6 && workspace.scopedUnreadCount == 2)
     try f.receive(.state, ["unread_count": 5])
     try expect(workspace.unreadCount == 5 && workspace.scopedUnreadCount == 2)
+}
+
+@MainActor
+private func clearHistoryDisclosure() throws {
+    let f = StoreFixture(), workspace = f.app.workspace
+    try f.snapshot()
+    let rows = [storeRow("first"), storeRow("second"), storeRow("read").merging(["unread": false]) { _, new in new }]
+    let accounts = [["hub": "work", "user": "alice", "principal_id": "alice"]]
+    func project(_ request: [String: Any], token: String) throws {
+        try f.activity(request, rows: rows, fields: ["activity_total": 3, "activity_unread_count": 2, "activity_bulk": [
+            "version": 1, "clear_history_snapshot": token, "clear_history_accounts": accounts,
+            "mark_read_snapshot": "read-proof", "mark_read_accounts": accounts, "mark_read_count": 2]])
+    }
+    workspace.open(mode: .activity)
+    try project(f.action(.openDirectory), token: "first-clear-proof")
+    let review = try workspace.bulkReview(.clearHistory).unwrap("No protected Clear review")
+    try expect(review.effect == .clearHistory(hidden: 3, acknowledged: 2))
+    workspace.confirmBulk(review)
+    let first = try f.app.confirmation.unwrap("Clear review not presented")
+    try expect(first.defaultAction == .cancel && first.destructive)
+    try expect(first.detail == """
+        Hide the reviewed records from local history. Acknowledgements sync across devices.
+        History records to hide: 3.
+        Unread messages to acknowledge (mark read): 2.
+        Scope: All Hubs, me.
+        Accounts: alice (work).
+        """)
+    workspace.refresh()
+    try project(f.action(.queryDirectory), token: "new-clear-proof")
+    f.app.resolveConfirmation(first.id, accepted: true)
+    try expect(f.written.isEmpty, "Expired review submitted the replacement token")
+    workspace.confirmBulk(try workspace.bulkReview(.clearHistory).unwrap("No replacement Clear review"))
+    let second = try f.app.confirmation.unwrap("Replacement Clear review not presented")
+    f.app.resolveConfirmation(second.id, accepted: true)
+    let clear = try f.action(.clearActivityHistoryProtected)
+    try expect(clear["activity_snapshot"] as? String == "new-clear-proof" && clear["filter"] as? String == "me")
 }
 
 @MainActor
@@ -543,24 +614,67 @@ private func settingsStore() throws {
 @MainActor
 private func addHubWithOptionalName() throws {
     let f = StoreFixture(), settings = f.app.settings
-    let oldURL = "https://old.example.com", url = "https://hub.example.com:443"
-    settings.previewHubName(for: oldURL)
+    let oldURL = OpaqueString(wrappedValue: "https://old.example.com"), url = OpaqueString(wrappedValue: "https://hub.example.com:443")
+    try expect(!settings.saveHub(original: nil, name: "", url: url.wrappedValue, auth: .auto) && f.written.isEmpty)
+    settings.previewHubName(for: oldURL.wrappedValue)
     let old = try f.action(.pasteHubInvite)
-    settings.previewHubName(for: url)
+    settings.previewHubName(for: url.wrappedValue)
     let active = try f.action(.pasteHubInvite)
-    try expect(active["invite"] as? String == url && active["parse_only"] as? Bool == true)
+    try expect(active["invite"] as? String == url.wrappedValue && active["parse_only"] as? Bool == true)
     try f.receive(.hubInvite, ["request_id": old["request_id"]!, "source_op": "paste_hub_invite", "config": ["resolved_name": "old"]])
-    try expect(settings.suggestedHubName(for: url) == nil)
+    try expect(settings.hubNameProposal(for: url) == nil)
+    try expect(!settings.saveHub(original: nil, name: "", url: url.wrappedValue, auth: .auto,
+                                 reviewedName: .init(wrappedValue: "old")) && f.written.isEmpty)
     try f.receive(.hubInvite, ["request_id": active["request_id"]!, "source_op": "paste_hub_invite", "config": ["resolved_name": "hub"]])
-    try expect(settings.suggestedHubName(for: url) == "hub" && settings.suggestedHubName(for: oldURL) == nil && settings.invite == nil)
-    try expect(!settings.saveHub(original: nil, name: "", url: "https://user@hub.example.com", auth: .auto))
-    try expect(settings.saveHub(original: nil, name: "  ", url: url, auth: .auto))
+    let proposal = try settings.hubNameProposal(for: url).unwrap("No proposal for current URL")
+    try expect(proposal.name.wrappedValue == "hub" && settings.hubNameProposal(for: oldURL) == nil && settings.invite == nil)
+    try expect(!settings.saveHub(original: nil, name: "", url: oldURL.wrappedValue, auth: .auto, reviewedName: proposal.name))
+    try expect(!settings.saveHub(original: nil, name: "", url: "https://user@hub.example.com", auth: .auto, reviewedName: proposal.name))
+    try expect(settings.saveHub(original: nil, name: "  ", url: url.wrappedValue, auth: .auto, reviewedName: proposal.name))
     let save = try f.action(.setupSaveHub)
-    try expect(save["name"] == nil && save["name_explicit"] as? Bool == false && save["url"] as? String == url)
+    try expect(save["name"] == nil && save["name_explicit"] as? Bool == false && save["url"] as? String == url.wrappedValue &&
+               save["expected_name"] as? String == "hub")
     try f.receive(.settings, ["request_id": save["request_id"]!, "source_op": "setup_save_hub", "committed": true])
-    try expect(settings.saveHub(original: nil, name: "Chosen", url: url, auth: .auto))
+    settings.clearHubNamePreview()
+    try expect(settings.saveHub(original: nil, name: "Chosen", url: url.wrappedValue, auth: .auto))
     let explicit = try f.action(.setupSaveHub)
-    try expect(explicit["name"] as? String == "Chosen" && explicit["name_explicit"] as? Bool == true)
+    try expect(explicit["name"] as? String == "Chosen" && explicit["name_explicit"] as? Bool == true && explicit["expected_name"] == nil)
+    try f.receive(.settings, ["request_id": explicit["request_id"]!, "source_op": "setup_save_hub", "committed": true])
+    try f.snapshot()
+    let original = try settings.hubs.first.unwrap("No Hub to edit")
+    try expect(!settings.saveHub(original: original, name: "", url: url.wrappedValue, auth: .auto, reviewedName: proposal.name))
+    try expect(f.written.isEmpty)
+}
+
+@MainActor
+private func hubDiscoveryNameChange() throws {
+    let f = StoreFixture(), settings = f.app.settings
+    let url = OpaqueString(wrappedValue: "https://hub.example.com")
+    let field = SettingsStore.HubField(name: "", key: "url")
+    settings.editHub(field, text: url.wrappedValue, original: "")
+    settings.previewHubName(for: url.wrappedValue)
+    let preview = try f.action(.pasteHubInvite)
+    try f.receive(.hubInvite, ["request_id": preview["request_id"]!, "source_op": "paste_hub_invite", "config": ["resolved_name": "hub"]])
+    let initial = try settings.hubNameProposal(for: url).unwrap("No initial proposal")
+    func save(_ reviewed: OpaqueString?) -> Bool {
+        settings.saveHub(original: nil, name: "", url: url.wrappedValue, auth: .auto, reviewedName: reviewed)
+    }
+    try expect(save(initial.name) && settings.hubSavePending)
+    let first = try f.action(.setupSaveHub)
+    let refusal: [String: Any] = ["source_op": "setup_save_hub", "ok": false, "committed": false,
+        "error": "The default Hub name changed. Review it before saving.", "config": ["resolved_name": "discovered"]]
+    try f.receive(.settings, refusal.merging(["request_id": "unrelated"]) { _, new in new })
+    try expect(settings.hubNameProposal(for: url) == initial)
+    try f.receive(.settings, refusal.merging(["request_id": first["request_id"]!]) { _, new in new })
+    let revised = try settings.hubNameProposal(for: url).unwrap("No updated name from discovery")
+    try expect(revised.revised && revised.name.wrappedValue == "discovered" && !settings.hubSavePending &&
+               settings.error == refusal["error"] as? String)
+    try expect(f.app.drafts[.settingsHubField(field)]?.dirty == true && !save(initial.name) && !save(nil) && f.written.isEmpty)
+    try expect(save(revised.name))
+    let second = try f.action(.setupSaveHub)
+    try expect(second["expected_name"] as? String == "discovered" && second["name"] == nil)
+    try f.receive(.settings, ["request_id": second["request_id"]!, "source_op": "setup_save_hub", "ok": true, "committed": true])
+    try expect(f.app.drafts[.settingsHubField(field)] == nil && f.written.isEmpty)
 }
 
 @MainActor
@@ -578,7 +692,15 @@ private func inviteStore() throws {
     try f.receive(.hubInvite, ["request_id": preview["request_id"]!, "config": invite])
     let reviewed = try settings.invite.unwrap("No invite review")
     try expect(reviewed.canJoin && reviewed.usesInviteToken && f.written.isEmpty)
-    settings.joinInvite(reviewed, editedURL: "https://personal.example.com")
+    try expect(settings.joinInvite(reviewed))
+    let join = try f.action(.setupSaveHub)
+    try expect(join["expected_name"] as? String == "work" && join["set_default"] as? Bool == false &&
+               (join["reviewed_invite"] as? [String: Any])?["revision"] as? String == "generation")
+    try f.receive(.settings, ["request_id": join["request_id"]!, "source_op": "setup_save_hub", "ok": false,
+                              "committed": false, "config": ["resolved_name": "discovered"]])
+    let updated = try settings.invite.unwrap("No revised Join review")
+    try expect(updated.name?.wrappedValue == "discovered" && !settings.joinInvite(reviewed) && f.written.isEmpty)
+    settings.joinInvite(updated, editedURL: "https://personal.example.com")
     let replacement = try f.action(.pasteHubInvite)
     try expect(replacement["parse_only"] as? Bool == true && (replacement["invite"] as? String)?.contains("secret") == false)
     settings.joinInvite(reviewed)
@@ -683,12 +805,15 @@ func storeTests() -> [(String, @MainActor () throws -> Void)] {
      ("Store Fleet device expansion and discovery defaults", menuFleet),
      ("Store Device Stop stale revalidation and remote CAS", deviceStopStore),
      ("Store Directory visit, revision, query bytes, and clipboard", directoryStore),
-     ("Store Directory actionable selection and innermost Escape", directoryActionsAndEscape),
+     ("Store Directory actionable selection and focus-sensitive Escape", directoryActionsAndEscape),
+     ("Directory hotkey reuses the existing window disposition", directoryHotkeyReuse),
      ("Store Listen-to-compose receipt gate", enrollmentStore),
      ("Store Activity identity, explicit read, bulk proof, and paging", activityStore),
+     ("Store Clear History hides and acknowledges the reviewed counts", clearHistoryDisclosure),
      ("Store committed reply acknowledgement", replyStore),
      ("Store Settings subscription, Hub guard, host name, and port", settingsStore),
      ("Store optional Hub name preview and save", addHubWithOptionalName),
+     ("Store Hub discovery mismatch requires a fresh name confirmation", hubDiscoveryNameChange),
      ("Store non-mutating invite review", inviteStore),
      ("Store personal destination, service, Inbox, and attachment independence", channelStore),
      ("Store grant inventory revalidation and reviewed-ID revocation", grantStore)]

@@ -79,8 +79,10 @@ struct OffscreenGallery {
                 workspace.editComposer("I can verify the rollback before the release.")
             }
             if key == "c04" {
-                guard let review = workspace.bulkReview(.clearHistory), review.skippedUnread == 2,
-                      workspace.activityRows.filter(\.unread).count == review.skippedUnread else { throw RenderError.fixture(key) }
+                guard let review = workspace.bulkReview(.clearHistory),
+                      review.effect == .clearHistory(hidden: workspace.activityRows.count,
+                                                     acknowledged: workspace.activityRows.filter(\.unread).count),
+                      review.effect == .clearHistory(hidden: 3, acknowledged: 2) else { throw RenderError.fixture(key) }
                 workspace.confirmBulk(review)
                 guard let request = app.confirmation else { throw RenderError.fixture(key) }
                 let (alert, primary, cancel) = AppShell.makeConfirmationAlert(request)
