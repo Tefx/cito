@@ -98262,7 +98262,7 @@ phases:
   - id: v122.verify-public-contracts
     name: 'Wave 4 (Peer): Black-Box Public Contract Verification (CLI, Local MCP &
       Hosted /mcp)'
-    status: claimed
+    status: done
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Mode A read-only black-box verification of all public machine and\
       \ CLI interfaces using ONLY docs/EXPERIENCE.md, docs/DESIGN.md, CLI --help,\
@@ -98304,6 +98304,12 @@ phases:
     agent: blind-tester
     claimed_by: blind-tester
     claimed_at: '2026-12-24T00:01:45.034390Z'
+    done_at: '2026-12-24T00:03:27.708479+00:00'
+    evidence: DELTA7 verified on git:b2dccb8d151fd1e0b85d7dc62b2953236e8a2112 (/tmp/cito-v122-verify-public-contracts.d7.report.json;
+      validator valid:true, binding_checked:true, 0 contradictions). PC-MCP-TOOLS
+      PROVEN, PC-POLICY-TRUST PROVEN; PC-CLI-PARITY blind-mode INCONCLUSIVE (unreadable
+      cli.rs:3553 unit test in blind mode) independently closed as B-MCP-CLI-PI=PROVEN
+      by v122.gate.
   - id: v122.verify-runtime
     name: 'Wave 4 (Peer): Live Isolated End-to-End Runtime Smoke Verification'
     status: claimed
