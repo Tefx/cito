@@ -99341,7 +99341,7 @@ phases:
   - id: v123.wire-and-markdown-core
     name: 'Clean-slate Swift foundation: Typed Wire, Receipts, Option A v111 Markdown
       Core, NativeHelpers & Layer 1A Swift Tests'
-    status: claimed
+    status: done
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - src/macos/**\n    - tests/macos/**\n  blocked_paths:\n\
       \    - crates/cito-native/src/**\n    - plan.yaml\n    - bin/**\n    - plugins/*/bin/**\n\
@@ -99412,6 +99412,25 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-24T16:22:17.672619Z'
+    done_at: '2026-12-24T16:51:54.985105+00:00'
+    evidence: 'Integrated commit 7c33adb875f15ade930c3e356ddaf2c5a8ff3a53 on main
+      (fast-forward from 4b755bb4; worktree removed, CodeGraph synced 57 files / 1,161
+      nodes). 57 files changed, +2,391 / -21,440 (48 legacy Swift files deleted incl.
+      6 HeadlessOracle*.swift; 0 HeadlessOracle/#if CITO_HEADLESS_ORACLE remaining
+      in src/macos/). Blocked paths verified untouched (0 lines in crates/cito-native/src/**,
+      build.rs, bin/**, packaging/**, Cargo.toml, Cargo.lock).
+
+      Verification:
+
+      - swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 src/macos/*.swift
+      -> exit 0, zero warnings
+
+      - bash tests/macos/run_swift_tests.sh -> exit 0, 345 cases (10 core, 320 baseline
+      Markdown corpus, 15 scaling families; max 128->1024 ratio 10.820x), execution
+      1.351s (wall 1.79s < 2s)
+
+      - Verified exact 11 inbound + 56 outbound ops and verbatim 929-line MarkdownCore
+      port from a9e00617.'
   - id: v123.stores-shell-and-bridges
     name: 4 ObservableObject Stores, Thin AppKit Shell, 3 Native Bridges, Frozen Surface
       Stubs & Layer 1B Store Tests
