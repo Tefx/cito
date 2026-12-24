@@ -62,10 +62,16 @@ struct ComposerAttempts {
         case pending, draftUnavailable, emptyMessage, alreadyAccepted, protectionExpired, lookupUnavailable, tooManyAttempts
     }
     enum Outcome: Equatable { case accepted, rejected, unknown, authorityChanged }
+    struct Publication {
+        let requestID: String
+        let authority: ControlFence
+        let mode: DirectoryMode
+        var reference: ComposerReference
+    }
     struct Settlement {
         let outcome: Outcome
         let ownsDraft: Bool
-        let reference: ComposerReference?
+        let publication: Publication?
         let receipt: ReceiptEnvelope?
     }
 
@@ -133,7 +139,7 @@ struct ComposerAttempts {
     mutating func loseTransport(for request: String, draft: Draft?) -> Settlement? {
         guard pending == request, let submission = unresolved.values.first(where: { $0.latest == request }) else { return nil }
         active = nil
-        return .init(outcome: .unknown, ownsDraft: owns(draft, submission), reference: nil, receipt: nil)
+        return .init(outcome: .unknown, ownsDraft: owns(draft, submission), publication: nil, receipt: nil)
     }
 
     mutating func receive(_ receipt: ReceiptEnvelope, current: ControlFence?, draft: inout Draft?) -> Settlement? {
@@ -159,7 +165,10 @@ struct ComposerAttempts {
         if pending == submission.latest { active = nil }
         let ownsDraft = owns(draft, submission)
         func result(_ outcome: Outcome, _ reference: ComposerReference? = nil) -> Settlement {
-            .init(outcome: outcome, ownsDraft: ownsDraft, reference: reference, receipt: receipt)
+            let publication = reference.map {
+                Publication(requestID: request, authority: authority, mode: submission.pin.reply == nil ? .directory : .activity, reference: $0)
+            }
+            return .init(outcome: outcome, ownsDraft: ownsDraft, publication: publication, receipt: receipt)
         }
         guard sameAuthority else {
             invalidate(hub: authority.hub)

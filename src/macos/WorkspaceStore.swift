@@ -9,6 +9,22 @@ final class WorkspaceStore: ObservableObject {
         init(_ item: ActivityItem) { signal = item.activityIdentity; outbound = item.outbound == true }
     }
 
+    struct ActivityMutation: Equatable {
+        let origin: DirectoryQueryAttempt.Scope
+        let removing: ActivityRowID?
+    }
+    enum DirectoryRecovery: Equatable {
+        case clearSearch, clearFilter, settings(String), authenticate(ControlFence, HubReadiness.Recovery)
+
+        var title: String {
+            switch self {
+            case .clearSearch: "Clear Search"
+            case .clearFilter: "Clear Filter"
+            case .settings(let hub): "Open Hub Settings… · \(hub)"
+            case .authenticate(let fence, let action): "\(action.title) · \(fence.hub)"
+            }
+        }
+    }
     enum DeviceFilter: Hashable { case all, device(OpaqueString) }
     struct Query: Equatable {
         var hub = ""
@@ -85,6 +101,7 @@ final class WorkspaceStore: ObservableObject {
     @Published private(set) var query = Query()
     @Published private(set) var isOpen = false
     @Published private(set) var directory: DirectoryFrame.Page?
+    @Published private(set) var directoryCoverage: DirectoryFrame.Page.Coverage?
     @Published private(set) var queryPending = false
     @Published private(set) var error: String?
     @Published private(set) var selectedDeviceFilter = DeviceFilter.all
@@ -98,7 +115,7 @@ final class WorkspaceStore: ObservableObject {
     @Published private(set) var draft: ComposerAttempts.Draft?
     @Published private(set) var composerStatus = ComposerStatus.ready
     @Published private(set) var composerDisplayTarget: String?
-    @Published private(set) var lastSent: ComposerReference?
+    @Published private var publication: ComposerAttempts.Publication?
     @Published private(set) var selectedMessageBody: String?
     @Published private(set) var searchFocusRevision = 0
 
@@ -111,7 +128,7 @@ final class WorkspaceStore: ObservableObject {
     private var enrollment: Enrollment?
     private var bodyTransfer: Transfer?
     private var copyTransfer: (transfer: Transfer, clipboardRevision: Int)?
-    private(set) var pendingActivityMutations: [String: DirectoryQueryAttempt.Scope] = [:]
+    @Published private(set) var pendingActivityMutations: [String: ActivityMutation] = [:]
     private var attempts = ComposerAttempts()
     private var replyReviews: [String: ReplyReview] = [:]
     private var replySource: (row: ActivityItem, scope: DirectoryQueryAttempt.Scope)?
@@ -119,6 +136,7 @@ final class WorkspaceStore: ObservableObject {
     private var composerTimer: Timer?
     private var authorityByHub: [String: ControlFence] = [:]
 
+    var showSettings: () -> Void = {}
     var copyText: (String) -> Bool = { _ in false }
     var clipboardRevision: () -> Int = { 0 }
     var queryScope: DirectoryQueryAttempt.Scope? { isOpen ? .init(visit: visit, revision: revision) : nil }
@@ -209,6 +227,7 @@ final class WorkspaceStore: ObservableObject {
         if let id = app.submit(.init(op, fields: fields), directory: scope) {
             request = .init(id: id, selector: query, scope: scope, offset: fields["activity_offset"] as? UInt64)
             queryPending = true
+            directoryCoverage = nil
             error = nil
         }
     }
@@ -220,6 +239,7 @@ final class WorkspaceStore: ObservableObject {
         enrollment = nil
         queryPending = false
         directory = nil
+        directoryCoverage = nil
         activity = nil
         selectDirectory(nil)
         selectActivity(nil)
@@ -235,6 +255,7 @@ final class WorkspaceStore: ObservableObject {
             return !before.sharesDraftAuthority(with: after)
         }
         for key in changed { attempts.invalidate(hub: key) }
+        if let publication, changed.contains(publication.authority.hub) { self.publication = nil }
         if let draft, changed.contains(draft.pin.authority.hub) {
             composerStatus = .blocked("The Hub or account changed. Your draft is preserved.")
         }
@@ -272,6 +293,7 @@ final class WorkspaceStore: ObservableObject {
                 return
             }
             directory = page.directory
+            directoryCoverage = page.directory?.coverage(for: query.hub)
             if case .peer(let id) = directorySelection, !peers.contains(where: { $0.scoped_id.utf8.elementsEqual(id.wrappedValue.utf8) }) {
                 selectDirectory(nil)
             }
@@ -329,9 +351,10 @@ final class WorkspaceStore: ObservableObject {
                 if (current.offset != nil && receipt?.error_code == .staleGeneration) || result.followUp == .retryDirectory(current.scope) {
                     sendQuery(.queryDirectory)
                 } else {
-                    let constraint = failure?.effective_scope?.constraint
-                    if query.mode == .directory, constraint == .unknown || constraint == .conflict {
-                        error = DirectoryFrame.Page.Coverage(status: constraint == .unknown ? .unknown : .conflict).notice
+                    if query.mode == .directory, let failure, let scope = failure.effective_scope {
+                        let outcome = failure.query_outcome ?? .init(status: .unavailable, detail: receipt?.error)
+                        directoryCoverage = scope.coverage(for: query.hub, outcome: outcome, rows: failure.hub_outcomes,
+                                                           warnings: failure.warnings)
                     } else { error = receipt?.error ?? "Could not load the requested page. Refresh to try again." }
                 }
             }
@@ -356,7 +379,7 @@ final class WorkspaceStore: ObservableObject {
         case .clearActivityHistory: action = "Remove"
         default: return
         }
-        let origin = pendingActivityMutations.removeValue(forKey: result.requestID)
+        let origin = pendingActivityMutations.removeValue(forKey: result.requestID)?.origin
         guard isOpen, query.mode == .activity, result.op != .clearActivityHistory || origin == queryScope else { return }
         switch result.outcome {
         case .accepted: return
@@ -375,9 +398,37 @@ final class WorkspaceStore: ObservableObject {
         }
     }
 
-    var directoryCoverage: DirectoryFrame.Page.Coverage? {
-        guard !queryPending, error == nil else { return nil }
-        return directory?.coverage(for: query.hub)
+    var directoryRecoveries: [DirectoryRecovery] {
+        guard let coverage = directoryCoverage, let app else { return [] }
+        if coverage.status == .unknown || coverage.status == .conflict {
+            if !query.text.wrappedValue.isEmpty { return [.clearSearch] }
+            return query.hub.isEmpty ? [] : [.clearFilter]
+        }
+        return coverage.failures.map { failure in
+            if failure.status == .auth_required, let hub = app.hub(failure.hub),
+               let action = hub.authenticationAction {
+                return .authenticate(ControlFence(hub), action)
+            }
+            return .settings(failure.hub)
+        }
+    }
+
+    func recoverDirectory(_ action: DirectoryRecovery) {
+        guard let app, !app.draftEditFenceActive, directoryRecoveries.contains(action) else { return }
+        var next = query
+        switch action {
+        case .clearSearch: next.text = .init(wrappedValue: "")
+        case .clearFilter: next.hub = ""
+        case .settings(let name):
+            app.settings.open(tab: .hubs, hub: name)
+            showSettings()
+            return
+        case .authenticate(let fence, let recovery):
+            if let hub = app.hub(fence.hub) { app.settings.accessHub(hub, action: recovery) }
+            return
+        }
+        changeQuery(next)
+        focusSearch()
     }
 
     var directoryEmptyText: String {
@@ -501,7 +552,7 @@ final class WorkspaceStore: ObservableObject {
 
     func resetActivityMutations() { pendingActivityMutations.removeAll() }
 
-    private func submitActivityMutation(_ request: OutboundRequest, origin: DirectoryQueryAttempt.Scope) {
+    private func submitActivityMutation(_ request: OutboundRequest, origin: DirectoryQueryAttempt.Scope, removing: ActivityRowID? = nil) {
         guard let app else { return }
         // ReceiptTracker settles timeouts and lost writes through the same path.
         guard pendingActivityMutations.count < 128 else {
@@ -511,7 +562,7 @@ final class WorkspaceStore: ObservableObject {
         let id = UUID().uuidString
         var action = request
         action.fields["request_id"] = id
-        pendingActivityMutations[id] = origin
+        pendingActivityMutations[id] = .init(origin: origin, removing: removing)
         if app.submit(action) == nil { pendingActivityMutations.removeValue(forKey: id) }
     }
 
@@ -520,22 +571,26 @@ final class WorkspaceStore: ObservableObject {
         submitActivityMutation(action, origin: origin)
     }
 
-    func removeMessage(_ item: ActivityItem) {
-        guard let app, let origin = queryScope, let row = currentActivity(item), row == item,
-              let snapshot = activity?.activity_snapshot, !snapshot.isEmpty else { return }
+    func canRemove(_ row: ActivityItem) -> Bool {
+        let id = ActivityRowID(row)
+        return activity?.activity_snapshot?.isEmpty == false && currentActivity(row) == row &&
+            !pendingActivityMutations.values.contains { $0.removing == id }
+    }
+
+    func removeMessage(_ row: ActivityItem) {
+        guard let app, let origin = queryScope, canRemove(row), let snapshot = activity?.activity_snapshot else { return }
         let request = row.historyAction(.clearActivityHistory, snapshot: snapshot)
-        guard row.isUnreadHuman else { submitActivityMutation(request, origin: origin); return }
+        let submit = { [weak self] in self?.submitActivityMutation(request, origin: origin, removing: .init(row)) }
+        guard row.isUnreadHuman else { submit(); return }
         let authority = authorityByHub[row.hub]
         app.enqueue(.init(surface: .inbox, title: "Remove unread message?",
                           detail: "This hides the message from local history and marks it read across devices on \(singleLineDisplayText(row.hub)).",
                           acceptTitle: "Remove and Mark Read", defaultAction: .cancel, destructive: true,
                           isCurrent: { [weak self] in
             guard let self else { return false }
-            return queryScope == origin && currentActivity(row) == row && authorityByHub[row.hub] == authority &&
+            return queryScope == origin && canRemove(row) && authorityByHub[row.hub] == authority &&
                 activity?.activity_snapshot?.utf8.elementsEqual(snapshot.utf8) == true
-        }, complete: { [weak self] accepted in
-            if accepted { self?.submitActivityMutation(request, origin: origin) }
-        }))
+        }, complete: { if $0 { submit() } }))
     }
 
     func copyMessage(_ item: ActivityItem) {
@@ -739,13 +794,37 @@ final class WorkspaceStore: ObservableObject {
         settleComposer(result)
     }
 
+    private var visiblePublication: ComposerAttempts.Publication? {
+        guard isOpen, let publication, publication.mode == query.mode else { return nil }
+        let hub = publication.authority.hub
+        guard query.hub.isEmpty || query.hub == hub else { return nil }
+        if query.mode == .directory {
+            if let scope = directory?.effective_scope {
+                guard scope.constraint == .resolved, scope.hubs.contains(hub) else { return nil }
+            } else if query.hub.isEmpty && !query.text.wrappedValue.isEmpty { return nil }
+        }
+        return publication
+    }
+
+    var lastSent: ComposerReference? { visiblePublication?.reference }
+
     func dismissSendAdvisory(_ reference: ComposerReference) {
-        if lastSent == reference { lastSent?.advisory = nil }
+        if lastSent == reference { publication?.reference.advisory = nil }
+    }
+
+    func reviewLastSent() {
+        guard let sent = visiblePublication else { return }
+        let reference = sent.reference.scopedID
+        app?.enqueue(.init(surface: sent.mode == .directory ? .directory : .inbox, title: "Last Sent Message", detail: reference,
+                           acceptTitle: "Copy Reference", defaultAction: .accept,
+                           isCurrent: { [weak self] in self?.visiblePublication?.requestID == sent.requestID },
+                           complete: { [weak self] in if $0 { _ = self?.copyText(reference) } }))
     }
 
     private func settleComposer(_ result: ComposerAttempts.Settlement) {
         if attempts.pending == nil { composerTimer?.invalidate() }
-        if let reference = result.reference { lastSent = reference }
+        if let sent = result.publication { publication = sent }
+        if let publication, attempts.awaitingAuthority.contains(publication.authority.hub) { self.publication = nil }
         guard result.ownsDraft else {
             if attempts.pending == nil && composerStatus == .sending { composerStatus = .ready }
             return

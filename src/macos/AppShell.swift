@@ -79,6 +79,7 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
         }
         store.onReviewApproval = { [weak self] in self?.openInbox() }
         store.captureEditors = { [weak self] in self?.captureEditors() == true }
+        store.workspace.showSettings = { [weak self] in self?.openSettings() }
         store.workspace.copyText = { copyToPasteboard($0) }
         store.workspace.clipboardRevision = { NSPasteboard.general.changeCount }
     }
@@ -511,13 +512,7 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
         presentNextConfirmation()
     }
 
-    @objc private func showLastSent() {
-        guard let reference = store.workspace.lastSent else { return }
-        store.enqueue(.init(surface: .inbox, title: "Last Sent Message", detail: reference.scopedID,
-                            acceptTitle: "Copy Reference", defaultAction: .accept, isCurrent: { [weak self] in
-            self?.store.workspace.lastSent == reference
-        }, complete: { if $0 { copyToPasteboard(reference.scopedID) } }))
-    }
+    @objc private func showLastSent() { store.workspace.reviewLastSent() }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         guard !terminating else { return false }

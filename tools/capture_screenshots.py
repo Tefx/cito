@@ -71,9 +71,47 @@ REPAIR_CHECKS = {
 # Reviewed glyph interior and adjacent white for the fixed 2× backing-store
 # layout. WindowServer captures have separate geometry and need manual pairs.
 BACKING_STORE_PAIRS = {
-    "b02": {"Available on This Mac": ((57, 608), (15, 605))},
-    "b03": {"Available on This Mac": ((57, 608), (15, 605))},
+    "b02": {"Available on This Mac": ([57, 608], [15, 605])},
+    "b03": {"Available on This Mac": ([57, 608], [15, 605])},
 }
+
+
+# Fixed supplemental layouts use the same 2× geometry in each appearance.
+CONTROL_PAIRS = {
+    "c02": {
+        "Remove label": ("normal_text", [923, 243], [915, 243]),
+        "Remove outline": ("ui_component", [902, 242], [908, 242]),
+    },
+    "b03": {
+        "Sent reference": ("normal_text", [16, 161], [9, 161]),
+        "Maintenance warning": ("normal_text", [15, 202], [9, 202]),
+        "Dismiss label": ("normal_text", [1273, 194], [1269, 194]),
+        "Dismiss outline": ("ui_component", [1246, 194], [1251, 194]),
+        "Partial coverage notice": ("normal_text", [51, 278], [44, 278]),
+    },
+    "sharing": {
+        "Listener: Stopped": ("normal_text", [1217, 1383], [1193, 1372]),
+        "Active Trusted Managers: Unavailable": ("normal_text", [1205, 459], [1149, 443]),
+        "Current Name: This Mac": ("normal_text", [1252, 884], [1189, 876]),
+        "Account: alice": ("normal_text", [1254, 308], [1239, 291]),
+        "Prompt Guard label": ("normal_text", [63, 1457], [57, 1457]),
+        "Protected choice": ("normal_text", [996, 1457], [989, 1457]),
+        "Prompt Guard outline": ("ui_component", [969, 1462], [975, 1462]),
+        "Access label": ("normal_text", [63, 1548], [58, 1548]),
+        "No Auth choice": ("normal_text", [1134, 1542], [1127, 1542]),
+        "Access outline": ("ui_component", [1107, 1544], [1113, 1544]),
+    },
+}
+
+
+@dataclass(frozen=True)
+class ControlShot:
+    key: str
+    checks: dict[str, str]
+
+
+CONTROLS = [ControlShot(f"{appearance}/{key}", {label: kind for label, (kind, _, _) in pairs.items()})
+            for appearance in ("light", "dark") for key, pairs in CONTROL_PAIRS.items()]
 
 
 SHOTS = (
@@ -315,6 +353,17 @@ def write_reports(output, evidence, *, offscreen=False):
     audit(output, SHOTS, annotations)
 
 
+def audit_controls(directory):
+    annotations = {}
+    for shot in CONTROLS:
+        pairs = CONTROL_PAIRS[Path(shot.key).name]
+        checks = [dict(label=label, kind=kind, foreground=fg, background=bg) for label, (kind, fg, bg) in pairs.items()]
+        annotations[shot.key] = dict(sha256=digest(directory / f"{shot.key}.png"), checks=checks)
+    (directory / "contrast-samples.json").write_text(json.dumps(annotations, indent=2) + "\n")
+    if not audit(directory, CONTROLS, annotations):
+        raise ValueError(f"Supplemental contrast check failed: {directory / 'contrast-report.json'}")
+
+
 def capture_offscreen(output):
     if sys.platform != "darwin":
         raise ValueError("Offscreen capture requires macOS AppKit and SwiftUI")
@@ -378,6 +427,7 @@ def capture_offscreen(output):
         evidence[shot.key] = dict(label=shot.label, appearance=shot.appearance, source="AppKit backing store (not live capture)",
                                   notes=exceptions.get(shot.key), size_points=[w // 2, h // 2], size_pixels=[w, h], sha256=digest(path))
     write_reports(output, evidence, offscreen=True)
+    audit_controls(output / "controls")
     print(f"Rendered {len(SHOTS)} 2x backing-store images in {output}. See the manifest for live-only gaps.")
 
 
@@ -454,6 +504,9 @@ def main():
     if args.audit_only:
         samples = args.contrast_samples or output / "contrast-samples.json"
         passed = audit(output, SHOTS, json.loads(samples.read_text()))
+        controls = output / "controls"
+        if controls.is_dir():
+            passed = audit(controls, CONTROLS, json.loads((controls / "contrast-samples.json").read_text())) and passed
         print(f"Contrast {'passed' if passed else 'failed or not sampled'}: {output / 'contrast-report.json'}")
         return 0 if passed else 1
     if args.offscreen:

@@ -679,8 +679,41 @@ struct HubFormProfile: Equatable {
     var profileGeneration: String? = nil
 
     func matches(url: String, endpoint: String?) -> Bool {
-        if let own = self.endpoint, let endpoint { return own == endpoint }
-        return !self.url.isEmpty && self.url.utf8.elementsEqual(url.utf8)
+        if let own = self.endpoint, let endpoint { return own.utf8.elementsEqual(endpoint.utf8) }
+        return Self.sameDestination(self.url, url)
+    }
+
+    static func sameDestination(_ lhs: String, _ rhs: String) -> Bool {
+        if lhs.utf8.elementsEqual(rhs.utf8) { return !lhs.isEmpty }
+        // Like canonical_hub_endpoint, join before resolving dot segments. Keep
+        // the encoded path (including internal empty segments) case-sensitive.
+        func rpc(_ base: String) -> String? {
+            let joined = base.replacingOccurrences(of: #"/+$"#, with: "", options: .regularExpression) + "/v1/rpc"
+            guard var parts = URLComponents(string: joined), let scheme = parts.scheme?.lowercased(),
+                  ["http", "https"].contains(scheme), let host = parts.host, !host.isEmpty,
+                  parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil else { return nil }
+            parts.scheme = scheme
+            parts.host = host.lowercased()
+            if parts.port == (scheme == "https" ? 443 : 80) { parts.port = nil }
+            // Split on URL delimiters, not graphemes: a combining mark may
+            // follow '/'. Preserve escapes and punctuation left literal by url.
+            let fields = joined.unicodeScalars.split(separator: "/", maxSplits: 3, omittingEmptySubsequences: false)
+            let allowed = CharacterSet.urlPathAllowed.union(CharacterSet(charactersIn: "%[]^|"))
+            parts.path = ""
+            guard let origin = parts.string, fields.count == 4,
+                  let path = String(fields[3]).addingPercentEncoding(withAllowedCharacters: allowed) else { return nil }
+            var segments: [Substring] = []
+            for segment in path.split(separator: "/", omittingEmptySubsequences: false) {
+                switch segment.replacingOccurrences(of: "%2e", with: ".", options: .caseInsensitive) {
+                case ".": continue
+                case "..": _ = segments.popLast()
+                default: segments.append(segment)
+                }
+            }
+            return origin + "/" + segments.joined(separator: "/")
+        }
+        guard let left = rpc(lhs), let right = rpc(rhs) else { return false }
+        return left.utf8.elementsEqual(right.utf8)
     }
 }
 extension Hub {

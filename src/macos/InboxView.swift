@@ -156,7 +156,9 @@ struct InboxView: View {
                         }.padding(.vertical, 3).tag(item.inboxRowID)
                     }
                 }.listStyle(.plain)
-                    .onDeleteCommand { if let selected { store.removeMessage(selected) } }
+                    .onDeleteCommand(perform: selected.flatMap { row in
+                        store.canRemove(row) ? { store.removeMessage(row) } : nil
+                    })
             }
             if let page = store.activity {
                 Divider()

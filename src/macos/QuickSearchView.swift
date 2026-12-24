@@ -220,6 +220,10 @@ private struct QuickSearchContent: View {
                 DisclosureGroup(empty ? "Directory coverage" : notice) {
                     ScrollView {
                         VStack(alignment: .leading) {
+                            ForEach(Array(store.directoryRecoveries.enumerated()), id: \.offset) { _, recovery in
+                                Button(recovery.title) { store.recoverDirectory(recovery) }
+                                    .disabled(app.draftEditFenceActive)
+                            }
                             ForEach(Array(coverage.details.enumerated()), id: \.offset) { warning in
                                 Text(verbatim: singleLineDisplayText(warning.element)).textSelection(.enabled)
                             }

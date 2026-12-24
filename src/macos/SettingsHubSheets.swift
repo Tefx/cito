@@ -68,7 +68,7 @@ struct SettingsHubEditor: View {
                             Text("Shared Access Token").tag(HubFormAuthMode.token.rawValue)
                             Text("OpenID Connect").tag(HubFormAuthMode.oidc.rawValue)
                         }
-                        PromptGuardPicker(selection: Binding(get: { HubTrust(projected: binding(.trust).wrappedValue) },
+                        PromptGuardPicker(selection: Binding(get: { store.promptGuard(original: original, url: endpoint).trust },
                                                               set: { binding(.trust).wrappedValue = $0.rawValue }))
                             .disabled(!validEndpoint)
                         switch auth {
@@ -126,7 +126,7 @@ struct SettingsHubEditor: View {
         case .name: profile?.name ?? ""
         case .url: profile?.url ?? ""
         case .auth: profile?.auth.rawValue ?? HubFormAuthMode.auto.rawValue
-        case .trust: (profile?.matches(url: endpoint, endpoint: nil) == true ? profile?.trust : nil)?.rawValue ?? HubTrust.untrusted.rawValue
+        case .trust: store.promptGuard(original: original, url: endpoint).trust.rawValue
         case .user: profile?.user ?? ""
         case .token: ""
         case .issuer: profile?.issuer ?? ""
@@ -143,7 +143,6 @@ struct SettingsHubEditor: View {
             guard !app.draftEditFenceActive else { return }
             let destinationChanged = field == .url && !endpoint.utf8.elementsEqual(text.trimmedWhitespace.utf8)
             if destinationChanged || (field == .name && !text.trimmedWhitespace.isEmpty) { store.clearHubNamePreview() }
-            if destinationChanged { app.discard(.settingsHubField(key(.trust))) }
             if destinationChanged || field == .auth {
                 tokenEndpoint = nil
                 app.discard(.settingsHubField(key(.token)))
@@ -189,11 +188,8 @@ struct SettingsHubEditor: View {
         let access = auth
         let submission = HubSubmission(name: name.isEmpty ? (reviewedName?.wrappedValue ?? "") : name,
                                        endpoint: endpoint, hasDrafts: hasDrafts)
-        let choice = app.drafts[.settingsHubField(key(.trust))].map {
-            SettingsStore.PromptGuardChoice(trust: HubTrust(projected: $0.text.wrappedValue), url: endpoint)
-        }
         guard store.saveHub(original: original, name: name, url: endpoint, auth: access, reviewedName: reviewedName,
-                      promptGuard: choice, user: builtIn || access == .token ? binding(.user).wrappedValue : nil,
+                      user: builtIn || access == .token ? binding(.user).wrappedValue : nil,
                       token: access == .token ? token : nil, tokenURL: tokenEndpoint?.wrappedValue,
                       issuer: access == .oidc ? binding(.issuer).wrappedValue : nil,
                       clientID: access == .oidc ? binding(.clientID).wrappedValue : nil,

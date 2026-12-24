@@ -56,7 +56,7 @@ def audit(directory, shots, annotations):
     entries = []
     expected = {shot.key for shot in shots}
     if not isinstance(annotations, dict) or annotations.keys() != expected:
-        raise ValueError("Contrast annotations must name each of the 18 gallery shots exactly once")
+        raise ValueError(f"Contrast annotations must name each of the {len(expected)} shots exactly once")
     for shot in shots:
         spec = annotations[shot.key]
         path = directory / f"{shot.key}.png"

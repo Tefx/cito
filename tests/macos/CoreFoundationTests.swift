@@ -384,7 +384,7 @@ private func composerProtection() throws {
     // A prior publication can resolve a newer lookup, but cannot modify another draft.
     attempts.edit(&draft!, text: "A different draft")
     let accepted = attempts.receive(olderReply, current: fence, draft: &draft)
-    try expect(accepted?.outcome == .accepted && accepted?.ownsDraft == false && accepted?.reference?.scopedID == "work:accepted")
+    try expect(accepted?.outcome == .accepted && accepted?.ownsDraft == false && accepted?.publication?.reference.scopedID == "work:accepted")
     try expect(draft?.text == "A different draft")
     let next = try writeAndRead(attempts.prepare(&draft!, current: fence, supportsLookup: true, requestID: "new", now: start + 1_921))
     try expect(next["reconcile_only"] == nil && next["idempotency_key"] as? String != publish["idempotency_key"] as? String)

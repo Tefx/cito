@@ -65,7 +65,9 @@ struct SettingsHubsView: View {
                 Text(hub.resolvedEndpoint).font(.caption.monospaced()).textSelection(.enabled)
             }
             if let detail = hub.diagnostic { Text(detail).foregroundStyle(NativeSurfaceTokens.secondary) }
-            if let user = hub.user, !user.isEmpty { LabeledContent("Account", value: user) }
+            if let user = hub.user, !user.isEmpty {
+                LabeledContent("Account") { Text(verbatim: user).foregroundStyle(NativeSurfaceTokens.secondary) }
+            }
             HStack {
                 Toggle("Enabled", isOn: Binding(get: { hub.enabled }, set: { store.setHubEnabled(hub, enabled: $0) }))
                     .toggleStyle(OutlinedToggleStyle(mark: .checkbox))
@@ -95,7 +97,7 @@ struct SettingsHubsView: View {
     private var hostName: some View {
         Section("This Mac Host Name") {
             if let name = store.hostName {
-                LabeledContent("Current Name", value: name.effective)
+                LabeledContent("Current Name") { Text(verbatim: name.effective).foregroundStyle(NativeSurfaceTokens.secondary) }
                 if name.env_override {
                     Text("The environment overrides the host name. Change it there to edit the effective name.")
                         .foregroundStyle(NativeSurfaceTokens.secondary)
@@ -117,7 +119,9 @@ struct SettingsHubsView: View {
                 Toggle("Share This Mac", isOn: Binding(get: { host.enabled }, set: { store.setHostSharing($0, from: host) }))
                     .toggleStyle(OutlinedToggleStyle(mark: .checkbox))
                     .disabled(app.draftEditFenceActive || store.sharingPending)
-                LabeledContent("Listener", value: host.running ? "Running on port \(host.port)" : "Stopped")
+                LabeledContent("Listener") {
+                    Text(host.running ? "Running on port \(host.port)" : "Stopped").foregroundStyle(NativeSurfaceTokens.secondary)
+                }
                 PromptGuardPicker(selection: Binding(get: { HubTrust(projected: host.trust) },
                                                       set: { store.setHostTrust($0, from: host) }))
                     .disabled(app.draftEditFenceActive || store.sharingPending)
@@ -184,7 +188,9 @@ private struct SettingsManagementControls: View {
                 }.disabled(liveAuthority == nil || app.draftEditFenceActive || request.map(app.isPending) == true)
             }
         }
-        LabeledContent("Active Trusted Managers", value: hub.activeManagers ?? "Unavailable")
+        LabeledContent("Active Trusted Managers") {
+            Text(hub.activeManagers ?? "Unavailable").foregroundStyle(NativeSurfaceTokens.secondary)
+        }
         if hub.active_grant_count.map({ $0 > 0 }) == true {
             Button("Revoke All…", role: .destructive) { store.reviewGrants(hub) }
                 .disabled(!store.canReviewGrants(hub))

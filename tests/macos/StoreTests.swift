@@ -453,7 +453,11 @@ private func directoryCoverage() throws {
             try expect(page.coverage(for: "local").notice == nil && page.coverage(for: "local").details.isEmpty)
             try expect(page.coverage(for: "work").notice == notices[2] && page.coverage(for: "work").details == ["work: timed out"])
         } else { try expect(workspace.directoryEmptyText == notices[index]) }
-        if index == 2 || index == 3 { try expect(workspace.directoryCoverage?.details == ["work: timed out"]) }
+        if index == 2 || index == 3 {
+            try expect(workspace.directoryCoverage?.details == ["work: timed out"] && workspace.directoryRecoveries == [.settings("work")])
+        } else {
+            try expect(workspace.directoryRecoveries == (index < 2 ? [.clearSearch] : []))
+        }
     }
     workspace.refresh()
     try f.receive(.error, ["request_id": f.action(.queryDirectory)["request_id"]!, "source_op": "query_directory", "error": "Refresh failed."])
@@ -462,10 +466,48 @@ private func directoryCoverage() throws {
     try f.directory(f.action(.queryDirectory), fields: ["effective_scope": ["constraint": "resolved", "hubs": ["local"], "searched_hubs": []],
         "query_outcome": ["status": "missing_slot"], "hub_outcomes": [["hub": "local", "status": "missing_slot"]]])
     try expect(workspace.directoryEmptyText == "The configured Hub has no active connection slot.")
+    var opened = false
+    workspace.showSettings = { opened = true }
+    try expect(workspace.directoryRecoveries == [.settings("local")])
+    workspace.recoverDirectory(.settings("local"))
+    try expect(opened && f.app.settings.tab == .hubs && f.action(.openSettings)["hub"] as? String == "local")
     workspace.refresh()
     try f.directory(f.action(.queryDirectory), fields: ["effective_scope": ["constraint": "resolved", "hubs": ["local"], "searched_hubs": []],
         "query_outcome": ["status": "ok"], "hub_outcomes": [["hub": "local", "status": "ok"]]])
     try expect(workspace.directoryEmptyText == notices[2])
+}
+
+@MainActor
+private func directoryRecovery() throws {
+    let f = StoreFixture(), workspace = f.app.workspace
+    try f.snapshot(hubs: [storeHub("personal"), storeHub("work", ["status": "auth_required", "capabilities": ["auth_reason": "oidc_sign_in"]])])
+    workspace.open()
+    let scope = ["constraint": "resolved", "hubs": ["personal", "work"], "searched_hubs": ["personal", "work"]] as [String: Any]
+    let fields: [String: Any] = ["effective_scope": scope, "query_outcome": ["status": "partial"],
+        "hub_outcomes": [["hub": "personal", "status": "ok"], ["hub": "work", "status": "auth_required"],
+                         ["hub": "excluded", "status": "missing_slot"]], "peers": [storePeer("peer", hub: "personal")]]
+    try f.directory(f.action(.openDirectory), fields: fields)
+    let hub = try f.app.hub("work").unwrap("Missing Work Hub")
+    let login = WorkspaceStore.DirectoryRecovery.authenticate(ControlFence(hub), .signIn)
+    try expect(workspace.directoryRecoveries == [login] && login.title == "Sign In… · work")
+    workspace.recoverDirectory(login)
+    let action = try f.action(.hubAction)
+    try expect(action["hub"] as? String == "work" && action["action"] as? String == "login" &&
+               action["expected_profile_generation"] as? String == "profile-work")
+    try expect(workspace.visiblePeers.map(\.scoped_id) == ["personal:peer"] && !workspace.queryPending)
+    var query = workspace.query; query.hub = "personal"
+    workspace.changeQuery(query)
+    try f.directory(f.action(.queryDirectory), fields: fields)
+    workspace.recoverDirectory(login)
+    try expect(workspace.directoryRecoveries.isEmpty && f.written.isEmpty)
+    query.text = .init(wrappedValue: "hub:work")
+    workspace.changeQuery(query)
+    try f.receive(.error, ["request_id": f.action(.queryDirectory)["request_id"]!, "source_op": "query_directory",
+                           "effective_scope": ["constraint": "conflict", "hubs": [], "searched_hubs": []]])
+    try expect(workspace.directoryRecoveries == [.clearSearch])
+    workspace.recoverDirectory(.clearSearch)
+    let reset = try f.action(.queryDirectory)
+    try expect(reset["query"] as? String == "" && reset["hub"] as? String == "personal" && workspace.directoryRecoveries.isEmpty)
 }
 
 @MainActor
@@ -604,8 +646,16 @@ private func removeActivityMessage() throws {
     f.app.resolveConfirmation(staleVisit.id, accepted: true)
     try expect(f.written.isEmpty)
     let accept = try review()
+    // A second Delete may be queued before the sheet reaches the screen.
+    workspace.removeMessage(item)
     f.app.resolveConfirmation(accept.id, accepted: true)
     let remove = try f.action(.clearActivityHistory)
+    try expect(!accept.isCurrent() && !workspace.canRemove(item) && f.app.confirmation == nil)
+    workspace.removeMessage(item)
+    try expect(f.app.confirmation == nil && f.written.isEmpty)
+    workspace.selectActivity(.init(sibling))
+    try expect(workspace.canRemove(sibling))
+    workspace.selectActivity(.init(item))
     try expect(Set(remove.keys) == ["op", "request_id", "hub", "signal_id", "seq", "activity_snapshot"])
     try expect(remove["hub"] as? String == "work" && remove["signal_id"] as? String == "same:id" &&
                remove["seq"] as? Int == 7 && remove["activity_snapshot"] as? String == "next-page" && f.written.isEmpty)
@@ -634,6 +684,8 @@ private func removeActivityMessage() throws {
     try f.activity(f.action(.queryDirectory), rows: exchange)
     workspace.removeMessage(outbound)
     let hide = try f.action(.clearActivityHistory)
+    workspace.removeMessage(outbound)
+    try expect(!workspace.canRemove(outbound))
     try expect(hide["outbound"] as? Bool == true && hide["seq"] == nil && hide["bulk"] == nil &&
                hide["signal_id"] as? String == "same:id" && hide["activity_snapshot"] as? String == "page-token" &&
                f.app.confirmation == nil && f.written.isEmpty)
@@ -708,7 +760,8 @@ private func activitySettlement(in view: ActivitySettlementView) throws {
             let mutation = try f.action(op)
             let id = try (mutation["request_id"] as? String).unwrap("Missing mutation ID")
             let origin = try workspace.queryScope.unwrap("Missing originating Activity scope")
-            try expect(workspace.pendingActivityMutations == [id: origin])
+            let removing = op == .clearActivityHistory ? workspace.selectedActivity : nil
+            try expect(workspace.pendingActivityMutations == [id: .init(origin: origin, removing: removing)])
             let rejected = outcome == .failed || outcome == .authorityChanged
             if view != .origin {
                 var query = workspace.query
@@ -791,9 +844,14 @@ private func activityMutationCleanup() throws {
     try f.receive(.error, ["request_id": id, "source_op": "ack_signals", "error": "Late refusal"])
     try expect(workspace.pendingActivityMutations.isEmpty && !f.app.isPending(id) && workspace.error == nil)
     try f.activity(f.action(.queryDirectory), rows: [storeRow()])
-    workspace.markRead(item)
-    _ = try f.action(.ackSignals)
-    try expect(workspace.pendingActivityMutations.count == 1)
+    func remove() throws {
+        try expect(workspace.canRemove(item))
+        workspace.removeMessage(item)
+        f.app.resolveConfirmation(try f.app.confirmation.unwrap("Missing Remove confirmation").id, accepted: true)
+        try expect(!workspace.canRemove(item) && workspace.pendingActivityMutations.count == 1)
+    }
+    try remove()
+    _ = try f.action(.clearActivityHistory)
     workspace.close()
     _ = try f.action(.closeDirectory)
     try expect(workspace.pendingActivityMutations.isEmpty)
@@ -801,6 +859,7 @@ private func activityMutationCleanup() throws {
     workspace.open(mode: .activity)
     try f.activity(f.action(.openDirectory), rows: [storeRow()])
     workspace.selectActivity(.init(item))
+    try remove()
     for _ in 0...128 { workspace.markRead(item) }
     try expect(workspace.pendingActivityMutations.count == 128 && f.written.count == 128)
     let pipe = Pipe()
@@ -832,7 +891,11 @@ private func committedSendAdvisory() throws {
             let parent = workspace.activityRows[0]
             workspace.selectActivity(.init(parent))
             workspace.reply(to: parent)
-        } else { try expect(workspace.openComposer(hub: "local", target: sender, display: "Sender")) }
+        } else {
+            workspace.open()
+            try f.directory(f.action(.openDirectory))
+            try expect(workspace.openComposer(hub: "local", target: sender, display: "Sender"))
+        }
         workspace.editComposer("Only publish once")
         workspace.sendComposer()
         let send = try f.action(.sendSignal)
@@ -854,9 +917,66 @@ private func committedSendAdvisory() throws {
             try expect(f.action(.ackSignals)["signal_id"] as? String == "signal")
             try expect(workspace.composerStatus == .ready && workspace.draft?.pin == pin && workspace.draft?.text == "New unsent draft")
         } else { try expect(workspace.composerStatus == .accepted && workspace.draft == nil) }
+        var copied = ""
+        workspace.copyText = { copied = $0; return true }
+        workspace.reviewLastSent()
+        let review = try f.app.confirmation.unwrap("Missing Last Sent review")
+        try expect(review.surface == (reply ? .inbox : .directory))
         workspace.dismissSendAdvisory(sent)
-        try expect(workspace.lastSent?.scopedID == signal && workspace.lastSent?.advisory == nil && f.written.isEmpty)
+        f.app.resolveConfirmation(review.id, accepted: true)
+        try expect(copied == signal && workspace.lastSent?.scopedID == signal && workspace.lastSent?.advisory == nil && f.written.isEmpty)
     }
+}
+
+@MainActor
+private func publicationScope() throws {
+    let f = StoreFixture(), workspace = f.app.workspace
+    let hubs = [storeHub(), storeHub("personal")]
+    try f.snapshot(hubs: hubs)
+    var query = workspace.query; query.hub = "work"
+    workspace.changeQuery(query)
+    workspace.open()
+    try f.directory(f.action(.openDirectory))
+    try expect(workspace.openComposer(hub: "work", target: "work:peer", display: "Peer"))
+    workspace.editComposer("Work message")
+    workspace.sendComposer()
+    let send = try f.action(.sendSignal)
+    f.now += ReceiptTracker.timeout
+    workspace.expireComposer()
+    workspace.closeComposer()
+    query.hub = "personal"
+    workspace.changeQuery(query)
+    try f.directory(f.action(.queryDirectory))
+    try expect(workspace.openComposer(hub: "personal", target: "personal:other", display: "Other"))
+    workspace.editComposer("New draft")
+    let pin = workspace.draft?.pin
+    try f.receive(.composerResult, ["request_id": send["request_id"]!, "ok": true, "committed": true, "hub": "work",
+                                    "signal_id": "work:sent", "receipt_authority": storeAuthority(), "maintenance_warning": "History unavailable"])
+    workspace.reviewLastSent()
+    try expect(workspace.lastSent == nil && f.app.confirmation == nil && f.written.isEmpty)
+    query.hub = "work"; query.mode = .activity
+    workspace.changeQuery(query)
+    try f.activity(f.action(.queryDirectory), rows: [])
+    try expect(workspace.lastSent == nil)
+    query.mode = .directory; query.hub = ""; query.text = .init(wrappedValue: "hub:personal")
+    workspace.changeQuery(query)
+    try expect(workspace.lastSent == nil)
+    try f.directory(f.action(.queryDirectory), fields: ["effective_scope": ["constraint": "resolved", "hubs": ["personal"], "searched_hubs": ["personal"]]])
+    try expect(workspace.lastSent == nil)
+    query.hub = "work"; query.text = .init(wrappedValue: "")
+    workspace.changeQuery(query)
+    try f.directory(f.action(.queryDirectory))
+    try expect(workspace.lastSent?.advisory == "History unavailable" && workspace.lastSent?.scopedID == "work:sent")
+    var copied = false
+    workspace.copyText = { _ in copied = true; return true }
+    workspace.reviewLastSent()
+    let review = try f.app.confirmation.unwrap("Missing Work reference")
+    let replacement = storeAuthority().merging(["principal_id": "bob"]) { _, new in new }
+    try f.snapshot(hubs: [storeHub("work", ["principal_id": "bob", "action_authority": replacement]), storeHub("personal")])
+    f.app.resolveConfirmation(review.id, accepted: true)
+    try expect(!copied && workspace.lastSent == nil)
+    try f.snapshot(hubs: hubs)
+    try expect(workspace.lastSent == nil && workspace.draft?.pin == pin && workspace.draft?.text == "New draft" && workspace.composerStatus == .ready)
 }
 
 @MainActor
@@ -884,8 +1004,8 @@ private func replyStore() throws {
         try f.receive(.composerResult, ["request_id": send["request_id"]!, "ok": true, "committed": true, "hub": "work", "signal_id": "work:reply"])
         let ack = try f.action(.ackSignals)
         let id = try (ack["request_id"] as? String).unwrap("Missing reply ACK ID")
-        try expect(ack["expected_row_generation"] as? String == "generation-7" && workspace.pendingActivityMutations == [id: origin])
-        try expect(workspace.lastSent?.scopedID == "work:reply")
+        try expect(ack["expected_row_generation"] as? String == "generation-7" && workspace.pendingActivityMutations == [id: .init(origin: origin, removing: nil)])
+        try expect(workspace.lastSent?.scopedID == (navigate ? nil : "work:reply"))
         try f.receive(.error, ["request_id": id, "source_op": "ack_signals", "error": "The replied-to row changed."])
         if navigate {
             try expect(workspace.error == nil && workspace.scopedUnreadCount == 1 && workspace.activity != nil)
@@ -961,6 +1081,37 @@ private func sharingChoices() throws {
     }
     settings.applyHostPort()
     try expect(f.action(.setHostHub)["port"] as? Int == 4311)
+}
+
+@MainActor
+private func promptGuardDestination() throws {
+    let f = StoreFixture(), settings = f.app.settings
+    try f.snapshot(hubs: [storeHub("work", ["trust": "trusted"])])
+    let original = try f.app.hub("work").unwrap("Missing trusted profile")
+    let urlKey = SettingsStore.HubField(name: "work", key: "url")
+    func check(_ url: String, _ trust: HubTrust) throws {
+        settings.editHub(urlKey, text: url, original: original.url)
+        let reviewed = settings.promptGuard(original: original, url: url)
+        try expect(reviewed.trust == trust && reviewed.trust.title == (trust == .trusted ? "Trusted (Unfenced)" : "Protected (Fenced)"))
+        try expect(settings.saveHub(original: original, name: "work", url: url, auth: .oidc))
+        let save = try f.action(.setupSaveHub)
+        try expect(save["url"] as? String == url && save["trust"] as? String == trust.rawValue && save["trust_url"] as? String == url)
+        try expect(save["expected_url"] as? String == original.url && save["expected_profile_generation"] as? String == "profile-work")
+        try f.receive(.settings, ["request_id": save["request_id"]!, "source_op": "setup_save_hub", "committed": true])
+    }
+    try check(original.url + "/", .trusted)
+    try check("HTTPS://WORK.example.com:443/a/%2e%2e///", .trusted)
+    settings.editHub(.init(name: "work", key: "trust"), text: "untrusted", original: "trusted")
+    try check(original.url + "//", .untrusted)
+    settings.editHub(.init(name: "work", key: "trust"), text: "trusted", original: "trusted")
+    try check(original.url + "/other", .untrusted)
+    try check(original.url + ":8443", .untrusted)
+    try expect(!HubFormProfile.sameDestination(original.url + "/A", original.url + "/a"))
+    try expect(!HubFormProfile.sameDestination(original.url + "/a//.", original.url + "/a/"))
+    try expect(!HubFormProfile.sameDestination(original.url + "/a|b", original.url + "/a%7Cb"))
+    try expect(HubFormProfile.sameDestination(original.url + "/../../", original.url))
+    try expect(!HubFormProfile.sameDestination(original.url + "/\u{301}abc", original.url))
+    try expect(HubFormProfile.sameDestination(original.url + "/\u{301}abc", original.url + "/%CC%81abc"))
 }
 
 @MainActor
@@ -1262,6 +1413,9 @@ func storeTests() -> [(String, @MainActor () throws -> Void)] {
      ("Store Directory actionable selection and focus-sensitive Escape", directoryActionsAndEscape),
      ("Directory hotkey reuses the existing window disposition", directoryHotkeyReuse),
      ("Store Directory effective coverage and scoped recovery", directoryCoverage),
+     ("Store Directory qualification and partial Hub recovery actions", directoryRecovery),
+     ("Store last sent publication scope and account replacement", publicationScope),
+     ("Store reviewed Prompt Guard follows canonical Hub destination", promptGuardDestination),
      ("Store Listen-to-compose receipt gate", enrollmentStore),
      ("Store committed send and reply advisories outlive their editors", committedSendAdvisory),
      ("Store exact Remove fences, cancellation, and sibling preservation", removeActivityMessage),

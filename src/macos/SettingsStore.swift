@@ -613,13 +613,35 @@ final class SettingsStore: ObservableObject {
         send(.init(op, fields: fields))
     }
 
-    func editHub(_ key: HubField, text: String, original: String) { app?.edit(.settingsHubField(key), text: text, original: original) }
+    func editHub(_ key: HubField, text: String, original: String) {
+        guard let app else { return }
+        if key.key == "url" {
+            let previous = app.drafts[.settingsHubField(key)]?.text.wrappedValue ?? original
+            if !HubFormProfile.sameDestination(previous.trimmedWhitespace, text.trimmedWhitespace) {
+                app.discard(.settingsHubField(.init(name: key.name, key: "trust")))
+            }
+        }
+        app.edit(.settingsHubField(key), text: text, original: original)
+    }
 
     struct PromptGuardChoice {
         let trust: HubTrust
         @OpaqueString var url: String
 
         var fields: [String: String] { ["trust": trust.rawValue, "trust_url": url] }
+    }
+
+    func promptGuard(original: Hub?, url: String) -> PromptGuardChoice {
+        let name = original?.name ?? ""
+        let profile = original?.formProfile
+        if let draft = app?.drafts[.settingsHubField(.init(name: name, key: "trust"))] {
+            let edited = app?.drafts[.settingsHubField(.init(name: name, key: "url"))]?.text.wrappedValue
+            if HubFormProfile.sameDestination((edited ?? profile?.url ?? "").trimmedWhitespace, url) {
+                return .init(trust: HubTrust(projected: draft.text.wrappedValue), url: url)
+            }
+        }
+        let inherited = profile.flatMap { $0.matches(url: url, endpoint: nil) ? $0.trust : nil }
+        return .init(trust: inherited ?? .untrusted, url: url)
     }
 
     @discardableResult
@@ -629,14 +651,15 @@ final class SettingsStore: ObservableObject {
         guard let app, original.map({ row in hubs.contains { $0.name == row.name && ControlFence($0) == ControlFence(row) } }) != false else { return false }
         let authoredURL = url.trimmedWhitespace
         let explicitName = name.trimmedWhitespace
-        if let original, original.is_builtin == true {
-            guard explicitName == original.name else { return false }
-        } else if !Self.validInviteURL(authoredURL) { return false }
         let target = HubNameTarget(authoredURL, original: original)
         var fields: [String: Any] = ["name_explicit": !explicitName.isEmpty]
-        if let promptGuard {
-            guard original?.is_builtin != true, promptGuard.url.utf8.elementsEqual(authoredURL.utf8) else { return false }
-            fields.merge(promptGuard.fields) { _, new in new }
+        if let original, original.is_builtin == true {
+            guard explicitName == original.name, promptGuard == nil else { return false }
+        } else {
+            guard Self.validInviteURL(authoredURL) else { return false }
+            let reviewed = promptGuard ?? self.promptGuard(original: original, url: authoredURL)
+            guard reviewed.url.utf8.elementsEqual(authoredURL.utf8) else { return false }
+            fields.merge(reviewed.fields) { _, new in new }
         }
         let proposal: HubNameProposal?
         if explicitName.isEmpty {
