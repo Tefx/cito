@@ -99434,7 +99434,7 @@ phases:
   - id: v123.stores-shell-and-bridges
     name: 4 ObservableObject Stores, Thin AppKit Shell, 3 Native Bridges, Frozen Surface
       Stubs & Layer 1B Store Tests
-    status: claimed
+    status: done
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - src/macos/AppStore.swift\n    - src/macos/MenuStore.swift\n\
       \    - src/macos/WorkspaceStore.swift\n    - src/macos/SettingsStore.swift\n\
@@ -99520,6 +99520,27 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-24T16:52:02.633264Z'
+    done_at: '2026-12-24T17:25:50.963925+00:00'
+    evidence: 'Integrated commit 5b072fdd8b71d5b7e0ac25e8a882be93b34e688e on main
+      (fast-forward from cb8e92e6; worktree removed, CodeGraph synced 15 files / 718
+      nodes). 16 files changed, +3,434 / -69; blocked paths and Wave 1A files untouched
+      (0 lines in crates/cito-native/src/**, build.rs, bin/**, packaging/**, Cargo.toml,
+      Cargo.lock).
+
+      Verification:
+
+      - swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 -> exit 0, zero
+      warnings
+
+      - bash tests/macos/run_swift_tests.sh -> 357/357 passed (345 foundation + 12
+      store), 1.354s exec (1.81s wall < 2s)
+
+      - Unstubbed --daemon-stdio tracer: reopen_ack in 0.517s, confirm_staged_restart
+      deduplicated, EOF clean exit 0 with empty stderr and zero echoed quit
+
+      - Frozen 4 Wave 2 constructors documented. Two baseline daemon observations
+      carried into Wave 2/3: local Stop All vs unlisten_all expected_stop & Hub-scoped
+      unread_count preservation.'
   - id: v123.surface-menu-and-settings
     name: Native SwiftUI Surface 1 (Menu Bar Popover) & Surface 4 (Settings + Update
       Sheet)
