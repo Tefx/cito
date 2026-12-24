@@ -100792,7 +100792,7 @@ phases:
   - id: v123.fix-r5-polish
     name: 'Wave 4R6: Post-R5 Polish (Hub URL Prompt Guard, Directory Recovery, Composer
       Advisory Fence, Removal In-Flight Guard, Sharing Contrast & Signed DMG)'
-    status: claimed
+    status: done
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - src/macos/**\n    - tests/macos/**\n    - tools/**\n\
       \  blocked_paths:\n    - crates/cito-native/src/**\n    - crates/cito-native/build.rs\n\
@@ -100873,3 +100873,33 @@ phases:
     agent: frontend-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-24T21:45:52.563901Z'
+    done_at: '2026-12-24T22:06:36.856793+00:00'
+    evidence: 'Integrated commit 450b9603fa1db23d76574fc6e25db89af74a4c44 on main
+      (16 files +447/-80; worktree/branch removed; CodeGraph synced 15 files / 1,597
+      nodes). Protected paths (crates/cito-native/src/, bin/, plugins/, packaging/,
+      .github/, Cargo.toml, Cargo.lock) remain 100% empty vs a9e00617.
+
+      Closed ALL 5 R5 uiux-auditor defects + outer DMG ad-hoc signature:
+
+      - F01: Canonical Hub URL comparison and explicit reviewed trust/trust_url on
+      Save.
+
+      - F02: Scoped Sign In, Hub Settings & search/filter recovery alongside Refresh,
+      preserving healthy partial results.
+
+      - F03: Publication refs & advisories fenced by originating surface, Hub & account,
+      independently of newer drafts.
+
+      - F04: Bounded in-flight single-row guard shared by Remove, Delete & confirmation
+      acceptance, cleared on settlement/close/disconnect.
+
+      - F05: All 4 sharing.png values raised from 3.0717:1 to 8.4506:1 (Light) / 8.9188:1
+      (Dark) with explicit Light & Dark contrast samples.
+
+      Owner verification: Swift 377/377 (1.392s exec / 1.93s wall), optimized macOS
+      13 -warnings-as-errors typecheck, cargo fmt, git diff --check. Gallery: 18 primary
+      + 6 supplemental backing-store PNGs, contact sheet, 109/109 measured WCAG pairs
+      pass (75 primary + 34 supplemental; a05 tracking-menu text unsampled). Candidate
+      Cito.app & Cito-macos-arm64.dmg (9,801,894 bytes / 9.35 MiB, SHA-256 885fffd906c10b428b3eb08e59ff004632c3cd6a1f42097a03a4eef929718a22):
+      all 8 Mach-O stripped, BOTH strict ad-hoc codesign valid on disk & satisfy Designated
+      Requirement, hdiutil verify $D1AB42D5 valid, 0 forbidden strings, CLI cito v0.34.1.'
