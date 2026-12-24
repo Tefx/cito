@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 // Additive projection fields must not invalidate the enclosing frame when
@@ -693,7 +694,22 @@ struct HubFormProfile: Equatable {
                   ["http", "https"].contains(scheme), let host = parts.host, !host.isEmpty,
                   parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil else { return nil }
             parts.scheme = scheme
-            parts.host = host.lowercased()
+            if host.hasPrefix("["), host.hasSuffix("]") {
+                var address = in6_addr()
+                let literal = String(host.dropFirst().dropLast())
+                guard literal.withCString({ inet_pton(AF_INET6, $0, &address) }) == 1 else { return nil }
+                var buffer = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+                let canonical = buffer.withUnsafeMutableBufferPointer { output in
+                    inet_ntop(AF_INET6, &address, output.baseAddress, socklen_t(output.count))
+                        .flatMap { String(validatingUTF8: $0) }
+                }
+                // Compare numeric IPv6 identity; Darwin and url::Url may print
+                // mapped IPv4 differently. Never rewrite the user's saved URL.
+                guard let canonical else { return nil }
+                parts.host = "[\(canonical)]"
+            } else {
+                parts.host = host.lowercased()
+            }
             if parts.port == (scheme == "https" ? 443 : 80) { parts.port = nil }
             // Split on URL delimiters, not graphemes: a combining mark may
             // follow '/'. Preserve escapes and punctuation left literal by url.

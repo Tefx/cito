@@ -424,7 +424,10 @@ final class WorkspaceStore: ObservableObject {
             showSettings()
             return
         case .authenticate(let fence, let recovery):
-            if let hub = app.hub(fence.hub) { app.settings.accessHub(hub, action: recovery) }
+            guard let hub = app.hub(fence.hub), ControlFence(hub) == fence else { return }
+            app.settings.open(tab: .hubs, hub: fence.hub)
+            showSettings()
+            app.settings.accessHub(hub, action: recovery)
             return
         }
         changeQuery(next)
@@ -795,15 +798,30 @@ final class WorkspaceStore: ObservableObject {
     }
 
     private var visiblePublication: ComposerAttempts.Publication? {
-        guard isOpen, let publication, publication.mode == query.mode else { return nil }
+        guard isOpen, !queryPending, let publication, publication.mode == query.mode else { return nil }
         let hub = publication.authority.hub
         guard query.hub.isEmpty || query.hub == hub else { return nil }
-        if query.mode == .directory {
-            if let scope = directory?.effective_scope {
+        switch query.mode {
+        case .directory:
+            guard let coverage = directoryCoverage else { return nil }
+            if let scope = coverage.effectiveScope {
                 guard scope.constraint == .resolved, scope.hubs.contains(hub) else { return nil }
-            } else if query.hub.isEmpty && !query.text.wrappedValue.isEmpty { return nil }
+            } else if !query.text.wrappedValue.isEmpty { return nil }
+        case .activity:
+            // Activity echoes its selector, not Directory's effective_scope.
+            guard let activity, activityMatches(activity), activitySearchIncludes(hub) else { return nil }
         }
         return publication
+    }
+
+    private func activitySearchIncludes(_ hub: String) -> Bool {
+        // Match the daemon's Activity facet: exact spelling between repeated
+        // qualifiers, ASCII case-insensitive comparison to the Hub name.
+        let facets = query.text.wrappedValue.unicodeScalars.split { $0.properties.isWhitespace }
+            .lazy.map(String.init).filter { $0.hasPrefix("hub:") }.map { $0.dropFirst(4) }
+        guard let first = facets.first else { return true }
+        return first.utf8.allSatisfy { $0 < 128 } && first.lowercased() == hub.lowercased() &&
+            facets.allSatisfy { $0.utf8.elementsEqual(first.utf8) }
     }
 
     var lastSent: ComposerReference? { visiblePublication?.reference }

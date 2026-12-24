@@ -124,7 +124,11 @@ final class SettingsStore: ObservableObject {
     private var channelRequests: [ChannelTarget: ChannelRequest] = [:]
     @Published private var channelFailures: [ChannelOperation: (fence: ControlFence, message: String)] = [:]
     @Published private var grantRequest: GrantRequest?
-    @Published private var commandRequests: [OutboundOp: String] = [:]
+    private struct CommandRequest {
+        let id: String
+        let failureOrigin: ControlFence?
+    }
+    @Published private var commandRequests: [OutboundOp: CommandRequest] = [:]
     private var selectedHub: String?
     private var channelAuthority: ControlFence?
     private var listeners: [Listener] = []
@@ -240,7 +244,8 @@ final class SettingsStore: ObservableObject {
             }
         }
         settleGrants(result)
-        let ownsCommand = commandRequests[result.op] == result.requestID
+        let command = commandRequests[result.op]
+        let ownsCommand = command?.id == result.requestID
         if ownsCommand { commandRequests[result.op] = nil }
         if case .waiting(let hub, let id) = subscription, id == result.requestID {
             subscription = .failed(hub: hub, message: result.receipt?.error ?? "Could not load this Hub’s Settings. Retry to refresh.")
@@ -276,6 +281,9 @@ final class SettingsStore: ObservableObject {
             submittedInvite = nil
         }
         guard ownsCommand, result.outcome != .accepted && result.outcome != .committed else { return }
+        if let origin = command?.failureOrigin {
+            guard let hub = app?.hub(origin.hub), origin.sharesDraftAuthority(with: ControlFence(hub)) else { return }
+        }
         let message = result.receipt?.error ?? "The daemon did not confirm the action. Refresh before trying again."
         if result.op == .setHostHub { portError = message }
         else if result.op == .setGlobalShortcut {
@@ -610,7 +618,9 @@ final class SettingsStore: ObservableObject {
         var fields = fields
         fields["hub"] = hub.name
         fields["expected_profile_generation"] = hub.profile_generation
-        send(.init(op, fields: fields))
+        // Sign-in may legitimately replace the account on success. Scope only
+        // its failure feedback to the account that started the operation.
+        send(.init(op, fields: fields), failureOrigin: op == .hubAction ? ControlFence(hub) : nil)
     }
 
     func editHub(_ key: HubField, text: String, original: String) {
@@ -859,10 +869,10 @@ final class SettingsStore: ObservableObject {
     }
 
     @discardableResult
-    private func send(_ action: OutboundRequest, fence: (() -> ControlFence?)? = nil) -> String? {
+    private func send(_ action: OutboundRequest, fence: (() -> ControlFence?)? = nil, failureOrigin: ControlFence? = nil) -> String? {
         guard let app, !app.draftEditFenceActive, commandRequests[action.op] == nil,
               let id = app.submit(action, fence: fence) else { return nil }
-        commandRequests[action.op] = id
+        commandRequests[action.op] = .init(id: id, failureOrigin: failureOrigin)
         error = nil
         return id
     }
