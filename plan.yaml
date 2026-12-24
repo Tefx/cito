@@ -100252,7 +100252,7 @@ phases:
   - id: v123.fix-uiux-r2
     name: 'Wave 4R2: Clear History Disclosure, Directory Escape/Hotkey Reuse, Grouped
       Inspector, Add Hub Reviewed-Name Fence & Section Contrast'
-    status: claimed
+    status: done
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - src/macos/**\n    - tests/macos/**\n    - tools/**\n\
       \  blocked_paths:\n    - crates/cito-native/src/**\n    - crates/cito-native/build.rs\n\
@@ -100336,3 +100336,39 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-24T19:39:43.195263Z'
+    done_at: '2026-12-24T19:58:48.745805+00:00'
+    evidence: 'Integrated commit 9341c0dc944a09672136b6a0d8ed06ebdcbb7140 on main
+      (14 files +457/-171; worktree/branch removed; CodeGraph synced 13 files / 840
+      nodes). Protected paths (crates/cito-native/src/, bin/, plugins/, packaging/,
+      .github/, Cargo.toml, Cargo.lock) are 100% empty vs a9e00617.
+
+      Closed all 5 Wave 4R1 uiux-auditor defects:
+
+      - Clear History disclosure: matches Rust producer (activity.rs:626-656,764-791);
+      c04 fixture discloses 3 history records to hide & 2 unread messages to acknowledge
+      (mark read), Cancel default, revalidates membership/token.
+
+      - Directory Escape & hotkey reuse: clears focused nonempty search before touching
+      draft; external hotkey no longer assigns return caller to already-open ordinary
+      Directory (Copy leaves it open).
+
+      - Grouped Inspector: restored .formStyle(.grouped) Form on peer Inspector with
+      Visibility unclipped in b02/b03.
+
+      - Add Hub reviewed-name fence: blank-name Save disabled until preview arrives;
+      sends expected_name + name_explicit: false; handles mismatch response (ok:false,
+      committed:false, config.resolved_name) by updating displayed name & requiring
+      fresh confirmation; Join fences displayed name + invite revision.
+
+      - Available on This Mac contrast: 8.8970:1 (#474A4F on #FFFFFF) in both b02
+      & b03. 63/63 measured pairs pass (36 text min 5.7883:1, 27 UI min 4.0597:1);
+      aggregate contrast-report.json honestly remains passed:false due to unsampled
+      a05 tracking menu text.
+
+      Verification (owner report): 364/364 Swift tests (1.327s exec / 1.79s wall,
+      +3 new), swiftc -O -warnings-as-errors -typecheck, cargo fmt, clippy --workspace
+      --all-targets --locked -D warnings, git diff --check. Fresh candidate DMG: 9,741,036
+      bytes, SHA-256 927518414e55d644cb98228d653cda631d4671215e8031e551635e73a78cb689
+      (8 stripped Mach-O, strict ad-hoc codesign, hdiutil VALID, 0 forbidden strings,
+      CLI cito v0.34.1). Captures remain 2x AppKit backing-store renders, not live
+      WindowServer.'
