@@ -815,10 +815,14 @@ final class WorkspaceStore: ObservableObject {
     }
 
     private func activitySearchIncludes(_ hub: String) -> Bool {
-        // Match the daemon's Activity facet: exact spelling between repeated
-        // qualifiers, ASCII case-insensitive comparison to the Hub name.
-        let facets = query.text.wrappedValue.unicodeScalars.split { $0.properties.isWhitespace }
-            .lazy.map(String.init).filter { $0.hasPrefix("hub:") }.map { $0.dropFirst(4) }
+        // Parse the same normalized facets as Activity without changing the
+        // raw selector used to correlate replies.
+        // Foundation also trims U+200B, which Rust's whitespace excludes.
+        let whitespace = CharacterSet.whitespacesAndNewlines.subtracting(CharacterSet(charactersIn: "\u{200B}"))
+        let normalized = query.text.wrappedValue.trimmingCharacters(in: whitespace).lowercased()
+        let facets = normalized.unicodeScalars.split { $0.properties.isWhitespace }.lazy.compactMap { term in
+            term.starts(with: "hub:".unicodeScalars) ? String(term.dropFirst(4)) : nil
+        }
         guard let first = facets.first else { return true }
         return first.utf8.allSatisfy { $0 < 128 } && first.lowercased() == hub.lowercased() &&
             facets.allSatisfy { $0.utf8.elementsEqual(first.utf8) }

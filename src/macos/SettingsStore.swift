@@ -610,7 +610,18 @@ final class SettingsStore: ObservableObject {
     func setDefaultHub(_ hub: Hub) { if hub.enabled && !hub.is_default { profileAction(.setupSetDefaultHub, hub) } }
     func moveHub(_ hub: Hub, up: Bool) { profileAction(.setupReorderHub, hub, fields: ["direction": up ? "up" : "down"]) }
     func accessHub(_ hub: Hub, action: HubReadiness.Recovery) {
-        if let verb = action.hubAction { profileAction(.hubAction, hub, fields: ["action": verb]) }
+        guard let verb = action.hubAction else { return }
+        let origin = ControlFence(hub)
+        // The Settings payload can outlive a visit. Authenticate only against
+        // the live Hub, including when Directory opens Settings before dispatch.
+        guard let live = app?.hub(hub.name), ControlFence(live) == origin else {
+            error = "\(hub.name) changed. Review its current profile before trying again."
+            return
+        }
+        var fields: [String: Any] = ["hub": live.name, "action": verb]
+        fields["expected_profile_generation"] = live.profile_generation
+        // Sign-in may replace the account on success. Scope only its failure.
+        send(.init(.hubAction, fields: fields), failureOrigin: origin)
     }
 
     private func profileAction(_ op: OutboundOp, _ hub: Hub, fields: [String: Any] = [:]) {
@@ -618,9 +629,7 @@ final class SettingsStore: ObservableObject {
         var fields = fields
         fields["hub"] = hub.name
         fields["expected_profile_generation"] = hub.profile_generation
-        // Sign-in may legitimately replace the account on success. Scope only
-        // its failure feedback to the account that started the operation.
-        send(.init(op, fields: fields), failureOrigin: op == .hubAction ? ControlFence(hub) : nil)
+        send(.init(op, fields: fields))
     }
 
     func editHub(_ key: HubField, text: String, original: String) {

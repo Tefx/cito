@@ -708,9 +708,10 @@ struct HubFormProfile: Equatable {
                 guard let canonical else { return nil }
                 parts.host = "[\(canonical)]"
             } else {
-                parts.host = host.lowercased()
+                parts.host = canonicalIPv4(host) ?? host.lowercased()
             }
-            if parts.port == (scheme == "https" ? 443 : 80) { parts.port = nil }
+            // Setting nil also clears the empty delimiter retained by Foundation.
+            if parts.port == nil || parts.port == (scheme == "https" ? 443 : 80) { parts.port = nil }
             // Split on URL delimiters, not graphemes: a combining mark may
             // follow '/'. Preserve escapes and punctuation left literal by url.
             let fields = joined.unicodeScalars.split(separator: "/", maxSplits: 3, omittingEmptySubsequences: false)
@@ -730,6 +731,23 @@ struct HubFormProfile: Equatable {
         }
         guard let left = rpc(lhs), let right = rpc(rhs) else { return false }
         return left.utf8.elementsEqual(right.utf8)
+    }
+
+    private static func canonicalIPv4(_ host: String) -> String? {
+        let literal = host.hasSuffix(".") ? host.dropLast() : host[...]
+        // Darwin's inet_aton accepts trailing whitespace and can truncate
+        // overflowing numbers. Require complete, in-range numeric components.
+        guard literal.split(separator: ".", omittingEmptySubsequences: false).allSatisfy({ part in
+            if part.hasPrefix("0x") || part.hasPrefix("0X") { return UInt32(part.dropFirst(2), radix: 16) != nil }
+            return UInt32(part, radix: part.hasPrefix("0") ? 8 : 10) != nil
+        }) else { return nil }
+        var address = in_addr()
+        guard literal.withCString({ inet_aton($0, &address) }) == 1 else { return nil }
+        var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+        return buffer.withUnsafeMutableBufferPointer { output in
+            inet_ntop(AF_INET, &address, output.baseAddress, socklen_t(output.count))
+                .flatMap { String(validatingUTF8: $0) }
+        }
     }
 }
 extension Hub {
