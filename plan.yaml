@@ -100037,6 +100037,7 @@ phases:
     - v123.fix-uiux-and-parity
     - v123.fix-uiux-r2
     - v123.fix-uiux-r3
+    - v123.fix-e02-scope
     agent: integration-verifier
   - id: v123.audit-uiux
     name: Independent Visual & UX Audit of All 18 Real 2x Retina Screenshots + Cross-Version
@@ -100092,6 +100093,7 @@ phases:
     - v123.fix-uiux-and-parity
     - v123.fix-uiux-r2
     - v123.fix-uiux-r3
+    - v123.fix-e02-scope
     agent: uiux-auditor
   - id: v123.gate
     name: Independent FULL Milestone Gate (a9e00617..HEAD) & Human Sign-Off Readiness
@@ -100164,6 +100166,7 @@ phases:
     - v123.fix-uiux-and-parity
     - v123.fix-uiux-r2
     - v123.fix-uiux-r3
+    - v123.fix-e02-scope
     agent: gate-reviewer
   - id: v123.fix-uiux-and-parity
     name: 'Wave 4R1: WCAG Contrast, Cross-Version UX Parity (C01-C06), Layout/Fixture
@@ -100554,3 +100557,71 @@ phases:
       Candidate DMG: 9,749,812 bytes, SHA-256 1a5e7446cc75e2e26b62015acf54105785e8d7aa8baf22dcfe658e574a0e3e68
       (8 stripped Mach-O, strict ad-hoc codesign, hdiutil verify, 0 forbidden strings,
       CLI cito v0.34.1).'
+  - id: v123.fix-e02-scope
+    name: 'Wave 4R4: Scope-Correlated Activity Refusal Settlement & Cross-Scope Navigation
+      Closure (E02-R2-R3)'
+    status: pending
+    description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
+      scope:\n  allowed_paths:\n    - src/macos/**\n    - tests/macos/**\n  blocked_paths:\n\
+      \    - crates/cito-native/src/**\n    - crates/cito-native/build.rs\n    - crates/cito-native/tests/**\n\
+      \    - tools/**\n    - plan.yaml\n    - bin/**\n    - plugins/*/bin/**\n   \
+      \ - packaging/**\n    - .github/**\n    - Cargo.toml\n    - Cargo.lock\n```\n\
+      \n[REQUIRES_SKILL: dse-closure] baseline_ref = v0.34.1 (a9e00617d66b0858404398862e704c7f7bc0f80b).\
+      \ Finding source: `/tmp/cito-v123-audit-uiux.d3.report.json` (`E02-R2-R3`).\n\
+      \n- **Deliver:**\n  - `[E02-R2-R3-BIND]` `src/macos/WorkspaceStore.swift` —\
+      \ Bind each submitted `.ackSignals`, `.markActivityRead`, and `.clearActivityHistoryProtected`\
+      \ request to its originating `queryScope` at submission time in a bounded map\
+      \ pruned on every settlement/eviction/invalidation.\n  - `[E02-R2-R3-SETTLE]`\
+      \ `src/macos/WorkspaceStore.swift:settle(_:)` — On `.failed`/`.authorityChanged`,\
+      \ surface the scoped refusal diagnostic in `error`, clear `activity`/`scopedUnreadCount`,\
+      \ and call `refresh()` ONLY when `query.mode == .activity` AND `queryScope ==\
+      \ originatingScope` (never leak the refusal into Directory or clear/overwrite\
+      \ an unrelated Activity view such as `Personal / Unread`, and never auto-retry).\
+      \ On `.committed`/`.unknown`, clear `activity`/`scopedUnreadCount` and call\
+      \ `refresh()` when `query.mode == .activity` (keeping unrelated Directory `error`\
+      \ untouched; evaluate whether `activity` invalidates across Activity scopes\
+      \ on committed/unknown mutations while never setting `error` or refreshing non-Activity\
+      \ views).\n  - `[E02-R2-R3-TESTS]` `tests/macos/StoreTests.swift` — Add deterministic\
+      \ Swift matrix tests covering delayed `All Hubs / For Me` Clear refusal after\
+      \ navigating to: (1) `Personal Directory` (Directory `error` stays `nil`, zero\
+      \ Activity refresh), (2) `Personal / Unread` (existing page and `error` untouched),\
+      \ and (3) still on `All Hubs / For Me` (clears, refreshes, shows refusal diagnostic,\
+      \ zero retry).\n  - `[CANDIDATE-CHECKS]` Rebuild isolated candidate `target/route-b-signoff/candidate/{Cito.app,Cito-macos-arm64.dmg}`\
+      \ (`<= 64 MiB`, `strip -x`, strict ad-hoc codesign, `hdiutil verify`, `0` forbidden\
+      \ strings, CLI `cito v0.34.1`). Run `bash tests/macos/run_swift_tests.sh` (`<\
+      \ 2s`), `swiftc -O -warnings-as-errors`, `cargo fmt`, `git diff --check`, and\
+      \ verify protected baseline diff is empty. Existing 18 PNGs and `contact-sheet.png`\
+      \ stay valid because pixels are unchanged.\n- **Implementation Notes (Non-Binding):**\n\
+      \  - Inspect all submission sites for `.ackSignals`, `.markActivityRead`, and\
+      \ `.clearActivityHistoryProtected` (`WorkspaceStore.swift:472-474`, `538-555`,\
+      \ plus any sibling Mark Read / bulk call sites) and settlement (`WorkspaceStore.swift:318-361`)\
+      \ so every pending ID retires cleanly on settlement, close, or bounded eviction.\n\
+      \  - Reuse recorded daemon refusal envelopes in `tests/macos/ActivityRefusals.json`\
+      \ so delayed refusal tests exercise real producer payloads.\n- **Boundary:**\
+      \ Single `software-engineer` owner limited to `src/macos/**` and `tests/macos/**`.\
+      \ Zero mutations to `crates/cito-native/src/**`, `crates/cito-native/build.rs`,\
+      \ `crates/cito-native/tests/**`, `tools/**`, `plan.yaml`, `bin/**`, `plugins/*/bin/**`,\
+      \ `packaging/**`, `.github/**`, `Cargo.toml`, `Cargo.lock`, live `~/.cito/`,\
+      \ or `/Applications/Cito.app`.\n- **Admit:** Fresh Swift test suite (`bash tests/macos/run_swift_tests.sh`,\
+      \ `< 2s`) with all 3 delayed-refusal transitions passing, `swiftc -O -warnings-as-errors`\
+      \ clean for macOS 13, `cargo fmt --all -- --check` and `git diff --check` clean,\
+      \ rebuilt candidate `.app`/DMG verified (`<= 64 MiB`, `strip -x`, strict ad-hoc\
+      \ codesign, `hdiutil verify`, `0` forbidden strings, CLI `cito v0.34.1`), and\
+      \ empty baseline diff on all protected paths vs `a9e00617`.\n- **Recovery:**\
+      \ If any sibling Activity mutation request in `src/macos/**` lacks scope-bound\
+      \ settlement correlation, close the full sibling orbit within `src/macos/**`\
+      \ and `tests/macos/**` without touching blocked paths."
+    verification: bash tests/macos/run_swift_tests.sh && swiftc -O -warnings-as-errors
+      -parse-as-library -target arm64-apple-macos13.0 src/macos/*.swift -o /tmp/cito-ui-v123-e02-check
+      && rm -f /tmp/cito-ui-v123-e02-check && cargo fmt --all -- --check && git diff
+      --check && test -z "$(git diff a9e00617d66b0858404398862e704c7f7bc0f80b..HEAD
+      -- crates/cito-native/src/ crates/cito-native/build.rs bin/)"
+    refs:
+    - src/macos/WorkspaceStore.swift
+    - tests/macos/StoreTests.swift
+    - tests/macos/ActivityRefusals.json
+    - docs/DESIGN.md
+    - docs/EXPERIENCE.md
+    depends_on:
+    - v123.fix-uiux-r3
+    agent: software-engineer
