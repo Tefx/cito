@@ -100065,7 +100065,7 @@ phases:
   - id: v123.gate
     name: Independent FULL Milestone Gate (a9e00617..HEAD) & Human Sign-Off Readiness
       Certification
-    status: claimed
+    status: pending
     description: "```yaml\nstep_type: gate\nrepo_change_policy: no_repo_change\nscope:\n\
       \  allowed_paths: []\n  blocked_paths:\n    - \"**\"\n```\n\n[REQUIRES_SKILL:\
       \ system-rewrite] [REQUIRES_SKILL: contract-and-simplicity] baseline_ref = v0.34.1\
@@ -100115,5 +100115,3 @@ phases:
     depends_on:
     - v123.consolidate
     agent: gate-reviewer
-    claimed_by: gate-reviewer
-    claimed_at: '2026-12-24T18:41:54.016154Z'
