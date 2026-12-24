@@ -1,0 +1,171 @@
+import AppKit
+import Darwin
+import os
+
+// Text, run, and excerpt expectations ported from the v0.34.1 inbox Markdown
+// tests in crates/cito-native/tests/support/ui/{directory,render_stability}.rs.
+private struct MarkdownCase: Decodable {
+    struct Link: Decodable, Equatable { let label: String, url: String }
+    struct Style: Decodable {
+        enum Mode: String, Decodable { case exact, contains, joined, suffix, trimmed, count, linked }
+        let text: String, size: Int, bold: Int, mono: Int, mode: Mode, count: Int
+    }
+    let source: String, rendered: String?, excerpt: String?, links: [Link]?, styles: [Style]?
+}
+
+private struct Run {
+    let text: String, font: NSFont?, link: URL?, attachment: Bool, strike: Bool
+    var bold: Bool { font?.fontDescriptor.symbolicTraits.contains(.bold) == true }
+    var italic: Bool { font?.fontDescriptor.symbolicTraits.contains(.italic) == true }
+    var mono: Bool { font?.isFixedPitch == true }
+}
+
+private func runs(_ text: NSAttributedString) -> [Run] {
+    var runs: [Run] = []
+    let string = text.string as NSString
+    text.enumerateAttributes(in: NSRange(location: 0, length: text.length)) { fields, range, _ in
+        runs.append(.init(text: string.substring(with: range), font: fields[.font] as? NSFont,
+                          link: fields[.link] as? URL, attachment: fields[.attachment] != nil,
+                          strike: fields[.strikethroughStyle] != nil))
+    }
+    return runs
+}
+
+func markdownCorpus(path: String) throws -> Int {
+    let corpus = try JSONDecoder().decode([MarkdownCase].self, from: Data(contentsOf: URL(fileURLWithPath: path)))
+    var excerpt = ActivityExcerpt()
+    for (index, row) in corpus.enumerated() {
+        let label = "Markdown corpus case \(index + 1): \(row.source.debugDescription)"
+        if let rendered = row.rendered {
+            let result = MarkdownCore.render(row.source)
+            try expect(result.rawSource.utf8.elementsEqual(row.source.utf8), label + " (raw source)")
+            try expect(result.text.string.utf8.elementsEqual(rendered.utf8), label + " (body: \(result.text.string.debugDescription))")
+            let runs = runs(result.text)
+            try expect(!runs.contains(where: \.attachment), label + " (attachment)")
+            let linked = runs.compactMap { run in run.link.map { MarkdownCase.Link(label: run.text, url: $0.absoluteString) } }
+            // The baseline's check_tail groups runs that share a target.
+            if let link = row.links?.first, row.links?.count == 1 {
+                try expect(linked.allSatisfy { $0.url == link.url } && linked.map(\.label).joined() == link.label, label + " (link)")
+            } else { try expect(linked == row.links, label + " (links)") }
+            for style in row.styles ?? [] {
+                let matching = runs.filter { run in
+                    (style.size == 0 || run.font?.pointSize == CGFloat(style.size)) &&
+                    (style.bold < 0 || run.bold == (style.bold == 1)) && (style.mono < 0 || run.mono == (style.mono == 1))
+                }
+                let matched: Bool = switch style.mode {
+                case .exact: matching.contains { $0.text == style.text }
+                case .count: matching.count(where: { $0.text == style.text }) == style.count
+                case .contains: matching.contains { $0.text.contains(style.text) }
+                case .joined: matching.map(\.text).joined() == style.text
+                case .suffix: matching.contains { $0.text.hasSuffix(style.text) }
+                case .trimmed: matching.contains { $0.text.trimmedWhitespace == style.text }
+                case .linked: matching.filter { $0.link != nil }.map(\.text).joined() == style.text
+                }
+                try expect(matched, label + " (style: \(style.text.debugDescription) \(style.mode))")
+            }
+        }
+        if let expected = row.excerpt {
+            try expect(excerpt.display(row.source).utf8.elementsEqual(expected.utf8), label + " (excerpt)")
+        }
+    }
+    print("PASS \(corpus.count) baseline Markdown corpus cases")
+    return corpus.count
+}
+
+func markdownPreviews() throws {
+    let truncated = "**unfinished [Docs](https://id.example.com"
+    let literal = MarkdownCore.render(truncated, truncated: true)
+    try expect(literal.text.string == truncated)
+    try expect(runs(literal.text).allSatisfy { $0.link == nil && !$0.attachment })
+    let balanced = "[Docs](https://id.example.com)\n\n> `code`"
+    try expect(runs(MarkdownCore.render(balanced, truncated: true).text).allSatisfy { $0.link == nil })
+    let unicode = "**Review** 👩‍💻 e\u{301}\r\n\r\n---\r\n"
+    try expect(MarkdownCore.render(unicode).rawSource.utf8.elementsEqual(unicode.utf8))
+    let inline = runs(MarkdownCore.render("**bold** *italic* ~~strike~~ `code` [http](http://id.example.com)").text)
+    try expect(inline.contains { $0.bold && $0.text == "bold" })
+    try expect(inline.contains { $0.italic && $0.text == "italic" })
+    try expect(inline.contains { $0.strike && $0.text == "strike" })
+    try expect(inline.contains { $0.mono && $0.text == "code" })
+    try expect(inline.contains { $0.link?.scheme == "http" && $0.text == "http" })
+}
+
+private struct ScalingFamily {
+    let name: String, before: String, prefix: String, displayPrefix: String, separator: String, displaySeparator: String, after: String
+    let c5Position: Int?
+
+    init(_ name: String, _ before: String = "", _ prefix: String = "", _ displayPrefix: String = "",
+         _ separator: String, _ displaySeparator: String, _ after: String = "", c5Position: Int? = nil) {
+        self.name = name; self.before = before; self.prefix = prefix; self.displayPrefix = displayPrefix
+        self.separator = separator; self.displaySeparator = displaySeparator; self.after = after; self.c5Position = c5Position
+    }
+}
+
+func markdownScaling() throws -> Int {
+    let note = "\n\n<!-- note -->\n\n", rule = "\n⸻\n"
+    let malformed = "> [one](https://example.com)[]()\n[](<https://example.com> \"a\n    ***\nb\")\n    ---"
+    let c5 = malformed + "\n3. [three](https://example.com)\n>\n>    ***"
+    let c5Rendered = malformed + "\n3. three\n\n⸻"
+    let families: [ScalingFamily] = [
+        .init("standalone", "", "", "", "\n***\n", rule),
+        .init("quoted", "", "> ", "▎ ", "\n\n", "\n\n"),
+        .init("nested", "", ">> ", "▎ ", "\n>>\n", "\n\n"),
+        .init("html", "<!-- note -->\n\n", "> ", "▎ ", "\n\n", "\n\n"),
+        .init("stars", "", "> ", "▎ ", "\n> ***\n", rule),
+        .init("underscores", "", "> ", "▎ ", "\n> ___\n", rule),
+        .init("comments", "<!-- a -->\n<!-- b -->\n\n", ">> ", "▎ ", "\n>> ***\n", rule, "\n\n<!-- c -->\n<!-- d -->"),
+        .init("dashes", "", "> ", "▎ ", "\n>\n> - - -\n", "\n\n⸻\n"),
+        .init("interleaved", "", "", "", note, note),
+        .init("quoted-interleaved", "", "> ", "▎ ", note, note),
+        .init("headings", "", "> Details\n> ", "▎ Details\n", "\n# Heading\n", "\nHeading\n"),
+        .init("setext", "", "> ", "▎ ", "\n> ---\n", "\n"),
+        .init("c5-prefix", "", "> ", "▎ ", "\n\n", "\n\n", c5Position: 0),
+        .init("c5-middle", "", "> ", "▎ ", "\n\n", "\n\n", c5Position: 1),
+        .init("c5-suffix", "", "> ", "▎ ", "\n\n", "\n\n", c5Position: 2)
+    ]
+    // No italic runs on these workloads: the parser never touches the shared
+    // NSFontManager here. Each worker owns its documents and CPU measurements.
+    let results = OSAllocatedUnfairLock(initialState: [Int: Result<String, Error>]())
+    let workers = min(8, ProcessInfo.processInfo.activeProcessorCount)
+    DispatchQueue.concurrentPerform(iterations: workers) { worker in
+        for index in stride(from: worker, to: families.count, by: workers) {
+            let result = Result { try measure(families[index], c5: c5, c5Rendered: c5Rendered) }
+            results.withLock { $0[index] = result }
+        }
+    }
+    for index in families.indices {
+        guard let result = results.withLock({ $0[index] }) else { throw TestFailure(description: "Missing scaling result") }
+        print(try result.get())
+    }
+    return families.count
+}
+
+private func measure(_ family: ScalingFamily, c5: String, c5Rendered: String) throws -> String {
+        var times: [Double] = []
+        for count in [128, 512, 1024] {
+            var raw = (0..<count).map { "\(family.prefix)[link\($0)](https://id.example.com/\($0))" }
+            var display = (0..<count).map { "\(family.displayPrefix)link\($0)" }
+            var links = (0..<count).map { MarkdownCase.Link(label: "link\($0)", url: "https://id.example.com/\($0)") }
+            if let position = family.c5Position {
+                let at = count * position / 2
+                raw.insert(c5, at: at)
+                display.insert(c5Rendered, at: at)
+                links.insert(.init(label: "three", url: "https://example.com"), at: at)
+            }
+            let source = family.before + raw.joined(separator: family.separator) + family.after
+            let expected = family.before + display.joined(separator: family.displaySeparator) + family.after
+            let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+            let result = MarkdownCore.render(source)
+            let duration = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start
+            times.append(Double(duration) / 1e6)
+            try expect(result.rawSource.utf8.elementsEqual(source.utf8) && result.text.string.utf8.elementsEqual(expected.utf8), "\(family.name)/\(count) render")
+            let styled = runs(result.text)
+            try expect(!styled.contains(where: \.attachment), "\(family.name)/\(count) attachment")
+            try expect(styled.compactMap { run in run.link.map { MarkdownCase.Link(label: run.text, url: $0.absoluteString) } } == links,
+                       "\(family.name)/\(count) links")
+        }
+        let medium = times[1] / times[0], large = times[2] / times[0]
+        let report = String(format: "Markdown %@ CPU 128/512/1024: %.3f / %.3f / %.3f ms; 128→512 %.3f×, 128→1024 %.3f×",
+                            family.name, times[0], times[1], times[2], medium, large)
+        try expect(medium < 8 && large < 16, report)
+        return "PASS " + report
+}

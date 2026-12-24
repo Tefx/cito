@@ -1,143 +1,15 @@
 import AppKit
 
-private final class ReaderTextView: NSTextView {
-    var onEscape: (() -> Void)?
-
-    override func cancelOperation(_ sender: Any?) {
-        if let onEscape { onEscape() }
-        else { super.cancelOperation(sender) }
-    }
-}
-
-final class MessageReaderView: NSView {
-    let scroll = OracleScrollView()
-    private let text = ReaderTextView()
-    var onEscape: (() -> Void)? {
-        get { text.onEscape }
-        set { text.onEscape = newValue }
-    }
-    private let actions = NSView()
-    let back = MenuControl("Back", frame: .zero, leadingSymbol: "chevron.left", paddingX: 6)
-    private var identity: ActivityIdentity?
-    private var transferNotice: String?
-    private var renderedBody: (source: String, truncated: Bool, text: NSAttributedString)?
-    private var bodyRange: NSRange?
-    var ownsFocus: Bool {
-        (window?.firstResponder as? NSView).map { $0.isDescendant(of: self) } ?? false
-    }
-    private var parentExcerpt = ActivityExcerpt()
-    #if CITO_HEADLESS_ORACLE
-    private(set) var userTextRanges: [NSRange] = []
-    #endif
-    private var actionIDs: [String] = []
-    private var actionOwner: ActionOwner?
-
-    struct ActionOwner: Equatable {
-        let visit: Int
-        let scopeRevision: Int
-        let hub: Hub?
-        let rowGeneration: String?
-
-        static func == (lhs: Self, rhs: Self) -> Bool {
-            lhs.visit == rhs.visit && lhs.scopeRevision == rhs.scopeRevision && lhs.rowGeneration == rhs.rowGeneration &&
-                (lhs.hub.map { $0.sharesChannelAuthority(with: rhs.hub) } ?? (rhs.hub == nil))
-        }
+// Rendering only. The caller owns view state and retains source for Copy.
+enum MarkdownCore {
+    struct Rendered {
+        /// Copy and Details use the original bytes, not the display string.
+        let rawSource: String
+        let text: NSAttributedString
     }
 
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        identifier = NSUserInterfaceItemIdentifier("message_reader")
-        back.identifier = NSUserInterfaceItemIdentifier("reader_back")
-        back.toolTip = "Back to the message list"
-        addSubview(back)
-        scroll.identifier = NSUserInterfaceItemIdentifier("reader_body_scroll")
-        scroll.borderType = .noBorder
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.drawsBackground = false
-        scroll.documentView = text
-        text.identifier = NSUserInterfaceItemIdentifier("reader_text")
-        text.setAccessibilityLabel("Message content")
-        text.isEditable = false
-        text.isSelectable = true
-        text.isRichText = true
-        text.importsGraphics = false
-        text.isAutomaticLinkDetectionEnabled = false
-        text.linkTextAttributes = [.foregroundColor: CitoPalette.infoText, .underlineStyle: NSUnderlineStyle.single.rawValue]
-        text.drawsBackground = false
-        text.textContainerInset = NSSize(width: CitoMetrics.groupGap, height: CitoMetrics.groupGap)
-        text.isVerticallyResizable = true
-        text.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        text.autoresizingMask = [.width]
-        text.textContainer?.widthTracksTextView = true
-        addSubview(scroll)
-        addSubview(actions)
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
-    override func resizeSubviews(withOldSize oldSize: NSSize) {
-        super.resizeSubviews(withOldSize: oldSize)
-        layoutReader()
-    }
-
-    func layoutReader() {
-        let buttons = actionIDs.compactMap { id in actions.subviews.first { $0.identifier?.rawValue == id } as? MenuControl }
-        let inset = CitoMetrics.groupGap
-        let available = max(0, bounds.width - 2 * inset)
-        let gap = CitoMetrics.inlineGap
-        var rows: [[MenuControl]] = []
-        var remaining: CGFloat = 0
-        for button in buttons {
-            let width = button.unfittedWidth
-            if rows.isEmpty || width > remaining {
-                rows.append([])
-                remaining = available
-            }
-            rows[rows.count - 1].append(button)
-            remaining -= width + gap
-        }
-        let buttonHeight: CGFloat = 24
-        let rowHeight = buttonHeight + gap
-        let footer: CGFloat = rows.isEmpty ? 0 : CitoMetrics.relatedGap + CGFloat(rows.count) * rowHeight
-        actions.isHidden = rows.isEmpty
-        let header: CGFloat = back.isHidden ? 0 : 28
-        actions.frame = NSRect(x: 0, y: 0, width: bounds.width, height: footer)
-        for (index, row) in rows.reversed().enumerated() {
-            fitActionRow(row, width: available, spacing: gap)
-            layoutBar(in: actions, insetLeft: inset, insetRight: inset, y: gap + CGFloat(index) * rowHeight,
-                      height: buttonHeight, spacing: gap, leading: row)
-        }
-        back.frame = NSRect(x: inset, y: bounds.height - rowHeight, width: back.reservedWidth, height: buttonHeight)
-        scroll.frame = NSRect(x: 0, y: footer, width: bounds.width, height: max(0, bounds.height - header - footer))
-        let width = scroll.contentSize.width
-        if text.frame.width != width {
-            text.frame.size.width = width
-            text.sizeToFit()
-        }
-    }
-
-    func commandControl(_ id: String) -> MenuControl? {
-        actions.subviews.first { $0.identifier?.rawValue == id } as? MenuControl
-    }
-
-    func copyButton(for identity: ActivityIdentity) -> MenuControl? {
-        guard self.identity == identity else { return nil }
-        return commandControl("reader_copy:\(identity.controlID)")
-    }
-
-    func setTransferNotice(_ message: String?, for identity: ActivityIdentity) {
-        guard self.identity == identity else { return }
-        transferNotice = message
-    }
-
-    struct Action {
-        let title: String
-        let id: String
-        var enabled = true
-        var style: MenuControl.Style = .neutral
-        var menu: NSMenu? = nil
-        let run: (MenuControl) -> Void
+    static func render(_ source: String, truncated: Bool = false) -> Rendered {
+        .init(rawSource: source, text: messageBody(source, truncated: truncated))
     }
 
     // Foundation's code-block extent can include the first line outside a
@@ -205,7 +77,7 @@ final class MessageReaderView: NSView {
 
     // Foundation flattens blocks and replaces soft breaks with spaces. Rebuild
     // their boundaries from the parser's intents, importing no HTML or attachments.
-    fileprivate static func messageBody(_ source: String, excerpt: Bool = false, truncated: Bool = false) -> NSAttributedString {
+    static func messageBody(_ source: String, excerpt: Bool = false, truncated: Bool = false) -> NSAttributedString {
         let base = NSFont.systemFont(ofSize: CitoMetrics.readerText)
         func literal() -> NSAttributedString {
             NSAttributedString(string: source, attributes: [.font: base, .foregroundColor: NSColor.labelColor])
@@ -1069,160 +941,14 @@ final class MessageReaderView: NSView {
         advance(to: lines.count + 1)
         return result.length > 0 ? result : literal()
     }
-
-    func show(_ item: ActivityItem?, waiting: Bool, commands: [Action], owner: ActionOwner? = nil, list: NSView?) {
-        let changed = identity != item?.activityIdentity
-        #if CITO_HEADLESS_ORACLE
-        // Measure uncached AppKit work, excluding scheduling delays and snapshot IPC.
-        let start = Companion.isHeadless && changed && item != nil ? clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) : nil
-        defer {
-            if let start { diagnostic("reader-show-ns \(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start)") }
-        }
-        #endif
-        let ownerChanged = actionOwner != owner
-        actionOwner = owner
-        identity = item?.activityIdentity
-        if changed { transferNotice = nil }
-        toolTip = item?.activityHeldReason.map { "Held: \($0)" }
-        if changed { renderedBody = nil }
-        #if CITO_HEADLESS_ORACLE
-        userTextRanges.removeAll(keepingCapacity: true)
-        #endif
-        let content = NSMutableAttributedString(string: "")
-        var nextBodyRange: NSRange?
-        func userText(_ append: () -> Void) {
-            #if CITO_HEADLESS_ORACLE
-            let start = content.length
-            #endif
-            append()
-            #if CITO_HEADLESS_ORACLE
-            if content.length > start { userTextRanges.append(NSRange(location: start, length: content.length - start)) }
-            #endif
-        }
-        func line(_ value: String, size: CGFloat, weight: NSFont.Weight = .regular, color: NSColor = .labelColor) {
-            content.append(NSAttributedString(string: value, attributes: [.font: NSFont.systemFont(ofSize: size, weight: weight), .foregroundColor: color]))
-        }
-        if let item {
-            line("\(item.senderPrefix)\(item.readerDestination)\n", size: CitoMetrics.primaryText, weight: .semibold)
-            let time = activityDate(item.created_at)?.formatted(date: .abbreviated, time: .shortened) ?? item.created_at
-            let metadata = [item.hub, item.from_host_name.singleLineActivityText, time].filter { !$0.isEmpty }
-            line(metadata.joined(separator: " · ") + "\n", size: CitoMetrics.supportingBodyText, color: CitoPalette.secondaryText)
-            let header = NSMutableParagraphStyle()
-            header.lineBreakMode = .byWordWrapping
-            header.paragraphSpacing = CitoMetrics.inlineGap
-            content.addAttribute(.paragraphStyle, value: header, range: NSRange(location: 0, length: content.length))
-            let context = item.reply_preview.map { parentExcerpt.display($0) }.flatMap { $0.isEmpty ? nil : $0 }
-                ?? item.in_reply_to?.wrappedValue
-            if let context {
-                line("\nIn reply to: ", size: 12, color: CitoPalette.secondaryText)
-                userText { line(context, size: 12, color: CitoPalette.secondaryText) }
-                line("\n", size: 12, color: CitoPalette.secondaryText)
-            }
-            if let held = item.activityHeldReason {
-                line("\nHeld: \(held)\nCheck the destination and connection before retrying.\n", size: 12, color: CitoPalette.Status.warning.textColor)
-            }
-            if item.replyUnavailable {
-                line("\nNo authorized reply route. Check Hub access in Details or ask the sender to reconnect.\n", size: 12, color: CitoPalette.Status.warning.textColor)
-            }
-            if let transferNotice {
-                line("\n\(transferNotice)\n", size: 12, color: CitoPalette.Status.danger.textColor)
-            }
-            // Space the body after the routing metadata and any delivery notice.
-            let bodySpacing = NSMutableParagraphStyle()
-            bodySpacing.paragraphSpacing = CitoMetrics.relatedGap
-            content.append(NSAttributedString(string: "\n", attributes: [
-                .font: NSFont.systemFont(ofSize: CitoMetrics.supportingText), .paragraphStyle: bodySpacing
-            ]))
-            let truncated = item.message_truncated == true
-            if renderedBody?.source.utf8.elementsEqual(item.message.utf8) != true || renderedBody?.truncated != truncated {
-                renderedBody = (item.message, truncated, Self.messageBody(item.message, truncated: truncated))
-            }
-            if let renderedBody {
-                nextBodyRange = NSRange(location: content.length, length: renderedBody.text.length)
-                userText { content.append(renderedBody.text) }
-            }
-            if truncated {
-                line(waiting ? "\n\nLoading the full message…" : "\n\nThis is a preview. Choose Load Full Message to retrieve the original.", size: 12, color: CitoPalette.secondaryText)
-            }
-        } else {
-            line("Select a message", size: CitoMetrics.primaryText, weight: .semibold)
-        }
-        if changed || text.textStorage?.isEqual(to: content) != true {
-            let offset = scroll.contentView.bounds.origin
-            let selections = changed ? [NSRange(location: 0, length: 0)] : text.selectedRanges.map { value in
-                let range = value.rangeValue
-                if let before = bodyRange, let after = nextBodyRange,
-                   range.location >= before.location, NSMaxRange(range) <= NSMaxRange(before) {
-                    let start = min(after.length, range.location - before.location)
-                    return NSRange(location: after.location + start, length: min(range.length, after.length - start))
-                }
-                return NSMaxRange(range) <= content.length ? range : NSRange(location: 0, length: 0)
-            }
-            text.textStorage?.setAttributedString(content)
-            text.selectedRanges = selections.map { NSValue(range: $0) }
-            text.sizeToFit()
-            scroll.contentView.scroll(to: changed ? .zero : offset)
-            scroll.reflectScrolledClipView(scroll.contentView)
-        }
-        bodyRange = nextBodyRange
-        let nextIDs = commands.map(\.id)
-        let removed = actions.subviews.filter { !nextIDs.contains($0.identifier?.rawValue ?? "") }
-        let focusedAction = (window?.firstResponder as? MenuControl).flatMap { button in
-            button.superview === actions ? button : nil
-        }
-        let disabling = focusedAction.flatMap { button in
-            commands.contains { $0.id == button.identifier?.rawValue && !$0.enabled } ? button : nil
-        }
-        if actionIDs != nextIDs {
-            actionIDs = nextIDs
-            for command in commands where !actions.subviews.contains(where: { $0.identifier?.rawValue == command.id }) {
-                let control = MenuControl(command.title, frame: NSRect(x: 0, y: 0, width: 0, height: 24), paddingX: 6)
-                control.identifier = NSUserInterfaceItemIdentifier(command.id)
-                control.style = command.style
-                if command.id.hasPrefix("reader_copy:") {
-                    control.setAccessibilityLabel("Copy message")
-                    control.reservedTitles = [(command.title, nil), ("✓ Copied", nil)]
-                }
-                control.frame.size.width = control.reservedWidth
-                actions.addSubview(control)
-            }
-        }
-        for command in commands {
-            guard let control = commandControl(command.id) else { continue }
-            if control.label.stringValue != command.title && control.label.stringValue != "✓ Copied" {
-                control.clearFeedback(title: command.title, accessibilityLabel: command.title)
-            }
-            if control !== disabling { control.isEnabled = command.enabled }
-            control.menu = command.menu
-            // Rebind on authority/visit changes so a press cannot cross them.
-            // Same-owner refreshes keep the press; the command reads the live selection.
-            if ownerChanged || control.pressed == nil {
-                control.pressed = { [weak control, run = command.run] in if let control { run(control) } }
-            }
-        }
-        if let window, let focusedAction, window.firstResponder === focusedAction,
-           disabling != nil || removed.contains(focusedAction) {
-            // AppKit can drop the responder on disable as well as removal.
-            // Only hand off focus owned by the retiring action.
-            let copy = identity.flatMap { copyButton(for: $0) }
-            let candidates: [NSView] = [copy].compactMap { $0 } + actionIDs.compactMap(commandControl) +
-                [back, list, text].compactMap { $0 }
-            _ = candidates.contains { $0 !== focusedAction && window.focusIfAvailable($0) }
-        }
-        disabling?.isEnabled = false
-        removed.forEach { $0.removeFromSuperview() }
-        layoutReader()
-    }
 }
 
-// Keep a single byte-keyed projection per mounted cell (or parent preview).
-// Restrict the display after parsing so cutting a line never invents Markdown.
 struct ActivityExcerpt {
     private var cached: (source: String, text: String)?
 
     mutating func display(_ source: String) -> String {
         if let cached, cached.source.utf8.elementsEqual(source.utf8) { return cached.text }
-        let rendered = MessageReaderView.messageBody(source, excerpt: true).string
+        let rendered = MarkdownCore.messageBody(source, excerpt: true).string
         let text = String(rendered.singleLineActivityText.prefix(256))
         cached = (source, text)
         return text

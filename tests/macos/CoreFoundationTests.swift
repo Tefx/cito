@@ -1,0 +1,517 @@
+import AppKit
+import Carbon
+import Darwin
+
+struct TestFailure: Error, CustomStringConvertible { let description: String }
+
+func expect(_ condition: @autoclosure () throws -> Bool, _ message: String = "", line: UInt = #line) throws {
+    if try !condition() { throw TestFailure(description: "line \(line): \(message)") }
+}
+
+func decode<T: Decodable>(_ type: T.Type, _ object: [String: Any]) throws -> T {
+    try JSONDecoder().decode(type, from: JSONSerialization.data(withJSONObject: object))
+}
+
+private func frame(_ op: String, _ fields: [String: Any] = [:]) throws -> IncomingFrame.Envelope {
+    var object = fields
+    object["op"] = op
+    return try decode(IncomingFrame.Envelope.self, object)
+}
+
+private let authorityFields: [String: Any] = ["hub": "work", "endpoint": "https://id.example.com", "auth_mode": "oidc",
+                                             "principal_id": "alice", "epoch": 3, "instance": "slot-one"]
+
+private func hub(_ overrides: [String: Any] = [:], wire: [String: Any] = authorityFields) throws -> Hub {
+    let base: [String: Any] = ["name": "work", "status": "connected", "auth_mode": "oidc", "url": "https://example.com",
+                               "endpoint": "https://id.example.com", "profile_generation": "profile-one", "action_authority": wire]
+    return try decode(Hub.self, base.merging(overrides) { _, new in new })
+}
+
+private let receiptSettings: [String: Any] = [
+    "apps": [], "hubs": [], "launch_at_login": false,
+    "host_hub": ["enabled": false, "running": false, "port": 1234, "endpoint_url": "", "token": "", "invite_command": ""]
+]
+
+private func inboundFrames() throws {
+    let state = try frame("state", ["hubs": [], "listeners": [], "settings": receiptSettings, "composer_reconcile_only": true])
+    guard case .state(let value) = state.frame else { throw TestFailure(description: "state variant") }
+    try expect(value.snapshot?.hubs == [] && value.snapshot?.listeners == [] && value.snapshot?.composer_reconcile_only == true)
+    try expect(value.settings?.host_hub.port == 1234)
+    let receiptOnly = try frame("state", ["ok": true, "committed": true, "source_op": "set_host_name"])
+    guard case .state(let receiptState) = receiptOnly.frame else { throw TestFailure(description: "receipt-only state") }
+    try expect(receiptState.snapshot == nil && receiptOnly.receipt.committed == true)
+    guard case .settings(let settings) = try frame("settings", ["settings": receiptSettings]).frame,
+          case .settings(let receipt) = try frame("settings", ["committed": false, "coalesced": true]).frame else {
+        throw TestFailure(description: "settings variants")
+    }
+    try expect(settings.settings?.launch_at_login == false && receipt.settings == nil && receipt.coalesced == true)
+    let item: [String: Any] = ["hub": "work", "listener_id": "inbox", "signal_id": "note", "from_user": "alice",
+                               "from_host_name": "desktop", "target_harness": "human", "target_title": "Inbox",
+                               "message": "**Review**", "created_at": "2030-01-01T00:00:00Z", "unread": true]
+    let directory = try frame("directory", ["peers": [], "activity": [item], "unread_count": 9,
+                                            "activity_unread_count": 1, "activity_offset": 1, "activity_next_offset": 2,
+                                            "activity_bulk": ["version": 1, "mark_read_snapshot": "opaque-mark"]])
+    guard case .directory(let page) = directory.frame, let activity = page.activity.activity?.first else {
+        throw TestFailure(description: "Activity page through directory")
+    }
+    try expect(page.directory?.peers == [] && page.activity.activity_bulk?.markReadToken == "opaque-mark")
+    try expect(page.activity.activity_offset == 1 && page.activity.activity_next_offset == 2)
+    try expect(page.activity.unread_count == 9 && page.activity.activity_unread_count == 1)
+    try expect(MarkdownCore.render(activity.message).text.string == "Review")
+    let aliases: [[String: Any]] = [
+        ["auth_mode": "oidc", "issuer": "https://id.example.com", "client_id": "desktop", "redirect_port": 4100],
+        ["authMode": "oidc", "oidcIssuer": "https://id.example.com", "oidcClientId": "desktop", "oidcRedirectPort": "4100"],
+        ["authMode": "oidc", "auth_mode": "token", "issuer": "https://id.example.com", "oidcIssuer": "https://example.com",
+         "clientId": "desktop", "client_id": "other", "redirect_port": 4100, "redirectPort": 4101]
+    ]
+    for alias in aliases {
+        guard case .hubInvite(let invite) = try frame("hub_invite", ["config": alias]).frame else {
+            throw TestFailure(description: "hub_invite variant")
+        }
+        try expect(invite.authenticationMode == "oidc" && invite.oidcIssuerURL == "https://id.example.com" &&
+                   invite.oidcClientID == "desktop" && invite.oidcPort?.text == "4100")
+    }
+    let pair = try frame("pair_code", ["channel": "inbox", "action": "channel_pair", "pairing_command": "pair", "expires_at_ms": 42])
+    guard case .pairCode(let code) = pair.frame else { throw TestFailure(description: "pair_code variant") }
+    try expect(code.pairing_command == "pair" && code.expires_at_ms == 42)
+    try expect(pair.receipt.operation == "channel_pair" && pair.receipt.channelID == "inbox")
+    let test = try frame("channel_test_result", ["channel_id": "inbox", "operation": "channel_test", "source_op": "legacy",
+                                                 "action": "older", "detail": "Test sent", "warning": "advisory"])
+    guard case .channelTestResult(let channel) = test.frame else { throw TestFailure(description: "channel_test_result variant") }
+    try expect(channel.detail == "Test sent" && test.receipt.operation == "channel_test" && test.receipt.channelID == "inbox")
+    try expect(test.receipt.channelTestWarning == "advisory")
+    let composer = try frame("composer_result", ["source_op": "send_signal", "action": "legacy", "ok": true, "hub": "work",
+                                                  "request_id": "send", "signal_id": "work:note", "warning": "same",
+                                                  "maintenance_warning": "same"])
+    guard case .composerResult = composer.frame else { throw TestFailure(description: "composer_result variant") }
+    try expect(composer.receipt.operation == "send_signal" && composer.receipt.composerReference?.scopedID == "work:note")
+    try expect(composer.receipt.advisoryText == "same")
+    guard case .activityMessage(let copy) = try frame("activity_message", ["message": "  Raw\r\n"]).frame,
+          case .activityMessageBody(let body) = try frame("activity_message_body", ["message": "Long", "seq": 3]).frame,
+          case .reopenUI(let reopen) = try frame("reopen_ui", ["reopen_id": "request"]).frame else {
+        throw TestFailure(description: "copy, reader, or reopen variant")
+    }
+    try expect(copy == "  Raw\r\n" && body.message == "Long" && body.seq == 3 && reopen == "request")
+    let error = try frame("error", ["error_code": "NEW_CODE", "ok": false, "committed": true,
+                                    "outcome_unknown": true, "authority_changed": false, "warning": "a", "maintenance_warning": "b"])
+    guard case .error = error.frame else { throw TestFailure(description: "error variant") }
+    try expect(error.receipt.failed && error.receipt.ok == false && error.receipt.committed == true &&
+               error.receipt.outcome_unknown == true && error.receipt.authority_changed == false)
+    try expect(error.receipt.error_code?.rawValue == "NEW_CODE" && error.receipt.advisoryText == "a\nb")
+    try expect(Set(IncomingFrame.Op.allCases.map(\.rawValue)) == Set("state directory settings hub_invite pair_code channel_test_result composer_result activity_message activity_message_body reopen_ui error".split(separator: " ").map(String.init)))
+    for json in ["{", "{\"op\":\"state\"", "{\"op\":7}", "{\"op\":\"unknown\"}", "{\"op\":\"activity_message\"}"] {
+        try expect((try? JSONDecoder().decode(IncomingFrame.self, from: Data(json.utf8))) == nil, json)
+    }
+    let broken = try frame("state", ["hubs": [0], "listeners": [], "request_id": "save", "committed": true])
+    try expect(broken.frame == nil && broken.receipt.committed == true && broken.receipt.request_id == "save")
+    let large = String(repeating: "x", count: OutboundRequest.requestLimit + 1)
+    guard case .activityMessage(let message) = try frame("activity_message", ["message": large]).frame else {
+        throw TestFailure(description: "large inbound frame")
+    }
+    try expect(message == large)
+}
+
+@MainActor
+private func roundTrip(_ request: OutboundRequest) throws -> [String: Any] {
+    let pipe = Pipe()
+    let transport = Transport(output: pipe.fileHandleForWriting)
+    transport.write(try request.prepare())
+    guard let line = pipe.fileHandleForReading.availableData.split(separator: 10).first,
+          let json = try JSONSerialization.jsonObject(with: line) as? [String: Any] else {
+        throw TestFailure(description: "outbound encoding")
+    }
+    return json
+}
+
+@MainActor
+private func outboundFrames() throws {
+    let expected = """
+    ack_signals approval_decide channel_cancel_pair channel_pair channel_save channel_test channel_toggle channel_unpair
+    check_for_updates clear_activity_history clear_activity_history_protected close_directory close_menu close_settings
+    confirm_staged_restart control copy_activity_message disconnect_human_channel hub_action human_inbox_update
+    install_update listen_session management_policy mark_activity_read open_directory open_menu open_settings paste_hub_invite
+    query_directory quit read_activity_message record_directory_reference refresh_available rename_session reopen_ack
+    save_hub_service send_signal session_grants set_auto_listen set_global_shortcut set_host_hub set_host_name set_human_device
+    set_launch_at_login set_listen_mode set_scope setup_apply setup_disconnect_all setup_remove_app setup_remove_hub
+    setup_reorder_hub setup_save_hub setup_set_default_hub setup_toggle_hub unlisten_all unlisten_session
+    """.split(whereSeparator: \.isWhitespace).map(String.init)
+    try expect(expected.count == 56 && OutboundOp.allCases.map(\.rawValue) == expected)
+    for op in OutboundOp.allCases {
+        let fields: [String: Any] = switch op {
+        case .sendSignal: ["message": "Hello\nWorld"]
+        case .markActivityRead, .clearActivityHistoryProtected: [:]
+        case .setHumanDevice: ["attach": true, "expected_authority": authorityFields, "expected_binding": NSNull()]
+        default: ["hub": "work"]
+        }
+        let request: OutboundRequest
+        if op == .markActivityRead || op == .clearActivityHistoryProtected {
+            let proof = try decode(ProtectedActivityBulk.self, ["version": 1, "mark_read_snapshot": "mark", "clear_history_snapshot": "clear"])
+            guard let protected = OutboundRequest.activityBulk(op == .markActivityRead ? .markRead : .clearHistory,
+                                                               proof: proof, fields: [:]) else {
+                throw TestFailure(description: "Missing bulk request")
+            }
+            request = protected
+        } else { request = .init(op, fields: fields) }
+        let decoded = try roundTrip(request)
+        try expect(decoded["op"] as? String == op.rawValue, op.rawValue)
+        for (key, value) in fields {
+            try expect((decoded[key] as? NSObject) == (value as? NSObject), "\(op.rawValue).\(key)")
+        }
+    }
+
+    let prefix = "{\"blob\":\"\",\"op\":\"open_menu\"}".utf8.count
+    let limit = OutboundRequest.requestLimit
+    let exact = OutboundRequest(.openMenu, fields: ["blob": String(repeating: "x", count: limit - prefix)])
+    _ = try exact.prepare()
+    var oversized = exact
+    oversized.fields["blob"] = String(repeating: "x", count: limit - prefix + 1)
+    do { _ = try oversized.prepare(); throw TestFailure(description: "oversized request admitted") }
+    catch OutboundRequest.EncodingError.requestTooLarge {}
+
+    var text = String(repeating: "a\u{301}", count: 32_768)
+    try expect(text.count == 32_768 && text.unicodeScalars.count == 65_536)
+    _ = try OutboundRequest(.sendSignal, fields: ["message": text]).prepare()
+    text += "é"
+    do { _ = try OutboundRequest(.sendSignal, fields: ["message": text]).prepare(); throw TestFailure(description: "oversized input admitted") }
+    catch OutboundRequest.EncodingError.messageTooLong {}
+
+    let authority = try decode(ChannelAuthority.self, authorityFields)
+    let attach = try roundTrip(.setHumanDevice(hub: "work", attach: true, authority: authority, binding: .absent))
+    try expect(attach["expected_binding"] is NSNull)
+    do {
+        _ = try OutboundRequest(.setHumanDevice, fields: ["attach": true, "expected_authority": authorityFields]).prepare()
+        throw TestFailure(description: "missing binding substituted a default")
+    } catch OutboundRequest.EncodingError.missingBindingReview {}
+    let binding = LocalBinding(listener_id: "inbox", generation: 9, status: "active", revision: "r1")
+    let detach = try roundTrip(.setHumanDevice(hub: "work", attach: false, authority: authority, binding: .binding(binding)))
+    try expect((detach["expected_binding"] as? [String: Any])?["revision"] as? String == "r1")
+
+    for version in [0, 1, 2] {
+        let proof = try decode(ProtectedActivityBulk.self, ["version": version, "mark_read_snapshot": "mark", "clear_history_snapshot": ""])
+        let mark = OutboundRequest.activityBulk(.markRead, proof: proof, fields: ["activity_snapshot": "old"])
+        let wire = try mark.map(roundTrip)
+        try expect(wire?["activity_snapshot"] as? String == (version == 1 ? "mark" : nil))
+        try expect(OutboundRequest.activityBulk(.clearHistory, proof: proof, fields: [:]) == nil)
+    }
+    let clear = try decode(ProtectedActivityBulk.self, ["version": 1, "clear_history_snapshot": "clear"])
+    try expect(OutboundRequest.activityBulk(.clearHistory, proof: clear, fields: [:])?.op == .clearActivityHistoryProtected)
+    try expect(OutboundRequest.activityBulk(.markRead, proof: clear, fields: [:]) == nil)
+    do {
+        _ = try OutboundRequest(.clearActivityHistoryProtected, fields: ["activity_snapshot": "legacy"]).prepare()
+        throw TestFailure(description: "legacy bulk token admitted")
+    } catch OutboundRequest.EncodingError.missingBulkToken {}
+}
+
+@MainActor
+private func transportStream() throws {
+    let input = Pipe()
+    let output = Pipe()
+    let transport = Transport(output: output.fileHandleForWriting)
+    var seen: [String] = []
+    var eof = false
+    let text = String(repeating: "😀", count: 270_000)
+    let burst = (0..<20).map { "{\"op\":\"state\",\"request_id\":\"\($0)\"}\n" }.joined()
+    let batch = Data(("{broken}\n" + burst + "{\"op\":\"activity_message\",\"message\":\"" + text + "\"}\n" +
+                      "{\"op\":\"settings\",\"request_id\":\"projection-loss\",\"settings\":[] }\n" +
+                      "{\"op\":\"state\",\"request_id\":\"trailing\"}").utf8)
+    transport.start(fd: input.fileHandleForReading.fileDescriptor) { envelope, _ in
+        if case .activityMessage(let delivered) = envelope.frame, delivered == text { seen.append("large") }
+        else if let id = envelope.receipt.request_id { seen.append(id) }
+    } onEOF: {
+        eof = true
+        CFRunLoopStop(CFRunLoopGetMain())
+    }
+    DispatchQueue.global().async {
+        let handle = input.fileHandleForWriting
+        try? handle.write(contentsOf: batch)
+        try? handle.close()
+    }
+    let deadline = Date().addingTimeInterval(1)
+    while !eof && Date() < deadline {
+        _ = RunLoop.main.run(mode: .default, before: deadline)
+    }
+    try expect(eof && seen == (0..<20).map(String.init) + ["large", "projection-loss"], "stream order and clean EOF")
+    try output.fileHandleForWriting.close()
+    try expect(output.fileHandleForReading.readDataToEndOfFile().isEmpty, "EOF wrote a response")
+}
+
+@MainActor
+private func receiptSettlement() throws {
+    var now = Date(timeIntervalSince1970: 1_000)
+    let tracker = ReceiptTracker { now }
+    func register(_ id: String) throws {
+        _ = try tracker.prepare(.init(.setHostName, fields: ["request_id": id, "host_name": "desktop"]))
+    }
+    for (op, fields, outcome): (String, [String: Any], ReceiptTracker.Outcome) in [
+        ("state", ["ok": true, "committed": true], .committed),
+        ("error", ["ok": false, "committed": false, "error_code": "INVALID_INPUT"], .failed),
+        ("state", ["ok": false, "committed": false, "outcome_unknown": true], .unknown),
+        ("state", ["ok": true, "committed": true, "authority_changed": true], .authorityChanged)
+    ] {
+        try register("one")
+        try expect(tracker.receive(try frame("state", ["request_id": "one", "ok": true, "hubs": [], "listeners": []])) == nil)
+        try expect(tracker.isPending("one"))
+        var values = fields
+        values["request_id"] = "one"
+        values["source_op"] = "set_host_name"
+        values["warning"] = "refresh"
+        let settlement = try tracker.receive(frame(op, values))
+        try expect(settlement?.outcome == outcome && settlement?.followUp == ReceiptTracker.FollowUp.none)
+        try expect(settlement?.receipt?.advisoryText == "refresh" && !tracker.isPending("one"))
+        if outcome == .failed { try expect(settlement?.receipt?.error_code == .invalidInput) }
+    }
+    try register("timeout")
+    now += 119.999
+    try expect(tracker.expire().isEmpty && tracker.isPending("timeout"))
+    now = Date(timeIntervalSince1970: 1_120)
+    let expired = tracker.expire()
+    try expect(expired.map(\.requestID) == ["timeout"] && expired.first?.outcome == .unknown &&
+               expired.first?.followUp == ReceiptTracker.FollowUp.none)
+    try expect(tracker.expire().isEmpty && tracker.nextDeadline == nil)
+    let tooLarge = OutboundRequest(.openMenu, fields: ["request_id": "oversize", "message": String(repeating: "x", count: 1_048_576)])
+    do { _ = try tracker.prepare(tooLarge); throw TestFailure(description: "oversized control registered") }
+    catch OutboundRequest.EncodingError.requestTooLarge {}
+    try expect(!tracker.isPending("oversize"))
+}
+
+@MainActor
+private func authorityFences() throws {
+    let tracker = ReceiptTracker()
+    let local = LocalBinding(listener_id: "inbox", generation: 1, status: "active", revision: "b1")
+    let target = ControlFence.Target(binding: .present(local), node: .init(wrappedValue: "node"), listener: .init(wrappedValue: "inbox"),
+                                     device: .init(wrappedValue: "host"), deviceIncarnation: .init(wrappedValue: "incarnation"),
+                                     channel: .init(wrappedValue: "inbox"), service: .init(wrappedValue: "service"),
+                                     serviceGeneration: .init(wrappedValue: "sg1"), bindingRevision: .init(wrappedValue: "br1"),
+                                     controlRevision: 7, enrollmentRevision: 4)
+    let owner = try hub()
+    let fence = ControlFence(owner, target: target)
+    let request = OutboundRequest(.channelSave, fields: ["hub": "work", "request_id": "save", "channel_id": "inbox",
+                                                         "expected_authority": authorityFields])
+    _ = try tracker.prepare(request, fence: fence)
+    let base: [String: Any] = ["request_id": "save", "source_op": "channel_save", "ok": true, "committed": true,
+                               "target": ["hub": "work", "channel_id": "inbox"], "receipt_authority": authorityFields]
+    let settled = try frame("settings", base)
+    for (key, changed): (String, Any) in [("hub", "cloud"), ("endpoint", "https://example.com"), ("auth_mode", "token"),
+                                         ("principal_id", "bob"), ("epoch", 4), ("instance", "slot-two")] {
+        var receipt = base
+        receipt["receipt_authority"] = authorityFields.merging([key: changed]) { _, replacement in replacement }
+        try expect(tracker.receive(try frame("settings", receipt), currentFence: fence) == nil, key)
+    }
+    for changed: ControlFence.Target in [
+        changedTarget(target, \.binding, .absent), changedTarget(target, \.node, nil), changedTarget(target, \.listener, nil),
+        changedTarget(target, \.device, nil), changedTarget(target, \.deviceIncarnation, nil), changedTarget(target, \.channel, nil),
+        changedTarget(target, \.service, nil), changedTarget(target, \.serviceGeneration, nil), changedTarget(target, \.bindingRevision, nil),
+        changedTarget(target, \.controlRevision, 8), changedTarget(target, \.enrollmentRevision, 5)
+    ] {
+        try expect(tracker.receive(settled, currentFence: .init(owner, target: changed)) == nil)
+    }
+    try expect(tracker.receive(settled, currentFence: .init(try hub(["profile_generation": "other"]), target: target)) == nil)
+    try expect(tracker.receive(try frame("settings", base.merging(["channel": "wrong"]) { _, new in new }), currentFence: fence) == nil)
+    try expect(tracker.receive(try frame("settings", base.merging(["receipt_authority": NSNull()]) { _, new in new }), currentFence: fence) == nil)
+    try expect(tracker.receive(settled, currentFence: fence)?.outcome == .committed)
+
+    _ = try tracker.prepare(request, fence: fence)
+    var change = base
+    change["authority_changed"] = true
+    change["receipt_authority"] = NSNull()
+    try expect(tracker.receive(try frame("settings", change)) == nil)
+    change["origin_authority"] = authorityFields
+    try expect(tracker.receive(try frame("settings", change))?.outcome == .authorityChanged)
+
+    _ = try tracker.prepare(.init(.channelPair, fields: request.fields), fence: fence)
+    let provisional = ["request_id": "save", "channel_id": "inbox", "code": "123456", "receipt_authority": authorityFields] as [String: Any]
+    try expect(tracker.receive(try frame("pair_code", provisional), currentFence: fence) == nil && tracker.isPending("save"))
+    let final = base.merging(["source_op": "channel_pair"]) { _, new in new }
+    try expect(tracker.receive(try frame("settings", final), currentFence: fence)?.outcome == .committed)
+}
+
+private func changedTarget<T>(_ base: ControlFence.Target, _ field: WritableKeyPath<ControlFence.Target, T>, _ value: T) -> ControlFence.Target {
+    var changed = base
+    changed[keyPath: field] = value
+    return changed
+}
+
+@MainActor
+private func directoryRecovery() throws {
+    let tracker = ReceiptTracker()
+    let scope = DirectoryQueryAttempt.Scope(visit: 1, revision: 3)
+    func register(_ id: String, scope: DirectoryQueryAttempt.Scope = .init(visit: 1, revision: 3)) throws {
+        _ = try tracker.prepare(.init(.queryDirectory, fields: ["request_id": id]), directory: scope)
+    }
+    try register("old")
+    try register("one")
+    try expect(!tracker.isPending("old") && tracker.directoryAttempt.querySeq == 2)
+    let broken = try frame("directory", ["request_id": "one", "peers": [0]])
+    try expect(tracker.receive(broken, currentDirectory: .init(visit: 2, revision: 3)) == nil)
+    try expect(tracker.receive(broken, currentDirectory: scope)?.followUp == .retryDirectory(scope))
+    try register("two")
+    try expect(tracker.receive(try frame("directory", ["request_id": "two"]), currentDirectory: scope)?.followUp == ReceiptTracker.FollowUp.none)
+    let next = DirectoryQueryAttempt.Scope(visit: 2, revision: 3)
+    try register("three", scope: next)
+    try expect(tracker.receive(try frame("directory", ["request_id": "three"]), currentDirectory: next)?.followUp == .retryDirectory(next))
+    try register("four", scope: next)
+    try expect(tracker.receive(try frame("directory", ["request_id": "four", "peers": []]), currentDirectory: next)?.outcome == .accepted)
+    try expect(tracker.directoryAttempt.canProject("four"))
+}
+
+@MainActor
+private func composerProtection() throws {
+    let fence = ControlFence(try hub())
+    let pin = ComposerAttempts.Pin(editor: UUID(), authority: fence, target: "work:bob", reply: nil, replyRowGeneration: nil)
+    var draft: ComposerAttempts.Draft? = .init(pin: pin)
+    var attempts = ComposerAttempts()
+    let start = Date(timeIntervalSince1970: 1_000)
+    attempts.edit(&draft!, text: "  Review\n")
+    let first = try attempts.prepare(&draft!, current: fence, supportsLookup: true, requestID: "first", now: start)
+    let publish = try writeAndRead(first)
+    try expect(publish["message"] as? String == "Review" && publish["reconcile_only"] == nil)
+    try expect(attempts.expire(draft: draft, now: start + 119) == nil)
+    let timeout = attempts.expire(draft: draft, now: start + 120)
+    try expect(timeout?.outcome == .unknown && timeout?.ownsDraft == true && attempts.pending == nil)
+    attempts.edit(&draft!, text: "Another message")
+    attempts.edit(&draft!, text: "Review")
+    let lookup = try writeAndRead(attempts.prepare(&draft!, current: fence, supportsLookup: true, requestID: "lookup", now: start + 1_799))
+    try expect(lookup["reconcile_only"] as? Bool == true && lookup["idempotency_key"] as? String == publish["idempotency_key"] as? String)
+    try expect(attempts.loseTransport(for: "lookup", draft: draft)?.outcome == .unknown)
+    attempts.edit(&draft!, text: "Different")
+    attempts.edit(&draft!, text: "Review")
+    do {
+        _ = try attempts.prepare(&draft!, current: fence, supportsLookup: true, now: start + 1_800)
+        throw TestFailure(description: "lookup extended publication window")
+    } catch ComposerAttempts.AdmissionError.protectionExpired {}
+    let olderReply = try frame("composer_result", ["request_id": "first", "ok": true, "committed": true,
+                                                    "hub": "work", "signal_id": "work:accepted", "receipt_authority": authorityFields]).receipt
+    // A prior publication can resolve a newer lookup, but cannot modify another draft.
+    attempts.edit(&draft!, text: "A different draft")
+    let accepted = attempts.receive(olderReply, current: fence, draft: &draft)
+    try expect(accepted?.outcome == .accepted && accepted?.ownsDraft == false && accepted?.reference?.scopedID == "work:accepted")
+    try expect(draft?.text == "A different draft")
+    let next = try writeAndRead(attempts.prepare(&draft!, current: fence, supportsLookup: true, requestID: "new", now: start + 1_921))
+    try expect(next["reconcile_only"] == nil && next["idempotency_key"] as? String != publish["idempotency_key"] as? String)
+    let passive = try frame("state", ["request_id": "new", "ok": true, "committed": true]).receipt
+    try expect(attempts.receive(passive, current: fence, draft: &draft) == nil && attempts.pending == "new")
+}
+
+@MainActor
+private func writeAndRead(_ request: OutboundRequest.Prepared) throws -> [String: Any] {
+    let pipe = Pipe()
+    Transport(output: pipe.fileHandleForWriting).write(request)
+    return try JSONSerialization.jsonObject(with: pipe.fileHandleForReading.availableData) as? [String: Any] ?? [:]
+}
+
+@MainActor
+private func managementModels() throws {
+    let hub = try hub()
+    let authority = try decode(ChannelAuthority.self, authorityFields)
+    let status = try decode(DeviceControlStatus.self, ["host_id": "desktop", "device_incarnation": "generation-2",
+        "affected_enrollments": [["listener_id": "b", "stamp": "first"], ["listener_id": "a", "stamp": "second"]],
+        "desired_auto_listen": true, "desired_revision": 4, "stop_all_revision": 7, "applied_revision": 3, "attempted_revision": 3,
+        "supports_remote_management": true, "supports_policy_cas": true])
+    guard let action = DeviceStopSnapshot.remote(authority: authority, status: status)?.remoteAction else {
+        throw TestFailure(description: "stop pre-image")
+    }
+    let encoded = try roundTrip(action)
+    let expected = encoded["expected_stop"] as? [String: Any]
+    try expect(encoded["expected_revision"] as? Int == 7 && expected?["stop_all_revision"] as? Int == 7)
+    try expect(expected?["device_incarnation"] as? String == "generation-2" && expected?["auto_listen"] as? Bool == true)
+    try expect((expected?["affected_enrollments"] as? [[String: String]])?.map { $0["listener_id"] } == ["a", "b"])
+
+    func offer(_ id: String) throws -> ManagementApproval {
+        try decode(ManagementApproval.self, ["hub": "work", "hub_authority": authorityFields,
+            "command": ["kind": "node", "action": "rename", "listener_id": "listener", "title": "Review"],
+            "target": ["kind": "node", "listener_id": "listener", "revision": 1], "consequence": "Rename on this Hub only.",
+            "settlement": ["approval_id": id, "decision_status": "pending", "execution_status": "not_executed",
+                           "grant_status": "unchanged", "expires_at_ms": 70_000]])
+    }
+    let first = try offer("id-\u{e9}")
+    let second = try offer("id-e\u{301}")
+    var approvals = ApprovalProjection()
+    let now = Date(timeIntervalSince1970: 20)
+    approvals.apply(pending: [first, second], recent: nil, observedAuthorities: [authority], hubs: [hub], now: now)
+    try expect(first.id != second.id && approvals.pending(at: now).count == 2)
+    try expect(approvals.beginSubmit(first, now: now) && approvals.pending(at: now).map(\.id) == [second.id])
+    try expect(!approvals.beginSubmit(second, now: now + 50))
+    let statusApproved = try decode(SettlementStatus.self, ["approval_id": first.settlement.approval_id,
+        "decision_status": "approved", "execution_status": "superseded", "grant_status": "unchanged", "expires_at_ms": 70_000])
+    var staleAuthority = authority
+    staleAuthority.instance = "other"
+    approvals.settle(statusApproved, authority: staleAuthority)
+    try expect(approvals.recent.isEmpty)
+    approvals.settle(statusApproved, authority: authority)
+    try expect(approvals.recent.first?.settlement.execution_status == .superseded && approvals.pending(at: now).map(\.id) == [second.id])
+}
+
+@MainActor
+private func nativeHelpers() throws {
+    try expect(GlobalHotKey.Binding.standard.title == "⌃⌥K")
+    try expect(try GlobalHotKey.Binding(keyCode: 0, modifiers: UInt32(cmdKey | shiftKey)).title == "⇧⌘A")
+    for (key, flags, logical, reason): (UInt32, UInt32, String?, GlobalHotKey.Binding.Rejection) in [
+        (40, UInt32(cmdKey), nil, .reservedDirectoryShortcut), (0, UInt32(cmdKey), "k", .reservedDirectoryShortcut),
+        (0, UInt32(shiftKey), nil, .invalidKey), (0, UInt32(cmdKey) | 1, nil, .invalidKey), (65_536, UInt32(cmdKey), nil, .invalidKey)
+    ] {
+        do { _ = try GlobalHotKey.Binding(keyCode: key, modifiers: flags, charactersIgnoringModifiers: logical) }
+        catch { try expect(error == reason); continue }
+        throw TestFailure(description: "invalid shortcut accepted")
+    }
+    try expect(shortcutKeyLabel(keyCode: 40, layoutCharacters: "中") == "K")
+    let external = CGRect(x: -1_500, y: -200, width: 1_400, height: 1_000)
+    try expect(upperThirdWindowFrame(size: CGSize(width: 400, height: 200), visibleFrame: external) == CGRect(x: -1_000, y: 320, width: 400, height: 200))
+    try expect(upperThirdWindowFrame(size: CGSize(width: 2_000, height: 2_000), visibleFrame: external) == external)
+    try expect(upperThirdWindowFrame(size: CGSize(width: 600, height: 900), visibleFrame: external).maxY == external.maxY)
+    for url in ["http://id.example.com", "file:///tmp/file", "https:///", "https://bob@id.example.com/", "https://bob:pass@id.example.com/"] {
+        try expect(safeHTTPSURL(url) == nil, url)
+    }
+    try expect(safeHTTPSURL("https://id.example.com/path")?.path == "/path")
+    let releases = URL(string: "https://id.example.com/acme/service/releases")!
+    let release = releases.appendingPathComponent("tag/v1.2.3")
+    try expect(validatedReleaseURL(release.absoluteString, releases: releases) == release)
+    for raw in ["https://example.com/acme/service/releases/tag/v1.2.3", "https://id.example.com/acme/service/releases/../other",
+                "https://id.example.com/acme/service/releases/%2e%2e/other", "https://id.example.com:9010/acme/service/releases/latest",
+                "https://id.example.com/acme/service/releases-lookalike/x"] {
+        try expect(validatedReleaseURL(raw, releases: releases) == releases, raw)
+    }
+    try expect(compactHomePath("/home/alice/work", home: "/home/alice") == "~/work")
+    try expect(compactHomePath("/home/alice-other/work", home: "/home/alice") == "/home/alice-other/work")
+    let now = Date(timeIntervalSince1970: 10)
+    try expect(!NativeSurfaceTokens.isUrgent(expiresAt: now, now: now))
+    try expect(NativeSurfaceTokens.isUrgent(expiresAt: now + 59.999, now: now))
+    try expect(!NativeSurfaceTokens.isUrgent(expiresAt: now + 60, now: now))
+    func luminance(_ color: NSColor) throws -> Double {
+        guard let srgb = color.usingColorSpace(.sRGB) else { throw TestFailure(description: "Non-RGB urgent token") }
+        return zip([srgb.redComponent, srgb.greenComponent, srgb.blueComponent], [0.2126, 0.7152, 0.0722])
+            .reduce(0) { sum, pair in
+                let (component, weight) = pair
+                return sum + weight * (component <= 0.04045 ? component / 12.92 : pow((component + 0.055) / 1.055, 2.4))
+            }
+    }
+    let fg = try luminance(NSColor(NativeSurfaceTokens.urgentForeground))
+    let bg = try luminance(NSColor(NativeSurfaceTokens.urgentBackground))
+    try expect((fg + 0.05) / (bg + 0.05) >= 4.5)
+}
+
+@main
+struct CoreFoundationTests {
+    @MainActor
+    static func main() throws {
+        let start = DispatchTime.now().uptimeNanoseconds
+        let tests: [(String, @MainActor () throws -> Void)] = [
+            ("Inbound wire variants and aliases", inboundFrames), ("Outbound operations and preflight", outboundFrames),
+            ("Real pipe framing and EOF", transportStream), ("Receipt settlement and expiry", receiptSettlement),
+            ("Receipt authority and object fences", authorityFences), ("Bounded Directory projection-loss retry", directoryRecovery),
+            ("Composer draft pin and protection", composerProtection), ("Device CAS and approval identities", managementModels),
+            ("Native geometry, URLs and shortcuts", nativeHelpers), ("Markdown previews and raw copy", markdownPreviews)
+        ]
+        do {
+            for (name, test) in tests { try test(); print("PASS \(name)") }
+            let count = try markdownCorpus(path: CommandLine.arguments[1])
+            let scaling = try markdownScaling()
+            let seconds = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
+            print(String(format: "PASS %d cases (%d core, %d Markdown corpus, %d scaling families); execution %.3f s",
+                         tests.count + count + scaling, tests.count, count, scaling, seconds))
+            try expect(seconds < 2, "Layer 1A execution exceeded 2 seconds")
+        } catch {
+            fputs("FAIL \(error)\n", stderr)
+            exit(EXIT_FAILURE)
+        }
+    }
+}

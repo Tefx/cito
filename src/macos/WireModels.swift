@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 
 // Additive projection fields must not invalidate the enclosing frame when
 // talking to an older peer or when an optional field has the wrong shape.
@@ -23,48 +23,6 @@ enum DirectoryScopeFilter: String { case all, mine }
 enum ActivityFilter: String { case me, all, unread }
 enum HubFormAuthMode: String { case auto, none, token, oidc }
 
-struct ComposerDraft {
-    let target: String, hub: String, replyIdentity: ActivityIdentity?
-    var displayTarget: String
-    let acknowledgeReply: Bool
-    var authority: Hub?
-    var replyRowGeneration: String? = nil
-    // A new payload is a new intent. Retries share the original reservation deadline.
-    struct Intent {
-        enum Publication {
-            case fresh
-            case unresolved(requests: Set<String>, since: Date)
-            case accepted
-        }
-        let key: String
-        var text: String
-
-        init(text: String, key: String = UUID().uuidString) {
-            self.text = text
-            self.key = key
-        }
-        var publication = Publication.fresh
-
-        var isUnresolved: Bool {
-            if case .unresolved = publication { return true }
-            return false
-        }
-        static let protectionWindow: TimeInterval = 1_800
-    }
-    var intent = Intent(text: "")
-    var error = ""
-    var replySignalId: String? { replyIdentity?.signalID }
-}
-
-enum ComposerState {
-    case closed, open(ComposerDraft)
-
-    var draft: ComposerDraft? {
-        get { if case .open(let draft) = self { return draft }; return nil }
-        set { self = newValue.map(Self.open) ?? .closed }
-    }
-}
-
 struct HarnessMeta: Decodable, Equatable {
     let id: String
     let display_name: String
@@ -79,45 +37,6 @@ struct HarnessMeta: Decodable, Equatable {
     var reload_command: String? = nil
     var surfaces: String? = nil
 }
-struct HarnessVisual {
-    let name: String
-    let symbol: String
-    let iconPath: String?
-    let tint: NSColor
-    let tier: String
-    let order: Int
-}
-func resolveHarnessVisual(_ harness: String, harnesses: [String: HarnessMeta]) -> HarnessVisual {
-    if let meta = harnesses[harness] {
-        return HarnessVisual(
-            name: meta.display_name,
-            symbol: meta.sf_symbol,
-            iconPath: meta.icon_path,
-            tint: CitoPalette.badgeFill(meta.tint),
-            tier: meta.tier,
-            order: meta.order
-        )
-    }
-    if harness == "human" {
-        return HarnessVisual(
-            name: "Human",
-            symbol: "person.crop.circle.fill",
-            iconPath: nil,
-            tint: CitoPalette.badgeFill("human"),
-            tier: "stable",
-            order: -1
-        )
-    }
-    return HarnessVisual(
-        name: harness.capitalized,
-        symbol: "bolt.horizontal.fill",
-        iconPath: nil,
-        tint: CitoPalette.badgeFill("blue"),
-        tier: "custom",
-        order: Int.max
-    )
-}
-
 struct ChannelAttachment: Codable, Equatable {
     let location: String, display_name: String, availability: String
     let is_local: Bool
@@ -168,15 +87,6 @@ enum HubReadiness: Equatable {
         switch self {
         case .oidcSignIn, .oidcRoleDenied, .tokenMissing, .tokenRejected, .anonymousRejected: return true
         case .connected, .connecting, .disabled, .offline: return false
-        }
-    }
-
-    var color: NSColor {
-        switch self {
-        case .connected: return CitoPalette.successText
-        case .connecting: return CitoPalette.warningText
-        case .oidcSignIn, .oidcRoleDenied, .tokenMissing, .tokenRejected, .anonymousRejected: return CitoPalette.dangerText
-        case .offline, .disabled: return CitoPalette.secondaryText
         }
     }
 
@@ -410,12 +320,6 @@ struct DirectoryCandidate: Decodable, Equatable {
     }
 }
 
-enum DirectoryRow: Equatable {
-    case sectionHeader(id: String, title: String)
-    case peer(RemotePeer)
-    case candidate(DirectoryCandidate)
-}
-
 extension GlobalHotKey.Preference: Decodable {
     private struct Chord: Decodable { let key_code: UInt32, modifiers: UInt32 }
 
@@ -443,44 +347,6 @@ extension GlobalHotKey.Preference: Decodable {
 }
 
 /// Carbon registration is process-local; a failed bind never changes the daemon preference.
-struct ShortcutRegistration {
-    // The last locally applied choice is not the daemon's saved preference.
-    private(set) var preference: GlobalHotKey.Preference?
-    private(set) var activeBinding: GlobalHotKey.Binding?
-    private(set) var conflict: String?
-
-    @discardableResult
-    mutating func apply(_ next: GlobalHotKey.Preference, force: Bool = false,
-                        bind: (GlobalHotKey.Binding?) -> Bool) -> Bool {
-        guard next != preference || force else { return true }
-        guard replaceBinding(next.binding, bind: bind) else { return false }
-        preference = next
-        return true
-    }
-
-    private mutating func replaceBinding(_ binding: GlobalHotKey.Binding?, bind: (GlobalHotKey.Binding?) -> Bool) -> Bool {
-        let sameChord = activeBinding?.keyCode == binding?.keyCode && activeBinding?.modifiers == binding?.modifiers
-        guard sameChord || bind(binding) else {
-            conflict = binding.map { "\($0.title) is unavailable. Choose another shortcut." }
-            return false
-        }
-        activeBinding = binding
-        conflict = nil
-        return true
-    }
-
-    mutating func restore(_ previous: Self, bind: (GlobalHotKey.Binding?) -> Bool) {
-        if replaceBinding(previous.activeBinding, bind: bind) { self = previous }
-    }
-
-    mutating func purge(bind: (GlobalHotKey.Binding?) -> Bool) {
-        _ = bind(nil)
-        activeBinding = nil
-        preference = .default
-        conflict = nil
-    }
-}
-
 struct UpdateState: Decodable, Equatable {
     enum Ownership: String, Decodable { case unmanaged, homebrewManaged = "homebrew_managed", standaloneManaged = "standalone_managed" }
     enum Availability: String, Decodable { case unmanaged, unchecked, current, available, homebrewAvailable = "homebrew_available", confirmationRequired = "confirmation_required" }
@@ -604,15 +470,15 @@ struct ActivityIdentity: Hashable {
     @OpaqueSignalID var signalID: String
     let seq: Int64?
 
-    func action(_ op: String) -> [String: Any] {
-        var action: [String: Any] = ["op":op, "hub":hub, "signal_id":signalID]
-        action["seq"] = seq
-        return action
+    func action(_ op: OutboundOp) -> OutboundRequest {
+        var fields: [String: Any] = ["hub": hub, "signal_id": signalID]
+        fields["seq"] = seq
+        return .init(op, fields: fields)
     }
 
-    func acknowledgement(expectedRowGeneration: String?) -> [String: Any] {
-        var action = action("ack_signals")
-        action["expected_row_generation"] = expectedRowGeneration
+    func acknowledgement(expectedRowGeneration: String?) -> OutboundRequest {
+        var action = action(.ackSignals)
+        action.fields["expected_row_generation"] = expectedRowGeneration
         return action
     }
 
@@ -629,11 +495,11 @@ struct ActivityItem: Decodable, Equatable {
     let seq: Int64?
     var activityIdentity: ActivityIdentity { .init(hub: hub, signalID: signal_id, seq: seq) }
 
-    func historyAction(_ op: String, snapshot: String, request: String? = nil) -> [String: Any] {
+    func historyAction(_ op: OutboundOp, snapshot: String, request: String? = nil) -> OutboundRequest {
         var action = activityIdentity.action(op)
-        if outbound == true { action["outbound"] = true }
-        action["activity_snapshot"] = snapshot
-        action["request_id"] = request
+        if outbound == true { action.fields["outbound"] = true }
+        action.fields["activity_snapshot"] = snapshot
+        action.fields["request_id"] = request
         return action
     }
     let listener_id: String
@@ -658,7 +524,7 @@ struct ActivityItem: Decodable, Equatable {
     @OptionalProjection var target_scoped_id: String?
     @OptionalProjection var outbound: Bool?
 
-    var unreadAcknowledgement: [String: Any]? {
+    var unreadAcknowledgement: OutboundRequest? {
         guard isUnreadHuman, let row_generation else { return nil }
         return activityIdentity.acknowledgement(expectedRowGeneration: row_generation)
     }
@@ -963,10 +829,16 @@ struct HubInviteConfig: Decodable, Equatable {
     }
     var review: Review?
     let trust: String?, set_default: Bool?
-    let url: String?, endpoint: String?, name: String?, resolved_name: String?, authMode: String?, auth_mode: String?
-    let user: String?, issuer: String?, oidcIssuer: String?
-    let clientId: String?, client_id: String?, oidcClientId: String?
-    let redirect_port: InvitePort?, redirectPort: InvitePort?, oidcRedirectPort: InvitePort?
+    let url: String?, endpoint: String?, name: String?, resolved_name: String?, user: String?
+    private let authMode: String?, auth_mode: String?
+    private let issuer: String?, oidcIssuer: String?
+    private let clientId: String?, client_id: String?, oidcClientId: String?
+    private let redirect_port: InvitePort?, redirectPort: InvitePort?, oidcRedirectPort: InvitePort?
+
+    var authenticationMode: String? { authMode ?? auth_mode }
+    var oidcIssuerURL: String? { issuer ?? oidcIssuer }
+    var oidcClientID: String? { clientId ?? client_id ?? oidcClientId }
+    var oidcPort: InvitePort? { redirect_port ?? redirectPort ?? oidcRedirectPort }
 }
 enum SessionVisibility: String, Codable, CaseIterable {
     case onlyMe = "self", everyone = "workspace"
@@ -1163,6 +1035,7 @@ struct ReceiptTarget: Decodable, Equatable {
     @OptionalOpaqueString var session_id: String?
     var signal_id: String?, scoped_id: String?, to: String?, in_reply_to: String?, scope: String?
     var name: String?, original_name: String?, port: Int?
+    var seq: Int64?
     var attach: Bool?
 
     init(action fields: [String: Any]) {
@@ -1185,6 +1058,7 @@ struct ReceiptTarget: Decodable, Equatable {
         name = fields["name"] as? String
         original_name = fields["original_name"] as? String
         port = fields["port"] as? Int
+        seq = fields["seq"] as? Int64
         attach = fields["attach"] as? Bool
     }
 
@@ -1195,6 +1069,7 @@ struct ReceiptTarget: Decodable, Equatable {
             \.session_id, \.listener_id, \.signal_id, \.scoped_id, \.to, \.in_reply_to, \.scope, \.name, \.original_name,
             \.kind, \.host_id, \.device, \.approval_id]
         return (port == nil || submitted.port == nil || port == submitted.port) &&
+            (seq == nil || submitted.seq == nil || seq == submitted.seq) &&
             (attach == nil || attach == submitted.attach) && coordinates.allSatisfy { key in
             guard let a = self[keyPath: key], let b = submitted[keyPath: key] else { return true }
             return a.utf8.elementsEqual(b.utf8)
@@ -1209,12 +1084,15 @@ struct ReceiptAuthority: Decodable, Equatable {
 }
 
 struct ReceiptEnvelope: Decodable {
-    enum ErrorCode: String, Decodable {
-        case staleGeneration = "STALE_GENERATION"
-        case channelAuthorityMismatch = "CHANNEL_AUTHORITY_MISMATCH"
-        case invalidInput = "INVALID_INPUT"
-        case resourceLimit = "RESOURCE_LIMIT"
-        case controlRevisionConflict = "CONTROL_REVISION_CONFLICT"
+    struct ErrorCode: RawRepresentable, Decodable, Equatable {
+        let rawValue: String
+        init(rawValue: String) { self.rawValue = rawValue }
+        init(from decoder: Decoder) throws { rawValue = try decoder.singleValueContainer().decode(String.self) }
+        static let staleGeneration = Self(rawValue: "STALE_GENERATION")
+        static let channelAuthorityMismatch = Self(rawValue: "CHANNEL_AUTHORITY_MISMATCH")
+        static let invalidInput = Self(rawValue: "INVALID_INPUT")
+        static let resourceLimit = Self(rawValue: "RESOURCE_LIMIT")
+        static let controlRevisionConflict = Self(rawValue: "CONTROL_REVISION_CONFLICT")
     }
     @OptionalProjection var error_code: ErrorCode?
     let op: String
@@ -1242,8 +1120,12 @@ struct ReceiptEnvelope: Decodable {
     init(op: String, request_id: String?, source_op: String? = nil, error: String? = nil) {
         self.op = op; self.request_id = request_id; self.source_op = source_op; self.error = error
     }
-    var channel: String?
-    var channel_id: String?
+    private var channel: String?
+    private var channel_id: String?
+    var channelID: String? { channel_id ?? channel }
+    func agreesWithChannel(_ id: String) -> Bool {
+        [channel_id, channel].compactMap { $0 }.allSatisfy { $0.utf8.elementsEqual(id.utf8) }
+    }
     var scoped_id: String?, display_address: String?
     @OptionalProjection var signal_id: String?
 
@@ -1271,65 +1153,6 @@ struct ReceiptEnvelope: Decodable {
     var channelTestWarning: String? { maintenance_warning ?? warning }
     var failed: Bool { op == "error" || ok == false }
 }
-
-@dynamicMemberLookup
-struct Frame {
-    private let envelope: ReceiptEnvelope
-    private let projection: FrameProjection
-
-    subscript<T>(dynamicMember key: KeyPath<ReceiptEnvelope, T>) -> T { envelope[keyPath: key] }
-    subscript<T>(dynamicMember key: KeyPath<FrameProjection, T>) -> T { projection[keyPath: key] }
-
-    private typealias Receiver = (ReceiptEnvelope, () -> Frame?) -> Void
-    private struct Incoming: Decodable {
-        static let receiverKey = CodingUserInfoKey(rawValue: "cito.ui.frameReceiver")!
-
-        init(from decoder: Decoder) throws {
-            let receipt = try ReceiptEnvelope(from: decoder)
-            let receive = decoder.userInfo[Self.receiverKey] as? Receiver
-            // The closure is synchronous: retire correlated controls before reading
-            // the projection, using the same parsed JSON and the same receipt keys.
-            receive?(receipt) {
-                do {
-                    let projection = try FrameProjection(from: decoder)
-                    #if CITO_HEADLESS_ORACLE
-                    FleetWireTrace.observe(receipt, projection)
-                    #endif
-                    return Frame(envelope: receipt, projection: projection)
-                } catch {
-                    #if CITO_HEADLESS_ORACLE
-                    if FleetWireTrace.enabled { diagnostic("fleet-wire decode failed: \(error)") }
-                    #endif
-                    return nil
-                }
-            }
-        }
-    }
-
-    static func read(_ data: Data, receive: @escaping (ReceiptEnvelope, () -> Frame?) -> Void) throws {
-        let decoder = JSONDecoder()
-        decoder.userInfo[Incoming.receiverKey] = receive
-        _ = try decoder.decode(Incoming.self, from: data)
-    }
-}
-
-#if CITO_HEADLESS_ORACLE
-private struct FleetWireTrace: Encodable {
-    static let enabled = Companion.isHeadless &&
-        ProcessInfo.processInfo.environment["CITO_UI_FLEET_WIRE_TRACE"] == "1"
-    let request_id: String?
-    let fleet: [FleetEntry]
-    let host_name: HostNameSettings
-
-    static func observe(_ receipt: ReceiptEnvelope, _ projection: FrameProjection) {
-        guard enabled, let fleet = projection.fleet, let hostName = projection.settings?.host_name else { return }
-        let trace = Self(request_id: receipt.request_id, fleet: fleet, host_name: hostName)
-        if let data = try? JSONEncoder().encode(trace) {
-            diagnostic("fleet-wire " + String(decoding: data, as: UTF8.self))
-        }
-    }
-}
-#endif
 
 struct ComposerReference: Equatable {
     let hub: String
@@ -1360,192 +1183,77 @@ struct DirectoryRevision: Decodable, Equatable {
     let by_hub: [String: String]
 }
 
-struct FrameProjection: Decodable {
-    @OptionalProjection var seq: Int64?
-    @OptionalProjection var directory_revision: DirectoryRevision?
-    @OptionalProjection var composer_reconcile_only: Bool?
-    let reopen_id: String?
-    let config: HubInviteConfig?
-    let warnings: [String]?
-    let warning_kinds: [String: String]?
-    let effective_scope: DirectoryCoverage.Scope?
-    @OptionalProjection var directory_membership: DirectoryCoverage.Membership?
-    let query_outcome: DirectoryCoverage.Outcome?
-    let hub_outcomes: [DirectoryCoverage.HubOutcome]?
-    let code: String?
-    let instruction: String?
-    let pairing_command: String?
-    let pairing_url: String?
-    @OptionalProjection var expires_at_ms: UInt64?
-    let detail: String?
-    let hubs: [Hub]?
-    let listeners: [Listener]?
-    let available: [Candidate]?
-    let local_candidates: [DirectoryCandidate]?
-    let local_candidate_total: Int?
-    @OptionalProjection var global_shortcut: GlobalHotKey.Preference?
-    let update: UpdateState?
-    let fleet: [FleetEntry]?
-    let directory_online_count: Int?
-    let unread_count: Int?
-    @OptionalProjection var approvals_observed_authorities: Set<ChannelAuthority>?
-    @OptionalProjection var pending_approvals: [ManagementApproval]?
-    @OptionalProjection var recent_approvals: [ManagementApproval]?
-    let activity: [ActivityItem]?
-    let harnesses: [HarnessMeta]?
-    let discovery: [DiscoveryState]?
-    let settings: SettingsPayload?
-    let peers: [RemotePeer]?
-    let matched_count: Int?
-    let online_count: Int?
-    let query: String?
-    let scope: String?
-    let harness: String?
-    let harness_mode: String?
-    let activity_total: Int?
-    let activity_has_any: Bool?
-    let activity_unread_count: Int?
-    let activity_hub: String?
-    let activity_filter: String?
-    let activity_query: String?
-    let activity_snapshot: String?
-    @OptionalProjection var activity_offset: UInt64?
-    @OptionalProjection var activity_next_offset: UInt64?
-    @OptionalProjection var activity_bulk: ProtectedActivityBulk?
-    let message: String?
-}
 
-/// Main-run-loop authority for short-lived feedback, independent of mounted views.
-final class TransientFeedbackStore {
-    static let shared = TransientFeedbackStore()
+/// An exact pre-image, not a count or a display label. Build it from current
+/// authority-owned records; an unknown incarnation is not a valid snapshot.
+struct DeviceStopSnapshot: Equatable {
+    enum Incarnation: Hashable {
+        case local(LocalBinding)
+        case remote(OpaqueString)
+    }
+    struct Attachment: Hashable {
+        @OpaqueString var listenerID: String
+        let incarnation: Incarnation
+    }
+    struct AutoListen: Equatable {
+        let enabled: Bool?
+        let desiredRevision: Int64?
+        let stopAllRevision: Int64?
+    }
 
-    enum Action { case control, menuCopy, directoryCopy, activityCopy, appCheck, hostPort, channelPair, channelSave }
-    struct Key: Hashable {
-        let action: Action
-        let target: String
-        let authority: String
+    let authority: ChannelAuthority
+    @OpaqueString var hostID: String
+    let deviceIncarnation: Incarnation
+    let affected: Set<Attachment>
+    let autoListen: AutoListen
 
-        init(_ action: Action, _ target: String = "", authority: String = "") {
-            self.action = action; self.target = target; self.authority = authority
+    static func remote(authority: ChannelAuthority, status: DeviceControlStatus) -> Self? {
+        guard let device = status.device_incarnation, !device.isEmpty,
+              let enrollments = status.affected_enrollments,
+              let enabled = status.desired_auto_listen ?? status.reported_auto_listen,
+              enabled || !enrollments.isEmpty, status.desired_revision >= 0, status.stop_all_revision >= 0 else { return nil }
+        var affected = Set<Attachment>()
+        var ids = Set<OpaqueString>()
+        for entry in enrollments {
+            guard !entry.listener_id.isEmpty, !entry.stamp.isEmpty,
+                  ids.insert(.init(wrappedValue: entry.listener_id)).inserted else { return nil }
+            affected.insert(.init(listenerID: entry.listener_id, incarnation: .remote(.init(wrappedValue: entry.stamp))))
         }
+        return .init(authority: authority, hostID: status.host_id, deviceIncarnation: .remote(.init(wrappedValue: device)),
+                     affected: affected, autoListen: .init(enabled: enabled, desiredRevision: status.desired_revision,
+                                                         stopAllRevision: status.stop_all_revision))
     }
-    private struct Entry {
-        let until: Date
-        var observers: [ObjectIdentifier: () -> Void] = [:]
-    }
-    private var entries: [Key: Entry] = [:]
-    private var timer: Timer?
-    var didExpire: ((Set<Action>) -> Void)?
 
-    // The deadline schedules expiry; membership changes only when expiry restores the views.
-    func deadline(_ key: Key) -> Date? { entries[key]?.until }
-    func contains(_ key: Key) -> Bool { deadline(key) != nil }
-    func set(_ key: Key, until: Date?) {
-        guard let until, until > Date() else { expire(key); return }
-        entries[key] = Entry(until: until, observers: entries[key]?.observers ?? [:])
-        schedule()
-    }
-    func observe(_ key: Key, owner: AnyObject, restore: @escaping () -> Void) {
-        entries[key]?.observers[ObjectIdentifier(owner)] = restore
-    }
-    // The channel summary has a single presentation slot per key.
-    func observe(_ key: Key, restore: @escaping () -> Void) {
-        observe(key, owner: self, restore: restore)
-    }
-    func unobserve(_ key: Key, owner: AnyObject) {
-        entries[key]?.observers.removeValue(forKey: ObjectIdentifier(owner))
-    }
-    func expire(_ key: Key) {
-        if let entry = entries.removeValue(forKey: key) {
-            for restore in entry.observers.values { restore() }
+    var remoteAction: OutboundRequest? {
+        guard let hub = authority.hub, !hub.isEmpty, case .remote(let device) = deviceIncarnation,
+              let enabled = autoListen.enabled, let desired = autoListen.desiredRevision,
+              let stopped = autoListen.stopAllRevision else { return nil }
+        var enrollments: [[String: String]] = []
+        for entry in affected.sorted(by: { $0.listenerID.utf8.lexicographicallyPrecedes($1.listenerID.utf8) }) {
+            guard case .remote(let stamp) = entry.incarnation else { return nil }
+            enrollments.append(["listener_id":entry.listenerID, "stamp":stamp.wrappedValue])
         }
-        schedule()
-    }
-    func deadlines(for action: Action) -> [String: Date] {
-        entries.reduce(into: [:]) { result, pair in
-            if pair.key.action == action { result[pair.key.target] = pair.value.until }
-        }
-    }
-    private func schedule() {
-        let next = entries.values.map(\.until).min()
-        if let timer, timer.isValid, timer.fireDate == next { return }
-        timer?.invalidate()
-        timer = nil
-        guard let next else { return }
-        let timer = Timer(fire: next, interval: 0, repeats: false) { [weak self] _ in self?.expireDue() }
-        timer.tolerance = 0
-        self.timer = timer
-        RunLoop.main.add(timer, forMode: .common)
-        RunLoop.main.add(timer, forMode: .eventTracking)
-    }
-    private func expireDue() {
-        let now = Date()
-        let expired = entries.filter { $0.value.until <= now }
-        for key in expired.keys { entries.removeValue(forKey: key) }
-        for entry in expired.values {
-            for restore in entry.observers.values { restore() }
-        }
-        schedule()
-        if !expired.isEmpty { didExpire?(Set(expired.keys.map(\.action))) }
+        let review: [String: Any] = ["device_incarnation":device.wrappedValue, "affected_enrollments":enrollments,
+                                    "auto_listen":enabled, "desired_revision":desired, "stop_all_revision":stopped]
+        return .init(.control, fields: ["hub": hub, "command": ["kind": "device", "host_id": hostID, "action": "stop_all"],
+                                        "expected_revision": max(desired, stopped), "expected_stop": review,
+                                        "expected_authority": authority.wireValue])
     }
 }
 
-struct ChannelUiState: Equatable {
-    var editingGateway = false
-    var editingPersonal = false
-    var manualEntry = false
-    var drafts: [String: String] = [:]
-    var deliveryModeDraft: ChannelDeliveryMode?
-    struct Pairing: Equatable {
-        enum Origin: Equatable {
-            case requested(String), displayed(String), inventory
+extension String {
+    var singleLineActivityText: String {
+        components(separatedBy: .newlines).lazy.map(\.trimmedWhitespace).first { !$0.isEmpty } ?? ""
+    }
+}
 
-            var id: String? {
-                switch self {
-                case .requested(let id), .displayed(let id): return id
-                case .inventory: return nil
-                }
-            }
-        }
-        var origin: Origin
-        var instruction = ""
-        var command: String?
-        var url: String?
-        var expiresAtMs: UInt64?
-    }
-    var pairing: Pairing?
-    var waitingForPairCode: Bool { if case .requested = pairing?.origin { return true }; return false }
-    var pairingInstruction: String { pairing?.instruction ?? "" }
-    struct TestResult: Equatable {
-        enum Tone { case success, advisory, failure }
-        let tone: Tone
-        let detail: String
-        let requestID: String?
-    }
-    enum TestEvidence: Equatable {
-        case latest(TestResult), previous(TestResult)
+extension ActivityItem {
+    var isIncomingHuman: Bool { outbound != true && target_harness == "human" }
+    var isUnreadHuman: Bool { unread && isIncomingHuman }
 
-        func visible(overWarning: Bool) -> TestResult? {
-            switch self {
-            case .latest(let result): return result
-            case .previous(let result): return overWarning ? nil : result
-            }
-        }
-    }
-    var testEvidence: TestEvidence?
-
-    mutating func beginTest() {
-        if case .latest(let result) = testEvidence { testEvidence = .previous(result) }
-    }
-
-    mutating func resetPersonal(preservePendingPair: Bool = false) {
-        editingPersonal = false
-        manualEntry = false
-        if preservePendingPair { clearPairingInstructions() }
-        else { pairing = nil }
-    }
-    mutating func clearPairingInstructions() {
-        if let origin = pairing?.origin, waitingForPairCode { pairing = .init(origin: origin) }
-        else { pairing = nil }
+    var replyTarget: String? {
+        guard isIncomingHuman, can_reply == true,
+              let from_scoped_id, !from_scoped_id.trimmedWhitespace.isEmpty else { return nil }
+        return from_scoped_id
     }
 }

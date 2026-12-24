@@ -1,70 +1,75 @@
 import AppKit
 import Darwin
 
-let invocation = URL(fileURLWithPath: CommandLine.arguments[0])
-let executable = invocation.resolvingSymlinksInPath()
-// The flat helper alias is retained for existing daemon and release consumers.
-// AppKit locates the app bundle from the executable path, not the symlink target.
-if invocation.path.hasSuffix("/Helpers/cito-ui"),
-   executable.path.hasSuffix("/Helpers/Cito.app/Contents/MacOS/cito-ui") {
-    let argv = CommandLine.unsafeArgv
-    let original = argv[0]
-    executable.withUnsafeFileSystemRepresentation { path in
-        guard let path else { return }
-        argv[0] = UnsafeMutablePointer(mutating: path)
-        _ = execv(path, argv)
-        argv[0] = original
-    }
-    fputs("Cito could not start its bundled companion.\n", stderr)
-    exit(EXIT_FAILURE)
+// The installer supplies the actual destination and includes Finder guidance
+// only for permission failures. Do not infer either from the alert mode.
+func relocationResultText(installed: Bool, detail: String) -> (title: String, detail: String) {
+    (installed ? "Cito installed" : "Couldn’t move Cito to Applications", detail)
 }
 
-func bundledIcon() -> URL {
-    Bundle.main.url(forResource: "AppIcon", withExtension: "icns")
+// A one-shot installer dialog: no status item, daemon transport or stdin reader.
+func runRelocationAlert(_ arguments: ArraySlice<String>, icon: URL) -> Never {
+    guard arguments.count == 3, let topic = arguments.last, let mode = arguments.first,
+          ["readonly", "writable", "error", "installed"].contains(mode) else {
+        exit(EXIT_FAILURE)
+    }
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    let alert = NSAlert()
+    if let image = NSImage(contentsOf: icon) {
+        app.applicationIconImage = image
+        alert.icon = image
+    }
+    func button(_ title: String, key: String) {
+        let item = alert.addButton(withTitle: title)
+        item.keyEquivalent = key
+        item.keyEquivalentModifierMask = []
+        item.setAccessibilityLabel(title)
+    }
+    let moving = mode == "writable" || mode == "readonly"
+    if moving {
+        alert.messageText = "Move Cito to Applications?"
+        alert.informativeText = mode == "readonly"
+            ? "Cito runs a background service and command-line tools that require a permanent location. Move Cito to Applications to finish installation."
+            : "Moving Cito to Applications keeps its background service and command-line tools working if your Downloads or Desktop folder is cleaned up."
+        button("Move to Applications", key: "\r")
+        if mode == "writable" { button("Open Without Moving", key: "") }
+        button("Quit", key: "\u{1b}")
+    } else {
+        alert.alertStyle = .warning
+        let result = relocationResultText(installed: mode == "installed", detail: arguments.dropFirst().first ?? "")
+        alert.messageText = result.title
+        alert.informativeText = result.detail
+        button("OK", key: "\r")
+    }
+    // Darwin notifications arrive on the main run loop in its common modes.
+    // Keep receiving while runModal owns that loop; the process exits with the alert.
+    CFRunLoopAddCommonMode(CFRunLoopGetMain(), CFRunLoopMode(RunLoop.Mode.modalPanel.rawValue as CFString))
+    CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), nil, { _, _, _, _, _ in
+        NSApp.activate(ignoringOtherApps: true)
+        NSApp.modalWindow?.makeKeyAndOrderFront(nil)
+    }, topic as CFString, nil, .deliverImmediately)
+    NSApp.activate(ignoringOtherApps: true)
+    let response = alert.runModal()
+    if moving && response == .alertFirstButtonReturn { print("move") }
+    else if mode == "writable" && response == .alertSecondButtonReturn { print("open_here") }
+    else { print("quit") }
+    exit(EXIT_SUCCESS)
+}
+
+let arguments = CommandLine.arguments.dropFirst()
+switch arguments.first {
+case "--daemon-stdio":
+    let transport = Transport()
+    // Wave 1B mounts the application shell and connects its frame receiver.
+    transport.start(receive: { _, _ in }, onEOF: { exit(EXIT_SUCCESS) })
+    RunLoop.main.run()
+case "--relocation-alert":
+    let executable = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
+    let icon = Bundle.main.url(forResource: "AppIcon", withExtension: "icns")
         ?? executable.deletingLastPathComponent().appendingPathComponent("AppIcon.icns")
-}
-if CommandLine.arguments.dropFirst().first == "--relocation-alert" {
-    runRelocationAlert(CommandLine.arguments.dropFirst(2), icon: bundledIcon())
-}
-
-// LaunchServices opens the nested app without the daemon's pipes. Route that
-// entry point through the installed outer launcher before initializing AppKit.
-if !Companion.isHeadless, !CommandLine.arguments.dropFirst().contains("--daemon-stdio"),
-   executable.path.hasSuffix("/Contents/Helpers/Cito.app/Contents/MacOS/cito-ui") {
-    let launcher = executable.deletingLastPathComponent()
-        .appendingPathComponent("../../../../MacOS/Cito").standardizedFileURL
-    launcher.withUnsafeFileSystemRepresentation { path in
-        guard let path else { return }
-        "setup".withCString { setup in
-            "--open-app".withCString { reopen in
-                let argv = [path, setup, reopen, nil].map { UnsafeMutablePointer(mutating: $0) }
-                _ = execv(path, argv)
-            }
-        }
-    }
-    perror("Cito could not reopen its outer application")
+    runRelocationAlert(arguments.dropFirst(), icon: icon)
+default:
+    diagnostic("Expected --daemon-stdio or --relocation-alert.")
     exit(EXIT_FAILURE)
 }
-#if CITO_HEADLESS_ORACLE
-// Headless tests use a real private pasteboard without changing the user clipboard.
-let appPasteboard = Companion.isHeadless ? NSPasteboard.withUniqueName() : NSPasteboard.general
-atexit { if Companion.isHeadless { appPasteboard.releaseGlobally() } }
-#else
-let appPasteboard = NSPasteboard.general
-#endif
-
-let app = NSApplication.shared
-let companion = Companion()
-app.delegate = companion
-app.setActivationPolicy(.accessory)
-if !companion.headless {
-    if let image = NSImage(contentsOf: bundledIcon()) { app.applicationIconImage = image }
-}
-companion.start()
-if let menu = app.mainMenu?.items.first?.submenu {
-    let about = NSMenuItem(title: "About Cito", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
-    about.target = app
-    menu.insertItem(about, at: 0)
-    menu.insertItem(.separator(), at: 1)
-}
-app.run()
