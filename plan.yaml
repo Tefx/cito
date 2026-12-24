@@ -97566,7 +97566,7 @@ phases:
 - id: v122
   name: 'V122 First-Class MCP/CLI/Pi Surfaces, Native macOS AppKit UI/UX Overhaul,
     Anti-Spoofed Approvals, Docs Sync & Full-Stack Acceptance [REQUIRES_SKILL: dse-closure]'
-  status: in_progress
+  status: done
   gate: 'Peer Terminal Acceptance Barrier (v122.verify-public-contracts, v122.verify-runtime,
     v122.audit-uiux, v122.gate) ALL pass on the same merged v122 HEAD: 3 new orthogonal
     MCP tools + Hosted /mcp + Pi bridge + CLI parity (exit 2 JSON) + 100% backward
@@ -98419,7 +98419,7 @@ phases:
       as UNPROVEN (Mac locked/occluded).
   - id: v122.gate
     name: 'Wave 4 (Peer): Independent FULL Milestone Gate (v121–v122)'
-    status: claimed
+    status: done
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent FULL Gate certification of the complete v121+v122 milestone (bf87a48b..HEAD)\
       \ on the same merged HEAD as peer terminal verifiers (v122.verify-public-contracts,\
@@ -98465,6 +98465,17 @@ phases:
     agent: gate-reviewer
     claimed_by: gate-reviewer
     claimed_at: '2026-12-24T00:01:45.035711Z'
+    done_at: '2026-12-24T00:03:58.514515+00:00'
+    evidence: 'MILESTONE_GATE / DELTA PASS on git:b2dccb8d151fd1e0b85d7dc62b2953236e8a2112
+      (/tmp/cito-v122-gate.delta-r8.report.json; validator valid:true, binding_checked:true,
+      evidence_disposition:POSITIVE_GATE_EVIDENCE, errors:[]). All 7/7 requirements
+      PROVEN (A-HUB-DAEMON-TG, B-MCP-CLI-PI, C-MACOS-UIUX-APPROVALS, D-BUCKET2-DELETIONS,
+      E-DOCS-AND-SITE, G-REGRESSION-FREE, G-COEXISTENCE-GUARDRAILS). Clean unfiltered
+      native suite log /tmp/cito-v122-final-native-786.log (SHA-256 d1f0ebbc937ff8cf9e31fdc956eb9a3dea92da82377f0395df1770e2f164fb4a):
+      786/786 passed, 0 failed, 6 skipped, 523.157s. Unproven items disclosed honestly:
+      live unoccluded 1s AppKit tick, full retention interval & live credential-recovery
+      race, spawned CLI receiving pending receipt and exiting 2, successful public
+      CLI OIDC scope mutation.'
   - id: v122.seam-closure
     name: 'Wave 3A.5: Rust ↔ Swift Wire Seam Closure (ApprovalView Metadata, Remote
       Hub Policy/Grants & Remote DeviceStopSnapshot) [REQUIRES_SKILL: dse-closure]'
