@@ -99434,7 +99434,7 @@ phases:
   - id: v123.stores-shell-and-bridges
     name: 4 ObservableObject Stores, Thin AppKit Shell, 3 Native Bridges, Frozen Surface
       Stubs & Layer 1B Store Tests
-    status: pending
+    status: claimed
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - src/macos/AppStore.swift\n    - src/macos/MenuStore.swift\n\
       \    - src/macos/WorkspaceStore.swift\n    - src/macos/SettingsStore.swift\n\
@@ -99518,6 +99518,8 @@ phases:
     depends_on:
     - v123.wire-and-markdown-core
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-24T16:52:02.633264Z'
   - id: v123.surface-menu-and-settings
     name: Native SwiftUI Surface 1 (Menu Bar Popover) & Surface 4 (Settings + Update
       Sheet)
