@@ -100560,7 +100560,7 @@ phases:
   - id: v123.fix-e02-scope
     name: 'Wave 4R4: Scope-Correlated Activity Refusal Settlement & Cross-Scope Navigation
       Closure (E02-R2-R3)'
-    status: pending
+    status: claimed
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - src/macos/**\n    - tests/macos/**\n  blocked_paths:\n\
       \    - crates/cito-native/src/**\n    - crates/cito-native/build.rs\n    - crates/cito-native/tests/**\n\
@@ -100625,3 +100625,5 @@ phases:
     depends_on:
     - v123.fix-uiux-r3
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-24T20:40:30.795454Z'
