@@ -100651,7 +100651,7 @@ phases:
   - id: v123.fix-gate-parity
     name: 'Wave 4R5: Gate Parity Closure (Hub Prompt Guard/Access, Directory Coverage,
       Composer Advisory, Exact Inbox Remove), Re-Capture & Stripped Candidate Rebuild'
-    status: pending
+    status: claimed
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - src/macos/**\n    - tests/macos/**\n    - tools/**\n\
       \  blocked_paths:\n    - crates/cito-native/src/**\n    - crates/cito-native/build.rs\n\
@@ -100750,3 +100750,5 @@ phases:
     depends_on:
     - v123.fix-e02-scope
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-24T21:04:39.071747Z'
