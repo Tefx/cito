@@ -101015,7 +101015,7 @@ phases:
   - id: v123.fix-r7-exact
     name: 'Wave 4R8: R7 Exact-Parity Closure (WHATWG URL/IPv4 Canonicalization, Live-Fence
       Directory Sign-In, Case-Insensitive Hub Facets & Signed Candidate Rebuild)'
-    status: claimed
+    status: done
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - src/macos/**\n    - tests/macos/**\n  blocked_paths:\n\
       \    - crates/cito-native/**\n    - tools/**\n    - plan.yaml\n    - bin/**\n\
@@ -101095,3 +101095,29 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-24T23:00:53.836720Z'
+    done_at: '2026-12-24T23:10:49.281737+00:00'
+    evidence: 'Integrated commit 52b49d185e6e86bb688015212c6fd3bf7b2a74b2 on main
+      (4 files +104/-20; worktree/branch removed; CodeGraph synced 4 files / 1,097
+      nodes). Protected paths (crates/cito-native/src/, bin/, plugins/, packaging/,
+      .github/, Cargo.toml, Cargo.lock) remain 100% empty vs a9e00617.
+
+      Closed ALL 3 R7 exact-parity mismatches:
+
+      - F01: Empty port delimiter (http://[::1]:) & IPv4 aliases (127.1, 0x7f000001,
+      0177.0.0.1) canonicalize to match url::Url, keeping Trusted (Unfenced) without
+      sending trust: untrusted.
+
+      - F02: Directory Sign In & Switch Account admit against the live AppStore Hub
+      fence rather than cached Settings payload; fence change before dispatch shows
+      refusal in Settings -> Hubs; replaced-account late failure discarded.
+
+      - F03: Activity lowercases before parsing hub: facets while keeping raw selector
+      for receipt correlation; HUB:personal excludes Local after settlement; hub:local
+      hub:LOCAL restores advisory & copy; conflicting facets hide both.
+
+      Owner verification: Swift 378/378 (1.643s exec / 2.10s wall), arm64 macOS 13
+      -O -warnings-as-errors typecheck, cargo fmt, git diff --check, 25/25 gallery
+      PNGs byte-identical. Stripped & signed candidate DMG: 9,810,216 bytes (9.36
+      MiB), SHA-256 42544bf1569d97b4b6485b8f6e4d4713ec1c61792d834ea84c5565ded663277d
+      (all 8 Mach-O stripped, both .app and .dmg pass strict ad-hoc signature verification,
+      hdiutil verify valid, 0 forbidden strings, CLI cito v0.34.1).'
