@@ -100020,6 +100020,7 @@ phases:
     depends_on:
     - v123.consolidate
     - v123.fix-uiux-and-parity
+    - v123.fix-uiux-r2
     agent: integration-verifier
   - id: v123.audit-uiux
     name: Independent Visual & UX Audit of All 18 Real 2x Retina Screenshots + Cross-Version
@@ -100063,6 +100064,7 @@ phases:
     depends_on:
     - v123.consolidate
     - v123.fix-uiux-and-parity
+    - v123.fix-uiux-r2
     agent: uiux-auditor
   - id: v123.gate
     name: Independent FULL Milestone Gate (a9e00617..HEAD) & Human Sign-Off Readiness
@@ -100117,6 +100119,7 @@ phases:
     depends_on:
     - v123.consolidate
     - v123.fix-uiux-and-parity
+    - v123.fix-uiux-r2
     agent: gate-reviewer
   - id: v123.fix-uiux-and-parity
     name: 'Wave 4R1: WCAG Contrast, Cross-Version UX Parity (C01-C06), Layout/Fixture
@@ -100246,3 +100249,88 @@ phases:
       Fresh DMG: 9,728,692 bytes (9.28 MiB), SHA-256 8be6eac9a821dac14b777eabc761bf644cd2e4ff1cfc71c6bed425bce39a1ee6
       (strict ad-hoc codesign, hdiutil verify, 0 forbidden strings, CLI prints cito
       v0.34.1).'
+  - id: v123.fix-uiux-r2
+    name: 'Wave 4R2: Clear History Disclosure, Directory Escape/Hotkey Reuse, Grouped
+      Inspector, Add Hub Reviewed-Name Fence & Section Contrast'
+    status: pending
+    description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
+      scope:\n  allowed_paths:\n    - src/macos/**\n    - tests/macos/**\n    - tools/**\n\
+      \  blocked_paths:\n    - crates/cito-native/src/**\n    - crates/cito-native/build.rs\n\
+      \    - plan.yaml\n    - bin/**\n    - plugins/*/bin/**\n    - packaging/**\n\
+      \    - .github/**\n    - Cargo.toml\n    - Cargo.lock\n```\n\n[REQUIRES_SKILL:\
+      \ dse-closure] baseline_ref = v0.34.1 (a9e00617d66b0858404398862e704c7f7bc0f80b).\
+      \ Source ledger: `/tmp/cito-v123-audit-uiux.d1.report.json`.\n\n- **Deliver:**\n\
+      \  - `[E02-R]` `WorkspaceStore`, `tools/screenshot_fixture.py` — Align Clear\
+      \ History disclosure with the real Rust `activity_bulk` producer (`crates/cito-native/src/core/state/activity.rs:626-656,764-791`):\
+      \ disclose actual hide/removal and unread-acknowledgment counts (hiding all\
+      \ 3 reviewed records and acknowledging both unread rather than claiming \"2\
+      \ unread skipped\"), and make the `c04` fixture producer-faithful (matching\
+      \ real `activity_bulk` payload semantics, covering both valid Clear 3 / ACK\
+      \ 2 and unavailable Clear when retained rows preclude clearing).\n  - `[C04-R]`\
+      \ `QuickSearchView`, `WorkspaceStore`, `AppShell` — Clear a focused nonempty\
+      \ search query on Escape without touching or prompting to discard an open composer\
+      \ draft (reviewing draft discard before closing only when search is unfocused\
+      \ or empty); reserve copy-and-close exclusively for a newly opened external\
+      \ quick-picker visit (never overwriting an already-open ordinary Directory with\
+      \ a return caller on global hotkey).\n  - `[C04-R2]` `QuickSearchInspector`\
+      \ — Restore `.formStyle(.grouped)` `Form` on the peer Inspector (replacing `ScrollView`/`VStack`)\
+      \ while keeping `Visibility` and essential controls reachable and unclipped\
+      \ in `b02`/`b03`.\n  - `[C06-R]` `SettingsHubSheets`, `SettingsStore` — Gate\
+      \ blank-name Add Hub Save on a current preview, pass `expected_name` through\
+      \ the existing `setup_save_hub` contract (`crates/cito-native/src/core/daemon/http_actions.rs:653-663`),\
+      \ and surface any changed resolved name (`config.resolved_name`) requiring explicit\
+      \ re-confirmation before writing.\n  - `[C02-R]` `QuickSearchView`, `tools/capture_screenshots.py`\
+      \ — Raise the `Available on This Mac` section label in light Directory (`b02`/`b03`)\
+      \ from `3.9494:1` (`#808080` on `#FFFFFF`) to `>= 4.5:1` while keeping it visually\
+      \ non-actionable, and add explicit contrast sampling pairs for it in `tools/capture_screenshots.py`.\n\
+      \  - `[TESTS/GALLERY/DMG]` `tests/macos/StoreTests.swift`, `tools/` — Add targeted\
+      \ unit tests for `[E02-R]`, `[C04-R]`, and `[C06-R]`; re-capture all 18 2x Retina\
+      \ PNGs + `contact-sheet.png` + `contrast-report.json`; rebuild isolated candidate\
+      \ `target/route-b-signoff/candidate/{Cito.app,Cito-macos-arm64.dmg}`.\n- **Implementation\
+      \ Notes (Non-Binding):**\n  - Source pointers & baseline parity (`git show a9e00617:<path>`):\n\
+      \    - `[E02-R]` `src/macos/WorkspaceStore.swift:485-514`, `tools/screenshot_fixture.py:131-157`;\
+      \ producer `crates/cito-native/src/core/state/activity.rs:626-656,764-791`;\
+      \ baseline `src/macos/InboxSurface.swift:349-363`.\n    - `[C04-R]` `src/macos/QuickSearchView.swift:103-117`,\
+      \ `src/macos/WorkspaceStore.swift:357-384`, `src/macos/AppShell.swift:211-239`;\
+      \ baseline `src/macos/DirectorySurface.swift:602-609`.\n    - `[C04-R2]` `src/macos/QuickSearchInspector.swift:96-169`,\
+      \ `src/macos/QuickSearchView.swift:281-304`.\n    - `[C06-R]` `src/macos/SettingsHubSheets.swift:83-103,136-182`,\
+      \ `src/macos/SettingsStore.swift:579-631`; daemon contract `crates/cito-native/src/core/daemon/http_actions.rs:653-663`\
+      \ (already rejects mismatched `expected_name` with `config.resolved_name`);\
+      \ baseline `src/macos/SettingsHubsTab.swift:428`.\n    - `[C02-R]` `src/macos/QuickSearchView.swift:263-273`,\
+      \ `tools/capture_screenshots.py`.\n  - Keep candidate `.app`/DMG (`<= 64 MiB`,\
+      \ `strip -x`, ad-hoc signed, zero oracle strings) strictly in isolated `target/route-b-signoff/candidate/`\
+      \ so tracked `bin/**` stays untouched.\n- **Boundary:** Single `frontend-engineer`\
+      \ owner limited to `src/macos/**`, `tests/macos/**`, and `tools/**`. Zero mutations\
+      \ to `crates/cito-native/src/**`, `crates/cito-native/build.rs`, `plan.yaml`,\
+      \ `bin/**`, `plugins/*/bin/**`, `packaging/**`, `.github/**`, `Cargo.toml`,\
+      \ `Cargo.lock`, live `~/.cito/`, or `/Applications/Cito.app`.\n- **Admit:**\
+      \ All 6 deliverables verified by `tests/macos/run_swift_tests.sh` (`< 2s`, including\
+      \ new tests for `[E02-R]`, `[C04-R]`, `[C06-R]`), `swiftc -O -warnings-as-errors`,\
+      \ `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked\
+      \ -- -D warnings`, `contrast-report.json` passing including `Available on This\
+      \ Mac` `>= 4.5:1`, 18 fresh 2x PNGs + `contact-sheet.png`, rebuilt candidate\
+      \ `.app`/DMG, and empty `git diff a9e00617..HEAD -- crates/cito-native/src/\
+      \ bin/`.\n- **Recovery:** If a contrast or layout check reveals an adjacent\
+      \ sibling regression within `src/macos/**`, close the full sibling orbit in\
+      \ this step rather than deferring partial fixes."
+    verification: bash tests/macos/run_swift_tests.sh && swiftc -O -warnings-as-errors
+      -parse-as-library -target arm64-apple-macos13.0 src/macos/*.swift -o /tmp/cito-ui-v123-r2-check
+      && rm -f /tmp/cito-ui-v123-r2-check && cargo fmt --all -- --check && cargo clippy
+      --workspace --all-targets --locked -- -D warnings && test -z "$(git diff a9e00617d66b0858404398862e704c7f7bc0f80b..HEAD
+      -- crates/cito-native/src/ bin/)"
+    refs:
+    - src/macos/WorkspaceStore.swift
+    - src/macos/QuickSearchView.swift
+    - src/macos/QuickSearchInspector.swift
+    - src/macos/AppShell.swift
+    - src/macos/SettingsHubSheets.swift
+    - src/macos/SettingsStore.swift
+    - tests/macos/StoreTests.swift
+    - tools/screenshot_fixture.py
+    - tools/capture_screenshots.py
+    - tools/wcag_contrast.py
+    - crates/cito-native/src/core/state/activity.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    depends_on:
+    - v123.fix-uiux-and-parity
+    agent: frontend-engineer
