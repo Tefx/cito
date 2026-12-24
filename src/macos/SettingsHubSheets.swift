@@ -24,18 +24,23 @@ struct SettingsHubEditor: View {
     private var name: String { binding(.name).wrappedValue.trimmedWhitespace }
     private var token: String { binding(.token).wrappedValue }
     private var redirectPort: String { binding(.port).wrappedValue.trimmedWhitespace }
-    private var previewEndpoint: OpaqueString? {
-        original == nil && name.isEmpty && validEndpoint ? .init(wrappedValue: endpoint) : nil
+    private var previewTarget: SettingsStore.HubNameTarget? {
+        !builtIn && name.isEmpty && validEndpoint ? .init(endpoint, original: original) : nil
     }
 
     var body: some View {
-        let proposal = previewEndpoint.flatMap(store.hubNameProposal(for:))
+        let proposal = previewTarget.flatMap(store.hubNameProposal(for:))
         VStack(spacing: 0) {
             Form {
                 Section(original == nil ? "Add Hub" : "Edit Hub") {
-                    TextField(original == nil ? "Name (optional)" : "Name", text: binding(.name))
-                    if builtIn { LabeledContent("Hub URL", value: original?.resolvedEndpoint ?? "Local") }
-                    else {
+                    if builtIn {
+                        LabeledContent("Name", value: name)
+                        LabeledContent("Hub URL", value: original?.resolvedEndpoint ?? "Local")
+                        TextField("Username (optional)", text: binding(.user))
+                        Text("Changing the username switches your inbox and listeners on this Hub.")
+                            .foregroundStyle(NativeSurfaceTokens.secondary)
+                    } else {
+                        TextField("Name (optional)", text: binding(.name))
                         TextField("Hub URL", text: binding(.url),
                                   prompt: Text(verbatim: "https://hub.example.com").foregroundColor(NativeSurfaceTokens.secondary))
                     }
@@ -48,10 +53,10 @@ struct SettingsHubEditor: View {
                             Text("The Hub name changed during discovery. Review the updated name before saving.")
                                 .foregroundStyle(NativeSurfaceTokens.secondary)
                         }
-                    } else if let previewEndpoint {
-                        if store.hubNamePreviewUnavailable(for: previewEndpoint) {
+                    } else if let previewTarget {
+                        if store.hubNamePreviewUnavailable(for: previewTarget) {
                             Text("Could not suggest a name. Enter a name or check again.").foregroundStyle(NativeSurfaceTokens.secondary)
-                            Button("Check Again") { store.previewHubName(for: previewEndpoint.wrappedValue) }
+                            Button("Check Again") { store.previewHubName(for: previewTarget) }
                         } else {
                             ProgressView("Checking the suggested Hub name…").controlSize(.small)
                         }
@@ -103,11 +108,11 @@ struct SettingsHubEditor: View {
         }.frame(width: 480, height: 410)
             .background(Color(nsColor: .windowBackgroundColor))
             .onChange(of: app.confirmation?.id) { _ in if app.restartIsOffered { dismiss() } }
-            .task(id: saveRequested ? nil : previewEndpoint) {
-                guard !saveRequested, let previewEndpoint, store.hubNameProposal(for: previewEndpoint) == nil else { return }
+            .task(id: saveRequested ? nil : previewTarget) {
+                guard !saveRequested, let previewTarget, store.hubNameProposal(for: previewTarget) == nil else { return }
                 do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
                 guard !Task.isCancelled else { return }
-                store.previewHubName(for: previewEndpoint.wrappedValue)
+                store.previewHubName(for: previewTarget)
             }
             .onChange(of: proposal) { if $0?.revised == true { submitted = nil } }
             .onDisappear(perform: store.clearHubNamePreview)
@@ -150,7 +155,7 @@ struct SettingsHubEditor: View {
     }
 
     private var valid: Bool {
-        guard original == nil || !name.isEmpty, builtIn || validEndpoint else { return false }
+        guard builtIn || validEndpoint else { return false }
         if auth == .token {
             if token.trimmedWhitespace.isEmpty { return canKeepToken }
             return tokenEndpoint == OpaqueString(wrappedValue: endpoint)
@@ -180,7 +185,7 @@ struct SettingsHubEditor: View {
         let submission = HubSubmission(name: name.isEmpty ? (reviewedName?.wrappedValue ?? "") : name,
                                        endpoint: endpoint, hasDrafts: hasDrafts)
         guard store.saveHub(original: original, name: name, url: endpoint, auth: access, reviewedName: reviewedName,
-                      user: access == .token ? binding(.user).wrappedValue : nil,
+                      user: builtIn || access == .token ? binding(.user).wrappedValue : nil,
                       token: access == .token ? token : nil, tokenURL: tokenEndpoint?.wrappedValue,
                       issuer: access == .oidc ? binding(.issuer).wrappedValue : nil,
                       clientID: access == .oidc ? binding(.clientID).wrappedValue : nil,
@@ -201,8 +206,7 @@ struct SettingsInviteReview: View {
     @ObservedObject var app: AppStore
     @Environment(\.dismiss) private var dismiss
     @State private var didRequest = false
-    @State private var reviewed: SettingsStore.InviteReview?
-    @State private var previousError: String?
+    private var reviewed: SettingsStore.InviteReview? { didRequest ? store.invite : nil }
     @State private var joining = false
     @State private var clipboardEmpty = false
 
@@ -213,17 +217,15 @@ struct SettingsInviteReview: View {
                     Text("Copy an invite or Hub URL and review it here before connecting. Reviewing does not change your Hub profiles.")
                     Button("Review Clipboard Invite") {
                         let raw = NSPasteboard.general.string(forType: .string) ?? ""
-                        reviewed = nil
                         didRequest = false
                         clipboardEmpty = raw.trimmedWhitespace.isEmpty
                         guard !clipboardEmpty else { return }
-                        previousError = store.error
                         store.reviewInvite(raw)
                         didRequest = true
                     }.disabled(app.draftEditFenceActive || joining || hasHubDraft)
                     if clipboardEmpty { Text("The clipboard does not contain an invite.") }
                     if hasHubDraft { Text("Finish your Hub profile draft before reviewing another invite.") }
-                    if let error = store.error, didRequest, error != previousError || reviewed == nil {
+                    if let error = store.error, didRequest {
                         Text(error).textSelection(.enabled)
                     }
                 }
@@ -234,19 +236,20 @@ struct SettingsInviteReview: View {
             HStack {
                 Spacer()
                 Button(joining ? "Done" : "Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                if let review = reviewed, review == store.invite {
-                    Button("Join Hub") {
-                        previousError = store.error
+                if let review = reviewed {
+                    Button(review.revisedName == nil ? "Join Hub" : "Confirm and Join Hub") {
                         joining = store.joinInvite(review)
-                    }.keyboardShortcut(.defaultAction).disabled(!review.canJoin || joining || app.draftEditFenceActive)
+                    }.keyboardShortcut(review.revisedName == nil ? .defaultAction : nil)
+                        .disabled(!review.canJoin || joining || app.draftEditFenceActive)
                 }
             }.padding(12)
         }.frame(width: 480, height: 410)
             .background(Color(nsColor: .windowBackgroundColor))
             .onChange(of: store.error) { if $0 != nil { joining = false } }
             .onChange(of: store.invite) { invite in
-                if joining && invite == nil && store.error == nil { dismiss() }
-                else if didRequest { reviewed = invite }
+                guard joining, !store.hubSavePending else { return }
+                if invite == nil && store.error == nil { dismiss() }
+                else { joining = false }
             }
             .onChange(of: app.confirmation?.id) { _ in if app.restartIsOffered { dismiss() } }
     }
@@ -260,7 +263,12 @@ struct SettingsInviteReview: View {
 
     private func reviewSection(_ review: SettingsStore.InviteReview) -> some View {
         Section("Invite Review") {
-            if let name = review.name { LabeledContent("Hub", value: singleLineDisplayText(name.wrappedValue)) }
+            if let name = review.name {
+                LabeledContent(review.revisedName == nil ? "Hub" : "Updated name", value: singleLineDisplayText(name.wrappedValue))
+            }
+            Toggle("Set as default Hub on this Mac", isOn: $store.joinDefault)
+                .toggleStyle(OutlinedToggleStyle(mark: .checkbox))
+                .disabled(review.config.review?.enabled != true || joining || app.draftEditFenceActive)
             if let endpoint = review.config.endpoint { LabeledContent("Endpoint", value: endpoint) }
             if let access = review.config.authenticationMode { LabeledContent("Access", value: access) }
             if let issuer = review.config.oidcIssuerURL { LabeledContent("Issuer", value: issuer) }

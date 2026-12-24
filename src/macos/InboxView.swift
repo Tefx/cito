@@ -97,9 +97,7 @@ struct InboxView: View {
     private var filters: some View {
         HStack(spacing: 4) {
             Picker("Activity filter", selection: Binding(get: { store.query.filter }, set: { filter in change { $0.filter = filter } })) {
-                Text("For Me").tag(ActivityFilter.me)
-                Text("Unread").tag(ActivityFilter.unread)
-                Text("All Activity").tag(ActivityFilter.all)
+                ForEach(ActivityFilter.allCases, id: \.self) { Text($0.title).tag($0) }
             }.pickerStyle(.segmented).labelsHidden()
             QuickSearchHubMenu(hubs: app.hubs.filter(\.enabled), selected: store.query.hub) { hub in change { $0.hub = hub } }
             let mark = active ? store.bulkReview(.markRead) : nil

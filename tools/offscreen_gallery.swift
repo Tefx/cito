@@ -100,7 +100,7 @@ struct OffscreenGallery {
             if key == "d03" {
                 let endpoint = "https://studio.example.com"
                 app.settings.editHub(.init(name: "", key: "url"), text: endpoint, original: "")
-                app.settings.previewHubName(for: endpoint)
+                app.settings.previewHubName(for: .init(endpoint))
                 guard let request = writes.last?.requestID else { throw RenderError.fixture(key) }
                 try receive(["op": "hub_invite", "source_op": "paste_hub_invite", "request_id": request,
                              "config": ["url": endpoint, "resolved_name": "studio"]])

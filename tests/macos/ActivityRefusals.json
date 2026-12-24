@@ -1,0 +1,4 @@
+[
+  {"committed":false,"error":"Activity selection has changed. Confirm the updated selection.","error_code":"STALE_GENERATION","hub":"","ok":false,"op":"error","operation":"mark_activity_read","receipt_authority":null,"request_id":"mark_activity_read","source_op":"mark_activity_read","target":{}},
+  {"committed":false,"error":"Activity selection has changed. Confirm the updated selection.","error_code":"STALE_GENERATION","hub":"","ok":false,"op":"error","operation":"clear_activity_history_protected","receipt_authority":null,"request_id":"clear_activity_history_protected","source_op":"clear_activity_history_protected","target":{}}
+]

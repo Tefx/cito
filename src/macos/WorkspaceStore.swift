@@ -340,10 +340,23 @@ final class WorkspaceStore: ObservableObject {
         }
         if bodyTransfer?.request == result.requestID { bodyTransfer = nil }
         if copyTransfer?.transfer.request == result.requestID { copyTransfer = nil }
-        if [.ackSignals, .markActivityRead, .clearActivityHistoryProtected].contains(result.op),
-           result.outcome == .committed || result.outcome == .unknown {
-            activity = nil
-            if query.mode == .activity { refresh() }
+        let action: String
+        switch result.op {
+        case .ackSignals: action = "Mark Read"
+        case .markActivityRead: action = "Mark All Read"
+        case .clearActivityHistoryProtected: action = "Clear History"
+        default: return
+        }
+        activity = nil
+        scopedUnreadCount = nil
+        if query.mode == .activity { refresh() }
+        // Starting a query clears the page error. Publish the refusal afterwards.
+        switch result.outcome {
+        case .failed, .authorityChanged:
+            let detail = singleLineDisplayText(receipt?.error ?? "")
+            error = "\(action): No change was made. Review the refreshed counts and items before retrying." +
+                (detail.isEmpty ? "" : " \(detail)")
+        case .committed, .accepted, .unknown: break
         }
     }
 
@@ -368,15 +381,18 @@ final class WorkspaceStore: ObservableObject {
     /// Consume Escape before the window's navigation/close behavior. A reply belongs to Inbox.
     func handleDirectoryEscape(searchFocused: Bool, cancelRename: () -> Bool) -> Bool {
         guard isOpen, query.mode == .directory else { return false }
-        if searchFocused, !query.text.wrappedValue.isEmpty {
-            var next = query
-            next.text = .init(wrappedValue: "")
-            changeQuery(next)
-            return true
+        let hasSearch = !query.text.wrappedValue.isEmpty
+        if !(searchFocused && hasSearch) {
+            if cancelRename() { return true }
+            if let draft, draft.pin.reply == nil {
+                requestComposerDismissal()
+                return true
+            }
         }
-        if cancelRename() { return true }
-        guard let draft, draft.pin.reply == nil else { return false }
-        requestComposerDismissal()
+        guard hasSearch else { return false }
+        var next = query
+        next.text = .init(wrappedValue: "")
+        changeQuery(next)
         return true
     }
 
@@ -525,7 +541,7 @@ final class WorkspaceStore: ObservableObject {
         let accounts = review.accounts.map { "\(singleLineDisplayText($0.user)) (\($0.hub))" }.joined(separator: ", ")
         let scope = review.scope.hub.isEmpty ? "All Hubs" : review.scope.hub
         let search = singleLineDisplayText(review.scope.text.wrappedValue)
-        let detail = [review.consequence, "Scope: \(scope), \(review.scope.filter.rawValue).", search.isEmpty ? "" : "Search: \(search)",
+        let detail = [review.consequence, "Scope: \(scope), \(review.scope.filter.title).", search.isEmpty ? "" : "Search: \(search)",
                       "Accounts: \(accounts)."].filter { !$0.isEmpty }.joined(separator: "\n")
         app.enqueue(.init(surface: .inbox, title: mark ? "Mark all reviewed messages read?" : "Clear reviewed history?",
                           detail: detail, acceptTitle: mark ? "Mark All Read" : "Clear History",

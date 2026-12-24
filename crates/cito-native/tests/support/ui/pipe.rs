@@ -10,6 +10,69 @@ fn start(f: &Fixture) -> usize {
 }
 
 #[test]
+fn companion_decodes_recorded_daemon_projections_and_exits_on_eof() {
+    let f = Fixture::new(json!({}));
+    let meta = f.provider("delivered_unconfirmed");
+    let daemon = f.recording_daemon();
+    f.tool("cito_listen", json!({"about":"Review"}), meta.clone());
+    f.action_ok(json!({"op":"management_policy","hub":"local","policy":"ask"}));
+    let pending = f.tool(
+        "cito_manage_device",
+        json!({"hub":"local","device":"local","action":"set_auto_listen","enabled":false}),
+        meta.clone(),
+    );
+    assert_eq!(pending["status"], "approval_required");
+    assert!(pending["approval_id"].is_string());
+    f.tool("cito_send", json!({"to":"@self","message":"Review"}), meta);
+    f.action_ok(json!({"op":"open_settings","hub":"local","request_id":"settings"}));
+    wait(|| f.snapshot()["unread_count"] == 1);
+    let page = f.action_ok(json!({"op":"open_directory","filter":"me","request_id":"page"}));
+    f.action_ok(json!({"op":"ack_signals","filter":"me","ack_all":true}));
+    for (op, token) in [
+        ("mark_activity_read", "mark_read_snapshot"),
+        ("clear_activity_history_protected", "clear_history_snapshot"),
+    ] {
+        let (status, _) = f.action(
+            json!({"op":op,"request_id":op,"hub":"","filter":"me","query":"",
+            "activity_snapshot":page["activity_bulk"][token]}),
+        );
+        assert_eq!(status, 400);
+    }
+    let mut frames = Vec::new();
+    wait(|| {
+        frames = ui_frames(&f);
+        frames.iter().any(|v| {
+            v["op"] == "state"
+                && v["hubs"][0]["name"] == "local"
+                && v["pending_approvals"][0]["settlement"]["approval_id"] == pending["approval_id"]
+        }) && frames
+            .iter()
+            .any(|v| v["op"] == "settings" && v["settings"]["hubs"][0]["name"] == "local")
+            && frames.iter().any(|v| {
+                v["op"] == "directory"
+                    && v["activity"][0]["message"] == "Review"
+                    && v["peers"][0].is_object()
+            })
+            && frames.iter().filter(|v| v["op"] == "error").count() == 2
+    });
+    // StoreTests replays these same post-submit refusals with its own request IDs.
+    let errors: Vec<_> = frames.iter().filter(|v| v["op"] == "error").collect();
+    assert_eq!(
+        json!(errors),
+        read_json(root().join("tests/macos/ActivityRefusals.json"))
+    );
+    f.signal(daemon, libc::SIGTERM);
+    assert!(f.wait_for_exit(daemon, REOPEN_TIMEOUT).success());
+    let _desktop = desktop_process_lock();
+    let ui = start(&f);
+    f.send_raw(ui, &fs::read(f.home.join("ui-frames")).unwrap());
+    f.eof(ui);
+    assert_eq!(f.wait_for_exit(ui, REOPEN_TIMEOUT).code(), Some(0));
+    let stderr = f.output(ui, true);
+    assert!(!stderr.contains("cito-ui:"), "{stderr}");
+}
+
+#[test]
 fn malformed_frames_do_not_desynchronize_the_companion_and_eof_never_echoes_quit() {
     let _desktop = desktop_process_lock();
     let f = Fixture::new(json!({}));

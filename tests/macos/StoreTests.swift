@@ -360,7 +360,10 @@ private func directoryActionsAndEscape() throws {
     try expect(workspace.handleDirectoryEscape(searchFocused: false, cancelRename: { false }))
     f.app.resolveConfirmation(try f.app.confirmation.unwrap("Unfocused search should review the dirty draft").id, accepted: true)
     try expect(workspace.draft == nil && workspace.query.text == query.text)
-    try expect(!workspace.handleDirectoryEscape(searchFocused: false, cancelRename: { false }) && workspace.isOpen)
+    try expect(workspace.handleDirectoryEscape(searchFocused: false, cancelRename: { false }))
+    try expect(workspace.isOpen && workspace.query.text.wrappedValue.isEmpty && f.app.confirmation == nil)
+    try expect(f.action(.queryDirectory)["query"] as? String == "")
+    try expect(!workspace.handleDirectoryEscape(searchFocused: false, cancelRename: { false }) && f.written.isEmpty)
 }
 
 @MainActor
@@ -537,7 +540,7 @@ private func clearHistoryDisclosure() throws {
         Hide the reviewed records from local history. Acknowledgements sync across devices.
         History records to hide: 3.
         Unread messages to acknowledge (mark read): 2.
-        Scope: All Hubs, me.
+        Scope: All Hubs, For Me.
         Accounts: alice (work).
         """)
     workspace.refresh()
@@ -549,6 +552,57 @@ private func clearHistoryDisclosure() throws {
     f.app.resolveConfirmation(second.id, accepted: true)
     let clear = try f.action(.clearActivityHistoryProtected)
     try expect(clear["activity_snapshot"] as? String == "new-clear-proof" && clear["filter"] as? String == "me")
+}
+
+@MainActor
+private func activitySettlement() throws {
+    // Captured by ui::pipe. The current daemon emits STALE_GENERATION for these
+    // operations; also exercise the companion's authority_changed envelope path.
+    let url = URL(fileURLWithPath: CommandLine.arguments[1]).deletingLastPathComponent().appendingPathComponent("ActivityRefusals.json")
+    let refusals = try (JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]]).unwrap("Missing refusal frames")
+    let accounts = [["hub": "work", "user": "alice", "principal_id": "alice"]]
+    let proof: [String: Any] = ["version": 1, "mark_read_snapshot": "mark", "clear_history_snapshot": "clear",
+                                "mark_read_accounts": accounts, "clear_history_accounts": accounts, "mark_read_count": 1]
+    for op in [OutboundOp.markActivityRead, .clearActivityHistoryProtected, .ackSignals] {
+        for outcome in [ReceiptTracker.Outcome.committed, .unknown, .failed, .authorityChanged] {
+            let f = StoreFixture(), workspace = f.app.workspace
+            try f.snapshot()
+            workspace.open(mode: .activity)
+            try f.activity(f.action(.openDirectory), rows: [storeRow()], fields: ["activity_total": 1, "activity_bulk": proof])
+            if op == .ackSignals {
+                let row = try workspace.activityRows.first.unwrap("Missing message")
+                workspace.selectActivity(.init(row))
+                workspace.markRead(row)
+            } else {
+                let review = try workspace.bulkReview(op == .markActivityRead ? .markRead : .clearHistory).unwrap("Missing bulk review")
+                workspace.confirmBulk(review)
+                f.app.resolveConfirmation(try f.app.confirmation.unwrap("Missing confirmation").id, accepted: true)
+            }
+            let mutation = try f.action(op)
+            let id = try (mutation["request_id"] as? String).unwrap("Missing mutation ID")
+            let rejected = outcome == .failed || outcome == .authorityChanged
+            if rejected {
+                var frame = op == .ackSignals ? ["op": "error", "source_op": op.rawValue, "ok": false] as [String: Any]
+                    : try refusals.first { $0["operation"] as? String == op.rawValue }.unwrap("Missing daemon refusal")
+                frame["request_id"] = id
+                if outcome == .authorityChanged { frame["authority_changed"] = true }
+                f.app.receive(try decode(IncomingFrame.Envelope.self, frame))
+                let error = try workspace.error.unwrap("Silent refusal")
+                try expect(error.contains("No change was made. Review the refreshed counts and items before retrying."))
+                if let diagnostic = frame["error"] as? String { try expect(error.contains(diagnostic)) }
+            } else {
+                try f.receive(.state, ["source_op": op.rawValue, "request_id": id, "committed": outcome == .committed,
+                                       "outcome_unknown": outcome == .unknown])
+                try expect(workspace.error == nil)
+            }
+            try expect(!f.app.isPending(id) && workspace.activity == nil && workspace.queryPending && workspace.bulkReview(.markRead) == nil)
+            let refresh = try f.action(.queryDirectory)
+            try expect(refresh["mode"] as? String == "activity" && refresh["filter"] as? String == "me" && refresh["activity_snapshot"] == nil)
+            try f.activity(refresh, rows: [storeRow("fresh")], fields: ["activity_unread_count": 3])
+            try expect(workspace.activityRows.first?.signal_id == "fresh" && workspace.scopedUnreadCount == 3 && !workspace.queryPending)
+            try expect((workspace.error != nil) == rejected && f.written.isEmpty, "Unexpected retry or lost diagnostic")
+        }
+    }
 }
 
 @MainActor
@@ -614,59 +668,60 @@ private func settingsStore() throws {
 @MainActor
 private func addHubWithOptionalName() throws {
     let f = StoreFixture(), settings = f.app.settings
-    let oldURL = OpaqueString(wrappedValue: "https://old.example.com"), url = OpaqueString(wrappedValue: "https://hub.example.com:443")
-    try expect(!settings.saveHub(original: nil, name: "", url: url.wrappedValue, auth: .auto) && f.written.isEmpty)
-    settings.previewHubName(for: oldURL.wrappedValue)
+    let oldTarget = SettingsStore.HubNameTarget("https://old.example.com"), url = "https://hub.example.com:443"
+    let target = SettingsStore.HubNameTarget(url)
+    try expect(!settings.saveHub(original: nil, name: "", url: url, auth: .auto) && f.written.isEmpty)
+    settings.previewHubName(for: oldTarget)
     let old = try f.action(.pasteHubInvite)
-    settings.previewHubName(for: url.wrappedValue)
+    settings.previewHubName(for: target)
     let active = try f.action(.pasteHubInvite)
-    try expect(active["invite"] as? String == url.wrappedValue && active["parse_only"] as? Bool == true)
+    try expect(active["invite"] as? String == url && active["parse_only"] as? Bool == true && active["original_name"] == nil)
     try f.receive(.hubInvite, ["request_id": old["request_id"]!, "source_op": "paste_hub_invite", "config": ["resolved_name": "old"]])
-    try expect(settings.hubNameProposal(for: url) == nil)
-    try expect(!settings.saveHub(original: nil, name: "", url: url.wrappedValue, auth: .auto,
+    try expect(settings.hubNameProposal(for: target) == nil)
+    try expect(!settings.saveHub(original: nil, name: "", url: url, auth: .auto,
                                  reviewedName: .init(wrappedValue: "old")) && f.written.isEmpty)
     try f.receive(.hubInvite, ["request_id": active["request_id"]!, "source_op": "paste_hub_invite", "config": ["resolved_name": "hub"]])
-    let proposal = try settings.hubNameProposal(for: url).unwrap("No proposal for current URL")
-    try expect(proposal.name.wrappedValue == "hub" && settings.hubNameProposal(for: oldURL) == nil && settings.invite == nil)
-    try expect(!settings.saveHub(original: nil, name: "", url: oldURL.wrappedValue, auth: .auto, reviewedName: proposal.name))
+    let proposal = try settings.hubNameProposal(for: target).unwrap("No proposal for current URL")
+    try expect(proposal.name.wrappedValue == "hub" && settings.hubNameProposal(for: oldTarget) == nil && settings.invite == nil)
+    try expect(!settings.saveHub(original: nil, name: "", url: oldTarget.url, auth: .auto, reviewedName: proposal.name))
     try expect(!settings.saveHub(original: nil, name: "", url: "https://user@hub.example.com", auth: .auto, reviewedName: proposal.name))
-    try expect(settings.saveHub(original: nil, name: "  ", url: url.wrappedValue, auth: .auto, reviewedName: proposal.name))
+    try expect(settings.saveHub(original: nil, name: "  ", url: url, auth: .auto, reviewedName: proposal.name))
     let save = try f.action(.setupSaveHub)
-    try expect(save["name"] == nil && save["name_explicit"] as? Bool == false && save["url"] as? String == url.wrappedValue &&
+    try expect(save["name"] == nil && save["name_explicit"] as? Bool == false && save["url"] as? String == url && save["reset_name"] == nil &&
                save["expected_name"] as? String == "hub")
     try f.receive(.settings, ["request_id": save["request_id"]!, "source_op": "setup_save_hub", "committed": true])
     settings.clearHubNamePreview()
-    try expect(settings.saveHub(original: nil, name: "Chosen", url: url.wrappedValue, auth: .auto))
+    try expect(settings.saveHub(original: nil, name: "Chosen", url: url, auth: .auto))
     let explicit = try f.action(.setupSaveHub)
     try expect(explicit["name"] as? String == "Chosen" && explicit["name_explicit"] as? Bool == true && explicit["expected_name"] == nil)
     try f.receive(.settings, ["request_id": explicit["request_id"]!, "source_op": "setup_save_hub", "committed": true])
     try f.snapshot()
     let original = try settings.hubs.first.unwrap("No Hub to edit")
-    try expect(!settings.saveHub(original: original, name: "", url: url.wrappedValue, auth: .auto, reviewedName: proposal.name))
+    try expect(!settings.saveHub(original: original, name: "", url: url, auth: .auto, reviewedName: proposal.name))
     try expect(f.written.isEmpty)
 }
 
 @MainActor
 private func hubDiscoveryNameChange() throws {
     let f = StoreFixture(), settings = f.app.settings
-    let url = OpaqueString(wrappedValue: "https://hub.example.com")
+    let target = SettingsStore.HubNameTarget("https://hub.example.com")
     let field = SettingsStore.HubField(name: "", key: "url")
-    settings.editHub(field, text: url.wrappedValue, original: "")
-    settings.previewHubName(for: url.wrappedValue)
+    settings.editHub(field, text: target.url, original: "")
+    settings.previewHubName(for: target)
     let preview = try f.action(.pasteHubInvite)
     try f.receive(.hubInvite, ["request_id": preview["request_id"]!, "source_op": "paste_hub_invite", "config": ["resolved_name": "hub"]])
-    let initial = try settings.hubNameProposal(for: url).unwrap("No initial proposal")
+    let initial = try settings.hubNameProposal(for: target).unwrap("No initial proposal")
     func save(_ reviewed: OpaqueString?) -> Bool {
-        settings.saveHub(original: nil, name: "", url: url.wrappedValue, auth: .auto, reviewedName: reviewed)
+        settings.saveHub(original: nil, name: "", url: target.url, auth: .auto, reviewedName: reviewed)
     }
     try expect(save(initial.name) && settings.hubSavePending)
     let first = try f.action(.setupSaveHub)
     let refusal: [String: Any] = ["source_op": "setup_save_hub", "ok": false, "committed": false,
         "error": "The default Hub name changed. Review it before saving.", "config": ["resolved_name": "discovered"]]
     try f.receive(.settings, refusal.merging(["request_id": "unrelated"]) { _, new in new })
-    try expect(settings.hubNameProposal(for: url) == initial)
+    try expect(settings.hubNameProposal(for: target) == initial)
     try f.receive(.settings, refusal.merging(["request_id": first["request_id"]!]) { _, new in new })
-    let revised = try settings.hubNameProposal(for: url).unwrap("No updated name from discovery")
+    let revised = try settings.hubNameProposal(for: target).unwrap("No updated name from discovery")
     try expect(revised.revised && revised.name.wrappedValue == "discovered" && !settings.hubSavePending &&
                settings.error == refusal["error"] as? String)
     try expect(f.app.drafts[.settingsHubField(field)]?.dirty == true && !save(initial.name) && !save(nil) && f.written.isEmpty)
@@ -675,6 +730,89 @@ private func hubDiscoveryNameChange() throws {
     try expect(second["expected_name"] as? String == "discovered" && second["name"] == nil)
     try f.receive(.settings, ["request_id": second["request_id"]!, "source_op": "setup_save_hub", "ok": true, "committed": true])
     try expect(f.app.drafts[.settingsHubField(field)] == nil && f.written.isEmpty)
+}
+
+@MainActor
+private func editHubNameReset() throws {
+    let f = StoreFixture(), settings = f.app.settings
+    let saved = "https://studio.example.com"
+    try f.snapshot(hubs: [storeHub("work", ["saved_url": saved]), storeHub("local", ["is_builtin": true, "url": "local://"])])
+    let original = try f.app.hub("work").unwrap("Missing remote Hub")
+    let local = try f.app.hub("local").unwrap("Missing built-in Hub")
+    let target = SettingsStore.HubNameTarget(saved, original: original)
+    let field = SettingsStore.HubField(name: original.name, key: "name")
+    settings.editHub(field, text: "", original: original.name)
+    func reset(_ reviewed: OpaqueString?) -> Bool {
+        settings.saveHub(original: original, name: "  ", url: saved, auth: .oidc, reviewedName: reviewed)
+    }
+    try expect(!reset(nil) && f.written.isEmpty)
+    settings.previewHubName(for: target)
+    let preview = try f.action(.pasteHubInvite)
+    try expect(preview["original_name"] as? String == "work" && preview["invite"] as? String == saved && preview["parse_only"] as? Bool == true)
+    try expect(!reset(.init(wrappedValue: "studio")))
+    try f.receive(.hubInvite, ["request_id": preview["request_id"]!, "config": ["resolved_name": "studio"]])
+    let first = try settings.hubNameProposal(for: target).unwrap("Missing Edit preview")
+    try expect(settings.hubNameProposal(for: .init(saved)) == nil && !reset(nil) && !reset(.init(wrappedValue: "wrong")))
+    try expect(!settings.saveHub(original: nil, name: "", url: saved, auth: .auto, reviewedName: first.name))
+    for name in ["", "renamed"] {
+        try expect(!settings.saveHub(original: local, name: name, url: local.url, auth: .none, reviewedName: first.name))
+    }
+    try expect(f.written.isEmpty && reset(first.name))
+    let save = try f.action(.setupSaveHub)
+    try expect(save["edit"] as? Bool == true && save["original_name"] as? String == "work" && save["expected_url"] as? String == saved)
+    try expect(save["expected_profile_generation"] as? String == "profile-work" && save["url"] == nil && save["set_default"] == nil)
+    try expect(save["reset_name"] as? Bool == true && save["name_explicit"] as? Bool == false && save["expected_name"] as? String == "studio")
+    try f.receive(.settings, ["source_op": "setup_save_hub", "request_id": save["request_id"]!, "ok": false, "committed": false,
+                              "target": ["original_name": "work", "hub": "work"], "config": ["resolved_name": "studio-2"]])
+    let revised = try settings.hubNameProposal(for: target).unwrap("Missing revised Edit name")
+    try expect(revised.revised && revised.name.wrappedValue == "studio-2" && !reset(first.name) && f.written.isEmpty)
+    try expect(f.app.drafts[.settingsHubField(field)]?.dirty == true && reset(revised.name))
+    let confirmed = try f.action(.setupSaveHub)
+    try expect(confirmed["reset_name"] as? Bool == true && confirmed["expected_name"] as? String == "studio-2")
+    try f.receive(.settings, ["source_op": "setup_save_hub", "request_id": confirmed["request_id"]!, "committed": true])
+    try expect(f.app.drafts[.settingsHubField(field)] == nil && f.written.isEmpty)
+    try expect(settings.saveHub(original: local, name: local.name, url: local.url, auth: .none, user: ""))
+    let localEdit = try f.action(.setupSaveHub)
+    try expect(localEdit["user"] is NSNull && localEdit["reset_name"] == nil && localEdit["expected_name"] == nil)
+}
+
+@MainActor
+private func joinDefaultChoice() throws {
+    let local = storeHub("local", ["is_builtin": true, "is_default": true])
+    let remote = storeHub()
+    let cases: [(hub: [String: Any], preference: Bool?, enabled: Bool, initial: Bool, override: Bool?)] = [
+        (local, true, true, true, nil), (local, nil, true, true, false), (local, false, true, false, nil),
+        (remote, true, true, false, nil), (remote, true, true, false, true), (local, true, false, false, true),
+        (storeHub("work", ["enabled": false]), true, true, true, nil)
+    ]
+    for item in cases {
+        let f = StoreFixture(), settings = f.app.settings
+        try f.snapshot(hubs: [item.hub])
+        let url = "https://studio.example.com"
+        settings.reviewInvite(url)
+        let preview = try f.action(.pasteHubInvite)
+        var config: [String: Any] = ["url": url, "endpoint": url, "resolved_name": "studio", "review": ["revision": "rev",
+            "rejoin": false, "enabled": item.enabled, "has_saved_token": false, "has_invite_token": false]]
+        config["set_default"] = item.preference
+        try f.receive(.hubInvite, ["request_id": preview["request_id"]!, "config": config])
+        try expect(settings.joinDefault == item.initial)
+        if let choice = item.override { settings.joinDefault = choice }
+        let expected = item.enabled && (item.override ?? item.initial)
+        let review = try settings.invite.unwrap("Missing invite")
+        try expect(settings.joinDefault == expected && settings.joinInvite(review))
+        let first = try f.action(.setupSaveHub)
+        try expect(first["set_default"] as? Bool == expected && first["expected_name"] as? String == "studio")
+        settings.joinDefault = !expected
+        try f.snapshot(hubs: [expected ? remote : local])
+        try f.receive(.settings, ["request_id": first["request_id"]!, "source_op": "setup_save_hub", "ok": false,
+                                  "committed": false, "config": ["resolved_name": "studio-2"]])
+        let updated = try settings.invite.unwrap("Missing revised invite")
+        try expect(settings.joinDefault == expected && !settings.joinInvite(review) && f.written.isEmpty)
+        try expect(settings.joinInvite(updated))
+        let confirmed = try f.action(.setupSaveHub)
+        try expect(confirmed["set_default"] as? Bool == expected && confirmed["expected_name"] as? String == "studio-2")
+        try expect((confirmed["reviewed_invite"] as? [String: Any])?["revision"] as? String == "rev")
+    }
 }
 
 @MainActor
@@ -810,10 +948,13 @@ func storeTests() -> [(String, @MainActor () throws -> Void)] {
      ("Store Listen-to-compose receipt gate", enrollmentStore),
      ("Store Activity identity, explicit read, bulk proof, and paging", activityStore),
      ("Store Clear History hides and acknowledges the reviewed counts", clearHistoryDisclosure),
+     ("Store Activity settlement, refreshed counts and no mutation retry", activitySettlement),
      ("Store committed reply acknowledgement", replyStore),
      ("Store Settings subscription, Hub guard, host name, and port", settingsStore),
      ("Store optional Hub name preview and save", addHubWithOptionalName),
      ("Store Hub discovery mismatch requires a fresh name confirmation", hubDiscoveryNameChange),
+     ("Store Edit Hub reviewed name reset and built-in guard", editHubNameReset),
+     ("Store Join Hub local default choice across revised names", joinDefaultChoice),
      ("Store non-mutating invite review", inviteStore),
      ("Store personal destination, service, Inbox, and attachment independence", channelStore),
      ("Store grant inventory revalidation and reviewed-ID revocation", grantStore)]

@@ -38,10 +38,10 @@ final class SettingsStore: ObservableObject {
     }
     struct InviteReview: Equatable {
         let config: HubInviteConfig
-        let name: OpaqueString?
-        init(config: HubInviteConfig, revisedName: String? = nil) {
-            self.config = config
-            name = (revisedName ?? config.resolved_name ?? config.name).flatMap { $0.isEmpty ? nil : .init(wrappedValue: $0) }
+        var revisedName: String?
+        var defaultChoice: Bool?
+        var name: OpaqueString? {
+            (revisedName ?? config.resolved_name ?? config.name).flatMap { $0.isEmpty ? nil : .init(wrappedValue: $0) }
         }
         var canJoin: Bool { name != nil && config.review.map { !$0.revision.isEmpty } == true && config.endpoint?.isEmpty == false }
         var usesInviteToken: Bool { config.review?.has_invite_token == true }
@@ -59,11 +59,19 @@ final class SettingsStore: ObservableObject {
         let name: OpaqueString
         let revised: Bool
     }
+    struct HubNameTarget: Equatable {
+        @OpaqueString var url: String
+        let profile: ControlFence?
+        init(_ url: String, original: Hub? = nil) {
+            _url = .init(wrappedValue: url)
+            profile = original.map { ControlFence($0) }
+        }
+    }
     private enum HubNamePreview {
-        case requesting(url: OpaqueString, request: String)
-        case resolved(url: OpaqueString, proposal: HubNameProposal)
-        case saving(url: OpaqueString, proposal: HubNameProposal, request: String)
-        case unavailable(url: OpaqueString)
+        case requesting(HubNameTarget, request: String)
+        case resolved(HubNameTarget, proposal: HubNameProposal)
+        case saving(HubNameTarget, proposal: HubNameProposal, request: String)
+        case unavailable(HubNameTarget)
     }
     private struct ChannelTarget: Hashable { let hub: String; let channel: String }
     private struct ChannelReview {
@@ -239,8 +247,8 @@ final class SettingsStore: ObservableObject {
             pairRequest = nil
             pairCode = nil
         }
-        if case .requesting(let url, let request) = hubNamePreview, request == result.requestID {
-            hubNamePreview = .unavailable(url: url)
+        if case .requesting(let target, let request) = hubNamePreview, request == result.requestID {
+            hubNamePreview = .unavailable(target)
         }
         if inviteInput?.request == result.requestID, result.outcome != .accepted {
             inviteInput = nil
@@ -252,16 +260,16 @@ final class SettingsStore: ObservableObject {
             // the name reviewed for this request. Never retry automatically.
             let revised = result.outcome == .failed && result.receipt?.committed == false
                 ? resolvedHubName.flatMap { $0.isEmpty ? nil : $0 } : nil
-            if case .saving(let url, let proposal, let request) = hubNamePreview, request == result.requestID {
+            if case .saving(let target, let proposal, let request) = hubNamePreview, request == result.requestID {
                 if let revised, !proposal.name.wrappedValue.utf8.elementsEqual(revised.utf8) {
-                    hubNamePreview = .resolved(url: url, proposal: .init(name: .init(wrappedValue: revised), revised: true))
+                    hubNamePreview = .resolved(target, proposal: .init(name: .init(wrappedValue: revised), revised: true))
                 } else if result.outcome == .committed || result.outcome == .accepted {
-                    hubNamePreview = .resolved(url: url, proposal: proposal)
-                } else { hubNamePreview = .unavailable(url: url) }
+                    hubNamePreview = .resolved(target, proposal: proposal)
+                } else { hubNamePreview = .unavailable(target) }
             }
             if let submittedInvite, invite == submittedInvite {
-                if result.outcome == .committed { inviteInput = nil; invite = nil }
-                else { invite = revised.map { .init(config: submittedInvite.config, revisedName: $0) } }
+                if let revised { invite?.revisedName = revised }
+                else { inviteInput = nil; invite = nil }
             }
             submittedInvite = nil
         }
@@ -612,12 +620,15 @@ final class SettingsStore: ObservableObject {
         guard let app, original.map({ row in hubs.contains { $0.name == row.name && ControlFence($0) == ControlFence(row) } }) != false else { return false }
         let authoredURL = url.trimmedWhitespace
         let explicitName = name.trimmedWhitespace
-        guard (original == nil || !explicitName.isEmpty), Self.validInviteURL(authoredURL) || original?.is_builtin == true else { return false }
-        let endpoint = OpaqueString(wrappedValue: authoredURL)
+        if let original, original.is_builtin == true {
+            guard explicitName == original.name else { return false }
+        } else if !Self.validInviteURL(authoredURL) { return false }
+        let target = HubNameTarget(authoredURL, original: original)
         var fields: [String: Any] = ["name_explicit": !explicitName.isEmpty]
         let proposal: HubNameProposal?
         if explicitName.isEmpty {
-            guard case .resolved(let url, let current) = hubNamePreview, url == endpoint, reviewedName == current.name else { return false }
+            guard case .resolved(let reviewed, let current) = hubNamePreview, reviewed == target, reviewedName == current.name else { return false }
+            if original != nil { fields["reset_name"] = true }
             fields["expected_name"] = current.name.wrappedValue
             proposal = current
         } else {
@@ -630,8 +641,12 @@ final class SettingsStore: ObservableObject {
             fields["expected_profile_generation"] = original.profile_generation
             if original.is_builtin != true { fields["expected_url"] = original.formProfile.url }
         }
-        if auth != .auto { fields["auth_mode"] = auth.rawValue }
-        fields["user"] = user
+        if auth != .auto, original?.is_builtin != true { fields["auth_mode"] = auth.rawValue }
+        if original?.is_builtin == true {
+            if let user = user?.trimmedWhitespace, user != original?.formProfile.user {
+                fields["user"] = user.isEmpty ? NSNull() : user
+            }
+        } else { fields["user"] = user }
         if auth == .token, let token, !token.trimmedWhitespace.isEmpty {
             guard tokenURL?.utf8.elementsEqual(authoredURL.utf8) == true else {
                 error = "Re-enter the token for the current Hub URL. Tokens are not transferred between destinations."
@@ -644,7 +659,7 @@ final class SettingsStore: ObservableObject {
             fields["issuer"] = issuer; fields["client_id"] = clientID; fields["redirect_port"] = redirectPort
         }
         guard let id = send(.init(.setupSaveHub, fields: fields)) else { return false }
-        if let proposal { hubNamePreview = .saving(url: endpoint, proposal: proposal, request: id) }
+        if let proposal { hubNamePreview = .saving(target, proposal: proposal, request: id) }
         submittedFields[id] = app.drafts.filter { editor, _ in
             guard case .settingsHubField(let key) = editor else { return false }
             return key.name == (original?.name ?? "")
@@ -652,11 +667,13 @@ final class SettingsStore: ObservableObject {
         return true
     }
 
-    func previewHubName(for endpoint: String) {
+    func previewHubName(for target: HubNameTarget) {
         clearHubNamePreview()
-        guard let app, !app.draftEditFenceActive, Self.validInviteURL(endpoint),
-              let id = app.submit(.init(.pasteHubInvite, fields: ["invite": endpoint, "parse_only": true])) else { return }
-        hubNamePreview = .requesting(url: .init(wrappedValue: endpoint), request: id)
+        guard let app, !app.draftEditFenceActive, Self.validInviteURL(target.url) else { return }
+        var fields: [String: Any] = ["invite": target.url, "parse_only": true]
+        fields["original_name"] = target.profile?.hub
+        guard let id = app.submit(.init(.pasteHubInvite, fields: fields)) else { return }
+        hubNamePreview = .requesting(target, request: id)
     }
 
     func clearHubNamePreview() {
@@ -665,16 +682,16 @@ final class SettingsStore: ObservableObject {
         if case .requesting(_, let request) = previous { app?.retire(request) }
     }
 
-    func hubNameProposal(for url: OpaqueString) -> HubNameProposal? {
+    func hubNameProposal(for target: HubNameTarget) -> HubNameProposal? {
         switch hubNamePreview {
-        case .resolved(let endpoint, let proposal), .saving(let endpoint, let proposal, _):
-            endpoint == url ? proposal : nil
+        case .resolved(let reviewed, let proposal), .saving(let reviewed, let proposal, _):
+            reviewed == target ? proposal : nil
         default: nil
         }
     }
 
-    func hubNamePreviewUnavailable(for url: OpaqueString) -> Bool {
-        if case .unavailable(let endpoint) = hubNamePreview { return endpoint == url }
+    func hubNamePreviewUnavailable(for target: HubNameTarget) -> Bool {
+        if case .unavailable(let reviewed) = hubNamePreview { return reviewed == target }
         return false
     }
 
@@ -683,14 +700,15 @@ final class SettingsStore: ObservableObject {
             if case .settingsHubField = editor { return draft.dirty }
             return false
         }) else { return }
+        if let inviteInput { app.retire(inviteInput.request) }
+        inviteInput = nil
+        invite = nil
         let input = pasted.trimmedWhitespace
         let raw: String
         if Self.validInviteURL(input), let data = try? JSONEncoder().encode(["url": input]) {
             raw = String(decoding: data, as: UTF8.self)
         } else if input.hasPrefix("cito setup ") || input.hasPrefix("{") { raw = input }
         else { error = "The clipboard does not contain a Hub invite or HTTP(S) URL."; return }
-        if let inviteInput { app.retire(inviteInput.request) }
-        invite = nil
         if let id = app.submit(.init(.pasteHubInvite, fields: ["invite": raw, "parse_only": true])) {
             inviteInput = .init(raw: raw, request: id)
             error = nil
@@ -706,12 +724,24 @@ final class SettingsStore: ObservableObject {
 
     func applyInvite(_ config: HubInviteConfig, request: String?) {
         guard let request else { return }
-        if case .requesting(let endpoint, let expected) = hubNamePreview, request == expected {
+        if case .requesting(let target, let expected) = hubNamePreview, request == expected {
             if let name = config.resolved_name, !name.isEmpty {
-                hubNamePreview = .resolved(url: endpoint, proposal: .init(name: .init(wrappedValue: name), revised: false))
-            } else { hubNamePreview = .unavailable(url: endpoint) }
+                hubNamePreview = .resolved(target, proposal: .init(name: .init(wrappedValue: name), revised: false))
+            } else { hubNamePreview = .unavailable(target) }
         } else if inviteInput?.request == request {
             invite = .init(config: config)
+        }
+    }
+
+    var joinDefault: Bool {
+        get {
+            guard let invite, invite.config.review?.enabled == true else { return false }
+            if let choice = invite.defaultChoice { return choice }
+            return (invite.config.set_default ?? true) && !hubs.contains { $0.enabled && $0.is_default && $0.is_builtin != true }
+        }
+        set {
+            guard !hubSavePending, app?.draftEditFenceActive == false, invite?.config.review?.enabled == true else { return }
+            invite?.defaultChoice = newValue
         }
     }
 
@@ -727,9 +757,12 @@ final class SettingsStore: ObservableObject {
             return false
         }
         let intent: [String: Any] = ["invite": raw, "revision": review.revision, "changes": [String: String]()]
+        let choice = joinDefault
         guard send(.init(.setupSaveHub, fields: ["reviewed_invite": intent, "expected_name": name.wrappedValue,
-                                                "set_default": false])) != nil else { return false }
-        submittedInvite = displayed
+                                                "set_default": choice])) != nil else { return false }
+        // A name-only revision must not recompute the reviewed choice from a later snapshot.
+        invite?.defaultChoice = choice
+        submittedInvite = invite
         return true
     }
 

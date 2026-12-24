@@ -20,7 +20,12 @@ extension KeyedDecodingContainer {
 
 enum DirectoryMode: String { case directory, activity }
 enum DirectoryScopeFilter: String { case all, mine }
-enum ActivityFilter: String { case me, all, unread }
+enum ActivityFilter: String, CaseIterable {
+    case me, unread, all
+    var title: String {
+        switch self { case .me: "For Me"; case .unread: "Unread"; case .all: "All Activity" }
+    }
+}
 enum HubFormAuthMode: String { case auto, none, token, oidc }
 
 struct HarnessMeta: Decodable, Equatable {
