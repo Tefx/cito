@@ -101817,7 +101817,7 @@ phases:
   - id: v124.fix-f01-f02
     name: Close V124-F01 effective-scope directory_revision & V124-F02 profileGeneration
       draft-authority isolation, add regressions & rebuild signed candidate .app/.dmg
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -101951,3 +101951,30 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-25T05:43:21.374479Z'
+    done_at: '2026-12-25T05:53:23.524471+00:00'
+    evidence: 'Integrated commit 1b000f471ee8721125633f32e2e1f4c3fe638ce4 on main
+      (6 files +156/-20; worktree/branch removed; CodeGraph synced 6 files / 705 nodes).
+      Protected diff vs v0.34.1 (a9e00617) is empty.
+
+      Closed V124-F01 & V124-F02:
+
+      - V124-F01: IncomingFrame.swift stores `revisionHubs: all_hubs == true ? nil
+      : selected`; WorkspaceStore.swift compares settled `directoryCoverage?.revisionHubs`
+      (when `!queryPending`), clears `revisionHubs = nil` on `.authorityChanged`,
+      and keeps `scopeAuthorityChanged = !changed.isEmpty || !added.isEmpty` global.
+
+      - V124-F02: ReceiptTracker.swift isolates `profileGeneration` out of `sharesDraftAuthority(with:)`
+      and adds `sharesProfileAuthority(with:)`, migrating SettingsStore.swift (3 call
+      sites) and QuickSearchView.swift (rename) to `sharesProfileAuthority` so unrelated
+      Hub profile edits preserve valid composer drafts/pending sends/accepted references
+      while settings, rename, receipt, and staged-restart fences stay strict.
+
+      Owner verification: macOS 13 arm64 -O -warnings-as-errors typecheck, cargo fmt,
+      git diff --check, 25/25 gallery PNGs byte-identical; owner reported 63 Swift
+      test groups/tests (2.14s exec / 74.74s wall; full case count to be re-confirmed
+      independently by gate-reviewer). Stripped & strict-ad-hoc-signed candidate DMG:
+      /Users/tefx/Projects/cito/target/route-b-signoff/candidate/Cito-macos-arm64.dmg
+      (9,812,777 bytes, SHA-256 df17fc387cd597d714eb7c48a185565ad403420facb73bcb813fb184db1426ab),
+      8 Mach-O stripped, both .app and .dmg strict ad-hoc signed, hdiutil verify valid,
+      60/60 mounted entries match, 0 forbidden strings, --version = cito v0.34.1,
+      stdio reopen_ack 0.335s + EOF exit 0 in 0.922s.'
