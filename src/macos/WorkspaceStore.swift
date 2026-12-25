@@ -1,6 +1,12 @@
 import Combine
 import Foundation
 
+extension RemotePeer {
+    var canMessage: Bool {
+        !scoped_id.isEmpty && (can_message ?? (harness != "human" || is_self_principal != true))
+    }
+}
+
 @MainActor
 final class WorkspaceStore: ObservableObject {
     struct ActivityRowID: Hashable {
@@ -580,13 +586,26 @@ final class WorkspaceStore: ObservableObject {
         return ([prefix] + components).filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
+    var copyFeedback: CopyFeedback? { app?.copyFeedback }
+
+    static func addressCopyKey(_ scopedID: String) -> CopyFeedbackKey {
+        .init(endpoint: .peer(.init(wrappedValue: scopedID)), action: .address)
+    }
+
+    func canMessage(_ peer: RemotePeer) -> Bool {
+        guard let app, !app.draftEditFenceActive, isOpen, query.mode == .directory, !queryPending,
+              let live = visiblePeers.first(where: { $0.scoped_id.utf8.elementsEqual(peer.scoped_id.utf8) }),
+              let hub = live.hub else { return false }
+        return live.canMessage && app.hub(hub)?.readiness == .connected
+    }
+
     @discardableResult
     func copyAddress(_ peer: RemotePeer) -> Bool {
-        guard isOpen, query.mode == .directory, !queryPending,
+        guard let app, isOpen, query.mode == .directory, !queryPending,
               let live = visiblePeers.first(where: { $0.scoped_id.utf8.elementsEqual(peer.scoped_id.utf8) }),
               live.directoryCopyAddress.utf8.elementsEqual(peer.directoryCopyAddress.utf8), !live.directoryCopyAddress.isEmpty,
-              copyText(live.directoryCopyAddress) else { return false }
-        app?.emit(.init(.recordDirectoryReference, fields: ["scoped_id": live.scoped_id]))
+              app.copyFeedback.perform(Self.addressCopyKey(live.scoped_id), copy: { copyText(live.directoryCopyAddress) }) else { return false }
+        app.emit(.init(.recordDirectoryReference, fields: ["scoped_id": live.scoped_id]))
         return true
     }
 
@@ -664,9 +683,16 @@ final class WorkspaceStore: ObservableObject {
         }, complete: { if $0 { submit() } }))
     }
 
+    static func messageCopyKey(_ row: ActivityRowID) -> CopyFeedbackKey {
+        .init(endpoint: .activity(row.signal, outbound: row.outbound), action: .message)
+    }
+
     func copyMessage(_ item: ActivityItem) {
         guard let row = currentActivity(item) else { return }
-        if row.message_truncated != true { _ = copyText(row.message); return }
+        if row.message_truncated != true {
+            copyFeedback?.perform(Self.messageCopyKey(.init(row)), copy: { copyText(row.message) })
+            return
+        }
         guard copyTransfer == nil, let transfer = transfer(.copyActivityMessage, row: row) else { return }
         copyTransfer = (transfer, clipboardRevision())
     }
@@ -691,7 +717,7 @@ final class WorkspaceStore: ObservableObject {
     func receiveActivityCopy(_ raw: String, request: String?) {
         guard let copyTransfer, request == copyTransfer.transfer.request, isCurrent(copyTransfer.transfer),
               clipboardRevision() == copyTransfer.clipboardRevision else { return }
-        _ = copyText(raw)
+        copyFeedback?.perform(Self.messageCopyKey(copyTransfer.transfer.row), copy: { copyText(raw) })
     }
 
     func receiveActivityBody(_ body: ActivityMessageBody, receipt: ReceiptEnvelope) {
@@ -907,7 +933,11 @@ final class WorkspaceStore: ObservableObject {
         app?.enqueue(.init(surface: sent.mode == .directory ? .directory : .inbox, title: "Last Sent Message", detail: reference,
                            acceptTitle: "Copy Reference", defaultAction: .accept,
                            isCurrent: { [weak self] in self?.visiblePublication?.requestID == sent.requestID },
-                           complete: { [weak self] in if $0 { _ = self?.copyText(reference) } }))
+                           complete: { [weak self] accepted in
+            guard accepted, let self else { return }
+            let key = CopyFeedbackKey(endpoint: .signal(.init(wrappedValue: reference)), action: .reference)
+            copyFeedback?.perform(key, copy: { self.copyText(reference) })
+        }))
     }
 
     private func settleComposer(_ result: ComposerAttempts.Settlement) {

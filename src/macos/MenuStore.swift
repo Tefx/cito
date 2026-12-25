@@ -41,6 +41,15 @@ final class MenuStore: ObservableObject {
     enum SessionAction: Equatable {
         case message, copyAddress, rename(String), visibility(SessionVisibility), attachment(ControlCommand.AttachmentAction)
     }
+    struct DiscoveryGroup: Identifiable, Equatable {
+        let id: String
+        let preview: [Candidate]
+        let total: Int
+    }
+    private struct ListeningSession: Hashable {
+        let harness: String
+        let session: OpaqueString
+    }
     private struct GroupKey: Hashable { let hub: String; let device: DeviceID }
     private struct RenameContext {
         let row: FleetEntry
@@ -58,6 +67,9 @@ final class MenuStore: ObservableObject {
     @Published private(set) var renaming: FleetEntry?
     @Published private(set) var harnesses: [HarnessMeta] = []
     @Published private(set) var discovery: [DiscoveryState] = []
+    @Published private(set) var registeredGlobalShortcut: GlobalHotKey.Binding?
+    private var listeningSessionCount = 0
+    private var networkOnlineCount = 0
     private var expandedOverrides: [GroupKey: Bool] = [:]
     private var availabilityOverrides: [String: Bool] = [:]
     private var fleet: [FleetEntry] = []
@@ -68,6 +80,28 @@ final class MenuStore: ObservableObject {
     var currentHub: Hub? { selectedHub.flatMap { app?.hub($0) } ?? app?.defaultHub }
     var activeSessionCount: Int { devices.reduce(0) { $0 + $1.activeCount } }
     var canToggleAllDevices: Bool { devices.contains { !$0.sessions.isEmpty } }
+    static let appShortcutDisplay = "⌘K in Cito"
+    var globalShortcutDisplay: String { registeredGlobalShortcut.map { "\($0.title) Global" } ?? "Off" }
+    var localDiscoveryGroups: [DiscoveryGroup] {
+        let grouped = Dictionary(grouping: available, by: \.harness)
+        return grouped.keys.sorted().compactMap { id in
+            grouped[id].map { .init(id: id, preview: Array($0.prefix(8)), total: $0.count) }
+        }
+    }
+    var copyFeedback: CopyFeedback? { app?.copyFeedback }
+
+    func setRegisteredGlobalShortcut(_ binding: GlobalHotKey.Binding?) { registeredGlobalShortcut = binding }
+
+    func statusItemPresentation(unreadCount: Int) -> StatusItemPresentation {
+        let hubs = app?.hubs.filter(\.enabled) ?? []
+        let connected = hubs.filter { $0.readiness == .connected }
+        return .init(needsAttention: hubs.contains { hub in
+            (hub.readiness != .connected && hub.readiness != .connecting) || hub.diagnostic != nil
+        }, connectedHubCount: connected.count, connecting: hubs.contains { $0.readiness == .connecting },
+        listening: connected.contains { $0.human_paused != true && $0.human_availability == "ACTIVE" },
+        paused: hubs.contains { $0.human_paused == true }, sessionCount: listeningSessionCount,
+        onlineCount: networkOnlineCount, unreadCount: unreadCount)
+    }
 
     func open() { app?.emit(.init(.openMenu, fields: currentHub.map { ["hub": $0.name] } ?? [:])) }
     func close() {
@@ -77,6 +111,10 @@ final class MenuStore: ObservableObject {
     func refreshAvailable() { app?.emit(.init(.refreshAvailable, fields: currentHub.map { ["hub": $0.name] } ?? [:])) }
 
     func apply(_ snapshot: StateFrame.Snapshot) {
+        listeningSessionCount = Set(snapshot.listeners.lazy.filter { $0.harness != "human" }.map {
+            ListeningSession(harness: $0.harness, session: .init(wrappedValue: $0.session_id))
+        }).count
+        if let count = snapshot.directory_online_count { networkOnlineCount = count }
         if let rows = snapshot.fleet { fleet = rows }
         if let rows = snapshot.available { discovered = rows }
         if let rows = snapshot.harnesses { harnesses = rows }
@@ -272,7 +310,9 @@ final class MenuStore: ObservableObject {
         guard let app, let row = session(displayed), let hub = currentHub else { return nil }
         switch action {
         case .copyAddress:
-            guard !row.display_address.isEmpty, app.workspace.copyText(row.display_address) else { return nil }
+            guard !row.display_address.isEmpty, app.copyFeedback.perform(WorkspaceStore.addressCopyKey(row.scoped_id), copy: {
+                app.workspace.copyText(row.display_address)
+            }) else { return nil }
             app.emit(.init(.recordDirectoryReference, fields: ["scoped_id": row.scoped_id]))
             return nil
         case .message:

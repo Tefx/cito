@@ -22,8 +22,42 @@ func appShellWindowTests() -> [(String, @MainActor () throws -> Void)] {
         ("Software Update AppKit sheet content size", {
             let shell = makeShell()
             try expectContentSize(shell.makeUpdateSheet(), width: 460, height: 370)
-        })
+        }),
+        ("C-relay template, status button, and Dock badge stay in sync", statusItemBadge)
     ]
+}
+
+@MainActor
+private func statusItemBadge() throws {
+    let app = NSApplication.shared
+    let bar = NSStatusBar.system
+    let item = bar.statusItem(withLength: 0)
+    item.isVisible = false
+    let before = app.dockTile.badgeLabel
+    defer {
+        app.dockTile.badgeLabel = before
+        bar.removeStatusItem(item)
+    }
+    guard let button = item.button else { throw TestFailure(description: "Missing native status button") }
+    for state in StatusItemPresentation.VisualState.allCases {
+        let image = CitoStatusIcon.image(state)
+        try expect(image.isTemplate && image.size == NSSize(width: 20, height: 20))
+    }
+    for unread in [1, 99, 100, 200, 0, -1] {
+        let presentation = StatusItemPresentation(needsAttention: unread == 100, unreadCount: unread)
+        let badge = unread <= 0 ? nil : unread >= 100 ? "99+" : String(unread)
+        try expect(presentation.visualState == (unread == 100 ? .warning : unread > 0 ? .active : .idle))
+        try expect(presentation.badgeText == badge && presentation.dockBadgeLabel == badge)
+        CitoStatusIcon.apply(presentation, to: item, dockTile: app.dockTile)
+        try expect(app.dockTile.badgeLabel == badge && button.attributedTitle.string == (badge.map { " \($0)" } ?? ""))
+        try expect(button.image === CitoStatusIcon.image(presentation.visualState) && button.toolTip == presentation.tooltip)
+        try expect(button.accessibilityLabel() == presentation.accessibilityLabel)
+        try expect(button.imagePosition == (badge == nil ? .imageOnly : .imageLeading))
+        if badge != nil {
+            let font = button.attributedTitle.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+            try expect(font == .monospacedDigitSystemFont(ofSize: 12, weight: .semibold))
+        }
+    }
 }
 
 @MainActor

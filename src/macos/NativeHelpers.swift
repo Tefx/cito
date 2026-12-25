@@ -1,5 +1,6 @@
 import AppKit
 import Carbon
+import Combine
 import SwiftUI
 
 func compactHomePath(_ path: String, home: String = NSHomeDirectory()) -> String {
@@ -32,9 +33,7 @@ enum CitoPalette {
             appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
         }
     }
-    static let secondaryText = adaptive(
-        NSColor(srgbRed: 0.28, green: 0.29, blue: 0.31, alpha: 1),
-        NSColor(srgbRed: 0.78, green: 0.79, blue: 0.82, alpha: 1))
+    static let secondaryText = CitoTokens.secondaryInk
     static let connectedMark = adaptive(
         NSColor(srgbRed: 0.17, green: 0.40, blue: 0.25, alpha: 1),
         NSColor(srgbRed: 0.38, green: 0.81, blue: 0.53, alpha: 1))
@@ -223,6 +222,7 @@ struct LegibleDisclosureStyle: DisclosureGroupStyle {
 }
 
 extension View {
+    // Wave 3 cleanup after the remaining Wave 2 callers adopt native control styling.
     func searchFieldOutline() -> some View {
         overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(NativeSurfaceTokens.secondary).allowsHitTesting(false))
     }
@@ -283,6 +283,54 @@ func activityDateLabel(_ raw: String) -> String {
     let format = Date.ISO8601FormatStyle()
     let date = (try? format.parse(raw)) ?? (try? format.time(includingFractionalSeconds: true).parse(raw))
     return date?.formatted(date: .abbreviated, time: .shortened) ?? raw
+}
+
+func displayInitials(_ title: String) -> String {
+    String(singleLineDisplayText(title).split(whereSeparator: \.isWhitespace).prefix(2)
+        .compactMap(\.first).map(String.init).joined().uppercased().prefix(2))
+}
+
+struct CopyFeedbackKey: Hashable {
+    enum Endpoint: Hashable {
+        case url(OpaqueString), peer(OpaqueString), hub(String), channel(hub: String, id: String)
+        case activity(ActivityIdentity, outbound: Bool), signal(OpaqueString)
+    }
+    enum Action: Hashable { case address, mcpURL, inviteCommand, pairingCommand, message, reference, field(String) }
+    let endpoint: Endpoint
+    let action: Action
+}
+
+@MainActor
+final class CopyFeedback: ObservableObject {
+    enum Result { case copied, failed }
+    private struct Event {
+        let key: CopyFeedbackKey
+        let result: Result
+    }
+
+    @Published private var event: Event?
+    private var expiration: Timer?
+
+    deinit { expiration?.invalidate() }
+
+    func result(for key: CopyFeedbackKey) -> Result? { event?.key == key ? event?.result : nil }
+
+    @discardableResult
+    func perform(_ key: CopyFeedbackKey, copy: () -> Bool) -> Bool {
+        let copied = copy()
+        expiration?.invalidate()
+        event = .init(key: key, result: copied ? .copied : .failed)
+        let timer = Timer(timeInterval: 2, repeats: false) { [weak self] fired in
+            MainActor.assumeIsolated {
+                guard let self, self.expiration === fired else { return }
+                self.event = nil
+                self.expiration = nil
+            }
+        }
+        expiration = timer
+        RunLoop.main.add(timer, forMode: .common)
+        return copied
+    }
 }
 
 @MainActor

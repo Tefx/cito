@@ -1,11 +1,60 @@
 import Combine
 import Foundation
 
+enum AppPresentationState: Equatable {
+    case unconfigured, checking, healthy, reloadNeeded, repairNeeded
+
+    init(_ row: AppSetupItem, checking: Bool = false) {
+        if checking || row.status == "checking" { self = .checking }
+        else if row.status == "error" || row.status == "repair_needed" { self = .repairNeeded }
+        else if !row.isConfigured { self = .unconfigured }
+        else if row.needs_reload == true { self = .reloadNeeded }
+        else { self = .healthy }
+    }
+}
+
+enum PersonalChannelState: Equatable {
+    case unpaired, reusableAvailable, pairing, editing, connected, paused, attention
+
+    init(_ row: ChannelSetupItem, editing: Bool = false, pairing: Bool = false) {
+        if pairing || row.pairing_code != nil || row.status == "pairing_pending" { self = .pairing }
+        else if editing { self = .editing }
+        else if row.warning == true || row.error_origin != nil { self = .attention }
+        else if row.configured { self = row.enabled && row.inbox_paused != true ? .connected : .paused }
+        else { self = row.reusable_binding == nil ? .unpaired : .reusableAvailable }
+    }
+}
+
+enum HubServicePresentationState: Equatable {
+    case unconfigured, summary(changeTitle: String), editing
+
+    init(_ row: ChannelSetupItem, editing: Bool = false) {
+        if editing { self = .editing }
+        // `has_hub_service` describes the plugin's schema, not a configured service.
+        else if row.hub_ready ?? row.hub_provided {
+            self = .summary(changeTitle: row.service_change_label ?? "Change Service…")
+        } else { self = .unconfigured }
+    }
+}
+
 @MainActor
 final class SettingsStore: ObservableObject {
     enum Tab: String, CaseIterable { case apps = "Apps", channels = "Channels", hubs = "Hubs & Network", updates = "Updates" }
     enum ChannelScope: String, Hashable { case personal = "user", service = "hub" }
-    enum ChannelAction { case save, pair, cancelPair, test, enable(Bool), remove }
+    enum ChannelAction: Equatable { case save, linkReusable, pair, cancelPair, test, enable(Bool), remove }
+    enum DiagnosticSheet: Hashable { case hubEditor, hubInvite, updates, channel(ChannelTarget, ChannelScope) }
+    struct DiagnosticOwner: Equatable {
+        let tab: Tab
+        let sheet: DiagnosticSheet?
+        fileprivate let visit = UUID()
+    }
+    struct Diagnostic: Equatable {
+        enum Kind { case error, status }
+        let owner: DiagnosticOwner
+        let operation: OutboundOp
+        let kind: Kind
+        let message: String
+    }
     enum FirstSignalStep: Equatable { case setup(String), listen(app: String, hub: String?), test(hub: String) }
     enum Subscription: Equatable {
         case closed, waiting(hub: String, request: String), observing(hub: String), failed(hub: String, message: String)
@@ -55,7 +104,7 @@ final class SettingsStore: ObservableObject {
         let key: String
         var authority: ChannelAuthority? = nil
     }
-    private struct OpeningInvite { let raw: String; let request: String }
+    private struct OpeningInvite { let raw: String; let request: String; let diagnosticOwner: DiagnosticOwner }
     struct HubNameProposal: Equatable {
         let name: OpaqueString
         let revised: Bool
@@ -74,7 +123,11 @@ final class SettingsStore: ObservableObject {
         case saving(HubNameTarget, proposal: HubNameProposal, request: String)
         case unavailable(HubNameTarget)
     }
-    private struct ChannelTarget: Hashable { let hub: String; let channel: String }
+    struct ChannelTarget: Hashable { let hub: String; let channel: String }
+    struct ChannelTestResult: Equatable {
+        let detail: String?
+        let warning: String?
+    }
     private struct ChannelReview {
         let target: ChannelTarget
         let row: ChannelSetupItem
@@ -87,8 +140,15 @@ final class SettingsStore: ObservableObject {
     private struct ChannelRequest {
         let id: String
         let operation: ChannelOperation
+        let action: ChannelAction
+        let wireOp: OutboundOp
         let fence: ControlFence
+        let diagnosticOwner: DiagnosticOwner
         let failureTitle: String
+    }
+    private struct ChannelReadback<Value> {
+        let fence: ControlFence
+        let value: Value
     }
     private enum GrantStep {
         case review
@@ -109,29 +169,54 @@ final class SettingsStore: ObservableObject {
     @Published private(set) var hostName: HostNameSettings?
     @Published private(set) var channelInventory: ChannelInventory?
     @Published private(set) var invite: InviteReview?
-    @Published private(set) var error: String?
-    @Published private(set) var portError: String?
-    @Published private(set) var pairCode: PairCodeFrame?
-    @Published private(set) var channelTest: ChannelTestFrame?
-    @Published private(set) var shortcutError: String?
-    @Published private(set) var firstSignalApp: String?
+    @Published private(set) var diagnosticOwner = DiagnosticOwner(tab: .apps, sheet: nil)
+    @Published private var diagnostics: [Diagnostic] = []
+    private enum FirstSignalGuide: Equatable { case eligible, dismissed, presented(String) }
+    @Published private var firstSignalGuide = FirstSignalGuide.eligible
+    var activeFirstSignalGuideApp: String? {
+        if case .presented(let id) = firstSignalGuide { return id }
+        return nil
+    }
+    private var observedUnconfiguredApps = Set<String>()
+
+    // Wave 3: delete these unscoped compatibility accessors after their views migrate.
+    var error: String? {
+        guard diagnosticOwner.sheet == nil else { return nil }
+        return diagnostics.last { $0.kind == .error && $0.operation != .setHostHub && $0.operation != .setGlobalShortcut }?.message
+    }
+    var portError: String? { tabDiagnostic(in: tab, operation: .setHostHub)?.message }
+    var shortcutError: String? { tabDiagnostic(in: tab, operation: .setGlobalShortcut)?.message }
+    var channelTest: ChannelTestFrame? { singleSelectedChannelReadback(testResultByChannel).map { .init(detail: $0.detail) } }
+    var pairCode: PairCodeFrame? { singleSelectedChannelReadback(pairCodeByChannel) }
 
     private var inviteInput: OpeningInvite?
     private var submittedInvite: InviteReview?
     @Published private var hubNamePreview: HubNamePreview?
-    private var pairRequest: (id: String, review: ChannelReview)?
     private var submittedFields: [String: [AppStore.Editor: AppStore.Draft]] = [:]
-    private var channelRequests: [ChannelTarget: ChannelRequest] = [:]
+    @Published private var channelRequests: [ChannelTarget: ChannelRequest] = [:]
+    @Published private var testReadbacks: [ChannelTarget: ChannelReadback<ChannelTestResult>] = [:]
+    @Published private var pairReadbacks: [ChannelTarget: ChannelReadback<PairCodeFrame>] = [:]
+    var pendingActionByChannel: [ChannelTarget: ChannelAction] {
+        channelRequests.filter { target, request in
+            isCurrentChannelAuthority(target, fence: request.fence) &&
+                (target.hub != selectedChannelHub || channelReview(target)?.fence == request.fence)
+        }.mapValues(\.action)
+    }
+    var testResultByChannel: [ChannelTarget: ChannelTestResult] { channelReadbacks(testReadbacks) }
+    var pairCodeByChannel: [ChannelTarget: PairCodeFrame] { channelReadbacks(pairReadbacks) }
     @Published private var channelFailures: [ChannelOperation: (fence: ControlFence, message: String)] = [:]
     @Published private var grantRequest: GrantRequest?
     private struct CommandRequest {
         let id: String
         let failureOrigin: ControlFence?
+        let diagnosticOwner: DiagnosticOwner
+        let appID: String?
     }
     @Published private var commandRequests: [OutboundOp: CommandRequest] = [:]
     private var selectedHub: String?
     private var channelAuthority: ControlFence?
-    private var listeners: [Listener] = []
+    @Published private var listeners: [Listener] = []
+    var copyFeedback: CopyFeedback? { app?.copyFeedback }
     var bindShortcut: ((GlobalHotKey.Binding?) -> Bool)?
     var shortcutChanging: Bool { commandRequests[.setGlobalShortcut] != nil }
     var hubSavePending: Bool { commandRequests[.setupSaveHub] != nil }
@@ -145,7 +230,7 @@ final class SettingsStore: ObservableObject {
     var sharingPending: Bool { commandRequests[.setHostHub] != nil }
     var shortcut: GlobalHotKey.Preference { app?.shortcut ?? .default }
     var firstSignalStep: FirstSignalStep? {
-        guard let row = apps.first(where: { $0.id == firstSignalApp }) else { return nil }
+        guard let row = apps.first(where: { $0.id == activeFirstSignalGuideApp }) else { return nil }
         if !row.hasCleanInspection { return .setup(row.display_name) }
         let local = hubs.first { $0.enabled && $0.is_builtin == true }
         if let local, local.readiness == .connected, listeners.contains(where: { $0.hub == local.name && $0.harness == row.id }) {
@@ -154,13 +239,85 @@ final class SettingsStore: ObservableObject {
         return .listen(app: row.display_name, hub: local?.name)
     }
 
-    func startFirstSignalGuide(app id: String) {
+    func appPresentationState(_ row: AppSetupItem) -> AppPresentationState {
+        .init(row, checking: commandRequests[.setupApply]?.appID == row.id)
+    }
+
+    func openFirstSignalGuide(for id: String) {
         guard apps.contains(where: { $0.id == id }) else { return }
-        firstSignalApp = id
+        firstSignalGuide = .presented(id)
+    }
+
+    func dismissFirstSignalGuide() {
+        firstSignalGuide = .dismissed
+    }
+
+    // Wave 3: remove with the legacy SettingsAppsView call sites. Connect waits for readback.
+    func startFirstSignalGuide(app id: String) {
+        guard apps.contains(where: { $0.id == id && $0.isConfigured }) else { return }
+        openFirstSignalGuide(for: id)
+    }
+
+    private func observeFirstSignalApps(_ rows: [AppSetupItem]) {
+        let ids = Set(rows.map(\.id))
+        observedUnconfiguredApps.formIntersection(ids)
+        if let activeFirstSignalGuideApp, !ids.contains(activeFirstSignalGuideApp) { dismissFirstSignalGuide() }
+        for row in rows {
+            switch AppPresentationState(row) {
+            case .checking: break // Preserve the last verified pre-image while inspection runs.
+            case .unconfigured: observedUnconfiguredApps.insert(row.id)
+            case .repairNeeded: observedUnconfiguredApps.remove(row.id)
+            case .healthy, .reloadNeeded:
+                if observedUnconfiguredApps.remove(row.id) != nil, firstSignalGuide == .eligible {
+                    openFirstSignalGuide(for: row.id)
+                }
+            }
+        }
+    }
+
+    func tabDiagnostic(in tab: Tab, operation: OutboundOp? = nil) -> Diagnostic? {
+        guard diagnosticOwner.tab == tab, diagnosticOwner.sheet == nil else { return nil }
+        return diagnostic(for: diagnosticOwner, operation: operation)
+    }
+
+    func sheetDiagnostic(for owner: DiagnosticOwner, operation: OutboundOp? = nil) -> Diagnostic? {
+        guard owner.sheet != nil else { return nil }
+        return diagnostic(for: owner, operation: operation)
+    }
+
+    private func diagnostic(for owner: DiagnosticOwner, operation: OutboundOp?) -> Diagnostic? {
+        guard diagnosticOwner == owner else { return nil }
+        return diagnostics.last { operation == nil || $0.operation == operation }
+    }
+
+    @discardableResult
+    func openDiagnosticSheet(_ sheet: DiagnosticSheet) -> DiagnosticOwner {
+        resetDiagnostics(tab: tab, sheet: sheet)
+        return diagnosticOwner
+    }
+
+    func dismissDiagnosticSheet(_ owner: DiagnosticOwner) {
+        guard diagnosticOwner == owner, owner.sheet != nil else { return }
+        resetDiagnostics(tab: tab)
+    }
+
+    func reportDiagnostic(_ message: String?, operation: OutboundOp, owner: DiagnosticOwner, kind: Diagnostic.Kind = .error) {
+        guard diagnosticOwner == owner else { return }
+        diagnostics.removeAll { $0.operation == operation }
+        if let message { diagnostics.append(.init(owner: owner, operation: operation, kind: kind, message: message)) }
+    }
+
+    private func resetDiagnostics(tab: Tab, sheet: DiagnosticSheet? = nil) {
+        diagnosticOwner = .init(tab: tab, sheet: sheet)
+        diagnostics.removeAll()
+        channelFailures.removeAll()
     }
 
     func open(tab: Tab? = nil, hub: String? = nil) {
-        if let tab { self.tab = tab }
+        if let tab, self.tab != tab {
+            self.tab = tab
+            resetDiagnostics(tab: tab)
+        }
         isOpen = true
         if let name = hub ?? selectedHub ?? app?.defaultHub?.name, subscription.hub != name || subscription == .closed {
             selectChannelHub(name)
@@ -175,9 +332,9 @@ final class SettingsStore: ObservableObject {
         subscription = .closed
         channelAuthority = nil
         channelInventory = nil
-        channelFailures.removeAll()
-        pairCode = nil
-        channelTest = nil
+        resetDiagnostics(tab: tab)
+        pairReadbacks.removeAll()
+        testReadbacks.removeAll()
         app?.emit(.init(.closeSettings))
     }
 
@@ -188,16 +345,18 @@ final class SettingsStore: ObservableObject {
         channelFailures.removeAll()
         channelAuthority = .init(hub)
         channelInventory = nil
-        pairCode = nil
-        channelTest = nil
         if let id = app.submit(.init(.openSettings, fields: ["hub": name])) {
             subscription = .waiting(hub: name, request: id)
         }
     }
 
     func applySnapshot(_ snapshot: StateFrame.Snapshot) {
-        listeners = snapshot.listeners
+        if listeners != snapshot.listeners { listeners = snapshot.listeners }
         guard isOpen, let app else { return }
+        let staleTests = testReadbacks.compactMap { key, entry in isCurrentChannelAuthority(key, fence: entry.fence) ? nil : key }
+        let stalePairs = pairReadbacks.compactMap { key, entry in isCurrentChannelAuthority(key, fence: entry.fence) ? nil : key }
+        for key in staleTests { testReadbacks[key] = nil }
+        for key in stalePairs { pairReadbacks[key] = nil }
         if let selected = subscription.hub, let hub = app.hub(selected) {
             if let before = channelAuthority, !before.sharesProfileAuthority(with: .init(hub)) { selectChannelHub(selected) }
         } else if let name = app.defaultHub?.name { selectChannelHub(name) }
@@ -214,12 +373,20 @@ final class SettingsStore: ObservableObject {
             subscription = .observing(hub: name)
         } else if receipt.operation == OutboundOp.openSettings.rawValue, receipt.request_id != nil { return }
         self.payload = payload
+        observeFirstSignalApps(payload.apps)
         if let hostName = payload.host_name { self.hostName = hostName }
-        if receipt.operation == OutboundOp.setHostHub.rawValue && receipt.committed == true { portError = payload.host_hub.action_error }
+        if receipt.operation == OutboundOp.setHostHub.rawValue, receipt.committed == true,
+           let command = commandRequests[.setHostHub], command.id == receipt.request_id {
+            reportDiagnostic(payload.host_hub.action_error, operation: .setHostHub, owner: command.diagnosticOwner)
+        }
         guard case .observing(let name) = subscription, payload.settings_hub == name,
               let hub = app?.hub(name), channelAuthority?.sharesProfileAuthority(with: .init(hub)) == true else { return }
         let status = payload.channel_inventory_status ?? (payload.channels == nil ? .unfetched : .current)
         channelInventory = .init(status: status, channels: payload.channels ?? [], failure: payload.inventoryFailure)
+        if status == .current {
+            testReadbacks = testReadbacks.filter { $0.key.hub != name || channelReview($0.key)?.fence == $0.value.fence }
+            pairReadbacks = pairReadbacks.filter { $0.key.hub != name || channelReview($0.key)?.fence == $0.value.fence }
+        }
     }
 
     func applyFailedPortReadback(_ payload: SettingsPayload) {
@@ -240,7 +407,8 @@ final class SettingsStore: ObservableObject {
             if result.outcome != .accepted && result.outcome != .committed,
                channelReview(request.operation.target)?.fence == request.fence {
                 let detail = result.receipt?.error ?? "The daemon did not confirm the action. Refresh before trying again."
-                channelFailures[request.operation] = (request.fence, "\(request.failureTitle) \(detail)")
+                reportChannelFailure("\(request.failureTitle) \(detail)", operation: request.operation,
+                                     wireOp: request.wireOp, fence: request.fence, owner: request.diagnosticOwner)
             }
         }
         settleGrants(result)
@@ -250,17 +418,13 @@ final class SettingsStore: ObservableObject {
         if case .waiting(let hub, let id) = subscription, id == result.requestID {
             subscription = .failed(hub: hub, message: result.receipt?.error ?? "Could not load this Hub’s Settings. Retry to refresh.")
         }
-        if pairRequest?.id == result.requestID {
-            pairRequest = nil
-            pairCode = nil
-        }
         if case .requesting(let target, let request) = hubNamePreview, request == result.requestID {
             hubNamePreview = .unavailable(target)
         }
-        if inviteInput?.request == result.requestID, result.outcome != .accepted {
+        if let opening = inviteInput, opening.request == result.requestID, result.outcome != .accepted {
             inviteInput = nil
             invite = nil
-            error = result.receipt?.error ?? "Could not review this invite."
+            reportDiagnostic(result.receipt?.error ?? "Could not review this invite.", operation: .pasteHubInvite, owner: opening.diagnosticOwner)
         }
         if result.op == .setupSaveHub, ownsCommand {
             // Only a correlated, explicitly uncommitted refusal can replace
@@ -280,35 +444,33 @@ final class SettingsStore: ObservableObject {
             }
             submittedInvite = nil
         }
-        guard ownsCommand, result.outcome != .accepted && result.outcome != .committed else { return }
-        if let origin = command?.failureOrigin {
+        guard ownsCommand, let command, result.outcome != .accepted && result.outcome != .committed else { return }
+        if let origin = command.failureOrigin {
             guard let hub = app?.hub(origin.hub), origin.sharesProfileAuthority(with: ControlFence(hub)) else { return }
         }
         let message = result.receipt?.error ?? "The daemon did not confirm the action. Refresh before trying again."
-        if result.op == .setHostHub { portError = message }
-        else if result.op == .setGlobalShortcut {
-            _ = bindShortcut?(shortcut.binding)
-            shortcutError = message
-        }
-        else { error = message }
+        if result.op == .setGlobalShortcut { _ = bindShortcut?(shortcut.binding) }
+        reportDiagnostic(message, operation: result.op, owner: command.diagnosticOwner)
     }
 
     func configureApp(_ row: AppSetupItem, remove: Bool = false) {
         guard apps.contains(where: { $0.id == row.id }) else { return }
-        send(.init(remove ? .setupRemoveApp : .setupApply, fields: ["harness": row.id]))
+        send(.init(remove ? .setupRemoveApp : .setupApply, fields: ["harness": row.id]), appID: row.id)
     }
 
     func setShortcut(_ preference: GlobalHotKey.Preference) {
         guard app?.draftEditFenceActive == false, !shortcutChanging else { return }
         let previous = shortcut
         if let bindShortcut, !bindShortcut(preference.binding) { shortcutRegistrationFailed(); return }
-        shortcutError = nil
         if send(.init(.setGlobalShortcut, fields: ["global_shortcut": preference.wireValue])) == nil {
             _ = bindShortcut?(previous.binding)
         }
     }
 
-    func shortcutRegistrationFailed() { shortcutError = "This keyboard shortcut is not available. The previous shortcut remains active." }
+    func shortcutRegistrationFailed() {
+        reportDiagnostic("This keyboard shortcut is not available. The previous shortcut remains active.",
+                         operation: .setGlobalShortcut, owner: diagnosticOwner)
+    }
 
     func setLaunchAtLogin(_ enabled: Bool) { send(.init(.setLaunchAtLogin, fields: ["enabled": enabled])) }
     func checkForUpdates() { send(.init(.checkForUpdates)) }
@@ -451,6 +613,50 @@ final class SettingsStore: ObservableObject {
         }
     }
 
+    func channelTarget(_ row: ChannelSetupItem) -> ChannelTarget? {
+        selectedChannelHub.map { .init(hub: $0, channel: row.id) }
+    }
+
+    func personalChannelState(_ row: ChannelSetupItem, editing: Bool = false) -> PersonalChannelState {
+        guard let target = channelTarget(row), let review = channelReview(target), sameChannel(row, review.row) else {
+            return .init(row, editing: editing)
+        }
+        let request = channelRequests[target]
+        let pairing = (request?.action == .pair && request?.fence == review.fence) || pairReadbacks[target]?.fence == review.fence
+        return .init(row, editing: editing, pairing: !row.configured && pairing)
+    }
+
+    func hubServicePresentationState(_ row: ChannelSetupItem, editing: Bool = false) -> HubServicePresentationState {
+        .init(row, editing: editing)
+    }
+
+    private func isCurrentChannelAuthority(_ target: ChannelTarget, fence: ControlFence) -> Bool {
+        guard let hub = app?.hub(target.hub) else { return false }
+        return ControlFence(hub, target: fence.target) == fence
+    }
+
+    private func channelReadbacks<Value>(_ records: [ChannelTarget: ChannelReadback<Value>]) -> [ChannelTarget: Value] {
+        records.filter { target, entry in
+            isCurrentChannelAuthority(target, fence: entry.fence) &&
+                (target.hub != selectedChannelHub || channelReview(target)?.fence == entry.fence)
+        }.mapValues(\.value)
+    }
+
+    private func singleSelectedChannelReadback<Value>(_ records: [ChannelTarget: Value]) -> Value? {
+        let selected = records.filter { $0.key.hub == selectedChannelHub }
+        return selected.count == 1 ? selected.values.first : nil
+    }
+
+    private func reportChannelFailure(_ message: String, operation: ChannelOperation, wireOp: OutboundOp,
+                                      fence: ControlFence, owner: DiagnosticOwner) {
+        guard diagnosticOwner == owner else { return }
+        if case .channel(operation.target, operation.scope) = owner.sheet {
+            reportDiagnostic(message, operation: wireOp, owner: owner)
+        } else if owner.sheet == nil {
+            channelFailures[operation] = (fence, message)
+        }
+    }
+
     func channelFailure(_ row: ChannelSetupItem, scope: ChannelScope) -> String? {
         guard let hub = selectedChannelHub else { return nil }
         let target = ChannelTarget(hub: hub, channel: row.id)
@@ -462,7 +668,7 @@ final class SettingsStore: ObservableObject {
     func channels(_ scope: ChannelScope) -> [ChannelSetupItem] {
         (channelInventory?.channels ?? []).filter { row in
             switch scope {
-            case .personal: row.can_edit_personal == true || row.fields.contains { $0.scope == scope.rawValue } || row.pairing_supported
+            case .personal: row.reusable_binding != nil || row.can_edit_personal == true || row.fields.contains { $0.scope == scope.rawValue } || row.pairing_supported
             case .service: row.hub_provided || row.has_hub_service == true || row.can_configure_hub == true
             }
         }
@@ -480,12 +686,16 @@ final class SettingsStore: ObservableObject {
         app?.edit(.settingsChannelField(key), text: text, original: original)
     }
 
+    func linkReusableBinding(_ displayed: ChannelSetupItem) { actOnChannel(.linkReusable, scope: .personal, displayed: displayed) }
+
     func actOnChannel(_ intent: ChannelAction, scope: ChannelScope, displayed: ChannelSetupItem,
                       values: [String: String] = [:], inboundMode: String? = nil) {
         guard let app, !app.draftEditFenceActive, let name = selectedChannelHub,
               let review = channelReview(.init(hub: name, channel: displayed.id)), sameChannel(displayed, review.row),
               channelRequests[review.target] == nil else { return }
         let row = review.row
+        let diagnosticOrigin = diagnosticOwner
+        let operation = ChannelOperation(target: review.target, scope: scope)
         var fields: [String: Any] = ["hub": name, "channel_id": row.id]
         fields["expected_authority"] = row.channel_authority?.wireValue
         fields["expected_channel_binding"] = row.channel_binding_revision
@@ -499,7 +709,9 @@ final class SettingsStore: ObservableObject {
             var currentKey = key
             currentKey.authority = owner
             guard app.drafts[.settingsChannelField(currentKey)]?.text == draft.text else {
-                error = "The Hub account changed. Re-enter this destination or service configuration for the current account."
+                let message = "The Hub account changed. Re-enter this destination or service configuration for the current account."
+                reportChannelFailure(message, operation: operation, wireOp: scope == .personal ? .channelSave : .saveHubService,
+                                     fence: review.fence, owner: diagnosticOrigin)
                 return
             }
         }
@@ -507,6 +719,17 @@ final class SettingsStore: ObservableObject {
         switch (scope, intent) {
         case (.personal, .save) where row.can_edit_personal == true:
             op = .channelSave; fields["values"] = filtered
+        case (.personal, .linkReusable) where !row.configured:
+            guard let binding = row.reusable_binding, binding == displayed.reusable_binding,
+                  let source = binding.source_authority, source.hub == binding.source_hub, source.hub != name,
+                  app.hub(binding.source_hub)?.action_authority == source,
+                  let target = row.channel_authority, target.hub == name,
+                  row.service_identity?.isEmpty == false else { return }
+            op = .channelSave
+            fields["scope"] = scope.rawValue
+            fields["values"] = binding.values
+            fields["enabled"] = true
+            fields["expected_reuse_source"] = source.wireValue
         case (.service, .save) where row.can_configure_hub == true:
             op = .saveHubService; fields["scope"] = "hub"; fields["values"] = filtered
             if row.supports_outbound_only == true, let inboundMode, ["primary", "outbound_only"].contains(inboundMode) { fields["inbound_mode"] = inboundMode }
@@ -523,9 +746,9 @@ final class SettingsStore: ObservableObject {
         default: return
         }
         let request = OutboundRequest(op, fields: fields)
-        let operation = ChannelOperation(target: review.target, scope: scope)
         let failureTitle: String = switch intent {
         case .save: scope == .personal ? "Could not save destination." : "Could not save Hub service."
+        case .linkReusable: "Could not link the reusable destination."
         case .pair: "Could not start pairing."
         case .cancelPair: "Could not cancel pairing."
         case .test: "Could not send test."
@@ -537,13 +760,17 @@ final class SettingsStore: ObservableObject {
             guard let self, let app = self.app, !app.draftEditFenceActive,
                   fence() == review.fence, channelRequests[review.target] == nil else { return }
             guard let id = app.submit(request, fence: fence) else {
-                channelFailures[operation] = (review.fence, "\(failureTitle) The action was not sent.")
+                reportChannelFailure("\(failureTitle) The action was not sent.", operation: operation,
+                                     wireOp: op, fence: review.fence, owner: diagnosticOrigin)
                 return
             }
             channelFailures[operation] = nil
-            channelRequests[review.target] = .init(id: id, operation: operation, fence: review.fence, failureTitle: failureTitle)
-            if op == .channelPair { pairRequest = (id, review) }
-            if op == .channelSave || op == .saveHubService {
+            reportDiagnostic(nil, operation: op, owner: diagnosticOrigin)
+            channelRequests[review.target] = .init(id: id, operation: operation, action: intent, wireOp: op,
+                fence: review.fence, diagnosticOwner: diagnosticOrigin, failureTitle: failureTitle)
+            if intent == .test { testReadbacks[review.target] = nil }
+            if intent == .pair || intent == .cancelPair || intent == .remove { pairReadbacks[review.target] = nil }
+            if intent == .save {
                 submittedFields[id] = app.drafts.filter { editor, draft in
                     guard case .settingsChannelField(let key) = editor else { return false }
                     return key.hub == name && key.channel == row.id && key.scope == scope && key.authority == owner &&
@@ -577,16 +804,24 @@ final class SettingsStore: ObservableObject {
         return .init(target: target, row: row, fence: .init(hub, target: coordinates))
     }
 
+    private func channelReadbackRequest(_ receipt: ReceiptEnvelope, action: ChannelAction) -> ChannelRequest? {
+        guard let id = receipt.request_id, !receipt.failed, receipt.authority_changed != true,
+              let request = channelRequests.values.first(where: { $0.id == id && $0.action == action }),
+              receipt.hub == nil || receipt.hub == request.operation.target.hub,
+              receipt.agreesWithChannel(request.operation.target.channel),
+              channelReview(request.operation.target)?.fence == request.fence else { return nil }
+        return request
+    }
+
     func applyPairCode(_ code: PairCodeFrame, receipt: ReceiptEnvelope) {
-        guard let pairRequest, pairRequest.id == receipt.request_id, !receipt.failed, receipt.authority_changed != true,
-              receipt.agreesWithChannel(pairRequest.review.target.channel),
-              channelReview(pairRequest.review.target)?.fence == pairRequest.review.fence else { return }
-        pairCode = code
+        guard let request = channelReadbackRequest(receipt, action: .pair) else { return }
+        pairReadbacks[request.operation.target] = .init(fence: request.fence, value: code)
     }
 
     func applyTestResult(_ result: ChannelTestFrame, receipt: ReceiptEnvelope) {
-        guard let id = receipt.request_id, channelRequests.values.contains(where: { $0.id == id }) else { return }
-        channelTest = result
+        guard let request = channelReadbackRequest(receipt, action: .test) else { return }
+        testReadbacks[request.operation.target] = .init(fence: request.fence,
+            value: .init(detail: result.detail, warning: receipt.channelTestWarning))
     }
 
     func canDisableOrRemove(_ hub: Hub) -> Bool {
@@ -615,7 +850,7 @@ final class SettingsStore: ObservableObject {
         // The Settings payload can outlive a visit. Authenticate only against
         // the live Hub, including when Directory opens Settings before dispatch.
         guard let live = app?.hub(hub.name), ControlFence(live) == origin else {
-            error = "\(hub.name) changed. Review its current profile before trying again."
+            reportDiagnostic("\(hub.name) changed. Review its current profile before trying again.", operation: .hubAction, owner: diagnosticOwner)
             return
         }
         var fields: [String: Any] = ["hub": live.name, "action": verb]
@@ -709,7 +944,8 @@ final class SettingsStore: ObservableObject {
         } else { fields["user"] = user }
         if auth == .token, let token, !token.trimmedWhitespace.isEmpty {
             guard tokenURL?.utf8.elementsEqual(authoredURL.utf8) == true else {
-                error = "Re-enter the token for the current Hub URL. Tokens are not transferred between destinations."
+                reportDiagnostic("Re-enter the token for the current Hub URL. Tokens are not transferred between destinations.",
+                                 operation: .setupSaveHub, owner: diagnosticOwner)
                 return false
             }
             fields["token"] = token
@@ -768,10 +1004,13 @@ final class SettingsStore: ObservableObject {
         if Self.validInviteURL(input), let data = try? JSONEncoder().encode(["url": input]) {
             raw = String(decoding: data, as: UTF8.self)
         } else if input.hasPrefix("cito setup ") || input.hasPrefix("{") { raw = input }
-        else { error = "The clipboard does not contain a Hub invite or HTTP(S) URL."; return }
+        else {
+            reportDiagnostic("The clipboard does not contain a Hub invite or HTTP(S) URL.", operation: .pasteHubInvite, owner: diagnosticOwner)
+            return
+        }
         if let id = app.submit(.init(.pasteHubInvite, fields: ["invite": raw, "parse_only": true])) {
-            inviteInput = .init(raw: raw, request: id)
-            error = nil
+            inviteInput = .init(raw: raw, request: id, diagnosticOwner: diagnosticOwner)
+            reportDiagnostic(nil, operation: .pasteHubInvite, owner: diagnosticOwner)
         }
     }
 
@@ -826,7 +1065,10 @@ final class SettingsStore: ObservableObject {
         guard displayed == invite, displayed.canJoin, let raw = inviteInput?.raw,
               let review = displayed.config.review, let name = displayed.name else { return false }
         if let editedURL, displayed.config.url?.utf8.elementsEqual(editedURL.utf8) != true {
-            guard Self.validInviteURL(editedURL) else { error = "Enter a valid Hub URL before reviewing again."; return false }
+            guard Self.validInviteURL(editedURL) else {
+                reportDiagnostic("Enter a valid Hub URL before reviewing again.", operation: .setupSaveHub, owner: diagnosticOwner)
+                return false
+            }
             // A different spelling may select a different endpoint. Review it
             // without carrying the source invite or any credentials forward.
             reviewInvite(editedURL)
@@ -860,9 +1102,11 @@ final class SettingsStore: ObservableObject {
 
     func applyHostPort() {
         guard let draft = app?.drafts[.settingsHostPort], draft.dirty else { return }
-        guard let port = Int(draft.text.wrappedValue), (1...65535).contains(port) else { portError = "Use a port between 1 and 65535."; return }
+        guard let port = Int(draft.text.wrappedValue), (1...65535).contains(port) else {
+            reportDiagnostic("Use a port between 1 and 65535.", operation: .setHostHub, owner: diagnosticOwner)
+            return
+        }
         if let id = send(.init(.setHostHub, fields: ["port": port])) {
-            portError = nil
             submittedFields[id] = [.settingsHostPort: draft]
         }
     }
@@ -883,11 +1127,12 @@ final class SettingsStore: ObservableObject {
     }
 
     @discardableResult
-    private func send(_ action: OutboundRequest, fence: (() -> ControlFence?)? = nil, failureOrigin: ControlFence? = nil) -> String? {
+    private func send(_ action: OutboundRequest, fence: (() -> ControlFence?)? = nil, failureOrigin: ControlFence? = nil,
+                      appID: String? = nil) -> String? {
         guard let app, !app.draftEditFenceActive, commandRequests[action.op] == nil,
               let id = app.submit(action, fence: fence) else { return nil }
-        commandRequests[action.op] = .init(id: id, failureOrigin: failureOrigin)
-        error = nil
+        commandRequests[action.op] = .init(id: id, failureOrigin: failureOrigin, diagnosticOwner: diagnosticOwner, appID: appID)
+        reportDiagnostic(nil, operation: action.op, owner: diagnosticOwner)
         return id
     }
 }

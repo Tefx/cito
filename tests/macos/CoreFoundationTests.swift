@@ -476,39 +476,95 @@ private func nativeHelpers() throws {
     try expect(!NativeSurfaceTokens.isUrgent(expiresAt: now, now: now))
     try expect(NativeSurfaceTokens.isUrgent(expiresAt: now + 59.999, now: now))
     try expect(!NativeSurfaceTokens.isUrgent(expiresAt: now + 60, now: now))
+    try expect(try contrast(NSColor(NativeSurfaceTokens.urgentForeground), NSColor(NativeSurfaceTokens.urgentBackground)) >= 4.5)
+}
+
+private func contrast(_ a: NSColor, _ b: NSColor) throws -> Double {
     func luminance(_ color: NSColor) throws -> Double {
-        guard let srgb = color.usingColorSpace(.sRGB) else { throw TestFailure(description: "Non-RGB urgent token") }
+        guard let srgb = color.usingColorSpace(.sRGB) else { throw TestFailure(description: "Non-RGB token") }
         return zip([srgb.redComponent, srgb.greenComponent, srgb.blueComponent], [0.2126, 0.7152, 0.0722])
             .reduce(0) { sum, pair in
                 let (component, weight) = pair
                 return sum + weight * (component <= 0.04045 ? component / 12.92 : pow((component + 0.055) / 1.055, 2.4))
             }
     }
-    let fg = try luminance(NSColor(NativeSurfaceTokens.urgentForeground))
-    let bg = try luminance(NSColor(NativeSurfaceTokens.urgentBackground))
-    try expect((fg + 0.05) / (bg + 0.05) >= 4.5)
+    let (x, y) = try (luminance(a), luminance(b))
+    return (max(x, y) + 0.05) / (min(x, y) + 0.05)
+}
+
+@MainActor
+private func designTokens() throws {
+    for name: NSAppearance.Name in [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua] {
+        guard let appearance = NSAppearance(named: name) else { throw TestFailure(description: "Unavailable appearance \(name)") }
+        var result: Result<Void, Error> = .success(())
+        appearance.performAsCurrentDrawingAppearance {
+            result = Result {
+                for tone in CitoTone.allCases {
+                    let colors = CitoTokens.palette(tone)
+                    try expect(try contrast(colors.ink, colors.surface) >= 4.5, "\(tone) text in \(name)")
+                    try expect(try contrast(colors.outline, colors.surface) >= 3, "\(tone) outline in \(name)")
+                }
+                for tint in [nil, "blue", "teal", "red", "pink", "purple", "amber", "success", "unknown"] {
+                    try expect(try contrast(.white, NSColor(CitoTokens.badgeFill(tint: tint))) >= 4.5, "Badge \(tint ?? "neutral") in \(name)")
+                }
+            }
+        }
+        try result.get()
+    }
+    try expect(displayInitials("  Review  Queue") == "RQ" && displayInitials("") == "")
+}
+
+@MainActor
+private func entityIconCache() async throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try fm.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? fm.removeItem(at: root) }
+    let image = NSImage(size: .init(width: 12, height: 12), flipped: false) { rect in
+        NSColor.systemBlue.setFill()
+        rect.fill()
+        return true
+    }
+    guard let data = image.tiffRepresentation else { throw TestFailure(description: "Could not create icon fixture") }
+    let firstURL = root.appendingPathComponent("first.tiff"), secondURL = root.appendingPathComponent("second.tiff")
+    try data.write(to: firstURL)
+    try data.write(to: secondURL)
+    let cache = CitoEntityIconCache(capacity: 1)
+    let first = await cache.image(at: firstURL.path)
+    try expect(first?.size == .init(width: 12, height: 12))
+    try fm.removeItem(at: firstURL)
+    let aliasHit = await cache.image(at: root.path + "/./first.tiff")
+    try expect(aliasHit === first, "Canonical URL must use the same cached image after the file disappears")
+    let second = await cache.image(at: secondURL.path)
+    try expect(second != nil && second !== first)
+    let evicted = await cache.image(at: firstURL.path)
+    try expect(evicted == nil, "An evicted image must not survive the one-entry cache")
 }
 
 @main
 struct CoreFoundationTests {
     @MainActor
-    static func main() throws {
+    static func main() async throws {
         let start = DispatchTime.now().uptimeNanoseconds
         let tests: [(String, @MainActor () throws -> Void)] = [
             ("Inbound wire variants and aliases", inboundFrames), ("Outbound operations and preflight", outboundFrames),
             ("Real pipe framing and EOF", transportStream), ("Receipt settlement and expiry", receiptSettlement),
             ("Receipt authority and object fences", authorityFences), ("Bounded Directory projection-loss retry", directoryRecovery),
             ("Composer draft pin and protection", composerProtection), ("Device CAS and approval identities", managementModels),
-            ("Native geometry, URLs and shortcuts", nativeHelpers), ("Markdown previews and raw copy", markdownPreviews)
+            ("Native geometry, URLs and shortcuts", nativeHelpers), ("Markdown previews and raw copy", markdownPreviews),
+            ("Design-system token contrast in light, dark, and high contrast", designTokens)
         ] + appShellWindowTests()
         let stores = storeTests()
         do {
             for (name, test) in tests + stores { try test(); print("PASS \(name)") }
             let count = try markdownCorpus(path: CommandLine.arguments[1])
             let scaling = try markdownScaling()
+            try await entityIconCache()
+            print("PASS Entity icon canonical URL, cache hit, and eviction")
+            let coreCount = tests.count + 1
             let seconds = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
             print(String(format: "PASS %d cases (%d core, %d Markdown corpus, %d scaling families, %d stores); execution %.3f s",
-                         tests.count + count + scaling + stores.count, tests.count, count, scaling, stores.count, seconds))
+                         coreCount + count + scaling + stores.count, coreCount, count, scaling, stores.count, seconds))
             try expect(seconds < 2, "Layer 1 execution exceeded 2 seconds")
         } catch {
             fputs("FAIL \(error)\n", stderr)

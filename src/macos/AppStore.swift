@@ -96,6 +96,8 @@ final class AppStore: ObservableObject {
     let menu = MenuStore()
     let workspace = WorkspaceStore()
     let settings = SettingsStore()
+    let copyFeedback = CopyFeedback()
+    @Published private(set) var statusItemPresentation = StatusItemPresentation()
     @Published private(set) var hubs: [Hub] = []
     @Published private(set) var update: UpdateState?
     @Published private(set) var alert: AppAlert?
@@ -267,12 +269,17 @@ final class AppStore: ObservableObject {
                                           currentDirectory: workspace.queryScope)
         let matched = settlement?.receipt != nil
         let accepted = matched && !receipt.failed && (settlement?.outcome == .committed || settlement?.outcome == .accepted)
+        let unreadBefore = workspace.unreadCount
+        var appliedSnapshot = false
         switch frame {
         case .state(let state):
             // An identified state receipt is not a passive refresh; don't apply
             // a stale action's readback to the current authority or editor.
             if receipt.request_id == nil || accepted {
-                if let snapshot = state.snapshot { apply(snapshot) }
+                if let snapshot = state.snapshot {
+                    apply(snapshot)
+                    appliedSnapshot = true
+                }
                 if let payload = state.settings { settings.apply(payload, receipt: receipt) }
                 if let hostName = state.host_name { settings.applyHostName(hostName) }
                 if let preference = state.global_shortcut ?? state.settings?.global_shortcut { shortcut = preference }
@@ -306,6 +313,10 @@ final class AppStore: ObservableObject {
         case .reopenUI: break
         }
         if let settlement { settle(settlement, frame: frame) }
+        if appliedSnapshot || workspace.unreadCount != unreadBefore {
+            let nextStatus = menu.statusItemPresentation(unreadCount: workspace.unreadCount ?? 0)
+            if statusItemPresentation != nextStatus { statusItemPresentation = nextStatus }
+        }
     }
 
     private func settle(_ settlement: ReceiptTracker.Settlement, frame: IncomingFrame?) {

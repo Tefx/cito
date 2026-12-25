@@ -88,12 +88,12 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
         installMainMenu()
         installPopover()
         hotKey = .init { [weak self] in MainActor.assumeIsolated { self?.openQuickSearch() } }
-        store.settings.bindShortcut = { [weak self] in self?.hotKey?.bind($0) == true }
+        store.settings.bindShortcut = { [weak self] in self?.bindGlobalShortcut($0) == true }
         store.$shortcut.sink { [weak self] preference in
             DispatchQueue.main.async {
                 guard let self, let preference, !self.store.settings.shortcutChanging, self.lastShortcut != preference else { return }
                 self.lastShortcut = preference
-                if self.hotKey?.bind(preference.binding) != true { self.store.settings.shortcutRegistrationFailed() }
+                if !self.bindGlobalShortcut(preference.binding) { self.store.settings.shortcutRegistrationFailed() }
             }
         }.store(in: &subscriptions)
         store.$confirmation.sink { [weak self] _ in
@@ -108,8 +108,17 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
             updateApprovalTimer()
         }.store(in: &subscriptions)
         store.menu.objectWillChange.sink { [weak self] in self?.schedulePopoverResize() }.store(in: &subscriptions)
-        store.workspace.$unreadCount.sink { [weak self] count in self?.updateStatusButton(unread: count) }.store(in: &subscriptions)
+        store.$statusItemPresentation.sink { [weak self] presentation in
+            guard let self else { return }
+            CitoStatusIcon.apply(presentation, to: status, dockTile: NSApp.dockTile)
+        }.store(in: &subscriptions)
         store.start()
+    }
+
+    private func bindGlobalShortcut(_ binding: GlobalHotKey.Binding?) -> Bool {
+        guard hotKey?.bind(binding) == true else { return false }
+        store.menu.setRegisteredGlobalShortcut(binding)
+        return true
     }
 
     private func installMainMenu() {
@@ -175,18 +184,8 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
         popover.behavior = .transient
         popover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         popover.contentSize = .init(width: 360, height: 180)
-        if let button = status.button {
-            button.image = NSImage(systemSymbolName: "bubble.left.and.bubble.right", accessibilityDescription: "Cito")
-            button.target = self
-            button.action = #selector(togglePopover)
-            button.setAccessibilityLabel("Cito")
-        }
-    }
-
-    private func updateStatusButton(unread: Int?) {
-        let unread = unread ?? 0
-        status.button?.setAccessibilityLabel(unread > 0 ? "Cito, \(unread) unread across all Hubs" : "Cito")
-        status.button?.toolTip = unread > 0 ? "Cito · \(unread) unread across all Hubs" : "Cito"
+        status.button?.target = self
+        status.button?.action = #selector(togglePopover)
     }
 
     @objc private func togglePopover() {
@@ -498,8 +497,10 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
         let parent = window(for: .settings)
         let sheet = makeUpdateSheet()
         activeSheet = .update(sheet)
+        let owner = store.settings.openDiagnosticSheet(.updates)
         parent.beginSheet(sheet) { [weak self] _ in
             DispatchQueue.main.async {
+                self?.store.settings.dismissDiagnosticSheet(owner)
                 self?.activeSheet = nil
                 self?.finishSheetPresentation()
             }
