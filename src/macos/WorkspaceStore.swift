@@ -67,6 +67,7 @@ final class WorkspaceStore: ObservableObject {
         let selector: Query
         let scope: DirectoryQueryAttempt.Scope
         let offset: UInt64?
+        let selection: DirectorySelection?
     }
     private struct Enrollment {
         let id: String
@@ -124,6 +125,8 @@ final class WorkspaceStore: ObservableObject {
     private var visit = 0
     private var revision = 0
     private var directoryRevision: DirectoryRevision?
+    // The last resolver scope can still watch revisions while no rows are displayed.
+    private var revisionScopeHubs: (selector: Query, hubs: [String])?
     // Membership for the current visit and selector, not coverage of the refreshed rows.
     private var publicationHubs: Set<String> = []
     private var request: QueryRequest?
@@ -189,6 +192,7 @@ final class WorkspaceStore: ObservableObject {
     func close() {
         guard isOpen else { return }
         isOpen = false
+        revisionScopeHubs = nil
         resetActivityMutations()
         selectDevice(.all)
         invalidatePage()
@@ -198,6 +202,7 @@ final class WorkspaceStore: ObservableObject {
     func changeQuery(_ next: Query) {
         guard query != next else { return }
         if next.hub != query.hub || next.mode != query.mode { selectDevice(.all) }
+        revisionScopeHubs = nil
         query = next
         revision += 1
         invalidatePage()
@@ -217,7 +222,7 @@ final class WorkspaceStore: ObservableObject {
         }
     }
 
-    private func sendQuery(_ op: OutboundOp, offset: UInt64? = nil) {
+    private func sendQuery(_ op: OutboundOp, offset: UInt64? = nil, restoring selection: DirectorySelection? = nil) {
         guard let app, let scope = queryScope else { return }
         var fields: [String: Any] = ["hub": query.hub, "query": query.text.wrappedValue, "mode": query.mode.rawValue,
                                     "scope": query.scope.rawValue, "filter": query.filter.rawValue,
@@ -227,8 +232,13 @@ final class WorkspaceStore: ObservableObject {
             fields["activity_snapshot"] = snapshot
         }
         if let id = app.submit(.init(op, fields: fields), directory: scope) {
-            request = .init(id: id, selector: query, scope: scope, offset: fields["activity_offset"] as? UInt64)
+            request = .init(id: id, selector: query, scope: scope, offset: fields["activity_offset"] as? UInt64,
+                            selection: selection ?? directorySelection ?? request?.selection)
             queryPending = true
+            if query.mode == .directory {
+                directory = nil
+                selectDirectory(nil)
+            }
             directoryCoverage = nil
             error = nil
         }
@@ -264,6 +274,7 @@ final class WorkspaceStore: ObservableObject {
         }
         let added = next.keys.filter { authorityByHub[$0] == nil }
         let scopeAuthorityChanged = !changed.isEmpty || !added.isEmpty
+        if scopeAuthorityChanged { revisionScopeHubs = nil }
         authorityByHub = next
         attempts.didReceiveLiveState()
         var changedRevision = false
@@ -272,17 +283,23 @@ final class WorkspaceStore: ObservableObject {
             directoryRevision = new
             if !query.hub.isEmpty {
                 changedRevision = old?.by_hub[query.hub] != new.by_hub[query.hub]
-            } else if let hubs = directoryCoverage?.revisionHubs, !queryPending {
-                changedRevision = hubs.contains { old?.by_hub[$0] != new.by_hub[$0] }
+            } else if let watch = revisionScopeHubs, watch.selector == query {
+                changedRevision = watch.hubs.contains { old?.by_hub[$0] != new.by_hub[$0] }
             } else {
                 changedRevision = old != new
             }
         }
         if isOpen && (changedRevision || scopeAuthorityChanged) {
+            let selection = scopeAuthorityChanged ? nil : directorySelection ?? request?.selection
             revision += 1
             invalidatePage(clearPublicationHubs: scopeAuthorityChanged)
-            sendQuery(.queryDirectory)
+            sendQuery(.queryDirectory, restoring: selection)
         }
+    }
+
+    private func updateRevisionScope(_ scope: DirectoryCoverage.Scope?, for selector: Query) {
+        guard selector == query, selector.mode == .directory, let scope else { return }
+        revisionScopeHubs = scope.all_hubs == true ? nil : (selector, scope.hubs)
     }
 
     func applyDirectory(_ page: DirectoryFrame, request id: String) {
@@ -307,8 +324,15 @@ final class WorkspaceStore: ObservableObject {
             }
             directory = page.directory
             directoryCoverage = page.directory?.coverage(for: query.hub)
-            if case .peer(let id) = directorySelection, !peers.contains(where: { $0.scoped_id.utf8.elementsEqual(id.wrappedValue.utf8) }) {
-                selectDirectory(nil)
+            updateRevisionScope(page.directory?.effective_scope, for: request.selector)
+            switch request.selection {
+            case .peer(let id) where visiblePeers.contains(where: { $0.scoped_id.utf8.elementsEqual(id.wrappedValue.utf8) }):
+                selectDirectory(request.selection)
+            case .candidate(let hub, let harness, let session) where visibleCandidates.contains(where: {
+                $0.hub == hub && $0.harness == harness && $0.session_id.utf8.elementsEqual(session.wrappedValue.utf8)
+            }):
+                selectDirectory(request.selection)
+            default: break
             }
         }
         publicationHubs = publicationMembership(page.directory?.effective_scope)
@@ -361,9 +385,14 @@ final class WorkspaceStore: ObservableObject {
             switch result.outcome {
             case .committed, .accepted: break
             case .failed, .unknown, .authorityChanged:
-                if result.outcome == .authorityChanged { publicationHubs.removeAll() }
+                if result.outcome == .authorityChanged {
+                    publicationHubs.removeAll()
+                    revisionScopeHubs = nil
+                } else {
+                    updateRevisionScope(failure?.effective_scope, for: current.selector)
+                }
                 if (current.offset != nil && receipt?.error_code == .staleGeneration) || result.followUp == .retryDirectory(current.scope) {
-                    sendQuery(.queryDirectory)
+                    sendQuery(.queryDirectory, restoring: result.outcome == .authorityChanged ? nil : current.selection)
                 } else {
                     if let scope = failure?.effective_scope, result.outcome != .authorityChanged {
                         let membership = publicationMembership(scope)
@@ -372,10 +401,8 @@ final class WorkspaceStore: ObservableObject {
                     }
                     if query.mode == .directory, let failure, let scope = failure.effective_scope {
                         let outcome = failure.query_outcome ?? .init(status: .unavailable, detail: receipt?.error)
-                        var coverage = scope.coverage(for: query.hub, outcome: outcome, rows: failure.hub_outcomes,
-                                                      warnings: failure.warnings)
-                        if result.outcome == .authorityChanged { coverage.revisionHubs = nil }
-                        directoryCoverage = coverage
+                        directoryCoverage = scope.coverage(for: query.hub, outcome: outcome, rows: failure.hub_outcomes,
+                                                           warnings: failure.warnings)
                     } else { error = receipt?.error ?? "Could not load the requested page. Refresh to try again." }
                 }
             }

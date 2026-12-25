@@ -1225,17 +1225,134 @@ private func effectiveDirectoryRevision() throws {
     try expect(workspace.queryPending && workspace.directorySelection == nil && workspace.queryScope != scope)
     try f.receive(.error, ["request_id": inScope["request_id"]!, "error": "No scope from refresh"])
     try revision("local-2", "work-4")
+    try expect(!workspace.queryPending && f.written.isEmpty, "A scope-less failure must preserve the same-selector watch")
+    workspace.refresh()
     let retry = try f.action(.queryDirectory)
-    try f.receive(.error, ["request_id": retry["request_id"]!, "error": "Local search unavailable", "effective_scope": localScope])
-    try revision("local-2", "work-5")
-    try expect(!workspace.queryPending && f.written.isEmpty, "A resolved scope on failure still identifies the row revision watch")
-    query.text = .init(wrappedValue: "")
-    workspace.changeQuery(query)
-    try f.directory(f.action(.queryDirectory), fields: ["effective_scope": ["constraint": "resolved", "all_hubs": true,
-        "hubs": ["local", "work"], "searched_hubs": ["local", "work"]]])
-    try revision("local-2", "work-6")
+    let workScope = ["constraint": "resolved", "hubs": ["work"], "searched_hubs": []] as [String: Any]
+    try f.receive(.error, ["request_id": retry["request_id"]!, "error": "Work search unavailable", "effective_scope": workScope])
+    try revision("local-3", "work-4")
+    try expect(!workspace.queryPending && f.written.isEmpty, "The failure's new scope must stop watching Local")
+    try revision("local-3", "work-5")
     _ = try f.action(.queryDirectory)
-    try expect(workspace.queryPending && f.written.isEmpty)
+    try expect(workspace.queryPending && f.written.isEmpty, "The failure's new scope must watch Work")
+}
+
+@MainActor
+private func pendingDirectoryRevision(manual: Bool) throws {
+    let f = StoreFixture(), workspace = f.app.workspace
+    let hubs = [storeHub("local"), storeHub("work")]
+    func revision(_ local: String, _ work: String) throws {
+        try f.snapshot(hubs: hubs, fields: ["directory_revision": ["order": ["local", "work"], "by_hub": ["local": local, "work": work]]])
+    }
+    try revision("local-1", "work-1")
+    var query = workspace.query
+    query.text = .init(wrappedValue: "hub:local")
+    workspace.changeQuery(query)
+    workspace.open()
+    let target = storePeer("target", hub: "local")
+    let page: [String: Any] = ["peers": [target], "effective_scope": ["constraint": "resolved", "all_hubs": false,
+                                                                   "hubs": ["local"], "searched_hubs": ["local"]]]
+    try f.directory(f.action(.openDirectory), fields: page)
+    let selection = WorkspaceStore.DirectorySelection.peer(.init(wrappedValue: "local:target"))
+    workspace.selectDirectory(selection)
+    try expect(workspace.directoryActionPeer?.scoped_id == "local:target")
+    let local = manual ? "local-1" : "local-2"
+    if manual { workspace.refresh() } else { try revision(local, "work-1") }
+    let pending = try f.action(.queryDirectory)
+    let scope = workspace.queryScope
+    try expect(workspace.queryPending && workspace.directory == nil && workspace.directoryCoverage == nil &&
+               workspace.directorySelection == nil && workspace.directoryActionPeer == nil && workspace.error == nil)
+    try revision(local, "work-2")
+    try expect(workspace.queryScope == scope && workspace.queryPending && f.written.isEmpty,
+               "A Work-only revision superseded the pending Local refresh")
+    let refreshed = page.merging(["peers": [storePeer("target", host: "laptop", hub: "local")]]) { _, new in new }
+    try f.directory(pending, fields: refreshed)
+    try expect(!workspace.queryPending && workspace.directorySelection == selection && workspace.directoryCoverage != nil &&
+               workspace.directoryActionPeer?.host_id == "laptop" && f.written.isEmpty)
+
+    workspace.refresh()
+    let superseded = try f.action(.queryDirectory)
+    try revision("local-3", "work-2")
+    let replacement = try f.action(.queryDirectory)
+    try f.directory(superseded, fields: page)
+    try expect(replacement["request_id"] as? String != superseded["request_id"] as? String &&
+               workspace.queryPending && workspace.directory == nil && workspace.directorySelection == nil)
+    try f.directory(replacement, fields: ["effective_scope": page["effective_scope"]!])
+    try expect(!workspace.queryPending && workspace.directorySelection == nil && f.written.isEmpty,
+               "A selection whose row disappeared must not be restored")
+}
+
+@MainActor
+private func directoryRevisionScopeInvalidation() throws {
+    enum Reset: CaseIterable { case selector, mode, close, hubMap, authorityFailure, allHubsReply, allHubsFailure }
+    for reset in Reset.allCases {
+        let f = StoreFixture(), workspace = f.app.workspace
+        var hubs = [storeHub("local"), storeHub("work")]
+        func revision(_ work: String) throws {
+            try f.snapshot(hubs: hubs, fields: ["directory_revision": ["order": ["local", "work"],
+                                                                       "by_hub": ["local": "local-1", "work": work]]])
+        }
+        let localScope: [String: Any] = ["constraint": "resolved", "all_hubs": false, "hubs": ["local"], "searched_hubs": ["local"]]
+        let allScope: [String: Any] = ["constraint": "resolved", "all_hubs": true, "hubs": ["local", "work"], "searched_hubs": ["local", "work"]]
+        try revision("work-1")
+        var query = workspace.query
+        query.text = .init(wrappedValue: "hub:local")
+        workspace.changeQuery(query)
+        workspace.open()
+        try f.directory(f.action(.openDirectory), fields: ["effective_scope": localScope])
+        switch reset {
+        case .selector:
+            var next = query; next.text = .init(wrappedValue: "hub:work")
+            workspace.changeQuery(next)
+            _ = try f.action(.queryDirectory)
+            workspace.changeQuery(query) // Returning to the old selector cannot resurrect its proof.
+            _ = try f.action(.queryDirectory)
+        case .mode:
+            workspace.open(mode: .activity)
+            _ = try f.action(.queryDirectory)
+            workspace.open()
+            _ = try f.action(.queryDirectory)
+        case .close:
+            workspace.close()
+            _ = try f.action(.closeDirectory)
+            workspace.open()
+            _ = try f.action(.openDirectory)
+        case .hubMap:
+            workspace.refresh()
+            let stale = try f.action(.queryDirectory)
+            hubs.append(storeHub("personal"))
+            try revision("work-1")
+            _ = try f.action(.queryDirectory)
+            try f.directory(stale, fields: ["effective_scope": localScope])
+            try expect(workspace.queryPending && workspace.directory == nil)
+        case .authorityFailure, .allHubsFailure:
+            workspace.refresh()
+            let pending = try f.action(.queryDirectory)
+            try f.receive(.error, ["request_id": pending["request_id"]!, "error": "Search unavailable",
+                                   "authority_changed": reset == .authorityFailure,
+                                   "effective_scope": reset == .authorityFailure ? localScope : allScope])
+        case .allHubsReply:
+            workspace.refresh()
+            try f.directory(f.action(.queryDirectory), fields: ["effective_scope": allScope])
+        }
+        let scope = workspace.queryScope
+        try revision("work-2")
+        try expect(workspace.queryPending && workspace.queryScope != scope && f.written.count == 1,
+                   "Expected a global watch after \(reset)")
+        _ = try f.action(.queryDirectory)
+    }
+}
+
+@MainActor
+private func firstDirectoryRevisionAfterScope() throws {
+    let f = StoreFixture(), workspace = f.app.workspace
+    let hubs = [storeHub("local"), storeHub("work")]
+    try f.snapshot(hubs: hubs)
+    workspace.open()
+    try f.directory(f.action(.openDirectory), fields: ["effective_scope": ["constraint": "resolved", "hubs": ["local"], "searched_hubs": ["local"]]])
+    try f.snapshot(hubs: hubs, fields: ["directory_revision": ["order": ["local", "work"], "by_hub": ["local": "local-1", "work": "work-1"]]])
+    try expect(workspace.queryPending && f.written.count == 1, "The first Local revision must be detected from a nil baseline")
+    _ = try f.action(.queryDirectory)
 }
 
 @MainActor
@@ -1860,7 +1977,11 @@ func storeTests() -> [(String, @MainActor () throws -> Void)] {
      ("Store Fleet device expansion and discovery defaults", menuFleet),
      ("Store Device Stop stale revalidation and remote CAS", deviceStopStore),
      ("Store Directory visit, revision, query bytes, and clipboard", directoryStore),
-     ("Store Directory row revisions follow settled effective scope", effectiveDirectoryRevision),
+     ("Store Directory revisions follow effective scope through failures", effectiveDirectoryRevision),
+     ("Store Directory manual refresh preserves its scoped revision watch", { try pendingDirectoryRevision(manual: true) }),
+     ("Store Directory row refresh preserves its scoped revision watch", { try pendingDirectoryRevision(manual: false) }),
+     ("Store Directory revokes stale revision scope", directoryRevisionScopeInvalidation),
+     ("Store Directory detects its first in-scope revision", firstDirectoryRevisionAfterScope),
      ("Store Composer fences draft ownership independently of profile edits", composerAuthority),
      ("Store Directory actionable selection and focus-sensitive Escape", directoryActionsAndEscape),
      ("Directory hotkey reuses the existing window disposition", directoryHotkeyReuse),
