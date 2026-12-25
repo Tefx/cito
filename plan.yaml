@@ -102744,7 +102744,7 @@ phases:
   - id: v125.surface-settings
     name: 'Surface 4: Settings (Apps, Channels, Hubs) & Software Update Redesign (SURF-4,
       A1-A9, C1-C11, H1-H9, U1-U3)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- `[SURF-4]` Refactor Settings & Software Update (`src/macos/SettingsAndUpdateView.swift`,\
       \ `src/macos/SettingsAppsView.swift`, `src/macos/SettingsChannelsView.swift`,\
@@ -102827,6 +102827,20 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-25T10:58:51.835206Z'
+    done_at: '2026-12-25T11:29:35.126105+00:00'
+    evidence: 'Integrated rebased commit 75b8684a1260c811c1700d97132c0fffdafe821a
+      (orig 73987272) on main (6 files +1,124/-495; disjoint rebase; worktree/branch
+      removed; CodeGraph synced 15 files / 605 nodes).
+
+      Checks: arm64-apple-macos13.0 -O -warnings-as-errors typecheck passed; all 416
+      Swift cases passed (1.882s exec, incl. AppShellWindowTests); git diff --check
+      passed; 0 .searchFieldOutline() calls remain in the 6 Settings files; standard
+      & compact AppKit backing-store renders inspected.
+
+      Wave 3 notes: UpdateSheetView.contentSize stays 460x370pt for AppShell compatibility;
+      legacy unscoped Settings diagnostics, channelTest/pairCode accessors, and startFirstSignalGuide
+      are now unreferenced and ready for deletion in v125.consolidate (along with
+      trimming src/macos/ bloat from 12,002 toward ~10,500 LOC).'
   - id: v125.consolidate
     name: Consolidation, Negative Presentation Assertions, Steady-State Gallery &
       Candidate Artifact (VER-01..VER-03)
