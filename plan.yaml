@@ -101817,7 +101817,7 @@ phases:
   - id: v124.fix-f01-f02
     name: Close V124-F01 effective-scope directory_revision & V124-F02 profileGeneration
       draft-authority isolation, add regressions & rebuild signed candidate .app/.dmg
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -101949,3 +101949,5 @@ phases:
     depends_on:
     - v124.fix-d12-global-hub-set
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-25T05:43:21.374479Z'
