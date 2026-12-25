@@ -104615,7 +104615,7 @@ phases:
 - id: v126
   name: 'V126 Option C: Calm Editorial Control Room — 100% Feature-Complete macOS
     UI/UX Redesign [REQUIRES_SKILL: ui-craft] [REQUIRES_SKILL: system-rewrite]'
-  status: pending
+  status: in_progress
   gate: Pinned base main @ af3e90067f52ad40e4488c02f350c6cf4f1d1bbc (preserving all
     19 completed v125 steps); docs/UI_CONTRACT.md committed verbatim and cross-linked
     from docs/EXPERIENCE.md, docs/DESIGN.md, and docs/MACOS_DESIGN_SYSTEM.md with
@@ -104768,7 +104768,7 @@ phases:
   - id: v126.shared-foundation
     name: 'Wave 1: Verbatim UI Contract, Option C Design System Tokens, Shared Shell
       & Core Store Foundation (DOCS-01, SM-01..SM-03)'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -104872,6 +104872,8 @@ phases:
     - tests/macos/CoreFoundationTests.swift
     - tests/macos/AppShellWindowTests.swift
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-25T20:06:18.468504Z'
   - id: v126.surface-menu
     name: 'Wave 2A: Surface 1 — Option C 360pt Collapsible Menu Fleet & MenuStore
       Folding (SURF-1)'
