@@ -104050,7 +104050,7 @@ phases:
       stdio reopen_ack + EOF exit 0 without quit.'
   - id: v125.fix-disabled-hub-remove
     name: Fix Disabled-Hub Single-Message Remove Eligibility & Candidate DMG
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -104121,3 +104121,5 @@ phases:
     depends_on:
     - v125.fix-disabled-hub-menu
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-25T16:56:02.053058Z'
