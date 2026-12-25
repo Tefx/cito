@@ -104151,7 +104151,7 @@ phases:
   - id: v125.fix-passive-page2-refresh
     name: Fix Passive Page-2 Activity Refresh & Stale Menu Invalidation & Candidate
       DMG
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -104236,3 +104236,25 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-25T17:17:23.743786Z'
+    done_at: '2026-12-25T17:34:57.395196+00:00'
+    evidence: 'Implemented and committed v125.fix-passive-page2-refresh as 058c706c2f98161e8bc413a3972f7d2cc740b39d
+      (fast-forwarded onto main; worktree and branch removed; protected diff vs a9e00617
+      empty). 2 files changed (+80/-4): src/macos/WorkspaceStore.swift (+8/-4) and
+      tests/macos/StoreTests.swift (+72/-0).
+
+
+      Removed page.activity_offset == activity.activity_offset from applyPassiveActivity
+      and cleared stale activity/selection before calling refresh() when activity_snapshot
+      changes on page 2+ (so even a failed reload cannot re-enable stale Copy/Details/Remove/Mark
+      Read or open confirmations). Passive frames with unchanged snapshot leave page
+      2+ untouched.
+
+      Verification: swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 -typecheck,
+      cargo fmt --all -- --check, and git diff --check passed; bash tests/macos/run_swift_tests.sh
+      exited 0 with 432/432 cases in 1.692s (<2.000s gate; fastest wall 2.03s).
+
+      Rebuilt and staged candidate DMG in main checkout /Users/tefx/Projects/cito/target/route-b-signoff/candidate/Cito-macos-arm64.dmg
+      (10,142,526 bytes, SHA-256 cdcfb0ef3d8557ddb56486206bafcb701250e6d5b5e95b7dbef0933b555d6054),
+      hdiutil verify VALID, strict ad-hoc codesign app & DMG passed, 60/60 mounted
+      entries matched, 8/8 arm64 strip -x passed, 0/48 forbidden markers, CLI cito
+      v0.34.1, stdio reopen_ack + EOF exit 0 without quit.'
