@@ -103008,6 +103008,7 @@ phases:
     - v125.consolidate
     - v125.fix-audit-ledger
     - v125.fix-r2-ledger
+    - v125.capture-n13-editor
     agent: integration-verifier
   - id: v125.audit-uiux
     name: Multimodal UI/UX & Design System Conformance Audit
@@ -103055,6 +103056,7 @@ phases:
     - v125.consolidate
     - v125.fix-audit-ledger
     - v125.fix-r2-ledger
+    - v125.capture-n13-editor
     agent: uiux-auditor
   - id: v125.gate
     name: Independent FULL Phase Acceptance Gate (v125)
@@ -103107,6 +103109,7 @@ phases:
     - v125.consolidate
     - v125.fix-audit-ledger
     - v125.fix-r2-ledger
+    - v125.capture-n13-editor
     agent: gate-reviewer
   - id: v125.fix-audit-ledger
     name: Fix UI/UX Audit Ledger (M-01..M-03, D-01..D-02, I-01..I-03, S-01..S-03),
@@ -103421,3 +103424,72 @@ phases:
       + EOF exit 0 (no quit).
 
       No push, tag, release, or live host change.'
+  - id: v125.capture-n13-editor
+    name: Add N13 Opened Credentials Editor Gallery Capture (d16.png)
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [N13-GALLERY] tools/offscreen_gallery.swift, tools/capture_screenshots.py,
+      tools/screenshot_fixture.py, tools/README.md — extend ONLY the gallery/fixture/docs
+      under `tools/**` to add scenario `d16.png` rendering the opened credentials
+      editor for a ready outbound-capable Hub Service with `inbound_mode_env` set,
+      proving the read-only inline `Delivery Mode` row (`src/macos/SettingsChannelsView.swift:419-435`)
+      and closing the sole remaining `N13` visual gap from `/tmp/cito-v125-audit-uiux.r3.report.json`.
+
+      - Zero `src/macos/` changes and zero DMG rebuild needed.
+
+      - Run `python3 -m py_compile tools/*.py`, `python3 tools/capture_screenshots.py
+      --validate-fixture`, `python3 tools/capture_screenshots.py --dry-run`, and `--offscreen`
+      capture; inspect `d16.png` with `read`; verify via SHA-256 that all 41 earlier
+      PNGs (35 primary + 6 supplemental) remain byte-identical.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Add `d16` using an isolated Hub Service fixture projection (`supports_outbound_only:
+      true`, non-nil `inbound_mode_env`) with the credentials editor opened in `tools/offscreen_gallery.swift`,
+      without altering any existing scenario fixture or rendering geometry.
+
+
+      Boundary:
+
+      - Owner: `frontend-engineer`; repository edits strictly restricted to `tools/**`.
+
+      - `scope.allowed_paths`: `["tools/**"]`
+
+      - `scope.blocked_paths`: `["src/**", "crates/**", "docs/**", "tests/**", "plan.yaml",
+      "bin/**", "plugins/**", "packaging/**", ".github/**", "Cargo.toml", "Cargo.lock"]`
+
+      - Protected state: NEVER touch `src/**`, `crates/**`, `docs/**`, `tests/**`,
+      `~/.cito/`, live daemon PID `49718`, or `/Applications/Cito.app`. Rollback:
+      revert commit.
+
+
+      Admit:
+
+      - `py_compile`, `--validate-fixture`, `--dry-run`, and `--offscreen` pass; `d16.png`
+      inspected via `read` confirming opened editor + read-only `Delivery Mode`; SHA-256
+      proof all 41 earlier PNGs are byte-identical; `git diff --name-only` touches
+      only `tools/**`.
+
+
+      Recovery:
+
+      - If `d16` alters any prior PNG or requires changes outside `tools/**`, stop
+      and report the exact counterexample without editing blocked paths.'
+    verification: python3 -m py_compile tools/*.py && python3 tools/capture_screenshots.py
+      --validate-fixture && python3 tools/capture_screenshots.py --dry-run
+    refs:
+    - tools/offscreen_gallery.swift
+    - tools/capture_screenshots.py
+    - tools/screenshot_fixture.py
+    - tools/README.md
+    - src/macos/SettingsChannelsView.swift
+    depends_on:
+    - v125.fix-r2-ledger
+    agent: frontend-engineer
