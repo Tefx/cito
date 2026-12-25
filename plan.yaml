@@ -105026,7 +105026,7 @@ phases:
   - id: v126.surface-inbox
     name: 'Wave 2C: Surface 3 — Option C 840pt Editorial Inbox, Consequence-First
       Approvals & 64ch Reader (SURF-3)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       [REQUIRES_SKILL: ui-craft] [REQUIRES_SKILL: system-rewrite]\n\nDeliver:\n- [SURF-3]\
       \ Upgrade `src/macos/InboxView.swift`, `src/macos/ApprovalsView.swift`, and\
@@ -105078,6 +105078,19 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-25T20:19:02.758712Z'
+    done_at: '2026-12-25T20:47:17.868812+00:00'
+    evidence: 'Integrated v126.surface-inbox (worker commit 504a28a2, cherry-picked
+      onto main as ecd9ed13; worktree & branch removed). 3 files changed (+340/-129):
+      ApprovalsView.swift, InboxReader.swift, InboxView.swift. Delivered 840pt Option
+      C Editorial Desk with single unread pill, 35/65 split + narrow drill-in, dynamic
+      daemon-owned pagination (1-80 of 173 verified offscreen), consequence-first
+      warm-amber Approval card with sole primary Approve Once, and 64ch Markdown reader
+      with Reply/Mark Read + overflow menu and docked Reply composer.
+
+      Verification: macOS 13 arm64 swiftc -O -warnings-as-errors typecheck exit 0
+      (0 warnings), git diff --check exit 0, 435/435 Swift tests passed, Light/Dark/compact
+      offscreen checks verified. Live shortcut/IME/daemon actions deferred to Wave
+      4.'
   - id: v126.surface-settings
     name: 'Wave 2D: Surface 4 — Option C 184pt Sidebar Settings (Apps/Channels/Hubs)
       & Content-Fitted Sheets (SURF-4)'
