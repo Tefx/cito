@@ -103074,7 +103074,7 @@ phases:
     agent: uiux-auditor
   - id: v125.gate
     name: Independent FULL Phase Acceptance Gate (v125)
-    status: claimed
+    status: pending
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent `FULL` phase acceptance gate over `af3e90067f52ad40e4488c02f350c6cf4f1d1bbc..HEAD`,\
       \ emitting `gate.report.v2`:\n  - Verify complete closure of `docs/MACOS_DESIGN_SYSTEM.md`\
@@ -103132,8 +103132,6 @@ phases:
     - v125.fix-passive-page2-refresh
     - v125.fix-inflight-activity-invalidation
     agent: gate-reviewer
-    claimed_by: gate-reviewer
-    claimed_at: '2026-12-25T17:53:51.325616Z'
   - id: v125.fix-audit-ledger
     name: Fix UI/UX Audit Ledger (M-01..M-03, D-01..D-02, I-01..I-03, S-01..S-03),
       Contrast, Gallery & Candidate DMG
