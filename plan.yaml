@@ -104898,7 +104898,7 @@ phases:
   - id: v126.surface-menu
     name: 'Wave 2A: Surface 1 — Option C 360pt Collapsible Menu Fleet & MenuStore
       Folding (SURF-1)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       [REQUIRES_SKILL: ui-craft] [REQUIRES_SKILL: system-rewrite]\n\nDeliver:\n- [SURF-1]\
       \ Upgrade `src/macos/MenuStore.swift` and `src/macos/MenuPopoverView.swift`\
@@ -104948,6 +104948,19 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-25T20:19:02.757772Z'
+    done_at: '2026-12-25T20:47:06.793710+00:00'
+    evidence: 'Integrated v126.surface-menu (worker commit 61a81a88, cherry-picked
+      onto main as 821ea8ca; worktree & branch removed). 2 files changed (+280/-213):
+      MenuPopoverView.swift, MenuStore.swift. Delivered 360pt Option C collapsible
+      device cards with live Auto Listen switch & overflow actions usable while folded,
+      Option-click toggleAllDevices() backed by setAllDevicesExpanded(_:), 38pt inset-hairline
+      rows, zero-height Needs You when calm with Approve Once primary, collapsible
+      Available on This Mac, and quiet footer.
+
+      Verification: macOS 13 arm64 swiftc -O -warnings-as-errors typecheck exit 0
+      (0 warnings), git diff --check exit 0, 7 offscreen renders reviewed; all 435
+      Swift assertions passed (2.824s vs 2.814s baseline under 4-way CPU load). Live
+      Option-click/keyboard focus/tracking menus deferred to Wave 4.'
   - id: v126.surface-directory
     name: 'Wave 2B: Surface 2 — Option C 760pt 52/48 Dual-Pane Directory, Warm Inspector
       & 13pt Composer (SURF-2)'
