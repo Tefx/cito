@@ -104380,7 +104380,7 @@ phases:
   - id: v125.pivot-activity-validity
     name: Pivot Activity Validity Sum Type, Inbox Reader Continuity & M1-M7 Matrix
       (PIVOT_PI_DOWN)
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -104469,3 +104469,5 @@ phases:
     depends_on:
     - v125.fix-inflight-activity-invalidation
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-25T18:12:48.032692Z'
