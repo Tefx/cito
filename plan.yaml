@@ -102140,7 +102140,7 @@ phases:
   - id: v124.fix-r3-f01
     name: Close V124-R3-F01 same-selector refresh enrollment handoff, add regressions
       & rebuild signed candidate .app/.dmg
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -102276,3 +102276,25 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-25T06:23:41.042090Z'
+    done_at: '2026-12-25T06:35:00.755268+00:00'
+    evidence: 'Integrated commit 93567e67e74de6174a1233db86c0dea0524e4f04 on main
+      (3 files +200/-15; worktree/branch removed; CodeGraph synced 2 files / 285 nodes).
+      Protected diff vs v0.34.1 (a9e00617) is empty.
+
+      Closed V124-R3-F01: Separated displayed Directory selection/page clearing (`clearPage()`,
+      direct `directorySelection = nil` in `sendQuery` / `applyDirectory`) from admitted
+      Listen enrollment lifetime (`retireEnrollment()`, `invalidatePage()`). Row-only
+      refreshes keep the handoff while renewing `enrollment.scope`; Hub membership,
+      exact ControlFence (`next[hub] != enrollment.authority`), explicit selection,
+      selector, visit, and `.authorityChanged` changes still retire it. Handles both
+      receipt orders including candidate promotion to peer. Added real captured daemon
+      fixture `tests/macos/Enrollment.json` and regression tests (failed pre-fix).
+
+      Owner verification: 404/404 individual Swift cases (1.622s exec, 77.35s wall),
+      macOS 13 arm64 -O -warnings-as-errors typecheck, cargo fmt, git diff --check,
+      25/25 gallery PNGs byte-identical. Stripped & strict-ad-hoc-signed candidate
+      DMG: /Users/tefx/Projects/cito/target/route-b-signoff/candidate/Cito-macos-arm64.dmg
+      (9,816,866 bytes, SHA-256 fabc4860b1c63b42bc700671d5c321827d99ebdde42573b429bc796c77ff356d),
+      8/8 Mach-O stripped, both .app and .dmg strict ad-hoc signed, hdiutil verify
+      valid, 60/60 mounted entries match, 0 forbidden strings, --version = cito v0.34.1,
+      stdio reopen_ack 0.357s + EOF exit 0 in 0.913s.'
