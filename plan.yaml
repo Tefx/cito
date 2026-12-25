@@ -103015,6 +103015,7 @@ phases:
     - v125.fix-disabled-hub-menu
     - v125.fix-disabled-hub-remove
     - v125.fix-passive-page2-refresh
+    - v125.fix-inflight-activity-invalidation
     agent: integration-verifier
   - id: v125.audit-uiux
     name: Multimodal UI/UX & Design System Conformance Audit
@@ -103069,6 +103070,7 @@ phases:
     - v125.fix-disabled-hub-menu
     - v125.fix-disabled-hub-remove
     - v125.fix-passive-page2-refresh
+    - v125.fix-inflight-activity-invalidation
     agent: uiux-auditor
   - id: v125.gate
     name: Independent FULL Phase Acceptance Gate (v125)
@@ -103128,6 +103130,7 @@ phases:
     - v125.fix-disabled-hub-menu
     - v125.fix-disabled-hub-remove
     - v125.fix-passive-page2-refresh
+    - v125.fix-inflight-activity-invalidation
     agent: gate-reviewer
   - id: v125.fix-audit-ledger
     name: Fix UI/UX Audit Ledger (M-01..M-03, D-01..D-02, I-01..I-03, S-01..S-03),
@@ -104258,3 +104261,90 @@ phases:
       hdiutil verify VALID, strict ad-hoc codesign app & DMG passed, 60/60 mounted
       entries matched, 8/8 arm64 strip -x passed, 0/48 forbidden markers, CLI cito
       v0.34.1, stdio reopen_ack + EOF exit 0 without quit.'
+  - id: v125.fix-inflight-activity-invalidation
+    name: Fix In-Flight Activity Revocation Invalidation & Candidate DMG
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [INFLIGHT-ACTIVITY-INVALIDATION] src/macos/WorkspaceStore.swift (`applyPassiveActivity(_:)`,
+      `applyDirectory(_:request:)`, `applyActivity(_:)`, `refresh()`) — retire stale
+      `self.activity` and selection (`selectActivity(nil)`) unconditionally whenever
+      `activityMatches(page)` and `page.activity_snapshot != activity.activity_snapshot`,
+      both when idle and while a refresh is already pending (`queryPending == true`);
+      ensure an in-flight `refresh()` returning a pre-revocation snapshot cannot remount
+      stale rows (e.g., supersede/re-issue via request fence), while unchanged passive
+      snapshots remain a clean no-op with zero spurious refreshes.
+
+      - [WHOLE-SEAM-CLOSURE] src/macos/WorkspaceStore.swift (`applySnapshot(_:)`,
+      `settle(_:failure:)`, `activityRow(matching:)`, `activityMenu(for:)`, `performActivityMenu(_:action:onReply:showDetails:)`,
+      `confirmation`) — close any sibling path where a failed or superseded refresh
+      leaves stale revoked rows, `Copy`/`Details`/`Remove`/`Mark Read` actions, or
+      open confirmations accessible.
+
+      - [REGRESSION-TEST] tests/macos/StoreTests.swift — cover passive `activity_snapshot`
+      revocation arriving while `queryPending == true`, verifying (a) in-flight refresh
+      failure leaves `self.activity == nil` with no stale `Copy`/`Details`/`Remove`/`Mark
+      Read` actions or confirmations, and (b) stale pre-revocation vs. fresh post-revocation
+      responses never remount stale rows while fresh pages mount cleanly.
+
+      - [CANDIDATE-DMG] Rebuild and stage strict ad-hoc-signed `0.34.1` candidate
+      directly into `/Users/tefx/Projects/cito/target/route-b-signoff/candidate/{Cito.app,Cito-macos-arm64.dmg}`
+      (NOT a worktree-local `target/`), with empty protected diff vs `a9e00617` and
+      zero edits to `~/.cito/`, PID `49718`, or `/Applications/Cito.app`.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Source finding: `/tmp/cito-v125-audit-uiux.r10.report.json`.
+
+      - Inspect `src/macos/WorkspaceStore.swift:441-452` (`applyPassiveActivity(_:)`
+      removing `!queryPending` from the invalidation guard), `398-433` (`applyDirectory(_:request:)`),
+      `464-473` (`applyActivity(_:)`), `330-391` (`applySnapshot(_:)`), `475-560`
+      (`settle(_:failure:)`), and `744-782` (`activityRow(matching:)`, `activityMenu(for:)`,
+      `performActivityMenu`).
+
+      - If `refresh()` supersedes `request` with a new `request.id` (or tracks the
+      latest passive `activity_snapshot`), any stale pre-revocation reply for the
+      earlier in-flight request is dropped by the request fence.
+
+
+      Boundary:
+
+      - Owner: `frontend-engineer`; repository edits strictly restricted to `allowed_paths`.
+
+      - `scope.allowed_paths`: `["src/macos/WorkspaceStore.swift", "tests/macos/StoreTests.swift"]`
+
+      - `scope.blocked_paths`: `["crates/cito-native/**", "docs/**", "plan.yaml",
+      "bin/**", "plugins/**", "packaging/**", ".github/**", "Cargo.toml", "Cargo.lock",
+      "tools/**"]`
+
+      - Protected state: NEVER touch `~/.cito/`, live daemon PID `49718`, `/Applications/Cito.app`,
+      or any blocked path. Rollback: revert commit.
+
+
+      Admit:
+
+      - `swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 -typecheck src/macos/*.swift`,
+      `bash tests/macos/run_swift_tests.sh` (`< 2.000s`, exit `0`), `cargo fmt --all
+      -- --check`, `git diff --check`, empty protected diff vs `a9e00617`, and strict
+      ad-hoc-signed `0.34.1` candidate staged directly in `/Users/tefx/Projects/cito/target/route-b-signoff/candidate/{Cito.app,Cito-macos-arm64.dmg}`.
+
+
+      Recovery:
+
+      - If closing this regression requires modifying a file outside `allowed_paths`,
+      stop and report the exact `path:line` witness without editing blocked paths.'
+    verification: swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 -typecheck
+      src/macos/*.swift && bash tests/macos/run_swift_tests.sh && cargo fmt --all
+      -- --check && git diff --check
+    refs:
+    - src/macos/WorkspaceStore.swift
+    - tests/macos/StoreTests.swift
+    depends_on:
+    - v125.fix-passive-page2-refresh
+    agent: frontend-engineer
