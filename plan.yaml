@@ -101231,7 +101231,7 @@ phases:
   - id: v123.fix-d9-last-sent
     name: 'Wave 4R10: V123-D9-F01 Same-Scope Failed-Refresh Advisory & Last Sent Message
       Preservation + Signed Candidate Rebuild'
-    status: claimed
+    status: done
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - src/macos/**\n    - tests/macos/**\n  blocked_paths:\n\
       \    - crates/cito-native/**\n    - tools/**\n    - plan.yaml\n    - bin/**\n\
@@ -101316,3 +101316,21 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-24T23:39:31.700830Z'
+    done_at: '2026-12-25T00:10:59.250079+00:00'
+    evidence: 'Integrated commit bb266fd7ba45677814c75c6d21798305905f4504 on main
+      (3 files +118/-31; worktree/branch removed; CodeGraph synced 3 files / 338 nodes).
+      Protected paths (crates/cito-native/src/, bin/, plugins/, packaging/, .github/,
+      Cargo.toml, Cargo.lock) remain 100% empty vs a9e00617.
+
+      Closed V123-D9-F01: Failed same-scope Directory or Inbox refresh preserves the
+      committed maintenance warning and copyable Window -> Last Sent Message reference
+      without restoring stale results; both remain hidden while a refresh is pending
+      or when the Hub, search, account, or returned scope is incompatible.
+
+      Owner verification: Swift 379/379 (1.81s exec wall, 75.15s incl. compile), macOS
+      13 arm64 -O -warnings-as-errors typecheck, cargo fmt, git diff --check, 25/25
+      gallery PNGs byte-identical. Stripped & signed candidate DMG: 8,969,426 bytes
+      (8.55 MiB), SHA-256 065691c19940904e9bdbb0a694b6c23fe1c06ff6b37a9783e8f2e857ac864b19
+      (all 8 Mach-O stripped, both .app and .dmg pass strict ad-hoc signature verification,
+      hdiutil verify valid, mounted payload matches staged app, 0 forbidden strings,
+      CLI cito v0.34.1).'
