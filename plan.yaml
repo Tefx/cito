@@ -105874,7 +105874,7 @@ phases:
   - id: v126.fix-approval-label-collision
     name: 'Wave 4 Repair: Displayed Fleet Label Collision Guard for Approval Headlines
       (V126-GATE-SURF-01) (v126)'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -105972,3 +105972,5 @@ phases:
     depends_on:
     - v126.fix-full-gate
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-25T23:57:06.508468Z'
