@@ -84,11 +84,11 @@ struct ApprovalsView: View {
 
     private func card(_ approval: ManagementApproval, pending: AppStore.ApprovalCard?, submitting: Bool) -> some View {
         let model = pending ?? AppStore.ApprovalCard(approval: approval, urgent: false)
-        let consequence = singleLineDisplayText(model.consequence)
-        let headline = approvalHeadline(consequence, target: approval.target)
+        let headline = ApprovalHeadline(approval, devices: app.menu.approvalDevices(for: approval))
+        let isReview = review == approval.id
         let requester = model.requester.flatMap { !$0.isEmpty && UUID(uuidString: $0) == nil ? $0 : nil }
         return CitoCard(tone: approval.settlement.decision_status == .pending ? .warning : nil) {
-            Text(verbatim: headline).font(CitoTokens.question)
+            Text(verbatim: headline.text).font(CitoTokens.question)
                 .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 .accessibilityAddTraits(.isHeader)
             let metadata = [requester, singleLineDisplayText(approval.hub)].compactMap { $0 }.joined(separator: " · ")
@@ -103,46 +103,36 @@ struct ApprovalsView: View {
             if let note = model.untrustedNote, !note.isEmpty {
                 CitoBanner(tone: .muted, message: "Untrusted note: \(note)")
             }
-            ApprovalTechnicalDetails(approval: approval, consequence: headline == consequence ? nil : consequence)
+            ApprovalTechnicalDetails(approval: approval, expanded: isReview && !headline.canApproveDirectly)
                 .id(approval.id)
             if let failure = app.approvalFailure(approval) {
                 CitoBanner(tone: .warning, message: "\(failure) Review the current request before trying again.")
             }
             if pending != nil {
-                Text("Trust skips future management prompts for this requester session on this Hub.")
-                    .font(CitoTokens.meta).foregroundStyle(NativeSurfaceTokens.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                let canApprove = isReview || headline.canApproveDirectly
+                let blocked = app.draftEditFenceActive || app.hub(approval.hub)?.can_manage_trust != true
+                if canApprove {
+                    Text("Trust skips future management prompts for this requester session on this Hub.")
+                        .font(CitoTokens.meta).foregroundStyle(NativeSurfaceTokens.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 CitoActionBar(leading: {
                     Button("Deny", role: .destructive) { app.decideApproval(approval, decision: .deny) }
-                        .buttonStyle(CitoGhostActionStyle(tone: .danger))
+                        .buttonStyle(CitoGhostActionStyle(tone: .danger)).disabled(blocked)
                 }, trailing: {
-                    HStack(spacing: CitoTokens.Spacing.tiny) {
-                        Button("Approve & Trust") { app.decideApproval(approval, decision: .trust) }
-                            .buttonStyle(CitoGhostActionStyle())
-                        Button("Approve Once") { app.decideApproval(approval, decision: .approve) }
-                            .buttonStyle(CitoPrimaryActionStyle())
+                    if canApprove {
+                        HStack(spacing: CitoTokens.Spacing.tiny) {
+                            Button("Approve & Trust") { app.decideApproval(approval, decision: .trust) }
+                                .buttonStyle(CitoGhostActionStyle())
+                            Button("Approve Once") { app.decideApproval(approval, decision: .approve) }
+                                .buttonStyle(CitoPrimaryActionStyle())
+                        }.disabled(blocked)
+                    } else {
+                        Button("Review") { app.reviewApproval(approval) }.buttonStyle(CitoPrimaryActionStyle())
                     }
                 }).controlSize(.small)
-                    .disabled(app.draftEditFenceActive || app.hub(approval.hub)?.can_manage_trust != true)
             }
         }.accessibilityElement(children: .contain)
-    }
-
-    private func approvalHeadline(_ consequence: String, target: ResolvedTarget) -> String {
-        // Retain the Hub's frozen consequence; move opaque target UUIDs into the disclosure.
-        func hidingID(_ id: String, as name: String, in text: String) -> String {
-            guard UUID(uuidString: id) != nil else { return text }
-            return text.replacingOccurrences(of: id, with: name, options: .literal)
-        }
-        switch target {
-        case .node(let listener, _):
-            return hidingID(listener, as: "the target session", in: consequence)
-        case .attachment(let listener, let device, _):
-            let headline = hidingID(listener, as: "the target session", in: consequence)
-            return hidingID(device, as: "the target device", in: headline)
-        case .device(let device, _, _):
-            return hidingID(device, as: "the target device", in: consequence)
-        }
     }
 
     @ViewBuilder private func context(_ metadata: String, approval: ManagementApproval, model: AppStore.ApprovalCard, submitting: Bool) -> some View {
@@ -181,13 +171,12 @@ struct ApprovalsView: View {
 
 private struct ApprovalTechnicalDetails: View {
     let approval: ManagementApproval
-    let consequence: String?
-    @State private var expanded = false
+    @State var expanded: Bool
 
     var body: some View {
         CitoDisclosureRow(isExpanded: $expanded) {
             VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
-                if let consequence { detail("Full consequence", consequence) }
+                detail("Full consequence", approval.consequence)
                 detail("Approval ID", approval.settlement.approval_id)
                 if let title = approval.requester_title, UUID(uuidString: singleLineDisplayText(title)) != nil {
                     detail("Requester", title)

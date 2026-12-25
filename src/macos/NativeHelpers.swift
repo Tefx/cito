@@ -234,6 +234,63 @@ func describeConsequence(_ approval: ManagementApproval) -> String {
     approval.consequence
 }
 
+enum ApprovalHeadline: Equatable {
+    case decision(String)
+    case review(String)
+
+    var text: String {
+        switch self { case .decision(let text), .review(let text): text }
+    }
+
+    var canApproveDirectly: Bool {
+        if case .decision = self { return true }
+        return false
+    }
+
+    private static let uuid = #/[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}/#
+
+    init(_ approval: ManagementApproval, devices: [MenuStore.Device]) {
+        let consequence = singleLineDisplayText(approval.consequence)
+        let fallback: String
+        let host: String?
+        switch approval.target {
+        case .node:
+            fallback = "Review session management request"
+            host = nil
+        case .attachment(_, let id, _):
+            fallback = "Review session listening request"
+            host = id
+        case .device(let id, _, _):
+            switch approval.command {
+            case .device(_, .setAutoListen): fallback = "Review device Auto Listen request"
+            case .device(_, .stopAll): fallback = "Review device stop request"
+            default: fallback = "Review device management request"
+            }
+            host = id
+        }
+
+        var headline = consequence
+        if let host {
+            let matches = devices.filter { $0.hostID == OpaqueString(wrappedValue: host) }
+            // Only replace the Hub's device reference, not matching words elsewhere in the consequence.
+            let reference = " on \(host) "
+            guard !host.isEmpty, matches.count == 1, let device = matches.first,
+                  !device.title.isEmpty, device.title != "Remote Device", device.title != host,
+                  devices.filter({ $0.title.caseInsensitiveCompare(device.title) == .orderedSame }).count == 1,
+                  let range = consequence.range(of: reference, options: .literal),
+                  consequence.range(of: reference, options: .literal, range: range.upperBound..<consequence.endIndex) == nil else {
+                self = .review(fallback)
+                return
+            }
+            headline.replaceSubrange(range, with: " on \(device.title) ")
+            if case .device(_, .setAutoListen(let enabled)) = approval.command, !headline.contains(Self.uuid) {
+                headline = "Turn \(enabled ? "on" : "off") Auto Listen for \(device.title)"
+            }
+        }
+        self = headline.isEmpty || headline.contains(Self.uuid) ? .review(fallback) : .decision(headline)
+    }
+}
+
 func activityDateLabel(_ raw: String) -> String {
     let format = Date.ISO8601FormatStyle()
     let date = (try? format.parse(raw)) ?? (try? format.time(includingFractionalSeconds: true).parse(raw))

@@ -174,14 +174,14 @@ private struct MenuPopoverContent: View {
 
     private func needsYou(_ approvals: [ManagementApproval]) -> some View {
         let approval = store.selectedApproval(in: approvals)
+        let headline = approval.map { ApprovalHeadline($0, devices: store.approvalDevices(for: $0)) }
         let canDecide = !app.draftEditFenceActive && approval.flatMap { app.hub($0.hub)?.can_manage_trust } == true
         return CitoCard(tone: .warning) {
             CitoDisclosureRow(isExpanded: $store.needsYouExpanded) {
                 VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
-                    if let approval {
-                        let consequence = singleLineDisplayText(describeConsequence(approval))
-                        Text(verbatim: consequence).font(CitoTokens.body.weight(.semibold))
-                            .lineLimit(3).fixedSize(horizontal: false, vertical: true).help(consequence)
+                    if let headline {
+                        Text(verbatim: headline.text).font(CitoTokens.body.weight(.semibold))
+                            .lineLimit(3).fixedSize(horizontal: false, vertical: true).help(headline.text)
                     }
                     if approvals.count > 1 || approval == nil {
                         Picker("Approval request", selection: Binding(get: { approval?.id }, set: { if let id = $0 { store.chooseApproval(id) } })) {
@@ -205,11 +205,17 @@ private struct MenuPopoverContent: View {
                             .buttonStyle(CitoGhostActionStyle(tone: .danger)).disabled(!canDecide)
                     }, trailing: {
                         HStack(spacing: CitoTokens.Spacing.tiny) {
-                            Button("Review") { if let approval { store.review(approval) } }
-                                .buttonStyle(CitoGhostActionStyle()).disabled(approval == nil)
-                                .help("Review the full request before deciding")
-                            Button("Approve Once") { if let approval { store.approveOnce(approval) } }
-                                .buttonStyle(CitoPrimaryActionStyle()).disabled(!canDecide)
+                            if headline?.canApproveDirectly == false {
+                                Button("Review") { if let approval { store.review(approval) } }
+                                    .buttonStyle(CitoPrimaryActionStyle())
+                                    .help("Review the full request before approving")
+                            } else {
+                                Button("Review") { if let approval { store.review(approval) } }
+                                    .buttonStyle(CitoGhostActionStyle()).disabled(approval == nil)
+                                    .help("Review the full request before deciding")
+                                Button("Approve Once") { if let approval { store.approveOnce(approval) } }
+                                    .buttonStyle(CitoPrimaryActionStyle()).disabled(!canDecide)
+                            }
                         }.fixedSize(horizontal: true, vertical: false)
                     })
                 }.controlSize(.small)

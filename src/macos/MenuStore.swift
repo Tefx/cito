@@ -283,9 +283,17 @@ final class MenuStore: ObservableObject {
         return approvals.count == 1 ? approvals.first : nil
     }
 
+    func approvalDevices(for approval: ManagementApproval) -> [Device] {
+        guard projectedHub == approval.hub, currentHub?.action_authority == approval.hub_authority else { return [] }
+        return devices
+    }
+
     func review(_ approval: ManagementApproval) { app?.reviewApproval(approval) }
     func deny(_ approval: ManagementApproval) { app?.decideApproval(approval, decision: .deny) }
-    func approveOnce(_ approval: ManagementApproval) { app?.decideApproval(approval, decision: .approve) }
+    func approveOnce(_ approval: ManagementApproval) {
+        guard ApprovalHeadline(approval, devices: approvalDevices(for: approval)).canApproveDirectly else { return }
+        app?.decideApproval(approval, decision: .approve)
+    }
 
     func stopSnapshot(host: String) -> DeviceStopSnapshot? {
         guard let hub = currentHub, hub.readiness == .connected, let stamp = hub.action_authority,

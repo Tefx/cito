@@ -98,6 +98,7 @@ struct SettingsAppsView: View {
                     }
                 } else { actions }
             }.frame(minHeight: 50)
+                .padding(.bottom, row.tier == "experimental" ? CitoTokens.Spacing.small : 0)
             if state == .repairNeeded {
                 CitoBanner(tone: tone, message: hasDetail ? detail : "Repair Cito’s integration, then check the app again.")
                     .padding(.bottom, CitoTokens.Spacing.small)

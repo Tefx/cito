@@ -56,60 +56,63 @@ struct SettingsHubEditor: View {
         VStack(spacing: 0) {
             SettingsSheetContent {
                 CitoSection(title: original == nil ? "Add Hub" : "Manage Hub") {
-                    if builtIn {
-                        LabeledContent("Name", value: name)
-                        LabeledContent("Location", value: "Built-in Hub on this Mac")
-                        LabeledContent("Username (optional)") { TextField("Username", text: binding(.user)).labelsHidden() }
-                        Text("Changing the username switches your inbox and listeners on this Hub.")
-                            .foregroundStyle(NativeSurfaceTokens.secondary)
-                    } else {
-                        LabeledContent("Name (optional)") { TextField("Name", text: binding(.name)).labelsHidden() }
-                        LabeledContent("Hub URL") {
-                            TextField("Hub URL", text: binding(.url), prompt: Text(verbatim: "https://hub.example.com"))
-                                .labelsHidden()
-                        }
-                    }
-                    if let proposal {
-                        LabeledContent(proposal.revised ? "Updated name" : "Suggested name") {
-                            Text(verbatim: singleLineDisplayText(proposal.name.wrappedValue))
-                                .foregroundStyle(NativeSurfaceTokens.secondary).textSelection(.enabled)
-                        }
-                        if proposal.revised {
-                            Text("The Hub name changed during discovery. Review the updated name before saving.")
+                    Grid(alignment: .leading, horizontalSpacing: CitoTokens.Spacing.medium, verticalSpacing: CitoTokens.Spacing.small) {
+                        if builtIn {
+                            hubField("Name") { Text(verbatim: name) }
+                            hubField("Location") { Text("Built-in Hub on this Mac") }
+                            hubField("Username (optional)") { TextField("Username", text: binding(.user)) }
+                            Text("Changing the username switches your inbox and listeners on this Hub.")
                                 .foregroundStyle(NativeSurfaceTokens.secondary)
-                        }
-                    } else if let previewTarget {
-                        if store.hubNamePreviewUnavailable(for: previewTarget) {
-                            Text("Could not suggest a name. Enter a name or check again.").foregroundStyle(NativeSurfaceTokens.secondary)
-                            Button("Check Again") { store.previewHubName(for: previewTarget) }
                         } else {
-                            ProgressView("Checking the suggested Hub name…").controlSize(.small)
-                        }
-                    }
-                    if !builtIn {
-                        Picker("Access", selection: binding(.auth)) {
-                            Text("Automatic").tag(HubFormAuthMode.auto.rawValue)
-                            Text("No Auth").tag(HubFormAuthMode.none.rawValue)
-                            Text("Shared Access Token").tag(HubFormAuthMode.token.rawValue)
-                            Text("Team Sign-In").tag(HubFormAuthMode.oidc.rawValue)
-                        }.pickerStyle(.menu)
-                        PromptGuardPicker(selection: Binding(get: { store.promptGuard(original: original, url: endpoint) },
-                                                              set: { binding(.trust).wrappedValue = $0.rawValue }))
-                            .disabled(!validEndpoint)
-                        switch auth {
-                        case .token:
-                            LabeledContent("User") { TextField("User", text: binding(.user)).labelsHidden() }
-                            LabeledContent("Access Token") {
-                                SecureField("Access Token", text: binding(.token), prompt: Text(canKeepToken ? "Leave blank to keep saved token" : "Enter a token for this URL"))
-                                    .labelsHidden().disabled(!validEndpoint)
+                            hubField("Name (optional)") { TextField("Name", text: binding(.name)) }
+                            hubField("Hub URL") {
+                                TextField("Hub URL", text: binding(.url), prompt: Text(verbatim: "https://hub.example.com"))
                             }
-                            if !token.isEmpty, tokenEndpoint != OpaqueString(wrappedValue: endpoint) {
-                                Text("Re-enter the access token for the current URL.").font(CitoTokens.secondary)
+                            if let proposal {
+                                hubField(proposal.revised ? "Updated name" : "Suggested name") {
+                                    Text(verbatim: singleLineDisplayText(proposal.name.wrappedValue))
+                                        .foregroundStyle(NativeSurfaceTokens.secondary).textSelection(.enabled)
+                                }
+                                if proposal.revised {
+                                    Text("The Hub name changed during discovery. Review the updated name before saving.")
+                                        .foregroundStyle(NativeSurfaceTokens.secondary)
+                                }
+                            } else if let previewTarget {
+                                if store.hubNamePreviewUnavailable(for: previewTarget) {
+                                    Text("Could not suggest a name. Enter a name or check again.").foregroundStyle(NativeSurfaceTokens.secondary)
+                                    Button("Check Again") { store.previewHubName(for: previewTarget) }
+                                } else {
+                                    ProgressView("Checking the suggested Hub name…").controlSize(.small)
+                                }
                             }
-                            Text("If the Hub URL changes, enter its token again. Cito does not transfer tokens to a different URL.")
-                                .foregroundStyle(NativeSurfaceTokens.secondary)
-                        case .oidc: oidcOptions
-                        case .auto, .none: EmptyView()
+                            hubField("Access") {
+                                Picker("Access", selection: binding(.auth)) {
+                                    Text("Automatic").tag(HubFormAuthMode.auto.rawValue)
+                                    Text("No Auth").tag(HubFormAuthMode.none.rawValue)
+                                    Text("Shared Access Token").tag(HubFormAuthMode.token.rawValue)
+                                    Text("Team Sign-In").tag(HubFormAuthMode.oidc.rawValue)
+                                }.pickerStyle(.menu)
+                            }
+                            hubField("Prompt Guard") {
+                                PromptGuardPicker(selection: Binding(get: { store.promptGuard(original: original, url: endpoint) },
+                                                                      set: { binding(.trust).wrappedValue = $0.rawValue }))
+                                    .disabled(!validEndpoint)
+                            }
+                            switch auth {
+                            case .token:
+                                hubField("User") { TextField("User", text: binding(.user)) }
+                                hubField("Access Token") {
+                                    SecureField("Access Token", text: binding(.token), prompt: Text(canKeepToken ? "Leave blank to keep saved token" : "Enter a token for this URL"))
+                                        .disabled(!validEndpoint)
+                                }
+                                if !token.isEmpty, tokenEndpoint != OpaqueString(wrappedValue: endpoint) {
+                                    Text("Re-enter the access token for the current URL.").font(CitoTokens.secondary)
+                                }
+                                Text("If the Hub URL changes, enter its token again. Cito does not transfer tokens to a different URL.")
+                                    .foregroundStyle(NativeSurfaceTokens.secondary)
+                            case .oidc: oidcOptions
+                            case .auto, .none: EmptyView()
+                            }
                         }
                     }
                 }.disabled(app.draftEditFenceActive || saveRequested)
@@ -153,6 +156,13 @@ struct SettingsHubEditor: View {
                 store.clearHubNamePreview()
                 if let diagnosticOwner { store.dismissDiagnosticSheet(diagnosticOwner) }
             }
+    }
+
+    private func hubField<Value: View>(_ label: String, @ViewBuilder value: () -> Value) -> some View {
+        GridRow(alignment: .firstTextBaseline) {
+            Text(verbatim: label).fixedSize()
+            value().labelsHidden()
+        }
     }
 
     @ViewBuilder private var managementPolicy: some View {

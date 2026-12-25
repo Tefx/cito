@@ -284,6 +284,60 @@ private func menuApprovals() throws {
     try expect(app.pendingApprovals.map(\.id) == [pending[0].id])
 }
 
+@MainActor
+private func menuDeviceApprovalHeadlines() throws {
+    let f = StoreFixture(), app = f.app
+    let studio = "11111111-1111-4111-8111-111111111111"
+    let laptop = "22222222-2222-4222-8222-222222222222"
+    let unknown = "33333333-3333-4333-8333-333333333333"
+    let fleet = [storeFleet(1, local: false, host: laptop).merging(["host_name": "Work Laptop.local"]) { _, name in name },
+                 storeFleet(2, local: false, host: studio).merging(["host_name": "Studio Mac.local"]) { _, name in name }]
+    func offer(_ host: String, consequence: String? = nil) -> [String: Any] {
+        storeApproval(f, id: host, hub: "work").merging([
+            "command": ["kind": "device", "action": "set_auto_listen", "host_id": host, "enabled": true],
+            "target": ["kind": "device", "host_id": host, "revision": 3, "enrollment_cutoff": 2],
+            "consequence": consequence ?? "Turn automatic listening on on \(host) without clearing prior stops."
+        ]) { _, value in value }
+    }
+    func select(_ id: String) throws -> ManagementApproval {
+        let approval = try app.pendingApprovals.first { $0.settlement.approval_id == id }.unwrap("Missing approval for \(id)")
+        app.menu.chooseApproval(approval.id)
+        return try app.menu.selectedApproval(in: app.pendingApprovals).unwrap("Missing Menu selection")
+    }
+    func headline(_ approval: ManagementApproval) -> ApprovalHeadline {
+        ApprovalHeadline(approval, devices: app.menu.approvalDevices(for: approval))
+    }
+
+    let frozen = "Turn automatic listening on on \(unknown) without clearing prior stops.\n"
+    try f.snapshot(fields: ["fleet": fleet, "pending_approvals": [offer(studio), offer(unknown, consequence: frozen)]])
+    let mapped = try select(studio)
+    try expect(headline(mapped) == .decision("Turn on Auto Listen for Studio Mac"))
+    try expect(headline(mapped).canApproveDirectly)
+    app.menu.approveOnce(mapped)
+    let approve = try f.action(.approvalDecide)
+    try expect(approve["approval_id"] as? String == studio && approve["decision"] as? String == "approve")
+
+    let unmapped = try select(unknown)
+    let review = ApprovalHeadline.review("Review device Auto Listen request")
+    try expect(headline(unmapped) == review && !headline(unmapped).canApproveDirectly)
+    app.menu.approveOnce(unmapped)
+    try expect(f.written.isEmpty, "Unmapped device must not be approved from Menu")
+    app.menu.review(unmapped)
+    let reviewed = try app.approvals.offers.first { $0.id == app.workspace.approvalReview?.approval }
+        .unwrap("Review did not open the exact offer")
+    try expect(reviewed.consequence == frozen && reviewed.target == .device(hostID: unknown, revision: 3, enrollmentCutoff: 2))
+    app.decideApproval(reviewed, decision: .approve)
+    let reviewedDecision = try f.action(.approvalDecide)
+    try expect(reviewedDecision["approval_id"] as? String == unknown && reviewedDecision["decision"] as? String == "approve")
+
+    let ambiguousFleet = [fleet[0].merging(["host_name": "studio mac.local"]) { _, name in name }, fleet[1]]
+    try f.snapshot(fields: ["fleet": ambiguousFleet])
+    try expect(headline(mapped) == review, "Duplicate device labels must require review")
+    let residual = try decode(ManagementApproval.self, offer(studio, consequence: "Turn Auto Listen on \(studio) after \(unknown)."))
+    try f.snapshot(fields: ["fleet": fleet])
+    try expect(headline(residual) == review, "Another opaque UUID must require review even with a known device")
+}
+
 private func storeFleet(_ id: Int, local: Bool, host: String, active: Bool = true) -> [String: Any] {
     ["hub": "work", "listener_id": "listener-\(id)", "scoped_id": "work:session-\(id)", "host_id": host,
      "host_name": "\(host).local", "harness": "agent", "session_id": "session-\(id)", "listen_mode": "manual",
@@ -3325,6 +3379,7 @@ func storeTests() -> [(String, @MainActor () throws -> Void)] {
      ("Store passive unknown update failure offers check and standalone install recovery", passiveUpdateFailureRecovery),
      ("Store staged restart generation and all editor fences", restartStore),
      ("Store approval identity, deadline, urgency, and strip priority", menuApprovals),
+     ("Store device approval headlines resolve exact devices or require review", menuDeviceApprovalHeadlines),
      ("Store exact cross-Hub approval review", crossHubApprovalReview),
      ("Store Fleet device expansion and discovery defaults", menuFleet),
      ("Native popover caps the fleet and leaves chrome outside the scroll viewport", menuViewport),
