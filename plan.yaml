@@ -103006,6 +103006,7 @@ phases:
     - packaging/release.py
     depends_on:
     - v125.consolidate
+    - v125.fix-audit-ledger
     agent: integration-verifier
   - id: v125.audit-uiux
     name: Multimodal UI/UX & Design System Conformance Audit
@@ -103051,6 +103052,7 @@ phases:
     - tools/README.md
     depends_on:
     - v125.consolidate
+    - v125.fix-audit-ledger
     agent: uiux-auditor
   - id: v125.gate
     name: Independent FULL Phase Acceptance Gate (v125)
@@ -103101,4 +103103,147 @@ phases:
     - tools/README.md
     depends_on:
     - v125.consolidate
+    - v125.fix-audit-ledger
     agent: gate-reviewer
+  - id: v125.fix-audit-ledger
+    name: Fix UI/UX Audit Ledger (M-01..M-03, D-01..D-02, I-01..I-03, S-01..S-03),
+      Contrast, Gallery & Candidate DMG
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      [REQUIRES_SKILL: dse-closure]\n\nDeliver:\n- [M-01] `MenuStore`, `AppStore`,\
+      \ `CitoStatusIcon`: pending approval on an otherwise healthy Hub raises menu-bar\
+      \ Warning independently of Hub connection/unread state and restores lower state\
+      \ on settlement/expiry; composite tooltip includes approval and detached-device\
+      \ reasons; Active mark renders the prescribed `.destinationOut` cutout.\n- [M-02]\
+      \ `MenuStore`, `MenuPopoverView`: selecting a remote device shows that device's\
+      \ count & sessions, expands it on selection, and retains `This Mac` management\
+      \ without leaving unrelated rows visible; fix default expansion for 2–3 device\
+      \ (including 9-session) and 4-device fleets.\n- [M-03] `MenuStore`, `MenuPopoverView`,\
+      \ `WireModels`: keep simultaneous other-Hub warnings discoverable even when\
+      \ approvals + current-Hub attention coexist; expose `needs_reload` work (`[⧉\
+      \ /reload]`) independently of collapsed discovery and the 8-row preview cap.\n\
+      - [D-01] `QuickSearchView`, `WorkspaceStore`: track request IDs for both `Listen`\
+      \ and `Listen & Compose`; show pending guard plus one scoped terminal result/recovery\
+      \ for either action (never silently retire rejected/unconfirmed requests or\
+      \ leave buttons enabled while store refuses resubmit); open Composer only after\
+      \ confirmed current enrollment.\n- [D-02] `ComposerAttempts`, `WorkspaceStore`,\
+      \ `QuickSearchComposer`: allow retrying an unchanged draft after a definite\
+      \ non-commit once prerequisites clear; continue reconciling unknown outcomes\
+      \ without blindly resending.\n- [I-01] `InboxReader`, `NativeBridges`, `MarkdownCore`:\
+      \ render truncated previews as literal, selectable text (do not style partial\
+      \ Markdown fragments inside truncated previews); format Markdown only on the\
+      \ complete body while keeping raw copy exact.\n- [I-02] `InboxView`, `InboxReader`,\
+      \ `WorkspaceStore`: disable conflicting bulk actions (`Mark All Read`/`Clear\
+      \ History`) and add a pending guard on `Mark Read` through terminal settlement\
+      \ with visible pending indication.\n- [I-03] `WorkspaceStore`, `InboxReader`,\
+      \ `ApprovalsView`: show one scoped failure or unconfirmed result with recovery\
+      \ for failed `Load Original`, remote `Copy`, and refused approval decisions\
+      \ (never silently clear/refresh).\n- [S-01] `SettingsChannelsView`, `SettingsStore`:\
+      \ show Shared Inbox delivery context and distinct paused treatment; retain last-known\
+      \ channel inventory across same-Hub retry / failed read without enabling stale\
+      \ actions until revalidated.\n- [S-02] `SettingsChannelsView`, `SettingsStore`:\
+      \ honor manifest setup/change verbs (`service_save_label` / `service_change_label`)\
+      \ on Hub Services and show the committed delivery mode read-only for a ready\
+      \ outbound-capable service with only personal fields (without admin controls).\n\
+      - [S-03] `UpdateSheetView`: keep the known release visible while distinguishing\
+      \ check failure (`Check Again`) from install failure (`Retry Install` / `Download\
+      \ Manually`).\n- [VIS-03 / H-01 / Polish] Raise `Listen`/`Reload` label contrast\
+      \ (`3.95:1` -> `>= 4.5:1`) and disclosure chevron contrast (`1.94:1` -> `>=\
+      \ 3.0:1`); normalize pasted port whitespace (`.trimmingCharacters(in: .whitespacesAndNewlines)`)\
+      \ before integer/range validation in `SettingsStore`; align icon-cache / Settings\
+      \ spacing polish within `src/macos/` (do not touch `docs/**`).\n- [VER] Add\
+      \ unit tests in `tests/macos/` covering all 11 findings (`M-01..M-03`, `D-01..D-02`,\
+      \ `I-01..I-03`, `S-01..S-03`) and contrast/port fixes; extend `tools/` steady-state\
+      \ gallery in `target/route-b-signoff/screenshots-v125/` to capture `N08`, `N11`,\
+      \ `N13`, `N14`, approval-only warning icon state, and `Link` / `Replace Credentials`\
+      \ / `Repair` controls; run `swiftc -O -warnings-as-errors`, `bash tests/macos/run_swift_tests.sh`,\
+      \ `cargo fmt --all -- --check`, `git diff --check`, and `tools/` `--validate-fixture`\
+      \ / `--dry-run` / `--offscreen`; rebuild stripped & strict-ad-hoc-signed `target/route-b-signoff/candidate/Cito-macos-arm64.dmg`\
+      \ (preserving `0.34.1`, empty protected diff vs `a9e00617`, zero live edits).\n\
+      \nImplementation Notes (Non-Binding):\n- Witness loci from `/tmp/cito-v125-audit-uiux.report.json`:\n\
+      \  - `M-01`: `MenuStore.swift:95-105`, `AppStore.swift:313-319,347-360`, `CitoStatusIcon.swift:13-72`\n\
+      \  - `M-02`: `MenuStore.swift:179-200`, `MenuPopoverView.swift:69-92,118-122`\n\
+      \  - `M-03`: `MenuStore.swift:222-231`, `MenuPopoverView.swift:309-357`, `WireModels.swift:162-169`\n\
+      \  - `D-01`: `QuickSearchView.swift:390-414,498-542`, `WorkspaceStore.swift:433-456,612-626`\n\
+      \  - `D-02`: `ComposerAttempts.swift:174-185`, `WorkspaceStore.swift:794-802,942-959`,\
+      \ `QuickSearchComposer.swift:49-68`\n  - `I-01`: `InboxReader.swift:23-57`,\
+      \ `NativeBridges.swift:81-94`, `MarkdownCore.swift:858-875,925-942`\n  - `I-02`:\
+      \ `InboxView.swift:124-137`, `InboxReader.swift:106-115`, `WorkspaceStore.swift:645-668,729-773`\n\
+      \  - `I-03`: `WorkspaceStore.swift:447-468,688-727`, `InboxReader.swift:37-51,85-113`,\
+      \ `ApprovalsView.swift:116-163`\n  - `S-01`: `SettingsChannelsView.swift:33-75,114-156`,\
+      \ `SettingsStore.swift:335-345,403-414,477-485`\n  - `S-02`: `SettingsChannelsView.swift:295-319`,\
+      \ `SettingsStore.swift:37-47,652-659`\n  - `S-03`: `UpdateSheetView.swift:58-107,126-147`\n\
+      \  - `VIS-03 / H-01 / Polish`: `QuickSearchView.swift:498-514,604-615`, `QuickSearchInspector.swift:148-162`,\
+      \ `MenuPopoverView.swift:309-334`, `SettingsStore.swift:1091-1105`, `CitoDesignSystem.swift:75-122,178-190`\n\
+      - Runtime verification evidence notes from `/tmp/cito-v125-verify-runtime.report.json`:\
+      \ preserve/expose clean AppKit/SwiftUI accessibility identifiers/labels on `Link`\
+      \ / `Replace Credentials` / `Repair`, Popover header/footer chrome, Directory\
+      \ Inspector/Composer, and Inbox Approvals/Reader controls so isolated live AX\
+      \ verification in `v125.verify-runtime` can observe all transitions without\
+      \ blind queries.\n- Apply Law II downward projection (`Pi_down`): avoid redundant\
+      \ state flags by modeling update failure source, enrollment/reader/approval\
+      \ request settlements, and channel retry retention with minimal exhaustive state\
+      \ enums; keep stock `NSMenu` intact (`M9`).\n\nBoundary:\n- Owner: `frontend-engineer`;\
+      \ writable step (`modifies_repo`) strictly inside `src/macos/`, `tests/macos/`,\
+      \ and `tools/`, with candidate/gallery outputs under `target/route-b-signoff/`.\n\
+      - `scope.allowed_paths`: `[\"src/macos/**\", \"tests/macos/**\", \"tools/**\"\
+      ]`\n- `scope.blocked_paths`: `[\"crates/cito-native/**\", \"docs/**\", \"plan.yaml\"\
+      , \"bin/**\", \"plugins/**\", \"packaging/**\", \".github/**\", \"Cargo.toml\"\
+      , \"Cargo.lock\"]`\n- Protected state: version remains `0.34.1`, empty diff\
+      \ vs `a9e00617` on all blocked/protected paths, zero git tag/release/push, and\
+      \ zero edits to `~/.cito/`, live daemon PID `49718`, or `/Applications/Cito.app`.\
+      \ Rollback: `git revert` + remove rebuilt `target/route-b-signoff/` outputs.\n\
+      \nAdmit:\n- Zero warnings on `swiftc -O -warnings-as-errors -target arm64-apple-macos13.0\
+      \ -typecheck src/macos/*.swift`; `bash tests/macos/run_swift_tests.sh` passes\
+      \ including new tests for all 11 findings + contrast/port fixes; `cargo fmt\
+      \ --all -- --check` and `git diff --check` exit 0; `python3 -m py_compile tools/*.py`,\
+      \ `--validate-fixture`, `--dry-run`, and `--offscreen` succeed with extended\
+      \ `N08/N11/N13/N14` + approval-only warning icon + `Link`/`Replace Credentials`/`Repair`\
+      \ captures in `target/route-b-signoff/screenshots-v125/` and `>= 4.5:1` / `>=\
+      \ 3.0:1` Cito contrast samples; stripped & strict-ad-hoc-signed `target/route-b-signoff/candidate/Cito-macos-arm64.dmg`\
+      \ verified (`0.34.1`, empty protected diff vs `a9e00617`).\n\nRecovery:\n- On\
+      \ any Swift test, contrast, gallery, or candidate DMG signing failure, diagnose\
+      \ and repair within `allowed_paths` before completing; escalate only if a proven\
+      \ Rust/daemon blocker requires touching blocked paths."
+    verification: swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 -typecheck
+      src/macos/*.swift && bash tests/macos/run_swift_tests.sh && cargo fmt --all
+      -- --check && git diff --check && python3 -m py_compile tools/*.py && python3
+      tools/capture_screenshots.py --validate-fixture && python3 tools/capture_screenshots.py
+      --dry-run
+    evidence_template: Commit SHA; swiftc -O -warnings-as-errors result; bash tests/macos/run_swift_tests.sh
+      pass count & timing (citing tests for M-01..M-03, D-01..D-02, I-01..I-03, S-01..S-03,
+      H-01); cargo fmt & git diff --check; protected diff vs a9e00617 empty; tools/
+      --validate-fixture / --dry-run / --offscreen gallery receipt (including N08/N11/N13/N14,
+      approval-only warning icon, Link/Replace Credentials/Repair, Listen/Reload >=4.5:1
+      & chevrons >=3.0:1); rebuilt target/route-b-signoff/candidate/Cito-macos-arm64.dmg
+      size, SHA-256, codesign --verify --deep --strict, and cito v0.34.1 check.
+    refs:
+    - docs/MACOS_DESIGN_SYSTEM.md
+    - src/macos/MenuStore.swift
+    - src/macos/AppStore.swift
+    - src/macos/CitoStatusIcon.swift
+    - src/macos/MenuPopoverView.swift
+    - src/macos/WireModels.swift
+    - src/macos/QuickSearchView.swift
+    - src/macos/QuickSearchComposer.swift
+    - src/macos/QuickSearchInspector.swift
+    - src/macos/ComposerAttempts.swift
+    - src/macos/WorkspaceStore.swift
+    - src/macos/InboxView.swift
+    - src/macos/InboxReader.swift
+    - src/macos/ApprovalsView.swift
+    - src/macos/NativeBridges.swift
+    - src/macos/MarkdownCore.swift
+    - src/macos/SettingsChannelsView.swift
+    - src/macos/SettingsStore.swift
+    - src/macos/UpdateSheetView.swift
+    - src/macos/CitoDesignSystem.swift
+    - tests/macos/run_swift_tests.sh
+    - tests/macos/StoreTests.swift
+    - tools/capture_screenshots.py
+    - tools/offscreen_gallery.swift
+    - tools/screenshot_fixture.py
+    - packaging/release.py
+    depends_on:
+    - v125.consolidate
+    agent: frontend-engineer
