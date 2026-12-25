@@ -103936,7 +103936,7 @@ phases:
       reopen_ack + EOF exit 0 without quit.'
   - id: v125.fix-disabled-hub-menu
     name: Fix Disabled-Hub Activity Row Context Menu & Candidate DMG
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -104018,3 +104018,30 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-25T16:38:21.130457Z'
+    done_at: '2026-12-25T16:47:33.861498+00:00'
+    evidence: 'Implemented and committed v125.fix-disabled-hub-menu as b52efb24e24900feb8b46a340445af7c99910d36
+      (fast-forwarded onto main; worktree and branch removed; protected diff vs a9e00617
+      empty). 2 files changed (+78/-6): src/macos/WorkspaceStore.swift (+7/-6) and
+      tests/macos/StoreTests.swift (+71/-0).
+
+
+      1. ActivityMenu.Target.authority is now ControlFence? so retained messages from
+      disabled Hubs expose Mark Read, Copy, and Details through both right-click and
+      Shift-F10 menus (matching Reader Mark Read). canReply and canRemoveActivity
+      explicitly require authorityByHub[row.hub] != nil. Any enabled/disabled/slot-rotation
+      transition invalidates stale menus (no writes, selection change, or Details
+      jump).
+
+      2. Regression tests added in tests/macos/StoreTests.swift (+71 lines) covering
+      disabled-Hub menu eligibility, Mark Read execution, and authority transition
+      invalidation.
+
+      3. Verification: swiftc -O -warnings-as-errors -target arm64-apple-macos13.0
+      -typecheck, cargo fmt --all -- --check, and git diff --check passed; bash tests/macos/run_swift_tests.sh
+      exited 0 with 431/431 cases in 1.724s (<2.000s gate; wall 2.14s).
+
+      4. Rebuilt candidate DMG: target/route-b-signoff/candidate/Cito-macos-arm64.dmg
+      (10,142,788 bytes, SHA-256 ccea48d71ce74f98ba30b48cbfea5a4b58e6c9c9e2040c7389c24b4bb8ee8511),
+      hdiutil verify passed, strict ad-hoc codesign app & DMG passed, 60/60 mounted
+      entries matched, 8/8 arm64 strip -x passed, 0 forbidden markers, CLI cito v0.34.1,
+      stdio reopen_ack + EOF exit 0 without quit.'
