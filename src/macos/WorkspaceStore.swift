@@ -234,12 +234,12 @@ final class WorkspaceStore: ObservableObject {
         }
     }
 
-    private func invalidatePage() {
+    private func invalidatePage(clearPublicationHubs: Bool = true) {
         if let request { app?.retire(request.id) }
         if let enrollment { app?.retire(enrollment.id) }
         request = nil
         enrollment = nil
-        publicationHubs.removeAll()
+        if clearPublicationHubs { publicationHubs.removeAll() }
         queryPending = false
         directory = nil
         directoryCoverage = nil
@@ -270,9 +270,10 @@ final class WorkspaceStore: ObservableObject {
             directoryRevision = new
             changedRevision = query.hub.isEmpty ? old != new : old?.by_hub[query.hub] != new.by_hub[query.hub]
         }
-        if isOpen && (changedRevision || changed.contains(where: { query.hub.isEmpty || $0 == query.hub })) {
+        let scopeAuthorityChanged = changed.contains(where: { query.hub.isEmpty || $0 == query.hub })
+        if isOpen && (changedRevision || scopeAuthorityChanged) {
             revision += 1
-            invalidatePage()
+            invalidatePage(clearPublicationHubs: scopeAuthorityChanged)
             sendQuery(.queryDirectory)
         }
     }

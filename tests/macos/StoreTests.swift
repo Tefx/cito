@@ -933,8 +933,9 @@ private func committedSendAdvisory() throws {
     let warning = "Message sent; local sent history could not be refreshed"
     for reply in [false, true] {
         let f = StoreFixture(), workspace = f.app.workspace
-        try f.snapshot(hubs: [storeHub("local", ["action_authority": authority, "url": "local://", "auth_mode": "none",
-                                                 "authority_epoch": 1, "principal_id": "none#alice"]), storeHub("personal")])
+        let wireHubs = [storeHub("local", ["action_authority": authority, "url": "local://", "auth_mode": "none",
+                                         "authority_epoch": 1, "principal_id": "none#alice"]), storeHub("personal")]
+        try f.snapshot(hubs: wireHubs)
         var selected = workspace.query
         selected.hub = "local"
         workspace.changeQuery(selected)
@@ -978,7 +979,7 @@ private func committedSendAdvisory() throws {
             try expect(workspace.queryPending == pending && workspace.lastSent == nil && f.app.confirmation == nil && copied.isEmpty)
         }
         func expectCopyable() throws {
-            try expect(workspace.lastSent == sent, "The committed warning and reference should both be visible")
+            try expect(workspace.lastSent == sent, "The committed warning and reference should both be visible in \(reply ? "Inbox" : "Directory")")
             workspace.reviewLastSent()
             let review = try f.app.confirmation.unwrap("Missing Last Sent review")
             try expect(review.surface == (reply ? .inbox : .directory))
@@ -1009,9 +1010,42 @@ private func committedSendAdvisory() throws {
         try expect(workspace.error == "Refresh failed" && workspace.directoryCoverage == nil)
         try expectCopyable()
 
+        let fences = f.app.hubs.map { ControlFence($0) }
+        func directoryRevision(_ token: String) -> [String: Any] {
+            ["directory_revision": ["order": ["local", "personal"], "by_hub": ["local": token, "personal": "unchanged"]]]
+        }
+        try f.snapshot(hubs: wireHubs, fields: directoryRevision("before-rename"))
+        let beforeRename = try f.action(.queryDirectory)
+        if reply {
+            try f.activity(beforeRename, rows: [storeRow().merging(["hub": "local"]) { _, new in new }])
+            let row = try workspace.activityRows.first.unwrap("Missing Activity row before rename")
+            workspace.selectActivity(.init(row))
+            try expect(workspace.selectedActivity != nil)
+        } else {
+            try f.directory(beforeRename, fields: ["peers": [storePeer("peer", hub: "local")],
+                                                   "effective_scope": ["constraint": "resolved", "hubs": ["local"], "searched_hubs": ["local"]]])
+            let peer = try workspace.peers.first.unwrap("Missing Directory row before rename")
+            workspace.selectDirectory(.peer(.init(wrappedValue: peer.scoped_id)))
+            try expect(workspace.directorySelection != nil && workspace.directoryCoverage != nil)
+        }
+        try expectCopyable()
+        try f.snapshot(hubs: wireHubs, fields: directoryRevision("after-rename"))
+        try expect(f.app.hubs.map { ControlFence($0) } == fences && workspace.query == original)
+        try expect(workspace.directory == nil && workspace.activity == nil && workspace.directoryCoverage == nil &&
+                   workspace.directorySelection == nil && workspace.selectedActivity == nil)
+        try expectHidden(pending: true)
+        try failQuery(f.action(.queryDirectory))
+        try expect(workspace.error == "Refresh failed" && workspace.peers.isEmpty && workspace.activityRows.isEmpty)
+        try expectCopyable()
+
         workspace.refresh()
         try expectHidden(pending: true)
-        try project(f.action(.queryDirectory), fields: ["effective_scope": ["constraint": "resolved", "hubs": ["personal"], "searched_hubs": ["personal"]]])
+        let incompatible = try f.action(.queryDirectory)
+        if reply {
+            try project(incompatible, fields: ["activity_hub": "personal"])
+        } else {
+            try project(incompatible, fields: ["effective_scope": ["constraint": "resolved", "hubs": ["personal"], "searched_hubs": ["personal"]]])
+        }
         try expectHidden(pending: false)
         workspace.refresh()
         try failQuery(f.action(.queryDirectory))
@@ -1059,9 +1093,24 @@ private func committedSendAdvisory() throws {
             }
             try restoreOriginal()
         }
+        var allHubs = original
+        allHubs.hub = ""
+        workspace.changeQuery(allHubs)
+        try project(f.action(.queryDirectory))
+        try expectCopyable()
+        let otherAccount = storeAuthority("personal").merging(["principal_id": "bob"]) { _, new in new }
+        let otherHub = storeHub("personal", ["principal_id": "bob", "action_authority": otherAccount])
+        try f.snapshot(hubs: [wireHubs[0], otherHub])
+        try expectHidden(pending: true)
+        try failQuery(f.action(.queryDirectory))
+        try expectHidden(pending: false)
+        workspace.refresh()
+        try project(f.action(.queryDirectory))
+        try expectCopyable()
+
         let replacement = authority.merging(["principal_id": "none#bob"]) { _, new in new }
         try f.snapshot(hubs: [storeHub("local", ["action_authority": replacement, "url": "local://", "auth_mode": "none",
-                                             "authority_epoch": 1, "principal_id": "none#bob"]), storeHub("personal")])
+                                             "authority_epoch": 1, "principal_id": "none#bob"]), otherHub])
         try expectHidden(pending: true)
         try failQuery(f.action(.queryDirectory))
         try expectHidden(pending: false)
