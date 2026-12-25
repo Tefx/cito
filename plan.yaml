@@ -104768,7 +104768,7 @@ phases:
   - id: v126.shared-foundation
     name: 'Wave 1: Verbatim UI Contract, Option C Design System Tokens, Shared Shell
       & Core Store Foundation (DOCS-01, SM-01..SM-03)'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -104874,6 +104874,27 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-25T20:06:18.468504Z'
+    done_at: '2026-12-25T20:18:56.563556+00:00'
+    evidence: 'Implemented and committed v126.shared-foundation as ed6250af651b63097714d591c73c08b1d6c658e3
+      (fast-forwarded onto main; worktree and branch removed; protected production
+      diff vs a9e00617 empty; zero Wave 2 views touched). 11 files changed (+333/-73),
+      created docs/UI_CONTRACT.md verbatim and cross-linked from docs/EXPERIENCE.md,
+      docs/DESIGN.md, and docs/MACOS_DESIGN_SYSTEM.md.
+
+
+      Option C Warm Charcoal/Warm Paper palette tokens verified numerically >= 4.5:1
+      WCAG AA across Dark & Light canvas/card/inset/semantic tint (Light 5.78-8.38:1,
+      primary button 5.17:1; Dark 6.76-11.60:1, primary button 4.91:1). Exported CitoPalette,
+      CitoTokens, CitoCard(header:), CitoInlineRow(showsSeparator:), CitoSidebarPreferencesShell,
+      CitoHealthDot, CitoDisclosureRow, CitoPrimaryActionStyle, CitoGhostActionStyle.
+      AppShell defaults updated to Directory 760x510pt, Inbox 840x590pt, Settings
+      800x600pt, Popover 360pt.
+
+      Verification: all 31 Swift files passed swiftc -O -warnings-as-errors -target
+      arm64-apple-macos13.0 -typecheck; tests/macos/run_swift_tests.sh exited 0 with
+      435/435 cases in 1.861s (95.67s wall including compilation); cargo fmt --all
+      -- --check and git diff --check passed. 42 offscreen PNGs rendered; live desktop
+      interaction deferred to Wave 4.'
   - id: v126.surface-menu
     name: 'Wave 2A: Surface 1 — Option C 360pt Collapsible Menu Fleet & MenuStore
       Folding (SURF-1)'
