@@ -103513,7 +103513,7 @@ phases:
   - id: v125.fix-full-gate
     name: Fix FULL Gate Blocking Findings (STATUS-ACTIVE-INPUT, INBOX-DUAL-UNREAD,
       INBOX-INHERITED-C3-C4, d16 Annotations) & Candidate DMG
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -103624,3 +103624,5 @@ phases:
     depends_on:
     - v125.capture-n13-editor
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-25T14:10:02.163336Z'
