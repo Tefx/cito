@@ -105094,7 +105094,7 @@ phases:
   - id: v126.surface-settings
     name: 'Wave 2D: Surface 4 — Option C 184pt Sidebar Settings (Apps/Channels/Hubs)
       & Content-Fitted Sheets (SURF-4)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       [REQUIRES_SKILL: ui-craft] [REQUIRES_SKILL: system-rewrite]\n\nDeliver:\n- [SURF-4]\
       \ + Settings `[SM-03]` Upgrade `SettingsStore.swift`, `SettingsAndUpdateView.swift`,\
@@ -105164,6 +105164,20 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-25T20:19:02.759131Z'
+    done_at: '2026-12-25T20:47:24.488465+00:00'
+    evidence: 'Integrated v126.surface-settings (worker commit 97ee3ac0, cherry-picked
+      onto main as 2d40a257; worktree & branch removed). 7 files changed (+379/-285):
+      SettingsStore.swift, SettingsAndUpdateView.swift, SettingsAppsView.swift, SettingsChannelsView.swift,
+      SettingsHubsView.swift, SettingsHubSheets.swift, UpdateSheetView.swift. Delivered
+      184pt Sidebar Preferences with live health dots, compact Apps/Channels/Hubs
+      cards, S2 1-row connected channels, consolidated Inbox & This Mac card, collapsed
+      stopped Sharing Options, and content-fitted Manage Hub & Update sheets.
+
+      Verification: macOS 13 arm64 swiftc -O -warnings-as-errors typecheck exit 0
+      (0 warnings), git diff --check exit 0, 36 offscreen renders compared vs baseline.
+      Noted for Wave 3 v126.consolidate: existing test asserting fixed 460x370 Update
+      sheet size conflicts with content fitting, and gallery contrast audit flagged
+      contrast gaps to resolve cleanly.'
   - id: v126.consolidate
     name: 'Wave 3: Negative Assertions, Option C Dark/Light Gallery, Self-Polish,
       Full Test Suites & Candidate DMG (VER-01..VER-03)'
