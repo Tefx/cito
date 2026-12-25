@@ -4,136 +4,166 @@ import SwiftUI
 struct ApprovalsView: View {
     @ObservedObject var app: AppStore
     let hub: String
-    let selected: ManagementApproval.ID?
     let heightLimit: CGFloat
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorScheme) private var colorScheme
+    var review: ManagementApproval.ID? = nil
+    var onBack: (() -> Void)? = nil
     @State private var expanded: Bool?
-
-    private var offers: [ManagementApproval] { app.approvals.offers.filter(inScope) }
-    private var recent: [ManagementApproval] { app.approvals.recent.filter(inScope) }
+    @State private var contentHeight: CGFloat?
 
     var body: some View {
-        let scoped = offers + recent
-        let reviewed = scoped.first { $0.id == selected }
-        let cards = reviewed.map { current in [current] + scoped.filter { $0.id != current.id } } ?? scoped
-        if !cards.isEmpty {
-            let pending = Dictionary(app.approvalCards.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            let urgent = offers.contains { pending[$0.id]?.urgent == true }
-            DisclosureGroup(isExpanded: Binding(get: { expanded ?? (heightLimit >= 100 || selected != nil) }, set: { expanded = $0 })) {
+        let offers = app.approvals.offers.filter(inScope)
+        let recent = app.approvals.recent.filter(inScope)
+        let actionable = Dictionary(app.approvalCards.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        // Ask the projection about eligibility before any of these offers expired.
+        // For a retained offer, only an outstanding submission suppresses it then.
+        let unsubmitted = offers.map(\.settlement.expiresAt).min().map { earliest in
+            Set(app.approvals.pending(at: earliest.addingTimeInterval(-1)).map(\.id))
+        } ?? []
+
+        if let review, let onBack {
+            VStack(alignment: .leading, spacing: CitoTokens.Spacing.small) {
+                CitoActionBar(leading: {
+                    Button(action: onBack) { Label("Back to Activity", systemImage: "chevron.left") }
+                }, trailing: { EmptyView() })
+                if let approval = (offers + recent).first(where: { $0.id == review }) {
+                    ScrollView {
+                        card(approval, pending: actionable[review], submitting: isSubmitting(approval, unsubmitted: unsubmitted))
+                            .padding(.bottom, CitoTokens.Spacing.small)
+                    }
+                } else {
+                    CitoEmptyState(icon: "checklist", title: "Request no longer available",
+                                   description: "Check Recent Decisions for any confirmed outcome.")
+                }
+            }
+            .padding(.horizontal, CitoTokens.Spacing.medium)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        } else if !offers.isEmpty || !recent.isEmpty {
+            let isExpanded = expanded ?? (heightLimit >= 160 && !offers.isEmpty)
+            DisclosureGroup(isExpanded: Binding(get: { isExpanded }, set: { expanded = $0 })) {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 8) {
-                        ForEach(cards, id: \.id) { offer in card(offer, pending: pending[offer.id]) }
-                    }.padding(2)
-                }.scrollIndicators(.visible).frame(maxHeight: heightLimit)
+                    VStack(alignment: .leading, spacing: CitoTokens.Spacing.medium) {
+                        if !offers.isEmpty {
+                            if !recent.isEmpty { sectionTitle("Requests") }
+                            ForEach(offers, id: \.id) { approval in
+                                card(approval, pending: actionable[approval.id], submitting: isSubmitting(approval, unsubmitted: unsubmitted))
+                            }
+                        }
+                        if !recent.isEmpty {
+                            if !offers.isEmpty { Divider() }
+                            sectionTitle("Recent Decisions")
+                            ForEach(recent, id: \.id) { approval in card(approval, pending: nil, submitting: false) }
+                        }
+                    }
+                    .padding(.vertical, CitoTokens.Spacing.tiny)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+                }.frame(height: min(heightLimit, contentHeight ?? heightLimit))
             } label: {
                 HStack {
-                    Text("Management Approvals").font(.headline).accessibilityAddTraits(.isHeader)
+                    sectionTitle("Management Approvals")
                     Spacer(minLength: 0)
-                    if urgent { Label("Urgent", systemImage: "exclamationmark.triangle.fill").font(.caption.weight(.semibold)) }
+                    if !isExpanded && offers.contains(where: { actionable[$0.id]?.urgent == true }) {
+                        Label("Expiring soon", systemImage: "exclamationmark.triangle.fill").font(CitoTokens.meta.weight(.semibold))
+                    }
                 }
             }
             .disclosureGroupStyle(LegibleDisclosureStyle())
-            .padding(.horizontal, 10).padding(.vertical, 6)
+            .padding(.horizontal, CitoTokens.Spacing.medium).padding(.vertical, CitoTokens.Spacing.small)
             Divider()
         }
     }
 
     private func inScope(_ approval: ManagementApproval) -> Bool { hub.isEmpty || hub == approval.hub }
 
-    private func card(_ approval: ManagementApproval, pending: AppStore.ApprovalCard?) -> some View {
+    private func isSubmitting(_ approval: ManagementApproval, unsubmitted: Set<ManagementApproval.ID>) -> Bool {
+        approval.settlement.decision_status == .pending && !unsubmitted.contains(approval.id)
+    }
+
+    private func sectionTitle(_ title: String) -> some View {
+        Text(verbatim: title).font(CitoTokens.body.weight(.semibold)).accessibilityAddTraits(.isHeader)
+    }
+
+    private func card(_ approval: ManagementApproval, pending: AppStore.ApprovalCard?, submitting: Bool) -> some View {
         let model = pending ?? AppStore.ApprovalCard(approval: approval, urgent: false)
-        let outline: Color = model.urgent
-            ? (colorScheme == .dark ? Color(red: 1, green: 0.67, blue: 0.7) : NativeSurfaceTokens.urgentBackground)
-            : NativeSurfaceTokens.secondary
-        let highlighted = approval.id == selected
-        return VStack(alignment: .leading, spacing: 3) {
-            HStack(alignment: .firstTextBaseline) {
-                metadata("Hub", approval.hub).font(.subheadline.weight(.semibold))
-                Spacer(minLength: 4)
-                if highlighted { Label("In Review", systemImage: "scope").font(.caption.weight(.semibold)) }
-                status(approval, urgent: model.urgent)
-            }
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 12) { requesterDetails(approval, model: model) }.fixedSize(horizontal: true, vertical: false)
-                VStack(alignment: .leading, spacing: 2) { requesterDetails(approval, model: model) }
-            }
-            switch approval.target {
-            case .node(let listener, _): metadata("Session", listener)
-            case .attachment(let listener, let device, _):
-                metadata("Session", listener)
-                metadata("Device", device)
-            case .device(let device, _, _): metadata("Device", device)
-            }
-            if case .node(_, .rename(let title)) = approval.command { metadata("New title", title) }
-            Text(verbatim: singleLineDisplayText(model.consequence))
+        let requester = model.requester.flatMap { $0.isEmpty ? nil : $0 } ?? "Unknown requester"
+        return CitoCard {
+            Text(verbatim: requester).font(CitoTokens.title).textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            // The Hub's sentence already names the frozen target; do not look it up in the live fleet.
+            Text(verbatim: singleLineDisplayText(model.consequence)).font(CitoTokens.body.weight(.semibold))
                 .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-            if approval.settlement.decision_status == .pending, approval.settlement.expiresAt > app.approvalClock {
-                ViewThatFits(in: .horizontal) {
-                    HStack { decisions(approval) }.fixedSize(horizontal: true, vertical: false)
-                    VStack(alignment: .leading) { decisions(approval) }
-                }.controlSize(.small).disabled(pending == nil || app.draftEditFenceActive || app.hub(approval.hub)?.can_manage_trust != true)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: CitoTokens.Spacing.small) { context(approval, model: model, submitting: submitting) }
+                    .fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) { context(approval, model: model, submitting: submitting) }
             }
             if let note = model.untrustedNote, !note.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    Label("Untrusted note", systemImage: "exclamationmark.bubble").font(.caption.weight(.semibold))
-                    Text(verbatim: note).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                }
-                .padding(5).frame(maxWidth: .infinity, alignment: .leading)
-                .background(NativeSurfaceTokens.opaqueSurface, in: RoundedRectangle(cornerRadius: 5))
-                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(NativeSurfaceTokens.secondary))
+                CitoBanner(tone: .muted, message: "Untrusted note: \(note)")
+            }
+            DisclosureGroup("Technical Details") {
+                VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
+                    detail("Approval ID", approval.settlement.approval_id)
+                    if let id = approval.requester_listener_id { detail("Requester session ID", id) }
+                    if let id = approval.requester_host_id { detail("Requester device ID", id) }
+                    switch approval.target {
+                    case .node(let listener, _): detail("Target session ID", listener)
+                    case .attachment(let listener, let device, _):
+                        detail("Target session ID", listener)
+                        detail("Target device ID", device)
+                    case .device(let device, _, _): detail("Target device ID", device)
+                    }
+                }.font(CitoTokens.meta.monospaced()).textSelection(.enabled)
+            }.disclosureGroupStyle(LegibleDisclosureStyle())
+            if pending != nil {
+                Text("Trust skips future management prompts for this requester session on this Hub.")
+                    .font(CitoTokens.meta).foregroundStyle(NativeSurfaceTokens.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                CitoActionBar(leading: {
+                    HStack(spacing: CitoTokens.Spacing.small) {
+                        Button("Approve Once") { app.decideApproval(approval, decision: .approve) }.buttonStyle(.borderedProminent)
+                        Button("Approve & Trust") { app.decideApproval(approval, decision: .trust) }
+                    }
+                }, trailing: {
+                    Button("Deny", role: .destructive) { app.decideApproval(approval, decision: .deny) }
+                }).controlSize(.small)
+                    .disabled(app.draftEditFenceActive || app.hub(approval.hub)?.can_manage_trust != true)
+            }
+        }.accessibilityElement(children: .contain)
+    }
+
+    private func detail(_ label: String, _ value: String) -> some View {
+        Text(verbatim: "\(label): \(value)").fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder private func context(_ approval: ManagementApproval, model: AppStore.ApprovalCard, submitting: Bool) -> some View {
+        let hub = singleLineDisplayText(approval.hub)
+        Text(verbatim: hub).font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary).lineLimit(1).help(hub)
+        if approval.id == review { CitoStatusPill(tone: .accent, text: "In Review") }
+        if submitting {
+            Label("Awaiting decision confirmation", systemImage: "clock").font(CitoTokens.meta.weight(.semibold))
+        } else {
+            switch approval.settlement.decision_status {
+            case .pending:
+                let remaining = approval.settlement.expiresAt.timeIntervalSince(app.approvalClock)
+                if remaining > 0 {
+                    let seconds = Int(ceil(remaining))
+                    let time = String(format: "%d:%02d", seconds / 60, seconds % 60)
+                    if model.urgent {
+                        Label("Expiring soon · \(time)", systemImage: "exclamationmark.triangle.fill")
+                            .font(CitoTokens.tabular().weight(.semibold))
+                            .padding(.horizontal, CitoTokens.Spacing.small).padding(.vertical, CitoTokens.Spacing.tiny)
+                            .foregroundStyle(NativeSurfaceTokens.urgentForeground)
+                            .background(NativeSurfaceTokens.urgentBackground, in: Capsule())
+                            .overlay(Capsule().strokeBorder(NativeSurfaceTokens.urgentForeground))
+                    } else {
+                        Text("Expires in \(time)").font(CitoTokens.tabular()).foregroundStyle(NativeSurfaceTokens.secondary)
+                    }
+                } else { CitoStatusPill(tone: .muted, text: "Time to decide has ended") }
+            case .approved:
+                CitoStatusPill(tone: .success, text: approval.settlement.grant_status == .granted ? "Approved & Trusted" : "Approved")
+            case .denied: CitoStatusPill(tone: .muted, text: "Denied")
+            case .expired: CitoStatusPill(tone: .muted, text: "Expired")
+            case .notRequired: CitoStatusPill(tone: .muted, text: "No approval required")
             }
         }
-        .padding(7)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(NativeSurfaceTokens.background(reduceTransparency: reduceTransparency), in: RoundedRectangle(cornerRadius: 7))
-        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(outline, lineWidth: model.urgent || highlighted ? 2 : 1).allowsHitTesting(false))
-        .accessibilityElement(children: .contain)
-        .accessibilityAddTraits(highlighted ? .isSelected : [])
-    }
-
-    @ViewBuilder private func requesterDetails(_ approval: ManagementApproval, model: AppStore.ApprovalCard) -> some View {
-        if let requester = model.requester, !requester.isEmpty { metadata("Requester", requester) }
-        if let id = approval.requester_listener_id { metadata("Requester ID", id) }
-        if let id = approval.requester_host_id { metadata("Requester device", id) }
-    }
-
-    private func metadata(_ label: String, _ raw: String) -> some View {
-        let value = "\(label): \(singleLineDisplayText(raw))"
-        return Text(verbatim: value).font(.caption).lineLimit(1).help(value).textSelection(.enabled)
-    }
-
-    @ViewBuilder private func status(_ approval: ManagementApproval, urgent: Bool) -> some View {
-        switch approval.settlement.decision_status {
-        case .pending:
-            let remaining = max(0, ceil(approval.settlement.expiresAt.timeIntervalSince(app.approvalClock)))
-            if remaining == 0 {
-                Text("Expired").font(.caption.weight(.semibold))
-            } else {
-                let seconds = Int(remaining)
-                let time = String(format: "%d:%02d", seconds / 60, seconds % 60)
-                if urgent {
-                    Label("Urgent · \(time)", systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption.weight(.semibold)).monospacedDigit()
-                        .padding(.horizontal, 6).padding(.vertical, 3)
-                        .foregroundStyle(NativeSurfaceTokens.urgentForeground)
-                        .background(NativeSurfaceTokens.urgentBackground, in: Capsule())
-                        .overlay(Capsule().strokeBorder(NativeSurfaceTokens.urgentForeground))
-                } else {
-                    Text("Expires in \(time)").font(.caption).monospacedDigit().foregroundStyle(NativeSurfaceTokens.secondary)
-                }
-            }
-        case .approved:
-            Text(approval.settlement.grant_status == .granted ? "Approved & Trusted" : "Approved").font(.caption.weight(.semibold))
-        case .denied: Text("Denied").font(.caption.weight(.semibold))
-        case .expired: Text("Expired").font(.caption.weight(.semibold))
-        case .notRequired: Text("No approval required").font(.caption.weight(.semibold))
-        }
-    }
-
-    @ViewBuilder private func decisions(_ approval: ManagementApproval) -> some View {
-        Button("Deny", role: .destructive) { app.decideApproval(approval, decision: .deny) }
-        Button("Approve Once") { app.decideApproval(approval, decision: .approve) }
-        Button("Approve & Trust") { app.decideApproval(approval, decision: .trust) }
     }
 }

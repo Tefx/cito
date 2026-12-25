@@ -16,6 +16,7 @@ struct InboxActivityExcerpt: View {
 struct InboxReader: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var app: AppStore
+    @ObservedObject var copyFeedback: CopyFeedback
     let item: ActivityItem
     let reply: () -> Void
     @State private var details = false
@@ -25,6 +26,10 @@ struct InboxReader: View {
     private var hasSnapshot: Bool { store.activity?.activity_snapshot?.isEmpty == false }
     private var canAct: Bool { !store.queryPending && store.selectedActivity == WorkspaceStore.ActivityRowID(item) }
     private var canCopy: Bool { canAct && (item.message_truncated != true || hasSnapshot) }
+    private var copyResult: CopyFeedback.Result? {
+        let key: CopyFeedbackKey = WorkspaceStore.messageCopyKey(.init(item))
+        return copyFeedback.result(for: key)
+    }
     private func copyRaw() { store.copyMessage(item) }
     private var replyDraft: ComposerAttempts.Draft? {
         guard let draft = store.draft, draft.pin.reply == item.activityIdentity else { return nil }
@@ -32,15 +37,17 @@ struct InboxReader: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
             header
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 4) { actions }.fixedSize(horizontal: true, vertical: false)
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 4) { readActions }
-                    HStack(spacing: 4) { messageActions }
-                }
-            }.controlSize(.small)
+            actions.controlSize(.small)
+            if copyResult == .failed {
+                Text("Could not copy. Select the original text in Details to copy it manually.")
+                    .font(CitoTokens.meta).foregroundStyle(NativeSurfaceTokens.secondary)
+            }
+            if let reason = item.activityHeldReason {
+                CitoBanner(tone: .warning, message: "Held: \(reason). Check the destination before requesting a resend.")
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if details {
                 detailView
             } else {
@@ -49,57 +56,68 @@ struct InboxReader: View {
                     .frame(maxWidth: .infinity, minHeight: 44, maxHeight: .infinity)
             }
         }
-        .padding(8)
+        .padding(CitoTokens.Spacing.small)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack {
-                let sender = singleLineDisplayText(item.readerSender)
-                Text(verbatim: sender).font(.headline).lineLimit(1).help(sender)
-                if let reason = item.activityHeldReason {
-                    Label("Held", systemImage: "pause.fill").font(.caption.weight(.semibold))
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .overlay(Capsule().strokeBorder(NativeSurfaceTokens.secondary))
-                        .help(reason).accessibilityHint(reason)
+        VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
+            let route = "\(singleLineDisplayText(item.readerSender)) → \(singleLineDisplayText(item.readerDestination))"
+            Text(verbatim: route).font(CitoTokens.title).lineLimit(2).help(route)
+                .accessibilityAddTraits(.isHeader)
+            let context = [store.query.hub.isEmpty ? item.hub : "", item.from_host_name, activityDateLabel(item.created_at)]
+                .map(singleLineDisplayText).filter { !$0.isEmpty }.joined(separator: " · ")
+            metadataLine(context)
+            if let parent = item.reply_preview, !parent.isEmpty { metadataLine("In reply to: \(singleLineDisplayText(parent))") }
+        }
+    }
+
+    private func metadataLine(_ value: String) -> some View {
+        Text(verbatim: value).font(CitoTokens.tabular(CitoTokens.secondary))
+            .foregroundStyle(NativeSurfaceTokens.secondary).lineLimit(1).help(value)
+    }
+
+    private var actions: some View {
+        CitoActionBar(leading: {
+            HStack(spacing: CitoTokens.Spacing.tiny) {
+                ViewThatFits(in: .horizontal) {
+                    secondaryActions(compact: false).fixedSize(horizontal: true, vertical: false)
+                    secondaryActions(compact: true)
                 }
-                Spacer(minLength: 0)
+                CitoOverflowMenu(label: "Message actions") {
+                    Button(details ? "Back to Message" : "Details…") { details.toggle() }
+                    if preview {
+                        Button("Load Original") { store.loadMessageBody(item) }.disabled(!canAct || !hasSnapshot)
+                    }
+                    Divider()
+                    Button("Remove…", role: .destructive) { store.removeMessage(item) }.disabled(!store.canRemove(item))
+                }.help("Message actions")
             }
-            let route = "To: \(singleLineDisplayText(item.readerDestination)) · \(singleLineDisplayText(activityDateLabel(item.created_at)))"
-            Text(verbatim: route).font(.caption).foregroundStyle(NativeSurfaceTokens.secondary).lineLimit(1).help(route)
-            if let parent = item.reply_preview, !parent.isEmpty {
-                let summary = "In reply to: \(singleLineDisplayText(parent))"
-                Text(verbatim: summary).font(.caption).foregroundStyle(NativeSurfaceTokens.secondary).lineLimit(1).help(summary)
+        }, trailing: {
+            if item.isIncomingHuman && replyDraft == nil {
+                Button("Reply", action: reply).buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.return, modifiers: .shift)
+                    .disabled(!canAct || item.replyTarget == nil || app.draftEditFenceActive)
+                    .help(item.replyUnavailable ? "The sender is not available for replies." : "Reply to this message")
             }
+        })
+    }
+
+    private func secondaryActions(compact: Bool) -> some View {
+        HStack(spacing: CitoTokens.Spacing.tiny) {
+            if item.isUnreadHuman {
+                Button { store.markRead(item) } label: { actionLabel("Mark Read", symbol: "envelope.open", compact: compact) }
+                    .disabled(!canAct || item.unreadAcknowledgement == nil).help("Mark this message read")
+            }
+            Button(action: copyRaw) {
+                actionLabel(copyResult == .copied ? "Copied" : "Copy", symbol: copyResult == .copied ? "checkmark" : "doc.on.doc", compact: compact)
+            }.disabled(!canCopy).help("Copy the original message without Markdown formatting")
         }
     }
 
-    @ViewBuilder private var actions: some View { readActions; messageActions }
-
-    @ViewBuilder private var readActions: some View {
-        if item.isIncomingHuman && replyDraft == nil {
-            Button("Reply…", action: reply)
-                .keyboardShortcut(.return, modifiers: .shift)
-                .disabled(!canAct || item.replyTarget == nil || app.draftEditFenceActive)
-                .help(item.replyUnavailable ? "The sender is not available for replies." : "Reply to this message")
-        }
-        if item.isUnreadHuman {
-            Button("Mark Read") { store.markRead(item) }.disabled(!canAct || item.unreadAcknowledgement == nil)
-        }
-        Button(item.isUnreadHuman ? "Remove…" : "Remove", role: .destructive) { store.removeMessage(item) }
-            .foregroundStyle(.primary).searchFieldOutline().disabled(!store.canRemove(item))
-            .help("Remove this message from local history")
-    }
-
-    @ViewBuilder private var messageActions: some View {
-        Button("Copy", action: copyRaw)
-            .disabled(!canCopy)
-            .help("Copy the original message without Markdown formatting")
-        Button(details ? "Back to Message" : "Details…") { details.toggle() }
-        if preview {
-            Button("Load Original") { store.loadMessageBody(item) }.disabled(!canAct || !hasSnapshot)
-        }
+    @ViewBuilder private func actionLabel(_ title: String, symbol: String, compact: Bool) -> some View {
+        if compact { Label(title, systemImage: symbol).labelStyle(.iconOnly) }
+        else { Text(verbatim: title) }
     }
 
     private var detailView: some View {
@@ -109,8 +127,12 @@ struct InboxReader: View {
                 metadata("Signal ID", item.signal_id)
                 if let seq = item.seq { metadata("Sequence", String(seq)) }
                 metadata("From", item.from_scoped_id ?? item.readerSender)
-                metadata("To", item.target_display_address ?? item.target_scoped_id ?? item.readerDestination)
-                if let id = item.target_scoped_id, id != item.target_display_address { metadata("Target ID", id) }
+                let destination = item.target_display_address.flatMap { $0.isEmpty ? nil : $0 }
+                    ?? item.target_scoped_id ?? item.readerDestination
+                metadata("To", destination)
+                if let id = item.target_scoped_id, !id.isEmpty, !id.utf8.elementsEqual(destination.utf8) {
+                    metadata("Target ID", id)
+                }
                 if !item.from_host_name.isEmpty { metadata("From device", item.from_host_name) }
                 metadata("Time", item.created_at)
                 if let parent = item.in_reply_to { metadata("Parent", parent.wrappedValue) }

@@ -6,7 +6,9 @@ struct InboxView: View {
     @ObservedObject var app: AppStore
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var reading = false
+    @State private var dismissedReview: UUID?
     @State private var replyError: String?
+    @FocusState private var listFocused: Bool
 
     private var active: Bool { store.isOpen && store.query.mode == .activity }
     private var selection: Binding<WorkspaceStore.ActivityRowID?> {
@@ -23,55 +25,85 @@ struct InboxView: View {
         GeometryReader { geometry in
             let split = geometry.size.width >= 720
             let drilledIn = active && !split && reading && selected != nil
-            VStack(spacing: 0) {
-                if !drilledIn {
-                    toolbar.padding(8)
-                    Divider()
-                }
-                if active {
-                    if !drilledIn {
-                        ApprovalsView(app: app, hub: store.query.hub, selected: store.approvalReview?.approval,
-                                      heightLimit: min(220, geometry.size.height * 0.38))
-                            .id(store.approvalReview?.id)
-                    }
-                    SendAdvisory(store: store)
-                    if let error = store.error ?? replyError {
-                        HStack {
-                            Text(verbatim: singleLineDisplayText(error)).textSelection(.enabled)
-                            Spacer()
-                            if store.error != nil { Button("Refresh", action: store.refresh) }
-                        }.padding(6)
-                    }
-                    if split {
-                        HStack(spacing: 0) {
-                            activityList.frame(width: floor(geometry.size.width * 0.38))
-                            Divider()
-                            VStack(spacing: 0) {
-                                if let selected { reader(selected) }
-                                else { placeholder("Select a message to read it.") }
-                                replyComposer(away: store.draft?.pin.reply != selected?.activityIdentity, height: geometry.size.height)
-                            }
-                        }
-                    } else if reading, let selected {
-                        Button { reading = false } label: { Label("Back to Activity", systemImage: "chevron.left") }
-                            .frame(maxWidth: .infinity, alignment: .leading).padding(6)
-                        reader(selected)
-                    } else {
-                        activityList
-                    }
-                    if !split {
-                        replyComposer(away: !reading || store.draft?.pin.reply != selected?.activityIdentity, height: geometry.size.height)
-                    }
+            let review = store.approvalReview.flatMap { $0.id == dismissedReview ? nil : $0 }
+            Group {
+                if active, let review {
+                    ApprovalsView(app: app, hub: "", heightLimit: geometry.size.height, review: review.approval) {
+                        dismissedReview = review.id
+                        backToActivity()
+                    }.id(review.id)
                 } else {
-                    placeholder("Activate Inbox to review Activity.")
+                    activityContent(split: split, drilledIn: drilledIn, size: geometry.size)
                 }
             }
-            .onExitCommand { if !split { reading = false } }
+            .onExitCommand {
+                if active, let review { dismissedReview = review.id; backToActivity() }
+                else if drilledIn { backToActivity() }
+            }
         }
         .background(NativeSurfaceTokens.background(reduceTransparency: reduceTransparency))
         .onChange(of: store.query) { _ in reading = false; replyError = nil }
         .onChange(of: store.selectedActivity) { _ in replyError = nil }
-        .onChange(of: store.approvalReview) { review in if review != nil { reading = false } }
+    }
+
+    private func activityContent(split: Bool, drilledIn: Bool, size: CGSize) -> some View {
+        VStack(spacing: 0) {
+            if !drilledIn {
+                toolbar.padding(CitoTokens.Spacing.small)
+                Divider()
+            }
+            if active {
+                if !drilledIn {
+                    ApprovalsView(app: app, hub: store.query.hub, heightLimit: min(244, size.height * 0.42))
+                }
+                sendAdvisory
+                if let error = store.error ?? replyError {
+                    CitoBanner(tone: .warning, message: singleLineDisplayText(error),
+                               secondary: store.error == nil ? nil : .init(title: "Refresh", perform: store.refresh))
+                }
+                if split {
+                    HStack(spacing: 0) {
+                        activityList(compact: false).frame(width: floor(size.width * 0.38))
+                        Divider()
+                        VStack(spacing: 0) {
+                            if let selected { reader(selected) }
+                            else { placeholder("Select a message to read it.") }
+                            replyComposer(away: store.draft?.pin.reply != selected?.activityIdentity, height: size.height)
+                        }
+                    }
+                } else {
+                    if drilledIn, let selected {
+                        Button(action: backToActivity) { Label("Back to Activity", systemImage: "chevron.left") }
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(CitoTokens.Spacing.tiny)
+                        reader(selected)
+                    } else {
+                        activityList(compact: true)
+                    }
+                    replyComposer(away: !drilledIn || store.draft?.pin.reply != selected?.activityIdentity, height: size.height)
+                }
+            } else {
+                placeholder("Activate Inbox to review Activity.")
+            }
+        }
+    }
+
+    private func backToActivity() {
+        reading = false
+        listFocused = true
+    }
+
+    @ViewBuilder private var sendAdvisory: some View {
+        if let reference = store.lastSent, let advisory = reference.advisory {
+            ViewThatFits(in: .vertical) {
+                advisoryBanner(reference, warning: advisory).fixedSize(horizontal: false, vertical: true)
+                ScrollView { advisoryBanner(reference, warning: advisory) }
+            }.frame(maxHeight: 104).padding(.horizontal, CitoTokens.Spacing.small)
+        }
+    }
+
+    private func advisoryBanner(_ reference: ComposerReference, warning: String) -> some View {
+        CitoBanner(tone: .warning, message: "Sent · \(reference.scopedID)\nMaintenance warning: \(warning)",
+                   secondary: .init(title: "Dismiss", perform: { store.dismissSendAdvisory(reference) }))
     }
 
     @ViewBuilder private func replyComposer(away: Bool, height: CGFloat) -> some View {
@@ -83,10 +115,13 @@ struct InboxView: View {
     }
 
     private var toolbar: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: CitoTokens.Spacing.tiny) {
             ViewThatFits(in: .horizontal) {
-                HStack { filters; unreadCount }.fixedSize(horizontal: true, vertical: false)
-                VStack(alignment: .leading, spacing: 5) { filters; unreadCount }
+                HStack { activityFilter; hubAndBulk; Spacer(minLength: 0); unreadCount }.fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
+                    activityFilter
+                    HStack { hubAndBulk; Spacer(minLength: 0); unreadCount }
+                }
             }.frame(maxWidth: .infinity, alignment: .leading)
             TextField("Search Activity", text: Binding(get: { active ? store.query.text.wrappedValue : "" }, set: { text in
                 change { $0.text = .init(wrappedValue: text) }
@@ -95,74 +130,71 @@ struct InboxView: View {
         }
     }
 
-    private var filters: some View {
-        HStack(spacing: 4) {
-            Picker("Activity filter", selection: Binding(get: { store.query.filter }, set: { filter in change { $0.filter = filter } })) {
-                ForEach(ActivityFilter.allCases, id: \.self) { Text($0.title).tag($0) }
-            }.pickerStyle(.segmented).labelsHidden()
+    private var activityFilter: some View {
+        Picker("Activity filter", selection: Binding(get: { store.query.filter }, set: { filter in change { $0.filter = filter } })) {
+            ForEach(ActivityFilter.allCases, id: \.self) { Text($0.title).tag($0) }
+        }.pickerStyle(.segmented).labelsHidden().controlSize(.small).disabled(!active)
+    }
+
+    private var hubAndBulk: some View {
+        HStack(spacing: CitoTokens.Spacing.tiny) {
             QuickSearchHubMenu(hubs: app.hubs.filter(\.enabled), selected: store.query.hub) { hub in change { $0.hub = hub } }
             let mark = active ? store.bulkReview(.markRead) : nil
             let clear = active ? store.bulkReview(.clearHistory) : nil
-            Menu {
+            CitoOverflowMenu(label: "Activity bulk actions") {
                 Button("Mark All Read…") { if let mark { store.confirmBulk(mark) } }.disabled(mark == nil)
+                Divider()
                 Button("Clear History…", role: .destructive) { if let clear { store.confirmBulk(clear) } }.disabled(clear == nil)
-            } label: {
-                Image(systemName: "ellipsis.circle").accessibilityHidden(true)
             }
-            .menuStyle(.borderlessButton)
-            .accessibilityLabel("Activity bulk actions")
             .disabled(mark == nil && clear == nil)
             .help(mark == nil && clear == nil ? "No protected bulk action is available for this view." : "Activity bulk actions")
         }.controlSize(.small).disabled(!active)
     }
 
     private var unreadCount: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            if let unread = store.unreadCount { Text("\(unread) unread across all Hubs") }
-            else { Text("Global unread count unavailable") }
-            if !store.query.hub.isEmpty || !store.query.text.wrappedValue.trimmedWhitespace.isEmpty,
-               let matching = store.scopedUnreadCount {
-                Text("\(matching) unread in this view")
-            }
-        }.monospacedDigit().font(.caption).foregroundStyle(NativeSurfaceTokens.secondary)
+        let global = store.unreadCount.map { "\($0) unread across all Hubs" } ?? "Global unread count unavailable"
+        let scoped = hasFilters ? store.scopedUnreadCount.map { "\($0) unread in this view" } : nil
+        return Text(verbatim: scoped ?? global).font(CitoTokens.tabular()).foregroundStyle(NativeSurfaceTokens.secondary)
+            .lineLimit(1).help(scoped.map { "\($0) · \(global)" } ?? global).accessibilityHint(scoped == nil ? "" : global)
     }
 
-    private var activityList: some View {
+    private var hasFilters: Bool {
+        !store.query.hub.isEmpty || !store.query.text.wrappedValue.trimmedWhitespace.isEmpty || store.query.filter == .unread
+    }
+
+    private var emptyActivity: some View {
+        ScrollView {
+            if store.queryPending {
+                ProgressView("Loading Activity…").frame(maxWidth: .infinity).padding(CitoTokens.Spacing.medium)
+            } else if store.activity == nil || store.error != nil {
+                CitoEmptyState(icon: "tray", title: "Activity unavailable", description: "Refresh to check for messages.",
+                               action: store.error == nil ? .init(title: "Refresh", perform: store.refresh) : nil)
+            } else if hasFilters {
+                CitoEmptyState(icon: "magnifyingglass", title: "No matching messages", description: "Change the search or reset the filters.",
+                               action: .init(title: "Reset Filters", perform: {
+                                   change { $0.hub = ""; $0.text = .init(wrappedValue: ""); $0.filter = .me }
+                               }))
+            } else {
+                CitoEmptyState(icon: "tray", title: "Inbox is empty", description: "Messages will appear here as they arrive.")
+            }
+        }
+    }
+
+    private func activityList(compact: Bool) -> some View {
         VStack(spacing: 0) {
             if store.activityRows.isEmpty {
-                placeholder(store.queryPending ? "Loading Activity…" : "No messages match this view.")
+                emptyActivity
             } else {
                 List(selection: selection) {
-                    ForEach(store.activityRows, id: \.inboxRowID) { item in
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack {
-                                if item.unread {
-                                    Image(systemName: "circle.fill").font(.system(size: 7))
-                                        .accessibilityLabel("Unread")
-                                }
-                                Text(verbatim: singleLineDisplayText(item.readerSender)).fontWeight(item.unread ? .semibold : .medium).lineLimit(1)
-                                Spacer(minLength: 0)
-                            }
-                            if let reason = item.activityHeldReason {
-                                Text(verbatim: "Held: \(reason)").font(.caption.weight(.semibold)).lineLimit(1)
-                                    .help(reason).accessibilityLabel("Held").accessibilityValue(reason)
-                            }
-                            let subtitle = singleLineDisplayText(item.readerDestination) + " · " + singleLineDisplayText(activityDateLabel(item.created_at))
-                            Text(verbatim: subtitle).font(.caption).foregroundStyle(NativeSurfaceTokens.secondary).lineLimit(1).help(subtitle)
-                            InboxActivityExcerpt(source: .init(wrappedValue: item.message))
-                            if store.query.hub.isEmpty && app.hubs.lazy.filter(\.enabled).count > 1 {
-                                Text(verbatim: singleLineDisplayText(item.hub)).font(.caption).foregroundStyle(NativeSurfaceTokens.secondary).lineLimit(1)
-                            }
-                        }.padding(.vertical, 3).tag(item.inboxRowID)
-                    }
-                }.listStyle(.plain)
+                    ForEach(store.activityRows, id: \.inboxRowID) { item in activityRow(item).tag(item.inboxRowID) }
+                }.listStyle(.plain).focused($listFocused)
                     .onDeleteCommand(perform: selected.flatMap { row in
                         store.canRemove(row) ? { store.removeMessage(row) } : nil
                     })
             }
             if let page = store.activity {
                 Divider()
-                HStack(spacing: 4) {
+                HStack(spacing: CitoTokens.Spacing.tiny) {
                     let offset = page.activity_offset ?? 0
                     let count = store.activityRows.count
                     if let total = page.activity_total, let end = UInt64(exactly: total), count > 0,
@@ -173,18 +205,47 @@ struct InboxView: View {
                     }
                     Spacer(minLength: 2)
                     if store.queryPending { ProgressView().controlSize(.small).accessibilityLabel("Loading Activity") }
+                    if compact, selected != nil {
+                        Button("Open Message") { reading = true }
+                            .keyboardShortcut(listFocused ? .init(.return, modifiers: []) : nil)
+                    }
                     if offset > 0 || page.activity_next_offset != nil {
                         Button("First", action: store.refresh).disabled(offset == 0 || store.queryPending)
                         Button("Next") { store.moveActivityPage(forward: true) }
                             .disabled(store.queryPending || page.activity_snapshot?.isEmpty != false || (page.activity_next_offset ?? 0) <= offset)
                     }
-                }.font(.caption).controlSize(.small).padding(6)
+                }.font(CitoTokens.tabular()).controlSize(.small).padding(CitoTokens.Spacing.tiny)
             }
         }
     }
 
+    private func activityRow(_ item: ActivityItem) -> some View {
+        let sender = singleLineDisplayText(item.readerSender)
+        let meta = item.outbound == true ? nil : app.menu.harnesses.first { $0.id == item.from_harness }
+        let showHub = store.query.hub.isEmpty && (app.hubs.lazy.filter(\.enabled).count > 1 || app.hub(item.hub) == nil)
+        let subtitle = [item.readerDestination, showHub ? item.hub : "", activityDateLabel(item.created_at)]
+            .map(singleLineDisplayText).filter { !$0.isEmpty }.joined(separator: " · ")
+        return HStack(alignment: .top, spacing: CitoTokens.Spacing.small) {
+            CitoEntityIcon(iconPath: meta?.icon_path, title: sender, tint: meta?.tint, systemImage: meta?.sf_symbol, size: 20)
+            VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
+                HStack(spacing: CitoTokens.Spacing.tiny) {
+                    if item.unread {
+                        Image(systemName: "circle.fill").font(.system(size: 7)).accessibilityLabel("Unread")
+                    }
+                    Text(verbatim: sender).font(CitoTokens.body.weight(item.unread ? .semibold : .medium)).lineLimit(1).help(sender)
+                }
+                Text(verbatim: subtitle).font(CitoTokens.tabular()).foregroundStyle(NativeSurfaceTokens.secondary).lineLimit(1).help(subtitle)
+                InboxActivityExcerpt(source: .init(wrappedValue: item.message))
+                if let reason = item.activityHeldReason {
+                    let held = "Held: \(reason)"
+                    CitoStatusPill(tone: .warning, text: held).help(held)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }.padding(.vertical, CitoTokens.Spacing.tiny)
+    }
+
     private func reader(_ item: ActivityItem) -> some View {
-        InboxReader(store: store, app: app, item: item) {
+        InboxReader(store: store, app: app, copyFeedback: app.copyFeedback, item: item) {
             store.reply(to: item)
             if store.draft?.pin.reply != item.activityIdentity {
                 replyError = "Finish or cancel the pinned draft before replying."
