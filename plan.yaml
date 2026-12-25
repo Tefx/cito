@@ -103513,7 +103513,7 @@ phases:
   - id: v125.fix-full-gate
     name: Fix FULL Gate Blocking Findings (STATUS-ACTIVE-INPUT, INBOX-DUAL-UNREAD,
       INBOX-INHERITED-C3-C4, d16 Annotations) & Candidate DMG
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -103626,3 +103626,36 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-25T14:10:02.163336Z'
+    done_at: '2026-12-25T14:40:20.913149+00:00'
+    evidence: 'Integrated commit 27152ef8dd6964a8e4f9ec35563490472c8f2419 on main
+      (13 files +434/-68; worktree/branch removed; CodeGraph synced 12 files / 866
+      nodes; protected diff vs a9e00617 empty).
+
+      Closed all 4 code/annotation FULL gate findings:
+
+      - STATUS-ACTIVE-INPUT: quiet Human-only inbox -> .idle; remote-only eligible
+      listening agent -> .active; unread -> .active; approval -> .warning.
+
+      - INBOX-DUAL-UNREAD: global and scoped unread counts both visible & independently
+      labeled when scoped != nil (never inventing 0).
+
+      - INBOX-INHERITED-C3-C4: restored v0.34.1 Activity-row context menu (right-click
+      + Shift-F10 via NativeBridges.swift) and visibility-gated eager full-body loading
+      in split & compact readers (no fetch while browsing compact list, zero implicit
+      ACK, zero clipboard overwrite).
+
+      - FULL-GALLERY-ANNOTATION-CLOSURE: --audit-only validated & sampled 36/36 images
+      (112 measurements; all 7 d16 samples >= 5.808:1; 18/18 supplemental pass; only
+      4 known stock Aqua offscreen shortfalls + unsampled stock NSMenu remain).
+
+      Checks: macOS 13 -O -warnings-as-errors typecheck, cargo fmt, git diff --check
+      -> exit 0; 429/429 Swift functional cases passed (fastest 2.029s / ordinary
+      2.121s vs legacy 2.0s budget as suite grew to 429 cases).
+
+      Candidate DMG: /Users/tefx/Projects/cito/target/route-b-signoff/candidate/Cito-macos-arm64.dmg
+      (10,138,920 bytes, SHA-256 771d873d9271d6da608fc03c7758d82468846923677757a037696b03bb3d425c);
+      8/8 Mach-O stripped, strict ad-hoc codesign (.app + .dmg), hdiutil verify, 60/60
+      mounted entries, 0 forbidden markers, cito v0.34.1, stdio reopen_ack + EOF exit
+      0 (no quit).
+
+      No push, tag, release, or live host change.'
