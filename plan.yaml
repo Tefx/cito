@@ -104263,7 +104263,7 @@ phases:
       v0.34.1, stdio reopen_ack + EOF exit 0 without quit.'
   - id: v125.fix-inflight-activity-invalidation
     name: Fix In-Flight Activity Revocation Invalidation & Candidate DMG
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -104348,3 +104348,5 @@ phases:
     depends_on:
     - v125.fix-passive-page2-refresh
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-25T17:42:49.346832Z'
