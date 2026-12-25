@@ -103426,7 +103426,7 @@ phases:
       No push, tag, release, or live host change.'
   - id: v125.capture-n13-editor
     name: Add N13 Opened Credentials Editor Gallery Capture (d16.png)
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -103495,3 +103495,15 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-25T13:46:13.537535Z'
+    done_at: '2026-12-25T13:58:29.557527+00:00'
+    evidence: 'Integrated commit c523440011966762fcfee03f32a0f727ab9b8204 on main
+      (4 tools/ files +88/-11; worktree/branch removed; zero src/ or DMG changes).
+
+      Captured /Users/tefx/Projects/cito/target/route-b-signoff/screenshots-v125/d16.png
+      (1360x1360, opened credentials editor with token hidden and read-only Delivery
+      Mode displaying `Alerts Only (Shared Bot) (environment)` as plain text without
+      a picker; crisp, unclipped, overlap-free).
+
+      SHA-256 confirmed 41/41 prior scenario/control PNGs + contact sheet (42/42 total)
+      byte-identical. py_compile, --validate-fixture, --dry-run, --offscreen, and
+      git diff --check passed.'
