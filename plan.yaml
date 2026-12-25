@@ -105607,7 +105607,7 @@ phases:
       + EOF exit 0.'
   - id: v126.fix-approval-consequence-copy
     name: 'Wave 4 Repair: Preserve Concrete Approval Consequence Copy & Limits (R3-F01)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       [REQUIRES_SKILL: ui-craft]\n\nDeliver:\n- [R3-F01] src/macos/NativeHelpers.swift:ApprovalHeadline\
       \ (and callers `src/macos/ApprovalsView.swift` / `src/macos/MenuPopoverView.swift`\
@@ -105668,3 +105668,28 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-25T22:47:17.075843Z'
+    done_at: '2026-12-25T23:02:46.051726+00:00'
+    evidence: 'Implemented and integrated v126.fix-approval-consequence-copy as 4650f21be93c029fec2eb22f309b0f078527cfb5
+      (fast-forwarded onto main; worktree & branch removed; CodeGraph synced 2 files/278
+      nodes in 941ms; protected production diff vs a9e00617 empty). 2 files changed
+      (+76/-38): NativeHelpers.swift, StoreTests.swift.
+
+
+      ApprovalHeadline now preserves readable UUID-free Hub consequences verbatim
+      (including "Stop the Release Review listener on this Mac."), replaces raw UUIDs
+      in Hub consequences with the uniquely matched device label or neutral target
+      phrases ("an unrecognized device", "a session listener", "[ID in Technical Details]")
+      without dropping action/direction/limits (Auto Listen on vs off, prior stops
+      remain, pin/unpin/stop), and sets needsReview=true for unknown/ambiguous/UUID
+      targets while keeping exact frozen consequences & IDs inside Technical Details.
+
+      Verification: swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 typecheck
+      exit 0 (0 warnings); tests/macos/run_swift_tests.sh solo 437/437 passed in 1.511s
+      (1.96s process wall <2.000s gate, +1 rendered Settings test, 100.39s full script);
+      cargo fmt --all -- --check & git diff --check exit 0.
+
+      Candidate DMG /Users/tefx/Projects/cito/target/route-b-signoff/candidate/Cito-macos-arm64.dmg:
+      10,248,949 bytes, SHA-256 3f33a0c225fdbb980fafb7375d67b74c928bf196882283dee675f331d09d2463;
+      hdiutil verify & strict ad-hoc codesign passed, 60/60 mounted entries matched,
+      8/8 arm64 strip -x identical, 0 forbidden markers, CLI cito v0.34.1, stdio reopen_ack
+      + EOF exit 0.'
