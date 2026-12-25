@@ -1265,7 +1265,9 @@ private func passiveActivityRefreshesLaterPage(refreshInFlight: Bool) throws {
     try expect(copies == [row.message] && details == id && f.written.isEmpty)
     store.performActivityMenu(menu.target, action: .remove) { _ in }
     let review = try app.confirmation.unwrap("Expected a retained unread Remove confirmation on page 2")
-    try expect(review.isCurrent() && f.written.isEmpty)
+    try f.snapshot(hubs: hubs, fields: passive)
+    try expect(!store.queryPending && store.activity?.activity_offset == 80 && store.selectedActivity == id &&
+               app.confirmation?.id == review.id && review.isCurrent() && f.written.isEmpty)
 
     let previousRefresh: [String: Any]?
     if refreshInFlight {
@@ -1284,25 +1286,35 @@ private func passiveActivityRefreshesLaterPage(refreshInFlight: Bool) throws {
     // The already-disabled Hub was repointed. Neither enabled authorities nor
     // Directory revision changed; only Activity identifies the revoked page.
     var repointed = f.activityPage(open, rows: []).merging([
-        "activity_snapshot": "replacement-token", "activity_total": 0, "activity_unread_count": 0, "unread_count": 0
+        "activity_snapshot": "T2", "activity_total": 0, "activity_unread_count": 0, "unread_count": 0
     ]) { _, new in new }
     repointed["directory_revision"] = revision
     try f.snapshot(hubs: hubs, fields: repointed)
-    try expect(store.queryPending && store.unreadCount == 0 && store.activity == nil && store.selectedActivity == nil,
-               "An offset-zero State must retire a stale page 2 even during a refresh")
-    let refresh = try f.action(.queryDirectory)
+    try expect(store.queryPending && store.unreadCount == 0 && !store.hasActivitySnapshot &&
+               store.activity?.activity_offset == 80 && store.selectedActivity == id && store.activityRows == [row],
+               "State must revoke page 2 actions without unmounting the Reader")
+    var refresh = try f.action(.queryDirectory)
     try expect(refresh["activity_offset"] == nil && refresh["activity_snapshot"] == nil &&
                ["hub", "query", "mode", "filter"].allSatisfy { refresh[$0] as? String == open[$0] as? String })
     try expect(!review.isCurrent())
     if let previousRefresh {
         let previousID = try (previousRefresh["request_id"] as? String).unwrap("Missing First request ID")
         try expect(refresh["request_id"] as? String != previousID && !app.isPending(previousID))
+        let replacementID = try (refresh["request_id"] as? String).unwrap("Missing replacement ID")
+        try f.snapshot(hubs: hubs, fields: repointed)
+        try expect(store.queryPending && app.isPending(replacementID) && f.written.isEmpty)
         try f.activity(previousRefresh, rows: firstPage, fields: counts)
-        try expect(store.queryPending && store.activity == nil && store.selectedActivity == nil &&
-                   store.error == nil && store.unreadCount == 0 && !review.isCurrent(),
+        try expect(store.queryPending && app.isPending(replacementID) && store.activityRows == [row] &&
+                   store.selectedActivity == id && store.error == nil && store.unreadCount == 0 && !review.isCurrent(),
                    "A superseded response must not mount old rows or settle the replacement request")
+        repointed["activity_snapshot"] = "T3"
+        try f.snapshot(hubs: hubs, fields: repointed)
+        refresh = try f.action(.queryDirectory)
+        let newerID = try (refresh["request_id"] as? String).unwrap("Missing newer replacement ID")
+        try expect(!app.isPending(replacementID) && app.isPending(newerID) && !review.isCurrent())
+        app.resolveConfirmation(review.id, accepted: true)
+        try expect(app.confirmation == nil && app.alert?.title == "Review expired" && f.written.isEmpty)
     }
-    app.resolveConfirmation(review.id, accepted: true)
 
     func expectStaleMenu() throws {
         details = nil
@@ -1312,16 +1324,22 @@ private func passiveActivityRefreshesLaterPage(refreshInFlight: Bool) throws {
         }
         try expect(copies == [row.message] && details == nil && store.selectedActivity == selection &&
                    store.activityMenu(for: row) == nil && !store.canCopyMessage(row) && !store.canRemove(row) &&
-                   !store.canMarkRead(row) && app.confirmation == nil && f.written.isEmpty)
+                   !store.canMarkRead(row) && !review.isCurrent() && f.written.isEmpty)
     }
     try expectStaleMenu()
     try f.receive(.error, ["request_id": refresh["request_id"]!, "source_op": "query_directory", "error": "Query failed."])
-    try expect(!store.queryPending && store.error != nil && store.activity == nil && store.selectedActivity == nil)
+    try expect(!store.queryPending && store.error != nil && store.activity == nil && store.selectedActivity == nil &&
+               store.scopedUnreadCount == nil && !review.isCurrent())
+    if !refreshInFlight {
+        try expect(app.confirmation?.id == review.id)
+        app.resolveConfirmation(review.id, accepted: true)
+        try expect(app.confirmation == nil && app.alert?.title == "Review expired")
+    }
     try expectStaleMenu()
 
     store.refresh()
     try f.activity(f.action(.queryDirectory), rows: [], fields: repointed)
-    try expect(!store.queryPending && store.error == nil && store.activity?.activity_snapshot == "replacement-token" &&
+    try expect(!store.queryPending && store.error == nil && store.activity?.activity_snapshot == repointed["activity_snapshot"] as? String &&
                store.activity?.activity_offset == 0 && store.activityRows.isEmpty)
     try expectStaleMenu()
 }
@@ -1336,37 +1354,175 @@ private struct InboxOpenButtonStyle: PrimitiveButtonStyle {
 }
 
 @MainActor
+private final class MountedInbox {
+    let window: NSWindow
+    var actions: [() -> Void] = []
+
+    init(_ app: AppStore, width: CGFloat) {
+        let size = CGSize(width: width, height: 590)
+        window = NSWindow(contentRect: .init(origin: .zero, size: size), styleMask: .titled, backing: .buffered, defer: true)
+        let host = NSHostingController(rootView: InboxView(store: app.workspace, app: app)
+            .buttonStyle(InboxOpenButtonStyle { [weak self] in self?.actions.append($0) }))
+        host.sizingOptions = []
+        window.contentViewController = host
+        window.setContentSize(size)
+    }
+
+    func layout() {
+        // Lay out the hidden host, not every outstanding WindowServer transaction.
+        window.contentView?.layoutSubtreeIfNeeded()
+        _ = RunLoop.main.run(mode: .default, before: Date())
+        window.contentView?.layoutSubtreeIfNeeded()
+    }
+
+    var reader: SelectableAttributedText.TextView? {
+        func find(_ view: NSView) -> SelectableAttributedText.TextView? {
+            if let reader = view as? SelectableAttributedText.TextView { return reader }
+            return view.subviews.lazy.compactMap(find).first
+        }
+        return window.contentView.flatMap(find)
+    }
+}
+
+@MainActor
+private func passiveInboxReader(_ f: StoreFixture, inbox: MountedInbox, width: CGFloat,
+                                open: [String: Any], rows: [[String: Any]]) throws {
+    let app = f.app, store = app.workspace
+    let row = store.activityRows[0], id = WorkspaceStore.ActivityRowID(row)
+    let reader = try inbox.reader.unwrap("Expected mounted Reader")
+    let menu = try store.activityMenu(for: row).unwrap("Missing menu before passive delivery")
+    try expect(inbox.window.contentView?.bounds.size == CGSize(width: width, height: 590))
+    try expect(reader.string == "Expanded" && store.canReply(row) && store.canMarkRead(row) && store.canRemove(row))
+    try f.snapshot(fields: f.activityPage(open, rows: rows))
+    try expect(!store.queryPending && store.activity?.activity_offset == 0 && store.selectedActivity == id &&
+               store.activityMenu(for: row)?.target == menu.target && store.selectedMessageBody == "Expanded" &&
+               inbox.reader === reader && f.written.isEmpty)
+
+    var deselected = false
+    let selection = store.$selectedActivity.sink { if $0 == nil { deselected = true } }
+    defer { selection.cancel() }
+    func replace(_ token: String, rows: [[String: Any]]) throws {
+        let menu = try store.activityMenu(for: row).unwrap("Missing current menu")
+        var page = f.activityPage(open, rows: rows)
+        page["activity_snapshot"] = token
+        try f.snapshot(fields: page)
+        let query = try f.action(.queryDirectory)
+        inbox.layout()
+        try expect(store.queryPending && !store.hasActivitySnapshot && !store.canReply(row) && !store.canMarkRead(row) &&
+                   !store.canCopyMessage(row) && !store.canRemove(row) && store.activityMenu(for: row) == nil &&
+                   store.selectedActivity == id && store.selectedMessageBody == "Expanded" && inbox.reader === reader && !reader.canCopyRaw)
+        var details = false
+        for action in WorkspaceStore.ActivityMenuAction.allCases {
+            store.performActivityMenu(menu.target, action: action) { _ in details = true }
+        }
+        try expect(!details && store.draft == nil && app.confirmation == nil && f.written.isEmpty)
+        try f.directory(query, fields: page)
+        inbox.layout()
+        try expect(!store.queryPending && !deselected && store.selectedActivity == id && inbox.reader === reader)
+    }
+    var replacement = [storeRow("arrival", seq: 9)] + rows
+    try replace("T2", rows: replacement)
+    try expect(store.selectedMessageBody == "Expanded" && reader.string == "Expanded" && reader.canCopyRaw &&
+               store.canMarkRead(row) && store.activityRows.first?.signal_id == "arrival" && f.written.isEmpty)
+    guard width == 540 else { return }
+    replacement[1]["unread"] = false
+    replacement[1]["row_generation"] = nil
+    try replace("T3", rows: replacement)
+    let updated = store.activityRows[1]
+    try expect(!updated.unread && !store.canMarkRead(updated) && store.selectedMessageBody == nil && reader.truncated)
+
+    // A read or copy delivered while the page is revoked cannot be published.
+    let pending = try f.action(.readActivityMessage)
+    var copied = false
+    let copyText = store.copyText
+    defer { store.copyText = copyText }
+    store.copyText = { _ in copied = true; return true }
+    store.copyMessage(updated)
+    let copy = try f.action(.copyActivityMessage)
+    var page = f.activityPage(open, rows: replacement)
+    page["activity_snapshot"] = "T4"
+    try f.snapshot(fields: page)
+    let refresh = try f.action(.queryDirectory)
+    inbox.layout()
+    try f.receive(.activityMessageBody, ["request_id": pending["request_id"]!, "hub": "work", "signal_id": "M", "seq": 7, "message": "Stale"])
+    try f.receive(.activityMessage, ["request_id": copy["request_id"]!, "message": "Stale"])
+    try expect(!store.loadingOriginal && !store.copyingOriginal && !copied && store.selectedMessageBody == nil && store.readerFailure == nil)
+    try f.directory(refresh, fields: page)
+    inbox.layout()
+    let retry = try f.action(.readActivityMessage)
+    try expect(retry["activity_snapshot"] as? String == "T4" && retry["signal_id"] as? String == "M" && f.written.isEmpty)
+    try f.receive(.activityMessageBody, ["request_id": retry["request_id"]!, "hub": "work", "signal_id": "M", "seq": 7, "message": "Current"])
+    inbox.layout()
+    try expect(inbox.reader?.string == "Current" && !deselected && !copied && f.written.isEmpty)
+}
+
+@MainActor
+private func passiveActivityReplacementFailures() throws {
+    enum End: CaseIterable { case removed, offset, hub, submit, lostProjection }
+    for end in End.allCases {
+        let f = StoreFixture(), store = f.app.workspace
+        let hubs = [storeHub("personal")]
+        try f.snapshot(hubs: hubs)
+        store.open(mode: .activity)
+        let open = try f.action(.openDirectory)
+        let raw = storeRow("R").merging(["message_truncated": true, "can_reply": false]) { _, new in new }
+        try f.activity(open, rows: [raw])
+        let row = store.activityRows[0]
+        store.selectActivity(.init(row))
+        store.loadVisibleMessageBody(store.eagerBodyTarget(for: row))
+        let read = try f.action(.readActivityMessage)
+        try f.receive(.activityMessageBody, ["request_id": read["request_id"]!, "hub": "work", "signal_id": "R", "seq": 7, "message": "Expanded"])
+        var page = f.activityPage(open, rows: [])
+        page["activity_snapshot"] = "T2"
+        if end == .submit {
+            f.app.quit()
+            _ = try f.action(.quit)
+            store.applyPassiveActivity(try decode(ActivityPage.self, page))
+        } else {
+            try f.snapshot(hubs: hubs, fields: page)
+            let query = try f.action(.queryDirectory)
+            try expect(store.queryPending && store.selectedActivity == .init(row) && store.selectedMessageBody == "Expanded" &&
+                       !store.canMarkRead(row) && !store.canCopyMessage(row) && !store.canRemove(row) && store.activityMenu(for: row) == nil)
+            if end == .lostProjection {
+                try f.directory(query)
+                let retry = try f.action(.queryDirectory)
+                try expect(store.queryPending && store.selectedActivity == .init(row) && !store.hasActivitySnapshot)
+                try f.directory(retry)
+            } else {
+                if end == .offset { page["activity_offset"] = 80 }
+                if end == .hub { page["activity_hub"] = "personal" }
+                try f.directory(query, fields: page)
+            }
+        }
+        try expect(!store.queryPending && store.activityRows.isEmpty && store.selectedActivity == nil &&
+                   store.selectedMessageBody == nil && f.written.isEmpty, "Unsettled replacement: \(end)")
+        if end == .removed { try expect(store.activity?.activity_snapshot == "T2" && store.error == nil) }
+        else { try expect(store.activity == nil && store.scopedUnreadCount == nil) }
+    }
+}
+
+@MainActor
 private func inboxEagerBody() throws {
     let f = StoreFixture(), app = f.app, store = app.workspace
     try f.snapshot()
     store.open(mode: .activity)
-    let raw = storeRow().merging(["message_truncated": true]) { _, new in new }
+    let raw = storeRow("M").merging(["message_truncated": true, "row_generation": "gen-1"]) { _, new in new }
     let second = storeRow("second", seq: 8).merging(["message_truncated": true]) { _, new in new }
-    try f.activity(f.action(.openDirectory), rows: [raw, second])
+    let compactOpen = try f.action(.openDirectory)
+    try f.activity(compactOpen, rows: [raw, second])
     let row = store.activityRows[0]
     var clipboard = "Unrelated clipboard text"
     store.copyText = { clipboard = $0; return true }
-    var actions: [() -> Void] = []
-    let host = NSHostingController(rootView: InboxView(store: store, app: app)
-        .buttonStyle(InboxOpenButtonStyle { actions.append($0) }))
-    host.sizingOptions = []
-    let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 320, height: 590), styleMask: .titled, backing: .buffered, defer: true)
-    window.contentViewController = host
-    window.setContentSize(.init(width: 320, height: 590))
-    defer { window.contentViewController = nil }
-    func layoutReader() {
-        // Lay out the hidden host, not every outstanding WindowServer transaction.
-        host.view.layoutSubtreeIfNeeded()
-        _ = RunLoop.main.run(mode: .default, before: Date())
-        host.view.layoutSubtreeIfNeeded()
-    }
+    let inbox = MountedInbox(app, width: 320)
+    defer { inbox.window.contentViewController = nil }
+    let layoutReader = inbox.layout
     layoutReader()
-    try expect(store.selectedActivity == nil && actions.isEmpty && f.written.isEmpty, "Compact browsing must start on the list")
+    try expect(store.selectedActivity == nil && inbox.actions.isEmpty && f.written.isEmpty, "Compact browsing must start on the list")
     store.selectActivity(.init(row))
     layoutReader()
     try expect(f.written.isEmpty && !store.loadingOriginal, "Compact browsing must not fetch the selected preview")
-    try expect(actions.count == 1, "Compact list should show Open Message (got \(actions.count) default actions)")
-    actions.removeFirst()()
+    try expect(inbox.actions.count == 1, "Compact list should show Open Message (got \(inbox.actions.count) default actions)")
+    inbox.actions.removeFirst()()
     layoutReader()
     let initial = try f.action(.readActivityMessage)
     try expect(initial["signal_id"] as? String == row.signal_id && store.loadingOriginal && f.written.isEmpty)
@@ -1379,13 +1535,15 @@ private func inboxEagerBody() throws {
     store.loadMessageBody(row)
     let retry = try f.action(.readActivityMessage)
     try f.receive(.activityMessageBody, ["request_id": retry["request_id"]!, "hub": "work", "signal_id": row.signal_id,
-                                         "seq": row.seq!, "message": "Expanded body"])
+                                         "seq": row.seq!, "message": "Expanded"])
+    inbox.window.setContentSize(.init(width: 540, height: 590))
     layoutReader()
-    try expect(store.selectedMessageBody == "Expanded body" && store.readerFailure == nil && f.written.isEmpty)
+    try expect(store.selectedMessageBody == "Expanded" && store.readerFailure == nil && f.written.isEmpty)
+    try passiveInboxReader(f, inbox: inbox, width: 540, open: compactOpen, rows: [raw, second])
 
     store.close()
     _ = try f.action(.closeDirectory)
-    window.setContentSize(.init(width: 790, height: 590))
+    inbox.window.setContentSize(.init(width: 790, height: 590))
     store.open(mode: .activity)
     layoutReader()
     try expect(store.selectedActivity == nil)
@@ -1394,25 +1552,30 @@ private func inboxEagerBody() throws {
     layoutReader()
     let fresh = try f.action(.readActivityMessage)
     try expect(store.selectedActivity == .init(row) && fresh["signal_id"] as? String == row.signal_id && store.loadingOriginal && f.written.isEmpty)
-    func revision(_ token: String, rows: [[String: Any]]) throws {
+    func revision(_ token: String, rows: [[String: Any]], snapshot: String) throws {
         var page = f.activityPage(open, rows: rows)
+        page["activity_snapshot"] = snapshot
         page["directory_revision"] = ["order": ["work"], "by_hub": ["work": token]]
         try f.snapshot(fields: page)
     }
-    try revision("other-peer", rows: [raw, second])
+    try revision("other-peer", rows: [raw, second], snapshot: "page-token")
     try expect(store.selectedActivity == .init(row) && store.loadingOriginal && f.written.isEmpty)
-    store.selectActivity(.init(store.activityRows[1]))
+    try f.receive(.activityMessageBody, ["request_id": fresh["request_id"]!, "hub": "work", "signal_id": "M", "seq": 7, "message": "Expanded"])
+    layoutReader()
+    try passiveInboxReader(f, inbox: inbox, width: 790, open: open, rows: [raw, second])
+    store.selectActivity(.init(store.activityRows[2]))
     layoutReader()
     let split = try f.action(.readActivityMessage)
     try expect(split["signal_id"] as? String == "second" && store.loadingOriginal && f.written.isEmpty)
     try f.receive(.activityMessageBody, ["request_id": split["request_id"]!, "hub": "work", "signal_id": "second",
                                          "seq": 8, "message": "Split body"])
     layoutReader()
-    try revision("other-device", rows: [raw, second])
+    let arrival = storeRow("arrival", seq: 9)
+    try revision("other-device", rows: [arrival, raw, second], snapshot: "T2")
     try expect(store.selectedMessageBody == "Split body" && !store.loadingOriginal)
     try expect(f.written.isEmpty && clipboard == "Unrelated clipboard text" && store.activityRows.allSatisfy(\.unread),
                "Visibility and manual body retry must not ACK or copy")
-    try revision("sender-changed", rows: [raw, second.merging(["can_reply": false]) { _, new in new }])
+    try revision("sender-changed", rows: [arrival, raw, second.merging(["can_reply": false]) { _, new in new }], snapshot: "T2")
     _ = try f.action(.queryDirectory)
     try expect(store.selectedActivity == nil && store.selectedMessageBody == nil && store.queryPending)
 }
@@ -3066,7 +3229,8 @@ func storeTests() -> [(String, @MainActor () throws -> Void)] {
      ("Activity row menu revalidates its clicked row, authority and pending Remove", inboxActivityMenu),
      ("Activity row menu keeps retained history actions and rejects stale Hub authority", disabledHubActivityMenu),
      ("Passive Activity snapshots invalidate revoked retained menus on page 2", passiveActivityRefreshesLaterPage),
-     ("Inbox eagerly reads once in split and compact readers, not while browsing, and allows retry", inboxEagerBody),
+     ("Revoked retained Activity rows clear on removal, mismatch or failed replacement", passiveActivityReplacementFailures),
+     ("Inbox compact and split Readers load once, survive passive delivery, and retry dropped bodies", inboxEagerBody),
      ("Store Clear History hides and acknowledges the reviewed counts", clearHistoryDisclosure),
      ("Store Activity settlement in its originating scope", { try activitySettlement(in: .origin) }),
      ("Store Activity settlement after navigating to Personal Directory", { try activitySettlement(in: .personalDirectory) }),

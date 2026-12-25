@@ -130,11 +130,14 @@ final class WorkspaceStore: ObservableObject {
     enum DirectorySelection: Equatable {
         case peer(OpaqueString), candidate(hub: String, harness: String, session: OpaqueString)
     }
+    private enum ActivityValidity: Equatable {
+        case current
+        case revoked(incomingSnapshot: OpaqueString?)
+    }
     private struct Transfer {
         let request: String
         let scope: DirectoryQueryAttempt.Scope
-        let row: ActivityRowID
-        let generation: OpaqueString?
+        let target: ActivityBodyTarget
     }
     private struct ReplyReview {
         let scope: DirectoryQueryAttempt.Scope
@@ -159,6 +162,7 @@ final class WorkspaceStore: ObservableObject {
     @Published private(set) var directorySelection: DirectorySelection?
     @Published private(set) var selectedActivity: ActivityRowID?
     @Published private(set) var activity: ActivityPage?
+    @Published private var activityValidity = ActivityValidity.current
     @Published private(set) var unreadCount: Int?
     @Published private(set) var scopedUnreadCount: Int?
     @Published private(set) var approvalReview: ApprovalReview?
@@ -214,7 +218,7 @@ final class WorkspaceStore: ObservableObject {
         let global = unreadCount.map { "\($0) unread" } ?? "Global unread count unavailable"
         return scopedUnreadCount.map { "\(global) · \($0) in this view" } ?? global
     }
-    var hasActivitySnapshot: Bool { activity?.activity_snapshot?.isEmpty == false }
+    var hasActivitySnapshot: Bool { activityValidity == .current && activity?.activity_snapshot?.isEmpty == false }
     var activityPageSize: Int { 80 }
     var deviceIDs: [OpaqueString] {
         var seen = Set<OpaqueString>()
@@ -279,7 +283,7 @@ final class WorkspaceStore: ObservableObject {
 
     func refresh() { sendQuery(.queryDirectory) }
     func moveActivityPage(forward: Bool) {
-        guard query.mode == .activity, let activity, !queryPending else { return }
+        guard query.mode == .activity, let activity, !queryPending, activityValidity == .current else { return }
         let offset = activity.activity_offset ?? 0
         if forward {
             guard let next = activity.activity_next_offset, next > offset else { return }
@@ -334,11 +338,16 @@ final class WorkspaceStore: ObservableObject {
         retireQuery()
         directory = nil
         directoryCoverage = nil
-        activity = nil
         directorySelection = nil
+        clearActivityPage()
+        error = nil
+    }
+
+    private func clearActivityPage() {
+        activity = nil
+        activityValidity = .current
         selectActivity(nil)
         scopedUnreadCount = nil
-        error = nil
     }
 
     func applySnapshot(_ snapshot: StateFrame.Snapshot, activity page: ActivityPage) {
@@ -406,6 +415,7 @@ final class WorkspaceStore: ObservableObject {
         if query.mode == .activity {
             guard activityMatches(page.activity), (page.activity.activity_offset ?? 0) == (request.offset ?? 0) else {
                 publicationHubs.removeAll()
+                if activityValidity != .current { clearActivityPage() }
                 queryPending = false
                 error = "Activity changed. Refresh to review the latest page."
                 return
@@ -445,14 +455,19 @@ final class WorkspaceStore: ObservableObject {
 
     func applyPassiveActivity(_ page: ActivityPage) {
         applyUnreadCount(page)
-        guard let activity, activityMatches(page), page.activity_snapshot != activity.activity_snapshot else { return }
-        // State's token covers the whole result set, even though it carries only
-        // page 1. Neither the displayed page nor an earlier query can survive its
-        // revocation, even if submitting or loading the replacement fails.
-        self.activity = nil
-        selectActivity(nil)
+        guard let activity, activityMatches(page) else { return }
+        // State carries only page one, but its token covers every page. Keep the
+        // Reader mounted without authorizing actions until a correlated reply.
+        let incoming = page.activity_snapshot.map(OpaqueString.init(wrappedValue:))
+        let baseline = switch activityValidity {
+        case .current: activity.activity_snapshot.map(OpaqueString.init(wrappedValue:))
+        case .revoked(let snapshot): snapshot
+        }
+        guard incoming != baseline else { return }
+        activityValidity = .revoked(incomingSnapshot: incoming)
         retireQuery()
         refresh()
+        if request == nil { clearActivityPage() }
     }
 
     func reviewApproval(_ approval: ManagementApproval) {
@@ -471,11 +486,16 @@ final class WorkspaceStore: ObservableObject {
     private func applyActivity(_ page: ActivityPage) {
         let previous = selectedActivity.flatMap { id in activityRows.first { ActivityRowID($0) == id } }
         activity = page
+        activityValidity = .current
         guard let id = selectedActivity else { return }
         guard let next = activityRows.first(where: { ActivityRowID($0) == id }) else { selectActivity(nil); return }
-        if previous?.row_generation.map(OpaqueString.init(wrappedValue:)) != next.row_generation.map(OpaqueString.init(wrappedValue:)) {
-            selectActivity(nil)
-            selectActivity(id)
+        guard let previous else {
+            if next.row_generation != nil { resetSelectedActivityBody() }
+            return
+        }
+        if ActivityBodyTarget(previous) != ActivityBodyTarget(next) || previous.message_truncated != next.message_truncated ||
+            !previous.message.utf8.elementsEqual(next.message.utf8) || !previous.created_at.utf8.elementsEqual(next.created_at.utf8) {
+            resetSelectedActivityBody()
         }
     }
 
@@ -508,6 +528,9 @@ final class WorkspaceStore: ObservableObject {
                     } else { error = receipt?.error ?? "Could not load the requested page. Refresh to try again." }
                 }
             }
+            // A decoded matching page restores validity in applyActivity. Only
+            // an outstanding retry may keep a revoked page on screen otherwise.
+            if request == nil, activityValidity != .current { clearActivityPage() }
             queryPending = request != nil
         }
         if let enrollment, result.requestID == enrollment.id {
@@ -534,6 +557,8 @@ final class WorkspaceStore: ObservableObject {
             bodyTransfer = nil
             if isCurrent(transfer), selectedMessageBody == nil {
                 readerFailure = .init(action: .loadOriginal, message: receipt?.error ?? "Could not confirm that the original was loaded.")
+            } else if activityValidity != .current, attemptedEagerBody == transfer.target {
+                attemptedEagerBody = nil
             }
         }
         if let transfer = copyTransfer?.transfer, transfer.request == result.requestID {
@@ -560,7 +585,9 @@ final class WorkspaceStore: ObservableObject {
             guard let origin, queryScope == origin else { return }
         case .committed, .unknown: break
         }
+        retireQuery()
         activity = nil
+        activityValidity = .current
         scopedUnreadCount = nil
         refresh()
         // Starting a query clears the page error. Publish the refusal afterwards.
@@ -734,9 +761,13 @@ final class WorkspaceStore: ObservableObject {
 
     func selectActivity(_ id: ActivityRowID?) {
         guard id != selectedActivity else { return }
+        resetSelectedActivityBody()
+        selectedActivity = id
+    }
+
+    private func resetSelectedActivityBody() {
         if let bodyTransfer { app?.retire(bodyTransfer.request) }
         if let copyTransfer { app?.retire(copyTransfer.transfer.request) }
-        selectedActivity = id
         selectedMessageBody = nil
         readerFailure = nil
         attemptedEagerBody = nil
@@ -745,7 +776,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     private func activityRow(matching target: ActivityBodyTarget) -> ActivityItem? {
-        guard isOpen, query.mode == .activity, !queryPending else { return nil }
+        guard isOpen, query.mode == .activity, !queryPending, activityValidity == .current else { return nil }
         return activityRows.first { ActivityBodyTarget($0) == target }
     }
 
@@ -906,13 +937,12 @@ final class WorkspaceStore: ObservableObject {
     private func transfer(_ op: OutboundOp, row: ActivityItem) -> Transfer? {
         guard let scope = queryScope, let snapshot = activity?.activity_snapshot,
               let id = app?.submit(row.historyAction(op, snapshot: snapshot)) else { return nil }
-        return .init(request: id, scope: scope, row: .init(row), generation: row.row_generation.map(OpaqueString.init(wrappedValue:)))
+        return .init(request: id, scope: scope, target: .init(row))
     }
 
     private func isCurrent(_ transfer: Transfer) -> Bool {
-        transfer.scope == queryScope && transfer.row == selectedActivity && activityRows.contains {
-            ActivityRowID($0) == transfer.row && $0.row_generation.map(OpaqueString.init(wrappedValue:)) == transfer.generation
-        }
+        activityValidity == .current && transfer.scope == queryScope && transfer.target.row == selectedActivity &&
+            activityRows.contains { ActivityBodyTarget($0) == transfer.target }
     }
 
     func receiveActivityCopy(_ raw: String, request: String?) {
@@ -922,17 +952,18 @@ final class WorkspaceStore: ObservableObject {
             readerFailure = .init(action: .copy, message: "The clipboard changed while the original was loading. Copy again when ready.")
             return
         }
-        copyFeedback?.perform(Self.messageCopyKey(copyTransfer.transfer.row), copy: { copyText(raw) })
+        copyFeedback?.perform(Self.messageCopyKey(copyTransfer.transfer.target.row), copy: { copyText(raw) })
     }
 
     func receiveActivityBody(_ body: ActivityMessageBody, receipt: ReceiptEnvelope) {
         guard let bodyTransfer, bodyTransfer.request == receipt.request_id, isCurrent(bodyTransfer),
-              body.identity(in: receipt) == bodyTransfer.row.signal else { return }
+              body.identity(in: receipt) == bodyTransfer.target.row.signal else { return }
         selectedMessageBody = body.message
     }
 
     func bulkReview(_ action: OutboundRequest.ActivityBulkAction) -> BulkReview? {
-        guard pendingActivityMutations.isEmpty, !queryPending, let scope = queryScope, let activity, let proof = activity.activity_bulk else { return nil }
+        guard activityValidity == .current, pendingActivityMutations.isEmpty, !queryPending,
+              let scope = queryScope, let activity, let proof = activity.activity_bulk else { return nil }
         let acknowledged = proof.mark_read_count ?? 0
         let skipped = proof.skipped_unread_count ?? 0
         let effect: BulkReview.Effect
@@ -993,7 +1024,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func canReply(_ row: ActivityItem) -> Bool {
-        authorityByHub[row.hub] != nil && row.replyTarget != nil && !queryPending && !isRemoving(row) &&
+        activityValidity == .current && authorityByHub[row.hub] != nil && row.replyTarget != nil && !queryPending && !isRemoving(row) &&
             app?.draftEditFenceActive == false
     }
 

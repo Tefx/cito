@@ -96,6 +96,7 @@ struct InboxReader: View {
                 }
                 CitoOverflowMenu(label: "Message actions") {
                     Button(details ? "Back to Message" : "Details…") { details.toggle() }
+                        .disabled(!details && !canAct)
                     if preview {
                         Button("Load Original") { store.loadMessageBody(item) }.disabled(!canAct || !hasSnapshot || store.loadingOriginal)
                     }

@@ -44,6 +44,7 @@ struct InboxView: View {
         .background(NativeSurfaceTokens.background(reduceTransparency: reduceTransparency))
         .onChange(of: store.query) { _ in reading = false; detailsRow = nil }
         .onChange(of: active) { if !$0 { reading = false; detailsRow = nil } }
+        .onChange(of: store.selectedActivity) { if $0 == nil { reading = false; detailsRow = nil } }
     }
 
     private func activityContent(split: Bool, drilledIn: Bool, size: CGSize) -> some View {
@@ -198,7 +199,7 @@ struct InboxView: View {
                             }
                         }
                     } primaryAction: { items in
-                        guard compact, items.count == 1, let id = items.first else { return }
+                        guard compact, !store.queryPending, items.count == 1, let id = items.first else { return }
                         selection.wrappedValue = id
                         reading = true
                     }
@@ -220,7 +221,7 @@ struct InboxView: View {
                     Spacer(minLength: 2)
                     if store.queryPending { ProgressView().controlSize(.small).accessibilityLabel("Loading Activity") }
                     if compact, selected != nil {
-                        Button("Open Message") { reading = true }
+                        Button("Open Message") { reading = true }.disabled(store.queryPending)
                             .keyboardShortcut(listFocused ? .init(.return, modifiers: []) : nil)
                     }
                     if offset > 0 || page.activity_next_offset != nil {
