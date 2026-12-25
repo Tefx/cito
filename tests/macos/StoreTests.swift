@@ -1131,10 +1131,12 @@ private func disabledHubActivityMenu() throws {
     var retained = liveRows.map { $0.merging(["can_reply": false]) { _, new in new } }
     try f.snapshot(hubs: [disabled, storeHub("personal")])
     store.open(mode: .activity)
-    try f.activity(f.action(.openDirectory), rows: retained)
+    try f.activity(f.action(.openDirectory), rows: retained, fields: ["activity_total": 2, "activity_unread_count": 2,
+                   "activity_bulk": ["version": 1, "skipped_unread_count": 2]])
     let first = store.activityRows[0], firstID = WorkspaceStore.ActivityRowID(first)
     let menu = try store.activityMenu(for: first).unwrap("Disabled Hub history must have a row menu")
-    try expect(menu.target.authority == nil && menu.commands.filter(\.enabled).map(\.action) == [.markRead, .copy, .details])
+    try expect(menu.target.authority == nil && menu.commands.filter(\.enabled).map(\.action) == [.markRead, .copy, .details, .remove])
+    try expect(store.bulkReview(.clearHistory) == nil, "Retained rows cannot be included in protected bulk Clear")
 
     var copies: [String] = []
     var details: WorkspaceStore.ActivityRowID?
@@ -1156,10 +1158,17 @@ private func disabledHubActivityMenu() throws {
     try expect(!store.activityRows[0].isUnreadHuman && !store.markReadPending(first))
 
     let beforeEnable = try store.activityMenu(for: store.activityRows[1]).unwrap("Missing retained row menu")
+    store.performActivityMenu(beforeEnable.target, action: .remove) { _ in }
+    let beforeEnableReview = try app.confirmation.unwrap("Disabled Hub row menu should request Remove confirmation")
+    try expect(beforeEnableReview.isCurrent() && beforeEnableReview.defaultAction == .cancel &&
+               beforeEnableReview.destructive && f.written.isEmpty)
     try f.snapshot(hubs: [storeHub(), storeHub("personal")])
     try f.activity(f.action(.queryDirectory), rows: liveRows)
+    store.selectActivity(.init(store.activityRows[1]))
+    try expect(store.canRemove(store.activityRows[1]) && !beforeEnableReview.isCurrent())
+    app.resolveConfirmation(beforeEnableReview.id, accepted: true)
     let enabled = try store.activityMenu(for: store.activityRows[1]).unwrap("Missing enabled row menu")
-    try expect(enabled.target.authority != nil && enabled.commands.allSatisfy(\.enabled))
+    try expect(enabled.target.authority != nil && enabled.commands.allSatisfy(\.enabled) && f.written.isEmpty)
 
     func expectStale(_ target: WorkspaceStore.ActivityMenu.Target) throws {
         store.selectActivity(firstID)
@@ -1171,24 +1180,47 @@ private func disabledHubActivityMenu() throws {
                    store.draft == nil && app.confirmation == nil && f.written.isEmpty)
     }
     try expectStale(beforeEnable.target)
+    var replacement = storeAuthority(); replacement["instance"] = "new-slot"
+    try f.snapshot(hubs: [storeHub("work", ["action_authority": replacement]), storeHub("personal")])
+    let rotated = try store.activityMenu(for: store.activityRows[1]).unwrap("Slot rotation alone should not clear the page")
+    try expect(rotated.target.authority != enabled.target.authority && rotated.commands.allSatisfy(\.enabled))
+    try expectStale(enabled.target)
 
     try f.snapshot(hubs: [disabled, storeHub("personal")])
     // Even a retained projection that still advertises Reply cannot grant live Hub authority.
     try f.activity(f.action(.queryDirectory), rows: liveRows)
     let second = store.activityRows[1]
     let disabledAgain = try store.activityMenu(for: second).unwrap("Missing row menu after disabling Hub")
-    try expect(disabledAgain.target.authority == nil && disabledAgain.commands.filter(\.enabled).map(\.action) == [.markRead, .copy, .details])
-    try expectStale(enabled.target)
+    try expect(disabledAgain.target.authority == nil && disabledAgain.commands.contains { $0.action == .reply && !$0.enabled } &&
+               disabledAgain.commands.filter(\.enabled).map(\.action) == [.markRead, .copy, .details, .remove])
+    try expectStale(rotated.target)
     store.selectActivity(.init(second))
-    try expect(store.canMarkRead(second) && !store.canReply(second) && !store.canRemove(second))
+    try expect(store.canMarkRead(second) && store.canCopyMessage(second) && !store.canReply(second) && store.canRemove(second))
     store.reply(to: second)
-    store.removeMessage(second)
     try expect(store.draft == nil && app.confirmation == nil && f.written.isEmpty)
+    store.removeMessage(second)
+    let review = try app.confirmation.unwrap("Disabled Hub Reader should request Remove confirmation")
+    try expect(review.isCurrent() && review.acceptTitle == "Remove and Mark Read" && f.written.isEmpty)
+    app.resolveConfirmation(review.id, accepted: false)
+    try expect(app.confirmation == nil && f.written.isEmpty)
     store.markRead(second)
     let readerAck = try f.action(.ackSignals)
     try expect(readerAck["hub"] as? String == "work" && readerAck["signal_id"] as? String == "second" &&
                readerAck["seq"] as? Int == 8 && readerAck["expected_row_generation"] as? String == "generation-8" &&
                store.markReadPending(second))
+    try f.receive(.state, ["request_id": readerAck["request_id"]!, "source_op": "ack_signals", "ok": true, "committed": true])
+    // Another retained unread row can still be removed after the read settles.
+    let third = storeRow("third", seq: 9)
+    liveRows[1]["unread"] = false
+    try f.activity(f.action(.queryDirectory), rows: liveRows + [third])
+    let fresh = try store.activityMenu(for: store.activityRows[2]).unwrap("Missing fresh retained row menu")
+    store.performActivityMenu(fresh.target, action: .remove) { _ in }
+    let confirm = try app.confirmation.unwrap("Retained unread Remove must be confirmed")
+    try expect(confirm.isCurrent() && f.written.isEmpty)
+    app.resolveConfirmation(confirm.id, accepted: true)
+    let remove = try f.action(.clearActivityHistory)
+    try expect(remove["hub"] as? String == "work" && remove["signal_id"] as? String == "third" && remove["seq"] as? Int == 9 &&
+               remove["activity_snapshot"] as? String == "page-token" && remove["bulk"] == nil && f.written.isEmpty)
 }
 
 private struct InboxOpenButtonStyle: PrimitiveButtonStyle {

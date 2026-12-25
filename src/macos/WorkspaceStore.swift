@@ -830,7 +830,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     private func canRemoveActivity(_ row: ActivityItem) -> Bool {
-        authorityByHub[row.hub] != nil && !activityWritePending(for: .init(row)) && hasActivitySnapshot
+        !activityWritePending(for: .init(row)) && hasActivitySnapshot
     }
 
     func canRemove(_ row: ActivityItem) -> Bool {
