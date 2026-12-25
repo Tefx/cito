@@ -102343,7 +102343,7 @@ phases:
       stdio reopen_ack 0.357s + EOF exit 0 in 0.913s.'
 - id: v125
   name: V125 Cito macOS Native Design System & Four-Surface UX Overhaul
-  status: in_progress
+  status: done
   gate: Pinned base main @ af3e90067f52ad40e4488c02f350c6cf4f1d1bbc; docs/MACOS_DESIGN_SYSTEM.md
     codified and cross-referenced from docs/EXPERIENCE.md & docs/DESIGN.md; SM-01..SM-03,
     SURF-1..SURF-4 (M1-M9, D1-D9, I1-I9, A1-A9, C1-C11, H1-H9, U1-U3), and VER-01..VER-03
@@ -103087,7 +103087,7 @@ phases:
     skipped_reason: superseded
   - id: v125.gate
     name: Independent FULL Phase Acceptance Gate (v125)
-    status: pending
+    status: skipped
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent `FULL` phase acceptance gate over `af3e90067f52ad40e4488c02f350c6cf4f1d1bbc..HEAD`,\
       \ emitting `gate.report.v2`:\n  - Verify complete closure of `docs/MACOS_DESIGN_SYSTEM.md`\
@@ -103147,6 +103147,7 @@ phases:
     - v125.pivot-activity-validity
     - v125.fix-copy-selection-gate
     agent: gate-reviewer
+    skipped_reason: superseded
   - id: v125.fix-audit-ledger
     name: Fix UI/UX Audit Ledger (M-01..M-03, D-01..D-02, I-01..I-03, S-01..S-03),
       Contrast, Gallery & Candidate DMG
@@ -104614,7 +104615,7 @@ phases:
 - id: v126
   name: 'V126 Option C: Calm Editorial Control Room — 100% Feature-Complete macOS
     UI/UX Redesign [REQUIRES_SKILL: ui-craft] [REQUIRES_SKILL: system-rewrite]'
-  status: locked
+  status: pending
   gate: Pinned base main @ af3e90067f52ad40e4488c02f350c6cf4f1d1bbc (preserving all
     19 completed v125 steps); docs/UI_CONTRACT.md committed verbatim and cross-linked
     from docs/EXPERIENCE.md, docs/DESIGN.md, and docs/MACOS_DESIGN_SYSTEM.md with
