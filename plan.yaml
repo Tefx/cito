@@ -102359,7 +102359,7 @@ phases:
   steps:
   - id: v125.design-spec
     name: Authoritative macOS Native Design System Specification (docs/MACOS_DESIGN_SYSTEM.md)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- Create `docs/MACOS_DESIGN_SYSTEM.md` and cross-reference it from\
       \ `docs/EXPERIENCE.md` and `docs/DESIGN.md`, codifying the 6 Unified Rules grounded\
@@ -102414,6 +102414,17 @@ phases:
     agent: uiux-designer
     claimed_by: uiux-designer
     claimed_at: '2026-12-25T10:17:52.561682Z'
+    done_at: '2026-12-25T10:26:10.425769+00:00'
+    evidence: 'Integrated commit fd48f941b063eb5d14a664ca11704b51faf165e2 on main
+      (3 files +359/-5; worktree/branch removed).
+
+      Authored docs/MACOS_DESIGN_SYSTEM.md (354 lines, 6 Unified Rules, M1–M9/D1–D9/I1–I9/A1–A9/C1–C11/H1–H9/U1–U3,
+      15 N01–N15 negative visual assertions, 14-component contract table) and cross-referenced
+      it from docs/EXPERIENCE.md and docs/DESIGN.md.
+
+      Verification: git diff --check clean, node crates/cito-native/tests/support/site-clipboard.mjs
+      -> 37/37 passed, 0 broken Markdown links/anchors, 0 CJK/corrupt chars, 0 company/vendor
+      names.'
   - id: v125.shared-mechanism
     name: 'Shared Mechanism & De-Bloat: C-Relay Status Icon, Native Design System
       & Store State Machines (SM-01..SM-03)'
