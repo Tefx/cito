@@ -2,6 +2,8 @@ import SwiftUI
 
 @MainActor
 struct UpdateSheetView: View {
+    static let contentSize = CGSize(width: 460, height: 370)
+
     @ObservedObject var store: SettingsStore
     @ObservedObject var app: AppStore
     let close: () -> Void
@@ -48,7 +50,7 @@ struct UpdateSheetView: View {
                 Button("Done", action: close).keyboardShortcut(.cancelAction)
                     .accessibilityHint("Close the Software Update sheet")
             }.padding(12)
-        }.frame(width: 460, height: 370)
+        }.frame(width: Self.contentSize.width, height: Self.contentSize.height)
             .background(Color(nsColor: .windowBackgroundColor))
             .onChange(of: app.candidate) { candidate in if candidate != majorReview { majorReview = nil } }
             .onChange(of: app.update?.restart_request) { _ in if app.restartIsOffered { close() } }

@@ -42,7 +42,7 @@ private final class DirectoryPanel: NSPanel {
 @MainActor
 final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopoverDelegate, NSMenuItemValidation {
     let store: AppStore
-    private let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    private lazy var status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let popover = NSPopover()
     private var popoverHost: NSHostingController<MenuPopoverView>?
     private var popoverScroll: NSScrollView?
@@ -297,20 +297,24 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
         NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSApp.keyWindow?.screen ?? NSScreen.main
     }
 
-    private func window(for surface: ConfirmationRequest.Surface) -> NSWindow {
+    func window(for surface: ConfirmationRequest.Surface) -> NSWindow {
         if let window = windows[surface] { return window }
         let window: NSWindow
         switch surface {
         case .directory:
-            let panel = DirectoryPanel(contentRect: .init(x: 0, y: 0, width: 700, height: 510),
+            let size = NSSize(width: 700, height: 510)
+            let panel = DirectoryPanel(contentRect: .init(origin: .zero, size: size),
                                        styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: true)
-            panel.isFloatingPanel = true
+            panel.level = .normal
             panel.hidesOnDeactivate = false
             panel.title = "Directory"
-            panel.contentViewController = NSHostingController(rootView: QuickSearchView(store: store.workspace,
+            let host = NSHostingController(rootView: QuickSearchView(store: store.workspace,
                 copyAddress: { [weak self] in self?.copyAndRestore($0) ?? false },
                 close: { [weak self] in self?.closeDirectory(restoringCaller: true) },
                 installEscape: { [weak panel] in panel?.onEscape = $0 }))
+            host.sizingOptions = []
+            panel.contentViewController = host
+            panel.setContentSize(size)
             panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
             window = panel
         case .inbox:
@@ -323,7 +327,7 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
         }
         window.delegate = self
         window.isReleasedWhenClosed = false
-        window.minSize = .init(width: 320, height: 240)
+        window.contentMinSize = .init(width: 320, height: 240)
         windows[surface] = window
         return window
     }
@@ -332,7 +336,11 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
         let window = NSWindow(contentRect: .init(x: 0, y: 0, width: width, height: height),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: true)
         window.title = title
-        window.contentViewController = NSHostingController(rootView: root)
+        let host = NSHostingController(rootView: root)
+        // AppKit owns window sizing, including before SwiftUI's first layout.
+        host.sizingOptions = []
+        window.contentViewController = host
+        window.setContentSize(.init(width: width, height: height))
         window.collectionBehavior = [.moveToActiveSpace]
         return window
     }
@@ -488,9 +496,7 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
     private func openUpdateSheet() {
         guard activeSheet == nil, store.confirmation == nil, !dismissalPending else { return }
         let parent = window(for: .settings)
-        let host = NSHostingController(rootView: UpdateSheetView(store: store.settings, app: store,
-            close: { [weak self] in self?.closeUpdateSheet() }))
-        let sheet = NSWindow(contentViewController: host)
+        let sheet = makeUpdateSheet()
         activeSheet = .update(sheet)
         parent.beginSheet(sheet) { [weak self] _ in
             DispatchQueue.main.async {
@@ -498,6 +504,15 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
                 self?.finishSheetPresentation()
             }
         }
+    }
+
+    func makeUpdateSheet() -> NSWindow {
+        let host = NSHostingController(rootView: UpdateSheetView(store: store.settings, app: store,
+            close: { [weak self] in self?.closeUpdateSheet() }))
+        host.sizingOptions = []
+        let sheet = NSWindow(contentViewController: host)
+        sheet.setContentSize(UpdateSheetView.contentSize)
+        return sheet
     }
 
     private func closeUpdateSheet() {

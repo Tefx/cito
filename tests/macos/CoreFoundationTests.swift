@@ -500,7 +500,7 @@ struct CoreFoundationTests {
             ("Receipt authority and object fences", authorityFences), ("Bounded Directory projection-loss retry", directoryRecovery),
             ("Composer draft pin and protection", composerProtection), ("Device CAS and approval identities", managementModels),
             ("Native geometry, URLs and shortcuts", nativeHelpers), ("Markdown previews and raw copy", markdownPreviews)
-        ]
+        ] + appShellWindowTests()
         let stores = storeTests()
         do {
             for (name, test) in tests + stores { try test(); print("PASS \(name)") }
