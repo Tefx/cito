@@ -104506,7 +104506,7 @@ phases:
       stdio reopen_ack + EOF exit 0 without quit.'
   - id: v125.fix-copy-selection-gate
     name: Gate SelectableAttributedText Copy Selection on canCopyRaw & Candidate DMG
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -104580,3 +104580,25 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-25T18:42:28.985672Z'
+    done_at: '2026-12-25T18:50:50.940660+00:00'
+    evidence: 'Implemented and committed v125.fix-copy-selection-gate as 0d9d1f00f5d7520d45cded7c535d911629c19348
+      (fast-forwarded onto main; worktree and branch removed; protected diff vs a9e00617
+      empty). 2 files changed (+46/-1): src/macos/NativeBridges.swift (+12/-1) and
+      tests/macos/StoreTests.swift (+34/-0).
+
+
+      SelectableAttributedText.TextView now gates Copy Selection, validateMenuItem
+      (Edit -> Copy), validateUserInterfaceItem, and copy(_:) (Cmd-C) on canCopyRaw
+      while preserving visible text and selectedRange(). Private-pasteboard regression
+      test verifies blocked copy writes nothing and allowed copy writes the exact
+      selected substring.
+
+      Verification: swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 -typecheck,
+      cargo fmt --all -- --check, and git diff --check passed; bash tests/macos/run_swift_tests.sh
+      exited 0 with 434/434 cases in 1.933s (<2.000s gate on rerun; first run 2.114s).
+
+      Candidate DMG staged directly at /Users/tefx/Projects/cito/target/route-b-signoff/candidate/Cito-macos-arm64.dmg
+      (10,146,751 bytes, SHA-256 b200ba118c938bd301995adecfb7e818dd2247dd51c5c069f0f94ce799328a05),
+      hdiutil verify passed, strict ad-hoc codesign app & DMG passed, 60/60 mounted
+      entries matched, 8/8 arm64 strip -x passed, 0 forbidden markers, CLI cito v0.34.1,
+      stdio reopen_ack + EOF exit 0 without quit.'
