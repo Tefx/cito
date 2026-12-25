@@ -523,9 +523,12 @@ private func directoryRecovery() throws {
     workspace.recoverDirectory(login)
     let replacement = storeAuthority().merging(["principal_id": "bob"]) { _, new in new }
     try f.snapshot(hubs: [storeHub("personal"), storeHub("work", ["principal_id": "bob", "action_authority": replacement])])
+    let refresh = try f.action(.queryDirectory)
+    try expect(refresh["hub"] as? String == "personal")
     _ = try f.action(.openSettings)
     try f.receive(.error, ["request_id": retry["request_id"]!, "source_op": "hub_action", "hub": "work", "error": "Late sign-in failure."])
-    try expect(workspace.directoryRecoveries.isEmpty && workspace.error == nil && settings.error == nil && f.written.isEmpty)
+    try expect(workspace.directoryRecoveries.isEmpty && workspace.queryPending && workspace.error == nil &&
+               settings.error == nil && f.written.isEmpty)
     query.text = .init(wrappedValue: "hub:work")
     workspace.changeQuery(query)
     try f.receive(.error, ["request_id": f.action(.queryDirectory)["request_id"]!, "source_op": "query_directory",
@@ -1097,15 +1100,6 @@ private func committedSendAdvisory() throws {
             }
             try restoreOriginal()
         }
-        var allHubs = original
-        allHubs.hub = ""
-        if !reply { allHubs.text = .init(wrappedValue: "user:@alice") }
-        workspace.changeQuery(allHubs)
-        // With user disabled the Directory producer resolves user:@alice as a user field filter.
-        let initialScope: [String: Any] = ["effective_scope": ["constraint": "resolved", "hubs": ["local", "personal"],
-                                                               "searched_hubs": ["local", "personal"]]]
-        try project(f.action(.queryDirectory), fields: reply ? [:] : initialScope)
-        try expectCopyable()
         func expectInvalidatedByTopology() throws {
             try expect(workspace.directory == nil && workspace.activity == nil)
             try expectHidden(pending: true)
@@ -1113,40 +1107,51 @@ private func committedSendAdvisory() throws {
             try expect(workspace.error == "Refresh failed")
             try expectHidden(pending: false)
         }
-        try f.snapshot(hubs: localAndPersonal + [enabledUser], fields: [
-            "directory_revision": ["order": ["local", "personal", "user"],
-                                   "by_hub": ["local": "after-rename", "personal": "unchanged", "user": "enabled"]]
-        ])
-        try expect(workspace.query == allHubs && f.app.hub("user")?.enabled == true &&
-                   f.app.hubs.filter { $0.enabled && $0.name != "user" }.map { ControlFence($0) } == fences)
-        try expectInvalidatedByTopology()
-        if !reply {
-            // With user enabled the same query is Hub-qualified; even success does not restore Local.
-            workspace.refresh()
-            try project(f.action(.queryDirectory), fields: ["effective_scope": ["constraint": "resolved", "hubs": ["user"], "searched_hubs": ["user"]]])
-            try expectHidden(pending: false)
-            allHubs.text = original.text
-            workspace.changeQuery(allHubs)
-        } else { workspace.refresh() }
-        try project(f.action(.queryDirectory))
-        try expectCopyable()
-        // Without a fresh row revision, membership changes alone still retire the scope.
-        for hubs in [wireHubs, localAndPersonal + [enabledUser], localAndPersonal] {
-            try f.snapshot(hubs: hubs)
-            try expectInvalidatedByTopology()
-            workspace.refresh()
-            try project(f.action(.queryDirectory))
-            try expectCopyable()
-        }
         let otherAccount = storeAuthority("personal").merging(["principal_id": "bob"]) { _, new in new }
         let otherHub = storeHub("personal", ["principal_id": "bob", "action_authority": otherAccount])
-        try f.snapshot(hubs: [wireHubs[0], otherHub])
-        try expectHidden(pending: true)
-        try failQuery(f.action(.queryDirectory))
-        try expectHidden(pending: false)
-        workspace.refresh()
-        try project(f.action(.queryDirectory))
-        try expectCopyable()
+        for picker in ["local", ""] {
+            var selector = original
+            selector.hub = picker
+            if !reply { selector.text = .init(wrappedValue: "user:@alice") }
+            if workspace.query == selector { workspace.refresh() }
+            else { workspace.changeQuery(selector) }
+            // With user absent from the enabled set, Directory resolves user:@alice as a user filter.
+            let members = picker.isEmpty ? ["local", "personal"] : ["local"]
+            let initialScope: [String: Any] = ["effective_scope": ["constraint": "resolved", "hubs": members, "searched_hubs": members]]
+            try project(f.action(.queryDirectory), fields: reply ? [:] : initialScope)
+            try expectCopyable()
+            try f.snapshot(hubs: localAndPersonal + [enabledUser], fields: [
+                "directory_revision": ["order": ["local", "personal", "user"],
+                                       "by_hub": ["local": "user-enabled-\(picker)", "personal": "unchanged", "user": "enabled"]]
+            ])
+            try expect(workspace.query == selector && f.app.hub("user")?.enabled == true &&
+                       f.app.hubs.filter { $0.enabled && $0.name != "user" }.map { ControlFence($0) } == fences)
+            try expectInvalidatedByTopology()
+            if !reply {
+                // Now the term qualifies the user Hub: conflict with Local, or a user-only result with All Hubs.
+                workspace.refresh()
+                let request = try f.action(.queryDirectory)
+                if picker.isEmpty {
+                    try project(request, fields: ["effective_scope": ["constraint": "resolved", "hubs": ["user"], "searched_hubs": ["user"]]])
+                } else {
+                    try f.receive(.error, ["request_id": request["request_id"]!, "source_op": "query_directory", "error": "Conflicting Hub",
+                                           "effective_scope": ["constraint": "conflict", "hubs": [], "searched_hubs": []]])
+                }
+                try expectHidden(pending: false)
+                selector.text = original.text
+                workspace.changeQuery(selector)
+            } else { workspace.refresh() }
+            try project(f.action(.queryDirectory))
+            try expectCopyable()
+            // With no new row revision, disable, add, remove, and replace outside the picker.
+            for hubs in [wireHubs, localAndPersonal + [enabledUser], localAndPersonal, [wireHubs[0], otherHub], wireHubs] {
+                try f.snapshot(hubs: hubs)
+                try expectInvalidatedByTopology()
+                workspace.refresh()
+                try project(f.action(.queryDirectory))
+                try expectCopyable()
+            }
+        }
 
         let replacement = authority.merging(["principal_id": "none#bob"]) { _, new in new }
         try f.snapshot(hubs: [storeHub("local", ["action_authority": replacement, "url": "local://", "auth_mode": "none",

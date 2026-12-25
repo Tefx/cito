@@ -263,7 +263,7 @@ final class WorkspaceStore: ObservableObject {
             composerStatus = .blocked("The Hub or account changed. Your draft is preserved.")
         }
         let added = next.keys.filter { authorityByHub[$0] == nil }
-        let scopeAuthorityChanged = (changed + added).contains(where: { query.hub.isEmpty || $0 == query.hub })
+        let scopeAuthorityChanged = !changed.isEmpty || !added.isEmpty
         authorityByHub = next
         attempts.didReceiveLiveState()
         var changedRevision = false
