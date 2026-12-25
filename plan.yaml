@@ -105371,6 +105371,7 @@ phases:
     depends_on:
     - v126.consolidate
     - v126.fix-menu-approval-headline
+    - v126.fix-approval-consequence-copy
     agent: integration-verifier
   - id: v126.audit-uiux
     name: 'Wave 4 (Peer): Blind Multimodal Option C UI/UX & Baseline Comparison Audit
@@ -105421,6 +105422,7 @@ phases:
     depends_on:
     - v126.consolidate
     - v126.fix-menu-approval-headline
+    - v126.fix-approval-consequence-copy
     agent: uiux-auditor
   - id: v126.gate
     name: 'Wave 4 (Peer): Independent FULL Phase Acceptance Gate (af3e9006..HEAD,
@@ -105476,6 +105478,7 @@ phases:
     depends_on:
     - v126.consolidate
     - v126.fix-menu-approval-headline
+    - v126.fix-approval-consequence-copy
     agent: gate-reviewer
   - id: v126.fix-menu-approval-headline
     name: 'Wave 4 Repair: Shared Consequence-First Menu Approval Headline (R2-F01),
@@ -105602,3 +105605,64 @@ phases:
       hdiutil verify & strict ad-hoc codesign passed, 60/60 mounted entries matched,
       8/8 arm64 strip -x identical, 0 forbidden markers, CLI cito v0.34.1, stdio reopen_ack
       + EOF exit 0.'
+  - id: v126.fix-approval-consequence-copy
+    name: 'Wave 4 Repair: Preserve Concrete Approval Consequence Copy & Limits (R3-F01)'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      [REQUIRES_SKILL: ui-craft]\n\nDeliver:\n- [R3-F01] src/macos/NativeHelpers.swift:ApprovalHeadline\
+      \ (and callers `src/macos/ApprovalsView.swift` / `src/macos/MenuPopoverView.swift`\
+      \ only if needed) — Keep unknown/ambiguous targets review-only (`canApproveDirectly\
+      \ == false`) and keep raw 36-char UUIDs out of initial Menu and Inbox headlines\
+      \ (behind `Technical Details`), while preserving concrete action and consequential\
+      \ limits:\n  1. When the Hub-supplied consequence already contains zero raw\
+      \ 36-char UUIDs (e.g. `\"Stop the Release Review listener on this Mac.\"`),\
+      \ preserve that consequence text verbatim (still honoring review-only gating\
+      \ when the target host is unmapped/ambiguous).\n  2. Distinguish Auto Listen\
+      \ `on` vs `off` and preserve the consequential limit (existing/prior stops remain\
+      \ intact, matching `crates/cito-native/src/core/management.rs:90-111`) for both\
+      \ mapped-device and review-only headlines.\n  3. Distinguish `pin` vs `unpin`\
+      \ vs `stop` on session/attachment requests instead of collapsing all three into\
+      \ `\"Review session listening request\"`, and preserve distinct device `stopAll`\
+      \ vs `setAutoListen` actions.\n  4. Zero raw 36-char UUIDs in default initial\
+      \ Menu or Inbox headlines; exact frozen Hub consequence and raw IDs remain intact\
+      \ inside `Technical Details`.\n- [R3-F01-TEST] tests/macos/StoreTests.swift\
+      \ — Add regression tests covering opposite Auto Listen directions (`on` vs `off`,\
+      \ preserving prior-stops-remain wording), distinct `pin` / `unpin` / `stop`\
+      \ attachment headlines, already-readable UUID-free consequence (`\"Stop the\
+      \ Release Review listener on this Mac.\"`), and mapped/unmapped review-only\
+      \ gating.\n- [R3-BUILD] Rebuild and stage the stripped strict ad-hoc-signed\
+      \ `0.34.1` candidate directly into `/Users/tefx/Projects/cito/target/route-b-signoff/candidate/{Cito.app,Cito-macos-arm64.dmg}`.\n\
+      \nImplementation Notes (Non-Binding):\n- Source pointers: `src/macos/NativeHelpers.swift:252-291`,\
+      \ `crates/cito-native/src/core/management.rs:90-111`, `tools/screenshot_fixture.py:199-209`,\
+      \ `src/macos/ApprovalsView.swift:85-138`, `src/macos/MenuPopoverView.swift:175-229`.\n\
+      - Keep candidate artifacts untracked under `/Users/tefx/Projects/cito/target/route-b-signoff/candidate/`\
+      \ and confirm `git status --porcelain` is clean before commit.\n\nBoundary:\n\
+      - Owner: `frontend-engineer`.\n- `scope.allowed_paths`: `[\"src/macos/NativeHelpers.swift\"\
+      , \"src/macos/ApprovalsView.swift\", \"src/macos/MenuPopoverView.swift\", \"\
+      tests/macos/StoreTests.swift\"]`\n- `scope.blocked_paths`: `[\"plan.yaml\",\
+      \ \"crates/**\", \"Cargo.toml\", \"Cargo.lock\", \"packaging/**\", \".github/**\"\
+      , \"plugins/**\", \"bin/**\", \"docs/**\"]`\n- Protected state: NEVER touch\
+      \ `~/.cito/`, live daemon PID `49718`, `~/Applications/Cito.app`, or `/Applications/Cito.app`;\
+      \ version remains `0.34.1` with no git tag. Rollback: `git revert`.\n\nAdmit:\n\
+      - `swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 -typecheck src/macos/*.swift`\
+      \ (0 warnings), solo `bash tests/macos/run_swift_tests.sh` (`< 2.000s` gate,\
+      \ exit `0`), `cargo fmt --all -- --check`, `git diff --check`, and stripped\
+      \ strict ad-hoc-signed `0.34.1` candidate staged at `/Users/tefx/Projects/cito/target/route-b-signoff/candidate/{Cito.app,Cito-macos-arm64.dmg}`\
+      \ with `codesign --verify --deep --strict`, `lipo -archs`, `cito --version`,\
+      \ byte size, and SHA-256 receipt.\n\nRecovery:\n- Repair any typecheck, Swift\
+      \ test, or candidate packaging failure in-place within `allowed_paths`, re-run\
+      \ checks, and restage the candidate DMG before completing."
+    verification: swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 -typecheck
+      src/macos/*.swift && bash tests/macos/run_swift_tests.sh && cargo fmt --all
+      -- --check && git diff --check
+    refs:
+    - src/macos/NativeHelpers.swift
+    - src/macos/ApprovalsView.swift
+    - src/macos/MenuPopoverView.swift
+    - tests/macos/StoreTests.swift
+    - tests/macos/run_swift_tests.sh
+    - crates/cito-native/src/core/management.rs
+    - docs/UI_CONTRACT.md
+    depends_on:
+    - v126.fix-menu-approval-headline
+    agent: frontend-engineer
