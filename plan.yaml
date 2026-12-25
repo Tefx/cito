@@ -101986,7 +101986,7 @@ phases:
   - id: v124.fix-r2-f01
     name: Close V124-R2-F01 in-flight effective-scope directory_revision watch, add
       regressions & rebuild signed candidate .app/.dmg
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -102108,3 +102108,5 @@ phases:
     depends_on:
     - v124.fix-f01-f02
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-25T06:04:31.866591Z'
