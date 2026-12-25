@@ -101527,3 +101527,248 @@ phases:
       (all 8 Mach-O stripped, both .app and .dmg pass strict ad-hoc signature verification,
       hdiutil verify valid, all 60 mounted entries match, 0 forbidden strings, CLI
       cito v0.34.1).'
+- id: v124
+  name: V124 Route B — V123-D12-F01 Equivalence-Class Closure & Final Sign-Off Gate
+  status: pending
+  gate: v124.gate (MILESTONE_GATE / DELTA, gate.report.v2) PASS certifying V123-D12-F01
+    closure, empty protected baseline diff vs a9e00617, 379+ Swift tests, stripped
+    & strict-ad-hoc-signed candidate Cito.app + Cito-macos-arm64.dmg, 25/25 gallery
+    PNGs + 109/109 sampled WCAG pairs intact, and honest Ruling B / Ruling C exclusions.
+  context: "Follow-up phase to v123 (precedent: v110 -> v111) authorized under human\
+    \ Option A approval (Personal:sig_d5a38219ef6a4e3baf75b55a5a5b2edc).\nPhase v123\
+    \ closed without a PASS gate: terminal steps v123.verify-runtime, v123.audit-uiux,\
+    \ and v123.gate were skipped as superseded after hitting the post-gate repair\
+    \ wave ceiling (12), handing off the sole remaining finding V123-D12-F01 (src/macos/WorkspaceStore.swift:266)\
+    \ to v124.\nCarried-forward baseline & exclusions:\n- baseline_ref = v0.34.1 (a9e00617d66b0858404398862e704c7f7bc0f80b)\n\
+    - Ruling B / Ruling C exclusions (Personal:sig_f9cb3fb290c6408fa0a8ca7a5569e4e9)\n\
+    - Validated v123 PROVEN receipts:\n  - /tmp/cito-v123-verify-runtime.d12.report.json\n\
+    \  - /tmp/cito-v123-audit-uiux.d12.report.json\n  - /tmp/cito-v123-gate.delta.d9.report.json\n\
+    \  - /tmp/cito-v123-gate.full.d4.report.json\nStrict guardrails:\n- crates/cito-native/src/,\
+    \ bin/, plugins/, packaging/, .github/, Cargo.toml, Cargo.lock MUST remain 100%\
+    \ untouched vs a9e00617d66b0858404398862e704c7f7bc0f80b.\n- No release tag; no\
+    \ live ~/.cito/ or /Applications/Cito.app mutations."
+  depends_on:
+  - v123
+  steps:
+  - id: v124.fix-d12-global-hub-set
+    name: Close V123-D12-F01 global Hub-set invalidation, add regression tests & rebuild
+      signed candidate .app/.dmg
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [V123-D12-F01] src/macos/WorkspaceStore.swift:applySnapshot (line 266): change
+      `scopeAuthorityChanged` to `!changed.isEmpty || !added.isEmpty` so adding, disabling,
+      removing, or replacing ANY enabled Hub anywhere invalidates Last Sent scope
+      proof (`publicationHubs`) and triggers refresh, while true row-only `directory_revision`
+      updates (`changed.isEmpty && added.isEmpty`) still preserve `publicationHubs`
+      and warning/Copy continuity.
+
+      - [Regression Tests] tests/macos/StoreTests.swift: add targeted regression test(s)
+      covering the selected-Hub (`Local` + `user:@alice` + enable Hub `user` + concurrent
+      Local row revision + scope-less terminal error) counterexample while confirming
+      row-only revision continuity and Inbox sibling continuity.
+
+      - [Candidate Rebuild & Verification] Rebuild stripped & strict-ad-hoc-signed
+      candidate `target/route-b-signoff/candidate/{Cito.app,Cito-macos-arm64.dmg}`
+      (`strip -x` on all 8 Mach-O binaries, `codesign --force --sign -` on `.dmg`,
+      `codesign --verify --deep --strict --verbose=2` on both `.app` and `.dmg`, `hdiutil
+      verify`, all 60 mounted entries match, `0` forbidden strings in `cito-ui`, isolated
+      `--version` prints `cito v0.34.1`, packaged `--daemon-stdio` smoke returns `reopen_ack`
+      and exits `0` on EOF without echoing `quit`) and confirm `25/25` gallery PNGs
+      in `target/route-b-signoff/screenshots/` remain byte-identical.
+
+
+      Implementation Notes (Non-Binding):
+
+      - `WorkspaceStore.applySnapshot(_:)` currently computes `let scopeAuthorityChanged
+      = (changed + added).contains(where: { query.hub.isEmpty || $0 == query.hub })`
+      at `src/macos/WorkspaceStore.swift:266`, which misses enabling/changing a non-selected
+      Hub (`user`) while filtered to `Local`. Replacing it with `let scopeAuthorityChanged
+      = !changed.isEmpty || !added.isEmpty` closes the full Hub-set equivalence class
+      without breaking row-only revision continuity (`invalidatePage(clearPublicationHubs:
+      scopeAuthorityChanged)`).
+
+      - Keep all candidate artifacts under `target/route-b-signoff/candidate/` (untracked/ignored);
+      never modify `bin/`, `plugins/*/bin/`, `/Applications/Cito.app`, or `~/.cito/`.
+
+
+      Boundary:
+
+      - owner: software-engineer
+
+      - scope.allowed_paths: ["src/macos/**", "tests/macos/**"]
+
+      - scope.blocked_paths: ["crates/cito-native/**", "tools/**", "plan.yaml", "bin/**",
+      "plugins/*/bin/**", "packaging/**", ".github/**", "Cargo.toml", "Cargo.lock"]
+
+      - protected_state: baseline `a9e00617d66b0858404398862e704c7f7bc0f80b` protected
+      paths 100% untouched; no release tag; no live `~/.cito/` or `/Applications/Cito.app`
+      changes.
+
+      - rollback: git revert / discard worktree changes; candidate output isolated
+      under `target/route-b-signoff/candidate/`.
+
+
+      Admit:
+
+      - `bash tests/macos/run_swift_tests.sh` passes (379+ Swift tests).
+
+      - `swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 -typecheck src/macos/*.swift`
+      passes with 0 warnings.
+
+      - `cargo fmt --all -- --check` and `git diff --check` pass.
+
+      - `git diff a9e00617d66b0858404398862e704c7f7bc0f80b -- crates/cito-native/src/
+      bin/ plugins/ packaging/ .github/ Cargo.toml Cargo.lock` is empty.
+
+      - Rebuilt candidate `.app` + `.dmg` passes strip/codesign/hdiutil/60-entry/0-forbidden/`--version`/stdio-smoke
+      checks and 25/25 gallery PNGs are byte-identical.
+
+
+      Recovery:
+
+      - Fix in-worktree if any Swift test, typecheck, or candidate packaging check
+      fails; escalate if a protected baseline path or external runtime dependency
+      blocks verification.'
+    verification: bash tests/macos/run_swift_tests.sh && swiftc -O -warnings-as-errors
+      -target arm64-apple-macos13.0 -typecheck src/macos/*.swift && cargo fmt --all
+      -- --check && git diff --check && test -z "$(git diff a9e00617d66b0858404398862e704c7f7bc0f80b
+      -- crates/cito-native/src/ bin/ plugins/ packaging/ .github/ Cargo.toml Cargo.lock)"
+      && verify rebuilt candidate target/route-b-signoff/candidate/{Cito.app,Cito-macos-arm64.dmg}
+      (8 Mach-O strip -x, codesign --verify --deep --strict --verbose=2 on .app/.dmg,
+      hdiutil verify, 60/60 mounted entries match, 0 forbidden strings in cito-ui,
+      isolated --version prints cito v0.34.1, --daemon-stdio reopen_ack + EOF exit
+      0 without echoing quit) and 25/25 gallery PNGs byte-identical
+    evidence_template: 'Commit SHA: <sha>
+
+      Diff summary: src/macos/WorkspaceStore.swift:266 + tests/macos/StoreTests.swift
+
+      Swift tests: `bash tests/macos/run_swift_tests.sh` -> <N> passed, 0 failed
+
+      Typecheck: `swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 -typecheck`
+      -> exit 0
+
+      Format & diff: `cargo fmt --all -- --check` -> exit 0; `git diff --check` ->
+      exit 0
+
+      Protected diff vs a9e00617: empty (`crates/cito-native/src/`, `bin/`, `plugins/`,
+      `packaging/`, `.github/`, `Cargo.toml`, `Cargo.lock`)
+
+      Candidate `.app`/`.dmg`: 8 Mach-O `strip -x`, strict ad-hoc `codesign --verify
+      --deep --strict --verbose=2` (`.app` + `.dmg`), `hdiutil verify`, 60/60 mounted
+      entries match, 0 forbidden strings in `cito-ui`, `--version` = `cito v0.34.1`,
+      `--daemon-stdio` `reopen_ack` + EOF exit 0 (no `quit` echo)
+
+      Gallery PNGs: 25/25 byte-identical
+
+      Gaps: none'
+    refs:
+    - src/macos/WorkspaceStore.swift
+    - tests/macos/StoreTests.swift
+    - tests/macos/run_swift_tests.sh
+    agent: software-engineer
+  - id: v124.gate
+    name: Independent cumulative MILESTONE_GATE / DELTA (gate.report.v2) sign-off
+      gate
+    status: pending
+    description: 'step_type: gate
+
+      repo_change_policy: no_repo_change
+
+
+      Deliver:
+
+      - Produce an independent cumulative `MILESTONE_GATE / DELTA` report (`gate.report.v2`)
+      bound to the exact post-fix `HEAD` commit after `v124.fix-d12-global-hub-set`.
+
+      - Independently verify `V123-D12-F01` closure via diff review of `src/macos/WorkspaceStore.swift:266`
+      and `tests/macos/StoreTests.swift` plus fresh Swift test replay (`bash tests/macos/run_swift_tests.sh`,
+      379+ tests) and Swift typecheck.
+
+      - Verify empty protected baseline diff vs `a9e00617d66b0858404398862e704c7f7bc0f80b`
+      across `crates/cito-native/src/`, `bin/`, `plugins/`, `packaging/`, `.github/`,
+      `Cargo.toml`, `Cargo.lock`, with no release tag and no live `~/.cito/` or `/Applications/Cito.app`
+      mutations.
+
+      - Independently verify the rebuilt stripped & strict-ad-hoc-signed candidate
+      `target/route-b-signoff/candidate/{Cito.app,Cito-macos-arm64.dmg}` (`hdiutil
+      verify`, `codesign --verify --deep --strict --verbose=2` on both `.app` and
+      `.dmg`, all 60 mounted entries match, `0` forbidden strings in `cito-ui`, isolated
+      `--version` prints `cito v0.34.1`, packaged `--daemon-stdio` smoke returns `reopen_ack`
+      and exits `0` on EOF without echoing `quit`).
+
+      - Verify `25/25` gallery PNGs and `109/109` sampled WCAG contrast pairs remain
+      intact, and carry forward validated `v123` `PROVEN` receipts (`/tmp/cito-v123-verify-runtime.d12.report.json`,
+      `/tmp/cito-v123-audit-uiux.d12.report.json`, `/tmp/cito-v123-gate.delta.d9.report.json`,
+      `/tmp/cito-v123-gate.full.d4.report.json`) alongside honest `UNPROVEN` Ruling
+      B / Ruling C exclusions (`Personal:sig_f9cb3fb290c6408fa0a8ca7a5569e4e9`).
+
+
+      Boundary:
+
+      - owner: gate-reviewer
+
+      - scope.allowed_paths: []
+
+      - scope.blocked_paths: ["plan.yaml", "src/**", "tests/**", "crates/**", "tools/**",
+      "bin/**", "plugins/**", "packaging/**", ".github/**", "Cargo.toml", "Cargo.lock"]
+
+      - protected_state: strictly read-only verification; no repository writes, no
+      release tag, no live `~/.cito/` or `/Applications/Cito.app` changes.
+
+      - rollback: read-only (no repo mutations).
+
+
+      Admit:
+
+      - `gate.report.v2` verdict is `PASS` with zero unresolved blocking findings,
+      bound to exact post-fix `HEAD`, with fresh verification receipts for the delta
+      and explicit provenance for carried-forward `v123` `PROVEN` receipts and Ruling
+      B / Ruling C `UNPROVEN` exclusions.
+
+
+      Recovery:
+
+      - On any blocking regression, candidate packaging defect, or protected-diff
+      violation, emit `FAIL` with concrete counterexamples so the Orchestrator can
+      schedule a targeted repair before re-gating.'
+    verification: Independent replay of bash tests/macos/run_swift_tests.sh, diff
+      review of src/macos/WorkspaceStore.swift:266 & tests/macos/StoreTests.swift,
+      protected baseline diff vs a9e00617, candidate .app/.dmg verification (hdiutil
+      verify, codesign --verify --deep --strict --verbose=2, 60/60 entries, 0 forbidden
+      strings, --version, --daemon-stdio reopen_ack + EOF 0), 25/25 gallery PNGs +
+      109/109 WCAG pairs intact, and gate.report.v2 publication carrying forward v123
+      PROVEN receipts and Ruling B / Ruling C exclusions
+    evidence_template: 'Verdict: PASS | FAIL (MILESTONE_GATE / DELTA, gate.report.v2)
+
+      HEAD: <sha>
+
+      Report path: <path>
+
+      V123-D12-F01: diff + Swift test replay (<N> passed, 0 failed)
+
+      Protected diff vs a9e00617: empty
+
+      Candidate `.app`/`.dmg`: hdiutil verify, codesign --deep --strict (.app + .dmg),
+      60/60 entries, 0 forbidden strings, --version = cito v0.34.1, --daemon-stdio
+      reopen_ack + EOF exit 0
+
+      Visual/A11y: 25/25 gallery PNGs + 109/109 sampled WCAG pairs intact
+
+      Carried-forward v123 PROVEN receipts: /tmp/cito-v123-verify-runtime.d12.report.json,
+      /tmp/cito-v123-audit-uiux.d12.report.json, /tmp/cito-v123-gate.delta.d9.report.json,
+      /tmp/cito-v123-gate.full.d4.report.json
+
+      Honest UNPROVEN exclusions: Ruling B / Ruling C (Personal:sig_f9cb3fb290c6408fa0a8ca7a5569e4e9)'
+    refs:
+    - src/macos/WorkspaceStore.swift
+    - tests/macos/StoreTests.swift
+    - tests/macos/run_swift_tests.sh
+    depends_on:
+    - v124.fix-d12-global-hub-set
+    agent: gate-reviewer
