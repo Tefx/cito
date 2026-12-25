@@ -104964,7 +104964,7 @@ phases:
   - id: v126.surface-directory
     name: 'Wave 2B: Surface 2 — Option C 760pt 52/48 Dual-Pane Directory, Warm Inspector
       & 13pt Composer (SURF-2)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       [REQUIRES_SKILL: ui-craft] [REQUIRES_SKILL: system-rewrite]\n\nDeliver:\n- [SURF-2]\
       \ Upgrade `src/macos/QuickSearchView.swift`, `src/macos/QuickSearchInspector.swift`,\
@@ -105011,6 +105011,18 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-25T20:19:02.758283Z'
+    done_at: '2026-12-25T20:47:12.302151+00:00'
+    evidence: 'Integrated v126.surface-directory (worker commit 6fc212f5, cherry-picked
+      onto main as fa960558; worktree & branch removed). 3 files changed (+394/-196):
+      QuickSearchComposer.swift, QuickSearchInspector.swift, QuickSearchView.swift.
+      Delivered 760pt Option C warm 52/48 dual-pane Directory with all 4 filters,
+      quiet inline Copy, compact warm-card Inspector (replacing Form(.grouped) void),
+      and right-docked 13pt Pinned Composer with narrow drill-in/Back preserved.
+
+      Verification: macOS 13 arm64 swiftc -O -warnings-as-errors typecheck exit 0
+      (0 warnings), git diff --check exit 0, 435/435 Swift tests passed, offscreen
+      Light/Dark/320x240 minimum window reviewed. Live shortcut/IME/scrolling deferred
+      to Wave 4.'
   - id: v126.surface-inbox
     name: 'Wave 2C: Surface 3 — Option C 840pt Editorial Inbox, Consequence-First
       Approvals & 64ch Reader (SURF-3)'
