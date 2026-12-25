@@ -105325,7 +105325,7 @@ phases:
   - id: v126.verify-runtime
     name: 'Wave 4 (Peer): Isolated Live WindowServer Companion, Runtime & Candidate
       DMG Verification (v126)'
-    status: claimed
+    status: pending
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Independent runtime, isolated live WindowServer companion, and candidate\
       \ DMG verification for `v126` Option C on `af3e90067f52ad40e4488c02f350c6cf4f1d1bbc..HEAD`,\
@@ -105373,8 +105373,6 @@ phases:
     - v126.fix-menu-approval-headline
     - v126.fix-approval-consequence-copy
     agent: integration-verifier
-    claimed_by: integration-verifier
-    claimed_at: '2026-12-25T23:02:54.704623Z'
   - id: v126.audit-uiux
     name: 'Wave 4 (Peer): Blind Multimodal Option C UI/UX & Baseline Comparison Audit
       (v126)'
