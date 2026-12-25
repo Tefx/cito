@@ -89,6 +89,8 @@ extension DirectoryFrame.Page {
         let status: DirectoryCoverage.Status
         var details: [String] = []
         var failures: [DirectoryCoverage.HubOutcome] = []
+        // Only a resolved, constrained scope narrows the row revision watch.
+        var revisionHubs: [String]? = nil
 
         var notice: String? {
             switch status {
@@ -137,7 +139,8 @@ extension DirectoryCoverage.Scope {
         else if entireScope, let outcome, outcome.status != .ok { status = outcome.status }
         else if failures.isEmpty { status = details.isEmpty ? .ok : .partial }
         else { status = failures.count < selected.count ? .partial : failures[0].status }
-        return .init(status: status, details: details, failures: failures)
+        return .init(status: status, details: details, failures: failures,
+                     revisionHubs: all_hubs == true ? nil : selected)
     }
 }
 

@@ -270,7 +270,13 @@ final class WorkspaceStore: ObservableObject {
         if let new = snapshot.directory_revision {
             let old = directoryRevision
             directoryRevision = new
-            changedRevision = query.hub.isEmpty ? old != new : old?.by_hub[query.hub] != new.by_hub[query.hub]
+            if !query.hub.isEmpty {
+                changedRevision = old?.by_hub[query.hub] != new.by_hub[query.hub]
+            } else if let hubs = directoryCoverage?.revisionHubs, !queryPending {
+                changedRevision = hubs.contains { old?.by_hub[$0] != new.by_hub[$0] }
+            } else {
+                changedRevision = old != new
+            }
         }
         if isOpen && (changedRevision || scopeAuthorityChanged) {
             revision += 1
@@ -366,8 +372,10 @@ final class WorkspaceStore: ObservableObject {
                     }
                     if query.mode == .directory, let failure, let scope = failure.effective_scope {
                         let outcome = failure.query_outcome ?? .init(status: .unavailable, detail: receipt?.error)
-                        directoryCoverage = scope.coverage(for: query.hub, outcome: outcome, rows: failure.hub_outcomes,
-                                                           warnings: failure.warnings)
+                        var coverage = scope.coverage(for: query.hub, outcome: outcome, rows: failure.hub_outcomes,
+                                                      warnings: failure.warnings)
+                        if result.outcome == .authorityChanged { coverage.revisionHubs = nil }
+                        directoryCoverage = coverage
                     } else { error = receipt?.error ?? "Could not load the requested page. Refresh to try again." }
                 }
             }

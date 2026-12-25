@@ -29,7 +29,7 @@ struct ControlFence: Equatable {
     let legacyUser: String?
     let epoch: UInt64?
     private(set) var instance: String?
-    let profileGeneration: OpaqueString?
+    private(set) var profileGeneration: OpaqueString?
     let target: Target
 
     init(_ hub: Hub, authority: ChannelAuthority? = nil, target: Target = .init()) {
@@ -46,13 +46,19 @@ struct ControlFence: Equatable {
         self.target = target
     }
 
-    // Refreshing a bearer may replace a slot without changing who owns a draft.
-    // Wire receipts still match their specific pre-image (including instance).
+    // Neither bearer rotation nor a profile edit alone transfers draft ownership.
+    // Control equality and wire receipts still match their specific pre-images.
     func sharesDraftAuthority(with other: Self) -> Bool {
         var lhs = self, rhs = other
         lhs.instance = nil
         rhs.instance = nil
+        lhs.profileGeneration = nil
+        rhs.profileGeneration = nil
         return lhs == rhs
+    }
+
+    func sharesProfileAuthority(with other: Self) -> Bool {
+        profileGeneration == other.profileGeneration && sharesDraftAuthority(with: other)
     }
 
     func matches(_ authority: ReceiptAuthority, signInCommit: Bool = false) -> Bool {

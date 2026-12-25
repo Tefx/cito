@@ -110,7 +110,7 @@ private struct QuickSearchContent: View {
         .onChange(of: store.query) { _ in inspecting = false; actionError = nil }
         .onChange(of: store.peers) { peers in
             guard let rename, let submitted = rename.submitted,
-                  let hub = rename.peer.hub.flatMap(app.hub), rename.fence.sharesDraftAuthority(with: ControlFence(hub)),
+                  let hub = rename.peer.hub.flatMap(app.hub), rename.fence.sharesProfileAuthority(with: ControlFence(hub)),
                   peers.contains(where: { rename.owns($0) && $0.title.utf8.elementsEqual(submitted.text.wrappedValue.utf8) }) else { return }
             app.commit(.rename, submitted: submitted)
             if app.drafts[.rename]?.dirty != true { self.rename = nil }

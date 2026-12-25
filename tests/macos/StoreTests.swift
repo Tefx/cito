@@ -557,7 +557,7 @@ private func directoryRecovery() throws {
     }
     workspace.recoverDirectory(switchAccount)
     if let snapshotError { throw snapshotError }
-    try expect(f.action(.queryDirectory)["hub"] as? String == "work")
+    try expect(!workspace.queryPending, "A profile generation change alone refreshed Directory")
     try expect(f.action(.openSettings)["hub"] as? String == "work")
     try expect(settings.tab == .hubs && settings.error == "work changed. Review its current profile before trying again." &&
                workspace.error == nil && f.written.isEmpty)
@@ -957,8 +957,17 @@ private func committedSendAdvisory() throws {
             try expect(workspace.openComposer(hub: "local", target: sender, display: "Sender"))
         }
         workspace.editComposer("Only publish once")
+        func profileUpdate(_ token: String) -> [[String: Any]] {
+            [localAndPersonal[0].merging(["profile_generation": token]) { _, new in new },
+             localAndPersonal[1], disabledUser]
+        }
+        try f.snapshot(hubs: profileUpdate("edited-before-send"))
+        try expect(workspace.composerStatus == .ready && f.written.isEmpty)
         workspace.sendComposer()
         let send = try f.action(.sendSignal)
+        try f.snapshot(hubs: profileUpdate("edited-while-sending"))
+        workspace.sendComposer()
+        try expect(workspace.composerStatus == .sending && f.written.isEmpty, "Profile edit retired or duplicated the pending send")
         if reply {
             f.now += ReceiptTracker.timeout
             workspace.expireComposer()
@@ -978,6 +987,8 @@ private func committedSendAdvisory() throws {
             try expect(ack["signal_id"] as? String == "signal")
             try expect(workspace.composerStatus == .ready && workspace.draft?.pin == pin && workspace.draft?.text == "New unsent draft")
         } else { try expect(workspace.composerStatus == .accepted && workspace.draft == nil) }
+        try f.snapshot(hubs: profileUpdate("edited-after-settlement"))
+        try expect(workspace.lastSent == sent && f.written.isEmpty)
         var copied = ""
         workspace.copyText = { copied = $0; return true }
         func expectHidden(pending: Bool) throws {
@@ -1017,11 +1028,18 @@ private func committedSendAdvisory() throws {
         try expect(workspace.error == "Refresh failed" && workspace.directoryCoverage == nil)
         try expectCopyable()
 
-        let fences = f.app.hubs.filter(\.enabled).map { ControlFence($0) }
-        func directoryRevision(_ token: String) -> [String: Any] {
-            ["directory_revision": ["order": ["local", "personal"], "by_hub": ["local": token, "personal": "unchanged"]]]
+        let fences = try wireHubs.filter { $0["enabled"] as? Bool == true }.map { ControlFence(try decode(Hub.self, $0)) }
+        func directoryRevision(_ token: String, personal: String = "unchanged") -> [String: Any] {
+            ["directory_revision": ["order": ["local", "personal"], "by_hub": ["local": token, "personal": personal]]]
         }
         try f.snapshot(hubs: wireHubs, fields: directoryRevision("before-rename"))
+        var rowQuery = original
+        if !reply {
+            rowQuery.hub = ""
+            rowQuery.text = .init(wrappedValue: "hub:local")
+            _ = try f.action(.queryDirectory)
+            workspace.changeQuery(rowQuery)
+        }
         let beforeRename = try f.action(.queryDirectory)
         if reply {
             try f.activity(beforeRename, rows: [storeRow().merging(["hub": "local"]) { _, new in new }])
@@ -1033,17 +1051,21 @@ private func committedSendAdvisory() throws {
                                                    "effective_scope": ["constraint": "resolved", "hubs": ["local"], "searched_hubs": ["local"]]])
             let peer = try workspace.peers.first.unwrap("Missing Directory row before rename")
             workspace.selectDirectory(.peer(.init(wrappedValue: peer.scoped_id)))
-            try expect(workspace.directorySelection != nil && workspace.directoryCoverage != nil)
+            let selection = workspace.directorySelection
+            try expect(selection != nil && workspace.directoryCoverage != nil)
+            try f.snapshot(hubs: wireHubs, fields: directoryRevision("before-rename", personal: "off-scope-rename"))
+            try expect(f.written.isEmpty && workspace.directorySelection == selection && workspace.peers.map(\.scoped_id) == [peer.scoped_id])
         }
         try expectCopyable()
-        try f.snapshot(hubs: wireHubs, fields: directoryRevision("after-rename"))
-        try expect(f.app.hubs.filter(\.enabled).map { ControlFence($0) } == fences && workspace.query == original)
+        try f.snapshot(hubs: wireHubs, fields: directoryRevision("after-rename", personal: reply ? "unchanged" : "off-scope-rename"))
+        try expect(f.app.hubs.filter(\.enabled).map { ControlFence($0) } == fences && workspace.query == rowQuery)
         try expect(workspace.directory == nil && workspace.activity == nil && workspace.directoryCoverage == nil &&
                    workspace.directorySelection == nil && workspace.selectedActivity == nil)
         try expectHidden(pending: true)
         try failQuery(f.action(.queryDirectory))
         try expect(workspace.error == "Refresh failed" && workspace.peers.isEmpty && workspace.activityRows.isEmpty)
         try expectCopyable()
+        if !reply { try restoreOriginal() }
 
         workspace.refresh()
         try expectHidden(pending: true)
@@ -1143,12 +1165,19 @@ private func committedSendAdvisory() throws {
             } else { workspace.refresh() }
             try project(f.action(.queryDirectory))
             try expectCopyable()
-            // With no new row revision, disable, add, remove, and replace outside the picker.
+            // With no new row revision, disable, add, remove, and replace outside the effective scope.
+            let localScope: [String: Any] = ["effective_scope": ["constraint": "resolved", "hubs": ["local"], "searched_hubs": ["local"]]]
+            if !reply && picker.isEmpty {
+                selector.text = .init(wrappedValue: "hub:local")
+                workspace.changeQuery(selector)
+                try project(f.action(.queryDirectory), fields: localScope)
+                try expectCopyable()
+            }
             for hubs in [wireHubs, localAndPersonal + [enabledUser], localAndPersonal, [wireHubs[0], otherHub], wireHubs] {
                 try f.snapshot(hubs: hubs)
                 try expectInvalidatedByTopology()
                 workspace.refresh()
-                try project(f.action(.queryDirectory))
+                try project(f.action(.queryDirectory), fields: reply ? [:] : localScope)
                 try expectCopyable()
             }
         }
@@ -1163,6 +1192,94 @@ private func committedSendAdvisory() throws {
         try project(f.action(.queryDirectory))
         try expectHidden(pending: false)
         try expect(workspace.draft?.pin == (reply ? pin : nil) && f.written.isEmpty)
+    }
+}
+
+@MainActor
+private func effectiveDirectoryRevision() throws {
+    let f = StoreFixture(), workspace = f.app.workspace
+    let hubs = [storeHub("local"), storeHub("work")]
+    func revision(_ local: String, _ work: String) throws {
+        try f.snapshot(hubs: hubs, fields: ["directory_revision": ["order": ["local", "work"], "by_hub": ["local": local, "work": work]]])
+    }
+    let localScope: [String: Any] = ["constraint": "resolved", "hubs": ["local"], "searched_hubs": ["local"]]
+    try revision("local-1", "work-1")
+    var query = workspace.query
+    query.text = .init(wrappedValue: "hub:local")
+    workspace.changeQuery(query)
+    workspace.open()
+    let pending = try f.action(.openDirectory)
+    try revision("local-1", "work-2")
+    let refresh = try f.action(.queryDirectory)
+    try f.directory(pending, fields: ["peers": [storePeer("stale", hub: "local")], "effective_scope": localScope])
+    try expect(workspace.queryPending && workspace.peers.isEmpty)
+    try f.directory(refresh, fields: ["peers": [storePeer("target", hub: "local")], "effective_scope": localScope])
+    let selection = WorkspaceStore.DirectorySelection.peer(.init(wrappedValue: "local:target"))
+    workspace.selectDirectory(selection)
+    let scope = workspace.queryScope
+    try revision("local-1", "work-3")
+    try expect(f.written.isEmpty && workspace.queryScope == scope && workspace.directorySelection == selection &&
+               workspace.peers.map(\.scoped_id) == ["local:target"])
+    try revision("local-2", "work-3")
+    let inScope = try f.action(.queryDirectory)
+    try expect(workspace.queryPending && workspace.directorySelection == nil && workspace.queryScope != scope)
+    try f.receive(.error, ["request_id": inScope["request_id"]!, "error": "No scope from refresh"])
+    try revision("local-2", "work-4")
+    let retry = try f.action(.queryDirectory)
+    try f.receive(.error, ["request_id": retry["request_id"]!, "error": "Local search unavailable", "effective_scope": localScope])
+    try revision("local-2", "work-5")
+    try expect(!workspace.queryPending && f.written.isEmpty, "A resolved scope on failure still identifies the row revision watch")
+    query.text = .init(wrappedValue: "")
+    workspace.changeQuery(query)
+    try f.directory(f.action(.queryDirectory), fields: ["effective_scope": ["constraint": "resolved", "all_hubs": true,
+        "hubs": ["local", "work"], "searched_hubs": ["local", "work"]]])
+    try revision("local-2", "work-6")
+    _ = try f.action(.queryDirectory)
+    try expect(workspace.queryPending && f.written.isEmpty)
+}
+
+@MainActor
+private func composerAuthority() throws {
+    let authority = storeAuthority("local")
+    let local = storeHub("local")
+    let updated = storeHub("local", ["profile_generation": "profile-edited"])
+    let original = try decode(Hub.self, local), edited = try decode(Hub.self, updated)
+    try expect(ControlFence(original) != ControlFence(edited) && !ControlFence(original).sharesProfileAuthority(with: ControlFence(edited)))
+    let f = StoreFixture()
+    try f.snapshot(hubs: [local])
+    try expect(f.app.workspace.openComposer(hub: "local", target: "local:target", display: "Target"))
+    f.app.workspace.editComposer("Keep the Local draft")
+    try f.snapshot(hubs: [updated, storeHub("work", ["enabled": false])])
+    try expect(f.app.workspace.composerStatus == .ready)
+    try expect(!f.app.settings.saveHub(original: original, name: "local", url: original.url, auth: .auto) && f.written.isEmpty,
+               "The stale profile generation was accepted by the Settings edit fence")
+    f.app.workspace.sendComposer()
+    let send = try f.action(.sendSignal)
+    try expect(send["hub"] as? String == "local" && send["to"] as? String == "local:target" && f.written.isEmpty)
+
+    for (key, value) in [("endpoint", "https://replacement.example.com"), ("auth_mode", "token"),
+                         ("principal_id", "bob"), ("epoch", 8)] as [(String, Any)] {
+        let g = StoreFixture()
+        try g.snapshot(hubs: [local])
+        try expect(g.app.workspace.openComposer(hub: "local", target: "local:target", display: "Target"))
+        g.app.workspace.editComposer("Preserve this draft")
+        try g.snapshot(hubs: [storeHub("local", ["action_authority": authority.merging([key: value]) { _, new in new }])])
+        g.app.workspace.sendComposer()
+        guard case .blocked = g.app.workspace.composerStatus else { throw TestFailure(description: "Unfenced \(key) change") }
+        try expect(g.app.workspace.draft?.text == "Preserve this draft" && g.written.isEmpty)
+    }
+    let legacy = try decode(Hub.self, storeHub("local", ["action_authority": NSNull(), "principal_id": NSNull(), "auth_mode": "none"]))
+    let replaced = try decode(Hub.self, storeHub("local", ["action_authority": NSNull(), "principal_id": NSNull(), "auth_mode": "none", "user": "bob"]))
+    let pin = ComposerAttempts.Pin(editor: UUID(), authority: .init(legacy), target: "local:target", reply: nil, replyRowGeneration: nil)
+    var draft = ComposerAttempts.Draft(pin: pin), attempts = ComposerAttempts()
+    attempts.edit(&draft, text: "Preserve this draft")
+    for current in [ControlFence(replaced), ControlFence(legacy, target: .init(listener: .init(wrappedValue: "replacement")))] {
+        do {
+            _ = try attempts.prepare(&draft, current: current, supportsLookup: true, now: f.now)
+            throw TestFailure(description: "Legacy user or target change admitted a send")
+        } catch ComposerAttempts.AdmissionError.draftUnavailable {
+            try expect(attempts.pending == nil)
+        }
     }
 }
 
@@ -1743,6 +1860,8 @@ func storeTests() -> [(String, @MainActor () throws -> Void)] {
      ("Store Fleet device expansion and discovery defaults", menuFleet),
      ("Store Device Stop stale revalidation and remote CAS", deviceStopStore),
      ("Store Directory visit, revision, query bytes, and clipboard", directoryStore),
+     ("Store Directory row revisions follow settled effective scope", effectiveDirectoryRevision),
+     ("Store Composer fences draft ownership independently of profile edits", composerAuthority),
      ("Store Directory actionable selection and focus-sensitive Escape", directoryActionsAndEscape),
      ("Directory hotkey reuses the existing window disposition", directoryHotkeyReuse),
      ("Store Directory effective coverage and scoped recovery", directoryCoverage),

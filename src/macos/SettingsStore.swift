@@ -199,7 +199,7 @@ final class SettingsStore: ObservableObject {
         listeners = snapshot.listeners
         guard isOpen, let app else { return }
         if let selected = subscription.hub, let hub = app.hub(selected) {
-            if let before = channelAuthority, !before.sharesDraftAuthority(with: .init(hub)) { selectChannelHub(selected) }
+            if let before = channelAuthority, !before.sharesProfileAuthority(with: .init(hub)) { selectChannelHub(selected) }
         } else if let name = app.defaultHub?.name { selectChannelHub(name) }
         else {
             subscription = .closed
@@ -217,7 +217,7 @@ final class SettingsStore: ObservableObject {
         if let hostName = payload.host_name { self.hostName = hostName }
         if receipt.operation == OutboundOp.setHostHub.rawValue && receipt.committed == true { portError = payload.host_hub.action_error }
         guard case .observing(let name) = subscription, payload.settings_hub == name,
-              let hub = app?.hub(name), channelAuthority?.sharesDraftAuthority(with: .init(hub)) == true else { return }
+              let hub = app?.hub(name), channelAuthority?.sharesProfileAuthority(with: .init(hub)) == true else { return }
         let status = payload.channel_inventory_status ?? (payload.channels == nil ? .unfetched : .current)
         channelInventory = .init(status: status, channels: payload.channels ?? [], failure: payload.inventoryFailure)
     }
@@ -282,7 +282,7 @@ final class SettingsStore: ObservableObject {
         }
         guard ownsCommand, result.outcome != .accepted && result.outcome != .committed else { return }
         if let origin = command?.failureOrigin {
-            guard let hub = app?.hub(origin.hub), origin.sharesDraftAuthority(with: ControlFence(hub)) else { return }
+            guard let hub = app?.hub(origin.hub), origin.sharesProfileAuthority(with: ControlFence(hub)) else { return }
         }
         let message = result.receipt?.error ?? "The daemon did not confirm the action. Refresh before trying again."
         if result.op == .setHostHub { portError = message }
