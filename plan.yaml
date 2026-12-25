@@ -104506,7 +104506,7 @@ phases:
       stdio reopen_ack + EOF exit 0 without quit.'
   - id: v125.fix-copy-selection-gate
     name: Gate SelectableAttributedText Copy Selection on canCopyRaw & Candidate DMG
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -104578,3 +104578,5 @@ phases:
     depends_on:
     - v125.pivot-activity-validity
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-25T18:42:28.985672Z'
