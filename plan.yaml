@@ -105377,7 +105377,7 @@ phases:
   - id: v126.audit-uiux
     name: 'Wave 4 (Peer): Blind Multimodal Option C UI/UX & Baseline Comparison Audit
       (v126)'
-    status: claimed
+    status: pending
     description: "step_type: review\nrepo_change_policy: no_repo_change\n\n[REQUIRES_SKILL:\
       \ ui-craft] [REQUIRES_SKILL: system-rewrite]\n\nDeliver:\n- Independent blind\
       \ screenshot-first multimodal UI/UX critique of `v126` Option C (`Calm Editorial\
@@ -105426,8 +105426,6 @@ phases:
     - v126.fix-approval-consequence-copy
     - v126.fix-full-gate
     agent: uiux-auditor
-    claimed_by: uiux-auditor
-    claimed_at: '2026-12-25T23:43:58.689672Z'
   - id: v126.gate
     name: 'Wave 4 (Peer): Independent FULL Phase Acceptance Gate (af3e9006..HEAD,
       v126)'
