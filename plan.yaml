@@ -101529,7 +101529,7 @@ phases:
       cito v0.34.1).'
 - id: v124
   name: V124 Route B — V123-D12-F01 Equivalence-Class Closure & Final Sign-Off Gate
-  status: pending
+  status: in_progress
   gate: v124.gate (MILESTONE_GATE / DELTA, gate.report.v2) PASS certifying V123-D12-F01
     closure, empty protected baseline diff vs a9e00617, 379+ Swift tests, stripped
     & strict-ad-hoc-signed candidate Cito.app + Cito-macos-arm64.dmg, 25/25 gallery
@@ -101553,7 +101553,7 @@ phases:
   - id: v124.fix-d12-global-hub-set
     name: Close V123-D12-F01 global Hub-set invalidation, add regression tests & rebuild
       signed candidate .app/.dmg
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -101672,6 +101672,8 @@ phases:
     - tests/macos/StoreTests.swift
     - tests/macos/run_swift_tests.sh
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-25T05:19:27.233634Z'
   - id: v124.gate
     name: Independent cumulative MILESTONE_GATE / DELTA (gate.report.v2) sign-off
       gate
