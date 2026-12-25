@@ -103819,7 +103819,7 @@ phases:
       no clipboard contents read); final checks left clipboard and defaults unchanged.'
   - id: v125.fix-compact-reply
     name: Fix Compact Inbox Reply Reader Opening & CitoBanner Doc Contract
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -103900,3 +103900,5 @@ phases:
     depends_on:
     - v125.fix-live-blockers
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-25T16:10:31.164669Z'
