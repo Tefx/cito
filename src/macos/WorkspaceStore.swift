@@ -262,6 +262,8 @@ final class WorkspaceStore: ObservableObject {
         if let draft, changed.contains(draft.pin.authority.hub) {
             composerStatus = .blocked("The Hub or account changed. Your draft is preserved.")
         }
+        let added = next.keys.filter { authorityByHub[$0] == nil }
+        let scopeAuthorityChanged = (changed + added).contains(where: { query.hub.isEmpty || $0 == query.hub })
         authorityByHub = next
         attempts.didReceiveLiveState()
         var changedRevision = false
@@ -270,7 +272,6 @@ final class WorkspaceStore: ObservableObject {
             directoryRevision = new
             changedRevision = query.hub.isEmpty ? old != new : old?.by_hub[query.hub] != new.by_hub[query.hub]
         }
-        let scopeAuthorityChanged = changed.contains(where: { query.hub.isEmpty || $0 == query.hub })
         if isOpen && (changedRevision || scopeAuthorityChanged) {
             revision += 1
             invalidatePage(clearPublicationHubs: scopeAuthorityChanged)
