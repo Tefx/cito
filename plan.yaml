@@ -104263,7 +104263,7 @@ phases:
       v0.34.1, stdio reopen_ack + EOF exit 0 without quit.'
   - id: v125.fix-inflight-activity-invalidation
     name: Fix In-Flight Activity Revocation Invalidation & Candidate DMG
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -104350,3 +104350,27 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-25T17:42:49.346832Z'
+    done_at: '2026-12-25T17:53:43.042474+00:00'
+    evidence: 'Implemented and committed v125.fix-inflight-activity-invalidation as
+      b5e79d8b52e367c760a023da973b22844b32ab7b (fast-forwarded onto main; worktree
+      and branch removed; protected diff vs a9e00617 empty). 2 files changed (+46/-10):
+      src/macos/WorkspaceStore.swift (+10/-6) and tests/macos/StoreTests.swift (+36/-4).
+
+
+      Extracted single authority retireQuery() (reused by clearPage() and applyPassiveActivity()).
+      When activityMatches(page) and page.activity_snapshot != activity.activity_snapshot,
+      applyPassiveActivity() unconditionally clears self.activity = nil, selectActivity(nil),
+      calls retireQuery() to supersede any in-flight pre-revocation query, and issues
+      refresh(). Late responses from superseded requests are ignored; failed replacement
+      refreshes leave revoked rows cleared; unchanged snapshots leave in-flight refreshes
+      alone.
+
+      Verification: swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 -typecheck,
+      cargo fmt --all -- --check, and git diff --check passed; bash tests/macos/run_swift_tests.sh
+      exited 0 with 432/432 cases in 1.574s (<2.000s gate; wall 1.80s).
+
+      Rebuilt and staged candidate DMG directly in /Users/tefx/Projects/cito/target/route-b-signoff/candidate/Cito-macos-arm64.dmg
+      (10,142,536 bytes, SHA-256 ae1c38f75f796571b18f0d07945ddabb9a986a2ac91b6aa520baf715059f5c51),
+      hdiutil verify passed, strict ad-hoc codesign app & DMG passed, 60/60 mounted
+      entries matched, 8/8 arm64 strip -x passed, 0 forbidden markers, CLI cito v0.34.1,
+      stdio reopen_ack + EOF exit 0 without quit.'
