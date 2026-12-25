@@ -102972,7 +102972,7 @@ phases:
       No push, tag, release, or live host change.'
   - id: v125.verify-runtime
     name: Runtime, Isolated Live Companion & Candidate DMG Verification
-    status: pending
+    status: skipped
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Independent runtime and desktop integration verification of `v125`\
       \ on `af3e90067f52ad40e4488c02f350c6cf4f1d1bbc..HEAD`, emitting `verifier.report.v2`:\n\
@@ -103026,6 +103026,7 @@ phases:
     - v125.pivot-activity-validity
     - v125.fix-copy-selection-gate
     agent: integration-verifier
+    skipped_reason: superseded
   - id: v125.audit-uiux
     name: Multimodal UI/UX & Design System Conformance Audit
     status: pending
