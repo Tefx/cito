@@ -40,25 +40,11 @@ struct QuickSearchInspector: View {
     private var canStop: Bool { ownsPeer && peer.can_stop == true }
 
     var body: some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                CitoCard { fields }
-                    .padding(CitoTokens.Spacing.medium)
-            }
-            if canCompose || canStop {
-                Divider()
-                CitoActionBar {
-                    if canCompose {
-                        Button(action: message) { Label("Message… ⇧↵", systemImage: "envelope") }
-                            .keyboardShortcut(.return, modifiers: .shift)
-                    }
-                } trailing: {
-                    if canStop {
-                        Button("Stop", role: .destructive) { submit(.attachment(.stop)) }.disabled(!manage)
-                    }
-                }.padding(.horizontal, CitoTokens.Spacing.medium)
-            }
+        ScrollView {
+            CitoCard(header: { header }) { fields }
+                .padding(CitoTokens.Spacing.medium)
         }
+        .frame(maxHeight: .infinity)
         .controlSize(.small)
         .onChange(of: OpaqueString(wrappedValue: peer.routeID)) { _ in managementExpanded = false }
     }
@@ -92,21 +78,28 @@ struct QuickSearchInspector: View {
             }
             if canStop {
                 Divider()
-                Button("Stop", role: .destructive) { if activate() { submit(.attachment(.stop)) } }.disabled(!manage)
+                Button("Stop Session…", role: .destructive) { if activate() { requestStop() } }.disabled(!manage)
+            }
+        }
+    }
+
+    private var header: some View {
+        let meta = app.menu.harnesses.first { $0.id == peer.harness }
+        return HStack(spacing: CitoTokens.Spacing.small) {
+            CitoEntityIcon(iconPath: meta?.icon_path, title: title, tint: meta?.tint,
+                           systemImage: meta?.sf_symbol, size: 32)
+            Text(verbatim: title).font(CitoTokens.title).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 0)
+            if peer.can_rename == true && ownsPeer && !editing {
+                Button(action: beginRename) { Image(systemName: "pencil") }
+                    .buttonStyle(CitoGhostActionStyle()).accessibilityLabel("Rename").help("Rename")
+                    .disabled(!canRename)
             }
         }
     }
 
     @ViewBuilder private var fields: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(verbatim: title).font(CitoTokens.title).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 4)
-            if peer.can_rename == true && ownsPeer && !editing {
-                Button(action: beginRename) { Image(systemName: "pencil") }
-                    .accessibilityLabel("Rename").help("Rename")
-                    .disabled(!canRename)
-            }
-        }
         if editing {
             TextField("Session title", text: Binding(get: { app.drafts[.rename]?.text.wrappedValue ?? "" }, set: { value in
                 guard editing else { return }
@@ -119,24 +112,22 @@ struct QuickSearchInspector: View {
             }
         }
         if !peer.directoryCopyAddress.isEmpty {
-            CitoCopyableValue(value: peer.directoryCopyAddress, key: WorkspaceStore.addressCopyKey(peer.routeID),
-                              feedback: app.copyFeedback, copy: { copy(peer) })
-                .disabled(!live)
+            DirectoryAddress(value: peer.directoryCopyAddress, key: WorkspaceStore.addressCopyKey(peer.routeID),
+                             feedback: app.copyFeedback, canCopy: live, copy: { _ = copy(peer) })
+            Divider()
         }
-        Divider()
-        if let scope = peer.scope.flatMap(SessionVisibility.init(rawValue:)) {
-            if manage && canSetVisibility {
-                CitoInlineRow(title: SessionVisibility.label, trailing: {
-                    Picker("Visibility", selection: Binding(get: { scope }, set: { visibility in
-                        guard visibility != scope else { return }
-                        submit(.visibility(visibility))
-                    })) {
-                        ForEach(SessionVisibility.allCases, id: \.self) { choice in Text(choice.title).tag(choice) }
-                    }.pickerStyle(.segmented).labelsHidden().fixedSize()
-                })
-            } else {
-                CitoInlineRow(title: SessionVisibility.label, trailing: { fact(scope.title) })
-            }
+        let scope = peer.scope.flatMap(SessionVisibility.init(rawValue:))
+        if let scope, manage && canSetVisibility {
+            CitoInlineRow(title: SessionVisibility.label, trailing: {
+                Picker("Visibility", selection: Binding(get: { scope }, set: { visibility in
+                    guard visibility != scope else { return }
+                    submit(.visibility(visibility))
+                })) {
+                    ForEach(SessionVisibility.allCases, id: \.self) { choice in Text(choice.title).tag(choice) }
+                }.pickerStyle(.segmented).labelsHidden().fixedSize()
+            })
+        } else {
+            CitoInlineRow(title: SessionVisibility.label, trailing: { fact(scope?.title ?? "Unknown") })
         }
         CitoInlineRow(title: "Listen Mode", trailing: {
             fact(pinned ? "Pinned" : (peer.listen_mode == "auto" ? "Automatic" : "Unknown"))
@@ -144,7 +135,7 @@ struct QuickSearchInspector: View {
                 Button(pinned ? "Unpin" : "Pin") { submit(.attachment(pinned ? .unpin : .pin)) }.disabled(!manage)
             }
         })
-        DisclosureGroup(isExpanded: $managementExpanded) {
+        CitoDisclosureRow(isExpanded: $managementExpanded) {
             CitoSection(title: "Management Details") {
                 Text(grantDescription)
                 Text(policyDescription)
@@ -156,7 +147,22 @@ struct QuickSearchInspector: View {
             .textSelection(.enabled).padding(.top, CitoTokens.Spacing.tiny)
         } label: {
             CitoInlineRow(title: "Management", trailing: { fact(managementStatus) })
-        }.disclosureGroupStyle(LegibleDisclosureStyle())
+        }
+        if canCompose || canStop {
+            Divider()
+            CitoActionBar {
+                if canCompose {
+                    Button(action: message) { Label("Message…", systemImage: "envelope") }
+                        .buttonStyle(CitoGhostActionStyle())
+                        .keyboardShortcut(.return, modifiers: .shift).help("Message… (⇧↵)")
+                }
+            } trailing: {
+                if canStop {
+                    Button("Stop Session…", role: .destructive, action: requestStop)
+                        .buttonStyle(CitoGhostActionStyle(tone: .danger)).disabled(!manage)
+                }
+            }
+        }
     }
 
     private func fact(_ value: String) -> some View {
@@ -210,6 +216,19 @@ struct QuickSearchInspector: View {
         guard editing, !app.draftEditFenceActive, !renamePending else { return }
         app.discard(.rename)
         rename = nil
+    }
+
+    private func requestStop() {
+        guard manage, canStop, let hub, let scope = store.queryScope else { return }
+        let fence = ControlFence(hub)
+        let isCurrent = {
+            store.queryScope == scope && store.directorySelection == .peer(.init(wrappedValue: peer.routeID)) &&
+                store.visiblePeers.contains(peer) && self.hub.map { ControlFence($0) } == fence
+        }
+        app.enqueue(.init(surface: .directory, title: "Stop this session?",
+                          detail: "\(title) will stop listening on its device.", acceptTitle: "Stop Session",
+                          defaultAction: .cancel, destructive: true, isCurrent: isCurrent,
+                          complete: { if $0 && isCurrent() { submit(.attachment(.stop)) } }))
     }
 
     private enum Action {
@@ -279,5 +298,29 @@ struct QuickSearchInspector: View {
             target.binding = current.local_binding.map(ControlFence.Target.Binding.present) ?? .notApplicable
             return ControlFence(liveHub, target: target)
         })
+    }
+}
+
+@MainActor
+private struct DirectoryAddress: View {
+    let value: String
+    let key: CopyFeedbackKey
+    @ObservedObject var feedback: CopyFeedback
+    let canCopy: Bool
+    let copy: () -> Void
+
+    var body: some View {
+        let result = feedback.result(for: key)
+        HStack(spacing: CitoTokens.Spacing.small) {
+            Text(verbatim: value).font(CitoTokens.opaqueValue).textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button(result == .copied ? "Copied" : "Copy Address", action: copy)
+                .buttonStyle(CitoPrimaryActionStyle()).disabled(!canCopy).fixedSize()
+        }
+        if result == .failed {
+            Text("Could not copy automatically. Select and copy the address above.")
+                .font(CitoTokens.meta).foregroundStyle(CitoTokens.foreground(.muted))
+        }
     }
 }

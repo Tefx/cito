@@ -8,6 +8,7 @@ struct QuickSearchComposer: View {
     let draft: ComposerAttempts.Draft
     let browsingAway: Bool
     let windowHeight: CGFloat
+    var focusRequest: UUID? = nil
     let onEscape: () -> Void
     @State private var editorWidth: CGFloat = 280
 
@@ -48,57 +49,75 @@ struct QuickSearchComposer: View {
                         .onChange(of: geometry.size.width) { editorWidth = $0 }
                 }
             }
-            .overlay { Rectangle().strokeBorder(CitoTokens.border(.muted)).allowsHitTesting(false) }
-            switch store.composerStatus {
-            case .sending: HStack { ProgressView().controlSize(.small); Text("Sending…") }
-            case .checkSendStatus: verificationDetail
-            case .blocked(let detail), .retryable(let detail): Text(verbatim: detail).foregroundStyle(.primary).textSelection(.enabled)
-            case .accepted: Text("Sent")
-            case .ready:
-                if checking { verificationDetail }
-                else if !connected { Text("Hub unavailable").foregroundStyle(NativeSurfaceTokens.secondary) }
-            }
+            .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(CitoTokens.border(.muted)).allowsHitTesting(false) }
+            .background { ComposerFocus(editor: draft.pin.editor, request: focusRequest) }
+            status
             HStack(spacing: CitoTokens.Spacing.small) {
                 Spacer(minLength: 0)
-                Button(draft.pin.reply == nil ? "Close Draft" : "Cancel Reply", action: store.requestComposerDismissal)
-                    .disabled(app.draftEditFenceActive || sending)
-                Button(submitTitle, action: submit)
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!canSubmit)
+                Button(draft.pin.reply == nil ? "Cancel" : "Cancel Reply", action: store.requestComposerDismissal)
+                    .buttonStyle(CitoGhostActionStyle()).disabled(app.draftEditFenceActive || sending)
+                Button(action: submit) {
+                    HStack(spacing: CitoTokens.Spacing.tiny) {
+                        Text(submitTitle)
+                        if !checking { Text("⌘↵").font(CitoTokens.tabular()).accessibilityHidden(true) }
+                    }
+                }.keyboardShortcut(.return, modifiers: .command)
+                    .buttonStyle(CitoPrimaryActionStyle()).disabled(!canSubmit)
             }
         }
         .controlSize(lineLimit == 1 ? .small : .regular)
-        .padding(lineLimit == 1 ? 5 : 8)
+        .padding(lineLimit == 1 ? CitoTokens.Spacing.tiny : CitoTokens.Spacing.small)
+        .background(Color(nsColor: CitoPalette.card))
         .layoutPriority(1)
     }
 
     private var submitTitle: String {
         if checking { return "Check Send Status" }
         if case .retryable = store.composerStatus { return "Retry Send" }
-        return "Send ↵"
+        return "Send"
     }
 
-    private var verificationDetail: some View {
-        Text(store.sendProtectionExpired ? "Send verification expired. Editing and sending may duplicate the message." : "Delivery is unconfirmed.")
-            .foregroundStyle(NativeSurfaceTokens.secondary)
-    }
-
-    private var destinationBar: some View {
-        HStack(alignment: .top, spacing: CitoTokens.Spacing.small) {
-            ViewThatFits(in: .horizontal) {
-                destination.fixedSize()
-                ScrollView {
-                    destination.frame(maxWidth: .infinity, alignment: .leading)
-                }.frame(height: 36)
-            }
-            Spacer(minLength: 0)
-            if browsingAway { CitoStatusPill(tone: .muted, text: "Pinned") }
+    @ViewBuilder private var status: some View {
+        switch store.composerStatus {
+        case .sending: HStack { ProgressView().controlSize(.small); Text("Sending…") }
+        case .checkSendStatus: statusDetail(verificationDetail)
+        case .blocked(let detail), .retryable(let detail): statusDetail(detail)
+        case .accepted: Text("Sent")
+        case .ready:
+            if checking { statusDetail(verificationDetail) }
+            else if !connected { Text("Hub unavailable").foregroundStyle(CitoTokens.foreground(.muted)) }
         }
     }
 
-    private var destination: some View {
-        Text(verbatim: "To: \(address)").font(CitoTokens.secondary.monospaced())
-            .textSelection(.enabled).help(address)
+    private var verificationDetail: String {
+        store.sendProtectionExpired ? "Send verification expired. Editing and sending may duplicate the message." : "Delivery is unconfirmed."
+    }
+
+    private func statusDetail(_ detail: String) -> some View {
+        let label = Text(verbatim: detail).font(CitoTokens.secondary).foregroundStyle(CitoTokens.foreground(.muted))
+            .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+        return ViewThatFits(in: .vertical) {
+            label.fixedSize(horizontal: false, vertical: true)
+            ScrollView { label }.frame(height: 36)
+        }.frame(maxHeight: 36, alignment: .topLeading).fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var destinationBar: some View {
+        HStack(spacing: CitoTokens.Spacing.small) {
+            let recipient = Text(verbatim: "To: \(address)").font(CitoTokens.opaqueValue)
+                .textSelection(.enabled).help(address)
+            ViewThatFits(in: .horizontal) {
+                recipient.fixedSize()
+                ScrollView(.horizontal) { recipient }.frame(height: 20)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            if browsingAway {
+                Label("Pinned", systemImage: "pin.fill").font(CitoTokens.meta.weight(.semibold))
+                    .foregroundStyle(CitoTokens.foreground(.muted))
+                    .padding(.horizontal, CitoTokens.Spacing.small).padding(.vertical, CitoTokens.Spacing.tiny)
+                    .background(CitoTokens.background(.muted), in: Capsule())
+                    .fixedSize()
+            }
+        }
     }
 
     private func editorHeight(width: CGFloat) -> CGFloat {
@@ -115,6 +134,35 @@ struct QuickSearchComposer: View {
         // A clicked button must not submit the previous model value while the IME owns marked text.
         guard (NSApp.keyWindow?.firstResponder as? NSTextInputClient)?.hasMarkedText() != true else { return }
         store.sendComposer()
+    }
+}
+
+/// Delivers an explicit focus request without recreating the native text view or touching its undo stack.
+private struct ComposerFocus: NSViewRepresentable {
+    let editor: UUID
+    let request: UUID?
+
+    final class Anchor: NSView {
+        var request: UUID?
+    }
+
+    func makeNSView(context: Context) -> Anchor { Anchor(frame: .zero) }
+
+    func updateNSView(_ anchor: Anchor, context: Context) {
+        guard request != anchor.request else { return }
+        anchor.request = request
+        guard let request else { return }
+        DispatchQueue.main.async { [weak anchor] in
+            guard let anchor, anchor.request == request, let window = anchor.window, window.attachedSheet == nil,
+                  (window.firstResponder as? NSTextInputClient)?.hasMarkedText() != true,
+                  let content = window.contentView, let field = textView(in: content), field.isEditable else { return }
+            window.makeFirstResponder(field)
+        }
+    }
+
+    private func textView(in view: NSView) -> ComposerField.TextView? {
+        if let field = view as? ComposerField.TextView, field.editor == editor { return field }
+        return view.subviews.lazy.compactMap(textView).first
     }
 }
 
@@ -139,10 +187,11 @@ struct SendAdvisory: View {
 struct QuickSearchHubMenu: View {
     let hubs: [Hub]
     let selected: String
+    var alwaysVisible = false
     let select: (String) -> Void
 
     var body: some View {
-        if hubs.count > 1 || !selected.isEmpty {
+        if alwaysVisible || hubs.count > 1 || !selected.isEmpty {
             Menu {
                 Button { select("") } label: { choice("All Hubs", checked: selected.isEmpty) }
                 ForEach(hubs, id: \.name) { hub in

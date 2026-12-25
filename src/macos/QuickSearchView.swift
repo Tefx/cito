@@ -21,10 +21,11 @@ private struct QuickSearchContent: View {
     let copyAddress: (RemotePeer) -> Bool
     let close: () -> Void
     let installEscape: ((() -> Void)?) -> Void
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @FocusState private var searches: Bool
     @FocusState private var resultsFocused: Bool
     @State private var inspecting = false
+    @State private var coverageExpanded = false
+    @State private var composerFocusRequest: UUID?
     @State private var actionError: (selection: WorkspaceStore.DirectorySelection, text: String)?
     @State private var rename: QuickSearchInspector.Rename?
 
@@ -49,56 +50,48 @@ private struct QuickSearchContent: View {
             let split = geometry.size.width >= 600
             let drilledIn = !split && inspecting && hasSelection
             VStack(spacing: 0) {
-                if !drilledIn {
-                    searchField.padding([.top, .horizontal], CitoTokens.Spacing.small)
-                    filters.padding(.horizontal, CitoTokens.Spacing.small)
-                    Divider()
+                let compact = geometry.size.width < 500
+                let short = geometry.size.height < 330
+                let compactActions = short && !split && !drilledIn
+                if short {
+                    // Let search, filters and notices scroll before they can push the dock out of the window.
+                    let chrome = VStack(spacing: 0) {
+                        topContent(drilledIn: drilledIn, compact: compact, short: true)
+                        if active && compactActions { footer(split: split, drilledIn: drilledIn) }
+                    }
+                    let cap = geometry.size.height / 3
+                    ViewThatFits(in: .vertical) {
+                        chrome.fixedSize(horizontal: false, vertical: true)
+                        ScrollView { chrome }.frame(height: cap)
+                    }.frame(maxHeight: cap, alignment: .top).clipped()
+                } else {
+                    topContent(drilledIn: drilledIn, compact: compact, short: false)
                 }
                 if active {
-                    SendAdvisory(store: store)
-                    if let feedback = store.enrollmentFeedback {
-                        CitoBanner(tone: feedback.confirmed ? .success : .warning, message: feedback.message,
-                                   primary: feedback.confirmed ? nil : .init(title: "Refresh", perform: store.refresh),
-                                   secondary: .init(title: "Dismiss", perform: store.dismissEnrollmentFeedback))
-                            .padding(CitoTokens.Spacing.small)
-                    }
-                    if let actionError, actionError.selection == store.directorySelection {
-                        CitoBanner(tone: .warning, message: actionError.text).padding(CitoTokens.Spacing.small)
-                    }
-                    if let rename, selectedPeer.map(rename.owns) != true {
-                        HStack {
-                            Text("Rename draft for \(displayTitle(rename.peer))")
-                                .lineLimit(1).help(displayTitle(rename.peer))
-                            Spacer(minLength: 0)
-                            Button("Return to Session") {
-                                if let peer = store.visiblePeers.first(where: rename.owns) {
-                                    store.selectDirectory(peerID(peer)); inspecting = true
-                                }
-                            }.disabled(!store.visiblePeers.contains(where: rename.owns))
-                            Button("Cancel Rename", action: cancelRename)
-                                .disabled(app.draftEditFenceActive || rename.request.map(app.isPending) == true)
-                        }.controlSize(.small).padding(6)
-                    }
-                    if drilledIn {
-                        Button { back() } label: { Label("Back to Results", systemImage: "chevron.left") }
-                            .frame(maxWidth: .infinity, alignment: .leading).padding(8)
-                        inspector
-                    } else if split {
-                        HStack(spacing: 0) {
-                            results.frame(width: floor(geometry.size.width * 0.44))
+                    HStack(spacing: 0) {
+                        if split {
+                            results.frame(width: floor((geometry.size.width - 1) * 0.52))
                             Divider()
-                            inspector.frame(maxWidth: .infinity)
                         }
-                    } else {
-                        results
+                        // Keep the dock at the same view identity when resizing or drilling in.
+                        VStack(spacing: 0) {
+                            if drilledIn {
+                                Button(action: back) { Label("Back to Results", systemImage: "chevron.left") }
+                                    .buttonStyle(CitoGhostActionStyle())
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding([.top, .horizontal], CitoTokens.Spacing.small)
+                            }
+                            if split || drilledIn { inspector }
+                            else { results }
+                            if !compactActions { footer(split: split, drilledIn: drilledIn) }
+                            if let draft = store.draft, draft.pin.reply == nil {
+                                Divider()
+                                QuickSearchComposer(store: store, app: app, draft: draft,
+                                    browsingAway: !isViewingRecipient(draft), windowHeight: geometry.size.height,
+                                    focusRequest: composerFocusRequest, onEscape: { escape(split: split) })
+                            }
+                        }.frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
-                    if let draft = store.draft, draft.pin.reply == nil {
-                        Divider()
-                        QuickSearchComposer(store: store, app: app, draft: draft,
-                            browsingAway: selectedPeer.map { !draft.pin.target.utf8.elementsEqual($0.routeID.utf8) } ?? true,
-                            windowHeight: geometry.size.height, onEscape: { escape(split: split) })
-                    }
-                    footer(split: split).padding(8)
                 } else {
                     CitoPlaceholder("Activate Directory to search.")
                 }
@@ -108,10 +101,14 @@ private struct QuickSearchContent: View {
             .onChange(of: split) { value in installEscape { escape(split: value) } }
             .onDisappear { installEscape(nil) }
         }
-        .background(NativeSurfaceTokens.background(reduceTransparency: reduceTransparency))
+        .background(Color(nsColor: CitoPalette.canvas))
         .defaultFocus($searches, true)
         .onAppear { searches = true }
         .onChange(of: store.searchFocusRevision) { _ in inspecting = false; searches = true }
+        .onChange(of: store.draft?.pin.editor) { editor in
+            if editor != nil, store.draft?.pin.reply == nil { composerFocusRequest = UUID() }
+            else { composerFocusRequest = nil }
+        }
         .onChange(of: store.directorySelection) { id in
             if actionError?.selection != id { actionError = nil }
         }
@@ -130,33 +127,108 @@ private struct QuickSearchContent: View {
         }
     }
 
-    private var searchField: some View {
-        HStack {
-            Image(systemName: "magnifyingglass").foregroundStyle(NativeSurfaceTokens.secondary).accessibilityHidden(true)
-            CitoSearchField(title: "Search Directory", text: Binding(get: { active ? store.query.text.wrappedValue : "" }, set: { text in
-                change { $0.text = .init(wrappedValue: text) }
-            }))
-            .focused($searches)
-            .onSubmit(copyOrInspect)
-            if store.queryPending && active { ProgressView().controlSize(.small).accessibilityLabel("Searching") }
+    private func topContent(drilledIn: Bool, compact: Bool, short: Bool) -> some View {
+        VStack(spacing: 0) {
+            if !drilledIn {
+                header(compact: compact, short: short)
+                Divider()
+            }
+            if active {
+                SendAdvisory(store: store)
+                if let feedback = store.enrollmentFeedback {
+                    CitoBanner(tone: feedback.confirmed ? .success : .warning, message: feedback.message,
+                               primary: feedback.confirmed ? nil : .init(title: "Refresh", perform: store.refresh),
+                               secondary: .init(title: "Dismiss", perform: store.dismissEnrollmentFeedback))
+                        .padding(CitoTokens.Spacing.small)
+                }
+                if let actionError, actionError.selection == store.directorySelection {
+                    CitoBanner(tone: .warning, message: actionError.text).padding(CitoTokens.Spacing.small)
+                }
+                if let rename, selectedPeer.map(rename.owns) != true {
+                    strayRename(rename, compact: compact)
+                }
+            }
         }
     }
 
-    private var filters: some View {
-        HStack(spacing: 4) {
-            Picker("Scope", selection: Binding(get: { store.query.scope }, set: { scope in change { $0.scope = scope } })) {
-                Text("All").tag(DirectoryScopeFilter.all)
-                Text("Mine").tag(DirectoryScopeFilter.mine)
+    private func header(compact: Bool, short: Bool) -> some View {
+        VStack(alignment: .leading, spacing: short ? CitoTokens.Spacing.tiny : CitoTokens.Spacing.small) {
+            searchField(short: short)
+            VStack(alignment: .leading, spacing: short ? 0 : CitoTokens.Spacing.tiny) {
+                if compact {
+                    HStack(spacing: CitoTokens.Spacing.small) { scopeFilter; Spacer(minLength: 0); counts }
+                    filterMenus
+                } else {
+                    HStack(spacing: CitoTokens.Spacing.small) { scopeFilter; filterMenus; counts }
+                }
+            }.controlSize(.small).disabled(!active)
+            if active, let coverage = store.directoryCoverage, let notice = coverage.notice {
+                coverageDisclosure(coverage, notice: notice)
             }
-            .pickerStyle(.segmented).labelsHidden().frame(width: 82).padding(.trailing, 5)
+        }.padding(.horizontal, CitoTokens.Spacing.medium)
+            .padding(.vertical, short ? CitoTokens.Spacing.tiny : CitoTokens.Spacing.medium)
+    }
+
+    private func searchField(short: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: CitoTokens.Radius.card)
+        return HStack(spacing: CitoTokens.Spacing.small) {
+            Image(systemName: "magnifyingglass").accessibilityHidden(true)
+            TextField("Search Directory", text: Binding(get: { active ? store.query.text.wrappedValue : "" }, set: { text in
+                change { $0.text = .init(wrappedValue: text) }
+            }), prompt: Text("Search Directory").foregroundColor(CitoTokens.foreground(.muted)))
+            .textFieldStyle(.plain).foregroundStyle(.primary)
+            .focused($searches)
+            .onSubmit(copyOrInspect)
+            if store.queryPending && active { ProgressView().controlSize(.small).accessibilityLabel("Searching") }
+            Text("⌘K").font(CitoTokens.tabular()).accessibilityHidden(true)
+        }
+        .font(CitoTokens.body).foregroundStyle(CitoTokens.foreground(.muted))
+        .padding(.horizontal, CitoTokens.Spacing.medium).frame(height: short ? 28 : 34)
+        .background(Color(nsColor: CitoPalette.card), in: shape)
+        .overlay { shape.strokeBorder(CitoTokens.border(searches ? .accent : .muted)).allowsHitTesting(false) }
+    }
+
+    private var scopeFilter: some View {
+        Picker("Scope", selection: Binding(get: { store.query.scope }, set: { scope in change { $0.scope = scope } })) {
+            Text("All").tag(DirectoryScopeFilter.all)
+            Text("Mine").tag(DirectoryScopeFilter.mine)
+        }.pickerStyle(.segmented).labelsHidden().frame(width: 90)
+    }
+
+    private var filterMenus: some View {
+        HStack(spacing: CitoTokens.Spacing.tiny) {
             typeMenu
-            if store.showsDeviceFilter { deviceMenu }
-            QuickSearchHubMenu(hubs: hubs, selected: store.query.hub) { hub in change { $0.hub = hub } }
+            deviceMenu
+            QuickSearchHubMenu(hubs: hubs, selected: store.query.hub, alwaysVisible: true) { hub in change { $0.hub = hub } }
             Spacer(minLength: 0)
         }
-        .controlSize(.small)
-        .frame(height: 32)
-        .disabled(!active)
+    }
+
+    private var counts: some View {
+        Text(verbatim: summary).font(CitoTokens.tabular()).foregroundStyle(CitoTokens.foreground(.muted))
+            .fixedSize().help(countDetail)
+    }
+
+    private func coverageDisclosure(_ coverage: DirectoryFrame.Page.Coverage, notice: String) -> some View {
+        CitoDisclosureRow(isExpanded: $coverageExpanded) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
+                    Text(verbatim: notice)
+                    ForEach(Array(store.directoryRecoveries.enumerated()), id: \.offset) { _, recovery in
+                        Button(recovery.title) { store.recoverDirectory(recovery) }
+                            .disabled(app.draftEditFenceActive)
+                    }
+                    ForEach(coverage.details.indices, id: \.self) { index in
+                        Text(verbatim: singleLineDisplayText(coverage.details[index])).textSelection(.enabled)
+                    }
+                    if !store.visiblePeers.isEmpty || !candidates.isEmpty { Button("Retry", action: store.refresh) }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(maxHeight: 72).font(CitoTokens.secondary)
+        } label: {
+            Label("Directory coverage", systemImage: "exclamationmark.triangle")
+                .font(CitoTokens.secondary.weight(.medium)).foregroundStyle(CitoTokens.foreground(.warning))
+                .help(notice)
+        }
     }
 
     private var harnesses: [HarnessMeta] {
@@ -192,7 +264,9 @@ private struct QuickSearchContent: View {
     private var deviceMenu: some View {
         Menu {
             deviceChoice("All Devices", filter: .all)
-            ForEach(store.deviceIDs, id: \.self) { id in deviceChoice(deviceName(id), filter: .device(id)) }
+            if store.showsDeviceFilter {
+                ForEach(store.deviceIDs, id: \.self) { id in deviceChoice(deviceName(id), filter: .device(id)) }
+            }
         } label: {
             switch store.selectedDeviceFilter {
             case .all: Text("All Devices").lineLimit(1)
@@ -222,28 +296,12 @@ private struct QuickSearchContent: View {
 
     private var results: some View {
         VStack(spacing: 0) {
-            let empty = store.visiblePeers.isEmpty && candidates.isEmpty
-            if let coverage = store.directoryCoverage, let notice = coverage.notice {
-                DisclosureGroup(empty ? "Directory Coverage" : notice) {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
-                            ForEach(Array(store.directoryRecoveries.enumerated()), id: \.offset) { _, recovery in
-                                Button(recovery.title) { store.recoverDirectory(recovery) }
-                                    .disabled(app.draftEditFenceActive)
-                            }
-                            ForEach(coverage.details.indices, id: \.self) { index in
-                                Text(verbatim: singleLineDisplayText(coverage.details[index])).textSelection(.enabled)
-                            }
-                            if !empty { Button("Retry", action: store.refresh) }
-                        }.frame(maxWidth: .infinity, alignment: .leading)
-                    }.frame(maxHeight: 72)
-                }.disclosureGroupStyle(LegibleDisclosureStyle()).padding(CitoTokens.Spacing.small)
-            }
-            if empty {
+            if store.visiblePeers.isEmpty && candidates.isEmpty {
                 if store.queryPending {
                     CitoPlaceholder("Searching…")
                 } else {
-                    ScrollView { emptyState }
+                    ScrollView { emptyState.padding(CitoTokens.Spacing.medium) }
+                        .frame(maxHeight: .infinity)
                 }
             } else {
                 resultList
@@ -274,6 +332,8 @@ private struct QuickSearchContent: View {
                 }
             }
             .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .clipped()
             .focused($resultsFocused)
             .contextMenu(forSelectionType: WorkspaceStore.DirectorySelection.self) { items in
                 if let id = items.first, items.count == 1 {
@@ -295,7 +355,8 @@ private struct QuickSearchContent: View {
     }
 
     private func resultHeader(_ title: LocalizedStringKey) -> some View {
-        Text(title).foregroundStyle(NativeSurfaceTokens.secondary).accessibilityAddTraits(.isHeader)
+        Text(title).font(CitoTokens.secondary.weight(.semibold)).foregroundStyle(CitoTokens.foreground(.muted))
+            .accessibilityAddTraits(.isHeader)
     }
 
     private var emptyState: CitoEmptyState {
@@ -357,38 +418,59 @@ private struct QuickSearchContent: View {
         self.rename = nil
     }
 
-    private func footer(split: Bool) -> some View {
-        HStack(spacing: 6) {
-            Text(verbatim: summary).font(CitoTokens.tabular()).foregroundStyle(NativeSurfaceTokens.secondary)
-                .lineLimit(1).help(summary)
-            Spacer(minLength: 0)
-            if !split && !inspecting {
-                if hasSelection {
+    private func strayRename(_ rename: QuickSearchInspector.Rename, compact: Bool) -> some View {
+        let layout = compact ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+        let destination = store.visiblePeers.first(where: rename.owns)
+        return layout {
+            Text("Rename draft for \(displayTitle(rename.peer))")
+                .lineLimit(1).help(displayTitle(rename.peer))
+                .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: CitoTokens.Spacing.small) {
+                Button("Return to Session") {
+                    if let destination { store.selectDirectory(peerID(destination)); inspecting = true }
+                }.disabled(destination == nil)
+                Button("Cancel Rename", action: cancelRename)
+                    .disabled(app.draftEditFenceActive || rename.request.map(app.isPending) == true)
+            }.fixedSize()
+        }.font(CitoTokens.secondary).controlSize(.small).padding(CitoTokens.Spacing.small)
+    }
+
+    @ViewBuilder private func footer(split: Bool, drilledIn: Bool) -> some View {
+        let peer = ((!split && !drilledIn) || (split && !hasSelection)) ? actionablePeer : nil
+        if (!split && !drilledIn && hasSelection) || peer.map(store.canMessage) == true {
+            HStack(spacing: CitoTokens.Spacing.small) {
+                if !split && hasSelection {
                     Button("Inspect…", action: inspectSelection).keyboardShortcut("i", modifiers: .command)
                 }
-                if let candidate = selectedCandidate, canListen(candidate) {
-                    Button("Listen & Compose") { compose(candidate) }.keyboardShortcut(.return, modifiers: .shift)
+                if !split, let candidate = selectedCandidate, canListen(candidate) {
+                    Button("Listen and Compose") { compose(candidate) }.keyboardShortcut(.return, modifiers: .shift)
                 }
-            }
-            if (!split && !inspecting) || (split && !hasSelection), let peer = actionablePeer {
-                if store.canMessage(peer) {
+                Spacer(minLength: 0)
+                if let peer, store.canMessage(peer) {
                     Button("Message…") { compose(to: peer) }.keyboardShortcut(.return, modifiers: .shift)
                 }
-                if !peer.directoryCopyAddress.isEmpty {
-                    Button(action: copyOrInspect) { Image(systemName: "doc.on.doc") }
-                        .accessibilityLabel("Copy Address").help("Copy Address")
-                }
-            }
-        }.controlSize(.small)
+            }.buttonStyle(CitoGhostActionStyle()).controlSize(.small)
+                .padding(.horizontal, CitoTokens.Spacing.small).padding(.vertical, CitoTokens.Spacing.tiny)
+        }
     }
 
     private var summary: String {
         guard let page = store.directory else { return "" }
-        let shown = store.visiblePeers.count
-        let network = page.matched_count.map { $0 != shown ? "\(shown) shown of \($0) matched" : "\(shown) matched" }
-            ?? "\(shown) shown"
-        let local = store.selectedDeviceFilter == .all ? page.local_candidate_total ?? candidates.count : 0
+        let allDevices = store.selectedDeviceFilter == .all
+        let local = allDevices ? page.local_candidate_total ?? candidates.count : 0
+        let network = (allDevices ? page.online_count : nil).map { "\($0) online" } ?? "\(store.visiblePeers.count) shown"
         return "\(network) · \(local) local"
+    }
+
+    private var countDetail: String {
+        let shown = store.visiblePeers.count
+        let matches = store.directory?.matched_count.map { "\(shown) shown of \($0) matched" } ?? "\(shown) shown"
+        return [summary, matches].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    private func isViewingRecipient(_ draft: ComposerAttempts.Draft) -> Bool {
+        guard let peer = selectedPeer, peer.hub == draft.pin.authority.hub else { return false }
+        return draft.pin.target.utf8.elementsEqual(peer.routeID.utf8)
     }
 
     private var actionablePeer: RemotePeer? { store.directoryActionPeer }
@@ -416,7 +498,9 @@ private struct QuickSearchContent: View {
     private func compose(to peer: RemotePeer) {
         guard store.canMessage(peer), store.visiblePeers.contains(peer), let hub = peer.hub,
               selectResult(peerID(peer)) else { return }
-        if !store.openComposer(hub: hub, target: peer.routeID, display: peer.directoryCopyAddress) {
+        if store.openComposer(hub: hub, target: peer.routeID, display: peer.directoryCopyAddress) {
+            composerFocusRequest = UUID()
+        } else {
             actionError = (peerID(peer), "Finish or cancel the pinned draft before composing to a different address.")
         }
         searches = false
@@ -488,9 +572,11 @@ private struct QuickSearchContent: View {
         let details = store.query.text.wrappedValue.isEmpty ? [handle, path, device, hub, snippet] : [snippet, handle, path, device, hub]
         return resultRow(title: title, harness: peer.harness, contexts: details,
                          id: peer.session_id ?? peer.listener_id) {
-            if store.canMessage(peer) {
-                Button { compose(to: peer) } label: { Image(systemName: "envelope") }
-                    .buttonStyle(.borderless).accessibilityLabel("Message…").help("Message…")
+            if !peer.directoryCopyAddress.isEmpty {
+                Button("Copy") {
+                    if selectResult(peerID(peer)), !copyAddress(peer) { inspectSelection() }
+                }.buttonStyle(CitoGhostActionStyle()).disabled(store.queryPending)
+                    .accessibilityLabel("Copy Address").help("Copy Address")
             }
         }
     }
@@ -521,8 +607,13 @@ private struct QuickSearchContent: View {
         let context = contextParts(candidateContext(candidate) + [shortID(candidate.session_id)], excluding: title)
             .joined(separator: " · ")
         return ScrollView {
-            CitoCard {
-                Text(verbatim: title).font(CitoTokens.title).textSelection(.enabled)
+            CitoCard(header: {
+                HStack(spacing: CitoTokens.Spacing.small) {
+                    entityIcon(title: title, harness: candidate.harness, size: 32)
+                    Text(verbatim: title).font(CitoTokens.title).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }) {
                 if !context.isEmpty {
                     Text(verbatim: context).font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
                         .textSelection(.enabled)
@@ -539,8 +630,11 @@ private struct QuickSearchContent: View {
                     ProgressView("Listening request pending…").controlSize(.small)
                 } else if store.canListen(candidate) {
                     CitoActionBar {
-                        Button("Listen & Compose ⇧↵") { compose(candidate) }
-                            .buttonStyle(.borderedProminent).keyboardShortcut(.return, modifiers: .shift)
+                        Button("Listen") { listen(candidate) }.buttonStyle(CitoGhostActionStyle())
+                            .disabled(!canListen(candidate))
+                    } trailing: {
+                        Button("Listen and Compose") { compose(candidate) }
+                            .buttonStyle(CitoPrimaryActionStyle()).keyboardShortcut(.return, modifiers: .shift)
                             .disabled(!canListen(candidate))
                     }
                 } else {
@@ -552,14 +646,12 @@ private struct QuickSearchContent: View {
 
     private func resultRow<Trailing: View>(title: String, harness: String, contexts: [String], id: String,
                                            @ViewBuilder trailing: () -> Trailing) -> some View {
-        let meta = app.menu.harnesses.first { $0.id == harness }
         let suffix = shortID(id)
         let parts = contextParts(contexts, excluding: title).filter { $0 != suffix }
         let context = parts.joined(separator: " · ")
         let full = [context, suffix].filter { !$0.isEmpty }.joined(separator: " · ")
         return HStack(spacing: CitoTokens.Spacing.small) {
-            CitoEntityIcon(iconPath: meta?.icon_path, title: title, tint: meta?.tint,
-                           systemImage: meta?.sf_symbol, size: 20)
+            entityIcon(title: title, harness: harness, size: 20)
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: title).font(CitoTokens.body.weight(.medium)).lineLimit(1).help(title)
                 if !full.isEmpty {
@@ -574,8 +666,20 @@ private struct QuickSearchContent: View {
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
             trailing().fixedSize()
-        }.padding(.vertical, CitoTokens.Spacing.tiny)
+        }.frame(minHeight: 38)
         .contentShape(Rectangle())
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Color(nsColor: CitoPalette.hairline)).frame(height: 1)
+                .padding(.leading, 20 + CitoTokens.Spacing.small).allowsHitTesting(false).accessibilityHidden(true)
+        }
+        .listRowSeparator(.hidden)
+        .listRowBackground(Color.clear)
+    }
+
+    private func entityIcon(title: String, harness: String, size: CGFloat) -> CitoEntityIcon {
+        let meta = app.menu.harnesses.first { $0.id == harness }
+        return CitoEntityIcon(iconPath: meta?.icon_path, title: title, tint: meta?.tint,
+                              systemImage: meta?.sf_symbol, size: size)
     }
 
     private var showHubInContext: Bool { store.query.hub.isEmpty && hubs.count > 1 }
@@ -623,8 +727,10 @@ private struct DirectoryReloadButton: View {
         Button {
             feedback.perform(key) { copy(command) }
         } label: {
-            Label(result == .copied ? "Copied" : "Reload", systemImage: result == .copied ? "checkmark" : "doc.on.doc")
-                .foregroundStyle(CitoTokens.foreground(.accent))
+            Label(result == .copied ? "Copied" : "/reload", systemImage: result == .copied ? "checkmark" : "doc.on.doc")
+                .font(CitoTokens.opaqueValue).foregroundStyle(CitoTokens.foreground(.warning))
+                .padding(.horizontal, CitoTokens.Spacing.small).padding(.vertical, CitoTokens.Spacing.tiny)
+                .background(CitoTokens.background(.warning), in: Capsule())
         }
         .buttonStyle(.borderless).controlSize(.small)
         .accessibilityLabel(result == .copied ? "Copied" : "Copy reload command: \(singleLineDisplayText(command))")
