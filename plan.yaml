@@ -102536,7 +102536,7 @@ phases:
       and legacy Settings accessors after Wave 2 migrates all callers.'
   - id: v125.surface-menu
     name: 'Surface 1: Menu Bar & Popover Redesign (SURF-1, M1-M9)'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- `[SURF-1]` Refactor `src/macos/MenuPopoverView.swift` to conform\
       \ to `docs/MACOS_DESIGN_SYSTEM.md` using `CitoDesignSystem` and `MenuStore`/`AppStore`\
@@ -102588,10 +102588,12 @@ phases:
     - v125.design-spec
     - v125.shared-mechanism
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-25T10:58:51.833931Z'
   - id: v125.surface-directory
     name: 'Surface 2: Directory, Quick Search, Inspector & Composer Redesign (SURF-2,
       D1-D9)'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- `[SURF-2]` Refactor Directory, Quick Search, Inspector, and Composer\
       \ (`src/macos/QuickSearchView.swift`, `src/macos/QuickSearchInspector.swift`,\
@@ -102644,9 +102646,11 @@ phases:
     - v125.design-spec
     - v125.shared-mechanism
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-25T10:58:51.834390Z'
   - id: v125.surface-inbox
     name: 'Surface 3: Inbox, Approvals & Markdown Reader Redesign (SURF-3, I1-I9)'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- `[SURF-3]` Refactor Inbox, Approvals, and Markdown Reader (`src/macos/InboxView.swift`,\
       \ `src/macos/ApprovalsView.swift`, `src/macos/InboxReader.swift`) to conform\
@@ -102698,10 +102702,12 @@ phases:
     - v125.design-spec
     - v125.shared-mechanism
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-25T10:58:51.834802Z'
   - id: v125.surface-settings
     name: 'Surface 4: Settings (Apps, Channels, Hubs) & Software Update Redesign (SURF-4,
       A1-A9, C1-C11, H1-H9, U1-U3)'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- `[SURF-4]` Refactor Settings & Software Update (`src/macos/SettingsAndUpdateView.swift`,\
       \ `src/macos/SettingsAppsView.swift`, `src/macos/SettingsChannelsView.swift`,\
@@ -102782,6 +102788,8 @@ phases:
     - v125.design-spec
     - v125.shared-mechanism
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-25T10:58:51.835206Z'
   - id: v125.consolidate
     name: Consolidation, Negative Presentation Assertions, Steady-State Gallery &
       Candidate Artifact (VER-01..VER-03)
