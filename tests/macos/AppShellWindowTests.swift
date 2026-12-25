@@ -37,6 +37,7 @@ func verifyPopoverViewport(_ app: AppStore, dense: Bool) throws {
     let size = AppShell.popoverContentSize(host, visibleHeight: 388)
     try expect(size.width == 360 && size.height <= 360)
     let window = NSWindow(contentViewController: host)
+    defer { window.contentViewController = nil }
     window.setContentSize(size)
     host.view.layoutSubtreeIfNeeded()
     func scrollViews(_ view: NSView) -> [NSScrollView] {

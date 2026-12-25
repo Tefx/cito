@@ -250,7 +250,7 @@ private struct MenuPopoverContent: View {
         let title = singleLineDisplayText((row.use_app_title == true ? meta?.display_name : row.display_title) ?? row.title ?? meta?.display_name ?? "Session")
         let canSee = row.can_set_scope && store.currentHub?.supportsSessionVisibility == true
         let editing = store.renaming?.menuRowID == row.menuRowID
-        let result = feedback.result(for: WorkspaceStore.addressCopyKey(row.scoped_id))
+        let result = feedback.result(for: WorkspaceStore.addressCopyKey(row.routeID))
         let copyLabel = result == .copied ? "Copied" : result == .failed ? "Copy failed" : "Copy Address"
         return HStack(spacing: 8) {
             entityIcon(meta)

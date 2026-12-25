@@ -107,7 +107,7 @@ struct InboxReader: View {
             if item.isIncomingHuman && replyDraft == nil {
                 Button("Reply", action: reply).buttonStyle(.borderedProminent)
                     .keyboardShortcut(.return, modifiers: .shift)
-                    .disabled(!canAct || item.replyTarget == nil || app.draftEditFenceActive)
+                    .disabled(!canAct || !store.canReply(item))
                     .help(item.replyUnavailable ? "The sender is not available for replies." : "Reply to this message")
             }
         })

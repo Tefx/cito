@@ -8,7 +8,6 @@ struct InboxView: View {
     @State private var reading = false
     @State private var detailsRow: WorkspaceStore.ActivityRowID?
     @State private var dismissedReview: UUID?
-    @State private var replyError: String?
     @FocusState private var listFocused: Bool
 
     private var active: Bool { store.isOpen && store.query.mode == .activity }
@@ -43,8 +42,8 @@ struct InboxView: View {
             }
         }
         .background(NativeSurfaceTokens.background(reduceTransparency: reduceTransparency))
-        .onChange(of: store.query) { _ in reading = false; detailsRow = nil; replyError = nil }
-        .onChange(of: store.selectedActivity) { _ in replyError = nil }
+        .onChange(of: store.query) { _ in reading = false; detailsRow = nil }
+        .onChange(of: active) { if !$0 { reading = false; detailsRow = nil } }
     }
 
     private func activityContent(split: Bool, drilledIn: Bool, size: CGSize) -> some View {
@@ -58,9 +57,9 @@ struct InboxView: View {
                     ApprovalsView(app: app, hub: store.query.hub, heightLimit: min(244, size.height * 0.42))
                 }
                 SendAdvisory(store: store)
-                if let error = store.error ?? replyError {
+                if let error = store.error {
                     CitoBanner(tone: .warning, message: singleLineDisplayText(error),
-                               secondary: store.error == nil ? nil : .init(title: "Refresh", perform: store.refresh))
+                               secondary: .init(title: "Refresh", perform: store.refresh))
                 }
                 if split {
                     HStack(spacing: 0) {
@@ -182,6 +181,12 @@ struct InboxView: View {
                             .tag(item.inboxRowID)
                     }
                 }.listStyle(.plain).focused($listFocused)
+                    .onAppear {
+                        // Only a mounted split list has a visible reader on first load.
+                        if !compact, store.selectedActivity == nil, let first = store.activityRows.first {
+                            selection.wrappedValue = first.inboxRowID
+                        }
+                    }
                     .contextMenu(forSelectionType: WorkspaceStore.ActivityRowID.self) { items in
                         if items.count == 1, let item = store.activityRows.first(where: { items.contains($0.inboxRowID) }),
                            let menu = store.activityMenu(for: item) {
@@ -271,9 +276,6 @@ struct InboxView: View {
     private func reader(_ item: ActivityItem) -> some View {
         InboxReader(store: store, app: app, copyFeedback: app.copyFeedback, item: item, reply: {
             store.reply(to: item)
-            if store.draft?.pin.reply != item.activityIdentity {
-                replyError = "Finish or cancel the pinned draft before replying."
-            }
         }, details: Binding(get: { detailsRow == item.inboxRowID }, set: { detailsRow = $0 ? item.inboxRowID : nil }))
             .id(item.inboxRowID)
     }

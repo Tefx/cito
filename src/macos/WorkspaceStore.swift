@@ -3,7 +3,7 @@ import Foundation
 
 extension RemotePeer {
     var canMessage: Bool {
-        !scoped_id.isEmpty && (can_message ?? (harness != "human" || is_self_principal != true))
+        !routeID.isEmpty && (can_message ?? (harness != "human" || is_self_principal != true))
     }
 }
 
@@ -26,10 +26,11 @@ final class WorkspaceStore: ObservableObject {
     }
 
     enum ActivityMenuAction: CaseIterable {
-        case markRead, copy, details, remove
+        case reply, markRead, copy, details, remove
 
         var title: String {
             switch self {
+            case .reply: "Reply"
             case .markRead: "Mark Read"
             case .copy: "Copy"
             case .details: "Details…"
@@ -336,7 +337,7 @@ final class WorkspaceStore: ObservableObject {
         error = nil
     }
 
-    func applySnapshot(_ snapshot: StateFrame.Snapshot) {
+    func applySnapshot(_ snapshot: StateFrame.Snapshot, activity page: ActivityPage) {
         supportsLookup = snapshot.composer_reconcile_only == true
         let next = Dictionary(snapshot.hubs.filter(\.enabled).map { ($0.name, ControlFence($0)) }, uniquingKeysWith: { _, last in last })
         let changed = authorityByHub.keys.filter { key in
@@ -368,6 +369,12 @@ final class WorkspaceStore: ObservableObject {
             } else {
                 changedRevision = old != new
             }
+        }
+        // A Directory change can affect sender labels or reply eligibility, but
+        // an identical Activity projection must not remount the list, discard
+        // keyboard focus or fetch the same body again. Never adopt passive rows.
+        if changedRevision, !queryPending, hasActivitySnapshot, activityMatches(page), activity == page {
+            changedRevision = false
         }
         if isOpen && (changedRevision || scopeAuthorityChanged) {
             let selection = scopeAuthorityChanged ? nil : directorySelection ?? request?.selection
@@ -412,7 +419,7 @@ final class WorkspaceStore: ObservableObject {
             directoryCoverage = page.directory?.coverage(for: query.hub)
             updateRevisionScope(page.directory?.effective_scope, for: request.selector)
             switch request.selection {
-            case .peer(let id) where visiblePeers.contains(where: { $0.scoped_id.utf8.elementsEqual(id.wrappedValue.utf8) }):
+            case .peer(let id) where visiblePeers.contains(where: { $0.routeID.utf8.elementsEqual(id.wrappedValue.utf8) }):
                 directorySelection = request.selection
             case .candidate(let hub, let harness, let session) where visibleCandidates.contains(where: {
                 $0.hub == hub && $0.harness == harness && $0.session_id.utf8.elementsEqual(session.wrappedValue.utf8)
@@ -609,7 +616,7 @@ final class WorkspaceStore: ObservableObject {
     var directoryActionPeer: RemotePeer? {
         guard isOpen, query.mode == .directory, !queryPending else { return nil }
         switch directorySelection {
-        case .peer(let id): return visiblePeers.first { $0.scoped_id.utf8.elementsEqual(id.wrappedValue.utf8) }
+        case .peer(let id): return visiblePeers.first { $0.routeID.utf8.elementsEqual(id.wrappedValue.utf8) }
         case .candidate: return nil
         case nil:
             let peers = visiblePeers
@@ -679,7 +686,7 @@ final class WorkspaceStore: ObservableObject {
 
     func canMessage(_ peer: RemotePeer) -> Bool {
         guard let app, !app.draftEditFenceActive, isOpen, query.mode == .directory, !queryPending,
-              let live = visiblePeers.first(where: { $0.scoped_id.utf8.elementsEqual(peer.scoped_id.utf8) }),
+              let live = visiblePeers.first(where: { $0.routeID.utf8.elementsEqual(peer.routeID.utf8) }),
               let hub = live.hub else { return false }
         return live.canMessage && app.hub(hub)?.readiness == .connected
     }
@@ -687,10 +694,10 @@ final class WorkspaceStore: ObservableObject {
     @discardableResult
     func copyAddress(_ peer: RemotePeer) -> Bool {
         guard let app, isOpen, query.mode == .directory, !queryPending,
-              let live = visiblePeers.first(where: { $0.scoped_id.utf8.elementsEqual(peer.scoped_id.utf8) }),
+              let live = visiblePeers.first(where: { $0.routeID.utf8.elementsEqual(peer.routeID.utf8) }),
               live.directoryCopyAddress.utf8.elementsEqual(peer.directoryCopyAddress.utf8), !live.directoryCopyAddress.isEmpty,
-              app.copyFeedback.perform(Self.addressCopyKey(live.scoped_id), copy: { copyText(live.directoryCopyAddress) }) else { return false }
-        app.emit(.init(.recordDirectoryReference, fields: ["scoped_id": live.scoped_id]))
+              app.copyFeedback.perform(Self.addressCopyKey(live.routeID), copy: { copyText(live.directoryCopyAddress) }) else { return false }
+        app.emit(.init(.recordDirectoryReference, fields: ["scoped_id": live.routeID]))
         return true
     }
 
@@ -745,6 +752,7 @@ final class WorkspaceStore: ObservableObject {
               app?.confirmation?.surface != .inbox, let row = activityRow(matching: target) else { return nil }
         let commands = ActivityMenuAction.allCases.compactMap { action -> (ActivityMenuAction, Bool)? in
             switch action {
+            case .reply: return row.replyTarget == nil ? nil : (action, canReply(row))
             case .markRead: return row.isUnreadHuman ? (action, markReadAction(for: row) != nil) : nil
             case .copy: return (action, canCopyActivity(row))
             case .details: return (action, true)
@@ -761,6 +769,7 @@ final class WorkspaceStore: ObservableObject {
               current.commands.contains(where: { $0.action == action && $0.enabled }) else { return }
         selectActivity(target.row.row)
         switch action {
+        case .reply: reply(to: row)
         case .markRead: markRead(row)
         case .copy: copyMessage(row)
         case .details: showDetails(target.row.row)
@@ -972,9 +981,15 @@ final class WorkspaceStore: ObservableObject {
         return true
     }
 
+    func canReply(_ row: ActivityItem) -> Bool {
+        row.replyTarget != nil && !queryPending && !isRemoving(row) && app?.draftEditFenceActive == false
+    }
+
     func reply(to item: ActivityItem) {
-        guard let row = currentActivity(item), let target = row.replyTarget else { return }
-        openComposer(hub: row.hub, target: target, display: row.from_display_address ?? target, replyingTo: row)
+        guard let row = currentActivity(item), canReply(row), let target = row.replyTarget else { return }
+        if !openComposer(hub: row.hub, target: target, display: row.from_display_address ?? target, replyingTo: row) {
+            app?.notice("Draft in progress", "Finish or cancel the pinned draft before replying.")
+        }
     }
 
     func editComposer(_ text: String) {

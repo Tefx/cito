@@ -334,7 +334,11 @@ struct CitoBanner: View {
         HStack(alignment: .firstTextBaseline, spacing: CitoTokens.Spacing.small) {
             Image(systemName: symbol).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: CitoTokens.Spacing.small) {
-                Text(verbatim: message).textSelection(.enabled)
+                // On macOS 27 selectable text inserted into a hidden Settings
+                // window can reopen upside down. Keep diagnostics copyable
+                // without installing a selectable text view in the banner.
+                Text(verbatim: message)
+                    .contextMenu { Button("Copy Message") { copyToPasteboard(message) } }
                 if primary != nil || secondary != nil {
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: CitoTokens.Spacing.small) { actions }

@@ -36,11 +36,14 @@ private final class StoreFixture {
         try receive(.directory, selectors.merging(["peers": []]) { _, new in new }.merging(fields) { _, new in new })
     }
 
+    func activityPage(_ action: [String: Any], rows: [[String: Any]]) -> [String: Any] {
+        ["activity": rows, "activity_hub": action["hub"] ?? "", "activity_filter": action["filter"] ?? "me",
+         "activity_query": action["query"] ?? "", "activity_offset": action["activity_offset"] ?? 0,
+         "activity_snapshot": "page-token", "unread_count": 8, "activity_unread_count": 1]
+    }
+
     func activity(_ action: [String: Any], rows: [[String: Any]], fields: [String: Any] = [:]) throws {
-        try directory(action, fields: ["activity": rows, "activity_hub": action["hub"] ?? "", "activity_filter": action["filter"] ?? "me",
-                                      "activity_query": action["query"] ?? "", "activity_offset": action["activity_offset"] ?? 0,
-                                      "activity_snapshot": "page-token", "unread_count": 8, "activity_unread_count": 1]
-            .merging(fields) { _, new in new })
+        try directory(action, fields: activityPage(action, rows: rows).merging(fields) { _, new in new })
     }
 }
 
@@ -325,7 +328,8 @@ private func menuViewport() throws {
     let f = StoreFixture()
     try f.snapshot(fields: ["unread_count": 2])
     try verifyPopoverViewport(f.app, dense: false)
-    let fleet = (0..<18).map { storeFleet($0, local: $0.isMultiple(of: 2), host: $0.isMultiple(of: 2) ? "desktop" : "cloud") }
+    // Two expanded devices with enough rows to exceed the viewport by >100 pt.
+    let fleet = (0..<8).map { storeFleet($0, local: $0.isMultiple(of: 2), host: $0.isMultiple(of: 2) ? "desktop" : "cloud") }
     try f.snapshot(fields: ["unread_count": 2, "fleet": fleet])
     try verifyPopoverViewport(f.app, dense: true)
 }
@@ -421,6 +425,45 @@ private func deviceStopStore() throws {
     let affected = expected?["affected_enrollments"] as? [[String: String]]
     try expect(expected?["device_incarnation"] as? String == "device-generation" && affected?.first?["listener_id"] == "new")
     try expect(request["expected_revision"] as? Int == 7 && request["expected_authority"] != nil)
+}
+
+// Captured open_settings and open_directory responses from the packaged daemon
+// with a loopback channel and two connected Hubs. Unrelated inventories, local
+// paths and host network details are omitted. Rebind only the request IDs.
+@MainActor
+private func daemonProjections() throws {
+    let url = URL(fileURLWithPath: CommandLine.arguments[1]).deletingLastPathComponent().appendingPathComponent("DaemonProjections.json")
+    guard let frames = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]], frames.count == 2,
+          let payload = frames[0]["settings"] as? [String: Any], let hubs = payload["hubs"] as? [[String: Any]] else {
+        throw TestFailure(description: "Missing captured Hub projections")
+    }
+    let f = StoreFixture(), settings = f.app.settings, workspace = f.app.workspace
+    try f.snapshot(hubs: hubs)
+    func receive(_ frame: [String: Any], for op: OutboundOp) throws {
+        var response = frame
+        response["request_id"] = try f.action(op)["request_id"]
+        f.app.receive(try decode(IncomingFrame.Envelope.self, response))
+    }
+    settings.open(tab: .channels, hub: "local")
+    try receive(frames[0], for: .openSettings)
+    try expect(settings.subscription == .observing(hub: "local") && settings.channelInventory?.status == .current)
+    let personal = try settings.channels(.personal).first.unwrap("Personal destination missing")
+    let service = try settings.channels(.service).first.unwrap("Hub service missing")
+    try expect(personal.reusable_binding?.source_hub == "work" && settings.personalChannelState(personal) == .reusableAvailable)
+    try expect(service.fields.first?.label == nil && service.fields.first?.type == "secret")
+    try expect(settings.hubServicePresentationState(service) == .summary(changeTitle: "Replace Credentials"))
+    workspace.open()
+    try receive(frames[1], for: .openDirectory)
+    try expect(!workspace.queryPending && workspace.error == nil && workspace.visiblePeers.count == 5 && f.written.isEmpty)
+    let peer = try workspace.visiblePeers.first { $0.about == nil }.unwrap("Peer without a description was lost")
+    try expect(peer.routeID == "work:\(peer.listener_id)" && workspace.canMessage(peer))
+    workspace.selectDirectory(.peer(.init(wrappedValue: peer.routeID)))
+    try expect(workspace.directoryActionPeer == peer)
+    try expect(workspace.openComposer(hub: "work", target: peer.routeID, display: peer.directoryCopyAddress))
+    workspace.editComposer("First\nSecond")
+    workspace.sendComposer()
+    let send = try f.action(.sendSignal)
+    try expect(send["to"] as? String == "work:\(peer.listener_id)" && send["message"] as? String == "First\nSecond")
 }
 
 @MainActor
@@ -1027,14 +1070,23 @@ private func inboxUnreadSummary() throws {
 @MainActor
 private func inboxActivityMenu() throws {
     let f = StoreFixture(), app = f.app, store = app.workspace
-    let rows = [storeRow("first"), storeRow("second", seq: 8)]
+    let rows = [storeRow("first"), storeRow("second", seq: 8), storeRow("sent", seq: 9, outbound: true)]
     try f.snapshot()
     store.open(mode: .activity)
     try f.activity(f.action(.openDirectory), rows: rows)
     let first = store.activityRows[0], second = store.activityRows[1]
+    let sent = try store.activityMenu(for: store.activityRows[2]).unwrap("Expected menu on sent message")
+    try expect(!sent.commands.contains { $0.action == .reply })
     store.selectActivity(.init(first))
     let menu = try store.activityMenu(for: second).unwrap("Expected menu on the unselected row")
-    try expect(menu.commands.map(\.action) == [.markRead, .copy, .details, .remove] && menu.commands.allSatisfy(\.enabled))
+    try expect(menu.commands.map(\.action) == [.reply, .markRead, .copy, .details, .remove] && menu.commands.allSatisfy(\.enabled))
+    var copied = false
+    store.copyText = { _ in copied = true; return true }
+    store.performActivityMenu(menu.target, action: .reply) { _ in }
+    try expect(store.selectedActivity == .init(second) && store.draft?.pin.reply == second.activityIdentity &&
+               store.draft?.pin.target == "work:sender" && !copied && f.written.isEmpty)
+    store.requestComposerDismissal()
+    store.selectActivity(.init(first))
     var details: WorkspaceStore.ActivityRowID?
     store.performActivityMenu(menu.target, action: .details) { details = $0 }
     try expect(details == .init(second) && store.selectedActivity == details && f.written.isEmpty)
@@ -1053,6 +1105,8 @@ private func inboxActivityMenu() throws {
     var replacement = storeAuthority(); replacement["instance"] = "new-slot"
     try f.snapshot(hubs: [storeHub("work", ["action_authority": replacement])])
     try expect(!store.queryPending, "Slot rotation alone should not clear the page")
+    store.performActivityMenu(beforeRotation.target, action: .reply) { _ in }
+    try expect(store.draft == nil)
     store.performActivityMenu(beforeRotation.target, action: .markRead) { _ in }
     try expect(store.selectedActivity == .init(second) && f.written.isEmpty)
     let live = try store.activityMenu(for: first).unwrap("Expected fresh menu for replacement authority")
@@ -1079,24 +1133,25 @@ private func inboxEagerBody() throws {
     let second = storeRow("second", seq: 8).merging(["message_truncated": true]) { _, new in new }
     try f.activity(f.action(.openDirectory), rows: [raw, second])
     let row = store.activityRows[0]
-    store.selectActivity(.init(row))
     var clipboard = "Unrelated clipboard text"
     store.copyText = { clipboard = $0; return true }
     var actions: [() -> Void] = []
     let host = NSHostingController(rootView: InboxView(store: store, app: app)
         .buttonStyle(InboxOpenButtonStyle { actions.append($0) }))
     host.sizingOptions = []
-    let window = NSWindow(contentViewController: host)
-    defer { window.orderOut(nil); window.contentViewController = nil }
+    let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 320, height: 590), styleMask: .titled, backing: .buffered, defer: true)
+    window.contentViewController = host
     window.setContentSize(.init(width: 320, height: 590))
+    defer { window.contentViewController = nil }
     func layoutReader() {
-        // Drain the queued SwiftUI/AppKit updates without waiting out a fixed delay.
-        for _ in 0..<3 {
-            host.view.layoutSubtreeIfNeeded()
-            CATransaction.flush()
-            _ = RunLoop.main.run(mode: .default, before: Date())
-        }
+        // Lay out the hidden host, not every outstanding WindowServer transaction.
+        host.view.layoutSubtreeIfNeeded()
+        _ = RunLoop.main.run(mode: .default, before: Date())
+        host.view.layoutSubtreeIfNeeded()
     }
+    layoutReader()
+    try expect(store.selectedActivity == nil && actions.isEmpty && f.written.isEmpty, "Compact browsing must start on the list")
+    store.selectActivity(.init(row))
     layoutReader()
     try expect(f.written.isEmpty && !store.loadingOriginal, "Compact browsing must not fetch the selected preview")
     try expect(actions.count == 1, "Compact list should show Open Message (got \(actions.count) default actions)")
@@ -1117,7 +1172,24 @@ private func inboxEagerBody() throws {
     layoutReader()
     try expect(store.selectedMessageBody == "Expanded body" && store.readerFailure == nil && f.written.isEmpty)
 
+    store.close()
+    _ = try f.action(.closeDirectory)
     window.setContentSize(.init(width: 790, height: 590))
+    store.open(mode: .activity)
+    layoutReader()
+    try expect(store.selectedActivity == nil)
+    let open = try f.action(.openDirectory)
+    try f.activity(open, rows: [raw, second])
+    layoutReader()
+    let fresh = try f.action(.readActivityMessage)
+    try expect(store.selectedActivity == .init(row) && fresh["signal_id"] as? String == row.signal_id && store.loadingOriginal && f.written.isEmpty)
+    func revision(_ token: String, rows: [[String: Any]]) throws {
+        var page = f.activityPage(open, rows: rows)
+        page["directory_revision"] = ["order": ["work"], "by_hub": ["work": token]]
+        try f.snapshot(fields: page)
+    }
+    try revision("other-peer", rows: [raw, second])
+    try expect(store.selectedActivity == .init(row) && store.loadingOriginal && f.written.isEmpty)
     store.selectActivity(.init(store.activityRows[1]))
     layoutReader()
     let split = try f.action(.readActivityMessage)
@@ -1125,9 +1197,13 @@ private func inboxEagerBody() throws {
     try f.receive(.activityMessageBody, ["request_id": split["request_id"]!, "hub": "work", "signal_id": "second",
                                          "seq": 8, "message": "Split body"])
     layoutReader()
+    try revision("other-device", rows: [raw, second])
     try expect(store.selectedMessageBody == "Split body" && !store.loadingOriginal)
     try expect(f.written.isEmpty && clipboard == "Unrelated clipboard text" && store.activityRows.allSatisfy(\.unread),
                "Visibility and manual body retry must not ACK or copy")
+    try revision("sender-changed", rows: [raw, second.merging(["can_reply": false]) { _, new in new }])
+    _ = try f.action(.queryDirectory)
+    try expect(store.selectedActivity == nil && store.selectedMessageBody == nil && store.queryPending)
 }
 
 @MainActor
@@ -2751,6 +2827,7 @@ func storeTests() -> [(String, @MainActor () throws -> Void)] {
      ("Store ambient status, registered shortcut, and discovery preview", menuPresentation),
      ("Ambient status separates Human inbox, remote fleet, unread and approval attention", ambientStatusProjection),
      ("Store Device Stop stale revalidation and remote CAS", deviceStopStore),
+     ("Packaged daemon channel inventory and five-peer Directory", daemonProjections),
      ("Store Directory visit, revision, query bytes, and clipboard", directoryStore),
      ("Store Directory revisions follow effective scope through failures", effectiveDirectoryRevision),
      ("Store Directory manual refresh preserves its scoped revision watch", { try pendingDirectoryRevision(manual: true) }),

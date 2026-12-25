@@ -587,11 +587,13 @@ struct CoreFoundationTests {
             // The scaling fixtures use only worker-local documents and system fonts.
             // Overlap that CPU workload with the main-actor tests and their AppKit startup.
             async let scalingCount = markdownScaling()
-            for (name, test) in tests + stores { try test(); print("PASS \(name)") }
-            let count = try markdownCorpus(path: CommandLine.arguments[1])
+            // Exercise asynchronous icon loading before mounting the hidden windows;
+            // release each test's AppKit objects before the next run-loop drain.
             try await entityIconCache()
-            let scaling = try await scalingCount
             print("PASS Entity icon canonical URL, cache hit, and eviction")
+            for (name, test) in tests + stores { try autoreleasepool(invoking: test); print("PASS \(name)") }
+            let count = try markdownCorpus(path: CommandLine.arguments[1])
+            let scaling = try await scalingCount
             let coreCount = tests.count + 1
             let seconds = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
             print(String(format: "PASS %d cases (%d core, %d Markdown corpus, %d scaling families, %d stores); execution %.3f s",

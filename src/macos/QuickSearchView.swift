@@ -67,8 +67,8 @@ private struct QuickSearchContent: View {
                     }
                     if let rename, selectedPeer.map(rename.owns) != true {
                         HStack {
-                            Text("Rename draft for \(singleLineDisplayText(rename.peer.title))")
-                                .lineLimit(1).help(rename.peer.title)
+                            Text("Rename draft for \(displayTitle(rename.peer))")
+                                .lineLimit(1).help(displayTitle(rename.peer))
                             Spacer(minLength: 0)
                             Button("Return to Session") {
                                 if let peer = store.visiblePeers.first(where: rename.owns) {
@@ -95,7 +95,7 @@ private struct QuickSearchContent: View {
                     if let draft = store.draft, draft.pin.reply == nil {
                         Divider()
                         QuickSearchComposer(store: store, app: app, draft: draft,
-                            browsingAway: selectedPeer.map { !draft.pin.target.utf8.elementsEqual($0.scoped_id.utf8) } ?? true,
+                            browsingAway: selectedPeer.map { !draft.pin.target.utf8.elementsEqual($0.routeID.utf8) } ?? true,
                             windowHeight: geometry.size.height, onEscape: { escape(split: split) })
                     }
                     footer(split: split).padding(8)
@@ -119,7 +119,7 @@ private struct QuickSearchContent: View {
         .onChange(of: store.peers) { peers in
             guard let rename, let submitted = rename.submitted,
                   let hub = rename.peer.hub.flatMap(app.hub), rename.fence.sharesProfileAuthority(with: ControlFence(hub)),
-                  peers.contains(where: { rename.owns($0) && $0.title.utf8.elementsEqual(submitted.text.wrappedValue.utf8) }) else { return }
+                  peers.contains(where: { rename.owns($0) && $0.title?.utf8.elementsEqual(submitted.text.wrappedValue.utf8) == true }) else { return }
             app.commit(.rename, submitted: submitted)
             if app.drafts[.rename]?.dirty != true { self.rename = nil }
         }
@@ -416,7 +416,7 @@ private struct QuickSearchContent: View {
     private func compose(to peer: RemotePeer) {
         guard store.canMessage(peer), store.visiblePeers.contains(peer), let hub = peer.hub,
               selectResult(peerID(peer)) else { return }
-        if !store.openComposer(hub: hub, target: peer.scoped_id, display: peer.directoryCopyAddress) {
+        if !store.openComposer(hub: hub, target: peer.routeID, display: peer.directoryCopyAddress) {
             actionError = (peerID(peer), "Finish or cancel the pinned draft before composing to a different address.")
         }
         searches = false
@@ -472,7 +472,7 @@ private struct QuickSearchContent: View {
         let appName = app.menu.harnesses.first { $0.id == peer.harness }?.display_name
         let preferred = peer.display_title.flatMap { $0.trimmedWhitespace.isEmpty ? nil : $0 }
         let name = preferred ?? (peer.use_app_title == true ? appName ?? peer.title : peer.title)
-        let title = singleLineDisplayText(name)
+        let title = singleLineDisplayText(name ?? "")
         return title.isEmpty ? singleLineDisplayText(appName ?? peer.display_address) : title
     }
 
@@ -484,7 +484,7 @@ private struct QuickSearchContent: View {
         let device = host.lowercased().hasSuffix(".local") ? String(host.dropLast(6)) : host
         let path = location(repo: peer.repo ?? "", branch: peer.branch ?? "", cwd: peer.cwd ?? "")
         let hub = showHubInContext ? peer.hub ?? "" : ""
-        let snippet = peer.display_about ?? peer.about
+        let snippet = peer.display_about ?? peer.about ?? ""
         let details = store.query.text.wrappedValue.isEmpty ? [handle, path, device, hub, snippet] : [snippet, handle, path, device, hub]
         return resultRow(title: title, harness: peer.harness, contexts: details,
                          id: peer.session_id ?? peer.listener_id) {
@@ -643,7 +643,7 @@ extension WorkspaceStore.DirectorySelection: Hashable {
 }
 
 private extension RemotePeer {
-    var directoryRowKey: OpaqueString { .init(wrappedValue: scoped_id) }
+    var directoryRowKey: OpaqueString { .init(wrappedValue: routeID) }
 }
 
 private extension DirectoryCandidate {

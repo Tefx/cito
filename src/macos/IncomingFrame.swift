@@ -1,6 +1,6 @@
 import Foundation
 
-struct ActivityPage: Decodable {
+struct ActivityPage: Decodable, Equatable {
     let activity: [ActivityItem]?
     let activity_total: Int?, activity_has_any: Bool?, activity_unread_count: Int?
     let activity_hub: String?, activity_filter: String?, activity_query: String?, activity_snapshot: String?

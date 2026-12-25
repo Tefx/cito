@@ -447,12 +447,13 @@ private struct SettingsChannelView: View {
     @ViewBuilder private func fieldView(_ field: ChannelFieldItem, key: SettingsStore.ChannelField) -> some View {
         let original = field.type == "secret" ? "" : field.value ?? ""
         let binding = app.settingsText(.settingsChannelField(key), original: original) { store.editChannel(key, text: $0, original: original) }
+        let label = field.label ?? field.key
         switch field.type {
-        case "secret": SecureField(field.label, text: binding, prompt: Text(field.configured ? field.configured_placeholder ?? "Leave blank to keep saved value" : field.placeholder))
+        case "secret": SecureField(label, text: binding, prompt: Text(field.configured ? field.configured_placeholder ?? "Leave blank to keep saved value" : field.placeholder))
         case "boolean":
-            Toggle(field.label, isOn: Binding(get: { binding.wrappedValue.lowercased() == "true" }, set: { binding.wrappedValue = String($0) }))
+            Toggle(label, isOn: Binding(get: { binding.wrappedValue.lowercased() == "true" }, set: { binding.wrappedValue = String($0) }))
                 .toggleStyle(.checkbox)
-        default: TextField(field.label, text: binding, prompt: Text(field.placeholder))
+        default: TextField(label, text: binding, prompt: Text(field.placeholder))
         }
         if let help = field.help_text { Text(help).font(CitoTokens.meta).foregroundStyle(NativeSurfaceTokens.secondary) }
     }

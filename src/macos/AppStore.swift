@@ -287,7 +287,7 @@ final class AppStore: ObservableObject {
             // An identified state receipt is not a passive refresh; don't apply
             // a stale action's readback to the current authority or editor.
             if receipt.request_id == nil || accepted {
-                if let snapshot = state.snapshot { apply(snapshot) }
+                if let snapshot = state.snapshot { apply(snapshot, activity: state.activity) }
                 if let payload = state.settings { settings.apply(payload, receipt: receipt) }
                 if let hostName = state.host_name { settings.applyHostName(hostName) }
                 if let preference = state.global_shortcut ?? state.settings?.global_shortcut { shortcut = preference }
@@ -364,9 +364,9 @@ final class AppStore: ObservableObject {
         }
     }
 
-    private func apply(_ snapshot: StateFrame.Snapshot) {
+    private func apply(_ snapshot: StateFrame.Snapshot, activity: ActivityPage) {
         hubs = snapshot.hubs
-        workspace.applySnapshot(snapshot)
+        workspace.applySnapshot(snapshot, activity: activity)
         menu.apply(snapshot)
         settings.applySnapshot(snapshot)
         approvals.apply(pending: snapshot.pending_approvals, recent: snapshot.recent_approvals,

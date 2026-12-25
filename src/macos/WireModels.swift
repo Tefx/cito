@@ -363,16 +363,24 @@ struct UpdateState: Decodable, Equatable {
     let restart_request: String?
 }
 
+// Older Hub rows can lack a public ID. The daemon then projects just the
+// Hub prefix; use its canonical listener ID for both selection and delivery.
+private func nodeRoute(_ scopedID: String, hub: String?, listener: String) -> String {
+    guard let hub, scopedID.utf8.elementsEqual((hub + ":").utf8) else { return scopedID }
+    return listener.isEmpty ? "" : scopedID + listener
+}
+
 struct RemotePeer: Decodable, Equatable {
     let hub: String?
     let listener_id: String, scoped_id: String
+    var routeID: String { nodeRoute(scoped_id, hub: hub, listener: listener_id) }
     let user: String, host_name: String, harness: String
     @OptionalOpaqueString var session_id: String?
     @OptionalProjection var scope_generation: String?
     let display_address: String
     var copy_address: String? = nil
     var directoryCopyAddress: String { copy_address ?? display_address }
-    let title: String, about: String
+    let title: String?, about: String?
     var custom_title: Bool? = nil
     let cwd: String?, repo: String?, branch: String?
     let is_self_principal: Bool?
@@ -398,6 +406,7 @@ struct RemotePeer: Decodable, Equatable {
 struct FleetEntry: Codable, Equatable {
     // listener_id identifies the Node; host_id identifies this device on the route.
     let hub: String, listener_id: String, scoped_id: String
+    var routeID: String { nodeRoute(scoped_id, hub: hub, listener: listener_id) }
     let host_id: String, host_name: String, harness: String, listen_mode: String
     @OptionalOpaqueString var session_id: String?
     var local_binding: LocalBinding? = nil
@@ -537,9 +546,9 @@ struct ActivityItem: Decodable, Equatable {
 }
 struct ChannelFieldItem: Decodable, Equatable {
     let key: String
-    let scope: String
-    let label: String
-    let type: String
+    let scope: String?
+    let label: String?
+    let type: String?
     let required: Bool
     let placeholder: String
     let value: String?

@@ -342,14 +342,14 @@ final class MenuStore: ObservableObject {
         guard let app, let row = session(displayed), let hub = currentHub else { return nil }
         switch action {
         case .copyAddress:
-            guard !row.display_address.isEmpty, app.copyFeedback.perform(WorkspaceStore.addressCopyKey(row.scoped_id), copy: {
+            guard !row.display_address.isEmpty, app.copyFeedback.perform(WorkspaceStore.addressCopyKey(row.routeID), copy: {
                 app.workspace.copyText(row.display_address)
             }) else { return nil }
-            app.emit(.init(.recordDirectoryReference, fields: ["scoped_id": row.scoped_id]))
+            app.emit(.init(.recordDirectoryReference, fields: ["scoped_id": row.routeID]))
             return nil
         case .message:
             guard row.can_message else { return nil }
-            app.workspace.openComposer(hub: hub.name, target: row.scoped_id, display: row.display_address)
+            app.workspace.openComposer(hub: hub.name, target: row.routeID, display: row.display_address)
             return nil
         case .rename, .visibility, .attachment: break
         }

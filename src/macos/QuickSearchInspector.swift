@@ -10,7 +10,7 @@ struct QuickSearchInspector: View {
         var submitted: AppStore.Draft?
 
         func owns(_ row: RemotePeer) -> Bool {
-            peer.hub == row.hub && peer.scoped_id.utf8.elementsEqual(row.scoped_id.utf8) &&
+            peer.hub == row.hub && peer.routeID.utf8.elementsEqual(row.routeID.utf8) &&
                 peer.listener_id.utf8.elementsEqual(row.listener_id.utf8) &&
                 peer.local_binding == row.local_binding &&
                 peer.session_id.map(OpaqueString.init(wrappedValue:)) == row.session_id.map(OpaqueString.init(wrappedValue:))
@@ -60,7 +60,7 @@ struct QuickSearchInspector: View {
             }
         }
         .controlSize(.small)
-        .onChange(of: OpaqueString(wrappedValue: peer.scoped_id)) { _ in managementExpanded = false }
+        .onChange(of: OpaqueString(wrappedValue: peer.routeID)) { _ in managementExpanded = false }
     }
 
     @ViewBuilder
@@ -110,7 +110,7 @@ struct QuickSearchInspector: View {
         if editing {
             TextField("Session title", text: Binding(get: { app.drafts[.rename]?.text.wrappedValue ?? "" }, set: { value in
                 guard editing else { return }
-                app.edit(.rename, text: value, original: peer.title)
+                app.edit(.rename, text: value, original: peer.title ?? "")
             })).focused($titleFocused).onAppear { titleFocused = true }.onSubmit(saveRename)
                 .disabled(!manage || renamePending)
             HStack {
@@ -119,7 +119,7 @@ struct QuickSearchInspector: View {
             }
         }
         if !peer.directoryCopyAddress.isEmpty {
-            CitoCopyableValue(value: peer.directoryCopyAddress, key: WorkspaceStore.addressCopyKey(peer.scoped_id),
+            CitoCopyableValue(value: peer.directoryCopyAddress, key: WorkspaceStore.addressCopyKey(peer.routeID),
                               feedback: app.copyFeedback, copy: { copy(peer) })
                 .disabled(!live)
         }
@@ -188,7 +188,7 @@ struct QuickSearchInspector: View {
 
     private func beginRename() {
         guard canRename, peer.can_rename == true, let hub,
-              app.edit(.rename, text: peer.title, original: peer.title), let draft = app.drafts[.rename] else { return }
+              app.edit(.rename, text: peer.title ?? "", original: peer.title ?? ""), let draft = app.drafts[.rename] else { return }
         rename = .init(peer: peer, fence: ControlFence(hub), generation: draft.generation)
     }
 
@@ -220,7 +220,7 @@ struct QuickSearchInspector: View {
     @discardableResult
     private func submit(_ action: Action) -> String? {
         guard manage, let hub, let scope = store.queryScope,
-              store.directorySelection == .peer(.init(wrappedValue: peer.scoped_id)),
+              store.directorySelection == .peer(.init(wrappedValue: peer.routeID)),
               store.visiblePeers.contains(peer) else { return nil }
         var fields: [String: Any] = ["hub": hub.name, "listener_id": peer.listener_id,
                                     "expected_binding": peer.local_binding?.wireValue as Any? ?? NSNull()]
@@ -262,14 +262,14 @@ struct QuickSearchInspector: View {
             guard let data = try? JSONEncoder().encode(command), let wire = try? JSONSerialization.jsonObject(with: data) else { return nil }
             fields["command"] = wire
         }
-        let key = OpaqueString(wrappedValue: peer.scoped_id)
+        let key = OpaqueString(wrappedValue: peer.routeID)
         let listener = OpaqueString(wrappedValue: peer.listener_id)
         let binding = peer.local_binding
         let session = peer.session_id.map(OpaqueString.init(wrappedValue:))
         let host = peer.host_id.map(OpaqueString.init(wrappedValue:))
         return app.submit(.init(op, fields: fields), fence: { [weak app, weak store] in
             guard store?.queryScope == scope, let liveHub = app?.hub(hub.name), let current = store?.peers.first(where: {
-                $0.hub == hub.name && $0.scoped_id.utf8.elementsEqual(key.wrappedValue.utf8) &&
+                $0.hub == hub.name && $0.routeID.utf8.elementsEqual(key.wrappedValue.utf8) &&
                     $0.listener_id.utf8.elementsEqual(listener.wrappedValue.utf8) &&
                     $0.host_id.map(OpaqueString.init(wrappedValue:)) == host &&
                     $0.session_id.map(OpaqueString.init(wrappedValue:)) == session && $0.local_binding == binding
