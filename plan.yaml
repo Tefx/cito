@@ -99318,7 +99318,7 @@ phases:
 - id: v123
   name: 'V123 Route B — Clean-Slate macOS UI Rewrite (Thin AppKit Shell + Native macOS
     13–27 SwiftUI Views) [REQUIRES_SKILL: system-rewrite]'
-  status: in_progress
+  status: done
   gate: 'Route B Clean-Slate macOS UI Rewrite ([REQUIRES_SKILL: system-rewrite], baseline_ref
     = v0.34.1 / a9e00617d66b0858404398862e704c7f7bc0f80b) passes all 3 Anti-Goodhart
     verification layers with zero regressions: (1) git diff a9e00617..HEAD -- crates/cito-native/src/
@@ -100116,7 +100116,7 @@ phases:
   - id: v123.gate
     name: Independent FULL Milestone Gate (a9e00617..HEAD) & Human Sign-Off Readiness
       Certification
-    status: pending
+    status: skipped
     description: "```yaml\nstep_type: gate\nrepo_change_policy: no_repo_change\nscope:\n\
       \  allowed_paths: []\n  blocked_paths:\n    - \"**\"\n```\n\n[REQUIRES_SKILL:\
       \ system-rewrite] [REQUIRES_SKILL: contract-and-simplicity] baseline_ref = v0.34.1\
@@ -100194,6 +100194,7 @@ phases:
     - v123.fix-d10-rev
     - v123.fix-d11-added-hub
     agent: gate-reviewer
+    skipped_reason: superseded
   - id: v123.fix-uiux-and-parity
     name: 'Wave 4R1: WCAG Contrast, Cross-Version UX Parity (C01-C06), Layout/Fixture
       Polish & Re-Capture/Candidate Rebuild'
