@@ -324,10 +324,14 @@ final class WorkspaceStore: ObservableObject {
         clearPage()
     }
 
-    private func clearPage() {
+    private func retireQuery() {
         if let request { app?.retire(request.id) }
         request = nil
         queryPending = false
+    }
+
+    private func clearPage() {
+        retireQuery()
         directory = nil
         directoryCoverage = nil
         activity = nil
@@ -441,13 +445,13 @@ final class WorkspaceStore: ObservableObject {
 
     func applyPassiveActivity(_ page: ActivityPage) {
         applyUnreadCount(page)
-        guard !queryPending, let activity, activityMatches(page),
-              page.activity_snapshot != activity.activity_snapshot else { return }
-        // The token covers the whole result set, even though State carries only
-        // page 1. Retire the stale page before fetching a new one so a failed
-        // refresh cannot re-enable its actions. Never mount uncorrelated rows.
+        guard let activity, activityMatches(page), page.activity_snapshot != activity.activity_snapshot else { return }
+        // State's token covers the whole result set, even though it carries only
+        // page 1. Neither the displayed page nor an earlier query can survive its
+        // revocation, even if submitting or loading the replacement fails.
         self.activity = nil
         selectActivity(nil)
+        retireQuery()
         refresh()
     }
 

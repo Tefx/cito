@@ -1225,6 +1225,13 @@ private func disabledHubActivityMenu() throws {
 
 @MainActor
 private func passiveActivityRefreshesLaterPage() throws {
+    for refreshInFlight in [false, true] {
+        try passiveActivityRefreshesLaterPage(refreshInFlight: refreshInFlight)
+    }
+}
+
+@MainActor
+private func passiveActivityRefreshesLaterPage(refreshInFlight: Bool) throws {
     let f = StoreFixture(), app = f.app, store = app.workspace
     let hubs = [storeHub("personal")]
     let revision: [String: Any] = ["order": ["personal"], "by_hub": ["personal": "unchanged"]]
@@ -1260,6 +1267,20 @@ private func passiveActivityRefreshesLaterPage() throws {
     let review = try app.confirmation.unwrap("Expected a retained unread Remove confirmation on page 2")
     try expect(review.isCurrent() && f.written.isEmpty)
 
+    let previousRefresh: [String: Any]?
+    if refreshInFlight {
+        store.moveActivityPage(forward: false)
+        let earlier = try f.action(.queryDirectory)
+        let earlierID = try (earlier["request_id"] as? String).unwrap("Missing First request ID")
+        previousRefresh = earlier
+        try f.snapshot(hubs: hubs, fields: passive)
+        try expect(store.queryPending && f.written.isEmpty && store.activity?.activity_offset == 80 &&
+                   store.selectedActivity == id && app.isPending(earlierID),
+                   "An unchanged passive snapshot must not supersede the pending First request")
+    } else {
+        previousRefresh = nil
+    }
+
     // The already-disabled Hub was repointed. Neither enabled authorities nor
     // Directory revision changed; only Activity identifies the revoked page.
     var repointed = f.activityPage(open, rows: []).merging([
@@ -1267,11 +1288,20 @@ private func passiveActivityRefreshesLaterPage() throws {
     ]) { _, new in new }
     repointed["directory_revision"] = revision
     try f.snapshot(hubs: hubs, fields: repointed)
-    try expect(store.queryPending && store.unreadCount == 0, "An offset-zero State must invalidate a stale page 2")
+    try expect(store.queryPending && store.unreadCount == 0 && store.activity == nil && store.selectedActivity == nil,
+               "An offset-zero State must retire a stale page 2 even during a refresh")
     let refresh = try f.action(.queryDirectory)
     try expect(refresh["activity_offset"] == nil && refresh["activity_snapshot"] == nil &&
                ["hub", "query", "mode", "filter"].allSatisfy { refresh[$0] as? String == open[$0] as? String })
     try expect(!review.isCurrent())
+    if let previousRefresh {
+        let previousID = try (previousRefresh["request_id"] as? String).unwrap("Missing First request ID")
+        try expect(refresh["request_id"] as? String != previousID && !app.isPending(previousID))
+        try f.activity(previousRefresh, rows: firstPage, fields: counts)
+        try expect(store.queryPending && store.activity == nil && store.selectedActivity == nil &&
+                   store.error == nil && store.unreadCount == 0 && !review.isCurrent(),
+                   "A superseded response must not mount old rows or settle the replacement request")
+    }
     app.resolveConfirmation(review.id, accepted: true)
 
     func expectStaleMenu() throws {
@@ -1281,16 +1311,18 @@ private func passiveActivityRefreshesLaterPage() throws {
             store.performActivityMenu(menu.target, action: action) { details = $0 }
         }
         try expect(copies == [row.message] && details == nil && store.selectedActivity == selection &&
-                   app.confirmation == nil && f.written.isEmpty)
+                   store.activityMenu(for: row) == nil && !store.canCopyMessage(row) && !store.canRemove(row) &&
+                   !store.canMarkRead(row) && app.confirmation == nil && f.written.isEmpty)
     }
     try expectStaleMenu()
     try f.receive(.error, ["request_id": refresh["request_id"]!, "source_op": "query_directory", "error": "Query failed."])
-    try expect(!store.queryPending && store.error != nil)
+    try expect(!store.queryPending && store.error != nil && store.activity == nil && store.selectedActivity == nil)
     try expectStaleMenu()
 
     store.refresh()
     try f.activity(f.action(.queryDirectory), rows: [], fields: repointed)
-    try expect(!store.queryPending && store.activity?.activity_offset == 0 && store.activityRows.isEmpty)
+    try expect(!store.queryPending && store.error == nil && store.activity?.activity_snapshot == "replacement-token" &&
+               store.activity?.activity_offset == 0 && store.activityRows.isEmpty)
     try expectStaleMenu()
 }
 
