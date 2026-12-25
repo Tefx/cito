@@ -103108,7 +103108,7 @@ phases:
   - id: v125.fix-audit-ledger
     name: Fix UI/UX Audit Ledger (M-01..M-03, D-01..D-02, I-01..I-03, S-01..S-03),
       Contrast, Gallery & Candidate DMG
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       [REQUIRES_SKILL: dse-closure]\n\nDeliver:\n- [M-01] `MenuStore`, `AppStore`,\
       \ `CitoStatusIcon`: pending approval on an otherwise healthy Hub raises menu-bar\
@@ -103249,3 +103249,35 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-25T12:40:11.989156Z'
+    done_at: '2026-12-25T13:10:05.009533+00:00'
+    evidence: 'Integrated commit 91d9a9a4788114a582c262cde7be86ababb8e027 on main
+      (25 files +644/-180; worktree/branch removed; CodeGraph synced 24 files / 1,748
+      nodes; protected diff vs a9e00617 empty).
+
+      Closed all 11 blocking findings (M-01..M-03, D-01..D-02, I-01..I-03, S-01..S-03),
+      H-01 pasted-port whitespace trimming, Listen/Reload contrast (>=6.4368:1 vs
+      4.5:1), and disclosure chevrons (>=7.8770:1 vs 3.0:1).
+
+      Checks:
+
+      - swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 -typecheck ->
+      exit 0
+
+      - bash tests/macos/run_swift_tests.sh -> 421/421 passed (1.500s exec, 1.88s
+      bin wall, 88.06s total)
+
+      - cargo fmt --all -- --check -> exit 0; git diff --check -> exit 0
+
+      - tools/ py_compile, --validate-fixture, --dry-run, --offscreen -> 30 main +
+      6 supplemental PNGs in target/route-b-signoff/screenshots-v125/ (incl. N08/N11/N13/N14,
+      approval-only warning icon, Link/Replace Credentials/Repair); 18/18 supplemental
+      contrast pass; 4 known stock Aqua switch/checkbox offscreen pixels <3:1 + unsampled
+      native tracking-menu text remain non-blocking OS-substrate notes.
+
+      Candidate DMG: /Users/tefx/Projects/cito/target/route-b-signoff/candidate/Cito-macos-arm64.dmg
+      (10,109,780 bytes, SHA-256 d2639e80b805501e711cea5a09660c5d17304d8072d903fee1366b04e7b590af);
+      8/8 Mach-O strip -x, strict ad-hoc codesign (.app + .dmg), hdiutil verify valid,
+      60/60 mounted entries match, 0 forbidden strings, cito v0.34.1, stdio reopen_ack
+      + EOF exit 0 (no quit).
+
+      No push, tag, release, or live host change.'
