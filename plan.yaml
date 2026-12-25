@@ -105372,6 +105372,7 @@ phases:
     - v126.consolidate
     - v126.fix-menu-approval-headline
     - v126.fix-approval-consequence-copy
+    - v126.fix-full-gate
     agent: integration-verifier
   - id: v126.audit-uiux
     name: 'Wave 4 (Peer): Blind Multimodal Option C UI/UX & Baseline Comparison Audit
@@ -105423,6 +105424,7 @@ phases:
     - v126.consolidate
     - v126.fix-menu-approval-headline
     - v126.fix-approval-consequence-copy
+    - v126.fix-full-gate
     agent: uiux-auditor
   - id: v126.gate
     name: 'Wave 4 (Peer): Independent FULL Phase Acceptance Gate (af3e9006..HEAD,
@@ -105479,6 +105481,7 @@ phases:
     - v126.consolidate
     - v126.fix-menu-approval-headline
     - v126.fix-approval-consequence-copy
+    - v126.fix-full-gate
     agent: gate-reviewer
   - id: v126.fix-menu-approval-headline
     name: 'Wave 4 Repair: Shared Consequence-First Menu Approval Headline (R2-F01),
@@ -105693,3 +105696,134 @@ phases:
       hdiutil verify & strict ad-hoc codesign passed, 60/60 mounted entries matched,
       8/8 arm64 strip -x identical, 0 forbidden markers, CLI cito v0.34.1, stdio reopen_ack
       + EOF exit 0.'
+  - id: v126.fix-full-gate
+    name: 'Wave 4 Repair: Full Gate Closure — Doc Authority, Shared Composer Pi_down,
+      Typed Approval Safety & Evidence (v126)'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      [REQUIRES_SKILL: dse-closure]
+
+
+      Deliver:
+
+      - [V126-GATE-DOC-01] `docs/DESIGN.md` (§5.2, §7.1), `docs/EXPERIENCE.md` (`UX-04`),
+      `docs/MACOS_DESIGN_SYSTEM.md` (header) — Resolve doc authority conflicts so
+      all three unambiguously defer active native visual/palette/surface values to
+      `docs/UI_CONTRACT.md` (removing/aligning or explicitly marking historical `#ECEFF3`/`#1E2024`,
+      `#0057BF`, `17pt` headings, and retired `MenuControl`), keeping unrelated brand/web
+      guidance and 80-row daemon wire behavior intact.
+
+      - [V126-GATE-SM-01] `src/macos/InboxReader.swift:216-315`, `src/macos/InboxView.swift`,
+      `src/macos/QuickSearchComposer.swift`, `src/macos/QuickSearchView.swift` — Delete
+      duplicated `InboxReplyComposer` (Pi_down) and mount the single shared `QuickSearchComposer`
+      from both `QuickSearchView` and `InboxView` (parameterized cleanly for docked
+      compact/editorial presentation), preserving editability, edit fence, submit/retry/protected-send,
+      deadline timeline, editor height, marked-text/IME guard, and draft continuity
+      on both surfaces.
+
+      - [V126-GATE-SURF-01] `src/macos/NativeHelpers.swift:237-299` (`ApprovalHeadline`),
+      `src/macos/MenuStore.swift`, `src/macos/MenuPopoverView.swift`, `src/macos/ApprovalsView.swift`,
+      `src/macos/AppStore.swift`, `tests/macos/StoreTests.swift`, `tests/macos/CoreFoundationTests.swift`
+      — Classify safe approval identification from the actual frozen typed target
+      (`.node`, `.attachment`, `.device`) against verified projections (`devices`
+      and known session/listener identities — NOT UUID shape alone, since Rust assigns
+      ordinary `c_<16 hex>` session keys per `crates/cito-native/src/core/identity.rs:144-164`).
+      Any unmatched or ambiguous `.node`, `.attachment` (listener or device), or `.device`
+      target MUST stay review-only (`needsReview = true`) in both Menu and Inbox while
+      preserving concrete action/limits and exact frozen Hub consequence and IDs in
+      `Technical Details`. Add producer-backed regression tests in `tests/macos/StoreTests.swift`
+      covering ordinary `c_<16 hex>` `.node` rename/`set_scope`, `.attachment` with
+      known device + unknown/known listener, and mapped/unmapped `.device`.
+
+      - [V126-GATE-VER-01 + R2-F02] `tools/offscreen_gallery.swift`, `tools/capture_screenshots.py`,
+      `tools/screenshot_fixture.py` — Capture 2 missing Directory empty states (`filtered-zero`
+      w/ `Reset Filters`, `empty-inventory` w/ `Set Up Agent Apps`, Dark + Light)
+      into `/Users/tefx/Projects/cito/target/route-b-signoff/screenshots-v126/`; capture
+      exact `af3e9006` baseline stills via a temporary detached worktree (removed
+      immediately via `git worktree remove`) into `/Users/tefx/Projects/cito/target/route-b-signoff/screenshots-af3e9006-baseline/`
+      without touching `screenshots/`; rebuild and stage stripped strict ad-hoc-signed
+      `0.34.1` `Cito.app` and `Cito-macos-arm64.dmg` into `/Users/tefx/Projects/cito/target/route-b-signoff/candidate/`.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Source pointers: `/tmp/cito-v126-gate.full.r4.report.json`, `crates/cito-native/src/core/identity.rs:144-164`,
+      `crates/cito-native/src/core/management.rs:90-111`, `src/macos/InboxReader.swift:216-315`,
+      `src/macos/NativeHelpers.swift:237-299`.
+
+      - Keep all captures and candidate artifacts untracked under `/Users/tefx/Projects/cito/target/route-b-signoff/`
+      and verify `git status --porcelain` is clean before commit.
+
+
+      Boundary:
+
+      - Owner: `senior-engineer`.
+
+      - `scope.allowed_paths`: `["docs/DESIGN.md", "docs/EXPERIENCE.md", "docs/MACOS_DESIGN_SYSTEM.md",
+      "docs/UI_CONTRACT.md", "src/macos/QuickSearchComposer.swift", "src/macos/QuickSearchView.swift",
+      "src/macos/InboxReader.swift", "src/macos/InboxView.swift", "src/macos/NativeHelpers.swift",
+      "src/macos/ApprovalsView.swift", "src/macos/MenuPopoverView.swift", "src/macos/MenuStore.swift",
+      "src/macos/AppStore.swift", "tests/macos/StoreTests.swift", "tests/macos/CoreFoundationTests.swift",
+      "tools/offscreen_gallery.swift", "tools/capture_screenshots.py", "tools/screenshot_fixture.py"]`
+
+      - `scope.blocked_paths`: `["plan.yaml", "crates/**", "Cargo.toml", "Cargo.lock",
+      "packaging/**", ".github/**", "plugins/**", "bin/**"]`
+
+      - Protected state: NEVER touch `~/.cito/`, live daemon PID `49718`, `~/Applications/Cito.app`,
+      `/Applications/Cito.app`, or tracked `screenshots/`; version remains `0.34.1`
+      with no git tag and zero Rust/wire changes. Rollback: `git revert` and clean
+      up temporary worktree/untracked artifacts.
+
+
+      Admit:
+
+      - `swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 -typecheck src/macos/*.swift`
+      (0 warnings), solo `bash tests/macos/run_swift_tests.sh` (`< 2.000s` execution),
+      `cargo clippy --workspace --all-targets -- -D warnings`, `cargo nextest run
+      --locked --test native`, `cargo fmt --all -- --check`, `git diff --check`, Dark
+      + Light Directory empty-state captures in `/Users/tefx/Projects/cito/target/route-b-signoff/screenshots-v126/`,
+      exact `af3e9006` baseline captures in `/Users/tefx/Projects/cito/target/route-b-signoff/screenshots-af3e9006-baseline/`
+      (temp worktree cleaned via `git worktree remove`), and stripped strict ad-hoc-signed
+      `0.34.1` `Cito.app` + `Cito-macos-arm64.dmg` staged in `/Users/tefx/Projects/cito/target/route-b-signoff/candidate/`
+      with `codesign --verify --deep --strict`, `lipo -archs`, `cito --version`, byte
+      size, and SHA-256 receipt.
+
+
+      Recovery:
+
+      - Repair any typecheck, Swift/native test, screenshot capture, or packaging
+      failure in-place within `allowed_paths`, always remove any detached `af3e9006`
+      baseline worktree in `try/finally`, re-run checks, and restage the candidate
+      DMG before completing.'
+    verification: swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 -typecheck
+      src/macos/*.swift && bash tests/macos/run_swift_tests.sh && cargo clippy --workspace
+      --all-targets -- -D warnings && cargo nextest run --locked --test native &&
+      cargo fmt --all -- --check && git diff --check
+    refs:
+    - docs/DESIGN.md
+    - docs/EXPERIENCE.md
+    - docs/MACOS_DESIGN_SYSTEM.md
+    - docs/UI_CONTRACT.md
+    - src/macos/QuickSearchComposer.swift
+    - src/macos/QuickSearchView.swift
+    - src/macos/InboxReader.swift
+    - src/macos/InboxView.swift
+    - src/macos/NativeHelpers.swift
+    - src/macos/ApprovalsView.swift
+    - src/macos/MenuPopoverView.swift
+    - src/macos/MenuStore.swift
+    - src/macos/AppStore.swift
+    - tests/macos/StoreTests.swift
+    - tests/macos/CoreFoundationTests.swift
+    - tests/macos/run_swift_tests.sh
+    - tools/offscreen_gallery.swift
+    - tools/capture_screenshots.py
+    - tools/screenshot_fixture.py
+    - crates/cito-native/src/core/management.rs
+    depends_on:
+    - v126.fix-approval-consequence-copy
+    agent: senior-engineer
