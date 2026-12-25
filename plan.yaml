@@ -101529,7 +101529,7 @@ phases:
       cito v0.34.1).'
 - id: v124
   name: V124 Route B — V123-D12-F01 Equivalence-Class Closure & Final Sign-Off Gate
-  status: in_progress
+  status: done
   gate: v124.gate (MILESTONE_GATE / DELTA, gate.report.v2) PASS certifying V123-D12-F01
     closure, empty protected baseline diff vs a9e00617, 379+ Swift tests, stripped
     & strict-ad-hoc-signed candidate Cito.app + Cito-macos-arm64.dmg, 25/25 gallery
@@ -101710,7 +101710,7 @@ phases:
   - id: v124.gate
     name: Independent cumulative MILESTONE_GATE / DELTA (gate.report.v2) sign-off
       gate
-    status: claimed
+    status: done
     description: 'step_type: gate
 
       repo_change_policy: no_repo_change
@@ -101826,6 +101826,47 @@ phases:
     agent: gate-reviewer
     claimed_by: gate-reviewer
     claimed_at: '2026-12-25T06:35:11.501938Z'
+    done_at: '2026-12-25T06:41:08.264994+00:00'
+    evidence: 'Verdict: PASS (MILESTONE_GATE / DELTA R4, gate.report.v2, POSITIVE_GATE_EVIDENCE,
+      7/7 PROVEN, 0 blocking findings)
+
+      HEAD (gated): 697618fad1de4048613ab6a5a9692476ce838a1b (product commit: 93567e67e74de6174a1233db86c0dea0524e4f04)
+
+      Report path: /tmp/cito-v124-gate.delta.r4.report.json
+
+      Validator: {"valid":true,"binding_checked":true,"kind":"gate","schema_version":"gate.report.v2","evidence_disposition":"POSITIVE_GATE_EVIDENCE","errors":[]}
+
+      Closed findings: V123-D12-F01, settled V124-F01, V124-F02, V124-R2-F01, and
+      V124-R3-F01 (all 8 packaged-daemon combinations passed: manual/row-only refresh
+      × both receipt orders × candidate retained/promoted to peer; stale rows/notices
+      cleared while pending; selection/query/visit/authority/draft guards held).
+
+      Swift tests: 404/404 individual cases passed (2.02s exec wall, 75.57s compile-inclusive).
+
+      Protected diff vs a9e00617: empty (`crates/cito-native/src/`, `bin/`, `plugins/`,
+      `packaging/`, `.github/`, `Cargo.toml`, `Cargo.lock`).
+
+      Candidate `.app`/`.dmg`: /Users/tefx/Projects/cito/target/route-b-signoff/candidate/Cito-macos-arm64.dmg
+      (9,816,866 bytes, SHA-256 fabc4860b1c63b42bc700671d5c321827d99ebdde42573b429bc796c77ff356d);
+      hdiutil verify, strict ad-hoc codesign --verify --deep --strict (.app + .dmg),
+      8/8 Mach-O strip -x, 60/60 mounted entries match, 0 forbidden markers, --version
+      = cito v0.34.1, --daemon-stdio reopen_ack + EOF exit 0 (no quit echo).
+
+      Visual/A11y: 25/25 gallery PNG hashes matched; 109/109 retained WCAG samples
+      passed recomputation.
+
+      Carried-forward v123 PROVEN receipts: /tmp/cito-v123-verify-runtime.d12.report.json,
+      /tmp/cito-v123-audit-uiux.d12.report.json, /tmp/cito-v123-gate.delta.d9.report.json,
+      /tmp/cito-v123-gate.full.d4.report.json.
+
+      Note: v123 closed without a PASS gate (terminal steps skipped as superseded
+      at wave ceiling 12); this cumulative v123+v124 verdict does not rewrite that
+      history.
+
+      Honest UNPROVEN exclusions: Ruling B (22/23 retired interactive ClosedLoop paths)
+      and Ruling C (live desktop/accessibility probes, WindowServer compositing, Reduce
+      Transparency, Always scrollbars, focus/IME/Space/caller-restore, unsampled a05
+      tracking-menu text) per Personal:sig_f9cb3fb290c6408fa0a8ca7a5569e4e9.'
   - id: v124.fix-f01-f02
     name: Close V124-F01 effective-scope directory_revision & V124-F02 profileGeneration
       draft-authority isolation, add regressions & rebuild signed candidate .app/.dmg
