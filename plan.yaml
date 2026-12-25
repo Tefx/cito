@@ -101719,15 +101719,17 @@ phases:
       Deliver:
 
       - Produce an independent cumulative `MILESTONE_GATE / DELTA` report (`gate.report.v2`)
-      bound to the exact post-fix `HEAD` commit after `v124.fix-f01-f02`.
+      bound to the exact post-fix `HEAD` commit after `v124.fix-r2-f01`.
 
-      - Independently verify `V123-D12-F01`, `V124-F01` (settled effective-scope `directory_revision`
-      comparison preserving global Hub-map authority invalidation), and `V124-F02`
-      (`profileGeneration` excluded from `sharesDraftAuthority(with:)` while preserved
-      on `ControlFence` equality/sign-in/form fences across all sibling callers) via
-      diff review of `src/macos/{WorkspaceStore,ReceiptTracker,ComposerAttempts,QuickSearchView,SettingsStore}.swift`
-      and `tests/macos/StoreTests.swift` plus fresh Swift test replay (`bash tests/macos/run_swift_tests.sh`)
-      and Swift typecheck.
+      - Independently verify `V123-D12-F01`, `V124-F01`, `V124-R2-F01` (selector-bound
+      constrained effective-scope `directory_revision` watch preserved across in-flight
+      same-selector refreshes without leaving stale rows/coverage actionable, while
+      global Hub-map authority changes and selector/authority invalidations clear
+      it), and `V124-F02` (`profileGeneration` excluded from `sharesDraftAuthority(with:)`
+      while preserved on `ControlFence` equality/sign-in/form fences across all sibling
+      callers) via diff review of `src/macos/{WorkspaceStore,IncomingFrame,ReceiptTracker,ComposerAttempts,QuickSearchView,SettingsStore}.swift`
+      and `tests/macos/StoreTests.swift` plus fresh Swift test replay (`bash tests/macos/run_swift_tests.sh`,
+      `381+` individual cases) and Swift typecheck.
 
       - Verify empty protected baseline diff vs `a9e00617d66b0858404398862e704c7f7bc0f80b`
       across `crates/cito-native/src/`, `bin/`, `plugins/`, `packaging/`, `.github/`,
@@ -101776,13 +101778,14 @@ phases:
       - On any blocking regression, candidate packaging defect, or protected-diff
       violation, emit `FAIL` with concrete counterexamples so the Orchestrator can
       schedule a targeted repair before re-gating.'
-    verification: Independent replay of bash tests/macos/run_swift_tests.sh, diff
-      review of V123-D12-F01 + V124-F01 + V124-F02 across src/macos/ & tests/macos/StoreTests.swift,
-      protected baseline diff vs a9e00617, candidate .app/.dmg verification (hdiutil
-      verify, codesign --verify --deep --strict --verbose=2, 60/60 entries, 0 forbidden
-      strings, --version, --daemon-stdio reopen_ack + EOF 0), 25/25 gallery PNGs +
-      109/109 WCAG pairs intact, and gate.report.v2 publication carrying forward v123
-      PROVEN receipts and Ruling B / Ruling C exclusions
+    verification: Independent replay of bash tests/macos/run_swift_tests.sh (381+
+      individual cases), diff review of V123-D12-F01 + V124-F01 + V124-R2-F01 + V124-F02
+      across src/macos/ & tests/macos/StoreTests.swift, protected baseline diff vs
+      a9e00617, candidate .app/.dmg verification (hdiutil verify, codesign --verify
+      --deep --strict --verbose=2, 60/60 entries, 0 forbidden strings, --version,
+      --daemon-stdio reopen_ack + EOF 0), 25/25 gallery PNGs + 109/109 WCAG pairs
+      intact, and gate.report.v2 publication carrying forward v123 PROVEN receipts
+      and Ruling B / Ruling C exclusions
     evidence_template: 'Verdict: PASS | FAIL (MILESTONE_GATE / DELTA, gate.report.v2)
 
       HEAD: <sha>
@@ -101810,9 +101813,11 @@ phases:
     - tests/macos/run_swift_tests.sh
     - src/macos/ReceiptTracker.swift
     - src/macos/ComposerAttempts.swift
+    - src/macos/IncomingFrame.swift
     depends_on:
     - v124.fix-d12-global-hub-set
     - v124.fix-f01-f02
+    - v124.fix-r2-f01
     agent: gate-reviewer
   - id: v124.fix-f01-f02
     name: Close V124-F01 effective-scope directory_revision & V124-F02 profileGeneration
@@ -101978,3 +101983,128 @@ phases:
       8 Mach-O stripped, both .app and .dmg strict ad-hoc signed, hdiutil verify valid,
       60/60 mounted entries match, 0 forbidden strings, --version = cito v0.34.1,
       stdio reopen_ack 0.335s + EOF exit 0 in 0.922s.'
+  - id: v124.fix-r2-f01
+    name: Close V124-R2-F01 in-flight effective-scope directory_revision watch, add
+      regressions & rebuild signed candidate .app/.dmg
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure]
+
+
+      Deliver:
+
+      - [V124-R2-F01 / Pi_down] src/macos/WorkspaceStore.swift (`sendQuery`, `invalidatePage`,
+      `applySnapshot`, `applyDirectory`, `settle`, `close`, `changeQuery`) & src/macos/IncomingFrame.swift
+      (`DirectoryFrame.Page.Coverage`, `DirectoryCoverage.Scope.coverage`): decouple
+      the UI coverage banner (`directoryCoverage`) from the Directory row-revision
+      watch scope (removing `revisionHubs` from `DirectoryFrame.Page.Coverage` when
+      no longer needed there). Keep `directory` and `directoryCoverage` cleared on
+      `sendQuery` / `invalidatePage` so stale rows and coverage notices are never
+      actionable while pending. Track the known constrained Directory resolver scope
+      bound to the active `Query` selector separately, updating it from Directory
+      reply/failure `effective_scope` (`all_hubs == true` clears to unrestricted;
+      otherwise narrows to selected hubs) and clearing it on query selector change,
+      `scopeAuthorityChanged`, `.authorityChanged`, reply/failure with `all_hubs ==
+      true`, `mode != .directory`, or `close()`. In `applySnapshot`, when `query.hub.isEmpty`
+      and a selector-matching constrained revision scope exists (including while `queryPending
+      == true`), evaluate `directory_revision` over those hubs only, falling back
+      to `old != new` otherwise. Preserve global `scopeAuthorityChanged = !changed.isEmpty
+      || !added.isEmpty` (`V123-D12-F01`) and `sharesDraftAuthority` vs `sharesProfileAuthority`
+      (`V124-F02`).
+
+      - [Regression Tests] tests/macos/StoreTests.swift: cover both `V124-R2-F01`
+      pending variants (manual same-query refresh pending + Work-only revision ignored
+      & original Local reply accepted; Local-row-triggered refresh pending + Work-only
+      revision ignored & original Local reply accepted), in-scope Local revision while
+      pending still superseding, and query change / Hub-map `scopeAuthorityChanged`
+      / `.authorityChanged` clearing the retained revision scope.
+
+      - [Verification & Candidate Rebuild] Run `bash tests/macos/run_swift_tests.sh`
+      (`381+` cases; report individual case count, not grouped `PASS` lines), `swiftc
+      -O -warnings-as-errors -target arm64-apple-macos13.0 -typecheck src/macos/*.swift`,
+      `cargo fmt --all -- --check`, `git diff --check`, verify empty protected diff
+      vs `a9e00617`, verify `25/25` gallery PNGs byte-identical, and rebuild stripped
+      & strict-ad-hoc-signed `target/route-b-signoff/candidate/{Cito.app,Cito-macos-arm64.dmg}`
+      (`strip -x` on all 8 Mach-O, `codesign --verify --deep --strict --verbose=2`
+      on `.app` & `.dmg`, `hdiutil verify`, 60/60 mounted entries match, `0` forbidden
+      strings, `--version` = `cito v0.34.1`, stdio `reopen_ack` + EOF exit `0`).
+
+
+      Implementation Notes (Non-Binding):
+
+      - Source ledger: `/tmp/cito-v124-gate.delta.r2.report.json` (`V124-R2-F01`);
+      baseline reference `git:a9e00617:src/macos/WorkspaceState.swift:41-63,395-402`.
+
+      - A dedicated store field such as `private var revisionScopeHubs: (selector:
+      Query, hubs: [String])?` (or `directoryRevisionHubs: [String]?` bound to the
+      active `Query`) avoids coupling revision watching to `directoryCoverage`, which
+      `sendQuery` and `invalidatePage` intentionally nil out during in-flight refreshes.
+
+      - Audit all `effective_scope` assignment/failure sites in `applyDirectory` and
+      `settle` (including `constraint == .unknown` / `.conflict`, empty `selected`,
+      `all_hubs == true`, and `.authorityChanged`), plus `applySnapshot`, `changeQuery`,
+      and `close()`.
+
+      - Keep all candidate artifacts under `target/route-b-signoff/candidate/`; never
+      touch `bin/`, `plugins/*/bin/`, `/Applications/Cito.app`, or `~/.cito/`.
+
+
+      Boundary:
+
+      - owner: software-engineer
+
+      - scope.allowed_paths: ["src/macos/**", "tests/macos/**"]
+
+      - scope.blocked_paths: ["crates/cito-native/**", "tools/**", "plan.yaml", "bin/**",
+      "plugins/*/bin/**", "packaging/**", ".github/**", "Cargo.toml", "Cargo.lock"]
+
+      - protected_state: baseline `a9e00617d66b0858404398862e704c7f7bc0f80b` protected
+      paths 100% untouched; no release tag; no live `~/.cito/` or `/Applications/Cito.app`
+      changes.
+
+      - rollback: git revert / discard worktree changes; candidate output isolated
+      under `target/route-b-signoff/candidate/`.
+
+
+      Admit:
+
+      - `bash tests/macos/run_swift_tests.sh` passes (`381+` individual cases reported
+      explicitly, including all new `V124-R2-F01` regressions).
+
+      - `swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 -typecheck src/macos/*.swift`
+      passes with 0 warnings.
+
+      - `cargo fmt --all -- --check` and `git diff --check` pass.
+
+      - `git diff a9e00617d66b0858404398862e704c7f7bc0f80b -- crates/cito-native/src/
+      bin/ plugins/ packaging/ .github/ Cargo.toml Cargo.lock` is empty.
+
+      - Rebuilt candidate `.app` + `.dmg` passes strip/codesign/hdiutil/60-entry/0-forbidden/`--version`/stdio-smoke
+      checks and `25/25` gallery PNGs remain byte-identical.
+
+
+      Recovery:
+
+      - Fix in-worktree if any Swift test, typecheck, or candidate packaging check
+      fails; escalate if a protected baseline path or external runtime dependency
+      blocks verification.'
+    verification: bash tests/macos/run_swift_tests.sh (381+ individual cases reported)
+      && swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 -typecheck src/macos/*.swift
+      && cargo fmt --all -- --check && git diff --check && test -z "$(git diff a9e00617d66b0858404398862e704c7f7bc0f80b
+      -- crates/cito-native/src/ bin/ plugins/ packaging/ .github/ Cargo.toml Cargo.lock)"
+      && verify rebuilt candidate target/route-b-signoff/candidate/{Cito.app,Cito-macos-arm64.dmg}
+      (8 Mach-O strip -x, codesign --verify --deep --strict --verbose=2 on .app/.dmg,
+      hdiutil verify, 60/60 mounted entries match, 0 forbidden strings, --version
+      = cito v0.34.1, --daemon-stdio reopen_ack + EOF exit 0) and 25/25 gallery PNGs
+      byte-identical
+    refs:
+    - src/macos/WorkspaceStore.swift
+    - src/macos/IncomingFrame.swift
+    - tests/macos/StoreTests.swift
+    - tests/macos/run_swift_tests.sh
+    depends_on:
+    - v124.fix-f01-f02
+    agent: software-engineer
