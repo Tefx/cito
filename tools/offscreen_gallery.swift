@@ -11,9 +11,8 @@ struct OffscreenGallery {
     private typealias JSON = [String: Any]
     private enum RenderError: Error { case fixture(String), bitmap(String) }
 
-    // The d16 fixture has one default-style button before editing (Replace Credentials)
-    // and one after (Cancel). Preserve SwiftUI's default rendering and collect its real action.
-    private struct CredentialsButtonStyle: PrimitiveButtonStyle {
+    // Collect the mounted production action without changing SwiftUI's default rendering.
+    private struct CaptureButtonStyle: PrimitiveButtonStyle {
         let mounted: (@escaping () -> Void) -> Void
 
         func makeBody(configuration: Configuration) -> some View {
@@ -65,7 +64,9 @@ struct OffscreenGallery {
         }
         try receive(state)
         let content: AnyView
-        var credentialsActions: [() -> Void] = []
+        var actions: [() -> Void] = []
+        let capture = CaptureButtonStyle { actions.append($0) }
+        var showedSettings = false
         switch key.first {
         case "a":
             if key == "a04" || key == "a06" {
@@ -110,7 +111,7 @@ struct OffscreenGallery {
             }
             content = AnyView(MenuPopoverView(store: app.menu, openDirectory: { _ in }, openInbox: {}, openSettings: {}, quit: {}))
         case "b":
-            if key == "b01" {
+            if key == "b01" || key == "b10" {
                 var query = workspace.query
                 query.text = OpaqueString(wrappedValue: response["query"] as? String ?? "")
                 workspace.changeQuery(query)
@@ -142,7 +143,13 @@ struct OffscreenGallery {
                     }
                 }
             }
-            content = AnyView(QuickSearchView(store: workspace, copyAddress: { _ in false }, close: {}))
+            let directory = QuickSearchView(store: workspace, copyAddress: { _ in false }, close: {})
+            if key == "b10" || key == "b11" {
+                guard workspace.directoryCoverage?.status == .ok, workspace.visiblePeers.isEmpty, workspace.visibleCandidates.isEmpty,
+                      (workspace.query != .init()) == (key == "b10") else { throw RenderError.fixture(key) }
+                workspace.showSettings = { showedSettings = true }
+                content = AnyView(directory.buttonStyle(capture))
+            } else { content = AnyView(directory) }
         case "c":
             workspace.open(mode: .activity)
             try receiveReadback()
@@ -230,7 +237,7 @@ struct OffscreenGallery {
             }
             content = switch key {
             case "d16": AnyView(SettingsChannelsView(store: app.settings, app: app, openHubSettings: { _, _ in })
-                .buttonStyle(CredentialsButtonStyle { credentialsActions.append($0) }))
+                .buttonStyle(capture))
             case "sharing": AnyView(SettingsHubsView(store: app.settings, app: app))
             case "d15": AnyView(SettingsHubsView(store: app.settings, app: app, managementExpanded: true))
             case "d03": AnyView(SettingsHubEditor(store: app.settings, app: app, original: nil))
@@ -273,18 +280,33 @@ struct OffscreenGallery {
         }
         if key == "d16" {
             RunLoop.main.run(until: Date().addingTimeInterval(0.06))
-            guard credentialsActions.count == 1, let open = credentialsActions.popLast() else {
-                throw RenderError.fixture("Expected one Replace Credentials action, got \(credentialsActions.count)")
+            guard actions.count == 1, let open = actions.popLast() else {
+                throw RenderError.fixture("Expected one Replace Credentials action, got \(actions.count)")
             }
             let requestCount = writes.count
             open()
             RunLoop.main.run(until: Date().addingTimeInterval(0.06))
-            guard credentialsActions.count == 1, writes.count == requestCount else {
+            guard actions.count == 1, writes.count == requestCount else {
                 throw RenderError.fixture("Expected the editor's Cancel action without a request")
             }
-            credentialsActions.removeAll()
         }
         try snapshot(window.contentView!, key: filename, output: output, appearance: appearance)
+        if key == "b10" || key == "b11" {
+            guard actions.count == 1, let recover = actions.first else {
+                throw RenderError.fixture("Expected one Directory recovery action, got \(actions.count)")
+            }
+            recover()
+            if key == "b10" {
+                guard workspace.query == .init(), workspace.queryPending, let page = shot["interaction"] as? JSON else {
+                    throw RenderError.fixture("Reset Filters did not query the full inventory")
+                }
+                try receiveReadback(page)
+                guard !workspace.visiblePeers.isEmpty else { throw RenderError.fixture("Reset Filters returned no sessions") }
+            } else if !showedSettings || !app.settings.isOpen || app.settings.tab != .apps {
+                throw RenderError.fixture("Set Up Agent Apps did not open Apps settings")
+            }
+        }
+        actions.removeAll()
         window.orderOut(nil)
     }
 

@@ -13,6 +13,7 @@ struct QuickSearchComposer: View {
     @State private var editorWidth: CGFloat = 280
 
     private var lineLimit: Int { windowHeight < 270 ? 1 : (windowHeight < 330 ? 2 : 4) }
+    private var isReply: Bool { draft.pin.reply != nil }
     private var address: String { store.composerDisplayTarget ?? draft.pin.target }
     private var sending: Bool { store.composerStatus == .sending }
     private var checking: Bool {
@@ -42,19 +43,13 @@ struct QuickSearchComposer: View {
                 store.editComposer(text)
             }), isEditable: editable, onSubmit: submit, onCancel: onEscape)
             .frame(height: editorHeight(width: editorWidth))
-            .background {
-                GeometryReader { geometry in
-                    Color.clear
-                        .onAppear { editorWidth = geometry.size.width }
-                        .onChange(of: geometry.size.width) { editorWidth = $0 }
-                }
-            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { editorWidth = $0 }
             .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(CitoTokens.border(.muted)).allowsHitTesting(false) }
             .background { ComposerFocus(editor: draft.pin.editor, request: focusRequest) }
             status
             HStack(spacing: CitoTokens.Spacing.small) {
                 Spacer(minLength: 0)
-                Button(draft.pin.reply == nil ? "Cancel" : "Cancel Reply", action: store.requestComposerDismissal)
+                Button(isReply ? "Cancel Reply" : "Close Draft", action: store.requestComposerDismissal)
                     .buttonStyle(CitoGhostActionStyle()).disabled(app.draftEditFenceActive || sending)
                 Button(action: submit) {
                     HStack(spacing: CitoTokens.Spacing.tiny) {
@@ -65,9 +60,9 @@ struct QuickSearchComposer: View {
                     .buttonStyle(CitoPrimaryActionStyle()).disabled(!canSubmit)
             }
         }
-        .controlSize(lineLimit == 1 ? .small : .regular)
+        .controlSize(isReply || lineLimit == 1 ? .small : .regular)
         .padding(lineLimit == 1 ? CitoTokens.Spacing.tiny : CitoTokens.Spacing.small)
-        .background(Color(nsColor: CitoPalette.card))
+        .background(Color(nsColor: isReply ? CitoPalette.inset : CitoPalette.card))
         .layoutPriority(1)
     }
 
@@ -130,9 +125,12 @@ struct QuickSearchComposer: View {
     }
 
     private func submit() {
-        guard store.draft?.pin == draft.pin, canSubmit else { return }
+        submit(responder: NSApp.keyWindow?.firstResponder as? NSTextInputClient)
+    }
+
+    func submit(responder: NSTextInputClient?) {
         // A clicked button must not submit the previous model value while the IME owns marked text.
-        guard (NSApp.keyWindow?.firstResponder as? NSTextInputClient)?.hasMarkedText() != true else { return }
+        guard canSubmit, responder?.hasMarkedText() != true else { return }
         store.sendComposer()
     }
 }

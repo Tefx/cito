@@ -279,6 +279,8 @@ OPTION_C = tuple(
         ("a10", "Fleet needs you", "Popover", (360, 560), "Needs You", "Approve Once label", "normal_text"),
         ("b08", "Directory + Inspector", "Directory", (760, 510), "Management label", "Copy Address label", "normal_text"),
         ("b09", "Pinned while browsing", "Directory", (760, 510), "Pinned label", "Send label", "normal_text"),
+        ("b10", "Filtered zero results", "Directory", (760, 510), "No Results in This View", "Reset Filters label", "normal_text"),
+        ("b11", "Empty inventory", "Directory", (760, 510), "No Sessions or People", "Set Up Agent Apps label", "normal_text"),
         ("c06", "Approval + Markdown", "Inbox", (840, 590), "Untrusted note", "Approve Once label", "normal_text"),
         ("c07", "Held message + Reply", "Inbox", (840, 590), "Pagination", "Held pill label", "normal_text"),
         ("d17", "Agent Apps", "Settings", (800, 600), "Selected sidebar tab", "Repair label", "normal_text"),
@@ -311,6 +313,10 @@ OPTION_C_PAIRS = {
     "b08-light": [((877, 504), (869, 493)), ((1279, 321), (1264, 314))],
     "b09-dark": [((1429, 808), (1399, 800)), ((1372, 967), (1366, 960))],
     "b09-light": [((1429, 808), (1399, 800)), ((1371, 967), (1366, 960))],
+    "b10-dark": [((296, 317), (189, 312)), ((376, 423), (310, 421))],
+    "b10-light": [((296, 317), (189, 312)), ((376, 423), (310, 421))],
+    "b11-dark": [((299, 318), (189, 312)), ((378, 455), (310, 452))],
+    "b11-light": [((299, 318), (189, 312)), ((378, 455), (310, 452))],
     "c06-dark": [((815, 320), (698, 312)), ((1551, 539), (1418, 534)), ((657, 540), (647, 534)), ((1298, 539), (1160, 534)), ((79, 118), (88, 118))],
     "c06-light": [((708, 321), (698, 312)), ((1549, 539), (1418, 534)), ((657, 540), (647, 534)), ((1188, 540), (1160, 534)), ((79, 118), (88, 118))],
     "c07-dark": [((15, 1144), (0, 1130)), ((140, 232), (86, 226))],
@@ -597,11 +603,13 @@ def capture_offscreen(output, single_shot=None, *, option_c=False):
             request.update(op="open_settings", hub="work" if key == "d18" else "personal")
         else:
             request.update(op="open_directory", mode="activity" if key.startswith("c") else "directory",
-                           query="Release Review" if key == "b01" else "")
+                           query={"b01": "Release Review", "b10": "No matches"}.get(key, ""))
         shot_data = dict(key=key, filename=shot.key, width=w, height=h, dark=shot.appearance == "Dark",
                          opaque=shot.reduce_transparency or (option_c and shot.surface != "Popover"),
                          state=snapshot_frame, response=response(request, now, shot=key))
-        if key == "d11":
+        if key == "b10":
+            shot_data["interaction"] = response(dict(request, op="query_directory", query=""), now, shot=key)
+        elif key == "d11":
             shot_data["invite_url"] = INVITE_URL
             shot_data["interaction"] = response(dict(op="paste_hub_invite", parse_only=True, invite=INVITE_URL), now, shot=key)
         elif key in UPDATE_FAILURES:
@@ -656,7 +664,9 @@ def capture_offscreen(output, single_shot=None, *, option_c=False):
             if w != 2 * width or (height and h != 2 * height) or (not height and not 140 <= h // 2 < 410):
                 raise ValueError(f"Unexpected Option C viewport for {shot.key}: {w // 2}×{h // 2} pt")
         evidence[shot.key] = dict(label=shot.label, appearance=shot.appearance, source="AppKit backing store (not live capture)",
-                                  notes=("Fixture state only; window attachment, input and tracking are not exercised."
+                                  notes=("Production recovery action triggered in-process after capture; no desktop input."
+                                         if shot.scenario in {"b10", "b11"} else
+                                         "Fixture state only; window attachment, input and tracking are not exercised."
                                          if option_c else exceptions.get(shot.key)), size_points=[w // 2, h // 2], size_pixels=[w, h], sha256=digest(path))
     if single_shot:
         print(f"Rendered {output / (single_shot.key + '.png')} ({w}×{h}); no gallery reports changed.")

@@ -365,9 +365,10 @@ final class AppStore: ObservableObject {
     }
 
     private func apply(_ snapshot: StateFrame.Snapshot, activity: ActivityPage) {
+        let previousHubs = hubs
         hubs = snapshot.hubs
         workspace.applySnapshot(snapshot, activity: activity)
-        menu.apply(snapshot)
+        menu.apply(snapshot, previousHubs: previousHubs)
         settings.applySnapshot(snapshot)
         approvals.apply(pending: snapshot.pending_approvals, recent: snapshot.recent_approvals,
                         observedAuthorities: snapshot.approvals_observed_authorities, hubs: hubs, now: now())
@@ -393,9 +394,13 @@ final class AppStore: ObservableObject {
         onReviewApproval()
     }
 
-    func decideApproval(_ approval: ManagementApproval, decision: ApprovalDecision) {
+    func decideApproval(_ approval: ManagementApproval, decision: ApprovalDecision, review: WorkspaceStore.ApprovalReview? = nil) {
         guard !draftEditFenceActive, let current = hub(approval.hub), current.action_authority == approval.hub_authority,
-              current.can_manage_trust == true, approvals.beginSubmit(approval, now: now()) else { return }
+              current.can_manage_trust == true else { return }
+        if let review {
+            guard review == workspace.approvalReview, review.approval == approval.id else { return }
+        } else if decision != .deny, !menu.approvalHeadline(for: approval).canApproveDirectly { return }
+        guard approvals.beginSubmit(approval, now: now()) else { return }
         approvalFailures[approval.id] = nil
         let fields: [String: Any] = ["hub": approval.hub, "expected_authority": approval.hub_authority.wireValue,
                                     "approval_id": approval.settlement.approval_id, "decision": decision.rawValue]

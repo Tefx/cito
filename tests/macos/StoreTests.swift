@@ -120,6 +120,45 @@ private func composerStore() throws {
 }
 
 @MainActor
+private func sharedComposerSubmission() throws {
+    for reply in [false, true] {
+        let f = StoreFixture(), store = f.app.workspace
+        try f.snapshot()
+        if reply {
+            store.open(mode: .activity)
+            try f.activity(f.action(.openDirectory), rows: [storeRow()])
+            let parent = try store.activityRows.first.unwrap("Missing reply parent")
+            store.selectActivity(.init(parent))
+            store.reply(to: parent)
+        } else {
+            try expect(store.openComposer(hub: "work", target: "work:sender", display: "@bob"))
+        }
+        store.editComposer("Draft")
+        let draft = try store.draft.unwrap("Missing composer")
+        let composer = QuickSearchComposer(store: store, app: f.app, draft: draft, browsingAway: false,
+                                           windowHeight: 510, onEscape: store.requestComposerDismissal)
+        let field = ComposerField.TextView(frame: .zero)
+        field.setMarkedText("Draft", selectedRange: NSRange(location: 5, length: 0), replacementRange: NSRange(location: 0, length: 0))
+        try expect(field.hasMarkedText())
+        composer.submit(responder: field)
+        try expect(f.written.isEmpty && store.draft?.text == "Draft")
+        field.unmarkText()
+        composer.submit(responder: field)
+        let send = try f.action(.sendSignal)
+        try expect(send["in_reply_to"] as? String == (reply ? "work:signal" : nil))
+        f.now += 120
+        store.expireComposer()
+        composer.submit(responder: field)
+        let lookup = try f.action(.sendSignal)
+        try expect(lookup["reconcile_only"] as? Bool == true && lookup["idempotency_key"] as? String == send["idempotency_key"] as? String)
+        f.now += 1680
+        store.expireComposer()
+        composer.submit(responder: field)
+        try expect(f.written.isEmpty && store.composerStatus == .checkSendStatus && store.draft?.pin == draft.pin)
+    }
+}
+
+@MainActor
 private func composerRetriesDefiniteNonCommit() throws {
     let f = StoreFixture(), workspace = f.app.workspace
     try f.snapshot()
@@ -305,7 +344,7 @@ private func menuDeviceApprovalHeadlines() throws {
         return try app.menu.selectedApproval(in: app.pendingApprovals).unwrap("Missing Menu selection")
     }
     func headline(_ approval: ManagementApproval) -> ApprovalHeadline {
-        ApprovalHeadline(approval, devices: app.menu.approvalDevices(for: approval))
+        app.menu.approvalHeadline(for: approval)
     }
 
     let frozen = "Turn automatic listening off on \(unknown) without clearing prior stops."
@@ -329,10 +368,18 @@ private func menuDeviceApprovalHeadlines() throws {
     let reviewed = try app.approvals.offers.first { $0.id == app.workspace.approvalReview?.approval }
         .unwrap("Review did not open the exact offer")
     try expect(reviewed.consequence == frozen && reviewed.target == .device(hostID: unknown, revision: 3, enrollmentCutoff: 2))
-    app.decideApproval(reviewed, decision: .approve)
+    app.menu.approveOnce(reviewed)
+    app.decideApproval(reviewed, decision: .trust)
+    try expect(f.written.isEmpty, "Opening Review must not authorize a direct action on another surface")
+    app.decideApproval(reviewed, decision: .approve, review: app.workspace.approvalReview)
     let reviewedDecision = try f.action(.approvalDecide)
     try expect(reviewedDecision["approval_id"] as? String == unknown && reviewedDecision["decision"] as? String == "approve")
 
+    let stop = try decode(ManagementApproval.self, offer(laptop).merging([
+        "command": ["kind": "device", "action": "stop_all", "host_id": laptop],
+        "consequence": "Stop agent attachments on \(laptop) enrolled through revision 2."
+    ]) { _, value in value })
+    try expect(headline(stop) == .decision("Stop agent attachments on Work Laptop enrolled through revision 2."))
     let ambiguousFleet = [fleet[0].merging(["host_name": "studio mac.local"]) { _, name in name }, fleet[1]]
     try f.snapshot(fields: ["fleet": ambiguousFleet])
     try expect(headline(mapped) == reviewOff, "Duplicate device labels must require review")
@@ -525,12 +572,77 @@ private func deviceStopStore() throws {
 
 // Captured open_settings and open_directory responses from the packaged daemon
 // with a loopback channel and two connected Hubs. Unrelated inventories, local
-// paths and host network details are omitted. Rebind only the request IDs.
+// paths and host network details are omitted.
+private func daemonFrames() throws -> [[String: Any]] {
+    let url = URL(fileURLWithPath: CommandLine.arguments[1]).deletingLastPathComponent().appendingPathComponent("DaemonProjections.json")
+    guard let frames = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]], frames.count == 2 else {
+        throw TestFailure(description: "Missing captured daemon frames")
+    }
+    return frames
+}
+
+@MainActor
+private func daemonApprovalTargets() throws {
+    let f = StoreFixture(), app = f.app
+    // Flatten the captured agent's actual attachment, as the daemon does for fleet rows.
+    guard let peers = try daemonFrames()[1]["peers"] as? [[String: Any]],
+          var row = peers.first(where: { $0["hub"] as? String == "work" && $0["session_id"] as? String == "fixture-review" }),
+          let attachment = (row["attachments"] as? [[String: Any]])?.first,
+          let host = attachment["host_id"] as? String, let id = row["listener_id"] as? String else {
+        throw TestFailure(description: "Missing captured agent attachment")
+    }
+    row["is_local"] = attachment["is_local"]
+    try expect(id == "c_e8df691dbd0116a3")
+    let other = row.merging(["listener_id": "another", "title": "Other"]) { _, value in value }
+    let readable = "Stop the Fixture Reviewer listener on this Mac."
+    // Preserve core/management.rs::describe_consequence wording and limits, including quoted rename input.
+    for (action, extra, sentence) in [
+        ("rename", ["title": "Release"], "Rename \(id) to \"Release\" on this Hub only."),
+        ("set_scope", ["scope": "self"], "Restrict \(id) to its owner on this Hub."),
+        ("set_scope", ["scope": "workspace"], "Make \(id) visible to the workspace on this Hub."),
+        ("pin", ["device": host], "Switch \(id) on \(host) to manual listening."),
+        ("unpin", ["device": host], "Switch \(id) on \(host) to automatic listening."),
+        ("stop", ["device": host], "Stop \(id) on \(host) until explicitly listened to again."),
+        ("stop", ["device": host], readable)
+    ] {
+        let device = extra["device"]
+        var target: [String: Any] = ["kind": device == nil ? "node" : "attachment", "listener_id": id, "revision": 3]
+        target["host_id"] = device
+        let offer = storeApproval(f, id: action, hub: "work").merging([
+            "target": target, "command": extra.merging(["kind": "node", "listener_id": id, "action": action]) { _, value in value },
+            "consequence": sentence
+        ]) { _, value in value }
+        try f.snapshot(fields: ["fleet": [row], "pending_approvals": [offer]])
+        let request = try app.pendingApprovals.first.unwrap("Missing offer")
+        let resolved = sentence.replacingOccurrences(of: host, with: "This Mac")
+        try expect(app.menu.approvalHeadline(for: request) == .decision(resolved.replacingOccurrences(of: id, with: "Fixture Reviewer")))
+        try f.snapshot(fields: ["fleet": [other]])
+        try expect(app.menu.approvalHeadline(for: request) == .review(resolved.replacingOccurrences(of: id, with: "a session listener")))
+        try expect(request.consequence == sentence)
+        app.menu.approveOnce(request)
+        app.decideApproval(request, decision: .trust)
+        try expect(f.written.isEmpty, "A stale direct decision escaped Review")
+    }
+    let request = try app.pendingApprovals.first.unwrap("Missing readable offer")
+    for ambiguous in [[row, row], [row, other.merging(["title": "fixture reviewer"]) { _, value in value }],
+                      [row.merging(["use_app_title": true]) { _, value in value }]] {
+        try f.snapshot(fields: ["fleet": ambiguous])
+        try expect(app.menu.approvalHeadline(for: request) == .review(readable))
+    }
+    try f.snapshot(fields: ["fleet": [row]])
+    app.decideApproval(request, decision: .trust)
+    try expect(f.action(.approvalDecide)["decision"] as? String == "trust")
+
+    // A replacement Hub with a partial snapshot must not inherit the old session's label.
+    let replacement = storeAuthority().merging(["instance": "new-slot"]) { _, value in value }
+    try f.snapshot(hubs: [storeHub("work", ["action_authority": replacement])])
+    try expect(app.menu.devices.flatMap(\.sessions).isEmpty)
+}
+
 @MainActor
 private func daemonProjections() throws {
-    let url = URL(fileURLWithPath: CommandLine.arguments[1]).deletingLastPathComponent().appendingPathComponent("DaemonProjections.json")
-    guard let frames = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]], frames.count == 2,
-          let payload = frames[0]["settings"] as? [String: Any], let hubs = payload["hubs"] as? [[String: Any]] else {
+    let frames = try daemonFrames()
+    guard let payload = frames[0]["settings"] as? [String: Any], let hubs = payload["hubs"] as? [[String: Any]] else {
         throw TestFailure(description: "Missing captured Hub projections")
     }
     let f = StoreFixture(), settings = f.app.settings, workspace = f.app.workspace
@@ -3404,6 +3516,8 @@ private extension Optional {
 func storeTests() -> [(String, @MainActor () throws -> Void)] {
     [("Store Composer intent and 1800-second boundary", composerStore),
      ("Store unchanged draft retries only after definite non-commit", composerRetriesDefiniteNonCommit),
+     ("Shared composer honors marked text and protected sends for both draft types", sharedComposerSubmission),
+     ("Captured daemon session targets require positive approval identification", daemonApprovalTargets),
      ("Store healthy Hub approval-only ambient warning and expiry", approvalOnlyAmbientWarning),
      ("Store update check and install recovery keep the known release", updateRecoveryKeepsKnownRelease),
      ("Store passive unknown update failure offers check and standalone install recovery", passiveUpdateFailureRecovery),

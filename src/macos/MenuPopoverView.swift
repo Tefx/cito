@@ -174,7 +174,7 @@ private struct MenuPopoverContent: View {
 
     private func needsYou(_ approvals: [ManagementApproval]) -> some View {
         let approval = store.selectedApproval(in: approvals)
-        let headline = approval.map { ApprovalHeadline($0, devices: store.approvalDevices(for: $0)) }
+        let headline = approval.map(store.approvalHeadline(for:))
         let canDecide = !app.draftEditFenceActive && approval.flatMap { app.hub($0.hub)?.can_manage_trust } == true
         return CitoCard(tone: .warning) {
             CitoDisclosureRow(isExpanded: $store.needsYouExpanded) {

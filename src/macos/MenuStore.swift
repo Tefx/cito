@@ -142,9 +142,14 @@ final class MenuStore: ObservableObject {
     }
     func refreshAvailable() { app?.emit(.init(.refreshAvailable, fields: currentHub.map { ["hub": $0.name] } ?? [:])) }
 
-    func apply(_ snapshot: StateFrame.Snapshot) {
+    func apply(_ snapshot: StateFrame.Snapshot, previousHubs: [Hub]) {
         if let count = snapshot.directory_online_count { networkOnlineCount = count }
         if let rows = snapshot.fleet { fleet = rows }
+        else {
+            // A partial snapshot cannot transfer cached identities to a replacement authority.
+            let unchanged = Set(previousHubs.filter { $0.enabled && app?.hub($0.name)?.action_authority == $0.action_authority }.map(\.name))
+            fleet.removeAll { !unchanged.contains($0.hub) }
+        }
         if let rows = snapshot.available { discovered = rows }
         if let rows = snapshot.harnesses { harnesses = rows }
         if let rows = snapshot.discovery { discovery = rows }
@@ -283,17 +288,14 @@ final class MenuStore: ObservableObject {
         return approvals.count == 1 ? approvals.first : nil
     }
 
-    func approvalDevices(for approval: ManagementApproval) -> [Device] {
-        guard projectedHub == approval.hub, currentHub?.action_authority == approval.hub_authority else { return [] }
-        return devices
+    func approvalHeadline(for approval: ManagementApproval) -> ApprovalHeadline {
+        let verified = projectedHub == approval.hub && currentHub?.action_authority == approval.hub_authority
+        return ApprovalHeadline(approval, devices: verified ? devices : [])
     }
 
     func review(_ approval: ManagementApproval) { app?.reviewApproval(approval) }
     func deny(_ approval: ManagementApproval) { app?.decideApproval(approval, decision: .deny) }
-    func approveOnce(_ approval: ManagementApproval) {
-        guard ApprovalHeadline(approval, devices: approvalDevices(for: approval)).canApproveDirectly else { return }
-        app?.decideApproval(approval, decision: .approve)
-    }
+    func approveOnce(_ approval: ManagementApproval) { app?.decideApproval(approval, decision: .approve) }
 
     func stopSnapshot(host: String) -> DeviceStopSnapshot? {
         guard let hub = currentHub, hub.readiness == .connected, let stamp = hub.action_authority,

@@ -247,7 +247,18 @@ enum ApprovalHeadline: Equatable {
         return false
     }
 
-    private static let uuid = #/[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}/#
+    // Redaction only. Identity comes from the frozen target and Hub-scoped fleet, never key shape.
+    private static let opaqueKey = #/c_[0-9a-f]{16}|c_[a-z2-7]{12}\b|[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}/#
+
+    private static func uniqueLabel<Row>(_ rows: [Row], id: String, matches: (Row) -> Bool,
+                                         title: (Row) -> String) -> String? {
+        let targets = rows.filter(matches)
+        guard !id.isEmpty, targets.count == 1, let target = targets.first else { return nil }
+        let label = title(target)
+        guard !label.isEmpty, label != id, !label.contains(opaqueKey),
+              rows.filter({ title($0).caseInsensitiveCompare(label) == .orderedSame }).count == 1 else { return nil }
+        return label
+    }
 
     init(_ approval: ManagementApproval, devices: [MenuStore.Device]) {
         let consequence = approval.consequence
@@ -259,36 +270,35 @@ enum ApprovalHeadline: Equatable {
         case .device(let device, _, _): (listener, host) = (nil, device)
         }
 
-        var needsReview = listener?.contains(Self.uuid) == true
+        var needsReview = false
         var headline = consequence
-        let hidesIDs = consequence.contains(Self.uuid)
         if let host {
-            let matches = devices.filter { $0.hostID == OpaqueString(wrappedValue: host) }
-            let label = matches.count == 1 ? matches.first?.title : nil
-            let visibleLabel = label.flatMap { title in
-                !title.isEmpty && title != "Remote Device" && title != host && !title.contains(Self.uuid) &&
-                    devices.filter { $0.title.caseInsensitiveCompare(title) == .orderedSame }.count == 1 ? title : nil
-            }
-            needsReview = needsReview || host.isEmpty || visibleLabel == nil
-            if hidesIDs && !host.isEmpty {
-                // Replace only the Hub's device reference, not matching text elsewhere in the sentence.
-                let reference = " on \(host) "
-                if let range = consequence.range(of: reference, options: .literal),
-                   consequence.range(of: reference, options: .literal, range: range.upperBound..<consequence.endIndex) == nil {
-                    headline.replaceSubrange(range, with: " on \(visibleLabel ?? "an unrecognized device") ")
-                } else if host.contains(Self.uuid) {
-                    needsReview = true
-                }
+            let label = Self.uniqueLabel(devices, id: host, matches: {
+                $0.hostID == OpaqueString(wrappedValue: host)
+            }, title: { $0.title == "Remote Device" ? "" : $0.title })
+            needsReview = label == nil
+            if !host.isEmpty, let range = headline.range(of: " on \(host) ", options: .literal) {
+                headline.replaceSubrange(range, with: " on \(label ?? "an unrecognized device") ")
             }
         }
-        if headline.contains(Self.uuid) {
-            needsReview = true
-            headline = headline.replacing(Self.uuid) { match in
-                let id = String(match.output)
-                if id == listener { return "a session listener" }
-                if id == host { return "an unrecognized device" }
-                return "[ID in Technical Details]"
+        if let listener {
+            // An attachment must belong to this device. A node has no host to disambiguate it.
+            let sessions = devices.filter { device in
+                host.map { device.hostID == OpaqueString(wrappedValue: $0) } ?? true
+            }.flatMap(\.sessions)
+            let label = Self.uniqueLabel(sessions, id: listener, matches: {
+                $0.listener_id.utf8.elementsEqual(listener.utf8)
+            }, title: { $0.use_app_title == true ? "" : singleLineDisplayText($0.display_title ?? $0.title ?? "") })
+            needsReview = needsReview || label == nil
+            // The Hub puts the listener immediately after the verb. Never rewrite a rename's new title.
+            if !listener.isEmpty, let start = headline.firstIndex(of: " "),
+               let range = headline.range(of: " \(listener) ", options: [.anchored, .literal], range: start..<headline.endIndex) {
+                headline.replaceSubrange(range, with: " \(label ?? "a session listener") ")
             }
+        }
+        if headline.contains(Self.opaqueKey) {
+            needsReview = true
+            headline = headline.replacing(Self.opaqueKey, with: "[ID in Technical Details]")
         }
         if headline.trimmedWhitespace.isEmpty {
             self = .review("Review management request")

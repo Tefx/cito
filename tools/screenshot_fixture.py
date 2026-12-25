@@ -87,7 +87,7 @@ UPDATE = dict(install_ownership="standalone_managed", current_version="0.34.1", 
 INVITE_URL = "https://studio.example.com"
 UPDATE_FAILURES = {"d13": "check_for_updates", "d14": "install_update"}
 OPTION_MENU = {"a09", "a10"}
-OPTION_DIRECTORY = {"b08", "b09"}
+OPTION_DIRECTORY = {"b08", "b09", "b10", "b11"}
 OPTION_INBOX = {"c06", "c07"}
 OPTION_HEALTHY = OPTION_MENU | OPTION_DIRECTORY | OPTION_INBOX | {"d17", "d18", "d19", "d20"}
 
@@ -216,6 +216,9 @@ def state(now_ms, *, shot=None):
     hubs = hubs_for(shot)
     if dense:
         hubs = [dict(hubs[0], fleet_active_count=len(fleet) - 1), *hubs[1:]]
+    if shot == "b11":
+        fleet, available = [], []
+        hubs = [dict(hub, fleet_active_count=0, fleet_offline_count=0, available_count=0, needs_reload_count=0) for hub in hubs]
     if shot in OPTION_MENU:
         fleet = []
         for row in OPTION_FLEET:
@@ -230,7 +233,7 @@ def state(now_ms, *, shot=None):
             fleet.append(dict(row, device_control=control, device_can_manage=True))
         hubs = [dict(hubs[0], fleet_active_count=8), *hubs[1:]]
     return dict(op="state", status="ready" if shot in OPTION_HEALTHY else "degraded", hubs=hubs, listeners=[], fleet=fleet,
-                available=available, harnesses=HARNESSES, directory_online_count=len(PEERS),
+                available=available, harnesses=HARNESSES, directory_online_count=0 if shot == "b11" else len(PEERS),
                 directory_revision=dict(order=[h["name"] for h in hubs], by_hub={h["name"]: "gallery-1" for h in hubs}),
                 composer_reconcile_only=True, approvals_observed_authorities=[AUTHORITY],
                 pending_approvals=approvals if shot in {None, "a04", "a06", "a07", "a10", "c01", "c06"} else [],
@@ -280,6 +283,8 @@ def directory(request, *, include_history=False, retained_ids=(), shot=None):
              and query.casefold() in " ".join(row[k] for k in ("title", "session_id", "repo", "branch")).casefold()]
     candidates = [row for row in CANDIDATES if hub in ("", row["hub"]) and harness in ("", "all", row["harness"])
                   and query.casefold() in row["title"].casefold()]
+    if shot == "b11":
+        peers, candidates = [], []
     scoped = [h["name"] for h in HUBS if hub in ("", h["name"])]
     blocked = "work" in scoped and shot not in OPTION_DIRECTORY
     return dict(op="directory", **selector, peers=peers, local_candidates=candidates,

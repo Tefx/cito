@@ -1,6 +1,6 @@
 # Cito macOS Native Design System Specification
 
-> The [Option C UI contract](UI_CONTRACT.md) is the visual and surface authority for Cito's macOS 13–27 companion (`src/macos/`). This document records supporting native component and behavior guidance; where earlier visual specifications differ, Option C takes precedence. [DESIGN.md](DESIGN.md) owns architecture and wire protocols; [EXPERIENCE.md](EXPERIENCE.md) owns product journeys, state authority, and parity. Inbox uses the daemon's actual page size of 80 and displays the resulting `start–end of N` range without changing the wire.
+> This document is a supporting reference for native primitives and behavior. The [Option C UI contract](UI_CONTRACT.md) is the sole active visual and surface authority for Cito's macOS 13–27 companion (`src/macos/`). It supersedes all visual tokens, layout prescriptions and surface tables below, including those marked `[SHARP]`. Those specifications are historical, not implementation requirements. [DESIGN.md](DESIGN.md) owns architecture and wire protocols; [EXPERIENCE.md](EXPERIENCE.md) owns product journeys, state authority, and parity. Inbox uses the daemon's actual page size of 80 and displays the resulting `start–end of N` range without changing the wire.
 
 ## Scope, Substrate & Design Foundations
 

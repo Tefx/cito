@@ -5,7 +5,7 @@ struct ApprovalsView: View {
     @ObservedObject var app: AppStore
     let hub: String
     let heightLimit: CGFloat
-    var review: ManagementApproval.ID? = nil
+    var review: WorkspaceStore.ApprovalReview? = nil
     var onBack: (() -> Void)? = nil
     @State private var expanded: Bool?
     @State private var contentHeight: CGFloat?
@@ -20,7 +20,7 @@ struct ApprovalsView: View {
             Set(app.approvals.pending(at: earliest.addingTimeInterval(-1)).map(\.id))
         } ?? []
 
-        if let review, let onBack {
+        if let review = review?.approval, let onBack {
             VStack(alignment: .leading, spacing: CitoTokens.Spacing.small) {
                 CitoActionBar(leading: {
                     Button(action: onBack) { Label("Back to Activity", systemImage: "chevron.left") }
@@ -84,8 +84,8 @@ struct ApprovalsView: View {
 
     private func card(_ approval: ManagementApproval, pending: AppStore.ApprovalCard?, submitting: Bool) -> some View {
         let model = pending ?? AppStore.ApprovalCard(approval: approval, urgent: false)
-        let headline = ApprovalHeadline(approval, devices: app.menu.approvalDevices(for: approval))
-        let isReview = review == approval.id
+        let headline = app.menu.approvalHeadline(for: approval)
+        let isReview = review?.approval == approval.id
         let requester = model.requester.flatMap { !$0.isEmpty && UUID(uuidString: $0) == nil ? $0 : nil }
         return CitoCard(tone: approval.settlement.decision_status == .pending ? .warning : nil) {
             Text(verbatim: headline.text).font(CitoTokens.question)
@@ -122,9 +122,9 @@ struct ApprovalsView: View {
                 }, trailing: {
                     if canApprove {
                         HStack(spacing: CitoTokens.Spacing.tiny) {
-                            Button("Approve & Trust") { app.decideApproval(approval, decision: .trust) }
+                            Button("Approve & Trust") { app.decideApproval(approval, decision: .trust, review: review) }
                                 .buttonStyle(CitoGhostActionStyle())
-                            Button("Approve Once") { app.decideApproval(approval, decision: .approve) }
+                            Button("Approve Once") { app.decideApproval(approval, decision: .approve, review: review) }
                                 .buttonStyle(CitoPrimaryActionStyle())
                         }.disabled(blocked)
                     } else {
@@ -138,7 +138,7 @@ struct ApprovalsView: View {
     @ViewBuilder private func context(_ metadata: String, approval: ManagementApproval, model: AppStore.ApprovalCard, submitting: Bool) -> some View {
         Text(verbatim: metadata).font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
             .lineLimit(1).help(metadata).textSelection(.enabled)
-        if approval.id == review { CitoStatusPill(tone: .accent, text: "In Review") }
+        if approval.id == review?.approval { CitoStatusPill(tone: .accent, text: "In Review") }
         if submitting {
             Label("Awaiting confirmation", systemImage: "clock").font(CitoTokens.meta.weight(.semibold))
         } else {
