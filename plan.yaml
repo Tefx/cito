@@ -103287,7 +103287,7 @@ phases:
   - id: v125.fix-r2-ledger
     name: Fix R2 UI/UX Audit Ledger (M-01, M-02, D-01, I-02, S-03), N11/N13 Gallery
       & Candidate DMG
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       [REQUIRES_SKILL: dse-closure]\n\nDeliver:\n- [M-01] `src/macos/CitoStatusIcon.swift`:\
       \ fix the `.active` mark cutout so it visibly clears pixels at 1x/2x/4x per\
@@ -103384,3 +103384,5 @@ phases:
     depends_on:
     - v125.fix-audit-ledger
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-25T13:20:03.530551Z'
