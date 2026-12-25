@@ -75,7 +75,7 @@ struct SettingsAndUpdateView: View {
 
     private var loginToggle: some View {
         Toggle("Start at Login", isOn: Binding(get: { store.payload?.launch_at_login ?? false }, set: { store.setLaunchAtLogin($0) }))
-            .toggleStyle(.checkbox)
+            .toggleStyle(CitoToggleStyle(shape: .checkbox))
             .disabled(store.payload == nil || app.draftEditFenceActive).fixedSize()
     }
 

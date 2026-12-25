@@ -86,10 +86,22 @@ UPDATE = dict(install_ownership="standalone_managed", current_version="0.34.1", 
               release_url="https://releases.example.com/cito", state="available", major_jump=False, progress="idle")
 INVITE_URL = "https://studio.example.com"
 UPDATE_FAILURES = {"d13": "check_for_updates", "d14": "install_update"}
+OPTION_MENU = {"a09", "a10"}
+OPTION_DIRECTORY = {"b08", "b09"}
+OPTION_INBOX = {"c06", "c07"}
+OPTION_HEALTHY = OPTION_MENU | OPTION_DIRECTORY | OPTION_INBOX | {"d17", "d18", "d19", "d20"}
+
+OPTION_FLEET = [*FLEET, *(session(f"review-{i}", title, host, name, repo, branch, harness)
+    for i, (title, (host, name, repo, branch, harness)) in enumerate(zip(
+        ("Rollback checklist", "Client compatibility", "Release notes review", "Package validation", "Deployment readiness"),
+        [(row["host_id"], row["host_name"], row["repo"], row["branch"], row["harness"])
+         for row in (FLEET[1], FLEET[2], FLEET[2], FLEET[2], FLEET[2])]), 1))]
 
 READ_HISTORY = dict(MESSAGES[1], signal_id="signal:previous", seq=109, unread=False,
                     acknowledged_at_ms=FIXED_TIME_MS, message="Previous release review complete.")
 del READ_HISTORY["row_generation"]
+OPTION_MESSAGES = [*MESSAGES, *(dict(READ_HISTORY, signal_id=f"signal:history-{i}", seq=109 - i,
+    message=f"Release review {i + 1}: the verification checklist is complete.") for i in range(95))]
 
 
 def hubs_for(shot):
@@ -101,11 +113,24 @@ def hubs_for(shot):
         return [dict(HUBS[0], can_manage_trust=False, active_grant_count=0)]
     if shot == "d16":
         return HUBS[:1]
-    if shot not in {"d02", "d06", "d07"}:
+    if shot not in {"d02", "d06", "d07", *OPTION_HEALTHY}:
         return HUBS
     authority = dict(AUTHORITY, hub="work", endpoint="https://work.example.com", auth_mode="oidc")
-    return [HUBS[0], dict(HUBS[1], status="connected", action_authority=authority, capabilities={},
-                          user="alice", principal_id="alice", authority_epoch=1, can_login=False)]
+    personal = HUBS[0]
+    work = dict(HUBS[1], status="connected", action_authority=authority, capabilities={},
+                user="alice", principal_id="alice", authority_epoch=1, can_login=False)
+    if shot in OPTION_HEALTHY:
+        personal = dict(personal, human_paused=False, human_scope="self", human_can_set_scope=True,
+                        human_control_revision=3, this_mac_human=dict(state="attached", can_attach=False, can_detach=True,
+                            binding=dict(listener_id="human-alice", generation=1, status="active", revision="gallery-inbox")))
+        work.update(management_policy="ask", can_manage_trust=True, active_grant_count=2,
+                    mcp_enabled=True, mcp_url="https://work.example.com/mcp")
+        if shot == "d18":
+            # Visibility is only editable for the OIDC-scoped Shared Inbox.
+            work.update(human_paused=False, human_scope="self", human_can_set_scope=True,
+                        human_control_revision=3, human_listener_id="human-alice", human_ack_on_delivery=False,
+                        this_mac_human=personal["this_mac_human"])
+    return [personal, work]
 
 
 def settings_update(shot):
@@ -146,20 +171,24 @@ def settings(hub, shot):
         channels.append(dict(reusable, id="alerts", display_name="Alerts Relay", hub_ready=True,
                              inbound_mode="outbound_only", can_pair=False, can_edit_personal=False,
                              pairing_supported=False, fields=[], reusable_binding=None))
+    elif shot == "d18":
+        destination.update(can_clear_hub=True, channel_authority=hubs_for(shot)[1]["action_authority"])
+        channels = [destination]
     elif shot == "d16":
         reusable.update(hub_ready=False)
         destination.update(can_test=False, service_change_label="Replace Credentials", inbound_mode="primary",
                            inbound_mode_env="outbound_only", fields=[*destination["fields"],
                                dict(key="bot_token", scope="hub", type="secret", label="Bot Token", placeholder="Bot Token",
                                     configured=True, required=True)])
+    channel_hub = "work" if shot == "d18" else "personal"
     return dict(
         apps=[dict(id="pi", display_name="Pi", tier="stable", configured=True, status="ready", detail="Connected", paths=[]),
               dict(id="codex", display_name="Codex", tier="stable", configured=True,
                    status="repair_needed", detail="Repair the integration to resume listening.", paths=[])],
         settings_hub=hub, hubs=hubs_for(shot), launch_at_login=False, global_shortcut="default", update=settings_update(shot),
         host_name=host_name(shot), host_hub=host,
-        channels=channels if hub == "personal" else [],
-        channel_inventory_status="current" if hub == "personal" else "unfetched",
+        channels=channels if hub == channel_hub else [],
+        channel_inventory_status="current" if hub == channel_hub else "unfetched",
     )
 
 
@@ -187,17 +216,30 @@ def state(now_ms, *, shot=None):
     hubs = hubs_for(shot)
     if dense:
         hubs = [dict(hubs[0], fleet_active_count=len(fleet) - 1), *hubs[1:]]
-    return dict(op="state", status="degraded", hubs=hubs, listeners=[], fleet=fleet,
+    if shot in OPTION_MENU:
+        fleet = []
+        for row in OPTION_FLEET:
+            device = row["host_id"]
+            if row["is_local"]:
+                fleet.append(row)
+                continue
+            auto = device == "device-west"
+            control = dict(host_id=device, desired_auto_listen=auto, reported_auto_listen=auto,
+                           desired_revision=1, stop_all_revision=0, applied_revision=1, attempted_revision=1,
+                           supports_remote_management=True, supports_policy_cas=True)
+            fleet.append(dict(row, device_control=control, device_can_manage=True))
+        hubs = [dict(hubs[0], fleet_active_count=8), *hubs[1:]]
+    return dict(op="state", status="ready" if shot in OPTION_HEALTHY else "degraded", hubs=hubs, listeners=[], fleet=fleet,
                 available=available, harnesses=HARNESSES, directory_online_count=len(PEERS),
                 directory_revision=dict(order=[h["name"] for h in hubs], by_hub={h["name"]: "gallery-1" for h in hubs}),
                 composer_reconcile_only=True, approvals_observed_authorities=[AUTHORITY],
-                pending_approvals=approvals if shot in {None, "a04", "a06", "a07", "c01"} else [],
+                pending_approvals=approvals if shot in {None, "a04", "a06", "a07", "a10", "c01", "c06"} else [],
                 recent_approvals=[], unread_count=len(MESSAGES), activity_hub="",
-                update=settings_update(shot) if shot in {"d04", "d12", *UPDATE_FAILURES} else dict(UPDATE, latest_version=None, state="current"),
+                update=settings_update(shot) if shot in {"d04", "d12", "d21", *UPDATE_FAILURES} else dict(UPDATE, latest_version=None, state="current"),
                 host_name=host_name(shot), global_shortcut="default")
 
 
-def directory(request, *, include_history=False, retained_ids=()):
+def directory(request, *, include_history=False, retained_ids=(), shot=None):
     hub = request.get("hub", "")
     query = request.get("query", "")
     harness = request.get("harness", "")
@@ -205,16 +247,18 @@ def directory(request, *, include_history=False, retained_ids=()):
                     harness_mode=request.get("harness_mode", ""))
     if request.get("mode") == "activity":
         filter_name = request.get("filter", "me")
-        messages = [*MESSAGES, READ_HISTORY] if include_history else MESSAGES
+        messages = OPTION_MESSAGES if shot in OPTION_INBOX else [*MESSAGES, READ_HISTORY] if include_history else MESSAGES
         scoped = [row for row in messages if hub in ("", row["hub"])]
         rows = [row for row in scoped if (filter_name != "unread" or row["unread"])
                 and query.strip().casefold() in row["message"].casefold()]
         unread = sum(row["unread"] for row in rows)
-        page = dict(activity=rows, activity_total=len(rows), activity_has_any=bool(scoped),
+        offset = request.get("activity_offset", 0)
+        end = offset + 80
+        page = dict(activity=rows[offset:end], activity_total=len(rows), activity_has_any=bool(scoped),
                     unread_count=sum(row["unread"] for row in messages),
                     activity_unread_count=unread, activity_hub=hub,
                     activity_filter=filter_name, activity_query=query, activity_snapshot="gallery-page",
-                    activity_offset=request.get("activity_offset", 0), activity_next_offset=None)
+                    activity_offset=offset, activity_next_offset=end if end < len(rows) else None)
         # Match Activity projection presence/count semantics. Tokens are opaque
         # fixture stand-ins; the gallery never sends them to a real daemon.
         current = [row for row in rows if row["signal_id"] not in retained_ids]
@@ -230,18 +274,20 @@ def directory(request, *, include_history=False, retained_ids=()):
             bulk.update(clear_history_accounts=accounts, clear_history_snapshot="gallery-clear-cas")
         page["activity_bulk"] = bulk
         return dict(op="directory", **selector, **page)
-    peers = [row for row in PEERS if hub in ("", row["hub"]) and harness in ("", "all", row["harness"])
+    inventory = ([dict(row, copy_address=f'{row["hub"]}/{row["display_address"]}') for row in OPTION_FLEET if row["can_message"]]
+                 if shot in OPTION_DIRECTORY else PEERS)
+    peers = [row for row in inventory if hub in ("", row["hub"]) and harness in ("", "all", row["harness"])
              and query.casefold() in " ".join(row[k] for k in ("title", "session_id", "repo", "branch")).casefold()]
     candidates = [row for row in CANDIDATES if hub in ("", row["hub"]) and harness in ("", "all", row["harness"])
                   and query.casefold() in row["title"].casefold()]
     scoped = [h["name"] for h in HUBS if hub in ("", h["name"])]
-    blocked = "work" in scoped
+    blocked = "work" in scoped and shot not in OPTION_DIRECTORY
     return dict(op="directory", **selector, peers=peers, local_candidates=candidates,
                 local_candidate_total=len(candidates), matched_count=len(peers), online_count=len(peers), shown_count=len(peers),
                 effective_scope=dict(constraint="resolved", all_hubs=not hub, hubs=scoped, searched_hubs=scoped),
                 directory_membership=dict(exact=[h["name"] for h in HUBS], folded=[h["name"] for h in HUBS]),
                 query_outcome=dict(status=("auth_required" if hub else "partial") if blocked else "ok"),
-                hub_outcomes=[dict(hub=name, status="auth_required" if name == "work" else "ok") for name in scoped],
+                hub_outcomes=[dict(hub=name, status="auth_required" if blocked and name == "work" else "ok") for name in scoped],
                 warnings=["Work Hub requires sign-in."] if blocked else [],
                 warning_kinds={"work": "auth_required"} if blocked else {})
 
@@ -255,7 +301,7 @@ def response(request, now_ms, *, shot=None):
         return None
     receipt = {"request_id": request["request_id"], "source_op": op, "ok": True} if "request_id" in request else {}
     if op in {"open_directory", "query_directory"}:
-        page = directory(request, include_history=shot == "c04")
+        page = directory(request, include_history=shot == "c04", shot=shot)
         if shot == "b06" and "peers" in page:
             page["peers"] += [dict(PEERS[0], harness="human", scoped_id="personal:human-alice", session_id="human-alice",
                                    display_title="My Human Inbox", title="My Human Inbox", can_message=False,
@@ -268,7 +314,7 @@ def response(request, now_ms, *, shot=None):
         return dict(page, **receipt)
     if op == "open_settings":
         hub = request.get("hub") or "personal"
-        return dict(op="settings", hub=hub, settings=dict(settings(hub, shot), launch_at_login=shot == "d02"), **receipt)
+        return dict(op="settings", hub=hub, settings=dict(settings(hub, shot), launch_at_login=shot in {"d02", "d18"}), **receipt)
     if op == "paste_hub_invite" and request.get("parse_only"):
         raw = request.get("invite", "")
         url = json.loads(raw).get("url") if raw.startswith("{") else raw
@@ -380,4 +426,12 @@ def validate():
             any(field["scope"] == "hub" and field["type"] == "secret" and field["configured"] and "value" not in field
                 for field in service["fields"]), "Missing ready credentials editor with environment-managed Delivery Mode")
     require(frames[6]["ok"] is False and frames[-1]["ok"] is False, "Gallery must not execute mutations")
+    calm, attention = (state(now, shot=key) for key in ("a09", "a10"))
+    require(len(calm["fleet"]) == 9 and not calm["pending_approvals"] and len(attention["pending_approvals"]) == 1,
+            "Option C must cover the same nine-agent fleet with and without approval attention")
+    page = directory(dict(mode="activity"), shot="c06")
+    tail = directory(dict(mode="activity", activity_offset=80), shot="c06")
+    require(len(page["activity"]) == page["activity_next_offset"] == 80 and
+            len(tail["activity"]) + 80 == page["activity_total"] and tail["activity_next_offset"] is None,
+            "Option C must include a first page and a distinct final page")
     return len(frames)

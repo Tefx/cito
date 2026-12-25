@@ -220,16 +220,15 @@ final class MenuStore: ObservableObject {
         }.map(\.id))
     }
 
-    func toggleDevice(_ id: DeviceID) {
-        guard let hub = currentHub, devices.contains(where: { $0.id == id && !$0.sessions.isEmpty }) else { return }
-        expandedOverrides[.init(hub: hub.name, device: id)] = !expandedDevices.contains(id)
-        recomputeExpansion()
-    }
-
-    func toggleAllDevices() {
+    func toggleDevice(_ id: DeviceID, all: Bool = false) {
         let applicable = displayedDevices.filter { includesSessions(on: $0.id) && !$0.sessions.isEmpty }
-        guard !applicable.isEmpty else { return }
-        setAllDevicesExpanded(!applicable.allSatisfy { expandedDevices.contains($0.id) })
+        guard let hub = currentHub, applicable.contains(where: { $0.id == id }) else { return }
+        if all {
+            setAllDevicesExpanded(!applicable.allSatisfy { expandedDevices.contains($0.id) })
+        } else {
+            expandedOverrides[.init(hub: hub.name, device: id)] = !expandedDevices.contains(id)
+            recomputeExpansion()
+        }
     }
 
     func setAllDevicesExpanded(_ expanded: Bool) {

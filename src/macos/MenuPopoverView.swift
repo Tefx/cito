@@ -232,8 +232,7 @@ private struct MenuPopoverContent: View {
         let hasRows = store.includesSessions(on: device.id) && !device.sessions.isEmpty
         return HStack(spacing: 8) {
             Button {
-                if NSEvent.modifierFlags.contains(.option) { store.toggleAllDevices() }
-                else { store.toggleDevice(device.id) }
+                store.toggleDevice(device.id, all: NSEvent.modifierFlags.contains(.option))
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: opened ? "chevron.down" : "chevron.right").font(.caption2.weight(.semibold)).frame(width: 10)
@@ -252,8 +251,8 @@ private struct MenuPopoverContent: View {
                 let canToggle = device.canManage && (device.id == .thisMac || device.online)
                 let tone: CitoTone = enabled && canToggle ? .success : .muted
                 Toggle("Auto", isOn: Binding(get: { enabled }, set: { store.setAutoListen(device, enabled: $0) }))
-                    .toggleStyle(.switch).controlSize(.small).font(CitoTokens.meta.weight(.medium))
-                    .tint(CitoTokens.foreground(.success)).foregroundStyle(CitoTokens.foreground(tone)).fixedSize()
+                    .toggleStyle(CitoToggleStyle(shape: .slider)).font(CitoTokens.meta.weight(.medium))
+                    .foregroundStyle(CitoTokens.foreground(tone)).fixedSize()
                     .padding(.horizontal, CitoTokens.Spacing.small).padding(.vertical, CitoTokens.Spacing.tiny)
                     .background(CitoTokens.background(tone), in: Capsule())
                     .accessibilityLabel("Auto Listen on \(device.title)")

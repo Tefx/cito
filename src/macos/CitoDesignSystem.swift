@@ -455,6 +455,48 @@ struct CitoGhostActionStyle: ButtonStyle {
     }
 }
 
+/// Keep the state mark legible on warm cards as well as inactive native hosts.
+/// The accessibility representation remains a platform toggle, not a push button.
+struct CitoToggleStyle: ToggleStyle {
+    enum Shape { case checkbox, slider }
+    let shape: Shape
+    var showsLabel = true
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.colorScheme) private var scheme
+
+    func makeBody(configuration: Configuration) -> some View {
+        let ink = CitoTokens.foreground(configuration.isOn ? .success : .muted)
+        let inverse = scheme == .dark ? Color(nsColor: CitoPalette.canvas) : .white
+        return Button { configuration.isOn.toggle() } label: {
+            HStack(spacing: CitoTokens.Spacing.tiny) {
+                if shape == .checkbox {
+                    RoundedRectangle(cornerRadius: 3)
+                        .strokeBorder(ink, lineWidth: 1.5)
+                        .background(configuration.isOn ? ink : .clear, in: RoundedRectangle(cornerRadius: 3))
+                        .overlay {
+                            if configuration.isOn {
+                                Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(inverse)
+                            }
+                        }.frame(width: 14, height: 14)
+                }
+                if showsLabel { configuration.label }
+                if shape == .slider {
+                    Capsule().fill(ink).frame(width: 32, height: 16)
+                        .overlay(alignment: configuration.isOn ? .trailing : .leading) {
+                            Circle().fill(inverse).frame(width: 12, height: 12).padding(.horizontal, 2)
+                        }
+                }
+            }.contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .opacity(enabled ? 1 : 0.55)
+            .accessibilityRepresentation {
+                let toggle = Toggle(isOn: configuration.$isOn) { configuration.label }
+                if shape == .checkbox { toggle.toggleStyle(.checkbox) }
+                else { toggle.toggleStyle(.switch) }
+            }
+    }
+}
+
 /// Layout only: the caller owns selection, any draft state, and the available actions.
 struct CitoSidebarPreferencesShell<Sidebar: View, Footer: View, Content: View>: View {
     @ViewBuilder let sidebar: () -> Sidebar

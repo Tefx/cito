@@ -45,10 +45,12 @@ class Shot:
     legacy_scrollbars: bool = False
     urgent: bool = False
     control_kind: str = "ui_component"
+    scenario: str | None = None
 
     @property
     def checks(self):
-        return {self.text: "normal_text", self.control: self.control_kind, **REPAIR_CHECKS.get(self.key, {})}
+        return {self.text: "normal_text", self.control: self.control_kind,
+                **REPAIR_CHECKS.get(self.key, {}), **OPTION_C_CHECKS.get(self.scenario, {})}
 
 
 REPAIR_CHECKS = {
@@ -269,6 +271,65 @@ SHOTS = (
 )
 
 
+OPTION_C = tuple(
+    Shot(f"{key}-{appearance.lower()}", label, surface, appearance, "", text, control,
+         size=size, control_kind=kind, scenario=key)
+    for key, label, surface, size, text, control, kind in (
+        ("a09", "Calm fleet", "Popover", (360, 425), "Folded device name", "Device options", "ui_component"),
+        ("a10", "Fleet needs you", "Popover", (360, 560), "Needs You", "Approve Once label", "normal_text"),
+        ("b08", "Directory + Inspector", "Directory", (760, 510), "Management label", "Copy Address label", "normal_text"),
+        ("b09", "Pinned while browsing", "Directory", (760, 510), "Pinned label", "Send label", "normal_text"),
+        ("c06", "Approval + Markdown", "Inbox", (840, 590), "Untrusted note", "Approve Once label", "normal_text"),
+        ("c07", "Held message + Reply", "Inbox", (840, 590), "Pagination", "Held pill label", "normal_text"),
+        ("d17", "Agent Apps", "Settings", (800, 600), "Selected sidebar tab", "Repair label", "normal_text"),
+        ("d18", "Human Channels", "Settings", (800, 600), "Destination handle", "Connected label", "normal_text"),
+        ("d19", "Hubs & Network", "Settings", (800, 600), "Sharing Options label", "Stopped pill label", "normal_text"),
+        ("d20", "Manage Hub", "Settings", (480, 0), "OIDC guidance", "Manual override label", "normal_text"),
+        ("d21", "Check for Updates", "Settings", (460, 0), "Installed version", "Install label", "normal_text"),
+    ) for appearance in ("Dark", "Light")
+)
+
+
+OPTION_C_CHECKS = {
+    "a09": dict.fromkeys(("Folded Auto track", "Folded Auto thumb"), "ui_component"),
+    "c06": {"Deny label": "normal_text", "Approve & Trust label": "normal_text", "Selected unread dot": "ui_component"},
+    "d17": dict.fromkeys(("Login checkbox outline", "Sidebar attention mark"), "ui_component"),
+    "d18": {**dict.fromkeys(("Login checkbox fill", "Login checkmark", "Sidebar healthy mark", "Auto-mark track",
+                             "Auto-mark thumb"), "ui_component"), "Visibility label": "normal_text"},
+    "d19": dict.fromkeys(("Sharing switch track", "Sharing switch thumb"), "ui_component"),
+    "d21": {"Release Notes link": "normal_text"},
+}
+
+# Reviewed 2× pixel pairs for the Option C backing stores, in the named check order.
+# Each pair is sampled on the indicated control or glyph, not on the contact sheet.
+OPTION_C_PAIRS = {
+    "a09-dark": [((130, 429), (71, 426)), ((606, 438), (604, 426)), ((520, 438), (570, 440)), ((550, 438), (520, 438))],
+    "a09-light": [((129, 429), (71, 426)), ((607, 437), (604, 426)), ((520, 438), (570, 440)), ((550, 438), (520, 438))],
+    "a10-dark": [((147, 136), (78, 130)), ((590, 288), (462, 279))],
+    "a10-light": [((146, 135), (78, 130)), ((589, 287), (462, 279))],
+    "b08-dark": [((876, 504), (869, 493)), ((1281, 321), (1264, 314))],
+    "b08-light": [((877, 504), (869, 493)), ((1279, 321), (1264, 314))],
+    "b09-dark": [((1429, 808), (1399, 800)), ((1372, 967), (1366, 960))],
+    "b09-light": [((1429, 808), (1399, 800)), ((1371, 967), (1366, 960))],
+    "c06-dark": [((815, 320), (698, 312)), ((1551, 539), (1418, 534)), ((657, 540), (647, 534)), ((1298, 539), (1160, 534)), ((79, 118), (88, 118))],
+    "c06-light": [((708, 321), (698, 312)), ((1549, 539), (1418, 534)), ((657, 540), (647, 534)), ((1188, 540), (1160, 534)), ((79, 118), (88, 118))],
+    "c07-dark": [((15, 1144), (0, 1130)), ((140, 232), (86, 226))],
+    "c07-light": [((55, 1144), (0, 1130)), ((140, 232), (86, 226))],
+    "d17-dark": [((47, 52), (33, 41)), ((1443, 384), (1358, 376)), ((26, 1106), (16, 1106)), ((316, 53), (302, 56))],
+    "d17-light": [((47, 52), (33, 41)), ((1442, 384), (1358, 376)), ((26, 1106), (16, 1106)), ((316, 53), (302, 56))],
+    "d18-dark": [((493, 682), (489, 682)), ((1192, 657), (1179, 653)), ((33, 1101), (16, 1106)), ((43, 1101), (29, 1101)),
+                 ((319, 137), (301, 137)), ((927, 371), (947, 371)), ((891, 372), (927, 371)), ((1123, 310), (1120, 304))],
+    "d18-light": [((493, 682), (489, 682)), ((1193, 657), (1179, 653)), ((33, 1101), (16, 1106)), ((43, 1101), (29, 1101)),
+                  ((319, 137), (301, 137)), ((927, 371), (947, 371)), ((891, 372), (927, 371)), ((1124, 310), (1120, 304))],
+    "d19-dark": [((477, 693), (468, 685)), ((1353, 640), (1343, 638)), ((1530, 647), (1541, 647)), ((1489, 647), (1530, 647))],
+    "d19-light": [((478, 693), (468, 685)), ((1354, 640), (1343, 638)), ((1530, 647), (1541, 647)), ((1489, 647), (1530, 647))],
+    "d20-dark": [((43, 344), (20, 340)), ((143, 421), (55, 416))],
+    "d20-light": [((206, 344), (20, 340)), ((144, 421), (55, 416))],
+    "d21-dark": [((187, 149), (141, 145)), ((710, 427), (647, 424)), ((81, 293), (51, 289))],
+    "d21-light": [((188, 149), (141, 145)), ((710, 427), (647, 424)), ((81, 293), (51, 289))],
+}
+
+
 @contextmanager
 def companion(binary, scratch, shot):
     env = {key: os.environ[key] for key in ("PATH", "TMPDIR", "LANG") if key in os.environ}
@@ -414,15 +475,15 @@ def take(helper, pid, shot, path):
     return dict(window_id=window, overlay_ids=overlays, size_points=area[2:], size_pixels=image.size)
 
 
-def contact_sheet(output, *, offscreen=False):
+def contact_sheet(output, shots, *, offscreen=False):
     from PIL import Image, ImageDraw, ImageFont
 
     cell_w, cell_h, gutter, caption = 440, 325, 12, 26
-    rows = (len(SHOTS) + int(offscreen) + 3) // 4
+    rows = (len(shots) + int(offscreen) + 3) // 4
     sheet = Image.new("RGB", (cell_w * 4, cell_h * rows), "#17191d")
     draw = ImageDraw.Draw(sheet)
     font = ImageFont.load_default(size=15)
-    for i, shot in enumerate(SHOTS):
+    for i, shot in enumerate(shots):
         image = png_srgb(output / f"{shot.key}.png")
         image.thumbnail((cell_w - 2 * gutter, cell_h - caption - gutter), Image.Resampling.LANCZOS)
         x, y = (i % 4) * cell_w, (i // 4) * cell_h
@@ -430,32 +491,65 @@ def contact_sheet(output, *, offscreen=False):
         draw.text((x + gutter, y + cell_h - caption + 5), f"{shot.key.upper()}  {shot.label}",
                   font=font, fill="white")
     if offscreen:
-        x, y = (len(SHOTS) % 4) * cell_w + gutter, (rows - 1) * cell_h + gutter
+        x, y = (len(shots) % 4) * cell_w + gutter, (rows - 1) * cell_h + gutter
         draw.text((x, y), "AppKit backing-store renders", font=font, fill="white")
         draw.text((x, y + 22), "Not live desktop captures", font=font, fill="white")
     sheet.save(output / "contact-sheet.png")
 
 
-def prepare_output(output):
+def prepare_output(output, shots=SHOTS):
     if any((output / name).exists() or (output / name).is_symlink() for name in
-           [*(f"{shot.key}.png" for shot in SHOTS), "contact-sheet.png", "capture-manifest.json",
+           [*(f"{shot.key}.png" for shot in shots), *(f"{shot.key}-status.png" for shot in shots if shot.scenario in {"a09", "a10"}),
+            "contact-sheet.png", "capture-manifest.json",
             "contrast-samples.json", "contrast-report.json"]):
         raise ValueError("Output directory contains gallery files; choose a clean --output-dir")
     output.mkdir(parents=True, exist_ok=True)
 
 
-def write_reports(output, evidence, *, offscreen=False):
-    contact_sheet(output, offscreen=offscreen)
+def write_reports(output, evidence, shots=SHOTS, *, offscreen=False):
+    contact_sheet(output, shots, offscreen=offscreen)
     (output / "capture-manifest.json").write_text(json.dumps(evidence, indent=2) + "\n")
     def checks(shot):
-        pairs = BACKING_STORE_PAIRS.get(shot.key, {}) if offscreen else {}
+        if offscreen and shot.scenario:
+            pairs = dict(zip(shot.checks, OPTION_C_PAIRS.get(shot.key, [])))
+        else:
+            pairs = BACKING_STORE_PAIRS.get(shot.key, {}) if offscreen else {}
         for label, kind in shot.checks.items():
             foreground, background = pairs.get(label, (None, None))
-            yield dict(label=label, kind=kind, foreground=foreground, background=background)
+            yield dict(label=label, kind=kind, foreground=list(foreground) if foreground is not None else None,
+                       background=list(background) if background is not None else None)
 
-    annotations = {shot.key: dict(sha256=evidence[shot.key]["sha256"], checks=list(checks(shot))) for shot in SHOTS}
+    annotations = {shot.key: dict(sha256=evidence[shot.key]["sha256"], size_pixels=evidence[shot.key]["size_pixels"],
+                                  checks=list(checks(shot))) for shot in shots}
     (output / "contrast-samples.json").write_text(json.dumps(annotations, indent=2) + "\n")
-    audit(output, SHOTS, annotations)
+    return audit_gallery(output, shots, annotations)
+
+
+def audit_gallery(directory, shots, annotations, *, output=None):
+    if not audit(directory, shots, annotations, output=output):
+        return False
+    if shots != OPTION_C:
+        return True
+    path = (directory if output is None else output) / "contrast-report.json"
+    report = json.loads(path.read_text())
+    for entry in report["shots"]:
+        if not entry["shot"].startswith("c06-"):
+            continue
+        measurements = {check["label"]: check for check in entry["measurements"]}
+        deny, trust, once = (measurements[f"{action} label"] for action in ("Deny", "Approve & Trust", "Approve Once"))
+        dx, dy = deny["foreground"]
+        tx, ty = trust["foreground"]
+        ox, oy = once["foreground"]
+        red = deny["foreground_srgb"]
+        blue = once["background_srgb"]
+        if not (tx - dx > ox - tx > 0 and max(dy, ty, oy) - min(dy, ty, oy) <= 4 and
+                deny["background_srgb"] == trust["background_srgb"] != blue and
+                red[0] > max(red[1:]) and blue[2] > max(blue[:2])):
+            entry["passed"] = report["passed"] = False
+            entry["errors"].append("Approval actions must be left-separated Deny, unfilled Trust, and sole cobalt Approve Once")
+    if not report["passed"]:
+        path.write_text(json.dumps(report, indent=2) + "\n")
+    return report["passed"]
 
 
 def audit_controls(directory):
@@ -469,27 +563,27 @@ def audit_controls(directory):
     audit(directory, CONTROLS, annotations)
 
 
-def capture_offscreen(output, single_shot=None):
+def capture_offscreen(output, single_shot=None, *, option_c=False):
     if sys.platform != "darwin":
         raise ValueError("Offscreen capture requires macOS AppKit and SwiftUI")
-    shots = (single_shot,) if single_shot else SHOTS
+    shots = (single_shot,) if single_shot else OPTION_C if option_c else SHOTS
     if single_shot:
         output.mkdir(parents=True, exist_ok=True)
         path = output / f"{single_shot.key}.png"
         if path.exists() or path.is_symlink():
             raise ValueError(f"Refusing to overwrite {path}")
     else:
-        prepare_output(output)
+        prepare_output(output, shots)
     dimensions = {"Popover": (360, 0), "Directory": (700, 510), "Inbox": (790, 590), "Settings": (680, 560)}
     shot_input = []
     from screenshot_fixture import FIXED_TIME_MS
     for shot in shots:
-        key = shot.key
+        key = shot.scenario or shot.key
         w, h = shot.size or dimensions[shot.surface]
         if key in {"d03", "d08", "d09", "d11"}:
             w, h = 480, 0
         elif key in {"d04", "d12", *UPDATE_FAILURES}:
-            w, h = 460, 370
+            w, h = 460, 0
         elif key in {"a04", "a06"}:
             w, h = 360, 580
         elif key in {"d06", "d07"}:
@@ -500,11 +594,12 @@ def capture_offscreen(output, single_shot=None):
         snapshot_frame = state(now, shot=key)
         request = dict(hub="", mode="directory", harness="all", harness_mode="all", request_id="offscreen")
         if shot.surface == "Settings":
-            request.update(op="open_settings", hub="personal")
+            request.update(op="open_settings", hub="work" if key == "d18" else "personal")
         else:
             request.update(op="open_directory", mode="activity" if key.startswith("c") else "directory",
                            query="Release Review" if key == "b01" else "")
-        shot_data = dict(key=key, width=w, height=h, dark=shot.appearance == "Dark", opaque=shot.reduce_transparency,
+        shot_data = dict(key=key, filename=shot.key, width=w, height=h, dark=shot.appearance == "Dark",
+                         opaque=shot.reduce_transparency or (option_c and shot.surface != "Popover"),
                          state=snapshot_frame, response=response(request, now, shot=key))
         if key == "d11":
             shot_data["invite_url"] = INVITE_URL
@@ -556,14 +651,20 @@ def capture_offscreen(output, single_shot=None):
         w, h = image.size
         if not w or not h or w % 2 or h % 2:
             raise ValueError(f"Invalid 2x bitmap dimensions for {shot.key}")
+        if option_c and shot.size:
+            width, height = shot.size
+            if w != 2 * width or (height and h != 2 * height) or (not height and not 140 <= h // 2 < 410):
+                raise ValueError(f"Unexpected Option C viewport for {shot.key}: {w // 2}×{h // 2} pt")
         evidence[shot.key] = dict(label=shot.label, appearance=shot.appearance, source="AppKit backing store (not live capture)",
-                                  notes=exceptions.get(shot.key), size_points=[w // 2, h // 2], size_pixels=[w, h], sha256=digest(path))
+                                  notes=("Fixture state only; window attachment, input and tracking are not exercised."
+                                         if option_c else exceptions.get(shot.key)), size_points=[w // 2, h // 2], size_pixels=[w, h], sha256=digest(path))
     if single_shot:
         print(f"Rendered {output / (single_shot.key + '.png')} ({w}×{h}); no gallery reports changed.")
         return
-    write_reports(output, evidence, offscreen=True)
-    audit_controls(output / "controls")
-    print(f"Rendered {len(SHOTS)} 2x backing-store images in {output}. See the manifest for live-only gaps.")
+    write_reports(output, evidence, shots, offscreen=True)
+    if not option_c:
+        audit_controls(output / "controls")
+    print(f"Rendered {len(shots)} 2x backing-store images in {output}. See the manifest for live-only gaps.")
 
 
 def capture(args, output):
@@ -618,21 +719,32 @@ def main():
     modes.add_argument("--audit-only", action="store_true", help="read existing PNGs and run contrast measurements")
     parser.add_argument("--ui-binary", type=Path, help="path to the compiled cito-ui (required for live capture)")
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT)
-    parser.add_argument("--shot", choices=[shot.key for shot in SHOTS],
+    parser.add_argument("--option-c", action="store_true", help="use the paired Option C backing-store suite")
+    parser.add_argument("--shot", choices=[shot.key for shot in (*SHOTS, *OPTION_C)],
                         help="with --offscreen, add only this PNG without changing gallery reports")
     parser.add_argument("--contrast-samples", type=Path, help="reviewed --audit-only annotations beside the source PNGs")
     parser.add_argument("--delay", type=float, default=8, help="seconds to prepare after triggering a capture (1–30)")
     args = parser.parse_args()
+    shots = OPTION_C if args.option_c else SHOTS
+    if args.option_c and not (args.offscreen or args.audit_only or args.dry_run or args.validate_fixture):
+        parser.error("--option-c requires --offscreen, --audit-only or fixture validation")
+    if args.option_c and args.output_dir == DEFAULT_OUTPUT and not (args.dry_run or args.validate_fixture):
+        parser.error("--option-c requires an explicit --output-dir to preserve the baseline")
+    if args.shot and args.shot not in {shot.key for shot in shots}:
+        parser.error("--shot does not belong to the selected suite")
     if args.shot and not args.offscreen:
         parser.error("--shot requires --offscreen")
     if args.dry_run or args.validate_fixture:
         frame_count = validate()
-        if len({shot.key for shot in SHOTS}) != len(SHOTS) or ratio((0, 0, 0), (255, 255, 255)) != 21:
+        if len({shot.key for shot in shots}) != len(shots) or ratio((0, 0, 0), (255, 255, 255)) != 21:
             raise ValueError("Gallery coverage or contrast calculation drift")
-        print(f"Validated {frame_count} NDJSON operations and {len(SHOTS)} gallery scenarios (no desktop access).")
+        if args.option_c and ({shot.key for shot in shots} != OPTION_C_PAIRS.keys() or
+                             any(len(shot.checks) != len(OPTION_C_PAIRS[shot.key]) for shot in shots)):
+            raise ValueError("Option C checks and reviewed coordinate coverage differ")
+        print(f"Validated {frame_count} NDJSON operations and {len(shots)} gallery scenarios (no desktop access).")
         if args.dry_run:
-            for shot in SHOTS:
-                print(f"{shot.key.upper()} {shot.label}: {shot.instructions}")
+            for shot in shots:
+                print(f"{shot.key.upper()} {shot.label}: {shot.instructions or shot.appearance}")
         return 0
     output = args.output_dir.resolve()
     site_assets = ROOT / "site/assets/screenshots"
@@ -643,15 +755,15 @@ def main():
     if args.audit_only:
         samples = args.contrast_samples or output / "contrast-samples.json"
         source = samples.parent
-        passed = audit(source, SHOTS, json.loads(samples.read_text()), output=output)
+        passed = audit_gallery(source, shots, json.loads(samples.read_text()), output=output)
         controls = source / "controls"
-        if controls.is_dir():
+        if not args.option_c and controls.is_dir():
             passed = audit(controls, CONTROLS, json.loads((controls / "contrast-samples.json").read_text()),
                            output=output / "controls") and passed
         print(f"Contrast {'passed' if passed else 'failed or not sampled'}: {output / 'contrast-report.json'}")
         return 0 if passed else 1
     if args.offscreen:
-        capture_offscreen(output, next((shot for shot in SHOTS if shot.key == args.shot), None))
+        capture_offscreen(output, next((shot for shot in shots if shot.key == args.shot), None), option_c=args.option_c)
         return 0
     if not args.ui_binary:
         parser.error("live capture requires --ui-binary")

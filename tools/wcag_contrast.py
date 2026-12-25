@@ -67,6 +67,8 @@ def audit(directory, shots, annotations, *, output=None):
             if digest(path) != spec["sha256"]:
                 raise ValueError("PNG changed since annotation")
             image = png_srgb(path)
+            if "size_pixels" in spec and list(image.size) != spec["size_pixels"]:
+                raise ValueError("PNG extent differs from annotated viewport")
             for check in spec["checks"]:
                 name, kind = check["label"], check["kind"]
                 if name in seen or shot.checks.get(name, kind) != kind:

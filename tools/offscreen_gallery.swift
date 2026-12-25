@@ -39,7 +39,7 @@ struct OffscreenGallery {
                 var sample = shot
                 sample["dark"] = dark
                 if key == "b03" { sample["publication"] = true }
-                if key == "d03" { sample["width"] = 680; sample["height"] = 960; sample["key"] = "sharing" }
+                if key == "d03" { sample["width"] = 680; sample["height"] = 960; sample["key"] = "sharing"; sample["filename"] = "sharing" }
                 try render(sample, into: directory)
             }
         }
@@ -48,6 +48,7 @@ struct OffscreenGallery {
     private static func render(_ shot: JSON, into output: URL) throws {
         guard let key = shot["key"] as? String, let width = shot["width"] as? Int, let height = shot["height"] as? Int,
               let state = shot["state"] as? JSON, let response = shot["response"] as? JSON else { throw RenderError.fixture("Malformed shot") }
+        let filename = shot["filename"] as? String ?? key
         let appearance: NSAppearance.Name = shot["dark"] as? Bool == true ? .darkAqua : .aqua
         let now = Date(timeIntervalSince1970: 1_780_000_000)
         var writes: [OutboundRequest.Prepared] = []
@@ -86,6 +87,27 @@ struct OffscreenGallery {
                     throw RenderError.fixture("Expected selected remote only")
                 }
             }
+            if key == "a09" || key == "a10" {
+                app.menu.setAllDevicesExpanded(false)
+                app.menu.toggleDevice(.thisMac)
+                if app.menu.availableExpanded { app.menu.toggleAvailable() }
+                let attention = key == "a10"
+                let status = app.statusItemPresentation
+                guard app.menu.devices.flatMap(\.sessions).count == 9, app.menu.expandedDevices == [.thisMac],
+                      app.menu.devices.contains(where: { $0.id != .thisMac && $0.canManage && $0.autoListen == true }),
+                      app.pendingApprovals.count == (attention ? 1 : 0),
+                      status.visualState == (attention ? .warning : .active), status.badgeText == "2" else {
+                    throw RenderError.fixture(key)
+                }
+                let badge = NSHostingView(rootView: HStack(spacing: 4) {
+                    Image(nsImage: CitoStatusIcon.image(status.visualState))
+                    Text(status.badgeText ?? "").font(.system(size: 12, weight: .semibold).monospacedDigit())
+                }.padding(6).background(Color(nsColor: CitoPalette.canvas)))
+                badge.appearance = NSAppearance(named: appearance)
+                let size = badge.fittingSize
+                badge.frame.size = CGSize(width: ceil(size.width), height: ceil(size.height))
+                try snapshot(badge, key: filename + "-status", output: output, appearance: appearance)
+            }
             content = AnyView(MenuPopoverView(store: app.menu, openDirectory: { _ in }, openInbox: {}, openSettings: {}, quit: {}))
         case "b":
             if key == "b01" {
@@ -102,12 +124,12 @@ struct OffscreenGallery {
                 }
                 workspace.selectDirectory(.peer(.init(wrappedValue: human.scoped_id)))
             }
-            if ["b02", "b03", "b07"].contains(key), let peer = workspace.peers.first {
+            if ["b02", "b03", "b07", "b08", "b09"].contains(key), let peer = workspace.peers.first {
                 workspace.selectDirectory(.peer(.init(wrappedValue: peer.scoped_id)))
-                if key != "b02", let hub = peer.hub {
+                if !["b02", "b08"].contains(key), let hub = peer.hub {
                     workspace.openComposer(hub: hub, target: peer.scoped_id, display: peer.directoryCopyAddress)
                     workspace.editComposer("The release review is ready. Please verify the rollback test before proceeding.")
-                    if key == "b07", let other = workspace.peers.dropFirst().first {
+                    if ["b07", "b09"].contains(key), let other = workspace.peers.dropFirst().first {
                         workspace.selectDirectory(.peer(.init(wrappedValue: other.scoped_id)))
                     }
                     if shot["publication"] as? Bool == true {
@@ -126,7 +148,7 @@ struct OffscreenGallery {
             try receiveReadback()
             guard let row = workspace.activityRows.first else { throw RenderError.fixture(key) }
             workspace.selectActivity(.init(row))
-            if key == "c03" {
+            if ["c03", "c07"].contains(key) {
                 workspace.reply(to: row)
                 workspace.editComposer("I can verify the rollback before the release.")
             }
@@ -149,12 +171,18 @@ struct OffscreenGallery {
             } else { content = AnyView(InboxView(store: workspace, app: app)) }
         default:
             let tab: SettingsStore.Tab = switch key {
-            case "d02", "d10", "d16": .channels
-            case "d03", "d06", "d07", "d08", "d09", "d11", "d15", "sharing": .hubs
+            case "d02", "d10", "d16", "d18": .channels
+            case "d03", "d06", "d07", "d08", "d09", "d11", "d15", "d19", "d20", "sharing": .hubs
             default: .apps
             }
-            app.settings.open(tab: tab, hub: "personal")
+            app.settings.open(tab: tab, hub: key == "d18" ? "work" : "personal")
             try receiveReadback()
+            if key == "d18" {
+                guard app.settings.tabIsHealthy(.channels), let inbox = app.settings.sharedInbox, inbox.canSetScope,
+                      app.hub(inbox.hub)?.auth_mode == "oidc", inbox.scope.flatMap(SessionVisibility.init(rawValue:)) != nil else {
+                    throw RenderError.fixture("Expected a healthy paired destination and editable Shared Inbox visibility")
+                }
+            }
             if key == "d05", let first = app.settings.apps.first { app.settings.openFirstSignalGuide(for: first.id) }
             if key == "d03" {
                 let endpoint = "https://studio.example.com"
@@ -206,9 +234,9 @@ struct OffscreenGallery {
             case "sharing": AnyView(SettingsHubsView(store: app.settings, app: app))
             case "d15": AnyView(SettingsHubsView(store: app.settings, app: app, managementExpanded: true))
             case "d03": AnyView(SettingsHubEditor(store: app.settings, app: app, original: nil))
-            case "d08": AnyView(SettingsHubEditor(store: app.settings, app: app, original: app.hub("work")))
+            case "d08", "d20": AnyView(SettingsHubEditor(store: app.settings, app: app, original: app.hub("work")))
             case "d09", "d11": AnyView(SettingsInviteReview(store: app.settings, app: app, reviewRequested: key == "d11"))
-            case "d04", "d12", "d13", "d14": AnyView(updateSheet)
+            case "d04", "d12", "d13", "d14", "d21": AnyView(updateSheet)
             default: AnyView(SettingsAndUpdateView(store: app.settings, app: app, openUpdates: {}))
             }
         }
@@ -256,7 +284,7 @@ struct OffscreenGallery {
             }
             credentialsActions.removeAll()
         }
-        try snapshot(window.contentView!, key: key, output: output, appearance: appearance)
+        try snapshot(window.contentView!, key: filename, output: output, appearance: appearance)
         window.orderOut(nil)
     }
 

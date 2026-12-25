@@ -315,10 +315,15 @@ private func menuFleet() throws {
     menu.selectDevice(remote)
     try expect(menu.displayedDevices.map(\.id) == [.thisMac, remote] && menu.expandedDevices == [remote] && menu.displayedActiveCount == 1)
     menu.selectDevice(nil)
-    menu.toggleAllDevices()
+    menu.toggleDevice(.thisMac, all: true)
     try expect(menu.expandedDevices.count == 4)
-    menu.toggleAllDevices()
+    menu.toggleDevice(.thisMac, all: true)
     try expect(menu.expandedDevices.isEmpty)
+    menu.toggleDevice(remote)
+    try expect(menu.expandedDevices == [remote])
+    menu.setAllDevicesExpanded(false)
+    let cloud = try menu.devices.first { $0.id == remote }.unwrap("Folded remote removed from its device card")
+    try expect(menu.expandedDevices.isEmpty && menu.directoryDevice(cloud)?.id.wrappedValue == "cloud")
     try f.snapshot(fields: ["fleet": []])
     try expect(menu.availableExpanded && menu.devices.allSatisfy { $0.sessions.isEmpty })
 }
@@ -412,7 +417,14 @@ private func deviceStopStore() throws {
     }
     try f.snapshot(fields: ["fleet": [remote("old"), storeFleet(2, local: true, host: "this-mac")]])
     try expect(app.menu.devices.first?.hostID?.wrappedValue == "this-mac" && app.menu.stopSnapshot(host: "this-mac") == nil)
-    app.stopDevice(try app.menu.stopSnapshot(host: "cloud").unwrap("No remote review"))
+    app.menu.setAllDevicesExpanded(false)
+    let folded = try app.menu.devices.first { $0.hostID?.wrappedValue == "cloud" }.unwrap("Folded controls lost their target")
+    try expect(app.menu.expandedDevices.isEmpty && folded.canManage && folded.autoListen == true)
+    app.menu.setAutoListen(folded, enabled: false)
+    let auto = try f.action(.control)
+    try expect(auto["expected_revision"] as? Int == 7 && auto["expected_authority"] != nil,
+               "Auto must still submit the reviewed device revision when folded")
+    app.stopDevice(try app.menu.stopSnapshot(host: "cloud").unwrap("Folded remote lost the Stop All action"))
     let stale = try app.confirmation.unwrap("No device stop review")
     try expect(stale.defaultAction == .cancel && stale.destructive)
     try f.snapshot(fields: ["fleet": [remote("new")]])
@@ -2984,8 +2996,13 @@ private func settingsAppPresentation() throws {
     try expect(settings.activeFirstSignalGuideApp == nil)
     try expect(settings.apps.map(settings.appPresentationState) == [.healthy, .unconfigured, .unconfigured, .repairNeeded, .repairNeeded])
     let states = settings.apps.map(settings.appPresentationState)
-    try expect(states.map(\.primaryActionTitle) == [nil, "Connect", "Connect", "Repair", "Repair"])
+    try expect(states.map(\.primaryActionTitle) == [nil, "Set Up", "Set Up", "Repair", "Repair"],
+               "Healthy rows have no primary action; repair rows must never offer Connect")
     try expect(states.map(\.showsActionsMenu) == [true, false, false, true, true])
+    try expect(!settings.tabIsHealthy(.apps), "A repair row must keep the sidebar in attention state")
+    try readback([initial[0]])
+    try expect(settings.tabIsHealthy(.apps) && settings.firstSignalStep == nil)
+    try readback(initial)
     try expect(settings.firstSignalStep == nil && settings.shortcut == .default)
     settings.configureApp(settings.apps[1])
     let apply = try f.action(.setupApply)
@@ -3056,7 +3073,13 @@ private func settingsChannelPresentation() throws {
     try expect(try PersonalChannelState(row([:])) == .unpaired)
     try expect(try PersonalChannelState(row([:]), editing: true) == .editing)
     try expect(try PersonalChannelState(row(["status": "pairing_pending"])) == .pairing)
-    try expect(try PersonalChannelState(row(["configured": true, "enabled": true])) == .connected)
+    let paired = try row(["configured": true, "enabled": true, "status": "connected", "detail": "Connected as @alice",
+                          "display_label": "@alice", "pairing_instruction": "Enter your code within 10 minutes.",
+                          "setup_guide": ["Open settings"], "fields": [["key": "destination", "scope": "user", "type": "text",
+                          "label": "Chat ID", "placeholder": "Chat ID", "configured": true, "required": true]]])
+    try expect(PersonalChannelState(paired) == .connected, "A paired inventory must not enter a manual editor, setup, or pairing state")
+    try expect(PersonalChannelState(paired, editing: true) == .editing && PersonalChannelState(paired, pairing: true) == .pairing,
+               "The prohibited resting controls must remain reachable through explicit actions")
     try expect(try PersonalChannelState(row(["configured": true])) == .paused)
     try expect(try PersonalChannelState(row(["configured": true, "enabled": true, "inbox_paused": true])) == .paused)
     try expect(try PersonalChannelState(row(["configured": true, "warning": true])) == .attention)
@@ -3144,7 +3167,7 @@ private func settingsChannelPresentation() throws {
 }
 
 @MainActor
-private func steadySettingsPresentation() throws {
+private func steadySettingsPresentation(verifyBackings: Bool = false) throws {
     let f = StoreFixture(), settings = f.app.settings
     let hubs = [storeHub(), storeHub("personal")]
     try f.snapshot(hubs: hubs)
@@ -3173,6 +3196,78 @@ private func steadySettingsPresentation() throws {
     try expect(settings.hubServicePresentationState(paired, editing: true) == .editing)
     let host = try settings.liveHost.unwrap("Missing stopped sharing projection")
     try expect(!host.enabled && !host.running && SettingsSharedAddress.addresses(for: host).isEmpty)
+    guard verifyBackings else { return }
+
+    func channelsBitmap() throws -> Data {
+        try settingsBitmap(SettingsChannelsView(store: settings, app: f.app, openHubSettings: { _, _ in }))
+    }
+    func readback(destination: [String: Any], host: [String: Any]) throws {
+        try f.receive(.settings, ["settings": storeSettings(channels: [destination, reusable], host: host, hubs: hubs)])
+    }
+    let healthy = try channelsBitmap()
+    let alteredHiddenFields = connected.merging([
+        "detail": "Different status for @another-account",
+        "pairing_instruction": "Pair and save this other destination now.", "setup_guide_url": NSNull(),
+        "fields": [["key": "destination", "scope": "user", "label": "Other field", "type": "text", "required": true,
+                    "configured": true, "placeholder": "Other placeholder"]]
+    ]) { _, new in new }
+    try readback(destination: alteredHiddenFields, host: stopped)
+    try expect(settings.channels(.personal).first?.detail == "Different status for @another-account")
+    try expect(try channelsBitmap() == healthy,
+               "Healthy Channel must not render duplicate detail, the manual destination editor, pairing instructions, or a sibling setup guide")
+    try readback(destination: alteredHiddenFields.merging(["display_label": "@changed"]) { _, new in new }, host: stopped)
+    try expect(try channelsBitmap() != healthy, "The backing store must actually show the resting destination handle")
+
+    func hubsBitmap() throws -> Data { try settingsBitmap(SettingsHubsView(store: settings, app: f.app)) }
+    let before = try hubsBitmap()
+    let changed = stopped.merging(["port": 9146, "trust": "trusted"]) { _, new in new }
+    try readback(destination: connected, host: changed)
+    try expect(settings.liveHost?.port == 9146 && HubTrust(projected: settings.liveHost?.trust) == .trusted,
+               "The stopped listener must still retain its saved port and Prompt Guard")
+    try expect(try hubsBitmap() == before, "Stopped Sharing must not render either the port or Prompt Guard")
+    try readback(destination: connected, host: changed.merging(["running": true, "enabled": true]) { _, new in new })
+    try expect(try hubsBitmap() != before, "The backing store must actually show Sharing state")
+
+    func appReadback(detail: String) throws {
+        let rows = [["id": "review", "display_name": "Review", "tier": "stable", "configured": true,
+                     "status": "ready", "detail": detail, "paths": []] as [String: Any],
+                    ["id": "edit", "display_name": "Edit", "tier": "stable", "configured": true,
+                     "status": "repair_needed", "detail": "Repair the integration.", "paths": []]]
+        try f.receive(.settings, ["settings": storeSettings(hubs: hubs).merging(["apps": rows]) { _, new in new }])
+    }
+    func appsBitmap() throws -> Data {
+        try settingsBitmap(SettingsAppsView(store: settings, app: f.app, disconnectRequest: .constant(nil)))
+    }
+    try appReadback(detail: "Connected")
+    let apps = try appsBitmap()
+    try appReadback(detail: "Connected as @reviewer")
+    try expect(try appsBitmap() == apps, "Healthy Apps must not echo the Connected badge as detail")
+    settings.openFirstSignalGuide(for: "review")
+    try expect(try appsBitmap() != apps, "Explicitly opening the First Signal Guide must render it")
+    settings.dismissFirstSignalGuide()
+    try expect(try appsBitmap() == apps, "Dismissed guidance must not occupy resting space")
+}
+
+@MainActor
+func verifyRenderedSettings() throws {
+    try steadySettingsPresentation(verifyBackings: true)
+}
+
+@MainActor
+private func settingsBitmap<V: View>(_ content: V) throws -> Data {
+    let bounds = NSRect(x: 0, y: 0, width: 620, height: 480)
+    let window = NSWindow(contentRect: bounds, styleMask: .borderless, backing: .buffered, defer: false)
+    window.appearance = NSAppearance(named: .aqua)
+    let host = NSHostingView(rootView: content.background(Color(nsColor: CitoPalette.canvas)))
+    window.contentView = host
+    host.frame = bounds
+    host.layoutSubtreeIfNeeded()
+    guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(bounds.width), pixelsHigh: Int(bounds.height),
+                                       bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                       colorSpaceName: .calibratedRGB, bytesPerRow: Int(bounds.width) * 4, bitsPerPixel: 32),
+          let bytes = bitmap.bitmapData else { throw TestFailure(description: "No Settings backing store") }
+    host.cacheDisplay(in: bounds, to: bitmap)
+    return Data(bytes: bytes, count: bitmap.bytesPerRow * bitmap.pixelsHigh)
 }
 
 @MainActor
@@ -3283,7 +3378,7 @@ func storeTests() -> [(String, @MainActor () throws -> Void)] {
      ("Store app presentation and one-time First Signal Guide", settingsAppPresentation),
      ("Store Settings visit and operation diagnostic ownership", settingsDiagnosticOwnership),
      ("Store channel projections, canonical reuse, and isolated readbacks", settingsChannelPresentation),
-     ("Steady Settings: edit capability does not activate an editor or listener", steadySettingsPresentation),
+     ("Steady Settings: edit capability does not activate an editor or listener", { try steadySettingsPresentation() }),
      ("Store grant inventory revalidation and reviewed-ID revocation", grantStore)] + enrollmentTests()
 }
 

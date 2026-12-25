@@ -40,6 +40,14 @@ struct SettingsSharedAddress: Identifiable {
     }
 }
 
+enum SharingPresentationState: Equatable {
+    case collapsed, options
+
+    var showsOptions: Bool { self == .options }
+
+    mutating func sharingStopped() { self = .collapsed }
+}
+
 @MainActor
 struct SettingsHubsView: View {
     private enum Sheet: Identifiable {
@@ -52,7 +60,7 @@ struct SettingsHubsView: View {
     @ObservedObject private var feedback: CopyFeedback
     @Binding var requestedEditor: Hub?
     @State private var sheet: Sheet?
-    @State private var sharingOptionsOpen = false
+    @State private var sharingPresentation = SharingPresentationState.collapsed
     @State private var selectedAddress: OpaqueString?
     @State private var managementHub: String?
     @State private var managementExpanded: Bool
@@ -98,8 +106,8 @@ struct SettingsHubsView: View {
         }
         .onAppear(perform: openRequestedEditor)
         .onChange(of: requestedEditor) { _ in openRequestedEditor() }
-        .onChange(of: store.liveHost?.enabled) { if $0 == false { sharingOptionsOpen = false } }
-        .onChange(of: store.liveHost?.running) { if $0 == false { sharingOptionsOpen = false } }
+        .onChange(of: store.liveHost?.enabled) { if $0 != true { sharingPresentation.sharingStopped() } }
+        .onChange(of: store.liveHost?.running) { if $0 != true { sharingPresentation.sharingStopped() } }
     }
 
     private func openRequestedEditor() {
@@ -227,7 +235,7 @@ struct SettingsHubsView: View {
                     CitoStatusPill(tone: host.error == nil ? (host.running ? .success : .muted) : .warning,
                                    text: host.running ? "Running · :\(host.port)" : "Stopped")
                     Toggle("Share This Mac", isOn: Binding(get: { host.enabled }, set: { store.setHostSharing($0, from: host) }))
-                        .labelsHidden().toggleStyle(.switch).disabled(app.draftEditFenceActive || store.sharingPending)
+                        .toggleStyle(CitoToggleStyle(shape: .slider, showsLabel: false)).disabled(app.draftEditFenceActive || store.sharingPending)
                 })
                 if host.running { sharingAddresses(host) }
                 let diagnostic = store.tabDiagnostic(in: .hubs, operation: .setHostHub)
@@ -236,7 +244,9 @@ struct SettingsHubsView: View {
                 if let failure = host.error, failure != (diagnostic?.message ?? host.action_error) {
                     CitoBanner(tone: .warning, message: failure)
                 }
-                CitoDisclosureRow(isExpanded: $sharingOptionsOpen) {
+                CitoDisclosureRow(isExpanded: Binding(get: { sharingPresentation.showsOptions }, set: {
+                    sharingPresentation = $0 ? .options : .collapsed
+                })) {
                     sharingOptions(host).padding(.top, CitoTokens.Spacing.small)
                 } label: { Text("Sharing Options") }
             } else { CitoInlineRow(title: "Share This Mac", subtitle: "Unavailable") }

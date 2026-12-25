@@ -2,8 +2,7 @@ import SwiftUI
 
 @MainActor
 struct UpdateSheetView: View {
-    // AppShell uses this seed before SwiftUI has laid out the attached sheet.
-    static let contentSize = CGSize(width: 460, height: 220)
+    static let width: CGFloat = 460
 
     @ObservedObject var store: SettingsStore
     @ObservedObject var app: AppStore
@@ -43,7 +42,7 @@ struct UpdateSheetView: View {
             Divider()
             actionBar.padding(CitoTokens.Spacing.medium)
         }
-        .frame(width: Self.contentSize.width)
+        .frame(width: Self.width)
         .fixedSize(horizontal: false, vertical: true)
         .background {
             GeometryReader { geometry in UpdateSheetWindowFit(size: geometry.size) }
@@ -117,7 +116,8 @@ struct UpdateSheetView: View {
     }
 
     func installTitle(_ candidate: UpdateCandidate) -> String {
-        candidate.major ? "Review Major Update…" : "Install & Relaunch"
+        if candidate.major { return "Review Major Update…" }
+        return recovery == .install || recovery == .unspecified ? "Retry Install" : "Install & Relaunch"
     }
 
     private func version(_ number: String) -> some View {

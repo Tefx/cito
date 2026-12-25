@@ -274,7 +274,7 @@ struct InboxView: View {
             VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
                 HStack(spacing: CitoTokens.Spacing.tiny) {
                     if item.unread {
-                        Circle().fill(Color(nsColor: CitoPalette.mark(.accent)))
+                        Circle().fill(CitoTokens.foreground(.accent))
                             .frame(width: 7, height: 7).accessibilityHidden(true)
                     }
                     Text(verbatim: sender).font(CitoTokens.body.weight(item.unread ? .bold : .medium)).lineLimit(1).help(sender)

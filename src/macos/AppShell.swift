@@ -498,7 +498,8 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
         host.sizingOptions = []
         let sheet = NSWindow(contentViewController: host)
         sheet.backgroundColor = CitoPalette.canvas
-        sheet.setContentSize(UpdateSheetView.contentSize)
+        let fitted = host.sizeThatFits(in: NSSize(width: UpdateSheetView.width, height: .greatestFiniteMagnitude))
+        sheet.setContentSize(NSSize(width: UpdateSheetView.width, height: ceil(fitted.height)))
         return sheet
     }
 

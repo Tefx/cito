@@ -20,12 +20,37 @@ func appShellWindowTests() -> [(String, @MainActor () throws -> Void)] {
             let shell = makeShell()
             try expectSurfaceSize(shell.window(for: .settings), width: 800, height: 600)
         }),
-        ("Software Update AppKit sheet content size", {
-            let shell = makeShell()
-            try expectContentSize(shell.makeUpdateSheet(), width: 460, height: 370)
-        }),
+        ("Software Update fits the real hosted content in waiting and available states", updateSheetFit),
         ("C-relay template, status button, and Dock badge stay in sync", statusItemBadge)
     ]
+}
+
+@MainActor
+private func updateSheetFit() throws {
+    _ = NSApplication.shared
+    let store = AppStore(writer: { _, _, _ in preconditionFailure("Sizing must not send a request") })
+    let shell = AppShell(store: store)
+    func height() throws -> CGFloat {
+        let sheet = shell.makeUpdateSheet()
+        let content = NSHostingView(rootView: UpdateSheetView(store: store.settings, app: store, close: {}))
+        let fit = ceil(content.fittingSize.height)
+        let actual = sheet.contentRect(forFrameRect: sheet.frame).size
+        try expect(actual.width == 460 && (120..<330).contains(actual.height), "Unexpected sheet extent: \(actual)")
+        try expect(abs(actual.height - fit) <= 1, "Frame \(actual.height) leaves a void or clips fitted content \(fit)")
+        try expectContentSize(sheet, width: 460, height: actual.height)
+        return actual.height
+    }
+    let waiting = try height()
+    let update = Data("""
+        {"op":"state","status":"ready","hubs":[],"listeners":[],"update":{
+          "current_version":"0.34.1","latest_version":"0.35.0","state":"available",
+          "install_ownership":"standalone_managed","progress":"idle","major_jump":false}}
+        """.utf8)
+    let envelope = try JSONDecoder().decode(IncomingFrame.Envelope.self, from: update)
+    try expect(envelope.frame != nil, "Available release must decode before testing its geometry")
+    store.receive(envelope)
+    try expect(store.candidate != nil, "Available release must project an install action")
+    try expect(try height() > waiting, "The available release adds content rather than inheriting a fixed height")
 }
 
 @MainActor

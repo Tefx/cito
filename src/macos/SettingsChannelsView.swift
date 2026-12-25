@@ -55,7 +55,7 @@ struct SettingsChannelsView: View {
                 if let read = inbox.acknowledgeOnDelivery {
                     Toggle("Auto-mark read on external delivery", isOn: Binding(get: { read }, set: {
                         store.updateInbox(inbox, ackOnDelivery: $0)
-                    })).toggleStyle(.switch).controlSize(.small).disabled(app.draftEditFenceActive)
+                    })).toggleStyle(CitoToggleStyle(shape: .slider)).font(CitoTokens.body).disabled(app.draftEditFenceActive)
                 }
             } else if let hub = selectedHub, hub.readiness != .connected {
                 SettingsSummaryRow(title: "Shared Inbox") { } actions: {

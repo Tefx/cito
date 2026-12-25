@@ -616,6 +616,18 @@ struct CoreFoundationTests {
     @MainActor
     static func main() async throws {
         let start = DispatchTime.now().uptimeNanoseconds
+        if CommandLine.arguments.dropFirst().first == "--rendered-settings" {
+            do {
+                _ = NSApplication.shared
+                try verifyRenderedSettings()
+                let seconds = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
+                print(String(format: "PASS 1 rendered Settings case; execution %.3f s", seconds))
+            } catch {
+                fputs("FAIL \(error)\n", stderr)
+                exit(EXIT_FAILURE)
+            }
+            return
+        }
         let tests: [(String, @MainActor () throws -> Void)] = [
             ("Inbound wire variants and aliases", inboundFrames), ("Outbound operations and preflight", outboundFrames),
             ("Real pipe framing and EOF", transportStream), ("Receipt settlement and expiry", receiptSettlement),

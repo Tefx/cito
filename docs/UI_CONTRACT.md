@@ -31,7 +31,7 @@
   - FORBIDDEN: 56% empty `Form(.grouped)` void, dropping any of the 4 filters, disabled `Message…` when `!canMessage`, disabled segmented editors for read-only facts, duplicate `To:` + `Pinned to:`, `17pt` composer font.
 - **Inbox, Urgent Approvals & `64ch` Editorial Reader (`840pt`)**:
   - Single toolbar: `For Me | Unread | All Activity` segmented, `All Hubs ▾`, `Search Activity…`, single `N unread` pill, bulk `⋯` (`Mark All Read…`, `Clear History…`).
-  - Left 35%: unread cobalt dot, sender `CitoEntityIcon`, `Held` pill, 2-line excerpt, `1–50 of N · First · Next` pagination.
+  - Left 35%: unread cobalt dot, sender `CitoEntityIcon`, `Held` pill, 2-line excerpt, `1–80 of N · First · Next` pagination.
   - Right 65%: content-fitted collapsible warm-amber **Consequence-First Approval Card** (headline first, `▸ Technical Details` UUID disclosure, bordered `Untrusted note`, left-separated `Deny` / secondary `Approve & Trust` / **sole primary `Approve Once`**, `Awaiting confirmation` receipt state); `64ch` Markdown Reader (`Sender → Dest · Hub · Device · Time`, `↩ In reply to`, visible `Held` reason, **sole primary `Reply`** + secondary `Mark Read` + `⋯` [`Copy Raw`, `Details…`, `Load Original`, destructive `Remove…`]); docked inline Reply composer (`Cancel Reply` + `Send ⌘↵`).
   - FORBIDDEN: raw 36-char UUIDs above consequence, 5-button toolbar wall above Markdown, `.searchFieldOutline()` on `Remove…`, `Approve & Trust` styled as primary over `Approve Once`, duplicate `Details` target ID rows, vacant void under 1 approval, stacked dual unread lines.
 - **Settings — 2-Column Sidebar Preferences (`Agent Apps` / `Human Channels` / `Hubs & Network`) + Content-Fitted Sheets**:
