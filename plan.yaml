@@ -103819,7 +103819,7 @@ phases:
       no clipboard contents read); final checks left clipboard and defaults unchanged.'
   - id: v125.fix-compact-reply
     name: Fix Compact Inbox Reply Reader Opening & CitoBanner Doc Contract
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -103902,3 +103902,32 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-25T16:10:31.164669Z'
+    done_at: '2026-12-25T16:21:49.439339+00:00'
+    evidence: 'Implemented and committed v125.fix-compact-reply as 84f8136f1c6cb4b99c487ce2547ad0c439e2fae8
+      (fast-forwarded onto main; worktree and branch removed; protected diff vs a9e00617
+      empty). 4 files changed (+27/-14): src/macos/InboxView.swift, src/macos/WorkspaceStore.swift,
+      tests/macos/StoreTests.swift, docs/MACOS_DESIGN_SYSTEM.md.
+
+
+      1. Compact Inbox Reply (right-click & Shift-F10): performActivityMenu now accepts
+      onReply invoked only when draft?.pin.reply == row.activityIdentity; InboxView
+      sets reading = true in compact mode so the composer docks below the message
+      reader. Refused replies (e.g. pinned draft conflict or stale authority) do not
+      navigate; passive compact browsing still makes zero body fetches and zero passive
+      ACKs. Verified live in a 540pt compact Inbox from the rebuilt candidate.
+
+      2. CitoBanner doc contract (docs/MACOS_DESIGN_SYSTEM.md:352): Updated to document
+      whole-message Copy Message context-menu copy rather than inline textSelection(.enabled)
+      (macOS 27.0.1 hidden-window vertical-flip workaround, 8.08:1 measured contrast
+      on upright Repair banner).
+
+      3. Verification: swiftc -O -warnings-as-errors -target arm64-apple-macos13.0
+      -typecheck, cargo fmt --all -- --check, and git diff --check passed; bash tests/macos/run_swift_tests.sh
+      exited 0 with 430/430 cases in 1.530s (<2.000s gate; process wall 2.16s, compile-inclusive
+      92.39s).
+
+      4. Rebuilt candidate DMG: target/route-b-signoff/candidate/Cito-macos-arm64.dmg
+      (10,141,782 bytes, SHA-256 b7a3ec1ec9adf5ab209a217a403c22674954d0014f191620921957d1f05f91e6),
+      stripped, strict ad-hoc signed, hdiutil verify passed, 60/60 mounted entries
+      matched, 8/8 arm64 strip -x passed, 0 forbidden markers, CLI cito v0.34.1, stdio
+      reopen_ack + EOF exit 0 without quit.'
