@@ -103017,6 +103017,7 @@ phases:
     - v125.fix-passive-page2-refresh
     - v125.fix-inflight-activity-invalidation
     - v125.pivot-activity-validity
+    - v125.fix-copy-selection-gate
     agent: integration-verifier
   - id: v125.audit-uiux
     name: Multimodal UI/UX & Design System Conformance Audit
@@ -103073,6 +103074,7 @@ phases:
     - v125.fix-passive-page2-refresh
     - v125.fix-inflight-activity-invalidation
     - v125.pivot-activity-validity
+    - v125.fix-copy-selection-gate
     agent: uiux-auditor
   - id: v125.gate
     name: Independent FULL Phase Acceptance Gate (v125)
@@ -103134,6 +103136,7 @@ phases:
     - v125.fix-passive-page2-refresh
     - v125.fix-inflight-activity-invalidation
     - v125.pivot-activity-validity
+    - v125.fix-copy-selection-gate
     agent: gate-reviewer
   - id: v125.fix-audit-ledger
     name: Fix UI/UX Audit Ledger (M-01..M-03, D-01..D-02, I-01..I-03, S-01..S-03),
@@ -104501,3 +104504,77 @@ phases:
       hdiutil verify passed, strict ad-hoc codesign app & DMG passed, 60/60 mounted
       entries matched, 8/8 arm64 strip -x passed, 0 forbidden markers, CLI cito v0.34.1,
       stdio reopen_ack + EOF exit 0 without quit.'
+  - id: v125.fix-copy-selection-gate
+    name: Gate SelectableAttributedText Copy Selection on canCopyRaw & Candidate DMG
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [COPY-SELECTION-GATE] src/macos/NativeBridges.swift:SelectableAttributedText.TextView
+      (`menu(for:)`, `copy(_:)`, lines 105-120) — gate `Copy Selection` (`selection.isEnabled`
+      in `menu(for:)`) and the non-empty selection branch of `copy(_:)` on `canCopyRaw`,
+      so a revoked message retains its visible text and active selection as a read-only
+      placeholder while blocking clipboard writes via `Copy Selection` or `Cmd-C`
+      until the replacement confirms it is current. (Item #2 page-boundary `row 80->81`
+      from `/tmp/cito-v125-audit-uiux.r12.report.json` is `HOLD` as `v0.34.1` baseline
+      behavior per `docs/EXPERIENCE.md` and `software-architect`''s ruling; do not
+      alter it.)
+
+      - [COPY-SELECTION-TEST] tests/macos/StoreTests.swift (or tests/macos/CoreFoundationTests.swift)
+      — add a focused test verifying `menu(for:)` disables `Copy Selection` and `copy(_:)`
+      does not write to the pasteboard when `canCopyRaw == false` (while preserving
+      text and `selectedRange()`), and allows copying when `canCopyRaw == true`.
+
+      - [CANDIDATE-DMG] Rebuild and stage strict ad-hoc-signed `0.34.1` candidate
+      directly into `/Users/tefx/Projects/cito/target/route-b-signoff/candidate/{Cito.app,Cito-macos-arm64.dmg}`
+      (NOT worktree-local `target/`), with empty protected diff vs `a9e00617` and
+      zero edits to `~/.cito/`, PID `49718`, or `/Applications/Cito.app`.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Closes item #1 from `/tmp/cito-v125-audit-uiux.r12.report.json`. `SelectableAttributedText.TextView`
+      is already exercised in `tests/macos/StoreTests.swift` (lines 996, 1378-1380).
+
+
+      Boundary:
+
+      - Owner: `frontend-engineer`; repository edits strictly restricted to `allowed_paths`.
+
+      - `scope.allowed_paths`: `["src/macos/NativeBridges.swift", "tests/macos/StoreTests.swift",
+      "tests/macos/CoreFoundationTests.swift"]`
+
+      - `scope.blocked_paths`: `["crates/cito-native/**", "docs/**", "plan.yaml",
+      "bin/**", "plugins/**", "packaging/**", ".github/**", "Cargo.toml", "Cargo.lock",
+      "tools/**"]`
+
+      - Protected state: NEVER touch `~/.cito/`, live daemon PID `49718`, `/Applications/Cito.app`,
+      or any blocked path. Rollback: revert commit.
+
+
+      Admit:
+
+      - `swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 -typecheck src/macos/*.swift`,
+      `bash tests/macos/run_swift_tests.sh` (`< 2.000s` gate, exit `0`), `cargo fmt
+      --all -- --check`, `git diff --check`, empty protected diff vs `a9e00617`, and
+      strict ad-hoc-signed `0.34.1` candidate staged directly into `/Users/tefx/Projects/cito/target/route-b-signoff/candidate/{Cito.app,Cito-macos-arm64.dmg}`.
+
+
+      Recovery:
+
+      - If closing the gate requires editing a file outside `allowed_paths`, stop
+      and report the exact `path:line` witness without editing blocked paths.'
+    verification: swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 -typecheck
+      src/macos/*.swift && bash tests/macos/run_swift_tests.sh && cargo fmt --all
+      -- --check && git diff --check
+    refs:
+    - src/macos/NativeBridges.swift
+    - tests/macos/StoreTests.swift
+    - tests/macos/CoreFoundationTests.swift
+    depends_on:
+    - v125.pivot-activity-validity
+    agent: frontend-engineer
