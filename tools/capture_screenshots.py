@@ -60,6 +60,8 @@ REPAIR_CHECKS = {
     "d01": {"Repair label": "normal_text", "Selected tab text": "normal_text", "Unselected Channels text": "normal_text",
             "Remote MCP guidance": "normal_text", "Installed version": "normal_text", "Login checkbox border": "ui_component"},
     "d10": {"Link label": "normal_text"},
+    "d16": dict.fromkeys(("Hub Services heading", "Delivery Mode label", "Save Service label", "Editing label", "Setup Guide label"),
+                         "normal_text"),
     "b02": {"Coverage chevron": "ui_component", "Available on This Mac": "normal_text",
             "Management chevron": "ui_component", "Listen label": "normal_text", "Reload label": "normal_text"},
     "b03": {"Coverage chevron": "ui_component", "Available on This Mac": "normal_text"},
@@ -134,6 +136,10 @@ BACKING_STORE_PAIRS = {
     "d13": {"Update check diagnostic": ([152, 431], [155, 411]), "Check Again label": ([63, 668], [45, 662])},
     "d14": {"Update install diagnostic": ([152, 431], [155, 411]), "Download Manually link": ([279, 526], [252, 520])},
     "d15": {"Environment override text": ([76, 595], [61, 590]), "Agent Management chevron": ([57, 303], [51, 296])},
+    "d16": {"Environment-managed Delivery Mode": ([1280, 909], [819, 912]), "Cancel label": ([1004, 982], [961, 984]),
+            "Hub Services heading": ([226, 676], [36, 669]), "Delivery Mode label": ([237, 910], [62, 912]),
+            "Save Service label": ([1229, 992], [1109, 984]), "Editing label": ([1275, 761], [1209, 763]),
+            "Setup Guide label": ([237, 1058], [94, 1055])},
     "light/c02": {"Reader actions ellipsis": ([899, 267], [899, 271])},
     "dark/c02": {"Reader actions ellipsis": ([899, 267], [899, 271])},
     "light/b03": {"Sent reference": ([197, 197], [196, 198]), "Maintenance warning": ([528, 229], [530, 229]),
@@ -614,7 +620,7 @@ def main():
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--shot", choices=[shot.key for shot in SHOTS],
                         help="with --offscreen, add only this PNG without changing gallery reports")
-    parser.add_argument("--contrast-samples", type=Path, help="reviewed pixel-pair annotations for --audit-only")
+    parser.add_argument("--contrast-samples", type=Path, help="reviewed --audit-only annotations beside the source PNGs")
     parser.add_argument("--delay", type=float, default=8, help="seconds to prepare after triggering a capture (1–30)")
     args = parser.parse_args()
     if args.shot and not args.offscreen:
@@ -636,10 +642,12 @@ def main():
         parser.error("--delay must be between 1 and 30 seconds")
     if args.audit_only:
         samples = args.contrast_samples or output / "contrast-samples.json"
-        passed = audit(output, SHOTS, json.loads(samples.read_text()))
-        controls = output / "controls"
+        source = samples.parent
+        passed = audit(source, SHOTS, json.loads(samples.read_text()), output=output)
+        controls = source / "controls"
         if controls.is_dir():
-            passed = audit(controls, CONTROLS, json.loads((controls / "contrast-samples.json").read_text())) and passed
+            passed = audit(controls, CONTROLS, json.loads((controls / "contrast-samples.json").read_text()),
+                           output=output / "controls") and passed
         print(f"Contrast {'passed' if passed else 'failed or not sampled'}: {output / 'contrast-report.json'}")
         return 0 if passed else 1
     if args.offscreen:

@@ -15,6 +15,39 @@ final class WorkspaceStore: ObservableObject {
         init(_ item: ActivityItem) { signal = item.activityIdentity; outbound = item.outbound == true }
     }
 
+    struct ActivityBodyTarget: Equatable {
+        let row: ActivityRowID
+        let generation: OpaqueString?
+
+        init(_ item: ActivityItem) {
+            row = .init(item)
+            generation = item.row_generation.map(OpaqueString.init(wrappedValue:))
+        }
+    }
+
+    enum ActivityMenuAction: CaseIterable {
+        case markRead, copy, details, remove
+
+        var title: String {
+            switch self {
+            case .markRead: "Mark Read"
+            case .copy: "Copy"
+            case .details: "Details…"
+            case .remove: "Remove…"
+            }
+        }
+    }
+    struct ActivityMenu {
+        struct Target: Equatable {
+            let scope: DirectoryQueryAttempt.Scope
+            let authority: ControlFence
+            let row: ActivityBodyTarget
+            let snapshot: OpaqueString?
+        }
+        let target: Target
+        let commands: [(action: ActivityMenuAction, enabled: Bool)]
+    }
+
     struct ActivityMutation: Equatable {
         let origin: DirectoryQueryAttempt.Scope
         let removing: ActivityRowID?
@@ -150,6 +183,7 @@ final class WorkspaceStore: ObservableObject {
     var enrollmentPending: Bool { enrollment != nil }
     func isEnrolling(_ selection: DirectorySelection) -> Bool { enrollment?.selection == selection }
     @Published private var bodyTransfer: Transfer?
+    private var attemptedEagerBody: ActivityBodyTarget?
     @Published private var copyTransfer: (transfer: Transfer, clipboardRevision: Int)?
     enum ReaderAction { case loadOriginal, copy }
     struct ReaderFailure {
@@ -175,6 +209,11 @@ final class WorkspaceStore: ObservableObject {
     var queryScope: DirectoryQueryAttempt.Scope? { isOpen ? .init(visit: visit, revision: revision) : nil }
     var peers: [RemotePeer] { directory?.peers ?? [] }
     var activityRows: [ActivityItem] { activity?.activity ?? [] }
+    var unreadSummary: String {
+        let global = unreadCount.map { "\($0) unread" } ?? "Global unread count unavailable"
+        return scopedUnreadCount.map { "\(global) · \($0) in this view" } ?? global
+    }
+    var hasActivitySnapshot: Bool { activity?.activity_snapshot?.isEmpty == false }
     var activityPageSize: Int { 80 }
     var deviceIDs: [OpaqueString] {
         var seen = Set<OpaqueString>()
@@ -685,13 +724,48 @@ final class WorkspaceStore: ObservableObject {
         selectedActivity = id
         selectedMessageBody = nil
         readerFailure = nil
+        attemptedEagerBody = nil
         bodyTransfer = nil
         copyTransfer = nil
     }
 
+    private func activityRow(matching target: ActivityBodyTarget) -> ActivityItem? {
+        guard isOpen, query.mode == .activity, !queryPending else { return nil }
+        return activityRows.first { ActivityBodyTarget($0) == target }
+    }
+
     private func currentActivity(_ row: ActivityItem) -> ActivityItem? {
-        guard !queryPending, selectedActivity == ActivityRowID(row) else { return nil }
-        return activityRows.first { ActivityRowID($0) == ActivityRowID(row) && $0.row_generation.map(OpaqueString.init(wrappedValue:)) == row.row_generation.map(OpaqueString.init(wrappedValue:)) }
+        guard selectedActivity == ActivityRowID(row) else { return nil }
+        return activityRow(matching: .init(row))
+    }
+
+    func activityMenu(for item: ActivityItem) -> ActivityMenu? {
+        let target = ActivityBodyTarget(item)
+        guard let scope = queryScope, let authority = authorityByHub[item.hub],
+              app?.confirmation?.surface != .inbox, let row = activityRow(matching: target) else { return nil }
+        let commands = ActivityMenuAction.allCases.compactMap { action -> (ActivityMenuAction, Bool)? in
+            switch action {
+            case .markRead: return row.isUnreadHuman ? (action, markReadAction(for: row) != nil) : nil
+            case .copy: return (action, canCopyActivity(row))
+            case .details: return (action, true)
+            case .remove: return (action, canRemoveActivity(row))
+            }
+        }
+        return .init(target: .init(scope: scope, authority: authority, row: target,
+                                  snapshot: activity?.activity_snapshot.map(OpaqueString.init(wrappedValue:))), commands: commands)
+    }
+
+    /// Revalidate the tracked menu before selecting the clicked row or running its command.
+    func performActivityMenu(_ target: ActivityMenu.Target, action: ActivityMenuAction, showDetails: (ActivityRowID) -> Void) {
+        guard let row = activityRow(matching: target.row), let current = activityMenu(for: row), current.target == target,
+              current.commands.contains(where: { $0.action == action && $0.enabled }) else { return }
+        selectActivity(target.row.row)
+        switch action {
+        case .markRead: markRead(row)
+        case .copy: copyMessage(row)
+        case .details: showDetails(target.row.row)
+        case .remove: removeMessage(row)
+        }
     }
 
     func resetActivityMutations() {
@@ -730,21 +804,25 @@ final class WorkspaceStore: ObservableObject {
         pendingActivityMutations.values.contains { $0.bulk || $0.marking == row || $0.removing == row }
     }
 
-    private func reviewedMarkRead(_ item: ActivityItem) -> (OutboundRequest, DirectoryQueryAttempt.Scope)? {
-        guard !activityWritePending(for: .init(item)), let origin = queryScope,
-              let action = currentActivity(item)?.unreadAcknowledgement else { return nil }
-        return (action, origin)
+    private func markReadAction(for row: ActivityItem) -> OutboundRequest? {
+        activityWritePending(for: .init(row)) ? nil : row.unreadAcknowledgement
     }
 
-    func canMarkRead(_ item: ActivityItem) -> Bool { reviewedMarkRead(item) != nil }
+    func canMarkRead(_ item: ActivityItem) -> Bool {
+        currentActivity(item).flatMap(markReadAction) != nil
+    }
 
     func markRead(_ item: ActivityItem) {
-        guard let (action, origin) = reviewedMarkRead(item) else { return }
+        guard let origin = queryScope, let action = currentActivity(item).flatMap(markReadAction) else { return }
         submitActivityMutation(action, origin: origin, marking: .init(item))
     }
 
+    private func canRemoveActivity(_ row: ActivityItem) -> Bool {
+        !activityWritePending(for: .init(row)) && hasActivitySnapshot
+    }
+
     func canRemove(_ row: ActivityItem) -> Bool {
-        !activityWritePending(for: .init(row)) && activity?.activity_snapshot?.isEmpty == false && currentActivity(row) == row
+        canRemoveActivity(row) && currentActivity(row) == row
     }
 
     func removeMessage(_ row: ActivityItem) {
@@ -767,20 +845,40 @@ final class WorkspaceStore: ObservableObject {
         .init(endpoint: .activity(row.signal, outbound: row.outbound), action: .message)
     }
 
+    private func canCopyActivity(_ row: ActivityItem) -> Bool {
+        !copyingOriginal && (row.message_truncated != true || hasActivitySnapshot)
+    }
+
+    func canCopyMessage(_ item: ActivityItem) -> Bool {
+        currentActivity(item).map(canCopyActivity) == true
+    }
+
     func copyMessage(_ item: ActivityItem) {
-        guard let row = currentActivity(item) else { return }
-        guard !copyingOriginal else { return }
+        guard let row = currentActivity(item), canCopyActivity(row) else { return }
         readerFailure = nil
         if row.message_truncated != true {
             copyFeedback?.perform(Self.messageCopyKey(.init(row)), copy: { copyText(row.message) })
             return
         }
-        guard copyTransfer == nil, let transfer = transfer(.copyActivityMessage, row: row) else { return }
+        guard let transfer = transfer(.copyActivityMessage, row: row) else { return }
         copyTransfer = (transfer, clipboardRevision())
     }
 
+    func eagerBodyTarget(for item: ActivityItem) -> ActivityBodyTarget? {
+        guard hasActivitySnapshot, currentActivity(item)?.message_truncated == true else { return nil }
+        return .init(item)
+    }
+
+    func loadVisibleMessageBody(_ target: ActivityBodyTarget?) {
+        guard let target, attemptedEagerBody != target, bodyTransfer == nil, selectedMessageBody == nil,
+              let row = activityRow(matching: target), eagerBodyTarget(for: row) == target else { return }
+        attemptedEagerBody = target
+        loadMessageBody(row)
+    }
+
     func loadMessageBody(_ item: ActivityItem) {
-        guard bodyTransfer == nil, selectedMessageBody == nil, let row = currentActivity(item), row.message_truncated == true else { return }
+        guard bodyTransfer == nil, selectedMessageBody == nil, hasActivitySnapshot,
+              let row = currentActivity(item), row.message_truncated == true else { return }
         readerFailure = nil
         bodyTransfer = transfer(.readActivityMessage, row: row)
     }

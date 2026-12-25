@@ -1,5 +1,69 @@
 import AppKit
+import Carbon.HIToolbox
 import SwiftUI
+
+/// Mounted only on the selected row while its list has focus.
+@MainActor
+struct KeyboardRowMenu: NSViewRepresentable {
+    struct Command {
+        let title: String
+        let enabled: Bool
+        let separates: Bool
+        let perform: () -> Void
+    }
+
+    final class Anchor: NSView {
+        var commands: () -> [Command] = { [] }
+        private var monitor: Any?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stopMonitoring()
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, let window, event.window === window, window.isKeyWindow,
+                      event.keyCode == kVK_F10, !event.isARepeat,
+                      event.modifierFlags.intersection([.command, .control, .option, .shift]) == .shift,
+                      showMenu() else { return event }
+                return nil
+            }
+        }
+
+        func stopMonitoring() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+        }
+
+        private func showMenu() -> Bool {
+            let commands = commands()
+            let rect = visibleRect
+            guard !rect.isEmpty, !commands.isEmpty else { return false }
+            let menu = NSMenu(title: "Message Actions")
+            menu.autoenablesItems = false
+            for command in commands {
+                if command.separates { menu.addItem(.separator()) }
+                let item = menu.addItem(withTitle: command.title, action: #selector(invoke(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = command
+                item.isEnabled = command.enabled
+            }
+            menu.popUp(positioning: nil, at: .init(x: rect.minX, y: isFlipped ? rect.maxY : rect.minY), in: self)
+            return true
+        }
+
+        @objc private func invoke(_ item: NSMenuItem) {
+            (item.representedObject as? Command)?.perform()
+        }
+    }
+
+    let commands: () -> [Command]
+
+    func makeNSView(context: Context) -> Anchor { Anchor() }
+    func updateNSView(_ view: Anchor, context: Context) { view.commands = commands }
+    static func dismantleNSView(_ view: Anchor, coordinator: ()) { view.stopMonitoring() }
+}
 
 private func textScrollView(_ text: NSTextView) -> NSScrollView {
     let scroll = NSScrollView()

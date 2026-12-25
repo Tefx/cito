@@ -282,16 +282,12 @@ final class AppStore: ObservableObject {
         let matched = settlement?.receipt != nil
         let accepted = matched && !receipt.failed && (settlement?.outcome == .committed || settlement?.outcome == .accepted)
         let unreadBefore = workspace.unreadCount
-        var appliedSnapshot = false
         switch frame {
         case .state(let state):
             // An identified state receipt is not a passive refresh; don't apply
             // a stale action's readback to the current authority or editor.
             if receipt.request_id == nil || accepted {
-                if let snapshot = state.snapshot {
-                    apply(snapshot)
-                    appliedSnapshot = true
-                }
+                if let snapshot = state.snapshot { apply(snapshot) }
                 if let payload = state.settings { settings.apply(payload, receipt: receipt) }
                 if let hostName = state.host_name { settings.applyHostName(hostName) }
                 if let preference = state.global_shortcut ?? state.settings?.global_shortcut { shortcut = preference }
@@ -332,7 +328,7 @@ final class AppStore: ObservableObject {
         case .reopenUI: break
         }
         if let settlement { settle(settlement, frame: frame) }
-        if appliedSnapshot || workspace.unreadCount != unreadBefore {
+        if workspace.unreadCount != unreadBefore {
             refreshStatusItem()
         }
     }

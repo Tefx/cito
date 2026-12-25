@@ -11,21 +11,21 @@ struct StatusItemPresentation: Equatable {
     let accessibilityLabel: String
 
     init(needsAttention: Bool = false, connectedHubCount: Int = 0, connecting: Bool = false,
-         listening: Bool = false, paused: Bool = false, sessionCount: Int = 0,
+         personalInboxActive: Bool = false, paused: Bool = false, listeningAgentCount: Int = 0,
          onlineCount: Int = 0, unreadCount: Int = 0, pendingApprovals: Int = 0, detachedHubs: [String] = []) {
         let unread = max(0, unreadCount)
         self.unreadCount = unread
         badgeText = unread == 0 ? nil : unread >= 100 ? "99+" : String(unread)
-        visualState = needsAttention || pendingApprovals > 0 || !detachedHubs.isEmpty ? .warning : (listening || sessionCount > 0 || unread > 0 ? .active : .idle)
+        visualState = needsAttention || paused || pendingApprovals > 0 || !detachedHubs.isEmpty ? .warning :
+            (listeningAgentCount > 0 || unread > 0 ? .active : .idle)
         let readiness = needsAttention ? "Hub connection needs attention" : connecting ? "Connecting to Hubs" :
             connectedHubCount > 0 ? "Connected to \(connectedHubCount) \(connectedHubCount == 1 ? "Hub" : "Hubs")" : "No Hubs connected"
         let details = ["Cito", readiness,
                        pendingApprovals > 0 ? "\(pendingApprovals) \(pendingApprovals == 1 ? "approval" : "approvals") pending" : nil,
                        detachedHubs.isEmpty ? nil : "This Mac detached from \(detachedHubs.joined(separator: ", "))",
-                       paused ? (listening ? "Inbox paused on some Hubs" : "Inbox paused") : nil,
-                       listening ? "Personal inbox active" : nil,
-                       sessionCount > 0 ? "\(sessionCount) \(sessionCount == 1 ? "session" : "sessions") listening" :
-                           !listening && !paused ? "Not listening" : nil,
+                       paused ? (personalInboxActive ? "Inbox paused on some Hubs" : "Inbox paused") : nil,
+                       personalInboxActive ? "Personal inbox active" : nil,
+                       listeningAgentCount > 0 ? "\(listeningAgentCount) \(listeningAgentCount == 1 ? "agent" : "agents") listening" : nil,
                        "\(max(0, onlineCount)) online across Hubs", "\(unread) unread"].compactMap { $0 }
         tooltip = details.joined(separator: " · ")
         accessibilityLabel = details.joined(separator: ", ")

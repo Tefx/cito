@@ -145,7 +145,7 @@ struct OffscreenGallery {
                 return
             }
             if key == "c05" {
-                content = AnyView(InboxReader(store: workspace, app: app, copyFeedback: app.copyFeedback, item: row, reply: {}, details: true))
+                content = AnyView(InboxReader(store: workspace, app: app, copyFeedback: app.copyFeedback, item: row, reply: {}, details: .constant(true)))
             } else { content = AnyView(InboxView(store: workspace, app: app)) }
         default:
             let tab: SettingsStore.Tab = switch key {

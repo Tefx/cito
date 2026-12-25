@@ -6,6 +6,7 @@ struct InboxView: View {
     @ObservedObject var app: AppStore
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var reading = false
+    @State private var detailsRow: WorkspaceStore.ActivityRowID?
     @State private var dismissedReview: UUID?
     @State private var replyError: String?
     @FocusState private var listFocused: Bool
@@ -13,8 +14,8 @@ struct InboxView: View {
     private var active: Bool { store.isOpen && store.query.mode == .activity }
     private var selection: Binding<WorkspaceStore.ActivityRowID?> {
         Binding(get: { store.selectedActivity }, set: { id in
+            if id != store.selectedActivity { detailsRow = nil }
             store.selectActivity(id)
-            reading = id != nil
         })
     }
     private var selected: ActivityItem? {
@@ -42,7 +43,7 @@ struct InboxView: View {
             }
         }
         .background(NativeSurfaceTokens.background(reduceTransparency: reduceTransparency))
-        .onChange(of: store.query) { _ in reading = false; replyError = nil }
+        .onChange(of: store.query) { _ in reading = false; detailsRow = nil; replyError = nil }
         .onChange(of: store.selectedActivity) { _ in replyError = nil }
     }
 
@@ -106,7 +107,8 @@ struct InboxView: View {
                 HStack { activityFilter; hubAndBulk; Spacer(minLength: 0); unreadCount }.fixedSize(horizontal: true, vertical: false)
                 VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
                     activityFilter
-                    HStack { hubAndBulk; Spacer(minLength: 0); unreadCount }
+                    HStack { hubAndBulk; Spacer(minLength: 0) }
+                    unreadCount
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
             CitoSearchField(title: "Search Activity", text: Binding(get: { active ? store.query.text.wrappedValue : "" }, set: { text in
@@ -138,10 +140,8 @@ struct InboxView: View {
     }
 
     private var unreadCount: some View {
-        let global = store.unreadCount.map { "\($0) unread across all Hubs" } ?? "Global unread count unavailable"
-        let scoped = hasFilters ? store.scopedUnreadCount.map { "\($0) unread in this view" } : nil
-        return Text(verbatim: scoped ?? global).font(CitoTokens.tabular()).foregroundStyle(NativeSurfaceTokens.secondary)
-            .lineLimit(1).help(scoped.map { "\($0) · \(global)" } ?? global).accessibilityHint(scoped == nil ? "" : global)
+        Text(verbatim: store.unreadSummary).font(CitoTokens.tabular()).foregroundStyle(NativeSurfaceTokens.secondary)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     private var hasFilters: Bool {
@@ -172,8 +172,31 @@ struct InboxView: View {
                 emptyActivity
             } else {
                 List(selection: selection) {
-                    ForEach(store.activityRows, id: \.inboxRowID) { item in activityRow(item).tag(item.inboxRowID) }
+                    ForEach(store.activityRows, id: \.inboxRowID) { item in
+                        activityRow(item)
+                            .background {
+                                if listFocused && selected?.inboxRowID == item.inboxRowID {
+                                    KeyboardRowMenu { store.activityMenu(for: item).map(keyboardCommands) ?? [] }
+                                }
+                            }
+                            .tag(item.inboxRowID)
+                    }
                 }.listStyle(.plain).focused($listFocused)
+                    .contextMenu(forSelectionType: WorkspaceStore.ActivityRowID.self) { items in
+                        if items.count == 1, let item = store.activityRows.first(where: { items.contains($0.inboxRowID) }),
+                           let menu = store.activityMenu(for: item) {
+                            ForEach(menu.commands, id: \.action) { command in
+                                if command.action == .remove { Divider() }
+                                Button(command.action.title, role: command.action == .remove ? .destructive : nil) {
+                                    perform(menu, command.action)
+                                }.disabled(!command.enabled)
+                            }
+                        }
+                    } primaryAction: { items in
+                        guard compact, items.count == 1, let id = items.first else { return }
+                        selection.wrappedValue = id
+                        reading = true
+                    }
                     .onDeleteCommand(perform: selected.flatMap { row in
                         store.canRemove(row) ? { store.removeMessage(row) } : nil
                     })
@@ -230,13 +253,29 @@ struct InboxView: View {
         }.padding(.vertical, CitoTokens.Spacing.tiny)
     }
 
+    private func perform(_ menu: WorkspaceStore.ActivityMenu, _ action: WorkspaceStore.ActivityMenuAction) {
+        store.performActivityMenu(menu.target, action: action) { id in
+            detailsRow = id
+            reading = true
+        }
+    }
+
+    private func keyboardCommands(_ menu: WorkspaceStore.ActivityMenu) -> [KeyboardRowMenu.Command] {
+        menu.commands.map { command in
+            .init(title: command.action.title, enabled: command.enabled, separates: command.action == .remove) {
+                perform(menu, command.action)
+            }
+        }
+    }
+
     private func reader(_ item: ActivityItem) -> some View {
-        InboxReader(store: store, app: app, copyFeedback: app.copyFeedback, item: item) {
+        InboxReader(store: store, app: app, copyFeedback: app.copyFeedback, item: item, reply: {
             store.reply(to: item)
             if store.draft?.pin.reply != item.activityIdentity {
                 replyError = "Finish or cancel the pinned draft before replying."
             }
-        }.id(item.inboxRowID)
+        }, details: Binding(get: { detailsRow == item.inboxRowID }, set: { detailsRow = $0 ? item.inboxRowID : nil }))
+            .id(item.inboxRowID)
     }
 
     private func change(_ edit: (inout WorkspaceStore.Query) -> Void) {

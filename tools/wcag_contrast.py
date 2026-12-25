@@ -52,7 +52,7 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def audit(directory, shots, annotations):
+def audit(directory, shots, annotations, *, output=None):
     entries = []
     expected = {shot.key for shot in shots}
     if not isinstance(annotations, dict) or annotations.keys() != expected:
@@ -90,5 +90,7 @@ def audit(directory, shots, annotations):
     measurements = [check for entry in entries for check in entry["measurements"]]
     summary = dict(measured=len(measurements), below_threshold=sum(not check["passed"] for check in measurements),
                    incomplete_shots=sum(bool(entry["errors"]) for entry in entries))
-    (directory / "contrast-report.json").write_text(json.dumps(dict(passed=passed, summary=summary, shots=entries), indent=2) + "\n")
+    report_dir = directory if output is None else output
+    report_dir.mkdir(parents=True, exist_ok=True)
+    (report_dir / "contrast-report.json").write_text(json.dumps(dict(passed=passed, summary=summary, shots=entries), indent=2) + "\n")
     return passed

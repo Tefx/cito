@@ -19,13 +19,13 @@ struct InboxReader: View {
     @ObservedObject var copyFeedback: CopyFeedback
     let item: ActivityItem
     let reply: () -> Void
-    @State var details = false
+    @Binding var details: Bool
 
     private var source: String { store.selectedMessageBody ?? item.message }
     private var preview: Bool { item.message_truncated == true && store.selectedMessageBody == nil }
-    private var hasSnapshot: Bool { store.activity?.activity_snapshot?.isEmpty == false }
+    private var hasSnapshot: Bool { store.hasActivitySnapshot }
     private var canAct: Bool { !store.queryPending && store.selectedActivity == WorkspaceStore.ActivityRowID(item) }
-    private var canCopy: Bool { canAct && (item.message_truncated != true || hasSnapshot) }
+    private var canCopy: Bool { store.canCopyMessage(item) }
     private var copyResult: CopyFeedback.Result? {
         guard store.readerFailure == nil, !store.copyingOriginal else { return nil }
         let key: CopyFeedbackKey = WorkspaceStore.messageCopyKey(.init(item))
@@ -38,6 +38,7 @@ struct InboxReader: View {
     }
 
     var body: some View {
+        let eagerTarget = store.eagerBodyTarget(for: item)
         VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
             header
             actions.controlSize(.small)
@@ -65,6 +66,8 @@ struct InboxReader: View {
         }
         .padding(CitoTokens.Spacing.small)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onAppear { store.loadVisibleMessageBody(eagerTarget) }
+        .onChange(of: eagerTarget) { store.loadVisibleMessageBody($0) }
     }
 
     private var header: some View {

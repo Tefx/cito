@@ -46,10 +46,6 @@ final class MenuStore: ObservableObject {
         let preview: [Candidate]
         let total: Int
     }
-    private struct ListeningSession: Hashable {
-        let harness: String
-        let session: OpaqueString
-    }
     private struct GroupKey: Hashable { let hub: String; let device: DeviceID }
     private struct RenameContext {
         let row: FleetEntry
@@ -68,7 +64,6 @@ final class MenuStore: ObservableObject {
     @Published private(set) var harnesses: [HarnessMeta] = []
     @Published private(set) var discovery: [DiscoveryState] = []
     @Published private(set) var registeredGlobalShortcut: GlobalHotKey.Binding?
-    private var listeningSessionCount = 0
     private var networkOnlineCount = 0
     private var expandedOverrides: [GroupKey: Bool] = [:]
     private var availabilityOverrides: [String: Bool] = [:]
@@ -122,11 +117,18 @@ final class MenuStore: ObservableObject {
     func statusItemPresentation(unreadCount: Int) -> StatusItemPresentation {
         let hubs = app?.hubs.filter(\.enabled) ?? []
         let connected = hubs.filter { $0.readiness == .connected }
+        // The daemon counts active agent fleet entries, local and remote, before
+        // any device or selected-Hub filtering in the popover.
+        let listeningAgentCount = hubs.reduce(0) { count, hub in
+            count + (hub.fleet_active_count ?? fleet.lazy.filter {
+                $0.hub == hub.name && $0.is_self_principal && $0.harness != "human" && $0.availability == "ACTIVE"
+            }.count)
+        }
         return .init(needsAttention: hubs.contains { hub in
             (hub.readiness != .connected && hub.readiness != .connecting) || hub.diagnostic != nil
         }, connectedHubCount: connected.count, connecting: hubs.contains { $0.readiness == .connecting },
-        listening: connected.contains { $0.human_paused != true && $0.human_availability == "ACTIVE" },
-        paused: hubs.contains { $0.human_paused == true }, sessionCount: listeningSessionCount,
+        personalInboxActive: connected.contains { $0.human_paused != true && $0.human_availability == "ACTIVE" },
+        paused: hubs.contains { $0.human_paused == true }, listeningAgentCount: listeningAgentCount,
         onlineCount: networkOnlineCount, unreadCount: unreadCount,
         pendingApprovals: app?.approvalAttentionCount ?? 0,
         detachedHubs: hubs.filter { $0.this_mac_human?.state == .detached }.map(\.name))
@@ -140,9 +142,6 @@ final class MenuStore: ObservableObject {
     func refreshAvailable() { app?.emit(.init(.refreshAvailable, fields: currentHub.map { ["hub": $0.name] } ?? [:])) }
 
     func apply(_ snapshot: StateFrame.Snapshot) {
-        listeningSessionCount = Set(snapshot.listeners.lazy.filter { $0.harness != "human" }.map {
-            ListeningSession(harness: $0.harness, session: .init(wrappedValue: $0.session_id))
-        }).count
         if let count = snapshot.directory_online_count { networkOnlineCount = count }
         if let rows = snapshot.fleet { fleet = rows }
         if let rows = snapshot.available { discovered = rows }

@@ -6,12 +6,12 @@ import SwiftUI
 private final class StoreFixture {
     var now = Date(timeIntervalSince1970: 10_000)
     var written: [OutboundRequest.Prepared] = []
+    private lazy var pipe = Pipe()
+    private lazy var transport = Transport(output: pipe.fileHandleForWriting)
     lazy var app = AppStore(now: { [unowned self] in now }, writer: { [weak self] request, _, _ in self?.written.append(request) })
 
     func action(_ op: OutboundOp) throws -> [String: Any] {
         guard !written.isEmpty else { throw TestFailure(description: "No outbound \(op.rawValue)") }
-        let pipe = Pipe()
-        let transport = Transport(output: pipe.fileHandleForWriting)
         transport.write(written.removeFirst())
         let data = pipe.fileHandleForReading.availableData
         let fields = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
@@ -340,32 +340,59 @@ private func menuPresentation() throws {
     menu.setRegisteredGlobalShortcut(nil)
     try expect(menu.globalShortcutDisplay == "Off")
 
-    let listener: [String: Any] = ["hub": "work", "listener_id": "session", "scoped_id": "work:session", "harness": "agent",
-                                   "title": "Review", "cwd": "/workspace/project", "scope": "private", "session_id": "s0",
-                                   "display_address": "@alice/review"]
     var candidates: [[String: Any]] = (0..<12).map { i in
         ["harness": i == 11 ? "editor" : "agent", "title": "Session \(i)", "cwd": "/workspace/project", "session_id": "s\(i)",
          "listening_hubs": i == 10 ? ["work"] : []]
     }
     candidates[9]["needs_reload"] = true
     candidates[9]["reload_command"] = "/reload"
-    let active = storeHub("work", ["human_availability": "ACTIVE", "needs_reload_count": 4])
+    let active = storeHub("work", ["human_availability": "ACTIVE", "needs_reload_count": 4, "fleet_active_count": 1])
     let broken = storeHub("personal", ["status": "offline", "error": "token=never-show-this"])
-    let duplicate = listener.merging(["hub": "personal", "scoped_id": "personal:session"]) { _, new in new }
-    try f.snapshot(hubs: [active, broken], fields: ["listeners": [listener, duplicate], "available": candidates,
-                                                  "directory_online_count": 12, "unread_count": 100])
+    try f.snapshot(hubs: [active, broken], fields: ["available": candidates, "directory_online_count": 12, "unread_count": 100])
     let warning = f.app.statusItemPresentation
     try expect(warning.visualState == .warning && warning.badgeText == "99+" && warning.dockBadgeLabel == "99+")
-    try expect(warning.tooltip.contains("1 session listening") && warning.tooltip.contains("12 online") && warning.tooltip.contains("100 unread"))
+    try expect(warning.tooltip.contains("1 agent listening") && warning.tooltip.contains("12 online") && warning.tooltip.contains("100 unread"))
     try expect(!warning.tooltip.contains("never-show-this") && !warning.accessibilityLabel.contains("never-show-this"))
     let groups = menu.localDiscoveryGroups
     try expect(groups.map(\.id) == ["agent", "editor"] && groups.map(\.total) == [10, 1] && groups.map { $0.preview.count } == [8, 1])
     try expect(groups.first?.preview.map(\.session_id) == (0..<8).map { "s\($0)" })
     try expect(menu.reloadCount == 4 && menu.reloadCommands == ["/reload"])
-    try f.snapshot(hubs: [active, broken.merging(["enabled": false]) { _, new in new }], fields: ["unread_count": 1])
+    try f.snapshot(hubs: [storeHub(), broken.merging(["enabled": false]) { _, new in new }], fields: ["unread_count": 1])
     try expect(f.app.statusItemPresentation.visualState == .active && f.app.statusItemPresentation.badgeText == "1")
     try f.snapshot(fields: ["unread_count": 0])
     try expect(f.app.statusItemPresentation.visualState == .idle && f.app.statusItemPresentation.dockBadgeLabel == nil)
+}
+
+@MainActor
+private func ambientStatusProjection() throws {
+    let f = StoreFixture(), app = f.app
+    let human: [String: Any] = ["hub": "work", "listener_id": "inbox", "scoped_id": "work:inbox", "harness": "human",
+                                "title": "Inbox", "cwd": "", "scope": "private", "session_id": "default", "display_address": "@alice"]
+    let humanOnly = storeHub("work", ["human_availability": "ACTIVE", "fleet_active_count": 0])
+    try f.snapshot(hubs: [humanOnly], fields: ["listeners": [human], "unread_count": 0, "directory_online_count": 1])
+    try expect(app.statusItemPresentation.visualState == .idle && app.statusItemPresentation.tooltip.contains("Personal inbox active"))
+
+    let remote = storeFleet(1, local: false, host: "cloud").merging(["hub": "personal"]) { _, new in new }
+    let personal = storeHub("personal", ["fleet_active_count": 1])
+    let disabled = storeHub("cloud", ["enabled": false, "fleet_active_count": 8])
+    try f.snapshot(hubs: [storeHub(), personal, disabled], fields: ["fleet": [remote], "unread_count": 0, "directory_online_count": 2])
+    try expect(app.menu.displayedActiveCount == 0 && app.statusItemPresentation.visualState == .active)
+    try expect(app.statusItemPresentation.tooltip.contains("1 agent listening") && !app.statusItemPresentation.tooltip.contains("Personal inbox active"))
+
+    try f.snapshot(hubs: [humanOnly, disabled], fields: ["fleet": [], "unread_count": 7])
+    try expect(app.statusItemPresentation.visualState == .active && app.statusItemPresentation.badgeText == "7")
+    try expect(!app.statusItemPresentation.tooltip.contains("agent listening"))
+
+    try f.snapshot(hubs: [humanOnly, personal], fields: ["fleet": [remote], "directory_online_count": 2, "unread_count": 100,
+        "pending_approvals": [storeApproval(f, id: "offer", hub: "work", expires: 1)]])
+    let warning = app.statusItemPresentation
+    try expect(warning.visualState == .warning && warning.badgeText == "99+" && warning.dockBadgeLabel == "99+")
+    let clauses = warning.tooltip.components(separatedBy: " · ")
+    try expect(["1 approval pending", "Personal inbox active", "1 agent listening", "2 online across Hubs", "100 unread"]
+        .allSatisfy(clauses.contains))
+    try expect(warning.accessibilityLabel.contains("100 unread"))
+    try f.snapshot(hubs: [storeHub("work", ["human_paused": true, "fleet_active_count": 0])], fields: ["fleet": [], "unread_count": 0])
+    try expect(app.statusItemPresentation.visualState == .warning && app.statusItemPresentation.tooltip.contains("Inbox paused"))
 }
 
 @MainActor
@@ -975,6 +1002,132 @@ private func activityStore() throws {
     try expect(workspace.unreadCount == 6 && workspace.scopedUnreadCount == 2)
     try f.receive(.state, ["unread_count": 5])
     try expect(workspace.unreadCount == 5 && workspace.scopedUnreadCount == 2)
+}
+
+@MainActor
+private func inboxUnreadSummary() throws {
+    let f = StoreFixture(), workspace = f.app.workspace
+    try f.snapshot(fields: ["unread_count": 7])
+    workspace.open(mode: .activity)
+    _ = try f.action(.openDirectory)
+    var query = workspace.query; query.hub = "work"
+    workspace.changeQuery(query)
+    try expect(workspace.unreadSummary == "7 unread")
+    try f.activity(f.action(.queryDirectory), rows: [storeRow(), storeRow(seq: 8)],
+                   fields: ["unread_count": 7, "activity_unread_count": 2])
+    try expect(workspace.unreadSummary == "7 unread · 2 in this view")
+    workspace.refresh()
+    try f.activity(f.action(.queryDirectory), rows: [], fields: ["unread_count": 7, "activity_unread_count": 0])
+    try expect(workspace.unreadSummary == "7 unread · 0 in this view")
+    workspace.refresh()
+    try f.activity(f.action(.queryDirectory), rows: [], fields: ["unread_count": 7, "activity_unread_count": NSNull()])
+    try expect(workspace.unreadSummary == "7 unread")
+}
+
+@MainActor
+private func inboxActivityMenu() throws {
+    let f = StoreFixture(), app = f.app, store = app.workspace
+    let rows = [storeRow("first"), storeRow("second", seq: 8)]
+    try f.snapshot()
+    store.open(mode: .activity)
+    try f.activity(f.action(.openDirectory), rows: rows)
+    let first = store.activityRows[0], second = store.activityRows[1]
+    store.selectActivity(.init(first))
+    let menu = try store.activityMenu(for: second).unwrap("Expected menu on the unselected row")
+    try expect(menu.commands.map(\.action) == [.markRead, .copy, .details, .remove] && menu.commands.allSatisfy(\.enabled))
+    var details: WorkspaceStore.ActivityRowID?
+    store.performActivityMenu(menu.target, action: .details) { details = $0 }
+    try expect(details == .init(second) && store.selectedActivity == details && f.written.isEmpty)
+    store.performActivityMenu(menu.target, action: .remove) { _ in }
+    let review = try app.confirmation.unwrap("Expected protected Remove review")
+    try expect(store.activityMenu(for: second) == nil && f.written.isEmpty)
+    app.resolveConfirmation(review.id, accepted: true)
+    _ = try f.action(.clearActivityHistory)
+    let pending = try store.activityMenu(for: second).unwrap("Pending Remove should not hide Copy or Details")
+    try expect(pending.commands.filter(\.enabled).map(\.action) == [.copy, .details])
+    store.performActivityMenu(menu.target, action: .markRead) { _ in }
+    store.performActivityMenu(menu.target, action: .remove) { _ in }
+    try expect(f.written.isEmpty && app.confirmation == nil)
+
+    let beforeRotation = try store.activityMenu(for: first).unwrap("Expected new row menu")
+    var replacement = storeAuthority(); replacement["instance"] = "new-slot"
+    try f.snapshot(hubs: [storeHub("work", ["action_authority": replacement])])
+    try expect(!store.queryPending, "Slot rotation alone should not clear the page")
+    store.performActivityMenu(beforeRotation.target, action: .markRead) { _ in }
+    try expect(store.selectedActivity == .init(second) && f.written.isEmpty)
+    let live = try store.activityMenu(for: first).unwrap("Expected fresh menu for replacement authority")
+    store.performActivityMenu(live.target, action: .markRead) { _ in }
+    let ack = try f.action(.ackSignals)
+    try expect(ack["signal_id"] as? String == "first" && store.selectedActivity == .init(first))
+}
+
+private struct InboxOpenButtonStyle: PrimitiveButtonStyle {
+    let mounted: (@escaping () -> Void) -> Void
+
+    func makeBody(configuration: Configuration) -> some View {
+        DefaultButtonStyle().makeBody(configuration: configuration)
+            .onAppear { mounted { configuration.trigger() } }
+    }
+}
+
+@MainActor
+private func inboxEagerBody() throws {
+    let f = StoreFixture(), app = f.app, store = app.workspace
+    try f.snapshot()
+    store.open(mode: .activity)
+    let raw = storeRow().merging(["message_truncated": true]) { _, new in new }
+    let second = storeRow("second", seq: 8).merging(["message_truncated": true]) { _, new in new }
+    try f.activity(f.action(.openDirectory), rows: [raw, second])
+    let row = store.activityRows[0]
+    store.selectActivity(.init(row))
+    var clipboard = "Unrelated clipboard text"
+    store.copyText = { clipboard = $0; return true }
+    var actions: [() -> Void] = []
+    let host = NSHostingController(rootView: InboxView(store: store, app: app)
+        .buttonStyle(InboxOpenButtonStyle { actions.append($0) }))
+    host.sizingOptions = []
+    let window = NSWindow(contentViewController: host)
+    defer { window.orderOut(nil); window.contentViewController = nil }
+    window.setContentSize(.init(width: 320, height: 590))
+    func layoutReader() {
+        // Drain the queued SwiftUI/AppKit updates without waiting out a fixed delay.
+        for _ in 0..<3 {
+            host.view.layoutSubtreeIfNeeded()
+            CATransaction.flush()
+            _ = RunLoop.main.run(mode: .default, before: Date())
+        }
+    }
+    layoutReader()
+    try expect(f.written.isEmpty && !store.loadingOriginal, "Compact browsing must not fetch the selected preview")
+    try expect(actions.count == 1, "Compact list should show Open Message (got \(actions.count) default actions)")
+    actions.removeFirst()()
+    layoutReader()
+    let initial = try f.action(.readActivityMessage)
+    try expect(initial["signal_id"] as? String == row.signal_id && store.loadingOriginal && f.written.isEmpty)
+    layoutReader()
+    try expect(f.written.isEmpty, "Reader relayout duplicated an in-flight read")
+    try f.receive(.error, ["request_id": initial["request_id"]!, "source_op": "read_activity_message", "hub": "work", "ok": false,
+                           "error": "Original unavailable."])
+    layoutReader()
+    try expect(!store.loadingOriginal && store.readerFailure?.action == .loadOriginal && f.written.isEmpty)
+    store.loadMessageBody(row)
+    let retry = try f.action(.readActivityMessage)
+    try f.receive(.activityMessageBody, ["request_id": retry["request_id"]!, "hub": "work", "signal_id": row.signal_id,
+                                         "seq": row.seq!, "message": "Expanded body"])
+    layoutReader()
+    try expect(store.selectedMessageBody == "Expanded body" && store.readerFailure == nil && f.written.isEmpty)
+
+    window.setContentSize(.init(width: 790, height: 590))
+    store.selectActivity(.init(store.activityRows[1]))
+    layoutReader()
+    let split = try f.action(.readActivityMessage)
+    try expect(split["signal_id"] as? String == "second" && store.loadingOriginal && f.written.isEmpty)
+    try f.receive(.activityMessageBody, ["request_id": split["request_id"]!, "hub": "work", "signal_id": "second",
+                                         "seq": 8, "message": "Split body"])
+    layoutReader()
+    try expect(store.selectedMessageBody == "Split body" && !store.loadingOriginal)
+    try expect(f.written.isEmpty && clipboard == "Unrelated clipboard text" && store.activityRows.allSatisfy(\.unread),
+               "Visibility and manual body retry must not ACK or copy")
 }
 
 @MainActor
@@ -2596,6 +2749,7 @@ func storeTests() -> [(String, @MainActor () throws -> Void)] {
      ("Store Fleet device expansion and discovery defaults", menuFleet),
      ("Native popover caps the fleet and leaves chrome outside the scroll viewport", menuViewport),
      ("Store ambient status, registered shortcut, and discovery preview", menuPresentation),
+     ("Ambient status separates Human inbox, remote fleet, unread and approval attention", ambientStatusProjection),
      ("Store Device Stop stale revalidation and remote CAS", deviceStopStore),
      ("Store Directory visit, revision, query bytes, and clipboard", directoryStore),
      ("Store Directory revisions follow effective scope through failures", effectiveDirectoryRevision),
@@ -2618,6 +2772,9 @@ func storeTests() -> [(String, @MainActor () throws -> Void)] {
      ("Store exact Remove fences, cancellation, and sibling preservation", removeActivityMessage),
      ("Store sharing Access and Prompt Guard preserve a pending port", sharingChoices),
      ("Store Activity identity, explicit read, bulk proof, and paging", activityStore),
+     ("Inbox unread summary shows global and scoped counts without inventing zero", inboxUnreadSummary),
+     ("Activity row menu revalidates its clicked row, authority and pending Remove", inboxActivityMenu),
+     ("Inbox eagerly reads once in split and compact readers, not while browsing, and allows retry", inboxEagerBody),
      ("Store Clear History hides and acknowledges the reviewed counts", clearHistoryDisclosure),
      ("Store Activity settlement in its originating scope", { try activitySettlement(in: .origin) }),
      ("Store Activity settlement after navigating to Personal Directory", { try activitySettlement(in: .personalDirectory) }),

@@ -211,7 +211,7 @@ def directory(request, *, include_history=False, retained_ids=()):
                 and query.strip().casefold() in row["message"].casefold()]
         unread = sum(row["unread"] for row in rows)
         page = dict(activity=rows, activity_total=len(rows), activity_has_any=bool(scoped),
-                    unread_count=sum(row["unread"] for row in scoped),
+                    unread_count=sum(row["unread"] for row in messages),
                     activity_unread_count=unread, activity_hub=hub,
                     activity_filter=filter_name, activity_query=query, activity_snapshot="gallery-page",
                     activity_offset=request.get("activity_offset", 0), activity_next_offset=None)
