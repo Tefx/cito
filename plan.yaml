@@ -101710,7 +101710,7 @@ phases:
   - id: v124.gate
     name: Independent cumulative MILESTONE_GATE / DELTA (gate.report.v2) sign-off
       gate
-    status: claimed
+    status: pending
     description: 'step_type: gate
 
       repo_change_policy: no_repo_change
@@ -101814,8 +101814,6 @@ phases:
     - v124.fix-d12-global-hub-set
     - v124.fix-f01-f02
     agent: gate-reviewer
-    claimed_by: gate-reviewer
-    claimed_at: '2026-12-25T05:53:29.346721Z'
   - id: v124.fix-f01-f02
     name: Close V124-F01 effective-scope directory_revision & V124-F02 profileGeneration
       draft-authority isolation, add regressions & rebuild signed candidate .app/.dmg
