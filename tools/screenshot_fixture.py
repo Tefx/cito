@@ -99,6 +99,8 @@ def hubs_for(shot):
         return [dict(HUBS[0], human_paused=True, human_control_revision=3), *hubs_for("d02")[1:]]
     if shot == "d15":
         return [dict(HUBS[0], can_manage_trust=False, active_grant_count=0)]
+    if shot == "d16":
+        return HUBS[:1]
     if shot not in {"d02", "d06", "d07"}:
         return HUBS
     authority = dict(AUTHORITY, hub="work", endpoint="https://work.example.com", auth_mode="oidc")
@@ -144,6 +146,12 @@ def settings(hub, shot):
         channels.append(dict(reusable, id="alerts", display_name="Alerts Relay", hub_ready=True,
                              inbound_mode="outbound_only", can_pair=False, can_edit_personal=False,
                              pairing_supported=False, fields=[], reusable_binding=None))
+    elif shot == "d16":
+        reusable.update(hub_ready=False)
+        destination.update(can_test=False, service_change_label="Replace Credentials", inbound_mode="primary",
+                           inbound_mode_env="outbound_only", fields=[*destination["fields"],
+                               dict(key="bot_token", scope="hub", type="secret", label="Bot Token", placeholder="Bot Token",
+                                    configured=True, required=True)])
     return dict(
         apps=[dict(id="pi", display_name="Pi", tier="stable", configured=True, status="ready", detail="Connected", paths=[]),
               dict(id="codex", display_name="Codex", tier="stable", configured=True,
@@ -366,5 +374,10 @@ def validate():
                 "Missing correlated update failure")
     read_only = settings("personal", "d15")
     require(read_only["host_name"]["environment"] and not read_only["hubs"][0]["can_manage_trust"], "Missing locked Settings facts")
+    service = settings("personal", "d16")["channels"][0]
+    require(service["hub_ready"] and service["can_configure_hub"] and service["supports_outbound_only"] and
+            service["inbound_mode_env"] == "outbound_only" and service["inbound_mode"] == "primary" and
+            any(field["scope"] == "hub" and field["type"] == "secret" and field["configured"] and "value" not in field
+                for field in service["fields"]), "Missing ready credentials editor with environment-managed Delivery Mode")
     require(frames[6]["ok"] is False and frames[-1]["ok"] is False, "Gallery must not execute mutations")
     return len(frames)

@@ -257,6 +257,9 @@ SHOTS = (
     Shot("d15", "N13: Locked host name and Agent Management", "Settings", "Light",
          "Open Hubs and expand Agent Management. Verify the Host Name and Policy are plain read-only facts.",
          "Environment override text", "Agent Management chevron"),
+    Shot("d16", "N13: Environment-managed Delivery Mode in credentials editor", "Settings", "Light",
+         "Open Human Channels and click Replace Credentials on the ready service. Verify Delivery Mode is read-only; do not save.",
+         "Environment-managed Delivery Mode", "Cancel label", size=(680, 680), control_kind="normal_text"),
 )
 
 
@@ -460,14 +463,21 @@ def audit_controls(directory):
     audit(directory, CONTROLS, annotations)
 
 
-def capture_offscreen(output):
+def capture_offscreen(output, single_shot=None):
     if sys.platform != "darwin":
         raise ValueError("Offscreen capture requires macOS AppKit and SwiftUI")
-    prepare_output(output)
+    shots = (single_shot,) if single_shot else SHOTS
+    if single_shot:
+        output.mkdir(parents=True, exist_ok=True)
+        path = output / f"{single_shot.key}.png"
+        if path.exists() or path.is_symlink():
+            raise ValueError(f"Refusing to overwrite {path}")
+    else:
+        prepare_output(output)
     dimensions = {"Popover": (360, 0), "Directory": (700, 510), "Inbox": (790, 590), "Settings": (680, 560)}
     shot_input = []
     from screenshot_fixture import FIXED_TIME_MS
-    for shot in SHOTS:
+    for shot in shots:
         key = shot.key
         w, h = shot.size or dimensions[shot.surface]
         if key in {"d03", "d08", "d09", "d11"}:
@@ -502,7 +512,8 @@ def capture_offscreen(output):
         sources = sorted(p for p in (ROOT / "src/macos").glob("*.swift") if p.name != "main.swift")
         subprocess.run(["/usr/bin/swiftc", "-O", "-warnings-as-errors", "-target", "arm64-apple-macos13.0", *sources,
                         ROOT / "tools/offscreen_gallery.swift", "-o", binary], check=True, timeout=180)
-        subprocess.run([binary, output], input=json.dumps(shot_input), text=True, cwd=scratch,
+        subprocess.run([binary, output, *(["--single-shot"] if single_shot else [])],
+                       input=json.dumps(shot_input), text=True, cwd=scratch,
                        env={"HOME": tmp, "CITO_STATE_DIR": str(scratch / "state")}, check=True, timeout=30)
     exceptions = {"a01": "Flat white surround; desktop compositing unproven.",
                   "a02": "Flat black surround; desktop compositing unproven.",
@@ -520,10 +531,11 @@ def capture_offscreen(output):
                   "d12": "Passive failure; native sheet attachment unproven.",
                   "d13": "Matched check refusal; native sheet attachment unproven.",
                   "d14": "Matched install refusal; native sheet attachment unproven.",
-                  "d15": "Disclosed read-only policy and environment-locked Host Name; native input unproven."}
+                  "d15": "Disclosed read-only policy and environment-locked Host Name; native input unproven.",
+                  "d16": "Opened the production credentials editor in-process; Save and live environment configuration not exercised."}
     evidence = {}
     from PIL import Image
-    for shot in SHOTS:
+    for shot in shots:
         path = output / f"{shot.key}.png"
         image = png_srgb(path)
         if shot.backdrop is not None or shot.key == "c04":
@@ -540,6 +552,9 @@ def capture_offscreen(output):
             raise ValueError(f"Invalid 2x bitmap dimensions for {shot.key}")
         evidence[shot.key] = dict(label=shot.label, appearance=shot.appearance, source="AppKit backing store (not live capture)",
                                   notes=exceptions.get(shot.key), size_points=[w // 2, h // 2], size_pixels=[w, h], sha256=digest(path))
+    if single_shot:
+        print(f"Rendered {output / (single_shot.key + '.png')} ({w}×{h}); no gallery reports changed.")
+        return
     write_reports(output, evidence, offscreen=True)
     audit_controls(output / "controls")
     print(f"Rendered {len(SHOTS)} 2x backing-store images in {output}. See the manifest for live-only gaps.")
@@ -597,9 +612,13 @@ def main():
     modes.add_argument("--audit-only", action="store_true", help="read existing PNGs and run contrast measurements")
     parser.add_argument("--ui-binary", type=Path, help="path to the compiled cito-ui (required for live capture)")
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument("--shot", choices=[shot.key for shot in SHOTS],
+                        help="with --offscreen, add only this PNG without changing gallery reports")
     parser.add_argument("--contrast-samples", type=Path, help="reviewed pixel-pair annotations for --audit-only")
     parser.add_argument("--delay", type=float, default=8, help="seconds to prepare after triggering a capture (1–30)")
     args = parser.parse_args()
+    if args.shot and not args.offscreen:
+        parser.error("--shot requires --offscreen")
     if args.dry_run or args.validate_fixture:
         frame_count = validate()
         if len({shot.key for shot in SHOTS}) != len(SHOTS) or ratio((0, 0, 0), (255, 255, 255)) != 21:
@@ -624,7 +643,7 @@ def main():
         print(f"Contrast {'passed' if passed else 'failed or not sampled'}: {output / 'contrast-report.json'}")
         return 0 if passed else 1
     if args.offscreen:
-        capture_offscreen(output)
+        capture_offscreen(output, next((shot for shot in SHOTS if shot.key == args.shot), None))
         return 0
     if not args.ui_binary:
         parser.error("live capture requires --ui-binary")

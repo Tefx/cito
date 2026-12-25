@@ -1,6 +1,6 @@
 // Purpose: render production SwiftUI/AppKit content when the desktop is locked.
 // Usage: capture_screenshots.py --offscreen; never linked into the companion.
-// Effects: reads a fixture on stdin and writes only its named PNGs. No input events or network.
+// Effects: reads a fixture on stdin and writes its PNGs. No system input events or network.
 // Requires: macOS 13+, AppKit/SwiftUI, and the in-repo production source files.
 import AppKit
 import SwiftUI
@@ -11,6 +11,17 @@ struct OffscreenGallery {
     private typealias JSON = [String: Any]
     private enum RenderError: Error { case fixture(String), bitmap(String) }
 
+    // The d16 fixture has one default-style button before editing (Replace Credentials)
+    // and one after (Cancel). Preserve SwiftUI's default rendering and collect its real action.
+    private struct CredentialsButtonStyle: PrimitiveButtonStyle {
+        let mounted: (@escaping () -> Void) -> Void
+
+        func makeBody(configuration: Configuration) -> some View {
+            DefaultButtonStyle().makeBody(configuration: configuration)
+                .onAppear { mounted { configuration.trigger() } }
+        }
+    }
+
     static func main() throws {
         let output = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
         guard let shots = try JSONSerialization.jsonObject(with: FileHandle.standardInput.readDataToEndOfFile()) as? [JSON] else {
@@ -20,7 +31,8 @@ struct OffscreenGallery {
         for shot in shots {
             try render(shot, into: output)
             // Exercise transient and scrolled-out controls without replacing any gallery scenario.
-            guard let key = shot["key"] as? String, ["b03", "c02", "d03"].contains(key) else { continue }
+            guard !CommandLine.arguments.contains("--single-shot"),
+                  let key = shot["key"] as? String, ["b03", "c02", "d03"].contains(key) else { continue }
             for dark in [false, true] {
                 let directory = output.appendingPathComponent(dark ? "controls/dark" : "controls/light")
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -52,6 +64,7 @@ struct OffscreenGallery {
         }
         try receive(state)
         let content: AnyView
+        var credentialsActions: [() -> Void] = []
         switch key.first {
         case "a":
             if key == "a04" || key == "a06" {
@@ -136,7 +149,7 @@ struct OffscreenGallery {
             } else { content = AnyView(InboxView(store: workspace, app: app)) }
         default:
             let tab: SettingsStore.Tab = switch key {
-            case "d02", "d10": .channels
+            case "d02", "d10", "d16": .channels
             case "d03", "d06", "d07", "d08", "d09", "d11", "d15", "sharing": .hubs
             default: .apps
             }
@@ -178,7 +191,18 @@ struct OffscreenGallery {
                 guard app.settings.hostName?.env_override == true, let hub = app.hub("personal"),
                       hub.can_manage_trust == false, hub.management_policy != nil else { throw RenderError.fixture(key) }
             }
+            if key == "d16" {
+                let services = app.settings.channels(.service)
+                guard services.count == 1, let service = services.first,
+                      app.settings.hubServicePresentationState(service) == .summary(changeTitle: "Replace Credentials"),
+                      service.can_configure_hub == true, service.supports_outbound_only == true,
+                      service.inbound_mode_env == "outbound_only" else {
+                    throw RenderError.fixture("Expected one ready Hub Service with environment-managed Delivery Mode")
+                }
+            }
             content = switch key {
+            case "d16": AnyView(SettingsChannelsView(store: app.settings, app: app, openHubSettings: { _, _ in })
+                .buttonStyle(CredentialsButtonStyle { credentialsActions.append($0) }))
             case "sharing": AnyView(SettingsHubsView(store: app.settings, app: app))
             case "d15": AnyView(SettingsHubsView(store: app.settings, app: app, managementExpanded: true))
             case "d03": AnyView(SettingsHubEditor(store: app.settings, app: app, original: nil))
@@ -218,6 +242,19 @@ struct OffscreenGallery {
             let y = document.isFlipped ? document.frame.maxY - clip.bounds.height : document.frame.minY
             clip.scroll(to: NSPoint(x: clip.bounds.minX, y: y))
             scroll.reflectScrolledClipView(clip)
+        }
+        if key == "d16" {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.06))
+            guard credentialsActions.count == 1, let open = credentialsActions.popLast() else {
+                throw RenderError.fixture("Expected one Replace Credentials action, got \(credentialsActions.count)")
+            }
+            let requestCount = writes.count
+            open()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.06))
+            guard credentialsActions.count == 1, writes.count == requestCount else {
+                throw RenderError.fixture("Expected the editor's Cancel action without a request")
+            }
+            credentialsActions.removeAll()
         }
         try snapshot(window.contentView!, key: key, output: output, appearance: appearance)
         window.orderOut(nil)

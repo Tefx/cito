@@ -10,7 +10,7 @@ python3 tools/capture_screenshots.py --validate-fixture
 python3 tools/capture_screenshots.py --dry-run
 ```
 
-## Capture 35 scenarios
+## Capture 36 scenarios
 
 Use a disposable macOS desktop account, a 2× Retina display, a build containing the complete native surfaces, Python 3.9+, Pillow 10.1+ and the Swift compiler. Authorize Screen Recording for the invoking terminal beforehand. Do not use the installed application, a desktop containing private material, or one with another app already using Cito's shortcut. The script does not grant permissions or change global settings.
 
@@ -29,6 +29,14 @@ Compare a04 and a06 at the same popover width: only the fleet changes between th
 ```sh
 python3 tools/capture_screenshots.py --offscreen --output-dir /path/to/clean/output
 ```
+
+To add only the N13 editor PNG to an existing sign-off directory without changing earlier images, the contact sheet, or reports:
+
+```sh
+python3 tools/capture_screenshots.py --offscreen --shot d16 --output-dir /path/to/existing/output
+```
+
+D16 opens the production credentials editor on a ready Hub Service by triggering the real SwiftUI button action in-process. Check that the Bot Token field has no exposed value, that `Delivery Mode` shows `Alerts Only (Shared Bot) (environment)` as text without a picker, and that Cancel and Save Service are visible. The fixture supplies the environment override; it does not read or change the real environment or submit credentials.
 
 The fallback compiles the production view and store sources into a separate gallery executable. It renders the same fixtures using AppKit view backing stores at two pixels per point, with the native effect view available in the host. It does not read desktop pixels, inject input, or launch the installed companion. A06 moves the actual fleet clip view to the bottom without synthesizing a wheel event. The manifest records live-only gaps such as desktop vibrancy, a tracking menu, sheet attachment, or system accessibility settings. Do not use those images to certify window focus, the first keystroke, marked-text IME handling, shortcut delivery, caller restoration, or display/Space placement. A tracking menu's item text has no backing-store sample; leave that check unsampled rather than substituting unrelated text. On an unlocked test desktop, use the compiled companion to check those paths in that order, including `⌘2` from Settings and a copy from a different frontmost application.
 
