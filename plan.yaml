@@ -105370,6 +105370,7 @@ phases:
     - packaging/release.py
     depends_on:
     - v126.consolidate
+    - v126.fix-menu-approval-headline
     agent: integration-verifier
   - id: v126.audit-uiux
     name: 'Wave 4 (Peer): Blind Multimodal Option C UI/UX & Baseline Comparison Audit
@@ -105419,6 +105420,7 @@ phases:
     - tools/README.md
     depends_on:
     - v126.consolidate
+    - v126.fix-menu-approval-headline
     agent: uiux-auditor
   - id: v126.gate
     name: 'Wave 4 (Peer): Independent FULL Phase Acceptance Gate (af3e9006..HEAD,
@@ -105473,4 +105475,104 @@ phases:
     - tools/README.md
     depends_on:
     - v126.consolidate
+    - v126.fix-menu-approval-headline
     agent: gate-reviewer
+  - id: v126.fix-menu-approval-headline
+    name: 'Wave 4 Repair: Shared Consequence-First Menu Approval Headline (R2-F01),
+      Form Keyline & Experimental Row Polish'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      [REQUIRES_SKILL: ui-craft]
+
+
+      Deliver:
+
+      - [R2-F01] src/macos/MenuPopoverView.swift:needsYou, src/macos/ApprovalsView.swift:approvalHeadline,
+      src/macos/NativeHelpers.swift, src/macos/MenuStore.swift — Stop printing raw
+      Hub-derived consequence lines containing 36-char device UUIDs verbatim in Menu
+      `Needs You` (`MenuPopoverView.swift:175-215`). Consolidate one shared consequence-headline
+      helper (shared with `ApprovalsView.swift:85-145`; zero duplicate helpers) that
+      resolves known device UUIDs to recognizable display labels, never displays raw
+      36-char UUIDs in the default Menu or Inbox decision headline, and when the target
+      cannot be safely identified directs the user to `Review` rather than guessing
+      a name or enabling blind `Approve Once` on an opaque ID, while preserving the
+      exact frozen consequence and raw target ID inside `Review` / `Technical Details`.
+
+      - [R2-F01-TEST] tests/macos/StoreTests.swift — Add regression tests covering
+      both mapped 2-device approvals (displaying the matching visible device label
+      without raw UUIDs) and unmapped-UUID device approvals (hiding raw UUIDs and
+      routing to `Review` without blind approval).
+
+      - [R2-POLISH-1] src/macos/SettingsHubSheets.swift:59-99 — Align editable form
+      label/value leading edges cleanly on a shared keyline in `Manage Hub` (`D20`
+      remote and built-in variants).
+
+      - [R2-POLISH-2] src/macos/SettingsAppsView.swift:81-114 — Give the wrapped `Set
+      Up` action row on experimental apps clean bottom breathing room above the divider
+      while preserving reflow.
+
+      - [R2-BUILD] Rebuild and stage the stripped strict ad-hoc-signed `0.34.1` candidate
+      directly into `/Users/tefx/Projects/cito/target/route-b-signoff/candidate/{Cito.app,Cito-macos-arm64.dmg}`.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Source pointers: `src/macos/MenuPopoverView.swift:175-215`, `src/macos/NativeHelpers.swift:232-235`
+      (`describeConsequence`), `src/macos/MenuStore.swift:278-288`, `src/macos/ApprovalsView.swift:85-145`
+      & `184-211`, `src/macos/SettingsHubSheets.swift:59-99`, `src/macos/SettingsAppsView.swift:81-114`.
+
+      - Keep candidate artifacts untracked under `/Users/tefx/Projects/cito/target/route-b-signoff/candidate/`
+      and verify `git status --porcelain` is clean before commit.
+
+
+      Boundary:
+
+      - Owner: `frontend-engineer`.
+
+      - `scope.allowed_paths`: `["src/macos/MenuPopoverView.swift", "src/macos/ApprovalsView.swift",
+      "src/macos/MenuStore.swift", "src/macos/NativeHelpers.swift", "src/macos/SettingsHubSheets.swift",
+      "src/macos/SettingsAppsView.swift", "tests/macos/StoreTests.swift"]`
+
+      - `scope.blocked_paths`: `["plan.yaml", "crates/**", "Cargo.toml", "Cargo.lock",
+      "packaging/**", ".github/**", "plugins/**", "bin/**", "docs/**"]`
+
+      - Protected state: NEVER touch `~/.cito/`, live daemon PID `49718`, `~/Applications/Cito.app`,
+      or `/Applications/Cito.app`; version remains `0.34.1` with no git tag. Rollback:
+      `git revert`.
+
+
+      Admit:
+
+      - `swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 -typecheck src/macos/*.swift`
+      (0 warnings), solo `bash tests/macos/run_swift_tests.sh` (`< 2.000s` gate, exit
+      `0`), `cargo fmt --all -- --check`, `git diff --check`, and stripped strict
+      ad-hoc-signed `0.34.1` candidate staged at `/Users/tefx/Projects/cito/target/route-b-signoff/candidate/{Cito.app,Cito-macos-arm64.dmg}`
+      with `codesign --verify --deep --strict`, `lipo -archs`, `cito --version`, byte
+      size, and SHA-256 receipt.
+
+
+      Recovery:
+
+      - Repair any typecheck, Swift test, or candidate packaging failure in-place
+      within `allowed_paths`, re-run checks, and restage the candidate DMG before
+      completing.'
+    verification: swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 -typecheck
+      src/macos/*.swift && bash tests/macos/run_swift_tests.sh && cargo fmt --all
+      -- --check && git diff --check
+    refs:
+    - src/macos/MenuPopoverView.swift
+    - src/macos/ApprovalsView.swift
+    - src/macos/MenuStore.swift
+    - src/macos/NativeHelpers.swift
+    - src/macos/SettingsHubSheets.swift
+    - src/macos/SettingsAppsView.swift
+    - tests/macos/StoreTests.swift
+    - tests/macos/run_swift_tests.sh
+    - docs/UI_CONTRACT.md
+    depends_on:
+    - v126.consolidate
+    agent: frontend-engineer
