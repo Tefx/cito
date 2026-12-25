@@ -101438,7 +101438,7 @@ phases:
   - id: v123.fix-d11-added-hub
     name: 'Wave 4R12: V123-D11-F01 Symmetric Newly-Added Enabled Hub Invalidation
       + Signed Candidate Rebuild'
-    status: claimed
+    status: done
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - src/macos/**\n    - tests/macos/**\n  blocked_paths:\n\
       \    - crates/cito-native/**\n    - tools/**\n    - plan.yaml\n    - bin/**\n\
@@ -101506,3 +101506,21 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-25T00:59:31.002751Z'
+    done_at: '2026-12-25T01:06:29.251939+00:00'
+    evidence: 'Integrated commit 45b83a80340e075bb3513ab2b63108ed0622ed02 on main
+      (2 files +47/-6; worktree/branch removed; CodeGraph synced 2 files / 245 nodes).
+      Protected paths (crates/cito-native/src/, bin/, plugins/, packaging/, .github/,
+      Cargo.toml, Cargo.lock) remain 100% empty vs a9e00617.
+
+      Closed V123-D11-F01: Adding, disabling, removing, or replacing an in-scope Hub
+      invalidates Last Sent scope proof in Directory and Inbox so a failed refresh
+      cannot expose stale Local advisory or Copy Reference; row-only updates still
+      preserve both when enabled Hubs and authorities are unchanged.
+
+      Owner verification: Swift 379/379 (1.599s exec, 2.25s binary wall), macOS 13
+      arm64 -O -warnings-as-errors typecheck, cargo fmt, git diff --check, 25/25 gallery
+      PNGs byte-identical. Stripped & signed candidate DMG: 9,812,116 bytes (9.36
+      MiB), SHA-256 d0618374777e318e12fe4318a88a7d7eb5c89240664927f4e4341aa1e2b91ecd
+      (all 8 Mach-O stripped, both .app and .dmg pass strict ad-hoc signature verification,
+      hdiutil verify valid, all 60 mounted entries match, 0 forbidden strings, CLI
+      cito v0.34.1).'
