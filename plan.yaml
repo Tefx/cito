@@ -105325,7 +105325,7 @@ phases:
   - id: v126.verify-runtime
     name: 'Wave 4 (Peer): Isolated Live WindowServer Companion, Runtime & Candidate
       DMG Verification (v126)'
-    status: pending
+    status: claimed
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Independent runtime, isolated live WindowServer companion, and candidate\
       \ DMG verification for `v126` Option C on `af3e90067f52ad40e4488c02f350c6cf4f1d1bbc..HEAD`,\
@@ -105371,10 +105371,12 @@ phases:
     depends_on:
     - v126.consolidate
     agent: integration-verifier
+    claimed_by: integration-verifier
+    claimed_at: '2026-12-25T21:47:22.335770Z'
   - id: v126.audit-uiux
     name: 'Wave 4 (Peer): Blind Multimodal Option C UI/UX & Baseline Comparison Audit
       (v126)'
-    status: pending
+    status: claimed
     description: "step_type: review\nrepo_change_policy: no_repo_change\n\n[REQUIRES_SKILL:\
       \ ui-craft] [REQUIRES_SKILL: system-rewrite]\n\nDeliver:\n- Independent blind\
       \ screenshot-first multimodal UI/UX critique of `v126` Option C (`Calm Editorial\
@@ -105420,10 +105422,12 @@ phases:
     depends_on:
     - v126.consolidate
     agent: uiux-auditor
+    claimed_by: uiux-auditor
+    claimed_at: '2026-12-25T21:47:22.336306Z'
   - id: v126.gate
     name: 'Wave 4 (Peer): Independent FULL Phase Acceptance Gate (af3e9006..HEAD,
       v126)'
-    status: pending
+    status: claimed
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\n[REQUIRES_SKILL:\
       \ system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- Independent\
       \ `FULL` phase acceptance gate over `af3e90067f52ad40e4488c02f350c6cf4f1d1bbc..HEAD`\
@@ -105474,3 +105478,5 @@ phases:
     depends_on:
     - v126.consolidate
     agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-25T21:47:22.336765Z'
