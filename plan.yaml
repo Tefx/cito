@@ -102354,6 +102354,13 @@ phases:
     live captures audited, stripped ad-hoc-signed Cito-macos-arm64.dmg candidate verified,
     and v125.verify-runtime + v125.audit-uiux + v125.gate all passing on the same
     HEAD with zero edits to ~/.cito/, PID 49718, or /Applications/Cito.app.
+  context: Superseded at terminal barrier by user-approved Option C redesign phase
+    v126 (Personal:sig_a170090f75d84cde91218ed0926230d4). All 19 completed v125 steps
+    (including ActivityValidity, SelectableAttributedText canCopyRaw Copy Selection
+    gate, disabled-Hub fixes, LIVE-1..3, and 434/434 Swift tests) are preserved immutably;
+    the 3 deferred pre-Option-C terminal steps (v125.verify-runtime, v125.audit-uiux,
+    v125.gate) are superseded by v126's unified terminal verification, multimodal
+    UI/UX audit, and FULL phase acceptance gate over af3e90067f52ad40e4488c02f350c6cf4f1d1bbc..HEAD.
   depends_on:
   - v124
   steps:
@@ -104602,3 +104609,742 @@ phases:
       hdiutil verify passed, strict ad-hoc codesign app & DMG passed, 60/60 mounted
       entries matched, 8/8 arm64 strip -x passed, 0 forbidden markers, CLI cito v0.34.1,
       stdio reopen_ack + EOF exit 0 without quit.'
+- id: v126
+  name: 'V126 Option C: Calm Editorial Control Room — 100% Feature-Complete macOS
+    UI/UX Redesign [REQUIRES_SKILL: ui-craft] [REQUIRES_SKILL: system-rewrite]'
+  status: locked
+  gate: Pinned base main @ af3e90067f52ad40e4488c02f350c6cf4f1d1bbc (preserving all
+    19 completed v125 steps); docs/UI_CONTRACT.md committed verbatim and cross-linked
+    from docs/EXPERIENCE.md, docs/DESIGN.md, and docs/MACOS_DESIGN_SYSTEM.md with
+    zero contradictory authority; Option C ("Calm Editorial Control Room · 100% Feature-Complete")
+    closed across DOCS-01, SM-01..SM-03, SURF-1..SURF-4, and VER-01..VER-03; zero
+    Rust/wire changes (crates/cito-native/** untouched), version 0.34.1 preserved
+    (Cargo.toml, Cargo.lock, packaging/**, .github/**, plugins/**, bin/** untouched;
+    no version bump, no git tag, no formal release); zero resurrection of manual .frame
+    / MenuControl / HeadlessOracle or integration-specific Swift branches; stock native
+    NSMenu preserved with honest M9 contrast telemetry; macOS 13-27 flat src/macos/
+    compatibility (ObservableObject/@Published, swiftc -O -warnings-as-errors -target
+    arm64-apple-macos13.0); cargo clippy --workspace --all-targets -- -D warnings,
+    full tests/macos/run_swift_tests.sh (434+ preserved + Option C negative assertions),
+    and cargo nextest run --locked --test native passing; Dark + Light steady-state
+    offscreen & live captures audited side-by-side against af3e9006 baseline; stripped
+    strict ad-hoc-signed Cito-macos-arm64.dmg candidate (v0.34.1) verified; v126.verify-runtime
+    + v126.audit-uiux + v126.gate passing on the same HEAD with zero edits to ~/.cito/,
+    PID 49718, ~/Applications/Cito.app, or /Applications/Cito.app.
+  context: "User approval: Personal:sig_a170090f75d84cde91218ed0926230d4 (\"就按现在这个方案更新调整plan并实施和测试吧\"\
+    ).\nBaseline ref: main @ af3e90067f52ad40e4488c02f350c6cf4f1d1bbc (historical\
+    \ reference: v0.34.1 @ a9e00617).\nPre-v126 HEAD: 1728e86c24b103457fa81e41896747a4a7aefb3e\
+    \ (product commit 0d9d1f00f5d7520d45cded7c535d911629c19348; all 19 completed v125\
+    \ steps are preserved immutably).\nPagination note: docs/UI_CONTRACT.md lists\
+    \ \"1–50 of N · First · Next\" as an illustrative display example, whereas the\
+    \ Rust daemon paginates at 80 rows per page (docs/EXPERIENCE.md E2E-08) and Rust/wire\
+    \ must NOT change. Inbox pagination MUST format actual daemon page bounds (\"\
+    start–end of N · First · Next\") dynamically rather than hardcoding 50.\n\n===\
+    \ VERBATIM docs/UI_CONTRACT.md (commit byte-for-byte in v126.shared-foundation)\
+    \ ===\n# Cito macOS UI Contract (`Option C: Calm Editorial Control Room · 100%\
+    \ Feature-Complete`)\n\n- **Mode**: `redesign` (`baseline_ref`: `main @ af3e9006`,\
+    \ historical reference: `v0.34.1 @ a9e00617`)\n- **Platform**: macOS 13–27 native\
+    \ SwiftUI views + thin AppKit shell (`src/macos/`). Zero Rust/wire protocol changes;\
+    \ zero integration-specific Swift branches; zero resurrection of legacy manual\
+    \ `.frame` / `MenuControl` / `HeadlessOracle` engines.\n- **Token Authority**:\
+    \ Native Swift code (`src/macos/CitoStatusIcon.swift` + `src/macos/CitoDesignSystem.swift`)\
+    \ is the single source of truth.\n\n## 1. Visual Direction & Style Overrides\n\
+    - **Aesthetic Universe — Calm Editorial Control Room (`Option C`)**: Warm architectural\
+    \ clarity centered on **ambient calm vs. salient human decisions**. Healthy agents\
+    \ recede into quiet typography; unread human messages, approvals, and Markdown\
+    \ responses command calm editorial space.\n- **Palette & Materiality (Dark + Light,\
+    \ WCAG AA `>= 4.5:1`)**:\n  - Surfaces: Warm Charcoal-Espresso Dark (`#171615`\
+    \ canvas, `#201F1D` elevated cards, `#292724` hover/inset) and Warm Paper Light\
+    \ (`#FAF9F6` canvas, `#FFFFFF` crisp cards, `#F2EFEA` subtle recess). Soft `10–12pt`\
+    \ card radii with whisper hairlines (`rgba(255,255,255,0.08)` / `rgba(0,0,0,0.08)`),\
+    \ zero nested card cages.\n  - Semantic Tones (dual-cue with glyph/dot/text, never\
+    \ color alone): Cobalt Primary CTA (`#2563EB` / `#3B82F6`), Sage-Emerald Connected/Auto\
+    \ (`#16A34A` / `#22C55E`), Warm Amber Attention/Approval/Reload (`#D97706` / `#F59E0B`),\
+    \ Crimson Destructive (`#DC2626` / `#EF4444`), Muted Neutral secondary metadata.\n\
+    - **Typography & Rhythm**: Native SF Pro + SF Mono (opaque copyable addresses/commands\
+    \ only), `tabular-nums` on all counts/timers/shortcuts. 4 steps: `18–20pt` editorial\
+    \ headlines/questions, `15–16pt` Markdown reading copy (`64ch` max measure, `1.55`\
+    \ line height), `13pt` UI rows/labels, `11–12pt` muted metadata. Rhythm: `4 /\
+    \ 8 / 12 / 16–20pt`.\n- **User-Locked Override — Rationally Compact & Collapsible\
+    \ Menu Fleet (`360pt` width)**:\n  - **Air between groups, efficiency inside groups**:\
+    \ `10pt` breathing space between rounded device cards; every device card header\
+    \ (`32pt`) integrates **`[▾/▸ Device · N]`** (clickable fold/unfold + `Option-Click`\
+    \ collapse/expand all) on the left and live **`[Auto ◉]`** pill switch + device\
+    \ **`[⋯]`** (`Filter in Quick Search…`, `Stop All…`) on the right (all remain\
+    \ usable even while folded!).\n  - Inside expanded device cards: **`38pt` inset-hairline\
+    \ rows** (zero per-row nested boxes), inline micro-badges ONLY when exceptional\
+    \ (`\U0001F4CC` pinned when Auto is on, `⏸` paused/offline), right-aligned quiet\
+    \ ghost `Copy` + `⋯` (`Message…`, inline `Rename…`, `Pin/Unpin`, `Visibility`,\
+    \ `Stop`).\n- **Action & Trust Hierarchy**: `<= 1` `.borderedProminent` Primary\
+    \ CTA per decision region (healthy resting rows need `0`). On Approvals, single-use\
+    \ **`Approve Once`** is the sole primary CTA; persistent **`Approve & Trust`**\
+    \ is explicitly secondary; **`Deny`** sits left-separated with destructive styling.\
+    \ Zero `.searchFieldOutline()` on `Picker` or destructive buttons. Zero vertical\
+    \ button stacks.\n\n## 2. Surface × State Projection Table (100% Feature Parity\
+    \ with `src/macos/*.swift`)\n- **Menu Bar Icon**: Bespoke `20×20pt` template C-relay\
+    \ icon (`.warning > .active > .idle`, `.destinationOut` badge cutout), `12pt Semibold\
+    \ tabular-nums` unread count (`1..99+`), synced Dock badge, composite tooltip.\
+    \ FORBIDDEN: `bubble.left.and.bubble.right`, static icon, mixing approval counts\
+    \ into unread.\n- **Menu Popover (`360pt`)**:\n  - Top header: `● Cito` + Hub\
+    \ picker + Hub `⋯` (`This Mac Inbox: Attached ✓`, `Pause/Resume Inbox`, `Detach\
+    \ This Mac…`, Auth, `Channels…`, `Hub Settings…`) + `Search` + `Settings`.\n \
+    \ - Collapsible warm-amber **`Needs You`** card (`0pt` height when calm; consequence\
+    \ + `Deny` / `Review` / primary `Approve Once`).\n  - Collapsible device cards\
+    \ (`10pt` air between cards) with `[▾/▸ Device · N]  [Auto ◉] [⋯]` header (`32pt`,\
+    \ usable even when folded; `Option-Click` collapses/expands all) and `38pt` inset-hairline\
+    \ rows (quiet ghost `Copy` + `⋯` w/ inline Rename, `\U0001F4CC`/`⏸` micro-badges\
+    \ only when exceptional).\n  - Collapsible `Available on This Mac` (`<= 8` preview,\
+    \ `/reload` amber copy pill, `+ Listen`, empty `Refresh` / `Agent Apps…`).\n \
+    \ - Quiet footer: `Inbox · N unread`, optional `Update vX.Y.Z ↑`, isolated `Quit`.\n\
+    \  - FORBIDDEN: per-row boxed cards, heavy `[Copy]` capsule walls, `Message` next\
+    \ to `Copy`, repeating device host inside its own group, permanent `Needs You`\
+    \ when calm, static non-interactive Auto badge, missing machine folding.\n- **Quick\
+    \ Search / Directory (`760pt` 52/48 Dual-Pane)**:\n  - Unified search (`⌘K`) +\
+    \ filter row (`All | Mine` segmented + `All Types ▾` + `All Devices ▾` + `All\
+    \ Hubs ▾` + `N online · M local`, plus `Directory coverage` disclosure when partial).\n\
+    \  - Left 52%: `CitoEntityIcon`, 1-line title + 1 discriminating `·` line, quiet\
+    \ `Copy`, `Available on This Mac` (`/reload`, `Listen and Compose`), actionable\
+    \ empty states (`Set Up Agent Apps` / `Reset Filters`).\n  - Right 48%: Warm card\
+    \ Inspector (NOT bloated `Form(.grouped)`!): `CitoEntityIcon`, pencil `Rename`\
+    \ + stray-draft guard, mono selectable address + primary `Copy Address`, `Visibility`\
+    \ segmented (or read-only fact when ineligible), `Listen Mode` + `Pin/Unpin`,\
+    \ expandable `▸ Management` policy/grants, crimson `Stop Session…` + right-docked\
+    \ Pinned Composer (`13pt` editor, `\U0001F4CC Pinned` badge ONLY when browsing\
+    \ away, `Cancel` + `Send ⌘↵`).\n  - FORBIDDEN: 56% empty `Form(.grouped)` void,\
+    \ dropping any of the 4 filters, disabled `Message…` when `!canMessage`, disabled\
+    \ segmented editors for read-only facts, duplicate `To:` + `Pinned to:`, `17pt`\
+    \ composer font.\n- **Inbox, Urgent Approvals & `64ch` Editorial Reader (`840pt`)**:\n\
+    \  - Single toolbar: `For Me | Unread | All Activity` segmented, `All Hubs ▾`,\
+    \ `Search Activity…`, single `N unread` pill, bulk `⋯` (`Mark All Read…`, `Clear\
+    \ History…`).\n  - Left 35%: unread cobalt dot, sender `CitoEntityIcon`, `Held`\
+    \ pill, 2-line excerpt, `1–50 of N · First · Next` pagination.\n  - Right 65%:\
+    \ content-fitted collapsible warm-amber **Consequence-First Approval Card** (headline\
+    \ first, `▸ Technical Details` UUID disclosure, bordered `Untrusted note`, left-separated\
+    \ `Deny` / secondary `Approve & Trust` / **sole primary `Approve Once`**, `Awaiting\
+    \ confirmation` receipt state); `64ch` Markdown Reader (`Sender → Dest · Hub ·\
+    \ Device · Time`, `↩ In reply to`, visible `Held` reason, **sole primary `Reply`**\
+    \ + secondary `Mark Read` + `⋯` [`Copy Raw`, `Details…`, `Load Original`, destructive\
+    \ `Remove…`]); docked inline Reply composer (`Cancel Reply` + `Send ⌘↵`).\n  -\
+    \ FORBIDDEN: raw 36-char UUIDs above consequence, 5-button toolbar wall above\
+    \ Markdown, `.searchFieldOutline()` on `Remove…`, `Approve & Trust` styled as\
+    \ primary over `Approve Once`, duplicate `Details` target ID rows, vacant void\
+    \ under 1 approval, stacked dual unread lines.\n- **Settings — 2-Column Sidebar\
+    \ Preferences (`Agent Apps` / `Human Channels` / `Hubs & Network`) + Content-Fitted\
+    \ Sheets**:\n  - Left `184pt` source-list sidebar with live green/amber health\
+    \ dots + bottom `[✓] Start at Login`, version, `Updates…`.\n  - **Apps**: 1-row\
+    \ `Quick Search Shortcut` (`Record…` / `Turn Off`, hide disabled `Restore Default`);\
+    \ `50–52pt` serene rows (`CitoEntityIcon`, optional `Experimental`, single green\
+    \ `Connected` pill, `⋯` [`Check & Repair`, `First Signal Guide…`, `Disconnect…`];\
+    \ **`S3 repair_needed`** primary `Repair` + accessible `Disconnect…`; `S0` `Set\
+    \ Up`); `Remote MCP` card (`Hub ▾`, mono URL, `Copy URL`, `▸ Setup instructions`);\
+    \ separated `Disconnect All Apps…`; dismissible cold-start `First Signal Guide`\
+    \ (`dismissFirstSignalGuide()`).\n  - **Channels**: Multi-Hub pill (hidden if\
+    \ 1 Hub); consolidated `Inbox & This Mac` 2-row card (`Shared Inbox` status/`Visibility`/`Pause`,\
+    \ `Auto-mark read on external delivery` switch, `This Mac` Attached/`Detach…`);\
+    \ **`S2` `Telegram · Personal`** = 1 row (`@alice · Replies active`, `Connected`,\
+    \ `Send Test`, `⋯` [`Edit…` inline drawer, `Pause`, `Re-pair…`, `Setup Guide`,\
+    \ `Unpair…`]); **`S0 reusable`** = primary `Link @alice`; **`S1` pairing** = live\
+    \ countdown + `Cancel Pairing`; separate **`Hub Services`** card (`Primary mode\
+    \ · @cito_bot`, `Manage Service…`, `⋯` `Clear Service…`).\n  - **Hubs & Network**:\
+    \ `Connected Hubs` (`Join Hub…`, `+ Add Hub…`; `This Mac` / remote rows w/ readiness,\
+    \ eligible `Copy MCP URL`, `Manage…`, `⋯` [Enable/Default/Move/Remove]); 1-line\
+    \ `This Mac Host Name`; 1-line stopped `Share This Mac` (`Switch` + collapsed\
+    \ `▸ Sharing Options`).\n  - **Content-Fitted Sheets**: **`Manage Hub`** (`Prompt\
+    \ Guard`, independent **`Agent Management`** + `Revoke All…`, collapsed `▸ Manual\
+    \ OIDC Override`) & **`Check for Updates`** (`Later` / primary `Install & Relaunch`).\n\
+    \  - FORBIDDEN: duplicated `\"Connected\"` or `@handle`, permanent `First Signal\
+    \ Guide` on healthy apps, 3-button walls, `Connect` on `repair_needed`, manual\
+    \ `Chat ID`/`Save Destination`/10-min pairing text/sibling `Open Setup Guide`\
+    \ on connected Channel (`S2`), inline `Management Policy` / `Active Trusted Managers:\
+    \ 0` on every Hub row, exposed `Port`/`Prompt Guard` when Sharing is stopped,\
+    \ fixed `480×410`/`460×370` empty voids, parent+sheet duplicate errors.\n=== END\
+    \ VERBATIM docs/UI_CONTRACT.md ==="
+  depends_on:
+  - v125
+  steps:
+  - id: v126.shared-foundation
+    name: 'Wave 1: Verbatim UI Contract, Option C Design System Tokens, Shared Shell
+      & Core Store Foundation (DOCS-01, SM-01..SM-03)'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      [REQUIRES_SKILL: ui-craft] [REQUIRES_SKILL: system-rewrite]
+
+
+      Deliver:
+
+      - [DOCS-01] Commit `docs/UI_CONTRACT.md` byte-for-byte from `v126` phase context;
+      cross-link from `docs/EXPERIENCE.md`, `docs/DESIGN.md`, and `docs/MACOS_DESIGN_SYSTEM.md`
+      so `docs/UI_CONTRACT.md` (Option C) is the unambiguous visual/surface authority
+      with zero contradictory palette or layout specs.
+
+      - [SM-01] Verify/refine `src/macos/CitoStatusIcon.swift` + `AppShell.swift`
+      + `AppStore.swift`: bespoke `20x20pt` template C-relay icon (`.warning > .active
+      > .idle`, `.destinationOut`), `12pt Semibold tabular-nums` unread count (`1..99+`),
+      synced Dock badge, single `StatusItemPresentation` & composite tooltip; zero
+      `bubble.left.and.bubble.right`.
+
+      - [SM-02] Upgrade `src/macos/CitoDesignSystem.swift` + `NativeHelpers.swift`
+      + `NativeBridges.swift` to Option C tokens: Warm Charcoal-Espresso Dark (`#171615`
+      canvas, `#201F1D` card, `#292724` hover/inset) & Warm Paper Light (`#FAF9F6`
+      canvas, `#FFFFFF` card, `#F2EFEA` recess), `10–12pt` card radii, whisper hairlines
+      (`rgba(255,255,255,0.08)`/`rgba(0,0,0,0.08)`), WCAG-AA (`>= 4.5:1`) Cobalt/Sage-Emerald/Warm-Amber/Crimson/Muted
+      tones + `badgeFill`, 4-step editorial typography (`18–20pt`, `15–16pt` `64ch`
+      `1.55` line height, `13pt`, `11–12pt`, `tabular-nums`), cached `CitoEntityIcon`,
+      `CitoStatusPill`, `CitoCard`, `CitoInlineRow`, `CitoOverflowMenu`, `CitoCopyableValue`,
+      `CitoBanner`, `CitoEmptyState`, and reusable `184pt` Sidebar Preferences primitives.
+      Keep `SelectableAttributedText` `canCopyRaw` Copy Selection gate intact; eliminate
+      any `.searchFieldOutline()` misuse on non-search controls or duplicate local
+      copy/error helpers.
+
+      - [SM-03 shared] Update `src/macos/AppShell.swift` window defaults to Option
+      C proportions (`760pt` Directory, `840pt` Inbox, Sidebar Settings window width
+      accommodating `184pt` sidebar + content, `360pt` Popover) and verify `AppStore.swift`
+      + `WorkspaceStore.swift` shared state invariants (preserving `ActivityValidity`
+      M1-M7, disabled-Hub protections, and target-specific copy feedback).
+
+      - Update affected foundation/window tests in `tests/macos/CoreFoundationTests.swift`
+      and `tests/macos/AppShellWindowTests.swift` so Wave 1 compiles cleanly and passes
+      `tests/macos/run_swift_tests.sh`.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Ensure Option C ink/surface pairs in `CitoTokens` satisfy WCAG AA (`>= 4.5:1`
+      text, `>= 3:1` UI borders) across both Dark (`#171615`/`#201F1D`) and Light
+      (`#FAF9F6`/`#FFFFFF`) surfaces; adjust ink lightness rather than sacrificing
+      contrast.
+
+      - Keep `src/macos/` flat and macOS 13–27 compatible (`ObservableObject`/`@Published`,
+      no macOS 14+ `@Observable`).
+
+      - Read `docs/EXPERIENCE.md` & `docs/DESIGN.md` only around existing `MACOS_DESIGN_SYSTEM.md`
+      cross-references so edits stay surgical and conflict-free.
+
+
+      Boundary:
+
+      - Owner: `frontend-engineer`.
+
+      - `scope.allowed_paths`: `["docs/UI_CONTRACT.md", "docs/EXPERIENCE.md", "docs/DESIGN.md",
+      "docs/MACOS_DESIGN_SYSTEM.md", "src/macos/CitoStatusIcon.swift", "src/macos/CitoDesignSystem.swift",
+      "src/macos/NativeHelpers.swift", "src/macos/NativeBridges.swift", "src/macos/AppShell.swift",
+      "src/macos/AppStore.swift", "src/macos/WorkspaceStore.swift", "tests/macos/CoreFoundationTests.swift",
+      "tests/macos/AppShellWindowTests.swift"]`
+
+      - `scope.blocked_paths`: `["plan.yaml", "crates/**", "Cargo.toml", "Cargo.lock",
+      "packaging/**", ".github/**", "plugins/**", "bin/**"]`
+
+      - Protected state: NEVER touch `~/.cito/`, PID `49718`, `~/Applications/Cito.app`,
+      or `/Applications/Cito.app`. Rollback: `git revert`.
+
+
+      Admit:
+
+      - `docs/UI_CONTRACT.md` matches verbatim contract; `tests/macos/run_swift_tests.sh`
+      (`swiftc -O -warnings-as-errors -target arm64-apple-macos13.0`) passes with
+      0 warnings and all `434+` Swift tests green.
+
+
+      Recovery:
+
+      - If an Option C color token fails WCAG AA contrast on Dark or Light surfaces,
+      calibrate ink/surface tone values inside `CitoDesignSystem.swift` while preserving
+      Warm Charcoal / Warm Paper / Cobalt / Sage / Amber / Crimson hue identity.'
+    verification: tests/macos/run_swift_tests.sh
+    refs:
+    - docs/EXPERIENCE.md
+    - docs/DESIGN.md
+    - docs/MACOS_DESIGN_SYSTEM.md
+    - src/macos/CitoStatusIcon.swift
+    - src/macos/CitoDesignSystem.swift
+    - src/macos/NativeHelpers.swift
+    - src/macos/NativeBridges.swift
+    - src/macos/AppShell.swift
+    - src/macos/AppStore.swift
+    - src/macos/WorkspaceStore.swift
+    - tests/macos/CoreFoundationTests.swift
+    - tests/macos/AppShellWindowTests.swift
+    agent: frontend-engineer
+  - id: v126.surface-menu
+    name: 'Wave 2A: Surface 1 — Option C 360pt Collapsible Menu Fleet & MenuStore
+      Folding (SURF-1)'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      [REQUIRES_SKILL: ui-craft] [REQUIRES_SKILL: system-rewrite]\n\nDeliver:\n- [SURF-1]\
+      \ Upgrade `src/macos/MenuStore.swift` and `src/macos/MenuPopoverView.swift`\
+      \ to Option C `360pt` Rationally Compact & Collapsible Menu Fleet:\n  - Top\
+      \ header: `● Cito` + Hub picker + Hub `⋯` (`This Mac Inbox: Attached ✓`, `Pause/Resume\
+      \ Inbox`, `Detach This Mac…`, Auth, `Channels…`, `Hub Settings…`) + `Search`\
+      \ + `Settings`.\n  - Collapsible warm-amber `Needs You` card (`0pt` height when\
+      \ calm; consequence first + `Deny` / `Review` / sole primary `Approve Once`).\n\
+      \  - Collapsible rounded device cards with `10pt` air between cards: `32pt`\
+      \ header integrating `[▾/▸ Device · N]` clickable fold/unfold (plus `Option-Click`\
+      \ collapse/expand all devices in `MenuStore`) on the left, and live interactive\
+      \ `[Auto ◉]` pill switch + device `[⋯]` (`Filter in Quick Search…`, `Stop All…`)\
+      \ on the right — ALL header controls remain usable even when folded.\n  - Expanded\
+      \ device cards render `38pt` inset-hairline rows (zero per-row nested boxes),\
+      \ inline micro-badges ONLY when exceptional (`\U0001F4CC` pinned when Auto is\
+      \ on, `⏸` paused/offline), right-aligned quiet ghost `Copy` + `⋯` (`Message…`,\
+      \ inline `Rename…`, `Pin/Unpin`, `Visibility`, `Stop`), never repeating the\
+      \ device hostname inside its own group.\n  - Collapsible `Available on This\
+      \ Mac` (`<= 8` preview, `/reload` amber copy pill, `+ Listen`, empty `Refresh`\
+      \ / `Agent Apps…`).\n  - Quiet footer: `Inbox · N unread`, optional `Update\
+      \ vX.Y.Z ↑`, isolated `Quit`.\n  - Preserve stock native `NSMenu` (do NOT replace\
+      \ with fake custom menus).\n\nImplementation Notes (Non-Binding):\n- Keep `MenuStore.DirectoryDevice`\
+      \ and existing public `MenuStore` APIs backward-compatible with `WorkspaceStore`\
+      \ and `tools/offscreen_gallery.swift`.\n- Add `setAllDevicesExpanded(_:)` or\
+      \ `toggleDevice(_:all:)` in `MenuStore` so `Option-Click` on any device header\
+      \ cleanly collapses/expands all device cards in one state transition.\n- Mark\
+      \ new MenuStore folding unit tests `[DEFER_TO_CONSOLIDATE]` (implemented in\
+      \ `v126.consolidate` to keep Wave 2 strictly file-disjoint on `tests/macos/StoreTests.swift`).\n\
+      \nBoundary:\n- Owner: `frontend-engineer`.\n- `scope.allowed_paths`: `[\"src/macos/MenuPopoverView.swift\"\
+      , \"src/macos/MenuStore.swift\"]`\n- `scope.blocked_paths`: `[\"plan.yaml\"\
+      , \"crates/**\", \"Cargo.toml\", \"Cargo.lock\", \"packaging/**\", \".github/**\"\
+      , \"plugins/**\", \"bin/**\"]`\n- Protected state: NEVER touch `~/.cito/`, PID\
+      \ `49718`, `~/Applications/Cito.app`, or `/Applications/Cito.app`. Rollback:\
+      \ `git revert`.\n\nAdmit:\n- `tests/macos/run_swift_tests.sh` passes with 0\
+      \ warnings (`-warnings-as-errors`) and zero regressions across all existing\
+      \ Menu/AppShell/Store tests.\n\nRecovery:\n- If an existing test in `tests/macos/StoreTests.swift`\
+      \ asserts a pre-Option-C MenuStore presentation detail, preserve compatibility\
+      \ or document the exact test expectation for `v126.consolidate`."
+    verification: tests/macos/run_swift_tests.sh
+    refs:
+    - src/macos/MenuPopoverView.swift
+    - src/macos/MenuStore.swift
+    - src/macos/CitoDesignSystem.swift
+    - docs/EXPERIENCE.md
+    depends_on:
+    - v126.shared-foundation
+    agent: frontend-engineer
+  - id: v126.surface-directory
+    name: 'Wave 2B: Surface 2 — Option C 760pt 52/48 Dual-Pane Directory, Warm Inspector
+      & 13pt Composer (SURF-2)'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      [REQUIRES_SKILL: ui-craft] [REQUIRES_SKILL: system-rewrite]\n\nDeliver:\n- [SURF-2]\
+      \ Upgrade `src/macos/QuickSearchView.swift`, `src/macos/QuickSearchInspector.swift`,\
+      \ and `src/macos/QuickSearchComposer.swift` to Option C `760pt` 52/48 Dual-Pane\
+      \ Directory:\n  - Unified search (`⌘K`) + filter row preserving all 4 filters\
+      \ (`All | Mine` segmented + `All Types ▾` + `All Devices ▾` + `All Hubs ▾` +\
+      \ `N online · M local`, plus `Directory coverage` disclosure when partial) with\
+      \ zero `.searchFieldOutline()` on `Picker` controls.\n  - Left 52% pane: `CitoEntityIcon`,\
+      \ 1-line title + 1 discriminating `·` line, quiet `Copy`, `Available on This\
+      \ Mac` (`/reload` amber copy pill, `Listen and Compose`), actionable empty states\
+      \ (`Set Up Agent Apps` / `Reset Filters`).\n  - Right 48% pane: Warm `CitoCard`\
+      \ Inspector (ZERO `Form(.grouped)` vacant voids): `CitoEntityIcon`, pencil `Rename`\
+      \ + stray-draft guard, mono selectable address + primary `Copy Address`, `Visibility`\
+      \ segmented (or read-only fact when ineligible — never disabled segmented editors\
+      \ for read-only facts), `Listen Mode` + `Pin/Unpin`, expandable `▸ Management`\
+      \ policy/grants, crimson `Stop Session…` (never disabled `Message…` when `!canMessage`).\n\
+      \  - Right-docked Pinned Composer: `13pt` editor font (never `17pt`), `\U0001F4CC\
+      \ Pinned` badge ONLY when browsing away (no duplicate `To:` + `Pinned to:`),\
+      \ `Cancel` + prominent `Send ⌘↵`.\n\nImplementation Notes (Non-Binding):\n-\
+      \ Use Option C warm canvas/card tokens from `CitoDesignSystem.swift` so the\
+      \ 52/48 split has clear figure-ground separation in both Dark (`#171615`/`#201F1D`)\
+      \ and Light (`#FAF9F6`/`#FFFFFF`).\n- Keep `QuickSearchView` initializer signature\
+      \ compatible with `AppShell.swift` and `tools/offscreen_gallery.swift`.\n- Mark\
+      \ new Directory negative-presentation assertions `[DEFER_TO_CONSOLIDATE]` for\
+      \ `v126.consolidate`.\n\nBoundary:\n- Owner: `frontend-engineer`.\n- `scope.allowed_paths`:\
+      \ `[\"src/macos/QuickSearchView.swift\", \"src/macos/QuickSearchInspector.swift\"\
+      , \"src/macos/QuickSearchComposer.swift\"]`\n- `scope.blocked_paths`: `[\"plan.yaml\"\
+      , \"crates/**\", \"Cargo.toml\", \"Cargo.lock\", \"packaging/**\", \".github/**\"\
+      , \"plugins/**\", \"bin/**\"]`\n- Protected state: NEVER touch `~/.cito/`, PID\
+      \ `49718`, `~/Applications/Cito.app`, or `/Applications/Cito.app`. Rollback:\
+      \ `git revert`.\n\nAdmit:\n- `tests/macos/run_swift_tests.sh` passes with 0\
+      \ warnings (`-warnings-as-errors`) and zero regressions.\n\nRecovery:\n- Preserve\
+      \ all existing keyboard navigation, Escape dismissal, and draft-pinning authority\
+      \ invariants in `WorkspaceStore`."
+    verification: tests/macos/run_swift_tests.sh
+    refs:
+    - src/macos/QuickSearchView.swift
+    - src/macos/QuickSearchInspector.swift
+    - src/macos/QuickSearchComposer.swift
+    - src/macos/CitoDesignSystem.swift
+    - src/macos/WorkspaceStore.swift
+    depends_on:
+    - v126.shared-foundation
+    agent: frontend-engineer
+  - id: v126.surface-inbox
+    name: 'Wave 2C: Surface 3 — Option C 840pt Editorial Inbox, Consequence-First
+      Approvals & 64ch Reader (SURF-3)'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      [REQUIRES_SKILL: ui-craft] [REQUIRES_SKILL: system-rewrite]\n\nDeliver:\n- [SURF-3]\
+      \ Upgrade `src/macos/InboxView.swift`, `src/macos/ApprovalsView.swift`, and\
+      \ `src/macos/InboxReader.swift` to Option C `840pt` Editorial Desk:\n  - Single\
+      \ toolbar: `For Me | Unread | All Activity` segmented, `All Hubs ▾`, `Search\
+      \ Activity…`, single `N unread` pill (zero stacked dual unread lines), bulk\
+      \ `⋯` (`Mark All Read…`, `Clear History…`).\n  - Left 35% list: unread cobalt\
+      \ dot, sender `CitoEntityIcon`, `Held` pill, 2-line excerpt, dynamic `start–end\
+      \ of N · First · Next` pagination driven by actual daemon page size (do NOT\
+      \ hardcode `50` or alter Rust/wire `80`-row pagination).\n  - Right 65% column:\n\
+      \    - Content-fitted collapsible warm-amber **Consequence-First Approval Card**\
+      \ (consequence headline first, `▸ Technical Details` UUID disclosure so raw\
+      \ 36-char UUIDs never appear above consequence, bordered `Untrusted note`, left-separated\
+      \ destructive `Deny` / secondary `Approve & Trust` / **sole `.borderedProminent`\
+      \ primary `Approve Once`**, `Awaiting confirmation` receipt state, zero vacant\
+      \ void under 1 approval).\n    - **`64ch` Markdown Editorial Reader** (`15–16pt`,\
+      \ `1.55` line height): `Sender → Dest · Hub · Device · Time`, `↩ In reply to`,\
+      \ visible `Held` reason, **sole primary `Reply`** + secondary `Mark Read` +\
+      \ `⋯` (`Copy Raw`, `Details…` without duplicate target ID rows, `Load Original`,\
+      \ destructive `Remove…` with zero `.searchFieldOutline()`), zero 5-button toolbar\
+      \ walls above Markdown.\n    - Docked inline Reply composer (`Cancel Reply`\
+      \ + `Send ⌘↵`), preserving compact drill-in reply opening (`v125.fix-compact-reply`),\
+      \ `ActivityValidity` sum-type guards, `SelectableAttributedText` `canCopyRaw`\
+      \ Copy Selection gate, and disabled-Hub action restrictions.\n\nImplementation\
+      \ Notes (Non-Binding):\n- Preserve exact `InboxView` initializer signature for\
+      \ `AppShell.swift` and `tools/offscreen_gallery.swift`.\n- Mark new Inbox/Approval\
+      \ negative-presentation assertions (including `Approve Once` sole primary over\
+      \ `Approve & Trust`) `[DEFER_TO_CONSOLIDATE]` for `v126.consolidate`.\n\nBoundary:\n\
+      - Owner: `frontend-engineer`.\n- `scope.allowed_paths`: `[\"src/macos/InboxView.swift\"\
+      , \"src/macos/ApprovalsView.swift\", \"src/macos/InboxReader.swift\"]`\n- `scope.blocked_paths`:\
+      \ `[\"plan.yaml\", \"crates/**\", \"Cargo.toml\", \"Cargo.lock\", \"packaging/**\"\
+      , \".github/**\", \"plugins/**\", \"bin/**\"]`\n- Protected state: NEVER touch\
+      \ `~/.cito/`, PID `49718`, `~/Applications/Cito.app`, or `/Applications/Cito.app`.\
+      \ Rollback: `git revert`.\n\nAdmit:\n- `tests/macos/run_swift_tests.sh` passes\
+      \ with 0 warnings (`-warnings-as-errors`) and preserves all `ActivityValidity`\
+      \ M1–M7, `canCopyRaw`, and disabled-Hub regressions.\n\nRecovery:\n- If Approval\
+      \ card height or `64ch` reader measure clips on narrow compact widths, fall\
+      \ back cleanly to full available width (`maxWidth: min(64ch, available)`) while\
+      \ keeping the `64ch` editorial measure on `840pt` split layouts."
+    verification: tests/macos/run_swift_tests.sh
+    refs:
+    - src/macos/InboxView.swift
+    - src/macos/ApprovalsView.swift
+    - src/macos/InboxReader.swift
+    - src/macos/CitoDesignSystem.swift
+    - src/macos/WorkspaceStore.swift
+    depends_on:
+    - v126.shared-foundation
+    agent: frontend-engineer
+  - id: v126.surface-settings
+    name: 'Wave 2D: Surface 4 — Option C 184pt Sidebar Settings (Apps/Channels/Hubs)
+      & Content-Fitted Sheets (SURF-4)'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      [REQUIRES_SKILL: ui-craft] [REQUIRES_SKILL: system-rewrite]\n\nDeliver:\n- [SURF-4]\
+      \ + Settings `[SM-03]` Upgrade `SettingsStore.swift`, `SettingsAndUpdateView.swift`,\
+      \ `SettingsAppsView.swift`, `SettingsChannelsView.swift`, `SettingsHubsView.swift`,\
+      \ `SettingsHubSheets.swift`, and `UpdateSheetView.swift` to Option C 2-Column\
+      \ Sidebar Preferences + Content-Fitted Sheets:\n  - **2-Column `184pt` Source-List\
+      \ Sidebar (`SettingsAndUpdateView.swift` + `SettingsStore.swift`)**: `Agent\
+      \ Apps` (`⌘1`), `Human Channels` (`⌘2`), `Hubs & Network` (`⌘3`) with live green/amber\
+      \ health dots computed purely in `SettingsStore`, plus sidebar bottom `[✓] Start\
+      \ at Login`, version, `Updates…` (keep Settings tab selector inside window content—never\
+      \ add an `NSToolbar` duplicate).\n  - **Apps (`SettingsAppsView.swift`)**: 1-row\
+      \ `Quick Search Shortcut` (`Record…` / `Turn Off`, hide disabled `Restore Default`);\
+      \ `50–52pt` serene rows (`CitoEntityIcon`, optional `Experimental`, single green\
+      \ `Connected` pill, `⋯` [`Check & Repair`, `First Signal Guide…`, `Disconnect…`];\
+      \ **`S3 repair_needed`** primary `Repair` + accessible `Disconnect…`, NEVER\
+      \ `Connect`; `S0` `Set Up`); `Remote MCP` card (`Hub ▾`, mono URL, `Copy URL`,\
+      \ `▸ Setup instructions`); separated `Disconnect All Apps…`; dismissible cold-start\
+      \ `First Signal Guide` (`dismissFirstSignalGuide()`, never permanent on healthy\
+      \ apps).\n  - **Channels (`SettingsChannelsView.swift`)**: Multi-Hub pill (hidden\
+      \ if 1 Hub); consolidated `Inbox & This Mac` 2-row card (`Shared Inbox` status/`Visibility`/`Pause`,\
+      \ `Auto-mark read on external delivery` switch, `This Mac` Attached/`Detach…`);\
+      \ **`S2` `Telegram · Personal`** = 1 row (`@alice · Replies active`, `Connected`,\
+      \ `Send Test`, `⋯` [`Edit…` inline drawer, `Pause`, `Re-pair…`, `Setup Guide`,\
+      \ `Unpair…`] — ZERO manual `Chat ID`, `Save Destination`, 10-min pairing text,\
+      \ sibling `Open Setup Guide`, or duplicate `Connected`/`@handle`); **`S0 reusable`**\
+      \ = primary `Link @alice`; **`S1` pairing** = live countdown + `Cancel Pairing`;\
+      \ separate **`Hub Services`** card (`Primary mode · @cito_bot`, `Manage Service…`,\
+      \ `⋯` `Clear Service…`).\n  - **Hubs & Network (`SettingsHubsView.swift`)**:\
+      \ `Connected Hubs` (`Join Hub…`, `+ Add Hub…`; `This Mac` / remote rows w/ readiness,\
+      \ eligible `Copy MCP URL`, `Manage…`, `⋯` [Enable/Default/Move/Remove] — ZERO\
+      \ inline `Management Policy` / `Active Trusted Managers: 0` on every row); 1-line\
+      \ `This Mac Host Name`; 1-line stopped `Share This Mac` (`Switch` + collapsed\
+      \ `▸ Sharing Options`, backed by `SharingPresentationState` in `SettingsStore`,\
+      \ hiding `Port`/`Prompt Guard` when stopped).\n  - **Content-Fitted Sheets (`SettingsHubSheets.swift`,\
+      \ `UpdateSheetView.swift`)**: replace any `Form(.grouped)` vacant voids with\
+      \ crisp Option C cards (`Manage Hub`: `Prompt Guard`, independent `Agent Management`\
+      \ + `Revoke All…`, collapsed `▸ Manual OIDC Override`; `Check for Updates`:\
+      \ `Later` / sole primary `Install & Relaunch`; single-owner diagnostics with\
+      \ zero parent+sheet duplicate errors).\n\nImplementation Notes (Non-Binding):\n\
+      - Preserve all existing `SettingsStore` public APIs used by `tests/macos/StoreTests.swift`\
+      \ and `tools/offscreen_gallery.swift`, adding `SharingPresentationState` and\
+      \ pure sidebar health-dot projection helpers cleanly.\n- Mark new Settings store/negative-presentation\
+      \ tests `[DEFER_TO_CONSOLIDATE]` for `v126.consolidate`.\n\nBoundary:\n- Owner:\
+      \ `frontend-engineer`.\n- `scope.allowed_paths`: `[\"src/macos/SettingsStore.swift\"\
+      , \"src/macos/SettingsAndUpdateView.swift\", \"src/macos/SettingsAppsView.swift\"\
+      , \"src/macos/SettingsChannelsView.swift\", \"src/macos/SettingsHubsView.swift\"\
+      , \"src/macos/SettingsHubSheets.swift\", \"src/macos/UpdateSheetView.swift\"\
+      ]`\n- `scope.blocked_paths`: `[\"plan.yaml\", \"crates/**\", \"Cargo.toml\"\
+      , \"Cargo.lock\", \"packaging/**\", \".github/**\", \"plugins/**\", \"bin/**\"\
+      ]`\n- Protected state: NEVER touch `~/.cito/`, PID `49718`, `~/Applications/Cito.app`,\
+      \ or `/Applications/Cito.app`. Rollback: `git revert`.\n\nAdmit:\n- `tests/macos/run_swift_tests.sh`\
+      \ passes with 0 warnings (`-warnings-as-errors`) and zero regressions.\n\nRecovery:\n\
+      - Ensure `SettingsAndUpdateView` handles narrow window resizing gracefully without\
+      \ clipping the `184pt` sidebar or content pane."
+    verification: tests/macos/run_swift_tests.sh
+    refs:
+    - src/macos/SettingsStore.swift
+    - src/macos/SettingsAndUpdateView.swift
+    - src/macos/SettingsAppsView.swift
+    - src/macos/SettingsChannelsView.swift
+    - src/macos/SettingsHubsView.swift
+    - src/macos/SettingsHubSheets.swift
+    - src/macos/UpdateSheetView.swift
+    - src/macos/CitoDesignSystem.swift
+    depends_on:
+    - v126.shared-foundation
+    agent: frontend-engineer
+  - id: v126.consolidate
+    name: 'Wave 3: Negative Assertions, Option C Dark/Light Gallery, Self-Polish,
+      Full Test Suites & Candidate DMG (VER-01..VER-03)'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      [REQUIRES_SKILL: ui-craft] [REQUIRES_SKILL: system-rewrite]
+
+
+      Deliver:
+
+      - [VER-01] Consolidate all Wave 2 `[DEFER_TO_CONSOLIDATE]` tests into `tests/macos/StoreTests.swift`,
+      `tests/macos/CoreFoundationTests.swift`, and `tests/macos/AppShellWindowTests.swift`:
+      preserve all `434+` passing Swift tests (including `ActivityValidity` M1–M7
+      and `canCopyRaw` Copy Selection gate) AND add explicit negative presentation
+      assertions proving every Option C forbidden resting-surface element NEVER renders
+      in `S2 Healthy` (including `Approve Once` sole primary over `Approve & Trust`,
+      collapsible device-card folding + `Option-Click` collapse/expand all + live
+      `Auto` switch usable while folded, `First Signal Guide` dismissible, stopped
+      Sharing collapses port/guard via `SharingPresentationState`, Settings sidebar
+      green/amber health dots, zero duplicate `Connected`/`@handle`, zero manual `Chat
+      ID`/`Save Destination`/10-min pairing text on `S2`, zero `Connect` on `repair_needed`).
+
+      - [VER-02] Update `tools/offscreen_gallery.swift`, `tools/capture_screenshots.py`,
+      `tools/screenshot_fixture.py`, `tools/wcag_contrast.py`, and `tools/README.md`
+      for Option C Dark + Light configured steady-state scenarios (9-agent Menu w/
+      folded & expanded machines + live Auto switches + C-relay icon/unread, `760pt`
+      dual-pane Directory, `840pt` Inbox w/ Approval + `64ch` Markdown + Held, all
+      3 `184pt`-sidebar Settings tabs w/ configured Pi/Codex + paired Telegram + multi-Hub
+      + stopped Sharing, content-fitted Manage Hub & Update sheets). Render captures
+      into `target/route-b-signoff/screenshots-v126/`, run `wcag_contrast.py`, inspect
+      rendered Dark + Light PNGs via `read` for `<= 1` Layer-2 self-polish pass (fixing
+      any clipping/contrast/forbidden-element leaks across `src/macos/*.swift`), and
+      verify `af3e9006` baseline screenshots exist under `target/route-b-signoff/screenshots/`
+      (or render from a temporary detached worktree if missing, cleaning up the temp
+      worktree).
+
+      - [VER-03 prep] Run full `tests/macos/run_swift_tests.sh`, `cargo clippy --workspace
+      --all-targets -- -D warnings`, and `cargo nextest run --locked --test native`;
+      build stripped strict ad-hoc-signed `target/route-b-signoff/Cito-macos-arm64.dmg`
+      candidate (version `0.34.1`, NO git tag), verifying exact byte size, SHA-256,
+      `codesign --verify --deep --strict`, `lipo -archs` (`arm64`), and bundled `cito
+      --version` (`0.34.1`).
+
+
+      Implementation Notes (Non-Binding):
+
+      - Do NOT modify `crates/cito-native/**`, `Cargo.toml`, `Cargo.lock`, `packaging/**`,
+      `.github/**`, `plugins/**`, or `bin/**`.
+
+      - Keep candidate artifacts strictly under `target/route-b-signoff/` (untracked
+      by git) and ensure `git status --porcelain` is clean before commit.
+
+
+      Boundary:
+
+      - Owner: `frontend-engineer`.
+
+      - `scope.allowed_paths`: `["src/macos/**", "tests/macos/**", "tools/**", "docs/UI_CONTRACT.md",
+      "docs/EXPERIENCE.md", "docs/DESIGN.md", "docs/MACOS_DESIGN_SYSTEM.md"]`
+
+      - `scope.blocked_paths`: `["plan.yaml", "crates/**", "Cargo.toml", "Cargo.lock",
+      "packaging/**", ".github/**", "plugins/**", "bin/**"]`
+
+      - Protected state: NEVER touch `~/.cito/`, PID `49718`, `~/Applications/Cito.app`,
+      or `/Applications/Cito.app`. Rollback: `git revert`.
+
+
+      Admit:
+
+      - Zero warnings (`swiftc -O -warnings-as-errors -target arm64-apple-macos13.0`,
+      `cargo clippy --workspace --all-targets -- -D warnings`), full `tests/macos/run_swift_tests.sh`
+      (all preserved + Option C negative assertions), full `cargo nextest run --locked
+      --test native`, Option C Dark + Light gallery + WCAG contrast report generated,
+      and stripped strict ad-hoc-signed `Cito-macos-arm64.dmg` (v0.34.1) verified
+      with SHA-256 & codesign receipt.
+
+
+      Recovery:
+
+      - If Layer-2 self-polish reveals a contrast, clipping, or layout regression,
+      repair in-place in `src/macos/`, re-run gallery/tests, and rebuild the candidate
+      DMG before completing.'
+    verification: tests/macos/run_swift_tests.sh && cargo clippy --workspace --all-targets
+      -- -D warnings && cargo nextest run --locked --test native
+    refs:
+    - tests/macos/StoreTests.swift
+    - tests/macos/CoreFoundationTests.swift
+    - tests/macos/AppShellWindowTests.swift
+    - tests/macos/run_swift_tests.sh
+    - tools/offscreen_gallery.swift
+    - tools/capture_screenshots.py
+    - tools/screenshot_fixture.py
+    - tools/wcag_contrast.py
+    - tools/README.md
+    depends_on:
+    - v126.surface-menu
+    - v126.surface-directory
+    - v126.surface-inbox
+    - v126.surface-settings
+    agent: frontend-engineer
+  - id: v126.verify-runtime
+    name: 'Wave 4 (Peer): Isolated Live WindowServer Companion, Runtime & Candidate
+      DMG Verification (v126)'
+    status: pending
+    description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
+      Deliver:\n- Independent runtime, isolated live WindowServer companion, and candidate\
+      \ DMG verification for `v126` Option C on `af3e90067f52ad40e4488c02f350c6cf4f1d1bbc..HEAD`,\
+      \ emitting `verifier.report.v2`:\n  - Verify `tests/macos/run_swift_tests.sh`\
+      \ (`swiftc -O -warnings-as-errors -target arm64-apple-macos13.0`) and `cargo\
+      \ clippy --workspace --all-targets -- -D warnings` pass cleanly;\n  - Execute\
+      \ live companion / stdio / isolated-daemon verification against an isolated\
+      \ temporary `CITO_STATE_DIR` (ZERO edits to `~/.cito/`, live daemon PID `49718`,\
+      \ `~/Applications/Cito.app`, or `/Applications/Cito.app`), exercising all 4\
+      \ Option C surfaces (360pt Menu Popover w/ C-relay icon/unread + folded/expanded\
+      \ machines + live Auto switch while folded + `Option-Click` collapse/expand\
+      \ all, 760pt 52/48 Directory + Warm Inspector + 13pt Composer, 840pt Editorial\
+      \ Inbox + Consequence-First Approval + 64ch Markdown Reader + inline Reply,\
+      \ 184pt Sidebar Settings Apps/Channels/Hubs + content-fitted Manage Hub & Update\
+      \ sheets), capturing live Dark + Light WindowServer PNGs under `target/route-b-signoff/live-desktop-v126/`\
+      \ and confirming zero runtime crashes or layout warnings;\n  - Verify stripped\
+      \ & strict-ad-hoc-signed `target/route-b-signoff/Cito-macos-arm64.dmg` candidate\
+      \ mounts/verifies cleanly (`codesign --verify --deep --strict`, `lipo -archs`\
+      \ `arm64`, exact byte size & SHA-256, bundled CLI `cito --version` == `0.34.1`,\
+      \ zero git tag created, `crates/cito-native/Cargo.toml` == `0.34.1`);\n  - Confirm\
+      \ `cargo nextest run --locked --test native` passes (reusing exact-HEAD receipt\
+      \ or executing targeted companion/daemon tests + full-suite verification).\n\
+      \nImplementation Notes (Non-Binding):\n- Always clean up temporary `CITO_STATE_DIR`,\
+      \ spawned test daemons/companions, and mounted DMG volumes in `try/finally`\
+      \ / `trap`.\n\nBoundary:\n- Owner: `integration-verifier`; strictly read-only\
+      \ on repository (`no_repo_change`); temp-dir runtime probes & untracked `target/route-b-signoff/live-desktop-v126/`\
+      \ captures only.\n- `scope.allowed_paths`: `[]`\n- `scope.blocked_paths`: `[\"\
+      plan.yaml\", \"src/**\", \"crates/**\", \"docs/**\", \"tests/**\", \"tools/**\"\
+      , \"bin/**\"]`\n- Protected state: NEVER touch `~/.cito/`, live daemon PID `49718`,\
+      \ `~/Applications/Cito.app`, or `/Applications/Cito.app`. Rollback: remove temp\
+      \ dirs / detach mounted DMG.\n\nAdmit:\n- `verifier.report.v2` PASS with real\
+      \ isolated WindowServer companion execution, live Dark + Light captures, DMG\
+      \ signing/version/SHA receipt, and zero live-host mutations.\n\nRecovery:\n\
+      - On any runtime crash, broken interaction, signing/version mismatch, or test\
+      \ failure, emit `FAIL` with exact reproduction steps and counterexamples so\
+      \ the Orchestrator defers peer terminal steps together."
+    verification: tests/macos/run_swift_tests.sh
+    refs:
+    - tests/macos/run_swift_tests.sh
+    - tools/README.md
+    - tools/capture_screenshots.py
+    - packaging/release.py
+    depends_on:
+    - v126.consolidate
+    agent: integration-verifier
+  - id: v126.audit-uiux
+    name: 'Wave 4 (Peer): Blind Multimodal Option C UI/UX & Baseline Comparison Audit
+      (v126)'
+    status: pending
+    description: "step_type: review\nrepo_change_policy: no_repo_change\n\n[REQUIRES_SKILL:\
+      \ ui-craft] [REQUIRES_SKILL: system-rewrite]\n\nDeliver:\n- Independent blind\
+      \ screenshot-first multimodal UI/UX critique of `v126` Option C (`Calm Editorial\
+      \ Control Room · 100% Feature-Complete`) over `af3e90067f52ad40e4488c02f350c6cf4f1d1bbc..HEAD`,\
+      \ emitting `verifier.report.v2`:\n  - Inspect rendered Dark + Light 2x PNGs\
+      \ under `target/route-b-signoff/screenshots-v126/` (and live captures under\
+      \ `target/route-b-signoff/live-desktop-v126/` when available) BEFORE reading\
+      \ `src/macos/*.swift`, comparing side-by-side against `af3e9006` baseline screenshots\
+      \ under `target/route-b-signoff/screenshots/`;\n  - Audit strict conformance\
+      \ to `docs/UI_CONTRACT.md` Option C: Warm Charcoal (`#171615`/`#201F1D`/`#292724`)\
+      \ & Warm Paper (`#FAF9F6`/`#FFFFFF`/`#F2EFEA`) palette & WCAG AA contrast (`contrast-report.json`),\
+      \ bespoke `20x20pt` C-relay icon + `12pt Semibold tabular-nums` unread badge,\
+      \ `360pt` Menu with `10pt` card spacing + `32pt` `[▾/▸ Device · N] [Auto ◉]\
+      \ [⋯]` headers usable when folded + `38pt` inset-hairline rows + collapsible\
+      \ `Needs You` (`0pt` calm), `760pt` 52/48 Directory with all 4 filters + Warm\
+      \ Card Inspector + `13pt` Composer, `840pt` Inbox with Consequence-First Approval\
+      \ (`Approve Once` sole primary over `Approve & Trust`, UUIDs tucked behind `▸\
+      \ Technical Details`) + `64ch` Markdown Reader + single unread pill, `184pt`\
+      \ Sidebar Settings with green/amber health dots + serene `S2` 1-row connected\
+      \ Channel + `S3` `Repair` + collapsed stopped Sharing + content-fitted Manage\
+      \ Hub & Update sheets;\n  - Verify zero visual clipping/overlap/truncation,\
+      \ English-only vendor-neutral copy, every resting-surface FORBIDDEN item absent,\
+      \ and honest reporting of stock native `NSMenu` macOS 27 Liquid Glass contrast\
+      \ telemetry (`M9`, confirming stock `NSMenu` was NOT replaced).\n\nImplementation\
+      \ Notes (Non-Binding):\n- Inspect full-resolution Dark and Light PNGs directly\
+      \ (not solely contact sheets) and cross-check `docs/UI_CONTRACT.md` verbatim\
+      \ parity.\n\nBoundary:\n- Owner: `uiux-auditor`; strictly read-only (`no_repo_change`).\n\
+      - `scope.allowed_paths`: `[]`\n- `scope.blocked_paths`: `[\"plan.yaml\", \"\
+      src/**\", \"crates/**\", \"docs/**\", \"tests/**\", \"tools/**\", \"bin/**\"\
+      ]`\n- Protected state: no repo or host mutations. Rollback: N/A.\n\nAdmit:\n\
+      - `verifier.report.v2` PASS confirming Option C visual craft, side-by-side anti-amnesia\
+      \ parity vs `af3e9006`, WCAG AA compliance (with honest `M9` native `NSMenu`\
+      \ reporting), and zero resting-surface FORBIDDEN leaks.\n\nRecovery:\n- On any\
+      \ visual defect, clipping, contrast breach, or forbidden-element leak, emit\
+      \ `FAIL` with exact screenshot path, scenario ID, and `path:line` witness."
+    verification: python3 tools/capture_screenshots.py --validate-fixture && python3
+      tools/capture_screenshots.py --dry-run
+    refs:
+    - docs/EXPERIENCE.md
+    - docs/DESIGN.md
+    - docs/MACOS_DESIGN_SYSTEM.md
+    - tools/README.md
+    depends_on:
+    - v126.consolidate
+    agent: uiux-auditor
+  - id: v126.gate
+    name: 'Wave 4 (Peer): Independent FULL Phase Acceptance Gate (af3e9006..HEAD,
+      v126)'
+    status: pending
+    description: "step_type: gate\nrepo_change_policy: no_repo_change\n\n[REQUIRES_SKILL:\
+      \ system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- Independent\
+      \ `FULL` phase acceptance gate over `af3e90067f52ad40e4488c02f350c6cf4f1d1bbc..HEAD`\
+      \ (certifying both all 19 preserved `v125` commits and `v126` Option C redesign),\
+      \ emitting `gate.report.v2`:\n  - Verify `docs/UI_CONTRACT.md` committed verbatim\
+      \ and cross-linked cleanly from `docs/EXPERIENCE.md`, `docs/DESIGN.md`, and\
+      \ `docs/MACOS_DESIGN_SYSTEM.md` with zero contradictory authority;\n  - Verify\
+      \ complete closure of `[DOCS-01]`, `[SM-01..SM-03]`, `[SURF-1..SURF-4]`, and\
+      \ `[VER-01..VER-03]`, including dynamic daemon-page-size Inbox pagination (keeping\
+      \ Rust/wire `80`-row page size untouched) and preservation of all `v125` regressions\
+      \ (`ActivityValidity` M1–M7, `SelectableAttributedText` `canCopyRaw` Copy Selection\
+      \ gate, disabled-Hub fixes, `LIVE-1..3`, `434+` Swift tests);\n  - Verify all\
+      \ hard non-goals & protected boundaries via `git diff --stat af3e90067f52ad40e4488c02f350c6cf4f1d1bbc..HEAD`:\
+      \ ZERO changes in `crates/cito-native/**`, `Cargo.toml`, `Cargo.lock`, `packaging/**`,\
+      \ `.github/**`, `plugins/**`, `bin/**`; version remains `0.34.1` with NO git\
+      \ tag and NO formal release; zero resurrection of manual `.frame` / `MenuControl`\
+      \ / `HeadlessOracle` or integration-specific Swift branches; stock native `NSMenu`\
+      \ preserved (`M9`); flat `src/macos/` macOS 13–27 compatibility (`ObservableObject`/`@Published`,\
+      \ `swiftc -O -warnings-as-errors -target arm64-apple-macos13.0`); English-only\
+      \ vendor-neutral copy; zero edits to `~/.cito/`, PID `49718`, `~/Applications/Cito.app`,\
+      \ or `/Applications/Cito.app`;\n  - Verify zero compiler/linter warnings (`swiftc\
+      \ -O -warnings-as-errors -target arm64-apple-macos13.0`, `cargo clippy --workspace\
+      \ --all-targets -- -D warnings`), full `tests/macos/run_swift_tests.sh` (positive\
+      \ + negative Option C assertions), full `cargo nextest run --locked --test native`,\
+      \ stripped strict ad-hoc-signed `Cito-macos-arm64.dmg` candidate receipt (v0.34.1),\
+      \ and convergence with peer terminal steps `v126.verify-runtime` and `v126.audit-uiux`\
+      \ on the exact same `HEAD`.\n\nImplementation Notes (Non-Binding):\n- Inspect\
+      \ `git diff --stat af3e90067f52ad40e4488c02f350c6cf4f1d1bbc..HEAD` and `git\
+      \ show af3e9006:src/macos/...` directly for anti-tautology cross-version conservation\
+      \ checks.\n\nBoundary:\n- Owner: `gate-reviewer`; strictly read-only (`no_repo_change`).\n\
+      - `scope.allowed_paths`: `[]`\n- `scope.blocked_paths`: `[\"plan.yaml\", \"\
+      src/**\", \"crates/**\", \"docs/**\", \"tests/**\", \"tools/**\", \"bin/**\"\
+      ]`\n- Protected state: no repo or host mutations; peer terminal barrier with\
+      \ `v126.verify-runtime` and `v126.audit-uiux`. Rollback: N/A.\n\nAdmit:\n- `gate.report.v2`\
+      \ `PASS` on the exact merged `HEAD` with zero unresolved blockers, zero regressions,\
+      \ and verified peer evidence.\n\nRecovery:\n- On any failing invariant, regression,\
+      \ or missing evidence, emit `FAIL` with exact `path:line` witnesses and minimal\
+      \ counterexamples; Orchestrator defers all peer terminal steps together and\
+      \ plans bounded repair."
+    verification: tests/macos/run_swift_tests.sh && cargo clippy --workspace --all-targets
+      -- -D warnings && cargo nextest run --locked --test native
+    refs:
+    - docs/EXPERIENCE.md
+    - docs/DESIGN.md
+    - docs/MACOS_DESIGN_SYSTEM.md
+    - tests/macos/run_swift_tests.sh
+    - tools/README.md
+    depends_on:
+    - v126.consolidate
+    agent: gate-reviewer
