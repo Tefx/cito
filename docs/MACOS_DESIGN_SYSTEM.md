@@ -1,6 +1,6 @@
 # Cito macOS Native Design System Specification
 
-> Authoritative visual, interaction, and component-grammar contract for Cito's macOS 13–27 native companion (`src/macos/`). [DESIGN.md](DESIGN.md) owns system architecture, wire protocols, and brand color values; [EXPERIENCE.md](EXPERIENCE.md) owns cross-surface product journeys, state authority, and end-to-end parity.
+> The [Option C UI contract](UI_CONTRACT.md) is the visual and surface authority for Cito's macOS 13–27 companion (`src/macos/`). This document records supporting native component and behavior guidance; where earlier visual specifications differ, Option C takes precedence. [DESIGN.md](DESIGN.md) owns architecture and wire protocols; [EXPERIENCE.md](EXPERIENCE.md) owns product journeys, state authority, and parity. Inbox uses the daemon's actual page size of 80 and displays the resulting `start–end of N` range without changing the wire.
 
 ## Scope, Substrate & Design Foundations
 
@@ -192,9 +192,9 @@ All overflow menus (`⋯`), table context menus, and Hub/device pop-up menus MUS
 | Surface | AppKit Container | Default Size (`pt`) | Min Size (`pt`) | Window Level & Breakpoints |
 |---|---|---|---|---|
 | **Menu Popover** | `NSPopover` (`.transient`) wrapping single `NSScrollView` | `360 × auto` (clamped to `visibleFrame.height - 28`) | `360 × 120` | Single vertical scroll owner; preserves scroll origin on rebuild. |
-| **Directory / Quick Search** | `DirectoryPanel: NSPanel` | **`700 × 510`** | `320 × 240` | **`DirectoryPanel.level == .normal`**, `hidesOnDeactivate = false`; split `>= 600pt` (`44%` list / `56%` Inspector), drill-in `< 600pt`. |
-| **Inbox** | `NSWindow` | **`790 × 590`** | `320 × 240` | Split `>= 720pt` (`38%` list / `62%` Reader), drill-in `< 720pt`. |
-| **Settings** | `NSWindow` | **`680 × 560`** | `320 × 240` | Content-hosted preference tab bar (`Apps ⌘1`, `Channels ⌘2`, `Hubs ⌘3`), persistent `40pt` footer. |
+| **Directory / Quick Search** | `DirectoryPanel: NSPanel` | **`760 × 510`** | `320 × 240` | **`DirectoryPanel.level == .normal`**, `hidesOnDeactivate = false`; split `>= 600pt` (`44%` list / `56%` Inspector), drill-in `< 600pt`. |
+| **Inbox** | `NSWindow` | **`840 × 590`** | `320 × 240` | Split `>= 720pt` (`38%` list / `62%` Reader), drill-in `< 720pt`. |
+| **Settings** | `NSWindow` | **`800 × 600`** | `320 × 240` | Content-hosted preference tab bar (`Apps ⌘1`, `Channels ⌘2`, `Hubs ⌘3`), persistent `40pt` footer. |
 | **Software Update** | Modal Sheet (`NSWindow` on Settings) | **`460 × 370`** | Fixed content-fitted | Content-fitted `Form(.grouped)`; yields slot if restart `NSAlert` fires. |
 | **Hub Add/Edit & Join Invite** | Modal Sheet on Settings | **`480 × content-fitted`** | Content-fitted | `Form(.grouped)` sized tightly to active auth/review fields (zero empty void). |
 
@@ -220,7 +220,7 @@ All overflow menus (`⋯`), table context menus, and Hub/device pop-up menus MUS
 
 | ID | Contract `[SHARP]` unless noted |
 |---|---|
-| **`D1`** | **Panel & Quick-Picker Semantics:** `DirectoryPanel` (`700×510pt`, `level == .normal`, `hidesOnDeactivate = false`). Global hotkey (`⌃⌥K` / custom) opens quick picker or focuses search on an already-open panel; external quick copy closes and reactivates caller; ordinary workspace copy stays open. |
+| **`D1`** | **Panel & Quick-Picker Semantics:** `DirectoryPanel` (`760×510pt`, `level == .normal`, `hidesOnDeactivate = false`). Global hotkey (`⌃⌥K` / custom) opens quick picker or focuses search on an already-open panel; external quick copy closes and reactivates caller; ordinary workspace copy stays open. |
 | **`D2`** | **Search & Single Filter Rail:** Clean native search field (`ProgressView` when `queryPending`) above one compact filter rail: `All \| Mine` segmented picker, Type `Menu` (`All Types`, `People`, plugins), conditional Device `Menu`, and Hub `Menu` (`All Hubs` + enabled Hubs when `> 1`). |
 | **`D3`** | **Coverage & Recovery Disclosure:** Partial Hub failures or unauthenticated/offline Hubs in scope display a `CitoBanner` / collapsible coverage disclosure with recovery actions while preserving healthy results; unavailable coverage never masquerades as `"No matches"`. |
 | **`D4`** | **Sectioned Results List:** **In Network** peers (`CitoEntityIcon`, `T1` title, `T2` deduplicated subtitle + `display_about` match snippet) and **Available on This Mac** candidates (`· <hub>` in All Hubs; non-actionable headers). Unified table context menu targets clicked row (pointer) or selected row (`Shift-F10`), suppressed on headers/empty areas. |
@@ -236,7 +236,7 @@ All overflow menus (`⋯`), table context menus, and Hub/device pop-up menus MUS
 
 | ID | Contract `[SHARP]` unless noted |
 |---|---|
-| **`I1`** | **Window & Adaptive Split:** `790×590pt`; `>= 720pt` reader-priority split (`38%` list / `62%` Reader); `< 720pt` drill-in reader with `Back to Activity` restoring list selection and focus. |
+| **`I1`** | **Window & Adaptive Split:** `840×590pt`; `>= 720pt` reader-priority split (`38%` list / `62%` Reader); `< 720pt` drill-in reader with `Back to Activity` restoring list selection and focus. |
 | **`I2`** | **Toolbar & Dual Unread Telemetry:** `For Me \| Unread \| All Activity` segmented control, Hub `Menu`, protected bulk `⋯` menu (`Mark All Read…`, `Divider()`, `Clear History…`), clean search field, and distinct `tabular-nums` global (`N unread across all Hubs`) and scoped (`M unread in this view`) counts. |
 | **`I3`** | **Management Approvals Isolation (`ApprovalsView`):** Physically separate collapsible panel above list/reader; excluded from `unread_count`, `Delete`, `Mark All Read`, and `Clear History`. Cards display Hub, `In Review` badge, single-line sanitized requester/target metadata, Hub-derived `T1` consequence, visible-only 1s countdown (`Expiring soon` high-contrast capsule `< 60s`), separate untrusted note box for `reason`, and decision bar (`Approve Once`, `Approve & Trust`, destructive `Deny`). |
 | **`I4`** | **Concise Activity List:** Keyed by injective `(hub, signal_id, seq)`. Unread indicator (`T0` dot + accessible label), `T1` sender/outbound title, `T2` `destination · time` (plus Hub only in multi-Hub `All Hubs`), 2-line sanitized excerpt, and non-color `Held: <reason>` pill before opening (cleared on row reuse). Compact pagination footer (`1–N of Total`, `First`, `Next`). |
@@ -252,7 +252,7 @@ All overflow menus (`⋯`), table context menus, and Hub/device pop-up menus MUS
 
 | ID | Contract `[SHARP]` unless noted |
 |---|---|
-| **`A1`** | **Settings Shell & Footer:** `680×560pt` window, content-hosted preference bar (`Apps ⌘1`, `Channels ⌘2`, `Hubs ⌘3`), `CitoSettingsPage` scrollable body, persistent `40pt` footer (`Start Cito at Login` checkbox, `vX.Y.Z` `tabular-nums`, `Check for Updates…`). |
+| **`A1`** | **Settings Shell & Footer:** `800×600pt` window, content-hosted preference bar (`Apps ⌘1`, `Channels ⌘2`, `Hubs ⌘3`), `CitoSettingsPage` scrollable body, persistent `40pt` footer (`Start Cito at Login` checkbox, `vX.Y.Z` `tabular-nums`, `Check for Updates…`). |
 | **`A2`** | **Global Shortcut Card:** First section of Agent Apps. Displays live chord (`⌃⌥K`, custom chord, or `Off`), `Record…` / `Change…` (or `Cancel Recording`), `Clear` (hidden when `Off`), and **`Restore Default` / `Reset` visible ONLY when not `.default`** (never a disabled `Restore Default` button at default). |
 | **`A3`** | **Dismissible `FirstSignalGuide`:** Conditional single-flow onboarding card beneath Global Shortcut. Auto-opens once on first newly configured app if undismissed; explicit `Dismiss` (`×`); always re-openable via any configured app's `⋯` menu. |
 | **`A4`** | **Agent Apps Inventory:** `CitoSection` + `CitoCard` rows in manifest `order`: cached `CitoEntityIcon`, `T1` `display_name` (+ compact `Experimental` pill if `tier == "experimental"`), `T0` `CitoStatusPill`, and `T2` deduplicated `detail`/`surfaces` (omitting empty `surfaces` and redundant `"Connected"` prose). |

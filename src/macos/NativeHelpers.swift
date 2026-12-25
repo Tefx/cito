@@ -27,8 +27,8 @@ extension NSColor {
 }
 
 enum CitoMetrics {
-    static let readerText: CGFloat = 16
-    static let questionText: CGFloat = 20
+    static let readerText = CitoTokens.readerSize
+    static let questionText = CitoTokens.questionSize
     static let primaryText: CGFloat = 17
 }
 
@@ -170,14 +170,13 @@ func upperThirdWindowFrame(size: CGSize, visibleFrame: CGRect) -> CGRect {
 /// vibrancy treatment drawn on a white backdrop, not ordinary body text.
 enum NativeSurfaceTokens {
     static let material: Material = .regularMaterial
-    static let opaqueSurface = Color(nsColor: .windowBackgroundColor)
+    static let opaqueSurface = Color(nsColor: CitoPalette.canvas)
     static let primary = Color.primary
     static let secondary = Color(nsColor: CitoTokens.secondaryInk)
     static let darkVibrancyOnWhite = Color(red: 126.0 / 255, green: 126.0 / 255, blue: 126.0 / 255)
 
-    static func background(reduceTransparency: Bool) -> AnyShapeStyle {
-        reduceTransparency ? AnyShapeStyle(opaqueSurface) : AnyShapeStyle(material)
-    }
+    // Managed workspaces use the same opaque canvas with or without Reduce Transparency.
+    static func background(reduceTransparency _: Bool) -> AnyShapeStyle { AnyShapeStyle(opaqueSurface) }
 
     // Opaque pairs, independent of the material behind the badge.
     static let urgentForeground = Color.white

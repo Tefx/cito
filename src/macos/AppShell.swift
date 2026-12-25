@@ -284,7 +284,7 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
         let window: NSWindow
         switch surface {
         case .directory:
-            let size = NSSize(width: 700, height: 510)
+            let size = NSSize(width: 760, height: 510)
             let panel = DirectoryPanel(contentRect: .init(origin: .zero, size: size),
                                        styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: true)
             panel.level = .normal
@@ -300,13 +300,15 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
             panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
             window = panel
         case .inbox:
-            window = makeWindow(title: "Inbox", width: 790, height: 590,
+            window = makeWindow(title: "Inbox", width: 840, height: 590,
                                 root: InboxView(store: store.workspace, app: store))
         case .settings:
-            window = makeWindow(title: "Cito Settings", width: 680, height: 560,
+            window = makeWindow(title: "Cito Settings", width: 800, height: 600,
                                 root: SettingsAndUpdateView(store: store.settings, app: store,
                                     openUpdates: { [weak self] in self?.openUpdateSheet() }))
         }
+        // The window backing is opaque in both appearances, also under Reduce Transparency.
+        window.backgroundColor = CitoPalette.canvas
         window.delegate = self
         window.isReleasedWhenClosed = false
         window.contentMinSize = .init(width: 320, height: 240)
@@ -495,6 +497,7 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
             close: { [weak self] in self?.closeUpdateSheet() }))
         host.sizingOptions = []
         let sheet = NSWindow(contentViewController: host)
+        sheet.backgroundColor = CitoPalette.canvas
         sheet.setContentSize(UpdateSheetView.contentSize)
         return sheet
     }

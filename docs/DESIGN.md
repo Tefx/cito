@@ -1,6 +1,6 @@
 # Cito Architecture & Protocol Specification
 
-> Architecture and protocol authority for Cito. The [experience specification](EXPERIENCE.md) defines the native interactions, preserved capabilities and cutover checks, and [MACOS_DESIGN_SYSTEM.md](MACOS_DESIGN_SYSTEM.md) defines the macOS 13–27 native visual grammar, shared primitives, lifecycle states, and steady-state negative assertions. All paths written with `~` in prose examples represent the user's home directory; runtime configuration files use expanded absolute paths.
+> Architecture and protocol authority for Cito. The [experience specification](EXPERIENCE.md) defines the native interactions, preserved capabilities and cutover checks, and the [Option C UI contract](UI_CONTRACT.md) governs native macOS visual design and surface hierarchy, with [MACOS_DESIGN_SYSTEM.md](MACOS_DESIGN_SYSTEM.md) as a supporting reference. The Inbox retains the daemon's 80-row page size and displays a dynamic `start–end of N` range without changing the wire protocol. All paths written with `~` in prose examples represent the user's home directory; runtime configuration files use expanded absolute paths.
 
 ---
 

@@ -1,6 +1,7 @@
 import AppKit
 import Carbon
 import Darwin
+import SwiftUI
 
 struct TestFailure: Error, CustomStringConvertible { let description: String }
 
@@ -499,9 +500,22 @@ private func designTokens() throws {
         var result: Result<Void, Error> = .success(())
         appearance.performAsCurrentDrawingAppearance {
             result = Result {
+                let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+                let surfaces = [CitoPalette.canvas, CitoPalette.card, CitoPalette.inset]
+                let expected: [UInt32] = dark ? [0x171615, 0x201F1D, 0x292724] : [0xFAF9F6, 0xFFFFFF, 0xF2EFEA]
+                for (surface, hex) in zip(surfaces, expected) {
+                    guard let rgb = surface.usingColorSpace(.sRGB) else { throw TestFailure(description: "Missing sRGB canvas color") }
+                    let channels = [rgb.redComponent, rgb.greenComponent, rgb.blueComponent].map { UInt32(($0 * 255).rounded()) }
+                    try expect(channels == [hex >> 16, (hex >> 8) & 255, hex & 255] && rgb.alphaComponent == 1)
+                }
+                let hairline = CitoPalette.hairline.usingColorSpace(.sRGB)
+                try expect(hairline?.redComponent == (dark ? 1 : 0) && abs((hairline?.alphaComponent ?? 0) - 0.08) < 0.001)
+                try expect(try contrast(CitoPalette.primaryInk, CitoPalette.primaryFill) >= 4.5, "Primary action in \(name)")
                 for tone in CitoTone.allCases {
                     let colors = CitoTokens.palette(tone)
-                    try expect(try contrast(colors.ink, colors.surface) >= 4.5, "\(tone) text in \(name)")
+                    for surface in surfaces + [colors.surface] {
+                        try expect(try contrast(colors.ink, surface) >= 4.5, "\(tone) text in \(name)")
+                    }
                     try expect(try contrast(colors.outline, colors.surface) >= 3, "\(tone) outline in \(name)")
                 }
                 for tint in [nil, "blue", "teal", "red", "pink", "purple", "amber", "success", "unknown"] {
@@ -512,6 +526,35 @@ private func designTokens() throws {
         try result.get()
     }
     try expect(displayInitials("  Review  Queue") == "RQ" && displayInitials("") == "")
+}
+
+@MainActor
+private func editorialPrimitives() throws {
+    _ = NSApplication.shared
+    try expect(CitoTokens.sidebarWidth == 184 && CitoTokens.readingLineHeight == 1.55)
+    let zero = ("0" as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: CitoTokens.readerSize)]).width
+    try expect(CitoTokens.readingMeasure == 64 * zero && ComposerField.font.pointSize == 13)
+
+    let row = CitoInlineRow(title: "Quarterly review and escalation", subtitle: "alice · work", showsSeparator: true) {
+        CitoEntityIcon(iconPath: nil, title: "Quarterly review and escalation", tint: "blue")
+    } trailing: {
+        Button("Copy") {}.buttonStyle(CitoGhostActionStyle())
+        CitoOverflowMenu { Button("Message…") {} }
+    }
+    let basic = NSHostingController(rootView: CitoCard { row })
+    let editorial = NSHostingController(rootView: CitoCard(tone: .warning) {
+        CitoStatusPill(tone: .warning, text: "Needs You")
+    } content: {
+        row
+        CitoDisclosureRow(isExpanded: .constant(true)) {
+            Text("This decision applies to the selected session.")
+        } label: { Text("Technical Details") }
+        Button("Approve Once") {}.buttonStyle(CitoPrimaryActionStyle())
+    })
+    let proposal = NSSize(width: 320, height: 600)
+    let compact = basic.sizeThatFits(in: proposal), expanded = editorial.sizeThatFits(in: proposal)
+    try expect(compact.height > 0 && expanded.height > compact.height && expanded.height < proposal.height)
+    try expect(expanded.width <= proposal.width, "Editorial card fits the compact content width")
 }
 
 @MainActor
@@ -580,6 +623,7 @@ struct CoreFoundationTests {
             ("Composer draft pin and protection", composerProtection), ("Device CAS and approval identities", managementModels),
             ("Native geometry, URLs and shortcuts", nativeHelpers), ("Markdown previews and raw copy", markdownPreviews),
             ("Design-system token contrast in light, dark, and high contrast", designTokens),
+            ("Editorial primitives fit compact content with header, disclosure, and actions", editorialPrimitives),
             ("Status icon active clearance erases outer C pixels at 1× and 2×", statusIconCutoutPixels)
         ] + appShellWindowTests()
         let stores = storeTests()

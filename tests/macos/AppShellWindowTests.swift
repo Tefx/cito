@@ -10,15 +10,15 @@ func appShellWindowTests() -> [(String, @MainActor () throws -> Void)] {
             guard let panel = window as? NSPanel else { throw TestFailure(description: "Directory must be a panel") }
             try expect(!panel.isFloatingPanel && panel.level == .normal, "Directory must stack with other windows")
             try expect(!panel.hidesOnDeactivate && panel.collectionBehavior == [.moveToActiveSpace, .fullScreenAuxiliary])
-            try expectSurfaceSize(panel, width: 700, height: 510)
+            try expectSurfaceSize(panel, width: 760, height: 510)
         }),
         ("Inbox AppKit content size", {
             let shell = makeShell()
-            try expectSurfaceSize(shell.window(for: .inbox), width: 790, height: 590)
+            try expectSurfaceSize(shell.window(for: .inbox), width: 840, height: 590)
         }),
         ("Settings AppKit content size", {
             let shell = makeShell()
-            try expectSurfaceSize(shell.window(for: .settings), width: 680, height: 560)
+            try expectSurfaceSize(shell.window(for: .settings), width: 800, height: 600)
         }),
         ("Software Update AppKit sheet content size", {
             let shell = makeShell()
@@ -83,6 +83,19 @@ private func statusItemBadge() throws {
         let image = CitoStatusIcon.image(state)
         try expect(image.isTemplate && image.size == NSSize(width: 20, height: 20))
     }
+    let attention = StatusItemPresentation(needsAttention: true, connectedHubCount: 1, connecting: true,
+                                           personalInboxActive: true, paused: true, listeningAgentCount: 3,
+                                           onlineCount: 7, pendingApprovals: 2, detachedHubs: ["work"])
+    try expect(attention.visualState == .warning && attention.badgeText == nil && attention.dockBadgeLabel == nil)
+    for clause in ["Connected to 1 Hub", "Connecting to Hubs", "Hub connection needs attention", "2 approvals pending",
+                   "This Mac detached from work", "Inbox paused on some Hubs", "Personal inbox active",
+                   "3 agents listening", "7 online across Hubs", "0 unread"] {
+        try expect(attention.tooltip.contains(clause) && attention.accessibilityLabel.contains(clause), clause)
+    }
+    try expect(StatusItemPresentation(listeningAgentCount: 1).visualState == .active)
+    try expect(StatusItemPresentation(unreadCount: 2, pendingApprovals: 1).visualState == .warning)
+    try expect(StatusItemPresentation(paused: true, listeningAgentCount: 1).visualState == .warning)
+    try expect(StatusItemPresentation(detachedHubs: ["work"]).visualState == .warning)
     for unread in [1, 99, 100, 200, 0, -1] {
         let presentation = StatusItemPresentation(needsAttention: unread == 100, unreadCount: unread)
         let badge = unread <= 0 ? nil : unread >= 100 ? "99+" : String(unread)
@@ -113,6 +126,7 @@ private func makeShell() -> AppShell {
 private func expectSurfaceSize(_ window: NSWindow, width: CGFloat, height: CGFloat) throws {
     try expect(window.contentMinSize == NSSize(width: 320, height: 240), "Minimum applies to content, not the title bar")
     try expect(window.minSize.height > window.contentMinSize.height, "Titled frame minimum must include its chrome")
+    try expect(window.isOpaque && window.backgroundColor == CitoPalette.canvas, "Managed windows use the opaque warm canvas")
     try expectContentSize(window, width: width, height: height)
 }
 

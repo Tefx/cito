@@ -1,8 +1,40 @@
 import AppKit
 import SwiftUI
 
-// Semantic ink and opaque tint pairs are independent of the material behind them.
 enum CitoTone: CaseIterable { case success, warning, danger, accent, muted }
+
+/// Opaque system-appearance surfaces, with independent ink and fill roles.
+enum CitoPalette {
+    static let canvas = adaptive(0xFAF9F6, 0x171615)
+    static let card = adaptive(0xFFFFFF, 0x201F1D)
+    static let inset = adaptive(0xF2EFEA, 0x292724)
+    static let hairline = adaptive(0x000000, 0xFFFFFF, alpha: 0.08)
+    static let primaryFill = adaptive(0x2563EB, 0x3B82F6)
+    static let primaryInk = adaptive(0xFFFFFF, 0x171615)
+
+    /// For a non-text state mark. Use `CitoTokens.foreground` for adjacent text.
+    static func mark(_ tone: CitoTone) -> NSColor {
+        switch tone {
+        case .accent: primaryFill
+        case .success: adaptive(0x16A34A, 0x22C55E)
+        case .warning: adaptive(0xD97706, 0xF59E0B)
+        case .danger: adaptive(0xDC2626, 0xEF4444)
+        case .muted: CitoTokens.secondaryInk
+        }
+    }
+
+    fileprivate static func rgb(_ value: UInt32, alpha: CGFloat = 1) -> NSColor {
+        NSColor(srgbRed: CGFloat(value >> 16) / 255, green: CGFloat((value >> 8) & 255) / 255,
+                blue: CGFloat(value & 255) / 255, alpha: alpha)
+    }
+
+    fileprivate static func adaptive(_ light: UInt32, _ dark: UInt32, alpha: CGFloat = 1) -> NSColor {
+        let light = rgb(light, alpha: alpha), dark = rgb(dark, alpha: alpha)
+        return NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+        }
+    }
+}
 
 enum CitoTokens {
     struct Palette {
@@ -14,25 +46,19 @@ enum CitoTokens {
         var border: Color { Color(nsColor: outline) }
     }
 
-    private static func rgb(_ value: UInt32) -> NSColor {
-        NSColor(srgbRed: CGFloat(value >> 16) / 255, green: CGFloat((value >> 8) & 255) / 255,
-                blue: CGFloat(value & 255) / 255, alpha: 1)
-    }
-
-    private static func adaptive(_ light: UInt32, _ dark: UInt32) -> NSColor {
-        let light = rgb(light), dark = rgb(dark)
-        return NSColor(name: nil) { appearance in
-            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+    private static let palettes: [CitoTone: Palette] = {
+        func pair(_ ink: (UInt32, UInt32), _ surface: (UInt32, UInt32), _ outline: (UInt32, UInt32)) -> Palette {
+            .init(ink: CitoPalette.adaptive(ink.0, ink.1), surface: CitoPalette.adaptive(surface.0, surface.1),
+                  outline: CitoPalette.adaptive(outline.0, outline.1))
         }
-    }
-
-    private static let palettes: [CitoTone: Palette] = [
-        .success: .init(ink: adaptive(0x086526, 0x72DB92), surface: adaptive(0xE2F2E6, 0x1B3627), outline: adaptive(0x3F7950, 0x5ABB77)),
-        .warning: .init(ink: adaptive(0x873900, 0xFFC572), surface: adaptive(0xFFF0DA, 0x42301A), outline: adaptive(0x9A6326, 0xD8A054)),
-        .danger: .init(ink: adaptive(0xAD202B, 0xFFA09C), surface: adaptive(0xFBE5E5, 0x44272A), outline: adaptive(0xA9575F, 0xDF7775)),
-        .accent: .init(ink: adaptive(0x004CA6, 0x8ACBFF), surface: adaptive(0xE3EEFC, 0x20364D), outline: adaptive(0x4C79AA, 0x65A8DD)),
-        .muted: .init(ink: adaptive(0x474A4F, 0xC7C9D1), surface: adaptive(0xECEFF3, 0x26282D), outline: adaptive(0x6E747E, 0x9298A3))
-    ]
+        return [
+            .success: pair((0x086526, 0x72DB92), (0xE2F2E6, 0x1B3627), (0x3F7950, 0x5ABB77)),
+            .warning: pair((0x873900, 0xFFC572), (0xFFF0DA, 0x42301A), (0x9A6326, 0xD8A054)),
+            .danger: pair((0xAD202B, 0xFFA09C), (0xFBE5E5, 0x44272A), (0xA9575F, 0xDF7775)),
+            .accent: pair((0x204FC2, 0x93B9FF), (0xE9EFFD, 0x232F48), (0x4C72C3, 0x679AF3)),
+            .muted: pair((0x514D48, 0xC9C3B9), (0xECE8E1, 0x302E2A), (0x736C63, 0x9B958D))
+        ]
+    }()
 
     static func palette(_ tone: CitoTone) -> Palette { palettes[tone]! }
     static func foreground(_ tone: CitoTone) -> Color { palette(tone).foreground }
@@ -47,10 +73,10 @@ enum CitoTokens {
         case "red", "danger": 0xAD202B
         case "pink": 0xA52956
         case "purple", "indigo": 0x6247AB
-        case "blue", "accent": 0x004CA6
-        default: 0x505663
+        case "blue", "accent": 0x2563EB
+        default: 0x514D48
         }
-        return Color(nsColor: rgb(color))
+        return Color(nsColor: CitoPalette.rgb(color))
     }
 
     enum Spacing {
@@ -60,12 +86,26 @@ enum CitoTokens {
         static let large: CGFloat = 16
         static let page: CGFloat = 20
     }
-    static let title: Font = .title3.weight(.semibold)
-    static let body: Font = .body
-    static let secondary: Font = .callout
-    static let meta: Font = .caption
+    enum Radius {
+        static let card: CGFloat = 10
+        static let editorial: CGFloat = 12
+    }
+    static let uiSize: CGFloat = 13
+    static let title: Font = .system(size: 18, weight: .semibold)
+    static let questionSize: CGFloat = 20
+    static let question: Font = .system(size: questionSize, weight: .semibold)
+    static let readerSize: CGFloat = 16
+    static let reading: Font = .system(size: readerSize)
+    static let body: Font = .system(size: uiSize)
+    static let secondary: Font = .system(size: 12)
+    static let meta: Font = .system(size: 11)
     static func tabular(_ font: Font = meta) -> Font { font.monospacedDigit() }
-    static let secondaryInk = adaptive(0x474A4F, 0xC7C9D1)
+    static let opaqueValue: Font = .system(size: 11, design: .monospaced)
+    static var secondaryInk: NSColor { palette(.muted).ink }
+
+    static let readingLineHeight: CGFloat = 1.55
+    static let readingMeasure: CGFloat = 64 * ("0" as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: readerSize)]).width
+    static let sidebarWidth: CGFloat = 184
 }
 
 /// Process-local URL cache. An icon path is stable for the lifetime of the process.
@@ -218,31 +258,48 @@ struct CitoSection<Trailing: View, Content: View>: View {
 }
 
 struct CitoCard<Content: View>: View {
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    var tone: CitoTone? = nil
+    var tone: CitoTone?
+    private let header: AnyView?
     @ViewBuilder let content: () -> Content
 
+    init(tone: CitoTone? = nil, @ViewBuilder content: @escaping () -> Content) {
+        self.tone = tone
+        self.header = nil
+        self.content = content
+    }
+
+    init<Header: View>(tone: CitoTone? = nil, @ViewBuilder header: () -> Header, @ViewBuilder content: @escaping () -> Content) {
+        self.tone = tone
+        self.header = AnyView(header())
+        self.content = content
+    }
+
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-        VStack(alignment: .leading, spacing: CitoTokens.Spacing.small, content: content)
-            .padding(CitoTokens.Spacing.medium)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(tone.map { AnyShapeStyle(CitoTokens.background($0)) }
-                ?? NativeSurfaceTokens.background(reduceTransparency: reduceTransparency), in: shape)
-            .overlay { shape.strokeBorder(tone.map(CitoTokens.border) ?? Color(nsColor: .separatorColor)).allowsHitTesting(false) }
+        let shape = RoundedRectangle(cornerRadius: CitoTokens.Radius.card, style: .continuous)
+        VStack(alignment: .leading, spacing: CitoTokens.Spacing.small) {
+            header
+            content()
+        }
+        .padding(CitoTokens.Spacing.medium)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(tone.map(CitoTokens.background) ?? Color(nsColor: CitoPalette.card), in: shape)
+        .overlay { shape.strokeBorder(Color(nsColor: CitoPalette.hairline)).allowsHitTesting(false) }
     }
 }
 
 struct CitoInlineRow<Leading: View, Trailing: View>: View {
     let title: String
     var subtitle: String? = nil
+    var showsSeparator = false
     @ViewBuilder let leading: () -> Leading
     @ViewBuilder let trailing: () -> Trailing
 
-    init(title: String, subtitle: String? = nil, @ViewBuilder leading: @escaping () -> Leading = { EmptyView() },
+    init(title: String, subtitle: String? = nil, showsSeparator: Bool = false,
+         @ViewBuilder leading: @escaping () -> Leading = { EmptyView() },
          @ViewBuilder trailing: @escaping () -> Trailing = { EmptyView() }) {
         self.title = title
         self.subtitle = subtitle
+        self.showsSeparator = showsSeparator
         self.leading = leading
         self.trailing = trailing
     }
@@ -256,6 +313,12 @@ struct CitoInlineRow<Leading: View, Trailing: View>: View {
             }
             Spacer(minLength: 0)
             trailing()
+        }
+        .overlay(alignment: .bottom) {
+            if showsSeparator {
+                Rectangle().fill(Color(nsColor: CitoPalette.hairline)).frame(height: 1)
+                    .padding(.horizontal, CitoTokens.Spacing.small).allowsHitTesting(false).accessibilityHidden(true)
+            }
         }
     }
 }
@@ -298,7 +361,7 @@ struct CitoCopyableValue: View {
     var body: some View {
         VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
             HStack(spacing: CitoTokens.Spacing.small) {
-                Text(verbatim: value).font(CitoTokens.meta.monospaced()).textSelection(.enabled)
+                Text(verbatim: value).font(CitoTokens.opaqueValue).textSelection(.enabled)
                 Spacer(minLength: 0)
                 Button(feedback.result(for: key) == .copied ? "Copied" : "Copy") {
                     feedback.perform(key) { copy?() ?? copyToPasteboard(value) }
@@ -340,10 +403,7 @@ struct CitoBanner: View {
                 Text(verbatim: message)
                     .contextMenu { Button("Copy Message") { copyToPasteboard(message) } }
                 if primary != nil || secondary != nil {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: CitoTokens.Spacing.small) { actions }
-                        VStack(alignment: .leading, spacing: CitoTokens.Spacing.small) { actions }
-                    }
+                    HStack(spacing: CitoTokens.Spacing.small) { actions }
                 }
             }
         }.font(CitoTokens.secondary).foregroundStyle(palette.foreground)
@@ -353,12 +413,96 @@ struct CitoBanner: View {
     }
 
     @ViewBuilder private var actions: some View {
-        if let primary { Button(primary.title, action: primary.perform).buttonStyle(.borderedProminent) }
+        if let primary { Button(primary.title, action: primary.perform).buttonStyle(CitoPrimaryActionStyle()) }
         if let secondary {
-            Button(action: secondary.perform) {
-                Text(verbatim: secondary.title).foregroundStyle(CitoTokens.foreground(tone))
-            }.buttonStyle(.borderless)
+            Button(secondary.title, action: secondary.perform).buttonStyle(CitoGhostActionStyle(tone: tone))
         }
+    }
+}
+
+struct CitoPrimaryActionStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.font(CitoTokens.body.weight(.semibold))
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, CitoTokens.Spacing.medium).padding(.vertical, CitoTokens.Spacing.tiny)
+            .frame(minHeight: 28)
+            .foregroundStyle(enabled ? Color(nsColor: CitoPalette.primaryInk) : CitoTokens.foreground(.muted))
+            .background(enabled ? Color(nsColor: CitoPalette.primaryFill) : CitoTokens.background(.muted),
+                        in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay {
+                if enabled && configuration.isPressed {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(Color(nsColor: CitoPalette.primaryInk), lineWidth: 1).allowsHitTesting(false)
+                }
+            }
+    }
+}
+
+struct CitoGhostActionStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    var tone: CitoTone = .muted
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.font(CitoTokens.body.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, CitoTokens.Spacing.small).padding(.vertical, CitoTokens.Spacing.tiny)
+            .foregroundStyle(CitoTokens.foreground(enabled ? tone : .muted))
+            .opacity(enabled ? 1 : 0.55)
+            .background(configuration.isPressed ? Color(nsColor: CitoPalette.inset) : .clear,
+                        in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .contentShape(Rectangle())
+    }
+}
+
+/// Layout only: the caller owns selection, any draft state, and the available actions.
+struct CitoSidebarPreferencesShell<Sidebar: View, Footer: View, Content: View>: View {
+    @ViewBuilder let sidebar: () -> Sidebar
+    @ViewBuilder let footer: () -> Footer
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        GeometryReader { geometry in
+            let wide = geometry.size.width >= CitoTokens.sidebarWidth + 320
+            let layout = wide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+            layout {
+                VStack(alignment: .leading, spacing: CitoTokens.Spacing.medium) {
+                    sidebar()
+                    if wide { Spacer(minLength: 0) }
+                    footer()
+                }
+                .padding(CitoTokens.Spacing.medium)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(width: wide ? CitoTokens.sidebarWidth : nil)
+                .background(Color(nsColor: CitoPalette.inset))
+                Rectangle().fill(Color(nsColor: CitoPalette.hairline))
+                    .frame(width: wide ? 1 : nil, height: wide ? nil : 1).accessibilityHidden(true)
+                content().frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+        }
+        .background(Color(nsColor: CitoPalette.canvas))
+    }
+}
+
+struct CitoHealthDot: View {
+    let tone: CitoTone
+    let label: String
+
+    var body: some View {
+        Image(systemName: tone == .warning || tone == .danger ? "exclamationmark.circle.fill" : "circle.fill")
+            .font(.system(size: 8)).foregroundStyle(CitoTokens.foreground(tone))
+            .accessibilityLabel(Text(verbatim: label))
+    }
+}
+
+struct CitoDisclosureRow<Label: View, Content: View>: View {
+    @Binding var isExpanded: Bool
+    @ViewBuilder let content: () -> Content
+    @ViewBuilder let label: () -> Label
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $isExpanded, content: content, label: label)
+            .disclosureGroupStyle(LegibleDisclosureStyle())
     }
 }
 

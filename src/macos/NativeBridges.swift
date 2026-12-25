@@ -141,6 +141,12 @@ struct SelectableAttributedText: NSViewRepresentable {
         }
     }
 
+    private static let readingParagraph: NSParagraphStyle = {
+        let style = NSMutableParagraphStyle()
+        style.lineHeightMultiple = CitoTokens.readingLineHeight
+        return style.copy() as! NSParagraphStyle
+    }()
+
     func makeNSView(context: Context) -> NSScrollView {
         let text = TextView(frame: .zero)
         text.isEditable = false
@@ -162,7 +168,13 @@ struct SelectableAttributedText: NSViewRepresentable {
         let rendered = MarkdownCore.render(source, truncated: truncated)
         text.rendered = rendered
         text.truncated = truncated
-        text.textStorage?.setAttributedString(rendered.text)
+        if let storage = text.textStorage {
+            storage.beginEditing()
+            storage.setAttributedString(rendered.text)
+            // Style only the display buffer; preserve rendered and raw source for copying.
+            storage.addAttribute(.paragraphStyle, value: Self.readingParagraph, range: NSRange(location: 0, length: storage.length))
+            storage.endEditing()
+        }
         text.selectedRanges = ranges.map { range in
             let length = rendered.text.length
             let start = min(range.location, length)
@@ -178,7 +190,7 @@ struct SelectableAttributedText: NSViewRepresentable {
 }
 
 struct ComposerField: NSViewRepresentable {
-    static let font = NSFont.systemFont(ofSize: 13)
+    static let font = NSFont.systemFont(ofSize: CitoTokens.uiSize)
 
     let editor: UUID
     @Binding var text: String

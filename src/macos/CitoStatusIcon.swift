@@ -18,9 +18,10 @@ struct StatusItemPresentation: Equatable {
         badgeText = unread == 0 ? nil : unread >= 100 ? "99+" : String(unread)
         visualState = needsAttention || paused || pendingApprovals > 0 || !detachedHubs.isEmpty ? .warning :
             (listeningAgentCount > 0 || unread > 0 ? .active : .idle)
-        let readiness = needsAttention ? "Hub connection needs attention" : connecting ? "Connecting to Hubs" :
-            connectedHubCount > 0 ? "Connected to \(connectedHubCount) \(connectedHubCount == 1 ? "Hub" : "Hubs")" : "No Hubs connected"
-        let details = ["Cito", readiness,
+        let readiness = connectedHubCount > 0 ? "Connected to \(connectedHubCount) \(connectedHubCount == 1 ? "Hub" : "Hubs")" :
+            (connecting || needsAttention ? nil : "No Hubs connected")
+        let details = ["Cito", readiness, connecting ? "Connecting to Hubs" : nil,
+                       needsAttention ? "Hub connection needs attention" : nil,
                        pendingApprovals > 0 ? "\(pendingApprovals) \(pendingApprovals == 1 ? "approval" : "approvals") pending" : nil,
                        detachedHubs.isEmpty ? nil : "This Mac detached from \(detachedHubs.joined(separator: ", "))",
                        paused ? (personalInboxActive ? "Inbox paused on some Hubs" : "Inbox paused") : nil,
