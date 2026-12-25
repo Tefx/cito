@@ -1,6 +1,6 @@
 # Cito Architecture & Protocol Specification
 
-> Architecture and protocol authority for Cito. The [experience specification](EXPERIENCE.md) defines the native interactions, preserved capabilities and cutover checks. All paths written with `~` in prose examples represent the user's home directory; runtime configuration files use expanded absolute paths.
+> Architecture and protocol authority for Cito. The [experience specification](EXPERIENCE.md) defines the native interactions, preserved capabilities and cutover checks, and [MACOS_DESIGN_SYSTEM.md](MACOS_DESIGN_SYSTEM.md) defines the macOS 13–27 native visual grammar, shared primitives, lifecycle states, and steady-state negative assertions. All paths written with `~` in prose examples represent the user's home directory; runtime configuration files use expanded absolute paths.
 
 ---
 
@@ -403,7 +403,7 @@ The companion sends `check_for_updates` and `install_update` (with `version` and
 
 ### 5.2 Persistent Window Chrome & Four Coordinated Surfaces
 
-A thin AppKit shell owns the status item, transient popover, native windows and sheets, global shortcut, and application lifecycle. Native SwiftUI views provide the four surfaces on macOS 13–27; typed stores own selection, drafts and settlement, and the daemon retains data and authorization authority. Use native material and system accessibility preferences, with opaque alternatives under Reduce Transparency. Preserve user-visible interaction and reachability rather than a legacy view tree, pixel grid or control geometry.
+A thin AppKit shell owns the status item, transient popover, native windows and sheets, global shortcut, and application lifecycle. Native SwiftUI views provide the four surfaces on macOS 13–27; typed stores own selection, drafts and settlement, and the daemon retains data and authorization authority. Use native material and system accessibility preferences, with opaque alternatives under Reduce Transparency. Preserve user-visible interaction and reachability rather than a legacy view tree, pixel grid or control geometry. See [MACOS_DESIGN_SYSTEM.md](MACOS_DESIGN_SYSTEM.md) for the authoritative macOS 13–27 component contracts, lifecycle presentation rules, action budgets, and per-surface visual specifications (`M1–M9`, `D1–D9`, `I1–I9`, `A1–A9`, `C1–C11`, `H1–H9`, `U1–U3`).
 
 | Surface | Role |
 |---|---|
@@ -487,7 +487,7 @@ Hub renames record the original alias, pre-rename effective `route_url`, and ren
 
 ### 7.1 Cobalt, Paper and Charcoal
 
-Native surfaces use AppKit semantic colors, standard selection, separators and native window chrome. `CitoPalette` uses paper `#ECEFF3` and charcoal `#1E2024` for its adaptive surface background and solid cobalt `#0057BF` for prominent controls. `CitoMetrics` establishes a message-first scale: 13 pt body and rows, 11–12 pt secondary text, 12–13 pt semibold section headers, 17 pt primary headings, 16 pt reader text and 20 pt prominent questions. Relationship spacing is 4 pt within a control, 8 pt for related items, 12 pt between groups, and 16–24 pt between sections. Use the [per-surface hierarchy](EXPERIENCE.md#native-authority-and-continuity-acceptance), native wrapping and scroll instead of shrinking type to fit. Web and terminal renderers use their own palettes; avoid carrying native styling into protocol data. Contrast targets are 4.5:1 for normal text and 3:1 for large text and meaningful control boundaries. Keep focus, labels and status legible without relying on color.
+Native surfaces use AppKit semantic colors, standard selection, separators and native window chrome. `CitoPalette` uses paper `#ECEFF3` and charcoal `#1E2024` for its adaptive surface background and solid cobalt `#0057BF` for prominent controls. `CitoMetrics` establishes a message-first scale: 13 pt body and rows, 11–12 pt secondary text, 12–13 pt semibold section headers, 17 pt primary headings, 16 pt reader text and 20 pt prominent questions. Relationship spacing is 4 pt within a control, 8 pt for related items, 12 pt between groups, and 16–24 pt between sections. Use the [per-surface hierarchy](EXPERIENCE.md#native-authority-and-continuity-acceptance), native wrapping and scroll instead of shrinking type to fit. Web and terminal renderers use their own palettes; avoid carrying native styling into protocol data. Contrast targets are 4.5:1 for normal text and 3:1 for large text and meaningful control boundaries. Keep focus, labels and status legible without relying on color. For the macOS 13–27 component grammar, typography/spacing tokens (`CitoTokens`), semantic tones (`CitoTone`), and steady-state negative visual assertions, see [MACOS_DESIGN_SYSTEM.md](MACOS_DESIGN_SYSTEM.md).
 - **Filled Controls, AppIcon & Brand Squircle (`#FFFFFF` foreground, `>= 4.5:1`)**:
   - Brand Cobalt Gradient: `#1B6EF3` (top, `4.59:1` vs `#FFFFFF`) → `#0057BF` (`6.74:1`) → `#0048A8` (bottom, `8.43:1`).
   - Solid Destructive Fill (`MenuControl.Style.destructive`, e.g. inline `[ Clear ]` and `[ Disconnect & Delete Data ]`): adaptive `CitoPalette.destructiveFill` with `#FFFFFF` text: `#BD1924` in Light (`6.31:1`) and `#D53943` in Dark (`4.67:1`).
