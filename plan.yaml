@@ -102844,7 +102844,7 @@ phases:
   - id: v125.consolidate
     name: Consolidation, Negative Presentation Assertions, Steady-State Gallery &
       Candidate Artifact (VER-01..VER-03)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- Cross-Surface De-Bloat & Consolidation: Resolve any `[DEFER_TO_CONSOLIDATE]`\
       \ items from Wave 2, prune dead/obsolete helpers in `src/macos/NativeHelpers.swift`,\
@@ -102928,6 +102928,41 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-25T11:29:44.530106Z'
+    done_at: '2026-12-25T12:22:51.405825+00:00'
+    evidence: 'Integrated commit 4b1c2fc3f797b1f0371c5c0a43dcfd24b35e734a on main
+      (23 files +407/-269; worktree/branch removed; CodeGraph synced 22 files / 1,901
+      nodes; src/macos/*.swift = 11,923 LOC, down 79 from 12,002; protected diff vs
+      a9e00617 empty).
+
+      Checks:
+
+      - swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 -typecheck ->
+      exit 0
+
+      - bash tests/macos/run_swift_tests.sh -> 418 passed, 0 failed (1.723s exec /
+      2.15s bin wall / 86.17s total)
+
+      - cargo fmt --all -- --check -> exit 0
+
+      - cargo clippy --workspace --all-targets -- -D warnings -> exit 0
+
+      - cargo nextest run --locked --test native -> 348 passed, 4 skipped (86.897s)
+
+      - git diff --check -> exit 0; forbidden-marker grep & binary scan -> 0 hits
+
+      - tools py_compile, --validate-fixture, --dry-run, --offscreen -> exit 0 (29
+      PNGs in target/route-b-signoff/screenshots-v125/); 18/18 supplemental contrast
+      samples pass; --audit-only exit 1 (4 stock Auto-switch/login-checkbox offscreen
+      pixels <3:1 + stock tracking-menu text not captured offscreen — forwarded to
+      v125.audit-uiux).
+
+      Candidate DMG: /Users/tefx/Projects/cito/target/route-b-signoff/candidate/Cito-macos-arm64.dmg
+      (10,075,570 bytes, SHA-256 bf4469657b4098ff1f684b127c17fec802e2cfb716c2c2ce11c6c205e7256af0);
+      8/8 Mach-O strip -x, strict ad-hoc codesign (.app + .dmg), hdiutil verify valid,
+      60/60 mounted entries match, cito v0.34.1, stdio reopen_ack + EOF exit 0 (no
+      quit).
+
+      No push, tag, release, or live host change.'
   - id: v125.verify-runtime
     name: Runtime, Isolated Live Companion & Candidate DMG Verification
     status: pending
