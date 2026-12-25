@@ -102844,7 +102844,7 @@ phases:
   - id: v125.consolidate
     name: Consolidation, Negative Presentation Assertions, Steady-State Gallery &
       Candidate Artifact (VER-01..VER-03)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- Cross-Surface De-Bloat & Consolidation: Resolve any `[DEFER_TO_CONSOLIDATE]`\
       \ items from Wave 2, prune dead/obsolete helpers in `src/macos/NativeHelpers.swift`,\
@@ -102926,6 +102926,8 @@ phases:
     - v125.surface-inbox
     - v125.surface-settings
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-25T11:29:44.530106Z'
   - id: v125.verify-runtime
     name: Runtime, Isolated Live Companion & Candidate DMG Verification
     status: pending
