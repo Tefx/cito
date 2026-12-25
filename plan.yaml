@@ -104151,7 +104151,7 @@ phases:
   - id: v125.fix-passive-page2-refresh
     name: Fix Passive Page-2 Activity Refresh & Stale Menu Invalidation & Candidate
       DMG
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -104234,3 +104234,5 @@ phases:
     depends_on:
     - v125.fix-disabled-hub-remove
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-25T17:17:23.743786Z'
