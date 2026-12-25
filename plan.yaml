@@ -105699,7 +105699,7 @@ phases:
   - id: v126.fix-full-gate
     name: 'Wave 4 Repair: Full Gate Closure — Doc Authority, Shared Composer Pi_down,
       Typed Approval Safety & Evidence (v126)'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -105827,3 +105827,5 @@ phases:
     depends_on:
     - v126.fix-approval-consequence-copy
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-25T23:18:18.401235Z'
