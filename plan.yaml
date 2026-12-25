@@ -104050,7 +104050,7 @@ phases:
       stdio reopen_ack + EOF exit 0 without quit.'
   - id: v125.fix-disabled-hub-remove
     name: Fix Disabled-Hub Single-Message Remove Eligibility & Candidate DMG
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -104123,3 +104123,25 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-25T16:56:02.053058Z'
+    done_at: '2026-12-25T17:03:17.705197+00:00'
+    evidence: 'Implemented and committed v125.fix-disabled-hub-remove as 5f44b11824a9be167632ff5863458b0571fb521e
+      (fast-forwarded onto main; worktree and branch removed; protected diff vs a9e00617
+      empty). 2 files changed (+40/-8): src/macos/WorkspaceStore.swift (1-line revert
+      removing authorityByHub[row.hub] != nil from canRemoveActivity) and tests/macos/StoreTests.swift
+      (+39/-7).
+
+
+      Single-message local-history Remove (row menu, Reader, Delete) is restored for
+      retained disabled-Hub rows with a valid Activity snapshot; unread removal still
+      confirms; Reply stays restricted to live Hubs; stale-menu invalidation and bulk-removal
+      restrictions remain intact.
+
+      Verification: swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 -typecheck,
+      cargo fmt --all -- --check, and git diff --check passed; bash tests/macos/run_swift_tests.sh
+      exited 0 with 431/431 cases in 1.751s (<2.000s gate; wall 2.61s).
+
+      Rebuilt candidate DMG: target/route-b-signoff/candidate/Cito-macos-arm64.dmg
+      (10,143,047 bytes, SHA-256 9667717f3b457f76d917eac8dc0ea579ad0c0aafd6fafb3e528a03b9b639410a),
+      hdiutil verify passed, strict ad-hoc codesign app & DMG passed, 60/60 mounted
+      entries matched, 8/8 arm64 strip -x passed, 0 forbidden markers, CLI cito v0.34.1,
+      stdio reopen_ack + EOF exit 0 without quit.'
