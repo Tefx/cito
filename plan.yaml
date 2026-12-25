@@ -102965,7 +102965,7 @@ phases:
       No push, tag, release, or live host change.'
   - id: v125.verify-runtime
     name: Runtime, Isolated Live Companion & Candidate DMG Verification
-    status: pending
+    status: claimed
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Independent runtime and desktop integration verification of `v125`\
       \ on `af3e90067f52ad40e4488c02f350c6cf4f1d1bbc..HEAD`, emitting `verifier.report.v2`:\n\
@@ -103012,9 +103012,11 @@ phases:
     - v125.fix-full-gate
     - v125.fix-live-blockers
     agent: integration-verifier
+    claimed_by: integration-verifier
+    claimed_at: '2026-12-25T15:54:43.469712Z'
   - id: v125.audit-uiux
     name: Multimodal UI/UX & Design System Conformance Audit
-    status: pending
+    status: claimed
     description: "step_type: review\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent multimodal UI/UX and Design System conformance audit of `v125`\
       \ on `af3e90067f52ad40e4488c02f350c6cf4f1d1bbc..HEAD`, emitting `verifier.report.v2`:\n\
@@ -103062,9 +103064,11 @@ phases:
     - v125.fix-full-gate
     - v125.fix-live-blockers
     agent: uiux-auditor
+    claimed_by: uiux-auditor
+    claimed_at: '2026-12-25T15:54:43.470213Z'
   - id: v125.gate
     name: Independent FULL Phase Acceptance Gate (v125)
-    status: pending
+    status: claimed
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent `FULL` phase acceptance gate over `af3e90067f52ad40e4488c02f350c6cf4f1d1bbc..HEAD`,\
       \ emitting `gate.report.v2`:\n  - Verify complete closure of `docs/MACOS_DESIGN_SYSTEM.md`\
@@ -103117,6 +103121,8 @@ phases:
     - v125.fix-full-gate
     - v125.fix-live-blockers
     agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-25T15:54:43.470636Z'
   - id: v125.fix-audit-ledger
     name: Fix UI/UX Audit Ledger (M-01..M-03, D-01..D-02, I-01..I-03, S-01..S-03),
       Contrast, Gallery & Candidate DMG
