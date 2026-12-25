@@ -101340,7 +101340,7 @@ phases:
   - id: v123.fix-d10-rev
     name: 'Wave 4R11: V123-D10-F01 Row-Only Revision Refresh Preservation of publicationHubs
       + Signed Candidate Rebuild'
-    status: claimed
+    status: done
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - src/macos/**\n    - tests/macos/**\n  blocked_paths:\n\
       \    - crates/cito-native/**\n    - tools/**\n    - plan.yaml\n    - bin/**\n\
@@ -101413,3 +101413,22 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-25T00:21:37.069115Z'
+    done_at: '2026-12-25T00:29:30.447272+00:00'
+    evidence: 'Integrated commit 29656cc4d6cde6d194b66e0d9669dc237f6b08f6 on main
+      (2 files +59/-9; worktree/branch removed; CodeGraph synced 2 files / 244 nodes).
+      Protected paths (crates/cito-native/src/, bin/, plugins/, packaging/, .github/,
+      Cargo.toml, Cargo.lock) remain 100% empty vs a9e00617.
+
+      Closed V123-D10-F01: Row-only directory_revision change clears stale rows/selections
+      while preserving publicationHubs so a subsequent failed automatic refresh retains
+      the committed-send warning and Window -> Last Sent Message copy action in both
+      Directory and Inbox; authority changes, navigation/close, and incompatible refresh
+      replies still clear both.
+
+      Owner verification: Swift 379/379 (1.579s exec, 76.25s incl. compile), macOS
+      13 -O -warnings-as-errors typecheck, cargo fmt, git diff --check, 25/25 gallery
+      PNGs byte-identical. Stripped & signed candidate DMG: 9,811,555 bytes (9.36
+      MiB), SHA-256 5ed7de2f350eb8801543cb3b84480c13198f2d1008664ffb934a5c717445e2ae
+      (all 8 Mach-O stripped, both .app and .dmg pass strict deep ad-hoc signature
+      verification, hdiutil verify valid, all 60 mounted entries match staged payload,
+      0 forbidden strings, CLI cito v0.34.1).'
