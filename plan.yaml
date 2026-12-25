@@ -103012,7 +103012,7 @@ phases:
     agent: integration-verifier
   - id: v125.audit-uiux
     name: Multimodal UI/UX & Design System Conformance Audit
-    status: claimed
+    status: pending
     description: "step_type: review\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent multimodal UI/UX and Design System conformance audit of `v125`\
       \ on `af3e90067f52ad40e4488c02f350c6cf4f1d1bbc..HEAD`, emitting `verifier.report.v2`:\n\
@@ -103058,8 +103058,6 @@ phases:
     - v125.fix-r2-ledger
     - v125.capture-n13-editor
     agent: uiux-auditor
-    claimed_by: uiux-auditor
-    claimed_at: '2026-12-25T13:58:41.752277Z'
   - id: v125.gate
     name: Independent FULL Phase Acceptance Gate (v125)
     status: claimed
