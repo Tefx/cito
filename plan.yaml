@@ -101986,7 +101986,7 @@ phases:
   - id: v124.fix-r2-f01
     name: Close V124-R2-F01 in-flight effective-scope directory_revision watch, add
       regressions & rebuild signed candidate .app/.dmg
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -102110,3 +102110,25 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-25T06:04:31.866591Z'
+    done_at: '2026-12-25T06:12:32.386336+00:00'
+    evidence: 'Integrated commit 8da6234bd58d651705c59ffdbc609fbafdb64cfe on main
+      (3 files +171/-26; worktree/branch removed; CodeGraph synced 3 files / 354 nodes).
+      Protected diff vs v0.34.1 (a9e00617) is empty.
+
+      Closed V124-R2-F01: Removed `revisionHubs` from UI DirectoryCoverage (IncomingFrame.swift)
+      and separated `revisionScopeHubs: (selector: Query, hubs: [String])?` in WorkspaceStore.swift.
+      Rows/selection/coverage notices are cleared on sendQuery (non-actionable while
+      pending) while `revisionScopeHubs` watches the known resolver scope even during
+      same-query manual or Local-row-triggered refreshes; cleared on close(), changeQuery(),
+      scopeAuthorityChanged, `.authorityChanged`, and `all_hubs == true`. Matching
+      reply restores rows and selection still present. `V123-D12-F01` and `V124-F02`
+      stayed green.
+
+      Owner verification: 385/385 individual Swift cases (1.598s exec, 76.08s wall),
+      macOS 13 arm64 -O -warnings-as-errors typecheck, cargo fmt, git diff --check,
+      25/25 gallery PNGs byte-identical. Stripped & strict-ad-hoc-signed candidate
+      DMG: /Users/tefx/Projects/cito/target/route-b-signoff/candidate/Cito-macos-arm64.dmg
+      (9,815,424 bytes, SHA-256 d05a69b483b14d20e757dd18466dc0750d6ab9d0e4c5fdb0c9fdca4838ca3649),
+      8 Mach-O stripped, both .app and .dmg strict ad-hoc signed, hdiutil verify valid,
+      60/60 mounted entries match, 0 forbidden strings, --version = cito v0.34.1,
+      stdio reopen_ack 0.443s + EOF exit 0 in 1.041s.'
