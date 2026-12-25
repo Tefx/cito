@@ -102536,7 +102536,7 @@ phases:
       and legacy Settings accessors after Wave 2 migrates all callers.'
   - id: v125.surface-menu
     name: 'Surface 1: Menu Bar & Popover Redesign (SURF-1, M1-M9)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- `[SURF-1]` Refactor `src/macos/MenuPopoverView.swift` to conform\
       \ to `docs/MACOS_DESIGN_SYSTEM.md` using `CitoDesignSystem` and `MenuStore`/`AppStore`\
@@ -102590,6 +102590,19 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-25T10:58:51.833931Z'
+    done_at: '2026-12-25T11:18:04.643301+00:00'
+    evidence: 'Integrated rebased commit 0528f4b3605fecd78625f9f074f551fa4eb9a81e
+      (orig ab9dd58c) on main (src/macos/MenuPopoverView.swift +200/-201; disjoint
+      rebase; worktree/branch removed; MenuPopoverIcon deleted).
+
+      Checks: arm64-apple-macos13.0 -O -warnings-as-errors typecheck passed; git diff
+      --check passed; all 416 Swift cases passed (2.265s exec vs base 2.332s under
+      parallel load); light & dense dark AppKit renders inspected.
+
+      Wave 3 carry-over (noted for v125.consolidate): AppShell.swift:179 wraps the
+      entire hosted popover in one NSScrollView, so true pinning of the top navigation
+      rail & isolated Quit footer requires moving the fixed chrome outside the scroll
+      document in AppShell.swift.'
   - id: v125.surface-directory
     name: 'Surface 2: Directory, Quick Search, Inspector & Composer Redesign (SURF-2,
       D1-D9)'
