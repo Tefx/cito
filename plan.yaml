@@ -102428,7 +102428,7 @@ phases:
   - id: v125.shared-mechanism
     name: 'Shared Mechanism & De-Bloat: C-Relay Status Icon, Native Design System
       & Store State Machines (SM-01..SM-03)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- `[SM-01]` `src/macos/CitoStatusIcon.swift` (new) + `src/macos/AppShell.swift`\
       \ + `src/macos/AppStore.swift`: Restore custom 20x20pt template vector C-relay\
@@ -102507,6 +102507,33 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-25T10:17:52.562300Z'
+    done_at: '2026-12-25T10:58:38.234427+00:00'
+    evidence: 'Integrated rebased commit a60bcd7d57b56449c8ee616a7b7c770207c0bad6
+      (orig bd047072) on main (11 files +1,241/-99; disjoint docs-only rebase; worktree/branch
+      removed; CodeGraph synced 11 files / 1,116 nodes). Protected diff vs v0.34.1
+      (a9e00617) is empty.
+
+      Shipped SM-01..SM-03:
+
+      - SM-01: CitoStatusIcon.swift (20x20pt template C-relay mark, .warning>.active>.idle,
+      .destinationOut badge cutout, 12pt Semibold tabular-nums badge 1..99+, synchronized
+      Dock badge, composite tooltip) wired into AppStore + AppShell.
+
+      - SM-02: CitoDesignSystem.swift (CitoTone, CitoTokens, cached CitoEntityIcon/Cache,
+      CitoStatusPill, CitoSettingsPage, CitoSection, CitoCard, CitoInlineRow, CitoOverflowMenu,
+      CitoActionBar, CitoCopyableValue, CitoBanner, CitoEmptyState).
+
+      - SM-03: SettingsStore/MenuStore/WorkspaceStore pure projections (appPresentationState,
+      activeFirstSignalGuideApp/open/dismiss, personalChannelState, hubServicePresentationState,
+      linkReusableBinding, channelTarget, per-channel pendingActionByChannel/testResultByChannel/pairCodeByChannel,
+      tabDiagnostic/sheetDiagnostic, CopyFeedbackKey, RemotePeer.canMessage/WorkspaceStore.canMessage,
+      appShortcutDisplay/globalShortcutDisplay/localDiscoveryGroups).
+
+      Verification: 416/416 Swift cases passed (1.935s exec, 2.45s binary wall), macOS
+      13 arm64 -O -warnings-as-errors typecheck, cargo fmt, git diff --check, 2x offscreen
+      renders inspected (360pt light, 680pt dark). Note for Wave 3 cleanup: remove
+      View.searchFieldOutline(), SettingsStore.startFirstSignalGuide(app:), MenuPopoverIcon,
+      and legacy Settings accessors after Wave 2 migrates all callers.'
   - id: v125.surface-menu
     name: 'Surface 1: Menu Bar & Popover Redesign (SURF-1, M1-M9)'
     status: pending
