@@ -103029,7 +103029,7 @@ phases:
     skipped_reason: superseded
   - id: v125.audit-uiux
     name: Multimodal UI/UX & Design System Conformance Audit
-    status: pending
+    status: skipped
     description: "step_type: review\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent multimodal UI/UX and Design System conformance audit of `v125`\
       \ on `af3e90067f52ad40e4488c02f350c6cf4f1d1bbc..HEAD`, emitting `verifier.report.v2`:\n\
@@ -103084,6 +103084,7 @@ phases:
     - v125.pivot-activity-validity
     - v125.fix-copy-selection-gate
     agent: uiux-auditor
+    skipped_reason: superseded
   - id: v125.gate
     name: Independent FULL Phase Acceptance Gate (v125)
     status: pending
