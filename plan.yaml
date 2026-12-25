@@ -103426,7 +103426,7 @@ phases:
       No push, tag, release, or live host change.'
   - id: v125.capture-n13-editor
     name: Add N13 Opened Credentials Editor Gallery Capture (d16.png)
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -103493,3 +103493,5 @@ phases:
     depends_on:
     - v125.fix-r2-ledger
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-25T13:46:13.537535Z'
