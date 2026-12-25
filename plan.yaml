@@ -105181,7 +105181,7 @@ phases:
   - id: v126.consolidate
     name: 'Wave 3: Negative Assertions, Option C Dark/Light Gallery, Self-Polish,
       Full Test Suites & Candidate DMG (VER-01..VER-03)'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -105284,6 +105284,44 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-25T20:47:32.926778Z'
+    done_at: '2026-12-25T21:47:14.912946+00:00'
+    evidence: 'Implemented and integrated v126.consolidate as 27b9fda1f728641abbf117d8f144682645a9fb86
+      (fast-forwarded onto main; worktree & branch removed; CodeGraph synced 16 files/943
+      nodes in 1.3s; protected production diff vs a9e00617 empty). 19 files changed
+      (+495/-101), including Option C negative presentation assertions, Dark+Light
+      gallery updates, self-polish (Settings checkbox/switch contrast, selected Inbox
+      unread dot legibility, content-fitted Update sheet preserving Retry Install),
+      and aligning docs/UI_CONTRACT.md pagination example 1-50 -> 1-80 to match daemon
+      page size 80.
+
+
+      Verification:
+
+      - Swift typecheck (-O -warnings-as-errors -target arm64-apple-macos13.0): exit
+      0, 0 warnings.
+
+      - tests/macos/run_swift_tests.sh: 435 passed in 1.693s execution (2.13s wall),
+      separate rendered Settings case 0.739s (0.75s wall), full runner 99.44s.
+
+      - cargo clippy --workspace --all-targets -- -D warnings: exit 0, 0 warnings.
+
+      - cargo nextest run --locked --test native: 348 passed, 4 skipped, 0 failed
+      in 86.44s (prior concurrent run hit saturation test flake, passed solo and in
+      final full run).
+
+      - cargo fmt --all -- --check & git diff --check: exit 0.
+
+      - Gallery /Users/tefx/Projects/cito/target/route-b-signoff/screenshots-v126/:
+      22 Dark/Light 2x captures + 4 status-icon crops; wcag_contrast.py 76/76 passed
+      (lowest text 4.95:1, lowest control 4.78:1). Baseline screenshots folder has
+      19 PNGs from 450b9603 (ancestor of af3e9006).
+
+      - Candidate DMG /Users/tefx/Projects/cito/target/route-b-signoff/candidate/Cito-macos-arm64.dmg:
+      10,239,541 bytes, SHA-256 2f8873184a019d13d9c266c4d0aedcaff2c4bbd1003bec4cc211ec60b84a1b26;
+      hdiutil verify & strict ad-hoc codesign passed, 60/60 mounted entries matched,
+      8/8 arm64 strip -x identical, 0 forbidden markers, CLI cito v0.34.1, stdio reopen_ack
+      + EOF exit 0 without quit. Live WindowServer interactions deferred to Wave 4
+      v126.verify-runtime.'
   - id: v126.verify-runtime
     name: 'Wave 4 (Peer): Isolated Live WindowServer Companion, Runtime & Candidate
       DMG Verification (v126)'
