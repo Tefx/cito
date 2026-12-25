@@ -103287,7 +103287,7 @@ phases:
   - id: v125.fix-r2-ledger
     name: Fix R2 UI/UX Audit Ledger (M-01, M-02, D-01, I-02, S-03), N11/N13 Gallery
       & Candidate DMG
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       [REQUIRES_SKILL: dse-closure]\n\nDeliver:\n- [M-01] `src/macos/CitoStatusIcon.swift`:\
       \ fix the `.active` mark cutout so it visibly clears pixels at 1x/2x/4x per\
@@ -103386,3 +103386,38 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-25T13:20:03.530551Z'
+    done_at: '2026-12-25T13:38:07.724738+00:00'
+    evidence: 'Integrated commit 558a0d437c0a6b332cfbb2b2ff535023b0de0b98 on main
+      (15 files +392/-93; worktree/branch removed; CodeGraph synced 14 files / 1,128
+      nodes; protected diff vs a9e00617 empty).
+
+      Closed all 5 remaining R2 findings (M-01 Active clearance cutout pixels at 1x/2x,
+      M-02 All Devices 2-3 device expansion rule, D-01 candidate A->B->A cancels compose
+      handoff while keeping Listen tracked, I-02 disable Mark Read during Remove &
+      coalesce committed reply ACK during bulk, S-03 passive unknown update failure
+      offers check + standalone install recovery).
+
+      Checks:
+
+      - swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 -typecheck ->
+      exit 0
+
+      - bash tests/macos/run_swift_tests.sh -> 425/425 passed (1.900s exec, 91.56s
+      compile-inclusive)
+
+      - cargo fmt --all -- --check -> exit 0; git diff --check -> exit 0
+
+      - tools/ py_compile, --validate-fixture, --dry-run, --offscreen -> 35 offscreen
+      scenarios in target/route-b-signoff/screenshots-v125/ (added d11.png reviewed
+      Invite, d12.png passive update failure, d13.png check failure, d14.png install
+      failure, d15.png locked host name & read-only Agent Management); 10/10 new contrast
+      samples pass (4 stock Aqua offscreen pixels + unsampled native NSMenu remain
+      non-blocking notes).
+
+      Candidate DMG: /Users/tefx/Projects/cito/target/route-b-signoff/candidate/Cito-macos-arm64.dmg
+      (10,118,412 bytes, SHA-256 f530171896524e4249f08f93c3f477ce6d353e0953a979c593f023f2e3db47f5);
+      8/8 Mach-O strip -x, strict ad-hoc codesign (.app + .dmg), hdiutil verify valid,
+      60/60 mounted entries match, 0 forbidden strings, cito v0.34.1, stdio reopen_ack
+      + EOF exit 0 (no quit).
+
+      No push, tag, release, or live host change.'
