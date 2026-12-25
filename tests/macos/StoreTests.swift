@@ -292,11 +292,11 @@ private func menuDeviceApprovalHeadlines() throws {
     let unknown = "33333333-3333-4333-8333-333333333333"
     let fleet = [storeFleet(1, local: false, host: laptop).merging(["host_name": "Work Laptop.local"]) { _, name in name },
                  storeFleet(2, local: false, host: studio).merging(["host_name": "Studio Mac.local"]) { _, name in name }]
-    func offer(_ host: String, consequence: String? = nil) -> [String: Any] {
+    func offer(_ host: String, enabled: Bool = true, consequence: String? = nil) -> [String: Any] {
         storeApproval(f, id: host, hub: "work").merging([
-            "command": ["kind": "device", "action": "set_auto_listen", "host_id": host, "enabled": true],
+            "command": ["kind": "device", "action": "set_auto_listen", "host_id": host, "enabled": enabled],
             "target": ["kind": "device", "host_id": host, "revision": 3, "enrollment_cutoff": 2],
-            "consequence": consequence ?? "Turn automatic listening on on \(host) without clearing prior stops."
+            "consequence": consequence ?? "Turn automatic listening \(enabled ? "on" : "off") on \(host) without clearing prior stops."
         ]) { _, value in value }
     }
     func select(_ id: String) throws -> ManagementApproval {
@@ -308,18 +308,21 @@ private func menuDeviceApprovalHeadlines() throws {
         ApprovalHeadline(approval, devices: app.menu.approvalDevices(for: approval))
     }
 
-    let frozen = "Turn automatic listening on on \(unknown) without clearing prior stops.\n"
-    try f.snapshot(fields: ["fleet": fleet, "pending_approvals": [offer(studio), offer(unknown, consequence: frozen)]])
+    let frozen = "Turn automatic listening off on \(unknown) without clearing prior stops."
+    try f.snapshot(fields: ["fleet": fleet, "pending_approvals": [offer(studio, enabled: false), offer(unknown, enabled: false)]])
     let mapped = try select(studio)
-    try expect(headline(mapped) == .decision("Turn on Auto Listen for Studio Mac"))
+    try expect(headline(mapped) == .decision("Turn automatic listening off on Studio Mac without clearing prior stops."))
     try expect(headline(mapped).canApproveDirectly)
     app.menu.approveOnce(mapped)
     let approve = try f.action(.approvalDecide)
     try expect(approve["approval_id"] as? String == studio && approve["decision"] as? String == "approve")
 
     let unmapped = try select(unknown)
-    let review = ApprovalHeadline.review("Review device Auto Listen request")
-    try expect(headline(unmapped) == review && !headline(unmapped).canApproveDirectly)
+    let reviewOff = ApprovalHeadline.review("Turn automatic listening off on an unrecognized device without clearing prior stops.")
+    try expect(headline(unmapped) == reviewOff && !headline(unmapped).canApproveDirectly)
+    let unmappedOn = try decode(ManagementApproval.self, offer(unknown))
+    try expect(headline(unmappedOn) == .review("Turn automatic listening on on an unrecognized device without clearing prior stops."))
+    try expect(!headline(unmappedOn).canApproveDirectly)
     app.menu.approveOnce(unmapped)
     try expect(f.written.isEmpty, "Unmapped device must not be approved from Menu")
     app.menu.review(unmapped)
@@ -332,10 +335,37 @@ private func menuDeviceApprovalHeadlines() throws {
 
     let ambiguousFleet = [fleet[0].merging(["host_name": "studio mac.local"]) { _, name in name }, fleet[1]]
     try f.snapshot(fields: ["fleet": ambiguousFleet])
-    try expect(headline(mapped) == review, "Duplicate device labels must require review")
+    try expect(headline(mapped) == reviewOff, "Duplicate device labels must require review")
     let residual = try decode(ManagementApproval.self, offer(studio, consequence: "Turn Auto Listen on \(studio) after \(unknown)."))
     try f.snapshot(fields: ["fleet": fleet])
-    try expect(headline(residual) == review, "Another opaque UUID must require review even with a known device")
+    try expect(headline(residual) == .review("Turn Auto Listen on Studio Mac after [ID in Technical Details]."),
+               "Another opaque UUID must require review even with a known device")
+}
+
+@MainActor
+private func menuSessionApprovalHeadlines() throws {
+    let f = StoreFixture()
+    let listener = "44444444-4444-4444-8444-444444444444"
+    let host = "55555555-5555-4555-8555-555555555555"
+    // Frozen sentences from core/management.rs::describe_consequence, plus the readable gallery fixture.
+    let readable = "Stop the Release Review listener on this Mac."
+    for (action, consequence, expected) in [
+        ("pin", "Switch \(listener) on \(host) to manual listening.",
+         "Switch a session listener on an unrecognized device to manual listening."),
+        ("unpin", "Switch \(listener) on \(host) to automatic listening.",
+         "Switch a session listener on an unrecognized device to automatic listening."),
+        ("stop", "Stop \(listener) on \(host) until explicitly listened to again.",
+         "Stop a session listener on an unrecognized device until explicitly listened to again."),
+        ("stop", readable, readable)
+    ] {
+        let approval = try decode(ManagementApproval.self, storeApproval(f, id: action).merging([
+            "command": ["kind": "node", "action": action, "listener_id": listener, "device": host],
+            "target": ["kind": "attachment", "listener_id": listener, "host_id": host, "revision": 3],
+            "consequence": consequence
+        ]) { _, value in value })
+        try expect(ApprovalHeadline(approval, devices: []) == .review(expected))
+        try expect(approval.consequence == consequence)
+    }
 }
 
 private func storeFleet(_ id: Int, local: Bool, host: String, active: Bool = true) -> [String: Any] {
@@ -3380,6 +3410,7 @@ func storeTests() -> [(String, @MainActor () throws -> Void)] {
      ("Store staged restart generation and all editor fences", restartStore),
      ("Store approval identity, deadline, urgency, and strip priority", menuApprovals),
      ("Store device approval headlines resolve exact devices or require review", menuDeviceApprovalHeadlines),
+     ("Store session approval headlines preserve distinct actions and readable copy", menuSessionApprovalHeadlines),
      ("Store exact cross-Hub approval review", crossHubApprovalReview),
      ("Store Fleet device expansion and discovery defaults", menuFleet),
      ("Native popover caps the fleet and leaves chrome outside the scroll viewport", menuViewport),

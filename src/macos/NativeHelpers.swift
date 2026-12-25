@@ -250,44 +250,51 @@ enum ApprovalHeadline: Equatable {
     private static let uuid = #/[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}/#
 
     init(_ approval: ManagementApproval, devices: [MenuStore.Device]) {
-        let consequence = singleLineDisplayText(approval.consequence)
-        let fallback: String
+        let consequence = approval.consequence
+        let listener: String?
         let host: String?
         switch approval.target {
-        case .node:
-            fallback = "Review session management request"
-            host = nil
-        case .attachment(_, let id, _):
-            fallback = "Review session listening request"
-            host = id
-        case .device(let id, _, _):
-            switch approval.command {
-            case .device(_, .setAutoListen): fallback = "Review device Auto Listen request"
-            case .device(_, .stopAll): fallback = "Review device stop request"
-            default: fallback = "Review device management request"
-            }
-            host = id
+        case .node(let id, _): (listener, host) = (id, nil)
+        case .attachment(let id, let device, _): (listener, host) = (id, device)
+        case .device(let device, _, _): (listener, host) = (nil, device)
         }
 
+        var needsReview = listener?.contains(Self.uuid) == true
         var headline = consequence
+        let hidesIDs = consequence.contains(Self.uuid)
         if let host {
             let matches = devices.filter { $0.hostID == OpaqueString(wrappedValue: host) }
-            // Only replace the Hub's device reference, not matching words elsewhere in the consequence.
-            let reference = " on \(host) "
-            guard !host.isEmpty, matches.count == 1, let device = matches.first,
-                  !device.title.isEmpty, device.title != "Remote Device", device.title != host,
-                  devices.filter({ $0.title.caseInsensitiveCompare(device.title) == .orderedSame }).count == 1,
-                  let range = consequence.range(of: reference, options: .literal),
-                  consequence.range(of: reference, options: .literal, range: range.upperBound..<consequence.endIndex) == nil else {
-                self = .review(fallback)
-                return
+            let label = matches.count == 1 ? matches.first?.title : nil
+            let visibleLabel = label.flatMap { title in
+                !title.isEmpty && title != "Remote Device" && title != host && !title.contains(Self.uuid) &&
+                    devices.filter { $0.title.caseInsensitiveCompare(title) == .orderedSame }.count == 1 ? title : nil
             }
-            headline.replaceSubrange(range, with: " on \(device.title) ")
-            if case .device(_, .setAutoListen(let enabled)) = approval.command, !headline.contains(Self.uuid) {
-                headline = "Turn \(enabled ? "on" : "off") Auto Listen for \(device.title)"
+            needsReview = needsReview || host.isEmpty || visibleLabel == nil
+            if hidesIDs && !host.isEmpty {
+                // Replace only the Hub's device reference, not matching text elsewhere in the sentence.
+                let reference = " on \(host) "
+                if let range = consequence.range(of: reference, options: .literal),
+                   consequence.range(of: reference, options: .literal, range: range.upperBound..<consequence.endIndex) == nil {
+                    headline.replaceSubrange(range, with: " on \(visibleLabel ?? "an unrecognized device") ")
+                } else if host.contains(Self.uuid) {
+                    needsReview = true
+                }
             }
         }
-        self = headline.isEmpty || headline.contains(Self.uuid) ? .review(fallback) : .decision(headline)
+        if headline.contains(Self.uuid) {
+            needsReview = true
+            headline = headline.replacing(Self.uuid) { match in
+                let id = String(match.output)
+                if id == listener { return "a session listener" }
+                if id == host { return "an unrecognized device" }
+                return "[ID in Technical Details]"
+            }
+        }
+        if headline.trimmedWhitespace.isEmpty {
+            self = .review("Review management request")
+        } else {
+            self = needsReview ? .review(headline) : .decision(headline)
+        }
     }
 }
 
