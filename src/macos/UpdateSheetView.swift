@@ -2,6 +2,8 @@ import SwiftUI
 
 @MainActor
 struct UpdateSheetView: View {
+    // AppShellWindowTests requires the 460 × 370 pt AppKit shell. Keep the form
+    // and action bar together at their fitted heights within that shell.
     static let contentSize = CGSize(width: 460, height: 370)
 
     @ObservedObject var store: SettingsStore
@@ -10,55 +12,97 @@ struct UpdateSheetView: View {
     @State private var majorReview: UpdateCandidate?
     private static let releases = URL(string: "https://github.com/Tefx/cito/releases")!
 
+    private var diagnostic: SettingsStore.Diagnostic? {
+        let owner = store.diagnosticOwner
+        guard owner.sheet == .updates else { return nil }
+        return store.sheetDiagnostic(for: owner)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             Label("Software Update", systemImage: "arrow.down.circle")
-                .font(.headline)
-                .accessibilityAddTraits(.isHeader)
+                .font(CitoTokens.title).accessibilityAddTraits(.isHeader)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(14)
+                .padding(CitoTokens.Spacing.medium)
             Divider()
-            Form {
-                Section {
-                    if let update = app.update {
-                        LabeledContent("Installed", value: "v\(update.current_version)")
-                        if let latest = update.latest_version, !latest.isEmpty {
-                            LabeledContent("Latest Release", value: "v\(latest)")
-                        }
-                    }
+            ViewThatFits(in: .vertical) {
+                updateForm.fixedSize(horizontal: false, vertical: true)
+                updateForm
+            }
+            Divider()
+            actionBar.padding(.horizontal, CitoTokens.Spacing.medium)
+        }
+        .frame(width: Self.contentSize.width, height: Self.contentSize.height)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .onChange(of: app.candidate) { if $0 != majorReview { majorReview = nil } }
+        .onChange(of: app.update?.restart_request) { _ in if app.restartIsOffered { close() } }
+        .onChange(of: app.confirmation?.id) { _ in
+            // The shell owns restart approval and its 600-second deadline.
+            if app.restartIsOffered { close() }
+        }
+    }
+
+    private var updateForm: some View {
+        Form {
+            Section {
+                if let update = app.update {
+                    LabeledContent("Installed") { version(update.current_version) }
+                    if let latest = update.latest_version, !latest.isEmpty { LabeledContent("Latest Release") { version(latest) } }
                     Text(ownershipDetail).foregroundStyle(NativeSurfaceTokens.secondary)
-                    if let update = app.update { updateStatus(update) }
-                    else { Text("Waiting for update information…").foregroundStyle(NativeSurfaceTokens.secondary) }
-                    Link("Release Notes", destination: validatedReleaseURL(app.update?.release_url, releases: Self.releases))
-                }
-                if let review = majorReview, review == app.candidate {
-                    Section("Major Update") {
-                        Text("\(review.versionLabel) may include breaking changes. Review the release notes before continuing.")
-                        HStack {
-                            Button("Cancel") { majorReview = nil }
-                            Button("Continue with Major Update") { install(review, confirmedMajor: true) }
-                                .disabled(!canAct)
-                        }
-                    }
+                    updateStatus(update)
                 } else {
-                    updateActions
+                    Text("Waiting for update information…").foregroundStyle(NativeSurfaceTokens.secondary)
+                    if let diagnostic { SettingsDiagnosticBanner(diagnostic: diagnostic) }
                 }
-            }.formStyle(.grouped)
-            Divider()
-            HStack {
-                Spacer()
+                Link("Release Notes", destination: validatedReleaseURL(app.update?.release_url, releases: Self.releases))
+            }
+            if let review = majorReview, review == app.candidate {
+                Section("Major Update") {
+                    Text("\(review.versionLabel) may include breaking changes. Review the release notes before continuing.").monospacedDigit()
+                }
+            } else if app.candidate?.homebrew == true {
+                Section("Upgrade with Homebrew") {
+                    CitoCopyableValue(value: "brew upgrade --cask cito", key: .init(endpoint: .url(.init(wrappedValue: Self.releases.absoluteString)), action: .field("upgradeCommand")),
+                                      feedback: app.copyFeedback)
+                }
+            } else if app.update?.progress == .failed, store.updateOwnership == .standaloneManaged {
+                Section {
+                    Link("Download Manually", destination: Self.releases.appendingPathComponent("latest/download/Cito-macos-arm64.dmg"))
+                }
+            }
+        }.formStyle(.grouped)
+    }
+
+    private var actionBar: some View {
+        CitoActionBar(leading: {
+            if majorReview == nil {
+                Button("Check for Updates", action: store.checkForUpdates).disabled(!canAct)
+            }
+        }, trailing: {
+            if let review = majorReview, review == app.candidate {
+                Button("Back") { majorReview = nil }.keyboardShortcut(.cancelAction)
+                Button("Continue with Major Update") { install(review, confirmedMajor: true) }
+                    .buttonStyle(.borderedProminent).disabled(!canAct)
+            } else {
                 Button("Done", action: close).keyboardShortcut(.cancelAction)
                     .accessibilityHint("Close the Software Update sheet")
-            }.padding(12)
-        }.frame(width: Self.contentSize.width, height: Self.contentSize.height)
-            .background(Color(nsColor: .windowBackgroundColor))
-            .onChange(of: app.candidate) { candidate in if candidate != majorReview { majorReview = nil } }
-            .onChange(of: app.update?.restart_request) { _ in if app.restartIsOffered { close() } }
-            .onChange(of: app.confirmation?.id) { _ in
-                // The shell owns restart approval. Release its sheet slot so
-                // the reviewed request can reach the user before it expires.
-                if app.restartIsOffered { close() }
+                if let candidate = app.candidate, !candidate.homebrew {
+                    Button(installTitle(candidate)) {
+                        if candidate.major { majorReview = candidate }
+                        else { install(candidate, confirmedMajor: false) }
+                    }.buttonStyle(.borderedProminent).disabled(!canAct)
+                }
             }
+        })
+    }
+
+    private func installTitle(_ candidate: UpdateCandidate) -> String {
+        if candidate.major { return "Review Major Update…" }
+        return app.update?.progress == .failed ? "Retry Install" : "Download & Install"
+    }
+
+    private func version(_ number: String) -> some View {
+        Text("v\(number)").monospacedDigit().foregroundStyle(NativeSurfaceTokens.secondary)
     }
 
     private var ownershipDetail: String {
@@ -92,33 +136,13 @@ struct UpdateSheetView: View {
                     Text("Update staged. Restart approval is no longer pending.")
                 }
             }
-        case .failed: Text("Update failed.").fontWeight(.semibold)
+        case .failed:
+            if diagnostic == nil && (update.error?.isEmpty ?? true) { CitoBanner(tone: .danger, message: "Update failed.") }
         case .idle:
             if update.state == .current { Text("Cito is up to date.") }
         }
-        if let error = update.error, !error.isEmpty { Text(error).textSelection(.enabled) }
-    }
-
-    @ViewBuilder private var updateActions: some View {
-        if store.updateOwnership != .unmanaged || app.update == nil {
-            Section {
-                Button(app.update?.progress == .failed ? "Check Again" : "Check for Updates", action: store.checkForUpdates)
-                    .disabled(!canAct)
-                if let candidate = app.candidate {
-                    if candidate.homebrew {
-                        Text("brew upgrade --cask cito").font(.body.monospaced()).textSelection(.enabled)
-                    } else {
-                        Button(app.update?.progress == .failed ? "Retry Install" : "Download and Install \(candidate.versionLabel)…") {
-                            if candidate.major { majorReview = candidate }
-                            else { install(candidate, confirmedMajor: false) }
-                        }.disabled(!canAct)
-                    }
-                }
-                if app.update?.progress == .failed, store.updateOwnership == .standaloneManaged {
-                    Link("Download Manually", destination: Self.releases.appendingPathComponent("latest/download/Cito-macos-arm64.dmg"))
-                }
-            }
-        }
+        if let diagnostic { SettingsDiagnosticBanner(diagnostic: diagnostic) }
+        if let error = update.error, !error.isEmpty, error != diagnostic?.message { CitoBanner(tone: .danger, message: error) }
     }
 
     private func install(_ candidate: UpdateCandidate, confirmedMajor: Bool) {

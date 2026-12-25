@@ -4,108 +4,243 @@ import SwiftUI
 struct SettingsAppsView: View {
     @ObservedObject var store: SettingsStore
     @ObservedObject var app: AppStore
+    @Binding var disconnectRequest: String?
     @State private var recording = false
     @State private var recordingError: String?
-    @State private var copiedURL: String?
+    @State private var remoteSelection: Endpoint.ID?
+    @State private var reviewingDisconnect = false
 
     var body: some View {
-        Form {
-            Section("Quick Search Shortcut") {
-                LabeledContent("Global Shortcut") {
-                    Text(store.shortcut.binding?.title ?? "Off").foregroundStyle(NativeSurfaceTokens.secondary)
+        CitoSettingsPage {
+            SettingsTabDiagnostic(store: store, tab: .apps)
+            shortcutCard
+            if store.activeFirstSignalGuideApp != nil, let guide = store.firstSignalStep { firstSignal(guide) }
+            CitoSection(title: "Agent Apps", trailing: { disconnectMenu }) {
+                if store.payload == nil {
+                    ProgressView("Loading agent apps…")
+                } else if store.apps.isEmpty {
+                    CitoEmptyState(icon: "square.grid.2x2", title: "No agent apps found", description: "Cito has not discovered an agent app on this Mac.")
                 }
-                HStack {
-                    Button(recording ? "Cancel Recording" : "Record Shortcut…") {
-                        recording.toggle()
-                        recordingError = nil
-                    }
-                    Button("Restore Default") { setShortcut(.default) }.disabled(store.shortcut == .default)
-                    Button("Turn Off") { setShortcut(.disabled) }.disabled(store.shortcut == .disabled)
-                }.disabled(store.shortcutChanging || app.draftEditFenceActive)
-                if recording {
-                    Text("Press the new shortcut, or press Escape to cancel.")
-                    ShortcutRecorderView(isRecording: true, onRecord: record, onCancel: { recording = false })
-                        .frame(height: 1)
+                ForEach(store.apps, id: \.id) { appRow($0) }
+            }
+            if store.payload != nil || !store.hubs.isEmpty { remoteMCP }
+        }
+        .onChange(of: app.draftEditFenceActive) { if $0 { recording = false } }
+    }
+
+    private var shortcutCard: some View {
+        CitoCard {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: CitoTokens.Spacing.small) {
+                    Text("Global Shortcut").font(CitoTokens.body.weight(.medium)).fixedSize()
+                    Spacer(minLength: 0)
+                    shortcutValue.fixedSize()
+                    shortcutActions.fixedSize()
                 }
-                if let error = recordingError ?? store.shortcutError { Text(error).foregroundStyle(NativeSurfaceTokens.secondary) }
-            }
-            if let guide = store.firstSignalStep { firstSignal(guide) }
-            Section("Agent Apps") {
-                if store.payload == nil { ProgressView("Loading agent apps…") }
-                else if store.apps.isEmpty { Text("No agent apps were found on this Mac.") }
-                ForEach(store.apps, id: \.id) { row in appRow(row) }
-            }
-            Section("Remote MCP") {
-                if store.remoteMCP.isEmpty { Text("No connected Hub advertises a remote MCP URL.").foregroundStyle(NativeSurfaceTokens.secondary) }
-                ForEach(store.remoteMCP, id: \.hub) { endpoint in
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(endpoint.hub).fontWeight(.medium)
-                        Text(endpoint.url).font(.caption.monospaced()).textSelection(.enabled)
-                        Button(copiedURL == endpoint.url ? "Copied" : "Copy MCP URL") {
-                            if copyToPasteboard(endpoint.url) { copiedURL = endpoint.url }
-                        }
-                    }
+                VStack(alignment: .leading, spacing: CitoTokens.Spacing.small) {
+                    CitoInlineRow(title: "Global Shortcut", trailing: { shortcutValue })
+                    shortcutActions
                 }
             }
-        }.formStyle(.grouped)
-            .onChange(of: app.draftEditFenceActive) { active in if active { recording = false } }
+            if recording {
+                Text("Press the new shortcut, or press Escape to cancel.").font(CitoTokens.secondary)
+                ShortcutRecorderView(isRecording: true, onRecord: record, onCancel: { recording = false })
+                    .frame(height: 1)
+            }
+            if let recordingError { CitoBanner(tone: .warning, message: recordingError) }
+        }
+    }
+
+    private var shortcutValue: some View {
+        Text(store.shortcut.binding?.title ?? "Off").foregroundStyle(NativeSurfaceTokens.secondary)
+    }
+
+    private var shortcutActions: some View {
+        HStack(spacing: CitoTokens.Spacing.small) {
+            Button(recording ? "Cancel Recording" : store.shortcut == .disabled ? "Record…" : "Change…") {
+                recording.toggle()
+                recordingError = nil
+            }
+            if !recording {
+                if store.shortcut != .disabled { Button("Clear") { setShortcut(.disabled) } }
+                if store.shortcut != .default { Button("Restore Default") { setShortcut(.default) } }
+            }
+        }.disabled(store.shortcutChanging || app.draftEditFenceActive).controlSize(.small)
     }
 
     private func appRow(_ row: AppSetupItem) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack {
-                Text(row.display_name).fontWeight(.semibold)
-                Spacer(minLength: 4)
-                Text(status(row))
-            }
-            if !row.detail.isEmpty { Text(row.detail).foregroundStyle(NativeSurfaceTokens.secondary) }
-            else if row.needs_reload == true { Text("Reload the app to finish connecting.") }
-            if row.needs_reload == true {
-                if let command = app.menu.harnesses.first(where: { $0.id == row.id })?.reload_command {
-                    Text(command).font(.caption.monospaced()).textSelection(.enabled)
-                }
-            }
-            if let surfaces = row.surfaces, !surfaces.isEmpty { Text(surfaces).foregroundStyle(NativeSurfaceTokens.secondary) }
-            HStack {
-                Button(row.isConfigured ? "Check & Repair" : "Connect") {
-                    if !row.isConfigured { store.startFirstSignalGuide(app: row.id) }
-                    store.configureApp(row)
-                }
-                if row.isConfigured {
-                    Button("Disconnect…", role: .destructive) {
-                        app.enqueue(.init(surface: .settings, title: "Disconnect \(row.display_name)?",
-                                          detail: "Remove Cito’s integration from this app.", acceptTitle: "Disconnect",
-                                          defaultAction: .cancel, destructive: true,
-                                          isCurrent: { store.apps.contains(row) && !app.draftEditFenceActive },
-                                          complete: { if $0 { store.configureApp(row, remove: true) } }))
+        let meta = app.menu.harnesses.first { $0.id == row.id }
+        let state = store.appPresentationState(row)
+        let (status, tone) = presentation(row, state: state)
+        let detail = row.detail.trimmedWhitespace
+        let hasDetail = !detail.isEmpty && detail.caseInsensitiveCompare(status) != .orderedSame
+            && detail.caseInsensitiveCompare("Connected") != .orderedSame
+        let subtitle = [state == .healthy && hasDetail ? detail : nil, row.surfaces ?? meta?.surfaces]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        return CitoCard {
+            SettingsSummaryRow(title: row.display_name, subtitle: subtitle.isEmpty ? nil : subtitle) {
+                CitoEntityIcon(iconPath: meta?.icon_path, title: row.display_name, tint: meta?.tint, systemImage: meta?.sf_symbol, size: 20)
+            } actions: {
+                let actions = appActions(row, state: state, status: status, tone: tone)
+                if row.tier == "experimental" {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: CitoTokens.Spacing.small) {
+                            CitoStatusPill(tone: .muted, text: "Experimental").fixedSize()
+                            actions.fixedSize()
+                        }
+                        VStack(alignment: .trailing, spacing: CitoTokens.Spacing.tiny) {
+                            CitoStatusPill(tone: .muted, text: "Experimental")
+                            actions
+                        }
                     }
-                    Button("First Signal Guide") { store.startFirstSignalGuide(app: row.id) }
+                } else { actions }
+            }
+            if state == .repairNeeded {
+                CitoBanner(tone: tone, message: hasDetail ? detail : "Repair Cito’s integration, then check the app again.")
+            } else if state == .reloadNeeded {
+                Text(hasDetail ? detail : "Reload the app to finish connecting.").font(CitoTokens.secondary)
+                if let command = meta?.reload_command, !command.isEmpty {
+                    CitoCopyableValue(value: command, key: .init(endpoint: .signal(.init(wrappedValue: row.id)), action: .field("reloadCommand")),
+                                      feedback: app.copyFeedback)
                 }
-            }.disabled(app.draftEditFenceActive || row.status == "checking")
+            }
+        }
+    }
+
+    private func appActions(_ row: AppSetupItem, state: AppPresentationState, status: String, tone: CitoTone) -> some View {
+        HStack(spacing: CitoTokens.Spacing.small) {
+            if state == .checking { ProgressView().controlSize(.small).accessibilityHidden(true) }
+            CitoStatusPill(tone: tone, text: status).fixedSize()
+            if state == .unconfigured || state == .repairNeeded {
+                Button(state == .repairNeeded ? "Repair" : "Connect") { store.configureApp(row) }
+                    .buttonStyle(.borderedProminent).disabled(app.draftEditFenceActive || disconnectPending)
+            }
+            if state == .healthy || state == .reloadNeeded || state == .repairNeeded { appMenu(row, state: state) }
+        }.controlSize(.small)
+    }
+
+    private func appMenu(_ row: AppSetupItem, state: AppPresentationState) -> some View {
+        CitoOverflowMenu(label: "Actions for \(row.display_name)") {
+            if state != .repairNeeded { Button("Check & Repair") { store.configureApp(row) } }
+            if row.isConfigured { Button("First Signal Guide…") { store.openFirstSignalGuide(for: row.id) } }
+            Divider()
+            Button("Disconnect…", role: .destructive) {
+                app.enqueue(.init(surface: .settings, title: "Disconnect \(row.display_name)?",
+                                  detail: "Remove Cito’s integration from this app.", acceptTitle: "Disconnect",
+                                  defaultAction: .cancel, destructive: true,
+                                  isCurrent: { store.isOpen && store.apps.contains(row) && !app.draftEditFenceActive && !disconnectPending },
+                                  complete: { if $0 { store.configureApp(row, remove: true) } }))
+            }
+        }.help("Actions for \(row.display_name)").disabled(app.draftEditFenceActive || disconnectPending)
+    }
+
+    private func presentation(_ row: AppSetupItem, state: AppPresentationState) -> (String, CitoTone) {
+        switch state {
+        case .unconfigured: ("Not Connected", .muted)
+        case .checking: ("Checking…", .accent)
+        case .healthy: ("Connected", .success)
+        case .reloadNeeded: ("Reload Needed", .warning)
+        case .repairNeeded: row.status == "error" ? ("Inspection Failed", .danger) : ("Repair Needed", .warning)
         }
     }
 
     private func firstSignal(_ step: SettingsStore.FirstSignalStep) -> some View {
-        Section("First Signal Guide") {
-            switch step {
-            case .setup(let name): Text("Connect \(name) below to get started.")
-            case .listen(let name, let hub):
-                Text(hub.map { "Open a session in \(name), then choose Listen under Available on This Mac on \($0)." }
-                     ?? "Enable the local Hub, then open a session in \(name) and choose Listen from Cito’s menu.")
-            case .test(let hub):
-                Text("A session is listening on \(hub). Open Quick Search and send it a message to test delivery.")
+        CitoCard {
+            CitoInlineRow(title: "First Signal Guide", trailing: {
+                Button(action: store.dismissFirstSignalGuide) { Image(systemName: "xmark") }
+                    .buttonStyle(.borderless).accessibilityLabel("Dismiss First Signal Guide").help("Dismiss")
+            })
+            Group {
+                switch step {
+                case .setup(let name): Text("Connect \(name) below to get started.")
+                case .listen(let name, let hub):
+                    Text(hub.map { "Open a session in \(name), then choose Listen under Available on This Mac on \($0)." }
+                         ?? "Enable the local Hub, then open a session in \(name) and choose Listen from Cito’s menu.")
+                case .test(let hub):
+                    Text("A session is listening on \(hub). Open Quick Search and send it a message to test delivery.")
+                }
+            }.font(CitoTokens.secondary)
+        }
+    }
+
+    private struct Endpoint: Identifiable {
+        enum ID: Hashable { case hub(String), sharedMac }
+        let id: ID
+        let label: String
+        let url: String
+    }
+
+    private var remoteMCP: some View {
+        var endpoints = store.hubs.compactMap { hub -> Endpoint? in
+            guard hub.readiness == .connected, let url = hub.advertisedMCPURL else { return nil }
+            return Endpoint(id: .hub(hub.name), label: hub.name, url: url)
+        }
+        if let host = store.liveHost, host.running,
+           let url = SettingsSharedAddress.addresses(for: host).reversed().compactMap(\.mcp).first,
+           !endpoints.contains(where: { $0.url == url }) {
+            endpoints.append(.init(id: .sharedMac, label: "This Mac (Shared)", url: url))
+        }
+        let choices = endpoints
+        let selected = choices.first { $0.id == remoteSelection }
+            ?? choices.first { $0.id == app.defaultHub.map { .hub($0.name) } }
+            ?? choices.first
+        return CitoSection(title: "Remote MCP") {
+            CitoCard {
+                if let selected {
+                    if choices.count > 1 {
+                        Picker("Choose Hub", selection: Binding(get: { selected.id }, set: { remoteSelection = $0 })) {
+                            ForEach(choices) { Text(verbatim: $0.label).tag($0.id) }
+                        }
+                    } else { Text(verbatim: selected.label).font(CitoTokens.body.weight(.medium)) }
+                    CitoCopyableValue(value: selected.url, key: .init(endpoint: .url(.init(wrappedValue: selected.url)), action: .mcpURL),
+                                      feedback: app.copyFeedback)
+                    DisclosureGroup("Setup Instructions") {
+                        Text("Add this URL as a remote MCP server in your agent app. Use the account or credentials required by the selected Hub.")
+                            .font(CitoTokens.secondary).padding(.top, CitoTokens.Spacing.tiny)
+                    }.disclosureGroupStyle(LegibleDisclosureStyle())
+                } else {
+                    CitoEmptyState(icon: "network", title: "No remote MCP URL", description: "Connect a Hub that advertises MCP access, or share this Mac.",
+                                   action: .init(title: "Hubs & Network") { store.open(tab: .hubs) })
+                }
             }
         }
     }
 
-    private func status(_ row: AppSetupItem) -> String {
-        switch row.status {
-        case "checking": "Checking…"
-        case "error": "Inspection failed"
-        case "repair_needed": "Repair needed"
-        case _ where row.needs_reload == true: "Reload needed"
-        default: row.isConfigured ? "Connected" : "Not connected"
+    private var disconnectPending: Bool { disconnectRequest.map(app.isPending) == true }
+
+    @ViewBuilder private var disconnectMenu: some View {
+        if store.payload != nil || disconnectRequest != nil {
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                if disconnectPending {
+                    ProgressView("Disconnecting…").controlSize(.small)
+                } else if store.payload != nil {
+                    CitoOverflowMenu(label: "Agent Apps options") {
+                        Divider()
+                        Button("Disconnect All…", role: .destructive) { reviewingDisconnect = true }
+                    }.help("Agent Apps options").disabled(app.draftEditFenceActive)
+                        .confirmationDialog("Disconnect all Agent Apps?", isPresented: $reviewingDisconnect, titleVisibility: .visible) {
+                            Button("Disconnect Apps") { confirmDisconnect(purge: false) }
+                            Button("Disconnect & Delete Data", role: .destructive) { confirmDisconnect(purge: true) }
+                            Button("Cancel", role: .cancel) {}
+                        } message: {
+                            Text("Keep local history and the login preference, or permanently delete local data and reset preferences.")
+                        }
+                }
+            }
         }
+    }
+
+    private func confirmDisconnect(purge: Bool) {
+        let owner = store.diagnosticOwner
+        guard store.isOpen, !app.draftEditFenceActive, !disconnectPending else { return }
+        app.enqueue(.init(surface: .settings, title: "Disconnect all Agent Apps?",
+                          detail: purge ? "Stop local listeners, remove all Agent App integrations, and permanently delete local history, Inbox data, and saved credentials. Cito resets its local preferences."
+                                        : "Stop local agent listeners and remove their integrations. Cito keeps local history, Inbox data, and the Start Cito at Login preference.",
+                          acceptTitle: purge ? "Disconnect & Delete Data" : "Disconnect Apps", defaultAction: .cancel, destructive: true,
+                          isCurrent: { store.isOpen && store.diagnosticOwner == owner && !app.draftEditFenceActive && !disconnectPending },
+                          complete: { accepted in
+            if accepted { disconnectRequest = app.submit(.init(.setupDisconnectAll, fields: ["purge_data": purge])) }
+        }))
     }
 
     private func setShortcut(_ preference: GlobalHotKey.Preference) {
