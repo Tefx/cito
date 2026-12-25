@@ -10,39 +10,48 @@ struct SettingsAndUpdateView: View {
     @State private var disconnectRequest: String?
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: CitoTokens.Spacing.small) {
-                preference(.apps, title: "Agent Apps", icon: "square.grid.2x2", shortcut: "1")
-                preference(.channels, title: "Human Channels", icon: "tray")
-                preference(.hubs, title: "Hubs & Network", icon: "network", shortcut: "3")
-            }.padding(CitoTokens.Spacing.small).accessibilityElement(children: .contain).accessibilityLabel("Settings preferences")
-            Divider()
-            switch store.tab == .updates ? lastTab : store.tab {
-            case .apps: SettingsAppsView(store: store, app: app, disconnectRequest: $disconnectRequest)
-            case .channels: SettingsChannelsView(store: store, app: app, openHubSettings: openHubSettings)
-            case .hubs, .updates: SettingsHubsView(store: store, app: app, requestedEditor: $hubToEdit)
+        GeometryReader { geometry in
+            let compact = geometry.size.width < CitoTokens.sidebarWidth + 320
+            CitoSidebarPreferencesShell {
+                let layout = compact ? AnyLayout(HStackLayout(spacing: CitoTokens.Spacing.tiny))
+                    : AnyLayout(VStackLayout(spacing: CitoTokens.Spacing.tiny))
+                layout {
+                    preference(.apps, title: "Agent Apps", compact: compact, shortcut: "1")
+                    preference(.channels, title: "Human Channels", compact: compact)
+                    preference(.hubs, title: "Hubs & Network", compact: compact, shortcut: "3")
+                }.accessibilityElement(children: .contain).accessibilityLabel("Settings preferences")
+            } footer: {
+                footer(compact: compact)
+            } content: {
+                switch store.tab == .updates ? lastTab : store.tab {
+                case .apps: SettingsAppsView(store: store, app: app, disconnectRequest: $disconnectRequest)
+                case .channels: SettingsChannelsView(store: store, app: app, openHubSettings: openHubSettings)
+                case .hubs, .updates: SettingsHubsView(store: store, app: app, requestedEditor: $hubToEdit)
+                }
             }
-            Divider()
-            footer
         }
-        .background(Color(nsColor: .windowBackgroundColor))
         .onChange(of: store.tab) { handleTab($0) }
         .onAppear { handleTab(store.tab) }
     }
 
-    private func preference(_ tab: SettingsStore.Tab, title: String, icon: String, shortcut: KeyEquivalent? = nil) -> some View {
+    private func preference(_ tab: SettingsStore.Tab, title: String, compact: Bool, shortcut: KeyEquivalent? = nil) -> some View {
         let selected = (store.tab == .updates ? lastTab : store.tab) == tab
+        let healthy = store.tabIsHealthy(tab)
+        let health = healthy ? "Healthy" : "Needs attention or not yet confirmed"
         let button = Button { store.open(tab: tab) } label: {
-            VStack(spacing: CitoTokens.Spacing.tiny) {
-                Image(systemName: icon).font(CitoTokens.title)
-                Text(title).font(CitoTokens.meta.weight(selected ? .semibold : .regular))
-                    .multilineTextAlignment(.center)
-            }.foregroundStyle(selected ? CitoTokens.foreground(.accent) : NativeSurfaceTokens.secondary)
-                .padding(.horizontal, CitoTokens.Spacing.tiny)
-                .frame(minHeight: 44)
+            HStack(spacing: CitoTokens.Spacing.small) {
+                Text(title).font((compact ? CitoTokens.meta : CitoTokens.body).weight(selected ? .semibold : .regular))
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                CitoHealthDot(tone: healthy ? .success : .warning, label: health)
+            }.foregroundStyle(selected ? CitoTokens.foreground(.accent) : Color.primary)
+                .padding(.horizontal, CitoTokens.Spacing.small)
+                .frame(minHeight: 36)
                 .contentShape(Rectangle())
         }.buttonStyle(.borderless)
             .background { if selected { RoundedRectangle(cornerRadius: 8).fill(CitoTokens.background(.accent)) } }
+            .accessibilityLabel(title)
+            .accessibilityValue(health)
             .accessibilityAddTraits(selected ? .isSelected : [])
         // ⌘2 is owned by the application menu, which routes it by key window.
         return Group {
@@ -51,31 +60,33 @@ struct SettingsAndUpdateView: View {
         }
     }
 
-    private var footer: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack { loginToggle; Spacer(minLength: 8); version; updatesButton }
-            HStack {
-                loginToggle
-                Spacer(minLength: 4)
+    private func footer(compact: Bool) -> some View {
+        let layout = compact ? AnyLayout(HStackLayout(spacing: CitoTokens.Spacing.small))
+            : AnyLayout(VStackLayout(alignment: .leading, spacing: CitoTokens.Spacing.small))
+        return layout {
+            loginToggle
+            HStack(spacing: CitoTokens.Spacing.tiny) {
                 version
-                Button(action: openUpdates) { Image(systemName: "arrow.down.circle") }
-                    .accessibilityLabel("Check for Updates…").help("Check for Updates…")
-            }
-        }.controlSize(.small).padding(.horizontal, 12).frame(height: 40)
+                Spacer(minLength: 0)
+                updatesButton
+            }.frame(maxWidth: .infinity)
+        }.controlSize(.small)
     }
 
     private var loginToggle: some View {
-        Toggle("Start Cito at Login", isOn: Binding(get: { store.payload?.launch_at_login ?? false }, set: { store.setLaunchAtLogin($0) }))
+        Toggle("Start at Login", isOn: Binding(get: { store.payload?.launch_at_login ?? false }, set: { store.setLaunchAtLogin($0) }))
             .toggleStyle(.checkbox)
             .disabled(store.payload == nil || app.draftEditFenceActive).fixedSize()
     }
 
     private var version: some View {
-        Text(app.update.map { "v\($0.current_version)" } ?? "").foregroundStyle(NativeSurfaceTokens.secondary).monospacedDigit().fixedSize()
+        let number = app.update?.current_version ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
+        return Text(number.map { "v\($0)" } ?? "")
+            .font(CitoTokens.tabular()).foregroundStyle(NativeSurfaceTokens.secondary).fixedSize()
     }
 
     private var updatesButton: some View {
-        Button("Check for Updates…", action: openUpdates).fixedSize()
+        Button("Updates…", action: openUpdates).fixedSize()
             .help(app.update.map { "Installed version: \($0.current_version)" } ?? "Software Update")
     }
 
@@ -138,14 +149,14 @@ struct SettingsDiagnosticBanner: View {
 struct SettingsSummaryRow<Icon: View, Actions: View>: View {
     let title: String
     var subtitle: String? = nil
+    var selectableIdentity = false
     @ViewBuilder let icon: () -> Icon
     @ViewBuilder let actions: () -> Actions
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: CitoTokens.Spacing.small) {
-                identity.fixedSize(horizontal: true, vertical: false)
-                Spacer(minLength: 0)
+                identity
                 actions().fixedSize(horizontal: true, vertical: false)
             }
             VStack(alignment: .leading, spacing: CitoTokens.Spacing.small) {
@@ -155,7 +166,10 @@ struct SettingsSummaryRow<Icon: View, Actions: View>: View {
         }
     }
 
-    private var identity: some View {
-        CitoInlineRow(title: title, subtitle: subtitle, leading: icon)
+    @ViewBuilder private var identity: some View {
+        if selectableIdentity { row.textSelection(.enabled) }
+        else { row }
     }
+
+    private var row: some View { CitoInlineRow(title: title, subtitle: subtitle, leading: icon) }
 }

@@ -2,9 +2,8 @@ import SwiftUI
 
 @MainActor
 struct UpdateSheetView: View {
-    // AppShellWindowTests requires the 460 × 370 pt AppKit shell. Keep the form
-    // and action bar together at their fitted heights within that shell.
-    static let contentSize = CGSize(width: 460, height: 370)
+    // AppShell uses this seed before SwiftUI has laid out the attached sheet.
+    static let contentSize = CGSize(width: 460, height: 220)
 
     @ObservedObject var store: SettingsStore
     @ObservedObject var app: AppStore
@@ -35,20 +34,21 @@ struct UpdateSheetView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Label("Software Update", systemImage: "arrow.down.circle")
+            Label("Check for Updates", systemImage: "arrow.down.circle")
                 .font(CitoTokens.title).accessibilityAddTraits(.isHeader)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(CitoTokens.Spacing.medium)
             Divider()
-            ViewThatFits(in: .vertical) {
-                updateForm.fixedSize(horizontal: false, vertical: true)
-                updateForm
-            }
+            updateForm
             Divider()
             actionBar.padding(CitoTokens.Spacing.medium)
         }
-        .frame(width: Self.contentSize.width, height: Self.contentSize.height)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .frame(width: Self.contentSize.width)
+        .fixedSize(horizontal: false, vertical: true)
+        .background {
+            GeometryReader { geometry in UpdateSheetWindowFit(size: geometry.size) }
+        }
+        .background(Color(nsColor: CitoPalette.canvas))
         .onChange(of: app.candidate) { if $0 != majorReview { majorReview = nil } }
         .onChange(of: app.update?.restart_request) { _ in if app.restartIsOffered { close() } }
         .onChange(of: app.confirmation?.id) { _ in
@@ -58,37 +58,35 @@ struct UpdateSheetView: View {
     }
 
     private var updateForm: some View {
-        Form {
-            Section {
-                Group {
-                    if let update = app.update {
-                        LabeledContent("Installed") { version(update.current_version) }
-                        if let latest = update.latest_version, !latest.isEmpty { LabeledContent("Latest Release") { version(latest) } }
-                        Text(ownershipDetail).foregroundStyle(NativeSurfaceTokens.secondary)
-                        updateStatus(update)
-                    } else {
-                        Text("Waiting for update information…").foregroundStyle(NativeSurfaceTokens.secondary)
-                        if let diagnostic { SettingsDiagnosticBanner(diagnostic: diagnostic) }
+        SettingsSheetContent {
+            CitoCard {
+                if let update = app.update {
+                    LabeledContent("Installed") { version(update.current_version) }
+                    if let latest = update.latest_version, !latest.isEmpty { LabeledContent("Latest Release") { version(latest) } }
+                    Text(ownershipDetail).foregroundStyle(NativeSurfaceTokens.secondary)
+                    updateStatus(update)
+                } else {
+                    Text("Waiting for update information…").foregroundStyle(NativeSurfaceTokens.secondary)
+                    if let diagnostic { SettingsDiagnosticBanner(diagnostic: diagnostic) }
+                }
+                if offersManualDownload {
+                    HStack(spacing: CitoTokens.Spacing.medium) {
+                        releaseNotes
+                        Link("Download Manually", destination: Self.releases.appendingPathComponent("latest/download/Cito-macos-arm64.dmg"))
                     }
-                    if offersManualDownload {
-                        HStack(spacing: CitoTokens.Spacing.medium) {
-                            releaseNotes
-                            Link("Download Manually", destination: Self.releases.appendingPathComponent("latest/download/Cito-macos-arm64.dmg"))
-                        }
-                    } else { releaseNotes }
-                }.padding(.vertical, recovery == nil ? CitoTokens.Spacing.small : 0)
+                } else { releaseNotes }
             }
             if let review = majorReview, review == app.candidate {
-                Section("Major Update") {
+                CitoSection(title: "Major Update") {
                     Text("\(review.versionLabel) may include breaking changes. Review the release notes before continuing.").monospacedDigit()
                 }
             } else if app.candidate?.homebrew == true {
-                Section("Upgrade with Homebrew") {
+                CitoSection(title: "Upgrade with Homebrew") {
                     CitoCopyableValue(value: "brew upgrade --cask cito", key: .init(endpoint: .url(.init(wrappedValue: Self.releases.absoluteString)), action: .field("upgradeCommand")),
                                       feedback: app.copyFeedback)
                 }
             }
-        }.formStyle(.grouped)
+        }
     }
 
     private var releaseNotes: some View {
@@ -103,25 +101,23 @@ struct UpdateSheetView: View {
         }, trailing: {
             if let review = majorReview, review == app.candidate {
                 Button("Back") { majorReview = nil }.keyboardShortcut(.cancelAction)
-                Button("Continue with Major Update") { install(review, confirmedMajor: true) }
-                    .buttonStyle(.borderedProminent).disabled(!canAct)
+                Button("Install & Relaunch") { install(review, confirmedMajor: true) }
+                    .buttonStyle(CitoPrimaryActionStyle()).disabled(!canAct)
             } else {
-                Button("Done", action: close).keyboardShortcut(.cancelAction)
+                Button("Later", action: close).keyboardShortcut(.cancelAction)
                     .accessibilityHint("Close the Software Update sheet")
                 if let candidate = installCandidate {
                     Button(installTitle(candidate)) {
                         if candidate.major { majorReview = candidate }
                         else { install(candidate, confirmedMajor: false) }
-                    }.buttonStyle(.borderedProminent).disabled(!canAct)
+                    }.buttonStyle(CitoPrimaryActionStyle()).disabled(!canAct)
                 }
             }
         })
     }
 
     func installTitle(_ candidate: UpdateCandidate) -> String {
-        if recovery != nil { return "Retry Install" }
-        if candidate.major { return "Review Major Update…" }
-        return "Download and Install \(candidate.versionLabel)…"
+        candidate.major ? "Review Major Update…" : "Install & Relaunch"
     }
 
     private func version(_ number: String) -> some View {
@@ -174,5 +170,22 @@ struct UpdateSheetView: View {
         guard canAct, app.candidate == candidate else { return }
         majorReview = nil
         store.install(candidate, confirmedMajor: confirmedMajor)
+    }
+}
+
+// The update sheet is hosted by AppKit with automatic SwiftUI sizing disabled.
+// Fit only the attached sheet, never a Settings window or gallery host.
+private struct UpdateSheetWindowFit: NSViewRepresentable {
+    let size: CGSize
+
+    func makeNSView(context: Context) -> NSView { NSView() }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        let size = CGSize(width: ceil(size.width), height: ceil(size.height))
+        Task { @MainActor [weak view] in
+            guard size.width > 0, size.height > 0, let window = view?.window, window.sheetParent != nil,
+                  window.contentView?.frame.size != size else { return }
+            window.setContentSize(size)
+        }
     }
 }

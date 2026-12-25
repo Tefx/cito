@@ -6,7 +6,7 @@ enum AppPresentationState: Equatable {
 
     var primaryActionTitle: String? {
         switch self {
-        case .unconfigured: "Connect"
+        case .unconfigured: "Set Up"
         case .repairNeeded: "Repair"
         default: nil
         }
@@ -227,6 +227,28 @@ final class SettingsStore: ObservableObject {
     var hubs: [Hub] { payload?.hubs ?? app?.hubs ?? [] }
     var apps: [AppSetupItem] { payload?.apps ?? [] }
     var selectedChannelHub: String? { subscription.hub ?? selectedHub ?? app?.defaultHub?.name }
+    func tabIsHealthy(_ tab: Tab) -> Bool {
+        switch tab {
+        case .apps:
+            !apps.isEmpty && apps.allSatisfy { appPresentationState($0) == .healthy }
+        case .channels:
+            channelInventory?.status == .current && sharedInbox?.paused == false &&
+                thisMacAttachment?.attachment.state == .attached &&
+                channels(.personal).allSatisfy { personalChannelState($0) == .connected && channelFailure($0, scope: .personal) == nil } &&
+                channels(.service).allSatisfy { row in
+                    if case .summary = hubServicePresentationState(row) {
+                        return row.error_origin != "hub" && channelFailure(row, scope: .service) == nil
+                    }
+                    return !((row.can_configure_hub ?? false) || row.error_origin == "hub")
+                }
+        case .hubs:
+            hubs.contains(where: \.enabled) && hubs.filter(\.enabled).allSatisfy { $0.readiness == .connected } &&
+                liveHost?.error == nil && liveHost?.action_error == nil
+        case .updates:
+            updateRecovery == nil
+        }
+    }
+
     var remoteMCP: [(hub: String, url: String)] { hubs.compactMap { hub in hub.advertisedMCPURL.map { (hub.name, $0) } } }
     var updateOwnership: UpdateState.Ownership { app?.update?.install_ownership ?? .unmanaged }
     var liveHost: HostHubSummary? { payload?.host_hub }

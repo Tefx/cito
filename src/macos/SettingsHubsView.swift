@@ -68,16 +68,22 @@ struct SettingsHubsView: View {
     var body: some View {
         CitoSettingsPage {
             SettingsTabDiagnostic(store: store, tab: .hubs)
-            CitoSection(title: "Connected Hubs", trailing: {
-                HStack(spacing: CitoTokens.Spacing.small) {
-                    Button("Add Hub…") { present(.add) }
-                    Button("Join Hub…") { present(.join) }
-                }.controlSize(.small).disabled(app.draftEditFenceActive || store.hubSavePending)
-            }) {
-                if store.hubs.isEmpty {
-                    CitoEmptyState(icon: "network", title: "No Hub profiles", description: "Add a Hub or review an invite to connect.")
+            CitoSection(title: "Connected Hubs") {
+                CitoCard(header: {
+                    HStack(spacing: CitoTokens.Spacing.small) {
+                        Button("Join Hub…") { present(.join) }
+                        Button { present(.add) } label: { Label("Add Hub…", systemImage: "plus") }
+                    }.controlSize(.small).disabled(app.draftEditFenceActive || store.hubSavePending)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }) {
+                    if store.hubs.isEmpty {
+                        CitoEmptyState(icon: "network", title: "No Hub profiles", description: "Add a Hub or review an invite to connect.")
+                    }
+                    ForEach(Array(store.hubs.enumerated()), id: \.element.name) { index, hub in
+                        Divider().padding(.horizontal, CitoTokens.Spacing.small)
+                        hubRow(hub, index: index)
+                    }
                 }
-                ForEach(Array(store.hubs.enumerated()), id: \.element.name) { index, hub in hubRow(hub, index: index) }
                 managementDisclosure
             }
             hostName
@@ -93,6 +99,7 @@ struct SettingsHubsView: View {
         .onAppear(perform: openRequestedEditor)
         .onChange(of: requestedEditor) { _ in openRequestedEditor() }
         .onChange(of: store.liveHost?.enabled) { if $0 == false { sharingOptionsOpen = false } }
+        .onChange(of: store.liveHost?.running) { if $0 == false { sharingOptionsOpen = false } }
     }
 
     private func openRequestedEditor() {
@@ -118,29 +125,32 @@ struct SettingsHubsView: View {
         let canDisable = !hub.enabled || store.canDisableOrRemove(hub)
         let mcpURL = hub.enabled && hub.readiness == .connected ? hub.advertisedMCPURL : nil
         let copyKey = mcpURL.map { CopyFeedbackKey(endpoint: .url(.init(wrappedValue: $0)), action: .mcpURL) }
-        return CitoCard {
-            SettingsSummaryRow(title: title, subtitle: hub.user.flatMap { $0.isEmpty ? nil : $0 }) { } actions: {
+        let subtitle = [hub.is_default ? "Default" : nil, hub.user, hub.is_builtin == true ? nil : hub.resolvedEndpoint]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        return VStack(alignment: .leading, spacing: CitoTokens.Spacing.small) {
+            SettingsSummaryRow(title: title, subtitle: subtitle.isEmpty ? nil : subtitle, selectableIdentity: true) { } actions: {
                 HStack(spacing: CitoTokens.Spacing.small) {
-                    if hub.is_default { CitoStatusPill(tone: .muted, text: "Default") }
                     HubReadinessPill(readiness: hub.readiness)
+                    if let mcpURL, let copyKey {
+                        Button(feedback.result(for: copyKey) == .copied ? "Copied" : "Copy MCP URL") {
+                            feedback.perform(copyKey) { copyToPasteboard(mcpURL) }
+                        }
+                    }
                     if let quickAuth {
                         Button(quickAuth.title) { store.accessHub(hub, action: quickAuth) }.disabled(app.draftEditFenceActive)
                     } else {
-                        Button("Edit…") { present(.edit(hub)) }.disabled(app.draftEditFenceActive || store.hubSavePending)
+                        Button("Manage…") { present(.edit(hub)) }.disabled(app.draftEditFenceActive || store.hubSavePending)
                     }
                     CitoOverflowMenu(label: "Options for \(title)") {
-                        if quickAuth != nil { Button("Edit Hub…") { present(.edit(hub)) }.disabled(app.draftEditFenceActive || store.hubSavePending) }
+                        if quickAuth != nil { Button("Manage…") { present(.edit(hub)) }.disabled(app.draftEditFenceActive || store.hubSavePending) }
                         else if let action = hub.authenticationAction {
                             Button(action.title) { store.accessHub(hub, action: action) }.disabled(app.draftEditFenceActive)
                         }
+                        Button(hub.enabled ? "Disable" : "Enable") { store.setHubEnabled(hub, enabled: !hub.enabled) }
+                            .disabled(!canDisable || app.draftEditFenceActive)
                         if hub.enabled && !hub.is_default { Button("Set as Default") { store.setDefaultHub(hub) }.disabled(app.draftEditFenceActive) }
                         Button("Move Up") { store.moveHub(hub, up: true) }.disabled(index == 0 || app.draftEditFenceActive)
                         Button("Move Down") { store.moveHub(hub, up: false) }.disabled(index + 1 >= store.hubs.count || app.draftEditFenceActive)
-                        if let mcpURL, let copyKey {
-                            Button(feedback.result(for: copyKey) == .copied ? "Copied" : "Copy MCP URL") {
-                                feedback.perform(copyKey) { copyToPasteboard(mcpURL) }
-                            }
-                        }
                         if hub.is_builtin != true {
                             Divider()
                             Button("Remove…", role: .destructive) { store.removeHub(hub) }
@@ -148,16 +158,6 @@ struct SettingsHubsView: View {
                         }
                     }.help("Options for \(title)")
                 }.controlSize(.small)
-            }
-            HStack(spacing: CitoTokens.Spacing.small) {
-                Text(verbatim: hub.is_builtin == true ? "Built-in Hub on this Mac" : hub.resolvedEndpoint)
-                    .font(CitoTokens.meta.monospaced()).textSelection(.enabled)
-                Spacer(minLength: 0)
-                if let copyKey, feedback.result(for: copyKey) == .copied { CitoStatusPill(tone: .success, text: "Copied") }
-                Toggle("Enabled", isOn: Binding(get: { hub.enabled }, set: { store.setHubEnabled(hub, enabled: $0) }))
-                    .toggleStyle(.switch).controlSize(.small).fixedSize()
-                    .disabled(!canDisable || app.draftEditFenceActive)
-                    .help(!canDisable ? "At least one Hub must stay enabled." : "Enable or disable this Hub")
             }
             if let mcpURL, let copyKey, feedback.result(for: copyKey) == .failed {
                 CitoBanner(tone: .warning, message: "Could not copy the MCP URL automatically. Select and copy it below.")
@@ -198,51 +198,48 @@ struct SettingsHubsView: View {
     private func displayName(_ hub: Hub) -> String { hub.is_builtin == true ? "This Mac" : hub.name }
 
     private var hostName: some View {
-        CitoSection(title: "This Mac Host Name") {
-            CitoCard {
-                if let name = store.hostName {
-                    if name.env_override {
-                        CitoInlineRow(title: name.effective, subtitle: "Set by the environment")
-                            .help("Change the CITO_HOST_NAME environment setting to edit the effective name.")
-                    } else {
-                        let dirty = app.drafts[.settingsHostName]?.dirty == true
-                        HStack(spacing: CitoTokens.Spacing.small) {
-                            if dirty || name.effective != (name.configured ?? name.os_default) {
-                                Text(verbatim: name.effective).lineLimit(1).help("Current name: \(name.effective)")
-                            }
-                            TextField("Host Name", text: app.settingsText(.settingsHostName, original: name.configured ?? "", change: store.editHostName),
-                                      prompt: Text(verbatim: name.os_default)).labelsHidden().onSubmit(store.applyHostName)
-                                .help("Current name: \(name.effective). Leave blank to use the system name (\(name.os_default)).")
-                            Button("Apply", action: store.applyHostName).disabled(!dirty)
-                        }.disabled(app.draftEditFenceActive)
-                    }
-                } else { CitoInlineRow(title: "Host name information is unavailable.") }
-            }
+        CitoCard {
+            if let name = store.hostName {
+                if name.env_override {
+                    CitoInlineRow(title: "This Mac Host Name", subtitle: "Set by the environment", trailing: {
+                        Text(verbatim: name.effective).textSelection(.enabled)
+                    }).help("Change the CITO_HOST_NAME environment setting to edit the effective name.")
+                } else {
+                    let dirty = app.drafts[.settingsHostName]?.dirty == true
+                    HStack(spacing: CitoTokens.Spacing.small) {
+                        Text("This Mac Host Name").font(CitoTokens.body.weight(.medium))
+                        Spacer(minLength: 0)
+                        TextField("This Mac Host Name", text: app.settingsText(.settingsHostName, original: name.configured ?? "", change: store.editHostName),
+                                  prompt: Text(verbatim: name.os_default)).labelsHidden().onSubmit(store.applyHostName)
+                            .help("Current name: \(name.effective). Leave blank to use the system name (\(name.os_default)).")
+                            .frame(maxWidth: 200)
+                        Button("Apply", action: store.applyHostName).disabled(!dirty)
+                    }.disabled(app.draftEditFenceActive)
+                }
+            } else { CitoInlineRow(title: "This Mac Host Name", subtitle: "Unavailable") }
         }
     }
 
     private var sharing: some View {
-        CitoSection(title: "Share This Mac as a Hub") {
-            CitoCard {
-                if let host = store.liveHost {
-                    CitoInlineRow(title: "Share This Mac", trailing: {
-                        CitoStatusPill(tone: host.error == nil ? (host.running ? .success : .muted) : .warning,
-                                       text: host.running ? "Running · :\(host.port)" : "Stopped")
-                        Toggle("Share This Mac", isOn: Binding(get: { host.enabled }, set: { store.setHostSharing($0, from: host) }))
-                            .labelsHidden().toggleStyle(.switch).disabled(app.draftEditFenceActive || store.sharingPending)
-                    })
-                    if host.running { sharingAddresses(host) }
-                    let diagnostic = store.tabDiagnostic(in: .hubs, operation: .setHostHub)
-                    if let diagnostic { SettingsDiagnosticBanner(diagnostic: diagnostic) }
-                    else if let failure = host.action_error { CitoBanner(tone: .danger, message: failure) }
-                    if let failure = host.error, failure != (diagnostic?.message ?? host.action_error) {
-                        CitoBanner(tone: .warning, message: failure)
-                    }
-                    DisclosureGroup("Sharing Options", isExpanded: $sharingOptionsOpen) {
-                        sharingOptions(host).padding(.top, CitoTokens.Spacing.small)
-                    }.disclosureGroupStyle(LegibleDisclosureStyle())
-                } else { CitoInlineRow(title: "Hub sharing information is unavailable.") }
-            }
+        CitoCard {
+            if let host = store.liveHost {
+                CitoInlineRow(title: "Share This Mac", trailing: {
+                    CitoStatusPill(tone: host.error == nil ? (host.running ? .success : .muted) : .warning,
+                                   text: host.running ? "Running · :\(host.port)" : "Stopped")
+                    Toggle("Share This Mac", isOn: Binding(get: { host.enabled }, set: { store.setHostSharing($0, from: host) }))
+                        .labelsHidden().toggleStyle(.switch).disabled(app.draftEditFenceActive || store.sharingPending)
+                })
+                if host.running { sharingAddresses(host) }
+                let diagnostic = store.tabDiagnostic(in: .hubs, operation: .setHostHub)
+                if let diagnostic { SettingsDiagnosticBanner(diagnostic: diagnostic) }
+                else if let failure = host.action_error { CitoBanner(tone: .danger, message: failure) }
+                if let failure = host.error, failure != (diagnostic?.message ?? host.action_error) {
+                    CitoBanner(tone: .warning, message: failure)
+                }
+                CitoDisclosureRow(isExpanded: $sharingOptionsOpen) {
+                    sharingOptions(host).padding(.top, CitoTokens.Spacing.small)
+                } label: { Text("Sharing Options") }
+            } else { CitoInlineRow(title: "Share This Mac", subtitle: "Unavailable") }
         }
     }
 

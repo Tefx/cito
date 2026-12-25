@@ -8,6 +8,7 @@ struct SettingsAppsView: View {
     @State private var recording = false
     @State private var recordingError: String?
     @State private var remoteSelection: Endpoint.ID?
+    @State private var setupInstructionsOpen = false
     @State private var reviewingDisconnect = false
 
     var body: some View {
@@ -15,15 +16,23 @@ struct SettingsAppsView: View {
             SettingsTabDiagnostic(store: store, tab: .apps)
             shortcutCard
             if store.activeFirstSignalGuideApp != nil, let guide = store.firstSignalStep { firstSignal(guide) }
-            CitoSection(title: "Agent Apps", trailing: { disconnectMenu }) {
-                if store.payload == nil {
-                    ProgressView("Loading agent apps…")
-                } else if store.apps.isEmpty {
-                    CitoEmptyState(icon: "square.grid.2x2", title: "No agent apps found", description: "Cito has not discovered an agent app on this Mac.")
+            CitoSection(title: "Agent Apps") {
+                CitoCard {
+                    if store.payload == nil {
+                        ProgressView("Loading agent apps…")
+                    } else if store.apps.isEmpty {
+                        CitoEmptyState(icon: "square.grid.2x2", title: "No agent apps found", description: "Cito has not discovered an agent app on this Mac.")
+                    } else {
+                        VStack(alignment: .leading, spacing: 0) {
+                            ForEach(store.apps, id: \.id) { row in
+                                appRow(row, showsSeparator: row.id != store.apps.last?.id)
+                            }
+                        }
+                    }
                 }
-                ForEach(store.apps, id: \.id) { appRow($0) }
             }
             if store.payload != nil || !store.hubs.isEmpty { remoteMCP }
+            disconnectControl
         }
         .onChange(of: app.draftEditFenceActive) { if $0 { recording = false } }
     }
@@ -32,13 +41,13 @@ struct SettingsAppsView: View {
         CitoCard {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: CitoTokens.Spacing.small) {
-                    Text("Global Shortcut").font(CitoTokens.body.weight(.medium)).fixedSize()
+                    Text("Quick Search Shortcut").font(CitoTokens.body.weight(.medium)).fixedSize()
                     Spacer(minLength: 0)
                     shortcutValue.fixedSize()
                     shortcutActions.fixedSize()
                 }
                 VStack(alignment: .leading, spacing: CitoTokens.Spacing.small) {
-                    CitoInlineRow(title: "Global Shortcut", trailing: { shortcutValue })
+                    CitoInlineRow(title: "Quick Search Shortcut", trailing: { shortcutValue })
                     shortcutActions
                 }
             }
@@ -57,53 +66,51 @@ struct SettingsAppsView: View {
 
     private var shortcutActions: some View {
         HStack(spacing: CitoTokens.Spacing.small) {
-            Button(recording ? "Cancel Recording" : store.shortcut == .disabled ? "Record…" : "Change…") {
+            Button(recording ? "Cancel Recording" : "Record…") {
                 recording.toggle()
                 recordingError = nil
             }
             if !recording {
-                if store.shortcut != .disabled { Button("Clear") { setShortcut(.disabled) } }
+                if store.shortcut != .disabled { Button("Turn Off") { setShortcut(.disabled) } }
                 if store.shortcut != .default { Button("Restore Default") { setShortcut(.default) } }
             }
         }.disabled(store.shortcutChanging || app.draftEditFenceActive).controlSize(.small)
     }
 
-    private func appRow(_ row: AppSetupItem) -> some View {
+    private func appRow(_ row: AppSetupItem, showsSeparator: Bool) -> some View {
         let meta = app.menu.harnesses.first { $0.id == row.id }
         let state = store.appPresentationState(row)
         let (status, tone) = presentation(row, state: state)
         let detail = row.detail.trimmedWhitespace
-        let hasDetail = !detail.isEmpty && detail.caseInsensitiveCompare(status) != .orderedSame
-            && detail.caseInsensitiveCompare("Connected") != .orderedSame
+        let hasDetail = !detail.isEmpty && !detail.localizedCaseInsensitiveContains(status)
+            && !detail.localizedCaseInsensitiveContains("Connected")
         let subtitle = [state == .healthy && hasDetail ? detail : nil, row.surfaces ?? meta?.surfaces]
             .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-        return CitoCard {
+        return VStack(alignment: .leading, spacing: 0) {
             SettingsSummaryRow(title: row.display_name, subtitle: subtitle.isEmpty ? nil : subtitle) {
                 CitoEntityIcon(iconPath: meta?.icon_path, title: row.display_name, tint: meta?.tint, systemImage: meta?.sf_symbol, size: 20)
             } actions: {
                 let actions = appActions(row, state: state, status: status, tone: tone)
                 if row.tier == "experimental" {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: CitoTokens.Spacing.small) {
-                            CitoStatusPill(tone: .muted, text: "Experimental").fixedSize()
-                            actions.fixedSize()
-                        }
-                        VStack(alignment: .trailing, spacing: CitoTokens.Spacing.tiny) {
-                            CitoStatusPill(tone: .muted, text: "Experimental")
-                            actions
-                        }
+                    HStack(spacing: CitoTokens.Spacing.small) {
+                        CitoStatusPill(tone: .muted, text: "Experimental").fixedSize()
+                        actions
                     }
                 } else { actions }
-            }
+            }.frame(minHeight: 50)
             if state == .repairNeeded {
                 CitoBanner(tone: tone, message: hasDetail ? detail : "Repair Cito’s integration, then check the app again.")
+                    .padding(.bottom, CitoTokens.Spacing.small)
             } else if state == .reloadNeeded {
-                Text(hasDetail ? detail : "Reload the app to finish connecting.").font(CitoTokens.secondary)
-                if let command = meta?.reload_command, !command.isEmpty {
-                    CitoCopyableValue(value: command, key: .init(endpoint: .signal(.init(wrappedValue: row.id)), action: .field("reloadCommand")),
-                                      feedback: app.copyFeedback)
-                }
+                VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
+                    Text(hasDetail ? detail : "Reload the app to finish connecting.").font(CitoTokens.secondary)
+                    if let command = meta?.reload_command, !command.isEmpty {
+                        CitoCopyableValue(value: command, key: .init(endpoint: .signal(.init(wrappedValue: row.id)), action: .field("reloadCommand")),
+                                          feedback: app.copyFeedback)
+                    }
+                }.padding(.bottom, CitoTokens.Spacing.small)
             }
+            if showsSeparator { Divider().padding(.horizontal, CitoTokens.Spacing.small) }
         }
     }
 
@@ -113,7 +120,7 @@ struct SettingsAppsView: View {
             CitoStatusPill(tone: tone, text: status).fixedSize()
             if let title = state.primaryActionTitle {
                 Button(title) { store.configureApp(row) }
-                    .buttonStyle(.borderedProminent).disabled(app.draftEditFenceActive || disconnectPending)
+                    .buttonStyle(CitoPrimaryActionStyle()).disabled(app.draftEditFenceActive || disconnectPending)
             }
             if state.showsActionsMenu { appMenu(row, state: state) }
         }.controlSize(.small)
@@ -152,7 +159,7 @@ struct SettingsAppsView: View {
             })
             Group {
                 switch step {
-                case .setup(let name): Text("Connect \(name) below to get started.")
+                case .setup(let name): Text("Set up \(name) below to get started.")
                 case .listen(let name, let hub):
                     Text(hub.map { "Open a session in \(name), then choose Listen under Available on This Mac on \($0)." }
                          ?? "Enable the local Hub, then open a session in \(name) and choose Listen from Cito’s menu.")
@@ -187,17 +194,17 @@ struct SettingsAppsView: View {
         return CitoSection(title: "Remote MCP") {
             CitoCard {
                 if let selected {
-                    if choices.count > 1 {
-                        Picker("Choose Hub", selection: Binding(get: { selected.id }, set: { remoteSelection = $0 })) {
-                            ForEach(choices) { Text(verbatim: $0.label).tag($0.id) }
-                        }
-                    } else { Text(verbatim: selected.label).font(CitoTokens.body.weight(.medium)) }
-                    CitoCopyableValue(value: selected.url, key: .init(endpoint: .url(.init(wrappedValue: selected.url)), action: .mcpURL),
-                                      feedback: app.copyFeedback)
-                    DisclosureGroup("Setup Instructions") {
+                    Picker("Hub", selection: Binding(get: { selected.id }, set: { remoteSelection = $0 })) {
+                        ForEach(choices) { Text(verbatim: $0.label).tag($0.id) }
+                    }.pickerStyle(.menu)
+                    let key = CopyFeedbackKey(endpoint: .url(.init(wrappedValue: selected.url)), action: .mcpURL)
+                    CitoCopyableValue(value: selected.url, key: key, feedback: app.copyFeedback)
+                        .buttonStyle(RemoteMCPCopyStyle(feedback: app.copyFeedback, key: key))
+                        .accessibilityElement(children: .contain).accessibilityLabel("MCP URL")
+                    CitoDisclosureRow(isExpanded: $setupInstructionsOpen) {
                         Text("Add this URL as a remote MCP server in your agent app. Use the account or credentials required by the selected Hub.")
                             .font(CitoTokens.secondary).padding(.top, CitoTokens.Spacing.tiny)
-                    }.disclosureGroupStyle(LegibleDisclosureStyle())
+                    } label: { Text("Setup instructions") }
                 } else {
                     CitoEmptyState(icon: "network", title: "No remote MCP URL", description: "Connect a Hub that advertises MCP access, or share this Mac.",
                                    action: .init(title: "Hubs & Network") { store.open(tab: .hubs) })
@@ -208,16 +215,14 @@ struct SettingsAppsView: View {
 
     private var disconnectPending: Bool { disconnectRequest.map(app.isPending) == true }
 
-    @ViewBuilder private var disconnectMenu: some View {
+    @ViewBuilder private var disconnectControl: some View {
         if store.payload != nil || disconnectRequest != nil {
             TimelineView(.periodic(from: .now, by: 1)) { _ in
                 if disconnectPending {
                     ProgressView("Disconnecting…").controlSize(.small)
                 } else if store.payload != nil {
-                    CitoOverflowMenu(label: "Agent Apps options") {
-                        Divider()
-                        Button("Disconnect All…", role: .destructive) { reviewingDisconnect = true }
-                    }.help("Agent Apps options").disabled(app.draftEditFenceActive)
+                    Button("Disconnect All Apps…", role: .destructive) { reviewingDisconnect = true }
+                        .buttonStyle(CitoGhostActionStyle(tone: .danger)).disabled(app.draftEditFenceActive)
                         .confirmationDialog("Disconnect all Agent Apps?", isPresented: $reviewingDisconnect, titleVisibility: .visible) {
                             Button("Disconnect Apps") { confirmDisconnect(purge: false) }
                             Button("Disconnect & Delete Data", role: .destructive) { confirmDisconnect(purge: true) }
@@ -254,5 +259,16 @@ struct SettingsAppsView: View {
         case .success(let binding): setShortcut(.custom(binding))
         case .failure(let reason): recordingError = reason.rawValue
         }
+    }
+}
+
+@MainActor
+private struct RemoteMCPCopyStyle: PrimitiveButtonStyle {
+    @ObservedObject var feedback: CopyFeedback
+    let key: CopyFeedbackKey
+
+    func makeBody(configuration: Configuration) -> some View {
+        Button(feedback.result(for: key) == .copied ? "Copied" : "Copy URL") { configuration.trigger() }
+            .buttonStyle(.bordered)
     }
 }

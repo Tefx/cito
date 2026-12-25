@@ -10,50 +10,52 @@ struct SettingsChannelsView: View {
 
     var body: some View {
         let enabledHubs = app.hubs.filter(\.enabled)
-        VStack(spacing: 0) {
+        CitoSettingsPage {
             if enabledHubs.count > 1 {
                 Picker("Hub", selection: Binding(get: {
                     enabledHubs.first { $0.name == store.selectedChannelHub }?.name
                 }, set: { if let name = $0 { store.selectChannelHub(name) } })) {
                     if selectedHub?.enabled != true { Text("Choose a Hub").tag(String?.none) }
                     ForEach(enabledHubs, id: \.name) { Text(verbatim: $0.name).tag(Optional($0.name)) }
-                }.padding(.horizontal, CitoTokens.Spacing.page).padding(.vertical, CitoTokens.Spacing.small)
-                Divider()
+                }.pickerStyle(.menu).controlSize(.small).padding(.horizontal, CitoTokens.Spacing.small)
+                    .padding(.vertical, CitoTokens.Spacing.tiny).background(Color(nsColor: CitoPalette.inset), in: Capsule())
             }
-            CitoSettingsPage {
-                SettingsTabDiagnostic(store: store, tab: .channels)
-                sharedInbox
-                thisMacAttachment
-                inventoryStatus
-                channelSection("Personal Destinations", scope: .personal)
-                channelSection("Hub Services", scope: .service)
+            SettingsTabDiagnostic(store: store, tab: .channels)
+            CitoSection(title: "Inbox & This Mac") {
+                CitoCard {
+                    sharedInbox
+                    Divider().padding(.horizontal, CitoTokens.Spacing.small)
+                    thisMacAttachment
+                }
             }
+            inventoryStatus
+            channelSection("Personal Destinations", scope: .personal)
+            channelSection("Hub Services", scope: .service)
         }
     }
 
     private var sharedInbox: some View {
-        let inbox = store.sharedInbox
-        return CitoCard(tone: inbox?.paused == true ? .warning : nil) {
-            if let inbox {
-                SettingsSummaryRow(title: selectedHub?.user.flatMap { $0.isEmpty ? nil : "Inbox · @\($0)" } ?? "Shared Inbox",
-                                   subtitle: inbox.deliverySummary) { } actions: {
+        VStack(alignment: .leading, spacing: CitoTokens.Spacing.small) {
+            if let inbox = store.sharedInbox {
+                SettingsSummaryRow(title: "Shared Inbox", subtitle: inbox.deliverySummary) { } actions: {
                     HStack(spacing: CitoTokens.Spacing.small) {
+                        CitoStatusPill(tone: inbox.paused == true ? .warning : inbox.paused == nil ? .muted : .success,
+                                       text: inbox.paused.map { $0 ? "Paused" : "Active" } ?? "Unavailable")
+                        if inbox.canSetScope, selectedHub?.auth_mode == "oidc", let current = SessionVisibility(rawValue: inbox.scope ?? "") {
+                            Picker("Visibility", selection: Binding(get: { current }, set: { store.updateInbox(inbox, scope: $0.rawValue) })) {
+                                ForEach(SessionVisibility.allCases, id: \.self) { Text($0.title).tag($0) }
+                            }.pickerStyle(.menu).disabled(app.draftEditFenceActive)
+                        }
                         if let paused = inbox.paused {
-                            CitoStatusPill(tone: paused ? .warning : .success, text: paused ? "Paused" : "Active")
-                            Button(paused ? "Resume Inbox" : "Pause Inbox") { store.updateInbox(inbox, paused: !paused) }
+                            Button(paused ? "Resume" : "Pause") { store.updateInbox(inbox, paused: !paused) }
                                 .disabled(app.draftEditFenceActive)
-                        } else { CitoStatusPill(tone: .muted, text: "Unavailable") }
-                    }
+                        }
+                    }.controlSize(.small)
                 }
                 if let read = inbox.acknowledgeOnDelivery {
-                    Toggle("Auto-mark read when delivered to an external channel", isOn: Binding(get: { read }, set: {
+                    Toggle("Auto-mark read on external delivery", isOn: Binding(get: { read }, set: {
                         store.updateInbox(inbox, ackOnDelivery: $0)
-                    })).toggleStyle(.switch).disabled(app.draftEditFenceActive)
-                }
-                if inbox.canSetScope, selectedHub?.auth_mode == "oidc", let current = SessionVisibility(rawValue: inbox.scope ?? "") {
-                    Picker("Visibility", selection: Binding(get: { current }, set: { store.updateInbox(inbox, scope: $0.rawValue) })) {
-                        ForEach(SessionVisibility.allCases, id: \.self) { Text($0.title).tag($0) }
-                    }.pickerStyle(.segmented).disabled(app.draftEditFenceActive)
+                    })).toggleStyle(.switch).controlSize(.small).disabled(app.draftEditFenceActive)
                 }
             } else if let hub = selectedHub, hub.readiness != .connected {
                 SettingsSummaryRow(title: "Shared Inbox") { } actions: {
@@ -79,7 +81,7 @@ struct SettingsChannelsView: View {
     }
 
     private var thisMacAttachment: some View {
-        CitoCard {
+        VStack(alignment: .leading, spacing: CitoTokens.Spacing.small) {
             if let review = store.thisMacAttachment, selectedHub?.readiness == .connected {
                 let attachment = review.attachment
                 let (status, tone): (String, CitoTone) = switch attachment.state {
@@ -87,25 +89,23 @@ struct SettingsChannelsView: View {
                 case .detached: ("Detached", .warning)
                 case .unknown: ("Unavailable", .muted)
                 }
-                SettingsSummaryRow(title: "This Mac Attachment", subtitle: "Delivery to this Mac only") { } actions: {
+                SettingsSummaryRow(title: "This Mac", subtitle: "Delivery to this Mac only") { } actions: {
                     HStack(spacing: CitoTokens.Spacing.small) {
                         CitoStatusPill(tone: tone, text: status)
                         if attachment.can_attach {
                             Button("Attach This Mac") { store.setThisMacAttachment(review, attach: true) }
                                 .disabled(app.draftEditFenceActive)
                         } else if attachment.can_detach {
-                            CitoOverflowMenu(label: "This Mac attachment actions") {
-                                Divider()
-                                Button("Detach This Mac…", role: .destructive) { store.setThisMacAttachment(review, attach: false) }
-                            }.help("This Mac attachment actions").disabled(app.draftEditFenceActive)
+                            Button("Detach…") { store.setThisMacAttachment(review, attach: false) }
+                                .disabled(app.draftEditFenceActive)
                         }
-                    }
+                    }.controlSize(.small)
                 }
                 if attachment.cleanup_pending == true {
                     CitoBanner(tone: .warning, message: "Previous attachment cleanup is pending.")
                 }
             } else {
-                CitoInlineRow(title: "This Mac Attachment", subtitle: "The Hub has not reported this Mac’s attachment.", trailing: {
+                CitoInlineRow(title: "This Mac", subtitle: "The Hub has not reported this Mac’s attachment.", trailing: {
                     CitoStatusPill(tone: .muted, text: "Unavailable")
                 })
             }
@@ -146,15 +146,20 @@ struct SettingsChannelsView: View {
                 CitoEmptyState(icon: "tray", title: scope == .personal ? "No personal destinations" : "No Hub services",
                                description: "This Hub did not report any options here.")
             }
-            ForEach(visible, id: \.id) { row in
-                let target = store.channelTarget(row)
-                SettingsChannelView(store: store, app: app, row: row, scope: scope, inventoryCurrent: current,
-                                    pending: target.flatMap { pending[$0] }, testResult: target.flatMap { tests[$0] },
-                                    pairCode: target.flatMap { pairs[$0] })
-                    .id(ChannelViewID(hub: store.selectedChannelHub, authority: row.channel_authority?.logicalIdentity, channel: row.id))
-            }
-            if current, visible.count < rows.count {
-                CitoCard { CitoInlineRow(title: "Additional services must be set up by a Hub administrator.") }
+            if !visible.isEmpty || (current && visible.count < rows.count) {
+                CitoCard {
+                    ForEach(visible, id: \.id) { row in
+                        let target = store.channelTarget(row)
+                        SettingsChannelView(store: store, app: app, row: row, scope: scope, inventoryCurrent: current,
+                                            pending: target.flatMap { pending[$0] }, testResult: target.flatMap { tests[$0] },
+                                            pairCode: target.flatMap { pairs[$0] })
+                            .id(ChannelViewID(hub: store.selectedChannelHub, authority: row.channel_authority?.logicalIdentity, channel: row.id))
+                        if row.id != visible.last?.id { Divider().padding(.horizontal, CitoTokens.Spacing.small) }
+                    }
+                    if current, visible.count < rows.count {
+                        Text("Additional services must be set up by a Hub administrator.").font(CitoTokens.secondary)
+                    }
+                }
             }
         }
     }
@@ -201,12 +206,24 @@ private struct SettingsChannelView: View {
         (personal ? row.display_label : row.service_label).flatMap { $0.trimmedWhitespace.isEmpty ? nil : $0 }
     }
 
+    private var subtitle: String? {
+        var parts: [String?] = [identity]
+        if personal, inventoryCurrent, personalState == .connected, row.supports_outbound_only == true {
+            parts.append(committedMode == "outbound_only" ? "Alerts only" : "Replies active")
+        } else if !personal, inventoryCurrent, row.supports_outbound_only == true, case .summary = serviceState {
+            parts = [committedMode == "outbound_only" ? "Alerts-only mode" : "Primary mode", identity]
+        }
+        let summary = parts.compactMap { $0 }.joined(separator: " · ")
+        return summary.isEmpty ? nil : summary
+    }
+
     var body: some View {
-        CitoCard {
-            SettingsSummaryRow(title: row.display_name, subtitle: identity, icon: { icon }) {
+        VStack(alignment: .leading, spacing: CitoTokens.Spacing.small) {
+            SettingsSummaryRow(title: personal ? "\(row.display_name) · Personal" : row.display_name,
+                               subtitle: subtitle, icon: { icon }) {
                 if inventoryCurrent {
                     if personal { personalActions }
-                    else { serviceActions }
+                    else { serviceControls }
                 } else { CitoStatusPill(tone: .muted, text: "Last known") }
             }
             if inventoryCurrent {
@@ -248,7 +265,7 @@ private struct SettingsChannelView: View {
             if state != .editing && state != .pairing {
                 if state == .reusableAvailable, let reuse = row.reusable_binding {
                     Button("Link \(reuse.display_label)") { beginAction(); store.linkReusableBinding(row) }
-                        .buttonStyle(.borderedProminent).help("Link the destination from \(reuse.source_hub)")
+                        .buttonStyle(CitoPrimaryActionStyle()).help("Link the destination from \(reuse.source_hub)")
                 } else if !row.configured, row.can_pair == true {
                     Button(row.pairing_action_label ?? "Pair…") { act(.pair) }.buttonStyle(.borderedProminent)
                 } else if !row.configured, editable {
@@ -286,19 +303,6 @@ private struct SettingsChannelView: View {
         }
     }
 
-    private var serviceActions: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: CitoTokens.Spacing.small) { deliveryModePill; serviceControls.fixedSize() }
-            VStack(alignment: .trailing, spacing: CitoTokens.Spacing.tiny) { deliveryModePill; serviceControls }
-        }
-    }
-
-    @ViewBuilder private var deliveryModePill: some View {
-        if case .summary = serviceState, row.supports_outbound_only == true {
-            CitoStatusPill(tone: .muted, text: committedMode == "outbound_only" ? "Alerts only" : "Replies enabled").fixedSize()
-        }
-    }
-
     private var serviceControls: some View {
         HStack(spacing: CitoTokens.Spacing.small) {
             switch serviceState {
@@ -308,7 +312,7 @@ private struct SettingsChannelView: View {
             case .summary(let changeTitle):
                 CitoStatusPill(tone: failure != nil || row.error_origin == "hub" ? .warning : .success,
                                text: failure != nil || row.error_origin == "hub" ? "Attention" : "Ready")
-                if editable { Button(changeTitle, action: openEditor) }
+                if editable { Button("Manage Service…", action: openEditor).help(changeTitle) }
             case .editing:
                 CitoStatusPill(tone: .accent, text: "Editing")
             }
@@ -405,12 +409,12 @@ private struct SettingsChannelView: View {
 
     @ViewBuilder private var setupGuide: some View {
         if hasGuide {
-            DisclosureGroup("Setup Guide", isExpanded: $guideOpen) {
+            CitoDisclosureRow(isExpanded: $guideOpen) {
                 VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
                     ForEach(Array(setupSteps.enumerated()), id: \.offset) { _, step in Text(verbatim: step) }
                     if let setupURL { Link("Open Setup Guide", destination: setupURL) }
                 }.font(CitoTokens.secondary).padding(.top, CitoTokens.Spacing.tiny)
-            }.disclosureGroupStyle(LegibleDisclosureStyle())
+            } label: { Text("Setup Guide") }
         }
     }
 
