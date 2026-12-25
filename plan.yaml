@@ -103016,6 +103016,7 @@ phases:
     - v125.fix-disabled-hub-remove
     - v125.fix-passive-page2-refresh
     - v125.fix-inflight-activity-invalidation
+    - v125.pivot-activity-validity
     agent: integration-verifier
   - id: v125.audit-uiux
     name: Multimodal UI/UX & Design System Conformance Audit
@@ -103071,6 +103072,7 @@ phases:
     - v125.fix-disabled-hub-remove
     - v125.fix-passive-page2-refresh
     - v125.fix-inflight-activity-invalidation
+    - v125.pivot-activity-validity
     agent: uiux-auditor
   - id: v125.gate
     name: Independent FULL Phase Acceptance Gate (v125)
@@ -103131,6 +103133,7 @@ phases:
     - v125.fix-disabled-hub-remove
     - v125.fix-passive-page2-refresh
     - v125.fix-inflight-activity-invalidation
+    - v125.pivot-activity-validity
     agent: gate-reviewer
   - id: v125.fix-audit-ledger
     name: Fix UI/UX Audit Ledger (M-01..M-03, D-01..D-02, I-01..I-03, S-01..S-03),
@@ -104374,3 +104377,95 @@ phases:
       hdiutil verify passed, strict ad-hoc codesign app & DMG passed, 60/60 mounted
       entries matched, 8/8 arm64 strip -x passed, 0 forbidden markers, CLI cito v0.34.1,
       stdio reopen_ack + EOF exit 0 without quit.'
+  - id: v125.pivot-activity-validity
+    name: Pivot Activity Validity Sum Type, Inbox Reader Continuity & M1-M7 Matrix
+      (PIVOT_PI_DOWN)
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure]
+
+
+      Deliver:
+
+      - [ACTIVITY-VALIDITY] src/macos/WorkspaceStore.swift — introduce `ActivityValidity`
+      sum type (`.current` | `.revoked(incomingSnapshot: OpaqueString?)`), `clearActivityPage()`,
+      and `resetSelectedActivityBody()`, separating mounted display continuity from
+      action/snapshot validity (zero Rust changes).
+
+      - [VALIDITY-GATES] src/macos/WorkspaceStore.swift — gate `hasActivitySnapshot`,
+      `activityRow(matching:)`, `canReply`, `bulkReview`, `moveActivityPage`, and
+      `isCurrent(_ transfer:)` on `activityValidity == .current`; handle all transitions
+      across `applyPassiveActivity`, `applyDirectory`, `applyActivity`, `settle` (query
+      + `bodyTransfer` + mutations), and `applySnapshot`.
+
+      - [INBOX-UI-GATES] src/macos/InboxReader.swift:92, src/macos/InboxView.swift:41-42,198,220
+      — disable `Details…` while `!details && !canAct` in `InboxReader.swift:92`;
+      reset compact `reading`/`detailsRow` on `selectedActivity == nil` and gate `primaryAction`/`Open
+      Message` on `!store.queryPending` in `InboxView.swift:41-42,198,220`.
+
+      - [M1-M7-MATRIX] tests/macos/StoreTests.swift — implement complete M1–M7 falsifying
+      test matrix: I1 (unrelated arrival preserves Reader & loaded body at 540pt/790pt),
+      I1b (changed `row_generation`), I2+I4 (disabled-Hub repoint page 2 idle & failed
+      replacement + manual recovery), I2b (page 1 while reading), I3 (in-flight `First`
+      superseded, late reply ignored, repeated token ignored, newer token supersedes),
+      I4b (mismatched reply & submit-failure fallback), and I5 (unchanged passive
+      snapshot no-op).
+
+      - [CANDIDATE-DMG & LIVE-540PT] Rebuild and stage strict ad-hoc-signed `0.34.1`
+      candidate directly into `/Users/tefx/Projects/cito/target/route-b-signoff/candidate/{Cito.app,Cito-macos-arm64.dmg}`
+      (NOT worktree-local `target/`), verify empty protected diff vs `a9e00617`, zero
+      edits to `~/.cito/`, PID `49718`, or `/Applications/Cito.app`, and run a quick
+      live 540pt DMG check proving an unrelated incoming message leaves the active
+      Reader open.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Executes the `software-architect` `PIVOT_PI_DOWN` ruling verbatim, collapsing
+      scattered activity invalidation flags/guards into the single `ActivityValidity`
+      sum type so display continuity and action/snapshot validity cannot conflate.
+
+
+      Boundary:
+
+      - Owner: `senior-engineer`; repository edits strictly restricted to `allowed_paths`.
+
+      - `scope.allowed_paths`: `["src/macos/WorkspaceStore.swift", "src/macos/InboxReader.swift",
+      "src/macos/InboxView.swift", "tests/macos/StoreTests.swift"]`
+
+      - `scope.blocked_paths`: `["crates/cito-native/**", "docs/**", "plan.yaml",
+      "bin/**", "plugins/**", "packaging/**", ".github/**", "Cargo.toml", "Cargo.lock",
+      "tools/**"]`
+
+      - Protected state: NEVER touch `~/.cito/`, live daemon PID `49718`, `/Applications/Cito.app`,
+      or any blocked path. Rollback: revert commit.
+
+
+      Admit:
+
+      - `swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 -typecheck src/macos/*.swift`,
+      `bash tests/macos/run_swift_tests.sh` (`< 2.000s` gate, exit `0`), `cargo fmt
+      --all -- --check`, `git diff --check`, empty protected diff vs `a9e00617`, strict
+      ad-hoc-signed `0.34.1` candidate staged directly in `/Users/tefx/Projects/cito/target/route-b-signoff/candidate/{Cito.app,Cito-macos-arm64.dmg}`,
+      and live 540pt DMG proof that an unrelated incoming message keeps the active
+      Reader open.
+
+
+      Recovery:
+
+      - If closing any invariant requires modifying a file outside `allowed_paths`,
+      stop and report the exact `path:line` witness without editing blocked paths.'
+    verification: swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 -typecheck
+      src/macos/*.swift && bash tests/macos/run_swift_tests.sh && cargo fmt --all
+      -- --check && git diff --check
+    refs:
+    - src/macos/WorkspaceStore.swift
+    - src/macos/InboxReader.swift
+    - src/macos/InboxView.swift
+    - tests/macos/StoreTests.swift
+    depends_on:
+    - v125.fix-inflight-activity-invalidation
+    agent: senior-engineer
