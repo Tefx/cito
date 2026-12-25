@@ -57,6 +57,7 @@ final class MenuStore: ObservableObject {
     @Published private(set) var devices: [Device] = []
     @Published private(set) var alertStrips: [AlertStrip] = []
     @Published private(set) var approvalChoice: ManagementApproval.ID?
+    @Published var needsYouExpanded = true
     @Published private(set) var available: [Candidate] = []
     @Published private(set) var availableExpanded = true
     @Published private(set) var expandedDevices = Set<DeviceID>()
@@ -226,10 +227,16 @@ final class MenuStore: ObservableObject {
     }
 
     func toggleAllDevices() {
-        guard let hub = currentHub else { return }
         let applicable = displayedDevices.filter { includesSessions(on: $0.id) && !$0.sessions.isEmpty }
-        let expand = !applicable.allSatisfy { expandedDevices.contains($0.id) }
-        for device in applicable { expandedOverrides[.init(hub: hub.name, device: device.id)] = expand }
+        guard !applicable.isEmpty else { return }
+        setAllDevicesExpanded(!applicable.allSatisfy { expandedDevices.contains($0.id) })
+    }
+
+    func setAllDevicesExpanded(_ expanded: Bool) {
+        guard let hub = currentHub else { return }
+        for device in devices where !device.sessions.isEmpty {
+            expandedOverrides[.init(hub: hub.name, device: device.id)] = expanded
+        }
         recomputeExpansion()
     }
 
@@ -254,7 +261,12 @@ final class MenuStore: ObservableObject {
     func refreshAlerts() {
         guard let app else { return }
         var strips: [AlertStrip] = []
-        if !app.pendingApprovals.isEmpty { strips.append(.pendingApprovals(app.pendingApprovals)) }
+        let pending = app.pendingApprovals
+        if pending.isEmpty {
+            if !needsYouExpanded { needsYouExpanded = true }
+        } else {
+            strips.append(.pendingApprovals(pending))
+        }
         let current = currentHub
         if let current, let value = attention(current) { strips.append(.currentHub(value)) }
         let others = app.hubs.filter { $0.enabled && $0.name != current?.name && attention($0) != nil }.map(\.name)
@@ -274,6 +286,7 @@ final class MenuStore: ObservableObject {
 
     func review(_ approval: ManagementApproval) { app?.reviewApproval(approval) }
     func deny(_ approval: ManagementApproval) { app?.decideApproval(approval, decision: .deny) }
+    func approveOnce(_ approval: ManagementApproval) { app?.decideApproval(approval, decision: .approve) }
 
     func stopSnapshot(host: String) -> DeviceStopSnapshot? {
         guard let hub = currentHub, hub.readiness == .connected, let stamp = hub.action_authority,
