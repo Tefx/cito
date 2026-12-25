@@ -102673,7 +102673,7 @@ phases:
       and copy/caller-focus restoration remain for Wave 3/4 verification.'
   - id: v125.surface-inbox
     name: 'Surface 3: Inbox, Approvals & Markdown Reader Redesign (SURF-3, I1-I9)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- `[SURF-3]` Refactor Inbox, Approvals, and Markdown Reader (`src/macos/InboxView.swift`,\
       \ `src/macos/ApprovalsView.swift`, `src/macos/InboxReader.swift`) to conform\
@@ -102727,6 +102727,20 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-25T10:58:51.834802Z'
+    done_at: '2026-12-25T11:21:42.537754+00:00'
+    evidence: 'Integrated rebased commit cc715e1dbc3c17c6e27bdc02d4251bf7f3469c65
+      (orig d16c67c4) on main (3 files +353/-240; disjoint rebase; worktree/branch
+      removed; only the 3 authorized files changed).
+
+      Checks: arm64-apple-macos13.0 -O -warnings-as-errors typecheck passed; all 416
+      Swift cases passed on final run; git diff --check passed; offscreen captures
+      verified fitted approval pane, compact Inbox, and in-flight review state.
+
+      Wave 3 notes: update gallery''s obsolete inline Remove contrast samples in tools/wcag_contrast.py
+      / capture_screenshots.py and check native overflow menu & keyboard focus on
+      unlocked desktop. Also note authoritative Hub consequence can still contain
+      raw target IDs (display-safe projection would require a Rust core change, out
+      of scope unless requested).'
   - id: v125.surface-settings
     name: 'Surface 4: Settings (Apps, Channels, Hubs) & Software Update Redesign (SURF-4,
       A1-A9, C1-C11, H1-H9, U1-U3)'
