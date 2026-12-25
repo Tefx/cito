@@ -103009,6 +103009,7 @@ phases:
     - v125.fix-audit-ledger
     - v125.fix-r2-ledger
     - v125.capture-n13-editor
+    - v125.fix-full-gate
     agent: integration-verifier
   - id: v125.audit-uiux
     name: Multimodal UI/UX & Design System Conformance Audit
@@ -103057,6 +103058,7 @@ phases:
     - v125.fix-audit-ledger
     - v125.fix-r2-ledger
     - v125.capture-n13-editor
+    - v125.fix-full-gate
     agent: uiux-auditor
   - id: v125.gate
     name: Independent FULL Phase Acceptance Gate (v125)
@@ -103110,6 +103112,7 @@ phases:
     - v125.fix-audit-ledger
     - v125.fix-r2-ledger
     - v125.capture-n13-editor
+    - v125.fix-full-gate
     agent: gate-reviewer
   - id: v125.fix-audit-ledger
     name: Fix UI/UX Audit Ledger (M-01..M-03, D-01..D-02, I-01..I-03, S-01..S-03),
@@ -103507,3 +103510,117 @@ phases:
       SHA-256 confirmed 41/41 prior scenario/control PNGs + contact sheet (42/42 total)
       byte-identical. py_compile, --validate-fixture, --dry-run, --offscreen, and
       git diff --check passed.'
+  - id: v125.fix-full-gate
+    name: Fix FULL Gate Blocking Findings (STATUS-ACTIVE-INPUT, INBOX-DUAL-UNREAD,
+      INBOX-INHERITED-C3-C4, d16 Annotations) & Candidate DMG
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure]
+
+
+      Deliver:
+
+      - [STATUS-ACTIVE-INPUT] src/macos/CitoStatusIcon.swift, src/macos/MenuStore.swift:122-151,
+      src/macos/AppStore.swift:329-352 — bare healthy Human-only inbox (0 unread,
+      0 listening agents) MUST return `.idle` (never `.active`). Count eligible listening
+      agents across BOTH local and remote agents on enabled Hubs so a remote-only
+      eligible listening agent (0 local, 0 unread, no warning) -> `.active`. Unread
+      > 0 alone -> `.active`; attention/approval -> `.warning` (preserve independent
+      tooltip clauses and `1..99+` badge).
+
+      - [INBOX-DUAL-UNREAD] src/macos/InboxView.swift:110-149, src/macos/WorkspaceStore.swift:389-393
+      — at both wide and compact widths, display one compact visual summary carrying
+      BOTH independently labeled counts whenever `scoped != nil` (e.g. global 7, scoped
+      2 -> `"7 unread · 2 in this view"`); never hide global behind hover and never
+      substitute a missing scoped count with `0`.
+
+      - [INBOX-INHERITED-C3-C4] src/macos/InboxView.swift, src/macos/InboxReader.swift,
+      src/macos/WorkspaceStore.swift — C3: restore authority-bound Activity-row context
+      menu via right-click (`.contextMenu`) and `Shift-F10` keyboard shortcut (matching
+      `v0.34.1` actions, native `NSMenu`, zero `.searchFieldOutline()`). C4: restore
+      visibility-gated eager full-body loading for a visibly selected truncated message
+      in wide or compact reader (no fetch while browsing compact list, no implicit
+      acknowledgement, no clipboard overwrite).
+
+      - [FULL-GALLERY-ANNOTATION-CLOSURE] target/route-b-signoff/screenshots-v125/contrast-samples.json,
+      tools/ — add hash-bound `d16` annotations so `--audit-only` validates all 36/36
+      shots and measures every pixel cleanly (retaining only the 4 known stock Aqua
+      offscreen pixel shortfalls and unsampled native `NSMenu`).
+
+      - [TESTS-AND-DMG] tests/macos/ — add targeted unit tests covering all 4 findings
+      above; rebuild stripped & strict-ad-hoc-signed `target/route-b-signoff/candidate/Cito-macos-arm64.dmg`
+      (`0.34.1`, empty protected diff vs `a9e00617`, zero live edits).
+
+
+      Implementation Notes (Non-Binding):
+
+      - Source ledger: `/tmp/cito-v125-gate.full.r4.report.json`.
+
+      - Inspect `crates/cito-native/src/core/daemon/projection.rs` read-only if needed
+      to confirm the exact wire field for remote eligible listening agents on enabled
+      Hubs.
+
+      - Reference `git:a9e00617:src/macos/InboxSurface.swift:459-463` and `git:a9e00617:src/macos/DirectorySurfaceRows.swift:517-554,608-621`
+      for `v0.34.1` Activity-row context menu actions and visibility-gated eager full-body
+      loading.
+
+      - Targeted test cases: `STATUS-ACTIVE-INPUT` (human-only 0 unread -> `.idle`,
+      remote-only agent -> `.active`, unread-only -> `.active`, approval+agent+100
+      unread -> `.warning` `"99+"`), `INBOX-DUAL-UNREAD` (global 7 + scoped 2 both
+      visible; missing scoped never becomes `0`), and `INBOX-INHERITED-C3-C4` (Activity
+      context menu action eligibility + eager truncated body fetch gated strictly
+      on visible reader selection, zero fetch when compact list unentered, zero implicit
+      ACK, zero clipboard overwrite).
+
+      - Validate annotations with `python3 -B tools/capture_screenshots.py --audit-only
+      --output-dir <tmp> --contrast-samples target/route-b-signoff/screenshots-v125/contrast-samples.json`.
+
+
+      Boundary:
+
+      - Owner: `frontend-engineer`; repository edits strictly restricted to `allowed_paths`.
+
+      - `scope.allowed_paths`: `["src/macos/**", "tests/macos/**", "tools/**"]`
+
+      - `scope.blocked_paths`: `["crates/cito-native/**", "docs/**", "plan.yaml",
+      "bin/**", "plugins/**", "packaging/**", ".github/**", "Cargo.toml", "Cargo.lock"]`
+
+      - Protected state: NEVER touch `crates/cito-native/**`, `docs/**`, `~/.cito/`,
+      live daemon PID `49718`, or `/Applications/Cito.app`. Rollback: revert commit.
+
+
+      Admit:
+
+      - `swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 -typecheck`,
+      `bash tests/macos/run_swift_tests.sh` (`< 2.0s` exec solo), `cargo fmt --all
+      -- --check`, `git diff --check`, and 36/36 `--audit-only` contrast validation
+      pass; rebuilt `target/route-b-signoff/candidate/Cito-macos-arm64.dmg` is stripped,
+      strict-ad-hoc-signed, version `0.34.1`, with empty protected diff vs `a9e00617`
+      and zero live host edits.
+
+
+      Recovery:
+
+      - If closing any finding requires modifying Rust core/wire code under `crates/cito-native/**`
+      or another blocked path, stop and report the exact counterexample without editing
+      blocked paths.'
+    verification: swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 -typecheck
+      src/macos/*.swift && bash tests/macos/run_swift_tests.sh && cargo fmt --all
+      -- --check && git diff --check
+    refs:
+    - src/macos/CitoStatusIcon.swift
+    - src/macos/MenuStore.swift
+    - src/macos/AppStore.swift
+    - src/macos/InboxView.swift
+    - src/macos/InboxReader.swift
+    - src/macos/WorkspaceStore.swift
+    - crates/cito-native/src/core/daemon/projection.rs
+    - tests/macos/run_swift_tests.sh
+    - tools/capture_screenshots.py
+    - tools/offscreen_gallery.swift
+    depends_on:
+    - v125.capture-n13-editor
+    agent: frontend-engineer
