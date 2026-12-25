@@ -1223,6 +1223,77 @@ private func disabledHubActivityMenu() throws {
                remove["activity_snapshot"] as? String == "page-token" && remove["bulk"] == nil && f.written.isEmpty)
 }
 
+@MainActor
+private func passiveActivityRefreshesLaterPage() throws {
+    let f = StoreFixture(), app = f.app, store = app.workspace
+    let hubs = [storeHub("personal")]
+    let revision: [String: Any] = ["order": ["personal"], "by_hub": ["personal": "unchanged"]]
+    // Disabled Hubs are absent from the State frame's enabled Hub list, but
+    // their retained messages can appear in Activity until the endpoint changes.
+    try f.snapshot(hubs: hubs, fields: ["directory_revision": revision])
+    store.open(mode: .activity)
+    let open = try f.action(.openDirectory)
+    let rows = (0...80).map { storeRow("retained-\($0)", seq: $0 + 1).merging(["can_reply": false]) { _, new in new } }
+    let firstPage = Array(rows.prefix(80))
+    let counts = ["activity_total": 81, "activity_unread_count": 81, "unread_count": 81, "activity_next_offset": 80]
+    try f.activity(open, rows: firstPage, fields: counts)
+    store.moveActivityPage(forward: true)
+    let next = try f.action(.queryDirectory)
+    try expect(next["activity_offset"] as? Int == 80 && next["activity_snapshot"] as? String == "page-token")
+    try f.activity(next, rows: [rows[80]], fields: ["activity_total": 81, "activity_unread_count": 81, "unread_count": 81])
+    let row = store.activityRows[0], id = WorkspaceStore.ActivityRowID(row)
+    let menu = try store.activityMenu(for: row).unwrap("Expected a retained row menu on page 2")
+    try expect(menu.target.authority == nil && menu.commands.filter(\.enabled).map(\.action) == [.markRead, .copy, .details, .remove])
+
+    var passive = f.activityPage(open, rows: firstPage).merging(counts) { _, new in new }
+    passive["directory_revision"] = revision
+    try f.snapshot(hubs: hubs, fields: passive)
+    try expect(!store.queryPending && f.written.isEmpty && store.activity?.activity_offset == 80 &&
+               store.activityMenu(for: row)?.target == menu.target)
+    var copies: [String] = []
+    var details: WorkspaceStore.ActivityRowID?
+    store.copyText = { copies.append($0); return true }
+    store.performActivityMenu(menu.target, action: .copy) { _ in }
+    store.performActivityMenu(menu.target, action: .details) { details = $0 }
+    try expect(copies == [row.message] && details == id && f.written.isEmpty)
+    store.performActivityMenu(menu.target, action: .remove) { _ in }
+    let review = try app.confirmation.unwrap("Expected a retained unread Remove confirmation on page 2")
+    try expect(review.isCurrent() && f.written.isEmpty)
+
+    // The already-disabled Hub was repointed. Neither enabled authorities nor
+    // Directory revision changed; only Activity identifies the revoked page.
+    var repointed = f.activityPage(open, rows: []).merging([
+        "activity_snapshot": "replacement-token", "activity_total": 0, "activity_unread_count": 0, "unread_count": 0
+    ]) { _, new in new }
+    repointed["directory_revision"] = revision
+    try f.snapshot(hubs: hubs, fields: repointed)
+    try expect(store.queryPending && store.unreadCount == 0, "An offset-zero State must invalidate a stale page 2")
+    let refresh = try f.action(.queryDirectory)
+    try expect(refresh["activity_offset"] == nil && refresh["activity_snapshot"] == nil &&
+               ["hub", "query", "mode", "filter"].allSatisfy { refresh[$0] as? String == open[$0] as? String })
+    try expect(!review.isCurrent())
+    app.resolveConfirmation(review.id, accepted: true)
+
+    func expectStaleMenu() throws {
+        details = nil
+        let selection = store.selectedActivity
+        for action in [WorkspaceStore.ActivityMenuAction.copy, .details, .remove, .markRead] {
+            store.performActivityMenu(menu.target, action: action) { details = $0 }
+        }
+        try expect(copies == [row.message] && details == nil && store.selectedActivity == selection &&
+                   app.confirmation == nil && f.written.isEmpty)
+    }
+    try expectStaleMenu()
+    try f.receive(.error, ["request_id": refresh["request_id"]!, "source_op": "query_directory", "error": "Query failed."])
+    try expect(!store.queryPending && store.error != nil)
+    try expectStaleMenu()
+
+    store.refresh()
+    try f.activity(f.action(.queryDirectory), rows: [], fields: repointed)
+    try expect(!store.queryPending && store.activity?.activity_offset == 0 && store.activityRows.isEmpty)
+    try expectStaleMenu()
+}
+
 private struct InboxOpenButtonStyle: PrimitiveButtonStyle {
     let mounted: (@escaping () -> Void) -> Void
 
@@ -2962,6 +3033,7 @@ func storeTests() -> [(String, @MainActor () throws -> Void)] {
      ("Inbox unread summary shows global and scoped counts without inventing zero", inboxUnreadSummary),
      ("Activity row menu revalidates its clicked row, authority and pending Remove", inboxActivityMenu),
      ("Activity row menu keeps retained history actions and rejects stale Hub authority", disabledHubActivityMenu),
+     ("Passive Activity snapshots invalidate revoked retained menus on page 2", passiveActivityRefreshesLaterPage),
      ("Inbox eagerly reads once in split and compact readers, not while browsing, and allows retry", inboxEagerBody),
      ("Store Clear History hides and acknowledges the reviewed counts", clearHistoryDisclosure),
      ("Store Activity settlement in its originating scope", { try activitySettlement(in: .origin) }),

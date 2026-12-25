@@ -372,7 +372,8 @@ final class WorkspaceStore: ObservableObject {
         }
         // A Directory change can affect sender labels or reply eligibility, but
         // an identical Activity projection must not remount the list, discard
-        // keyboard focus or fetch the same body again. Never adopt passive rows.
+        // keyboard focus or fetch the same body again. This requires equality
+        // of the displayed page, not just the snapshot token. Never adopt passive rows.
         if changedRevision, !queryPending, hasActivitySnapshot, activityMatches(page), activity == page {
             changedRevision = false
         }
@@ -440,10 +441,13 @@ final class WorkspaceStore: ObservableObject {
 
     func applyPassiveActivity(_ page: ActivityPage) {
         applyUnreadCount(page)
-        guard !queryPending, let activity, activityMatches(page), page.activity_offset == activity.activity_offset,
+        guard !queryPending, let activity, activityMatches(page),
               page.activity_snapshot != activity.activity_snapshot else { return }
-        // An uncorrelated State cannot prove this visit's membership. Refresh
-        // through the request fence instead of mounting a passive page.
+        // The token covers the whole result set, even though State carries only
+        // page 1. Retire the stale page before fetching a new one so a failed
+        // refresh cannot re-enable its actions. Never mount uncorrelated rows.
+        self.activity = nil
+        selectActivity(nil)
         refresh()
     }
 
