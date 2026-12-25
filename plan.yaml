@@ -101553,7 +101553,7 @@ phases:
   - id: v124.fix-d12-global-hub-set
     name: Close V123-D12-F01 global Hub-set invalidation, add regression tests & rebuild
       signed candidate .app/.dmg
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -101674,6 +101674,39 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-25T05:19:27.233634Z'
+    done_at: '2026-12-25T05:28:02.918677+00:00'
+    evidence: 'Commit SHA: 4deb7dcfc3f2e5434e6013774c76b5a29fa0557e (fast-forwarded
+      onto main; worktree/branch removed; CodeGraph synced 2 files / 245 nodes).
+
+      Diff summary: src/macos/WorkspaceStore.swift (+1/-1 at line 266: `let scopeAuthorityChanged
+      = !changed.isEmpty || !added.isEmpty`) + tests/macos/StoreTests.swift (+45/-40
+      covering exact V123-D12-F01 Local + `user:@alice` + enable `user` + concurrent
+      Local row revision + scope-less terminal error, plus row-only revision continuity
+      and compatible refresh restoration; failed pre-fix, passed post-fix).
+
+      Swift tests: `bash tests/macos/run_swift_tests.sh` -> 379 passed, 0 failed (1.607s
+      exec, 72.98s wall).
+
+      Typecheck: `swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 -typecheck`
+      -> exit 0.
+
+      Format & diff: `cargo fmt --all -- --check` -> exit 0; `git diff --check` ->
+      exit 0.
+
+      Protected diff vs a9e00617: empty (`crates/cito-native/src/`, `bin/`, `plugins/`,
+      `packaging/`, `.github/`, `Cargo.toml`, `Cargo.lock`).
+
+      Candidate `.app`/`.dmg`: `/Users/tefx/Projects/cito/target/route-b-signoff/candidate/Cito-macos-arm64.dmg`
+      (9,812,062 bytes, SHA-256 `7402a465bed75a0c592c651178e7bacfc78cf2dc817bde7810f96668d28e1018`),
+      8 Mach-O `strip -x`, strict ad-hoc `codesign --verify --deep --strict --verbose=2`
+      (`.app` + `.dmg`), `hdiutil verify` valid, 60/60 mounted entries match, 0 forbidden
+      strings in `cito-ui`, `--version` = `cito v0.34.1`, `--daemon-stdio` `reopen_ack`
+      0.389s + EOF exit 0 in 0.998s (no `quit` echo or companion diagnostics).
+
+      Gallery PNGs: 25/25 byte-identical by SHA-256.
+
+      Gaps: Ruling B (22/23 oracle-coupled ClosedLoop) and Ruling C (Accessibility/event-posting
+      live desktop probes, `a05` tracking-menu text) remain explicitly excluded/UNPROVEN.'
   - id: v124.gate
     name: Independent cumulative MILESTONE_GATE / DELTA (gate.report.v2) sign-off
       gate
