@@ -105699,7 +105699,7 @@ phases:
   - id: v126.fix-full-gate
     name: 'Wave 4 Repair: Full Gate Closure — Doc Authority, Shared Composer Pi_down,
       Typed Approval Safety & Evidence (v126)'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -105829,3 +105829,42 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-25T23:18:18.401235Z'
+    done_at: '2026-12-25T23:43:50.965953+00:00'
+    evidence: 'Implemented and integrated v126.fix-full-gate as 89e800963ec3a80d341dc7eea4e3d0bae5111e4b
+      (fast-forwarded onto main; worktree & branch removed; CodeGraph synced 12 files/801
+      nodes in 1.2s; protected production diff vs a9e00617 empty). 15 files changed
+      (+260/-193):
+
+
+      - V126-GATE-DOC-01: Aligned docs/DESIGN.md, docs/EXPERIENCE.md, and docs/MACOS_DESIGN_SYSTEM.md
+      so docs/UI_CONTRACT.md is the sole active native visual/surface authority.
+
+      - V126-GATE-SM-01: Deleted duplicate InboxReplyComposer (-101 LOC from InboxReader.swift);
+      Directory and Inbox share QuickSearchComposer for editability, edit fence, submit/retry/protected-send,
+      deadline timeline, editor sizing, and IME handling.
+
+      - V126-GATE-SURF-01: Replaced UUID-only approval check in ApprovalHeadline with
+      canonical typed-target (.node/.attachment/.device) resolution against verified
+      Hub fleet projections (catching ordinary c_<16 hex> listeners), keeping unknown/ambiguous
+      targets Review-only while preserving exact frozen consequences & IDs in Technical
+      Details; AppStore dispatch rechecks eligibility.
+
+      - V126-GATE-VER-01 + R2-F02: Captured exact af3e9006 baseline stills (screenshots-af3e9006-baseline/{menu,directory,inbox,settings}-{dark,light}.png;
+      temp worktree removed), added Directory empty states (b10-{dark,light}.png Reset
+      Filters, b11-{dark,light}.png Set Up Agent Apps) & side-by-side comparison-{dark,light}.png.
+
+
+      Verification: swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 typecheck
+      exit 0 (0 warnings, 12.71s); tests/macos/run_swift_tests.sh solo 439/439 passed
+      in 1.736s (2.39s wall, +1 rendered Settings 0.748s, 100.30s full); cargo clippy
+      --workspace --all-targets -- -D warnings exit 0 (0 warnings, 106.12s); cargo
+      nextest run --locked --test native 348 passed, 4 skipped (89.069s; cold run
+      hit 509ms vs 500ms OIDC snapshot latency, unchanged full rerun passed); cargo
+      fmt --all -- --check & git diff --check exit 0; wcag_contrast.py 84/84 passed
+      (min text 4.9509:1, controls 4.7751:1).
+
+      Candidate DMG /Users/tefx/Projects/cito/target/route-b-signoff/candidate/Cito-macos-arm64.dmg:
+      10,242,238 bytes, SHA-256 1e90695aa010b78fc8c3ba35f22d8636eb5ab606c8d853f48627a9208629ac61;
+      hdiutil verify & strict ad-hoc codesign passed, 60/60 mounted entries matched,
+      8/8 arm64 strip -x identical, 0 forbidden markers, CLI cito v0.34.1, stdio reopen_ack
+      + EOF exit 0.'
