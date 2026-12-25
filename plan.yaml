@@ -102343,7 +102343,7 @@ phases:
       stdio reopen_ack 0.357s + EOF exit 0 in 0.913s.'
 - id: v125
   name: V125 Cito macOS Native Design System & Four-Surface UX Overhaul
-  status: pending
+  status: in_progress
   gate: Pinned base main @ af3e90067f52ad40e4488c02f350c6cf4f1d1bbc; docs/MACOS_DESIGN_SYSTEM.md
     codified and cross-referenced from docs/EXPERIENCE.md & docs/DESIGN.md; SM-01..SM-03,
     SURF-1..SURF-4 (M1-M9, D1-D9, I1-I9, A1-A9, C1-C11, H1-H9, U1-U3), and VER-01..VER-03
@@ -102359,7 +102359,7 @@ phases:
   steps:
   - id: v125.design-spec
     name: Authoritative macOS Native Design System Specification (docs/MACOS_DESIGN_SYSTEM.md)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- Create `docs/MACOS_DESIGN_SYSTEM.md` and cross-reference it from\
       \ `docs/EXPERIENCE.md` and `docs/DESIGN.md`, codifying the 6 Unified Rules grounded\
@@ -102412,10 +102412,12 @@ phases:
     - docs/EXPERIENCE.md
     - docs/DESIGN.md
     agent: uiux-designer
+    claimed_by: uiux-designer
+    claimed_at: '2026-12-25T10:17:52.561682Z'
   - id: v125.shared-mechanism
     name: 'Shared Mechanism & De-Bloat: C-Relay Status Icon, Native Design System
       & Store State Machines (SM-01..SM-03)'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- `[SM-01]` `src/macos/CitoStatusIcon.swift` (new) + `src/macos/AppShell.swift`\
       \ + `src/macos/AppStore.swift`: Restore custom 20x20pt template vector C-relay\
@@ -102492,6 +102494,8 @@ phases:
     - tests/macos/AppShellWindowTests.swift
     - tests/macos/CoreFoundationTests.swift
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-25T10:17:52.562300Z'
   - id: v125.surface-menu
     name: 'Surface 1: Menu Bar & Popover Redesign (SURF-1, M1-M9)'
     status: pending
