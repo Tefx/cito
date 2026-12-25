@@ -103108,7 +103108,7 @@ phases:
   - id: v125.fix-audit-ledger
     name: Fix UI/UX Audit Ledger (M-01..M-03, D-01..D-02, I-01..I-03, S-01..S-03),
       Contrast, Gallery & Candidate DMG
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       [REQUIRES_SKILL: dse-closure]\n\nDeliver:\n- [M-01] `MenuStore`, `AppStore`,\
       \ `CitoStatusIcon`: pending approval on an otherwise healthy Hub raises menu-bar\
@@ -103247,3 +103247,5 @@ phases:
     depends_on:
     - v125.consolidate
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-25T12:40:11.989156Z'
