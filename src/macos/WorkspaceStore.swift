@@ -41,7 +41,7 @@ final class WorkspaceStore: ObservableObject {
     struct ActivityMenu {
         struct Target: Equatable {
             let scope: DirectoryQueryAttempt.Scope
-            let authority: ControlFence
+            let authority: ControlFence?
             let row: ActivityBodyTarget
             let snapshot: OpaqueString?
         }
@@ -748,8 +748,8 @@ final class WorkspaceStore: ObservableObject {
 
     func activityMenu(for item: ActivityItem) -> ActivityMenu? {
         let target = ActivityBodyTarget(item)
-        guard let scope = queryScope, let authority = authorityByHub[item.hub],
-              app?.confirmation?.surface != .inbox, let row = activityRow(matching: target) else { return nil }
+        guard let scope = queryScope, app?.confirmation?.surface != .inbox,
+              let row = activityRow(matching: target) else { return nil }
         let commands = ActivityMenuAction.allCases.compactMap { action -> (ActivityMenuAction, Bool)? in
             switch action {
             case .reply: return row.replyTarget == nil ? nil : (action, canReply(row))
@@ -759,7 +759,7 @@ final class WorkspaceStore: ObservableObject {
             case .remove: return (action, canRemoveActivity(row))
             }
         }
-        return .init(target: .init(scope: scope, authority: authority, row: target,
+        return .init(target: .init(scope: scope, authority: authorityByHub[row.hub], row: target,
                                   snapshot: activity?.activity_snapshot.map(OpaqueString.init(wrappedValue:))), commands: commands)
     }
 
@@ -830,7 +830,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     private func canRemoveActivity(_ row: ActivityItem) -> Bool {
-        !activityWritePending(for: .init(row)) && hasActivitySnapshot
+        authorityByHub[row.hub] != nil && !activityWritePending(for: .init(row)) && hasActivitySnapshot
     }
 
     func canRemove(_ row: ActivityItem) -> Bool {
@@ -985,7 +985,8 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func canReply(_ row: ActivityItem) -> Bool {
-        row.replyTarget != nil && !queryPending && !isRemoving(row) && app?.draftEditFenceActive == false
+        authorityByHub[row.hub] != nil && row.replyTarget != nil && !queryPending && !isRemoving(row) &&
+            app?.draftEditFenceActive == false
     }
 
     func reply(to item: ActivityItem) {

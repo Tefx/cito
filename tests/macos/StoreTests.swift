@@ -1123,6 +1123,74 @@ private func inboxActivityMenu() throws {
     try expect(ack["signal_id"] as? String == "first" && store.selectedActivity == .init(first))
 }
 
+@MainActor
+private func disabledHubActivityMenu() throws {
+    let f = StoreFixture(), app = f.app, store = app.workspace
+    let disabled = storeHub("work", ["enabled": false])
+    var liveRows = [storeRow("first"), storeRow("second", seq: 8)]
+    var retained = liveRows.map { $0.merging(["can_reply": false]) { _, new in new } }
+    try f.snapshot(hubs: [disabled, storeHub("personal")])
+    store.open(mode: .activity)
+    try f.activity(f.action(.openDirectory), rows: retained)
+    let first = store.activityRows[0], firstID = WorkspaceStore.ActivityRowID(first)
+    let menu = try store.activityMenu(for: first).unwrap("Disabled Hub history must have a row menu")
+    try expect(menu.target.authority == nil && menu.commands.filter(\.enabled).map(\.action) == [.markRead, .copy, .details])
+
+    var copies: [String] = []
+    var details: WorkspaceStore.ActivityRowID?
+    var replyOpened = false
+    store.copyText = { copies.append($0); return true }
+    store.performActivityMenu(menu.target, action: .copy) { _ in }
+    try expect(store.selectedActivity == firstID && copies == [first.message])
+    store.performActivityMenu(menu.target, action: .details) { details = $0 }
+    try expect(details == firstID && store.canMarkRead(first) && f.written.isEmpty)
+    store.performActivityMenu(menu.target, action: .markRead) { _ in }
+    let menuAck = try f.action(.ackSignals)
+    try expect(menuAck["hub"] as? String == "work" && menuAck["signal_id"] as? String == "first" &&
+               menuAck["seq"] as? Int == 7 && menuAck["expected_row_generation"] as? String == "generation-7" &&
+               store.markReadPending(first))
+    try f.receive(.state, ["request_id": menuAck["request_id"]!, "source_op": "ack_signals", "ok": true, "committed": true])
+    retained[0]["unread"] = false
+    liveRows[0]["unread"] = false
+    try f.activity(f.action(.queryDirectory), rows: retained)
+    try expect(!store.activityRows[0].isUnreadHuman && !store.markReadPending(first))
+
+    let beforeEnable = try store.activityMenu(for: store.activityRows[1]).unwrap("Missing retained row menu")
+    try f.snapshot(hubs: [storeHub(), storeHub("personal")])
+    try f.activity(f.action(.queryDirectory), rows: liveRows)
+    let enabled = try store.activityMenu(for: store.activityRows[1]).unwrap("Missing enabled row menu")
+    try expect(enabled.target.authority != nil && enabled.commands.allSatisfy(\.enabled))
+
+    func expectStale(_ target: WorkspaceStore.ActivityMenu.Target) throws {
+        store.selectActivity(firstID)
+        details = nil
+        for action in WorkspaceStore.ActivityMenuAction.allCases {
+            store.performActivityMenu(target, action: action, onReply: { replyOpened = true }) { details = $0 }
+        }
+        try expect(store.selectedActivity == firstID && details == nil && !replyOpened && copies == [first.message] &&
+                   store.draft == nil && app.confirmation == nil && f.written.isEmpty)
+    }
+    try expectStale(beforeEnable.target)
+
+    try f.snapshot(hubs: [disabled, storeHub("personal")])
+    // Even a retained projection that still advertises Reply cannot grant live Hub authority.
+    try f.activity(f.action(.queryDirectory), rows: liveRows)
+    let second = store.activityRows[1]
+    let disabledAgain = try store.activityMenu(for: second).unwrap("Missing row menu after disabling Hub")
+    try expect(disabledAgain.target.authority == nil && disabledAgain.commands.filter(\.enabled).map(\.action) == [.markRead, .copy, .details])
+    try expectStale(enabled.target)
+    store.selectActivity(.init(second))
+    try expect(store.canMarkRead(second) && !store.canReply(second) && !store.canRemove(second))
+    store.reply(to: second)
+    store.removeMessage(second)
+    try expect(store.draft == nil && app.confirmation == nil && f.written.isEmpty)
+    store.markRead(second)
+    let readerAck = try f.action(.ackSignals)
+    try expect(readerAck["hub"] as? String == "work" && readerAck["signal_id"] as? String == "second" &&
+               readerAck["seq"] as? Int == 8 && readerAck["expected_row_generation"] as? String == "generation-8" &&
+               store.markReadPending(second))
+}
+
 private struct InboxOpenButtonStyle: PrimitiveButtonStyle {
     let mounted: (@escaping () -> Void) -> Void
 
@@ -1444,6 +1512,7 @@ private func activitySettlement(in view: ActivitySettlementView) throws {
 @MainActor
 private func activityMutationCleanup() throws {
     let f = StoreFixture(), workspace = f.app.workspace
+    try f.snapshot()
     workspace.open(mode: .activity)
     try f.activity(f.action(.openDirectory), rows: [storeRow()])
     let item = try workspace.activityRows.first.unwrap("No unread row")
@@ -2088,6 +2157,7 @@ private func replyStore() throws {
 @MainActor
 private func rowMarkReadBlockedByRemove() throws {
     let f = StoreFixture(), store = f.app.workspace
+    try f.snapshot()
     store.open(mode: .activity)
     try f.activity(f.action(.openDirectory), rows: [storeRow()])
     let item = try store.activityRows.first.unwrap("No unread row")
@@ -2859,6 +2929,7 @@ func storeTests() -> [(String, @MainActor () throws -> Void)] {
      ("Store Activity identity, explicit read, bulk proof, and paging", activityStore),
      ("Inbox unread summary shows global and scoped counts without inventing zero", inboxUnreadSummary),
      ("Activity row menu revalidates its clicked row, authority and pending Remove", inboxActivityMenu),
+     ("Activity row menu keeps retained history actions and rejects stale Hub authority", disabledHubActivityMenu),
      ("Inbox eagerly reads once in split and compact readers, not while browsing, and allows retry", inboxEagerBody),
      ("Store Clear History hides and acknowledges the reviewed counts", clearHistoryDisclosure),
      ("Store Activity settlement in its originating scope", { try activitySettlement(in: .origin) }),
