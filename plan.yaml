@@ -103007,6 +103007,7 @@ phases:
     depends_on:
     - v125.consolidate
     - v125.fix-audit-ledger
+    - v125.fix-r2-ledger
     agent: integration-verifier
   - id: v125.audit-uiux
     name: Multimodal UI/UX & Design System Conformance Audit
@@ -103053,6 +103054,7 @@ phases:
     depends_on:
     - v125.consolidate
     - v125.fix-audit-ledger
+    - v125.fix-r2-ledger
     agent: uiux-auditor
   - id: v125.gate
     name: Independent FULL Phase Acceptance Gate (v125)
@@ -103104,6 +103106,7 @@ phases:
     depends_on:
     - v125.consolidate
     - v125.fix-audit-ledger
+    - v125.fix-r2-ledger
     agent: gate-reviewer
   - id: v125.fix-audit-ledger
     name: Fix UI/UX Audit Ledger (M-01..M-03, D-01..D-02, I-01..I-03, S-01..S-03),
@@ -103281,3 +103284,103 @@ phases:
       + EOF exit 0 (no quit).
 
       No push, tag, release, or live host change.'
+  - id: v125.fix-r2-ledger
+    name: Fix R2 UI/UX Audit Ledger (M-01, M-02, D-01, I-02, S-03), N11/N13 Gallery
+      & Candidate DMG
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      [REQUIRES_SKILL: dse-closure]\n\nDeliver:\n- [M-01] `src/macos/CitoStatusIcon.swift`:\
+      \ fix the `.active` mark cutout so it visibly clears pixels at 1x/2x/4x per\
+      \ `docs/MACOS_DESIGN_SYSTEM.md` Rule 1 (matching `a9e00617` visual distinction\
+      \ while keeping `.warning` approval-only behavior and tooltip/settlement unchanged);\
+      \ add a unit test asserting non-zero pixel difference between `.active` and\
+      \ `.idle` at 1x/2x/4x.\n- [M-02] `src/macos/MenuStore.swift`: match `docs/MACOS_DESIGN_SYSTEM.md`\
+      \ exact device-expansion clause strictly for `All Devices` default expansion\
+      \ (expand online remote devices when total device count is 2-3 regardless of\
+      \ session count, including 9 sessions, removing the extra session-count cutoff\
+      \ while keeping scroll cap, 4-device collapse, and filtered-device defaults).\n\
+      - [D-01] `src/macos/WorkspaceStore.swift`, `src/macos/QuickSearchView.swift`:\
+      \ when `Listen & Compose` starts on A, user selects B, then returns to A before\
+      \ settlement, cancel only the composer handoff on selection change while continuing\
+      \ to track the already-issued enrollment request through settlement so A cannot\
+      \ submit a duplicate and the first result is reported cleanly.\n- [I-02] `src/macos/InboxReader.swift`,\
+      \ `src/macos/WorkspaceStore.swift`: disable `Mark Read` in the Reader UI with\
+      \ pending feedback while a same-row `Remove` is pending (matching the store\
+      \ guard), and serialize/coalesce a committed reply's automatic ACK while a conflicting\
+      \ bulk or same-row Activity write is pending without losing acknowledged-reply\
+      \ behavior.\n- [S-03] `src/macos/AppStore.swift`, `src/macos/UpdateSheetView.swift`:\
+      \ preserve known failure operation provenance when available; when a replacement\
+      \ companion first observes a failed update in a passive snapshot with unknown\
+      \ origin operation, show an unspecified failure with appropriate recovery (offering\
+      \ both check and install/manual-download recovery when a release is known).\n\
+      - [VER / Gallery / Candidate DMG] Add unit tests in `tests/macos/` covering\
+      \ all 5 fixes (including `.active` vs `.idle` pixel-diff assertion); add missing\
+      \ `N11` (fully reviewed Invite + alternate Update states) and `N13` (environment-locked\
+      \ Delivery Mode editor + expanded read-only Agent Management) gallery captures\
+      \ in `tools/` -> `target/route-b-signoff/screenshots-v125/`; run `swiftc -O\
+      \ -warnings-as-errors`, `bash tests/macos/run_swift_tests.sh` (< 2.0s exec),\
+      \ `cargo fmt --all -- --check`, `git diff --check`, and `tools/` `--validate-fixture`\
+      \ / `--dry-run` / `--offscreen`; rebuild stripped & strict-ad-hoc-signed `target/route-b-signoff/candidate/Cito-macos-arm64.dmg`\
+      \ (`0.34.1`, empty protected diff vs `a9e00617`, zero live edits).\n\nImplementation\
+      \ Notes (Non-Binding):\n- Witness loci from `/tmp/cito-v125-audit-uiux.r2.report.json`:\n\
+      \  - `M-01`: `src/macos/CitoStatusIcon.swift:43-77`, `tests/macos/StoreTests.swift:142-152`,\
+      \ `docs/MACOS_DESIGN_SYSTEM.md:28-33`\n  - `M-02`: `src/macos/MenuStore.swift:212-221`,\
+      \ `tests/macos/StoreTests.swift:280-299`, `docs/MACOS_DESIGN_SYSTEM.md:210`,\
+      \ `docs/EXPERIENCE.md:94`, `docs/DESIGN.md:422`\n  - `D-01`: `src/macos/WorkspaceStore.swift:271-276,451-469,603-608,648-666`,\
+      \ `src/macos/QuickSearchView.swift:394-414,502-548`\n  - `I-02`: `src/macos/InboxReader.swift:112-135`,\
+      \ `src/macos/InboxView.swift:124-137`, `src/macos/WorkspaceStore.swift:688-735,788-828,935-949`\n\
+      \  - `S-03`: `src/macos/AppStore.swift:287-309,322-325,428-435`, `src/macos/UpdateSheetView.swift:65-105`\n\
+      \  - `N11 / N13`: `tools/offscreen_gallery.swift:36-164`, `tools/screenshot_fixture.py:90-172,232-246`,\
+      \ `tools/capture_screenshots.py:442-510`\n- Apply Law II downward projection\
+      \ (`Pi_down`): separate selection-bound composer handoff intent from submitted\
+      \ enrollment tracking without duplicating request latches, unify Reader row-pending\
+      \ predicate with store guard, and use an exhaustive enum for known vs unspecified\
+      \ update-failure origin.\n\nBoundary:\n- Owner: `frontend-engineer`; writable\
+      \ step (`modifies_repo`) strictly inside `src/macos/`, `tests/macos/`, and `tools/`,\
+      \ with gallery/candidate outputs under `target/route-b-signoff/`.\n- `scope.allowed_paths`:\
+      \ `[\"src/macos/**\", \"tests/macos/**\", \"tools/**\"]`\n- `scope.blocked_paths`:\
+      \ `[\"crates/cito-native/**\", \"docs/**\", \"plan.yaml\", \"bin/**\", \"plugins/**\"\
+      , \"packaging/**\", \".github/**\", \"Cargo.toml\", \"Cargo.lock\"]`\n- Protected\
+      \ state: version remains `0.34.1`, empty diff vs `a9e00617` on all blocked/protected\
+      \ paths, zero git tag/release/push, and zero edits to `~/.cito/`, live daemon\
+      \ PID `49718`, or `/Applications/Cito.app`. Rollback: `git revert` + remove\
+      \ rebuilt `target/route-b-signoff/` outputs.\n\nAdmit:\n- Zero warnings on `swiftc\
+      \ -O -warnings-as-errors -target arm64-apple-macos13.0 -typecheck src/macos/*.swift`;\
+      \ `bash tests/macos/run_swift_tests.sh` passes (< 2.0s exec) with unit tests\
+      \ for all 5 findings including `.active` vs `.idle` pixel-diff assertion; `cargo\
+      \ fmt --all -- --check` and `git diff --check` exit 0; `python3 -m py_compile\
+      \ tools/*.py`, `--validate-fixture`, `--dry-run`, and `--offscreen` succeed\
+      \ with `N11` (reviewed Invite + alternate Update states) and `N13` (env-locked\
+      \ editor + expanded read-only Agent Management) captures in `target/route-b-signoff/screenshots-v125/`;\
+      \ stripped & strict-ad-hoc-signed `target/route-b-signoff/candidate/Cito-macos-arm64.dmg`\
+      \ verified (`0.34.1`, empty protected diff vs `a9e00617`, zero live edits).\n\
+      \nRecovery:\n- On any Swift test, raster probe, gallery, or candidate DMG signing\
+      \ failure, repair within `allowed_paths` before completing; escalate only if\
+      \ a proven Rust/daemon blocker requires touching blocked paths."
+    verification: swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 -typecheck
+      src/macos/*.swift && bash tests/macos/run_swift_tests.sh && cargo fmt --all
+      -- --check && git diff --check && python3 -m py_compile tools/*.py && python3
+      tools/capture_screenshots.py --validate-fixture && python3 tools/capture_screenshots.py
+      --dry-run
+    refs:
+    - docs/MACOS_DESIGN_SYSTEM.md
+    - docs/EXPERIENCE.md
+    - docs/DESIGN.md
+    - src/macos/CitoStatusIcon.swift
+    - src/macos/MenuStore.swift
+    - src/macos/WorkspaceStore.swift
+    - src/macos/QuickSearchView.swift
+    - src/macos/InboxReader.swift
+    - src/macos/InboxView.swift
+    - src/macos/AppStore.swift
+    - src/macos/SettingsStore.swift
+    - src/macos/UpdateSheetView.swift
+    - tests/macos/run_swift_tests.sh
+    - tests/macos/StoreTests.swift
+    - tools/capture_screenshots.py
+    - tools/offscreen_gallery.swift
+    - tools/screenshot_fixture.py
+    - packaging/release.py
+    depends_on:
+    - v125.fix-audit-ledger
+    agent: frontend-engineer
