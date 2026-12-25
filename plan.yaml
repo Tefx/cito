@@ -105427,7 +105427,7 @@ phases:
   - id: v126.gate
     name: 'Wave 4 (Peer): Independent FULL Phase Acceptance Gate (af3e9006..HEAD,
       v126)'
-    status: claimed
+    status: pending
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\n[REQUIRES_SKILL:\
       \ system-rewrite] [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- Independent\
       \ `FULL` phase acceptance gate over `af3e90067f52ad40e4488c02f350c6cf4f1d1bbc..HEAD`\
@@ -105480,8 +105480,6 @@ phases:
     - v126.fix-menu-approval-headline
     - v126.fix-approval-consequence-copy
     agent: gate-reviewer
-    claimed_by: gate-reviewer
-    claimed_at: '2026-12-25T23:02:54.705575Z'
   - id: v126.fix-menu-approval-headline
     name: 'Wave 4 Repair: Shared Consequence-First Menu Approval Headline (R2-F01),
       Form Keyline & Experimental Row Polish'
