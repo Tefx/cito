@@ -102593,7 +102593,7 @@ phases:
   - id: v125.surface-directory
     name: 'Surface 2: Directory, Quick Search, Inspector & Composer Redesign (SURF-2,
       D1-D9)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- `[SURF-2]` Refactor Directory, Quick Search, Inspector, and Composer\
       \ (`src/macos/QuickSearchView.swift`, `src/macos/QuickSearchInspector.swift`,\
@@ -102648,6 +102648,16 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-25T10:58:51.834390Z'
+    done_at: '2026-12-25T11:13:51.093509+00:00'
+    evidence: 'Integrated commit b6f7feeaa4e41cf8e598870d91de83643b2cba65 on main
+      (4 files +423/-246; worktree/branch removed; only the 4 authorized files changed).
+
+      Checks: arm64-apple-macos13.0 -O -warnings-as-errors typecheck passed; git diff
+      --check passed; all 416 Swift cases passed (2.175s exec vs base 2.262s under
+      parallel load, crossing unchanged 2.0s script timing gate — flagged for v125.consolidate);
+      2x AppKit backing-store renders inspected in light/dark at standard and compact
+      widths. Live keyboard/context-menu, Composer focus/IME, row-level Listen receipt,
+      and copy/caller-focus restoration remain for Wave 3/4 verification.'
   - id: v125.surface-inbox
     name: 'Surface 3: Inbox, Approvals & Markdown Reader Redesign (SURF-3, I1-I9)'
     status: claimed
