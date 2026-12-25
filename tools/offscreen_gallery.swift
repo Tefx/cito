@@ -54,7 +54,7 @@ struct OffscreenGallery {
         let content: AnyView
         switch key.first {
         case "a":
-            if key == "a04" {
+            if key == "a04" || key == "a06" {
                 guard let other = app.pendingApprovals.first(where: { $0.settlement.approval_id == "approval-follow-up" }) else {
                     throw RenderError.fixture(key)
                 }
@@ -115,9 +115,14 @@ struct OffscreenGallery {
             }
             content = AnyView(InboxView(store: workspace, app: app))
         default:
-            let tab: SettingsStore.Tab = switch key { case "d02": .channels; case "d03", "sharing": .hubs; default: .apps }
+            let tab: SettingsStore.Tab = switch key {
+            case "d02": .channels
+            case "d03", "d06", "d07", "sharing": .hubs
+            default: .apps
+            }
             app.settings.open(tab: tab, hub: "personal")
             try receiveReadback()
+            if key == "d05", let first = app.settings.apps.first { app.settings.openFirstSignalGuide(for: first.id) }
             if key == "d03" {
                 let endpoint = "https://studio.example.com"
                 app.settings.editHub(.init(name: "", key: "url"), text: endpoint, original: "")
@@ -154,8 +159,22 @@ struct OffscreenGallery {
         window.setContentSize(.init(width: width, height: Int(h)))
         host.frame = window.contentView!.bounds
         host.layoutSubtreeIfNeeded()
+        if key == "a06" {
+            guard let scroll = fleetScroll(in: host), let document = scroll.documentView,
+                  document.bounds.height > scroll.contentView.bounds.height else {
+                throw RenderError.fixture("Dense fleet must overflow its own viewport")
+            }
+            let clip = scroll.contentView
+            let y = document.isFlipped ? document.frame.maxY - clip.bounds.height : document.frame.minY
+            clip.scroll(to: NSPoint(x: clip.bounds.minX, y: y))
+            scroll.reflectScrolledClipView(clip)
+        }
         try snapshot(window.contentView!, key: key, output: output, appearance: appearance)
         window.orderOut(nil)
+    }
+
+    private static func fleetScroll(in view: NSView) -> NSScrollView? {
+        (view as? NSScrollView) ?? view.subviews.lazy.compactMap(fleetScroll(in:)).first
     }
 
     private static func snapshot(_ view: NSView, key: String, output: URL, appearance: NSAppearance.Name) throws {

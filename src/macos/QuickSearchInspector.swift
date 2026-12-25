@@ -39,9 +39,6 @@ struct QuickSearchInspector: View {
     private var ownsPeer: Bool { peer.is_self_principal == true }
     private var canStop: Bool { ownsPeer && peer.can_stop == true }
 
-    // Keep the capability-only entry point used by the existing store tests.
-    static func canMessage(_ peer: RemotePeer) -> Bool { peer.canMessage }
-
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {

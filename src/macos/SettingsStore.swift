@@ -4,6 +4,16 @@ import Foundation
 enum AppPresentationState: Equatable {
     case unconfigured, checking, healthy, reloadNeeded, repairNeeded
 
+    var primaryActionTitle: String? {
+        switch self {
+        case .unconfigured: "Connect"
+        case .repairNeeded: "Repair"
+        default: nil
+        }
+    }
+
+    var showsActionsMenu: Bool { self == .healthy || self == .reloadNeeded || self == .repairNeeded }
+
     init(_ row: AppSetupItem, checking: Bool = false) {
         if checking || row.status == "checking" { self = .checking }
         else if row.status == "error" || row.status == "repair_needed" { self = .repairNeeded }
@@ -32,7 +42,7 @@ enum HubServicePresentationState: Equatable {
         if editing { self = .editing }
         // `has_hub_service` describes the plugin's schema, not a configured service.
         else if row.hub_ready ?? row.hub_provided {
-            self = .summary(changeTitle: row.service_change_label ?? "Change Service…")
+            self = .summary(changeTitle: row.service_change_label ?? "Manage Service…")
         } else { self = .unconfigured }
     }
 }
@@ -179,16 +189,6 @@ final class SettingsStore: ObservableObject {
     }
     private var observedUnconfiguredApps = Set<String>()
 
-    // Wave 3: delete these unscoped compatibility accessors after their views migrate.
-    var error: String? {
-        guard diagnosticOwner.sheet == nil else { return nil }
-        return diagnostics.last { $0.kind == .error && $0.operation != .setHostHub && $0.operation != .setGlobalShortcut }?.message
-    }
-    var portError: String? { tabDiagnostic(in: tab, operation: .setHostHub)?.message }
-    var shortcutError: String? { tabDiagnostic(in: tab, operation: .setGlobalShortcut)?.message }
-    var channelTest: ChannelTestFrame? { singleSelectedChannelReadback(testResultByChannel).map { .init(detail: $0.detail) } }
-    var pairCode: PairCodeFrame? { singleSelectedChannelReadback(pairCodeByChannel) }
-
     private var inviteInput: OpeningInvite?
     private var submittedInvite: InviteReview?
     @Published private var hubNamePreview: HubNamePreview?
@@ -250,12 +250,6 @@ final class SettingsStore: ObservableObject {
 
     func dismissFirstSignalGuide() {
         firstSignalGuide = .dismissed
-    }
-
-    // Wave 3: remove with the legacy SettingsAppsView call sites. Connect waits for readback.
-    func startFirstSignalGuide(app id: String) {
-        guard apps.contains(where: { $0.id == id && $0.isConfigured }) else { return }
-        openFirstSignalGuide(for: id)
     }
 
     private func observeFirstSignalApps(_ rows: [AppSetupItem]) {
@@ -623,7 +617,7 @@ final class SettingsStore: ObservableObject {
         }
         let request = channelRequests[target]
         let pairing = (request?.action == .pair && request?.fence == review.fence) || pairReadbacks[target]?.fence == review.fence
-        return .init(row, editing: editing, pairing: !row.configured && pairing)
+        return .init(row, editing: editing, pairing: pairing)
     }
 
     func hubServicePresentationState(_ row: ChannelSetupItem, editing: Bool = false) -> HubServicePresentationState {
@@ -640,11 +634,6 @@ final class SettingsStore: ObservableObject {
             isCurrentChannelAuthority(target, fence: entry.fence) &&
                 (target.hub != selectedChannelHub || channelReview(target)?.fence == entry.fence)
         }.mapValues(\.value)
-    }
-
-    private func singleSelectedChannelReadback<Value>(_ records: [ChannelTarget: Value]) -> Value? {
-        let selected = records.filter { $0.key.hub == selectedChannelHub }
-        return selected.count == 1 ? selected.values.first : nil
     }
 
     private func reportChannelFailure(_ message: String, operation: ChannelOperation, wireOp: OutboundOp,

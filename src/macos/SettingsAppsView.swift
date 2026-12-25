@@ -111,11 +111,11 @@ struct SettingsAppsView: View {
         HStack(spacing: CitoTokens.Spacing.small) {
             if state == .checking { ProgressView().controlSize(.small).accessibilityHidden(true) }
             CitoStatusPill(tone: tone, text: status).fixedSize()
-            if state == .unconfigured || state == .repairNeeded {
-                Button(state == .repairNeeded ? "Repair" : "Connect") { store.configureApp(row) }
+            if let title = state.primaryActionTitle {
+                Button(title) { store.configureApp(row) }
                     .buttonStyle(.borderedProminent).disabled(app.draftEditFenceActive || disconnectPending)
             }
-            if state == .healthy || state == .reloadNeeded || state == .repairNeeded { appMenu(row, state: state) }
+            if state.showsActionsMenu { appMenu(row, state: state) }
         }.controlSize(.small)
     }
 

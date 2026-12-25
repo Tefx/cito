@@ -901,7 +901,7 @@ enum MarkdownCore {
                     else { prefix += list.kind == .orderedList ? "\(ordinal). " : "• " }
                 }
                 if !excerpt && !prefix.isEmpty {
-                    result.append(NSAttributedString(string: prefix, attributes: [.font: base, .foregroundColor: CitoPalette.secondaryText]))
+                    result.append(NSAttributedString(string: prefix, attributes: [.font: base, .foregroundColor: CitoTokens.secondaryInk]))
                 }
                 previous = intent
             }
@@ -930,7 +930,7 @@ enum MarkdownCore {
             let font = code ? NSFont.monospacedSystemFont(ofSize: size - 1, weight: weight) : NSFont.systemFont(ofSize: size, weight: weight)
             var attributes: [NSAttributedString.Key: Any] = [
                 .font: inline.contains(.emphasized) ? NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask) : font,
-                .foregroundColor: quoted ? CitoPalette.secondaryText : NSColor.labelColor
+                .foregroundColor: quoted ? CitoTokens.secondaryInk : NSColor.labelColor
             ]
             if code { attributes[.backgroundColor] = NSColor.labelColor.withAppearanceAlpha(0.07) }
             if inline.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }

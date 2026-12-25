@@ -1,5 +1,6 @@
 import CoreFoundation
 import Foundation
+import SwiftUI
 
 @MainActor
 private final class StoreFixture {
@@ -224,6 +225,16 @@ private func menuFleet() throws {
 }
 
 @MainActor
+private func menuViewport() throws {
+    let f = StoreFixture()
+    try f.snapshot(fields: ["unread_count": 2])
+    try verifyPopoverViewport(f.app, dense: false)
+    let fleet = (0..<18).map { storeFleet($0, local: $0.isMultiple(of: 2), host: $0.isMultiple(of: 2) ? "desktop" : "cloud") }
+    try f.snapshot(fields: ["unread_count": 2, "fleet": fleet])
+    try verifyPopoverViewport(f.app, dense: true)
+}
+
+@MainActor
 private func menuPresentation() throws {
     let f = StoreFixture(), menu = f.app.menu
     try expect(f.app.statusItemPresentation.visualState == .idle && menu.globalShortcutDisplay == "Off")
@@ -375,7 +386,7 @@ private func directoryMessagingEligibility() throws {
     for (index, json) in payloads.enumerated() {
         let peer = try decode(RemotePeer.self, json)
         let allowed = index == 0 || index == 3
-        try expect(peer.canMessage == allowed && QuickSearchInspector.canMessage(peer) == allowed)
+        try expect(peer.canMessage == allowed)
         try expect(workspace.canMessage(peer) == allowed)
     }
     let allowed = try decode(RemotePeer.self, payloads[0])
@@ -573,9 +584,9 @@ private func directoryRecovery() throws {
                action["expected_profile_generation"] as? String == "profile-work" && f.written.isEmpty)
     let cancelled = "Sign-in was cancelled."
     try f.receive(.error, ["request_id": "unrelated", "source_op": "hub_action", "hub": "work", "error": cancelled])
-    try expect(settings.error == nil)
+    try expect(settings.tabDiagnostic(in: .hubs, operation: .hubAction) == nil)
     try f.receive(.error, ["request_id": action["request_id"]!, "source_op": "hub_action", "hub": "work", "error": cancelled])
-    try expect(settings.isOpen && settings.tab == .hubs && settings.error == cancelled && workspace.error == nil)
+    try expect(settings.isOpen && settings.tab == .hubs && settings.tabDiagnostic(in: .hubs, operation: .hubAction)?.message == cancelled && workspace.error == nil)
     try expect(workspace.visiblePeers.map(\.scoped_id) == ["personal:peer"] && !workspace.queryPending)
     workspace.recoverDirectory(login)
     let retry = try f.action(.hubAction)
@@ -590,7 +601,7 @@ private func directoryRecovery() throws {
     _ = try f.action(.openSettings)
     try f.receive(.error, ["request_id": retry["request_id"]!, "source_op": "hub_action", "hub": "work", "error": "Late sign-in failure."])
     try expect(workspace.directoryRecoveries.isEmpty && workspace.queryPending && workspace.error == nil &&
-               settings.error == nil && f.written.isEmpty)
+               settings.tabDiagnostic(in: .hubs, operation: .hubAction) == nil && f.written.isEmpty)
     query.text = .init(wrappedValue: "hub:work")
     workspace.changeQuery(query)
     try f.receive(.error, ["request_id": f.action(.queryDirectory)["request_id"]!, "source_op": "query_directory",
@@ -621,7 +632,7 @@ private func directoryRecovery() throws {
     if let snapshotError { throw snapshotError }
     try expect(!workspace.queryPending, "A profile generation change alone refreshed Directory")
     try expect(f.action(.openSettings)["hub"] as? String == "work")
-    try expect(settings.tab == .hubs && settings.error == "work changed. Review its current profile before trying again." &&
+    try expect(settings.tab == .hubs && settings.tabDiagnostic(in: .hubs, operation: .hubAction)?.message == "work changed. Review its current profile before trying again." &&
                workspace.error == nil && f.written.isEmpty)
 }
 
@@ -1709,7 +1720,7 @@ private func settingsStore() throws {
     let f = StoreFixture(), settings = f.app.settings
     let hubs = [storeHub(), storeHub("personal", ["enabled": false]), storeHub("cloud")]
     try f.snapshot(hubs: hubs)
-    settings.open(hub: "work")
+    settings.open(tab: .hubs, hub: "work")
     let old = try f.action(.openSettings)
     settings.selectChannelHub("cloud")
     let active = try f.action(.openSettings)
@@ -1741,7 +1752,7 @@ private func settingsStore() throws {
     let failedHost: [String: Any] = ["enabled": true, "running": false, "port": 4311, "endpoint_url": "", "token": "", "invite_command": ""]
     try f.receive(.settings, ["request_id": port["request_id"]!, "source_op": "set_host_hub", "ok": false,
                               "error": "Port in use", "settings": storeSettings(hub: "cloud", host: failedHost)])
-    try expect(settings.liveHost?.port == 4310 && settings.liveHost?.running == true && settings.portError == "Port in use")
+    try expect(settings.liveHost?.port == 4310 && settings.liveHost?.running == true && settings.tabDiagnostic(in: .hubs, operation: .setHostHub)?.message == "Port in use")
 }
 
 @MainActor
@@ -1922,7 +1933,7 @@ private func hubDiscoveryNameChange() throws {
     try f.receive(.settings, refusal.merging(["request_id": first["request_id"]!]) { _, new in new })
     let revised = try settings.hubNameProposal(for: target).unwrap("No updated name from discovery")
     try expect(revised.revised && revised.name.wrappedValue == "discovered" && !settings.hubSavePending &&
-               settings.error == refusal["error"] as? String)
+               settings.tabDiagnostic(in: .apps, operation: .setupSaveHub)?.message == refusal["error"] as? String)
     try expect(f.app.drafts[.settingsHubField(field)]?.dirty == true && !save(initial.name) && !save(nil) && f.written.isEmpty)
     try expect(save(revised.name))
     let second = try f.action(.setupSaveHub)
@@ -2086,7 +2097,7 @@ private func channelStore() throws {
     try f.receive(.error, ["request_id": personal["request_id"]!, "source_op": "channel_save", "hub": "work", "channel_id": "inbox",
                            "error": "Invalid destination.", "receipt_authority": storeAuthority()])
     try expect(settings.channelFailure(row, scope: .personal) == "Could not save destination. Invalid destination.")
-    try expect(settings.channelFailure(row, scope: .service) == nil && settings.error == nil)
+    try expect(settings.channelFailure(row, scope: .service) == nil && settings.tabDiagnostic(in: .channels) == nil)
     settings.actOnChannel(.save, scope: .personal, displayed: row, values: ["destination": "alice"])
     try expect(settings.channelFailure(row, scope: .personal) == nil)
     let retry = try f.action(.channelSave)
@@ -2108,7 +2119,7 @@ private func settingsAppPresentation() throws {
     let f = StoreFixture(), settings = f.app.settings
     func row(_ id: String, _ status: String, configured: Bool? = nil, reload: Bool = false) -> [String: Any] {
         var fields: [String: Any] = ["id": id, "display_name": id.capitalized, "tier": "stable", "status": status,
-                                     "detail": "", "paths": [], "needs_reload": reload]
+                                     "detail": id == "old" ? "Connected" : "", "paths": [], "needs_reload": reload]
         fields["configured"] = configured
         return fields
     }
@@ -2122,6 +2133,10 @@ private func settingsAppPresentation() throws {
     try readback(initial)
     try expect(settings.activeFirstSignalGuideApp == nil)
     try expect(settings.apps.map(settings.appPresentationState) == [.healthy, .unconfigured, .unconfigured, .repairNeeded, .repairNeeded])
+    let states = settings.apps.map(settings.appPresentationState)
+    try expect(states.map(\.primaryActionTitle) == [nil, "Connect", "Connect", "Repair", "Repair"])
+    try expect(states.map(\.showsActionsMenu) == [true, false, false, true, true])
+    try expect(settings.firstSignalStep == nil && settings.shortcut == .default)
     settings.configureApp(settings.apps[1])
     let apply = try f.action(.setupApply)
     try expect(settings.appPresentationState(settings.apps[1]) == .checking)
@@ -2137,7 +2152,8 @@ private func settingsAppPresentation() throws {
     settings.dismissFirstSignalGuide()
     configured[2] = row("edit", "ready", configured: true)
     try readback(configured)
-    try expect(settings.activeFirstSignalGuideApp == nil, "The automatic offer is consumed, not per row")
+    try expect(settings.activeFirstSignalGuideApp == nil && settings.firstSignalStep == nil,
+               "The automatic offer is consumed, not per row")
     settings.openFirstSignalGuide(for: "edit")
     try expect(settings.activeFirstSignalGuideApp == "edit" && settings.firstSignalStep == .listen(app: "Edit", hub: nil))
     try readback(configured.filter { $0["id"] as? String != "edit" })
@@ -2156,7 +2172,7 @@ private func settingsDiagnosticOwnership() throws {
     let sheet = settings.openDiagnosticSheet(.hubInvite)
     settings.reviewInvite("not an invite")
     try expect(settings.sheetDiagnostic(for: sheet, operation: .pasteHubInvite)?.kind == .error)
-    try expect(settings.tabDiagnostic(in: .hubs) == nil && settings.sheetDiagnostic(for: tab) == nil && settings.error == nil)
+    try expect(settings.tabDiagnostic(in: .hubs) == nil && settings.sheetDiagnostic(for: tab) == nil)
     try f.receive(.error, ["request_id": tabRequest["request_id"]!, "source_op": "set_launch_at_login", "error": "Late tab failure"])
     try expect(settings.sheetDiagnostic(for: sheet, operation: .setLaunchAtLogin) == nil)
     settings.setLaunchAtLogin(false)
@@ -2183,7 +2199,7 @@ private func settingsChannelPresentation() throws {
         "service_identity": "service", "fields": [], "channel_authority": storeAuthority()]
     let reusable: [String: Any] = ["source_hub": "personal", "display_label": "Delivery", "values": ["destination": "room"],
                                     "source_authority": storeAuthority("personal")]
-    let other = base.merging(["id": "archive"]) { _, new in new }
+    let other = base.merging(["id": "archive", "can_pair": true]) { _, new in new }
     func row(_ fields: [String: Any]) throws -> ChannelSetupItem {
         try decode(ChannelSetupItem.self, base.merging(fields) { _, new in new })
     }
@@ -2237,6 +2253,21 @@ private func settingsChannelPresentation() throws {
                settings.testResultByChannel[archiveKey] == .init(detail: "Archive sent", warning: "Delivery delayed"))
     try result(first, hub: "work", channel: "inbox", detail: "Work sent")
     try expect(settings.pendingActionByChannel.isEmpty && settings.testResultByChannel[inboxKey]?.detail == "Work sent")
+    settings.actOnChannel(.pair, scope: .personal, displayed: archive)
+    let pair = try f.action(.channelPair)
+    try expect(settings.pendingActionByChannel == [archiveKey: .pair] && settings.pairCodeByChannel.isEmpty)
+    func pairReceipt(channel: String, code: String) throws {
+        try f.receive(.pairCode, ["request_id": pair["request_id"]!, "source_op": "channel_pair", "hub": "work",
+                                 "channel_id": channel, "receipt_authority": storeAuthority(), "code": code])
+    }
+    try pairReceipt(channel: "inbox", code: "WRONG")
+    try expect(settings.pendingActionByChannel == [archiveKey: .pair] && settings.pairCodeByChannel.isEmpty)
+    try pairReceipt(channel: "archive", code: "ARCHIVE")
+    try expect(settings.pendingActionByChannel == [archiveKey: .pair] && settings.pairCodeByChannel[archiveKey]?.code == "ARCHIVE" &&
+               settings.pairCodeByChannel[inboxKey] == nil && settings.personalChannelState(archive) == .pairing)
+    try f.receive(.settings, ["request_id": pair["request_id"]!, "source_op": "channel_pair", "hub": "work",
+                              "channel_id": "archive", "receipt_authority": storeAuthority(), "ok": true, "committed": true])
+    try expect(settings.pendingActionByChannel.isEmpty && settings.pairCodeByChannel[archiveKey]?.code == "ARCHIVE")
     try select("personal", channels: [base.merging(["channel_authority": storeAuthority("personal")]) { _, new in new }])
     settings.actOnChannel(.test, scope: .personal, displayed: try settings.channels(.personal).first.unwrap("Missing personal inbox"))
     let personalRequest = try f.action(.channelTest)
@@ -2250,9 +2281,41 @@ private func settingsChannelPresentation() throws {
     try f.receive(.channelTestResult, ["request_id": failed["request_id"]!, "hub": "personal", "channel_id": "inbox",
         "receipt_authority": storeAuthority("personal"), "ok": false, "error": "Destination unavailable"])
     try expect(settings.sheetDiagnostic(for: sheet, operation: .channelTest)?.message == "Could not send test. Destination unavailable")
-    try expect(settings.channelFailure(personal, scope: .personal) == nil && settings.tabDiagnostic(in: .channels) == nil && settings.error == nil)
+    try expect(settings.channelFailure(personal, scope: .personal) == nil && settings.tabDiagnostic(in: .channels) == nil)
     settings.dismissDiagnosticSheet(sheet)
     try expect(settings.sheetDiagnostic(for: sheet) == nil && settings.testResultByChannel[personalKey] == nil)
+}
+
+@MainActor
+private func steadySettingsPresentation() throws {
+    let f = StoreFixture(), settings = f.app.settings
+    let hubs = [storeHub(), storeHub("personal")]
+    try f.snapshot(hubs: hubs)
+    let connected: [String: Any] = ["id": "destination", "display_name": "Delivery", "sf_symbol": "tray", "tint": "teal",
+        "enabled": true, "configured": true, "status": "connected", "detail": "Connected as @reviewer", "display_label": "@reviewer",
+        "hub_provided": true, "hub_ready": true, "service_label": "Service account", "can_configure_hub": true,
+        "pairing_supported": true, "can_edit_personal": true, "can_test": true, "can_pair": true,
+        "pairing_instruction": "Enter the code within 10 minutes.", "setup_guide_url": "https://docs.example.com/pairing",
+        "fields": [["key": "destination", "scope": "user", "label": "Chat ID", "type": "text", "required": true,
+                    "configured": true, "placeholder": "Chat ID"]],
+        "channel_authority": storeAuthority(), "channel_binding_revision": "configured"]
+    let reusable = connected.merging(["id": "other", "display_name": "Other service", "configured": false, "hub_provided": false,
+        "can_configure_hub": false, "display_label": "", "status": "not_configured", "reusable_binding": ["source_hub": "personal",
+        "display_label": "@shared", "values": ["destination": "123"], "source_authority": storeAuthority("personal")]]) { _, new in new }
+    settings.open(tab: .channels, hub: "work")
+    let request = try f.action(.openSettings)
+    let stopped: [String: Any] = ["enabled": false, "running": false, "port": 4310, "endpoint_url": "", "token": "", "invite_command": ""]
+    try f.receive(.settings, ["request_id": request["request_id"]!, "source_op": "open_settings", "hub": "work",
+                             "settings": storeSettings(channels: [connected, reusable], host: stopped, hubs: hubs)])
+    let rows = settings.channels(.personal)
+    try expect(rows.map { settings.personalChannelState($0) } == [.connected, .reusableAvailable])
+    let paired = try rows.first.unwrap("Missing connected destination")
+    try expect(paired.can_edit_personal == true && paired.can_pair == true && paired.setupGuideURL != nil)
+    try expect(settings.personalChannelState(paired, editing: true) == .editing)
+    try expect(settings.hubServicePresentationState(paired) == .summary(changeTitle: "Manage Service…"))
+    try expect(settings.hubServicePresentationState(paired, editing: true) == .editing)
+    let host = try settings.liveHost.unwrap("Missing stopped sharing projection")
+    try expect(!host.enabled && !host.running && SettingsSharedAddress.addresses(for: host).isEmpty)
 }
 
 @MainActor
@@ -2308,6 +2371,7 @@ func storeTests() -> [(String, @MainActor () throws -> Void)] {
      ("Store approval identity, deadline, urgency, and strip priority", menuApprovals),
      ("Store exact cross-Hub approval review", crossHubApprovalReview),
      ("Store Fleet device expansion and discovery defaults", menuFleet),
+     ("Native popover caps the fleet and leaves chrome outside the scroll viewport", menuViewport),
      ("Store ambient status, registered shortcut, and discovery preview", menuPresentation),
      ("Store Device Stop stale revalidation and remote CAS", deviceStopStore),
      ("Store Directory visit, revision, query bytes, and clipboard", directoryStore),
@@ -2347,6 +2411,7 @@ func storeTests() -> [(String, @MainActor () throws -> Void)] {
      ("Store app presentation and one-time First Signal Guide", settingsAppPresentation),
      ("Store Settings visit and operation diagnostic ownership", settingsDiagnosticOwnership),
      ("Store channel projections, canonical reuse, and isolated readbacks", settingsChannelPresentation),
+     ("Steady Settings: edit capability does not activate an editor or listener", steadySettingsPresentation),
      ("Store grant inventory revalidation and reviewed-ID revocation", grantStore)] + enrollmentTests()
 }
 

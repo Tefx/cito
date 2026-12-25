@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 
 @MainActor
 func appShellWindowTests() -> [(String, @MainActor () throws -> Void)] {
@@ -25,6 +26,44 @@ func appShellWindowTests() -> [(String, @MainActor () throws -> Void)] {
         }),
         ("C-relay template, status button, and Dock badge stay in sync", statusItemBadge)
     ]
+}
+
+@MainActor
+func verifyPopoverViewport(_ app: AppStore, dense: Bool) throws {
+    _ = NSApplication.shared
+    let host = NSHostingController(rootView: MenuPopoverView(store: app.menu, openDirectory: { _ in },
+                                                             openInbox: {}, openSettings: {}, quit: {}))
+    host.sizingOptions = []
+    let size = AppShell.popoverContentSize(host, visibleHeight: 388)
+    try expect(size.width == 360 && size.height <= 360)
+    let window = NSWindow(contentViewController: host)
+    window.setContentSize(size)
+    host.view.layoutSubtreeIfNeeded()
+    func scrollViews(_ view: NSView) -> [NSScrollView] {
+        if let scroll = view as? NSScrollView { return [scroll] }
+        return view.subviews.flatMap(scrollViews)
+    }
+    let scrolls = scrollViews(host.view)
+    if dense {
+        try expect(size.height == 360 && scrolls.count == 1, "Dense fleet must have only one scroll owner")
+        guard let scroll = scrolls.first, let document = scroll.documentView else {
+            throw TestFailure(description: "Dense fleet has no scroll document")
+        }
+        let viewport = scroll.convert(scroll.bounds, to: host.view)
+        try expect(viewport.minY >= 20 && viewport.maxY <= size.height - 20,
+                   "Fleet viewport \(viewport) must leave room for pinned chrome")
+        let clip = scroll.contentView
+        let travel = document.bounds.height - clip.bounds.height
+        try expect(travel > 100)
+        for fraction in [0.25, 0.5, 1.0] {
+            let target = CGPoint(x: 0, y: travel * fraction)
+            clip.scroll(to: target)
+            scroll.reflectScrolledClipView(clip)
+            try expect(abs(clip.bounds.origin.y - target.y) <= 1 && scroll.convert(scroll.bounds, to: host.view) == viewport)
+        }
+    } else {
+        try expect(size.height < 360 && scrolls.isEmpty, "Sparse popovers must fit their intrinsic content")
+    }
 }
 
 @MainActor
@@ -80,10 +119,10 @@ private func expectSurfaceSize(_ window: NSWindow, width: CGFloat, height: CGFlo
 private func expectContentSize(_ window: NSWindow, width: CGFloat, height: CGFloat) throws {
     // Check the frame used by initial placement before forcing the first layout.
     let initial = window.contentRect(forFrameRect: window.frame).size
-    try expect(initial.width >= width && initial.height >= height, "Initial content rect: \(initial), expected at least \(width)×\(height)")
+    try expect(initial == NSSize(width: width, height: height), "Initial content rect: \(initial), expected at least \(width)×\(height)")
     guard let view = window.contentView else { throw TestFailure(description: "Missing hosted content") }
     view.layoutSubtreeIfNeeded()
     let laidOut = view.bounds.size
-    try expect(laidOut.width >= width && laidOut.height >= height, "Laid-out content: \(laidOut), expected at least \(width)×\(height)")
+    try expect(laidOut == NSSize(width: width, height: height), "Laid-out content: \(laidOut), expected at least \(width)×\(height)")
     try expect(!window.isVisible, "Size checks must not show the window")
 }

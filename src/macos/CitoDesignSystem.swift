@@ -348,7 +348,11 @@ struct CitoBanner: View {
 
     @ViewBuilder private var actions: some View {
         if let primary { Button(primary.title, action: primary.perform).buttonStyle(.borderedProminent) }
-        if let secondary { Button(secondary.title, action: secondary.perform) }
+        if let secondary {
+            Button(action: secondary.perform) {
+                Text(verbatim: secondary.title).foregroundStyle(CitoTokens.foreground(tone))
+            }.buttonStyle(.borderless)
+        }
     }
 }
 

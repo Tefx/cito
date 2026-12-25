@@ -189,13 +189,12 @@ private struct SettingsChannelView: View {
     private var target: SettingsStore.ChannelTarget? { store.channelTarget(row) }
     private var failure: String? { store.channelFailure(row, scope: scope) }
     private var personalState: PersonalChannelState {
-        if row.configured && (pending == .pair || pairCode != nil) { return .pairing }
-        return store.personalChannelState(row, editing: editorOpen && editable)
+        store.personalChannelState(row, editing: editorOpen && editable)
     }
     private var serviceState: HubServicePresentationState { store.hubServicePresentationState(row, editing: editorOpen && editable) }
     private var canAct: Bool { pending == nil && !app.draftEditFenceActive }
     private var setupSteps: [String] { row.setup_guide ?? [] }
-    private var setupURL: URL? { safeHTTPSURL(row.setupGuideUrl) }
+    private var setupURL: URL? { row.setupGuideURL }
     private var hasGuide: Bool { !setupSteps.isEmpty || setupURL != nil }
     private var identity: String? {
         (personal ? row.display_label : row.service_label).flatMap { $0.trimmedWhitespace.isEmpty ? nil : $0 }
@@ -308,7 +307,7 @@ private struct SettingsChannelView: View {
             case .summary(let changeTitle):
                 CitoStatusPill(tone: failure != nil || row.error_origin == "hub" ? .warning : .success,
                                text: failure != nil || row.error_origin == "hub" ? "Attention" : "Ready")
-                if editable { Button(row.service_change_label == nil ? "Manage Service…" : changeTitle, action: openEditor) }
+                if editable { Button(changeTitle, action: openEditor) }
             case .editing:
                 CitoStatusPill(tone: .accent, text: "Editing")
             }

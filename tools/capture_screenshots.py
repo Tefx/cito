@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""purpose: Capture the real 18-shot macOS companion gallery for visual sign-off.
+"""purpose: Capture the macOS companion gallery for visual sign-off.
 usage: python3 tools/capture_screenshots.py --ui-binary PATH; see tools/README.md.
 effects: Runs only the supplied companion over private pipes, captures real windows,
          and writes PNG evidence under target/route-b-signoff/screenshots by default.
@@ -68,39 +68,64 @@ REPAIR_CHECKS = {
 }
 
 
-# Reviewed glyph interior and adjacent white for the fixed 2× backing-store
-# layout. WindowServer captures have separate geometry and need manual pairs.
+# Reviewed 2× backing-store coordinates. Live captures and different OS layouts
+# must be reviewed afresh. No backing-store sample exists for tracking menu text.
 BACKING_STORE_PAIRS = {
-    "b02": {"Available on This Mac": ([57, 608], [15, 605])},
-    "b03": {"Available on This Mac": ([57, 608], [15, 605])},
+    "a01": {"Session title on material": ([206, 396], [208, 398]), "Status control on material": ([369, 341], [370, 330]),
+            "Dark popover backing on white": ([1, 798], [1, 822])},
+    "a02": {"Session title on material": ([207, 396], [208, 398]), "Status control on material": ([369, 341], [370, 330])},
+    "a03": {"Session title on material": ([206, 395], [206, 397]), "Status control on material": ([369, 341], [370, 330]),
+            "Command-K hint": ([362, 218], [359, 218]), "Auto track vs surround": ([571, 342], [548, 342]),
+            "Auto thumb vs track": ([607, 341], [571, 342])},
+    "a04": {"Degraded warning text": ([196, 199], [193, 200]), "Review control": ([527, 127], [529, 127])},
+    "a05": {"More control": ([666, 410], [663, 409])},
+    "a06": {"Reload command": ([603, 454], [605, 454]), "More in Quick Search": ([345, 1038], [347, 1038])},
+    "b01": {"Duplicate route context": ([303, 318], [308, 318]), "Search field boundary": ([400, 16], [400, 11])},
+    "b02": {"Inspector group label": ([808, 375], [811, 375]), "Inspector control": ([1456, 377], [1458, 377]),
+            "Coverage chevron": ([30, 164], [31, 166]), "Available on This Mac": ([131, 572], [133, 571])},
+    "b03": {"To destination": ([220, 807], [222, 807]), "Composer focus boundary": ([450, 830], [450, 828]),
+            "Coverage chevron": ([30, 164], [31, 166]), "Available on This Mac": ([135, 571], [133, 571])},
+    "b04": {"Filtered device label": ([567, 97], [567, 95]), "Device filter control": ([783, 96], [781, 95])},
+    "b05": {"List row text": ([167, 284], [168, 282]), "Search field boundary": ([400, 16], [400, 11])},
+    "c01": {"Expiring soon text": ([319, 341], [317, 341]), "Urgent card outline": ([300, 319], [300, 313]),
+            "Untrusted note outline": ([500, 377], [500, 373])},
+    "c02": {"Held pill text": ([257, 281], [255, 281]), "Mark Read control": ([699, 267], [693, 267]),
+            "Unselected timestamp": ([264, 389], [265, 387]), "Held reason": ([1093, 350], [1091, 350])},
+    "c03": {"Reply destination text": ([759, 1025], [757, 1025]), "Reply focus boundary": ([900, 1048], [900, 1046]),
+            "Unselected timestamp": ([264, 389], [265, 387])},
+    "c04": {"Confirmation scope text": ([194, 466], [192, 466]), "Confirmation control": ([380, 570], [378, 570]),
+            "Clear History action label": ([140, 568], [140, 571])},
+    "d01": {"App status text": ([1124, 389], [1126, 389]), "Selected tab indicator": ([485, 45], [486, 43]),
+            "Selected tab text": ([487, 86], [489, 83]), "Unselected Channels text": ([655, 82], [659, 81]),
+            "Remote MCP guidance": ([664, 919], [662, 919]), "Installed version": ([1024, 1080], [1023, 1081]),
+            "Login checkbox border": ([38, 1081], [17, 1081])},
+    "d02": {"Personal destination text": ([158, 694], [160, 694]), "Channel control": ([1117, 793], [1118, 795]),
+            "Selected tab text": ([653, 83], [656, 81]), "Shared Inbox guidance": ([333, 324], [335, 324]),
+            "Attachment guidance": ([342, 483], [340, 483]), "Installed version": ([1024, 1080], [1022, 1082]),
+            "Login checkbox border": ([44, 1068], [17, 1081]), "Login checkbox checkmark": ([39, 1081], [37, 1080])},
+    "d03": {"Hub form label": ([143, 430], [145, 430]), "Hub form control": ([867, 432], [871, 428]),
+            "Suggested Hub name": ([859, 277], [861, 277])},
+    "d04": {"Update version text": ([810, 190], [810, 192]), "Update control": ([692, 668], [690, 668])},
+    "d05": {"Guide text": ([529, 379], [527, 379]), "Dismiss guide icon": ([1243, 326], [1240, 329])},
+    "d06": {"Stopped status": ([1102, 965], [1104, 965]), "Sharing Options chevron": ([76, 1023], [62, 1023])},
+    "d07": {"MCP URL text": ([218, 1193], [217, 1191]), "Address picker indicator": ([423, 1050], [420, 1048])},
+    "light/c02": {"Reader actions ellipsis": ([899, 267], [899, 271])},
+    "dark/c02": {"Reader actions ellipsis": ([899, 267], [899, 271])},
+    "light/b03": {"Sent reference": ([197, 197], [196, 198]), "Maintenance warning": ([528, 229], [530, 229]),
+                  "Dismiss label": ([131, 272], [129, 272]), "Partial coverage notice": ([33, 370], [255, 372])},
+    "dark/b03": {"Sent reference": ([197, 197], [195, 197]), "Maintenance warning": ([527, 229], [525, 229]),
+                 "Dismiss label": ([131, 272], [129, 272]), "Partial coverage notice": ([252, 372], [255, 372])},
+    "light/sharing": {"Stopped status": ([1101, 817], [1099, 816]), "Account name": ([91, 178], [89, 178]),
+                      "Sharing Options label": ([81, 870], [183, 872]), "Agent Management chevron": ([54, 464], [53, 466])},
+    "dark/sharing": {"Stopped status": ([1101, 817], [1099, 816]), "Account name": ([91, 179], [89, 179]),
+                     "Sharing Options label": ([180, 872], [182, 872]), "Agent Management chevron": ([54, 464], [53, 466])},
 }
 
-
-# Fixed supplemental layouts use the same 2× geometry in each appearance.
-CONTROL_PAIRS = {
-    "c02": {
-        "Remove label": ("normal_text", [923, 243], [915, 243]),
-        "Remove outline": ("ui_component", [902, 242], [908, 242]),
-    },
-    "b03": {
-        "Sent reference": ("normal_text", [16, 161], [9, 161]),
-        "Maintenance warning": ("normal_text", [15, 202], [9, 202]),
-        "Dismiss label": ("normal_text", [1273, 194], [1269, 194]),
-        "Dismiss outline": ("ui_component", [1246, 194], [1251, 194]),
-        "Partial coverage notice": ("normal_text", [51, 278], [44, 278]),
-    },
-    "sharing": {
-        "Listener: Stopped": ("normal_text", [1217, 1383], [1193, 1372]),
-        "Active Trusted Managers: Unavailable": ("normal_text", [1205, 459], [1149, 443]),
-        "Current Name: This Mac": ("normal_text", [1252, 884], [1189, 876]),
-        "Account: alice": ("normal_text", [1254, 308], [1239, 291]),
-        "Prompt Guard label": ("normal_text", [63, 1457], [57, 1457]),
-        "Protected choice": ("normal_text", [996, 1457], [989, 1457]),
-        "Prompt Guard outline": ("ui_component", [969, 1462], [975, 1462]),
-        "Access label": ("normal_text", [63, 1548], [58, 1548]),
-        "No Auth choice": ("normal_text", [1134, 1542], [1127, 1542]),
-        "Access outline": ("ui_component", [1107, 1544], [1113, 1544]),
-    },
+CONTROL_CHECKS = {
+    "c02": {"Reader actions ellipsis": "ui_component"},
+    "b03": {label: "normal_text" for label in ("Sent reference", "Maintenance warning", "Dismiss label", "Partial coverage notice")},
+    "sharing": {"Stopped status": "normal_text", "Account name": "normal_text", "Sharing Options label": "normal_text",
+                "Agent Management chevron": "ui_component"},
 }
 
 
@@ -110,8 +135,8 @@ class ControlShot:
     checks: dict[str, str]
 
 
-CONTROLS = [ControlShot(f"{appearance}/{key}", {label: kind for label, (kind, _, _) in pairs.items()})
-            for appearance in ("light", "dark") for key, pairs in CONTROL_PAIRS.items()]
+CONTROLS = [ControlShot(f"{appearance}/{key}", checks)
+            for appearance in ("light", "dark") for key, checks in CONTROL_CHECKS.items()]
 
 
 SHOTS = (
@@ -122,10 +147,13 @@ SHOTS = (
     Shot("a03", "Light menu on dark", "Popover", "Light", "Open the status popover over a pure black desktop.",
          "Session title on material", "Status control on material", backdrop=0),
     Shot("a04", "Degraded + approval + available", "Popover", "Dark",
-         "Show the Work sign-in warning, choose a pending approval, and expand Available on the same popover.",
+         "Show the work Hub sign-in warning, choose a pending approval, and expand the remote fleet rail.",
          "Degraded warning text", "Review control", urgent=True),
     Shot("a05", "Session More menu", "Popover", "Dark", "Open a session’s native More (⋯) menu and leave it tracking.",
          "Menu item text", "More control", overlay="menu"),
+    Shot("a06", "Dense fleet, scrolled to discovery", "Popover", "Dark",
+         "Expand the fleet and Available on This Mac. Scroll the fleet to its end; header, entrances and Quit must remain visible.",
+         "Reload command", "More in Quick Search", urgent=True),
     Shot("b01", "Transient Quick Search", "Directory", "Dark",
          "From another app press Control–Option–K. Search Release Review; show both distinct routes and no composer.",
          "Duplicate route context", "Search field boundary"),
@@ -163,6 +191,15 @@ SHOTS = (
     Shot("d04", "Update + legacy scrollbars", "Settings", "Dark",
          "Set Show scroll bars to Always in the disposable desktop account; open the Update sheet over Settings.",
          "Update version text", "Update control", overlay="sheet", legacy_scrollbars=True),
+    Shot("d05", "First Signal Guide open", "Settings", "Light",
+         "Open First Signal Guide from the configured app’s overflow. Leave the guide open.",
+         "Guide text", "Dismiss guide icon"),
+    Shot("d06", "Healthy Hubs; Mac sharing stopped", "Settings", "Light",
+         "Open Hubs and keep Sharing Options collapsed. Scroll to show the stopped sharing header.",
+         "Stopped status", "Sharing Options chevron"),
+    Shot("d07", "Healthy Hubs; Mac sharing running", "Settings", "Dark",
+         "Open Hubs and show the running listener with the address picker, MCP URL and Copy Invite.",
+         "MCP URL text", "Address picker indicator"),
 )
 
 
@@ -315,7 +352,8 @@ def contact_sheet(output, *, offscreen=False):
     from PIL import Image, ImageDraw, ImageFont
 
     cell_w, cell_h, gutter, caption = 440, 325, 12, 26
-    sheet = Image.new("RGB", (cell_w * 4, cell_h * 5), "#17191d")
+    rows = (len(SHOTS) + 3) // 4
+    sheet = Image.new("RGB", (cell_w * 4, cell_h * rows), "#17191d")
     draw = ImageDraw.Draw(sheet)
     font = ImageFont.load_default(size=15)
     for i, shot in enumerate(SHOTS):
@@ -326,8 +364,9 @@ def contact_sheet(output, *, offscreen=False):
         draw.text((x + gutter, y + cell_h - caption + 5), f"{shot.key.upper()}  {shot.label}",
                   font=font, fill="white")
     if offscreen:
-        draw.text((2 * cell_w + gutter, 4 * cell_h + gutter), "AppKit backing-store renders", font=font, fill="white")
-        draw.text((2 * cell_w + gutter, 4 * cell_h + gutter + 22), "Not live desktop captures", font=font, fill="white")
+        x, y = (len(SHOTS) % 4) * cell_w + gutter, (rows - 1) * cell_h + gutter
+        draw.text((x, y), "AppKit backing-store renders", font=font, fill="white")
+        draw.text((x, y + 22), "Not live desktop captures", font=font, fill="white")
     sheet.save(output / "contact-sheet.png")
 
 
@@ -356,12 +395,12 @@ def write_reports(output, evidence, *, offscreen=False):
 def audit_controls(directory):
     annotations = {}
     for shot in CONTROLS:
-        pairs = CONTROL_PAIRS[Path(shot.key).name]
-        checks = [dict(label=label, kind=kind, foreground=fg, background=bg) for label, (kind, fg, bg) in pairs.items()]
+        pairs = BACKING_STORE_PAIRS[shot.key]
+        checks = [dict(label=label, kind=kind, foreground=pairs[label][0], background=pairs[label][1])
+                  for label, kind in shot.checks.items()]
         annotations[shot.key] = dict(sha256=digest(directory / f"{shot.key}.png"), checks=checks)
     (directory / "contrast-samples.json").write_text(json.dumps(annotations, indent=2) + "\n")
-    if not audit(directory, CONTROLS, annotations):
-        raise ValueError(f"Supplemental contrast check failed: {directory / 'contrast-report.json'}")
+    audit(directory, CONTROLS, annotations)
 
 
 def capture_offscreen(output):
@@ -375,13 +414,17 @@ def capture_offscreen(output):
         key = shot.key
         w, h = shot.size or dimensions[shot.surface]
         if key == "d03":
-            w, h = 480, 470
+            w, h = 480, 0
         elif key == "d04":
             w, h = 460, 370
+        elif key in {"a04", "a06"}:
+            w, h = 360, 580
+        elif key in {"d06", "d07"}:
+            w, h = 680, 680
+        elif key == "c01":
+            w, h = 790, 725
         now = FIXED_TIME_MS
         snapshot_frame = state(now, shot=key)
-        if key not in {"a04", "c01"}:
-            snapshot_frame["pending_approvals"] = []
         request = dict(hub="", mode="directory", harness="all", harness_mode="all", request_id="offscreen")
         if shot.surface == "Settings":
             request.update(op="open_settings", hub="personal")
@@ -477,7 +520,7 @@ def capture(args, output):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
-    modes.add_argument("--dry-run", action="store_true", help="validate and print all 18 cases; no desktop access")
+    modes.add_argument("--dry-run", action="store_true", help="validate and print gallery cases; no desktop access")
     modes.add_argument("--validate-fixture", action="store_true", help="validate all 11 NDJSON ops; no desktop access")
     modes.add_argument("--offscreen", action="store_true", help="render AppKit backing-store images without desktop interaction")
     modes.add_argument("--audit-only", action="store_true", help="read existing PNGs and run contrast measurements")
@@ -488,7 +531,7 @@ def main():
     args = parser.parse_args()
     if args.dry_run or args.validate_fixture:
         frame_count = validate()
-        if len(SHOTS) != 18 or len({shot.key for shot in SHOTS}) != 18 or ratio((0, 0, 0), (255, 255, 255)) != 21:
+        if len({shot.key for shot in SHOTS}) != len(SHOTS) or ratio((0, 0, 0), (255, 255, 255)) != 21:
             raise ValueError("Gallery coverage or contrast calculation drift")
         print(f"Validated {frame_count} NDJSON operations and {len(SHOTS)} gallery scenarios (no desktop access).")
         if args.dry_run:

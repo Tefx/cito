@@ -87,5 +87,8 @@ def audit(directory, shots, annotations):
         passed = not errors and all(check["passed"] for check in measurements)
         entries.append(dict(shot=shot.key, measurements=measurements, errors=errors, passed=passed))
     passed = all(entry["passed"] for entry in entries)
-    (directory / "contrast-report.json").write_text(json.dumps(dict(passed=passed, shots=entries), indent=2) + "\n")
+    measurements = [check for entry in entries for check in entry["measurements"]]
+    summary = dict(measured=len(measurements), below_threshold=sum(not check["passed"] for check in measurements),
+                   incomplete_shots=sum(bool(entry["errors"]) for entry in entries))
+    (directory / "contrast-report.json").write_text(json.dumps(dict(passed=passed, summary=summary, shots=entries), indent=2) + "\n")
     return passed

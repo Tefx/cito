@@ -94,7 +94,7 @@ private struct QuickSearchContent: View {
                     }
                     footer(split: split).padding(8)
                 } else {
-                    placeholder("Activate Directory to search.")
+                    CitoPlaceholder("Activate Directory to search.")
                 }
             }
             .onExitCommand { escape(split: split) }
@@ -127,11 +127,9 @@ private struct QuickSearchContent: View {
     private var searchField: some View {
         HStack {
             Image(systemName: "magnifyingglass").foregroundStyle(NativeSurfaceTokens.secondary).accessibilityHidden(true)
-            TextField("Search Directory", text: Binding(get: { active ? store.query.text.wrappedValue : "" }, set: { text in
+            CitoSearchField(title: "Search Directory", text: Binding(get: { active ? store.query.text.wrappedValue : "" }, set: { text in
                 change { $0.text = .init(wrappedValue: text) }
-            }), prompt: Text("Search Directory").foregroundColor(.primary))
-            .textFieldStyle(.roundedBorder)
-            .searchFieldOutline()
+            }))
             .focused($searches)
             .onSubmit(copyOrInspect)
             if store.queryPending && active { ProgressView().controlSize(.small).accessibilityLabel("Searching") }
@@ -237,7 +235,7 @@ private struct QuickSearchContent: View {
             }
             if empty {
                 if store.queryPending {
-                    placeholder("Searching…")
+                    CitoPlaceholder("Searching…")
                 } else {
                     ScrollView { emptyState }
                 }
@@ -251,17 +249,21 @@ private struct QuickSearchContent: View {
         ScrollViewReader { proxy in
             List(selection: selection) {
                 if !store.visiblePeers.isEmpty {
-                    Section("In Network") {
+                    Section {
                         ForEach(store.visiblePeers, id: \.directoryRowKey) { peer in
                             peerRow(peer).tag(peerID(peer)).id(peerID(peer))
                         }
+                    } header: {
+                        resultHeader("In Network")
                     }
                 }
                 if !candidates.isEmpty {
-                    Section("Available on This Mac") {
+                    Section {
                         ForEach(candidates, id: \.directoryRowKey) { candidate in
                             candidateRow(candidate).tag(candidateID(candidate)).id(candidateID(candidate))
                         }
+                    } header: {
+                        resultHeader("Available on This Mac")
                     }
                 }
             }
@@ -284,6 +286,10 @@ private struct QuickSearchContent: View {
             .onAppear { if let id = store.directorySelection { proxy.scrollTo(id) } }
             .onChange(of: store.directorySelection) { id in if let id { proxy.scrollTo(id) } }
         }
+    }
+
+    private func resultHeader(_ title: LocalizedStringKey) -> some View {
+        Text(title).foregroundStyle(NativeSurfaceTokens.secondary).accessibilityAddTraits(.isHeader)
     }
 
     private var emptyState: CitoEmptyState {
@@ -321,7 +327,7 @@ private struct QuickSearchContent: View {
         } else if let candidate = selectedCandidate {
             candidateInspector(candidate)
         } else {
-            placeholder("Select a result to inspect it.")
+            CitoPlaceholder("Select a result to inspect it.")
         }
     }
 
@@ -598,9 +604,6 @@ private struct QuickSearchContent: View {
         .init(endpoint: .hub(candidate.hub), action: .field(candidate.reload_command ?? ""))
     }
 
-    private func placeholder(_ text: String) -> some View {
-        Text(text).foregroundStyle(NativeSurfaceTokens.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
 }
 
 @MainActor

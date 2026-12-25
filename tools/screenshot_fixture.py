@@ -89,19 +89,42 @@ READ_HISTORY = dict(MESSAGES[1], signal_id="signal:previous", seq=109, unread=Fa
 del READ_HISTORY["row_generation"]
 
 
-def settings(hub):
+def hubs_for(shot):
+    if shot not in {"d02", "d06", "d07"}:
+        return HUBS
+    authority = dict(AUTHORITY, hub="work", endpoint="https://work.example.com", auth_mode="oidc")
+    return [HUBS[0], dict(HUBS[1], status="connected", action_authority=authority, capabilities={},
+                          user="alice", principal_id="alice", authority_epoch=1, can_login=False)]
+
+
+def settings(hub, shot):
+    running = shot == "d07"
+    host = dict(enabled=running, running=running, port=4291, endpoint_url="", token="", invite_command="", auth_mode="none")
+    if running:
+        host.update(endpoint_url="http://127.0.0.1:4291", mcp_url="http://127.0.0.1:4291/mcp",
+                    lan_url="http://192.0.2.20:4291", lan_mcp_url="http://192.0.2.20:4291/mcp",
+                    invite_command="cito join http://127.0.0.1:4291")
+    destination = dict(id="telegram", display_name="Telegram", sf_symbol="paperplane", tint="blue", enabled=True,
+                       configured=True, status="connected", detail="Connected as @alice", display_label="@alice",
+                       hub_provided=True, pairing_supported=True, has_hub_service=True, hub_ready=True,
+                       can_edit_personal=True, can_configure_hub=True, can_pair=True, can_test=True, can_unpair=True,
+                       service_label="@delivery_bot", supports_outbound_only=True, service_identity="gallery-gateway",
+                       setup_guide=["Open the service settings."], setup_guide_url="https://docs.example.com/pairing",
+                       pairing_instruction="Enter your code within 10 minutes.",
+                       channel_authority=AUTHORITY, channel_binding_revision="gallery-binding",
+                       fields=[dict(key="destination", scope="user", type="text", label="Chat ID", placeholder="Chat ID",
+                                    value="1234", configured=True, required=True)])
+    reusable = dict(destination, id="delivery", display_name="Delivery Relay", configured=False, enabled=False,
+                    status="not_configured", hub_provided=False, has_hub_service=False, can_configure_hub=False,
+                    display_label=None, service_label=None, reusable_binding=dict(source_hub="work", display_label="@review",
+                    values={"destination": "review"}, source_authority=hubs_for("d02")[1]["action_authority"]))
     return dict(
-        apps=[dict(id="pi", display_name="Pi", tier="stable", configured=True, status="ready", detail="", paths=[]),
-              dict(id="codex", display_name="Codex", tier="stable", configured=True, needs_reload=True,
-                   status="configured", detail="Reload to apply the integration.", paths=[])],
-        settings_hub=hub, hubs=HUBS, launch_at_login=False, global_shortcut="default", update=UPDATE,
-        host_name=dict(effective="This Mac", os_default="This Mac"),
-        host_hub=dict(enabled=False, running=False, port=4291, endpoint_url="", token="", invite_command="", auth_mode="none"),
-        channels=[dict(id="telegram", display_name="Telegram", sf_symbol="paperplane", tint="blue", enabled=True,
-                       configured=True, status="connected", detail="Replies and alerts", display_label="Personal",
-                       hub_provided=True, pairing_supported=True, fields=[], has_hub_service=True, hub_ready=True,
-                       channel_authority=AUTHORITY, channel_binding_revision="gallery-binding", can_test=True)]
-        if hub == "personal" else [],
+        apps=[dict(id="pi", display_name="Pi", tier="stable", configured=True, status="ready", detail="Connected", paths=[]),
+              dict(id="codex", display_name="Codex", tier="stable", configured=True,
+                   status="repair_needed", detail="Repair the integration to resume listening.", paths=[])],
+        settings_hub=hub, hubs=hubs_for(shot), launch_at_login=False, global_shortcut="default", update=UPDATE,
+        host_name=dict(effective="This Mac", os_default="This Mac"), host_hub=host,
+        channels=[destination, reusable] if hub == "personal" else [],
         channel_inventory_status="current" if hub == "personal" else "unfetched",
     )
 
@@ -118,15 +141,26 @@ def state(now_ms, *, shot=None):
                         grant_status="unchanged", control_revision=7, expires_at_ms=now_ms + URGENT_MS),
     )
     approvals = [approval]
-    if shot == "a04":
+    dense = shot in {"a04", "a06"}
+    if dense:
         approvals.append(dict(approval, requester_title="Follow-up reviewer",
                               settlement=dict(approval["settlement"], approval_id="approval-follow-up")))
-    return dict(op="state", status="degraded", hubs=HUBS, listeners=[], fleet=FLEET,
-                available=CANDIDATES, harnesses=HARNESSES, directory_online_count=len(PEERS),
-                directory_revision=dict(order=[h["name"] for h in HUBS], by_hub={h["name"]: "gallery-1" for h in HUBS}),
+    fleet = [*FLEET, *(session(f"review-{i}", f"Review session {i}", "device-west", FLEET[1]["host_name"],
+                             "acme/client", "review") for i in range(1, 13))] if dense else FLEET
+    available = [dict(row, reload_command="/reload") if row["needs_reload"] else row for row in CANDIDATES]
+    if dense:
+        available.extend(dict(available[0], title=f"Candidate {i:02}", session_id=f"ready-{i}") for i in range(3, 13))
+    hubs = hubs_for(shot)
+    if dense:
+        hubs = [dict(hubs[0], fleet_active_count=len(fleet) - 1), *hubs[1:]]
+    return dict(op="state", status="degraded", hubs=hubs, listeners=[], fleet=fleet,
+                available=available, harnesses=HARNESSES, directory_online_count=len(PEERS),
+                directory_revision=dict(order=[h["name"] for h in hubs], by_hub={h["name"]: "gallery-1" for h in hubs}),
                 composer_reconcile_only=True, approvals_observed_authorities=[AUTHORITY],
-                pending_approvals=approvals, recent_approvals=[], unread_count=len(MESSAGES), activity_hub="",
-                update=UPDATE, host_name=dict(effective="This Mac", os_default="This Mac"), global_shortcut="default")
+                pending_approvals=approvals if shot in {None, "a04", "a06", "c01"} else [],
+                recent_approvals=[], unread_count=len(MESSAGES), activity_hub="",
+                update=UPDATE if shot == "d04" else dict(UPDATE, latest_version=None, state="current"),
+                host_name=dict(effective="This Mac", os_default="This Mac"), global_shortcut="default")
 
 
 def directory(request, *, include_history=False, retained_ids=()):
@@ -190,7 +224,7 @@ def response(request, now_ms, *, shot=None):
         return dict(directory(request, include_history=shot == "c04"), **receipt)
     if op == "open_settings":
         hub = request.get("hub") or "personal"
-        return dict(op="settings", hub=hub, settings=dict(settings(hub), launch_at_login=shot == "d02"), **receipt)
+        return dict(op="settings", hub=hub, settings=dict(settings(hub, shot), launch_at_login=shot == "d02"), **receipt)
     if op == "paste_hub_invite" and request.get("parse_only") and request.get("invite") == "https://studio.example.com":
         return dict(op="hub_invite", config=dict(url=request["invite"], resolved_name="studio"), **receipt)
     if op in {"read_activity_message", "copy_activity_message"}:
@@ -266,5 +300,14 @@ def validate():
         require(bulk["clear_history_snapshot"] is None and "clear_history_accounts" not in bulk and
                 bulk.get("skipped_unread_count", 0) == int(retained["unread"]) and
                 bulk["mark_read_count"] == 2 - int(retained["unread"]), "Any retained record must prevent protected Clear")
+    dense = state(FIXED_TIME_MS, shot="a04")
+    require(len(dense["fleet"]) > 12 and len(dense["available"]) == 12 and
+            any(row.get("reload_command") == "/reload" for row in dense["available"]), "Missing scroll and reload candidates")
+    channels = settings("personal", "d02")["channels"]
+    require(channels[0]["configured"] and channels[0]["display_label"] and channels[0]["fields"] and
+            channels[1]["reusable_binding"] and not channels[1]["configured"], "Missing paired and reusable destinations")
+    require(all(row["status"] == "connected" for row in hubs_for("d06")) and
+            not settings("personal", "d06")["host_hub"]["running"] and settings("personal", "d07")["host_hub"]["running"],
+            "Missing healthy Hub profiles and both sharing states")
     require(frames[6]["ok"] is False and frames[-1]["ok"] is False, "Gallery must not execute mutations")
     return len(frames)

@@ -45,7 +45,6 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
     private lazy var status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let popover = NSPopover()
     private var popoverHost: NSHostingController<MenuPopoverView>?
-    private var popoverScroll: NSScrollView?
     private var pendingPopoverResize = false
     private var mouseOpenedPopover = false
     private var menuSubscriptionOpen = false
@@ -168,22 +167,12 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
             openDirectory: { [weak self] device in self?.openDirectory(device: device) }, openInbox: { [weak self] in self?.openInbox() },
             openSettings: { [weak self] in self?.openSettings() }, quit: { NSApp.terminate(nil) }))
         host.sizingOptions = []
-        let owner = NSViewController()
-        let scroll = NSScrollView()
-        scroll.drawsBackground = false
-        scroll.hasVerticalScroller = true
-        scroll.scrollerStyle = .overlay
-        scroll.autohidesScrollers = true
-        owner.view = scroll
-        owner.addChild(host)
-        scroll.documentView = host.view
         popoverHost = host
-        popoverScroll = scroll
-        popover.contentViewController = owner
+        popover.contentViewController = host
         popover.delegate = self
         popover.behavior = .transient
         popover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        popover.contentSize = .init(width: 360, height: 180)
+        popover.contentSize = .init(width: MenuPopoverView.width, height: 180)
         status.button?.target = self
         status.button?.action = #selector(togglePopover)
     }
@@ -208,22 +197,16 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
     }
 
     private func sizePopover() {
-        guard let host = popoverHost, let scroll = popoverScroll else { return }
+        guard let host = popoverHost else { return }
         let availableHeight = status.button?.window?.screen?.visibleFrame.height ?? activeScreen()?.visibleFrame.height ?? 480
-        let measured = host.sizeThatFits(in: .init(width: 360, height: 10_000))
-        let contentHeight = max(1, ceil(measured.height))
-        let size = NSSize(width: 360, height: min(contentHeight, max(1, availableHeight - 28)))
-        let origin = scroll.contentView.bounds.origin
-        if host.view.frame.size != NSSize(width: 360, height: contentHeight) {
-            host.view.setFrameSize(.init(width: 360, height: contentHeight))
-        }
+        let size = Self.popoverContentSize(host, visibleHeight: availableHeight)
         if popover.contentSize != size { popover.contentSize = size }
-        if let clip = popoverScroll?.contentView {
-            var bounds = clip.bounds
-            bounds.origin = origin
-            clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
-            scroll.reflectScrolledClipView(clip)
-        }
+    }
+
+    static func popoverContentSize(_ host: NSHostingController<MenuPopoverView>, visibleHeight: CGFloat) -> NSSize {
+        let limit = max(1, visibleHeight - 28)
+        let measured = host.sizeThatFits(in: .init(width: MenuPopoverView.width, height: limit))
+        return .init(width: MenuPopoverView.width, height: min(limit, max(120, ceil(measured.height))))
     }
 
     func popoverDidShow(_ notification: Notification) {

@@ -26,19 +26,6 @@ extension NSColor {
     }
 }
 
-// Semantic foregrounds retain WCAG AA contrast on both translucent surface backdrops.
-enum CitoPalette {
-    private static func adaptive(_ light: NSColor, _ dark: NSColor) -> NSColor {
-        NSColor(name: nil) { appearance in
-            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
-        }
-    }
-    static let secondaryText = CitoTokens.secondaryInk
-    static let connectedMark = adaptive(
-        NSColor(srgbRed: 0.17, green: 0.40, blue: 0.25, alpha: 1),
-        NSColor(srgbRed: 0.38, green: 0.81, blue: 0.53, alpha: 1))
-}
-
 enum CitoMetrics {
     static let readerText: CGFloat = 16
     static let questionText: CGFloat = 20
@@ -185,7 +172,7 @@ enum NativeSurfaceTokens {
     static let material: Material = .regularMaterial
     static let opaqueSurface = Color(nsColor: .windowBackgroundColor)
     static let primary = Color.primary
-    static let secondary = Color(nsColor: CitoPalette.secondaryText)
+    static let secondary = Color(nsColor: CitoTokens.secondaryInk)
     static let darkVibrancyOnWhite = Color(red: 126.0 / 255, green: 126.0 / 255, blue: 126.0 / 255)
 
     static func background(reduceTransparency: Bool) -> AnyShapeStyle {
@@ -221,56 +208,25 @@ struct LegibleDisclosureStyle: DisclosureGroupStyle {
     }
 }
 
-extension View {
-    // Wave 3 cleanup after the remaining Wave 2 callers adopt native control styling.
-    func searchFieldOutline() -> some View {
-        overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(NativeSurfaceTokens.secondary).allowsHitTesting(false))
+struct CitoSearchField: View {
+    let title: String
+    @Binding var text: String
+
+    var body: some View {
+        TextField(title, text: $text, prompt: Text(title).foregroundColor(.primary))
+            .textFieldStyle(.roundedBorder)
+            .overlay {
+                RoundedRectangle(cornerRadius: 5).strokeBorder(NativeSurfaceTokens.secondary).allowsHitTesting(false)
+            }
     }
 }
 
-/// SwiftUI's inactive-window switches and checkboxes can lose their outlines.
-/// Keep the same state marks in key and non-key windows, and expose a native toggle to accessibility.
-struct OutlinedToggleStyle: ToggleStyle {
-    enum Mark { case checkbox, `switch` }
-    let mark: Mark
-    @Environment(\.isEnabled) private var isEnabled
+struct CitoPlaceholder: View {
+    let title: String
+    init(_ title: String) { self.title = title }
 
-    func makeBody(configuration: Configuration) -> some View {
-        Button { configuration.isOn.toggle() } label: {
-            HStack(spacing: 6) {
-                if mark == .checkbox { checkbox(configuration.isOn) }
-                configuration.label
-                if mark == .switch { track(configuration.isOn) }
-            }
-            .foregroundStyle(NativeSurfaceTokens.primary)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.borderless)
-        .opacity(isEnabled ? 1 : 0.55)
-        .accessibilityRepresentation {
-            Toggle(isOn: configuration.$isOn) { configuration.label }.toggleStyle(.checkbox)
-        }
-    }
-
-    private func checkbox(_ isOn: Bool) -> some View {
-        RoundedRectangle(cornerRadius: 3).strokeBorder(NativeSurfaceTokens.secondary, lineWidth: 1.5)
-            .frame(width: 14, height: 14)
-            .overlay {
-                if isOn {
-                    Image(systemName: "checkmark").font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(NativeSurfaceTokens.primary)
-                }
-            }
-    }
-
-    private func track(_ isOn: Bool) -> some View {
-        let ink = NativeSurfaceTokens.secondary
-        return Capsule().fill(isOn ? ink : NativeSurfaceTokens.opaqueSurface)
-            .overlay { Capsule().strokeBorder(ink, lineWidth: 1.5) }
-            .overlay(alignment: isOn ? .trailing : .leading) {
-                Circle().fill(isOn ? NativeSurfaceTokens.opaqueSurface : ink).frame(width: 10, height: 10).padding(3)
-            }
-            .frame(width: 32, height: 16)
+    var body: some View {
+        Text(title).foregroundStyle(NativeSurfaceTokens.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

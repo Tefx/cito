@@ -30,7 +30,7 @@ struct UpdateSheetView: View {
                 updateForm
             }
             Divider()
-            actionBar.padding(.horizontal, CitoTokens.Spacing.medium)
+            actionBar.padding(CitoTokens.Spacing.medium)
         }
         .frame(width: Self.contentSize.width, height: Self.contentSize.height)
         .background(Color(nsColor: .windowBackgroundColor))
@@ -45,16 +45,18 @@ struct UpdateSheetView: View {
     private var updateForm: some View {
         Form {
             Section {
-                if let update = app.update {
-                    LabeledContent("Installed") { version(update.current_version) }
-                    if let latest = update.latest_version, !latest.isEmpty { LabeledContent("Latest Release") { version(latest) } }
-                    Text(ownershipDetail).foregroundStyle(NativeSurfaceTokens.secondary)
-                    updateStatus(update)
-                } else {
-                    Text("Waiting for update information…").foregroundStyle(NativeSurfaceTokens.secondary)
-                    if let diagnostic { SettingsDiagnosticBanner(diagnostic: diagnostic) }
-                }
-                Link("Release Notes", destination: validatedReleaseURL(app.update?.release_url, releases: Self.releases))
+                Group {
+                    if let update = app.update {
+                        LabeledContent("Installed") { version(update.current_version) }
+                        if let latest = update.latest_version, !latest.isEmpty { LabeledContent("Latest Release") { version(latest) } }
+                        Text(ownershipDetail).foregroundStyle(NativeSurfaceTokens.secondary)
+                        updateStatus(update)
+                    } else {
+                        Text("Waiting for update information…").foregroundStyle(NativeSurfaceTokens.secondary)
+                        if let diagnostic { SettingsDiagnosticBanner(diagnostic: diagnostic) }
+                    }
+                    Link("Release Notes", destination: validatedReleaseURL(app.update?.release_url, releases: Self.releases))
+                }.padding(.vertical, CitoTokens.Spacing.small)
             }
             if let review = majorReview, review == app.candidate {
                 Section("Major Update") {
@@ -98,7 +100,7 @@ struct UpdateSheetView: View {
 
     private func installTitle(_ candidate: UpdateCandidate) -> String {
         if candidate.major { return "Review Major Update…" }
-        return app.update?.progress == .failed ? "Retry Install" : "Download & Install"
+        return app.update?.progress == .failed ? "Retry Install" : "Download and Install \(candidate.versionLabel)…"
     }
 
     private func version(_ number: String) -> some View {

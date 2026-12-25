@@ -603,7 +603,7 @@ struct ChannelSetupItem: Decodable, Equatable {
     let fields: [ChannelFieldItem]
     @OptionalProjection var setup_guide: [String]?
     @OptionalProjection private var setup_guide_url: String?
-    var setupGuideUrl: String? { safeHTTPSURL(setup_guide_url)?.absoluteString }
+    var setupGuideURL: URL? { safeHTTPSURL(setup_guide_url) }
     @OptionalProjection var inbound_mode_env: String?
     @OptionalProjection var pairing_help_text: String?
     var has_hub_service: Bool? = nil

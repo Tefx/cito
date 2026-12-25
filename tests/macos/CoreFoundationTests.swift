@@ -556,10 +556,13 @@ struct CoreFoundationTests {
         ] + appShellWindowTests()
         let stores = storeTests()
         do {
+            // The scaling fixtures use only worker-local documents and system fonts.
+            // Overlap that CPU workload with the main-actor tests and their AppKit startup.
+            async let scalingCount = markdownScaling()
             for (name, test) in tests + stores { try test(); print("PASS \(name)") }
             let count = try markdownCorpus(path: CommandLine.arguments[1])
-            let scaling = try markdownScaling()
             try await entityIconCache()
+            let scaling = try await scalingCount
             print("PASS Entity icon canonical URL, cache hit, and eviction")
             let coreCount = tests.count + 1
             let seconds = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9

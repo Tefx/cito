@@ -86,11 +86,11 @@ struct ApprovalsView: View {
         let model = pending ?? AppStore.ApprovalCard(approval: approval, urgent: false)
         let requester = model.requester.flatMap { $0.isEmpty ? nil : $0 } ?? "Unknown requester"
         return CitoCard {
-            Text(verbatim: requester).font(CitoTokens.title).textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
             // The Hub's sentence already names the frozen target; do not look it up in the live fleet.
-            Text(verbatim: singleLineDisplayText(model.consequence)).font(CitoTokens.body.weight(.semibold))
+            Text(verbatim: singleLineDisplayText(model.consequence)).font(CitoTokens.title)
                 .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            Text(verbatim: requester).font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
+                .lineLimit(1).help(requester).textSelection(.enabled)
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: CitoTokens.Spacing.small) { context(approval, model: model, submitting: submitting) }
                     .fixedSize(horizontal: true, vertical: false)

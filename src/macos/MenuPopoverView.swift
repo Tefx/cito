@@ -2,6 +2,7 @@ import SwiftUI
 
 @MainActor
 struct MenuPopoverView: View {
+    static let width: CGFloat = 360
     @ObservedObject var store: MenuStore
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -24,8 +25,7 @@ struct MenuPopoverView: View {
         .background(NativeSurfaceTokens.opaqueSurface)
         .padding(darkBacking ? 1 / scale : 0)
         .background { if darkBacking { NativeSurfaceTokens.darkVibrancyOnWhite } }
-        .frame(width: 360)
-        .fixedSize(horizontal: true, vertical: true)
+        .frame(width: Self.width)
     }
 }
 
@@ -52,7 +52,10 @@ private struct MenuPopoverContent: View {
             }
             navigationRail
             Divider()
-            fleet
+            ViewThatFits(in: .vertical) {
+                fleet.fixedSize(horizontal: false, vertical: true)
+                ScrollView { fleet }
+            }
             if let update = app.update, app.candidate != nil || update.progress == .staged {
                 Divider()
                 let title = update.progress == .staged ? "Update staged…" : "Update available: \(app.candidate?.versionLabel ?? "")"

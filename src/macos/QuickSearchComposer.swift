@@ -117,9 +117,12 @@ struct SendAdvisory: View {
 
     var body: some View {
         if let reference = store.lastSent, let advisory = reference.advisory {
-            CitoBanner(tone: .warning, message: "Sent · \(reference.scopedID)\nMaintenance warning: \(advisory)",
-                       secondary: .init(title: "Dismiss", perform: { store.dismissSendAdvisory(reference) }))
-                .padding(CitoTokens.Spacing.tiny)
+            let banner = CitoBanner(tone: .warning, message: "Sent · \(reference.scopedID)\nMaintenance warning: \(advisory)",
+                                    secondary: .init(title: "Dismiss", perform: { store.dismissSendAdvisory(reference) }))
+            ViewThatFits(in: .vertical) {
+                banner.fixedSize(horizontal: false, vertical: true)
+                ScrollView { banner }
+            }.frame(maxHeight: 104).padding(.horizontal, CitoTokens.Spacing.small)
         }
     }
 }

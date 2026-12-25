@@ -56,7 +56,7 @@ struct InboxView: View {
                 if !drilledIn {
                     ApprovalsView(app: app, hub: store.query.hub, heightLimit: min(244, size.height * 0.42))
                 }
-                sendAdvisory
+                SendAdvisory(store: store)
                 if let error = store.error ?? replyError {
                     CitoBanner(tone: .warning, message: singleLineDisplayText(error),
                                secondary: store.error == nil ? nil : .init(title: "Refresh", perform: store.refresh))
@@ -67,7 +67,7 @@ struct InboxView: View {
                         Divider()
                         VStack(spacing: 0) {
                             if let selected { reader(selected) }
-                            else { placeholder("Select a message to read it.") }
+                            else { CitoPlaceholder("Select a message to read it.") }
                             replyComposer(away: store.draft?.pin.reply != selected?.activityIdentity, height: size.height)
                         }
                     }
@@ -82,7 +82,7 @@ struct InboxView: View {
                     replyComposer(away: !drilledIn || store.draft?.pin.reply != selected?.activityIdentity, height: size.height)
                 }
             } else {
-                placeholder("Activate Inbox to review Activity.")
+                CitoPlaceholder("Activate Inbox to review Activity.")
             }
         }
     }
@@ -90,20 +90,6 @@ struct InboxView: View {
     private func backToActivity() {
         reading = false
         listFocused = true
-    }
-
-    @ViewBuilder private var sendAdvisory: some View {
-        if let reference = store.lastSent, let advisory = reference.advisory {
-            ViewThatFits(in: .vertical) {
-                advisoryBanner(reference, warning: advisory).fixedSize(horizontal: false, vertical: true)
-                ScrollView { advisoryBanner(reference, warning: advisory) }
-            }.frame(maxHeight: 104).padding(.horizontal, CitoTokens.Spacing.small)
-        }
-    }
-
-    private func advisoryBanner(_ reference: ComposerReference, warning: String) -> some View {
-        CitoBanner(tone: .warning, message: "Sent · \(reference.scopedID)\nMaintenance warning: \(warning)",
-                   secondary: .init(title: "Dismiss", perform: { store.dismissSendAdvisory(reference) }))
     }
 
     @ViewBuilder private func replyComposer(away: Bool, height: CGFloat) -> some View {
@@ -123,10 +109,9 @@ struct InboxView: View {
                     HStack { hubAndBulk; Spacer(minLength: 0); unreadCount }
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
-            TextField("Search Activity", text: Binding(get: { active ? store.query.text.wrappedValue : "" }, set: { text in
+            CitoSearchField(title: "Search Activity", text: Binding(get: { active ? store.query.text.wrappedValue : "" }, set: { text in
                 change { $0.text = .init(wrappedValue: text) }
-            }), prompt: Text("Search Activity").foregroundColor(.primary))
-                .textFieldStyle(.roundedBorder).searchFieldOutline().disabled(!active)
+            })).disabled(!active)
         }
     }
 
@@ -260,9 +245,6 @@ struct InboxView: View {
         store.changeQuery(query)
     }
 
-    private func placeholder(_ text: String) -> some View {
-        Text(text).foregroundStyle(NativeSurfaceTokens.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
 }
 
 private extension ActivityItem {
