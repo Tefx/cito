@@ -105607,7 +105607,7 @@ phases:
       + EOF exit 0.'
   - id: v126.fix-approval-consequence-copy
     name: 'Wave 4 Repair: Preserve Concrete Approval Consequence Copy & Limits (R3-F01)'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       [REQUIRES_SKILL: ui-craft]\n\nDeliver:\n- [R3-F01] src/macos/NativeHelpers.swift:ApprovalHeadline\
       \ (and callers `src/macos/ApprovalsView.swift` / `src/macos/MenuPopoverView.swift`\
@@ -105666,3 +105666,5 @@ phases:
     depends_on:
     - v126.fix-menu-approval-headline
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-25T22:47:17.075843Z'
