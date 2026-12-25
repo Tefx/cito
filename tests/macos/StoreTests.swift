@@ -593,6 +593,125 @@ private func enrollmentStore() throws {
 }
 
 @MainActor
+private struct EnrollmentReplay {
+    let fixture = StoreFixture()
+    let state: [String: Any]
+    let page: [String: Any]
+    let receipt: [String: Any]
+    let candidate: DirectoryCandidate
+    let selection: WorkspaceStore.DirectorySelection
+    let listenID: String
+    var workspace: WorkspaceStore { fixture.app.workspace }
+
+    init() throws {
+        // Route B gate capture: partial All Hubs page and committed Local Listen
+        // from the packaged v0.34.1 daemon. Rebind only request IDs for replay.
+        let url = URL(fileURLWithPath: CommandLine.arguments[1]).deletingLastPathComponent().appendingPathComponent("Enrollment.json")
+        let frames = try (JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: [String: Any]])
+            .unwrap("Missing enrollment frames")
+        state = try frames["state"].unwrap("Missing enrollment snapshot")
+        page = try frames["page"].unwrap("Missing enrollment page")
+        receipt = try frames["receipt"].unwrap("Missing enrollment receipt")
+        let store = fixture.app.workspace
+        let revision: [String: Any] = ["order": ["local", "work"], "by_hub": ["local": "initial", "work": "unchanged"]]
+        try fixture.receive(.state, state.merging(["directory_revision": revision]) { _, new in new })
+        store.open()
+        let request = try fixture.action(.openDirectory)
+        try fixture.receive(.directory, page.merging(["request_id": request["request_id"]!]) { _, new in new })
+        try expect(store.directoryCoverage?.status == .partial)
+        candidate = try store.visibleCandidates.first(where: \.canListen).unwrap("Missing ready candidate")
+        selection = .candidate(hub: candidate.hub, harness: candidate.harness, session: .init(wrappedValue: candidate.session_id))
+        store.selectDirectory(selection)
+        store.listenAndCompose(candidate)
+        let action = try fixture.action(.listenSession)
+        listenID = try (action["request_id"] as? String).unwrap("Missing Listen request ID")
+        try expect((action["expected_authority"] as? NSDictionary) == (receipt["receipt_authority"] as? NSDictionary))
+    }
+
+    func commit(_ overrides: [String: Any] = [:]) throws {
+        try fixture.receive(.state, receipt.merging(["request_id": listenID]) { _, new in new }.merging(overrides) { _, new in new })
+    }
+}
+
+private enum EnrollmentRefreshOrder { case commitFirst, candidateFirst, promotedPeerFirst }
+
+@MainActor
+private func enrollmentRefresh(revision: Bool, order: EnrollmentRefreshOrder) throws {
+    let replay = try EnrollmentReplay(), store = replay.workspace, f = replay.fixture
+    if revision {
+        let changed = ["order": ["local", "work"], "by_hub": ["local": "enrolled", "work": "unchanged"]] as [String: Any]
+        try f.receive(.state, replay.state.merging(["directory_revision": changed]) { _, new in new })
+    } else {
+        store.refresh()
+    }
+    let query = try f.action(.queryDirectory)
+    try expect(store.queryPending && store.directory == nil && store.directorySelection == nil && store.directoryCoverage == nil)
+    try expect(store.directoryActionPeer == nil && f.app.isPending(replay.listenID))
+    store.listenAndCompose(replay.candidate)
+    try expect(f.written.isEmpty, "Stale candidate could send a second Listen")
+
+    let target = try (replay.receipt["scoped_id"] as? String).unwrap("Missing committed target")
+    let address = try (replay.receipt["display_address"] as? String).unwrap("Missing committed address")
+    var page = replay.page
+    if order == .promotedPeerFirst {
+        page["local_candidates"] = [] as [[String: Any]]
+        page["peers"] = [storePeer(replay.candidate.session_id, hub: replay.candidate.hub).merging([
+            "harness": replay.candidate.harness, "scoped_id": target, "display_address": address
+        ]) { _, new in new }]
+    }
+    func finishRefresh() throws {
+        try f.receive(.directory, page.merging(["request_id": query["request_id"]!]) { _, new in new })
+        try expect(!store.queryPending)
+        if order == .promotedPeerFirst {
+            try expect(store.directorySelection == nil && store.visibleCandidates.isEmpty && store.visiblePeers.map(\.scoped_id) == [target])
+        } else {
+            try expect(store.directorySelection == replay.selection && store.visibleCandidates.contains(replay.candidate))
+        }
+    }
+    if order != .commitFirst { try finishRefresh() }
+    try expect(store.draft == nil)
+    try replay.commit()
+    try expect(store.draft?.pin.target == target && store.draft?.pin.authority.hub == replay.candidate.hub &&
+               store.composerDisplayTarget == address && store.composerStatus == .ready)
+    try expect(!f.app.isPending(replay.listenID))
+    if order == .commitFirst {
+        try expect(store.queryPending && store.directory == nil && store.directorySelection == nil)
+        try finishRefresh()
+    }
+    store.closeComposer()
+    try replay.commit()
+    try expect(store.draft == nil, "Duplicate receipt reopened Composer")
+}
+
+@MainActor
+private func enrollmentRevocation(_ revoke: (EnrollmentReplay) throws -> Void) throws {
+    let replay = try EnrollmentReplay()
+    try revoke(replay)
+    try expect(!replay.fixture.app.isPending(replay.listenID), "Listen intent was not retired")
+    try replay.commit()
+    try expect(replay.workspace.draft == nil && replay.workspace.composerDisplayTarget == nil)
+}
+
+@MainActor
+private func enrollmentHubChanges(_ update: ([[String: Any]]) -> [[String: Any]]) throws {
+    try enrollmentRevocation { replay in
+        let hubs = try (replay.state["hubs"] as? [[String: Any]]).unwrap("Missing captured Hubs")
+        try replay.fixture.snapshot(hubs: update(hubs))
+    }
+}
+
+@MainActor
+private func enrollmentPreservesDraft() throws {
+    let replay = try EnrollmentReplay(), store = replay.workspace
+    store.refresh()
+    try expect(store.openComposer(hub: replay.candidate.hub, target: "local:other", display: "Other"))
+    store.editComposer("Unsaved draft")
+    let pin = try store.draft.unwrap("Missing protected draft").pin
+    try replay.commit()
+    try expect(store.draft?.pin == pin && store.draft?.text == "Unsaved draft" && store.composerDisplayTarget == "Other")
+}
+
+@MainActor
 private func activityStore() throws {
     let f = StoreFixture(), workspace = f.app.workspace
     try f.snapshot()
@@ -2009,5 +2128,51 @@ func storeTests() -> [(String, @MainActor () throws -> Void)] {
      ("Store Join Hub local default choice across revised names", joinDefaultChoice),
      ("Store non-mutating invite review", inviteStore),
      ("Store personal destination, service, Inbox, and attachment independence", channelStore),
-     ("Store grant inventory revalidation and reviewed-ID revocation", grantStore)]
+     ("Store grant inventory revalidation and reviewed-ID revocation", grantStore)] + enrollmentTests()
+}
+
+@MainActor
+private func enrollmentTests() -> [(String, @MainActor () throws -> Void)] {
+    [("Store manual refresh preserves Listen: commit first", { try enrollmentRefresh(revision: false, order: .commitFirst) }),
+     ("Store manual refresh preserves Listen: candidate first", { try enrollmentRefresh(revision: false, order: .candidateFirst) }),
+     ("Store manual refresh preserves Listen: promoted peer first", { try enrollmentRefresh(revision: false, order: .promotedPeerFirst) }),
+     ("Store row revision preserves Listen: commit first", { try enrollmentRefresh(revision: true, order: .commitFirst) }),
+     ("Store row revision preserves Listen: candidate first", { try enrollmentRefresh(revision: true, order: .candidateFirst) }),
+     ("Store row revision preserves Listen: promoted peer first", { try enrollmentRefresh(revision: true, order: .promotedPeerFirst) }),
+     ("Store selecting another row revokes Listen", { try enrollmentRevocation { replay in
+         try replay.workspace.selectDirectory(.peer(.init(wrappedValue: replay.workspace.visiblePeers.first.unwrap("Missing peer").scoped_id)))
+     } }),
+     ("Store changing query revokes Listen", { try enrollmentRevocation { replay in
+         var next = replay.workspace.query; next.hub = "local"
+         replay.workspace.changeQuery(next)
+     } }),
+     ("Store closing Directory revokes Listen", { try enrollmentRevocation { $0.workspace.close() } }),
+     ("Store adding an enabled Hub revokes Listen", { try enrollmentHubChanges { $0 + [storeHub("personal")] } }),
+     ("Store disabling an enabled Hub revokes Listen", { try enrollmentHubChanges { hubs in
+         hubs.map { $0["name"] as? String == "work" ? $0.merging(["enabled": false]) { _, new in new } : $0 }
+     } }),
+     ("Store removing an enabled Hub revokes Listen", { try enrollmentHubChanges { $0.filter { $0["name"] as? String != "work" } } }),
+     ("Store replacing an enabled Hub revokes Listen", { try enrollmentHubChanges { hubs in
+         hubs.map { $0["name"] as? String == "work" ? storeHub("work") : $0 }
+     } }),
+     ("Store mismatched Listen ControlFence revokes Listen without refreshing Directory", { try enrollmentRevocation { replay in
+         let hubs = try (replay.state["hubs"] as? [[String: Any]]).unwrap("Missing captured Hubs")
+         try replay.fixture.snapshot(hubs: hubs.map {
+             $0["name"] as? String == replay.candidate.hub ? $0.merging(["profile_generation": "next"]) { _, new in new } : $0
+         })
+         try expect(!replay.workspace.queryPending && replay.fixture.written.isEmpty)
+     } }),
+     ("Store Listen authorityChanged settlement revokes Listen", { try enrollmentRevocation { replay in
+         try replay.commit(["authority_changed": true, "committed": false, "origin_authority": replay.receipt["receipt_authority"]!])
+     } }),
+     ("Store refresh authorityChanged settlement revokes Listen", { try enrollmentRevocation { replay in
+         replay.workspace.refresh()
+         let query = try replay.fixture.action(.queryDirectory)
+         try replay.fixture.receive(.error, ["request_id": query["request_id"]!, "source_op": "query_directory", "authority_changed": true])
+     } }),
+     ("Store failed Listen settlement revokes Listen", { try enrollmentRevocation {
+         try $0.commit(["ok": false, "committed": false, "error": "Listen failed."])
+     } }),
+     ("Store wrong receipt Hub rejects Listen handoff", { try enrollmentRevocation { try $0.commit(["hub": "work"]) } }),
+     ("Store Listen handoff preserves an unsaved draft", enrollmentPreservesDraft)]
 }

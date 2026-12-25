@@ -71,7 +71,7 @@ final class WorkspaceStore: ObservableObject {
     }
     private struct Enrollment {
         let id: String
-        let scope: DirectoryQueryAttempt.Scope
+        var scope: DirectoryQueryAttempt.Scope
         let authority: ControlFence
         let selection: DirectorySelection
     }
@@ -233,28 +233,36 @@ final class WorkspaceStore: ObservableObject {
         }
         if let id = app.submit(.init(op, fields: fields), directory: scope) {
             request = .init(id: id, selector: query, scope: scope, offset: fields["activity_offset"] as? UInt64,
-                            selection: selection ?? directorySelection ?? request?.selection)
+                            selection: selection ?? directorySelection ?? enrollment?.selection ?? request?.selection)
             queryPending = true
             if query.mode == .directory {
                 directory = nil
-                selectDirectory(nil)
+                directorySelection = nil
             }
             directoryCoverage = nil
             error = nil
         }
     }
 
-    private func invalidatePage(clearPublicationHubs: Bool = true) {
-        if let request { app?.retire(request.id) }
+    private func retireEnrollment() {
         if let enrollment { app?.retire(enrollment.id) }
-        request = nil
         enrollment = nil
-        if clearPublicationHubs { publicationHubs.removeAll() }
+    }
+
+    private func invalidatePage() {
+        retireEnrollment()
+        publicationHubs.removeAll()
+        clearPage()
+    }
+
+    private func clearPage() {
+        if let request { app?.retire(request.id) }
+        request = nil
         queryPending = false
         directory = nil
         directoryCoverage = nil
         activity = nil
-        selectDirectory(nil)
+        directorySelection = nil
         selectActivity(nil)
         scopedUnreadCount = nil
         error = nil
@@ -275,6 +283,7 @@ final class WorkspaceStore: ObservableObject {
         let added = next.keys.filter { authorityByHub[$0] == nil }
         let scopeAuthorityChanged = !changed.isEmpty || !added.isEmpty
         if scopeAuthorityChanged { revisionScopeHubs = nil }
+        if let enrollment, next[enrollment.authority.hub] != enrollment.authority { retireEnrollment() }
         authorityByHub = next
         attempts.didReceiveLiveState()
         var changedRevision = false
@@ -292,7 +301,13 @@ final class WorkspaceStore: ObservableObject {
         if isOpen && (changedRevision || scopeAuthorityChanged) {
             let selection = scopeAuthorityChanged ? nil : directorySelection ?? request?.selection
             revision += 1
-            invalidatePage(clearPublicationHubs: scopeAuthorityChanged)
+            if scopeAuthorityChanged {
+                invalidatePage()
+            } else {
+                clearPage()
+                // A row revision invalidates the page, not the submitted Listen intent.
+                if let scope = queryScope { enrollment?.scope = scope }
+            }
             sendQuery(.queryDirectory, restoring: selection)
         }
     }
@@ -327,11 +342,11 @@ final class WorkspaceStore: ObservableObject {
             updateRevisionScope(page.directory?.effective_scope, for: request.selector)
             switch request.selection {
             case .peer(let id) where visiblePeers.contains(where: { $0.scoped_id.utf8.elementsEqual(id.wrappedValue.utf8) }):
-                selectDirectory(request.selection)
+                directorySelection = request.selection
             case .candidate(let hub, let harness, let session) where visibleCandidates.contains(where: {
                 $0.hub == hub && $0.harness == harness && $0.session_id.utf8.elementsEqual(session.wrappedValue.utf8)
             }):
-                selectDirectory(request.selection)
+                directorySelection = request.selection
             default: break
             }
         }
@@ -386,6 +401,7 @@ final class WorkspaceStore: ObservableObject {
             case .committed, .accepted: break
             case .failed, .unknown, .authorityChanged:
                 if result.outcome == .authorityChanged {
+                    retireEnrollment()
                     publicationHubs.removeAll()
                     revisionScopeHubs = nil
                 } else {
@@ -410,8 +426,12 @@ final class WorkspaceStore: ObservableObject {
         }
         if let enrollment, result.requestID == enrollment.id {
             self.enrollment = nil
+            // A matching refresh may no longer list the candidate (it may now be a peer).
+            // An explicit selection change would already have retired this intent.
+            let selectionMatches = directorySelection == enrollment.selection ||
+                (directorySelection == nil && (!queryPending || request?.selection == enrollment.selection))
             if result.outcome == .committed, receipt?.failed == false, enrollment.scope == queryScope,
-               directorySelection == enrollment.selection, let app,
+               selectionMatches, let app,
                app.hub(enrollment.authority.hub).map({ ControlFence($0) }) == enrollment.authority,
                receipt?.hub == enrollment.authority.hub, let target = receipt?.scoped_id, !target.isEmpty,
                let address = receipt?.display_address, !address.isEmpty {
@@ -542,8 +562,7 @@ final class WorkspaceStore: ObservableObject {
 
     func selectDirectory(_ selection: DirectorySelection?) {
         guard selection != directorySelection else { return }
-        if let enrollment { app?.retire(enrollment.id) }
-        enrollment = nil
+        retireEnrollment()
         directorySelection = selection
     }
 
