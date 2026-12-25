@@ -176,6 +176,22 @@ private func updateRecoveryKeepsKnownRelease() throws {
 }
 
 @MainActor
+private func passiveUpdateFailureRecovery() throws {
+    let f = StoreFixture(), app = f.app
+    let failed = storeUpdate("").merging(["progress": "failed"]) { _, next in next }
+    try f.receive(.state, ["update": failed])
+    try f.receive(.state, ["update": failed])
+    let sheet = UpdateSheetView(store: app.settings, app: app, close: {})
+    let candidate = try sheet.installCandidate.unwrap("Passive failure hid the known standalone release")
+    try expect(app.settings.updateRecovery == .unspecified && sheet.failureTitle == "Update failed.")
+    try expect(sheet.checkTitle == "Check for Updates" && sheet.installTitle(candidate) == "Retry Install" && sheet.offersManualDownload)
+    app.settings.install(candidate, confirmedMajor: false)
+    try expect(f.action(.installUpdate)["version"] as? String == "0.34.2")
+    try f.receive(.state, ["update": failed.merging(["latest_version": NSNull(), "state": "current"]) { _, next in next }])
+    try expect(sheet.installCandidate == nil && !sheet.offersManualDownload)
+}
+
+@MainActor
 private func restartStore() throws {
     let f = StoreFixture(), app = f.app
     let editors: [AppStore.Editor] = [.composer, .reply, .rename, .settingsHubField(.init(name: "", key: "url")),
@@ -281,11 +297,14 @@ private func menuFleet() throws {
     try f.snapshot(fields: ["fleet": old])
     try expect(menu.devices.map(\.title) == ["This Mac", "cloud", "laptop"] && menu.expandedDevices.count == 2 && !menu.availableExpanded)
     let remote = MenuStore.DeviceID.remote(.init(wrappedValue: "cloud"))
-    for initial in [Array(old.prefix(2)), old] {
+    let thirdOnline = storeFleet(2, local: false, host: "laptop")
+    for initial in [Array(old.prefix(2)), Array(old.prefix(2)) + [thirdOnline], old] {
         for count in [8, 9] {
             let fleet = initial + (initial.count..<count).map { storeFleet($0, local: false, host: "cloud") }
             try f.snapshot(fields: ["fleet": fleet])
-            try expect(menu.expandedDevices == (count == 8 ? [.thisMac, remote] : [.thisMac]))
+            let expected: Set<MenuStore.DeviceID> = initial.count == 3 && initial[2]["availability"] as? String == "ACTIVE"
+                ? [.thisMac, remote, .remote(.init(wrappedValue: "laptop"))] : [.thisMac, remote]
+            try expect(menu.expandedDevices == expected)
         }
     }
     try f.snapshot(fields: ["fleet": old + [storeFleet(3, local: false, host: "studio")]])
@@ -1208,10 +1227,12 @@ private func activityMutationCleanup() throws {
         try expect(!workspace.canRemove(item) && workspace.pendingActivityMutations.count == 1)
     }
     try remove()
-    _ = try f.action(.clearActivityHistory)
+    let removal = try f.action(.clearActivityHistory)
     workspace.close()
     _ = try f.action(.closeDirectory)
-    try expect(workspace.pendingActivityMutations.isEmpty)
+    try expect(workspace.pendingActivityMutations.count == 1)
+    try f.receive(.state, ["request_id": removal["request_id"]!, "source_op": "clear_activity_history", "committed": true])
+    try expect(workspace.pendingActivityMutations.isEmpty && f.written.isEmpty)
 
     workspace.open(mode: .activity)
     try f.activity(f.action(.openDirectory), rows: [storeRow()])
@@ -1814,7 +1835,7 @@ private func replyStore() throws {
         try f.receive(.composerResult, ["request_id": send["request_id"]!, "ok": true, "committed": true, "hub": "work", "signal_id": "work:reply"])
         let ack = try f.action(.ackSignals)
         let id = try (ack["request_id"] as? String).unwrap("Missing reply ACK ID")
-        try expect(ack["expected_row_generation"] as? String == "generation-7" && workspace.pendingActivityMutations == [id: .init(origin: origin, removing: nil)])
+        try expect(ack["expected_row_generation"] as? String == "generation-7" && workspace.pendingActivityMutations == [id: .init(origin: origin, removing: nil, marking: .init(item), acknowledgingReply: true)])
         try expect(workspace.lastSent?.scopedID == (navigate ? nil : "work:reply"))
         try f.receive(.error, ["request_id": id, "source_op": "ack_signals", "error": "The replied-to row changed."])
         if navigate {
@@ -1824,6 +1845,69 @@ private func replyStore() throws {
             _ = try f.action(.queryDirectory)
         }
         try expect(workspace.pendingActivityMutations.isEmpty && f.written.isEmpty)
+    }
+}
+
+@MainActor
+private func rowMarkReadBlockedByRemove() throws {
+    let f = StoreFixture(), store = f.app.workspace
+    store.open(mode: .activity)
+    try f.activity(f.action(.openDirectory), rows: [storeRow()])
+    let item = try store.activityRows.first.unwrap("No unread row")
+    store.selectActivity(.init(item))
+    try expect(store.canMarkRead(item)) // This is the Reader button's enabled predicate.
+    store.removeMessage(item)
+    f.app.resolveConfirmation(try f.app.confirmation.unwrap("Missing Remove confirmation").id, accepted: true)
+    let remove = try f.action(.clearActivityHistory)
+    try expect(store.isRemoving(item) && !store.canMarkRead(item))
+    store.markRead(item)
+    try expect(f.written.isEmpty)
+    try f.receive(.error, ["request_id": remove["request_id"]!, "source_op": "clear_activity_history", "error": "Remove refused."])
+    try f.activity(f.action(.queryDirectory), rows: [storeRow()])
+    try expect(!store.isRemoving(item) && store.canMarkRead(item))
+    store.markRead(item)
+    _ = try f.action(.ackSignals)
+}
+
+@MainActor
+private func replyAcknowledgementWaitsForBulk() throws {
+    let accounts = [["hub": "work", "user": "alice", "principal_id": "alice"]]
+    let proof: [String: Any] = ["version": 1, "mark_read_snapshot": "mark", "clear_history_snapshot": "clear",
+                                "mark_read_accounts": accounts, "clear_history_accounts": accounts, "mark_read_count": 1]
+    for (bulk, op) in [(OutboundRequest.ActivityBulkAction.markRead, OutboundOp.markActivityRead),
+                       (.clearHistory, .clearActivityHistoryProtected)] {
+        let f = StoreFixture(), store = f.app.workspace
+        try f.snapshot()
+        store.open(mode: .activity)
+        try f.activity(f.action(.openDirectory), rows: [storeRow()], fields: ["activity_total": 1, "activity_bulk": proof])
+        let item = try store.activityRows.first.unwrap("No unread row")
+        store.selectActivity(.init(item))
+        store.reply(to: item)
+        store.editComposer("Reply")
+        store.sendComposer()
+        let send = try f.action(.sendSignal)
+        store.confirmBulk(try store.bulkReview(bulk).unwrap("No protected action"))
+        f.app.resolveConfirmation(try f.app.confirmation.unwrap("No bulk confirmation").id, accepted: true)
+        let pending = try f.action(op)
+        let committed: [String: Any] = ["request_id": send["request_id"]!, "ok": true, "committed": true,
+                                        "hub": "work", "signal_id": "work:reply"]
+        try f.receive(.composerResult, committed)
+        try expect(store.composerStatus == .accepted && store.bulkPending && f.written.isEmpty)
+        if bulk == .clearHistory {
+            store.close()
+            _ = try f.action(.closeDirectory)
+            try expect(store.bulkPending && f.written.isEmpty)
+        }
+        try f.receive(.state, ["request_id": pending["request_id"]!, "source_op": op.rawValue, "committed": true])
+        let ack = try f.action(.ackSignals)
+        try expect(!store.bulkPending && store.markReadPending(item) && ack["expected_row_generation"] as? String == "generation-7")
+        if bulk == .markRead { _ = try f.action(.queryDirectory) }
+        try f.receive(.composerResult, committed)
+        try expect(f.written.isEmpty, "Duplicate receipt must not issue a second ACK")
+        try f.receive(.error, ["request_id": ack["request_id"]!, "source_op": "ack_signals", "ok": false,
+                               "error_code": "STALE_GENERATION", "error": "The parent is no longer unread."])
+        if bulk == .markRead { _ = try f.action(.queryDirectory) }
+        try expect(store.pendingActivityMutations.isEmpty && store.error == nil && f.written.isEmpty)
     }
 }
 
@@ -2505,6 +2589,7 @@ func storeTests() -> [(String, @MainActor () throws -> Void)] {
      ("Store unchanged draft retries only after definite non-commit", composerRetriesDefiniteNonCommit),
      ("Store healthy Hub approval-only ambient warning and expiry", approvalOnlyAmbientWarning),
      ("Store update check and install recovery keep the known release", updateRecoveryKeepsKnownRelease),
+     ("Store passive unknown update failure offers check and standalone install recovery", passiveUpdateFailureRecovery),
      ("Store staged restart generation and all editor fences", restartStore),
      ("Store approval identity, deadline, urgency, and strip priority", menuApprovals),
      ("Store exact cross-Hub approval review", crossHubApprovalReview),
@@ -2538,6 +2623,8 @@ func storeTests() -> [(String, @MainActor () throws -> Void)] {
      ("Store Activity settlement after navigating to Personal Directory", { try activitySettlement(in: .personalDirectory) }),
      ("Store Activity settlement after navigating to Personal Unread", { try activitySettlement(in: .personalUnread) }),
      ("Store Activity mutation scope cleanup and conflicting row actions", activityMutationCleanup),
+     ("Reader Mark Read predicate and store both block during Remove", rowMarkReadBlockedByRemove),
+     ("Store committed reply acknowledgement waits for either bulk Activity write", replyAcknowledgementWaitsForBulk),
      ("Store committed reply acknowledgement retains its Activity scope", replyStore),
      ("Store Settings subscription, Hub guard, host name, and port", settingsStore),
      ("Store optional Hub name preview and save", addHubWithOptionalName),
@@ -2561,9 +2648,20 @@ private func enrollmentTests() -> [(String, @MainActor () throws -> Void)] {
      ("Store row revision preserves Listen: commit first", { try enrollmentRefresh(revision: true, order: .commitFirst) }),
      ("Store row revision preserves Listen: candidate first", { try enrollmentRefresh(revision: true, order: .candidateFirst) }),
      ("Store row revision preserves Listen: promoted peer first", { try enrollmentRefresh(revision: true, order: .promotedPeerFirst) }),
-     ("Store selecting another row revokes Listen", { try enrollmentRevocation { replay in
-         try replay.workspace.selectDirectory(.peer(.init(wrappedValue: replay.workspace.visiblePeers.first.unwrap("Missing peer").scoped_id)))
-     } }),
+     ("Store candidate A to B to A cancels only composer handoff, not Listen", {
+         let replay = try EnrollmentReplay(), store = replay.workspace, f = replay.fixture
+         let other = try store.visibleCandidates.first(where: { $0.hub != replay.candidate.hub }).unwrap("Missing second candidate")
+         store.selectDirectory(.candidate(hub: other.hub, harness: other.harness, session: .init(wrappedValue: other.session_id)))
+         store.selectDirectory(replay.selection)
+         try expect(store.isEnrolling(replay.selection) && f.app.isPending(replay.listenID))
+         store.listen(replay.candidate)
+         store.listen(replay.candidate, compose: true)
+         try expect(f.written.isEmpty)
+         try replay.commit()
+         let address = try (replay.receipt["display_address"] as? String).unwrap("Missing committed address")
+         try expect(!store.enrollmentPending && !f.app.isPending(replay.listenID) && store.draft == nil)
+         try expect(store.enrollmentFeedback == .init(message: "Listening as \(address).", confirmed: true))
+     }),
      ("Store changing query revokes Listen", { try enrollmentRevocation { replay in
          var next = replay.workspace.query; next.hub = "local"
          replay.workspace.changeQuery(next)

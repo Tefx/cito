@@ -55,12 +55,14 @@ struct SettingsHubsView: View {
     @State private var sharingOptionsOpen = false
     @State private var selectedAddress: OpaqueString?
     @State private var managementHub: String?
+    @State private var managementExpanded: Bool
 
-    init(store: SettingsStore, app: AppStore, requestedEditor: Binding<Hub?> = .constant(nil)) {
+    init(store: SettingsStore, app: AppStore, requestedEditor: Binding<Hub?> = .constant(nil), managementExpanded: Bool = false) {
         self.store = store
         self.app = app
         self.feedback = app.copyFeedback
         _requestedEditor = requestedEditor
+        _managementExpanded = State(initialValue: managementExpanded)
     }
 
     var body: some View {
@@ -170,7 +172,7 @@ struct SettingsHubsView: View {
     @ViewBuilder private var managementDisclosure: some View {
         let hubs = store.hubs.filter { $0.supports_remote_management == true || $0.management_policy != nil || $0.activeManagers != nil }
         if let selected = hubs.first(where: { $0.name == managementHub }) ?? hubs.first {
-            DisclosureGroup("Agent Management") {
+            DisclosureGroup("Agent Management", isExpanded: $managementExpanded) {
                 VStack(alignment: .leading, spacing: CitoTokens.Spacing.small) {
                     if hubs.count > 1 {
                         Picker("Hub", selection: Binding(get: { selected.name }, set: { managementHub = $0 })) {

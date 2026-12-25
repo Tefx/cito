@@ -62,8 +62,9 @@ enum CitoStatusIcon {
 
             if state != .idle, let context = NSGraphicsContext.current?.cgContext {
                 let indicator = state == .warning ? NSRect(x: 13.1, y: 1.7, width: 5.2, height: 5.2)
-                    : NSRect(x: 7.05, y: 7.85, width: 4.3, height: 4.3)
-                let clearance: CGFloat = state == .warning ? 1.3 : 2.8
+                    : NSRect(x: 9.75, y: 7.85, width: 4.3, height: 4.3)
+                // Offset the active relay toward the opening so its halo cuts the C tips.
+                let clearance: CGFloat = state == .warning ? 1.3 : 4.25
                 context.saveGState()
                 context.setBlendMode(.destinationOut)
                 NSColor.black.setFill()

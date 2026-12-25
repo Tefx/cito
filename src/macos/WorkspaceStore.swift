@@ -20,6 +20,7 @@ final class WorkspaceStore: ObservableObject {
         let removing: ActivityRowID?
         var marking: ActivityRowID? = nil
         var bulk = false
+        var acknowledgingReply = false
     }
     enum DirectoryRecovery: Equatable {
         case clearSearch, clearFilter, settings(String), authenticate(ControlFence, HubReadiness.Recovery)
@@ -82,7 +83,7 @@ final class WorkspaceStore: ObservableObject {
         var scope: DirectoryQueryAttempt.Scope
         let authority: ControlFence
         let selection: DirectorySelection
-        let compose: Bool
+        var composeOnCommit: Bool
     }
     struct EnrollmentFeedback: Equatable {
         let message: String
@@ -107,6 +108,7 @@ final class WorkspaceStore: ObservableObject {
         let listener: OpaqueString
         let generation: OpaqueString
         let target: OpaqueString
+        let authority: ControlFence
         let deadline: Date
     }
     enum ComposerStatus: Equatable { case ready, sending, checkSendStatus, accepted, retryable(String), blocked(String) }
@@ -160,6 +162,8 @@ final class WorkspaceStore: ObservableObject {
     @Published private(set) var pendingActivityMutations: [String: ActivityMutation] = [:]
     private var attempts = ComposerAttempts()
     private var replyReviews: [String: ReplyReview] = [:]
+    private var deferredReplyReads: [ActivityRowID: ReplyReview] = [:]
+    private static let activityMutationLimit = 128
     private var replySource: (row: ActivityItem, scope: DirectoryQueryAttempt.Scope)?
     private var supportsLookup = false
     private var composerTimer: Timer?
@@ -217,7 +221,7 @@ final class WorkspaceStore: ObservableObject {
         guard isOpen else { return }
         isOpen = false
         revisionScopeHubs = nil
-        resetActivityMutations()
+        // Closing the view does not cancel writes already issued to the daemon.
         selectDevice(.all)
         invalidatePage()
         app?.emit(.init(.closeDirectory))
@@ -301,6 +305,9 @@ final class WorkspaceStore: ObservableObject {
             return !before.sharesDraftAuthority(with: after)
         }
         for key in changed { attempts.invalidate(hub: key) }
+        if !changed.isEmpty {
+            deferredReplyReads = deferredReplyReads.filter { !changed.contains($0.key.signal.hub) }
+        }
         if let publication, changed.contains(publication.authority.hub) { self.publication = nil }
         if let draft, changed.contains(draft.pin.authority.hub) {
             composerStatus = .blocked("The Hub or account changed. Your draft is preserved.")
@@ -452,14 +459,14 @@ final class WorkspaceStore: ObservableObject {
         if let enrollment, result.requestID == enrollment.id {
             self.enrollment = nil
             // A matching refresh may no longer list the candidate (it may now be a peer).
-            // An explicit selection change would already have retired this intent.
+            // An explicit selection change revokes only the composer handoff.
             let selectionMatches = directorySelection == enrollment.selection ||
                 (directorySelection == nil && (!queryPending || request?.selection == enrollment.selection))
             if enrollment.scope == queryScope, let app,
                app.hub(enrollment.authority.hub).map({ ControlFence($0) }) == enrollment.authority {
                 if result.outcome == .committed, let target = receipt?.scoped_id, !target.isEmpty,
                    let address = receipt?.display_address, !address.isEmpty, receipt?.hub == enrollment.authority.hub {
-                    if !enrollment.compose || !selectionMatches ||
+                    if !enrollment.composeOnCommit || !selectionMatches ||
                         !openComposer(hub: enrollment.authority.hub, target: target, display: address) {
                         enrollmentFeedback = .init(message: "Listening as \(singleLineDisplayText(address)).", confirmed: true)
                     }
@@ -489,7 +496,9 @@ final class WorkspaceStore: ObservableObject {
         case .clearActivityHistory: action = "Remove"
         default: return
         }
-        let origin = pendingActivityMutations.removeValue(forKey: result.requestID)?.origin
+        let mutation = pendingActivityMutations.removeValue(forKey: result.requestID)
+        if mutation != nil { flushReplyReads() }
+        let origin = mutation?.origin
         guard isOpen, query.mode == .activity, result.op != .clearActivityHistory || origin == queryScope else { return }
         switch result.outcome {
         case .accepted: return
@@ -502,6 +511,8 @@ final class WorkspaceStore: ObservableObject {
         refresh()
         // Starting a query clears the page error. Publish the refusal afterwards.
         if result.outcome == .failed || result.outcome == .authorityChanged {
+            // Another write may already have acknowledged or removed this reply's parent.
+            if mutation?.acknowledgingReply == true, receipt?.error_code == .staleGeneration { return }
             let detail = singleLineDisplayText(receipt?.error ?? "")
             error = "\(action): No change was made. Review the refreshed counts and items before retrying." +
                 (detail.isEmpty ? "" : " \(detail)")
@@ -603,7 +614,7 @@ final class WorkspaceStore: ObservableObject {
 
     func selectDirectory(_ selection: DirectorySelection?) {
         guard selection != directorySelection else { return }
-        if enrollment?.compose == true { retireEnrollment() }
+        if enrollment?.composeOnCommit == true { enrollment?.composeOnCommit = false }
         directorySelection = selection
     }
 
@@ -662,7 +673,7 @@ final class WorkspaceStore: ObservableObject {
         guard let id = app.submit(.init(.listenSession, fields: fields), fence: { [weak app] in
             app?.hub(candidate.hub).map { ControlFence($0) }
         }) else { return }
-        enrollment = .init(id: id, scope: scope, authority: .init(hub), selection: selection, compose: compose)
+        enrollment = .init(id: id, scope: scope, authority: .init(hub), selection: selection, composeOnCommit: compose)
     }
 
     func dismissEnrollmentFeedback() { enrollmentFeedback = nil }
@@ -683,22 +694,27 @@ final class WorkspaceStore: ObservableObject {
         return activityRows.first { ActivityRowID($0) == ActivityRowID(row) && $0.row_generation.map(OpaqueString.init(wrappedValue:)) == row.row_generation.map(OpaqueString.init(wrappedValue:)) }
     }
 
-    func resetActivityMutations() { pendingActivityMutations.removeAll() }
+    func resetActivityMutations() {
+        pendingActivityMutations.removeAll()
+        deferredReplyReads.removeAll()
+    }
 
     var bulkPending: Bool { pendingActivityMutations.values.contains(where: \.bulk) }
 
     private func submitActivityMutation(_ request: OutboundRequest, origin: DirectoryQueryAttempt.Scope,
-                                        removing: ActivityRowID? = nil, marking: ActivityRowID? = nil, bulk: Bool = false) {
+                                        removing: ActivityRowID? = nil, marking: ActivityRowID? = nil, bulk: Bool = false,
+                                        acknowledgingReply: Bool = false) {
         guard let app else { return }
         // ReceiptTracker settles timeouts and lost writes through the same path.
-        guard pendingActivityMutations.count < 128 else {
+        guard pendingActivityMutations.count < Self.activityMutationLimit else {
             app.notice("Action not sent", "Wait for pending Activity actions to finish before trying again.")
             return
         }
         let id = UUID().uuidString
         var action = request
         action.fields["request_id"] = id
-        pendingActivityMutations[id] = .init(origin: origin, removing: removing, marking: marking, bulk: bulk)
+        pendingActivityMutations[id] = .init(origin: origin, removing: removing, marking: marking, bulk: bulk,
+                                             acknowledgingReply: acknowledgingReply)
         if app.submit(action) == nil { pendingActivityMutations.removeValue(forKey: id) }
     }
 
@@ -706,17 +722,29 @@ final class WorkspaceStore: ObservableObject {
         pendingActivityMutations.values.contains { $0.marking == ActivityRowID(row) }
     }
 
+    func isRemoving(_ row: ActivityItem) -> Bool {
+        pendingActivityMutations.values.contains { $0.removing == ActivityRowID(row) }
+    }
+
+    private func activityWritePending(for row: ActivityRowID) -> Bool {
+        pendingActivityMutations.values.contains { $0.bulk || $0.marking == row || $0.removing == row }
+    }
+
+    private func reviewedMarkRead(_ item: ActivityItem) -> (OutboundRequest, DirectoryQueryAttempt.Scope)? {
+        guard !activityWritePending(for: .init(item)), let origin = queryScope,
+              let action = currentActivity(item)?.unreadAcknowledgement else { return nil }
+        return (action, origin)
+    }
+
+    func canMarkRead(_ item: ActivityItem) -> Bool { reviewedMarkRead(item) != nil }
+
     func markRead(_ item: ActivityItem) {
-        guard !bulkPending, !markReadPending(item),
-              !pendingActivityMutations.values.contains(where: { $0.removing == ActivityRowID(item) }), let origin = queryScope,
-              let action = currentActivity(item)?.unreadAcknowledgement else { return }
+        guard let (action, origin) = reviewedMarkRead(item) else { return }
         submitActivityMutation(action, origin: origin, marking: .init(item))
     }
 
     func canRemove(_ row: ActivityItem) -> Bool {
-        let id = ActivityRowID(row)
-        return !bulkPending && !markReadPending(row) && activity?.activity_snapshot?.isEmpty == false && currentActivity(row) == row &&
-            !pendingActivityMutations.values.contains { $0.removing == id }
+        !activityWritePending(for: .init(row)) && activity?.activity_snapshot?.isEmpty == false && currentActivity(row) == row
     }
 
     func removeMessage(_ row: ActivityItem) {
@@ -888,7 +916,7 @@ final class WorkspaceStore: ObservableObject {
                 if row.isUnreadHuman, row.row_generation.map(OpaqueString.init(wrappedValue:)) == generation,
                    row.replyTarget?.utf8.elementsEqual(draft.pin.target.utf8) == true {
                     replyReviews[id] = .init(scope: source.scope, row: .init(row), listener: .init(wrappedValue: row.listener_id), generation: generation,
-                                             target: .init(wrappedValue: draft.pin.target), deadline: now.addingTimeInterval(ComposerAttempts.protectionWindow))
+                                             target: .init(wrappedValue: draft.pin.target), authority: draft.pin.authority, deadline: now.addingTimeInterval(ComposerAttempts.protectionWindow))
                 }
             }
             composerStatus = .sending
@@ -933,21 +961,36 @@ final class WorkspaceStore: ObservableObject {
         guard let result = attempts.receive(receipt, current: fence, draft: &draft) else { return }
         self.draft = draft
         if receipt.committed == true, result.outcome == .accepted, let id = receipt.request_id,
-           let review = replyReviews.removeValue(forKey: id), let app,
-           let liveHub = app.hub(review.row.signal.hub),
-           liveHub.human_listener_id.map({ $0.utf8.elementsEqual(review.listener.wrappedValue.utf8) }) != false {
-            let readback = activityRows.first { ActivityRowID($0) == review.row }
-            // The generation travels to the daemon, so browsing away from the
-            // row cannot retarget the acknowledgement to a newer publication.
-            if readback.map({ row in
-                row.isUnreadHuman && row.listener_id.utf8.elementsEqual(review.listener.wrappedValue.utf8) &&
-                    row.row_generation.map(OpaqueString.init(wrappedValue:)) == review.generation &&
-                    row.replyTarget.map(OpaqueString.init(wrappedValue:)) == review.target
-            }) != false {
-                submitActivityMutation(review.row.signal.acknowledgement(expectedRowGeneration: review.generation.wrappedValue), origin: review.scope)
+           let review = replyReviews.removeValue(forKey: id) {
+            // Repeated committed replies to one parent need at most one queued ACK.
+            if deferredReplyReads[review.row] != nil || deferredReplyReads.count < Self.activityMutationLimit {
+                deferredReplyReads[review.row] = review
+                flushReplyReads()
+            } else {
+                app?.notice("Reply sent", "Automatic Mark Read could not be queued. Mark the message read from Activity.")
             }
         }
         settleComposer(result)
+    }
+
+    private func flushReplyReads() {
+        guard !bulkPending else { return }
+        for (id, review) in deferredReplyReads {
+            guard pendingActivityMutations.count < Self.activityMutationLimit else { break }
+            guard !activityWritePending(for: id) else { continue }
+            deferredReplyReads.removeValue(forKey: id)
+            guard let liveHub = app?.hub(id.signal.hub), review.authority.sharesDraftAuthority(with: .init(liveHub)),
+                  liveHub.human_listener_id.map({ $0.utf8.elementsEqual(review.listener.wrappedValue.utf8) }) != false else { continue }
+            let readback = activityRows.first { ActivityRowID($0) == id }
+            guard readback.map({ row in
+                row.isUnreadHuman && row.listener_id.utf8.elementsEqual(review.listener.wrappedValue.utf8) &&
+                    row.row_generation.map(OpaqueString.init(wrappedValue:)) == review.generation &&
+                    row.replyTarget.map(OpaqueString.init(wrappedValue:)) == review.target
+            }) != false else { continue }
+            // Browsing away cannot retarget the ACK: the daemon checks the generation.
+            submitActivityMutation(id.signal.acknowledgement(expectedRowGeneration: review.generation.wrappedValue),
+                                   origin: review.scope, marking: id, acknowledgingReply: true)
+        }
     }
 
     private var visiblePublication: ComposerAttempts.Publication? {

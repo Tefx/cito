@@ -211,7 +211,7 @@ final class MenuStore: ObservableObject {
 
     private func recomputeExpansion() {
         guard let hub = currentHub else { return }
-        let smallFleet = devices.count <= 3 && devices.reduce(0) { $0 + $1.sessions.count } <= 8
+        let smallFleet = devices.count <= 3
         expandedDevices = Set(devices.filter { device in
             guard includesSessions(on: device.id), !device.sessions.isEmpty else { return false }
             if let explicit = expandedOverrides[.init(hub: hub.name, device: device.id)] { return explicit }

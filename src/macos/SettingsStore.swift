@@ -478,7 +478,7 @@ final class SettingsStore: ObservableObject {
     }
 
     func setLaunchAtLogin(_ enabled: Bool) { send(.init(.setLaunchAtLogin, fields: ["enabled": enabled])) }
-    var updateRecovery: AppStore.UpdateOperation? {
+    var updateRecovery: AppStore.UpdateFailure? {
         if let diagnostic = sheetDiagnostic(for: diagnosticOwner), diagnostic.owner.sheet == .updates, diagnostic.kind == .error {
             if diagnostic.operation == .checkForUpdates { return .check }
             if diagnostic.operation == .installUpdate { return .install }

@@ -258,11 +258,17 @@ struct SettingsInviteReview: View {
     @ObservedObject var store: SettingsStore
     @ObservedObject var app: AppStore
     @Environment(\.dismiss) private var dismiss
-    @State private var didRequest = false
+    @State private var didRequest: Bool
     private var reviewed: SettingsStore.InviteReview? { didRequest ? store.invite : nil }
     @State private var joining = false
     @State private var clipboardEmpty = false
     @State private var diagnosticOwner: SettingsStore.DiagnosticOwner?
+
+    init(store: SettingsStore, app: AppStore, reviewRequested: Bool = false) {
+        self.store = store
+        self.app = app
+        _didRequest = State(initialValue: reviewRequested)
+    }
 
     private var diagnostic: SettingsStore.Diagnostic? {
         diagnosticOwner.flatMap { store.sheetDiagnostic(for: $0) }
@@ -316,21 +322,25 @@ struct SettingsInviteReview: View {
     private func reviewSection(_ review: SettingsStore.InviteReview) -> some View {
         Section("Invite Review") {
             if let name = review.name {
-                LabeledContent(review.revisedName == nil ? "Hub" : "Updated name", value: singleLineDisplayText(name.wrappedValue))
+                reviewFact(review.revisedName == nil ? "Hub" : "Updated name", singleLineDisplayText(name.wrappedValue))
             }
             Toggle("Set as default Hub on this Mac", isOn: $store.joinDefault)
                 .toggleStyle(.checkbox)
                 .disabled(review.config.review?.enabled != true || joining || app.draftEditFenceActive)
-            if let endpoint = review.config.endpoint { LabeledContent("Endpoint", value: endpoint) }
-            if let access = review.config.authenticationMode { LabeledContent("Access", value: access) }
+            if let endpoint = review.config.endpoint { reviewFact("Endpoint", endpoint) }
+            if let access = review.config.authenticationMode { reviewFact("Access", access) }
             PromptGuardPicker(selection: $store.joinTrust)
                 .disabled(!review.canJoin || joining || app.draftEditFenceActive)
-            if let issuer = review.config.oidcIssuerURL { LabeledContent("Issuer", value: issuer) }
-            if let client = review.config.oidcClientID { LabeledContent("Client ID", value: client) }
-            if let account = review.config.user { LabeledContent("Account", value: account) }
+            if let issuer = review.config.oidcIssuerURL { reviewFact("Issuer", issuer) }
+            if let client = review.config.oidcClientID { reviewFact("Client ID", client) }
+            if let account = review.config.user { reviewFact("Account", account) }
             if review.usesInviteToken { Text("This invite contains a token for the reviewed endpoint. The token is not displayed.") }
             if review.config.review?.rejoin == true { Text("This invite reconnects an existing profile.") }
             Text("To join a different endpoint, copy and review its URL separately.").foregroundStyle(NativeSurfaceTokens.secondary)
         }
+    }
+
+    private func reviewFact(_ label: String, _ value: String) -> some View {
+        LabeledContent(label) { Text(verbatim: value).foregroundStyle(NativeSurfaceTokens.secondary) }
     }
 }

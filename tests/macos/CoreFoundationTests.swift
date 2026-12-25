@@ -541,6 +541,33 @@ private func entityIconCache() async throws {
     try expect(evicted == nil, "An evicted image must not survive the one-entry cache")
 }
 
+@MainActor
+private func statusIconCutoutPixels() throws {
+    let size = CGFloat(20)
+    for scale in [1, 2] {
+        let side = Int(size) * scale
+        func alpha(_ state: StatusItemPresentation.VisualState) throws -> [UInt8] {
+            guard let bitmap = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
+                                         space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+                  let data = bitmap.data else { throw TestFailure(description: "Could not create status-icon bitmap") }
+            bitmap.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
+            NSGraphicsContext.saveGraphicsState()
+            defer { NSGraphicsContext.restoreGraphicsState() }
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: bitmap, flipped: false)
+            CitoStatusIcon.image(state).draw(in: NSRect(x: 0, y: 0, width: size, height: size),
+                                             from: .zero, operation: .sourceOver, fraction: 1)
+            let pixels = data.assumingMemoryBound(to: UInt8.self)
+            return (0..<side * side).map { pixels[$0 * 4 + 3] }
+        }
+        let idle = try alpha(.idle), active = try alpha(.active), warning = try alpha(.warning)
+        try expect(active != idle && warning != active, "Status mark bitmap states at \(scale)×")
+        // Darkening the relay alone would pass an inequality. Require actual
+        // erasure of the outer C ink (idle dot and wave are at 40% opacity).
+        try expect(zip(idle, active).filter { $0 > 200 && $1 < 64 }.count >= scale * scale,
+                   "Active halo must erase outer C pixels at \(scale)×")
+    }
+}
+
 @main
 struct CoreFoundationTests {
     @MainActor
@@ -552,7 +579,8 @@ struct CoreFoundationTests {
             ("Receipt authority and object fences", authorityFences), ("Bounded Directory projection-loss retry", directoryRecovery),
             ("Composer draft pin and protection", composerProtection), ("Device CAS and approval identities", managementModels),
             ("Native geometry, URLs and shortcuts", nativeHelpers), ("Markdown previews and raw copy", markdownPreviews),
-            ("Design-system token contrast in light, dark, and high contrast", designTokens)
+            ("Design-system token contrast in light, dark, and high contrast", designTokens),
+            ("Status icon active clearance erases outer C pixels at 1× and 2×", statusIconCutoutPixels)
         ] + appShellWindowTests()
         let stores = storeTests()
         do {

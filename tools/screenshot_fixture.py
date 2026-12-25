@@ -84,6 +84,9 @@ MESSAGES = [
 ]
 UPDATE = dict(install_ownership="standalone_managed", current_version="0.34.1", latest_version="0.35.0",
               release_url="https://releases.example.com/cito", state="available", major_jump=False, progress="idle")
+INVITE_URL = "https://studio.example.com"
+UPDATE_FAILURES = {"d13": "check_for_updates", "d14": "install_update"}
+
 READ_HISTORY = dict(MESSAGES[1], signal_id="signal:previous", seq=109, unread=False,
                     acknowledged_at_ms=FIXED_TIME_MS, message="Previous release review complete.")
 del READ_HISTORY["row_generation"]
@@ -94,11 +97,23 @@ def hubs_for(shot):
         return HUBS[:1]
     if shot == "d10":
         return [dict(HUBS[0], human_paused=True, human_control_revision=3), *hubs_for("d02")[1:]]
+    if shot == "d15":
+        return [dict(HUBS[0], can_manage_trust=False, active_grant_count=0)]
     if shot not in {"d02", "d06", "d07"}:
         return HUBS
     authority = dict(AUTHORITY, hub="work", endpoint="https://work.example.com", auth_mode="oidc")
     return [HUBS[0], dict(HUBS[1], status="connected", action_authority=authority, capabilities={},
                           user="alice", principal_id="alice", authority_epoch=1, can_login=False)]
+
+
+def settings_update(shot):
+    return dict(UPDATE, progress="failed") if shot == "d12" else UPDATE
+
+
+def host_name(shot):
+    if shot == "d15":
+        return dict(effective="Managed Studio", os_default="This Mac", environment="Managed Studio")
+    return dict(effective="This Mac", os_default="This Mac")
 
 
 def settings(hub, shot):
@@ -133,8 +148,8 @@ def settings(hub, shot):
         apps=[dict(id="pi", display_name="Pi", tier="stable", configured=True, status="ready", detail="Connected", paths=[]),
               dict(id="codex", display_name="Codex", tier="stable", configured=True,
                    status="repair_needed", detail="Repair the integration to resume listening.", paths=[])],
-        settings_hub=hub, hubs=hubs_for(shot), launch_at_login=False, global_shortcut="default", update=UPDATE,
-        host_name=dict(effective="This Mac", os_default="This Mac"), host_hub=host,
+        settings_hub=hub, hubs=hubs_for(shot), launch_at_login=False, global_shortcut="default", update=settings_update(shot),
+        host_name=host_name(shot), host_hub=host,
         channels=channels if hub == "personal" else [],
         channel_inventory_status="current" if hub == "personal" else "unfetched",
     )
@@ -170,8 +185,8 @@ def state(now_ms, *, shot=None):
                 composer_reconcile_only=True, approvals_observed_authorities=[AUTHORITY],
                 pending_approvals=approvals if shot in {None, "a04", "a06", "a07", "c01"} else [],
                 recent_approvals=[], unread_count=len(MESSAGES), activity_hub="",
-                update=UPDATE if shot == "d04" else dict(UPDATE, latest_version=None, state="current"),
-                host_name=dict(effective="This Mac", os_default="This Mac"), global_shortcut="default")
+                update=settings_update(shot) if shot in {"d04", "d12", *UPDATE_FAILURES} else dict(UPDATE, latest_version=None, state="current"),
+                host_name=host_name(shot), global_shortcut="default")
 
 
 def directory(request, *, include_history=False, retained_ids=()):
@@ -246,8 +261,18 @@ def response(request, now_ms, *, shot=None):
     if op == "open_settings":
         hub = request.get("hub") or "personal"
         return dict(op="settings", hub=hub, settings=dict(settings(hub, shot), launch_at_login=shot == "d02"), **receipt)
-    if op == "paste_hub_invite" and request.get("parse_only") and request.get("invite") == "https://studio.example.com":
-        return dict(op="hub_invite", config=dict(url=request["invite"], resolved_name="studio"), **receipt)
+    if op == "paste_hub_invite" and request.get("parse_only"):
+        raw = request.get("invite", "")
+        url = json.loads(raw).get("url") if raw.startswith("{") else raw
+        if url == INVITE_URL:
+            config = dict(url=url, resolved_name="studio")
+            if shot == "d11":
+                config.update(name="studio", endpoint=url, auth_mode="token", review=dict(
+                    revision="gallery-invite", enabled=True, rejoin=False, has_saved_token=False, has_invite_token=True))
+            return dict(op="hub_invite", config=config, **receipt)
+    if op == UPDATE_FAILURES.get(shot):
+        error = ("Could not check for updates." if op == "check_for_updates" else "Could not download the update.")
+        return dict(receipt, op="error", ok=False, error=error, update=dict(UPDATE, progress="failed"))
     if op in {"read_activity_message", "copy_activity_message"}:
         row = next((row for row in MESSAGES if row["hub"] == request.get("hub")
                     and row["signal_id"] == request.get("signal_id") and row["seq"] == request.get("seq")), None)
@@ -288,6 +313,7 @@ def require(condition, message):
 
 
 def validate():
+    now = FIXED_TIME_MS
     frames = validation_frames()
     require(tuple(frame["op"] for frame in frames) == OPS, "Incoming frame operation coverage drift")
     for frame in frames:
@@ -330,5 +356,15 @@ def validate():
     require(all(row["status"] == "connected" for row in hubs_for("d06")) and
             not settings("personal", "d06")["host_hub"]["running"] and settings("personal", "d07")["host_hub"]["running"],
             "Missing healthy Hub profiles and both sharing states")
+    invite = response(dict(request_id="invite", op="paste_hub_invite", parse_only=True,
+                           invite=json.dumps({"url": INVITE_URL})), now, shot="d11")
+    require(invite["config"]["review"]["has_invite_token"] and "token" not in invite["config"], "Missing masked invite review")
+    require(state(now, shot="d12")["update"]["progress"] == "failed", "Missing passive update failure")
+    for shot, op in UPDATE_FAILURES.items():
+        failure = response(dict(request_id="update", op=op), now, shot=shot)
+        require(failure["ok"] is False and failure["source_op"] == op and failure["update"]["progress"] == "failed",
+                "Missing correlated update failure")
+    read_only = settings("personal", "d15")
+    require(read_only["host_name"]["environment"] and not read_only["hubs"][0]["can_manage_trust"], "Missing locked Settings facts")
     require(frames[6]["ok"] is False and frames[-1]["ok"] is False, "Gallery must not execute mutations")
     return len(frames)

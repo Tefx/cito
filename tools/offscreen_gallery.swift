@@ -46,9 +46,9 @@ struct OffscreenGallery {
             guard frame.frame != nil else { throw RenderError.fixture(key) }
             app.receive(frame)
         }
-        func receiveReadback() throws {
+        func receiveReadback(_ frame: JSON? = nil) throws {
             guard let request = writes.last?.requestID else { throw RenderError.fixture(key) }
-            try receive(response.merging(["request_id": request]) { _, actual in actual })
+            try receive((frame ?? response).merging(["request_id": request]) { _, actual in actual })
         }
         try receive(state)
         let content: AnyView
@@ -137,7 +137,7 @@ struct OffscreenGallery {
         default:
             let tab: SettingsStore.Tab = switch key {
             case "d02", "d10": .channels
-            case "d03", "d06", "d07", "d08", "d09", "sharing": .hubs
+            case "d03", "d06", "d07", "d08", "d09", "d11", "d15", "sharing": .hubs
             default: .apps
             }
             app.settings.open(tab: tab, hub: "personal")
@@ -151,12 +151,40 @@ struct OffscreenGallery {
                 try receive(["op": "hub_invite", "source_op": "paste_hub_invite", "request_id": request,
                              "config": ["url": endpoint, "resolved_name": "studio"]])
             }
+            if key == "d11" {
+                guard let url = shot["invite_url"] as? String, let frame = shot["interaction"] as? JSON else { throw RenderError.fixture(key) }
+                app.settings.reviewInvite(url)
+                try receiveReadback(frame)
+                guard app.settings.invite?.canJoin == true, app.settings.invite?.usesInviteToken == true else { throw RenderError.fixture(key) }
+            }
+            let updateSheet = UpdateSheetView(store: app.settings, app: app, close: {})
+            if ["d12", "d13", "d14"].contains(key) {
+                _ = app.settings.openDiagnosticSheet(.updates)
+                if key != "d12" {
+                    guard let frame = shot["interaction"] as? JSON else { throw RenderError.fixture(key) }
+                    if key == "d13" { app.settings.checkForUpdates() }
+                    else {
+                        guard let candidate = app.candidate else { throw RenderError.fixture(key) }
+                        app.settings.install(candidate, confirmedMajor: false)
+                    }
+                    try receiveReadback(frame)
+                }
+                let expected: AppStore.UpdateFailure = key == "d12" ? .unspecified : key == "d13" ? .check : .install
+                guard app.settings.updateRecovery == expected, updateSheet.offersManualDownload == (key != "d13") else {
+                    throw RenderError.fixture(key)
+                }
+            }
+            if key == "d15" {
+                guard app.settings.hostName?.env_override == true, let hub = app.hub("personal"),
+                      hub.can_manage_trust == false, hub.management_policy != nil else { throw RenderError.fixture(key) }
+            }
             content = switch key {
             case "sharing": AnyView(SettingsHubsView(store: app.settings, app: app))
+            case "d15": AnyView(SettingsHubsView(store: app.settings, app: app, managementExpanded: true))
             case "d03": AnyView(SettingsHubEditor(store: app.settings, app: app, original: nil))
             case "d08": AnyView(SettingsHubEditor(store: app.settings, app: app, original: app.hub("work")))
-            case "d09": AnyView(SettingsInviteReview(store: app.settings, app: app))
-            case "d04": AnyView(UpdateSheetView(store: app.settings, app: app, close: {}))
+            case "d09", "d11": AnyView(SettingsInviteReview(store: app.settings, app: app, reviewRequested: key == "d11"))
+            case "d04", "d12", "d13", "d14": AnyView(updateSheet)
             default: AnyView(SettingsAndUpdateView(store: app.settings, app: app, openUpdates: {}))
             }
         }

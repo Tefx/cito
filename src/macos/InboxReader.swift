@@ -120,7 +120,8 @@ struct InboxReader: View {
                     ProgressView().controlSize(.small).accessibilityLabel("Marking message read")
                 } else {
                     Button { store.markRead(item) } label: { actionLabel("Mark Read", symbol: "envelope.open", compact: compact) }
-                        .disabled(!canAct || store.bulkPending || item.unreadAcknowledgement == nil).help("Mark this message read")
+                        .disabled(!store.canMarkRead(item))
+                        .help(store.isRemoving(item) ? "Removing this message…" : "Mark this message read")
                 }
             }
             if store.copyingOriginal {

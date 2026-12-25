@@ -22,7 +22,7 @@ import tempfile
 import threading
 import time
 
-from screenshot_fixture import ndjson, response, state, validate
+from screenshot_fixture import INVITE_URL, UPDATE_FAILURES, ndjson, response, state, validate
 from wcag_contrast import audit, digest, png_srgb, ratio
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -44,10 +44,11 @@ class Shot:
     reduce_transparency: bool = False
     legacy_scrollbars: bool = False
     urgent: bool = False
+    control_kind: str = "ui_component"
 
     @property
     def checks(self):
-        return {self.text: "normal_text", self.control: "ui_component", **REPAIR_CHECKS.get(self.key, {})}
+        return {self.text: "normal_text", self.control: self.control_kind, **REPAIR_CHECKS.get(self.key, {})}
 
 
 REPAIR_CHECKS = {
@@ -128,6 +129,11 @@ BACKING_STORE_PAIRS = {
     "d09": {"Join guidance": ([62, 125], [845, 130]), "Review clipboard control": ([87, 234], [375, 241])},
     "d10": {"Read-only delivery mode": ([1041, 1157], [1156, 1151]), "Replace Credentials": ([1068, 1024], [1281, 1030]),
             "Link label": ([1085, 834], [1227, 840])},
+    "d11": {"Invite endpoint": ([599, 590], [568, 580]), "Prompt Guard indicator": ([878, 728], [877, 718])},
+    "d12": {"Unspecified update failure": ([152, 431], [155, 411]), "Download Manually link": ([279, 526], [252, 520])},
+    "d13": {"Update check diagnostic": ([152, 431], [155, 411]), "Check Again label": ([63, 668], [45, 662])},
+    "d14": {"Update install diagnostic": ([152, 431], [155, 411]), "Download Manually link": ([279, 526], [252, 520])},
+    "d15": {"Environment override text": ([76, 595], [61, 590]), "Agent Management chevron": ([57, 303], [51, 296])},
     "light/c02": {"Reader actions ellipsis": ([899, 267], [899, 271])},
     "dark/c02": {"Reader actions ellipsis": ([899, 267], [899, 271])},
     "light/b03": {"Sent reference": ([197, 197], [196, 198]), "Maintenance warning": ([528, 229], [530, 229]),
@@ -236,6 +242,21 @@ SHOTS = (
     Shot("d10", "N13: Read-only delivery mode + service controls", "Settings", "Light",
          "Show Channels with a paused Inbox, Link and Replace Credentials, and a read-only delivery summary.",
          "Read-only delivery mode", "Replace Credentials", size=(680, 740)),
+    Shot("d11", "N11: Reviewed Invite", "Settings", "Light",
+         "Copy https://studio.example.com, open Join Hub and review the clipboard. Leave the reviewed Invite open.",
+         "Invite endpoint", "Prompt Guard indicator", overlay="sheet"),
+    Shot("d12", "N11: Passive update failure", "Settings", "Light",
+         "Reopen Software Update on a passive failure with a known release. Verify Check for Updates and install recovery.",
+         "Unspecified update failure", "Download Manually link", overlay="sheet", control_kind="normal_text"),
+    Shot("d13", "N11: Update check failure", "Settings", "Light",
+         "Open Software Update and check for updates. Wait for the refusal; verify Check Again and no install recovery.",
+         "Update check diagnostic", "Check Again label", overlay="sheet", control_kind="normal_text"),
+    Shot("d14", "N11: Update install failure", "Settings", "Dark",
+         "Open Software Update and request installation. Wait for the refusal; verify Retry Install and Download Manually.",
+         "Update install diagnostic", "Download Manually link", overlay="sheet", control_kind="normal_text"),
+    Shot("d15", "N13: Locked host name and Agent Management", "Settings", "Light",
+         "Open Hubs and expand Agent Management. Verify the Host Name and Policy are plain read-only facts.",
+         "Environment override text", "Agent Management chevron"),
 )
 
 
@@ -388,7 +409,7 @@ def contact_sheet(output, *, offscreen=False):
     from PIL import Image, ImageDraw, ImageFont
 
     cell_w, cell_h, gutter, caption = 440, 325, 12, 26
-    rows = (len(SHOTS) + 3) // 4
+    rows = (len(SHOTS) + int(offscreen) + 3) // 4
     sheet = Image.new("RGB", (cell_w * 4, cell_h * rows), "#17191d")
     draw = ImageDraw.Draw(sheet)
     font = ImageFont.load_default(size=15)
@@ -449,9 +470,9 @@ def capture_offscreen(output):
     for shot in SHOTS:
         key = shot.key
         w, h = shot.size or dimensions[shot.surface]
-        if key in {"d03", "d08", "d09"}:
+        if key in {"d03", "d08", "d09", "d11"}:
             w, h = 480, 0
-        elif key == "d04":
+        elif key in {"d04", "d12", *UPDATE_FAILURES}:
             w, h = 460, 370
         elif key in {"a04", "a06"}:
             w, h = 360, 580
@@ -467,8 +488,14 @@ def capture_offscreen(output):
         else:
             request.update(op="open_directory", mode="activity" if key.startswith("c") else "directory",
                            query="Release Review" if key == "b01" else "")
-        shot_input.append(dict(key=key, width=w, height=h, dark=shot.appearance == "Dark", opaque=shot.reduce_transparency,
-                               state=snapshot_frame, response=response(request, now, shot=key)))
+        shot_data = dict(key=key, width=w, height=h, dark=shot.appearance == "Dark", opaque=shot.reduce_transparency,
+                         state=snapshot_frame, response=response(request, now, shot=key))
+        if key == "d11":
+            shot_data["invite_url"] = INVITE_URL
+            shot_data["interaction"] = response(dict(op="paste_hub_invite", parse_only=True, invite=INVITE_URL), now, shot=key)
+        elif key in UPDATE_FAILURES:
+            shot_data["interaction"] = response(dict(op=UPDATE_FAILURES[key], request_id="offscreen"), now, shot=key)
+        shot_input.append(shot_data)
     with tempfile.TemporaryDirectory(prefix="cito-gallery-") as tmp:
         scratch = Path(tmp)
         binary = scratch / "offscreen-gallery"
@@ -488,7 +515,12 @@ def capture_offscreen(output):
                   "d04": "Update content only; sheet attachment and legacy scrollbar setting unproven.",
                   "c05": "Reader Details shown directly; opening its native tracking menu is unproven.",
                   "d08": "Edit Hub content only; sheet attachment unproven.",
-                  "d09": "Join Hub before clipboard review; sheet attachment unproven."}
+                  "d09": "Join Hub before clipboard review; sheet attachment unproven.",
+                  "d11": "Matched non-mutating invite review; clipboard and sheet attachment unproven.",
+                  "d12": "Passive failure; native sheet attachment unproven.",
+                  "d13": "Matched check refusal; native sheet attachment unproven.",
+                  "d14": "Matched install refusal; native sheet attachment unproven.",
+                  "d15": "Disclosed read-only policy and environment-locked Host Name; native input unproven."}
     evidence = {}
     from PIL import Image
     for shot in SHOTS:

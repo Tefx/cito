@@ -100,9 +100,9 @@ final class AppStore: ObservableObject {
     let copyFeedback = CopyFeedback()
     @Published private(set) var statusItemPresentation = StatusItemPresentation()
     @Published private(set) var hubs: [Hub] = []
-    enum UpdateOperation { case check, install }
+    enum UpdateFailure { case check, install, unspecified }
     @Published private(set) var update: UpdateState?
-    private(set) var updateFailure: UpdateOperation?
+    private(set) var updateFailure: UpdateFailure?
     @Published private(set) var alert: AppAlert?
     @Published private(set) var confirmation: ConfirmationRequest?
     @Published private(set) var drafts: [Editor: Draft] = [:]
@@ -425,13 +425,15 @@ final class AppStore: ObservableObject {
         }))
     }
 
-    func applyUpdate(_ state: UpdateState, receivedAt: DispatchTime? = nil, failedOperation: UpdateOperation? = nil) {
+    func applyUpdate(_ state: UpdateState, receivedAt: DispatchTime? = nil, failedOperation: UpdateFailure? = nil) {
         if state.progress == .failed {
-            switch update?.progress {
-            case .installing, .verifying, .staged: updateFailure = failedOperation ?? .install
-            case .failed where update == state: updateFailure = failedOperation ?? updateFailure
-            default: updateFailure = failedOperation ?? .check
+            let observed: UpdateFailure = switch update?.progress {
+            case .checking: .check
+            case .installing, .verifying, .staged: .install
+            case .failed where update == state: updateFailure ?? .unspecified
+            default: .unspecified
             }
+            updateFailure = failedOperation ?? observed
         } else { updateFailure = nil }
         update = state
         guard state.progress == .staged, state.install_ownership == .standaloneManaged,
