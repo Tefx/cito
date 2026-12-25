@@ -18,6 +18,8 @@ struct UpdateSheetView: View {
         return store.sheetDiagnostic(for: owner)
     }
 
+    private var recovery: AppStore.UpdateOperation? { store.updateRecovery }
+
     var body: some View {
         VStack(spacing: 0) {
             Label("Software Update", systemImage: "arrow.down.circle")
@@ -67,7 +69,7 @@ struct UpdateSheetView: View {
                     CitoCopyableValue(value: "brew upgrade --cask cito", key: .init(endpoint: .url(.init(wrappedValue: Self.releases.absoluteString)), action: .field("upgradeCommand")),
                                       feedback: app.copyFeedback)
                 }
-            } else if app.update?.progress == .failed, store.updateOwnership == .standaloneManaged {
+            } else if recovery == .install, store.updateOwnership == .standaloneManaged {
                 Section {
                     Link("Download Manually", destination: Self.releases.appendingPathComponent("latest/download/Cito-macos-arm64.dmg"))
                 }
@@ -78,7 +80,7 @@ struct UpdateSheetView: View {
     private var actionBar: some View {
         CitoActionBar(leading: {
             if majorReview == nil {
-                Button("Check for Updates", action: store.checkForUpdates).disabled(!canAct)
+                Button(recovery == .check ? "Check Again" : "Check for Updates", action: store.checkForUpdates).disabled(!canAct)
             }
         }, trailing: {
             if let review = majorReview, review == app.candidate {
@@ -88,7 +90,7 @@ struct UpdateSheetView: View {
             } else {
                 Button("Done", action: close).keyboardShortcut(.cancelAction)
                     .accessibilityHint("Close the Software Update sheet")
-                if let candidate = app.candidate, !candidate.homebrew {
+                if let candidate = app.candidate, !candidate.homebrew, recovery != .check {
                     Button(installTitle(candidate)) {
                         if candidate.major { majorReview = candidate }
                         else { install(candidate, confirmedMajor: false) }
@@ -99,8 +101,9 @@ struct UpdateSheetView: View {
     }
 
     private func installTitle(_ candidate: UpdateCandidate) -> String {
+        if recovery == .install { return "Retry Install" }
         if candidate.major { return "Review Major Update…" }
-        return app.update?.progress == .failed ? "Retry Install" : "Download and Install \(candidate.versionLabel)…"
+        return "Download and Install \(candidate.versionLabel)…"
     }
 
     private func version(_ number: String) -> some View {
@@ -116,7 +119,7 @@ struct UpdateSheetView: View {
     }
 
     private var canAct: Bool {
-        guard !app.draftEditFenceActive else { return false }
+        guard !app.draftEditFenceActive, !store.updateCommandPending else { return false }
         switch app.update?.progress {
         case .checking, .installing, .verifying, .staged: return false
         default: return true
@@ -139,12 +142,14 @@ struct UpdateSheetView: View {
                 }
             }
         case .failed:
-            if diagnostic == nil && (update.error?.isEmpty ?? true) { CitoBanner(tone: .danger, message: "Update failed.") }
+            if diagnostic == nil && (update.error?.isEmpty ?? true) {
+                CitoBanner(tone: .danger, message: recovery == .install ? "Installation failed." : "Update check failed.")
+            }
         case .idle:
             if update.state == .current { Text("Cito is up to date.") }
         }
         if let diagnostic { SettingsDiagnosticBanner(diagnostic: diagnostic) }
-        if let error = update.error, !error.isEmpty, error != diagnostic?.message { CitoBanner(tone: .danger, message: error) }
+        if diagnostic == nil, let error = update.error, !error.isEmpty { CitoBanner(tone: .danger, message: error) }
     }
 
     private func install(_ candidate: UpdateCandidate, confirmedMajor: Bool) {

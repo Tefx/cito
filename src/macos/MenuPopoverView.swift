@@ -40,14 +40,20 @@ private struct MenuPopoverContent: View {
     let openSettings: () -> Void
     let quit: () -> Void
     @FocusState private var renameFocused: Bool
-    @State private var selectedDevice: MenuStore.DeviceID?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
             Divider()
             ForEach(Array(store.alertStrips.enumerated()), id: \.offset) { _, strip in
-                alertStrip(strip).padding(.horizontal, 12).padding(.vertical, 4)
+                VStack(alignment: .leading, spacing: 4) {
+                    alertStrip(strip)
+                    if case .pendingApprovals(let approvals) = strip,
+                       let approval = store.selectedApproval(in: approvals), let failure = app.approvalFailure(approval) {
+                        Text(verbatim: failure + " Review before trying again.").font(CitoTokens.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }.padding(.horizontal, 12).padding(.vertical, 4)
                 Divider()
             }
             navigationRail
@@ -66,28 +72,28 @@ private struct MenuPopoverContent: View {
             Button("Quit", action: quit).buttonStyle(.plain).foregroundStyle(NativeSurfaceTokens.secondary)
                 .help("Quit Cito (⌘Q)").frame(maxWidth: .infinity, alignment: .trailing).padding(12)
         }
-        .onChange(of: store.currentHub?.name) { _ in selectedDevice = nil }
-        .onChange(of: store.devices.map(\.id)) { ids in
-            if let selectedDevice, !ids.contains(selectedDevice) { self.selectedDevice = nil }
-        }
     }
 
     private var fleet: some View {
         VStack(alignment: .leading, spacing: 4) {
             if store.devices.count > 1 {
-                Picker("Devices", selection: $selectedDevice) {
+                Picker("Devices", selection: Binding(get: { store.selectedDevice }, set: { store.selectDevice($0) })) {
                     Text("All Devices").tag(nil as MenuStore.DeviceID?)
                     ForEach(store.devices) { Text(verbatim: $0.title).tag(Optional($0.id)) }
                 }.pickerStyle(.menu).controlSize(.small)
             }
-            ForEach(store.devices.filter { selectedDevice == nil || $0.id == .thisMac || $0.id == selectedDevice }) { device in
+            ForEach(store.displayedDevices) { device in
                 deviceRow(device)
                 if store.expandedDevices.contains(device.id) {
                     ForEach(device.sessions, id: \.menuRowID) { sessionRow($0, device: device) }
                 }
             }
-            if let hub = store.currentHub { available(on: hub) }
-            else { Text("Waiting for an enabled Hub…").foregroundStyle(NativeSurfaceTokens.secondary) }
+            if let hub = store.currentHub, store.selectedDevice == nil || store.selectedDevice == .thisMac {
+                if store.reloadCount > 0 { reloadNotice }
+                available(on: hub)
+            } else if store.currentHub == nil {
+                Text("Waiting for an enabled Hub…").foregroundStyle(NativeSurfaceTokens.secondary)
+            }
         }.padding(.horizontal, 12).padding(.vertical, 8)
     }
 
@@ -119,7 +125,7 @@ private struct MenuPopoverContent: View {
                 .accessibilityLabel("Hub: \(current?.name ?? "None")").help("Switch Hubs and check readiness")
             } else if let current { Text(current.name).lineLimit(1).help(current.name) }
             Spacer(minLength: 2)
-            Text("\(current?.fleet_active_count ?? store.activeSessionCount) online").font(CitoTokens.tabular()).fixedSize()
+            Text("\(store.displayedActiveCount) online").font(CitoTokens.tabular()).fixedSize()
             if let hub = current {
                 CitoOverflowMenu(label: "Hub Options") {
                     if hub.this_mac_human?.state == .attached { Text("This Mac Inbox: Attached ✓") }
@@ -196,6 +202,7 @@ private struct MenuPopoverContent: View {
 
     private func deviceRow(_ device: MenuStore.Device) -> some View {
         let opened = store.expandedDevices.contains(device.id)
+        let hasRows = store.includesSessions(on: device.id) && !device.sessions.isEmpty
         return HStack(spacing: 8) {
             Button {
                 if NSEvent.modifierFlags.contains(.option) { store.toggleAllDevices() }
@@ -203,13 +210,13 @@ private struct MenuPopoverContent: View {
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: opened ? "chevron.down" : "chevron.right").font(.caption2).frame(width: 10)
-                        .opacity(device.sessions.isEmpty ? 0 : 1)
+                        .foregroundStyle(CitoTokens.foreground(.muted)).opacity(hasRows ? 1 : 0)
                     Text(device.title).lineLimit(1)
                     Text("· \(device.sessions.count)").monospacedDigit().fixedSize()
                 }.font(.callout.weight(.semibold)).contentShape(Rectangle())
             }.buttonStyle(.plain)
-                .disabled(!store.canToggleAllDevices)
-                .accessibilityValue(device.sessions.isEmpty ? "No sessions" : "\(device.sessions.count) sessions, \(opened ? "expanded" : "collapsed")")
+                .disabled(!hasRows)
+                .accessibilityValue(!hasRows ? "No sessions in this filter" : "\(device.sessions.count) sessions, \(opened ? "expanded" : "collapsed")")
                 .help("\(device.title) · Option-click to expand or collapse all")
             Spacer(minLength: 0)
             CitoStatusPill(tone: device.online ? .success : .muted, text: device.online ? "Online" : "Offline").fixedSize()
@@ -303,6 +310,23 @@ private struct MenuPopoverContent: View {
         }.controlSize(.small).padding(.leading, 14).frame(minHeight: 32)
     }
 
+    private var reloadNotice: some View {
+        CitoInlineRow(title: "\(store.reloadCount) need reload", trailing: {
+            Menu {
+                ForEach(store.reloadCommands, id: \.self) { command in
+                    Button { copyReload(command) } label: { Label(command, systemImage: "doc.on.doc") }
+                }
+                Button("Open Quick Search…") { openDirectory(nil) }
+            } label: {
+                Label("Reload", systemImage: "doc.on.doc").foregroundStyle(CitoTokens.foreground(.accent))
+            }.menuStyle(.borderlessButton).fixedSize()
+        }).controlSize(.small)
+    }
+
+    private func copyReload(_ command: String) {
+        if !workspace.copyText(command) { app.notice("Could not copy", "Reload command: \(command)") }
+    }
+
     private func available(on hub: Hub) -> some View {
         let groups = store.localDiscoveryGroups
         let total = groups.reduce(0) { $0 + $1.total }
@@ -331,7 +355,7 @@ private struct MenuPopoverContent: View {
             }
         } label: {
             Text("Available on This Mac · \(total)").font(.caption.weight(.semibold)).monospacedDigit()
-        }.padding(.vertical, 4)
+        }.disclosureGroupStyle(LegibleDisclosureStyle()).padding(.vertical, 4)
     }
 
     private func candidateRow(_ row: Candidate, meta: HarnessMeta?, hub: Hub) -> some View {
@@ -344,14 +368,13 @@ private struct MenuPopoverContent: View {
                 Text(verbatim: detail).font(.caption).foregroundStyle(NativeSurfaceTokens.secondary).lineLimit(1).help(detail)
             }
             Spacer(minLength: 0)
-            if row.needs_reload == true,
-               let command = [row.reload_command, meta?.reload_command].compactMap({ $0 }).first(where: { !$0.isEmpty }) {
-                Button {
-                    if !workspace.copyText(command) { app.notice("Could not copy", "Reload command: \(command)") }
-                } label: { Label(command, systemImage: "doc.on.doc").lineLimit(1) }
+            if row.needs_reload == true, let command = store.reloadCommand(row) {
+                Button { copyReload(command) } label: {
+                    Label(command, systemImage: "doc.on.doc").foregroundStyle(CitoTokens.foreground(.accent)).lineLimit(1)
+                }
                     .accessibilityLabel("Copy reload command: \(command)").help("Copy \(command)")
             } else if row.needs_reload != true {
-                Button { listen(row, on: hub) } label: { Label("Listen", systemImage: "plus") }.disabled(!canListen(row, on: hub))
+                Button { listen(row, on: hub) } label: { Label("Listen", systemImage: "plus").foregroundStyle(CitoTokens.foreground(.accent)) }.disabled(!canListen(row, on: hub))
             }
         }.controlSize(.small).padding(.leading, 12)
     }

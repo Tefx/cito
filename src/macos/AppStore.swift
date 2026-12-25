@@ -88,7 +88,8 @@ final class AppStore: ObservableObject {
     private var queue: [ConfirmationRequest] = []
     private var completionInProgress = false
     private var fences: [String: () -> ControlFence?] = [:]
-    private var approvalRequests: [String: ManagementApproval.ID] = [:]
+    private var approvalRequests: [String: ManagementApproval] = [:]
+    @Published private var approvalFailures: [ManagementApproval.ID: (review: ManagementApproval, message: String)] = [:]
     private lazy var receipts = ReceiptTracker(now: now) { [weak self] settlements in
         for settlement in settlements { self?.settle(settlement, frame: nil) }
     }
@@ -99,7 +100,9 @@ final class AppStore: ObservableObject {
     let copyFeedback = CopyFeedback()
     @Published private(set) var statusItemPresentation = StatusItemPresentation()
     @Published private(set) var hubs: [Hub] = []
+    enum UpdateOperation { case check, install }
     @Published private(set) var update: UpdateState?
+    private(set) var updateFailure: UpdateOperation?
     @Published private(set) var alert: AppAlert?
     @Published private(set) var confirmation: ConfirmationRequest?
     @Published private(set) var drafts: [Editor: Draft] = [:]
@@ -114,6 +117,15 @@ final class AppStore: ObservableObject {
     var onExit: (_ nativeQuit: Bool) -> Void = { _ in }
     var candidate: UpdateCandidate? { UpdateCandidate(update) }
     var defaultHub: Hub? { hubs.first { $0.enabled && $0.is_default } ?? hubs.first(where: \.enabled) }
+    var approvalAttentionCount: Int { approvals.offers.filter { $0.settlement.expiresAt > approvalClock }.count }
+    func approvalFailure(_ id: ManagementApproval.ID) -> String? {
+        guard let name = id.authority.hub, hub(name)?.action_authority == id.authority else { return nil }
+        return approvalFailures[id]?.message
+    }
+    func approvalFailure(_ approval: ManagementApproval) -> String? {
+        guard let failure = approvalFailures[approval.id], failure.review.sameReview(as: approval) else { return nil }
+        return failure.message
+    }
     var pendingApprovals: [ManagementApproval] { approvals.pending(at: approvalClock) }
     var approvalCards: [ApprovalCard] {
         pendingApprovals.map { .init(approval: $0, urgent: NativeSurfaceTokens.isUrgent(expiresAt: $0.settlement.expiresAt, now: approvalClock)) }
@@ -307,24 +319,36 @@ final class AppStore: ObservableObject {
             if accepted { workspace.receiveActivityCopy(raw, request: receipt.request_id) }
         case .activityMessageBody(let body):
             if accepted { workspace.receiveActivityBody(body, receipt: receipt) }
-        case .error, nil:
+        case .error(let failure):
+            if matched, let update = failure.update, let operation = settlement?.op {
+                if operation == .checkForUpdates { applyUpdate(update, failedOperation: .check) }
+                if operation == .installUpdate { applyUpdate(update, failedOperation: .install) }
+            }
+            workspace.receiveComposer(receipt)
+            if receipt.request_id == nil, let error = receipt.error { notice("Daemon error", error) }
+        case nil:
             workspace.receiveComposer(receipt)
             if receipt.request_id == nil, let error = receipt.error { notice("Daemon error", error) }
         case .reopenUI: break
         }
         if let settlement { settle(settlement, frame: frame) }
         if appliedSnapshot || workspace.unreadCount != unreadBefore {
-            let nextStatus = menu.statusItemPresentation(unreadCount: workspace.unreadCount ?? 0)
-            if statusItemPresentation != nextStatus { statusItemPresentation = nextStatus }
+            refreshStatusItem()
         }
     }
 
     private func settle(_ settlement: ReceiptTracker.Settlement, frame: IncomingFrame?) {
         fences[settlement.requestID] = nil
-        if let id = approvalRequests.removeValue(forKey: settlement.requestID) {
-            if let status = settlement.receipt?.settlement, settlement.outcome == .committed {
-                approvals.settle(status, authority: id.authority)
-            } else { approvals.clearSubmit(id: id) }
+        if let review = approvalRequests.removeValue(forKey: settlement.requestID) {
+            if let status = settlement.receipt?.settlement, status.isTerminalDecision, settlement.outcome == .committed {
+                approvals.settle(status, authority: review.id.authority)
+            } else {
+                approvals.clearSubmit(id: review.id)
+                if hub(review.hub)?.action_authority == review.hub_authority {
+                    let message = settlement.receipt?.error ?? "The Hub did not confirm the decision."
+                    approvalFailures[review.id] = (review, message)
+                }
+            }
             refreshApprovals()
         }
         if case .error(let failure) = frame { workspace.settle(settlement, failure: failure) }
@@ -356,7 +380,15 @@ final class AppStore: ObservableObject {
 
     func refreshApprovals() {
         approvalClock = now()
+        let current = Set(approvals.offers.map(\.id))
+        approvalFailures = approvalFailures.filter { current.contains($0.key) || workspace.approvalReview?.approval == $0.key }
         menu.refreshAlerts()
+        refreshStatusItem()
+    }
+
+    private func refreshStatusItem() {
+        let next = menu.statusItemPresentation(unreadCount: workspace.unreadCount ?? 0)
+        if statusItemPresentation != next { statusItemPresentation = next }
     }
 
     func reviewApproval(_ approval: ManagementApproval) {
@@ -368,11 +400,12 @@ final class AppStore: ObservableObject {
     func decideApproval(_ approval: ManagementApproval, decision: ApprovalDecision) {
         guard !draftEditFenceActive, let current = hub(approval.hub), current.action_authority == approval.hub_authority,
               current.can_manage_trust == true, approvals.beginSubmit(approval, now: now()) else { return }
+        approvalFailures[approval.id] = nil
         let fields: [String: Any] = ["hub": approval.hub, "expected_authority": approval.hub_authority.wireValue,
                                     "approval_id": approval.settlement.approval_id, "decision": decision.rawValue]
         if let request = submit(.init(.approvalDecide, fields: fields), fence: { [weak self] in
             self?.hub(approval.hub).flatMap { $0.action_authority == approval.hub_authority ? ControlFence($0) : nil }
-        }) { approvalRequests[request] = approval.id }
+        }) { approvalRequests[request] = approval }
         else { approvals.clearSubmit(id: approval.id) }
         refreshApprovals()
     }
@@ -392,7 +425,14 @@ final class AppStore: ObservableObject {
         }))
     }
 
-    func applyUpdate(_ state: UpdateState, receivedAt: DispatchTime? = nil) {
+    func applyUpdate(_ state: UpdateState, receivedAt: DispatchTime? = nil, failedOperation: UpdateOperation? = nil) {
+        if state.progress == .failed {
+            switch update?.progress {
+            case .installing, .verifying, .staged: updateFailure = failedOperation ?? .install
+            case .failed where update == state: updateFailure = failedOperation ?? updateFailure
+            default: updateFailure = failedOperation ?? .check
+            }
+        } else { updateFailure = nil }
         update = state
         guard state.progress == .staged, state.install_ownership == .standaloneManaged,
               let id = state.restart_request, !id.isEmpty else { retireRestart(); return }

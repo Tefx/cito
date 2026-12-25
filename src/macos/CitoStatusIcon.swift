@@ -12,14 +12,16 @@ struct StatusItemPresentation: Equatable {
 
     init(needsAttention: Bool = false, connectedHubCount: Int = 0, connecting: Bool = false,
          listening: Bool = false, paused: Bool = false, sessionCount: Int = 0,
-         onlineCount: Int = 0, unreadCount: Int = 0) {
+         onlineCount: Int = 0, unreadCount: Int = 0, pendingApprovals: Int = 0, detachedHubs: [String] = []) {
         let unread = max(0, unreadCount)
         self.unreadCount = unread
         badgeText = unread == 0 ? nil : unread >= 100 ? "99+" : String(unread)
-        visualState = needsAttention ? .warning : (listening || sessionCount > 0 || unread > 0 ? .active : .idle)
+        visualState = needsAttention || pendingApprovals > 0 || !detachedHubs.isEmpty ? .warning : (listening || sessionCount > 0 || unread > 0 ? .active : .idle)
         let readiness = needsAttention ? "Hub connection needs attention" : connecting ? "Connecting to Hubs" :
             connectedHubCount > 0 ? "Connected to \(connectedHubCount) \(connectedHubCount == 1 ? "Hub" : "Hubs")" : "No Hubs connected"
         let details = ["Cito", readiness,
+                       pendingApprovals > 0 ? "\(pendingApprovals) \(pendingApprovals == 1 ? "approval" : "approvals") pending" : nil,
+                       detachedHubs.isEmpty ? nil : "This Mac detached from \(detachedHubs.joined(separator: ", "))",
                        paused ? (listening ? "Inbox paused on some Hubs" : "Inbox paused") : nil,
                        listening ? "Personal inbox active" : nil,
                        sessionCount > 0 ? "\(sessionCount) \(sessionCount == 1 ? "session" : "sessions") listening" :
@@ -58,13 +60,16 @@ enum CitoStatusIcon {
             relayInk.setStroke()
             wave.stroke()
 
-            if state == .warning, let context = NSGraphicsContext.current?.cgContext {
+            if state != .idle, let context = NSGraphicsContext.current?.cgContext {
+                let indicator = state == .warning ? NSRect(x: 13.1, y: 1.7, width: 5.2, height: 5.2)
+                    : NSRect(x: 7.05, y: 7.85, width: 4.3, height: 4.3)
+                let clearance: CGFloat = state == .warning ? 1.3 : 2.8
                 context.saveGState()
                 context.setBlendMode(.destinationOut)
                 NSColor.black.setFill()
-                NSBezierPath(ovalIn: NSRect(x: 11.8, y: 0.4, width: 7.8, height: 7.8)).fill()
+                NSBezierPath(ovalIn: indicator.insetBy(dx: -clearance, dy: -clearance)).fill()
                 context.setBlendMode(.normal)
-                NSBezierPath(ovalIn: NSRect(x: 13.1, y: 1.7, width: 5.2, height: 5.2)).fill()
+                NSBezierPath(ovalIn: indicator).fill()
                 context.restoreGState()
             }
             return true

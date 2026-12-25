@@ -180,7 +180,7 @@ struct CitoSettingsPage<Content: View>: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: CitoTokens.Spacing.page, content: content)
+            VStack(alignment: .leading, spacing: CitoTokens.Spacing.large, content: content)
                 .frame(maxWidth: 640, alignment: .leading)
                 .padding(CitoTokens.Spacing.page)
                 .frame(maxWidth: .infinity)
@@ -219,6 +219,7 @@ struct CitoSection<Trailing: View, Content: View>: View {
 
 struct CitoCard<Content: View>: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    var tone: CitoTone? = nil
     @ViewBuilder let content: () -> Content
 
     var body: some View {
@@ -226,8 +227,9 @@ struct CitoCard<Content: View>: View {
         VStack(alignment: .leading, spacing: CitoTokens.Spacing.small, content: content)
             .padding(CitoTokens.Spacing.medium)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(NativeSurfaceTokens.background(reduceTransparency: reduceTransparency), in: shape)
-            .overlay { shape.strokeBorder(Color(nsColor: .separatorColor)).allowsHitTesting(false) }
+            .background(tone.map { AnyShapeStyle(CitoTokens.background($0)) }
+                ?? NativeSurfaceTokens.background(reduceTransparency: reduceTransparency), in: shape)
+            .overlay { shape.strokeBorder(tone.map(CitoTokens.border) ?? Color(nsColor: .separatorColor)).allowsHitTesting(false) }
     }
 }
 

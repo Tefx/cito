@@ -1,7 +1,7 @@
 import Foundation
 
 /// Send intent outlives a receipt timeout, but it never acquires a new publish
-/// window. Only explicitly edited payloads may begin a new publication.
+/// window. A new publish intent requires a payload change or definite non-commit.
 struct ComposerAttempts {
     static let protectionWindow: TimeInterval = 1_800
     private static let receiptLimit = 32
@@ -179,7 +179,7 @@ struct ComposerAttempts {
             if submission.requests.count == 1, receipt.op == "composer_result",
                receipt.ok == false, receipt.committed == false, receipt.outcome_unknown == false {
                 unresolved[submission.intent.key] = nil
-                if ownsDraft { draft?.intent.publication = .fresh }
+                if ownsDraft { draft?.intent = Intent() }
                 return result(.rejected)
             }
             return result(.unknown)

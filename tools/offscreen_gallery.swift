@@ -64,6 +64,15 @@ struct OffscreenGallery {
                 }
                 if !app.menu.availableExpanded { app.menu.toggleAvailable() }
             }
+            if key == "a07", app.statusItemPresentation.visualState != .warning || app.approvalAttentionCount != 1 {
+                throw RenderError.fixture("Expected approval-only ambient warning")
+            }
+            if key == "a08", let remote = app.menu.devices.first(where: { $0.hostID?.wrappedValue == "device-west" }) {
+                app.menu.selectDevice(remote.id)
+                guard app.menu.displayedActiveCount == 1, app.menu.expandedDevices == [remote.id] else {
+                    throw RenderError.fixture("Expected selected remote only")
+                }
+            }
             content = AnyView(MenuPopoverView(store: app.menu, openDirectory: { _ in }, openInbox: {}, openSettings: {}, quit: {}))
         case "b":
             if key == "b01" {
@@ -74,11 +83,20 @@ struct OffscreenGallery {
             workspace.open()
             try receiveReadback()
             if key == "b04" { workspace.selectDevice(.device(.init(wrappedValue: "device-west"))) }
-            if key == "b02" || key == "b03", let peer = workspace.peers.first {
+            if key == "b06" {
+                guard let human = workspace.peers.first(where: { $0.harness == "human" }), !workspace.canMessage(human) else {
+                    throw RenderError.fixture("Expected non-messageable Human")
+                }
+                workspace.selectDirectory(.peer(.init(wrappedValue: human.scoped_id)))
+            }
+            if ["b02", "b03", "b07"].contains(key), let peer = workspace.peers.first {
                 workspace.selectDirectory(.peer(.init(wrappedValue: peer.scoped_id)))
-                if key == "b03", let hub = peer.hub {
+                if key != "b02", let hub = peer.hub {
                     workspace.openComposer(hub: hub, target: peer.scoped_id, display: peer.directoryCopyAddress)
                     workspace.editComposer("The release review is ready. Please verify the rollback test before proceeding.")
+                    if key == "b07", let other = workspace.peers.dropFirst().first {
+                        workspace.selectDirectory(.peer(.init(wrappedValue: other.scoped_id)))
+                    }
                     if shot["publication"] as? Bool == true {
                         workspace.sendComposer()
                         guard let request = writes.last?.requestID else { throw RenderError.fixture(key) }
@@ -113,11 +131,13 @@ struct OffscreenGallery {
                 try snapshot(alert.window.contentView!, key: key, output: output, appearance: appearance)
                 return
             }
-            content = AnyView(InboxView(store: workspace, app: app))
+            if key == "c05" {
+                content = AnyView(InboxReader(store: workspace, app: app, copyFeedback: app.copyFeedback, item: row, reply: {}, details: true))
+            } else { content = AnyView(InboxView(store: workspace, app: app)) }
         default:
             let tab: SettingsStore.Tab = switch key {
-            case "d02": .channels
-            case "d03", "d06", "d07", "sharing": .hubs
+            case "d02", "d10": .channels
+            case "d03", "d06", "d07", "d08", "d09", "sharing": .hubs
             default: .apps
             }
             app.settings.open(tab: tab, hub: "personal")
@@ -134,6 +154,8 @@ struct OffscreenGallery {
             content = switch key {
             case "sharing": AnyView(SettingsHubsView(store: app.settings, app: app))
             case "d03": AnyView(SettingsHubEditor(store: app.settings, app: app, original: nil))
+            case "d08": AnyView(SettingsHubEditor(store: app.settings, app: app, original: app.hub("work")))
+            case "d09": AnyView(SettingsInviteReview(store: app.settings, app: app))
             case "d04": AnyView(UpdateSheetView(store: app.settings, app: app, close: {}))
             default: AnyView(SettingsAndUpdateView(store: app.settings, app: app, openUpdates: {}))
             }

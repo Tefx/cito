@@ -84,7 +84,7 @@ enum MarkdownCore {
         }
         let options = AttributedString.MarkdownParsingOptions(allowsExtendedAttributes: false, interpretedSyntax: .full,
             failurePolicy: .throwError, appliesSourcePositionAttributes: true)
-        guard !source.utf8.contains(0), let parsed = try? AttributedString(markdown: source, options: options),
+        guard !truncated, !source.utf8.contains(0), let parsed = try? AttributedString(markdown: source, options: options),
               parsed.runs.contains(where: { run in
                   let components = run.presentationIntent?.components
                   return components?.count != 1 || components?.first?.kind != .paragraph || run.link != nil ||
@@ -934,7 +934,7 @@ enum MarkdownCore {
             ]
             if code { attributes[.backgroundColor] = NSColor.labelColor.withAppearanceAlpha(0.07) }
             if inline.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
-            if !truncated, let url = run.link, let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
+            if let url = run.link, let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
                url.host?.isEmpty == false { attributes[.link] = url }
             result.append(NSAttributedString(string: value, attributes: attributes))
         }

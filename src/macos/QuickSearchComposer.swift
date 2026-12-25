@@ -22,7 +22,9 @@ struct QuickSearchComposer: View {
     private var canSubmit: Bool {
         guard !app.draftEditFenceActive, connected, let live = store.draft, live.pin == draft.pin,
               !live.text.trimmedWhitespace.isEmpty else { return false }
-        return checking ? !store.sendProtectionExpired : store.composerStatus == .ready
+        if checking { return !store.sendProtectionExpired }
+        if case .retryable = store.composerStatus { return true }
+        return store.composerStatus == .ready
     }
 
     var body: some View {
@@ -50,7 +52,7 @@ struct QuickSearchComposer: View {
             switch store.composerStatus {
             case .sending: HStack { ProgressView().controlSize(.small); Text("Sending…") }
             case .checkSendStatus: verificationDetail
-            case .blocked(let detail): Text(verbatim: detail).foregroundStyle(.primary).textSelection(.enabled)
+            case .blocked(let detail), .retryable(let detail): Text(verbatim: detail).foregroundStyle(.primary).textSelection(.enabled)
             case .accepted: Text("Sent")
             case .ready:
                 if checking { verificationDetail }
@@ -60,7 +62,7 @@ struct QuickSearchComposer: View {
                 Spacer(minLength: 0)
                 Button(draft.pin.reply == nil ? "Close Draft" : "Cancel Reply", action: store.requestComposerDismissal)
                     .disabled(app.draftEditFenceActive || sending)
-                Button(checking ? "Check Send Status" : "Send ↵", action: submit)
+                Button(submitTitle, action: submit)
                     .buttonStyle(.borderedProminent)
                     .disabled(!canSubmit)
             }
@@ -68,6 +70,12 @@ struct QuickSearchComposer: View {
         .controlSize(lineLimit == 1 ? .small : .regular)
         .padding(lineLimit == 1 ? 5 : 8)
         .layoutPriority(1)
+    }
+
+    private var submitTitle: String {
+        if checking { return "Check Send Status" }
+        if case .retryable = store.composerStatus { return "Retry Send" }
+        return "Send ↵"
     }
 
     private var verificationDetail: some View {

@@ -77,8 +77,12 @@ func markdownPreviews() throws {
     let literal = MarkdownCore.render(truncated, truncated: true)
     try expect(literal.text.string == truncated)
     try expect(runs(literal.text).allSatisfy { $0.link == nil && !$0.attachment })
-    let balanced = "[Docs](https://id.example.com)\n\n> `code`"
-    try expect(runs(MarkdownCore.render(balanced, truncated: true).text).allSatisfy { $0.link == nil })
+    let balanced = "# Heading\n\n**bold** [Docs](https://id.example.com)\n\n> `code`"
+    let preview = MarkdownCore.render(balanced, truncated: true)
+    try expect(preview.text.string.utf8.elementsEqual(balanced.utf8))
+    try expect(runs(preview.text).allSatisfy { $0.link == nil && !$0.bold && !$0.mono })
+    let complete = MarkdownCore.render(balanced)
+    try expect(complete.text.string != preview.text.string && runs(complete.text).contains { $0.link != nil })
     let unicode = "**Review** 👩‍💻 e\u{301}\r\n\r\n---\r\n"
     try expect(MarkdownCore.render(unicode).rawSource.utf8.elementsEqual(unicode.utf8))
     let inline = runs(MarkdownCore.render("**bold** *italic* ~~strike~~ `code` [http](http://id.example.com)").text)

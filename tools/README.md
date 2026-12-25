@@ -10,7 +10,7 @@ python3 tools/capture_screenshots.py --validate-fixture
 python3 tools/capture_screenshots.py --dry-run
 ```
 
-## Capture 22 scenarios
+## Capture 30 scenarios
 
 Use a disposable macOS desktop account, a 2× Retina display, a build containing the complete native surfaces, Python 3.9+, Pillow 10.1+ and the Swift compiler. Authorize Screen Recording for the invoking terminal beforehand. Do not use the installed application, a desktop containing private material, or one with another app already using Cito's shortcut. The script does not grant permissions or change global settings.
 

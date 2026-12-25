@@ -79,7 +79,34 @@ final class MenuStore: ObservableObject {
 
     var currentHub: Hub? { selectedHub.flatMap { app?.hub($0) } ?? app?.defaultHub }
     var activeSessionCount: Int { devices.reduce(0) { $0 + $1.activeCount } }
-    var canToggleAllDevices: Bool { devices.contains { !$0.sessions.isEmpty } }
+    @Published private(set) var selectedDevice: DeviceID?
+    var displayedDevices: [Device] { devices.filter { $0.id == .thisMac || includesSessions(on: $0.id) } }
+    var displayedActiveCount: Int {
+        if let selectedDevice { return devices.first { $0.id == selectedDevice }?.activeCount ?? 0 }
+        return currentHub?.fleet_active_count ?? activeSessionCount
+    }
+    func includesSessions(on id: DeviceID) -> Bool { selectedDevice == nil || selectedDevice == id }
+
+    func selectDevice(_ id: DeviceID?) {
+        guard let hub = currentHub, id != selectedDevice,
+              id.map({ id in devices.contains { $0.id == id } }) != false else { return }
+        selectedDevice = id
+        if let id { expandedOverrides[.init(hub: hub.name, device: id)] = true }
+        recomputeExpansion()
+    }
+
+    var reloadCount: Int {
+        guard let hub = currentHub, hub.readiness == .connected else { return 0 }
+        return max(hub.needs_reload_count ?? 0, available.filter { $0.needs_reload == true }.count)
+    }
+    var reloadCommands: [String] {
+        var seen = Set<String>()
+        return available.filter { $0.needs_reload == true }.compactMap(reloadCommand).filter { seen.insert($0).inserted }
+    }
+    func reloadCommand(_ candidate: Candidate) -> String? {
+        [candidate.reload_command, harnesses.first { $0.id == candidate.harness }?.reload_command]
+            .compactMap { $0 }.first { !$0.isEmpty }
+    }
     static let appShortcutDisplay = "⌘K in Cito"
     var globalShortcutDisplay: String { registeredGlobalShortcut.map { "\($0.title) Global" } ?? "Off" }
     var localDiscoveryGroups: [DiscoveryGroup] {
@@ -100,7 +127,9 @@ final class MenuStore: ObservableObject {
         }, connectedHubCount: connected.count, connecting: hubs.contains { $0.readiness == .connecting },
         listening: connected.contains { $0.human_paused != true && $0.human_availability == "ACTIVE" },
         paused: hubs.contains { $0.human_paused == true }, sessionCount: listeningSessionCount,
-        onlineCount: networkOnlineCount, unreadCount: unreadCount)
+        onlineCount: networkOnlineCount, unreadCount: unreadCount,
+        pendingApprovals: app?.approvalAttentionCount ?? 0,
+        detachedHubs: hubs.filter { $0.this_mac_human?.state == .detached }.map(\.name))
     }
 
     func open() { app?.emit(.init(.openMenu, fields: currentHub.map { ["hub": $0.name] } ?? [:])) }
@@ -139,7 +168,10 @@ final class MenuStore: ObservableObject {
         open()
     }
 
+    private var projectedHub: String?
+
     private func project() {
+        if currentHub?.name != projectedHub { selectedDevice = nil; projectedHub = currentHub?.name }
         guard let hub = currentHub else {
             devices = []; available = []; expandedDevices = []; availableExpanded = true
             return
@@ -167,6 +199,7 @@ final class MenuStore: ObservableObject {
             return lhs == rhs ? ($0.hostID?.wrappedValue ?? "").utf8.lexicographicallyPrecedes(($1.hostID?.wrappedValue ?? "").utf8) : lhs < rhs
         }
         devices = [thisMac] + remoteDevices
+        if let selectedDevice, !devices.contains(where: { $0.id == selectedDevice }) { self.selectedDevice = nil }
         available = discovered.filter { candidate in
             !(candidate.listening_hubs ?? []).contains(hub.name) && !localSessions.contains {
                 $0.harness == candidate.harness && $0.session_id?.utf8.elementsEqual(candidate.session_id.utf8) == true
@@ -180,7 +213,7 @@ final class MenuStore: ObservableObject {
         guard let hub = currentHub else { return }
         let smallFleet = devices.count <= 3 && devices.reduce(0) { $0 + $1.sessions.count } <= 8
         expandedDevices = Set(devices.filter { device in
-            guard !device.sessions.isEmpty else { return false }
+            guard includesSessions(on: device.id), !device.sessions.isEmpty else { return false }
             if let explicit = expandedOverrides[.init(hub: hub.name, device: device.id)] { return explicit }
             if device.id == .thisMac { return true }
             return device.online && device.activeCount > 0 && smallFleet
@@ -195,7 +228,7 @@ final class MenuStore: ObservableObject {
 
     func toggleAllDevices() {
         guard let hub = currentHub else { return }
-        let applicable = devices.filter { !$0.sessions.isEmpty }
+        let applicable = displayedDevices.filter { includesSessions(on: $0.id) && !$0.sessions.isEmpty }
         let expand = !applicable.allSatisfy { expandedDevices.contains($0.id) }
         for device in applicable { expandedOverrides[.init(hub: hub.name, device: device.id)] = expand }
         recomputeExpansion()
@@ -226,7 +259,7 @@ final class MenuStore: ObservableObject {
         let current = currentHub
         if let current, let value = attention(current) { strips.append(.currentHub(value)) }
         let others = app.hubs.filter { $0.enabled && $0.name != current?.name && attention($0) != nil }.map(\.name)
-        if !others.isEmpty, strips.count < 2 { strips.append(.otherHubs(others)) }
+        if !others.isEmpty { strips.append(.otherHubs(others)) }
         alertStrips = strips
     }
 

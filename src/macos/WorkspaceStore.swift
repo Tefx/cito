@@ -18,6 +18,8 @@ final class WorkspaceStore: ObservableObject {
     struct ActivityMutation: Equatable {
         let origin: DirectoryQueryAttempt.Scope
         let removing: ActivityRowID?
+        var marking: ActivityRowID? = nil
+        var bulk = false
     }
     enum DirectoryRecovery: Equatable {
         case clearSearch, clearFilter, settings(String), authenticate(ControlFence, HubReadiness.Recovery)
@@ -80,6 +82,11 @@ final class WorkspaceStore: ObservableObject {
         var scope: DirectoryQueryAttempt.Scope
         let authority: ControlFence
         let selection: DirectorySelection
+        let compose: Bool
+    }
+    struct EnrollmentFeedback: Equatable {
+        let message: String
+        let confirmed: Bool
     }
     struct ApprovalReview: Equatable, Identifiable {
         let id = UUID()
@@ -102,7 +109,7 @@ final class WorkspaceStore: ObservableObject {
         let target: OpaqueString
         let deadline: Date
     }
-    enum ComposerStatus: Equatable { case ready, sending, checkSendStatus, accepted, blocked(String) }
+    enum ComposerStatus: Equatable { case ready, sending, checkSendStatus, accepted, retryable(String), blocked(String) }
 
     weak var app: AppStore?
     @Published private(set) var query = Query()
@@ -136,9 +143,20 @@ final class WorkspaceStore: ObservableObject {
     // Membership for the current visit and selector, not coverage of the refreshed rows.
     private var publicationHubs: Set<String> = []
     private var request: QueryRequest?
-    private var enrollment: Enrollment?
-    private var bodyTransfer: Transfer?
-    private var copyTransfer: (transfer: Transfer, clipboardRevision: Int)?
+    @Published private var enrollment: Enrollment?
+    @Published private(set) var enrollmentFeedback: EnrollmentFeedback?
+    var enrollmentPending: Bool { enrollment != nil }
+    func isEnrolling(_ selection: DirectorySelection) -> Bool { enrollment?.selection == selection }
+    @Published private var bodyTransfer: Transfer?
+    @Published private var copyTransfer: (transfer: Transfer, clipboardRevision: Int)?
+    enum ReaderAction { case loadOriginal, copy }
+    struct ReaderFailure {
+        let action: ReaderAction
+        let message: String
+    }
+    @Published private(set) var readerFailure: ReaderFailure?
+    var loadingOriginal: Bool { bodyTransfer != nil }
+    var copyingOriginal: Bool { copyTransfer != nil }
     @Published private(set) var pendingActivityMutations: [String: ActivityMutation] = [:]
     private var attempts = ComposerAttempts()
     private var replyReviews: [String: ReplyReview] = [:]
@@ -253,6 +271,7 @@ final class WorkspaceStore: ObservableObject {
     private func retireEnrollment() {
         if let enrollment { app?.retire(enrollment.id) }
         enrollment = nil
+        enrollmentFeedback = nil
     }
 
     private func invalidatePage() {
@@ -436,16 +455,32 @@ final class WorkspaceStore: ObservableObject {
             // An explicit selection change would already have retired this intent.
             let selectionMatches = directorySelection == enrollment.selection ||
                 (directorySelection == nil && (!queryPending || request?.selection == enrollment.selection))
-            if result.outcome == .committed, receipt?.failed == false, enrollment.scope == queryScope,
-               selectionMatches, let app,
-               app.hub(enrollment.authority.hub).map({ ControlFence($0) }) == enrollment.authority,
-               receipt?.hub == enrollment.authority.hub, let target = receipt?.scoped_id, !target.isEmpty,
-               let address = receipt?.display_address, !address.isEmpty {
-                openComposer(hub: enrollment.authority.hub, target: target, display: address)
+            if enrollment.scope == queryScope, let app,
+               app.hub(enrollment.authority.hub).map({ ControlFence($0) }) == enrollment.authority {
+                if result.outcome == .committed, let target = receipt?.scoped_id, !target.isEmpty,
+                   let address = receipt?.display_address, !address.isEmpty, receipt?.hub == enrollment.authority.hub {
+                    if !enrollment.compose || !selectionMatches ||
+                        !openComposer(hub: enrollment.authority.hub, target: target, display: address) {
+                        enrollmentFeedback = .init(message: "Listening as \(singleLineDisplayText(address)).", confirmed: true)
+                    }
+                } else {
+                    let fallback = result.outcome == .failed ? "Listening was refused." : "Listening could not be confirmed."
+                    enrollmentFeedback = .init(message: receipt?.error ?? fallback, confirmed: false)
+                }
             }
         }
-        if bodyTransfer?.request == result.requestID { bodyTransfer = nil }
-        if copyTransfer?.transfer.request == result.requestID { copyTransfer = nil }
+        if let transfer = bodyTransfer, transfer.request == result.requestID {
+            bodyTransfer = nil
+            if isCurrent(transfer), selectedMessageBody == nil {
+                readerFailure = .init(action: .loadOriginal, message: receipt?.error ?? "Could not confirm that the original was loaded.")
+            }
+        }
+        if let transfer = copyTransfer?.transfer, transfer.request == result.requestID {
+            copyTransfer = nil
+            if isCurrent(transfer) {
+                readerFailure = .init(action: .copy, message: receipt?.error ?? "Could not confirm that the original was copied.")
+            }
+        }
         let action: String
         switch result.op {
         case .ackSignals: action = "Mark Read"
@@ -568,7 +603,7 @@ final class WorkspaceStore: ObservableObject {
 
     func selectDirectory(_ selection: DirectorySelection?) {
         guard selection != directorySelection else { return }
-        retireEnrollment()
+        if enrollment?.compose == true { retireEnrollment() }
         directorySelection = selection
     }
 
@@ -609,21 +644,28 @@ final class WorkspaceStore: ObservableObject {
         return true
     }
 
-    func listenAndCompose(_ candidate: DirectoryCandidate) {
+    func canListen(_ candidate: DirectoryCandidate) -> Bool {
+        guard let app, isOpen, query.mode == .directory, !app.draftEditFenceActive, !queryPending,
+              visibleCandidates.contains(candidate), candidate.canListen, let hub = app.hub(candidate.hub) else { return false }
+        return hub.readiness == .connected && hub.action_authority != nil && candidate.blockedRoute(hub.readiness) == nil
+    }
+
+    func listen(_ candidate: DirectoryCandidate, compose: Bool = false) {
         let selection = DirectorySelection.candidate(hub: candidate.hub, harness: candidate.harness,
                                                        session: .init(wrappedValue: candidate.session_id))
-        guard let app, !app.draftEditFenceActive, !queryPending, let scope = queryScope, directorySelection == selection,
-              enrollment == nil, directory?.local_candidates?.contains(candidate) == true,
-              candidate.canListen, let hub = app.hub(candidate.hub), hub.readiness == .connected,
-              let authority = hub.action_authority else { return }
-        let stamp = ControlFence(hub)
+        guard canListen(candidate), let app, let scope = queryScope,
+              !compose || directorySelection == selection, enrollment == nil,
+              let hub = app.hub(candidate.hub), let authority = hub.action_authority else { return }
         let fields: [String: Any] = ["hub": candidate.hub, "harness": candidate.harness, "session_id": candidate.session_id,
                                      "expected_authority": authority.wireValue]
+        enrollmentFeedback = nil
         guard let id = app.submit(.init(.listenSession, fields: fields), fence: { [weak app] in
             app?.hub(candidate.hub).map { ControlFence($0) }
         }) else { return }
-        enrollment = .init(id: id, scope: scope, authority: stamp, selection: selection)
+        enrollment = .init(id: id, scope: scope, authority: .init(hub), selection: selection, compose: compose)
     }
+
+    func dismissEnrollmentFeedback() { enrollmentFeedback = nil }
 
     func selectActivity(_ id: ActivityRowID?) {
         guard id != selectedActivity else { return }
@@ -631,6 +673,7 @@ final class WorkspaceStore: ObservableObject {
         if let copyTransfer { app?.retire(copyTransfer.transfer.request) }
         selectedActivity = id
         selectedMessageBody = nil
+        readerFailure = nil
         bodyTransfer = nil
         copyTransfer = nil
     }
@@ -642,7 +685,10 @@ final class WorkspaceStore: ObservableObject {
 
     func resetActivityMutations() { pendingActivityMutations.removeAll() }
 
-    private func submitActivityMutation(_ request: OutboundRequest, origin: DirectoryQueryAttempt.Scope, removing: ActivityRowID? = nil) {
+    var bulkPending: Bool { pendingActivityMutations.values.contains(where: \.bulk) }
+
+    private func submitActivityMutation(_ request: OutboundRequest, origin: DirectoryQueryAttempt.Scope,
+                                        removing: ActivityRowID? = nil, marking: ActivityRowID? = nil, bulk: Bool = false) {
         guard let app else { return }
         // ReceiptTracker settles timeouts and lost writes through the same path.
         guard pendingActivityMutations.count < 128 else {
@@ -652,18 +698,24 @@ final class WorkspaceStore: ObservableObject {
         let id = UUID().uuidString
         var action = request
         action.fields["request_id"] = id
-        pendingActivityMutations[id] = .init(origin: origin, removing: removing)
+        pendingActivityMutations[id] = .init(origin: origin, removing: removing, marking: marking, bulk: bulk)
         if app.submit(action) == nil { pendingActivityMutations.removeValue(forKey: id) }
     }
 
+    func markReadPending(_ row: ActivityItem) -> Bool {
+        pendingActivityMutations.values.contains { $0.marking == ActivityRowID(row) }
+    }
+
     func markRead(_ item: ActivityItem) {
-        guard let origin = queryScope, let action = currentActivity(item)?.unreadAcknowledgement else { return }
-        submitActivityMutation(action, origin: origin)
+        guard !bulkPending, !markReadPending(item),
+              !pendingActivityMutations.values.contains(where: { $0.removing == ActivityRowID(item) }), let origin = queryScope,
+              let action = currentActivity(item)?.unreadAcknowledgement else { return }
+        submitActivityMutation(action, origin: origin, marking: .init(item))
     }
 
     func canRemove(_ row: ActivityItem) -> Bool {
         let id = ActivityRowID(row)
-        return activity?.activity_snapshot?.isEmpty == false && currentActivity(row) == row &&
+        return !bulkPending && !markReadPending(row) && activity?.activity_snapshot?.isEmpty == false && currentActivity(row) == row &&
             !pendingActivityMutations.values.contains { $0.removing == id }
     }
 
@@ -689,6 +741,8 @@ final class WorkspaceStore: ObservableObject {
 
     func copyMessage(_ item: ActivityItem) {
         guard let row = currentActivity(item) else { return }
+        guard !copyingOriginal else { return }
+        readerFailure = nil
         if row.message_truncated != true {
             copyFeedback?.perform(Self.messageCopyKey(.init(row)), copy: { copyText(row.message) })
             return
@@ -699,6 +753,7 @@ final class WorkspaceStore: ObservableObject {
 
     func loadMessageBody(_ item: ActivityItem) {
         guard bodyTransfer == nil, selectedMessageBody == nil, let row = currentActivity(item), row.message_truncated == true else { return }
+        readerFailure = nil
         bodyTransfer = transfer(.readActivityMessage, row: row)
     }
 
@@ -715,8 +770,12 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func receiveActivityCopy(_ raw: String, request: String?) {
-        guard let copyTransfer, request == copyTransfer.transfer.request, isCurrent(copyTransfer.transfer),
-              clipboardRevision() == copyTransfer.clipboardRevision else { return }
+        guard let copyTransfer, request == copyTransfer.transfer.request, isCurrent(copyTransfer.transfer) else { return }
+        self.copyTransfer = nil
+        guard clipboardRevision() == copyTransfer.clipboardRevision else {
+            readerFailure = .init(action: .copy, message: "The clipboard changed while the original was loading. Copy again when ready.")
+            return
+        }
         copyFeedback?.perform(Self.messageCopyKey(copyTransfer.transfer.row), copy: { copyText(raw) })
     }
 
@@ -727,7 +786,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func bulkReview(_ action: OutboundRequest.ActivityBulkAction) -> BulkReview? {
-        guard !queryPending, let scope = queryScope, let activity, let proof = activity.activity_bulk else { return nil }
+        guard pendingActivityMutations.isEmpty, !queryPending, let scope = queryScope, let activity, let proof = activity.activity_bulk else { return nil }
         let acknowledged = proof.mark_read_count ?? 0
         let skipped = proof.skipped_unread_count ?? 0
         let effect: BulkReview.Effect
@@ -753,7 +812,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func confirmBulk(_ review: BulkReview) {
-        guard bulkReview(review.action) == review, let app else { return }
+        guard bulkReview(review.action) == review, let app, app.confirmation?.surface != .inbox else { return }
         let mark = review.action == .markRead
         let accounts = review.accounts.map { "\(singleLineDisplayText($0.user)) (\($0.hub))" }.joined(separator: ", ")
         let scope = review.scope.hub.isEmpty ? "All Hubs" : review.scope.hub
@@ -767,7 +826,7 @@ final class WorkspaceStore: ObservableObject {
             guard accept, let self, let proof = activity?.activity_bulk,
                   let request = OutboundRequest.activityBulk(review.action, proof: proof,
                     fields: ["hub": review.scope.hub, "filter": review.scope.filter.rawValue, "query": review.scope.text.wrappedValue]) else { return }
-            submitActivityMutation(request, origin: review.context)
+            submitActivityMutation(request, origin: review.context, bulk: true)
         }))
     }
 
@@ -952,7 +1011,7 @@ final class WorkspaceStore: ObservableObject {
         case .accepted:
             composerStatus = .accepted
             closeComposer()
-        case .rejected: composerStatus = .blocked(result.receipt?.error ?? "The message was rejected.")
+        case .rejected: composerStatus = .retryable(result.receipt?.error ?? "The message was rejected.")
         case .unknown: composerStatus = .checkSendStatus
         case .authorityChanged: composerStatus = .blocked("The Hub or account changed. Your draft is preserved.")
         }

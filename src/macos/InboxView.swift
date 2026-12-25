@@ -126,6 +126,7 @@ struct InboxView: View {
             QuickSearchHubMenu(hubs: app.hubs.filter(\.enabled), selected: store.query.hub) { hub in change { $0.hub = hub } }
             let mark = active ? store.bulkReview(.markRead) : nil
             let clear = active ? store.bulkReview(.clearHistory) : nil
+            if store.bulkPending { ProgressView().controlSize(.small).accessibilityLabel("Activity action pending") }
             CitoOverflowMenu(label: "Activity bulk actions") {
                 Button("Mark All Read…") { if let mark { store.confirmBulk(mark) } }.disabled(mark == nil)
                 Divider()

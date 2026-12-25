@@ -19,7 +19,7 @@ struct InboxReader: View {
     @ObservedObject var copyFeedback: CopyFeedback
     let item: ActivityItem
     let reply: () -> Void
-    @State private var details = false
+    @State var details = false
 
     private var source: String { store.selectedMessageBody ?? item.message }
     private var preview: Bool { item.message_truncated == true && store.selectedMessageBody == nil }
@@ -27,6 +27,7 @@ struct InboxReader: View {
     private var canAct: Bool { !store.queryPending && store.selectedActivity == WorkspaceStore.ActivityRowID(item) }
     private var canCopy: Bool { canAct && (item.message_truncated != true || hasSnapshot) }
     private var copyResult: CopyFeedback.Result? {
+        guard store.readerFailure == nil, !store.copyingOriginal else { return nil }
         let key: CopyFeedbackKey = WorkspaceStore.messageCopyKey(.init(item))
         return copyFeedback.result(for: key)
     }
@@ -40,8 +41,14 @@ struct InboxReader: View {
         VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
             header
             actions.controlSize(.small)
-            if copyResult == .failed {
-                Text("Could not copy. Select the original text in Details to copy it manually.")
+            if let failure = store.readerFailure {
+                let retry = failure.action == .loadOriginal
+                    ? CitoBanner.Action(title: "Retry Load Original") { store.loadMessageBody(item) }
+                    : CitoBanner.Action(title: "Retry Copy", perform: copyRaw)
+                CitoBanner(tone: .warning, message: failure.message, primary: canAct && hasSnapshot ? retry : nil)
+            } else if copyResult == .failed {
+                Text(preview ? "Could not write to the clipboard. Copy again or load the original to select it manually."
+                     : "Could not copy. Select the original text in Details to copy it manually.")
                     .font(CitoTokens.meta).foregroundStyle(NativeSurfaceTokens.secondary)
             }
             if let reason = item.activityHeldReason {
@@ -87,7 +94,7 @@ struct InboxReader: View {
                 CitoOverflowMenu(label: "Message actions") {
                     Button(details ? "Back to Message" : "Details…") { details.toggle() }
                     if preview {
-                        Button("Load Original") { store.loadMessageBody(item) }.disabled(!canAct || !hasSnapshot)
+                        Button("Load Original") { store.loadMessageBody(item) }.disabled(!canAct || !hasSnapshot || store.loadingOriginal)
                     }
                     Divider()
                     Button("Remove…", role: .destructive) { store.removeMessage(item) }.disabled(!store.canRemove(item))
@@ -105,13 +112,24 @@ struct InboxReader: View {
 
     private func secondaryActions(compact: Bool) -> some View {
         HStack(spacing: CitoTokens.Spacing.tiny) {
-            if item.isUnreadHuman {
-                Button { store.markRead(item) } label: { actionLabel("Mark Read", symbol: "envelope.open", compact: compact) }
-                    .disabled(!canAct || item.unreadAcknowledgement == nil).help("Mark this message read")
+            if store.loadingOriginal {
+                ProgressView().controlSize(.small).accessibilityLabel("Loading original")
             }
-            Button(action: copyRaw) {
-                actionLabel(copyResult == .copied ? "Copied" : "Copy", symbol: copyResult == .copied ? "checkmark" : "doc.on.doc", compact: compact)
-            }.disabled(!canCopy).help("Copy the original message without Markdown formatting")
+            if item.isUnreadHuman {
+                if store.markReadPending(item) {
+                    ProgressView().controlSize(.small).accessibilityLabel("Marking message read")
+                } else {
+                    Button { store.markRead(item) } label: { actionLabel("Mark Read", symbol: "envelope.open", compact: compact) }
+                        .disabled(!canAct || store.bulkPending || item.unreadAcknowledgement == nil).help("Mark this message read")
+                }
+            }
+            if store.copyingOriginal {
+                ProgressView().controlSize(.small).accessibilityLabel("Copying original")
+            } else {
+                Button(action: copyRaw) {
+                    actionLabel(copyResult == .copied ? "Copied" : "Copy", symbol: copyResult == .copied ? "checkmark" : "doc.on.doc", compact: compact)
+                }.disabled(!canCopy).help("Copy the original message without Markdown formatting")
+            }
         }
     }
 

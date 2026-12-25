@@ -196,7 +196,7 @@ struct LegibleDisclosureStyle: DisclosureGroupStyle {
                 HStack(spacing: 6) {
                     Image(systemName: configuration.isExpanded ? "chevron.down" : "chevron.right")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(NativeSurfaceTokens.secondary)
+                        .foregroundStyle(CitoTokens.foreground(.muted))
                         .frame(width: 12).accessibilityHidden(true)
                     configuration.label.foregroundStyle(NativeSurfaceTokens.primary)
                 }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())

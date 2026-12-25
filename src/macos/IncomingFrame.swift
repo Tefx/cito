@@ -158,6 +158,7 @@ struct ActivityMessageBody: Decodable {
 
 struct ErrorFrame: Decodable {
     let config: HubInviteConfig?
+    @OptionalProjection var update: UpdateState?
     let warnings: [String]?, warning_kinds: [String: String]?
     let effective_scope: DirectoryCoverage.Scope?, query_outcome: DirectoryCoverage.Outcome?
     let hub_outcomes: [DirectoryCoverage.HubOutcome]?

@@ -32,7 +32,8 @@ struct ApprovalsView: View {
                     }
                 } else {
                     CitoEmptyState(icon: "checklist", title: "Request no longer available",
-                                   description: "Check Recent Decisions for any confirmed outcome.")
+                                   description: app.approvalFailure(review).map { "\($0) Check Recent Decisions for the latest outcome." }
+                                       ?? "Check Recent Decisions for any confirmed outcome.")
                 }
             }
             .padding(.horizontal, CitoTokens.Spacing.medium)
@@ -113,6 +114,9 @@ struct ApprovalsView: View {
                     }
                 }.font(CitoTokens.meta.monospaced()).textSelection(.enabled)
             }.disclosureGroupStyle(LegibleDisclosureStyle())
+            if let failure = app.approvalFailure(approval) {
+                CitoBanner(tone: .warning, message: "\(failure) Review the current request before trying again.")
+            }
             if pending != nil {
                 Text("Trust skips future management prompts for this requester session on this Hub.")
                     .font(CitoTokens.meta).foregroundStyle(NativeSurfaceTokens.secondary)

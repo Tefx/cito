@@ -56,6 +56,12 @@ private struct QuickSearchContent: View {
                 }
                 if active {
                     SendAdvisory(store: store)
+                    if let feedback = store.enrollmentFeedback {
+                        CitoBanner(tone: feedback.confirmed ? .success : .warning, message: feedback.message,
+                                   primary: feedback.confirmed ? nil : .init(title: "Refresh", perform: store.refresh),
+                                   secondary: .init(title: "Dismiss", perform: store.dismissEnrollmentFeedback))
+                            .padding(CitoTokens.Spacing.small)
+                    }
                     if let actionError, actionError.selection == store.directorySelection {
                         CitoBanner(tone: .warning, message: actionError.text).padding(CitoTokens.Spacing.small)
                     }
@@ -388,20 +394,12 @@ private struct QuickSearchContent: View {
     private var actionablePeer: RemotePeer? { store.directoryActionPeer }
 
     private func canListen(_ candidate: DirectoryCandidate) -> Bool {
-        let hub = app.hub(candidate.hub)
-        return active && !store.queryPending && !app.draftEditFenceActive && candidate.canListen &&
-            candidate.blockedRoute(hub?.readiness) == nil && hub?.readiness == .connected && hub?.action_authority != nil
+        active && store.canListen(candidate) && !store.enrollmentPending
     }
 
     private func listen(_ candidate: DirectoryCandidate) {
-        guard canListen(candidate), candidates.contains(candidate),
-              let hub = app.hub(candidate.hub), let authority = hub.action_authority else { return }
-        let fields: [String: Any] = ["hub": hub.name, "harness": candidate.harness, "session_id": candidate.session_id,
-                                     "expected_authority": authority.wireValue]
-        // Listen alone does not acquire an enrollment-to-composer intent or change the selection.
-        app.submit(.init(.listenSession, fields: fields), fence: { [weak app] in
-            app?.hub(hub.name).map { ControlFence($0) }
-        })
+        guard canListen(candidate) else { return }
+        store.listen(candidate)
     }
 
     private func compose(_ candidate: DirectoryCandidate) {
@@ -410,7 +408,8 @@ private struct QuickSearchContent: View {
             actionError = (candidateID(candidate), "Finish or cancel the pinned draft before listening and composing.")
             return
         }
-        store.listenAndCompose(candidate)
+        actionError = nil
+        store.listen(candidate, compose: true)
         searches = false
     }
 
@@ -507,8 +506,11 @@ private struct QuickSearchContent: View {
                     Image(systemName: "arrow.clockwise").foregroundStyle(CitoTokens.foreground(.warning))
                         .accessibilityLabel("Reload Needed").help("Reload Needed")
                 }
-            } else if canListen(candidate) {
-                Button("Listen") { listen(candidate) }.buttonStyle(.borderless).controlSize(.small)
+            } else if store.isEnrolling(candidateID(candidate)) {
+                ProgressView().controlSize(.small).accessibilityLabel("Listening request pending")
+            } else if store.canListen(candidate) {
+                Button { listen(candidate) } label: { Text("Listen").foregroundStyle(CitoTokens.foreground(.accent)) }
+                    .buttonStyle(.borderless).controlSize(.small).disabled(!canListen(candidate))
                     .help("Listen on \(singleLineDisplayText(candidate.hub))")
             }
         }
@@ -533,10 +535,13 @@ private struct QuickSearchContent: View {
                                               copy: { store.copyText(command) })
                         }
                     }
-                } else if canListen(candidate) {
+                } else if store.isEnrolling(candidateID(candidate)) {
+                    ProgressView("Listening request pending…").controlSize(.small)
+                } else if store.canListen(candidate) {
                     CitoActionBar {
                         Button("Listen & Compose ⇧↵") { compose(candidate) }
                             .buttonStyle(.borderedProminent).keyboardShortcut(.return, modifiers: .shift)
+                            .disabled(!canListen(candidate))
                     }
                 } else {
                     CitoInlineRow(title: "Listen Mode", subtitle: "This session is not ready to listen.")
@@ -619,6 +624,7 @@ private struct DirectoryReloadButton: View {
             feedback.perform(key) { copy(command) }
         } label: {
             Label(result == .copied ? "Copied" : "Reload", systemImage: result == .copied ? "checkmark" : "doc.on.doc")
+                .foregroundStyle(CitoTokens.foreground(.accent))
         }
         .buttonStyle(.borderless).controlSize(.small)
         .accessibilityLabel(result == .copied ? "Copied" : "Copy reload command: \(singleLineDisplayText(command))")

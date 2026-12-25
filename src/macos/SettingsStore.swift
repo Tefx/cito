@@ -38,6 +38,8 @@ enum PersonalChannelState: Equatable {
 enum HubServicePresentationState: Equatable {
     case unconfigured, summary(changeTitle: String), editing
 
+    static func setupTitle(_ row: ChannelSetupItem) -> String { row.service_save_label ?? "Set Up Service…" }
+
     init(_ row: ChannelSetupItem, editing: Bool = false) {
         if editing { self = .editing }
         // `has_hub_service` describes the plugin's schema, not a configured service.
@@ -84,6 +86,7 @@ final class SettingsStore: ObservableObject {
         let scope: String?
         let acknowledgeOnDelivery: Bool?
         let canSetScope: Bool
+        let deliverySummary: String
     }
     struct AttachmentReview: Equatable {
         let hub: String
@@ -335,12 +338,19 @@ final class SettingsStore: ObservableObject {
     func selectChannelHub(_ name: String) {
         guard isOpen, let app, let hub = app.hub(name) else { return }
         if case .waiting(_, let request) = subscription { app.retire(request) }
+        let authority = ControlFence(hub)
+        if selectedHub != name || channelAuthority?.sharesProfileAuthority(with: authority) != true {
+            channelInventory = nil
+        } else if let cached = channelInventory {
+            channelInventory = .init(status: .stale, channels: cached.channels, failure: nil)
+        }
         selectedHub = name
         channelFailures.removeAll()
-        channelAuthority = .init(hub)
-        channelInventory = nil
+        channelAuthority = authority
         if let id = app.submit(.init(.openSettings, fields: ["hub": name])) {
             subscription = .waiting(hub: name, request: id)
+        } else {
+            subscription = .failed(hub: name, message: "Could not request Settings. Retry to refresh.")
         }
     }
 
@@ -376,7 +386,8 @@ final class SettingsStore: ObservableObject {
         guard case .observing(let name) = subscription, payload.settings_hub == name,
               let hub = app?.hub(name), channelAuthority?.sharesProfileAuthority(with: .init(hub)) == true else { return }
         let status = payload.channel_inventory_status ?? (payload.channels == nil ? .unfetched : .current)
-        channelInventory = .init(status: status, channels: payload.channels ?? [], failure: payload.inventoryFailure)
+        let channels = status == .current ? payload.channels ?? [] : channelInventory?.channels ?? payload.channels ?? []
+        channelInventory = .init(status: status, channels: channels, failure: payload.inventoryFailure)
         if status == .current {
             testReadbacks = testReadbacks.filter { $0.key.hub != name || channelReview($0.key)?.fence == $0.value.fence }
             pairReadbacks = pairReadbacks.filter { $0.key.hub != name || channelReview($0.key)?.fence == $0.value.fence }
@@ -467,24 +478,45 @@ final class SettingsStore: ObservableObject {
     }
 
     func setLaunchAtLogin(_ enabled: Bool) { send(.init(.setLaunchAtLogin, fields: ["enabled": enabled])) }
-    func checkForUpdates() { send(.init(.checkForUpdates)) }
+    var updateRecovery: AppStore.UpdateOperation? {
+        if let diagnostic = sheetDiagnostic(for: diagnosticOwner), diagnostic.owner.sheet == .updates, diagnostic.kind == .error {
+            if diagnostic.operation == .checkForUpdates { return .check }
+            if diagnostic.operation == .installUpdate { return .install }
+        }
+        return app?.updateFailure
+    }
+    var updateCommandPending: Bool { commandRequests[.checkForUpdates] != nil || commandRequests[.installUpdate] != nil }
+    func checkForUpdates() {
+        guard !updateCommandPending, send(.init(.checkForUpdates)) != nil else { return }
+        reportDiagnostic(nil, operation: .installUpdate, owner: diagnosticOwner)
+    }
     func install(_ candidate: UpdateCandidate, confirmedMajor: Bool) {
-        guard app?.candidate == candidate, updateOwnership == .standaloneManaged, !candidate.homebrew,
+        guard !updateCommandPending, app?.candidate == candidate, updateOwnership == .standaloneManaged, !candidate.homebrew,
               !candidate.major || confirmedMajor else { return }
-        send(.init(.installUpdate, fields: ["version": candidate.version, "confirm_major": confirmedMajor]))
+        if send(.init(.installUpdate, fields: ["version": candidate.version, "confirm_major": confirmedMajor])) != nil {
+            reportDiagnostic(nil, operation: .checkForUpdates, owner: diagnosticOwner)
+        }
     }
 
     var sharedInbox: SharedInbox? {
         guard let name = selectedChannelHub, let hub = app?.hub(name), hub.readiness == .connected,
               let authority = hub.action_authority, let node = hub.human_listener_id, !node.isEmpty,
               let revision = hub.human_control_revision else { return nil }
+        let summary: String
+        if hub.human_paused == true { summary = "Delivery is paused for this Inbox and its linked destinations." }
+        else if channelInventory?.status == .current, let channels = channelInventory?.channels {
+            let count = channels.filter { $0.configured && $0.enabled }.count
+            summary = count == 0 ? "Receives signals on this Hub. No external destinations are enabled."
+                : "Receives signals on this Hub and delivers to \(count) external \(count == 1 ? "destination" : "destinations")."
+        } else { summary = "Receives signals on this Hub. External delivery status is not confirmed." }
         return .init(hub: name, authority: authority, node: .init(wrappedValue: node), revision: revision,
                      paused: hub.human_paused, scope: hub.human_scope, acknowledgeOnDelivery: hub.human_ack_on_delivery,
-                     canSetScope: hub.human_can_set_scope == true)
+                     canSetScope: hub.human_can_set_scope == true, deliverySummary: summary)
     }
 
     func updateInbox(_ displayed: SharedInbox, paused: Bool? = nil, scope: String? = nil, ackOnDelivery: Bool? = nil) {
-        guard sharedInbox == displayed, scope == nil || displayed.canSetScope else { return }
+        guard let current = sharedInbox, current.authority == displayed.authority, current.node == displayed.node,
+              current.revision == displayed.revision, scope == nil || current.canSetScope else { return }
         var fields: [String: Any] = ["hub": displayed.hub, "expected_authority": displayed.authority.wireValue,
                                     "expected_control_revision": displayed.revision, "expected_node_id": displayed.node.wrappedValue]
         fields["principal_id"] = displayed.authority.principal_id
@@ -492,7 +524,8 @@ final class SettingsStore: ObservableObject {
         fields["scope"] = scope
         fields["ack_on_delivery"] = ackOnDelivery
         send(.init(.humanInboxUpdate, fields: fields), fence: { [weak self] in
-            guard let self, sharedInbox == displayed, let hub = app?.hub(displayed.hub) else { return nil }
+            guard let self, let current = sharedInbox, current.authority == displayed.authority,
+                  current.node == displayed.node, current.revision == displayed.revision, let hub = app?.hub(displayed.hub) else { return nil }
             return .init(hub, target: .init(node: displayed.node, controlRevision: Int64(displayed.revision)))
         })
     }
@@ -658,7 +691,8 @@ final class SettingsStore: ObservableObject {
         (channelInventory?.channels ?? []).filter { row in
             switch scope {
             case .personal: row.reusable_binding != nil || row.can_edit_personal == true || row.fields.contains { $0.scope == scope.rawValue } || row.pairing_supported
-            case .service: row.hub_provided || row.has_hub_service == true || row.can_configure_hub == true
+            case .service: row.hub_provided || row.has_hub_service == true || row.can_configure_hub == true ||
+                (row.hub_ready == true && row.supports_outbound_only == true)
             }
         }
     }
@@ -1091,7 +1125,7 @@ final class SettingsStore: ObservableObject {
 
     func applyHostPort() {
         guard let draft = app?.drafts[.settingsHostPort], draft.dirty else { return }
-        guard let port = Int(draft.text.wrappedValue), (1...65535).contains(port) else {
+        guard let port = Int(draft.text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)), (1...65535).contains(port) else {
             reportDiagnostic("Use a port between 1 and 65535.", operation: .setHostHub, owner: diagnosticOwner)
             return
         }

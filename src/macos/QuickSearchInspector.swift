@@ -156,7 +156,7 @@ struct QuickSearchInspector: View {
             .textSelection(.enabled).padding(.top, CitoTokens.Spacing.tiny)
         } label: {
             CitoInlineRow(title: "Management", trailing: { fact(managementStatus) })
-        }
+        }.disclosureGroupStyle(LegibleDisclosureStyle())
     }
 
     private func fact(_ value: String) -> some View {

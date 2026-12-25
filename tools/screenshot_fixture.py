@@ -90,6 +90,10 @@ del READ_HISTORY["row_generation"]
 
 
 def hubs_for(shot):
+    if shot == "a07":
+        return HUBS[:1]
+    if shot == "d10":
+        return [dict(HUBS[0], human_paused=True, human_control_revision=3), *hubs_for("d02")[1:]]
     if shot not in {"d02", "d06", "d07"}:
         return HUBS
     authority = dict(AUTHORITY, hub="work", endpoint="https://work.example.com", auth_mode="oidc")
@@ -118,13 +122,20 @@ def settings(hub, shot):
                     status="not_configured", hub_provided=False, has_hub_service=False, can_configure_hub=False,
                     display_label=None, service_label=None, reusable_binding=dict(source_hub="work", display_label="@review",
                     values={"destination": "review"}, source_authority=hubs_for("d02")[1]["action_authority"]))
+    channels = [destination, reusable]
+    if shot == "d10":
+        destination.update(service_change_label="Replace Credentials", inbox_paused=True)
+        reusable.update(hub_ready=False)
+        channels.append(dict(reusable, id="alerts", display_name="Alerts Relay", hub_ready=True,
+                             inbound_mode="outbound_only", can_pair=False, can_edit_personal=False,
+                             pairing_supported=False, fields=[], reusable_binding=None))
     return dict(
         apps=[dict(id="pi", display_name="Pi", tier="stable", configured=True, status="ready", detail="Connected", paths=[]),
               dict(id="codex", display_name="Codex", tier="stable", configured=True,
                    status="repair_needed", detail="Repair the integration to resume listening.", paths=[])],
         settings_hub=hub, hubs=hubs_for(shot), launch_at_login=False, global_shortcut="default", update=UPDATE,
         host_name=dict(effective="This Mac", os_default="This Mac"), host_hub=host,
-        channels=[destination, reusable] if hub == "personal" else [],
+        channels=channels if hub == "personal" else [],
         channel_inventory_status="current" if hub == "personal" else "unfetched",
     )
 
@@ -157,7 +168,7 @@ def state(now_ms, *, shot=None):
                 available=available, harnesses=HARNESSES, directory_online_count=len(PEERS),
                 directory_revision=dict(order=[h["name"] for h in hubs], by_hub={h["name"]: "gallery-1" for h in hubs}),
                 composer_reconcile_only=True, approvals_observed_authorities=[AUTHORITY],
-                pending_approvals=approvals if shot in {None, "a04", "a06", "c01"} else [],
+                pending_approvals=approvals if shot in {None, "a04", "a06", "a07", "c01"} else [],
                 recent_approvals=[], unread_count=len(MESSAGES), activity_hub="",
                 update=UPDATE if shot == "d04" else dict(UPDATE, latest_version=None, state="current"),
                 host_name=dict(effective="This Mac", os_default="This Mac"), global_shortcut="default")
@@ -221,7 +232,17 @@ def response(request, now_ms, *, shot=None):
         return None
     receipt = {"request_id": request["request_id"], "source_op": op, "ok": True} if "request_id" in request else {}
     if op in {"open_directory", "query_directory"}:
-        return dict(directory(request, include_history=shot == "c04"), **receipt)
+        page = directory(request, include_history=shot == "c04")
+        if shot == "b06" and "peers" in page:
+            page["peers"] += [dict(PEERS[0], harness="human", scoped_id="personal:human-alice", session_id="human-alice",
+                                   display_title="My Human Inbox", title="My Human Inbox", can_message=False,
+                                   copy_address="personal/@alice", display_address="@alice")]
+            for count in ("matched_count", "shown_count", "online_count"):
+                page[count] += 1
+        if shot == "c05" and page.get("activity"):
+            page["activity"][0] = dict(page["activity"][0], target_display_address="personal:human-alice",
+                                       target_scoped_id="personal:human-alice")
+        return dict(page, **receipt)
     if op == "open_settings":
         hub = request.get("hub") or "personal"
         return dict(op="settings", hub=hub, settings=dict(settings(hub, shot), launch_at_login=shot == "d02"), **receipt)

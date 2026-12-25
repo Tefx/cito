@@ -32,10 +32,11 @@ struct SettingsChannelsView: View {
     }
 
     private var sharedInbox: some View {
-        CitoCard {
-            if let inbox = store.sharedInbox {
-                SettingsSummaryRow(title: selectedHub?.user.flatMap { $0.isEmpty ? nil : "Inbox · \($0)" } ?? "Shared Inbox",
-                                   subtitle: "Incoming signals on this Hub") { } actions: {
+        let inbox = store.sharedInbox
+        return CitoCard(tone: inbox?.paused == true ? .warning : nil) {
+            if let inbox {
+                SettingsSummaryRow(title: selectedHub?.user.flatMap { $0.isEmpty ? nil : "Inbox · @\($0)" } ?? "Shared Inbox",
+                                   subtitle: inbox.deliverySummary) { } actions: {
                     HStack(spacing: CitoTokens.Spacing.small) {
                         if let paused = inbox.paused {
                             CitoStatusPill(tone: paused ? .warning : .success, text: paused ? "Paused" : "Active")
@@ -303,7 +304,7 @@ private struct SettingsChannelView: View {
             switch serviceState {
             case .unconfigured:
                 CitoStatusPill(tone: .muted, text: "Not Set Up")
-                if editable { Button("Set Up Service…", action: openEditor).buttonStyle(.borderedProminent) }
+                if editable { Button(HubServicePresentationState.setupTitle(row), action: openEditor).buttonStyle(.borderedProminent) }
             case .summary(let changeTitle):
                 CitoStatusPill(tone: failure != nil || row.error_origin == "hub" ? .warning : .success,
                                text: failure != nil || row.error_origin == "hub" ? "Attention" : "Ready")
