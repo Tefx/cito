@@ -175,7 +175,7 @@ struct InboxView: View {
                         activityRow(item)
                             .background {
                                 if listFocused && selected?.inboxRowID == item.inboxRowID {
-                                    KeyboardRowMenu { store.activityMenu(for: item).map(keyboardCommands) ?? [] }
+                                    KeyboardRowMenu { store.activityMenu(for: item).map { keyboardCommands($0, compact: compact) } ?? [] }
                                 }
                             }
                             .tag(item.inboxRowID)
@@ -193,7 +193,7 @@ struct InboxView: View {
                             ForEach(menu.commands, id: \.action) { command in
                                 if command.action == .remove { Divider() }
                                 Button(command.action.title, role: command.action == .remove ? .destructive : nil) {
-                                    perform(menu, command.action)
+                                    perform(menu, command.action, compact: compact)
                                 }.disabled(!command.enabled)
                             }
                         }
@@ -258,17 +258,19 @@ struct InboxView: View {
         }.padding(.vertical, CitoTokens.Spacing.tiny)
     }
 
-    private func perform(_ menu: WorkspaceStore.ActivityMenu, _ action: WorkspaceStore.ActivityMenuAction) {
-        store.performActivityMenu(menu.target, action: action) { id in
+    private func perform(_ menu: WorkspaceStore.ActivityMenu, _ action: WorkspaceStore.ActivityMenuAction, compact: Bool) {
+        store.performActivityMenu(menu.target, action: action, onReply: {
+            if compact { reading = true }
+        }) { id in
             detailsRow = id
             reading = true
         }
     }
 
-    private func keyboardCommands(_ menu: WorkspaceStore.ActivityMenu) -> [KeyboardRowMenu.Command] {
+    private func keyboardCommands(_ menu: WorkspaceStore.ActivityMenu, compact: Bool) -> [KeyboardRowMenu.Command] {
         menu.commands.map { command in
             .init(title: command.action.title, enabled: command.enabled, separates: command.action == .remove) {
-                perform(menu, command.action)
+                perform(menu, command.action, compact: compact)
             }
         }
     }

@@ -1082,10 +1082,17 @@ private func inboxActivityMenu() throws {
     try expect(menu.commands.map(\.action) == [.reply, .markRead, .copy, .details, .remove] && menu.commands.allSatisfy(\.enabled))
     var copied = false
     store.copyText = { _ in copied = true; return true }
-    store.performActivityMenu(menu.target, action: .reply) { _ in }
-    try expect(store.selectedActivity == .init(second) && store.draft?.pin.reply == second.activityIdentity &&
+    var replyReader: ActivityIdentity?
+    store.performActivityMenu(menu.target, action: .reply, onReply: { replyReader = store.draft?.pin.reply }) { _ in }
+    try expect(store.selectedActivity == .init(second) && replyReader == second.activityIdentity &&
                store.draft?.pin.target == "work:sender" && !copied && f.written.isEmpty)
-    store.requestComposerDismissal()
+    store.editComposer("Keep this reply")
+    let conflicting = try store.activityMenu(for: first).unwrap("Expected menu on the other row")
+    replyReader = nil
+    store.performActivityMenu(conflicting.target, action: .reply, onReply: { replyReader = store.draft?.pin.reply }) { _ in }
+    try expect(replyReader == nil && store.draft?.pin.reply == second.activityIdentity &&
+               store.draft?.text == "Keep this reply" && app.alert?.title == "Draft in progress" && f.written.isEmpty)
+    store.closeComposer()
     store.selectActivity(.init(first))
     var details: WorkspaceStore.ActivityRowID?
     store.performActivityMenu(menu.target, action: .details) { details = $0 }
@@ -1105,8 +1112,9 @@ private func inboxActivityMenu() throws {
     var replacement = storeAuthority(); replacement["instance"] = "new-slot"
     try f.snapshot(hubs: [storeHub("work", ["action_authority": replacement])])
     try expect(!store.queryPending, "Slot rotation alone should not clear the page")
-    store.performActivityMenu(beforeRotation.target, action: .reply) { _ in }
-    try expect(store.draft == nil)
+    var staleReplyOpened = false
+    store.performActivityMenu(beforeRotation.target, action: .reply, onReply: { staleReplyOpened = true }) { _ in }
+    try expect(store.draft == nil && !staleReplyOpened)
     store.performActivityMenu(beforeRotation.target, action: .markRead) { _ in }
     try expect(store.selectedActivity == .init(second) && f.written.isEmpty)
     let live = try store.activityMenu(for: first).unwrap("Expected fresh menu for replacement authority")

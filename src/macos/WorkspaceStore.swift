@@ -764,12 +764,15 @@ final class WorkspaceStore: ObservableObject {
     }
 
     /// Revalidate the tracked menu before selecting the clicked row or running its command.
-    func performActivityMenu(_ target: ActivityMenu.Target, action: ActivityMenuAction, showDetails: (ActivityRowID) -> Void) {
+    func performActivityMenu(_ target: ActivityMenu.Target, action: ActivityMenuAction,
+                             onReply: () -> Void = {}, showDetails: (ActivityRowID) -> Void) {
         guard let row = activityRow(matching: target.row), let current = activityMenu(for: row), current.target == target,
               current.commands.contains(where: { $0.action == action && $0.enabled }) else { return }
         selectActivity(target.row.row)
         switch action {
-        case .reply: reply(to: row)
+        case .reply:
+            reply(to: row)
+            if draft?.pin.reply == row.activityIdentity { onReply() }
         case .markRead: markRead(row)
         case .copy: copyMessage(row)
         case .details: showDetails(target.row.row)
