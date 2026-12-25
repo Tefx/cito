@@ -101340,7 +101340,7 @@ phases:
   - id: v123.fix-d10-rev
     name: 'Wave 4R11: V123-D10-F01 Row-Only Revision Refresh Preservation of publicationHubs
       + Signed Candidate Rebuild'
-    status: pending
+    status: claimed
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - src/macos/**\n    - tests/macos/**\n  blocked_paths:\n\
       \    - crates/cito-native/**\n    - tools/**\n    - plan.yaml\n    - bin/**\n\
@@ -101411,3 +101411,5 @@ phases:
     depends_on:
     - v123.fix-d9-last-sent
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-25T00:21:37.069115Z'
