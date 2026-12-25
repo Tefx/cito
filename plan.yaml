@@ -104380,7 +104380,7 @@ phases:
   - id: v125.pivot-activity-validity
     name: Pivot Activity Validity Sum Type, Inbox Reader Continuity & M1-M7 Matrix
       (PIVOT_PI_DOWN)
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -104471,3 +104471,33 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-25T18:12:48.032692Z'
+    done_at: '2026-12-25T18:29:58.264322+00:00'
+    evidence: 'Implemented and committed v125.pivot-activity-validity as 1e70bd3b35ff2dbd573a22dc9001f0ccacf290fb
+      (fast-forwarded onto main; worktree and branch removed; protected diff vs a9e00617
+      empty; zero Rust changes). 4 files changed (+263/-66): src/macos/WorkspaceStore.swift
+      (+57/-24), src/macos/InboxReader.swift (+1/-0), src/macos/InboxView.swift (+3/-2),
+      tests/macos/StoreTests.swift (+202/-40).
+
+
+      Implemented software-architect PIVOT_PI_DOWN ruling verbatim: separated mounted
+      display continuity from action/snapshot validity with ActivityValidity (.current
+      | .revoked(incomingSnapshot:)), clearActivityPage(), resetSelectedActivityBody(),
+      and Transfer reusing ActivityBodyTarget. All action/read paths fail closed while
+      revoked; unrelated incoming messages keep Reader/body mounted with zero kickback;
+      absent rows, submit failure, decode failure, mismatched reply, or failed replacement
+      clear revoked pages.
+
+      Verification: swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 -typecheck,
+      cargo fmt --all -- --check, and git diff --check passed; bash tests/macos/run_swift_tests.sh
+      exited 0 with 433/433 cases (M1-M7 + dropped eager-body recovery) in 1.884s
+      (<2.000s gate).
+
+      Live 540pt DMG proof: message A full body displayed, unrelated message B arrived
+      via isolated Hub -> Reader retained A and Back button, single correlated query_directory,
+      zero duplicate body read/ACK/removal, both visible on returning to Activity.
+
+      Candidate DMG staged directly at /Users/tefx/Projects/cito/target/route-b-signoff/candidate/Cito-macos-arm64.dmg
+      (10,146,209 bytes, SHA-256 87ed963918ef72c043264e9fab266764da80967c57a2426bcf5f21f6ecb37f11),
+      hdiutil verify passed, strict ad-hoc codesign app & DMG passed, 60/60 mounted
+      entries matched, 8/8 arm64 strip -x passed, 0 forbidden markers, CLI cito v0.34.1,
+      stdio reopen_ack + EOF exit 0 without quit.'
