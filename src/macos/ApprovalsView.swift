@@ -40,7 +40,7 @@ struct ApprovalsView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         } else if !offers.isEmpty || !recent.isEmpty {
             let isExpanded = expanded ?? (heightLimit >= 160 && !offers.isEmpty)
-            DisclosureGroup(isExpanded: Binding(get: { isExpanded }, set: { expanded = $0 })) {
+            CitoDisclosureRow(isExpanded: Binding(get: { isExpanded }, set: { expanded = $0 })) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: CitoTokens.Spacing.medium) {
                         if !offers.isEmpty {
@@ -55,7 +55,7 @@ struct ApprovalsView: View {
                             ForEach(recent, id: \.id) { approval in card(approval, pending: nil, submitting: false) }
                         }
                     }
-                    .padding(.vertical, CitoTokens.Spacing.tiny)
+                    .padding(.top, CitoTokens.Spacing.tiny)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
                 }.frame(height: min(heightLimit, contentHeight ?? heightLimit))
             } label: {
@@ -67,9 +67,8 @@ struct ApprovalsView: View {
                     }
                 }
             }
-            .disclosureGroupStyle(LegibleDisclosureStyle())
             .padding(.horizontal, CitoTokens.Spacing.medium).padding(.vertical, CitoTokens.Spacing.small)
-            Divider()
+            Rectangle().fill(Color(nsColor: CitoPalette.hairline)).frame(height: 1).accessibilityHidden(true)
         }
     }
 
@@ -85,35 +84,27 @@ struct ApprovalsView: View {
 
     private func card(_ approval: ManagementApproval, pending: AppStore.ApprovalCard?, submitting: Bool) -> some View {
         let model = pending ?? AppStore.ApprovalCard(approval: approval, urgent: false)
-        let requester = model.requester.flatMap { $0.isEmpty ? nil : $0 } ?? "Unknown requester"
-        return CitoCard {
-            // The Hub's sentence already names the frozen target; do not look it up in the live fleet.
-            Text(verbatim: singleLineDisplayText(model.consequence)).font(CitoTokens.title)
+        let consequence = singleLineDisplayText(model.consequence)
+        let headline = approvalHeadline(consequence, target: approval.target)
+        let requester = model.requester.flatMap { !$0.isEmpty && UUID(uuidString: $0) == nil ? $0 : nil }
+        return CitoCard(tone: approval.settlement.decision_status == .pending ? .warning : nil) {
+            Text(verbatim: headline).font(CitoTokens.question)
                 .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-            Text(verbatim: requester).font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
-                .lineLimit(1).help(requester).textSelection(.enabled)
+                .accessibilityAddTraits(.isHeader)
+            let metadata = [requester, singleLineDisplayText(approval.hub)].compactMap { $0 }.joined(separator: " · ")
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: CitoTokens.Spacing.small) { context(approval, model: model, submitting: submitting) }
-                    .fixedSize(horizontal: true, vertical: false)
-                VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) { context(approval, model: model, submitting: submitting) }
+                HStack(spacing: CitoTokens.Spacing.small) {
+                    context(metadata, approval: approval, model: model, submitting: submitting)
+                }.fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
+                    context(metadata, approval: approval, model: model, submitting: submitting)
+                }
             }
             if let note = model.untrustedNote, !note.isEmpty {
                 CitoBanner(tone: .muted, message: "Untrusted note: \(note)")
             }
-            DisclosureGroup("Technical Details") {
-                VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
-                    detail("Approval ID", approval.settlement.approval_id)
-                    if let id = approval.requester_listener_id { detail("Requester session ID", id) }
-                    if let id = approval.requester_host_id { detail("Requester device ID", id) }
-                    switch approval.target {
-                    case .node(let listener, _): detail("Target session ID", listener)
-                    case .attachment(let listener, let device, _):
-                        detail("Target session ID", listener)
-                        detail("Target device ID", device)
-                    case .device(let device, _, _): detail("Target device ID", device)
-                    }
-                }.font(CitoTokens.meta.monospaced()).textSelection(.enabled)
-            }.disclosureGroupStyle(LegibleDisclosureStyle())
+            ApprovalTechnicalDetails(approval: approval, consequence: headline == consequence ? nil : consequence)
+                .id(approval.id)
             if let failure = app.approvalFailure(approval) {
                 CitoBanner(tone: .warning, message: "\(failure) Review the current request before trying again.")
             }
@@ -122,28 +113,44 @@ struct ApprovalsView: View {
                     .font(CitoTokens.meta).foregroundStyle(NativeSurfaceTokens.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 CitoActionBar(leading: {
-                    HStack(spacing: CitoTokens.Spacing.small) {
-                        Button("Approve Once") { app.decideApproval(approval, decision: .approve) }.buttonStyle(.borderedProminent)
-                        Button("Approve & Trust") { app.decideApproval(approval, decision: .trust) }
-                    }
-                }, trailing: {
                     Button("Deny", role: .destructive) { app.decideApproval(approval, decision: .deny) }
+                        .buttonStyle(CitoGhostActionStyle(tone: .danger))
+                }, trailing: {
+                    HStack(spacing: CitoTokens.Spacing.tiny) {
+                        Button("Approve & Trust") { app.decideApproval(approval, decision: .trust) }
+                            .buttonStyle(CitoGhostActionStyle())
+                        Button("Approve Once") { app.decideApproval(approval, decision: .approve) }
+                            .buttonStyle(CitoPrimaryActionStyle())
+                    }
                 }).controlSize(.small)
                     .disabled(app.draftEditFenceActive || app.hub(approval.hub)?.can_manage_trust != true)
             }
         }.accessibilityElement(children: .contain)
     }
 
-    private func detail(_ label: String, _ value: String) -> some View {
-        Text(verbatim: "\(label): \(value)").fixedSize(horizontal: false, vertical: true)
+    private func approvalHeadline(_ consequence: String, target: ResolvedTarget) -> String {
+        // Retain the Hub's frozen consequence; move opaque target UUIDs into the disclosure.
+        func hidingID(_ id: String, as name: String, in text: String) -> String {
+            guard UUID(uuidString: id) != nil else { return text }
+            return text.replacingOccurrences(of: id, with: name, options: .literal)
+        }
+        switch target {
+        case .node(let listener, _):
+            return hidingID(listener, as: "the target session", in: consequence)
+        case .attachment(let listener, let device, _):
+            let headline = hidingID(listener, as: "the target session", in: consequence)
+            return hidingID(device, as: "the target device", in: headline)
+        case .device(let device, _, _):
+            return hidingID(device, as: "the target device", in: consequence)
+        }
     }
 
-    @ViewBuilder private func context(_ approval: ManagementApproval, model: AppStore.ApprovalCard, submitting: Bool) -> some View {
-        let hub = singleLineDisplayText(approval.hub)
-        Text(verbatim: hub).font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary).lineLimit(1).help(hub)
+    @ViewBuilder private func context(_ metadata: String, approval: ManagementApproval, model: AppStore.ApprovalCard, submitting: Bool) -> some View {
+        Text(verbatim: metadata).font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
+            .lineLimit(1).help(metadata).textSelection(.enabled)
         if approval.id == review { CitoStatusPill(tone: .accent, text: "In Review") }
         if submitting {
-            Label("Awaiting decision confirmation", systemImage: "clock").font(CitoTokens.meta.weight(.semibold))
+            Label("Awaiting confirmation", systemImage: "clock").font(CitoTokens.meta.weight(.semibold))
         } else {
             switch approval.settlement.decision_status {
             case .pending:
@@ -169,5 +176,38 @@ struct ApprovalsView: View {
             case .notRequired: CitoStatusPill(tone: .muted, text: "No approval required")
             }
         }
+    }
+}
+
+private struct ApprovalTechnicalDetails: View {
+    let approval: ManagementApproval
+    let consequence: String?
+    @State private var expanded = false
+
+    var body: some View {
+        CitoDisclosureRow(isExpanded: $expanded) {
+            VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
+                if let consequence { detail("Full consequence", consequence) }
+                detail("Approval ID", approval.settlement.approval_id)
+                if let title = approval.requester_title, UUID(uuidString: singleLineDisplayText(title)) != nil {
+                    detail("Requester", title)
+                }
+                if let id = approval.requester_listener_id { detail("Requester session ID", id) }
+                if let id = approval.requester_host_id { detail("Requester device ID", id) }
+                switch approval.target {
+                case .node(let listener, _): detail("Target session ID", listener)
+                case .attachment(let listener, let device, _):
+                    detail("Target session ID", listener)
+                    detail("Target device ID", device)
+                case .device(let device, _, _): detail("Target device ID", device)
+                }
+            }.font(CitoTokens.opaqueValue).textSelection(.enabled)
+        } label: {
+            Text("Technical Details").font(CitoTokens.secondary.weight(.medium))
+        }
+    }
+
+    private func detail(_ label: String, _ value: String) -> some View {
+        Text(verbatim: "\(label): \(value)").fixedSize(horizontal: false, vertical: true)
     }
 }

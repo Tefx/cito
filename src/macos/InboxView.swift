@@ -4,7 +4,6 @@ import SwiftUI
 struct InboxView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var app: AppStore
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var reading = false
     @State private var detailsRow: WorkspaceStore.ActivityRowID?
     @State private var dismissedReview: UUID?
@@ -41,7 +40,7 @@ struct InboxView: View {
                 else if drilledIn { backToActivity() }
             }
         }
-        .background(NativeSurfaceTokens.background(reduceTransparency: reduceTransparency))
+        .background(Color(nsColor: CitoPalette.canvas))
         .onChange(of: store.query) { _ in reading = false; detailsRow = nil }
         .onChange(of: active) { if !$0 { reading = false; detailsRow = nil } }
         .onChange(of: store.selectedActivity) { if $0 == nil { reading = false; detailsRow = nil } }
@@ -50,13 +49,10 @@ struct InboxView: View {
     private func activityContent(split: Bool, drilledIn: Bool, size: CGSize) -> some View {
         VStack(spacing: 0) {
             if !drilledIn {
-                toolbar.padding(CitoTokens.Spacing.small)
-                Divider()
+                toolbar(wide: split).padding(CitoTokens.Spacing.small)
+                hairline
             }
             if active {
-                if !drilledIn {
-                    ApprovalsView(app: app, hub: store.query.hub, heightLimit: min(244, size.height * 0.42))
-                }
                 SendAdvisory(store: store)
                 if let error = store.error {
                     CitoBanner(tone: .warning, message: singleLineDisplayText(error),
@@ -64,9 +60,10 @@ struct InboxView: View {
                 }
                 if split {
                     HStack(spacing: 0) {
-                        activityList(compact: false).frame(width: floor(size.width * 0.38))
-                        Divider()
+                        activityList(compact: false).frame(width: floor(size.width * 0.35))
+                        Rectangle().fill(Color(nsColor: CitoPalette.hairline)).frame(width: 1).accessibilityHidden(true)
                         VStack(spacing: 0) {
+                            ApprovalsView(app: app, hub: store.query.hub, heightLimit: size.height * 0.44)
                             if let selected { reader(selected) }
                             else { CitoPlaceholder("Select a message to read it.") }
                             replyComposer(away: store.draft?.pin.reply != selected?.activityIdentity, height: size.height)
@@ -78,6 +75,7 @@ struct InboxView: View {
                             .frame(maxWidth: .infinity, alignment: .leading).padding(CitoTokens.Spacing.tiny)
                         reader(selected)
                     } else {
+                        ApprovalsView(app: app, hub: store.query.hub, heightLimit: size.height * 0.40)
                         activityList(compact: true)
                     }
                     replyComposer(away: !drilledIn || store.draft?.pin.reply != selected?.activityIdentity, height: size.height)
@@ -95,26 +93,32 @@ struct InboxView: View {
 
     @ViewBuilder private func replyComposer(away: Bool, height: CGFloat) -> some View {
         if let draft = store.draft, draft.pin.reply != nil {
-            Divider()
-            QuickSearchComposer(store: store, app: app, draft: draft, browsingAway: away, windowHeight: height,
-                                onEscape: store.requestComposerDismissal)
+            hairline
+            InboxReplyComposer(store: store, app: app, draft: draft, browsingAway: away, windowHeight: height)
         }
     }
 
-    private var toolbar: some View {
-        VStack(spacing: CitoTokens.Spacing.tiny) {
-            ViewThatFits(in: .horizontal) {
-                HStack { activityFilter; hubAndBulk; Spacer(minLength: 0); unreadCount }.fixedSize(horizontal: true, vertical: false)
-                VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
-                    activityFilter
-                    HStack { hubAndBulk; Spacer(minLength: 0) }
-                    unreadCount
-                }
-            }.frame(maxWidth: .infinity, alignment: .leading)
-            CitoSearchField(title: "Search Activity", text: Binding(get: { active ? store.query.text.wrappedValue : "" }, set: { text in
-                change { $0.text = .init(wrappedValue: text) }
-            })).disabled(!active)
-        }
+    private var hairline: some View {
+        Rectangle().fill(Color(nsColor: CitoPalette.hairline)).frame(height: 1).accessibilityHidden(true)
+    }
+
+    private func toolbar(wide: Bool) -> some View {
+        let spacing = CitoTokens.Spacing.small
+        let layout = wide ? AnyLayout(HStackLayout(spacing: spacing)) : AnyLayout(VStackLayout(spacing: spacing))
+        return layout {
+            HStack(spacing: spacing) {
+                activityFilter.fixedSize(horizontal: true, vertical: false)
+                hubFilter
+                if !wide { Spacer(minLength: 0) }
+            }
+            HStack(spacing: spacing) {
+                CitoSearchField(title: "Search Activity…", text: Binding(get: { active ? store.query.text.wrappedValue : "" }, set: { text in
+                    change { $0.text = .init(wrappedValue: text) }
+                })).disabled(!active)
+                unreadCount
+                bulkMenu
+            }
+        }.controlSize(.small).frame(maxWidth: .infinity)
     }
 
     private var activityFilter: some View {
@@ -123,9 +127,31 @@ struct InboxView: View {
         }.pickerStyle(.segmented).labelsHidden().controlSize(.small).disabled(!active)
     }
 
-    private var hubAndBulk: some View {
+    private var hubFilter: some View {
+        let hubs = app.hubs.filter(\.enabled)
+        let selected = store.query.hub
+        let title = selected.isEmpty ? "All Hubs" : singleLineDisplayText(selected)
+        return Menu {
+            Button { change { $0.hub = "" } } label: {
+                Label { Text("All Hubs") } icon: { if selected.isEmpty { Image(systemName: "checkmark") } }
+            }
+            ForEach(hubs, id: \.name) { hub in
+                Button { change { $0.hub = hub.name } } label: {
+                    Label { Text(verbatim: singleLineDisplayText(hub.name)) } icon: {
+                        if selected == hub.name { Image(systemName: "checkmark") }
+                    }
+                }
+            }
+        } label: {
+            Text(verbatim: title).lineLimit(1)
+        }.menuStyle(.borderlessButton)
+            .fixedSize(horizontal: selected.isEmpty, vertical: true)
+            .frame(maxWidth: selected.isEmpty ? nil : 124)
+            .accessibilityLabel("Hub filter").accessibilityValue(title).help(title).disabled(!active)
+    }
+
+    private var bulkMenu: some View {
         HStack(spacing: CitoTokens.Spacing.tiny) {
-            QuickSearchHubMenu(hubs: app.hubs.filter(\.enabled), selected: store.query.hub) { hub in change { $0.hub = hub } }
             let mark = active ? store.bulkReview(.markRead) : nil
             let clear = active ? store.bulkReview(.clearHistory) : nil
             if store.bulkPending { ProgressView().controlSize(.small).accessibilityLabel("Activity action pending") }
@@ -140,8 +166,9 @@ struct InboxView: View {
     }
 
     private var unreadCount: some View {
-        Text(verbatim: store.unreadSummary).font(CitoTokens.tabular()).foregroundStyle(NativeSurfaceTokens.secondary)
-            .fixedSize(horizontal: false, vertical: true)
+        CitoStatusPill(tone: (store.unreadCount ?? 0) > 0 ? .accent : .muted,
+                       text: store.unreadCount.map { "\($0) unread" } ?? "Unread unavailable")
+            .fixedSize().accessibilityLabel(store.unreadSummary).help(store.unreadSummary)
     }
 
     private var hasFilters: Bool {
@@ -180,8 +207,10 @@ struct InboxView: View {
                                 }
                             }
                             .tag(item.inboxRowID)
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
                     }
-                }.listStyle(.plain).focused($listFocused)
+                }.listStyle(.plain).scrollContentBackground(.hidden).focused($listFocused)
                     .onAppear {
                         // Only a mounted split list has a visible reader on first load.
                         if !compact, store.selectedActivity == nil, let first = store.activityRows.first {
@@ -208,12 +237,12 @@ struct InboxView: View {
                     })
             }
             if let page = store.activity {
-                Divider()
+                hairline
                 HStack(spacing: CitoTokens.Spacing.tiny) {
                     let offset = page.activity_offset ?? 0
                     let count = store.activityRows.count
                     if let total = page.activity_total, let end = UInt64(exactly: total), count > 0,
-                       offset < end, UInt64(count) <= end - offset, offset > 0 || page.activity_next_offset != nil {
+                       offset < end, UInt64(count) <= end - offset {
                         Text("\(offset + 1)–\(offset + UInt64(count)) of \(total)")
                     } else {
                         Text("\(page.activity_total ?? count) messages")
@@ -231,7 +260,7 @@ struct InboxView: View {
                     }
                 }.font(CitoTokens.tabular()).controlSize(.small).padding(CitoTokens.Spacing.tiny)
             }
-        }
+        }.background(Color(nsColor: CitoPalette.inset))
     }
 
     private func activityRow(_ item: ActivityItem) -> some View {
@@ -245,18 +274,20 @@ struct InboxView: View {
             VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
                 HStack(spacing: CitoTokens.Spacing.tiny) {
                     if item.unread {
-                        Image(systemName: "circle.fill").font(.system(size: 7)).accessibilityLabel("Unread")
+                        Circle().fill(Color(nsColor: CitoPalette.mark(.accent)))
+                            .frame(width: 7, height: 7).accessibilityHidden(true)
                     }
-                    Text(verbatim: sender).font(CitoTokens.body.weight(item.unread ? .semibold : .medium)).lineLimit(1).help(sender)
+                    Text(verbatim: sender).font(CitoTokens.body.weight(item.unread ? .bold : .medium)).lineLimit(1).help(sender)
+                        .accessibilityLabel(item.unread ? "Unread, \(sender)" : sender)
                 }
                 Text(verbatim: subtitle).font(CitoTokens.tabular()).foregroundStyle(NativeSurfaceTokens.secondary).lineLimit(1).help(subtitle)
-                InboxActivityExcerpt(source: .init(wrappedValue: item.message))
+                InboxActivityExcerpt(source: .init(wrappedValue: item.message)).font(CitoTokens.body)
                 if let reason = item.activityHeldReason {
-                    let held = "Held: \(reason)"
-                    CitoStatusPill(tone: .warning, text: held).help(held)
+                    CitoStatusPill(tone: .warning, text: "Held").help(reason).accessibilityLabel("Held: \(reason)")
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
-        }.padding(.vertical, CitoTokens.Spacing.tiny)
+        }.padding(.vertical, CitoTokens.Spacing.small)
+            .overlay(alignment: .bottom) { hairline.allowsHitTesting(false) }
     }
 
     private func perform(_ menu: WorkspaceStore.ActivityMenu, _ action: WorkspaceStore.ActivityMenuAction, compact: Bool) {
