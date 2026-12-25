@@ -103665,7 +103665,7 @@ phases:
   - id: v125.fix-live-blockers
     name: Fix Live WindowServer & R5 Blockers (LIVE-1..LIVE-3, Inbox C3/C4, Swift
       Timing) & Candidate DMG
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -103768,3 +103768,5 @@ phases:
     depends_on:
     - v125.fix-full-gate
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-25T15:10:44.262056Z'
