@@ -104,7 +104,7 @@ struct SelectableAttributedText: NSViewRepresentable {
             let menu = NSMenu()
             let selection = menu.addItem(withTitle: "Copy Selection", action: #selector(copy(_:)), keyEquivalent: "")
             selection.target = self
-            selection.isEnabled = selectedRange().length > 0
+            selection.isEnabled = canCopyRaw && selectedRange().length > 0
             let raw = menu.addItem(withTitle: "Copy Raw Message", action: #selector(copyRaw(_:)), keyEquivalent: "")
             raw.target = self
             raw.isEnabled = canCopyRaw && (!truncated || onCopyRaw != nil)
@@ -112,7 +112,18 @@ struct SelectableAttributedText: NSViewRepresentable {
             return menu
         }
 
+        override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+            if menuItem.action == #selector(copy(_:)), !canCopyRaw { return false }
+            return super.validateMenuItem(menuItem)
+        }
+
+        override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+            if item.action == #selector(copy(_:)), !canCopyRaw { return false }
+            return super.validateUserInterfaceItem(item)
+        }
+
         override func copy(_ sender: Any?) {
+            guard canCopyRaw else { return }
             if selectedRange().length == 0 { copyRaw(sender) }
             else if let pasteboard {
                 copyToPasteboard((string as NSString).substring(with: selectedRange()), using: pasteboard)

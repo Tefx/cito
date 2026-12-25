@@ -1048,6 +1048,39 @@ private func activityStore() throws {
 }
 
 @MainActor
+private func readerSelectionCopyGate() throws {
+    let pasteboard = NSPasteboard.withUniqueName()
+    defer { pasteboard.releaseGlobally() }
+    let reader = SelectableAttributedText.TextView(frame: .zero)
+    reader.isEditable = false
+    reader.isSelectable = true
+    reader.pasteboard = pasteboard
+    let rendered = MarkdownCore.render("Before **selected text** after")
+    reader.textStorage?.setAttributedString(rendered.text)
+    let visible = "Before selected text after"
+    let selection = NSRange(location: 7, length: 13)
+    reader.setSelectedRange(selection)
+    let event = try NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                      windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+        .unwrap("Could not create a context menu event")
+    let editCopy = NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+    let before = pasteboard.changeCount
+
+    reader.canCopyRaw = false
+    try expect(reader.menu(for: event)?.item(withTitle: "Copy Selection")?.isEnabled == false)
+    try expect(!reader.validateMenuItem(editCopy) && !reader.validateUserInterfaceItem(editCopy))
+    reader.copy(editCopy)
+    try expect(pasteboard.changeCount == before && pasteboard.string(forType: .string) == nil)
+    try expect(reader.string == visible && reader.selectedRange() == selection)
+
+    reader.canCopyRaw = true
+    try expect(reader.menu(for: event)?.item(withTitle: "Copy Selection")?.isEnabled == true)
+    try expect(reader.validateMenuItem(editCopy) && reader.validateUserInterfaceItem(editCopy))
+    reader.copy(editCopy)
+    try expect(pasteboard.string(forType: .string) == "selected text")
+}
+
+@MainActor
 private func inboxUnreadSummary() throws {
     let f = StoreFixture(), workspace = f.app.workspace
     try f.snapshot(fields: ["unread_count": 7])
@@ -3225,6 +3258,7 @@ func storeTests() -> [(String, @MainActor () throws -> Void)] {
      ("Store exact Remove fences, cancellation, and sibling preservation", removeActivityMessage),
      ("Store sharing Access and Prompt Guard preserve a pending port", sharingChoices),
      ("Store Activity identity, explicit read, bulk proof, and paging", activityStore),
+     ("Native Reader gates Copy Selection without changing visible text or selection", readerSelectionCopyGate),
      ("Inbox unread summary shows global and scoped counts without inventing zero", inboxUnreadSummary),
      ("Activity row menu revalidates its clicked row, authority and pending Remove", inboxActivityMenu),
      ("Activity row menu keeps retained history actions and rejects stale Hub authority", disabledHubActivityMenu),
