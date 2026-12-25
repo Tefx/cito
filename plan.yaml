@@ -105373,6 +105373,7 @@ phases:
     - v126.fix-menu-approval-headline
     - v126.fix-approval-consequence-copy
     - v126.fix-full-gate
+    - v126.fix-approval-label-collision
     agent: integration-verifier
   - id: v126.audit-uiux
     name: 'Wave 4 (Peer): Blind Multimodal Option C UI/UX & Baseline Comparison Audit
@@ -105425,6 +105426,7 @@ phases:
     - v126.fix-menu-approval-headline
     - v126.fix-approval-consequence-copy
     - v126.fix-full-gate
+    - v126.fix-approval-label-collision
     agent: uiux-auditor
   - id: v126.gate
     name: 'Wave 4 (Peer): Independent FULL Phase Acceptance Gate (af3e9006..HEAD,
@@ -105482,6 +105484,7 @@ phases:
     - v126.fix-menu-approval-headline
     - v126.fix-approval-consequence-copy
     - v126.fix-full-gate
+    - v126.fix-approval-label-collision
     agent: gate-reviewer
   - id: v126.fix-menu-approval-headline
     name: 'Wave 4 Repair: Shared Consequence-First Menu Approval Headline (R2-F01),
@@ -105868,3 +105871,104 @@ phases:
       hdiutil verify & strict ad-hoc codesign passed, 60/60 mounted entries matched,
       8/8 arm64 strip -x identical, 0 forbidden markers, CLI cito v0.34.1, stdio reopen_ack
       + EOF exit 0.'
+  - id: v126.fix-approval-label-collision
+    name: 'Wave 4 Repair: Displayed Fleet Label Collision Guard for Approval Headlines
+      (V126-GATE-SURF-01) (v126)'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [V126-GATE-SURF-01] `src/macos/NativeHelpers.swift:237-307` (`ApprovalHeadline`),
+      `src/macos/MenuStore.swift` / `src/macos/AppStore.swift` (projection/dispatch
+      as needed): Count label collisions in the relevant Hub/device scope using the
+      actual displayed fleet label shown in `MenuPopoverView` (including `use_app_title
+      == true` rows rendered with their harness display name, NOT `""`), while still
+      treating an app-name fallback row itself (`use_app_title == true`) as insufficient
+      positive identification (`needsReview = true`). When an explicitly named target
+      collides case-insensitively with a separate fallback-labeled listener displaying
+      the same fleet label in scope (both `.node` and `.attachment` scopes), both
+      Menu `Needs You` and Inbox `Management Approvals` MUST require Review (`needsReview
+      = true`, `canApproveDirectly == false`) and `AppStore` dispatch MUST refuse
+      direct approval/trust, while Review continues showing the unmodified frozen
+      Hub consequence and exact IDs in `Technical Details`; a unique explicitly named
+      target MUST remain directly approvable (`needsReview = false`). Do NOT touch
+      `QuickSearchComposer.swift`.
+
+      - `tests/macos/StoreTests.swift`: Add regression tests covering an explicitly
+      named listener `"Review Agent"` colliding with a separate `use_app_title` fallback
+      listener displaying `"Review Agent"` on the same device for both `.node` and
+      `.attachment` scopes, verifying `needsReview == true` (`canApproveDirectly ==
+      false`, Review-only on Menu & Inbox, dispatch refuses direct approval) while
+      a unique named target stays directly approvable (`needsReview == false`).
+
+      - Verification & Candidate DMG: Pass `swiftc -O -warnings-as-errors -target
+      arm64-apple-macos13.0 -typecheck src/macos/*.swift`, solo `bash tests/macos/run_swift_tests.sh`
+      (`< 2.000s` execution time, exit `0`), `cargo fmt --all -- --check`, `git diff
+      --check`, and rebuild/stage stripped strict ad-hoc-signed `0.34.1` `Cito.app`
+      + `Cito-macos-arm64.dmg` directly into `/Users/tefx/Projects/cito/target/route-b-signoff/candidate/{Cito.app,Cito-macos-arm64.dmg}`
+      with `codesign --verify --deep --strict`, `lipo -archs`, `cito --version` ==
+      `0.34.1`, byte size, and SHA-256 receipt.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Source pointers: `/tmp/cito-v126-audit-uiux.r5.report.json` (`V126-GATE-SURF-01`),
+      `src/macos/NativeHelpers.swift:237-307`, `src/macos/MenuStore.swift:145-165,291-297`,
+      `src/macos/MenuPopoverView.swift:175-229,282-312`, `src/macos/ApprovalsView.swift:85-135,172-202`,
+      `src/macos/AppStore.swift:391-412`.
+
+      - Keep candidate artifacts untracked under `/Users/tefx/Projects/cito/target/route-b-signoff/candidate/`
+      and verify `git status --porcelain` is clean before commit.
+
+
+      Boundary:
+
+      - Owner: `frontend-engineer`.
+
+      - `scope.allowed_paths`: `["src/macos/NativeHelpers.swift", "src/macos/MenuStore.swift",
+      "src/macos/MenuPopoverView.swift", "src/macos/ApprovalsView.swift", "src/macos/AppStore.swift",
+      "tests/macos/StoreTests.swift"]`
+
+      - `scope.blocked_paths`: `["plan.yaml", "crates/**", "Cargo.toml", "Cargo.lock",
+      "packaging/**", ".github/**", "plugins/**", "bin/**", "docs/**"]`
+
+      - Protected state: NEVER touch `~/.cito/`, live daemon PID `49718`, `~/Applications/Cito.app`,
+      `/Applications/Cito.app`, `src/macos/QuickSearchComposer.swift`, or tracked
+      `screenshots/`; version remains `0.34.1` with no git tag and zero Rust/wire
+      changes. Rollback: `git revert` and restage candidate DMG.
+
+
+      Admit:
+
+      - `swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 -typecheck src/macos/*.swift`
+      (exit `0`, 0 warnings), solo `bash tests/macos/run_swift_tests.sh` (`< 2.000s`
+      execution time, exit `0`), `cargo fmt --all -- --check` (exit `0`), `git diff
+      --check` (exit `0`), and stripped strict ad-hoc-signed `0.34.1` `Cito.app` +
+      `Cito-macos-arm64.dmg` staged in `/Users/tefx/Projects/cito/target/route-b-signoff/candidate/{Cito.app,Cito-macos-arm64.dmg}`
+      with `codesign --verify --deep --strict`, `lipo -archs`, `cito --version`, byte
+      size, and SHA-256 receipt.
+
+
+      Recovery:
+
+      - Repair any typecheck, Swift test, or candidate DMG packaging/signing failure
+      in-place within `allowed_paths`, re-run checks, and restage the candidate DMG
+      before completing.'
+    verification: swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 -typecheck
+      src/macos/*.swift && bash tests/macos/run_swift_tests.sh && cargo fmt --all
+      -- --check && git diff --check
+    refs:
+    - src/macos/NativeHelpers.swift
+    - src/macos/MenuStore.swift
+    - src/macos/MenuPopoverView.swift
+    - src/macos/ApprovalsView.swift
+    - src/macos/AppStore.swift
+    - tests/macos/StoreTests.swift
+    - tests/macos/run_swift_tests.sh
+    depends_on:
+    - v126.fix-full-gate
+    agent: frontend-engineer
