@@ -103665,7 +103665,7 @@ phases:
   - id: v125.fix-live-blockers
     name: Fix Live WindowServer & R5 Blockers (LIVE-1..LIVE-3, Inbox C3/C4, Swift
       Timing) & Candidate DMG
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -103770,3 +103770,47 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-25T15:10:44.262056Z'
+    done_at: '2026-12-25T15:54:29.940552+00:00'
+    evidence: 'Implemented and committed v125.fix-live-blockers as 445d88a563f0c17410599bcca835a18b99c9b240
+      (fast-forwarded onto main; worktree and branch removed; protected diff vs a9e00617
+      empty). 16 files changed (+756/-71, including 574 lines of captured daemon fixtures
+      in tests/macos/DaemonProjections.json).
+
+
+      Root causes & fixes:
+
+      1. LIVE-1 (Repair banner vertically mirrored on macOS 27.0.1): Reproduced twice
+      when selectable CitoBanner text was inserted into the retained closed Settings
+      window (rebuilding via tab switch rendered upright). Removed inline .textSelection(.enabled)
+      in CitoBanner and added explicit Copy Message context menu action; verified
+      upright in both window and screen-region captures (/tmp/cito-v125-fix-live-blockers-selfcheck/r6-local-hidden/{10-settings-agent-apps,10b-repair-banner-screen-region}.png).
+
+      2. LIVE-2 (Human Channels load failure): Real daemon emitted null for settings.channels[0].fields[0].label,
+      rejecting the entire settings frame. Made ChannelFieldItem scope/label/type
+      optional with field.key fallback in SettingsChannelsView. Verified Link Account
+      & Replace Credentials rendered live (11-settings-human-channels.png).
+
+      3. LIVE-3 (Directory 5-peer load failure & Return publication): Real daemon
+      emitted null for peers[2].about, rejecting all 5 peers; missing public_id produced
+      scoped_id ''work:''. Made RemotePeer title/about optional and added nodeRoute
+      helper using canonical listener ID when public_id is absent across RemotePeer
+      and FleetEntry callers. Verified all 5 peers live (directory.png) and multiline
+      Composer Return committed sig_e42b8d4990ac4a29a4fa6f6768fa0dbf in real Hub SQLite.
+
+      4. Inbox C3/C4 & unchanged-page guard: Restored Reply in shared Activity row
+      context menu (right-click & focused Shift-F10, unified canReply predicate);
+      fresh wide split Inbox auto-selects row 1 and eagerly fetches full body once
+      (compact remains unentered); narrow unchanged ActivityPage guard prevents unrelated
+      Directory revisions from remounting the list, dropping Shift-F10 focus, or re-fetching
+      3x. Zero passive ACK or clipboard writes verified.
+
+      5. Verification: swiftc -O -warnings-as-errors -target arm64-apple-macos13.0
+      -typecheck, cargo fmt --all -- --check, and git diff --check passed; bash tests/macos/run_swift_tests.sh
+      exited 0 with 430 cases in 1.570s (<2.000s gate; wall 2.17s).
+
+      6. Candidate DMG: target/route-b-signoff/candidate/Cito-macos-arm64.dmg (10,141,217
+      bytes, SHA-256 111bda0d9ecdb40e84edf19c9ec93c3131481a73c3c337ace6faf540a83086ed),
+      stripped, strict ad-hoc signed, 0.34.1, 60/60 mounted entries matched, 8/8 Mach-O
+      strip check passed. Note: one earlier diagnostic Shift-Return probe with Search
+      still focused invoked Copy Address and bumped clipboard changeCount once (1041->1042,
+      no clipboard contents read); final checks left clipboard and defaults unchanged.'
