@@ -32,21 +32,8 @@ struct QuickSearchComposer: View {
     }
 
     private var content: some View {
-        VStack(alignment: .leading, spacing: lineLimit == 1 ? 4 : 6) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: "To: \(address)").font(.system(.callout, design: .monospaced))
-                    if browsingAway && !draft.text.isEmpty {
-                        Text(verbatim: "Pinned to \(address)").font(.caption).foregroundStyle(NativeSurfaceTokens.secondary)
-                            .lineLimit(1).truncationMode(.middle)
-                    }
-                }
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .scrollIndicators(.visible)
-            .frame(height: addressHeight)
-            .help(address)
+        VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
+            destinationBar
             ComposerField(editor: draft.pin.editor, text: Binding(get: { store.draft?.text ?? "" }, set: { text in
                 guard store.draft?.pin == draft.pin, editable else { return }
                 store.editComposer(text)
@@ -54,15 +41,12 @@ struct QuickSearchComposer: View {
             .frame(height: editorHeight(width: editorWidth))
             .background {
                 GeometryReader { geometry in
-                    RoundedRectangle(cornerRadius: 6).fill(NativeSurfaceTokens.opaqueSurface)
+                    Color.clear
                         .onAppear { editorWidth = geometry.size.width }
                         .onChange(of: geometry.size.width) { editorWidth = $0 }
                 }
             }
-            .overlay {
-                RoundedRectangle(cornerRadius: 6).strokeBorder(.primary)
-                    .allowsHitTesting(false)
-            }
+            .overlay { Rectangle().strokeBorder(CitoTokens.border(.muted)).allowsHitTesting(false) }
             switch store.composerStatus {
             case .sending: HStack { ProgressView().controlSize(.small); Text("Sending…") }
             case .checkSendStatus: verificationDetail
@@ -72,9 +56,9 @@ struct QuickSearchComposer: View {
                 if checking { verificationDetail }
                 else if !connected { Text("Hub unavailable").foregroundStyle(NativeSurfaceTokens.secondary) }
             }
-            HStack {
-                Spacer(minLength: 4)
-                Button("Cancel", action: store.requestComposerDismissal)
+            HStack(spacing: CitoTokens.Spacing.small) {
+                Spacer(minLength: 0)
+                Button(draft.pin.reply == nil ? "Close Draft" : "Cancel Reply", action: store.requestComposerDismissal)
                     .disabled(app.draftEditFenceActive || sending)
                 Button(checking ? "Check Send Status" : "Send ↵", action: submit)
                     .buttonStyle(.borderedProminent)
@@ -91,21 +75,31 @@ struct QuickSearchComposer: View {
             .foregroundStyle(NativeSurfaceTokens.secondary)
     }
 
-    private var addressHeight: CGFloat {
-        let font = NSFont.monospacedSystemFont(ofSize: NSFont.smallSystemFontSize + 1, weight: .regular)
-        let size = ("To: " + address).boundingRect(with: .init(width: max(1, editorWidth - 12), height: 54),
-            options: .usesLineFragmentOrigin, attributes: [.font: font]).height
-        let pinned: CGFloat = browsingAway && !draft.text.isEmpty ? 17 : 0
-        return min(54, max(18, ceil(size) + 3) + pinned)
+    private var destinationBar: some View {
+        HStack(alignment: .top, spacing: CitoTokens.Spacing.small) {
+            ViewThatFits(in: .horizontal) {
+                destination.fixedSize()
+                ScrollView {
+                    destination.frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(height: 36)
+            }
+            Spacer(minLength: 0)
+            if browsingAway { CitoStatusPill(tone: .muted, text: "Pinned") }
+        }
+    }
+
+    private var destination: some View {
+        Text(verbatim: "To: \(address)").font(CitoTokens.secondary.monospaced())
+            .textSelection(.enabled).help(address)
     }
 
     private func editorHeight(width: CGFloat) -> CGFloat {
-        let font = NSFont.systemFont(ofSize: CitoMetrics.primaryText)
+        let font = ComposerField.font
         let line = ceil(font.ascender - font.descender + font.leading)
         let maxHeight = line * CGFloat(lineLimit)
-        let bounds = (draft.text + " ").boundingRect(with: .init(width: max(1, width - 22), height: maxHeight),
+        let bounds = (draft.text + " ").boundingRect(with: .init(width: max(1, width - 24), height: maxHeight),
             options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font])
-        return min(maxHeight, max(line, ceil(bounds.height))) + 12
+        return min(maxHeight, max(line, ceil(bounds.height))) + 14
     }
 
     private func submit() {
@@ -123,15 +117,9 @@ struct SendAdvisory: View {
 
     var body: some View {
         if let reference = store.lastSent, let advisory = reference.advisory {
-            HStack {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(verbatim: "Sent · \(reference.scopedID)").fontWeight(.semibold)
-                        Text(verbatim: "Maintenance warning: \(advisory)")
-                    }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
-                }.frame(height: 48)
-                Button("Dismiss") { store.dismissSendAdvisory(reference) }.searchFieldOutline()
-            }.foregroundStyle(.primary).padding(6).background(NativeSurfaceTokens.opaqueSurface)
+            CitoBanner(tone: .warning, message: "Sent · \(reference.scopedID)\nMaintenance warning: \(advisory)",
+                       secondary: .init(title: "Dismiss", perform: { store.dismissSendAdvisory(reference) }))
+                .padding(CitoTokens.Spacing.tiny)
         }
     }
 }

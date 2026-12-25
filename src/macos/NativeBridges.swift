@@ -103,6 +103,8 @@ struct SelectableAttributedText: NSViewRepresentable {
 }
 
 struct ComposerField: NSViewRepresentable {
+    static let font = NSFont.systemFont(ofSize: 13)
+
     let editor: UUID
     @Binding var text: String
     let isEditable: Bool
@@ -166,13 +168,18 @@ struct ComposerField: NSViewRepresentable {
         view.commitMarkedText = { [weak view, weak coordinator = context.coordinator] in
             if let view { coordinator?.sync(view) }
         }
-        view.font = .systemFont(ofSize: CitoMetrics.primaryText)
+        view.font = Self.font
         view.isRichText = false
         view.importsGraphics = false
         view.allowsUndo = true
         view.textContainerInset = .init(width: 6, height: 6)
         view.setAccessibilityLabel("Message draft")
-        return textScrollView(view)
+        let scroll = textScrollView(view)
+        scroll.borderType = .bezelBorder
+        scroll.focusRingType = .exterior
+        scroll.drawsBackground = true
+        scroll.backgroundColor = .textBackgroundColor
+        return scroll
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {

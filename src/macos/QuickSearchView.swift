@@ -23,8 +23,9 @@ private struct QuickSearchContent: View {
     let installEscape: ((() -> Void)?) -> Void
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @FocusState private var searches: Bool
+    @FocusState private var resultsFocused: Bool
     @State private var inspecting = false
-    @State private var actionError: String?
+    @State private var actionError: (selection: WorkspaceStore.DirectorySelection, text: String)?
     @State private var rename: QuickSearchInspector.Rename?
 
     private var hubs: [Hub] { app.hubs.filter(\.enabled) }
@@ -46,18 +47,17 @@ private struct QuickSearchContent: View {
     var body: some View {
         GeometryReader { geometry in
             let split = geometry.size.width >= 600
+            let drilledIn = !split && inspecting && hasSelection
             VStack(spacing: 0) {
-                searchField.padding([.top, .horizontal], 10)
-                filters.padding(.horizontal, 8)
-                Divider()
+                if !drilledIn {
+                    searchField.padding([.top, .horizontal], CitoTokens.Spacing.small)
+                    filters.padding(.horizontal, CitoTokens.Spacing.small)
+                    Divider()
+                }
                 if active {
                     SendAdvisory(store: store)
-                    if let error = store.error ?? actionError {
-                        HStack {
-                            Text(verbatim: singleLineDisplayText(error)).textSelection(.enabled)
-                            Spacer()
-                            if store.error != nil { Button("Refresh", action: store.refresh) }
-                        }.padding(8)
+                    if let actionError, actionError.selection == store.directorySelection {
+                        CitoBanner(tone: .warning, message: actionError.text).padding(CitoTokens.Spacing.small)
                     }
                     if let rename, selectedPeer.map(rename.owns) != true {
                         HStack {
@@ -73,7 +73,7 @@ private struct QuickSearchContent: View {
                                 .disabled(app.draftEditFenceActive || rename.request.map(app.isPending) == true)
                         }.controlSize(.small).padding(6)
                     }
-                    if !split && inspecting && hasSelection {
+                    if drilledIn {
                         Button { back() } label: { Label("Back to Results", systemImage: "chevron.left") }
                             .frame(maxWidth: .infinity, alignment: .leading).padding(8)
                         inspector
@@ -105,8 +105,10 @@ private struct QuickSearchContent: View {
         .background(NativeSurfaceTokens.background(reduceTransparency: reduceTransparency))
         .defaultFocus($searches, true)
         .onAppear { searches = true }
-        .onChange(of: store.searchFocusRevision) { _ in back() }
-        .onChange(of: store.directorySelection) { _ in actionError = nil }
+        .onChange(of: store.searchFocusRevision) { _ in inspecting = false; searches = true }
+        .onChange(of: store.directorySelection) { id in
+            if actionError?.selection != id { actionError = nil }
+        }
         .onChange(of: store.query) { _ in inspecting = false; actionError = nil }
         .onChange(of: store.peers) { peers in
             guard let rename, let submitted = rename.submitted,
@@ -116,6 +118,7 @@ private struct QuickSearchContent: View {
             if app.drafts[.rename]?.dirty != true { self.rename = nil }
         }
         .onMoveCommand { direction in
+            guard searches else { return }
             if direction == .down { move(by: 1) }
             if direction == .up { move(by: -1) }
         }
@@ -217,90 +220,106 @@ private struct QuickSearchContent: View {
         VStack(spacing: 0) {
             let empty = store.visiblePeers.isEmpty && candidates.isEmpty
             if let coverage = store.directoryCoverage, let notice = coverage.notice {
-                DisclosureGroup(empty ? "Directory coverage" : notice) {
+                DisclosureGroup(empty ? "Directory Coverage" : notice) {
                     ScrollView {
-                        VStack(alignment: .leading) {
+                        VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
                             ForEach(Array(store.directoryRecoveries.enumerated()), id: \.offset) { _, recovery in
                                 Button(recovery.title) { store.recoverDirectory(recovery) }
                                     .disabled(app.draftEditFenceActive)
                             }
-                            ForEach(Array(coverage.details.enumerated()), id: \.offset) { warning in
-                                Text(verbatim: singleLineDisplayText(warning.element)).textSelection(.enabled)
+                            ForEach(coverage.details.indices, id: \.self) { index in
+                                Text(verbatim: singleLineDisplayText(coverage.details[index])).textSelection(.enabled)
                             }
-                            Button("Refresh", action: store.refresh)
+                            if !empty { Button("Retry", action: store.refresh) }
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }.frame(maxHeight: 72)
-                }.disclosureGroupStyle(LegibleDisclosureStyle()).padding(6)
+                }.disclosureGroupStyle(LegibleDisclosureStyle()).padding(CitoTokens.Spacing.small)
             }
             if empty {
-                placeholder(store.directoryEmptyText)
-            } else {
-                ScrollViewReader { proxy in
-                    List(selection: selection) {
-                        ForEach(store.visiblePeers, id: \.directoryRowKey) { peer in
-                            VStack(alignment: .leading, spacing: 3) {
-                                let title = displayTitle(peer)
-                                Text(verbatim: title).fontWeight(.medium).lineLimit(1).help(title)
-                                let subtitle = WorkspaceStore.subtitle(peer, allHubs: store.query.hub.isEmpty, hubCount: hubs.count)
-                                Text(verbatim: subtitle).font(.caption).lineLimit(2).help(subtitle)
-                                let snippet = peer.display_about ?? peer.about
-                                if !snippet.isEmpty {
-                                    Text(verbatim: snippet).font(.caption).lineLimit(2).help(snippet)
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 3)
-                            .contentShape(Rectangle())
-                            .contextMenu {
-                                peerInspector(peer).rowActions(activate: {
-                                    guard active, !store.queryPending, store.visiblePeers.contains(peer) else { return false }
-                                    store.selectDirectory(peerID(peer))
-                                    return true
-                                }, inspect: { inspecting = true; searches = false })
-                            }
-                            .tag(peerID(peer)).id(peerID(peer))
-                        }
-                        if !candidates.isEmpty {
-                            Section {
-                                ForEach(candidates, id: \.directoryRowKey) { candidate in
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(verbatim: singleLineDisplayText(candidate.title)).fontWeight(.medium).lineLimit(1)
-                                        let detail = candidateDetail(candidate)
-                                        Text(verbatim: detail).font(.caption).lineLimit(1).help(detail)
-                                    }.padding(.vertical, 3).tag(candidateID(candidate)).id(candidateID(candidate))
-                                }
-                            } header: {
-                                Text("Available on This Mac").foregroundColor(NativeSurfaceTokens.secondary)
-                            }
-                        }
-                    }.listStyle(.plain)
-                    .onChange(of: store.directorySelection) { id in if let id { proxy.scrollTo(id) } }
+                if store.queryPending {
+                    placeholder("Searching…")
+                } else {
+                    ScrollView { emptyState }
                 }
+            } else {
+                resultList
             }
         }
+    }
+
+    private var resultList: some View {
+        ScrollViewReader { proxy in
+            List(selection: selection) {
+                if !store.visiblePeers.isEmpty {
+                    Section("In Network") {
+                        ForEach(store.visiblePeers, id: \.directoryRowKey) { peer in
+                            peerRow(peer).tag(peerID(peer)).id(peerID(peer))
+                        }
+                    }
+                }
+                if !candidates.isEmpty {
+                    Section("Available on This Mac") {
+                        ForEach(candidates, id: \.directoryRowKey) { candidate in
+                            candidateRow(candidate).tag(candidateID(candidate)).id(candidateID(candidate))
+                        }
+                    }
+                }
+            }
+            .listStyle(.plain)
+            .focused($resultsFocused)
+            .contextMenu(forSelectionType: WorkspaceStore.DirectorySelection.self) { items in
+                if let id = items.first, items.count == 1 {
+                    if let peer = store.visiblePeers.first(where: { peerID($0) == id }) {
+                        peerInspector(peer).rowActions(activate: {
+                            store.visiblePeers.contains(peer) && selectResult(id)
+                        }, inspect: inspectSelection)
+                    } else if let candidate = candidates.first(where: { candidateID($0) == id }) {
+                        Button("Inspect…") { if selectResult(id) { inspectSelection() } }
+                        if canListen(candidate) { Button("Listen") { listen(candidate) } }
+                    }
+                }
+            } primaryAction: { items in
+                if let id = items.first, items.count == 1, selectResult(id) { inspectSelection() }
+            }
+            .onAppear { if let id = store.directorySelection { proxy.scrollTo(id) } }
+            .onChange(of: store.directorySelection) { id in if let id { proxy.scrollTo(id) } }
+        }
+    }
+
+    private var emptyState: CitoEmptyState {
+        if store.error != nil || store.directoryCoverage?.status != .ok {
+            return CitoEmptyState(icon: "exclamationmark.triangle", title: "Search Coverage",
+                description: singleLineDisplayText(store.error ?? store.directoryEmptyText),
+                action: .init(title: "Retry", perform: store.refresh))
+        }
+        if hasFilters {
+            return CitoEmptyState(icon: "magnifyingglass", title: "No Results in This View",
+                description: store.directoryEmptyText, action: .init(title: "Reset Filters", perform: resetFilters))
+        }
+        return CitoEmptyState(icon: "person.2", title: "No Sessions or People",
+            description: "Connect an Agent App to make local sessions available to listen.",
+            action: .init(title: "Set Up Agent Apps", perform: {
+                app.settings.open(tab: .apps)
+                store.showSettings()
+            }))
+    }
+
+    private var hasFilters: Bool {
+        !store.query.text.wrappedValue.isEmpty || !store.query.hub.isEmpty || store.query.scope != .all ||
+            store.query.harnessMode != "all" || store.selectedDeviceFilter != .all
+    }
+
+    private func resetFilters() {
+        store.selectDevice(.all)
+        store.changeQuery(.init())
+        searches = true
     }
 
     @ViewBuilder private var inspector: some View {
         if let peer = selectedPeer {
             peerInspector(peer)
         } else if let candidate = selectedCandidate {
-            Form {
-                Section {
-                    Text(verbatim: singleLineDisplayText(candidate.title)).font(.headline).textSelection(.enabled)
-                    Text(verbatim: candidateDetail(candidate)).foregroundStyle(NativeSurfaceTokens.secondary).textSelection(.enabled)
-                }
-                Section("Listen Mode") {
-                    if candidate.canListen && candidate.blockedRoute(app.hub(candidate.hub)?.readiness) == nil {
-                        Button("Listen and Compose", action: compose)
-                            .keyboardShortcut(.return, modifiers: .shift)
-                            .disabled(store.queryPending || app.draftEditFenceActive || app.hub(candidate.hub)?.readiness != .connected)
-                    } else {
-                        Text(candidate.needs_reload ? "Reload this session before listening." : "This session is not ready to listen.")
-                        if let hint = candidate.reload_command, candidate.needs_reload {
-                            Text(verbatim: hint).font(.system(.body, design: .monospaced)).textSelection(.enabled)
-                        }
-                    }
-                }
-            }.formStyle(.grouped)
+            candidateInspector(candidate)
         } else {
             placeholder("Select a result to inspect it.")
         }
@@ -308,7 +327,7 @@ private struct QuickSearchContent: View {
 
     private func peerInspector(_ peer: RemotePeer) -> QuickSearchInspector {
         QuickSearchInspector(store: store, app: app, peer: peer, title: displayTitle(peer), rename: $rename,
-                             message: compose, copy: copyAddress)
+                             message: { compose(to: peer) }, copy: copyAddress)
     }
 
     private func escape(split: Bool) {
@@ -328,57 +347,72 @@ private struct QuickSearchContent: View {
 
     private func footer(split: Bool) -> some View {
         HStack(spacing: 6) {
-            Text(verbatim: summary).font(.caption).foregroundStyle(NativeSurfaceTokens.secondary).lineLimit(1).help(summary)
+            Text(verbatim: summary).font(CitoTokens.tabular()).foregroundStyle(NativeSurfaceTokens.secondary)
+                .lineLimit(1).help(summary)
             Spacer(minLength: 0)
             if !split && !inspecting {
-                Button("Inspect…") { inspecting = true; searches = false }
-                    .keyboardShortcut("i", modifiers: .command).disabled(!hasSelection)
+                if hasSelection {
+                    Button("Inspect…", action: inspectSelection).keyboardShortcut("i", modifiers: .command)
+                }
+                if let candidate = selectedCandidate, canListen(candidate) {
+                    Button("Listen & Compose") { compose(candidate) }.keyboardShortcut(.return, modifiers: .shift)
+                }
             }
-            if (!split && !inspecting) || (split && !hasSelection) {
-                Button("Message…", action: compose).keyboardShortcut(.return, modifiers: .shift)
-                    .disabled(!canCompose)
-            }
-            if (!split && !inspecting) || (split && !hasSelection) {
-                Button(action: copyOrInspect) { Image(systemName: "doc.on.doc") }
-                    .accessibilityLabel("Copy Address").help("Copy Address")
-                    .disabled(store.queryPending || actionablePeer == nil)
+            if (!split && !inspecting) || (split && !hasSelection), let peer = actionablePeer {
+                if store.canMessage(peer) {
+                    Button("Message…") { compose(to: peer) }.keyboardShortcut(.return, modifiers: .shift)
+                }
+                if !peer.directoryCopyAddress.isEmpty {
+                    Button(action: copyOrInspect) { Image(systemName: "doc.on.doc") }
+                        .accessibilityLabel("Copy Address").help("Copy Address")
+                }
             }
         }.controlSize(.small)
     }
 
     private var summary: String {
         guard let page = store.directory else { return "" }
-        let shown = store.peers.count
-        let visible = store.visiblePeers.count
-        let local = page.local_candidate_total ?? candidates.count
-        if visible < shown { return "\(visible) of \(shown) online" }
-        if let matched = page.matched_count, matched > shown { return "\(shown) of \(matched) matched" }
-        return "\(shown) online" + (local > 0 ? " · \(local) local" : "")
+        let shown = store.visiblePeers.count
+        let network = page.matched_count.map { $0 != shown ? "\(shown) shown of \($0) matched" : "\(shown) matched" }
+            ?? "\(shown) shown"
+        let local = store.selectedDeviceFilter == .all ? page.local_candidate_total ?? candidates.count : 0
+        return "\(network) · \(local) local"
     }
 
     private var actionablePeer: RemotePeer? { store.directoryActionPeer }
-    private var canCompose: Bool {
-        guard active, !store.queryPending, !app.draftEditFenceActive else { return false }
-        if let candidate = selectedCandidate {
-            return candidate.canListen && app.hub(candidate.hub)?.readiness == .connected
-        }
-        guard let peer = actionablePeer, let hub = peer.hub else { return false }
-        return QuickSearchInspector.canMessage(peer) && app.hub(hub)?.readiness == .connected
+
+    private func canListen(_ candidate: DirectoryCandidate) -> Bool {
+        let hub = app.hub(candidate.hub)
+        return active && !store.queryPending && !app.draftEditFenceActive && candidate.canListen &&
+            candidate.blockedRoute(hub?.readiness) == nil && hub?.readiness == .connected && hub?.action_authority != nil
     }
 
-    private func compose() {
-        guard canCompose else { return }
-        if let candidate = selectedCandidate {
-            guard store.draft?.text.isEmpty != false else {
-                actionError = "Finish or cancel the pinned draft before listening and composing."
-                return
-            }
-            store.listenAndCompose(candidate)
-        } else if let peer = actionablePeer, let hub = peer.hub {
-            if !hasSelection { store.selectDirectory(peerID(peer)) }
-            if !store.openComposer(hub: hub, target: peer.scoped_id, display: peer.directoryCopyAddress) {
-                actionError = "Finish or cancel the pinned draft before composing to a different address."
-            }
+    private func listen(_ candidate: DirectoryCandidate) {
+        guard canListen(candidate), candidates.contains(candidate),
+              let hub = app.hub(candidate.hub), let authority = hub.action_authority else { return }
+        let fields: [String: Any] = ["hub": hub.name, "harness": candidate.harness, "session_id": candidate.session_id,
+                                     "expected_authority": authority.wireValue]
+        // Listen alone does not acquire an enrollment-to-composer intent or change the selection.
+        app.submit(.init(.listenSession, fields: fields), fence: { [weak app] in
+            app?.hub(hub.name).map { ControlFence($0) }
+        })
+    }
+
+    private func compose(_ candidate: DirectoryCandidate) {
+        guard canListen(candidate), selectedCandidate == candidate else { return }
+        guard store.draft?.text.isEmpty != false else {
+            actionError = (candidateID(candidate), "Finish or cancel the pinned draft before listening and composing.")
+            return
+        }
+        store.listenAndCompose(candidate)
+        searches = false
+    }
+
+    private func compose(to peer: RemotePeer) {
+        guard store.canMessage(peer), store.visiblePeers.contains(peer), let hub = peer.hub,
+              selectResult(peerID(peer)) else { return }
+        if !store.openComposer(hub: hub, target: peer.scoped_id, display: peer.directoryCopyAddress) {
+            actionError = (peerID(peer), "Finish or cancel the pinned draft before composing to a different address.")
         }
         searches = false
     }
@@ -390,7 +424,6 @@ private struct QuickSearchContent: View {
             if !copyAddress(peer) {
                 inspecting = true
                 searches = false
-                actionError = "Could not copy automatically. Select and copy the address in the Inspector."
             }
         } else if hasSelection {
             inspecting = true
@@ -405,10 +438,22 @@ private struct QuickSearchContent: View {
         store.changeQuery(query)
     }
 
-    private func back() { inspecting = false; searches = true }
+    private func back() { inspecting = false; resultsFocused = true }
+
+    private func inspectSelection() { inspecting = true; searches = false }
+
+    private func selectResult(_ id: WorkspaceStore.DirectorySelection) -> Bool {
+        guard active, !store.queryPending else { return false }
+        switch id {
+        case .peer: guard store.visiblePeers.contains(where: { peerID($0) == id }) else { return false }
+        case .candidate: guard candidates.contains(where: { candidateID($0) == id }) else { return false }
+        }
+        store.selectDirectory(id)
+        return true
+    }
 
     private func move(by step: Int) {
-        guard active, !store.queryPending, !inspecting else { return }
+        guard active, !store.queryPending else { return }
         let ids = store.visiblePeers.map(peerID) + candidates.map(candidateID)
         guard !ids.isEmpty else { return }
         let previous = store.directorySelection.flatMap { ids.firstIndex(of: $0) } ?? (step > 0 ? -1 : ids.count)
@@ -426,14 +471,155 @@ private struct QuickSearchContent: View {
         return title.isEmpty ? singleLineDisplayText(appName ?? peer.display_address) : title
     }
 
-    private func candidateDetail(_ candidate: DirectoryCandidate) -> String {
-        let context = candidate.repo.isEmpty ? compactHomePath(candidate.cwd) : candidate.repo + (candidate.branch.isEmpty ? "" : "/" + candidate.branch)
-        let hub = store.query.hub.isEmpty && hubs.count > 1 ? candidate.hub : ""
-        return [context, "#\(candidate.session_id.prefix(8))", hub].map(singleLineDisplayText).filter { !$0.isEmpty }.joined(separator: " · ")
+    private func peerRow(_ peer: RemotePeer) -> some View {
+        let title = displayTitle(peer)
+        let user = singleLineDisplayText(peer.user)
+        let handle = peer.is_self_principal == false && !user.isEmpty && user.lowercased() != title.lowercased() ? "@\(user)" : ""
+        let host = store.selectedDeviceFilter == .all ? singleLineDisplayText(peer.host_name) : ""
+        let device = host.lowercased().hasSuffix(".local") ? String(host.dropLast(6)) : host
+        let path = location(repo: peer.repo ?? "", branch: peer.branch ?? "", cwd: peer.cwd ?? "")
+        let hub = showHubInContext ? peer.hub ?? "" : ""
+        let snippet = peer.display_about ?? peer.about
+        let details = store.query.text.wrappedValue.isEmpty ? [handle, path, device, hub, snippet] : [snippet, handle, path, device, hub]
+        return resultRow(title: title, harness: peer.harness, contexts: details,
+                         id: peer.session_id ?? peer.listener_id) {
+            if store.canMessage(peer) {
+                Button { compose(to: peer) } label: { Image(systemName: "envelope") }
+                    .buttonStyle(.borderless).accessibilityLabel("Message…").help("Message…")
+            }
+        }
+    }
+
+    private func candidateRow(_ candidate: DirectoryCandidate) -> some View {
+        let title = candidateTitle(candidate)
+        return resultRow(title: title, harness: candidate.harness, contexts: candidateContext(candidate), id: candidate.session_id) {
+            if candidate.needs_reload {
+                if let command = candidate.reload_command, !command.isEmpty {
+                    let key = reloadCopyKey(candidate)
+                    DirectoryReloadButton(command: command, key: key, feedback: app.copyFeedback, copy: store.copyText)
+                } else {
+                    Image(systemName: "arrow.clockwise").foregroundStyle(CitoTokens.foreground(.warning))
+                        .accessibilityLabel("Reload Needed").help("Reload Needed")
+                }
+            } else if canListen(candidate) {
+                Button("Listen") { listen(candidate) }.buttonStyle(.borderless).controlSize(.small)
+                    .help("Listen on \(singleLineDisplayText(candidate.hub))")
+            }
+        }
+    }
+
+    private func candidateInspector(_ candidate: DirectoryCandidate) -> some View {
+        let title = candidateTitle(candidate)
+        let context = contextParts(candidateContext(candidate) + [shortID(candidate.session_id)], excluding: title)
+            .joined(separator: " · ")
+        return ScrollView {
+            CitoCard {
+                Text(verbatim: title).font(CitoTokens.title).textSelection(.enabled)
+                if !context.isEmpty {
+                    Text(verbatim: context).font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
+                        .textSelection(.enabled)
+                }
+                if candidate.needs_reload {
+                    CitoSection(title: "Reload Needed") {
+                        Text("Reload this session before listening.").font(CitoTokens.secondary)
+                        if let command = candidate.reload_command, !command.isEmpty {
+                            CitoCopyableValue(value: command, key: reloadCopyKey(candidate), feedback: app.copyFeedback,
+                                              copy: { store.copyText(command) })
+                        }
+                    }
+                } else if canListen(candidate) {
+                    CitoActionBar {
+                        Button("Listen & Compose ⇧↵") { compose(candidate) }
+                            .buttonStyle(.borderedProminent).keyboardShortcut(.return, modifiers: .shift)
+                    }
+                } else {
+                    CitoInlineRow(title: "Listen Mode", subtitle: "This session is not ready to listen.")
+                }
+            }.padding(CitoTokens.Spacing.medium)
+        }
+    }
+
+    private func resultRow<Trailing: View>(title: String, harness: String, contexts: [String], id: String,
+                                           @ViewBuilder trailing: () -> Trailing) -> some View {
+        let meta = app.menu.harnesses.first { $0.id == harness }
+        let suffix = shortID(id)
+        let parts = contextParts(contexts, excluding: title).filter { $0 != suffix }
+        let context = parts.joined(separator: " · ")
+        let full = [context, suffix].filter { !$0.isEmpty }.joined(separator: " · ")
+        return HStack(spacing: CitoTokens.Spacing.small) {
+            CitoEntityIcon(iconPath: meta?.icon_path, title: title, tint: meta?.tint,
+                           systemImage: meta?.sf_symbol, size: 20)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: title).font(CitoTokens.body.weight(.medium)).lineLimit(1).help(title)
+                if !full.isEmpty {
+                    HStack(spacing: 0) {
+                        if !context.isEmpty { Text(verbatim: context).lineLimit(1) }
+                        if !suffix.isEmpty {
+                            Text(verbatim: context.isEmpty ? suffix : " · \(suffix)").fixedSize()
+                        }
+                    }
+                    .font(CitoTokens.tabular(CitoTokens.secondary)).foregroundStyle(NativeSurfaceTokens.secondary)
+                    .accessibilityElement(children: .ignore).accessibilityLabel(Text(verbatim: full)).help(full)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            trailing().fixedSize()
+        }.padding(.vertical, CitoTokens.Spacing.tiny)
+        .contentShape(Rectangle())
+    }
+
+    private var showHubInContext: Bool { store.query.hub.isEmpty && hubs.count > 1 }
+
+    private func candidateTitle(_ candidate: DirectoryCandidate) -> String {
+        let title = singleLineDisplayText(candidate.title)
+        return title.isEmpty ? singleLineDisplayText(candidate.harness_label) : title
+    }
+
+    private func candidateContext(_ candidate: DirectoryCandidate) -> [String] {
+        [location(repo: candidate.repo, branch: candidate.branch, cwd: candidate.cwd), showHubInContext ? candidate.hub : ""]
+    }
+
+    private func location(repo: String, branch: String, cwd: String) -> String {
+        let repo = singleLineDisplayText(repo), branch = singleLineDisplayText(branch)
+        return repo.isEmpty ? compactHomePath(singleLineDisplayText(cwd)) : repo + (branch.isEmpty ? "" : "/" + branch)
+    }
+
+    private func shortID(_ raw: String) -> String {
+        let id = singleLineDisplayText(raw)
+        return id.isEmpty ? "" : "#\(id.prefix(8))"
+    }
+
+    private func contextParts(_ values: [String], excluding title: String) -> [String] {
+        var seen = Set(["", title.lowercased()])
+        return values.map(singleLineDisplayText).filter { seen.insert($0.lowercased()).inserted }
+    }
+
+    private func reloadCopyKey(_ candidate: DirectoryCandidate) -> CopyFeedbackKey {
+        // The feedback is for copying this command, not a fabricated candidate address.
+        .init(endpoint: .hub(candidate.hub), action: .field(candidate.reload_command ?? ""))
     }
 
     private func placeholder(_ text: String) -> some View {
         Text(text).foregroundStyle(NativeSurfaceTokens.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+@MainActor
+private struct DirectoryReloadButton: View {
+    let command: String
+    let key: CopyFeedbackKey
+    @ObservedObject var feedback: CopyFeedback
+    let copy: (String) -> Bool
+
+    var body: some View {
+        let result = feedback.result(for: key)
+        Button {
+            feedback.perform(key) { copy(command) }
+        } label: {
+            Label(result == .copied ? "Copied" : "Reload", systemImage: result == .copied ? "checkmark" : "doc.on.doc")
+        }
+        .buttonStyle(.borderless).controlSize(.small)
+        .accessibilityLabel(result == .copied ? "Copied" : "Copy reload command: \(singleLineDisplayText(command))")
+        .help(result == .failed ? "Could not copy. Inspect the session to select the command." : "Reload Needed · \(command)")
     }
 }
 

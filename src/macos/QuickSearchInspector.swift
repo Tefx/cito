@@ -24,7 +24,6 @@ struct QuickSearchInspector: View {
     @Binding var rename: Rename?
     let message: () -> Void
     let copy: (RemotePeer) -> Bool
-    @State private var copyNote: String?
     @State private var managementExpanded = false
     @FocusState private var titleFocused: Bool
 
@@ -36,38 +35,45 @@ struct QuickSearchInspector: View {
     private var renamePending: Bool { rename?.request.map(app.isPending) == true }
     private var canRename: Bool { manage && rename == nil && app.drafts[.rename] == nil }
     private var canSetVisibility: Bool { peer.can_set_scope == true && hub?.supportsSessionVisibility == true }
-    private var canCompose: Bool { live && !app.draftEditFenceActive && hub?.readiness == .connected && Self.canMessage(peer) }
+    private var canCompose: Bool { store.canMessage(peer) }
     private var ownsPeer: Bool { peer.is_self_principal == true }
+    private var canStop: Bool { ownsPeer && peer.can_stop == true }
 
-    static func canMessage(_ peer: RemotePeer) -> Bool {
-        !peer.scoped_id.isEmpty && (peer.can_message ?? (peer.harness != "human" || peer.is_self_principal != true))
-    }
+    // Keep the capability-only entry point used by the existing store tests.
+    static func canMessage(_ peer: RemotePeer) -> Bool { peer.canMessage }
 
     var body: some View {
         VStack(spacing: 0) {
-            properties
-            Divider()
-            HStack {
-                Button(action: message) { Label("Message… ⇧↵", systemImage: "envelope") }
-                    .keyboardShortcut(.return, modifiers: .shift)
-                    .disabled(!canCompose)
-                Spacer(minLength: 4)
-                if peer.can_stop == true && peer.is_self_principal == true {
-                    Button("Stop", role: .destructive) { submit(.attachment(.stop)) }.disabled(!manage)
-                }
-            }.padding(6)
+            ScrollView {
+                CitoCard { fields }
+                    .padding(CitoTokens.Spacing.medium)
+            }
+            if canCompose || canStop {
+                Divider()
+                CitoActionBar {
+                    if canCompose {
+                        Button(action: message) { Label("Message… ⇧↵", systemImage: "envelope") }
+                            .keyboardShortcut(.return, modifiers: .shift)
+                    }
+                } trailing: {
+                    if canStop {
+                        Button("Stop", role: .destructive) { submit(.attachment(.stop)) }.disabled(!manage)
+                    }
+                }.padding(.horizontal, CitoTokens.Spacing.medium)
+            }
         }
-        .onChange(of: OpaqueString(wrappedValue: peer.scoped_id)) { _ in copyNote = nil; managementExpanded = false }
+        .controlSize(.small)
+        .onChange(of: OpaqueString(wrappedValue: peer.scoped_id)) { _ in managementExpanded = false }
     }
 
     @ViewBuilder
     func rowActions(activate: @escaping () -> Bool, inspect: @escaping () -> Void) -> some View {
         Button("Copy Address") { if activate(), !copy(peer) { inspect() } }
             .disabled(!live || peer.directoryCopyAddress.isEmpty)
-        if Self.canMessage(peer) {
-            Button("Message…") { if activate() { message() } }.disabled(!canCompose)
+        if canCompose {
+            Button("Message…") { if activate() { message() } }
         }
-        Button("Inspect") { if activate() { inspect() } }.disabled(!live)
+        Button("Inspect…") { if activate() { inspect() } }.disabled(!live)
         if ownsPeer {
             if peer.can_rename == true {
                 Button("Rename…") { if activate() { beginRename(); inspect() } }.disabled(!canRename)
@@ -87,87 +93,77 @@ struct QuickSearchInspector: View {
                     }
                 }.disabled(!manage)
             }
-            if peer.can_stop == true {
+            if canStop {
+                Divider()
                 Button("Stop", role: .destructive) { if activate() { submit(.attachment(.stop)) } }.disabled(!manage)
             }
         }
     }
 
-    private var properties: some View {
-        Form {
-            fields
-        }.formStyle(.grouped).scrollIndicators(.visible).controlSize(.small)
-    }
-
-    private var fields: some View {
-        Section {
-            Group {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(verbatim: title).font(.headline).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 4)
-                    if peer.can_rename == true && peer.is_self_principal == true && !editing {
-                        Button(action: beginRename) { Image(systemName: "pencil") }
-                            .accessibilityLabel("Rename").help("Rename")
-                            .disabled(!canRename)
-                    }
-                }
-                if editing {
-                    TextField("Session title", text: Binding(get: { app.drafts[.rename]?.text.wrappedValue ?? "" }, set: { value in
-                        guard editing else { return }
-                        app.edit(.rename, text: value, original: peer.title)
-                    })).focused($titleFocused).onAppear { titleFocused = true }.onSubmit(saveRename)
-                        .disabled(!manage || renamePending)
-                    HStack {
-                        Button("Cancel", action: cancelRename).disabled(app.draftEditFenceActive || renamePending)
-                        Button("Save", action: saveRename).disabled(!canSave)
-                    }
-                }
+    @ViewBuilder private var fields: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(verbatim: title).font(CitoTokens.title).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            if peer.can_rename == true && ownsPeer && !editing {
+                Button(action: beginRename) { Image(systemName: "pencil") }
+                    .accessibilityLabel("Rename").help("Rename")
+                    .disabled(!canRename)
             }
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text("Address").font(.caption.weight(.semibold)).accessibilityAddTraits(.isHeader)
-                    Spacer(minLength: 4)
-                    Button("Copy Address") {
-                        copyNote = copy(peer) ? "Copied" : "Could not copy automatically. Select and copy the address below."
-                    }.disabled(!live || peer.directoryCopyAddress.isEmpty)
-                }
-                Text(verbatim: peer.directoryCopyAddress).font(.system(.body, design: .monospaced))
-                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                if let copyNote { Text(verbatim: copyNote).font(.caption).foregroundStyle(NativeSurfaceTokens.secondary) }
+        }
+        if editing {
+            TextField("Session title", text: Binding(get: { app.drafts[.rename]?.text.wrappedValue ?? "" }, set: { value in
+                guard editing else { return }
+                app.edit(.rename, text: value, original: peer.title)
+            })).focused($titleFocused).onAppear { titleFocused = true }.onSubmit(saveRename)
+                .disabled(!manage || renamePending)
+            HStack {
+                Button("Cancel", action: cancelRename).disabled(app.draftEditFenceActive || renamePending)
+                Button("Save", action: saveRename).disabled(!canSave)
             }
-            if let scope = peer.scope.flatMap(SessionVisibility.init(rawValue:)) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(SessionVisibility.label).font(.caption.weight(.semibold)).accessibilityAddTraits(.isHeader)
+        }
+        if !peer.directoryCopyAddress.isEmpty {
+            CitoCopyableValue(value: peer.directoryCopyAddress, key: WorkspaceStore.addressCopyKey(peer.scoped_id),
+                              feedback: app.copyFeedback, copy: { copy(peer) })
+                .disabled(!live)
+        }
+        Divider()
+        if let scope = peer.scope.flatMap(SessionVisibility.init(rawValue:)) {
+            if manage && canSetVisibility {
+                CitoInlineRow(title: SessionVisibility.label, trailing: {
                     Picker("Visibility", selection: Binding(get: { scope }, set: { visibility in
                         guard visibility != scope else { return }
                         submit(.visibility(visibility))
                     })) {
                         ForEach(SessionVisibility.allCases, id: \.self) { choice in Text(choice.title).tag(choice) }
-                    }.pickerStyle(.segmented).labelsHidden()
-                        .disabled(!manage || !canSetVisibility)
-                }
-            }
-            VStack(alignment: .leading, spacing: 5) {
-                LabeledContent("Listen Mode", value: pinned ? "Pinned" : (peer.listen_mode == "auto" ? "Automatic" : "Unknown"))
-                if peer.can_pin == true && peer.is_self_principal == true {
-                    Button(pinned ? "Unpin" : "Pin") { submit(.attachment(pinned ? .unpin : .pin)) }.disabled(!manage)
-                }
-                HStack {
-                    Text("Management")
-                    Spacer(minLength: 4)
-                    Text(managementStatus).foregroundStyle(NativeSurfaceTokens.secondary).lineLimit(1)
-                    Button { managementExpanded.toggle() } label: { Image(systemName: "info.circle") }
-                        .buttonStyle(.borderless).accessibilityLabel("Management details").help("Management details")
-                }
-                if managementExpanded {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(grantDescription)
-                        Text(policyDescription)
-                        if let count = hub?.active_grant_count { Text("Active grants on this Hub: \(count)") }
-                    }.foregroundStyle(NativeSurfaceTokens.secondary).textSelection(.enabled)
-                }
+                    }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                })
+            } else {
+                CitoInlineRow(title: SessionVisibility.label, trailing: { fact(scope.title) })
             }
         }
+        CitoInlineRow(title: "Listen Mode", trailing: {
+            fact(pinned ? "Pinned" : (peer.listen_mode == "auto" ? "Automatic" : "Unknown"))
+            if ownsPeer && peer.can_pin == true {
+                Button(pinned ? "Unpin" : "Pin") { submit(.attachment(pinned ? .unpin : .pin)) }.disabled(!manage)
+            }
+        })
+        DisclosureGroup(isExpanded: $managementExpanded) {
+            CitoSection(title: "Management Details") {
+                Text(grantDescription)
+                Text(policyDescription)
+                if let count = hub?.active_grant_count {
+                    Text("Active grants on this Hub: \(count)").monospacedDigit()
+                }
+            }
+            .font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
+            .textSelection(.enabled).padding(.top, CitoTokens.Spacing.tiny)
+        } label: {
+            CitoInlineRow(title: "Management", trailing: { fact(managementStatus) })
+        }
+    }
+
+    private func fact(_ value: String) -> some View {
+        Text(verbatim: value).font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
     }
 
     private var managementStatus: String {
