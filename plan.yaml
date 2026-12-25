@@ -103010,6 +103010,7 @@ phases:
     - v125.fix-r2-ledger
     - v125.capture-n13-editor
     - v125.fix-full-gate
+    - v125.fix-live-blockers
     agent: integration-verifier
   - id: v125.audit-uiux
     name: Multimodal UI/UX & Design System Conformance Audit
@@ -103059,6 +103060,7 @@ phases:
     - v125.fix-r2-ledger
     - v125.capture-n13-editor
     - v125.fix-full-gate
+    - v125.fix-live-blockers
     agent: uiux-auditor
   - id: v125.gate
     name: Independent FULL Phase Acceptance Gate (v125)
@@ -103113,6 +103115,7 @@ phases:
     - v125.fix-r2-ledger
     - v125.capture-n13-editor
     - v125.fix-full-gate
+    - v125.fix-live-blockers
     agent: gate-reviewer
   - id: v125.fix-audit-ledger
     name: Fix UI/UX Audit Ledger (M-01..M-03, D-01..D-02, I-01..I-03, S-01..S-03),
@@ -103659,3 +103662,109 @@ phases:
       0 (no quit).
 
       No push, tag, release, or live host change.'
+  - id: v125.fix-live-blockers
+    name: Fix Live WindowServer & R5 Blockers (LIVE-1..LIVE-3, Inbox C3/C4, Swift
+      Timing) & Candidate DMG
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure]
+
+
+      Deliver:
+
+      - [LIVE-1] src/macos/CitoDesignSystem.swift (CitoBanner), SettingsAppsView.swift:98-100
+      — fix vertically mirrored Repair banner text on macOS 27.0.1 across all CitoBanner
+      call sites (retain selectable/copyable text where appropriate without OS flip);
+      prove upright text via live macOS 27.0.1 WindowServer capture.
+
+      - [LIVE-2] src/macos/SettingsStore.swift:423-425, IncomingFrame.swift, WireModels.swift
+      — fix Human Channels "Could not load this Hub''s Settings" on isolated packaged
+      daemon + cito-ui --daemon-stdio (reusable_binding, service_change_label); add
+      real-daemon-frame regression test.
+
+      - [LIVE-3] src/macos/WorkspaceStore.swift, IncomingFrame.swift, WireModels.swift
+      — fix Directory "Could not load the requested page" on isolated packaged daemon
+      (5 peers); add real-daemon-frame regression test and verify Composer Return
+      publishes a signal to the fixture Hub.
+
+      - [INBOX-C3-C4] src/macos/WorkspaceStore.swift:456-465,742-768, InboxView.swift:65-74
+      — add Reply (replyable rows, v0.34.1) to Activity menu (right-click & Shift-F10);
+      fresh wide split Inbox without selection auto-selects row 0 for eager full-body
+      load (compact stays unentered without fetch); add regression tests.
+
+      - [TIMING-DMG] tests/macos/ — trim repeated setup/allocations so unchanged <2.0s
+      runner budget passes (~1.2-1.6s, zero weakened assertions); rebuild stripped
+      strict-ad-hoc-signed target/route-b-signoff/candidate/{Cito.app,Cito-macos-arm64.dmg}
+      (0.34.1, empty protected diff vs a9e00617, zero live edits).
+
+
+      Implementation Notes (Non-Binding):
+
+      - Source reports: `/tmp/cito-v125-verify-runtime.r5.report.json` and `/tmp/cito-v125-audit-uiux.r5.report.json`.
+
+      - LIVE-1 evidence PNGs: `target/route-b-signoff/live-desktop-v125/interactions/10-settings-agent-apps.png`
+      and `10b-repair-banner-screen-region.png`; investigate `Text(verbatim:).textSelection(.enabled)`
+      inside actionless `CitoBanner` under `CitoSettingsPage` / `CitoCard` on macOS
+      27.0.1.
+
+      - LIVE-2 evidence PNG: `target/route-b-signoff/live-desktop-v125/interactions/11b-settings-channels-after-retry.png`;
+      capture exact daemon NDJSON frame + UI stderr diagnostic to pinpoint decode
+      / subscription-match / frame handling failure.
+
+      - LIVE-3 evidence PNG: `target/route-b-signoff/live-desktop-v125/composer-seam/03b-directory-after-retry.png`;
+      capture exact daemon NDJSON frame + UI stderr diagnostic for 5-peer Directory
+      response and verify Composer Return publishes a signal to the isolated fixture
+      Hub.
+
+      - Swift timing hotspot: profile the 430+ case runner starting around `tests/macos/CoreFoundationTests.swift:571-604`
+      (currently 2.019s vs <2.0s budget).
+
+
+      Boundary:
+
+      - Owner: `senior-engineer`; repository edits strictly restricted to `allowed_paths`.
+
+      - `scope.allowed_paths`: `["src/macos/**", "tests/macos/**", "tools/**"]`
+
+      - `scope.blocked_paths`: `["crates/cito-native/**", "docs/**", "plan.yaml",
+      "bin/**", "plugins/**", "packaging/**", ".github/**", "Cargo.toml", "Cargo.lock"]`
+
+      - Protected state: NEVER touch `crates/cito-native/**`, `docs/**`, `~/.cito/`,
+      live daemon PID `49718`, or `/Applications/Cito.app`. Rollback: revert commit.
+
+
+      Admit:
+
+      - `swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 -typecheck src/macos/*.swift`,
+      `bash tests/macos/run_swift_tests.sh` (<2.0s exec, exit 0), `cargo fmt --all
+      -- --check`, `git diff --check`, live macOS 27.0.1 upright CitoBanner WindowServer
+      capture, real isolated daemon NDJSON round-trips for Human Channels, Directory
+      (5 peers), and Composer Return publish, plus rebuilt stripped & strict-ad-hoc-signed
+      `target/route-b-signoff/candidate/{Cito.app,Cito-macos-arm64.dmg}` (0.34.1,
+      empty protected diff vs `a9e00617`, zero live edits).
+
+
+      Recovery:
+
+      - If any live blocker is proven to originate in Rust core/wire code under `crates/cito-native/**`
+      or another blocked path, stop and report the exact captured NDJSON frame and
+      counterexample without editing blocked paths.'
+    verification: swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 -typecheck
+      src/macos/*.swift && bash tests/macos/run_swift_tests.sh && cargo fmt --all
+      -- --check && git diff --check
+    refs:
+    - src/macos/CitoDesignSystem.swift
+    - src/macos/SettingsAppsView.swift
+    - src/macos/SettingsStore.swift
+    - src/macos/IncomingFrame.swift
+    - src/macos/WireModels.swift
+    - src/macos/WorkspaceStore.swift
+    - src/macos/InboxView.swift
+    - tests/macos/CoreFoundationTests.swift
+    - tests/macos/run_swift_tests.sh
+    depends_on:
+    - v125.fix-full-gate
+    agent: senior-engineer
