@@ -109944,7 +109944,7 @@ phases:
   - id: v130.m4-mcp-app
     name: 'M4 Remote MCP App (ui://cito/listener) Option C Refinement, Host Theme
       Allowlist & Node VM Sync [REQUIRES_SKILL: ui-craft]'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -110033,6 +110033,22 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-26T21:20:19.267523Z'
+    done_at: '2026-12-26T21:41:29.697407+00:00'
+    evidence: 'Implemented and integrated v130.m4-mcp-app (rebased cleanly onto main
+      as 38b4e96ee3f05868150ebb0d92b4b327a51c9893 from verified 3a21ba43faea81db8fdfafa797d32fffd0f0ab58;
+      worktree & branch removed; 2 allowlisted files changed, +304/-113; zero blocked_paths
+      edits).
+
+      Updated ui://cito/listener header (0/1/multi states, collision #<4-hex>, raw
+      display_address copy), hairline-separated unread/staged cues, CTA polarity,
+      folded Info + literal Copy Message, validated hostContext.styles.variables allowlist,
+      and opaque parent-origin pinning.
+
+      Verification (CARGO_BUILD_JOBS=2): fmt clean, Clippy 0 warnings, mcp-app.mjs
+      Node VM 1/1, 2 targeted Rust resource/integration tests 2/2 (legacy cases.rs:6736-6764
+      passed unchanged), headless Chromium 7/7 viewport/theme cases (min text 5.17:1,
+      min border 4.36:1, extreme host tints 5.02:1/3.09:1, scrollWidth==clientWidth,
+      >=11px focus clearance, 0 warnings, 0 external requests).'
   - id: v130.m5-antigravity
     name: M5 Antigravity Structured displayTitle Derivation (4 States + Legacy Fallback)
     status: done
