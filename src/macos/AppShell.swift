@@ -172,7 +172,8 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
     private func installPopover() {
         let host = NSHostingController(rootView: MenuPopoverView(store: store.menu,
             openDirectory: { [weak self] device in self?.openDirectory(device: device) }, openInbox: { [weak self] in self?.openInbox() },
-            openSettings: { [weak self] in self?.openSettings() }, quit: { NSApp.terminate(nil) }))
+            openSettings: { [weak self] in self?.openSettings() }, quit: { NSApp.terminate(nil) },
+            onFleetHeightChange: { [weak self] in self?.schedulePopoverResize() }))
         host.sizingOptions = []
         popoverHost = host
         popover.contentViewController = host
@@ -217,6 +218,7 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
     }
 
     func popoverDidShow(_ notification: Notification) {
+        schedulePopoverResize()
         if mouseOpenedPopover { popoverHost?.view.window?.makeFirstResponder(nil) }
         updateApprovalTimer()
     }

@@ -88,8 +88,8 @@ INVITE_URL = "https://studio.example.com"
 UPDATE_FAILURES = {"d13": "check_for_updates", "d14": "install_update"}
 OPTION_MENU = {"a09", "a10"}
 OPTION_DIRECTORY = {"b08", "b09", "b10", "b11"}
-OPTION_INBOX = {"c06", "c07"}
-OPTION_HEALTHY = OPTION_MENU | OPTION_DIRECTORY | OPTION_INBOX | {"d17", "d18", "d19", "d20"}
+OPTION_INBOX = {"c06", "c07", "c08", "c09"}
+OPTION_HEALTHY = OPTION_MENU | OPTION_DIRECTORY | OPTION_INBOX | {"a11", "d17", "d18", "d19", "d20", "d22", "d23"}
 
 OPTION_FLEET = [*FLEET, *(session(f"review-{i}", title, host, name, repo, branch, harness)
     for i, (title, (host, name, repo, branch, harness)) in enumerate(zip(
@@ -111,7 +111,7 @@ def hubs_for(shot):
         return [dict(HUBS[0], human_paused=True, human_control_revision=3), *hubs_for("d02")[1:]]
     if shot == "d15":
         return [dict(HUBS[0], can_manage_trust=False, active_grant_count=0)]
-    if shot == "d16":
+    if shot in {"d16", "d22", "d23"}:
         return HUBS[:1]
     if shot not in {"d02", "d06", "d07", *OPTION_HEALTHY}:
         return HUBS
@@ -174,9 +174,14 @@ def settings(hub, shot):
     elif shot == "d18":
         destination.update(can_clear_hub=True, channel_authority=hubs_for(shot)[1]["action_authority"])
         channels = [destination]
-    elif shot == "d16":
+    elif shot == "d22":
+        destination.update(configured=False, enabled=False, status="not_configured", display_label=None,
+                           can_test=False, can_unpair=False, can_configure_hub=False, has_hub_service=False, hub_provided=False,
+                           pairing_action_label="Pair Account…")
+        channels = [destination]
+    elif shot in {"d16", "d23"}:
         reusable.update(hub_ready=False)
-        destination.update(can_test=False, service_change_label="Replace Credentials", inbound_mode="primary",
+        destination.update(can_test=False, service_change_label="Replace Credentials", service_save_label="Save Gateway Token", inbound_mode="primary",
                            inbound_mode_env="outbound_only", fields=[*destination["fields"],
                                dict(key="bot_token", scope="hub", type="secret", label="Bot Token", placeholder="Bot Token",
                                     configured=True, required=True)])
@@ -184,7 +189,10 @@ def settings(hub, shot):
     return dict(
         apps=[dict(id="pi", display_name="Pi", tier="stable", configured=True, status="ready", detail="Connected", paths=[]),
               dict(id="codex", display_name="Codex", tier="stable", configured=True,
-                   status="repair_needed", detail="Repair the integration to resume listening.", paths=[])],
+                   status="repair_needed", detail="Repair the integration to resume listening.", paths=[]),
+              *([dict(id="optional", display_name="Optional Agent", tier="experimental", installed=False,
+                       configured=False, status="not_configured", detail="Not detected; Set Up to pre-configure",
+                       paths=[])] if shot == "d17" else [])],
         settings_hub=hub, hubs=hubs_for(shot), launch_at_login=False, global_shortcut="default", update=settings_update(shot),
         host_name=host_name(shot), host_hub=host,
         channels=channels if hub == channel_hub else [],
@@ -232,12 +240,22 @@ def state(now_ms, *, shot=None):
                            supports_remote_management=True, supports_policy_cas=True)
             fleet.append(dict(row, device_control=control, device_can_manage=True))
         hubs = [dict(hubs[0], fleet_active_count=8), *hubs[1:]]
+    if shot == "a11":
+        fleet = [*fleet, dict(session("inbox", "Inbox", "device-empty", "Spare Laptop", "", "", "human"),
+                             device_control=dict(host_id="device-empty", supports_remote_management=True,
+                                                 supports_policy_cas=True, desired_revision=0, stop_all_revision=0,
+                                                 applied_revision=0, attempted_revision=0, reported_auto_listen=False),
+                             device_can_manage=True)]
+    if shot == "c08":
+        approval.update(target=dict(approval["target"], listener_id="cf203450-dad1-47b8-8c5a-bc0551801d47"))
+    recent = [dict(approval, settlement=dict(approval["settlement"], decision_status="approved",
+                                             execution_status="superseded"))] if shot == "c09" else []
     return dict(op="state", status="ready" if shot in OPTION_HEALTHY else "degraded", hubs=hubs, listeners=[], fleet=fleet,
                 available=available, harnesses=HARNESSES, directory_online_count=0 if shot == "b11" else len(PEERS),
                 directory_revision=dict(order=[h["name"] for h in hubs], by_hub={h["name"]: "gallery-1" for h in hubs}),
                 composer_reconcile_only=True, approvals_observed_authorities=[AUTHORITY],
-                pending_approvals=approvals if shot in {None, "a04", "a06", "a07", "a10", "c01", "c06"} else [],
-                recent_approvals=[], unread_count=len(MESSAGES), activity_hub="",
+                pending_approvals=approvals if shot in {None, "a04", "a06", "a07", "a10", "c01", "c06", "c08"} else [],
+                recent_approvals=recent, unread_count=len(MESSAGES), activity_hub="",
                 update=settings_update(shot) if shot in {"d04", "d12", "d21", *UPDATE_FAILURES} else dict(UPDATE, latest_version=None, state="current"),
                 host_name=host_name(shot), global_shortcut="default")
 
@@ -434,6 +452,22 @@ def validate():
     calm, attention = (state(now, shot=key) for key in ("a09", "a10"))
     require(len(calm["fleet"]) == 9 and not calm["pending_approvals"] and len(attention["pending_approvals"]) == 1,
             "Option C must cover the same nine-agent fleet with and without approval attention")
+    zero = state(now, shot="a11")["fleet"]
+    require([row["harness"] for row in zero if row["host_id"] == "device-empty"] == ["human"],
+            "The zero-session device must be visible via its Human attachment only")
+    review = state(now, shot="c08")["pending_approvals"]
+    require(len(review) == 1 and not any(row["listener_id"] == review[0]["target"]["listener_id"] for row in FLEET),
+            "Single approval Review must have an unresolved target")
+    recent = state(now, shot="c09")["recent_approvals"]
+    require(len(recent) == 1 and recent[0]["settlement"]["execution_status"] == "superseded",
+            "Missing Superseded readback")
+    apps = settings("personal", "d17")
+    require(apps["global_shortcut"] == "default" and any(app.get("installed") is False and not app["configured"]
+            for app in apps["apps"]), "Missing shortcut or uninstalled optional Agent App")
+    require(hubs_for("d20")[1]["management_policy"] == "ask" and
+            settings("personal", "d22")["channels"][0]["pairing_action_label"] == "Pair Account…" and
+            settings("personal", "d23")["channels"][0]["service_save_label"] == "Save Gateway Token",
+            "Missing the contrast target in its Settings state")
     page = directory(dict(mode="activity"), shot="c06")
     tail = directory(dict(mode="activity", activity_offset=80), shot="c06")
     require(len(page["activity"]) == page["activity_next_offset"] == 80 and

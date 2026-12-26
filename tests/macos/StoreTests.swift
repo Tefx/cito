@@ -1,6 +1,7 @@
 import CoreFoundation
 import Foundation
 import SwiftUI
+import Vision
 
 @MainActor
 private final class StoreFixture {
@@ -820,7 +821,15 @@ private func directoryStore() throws {
     for old in [one, two, three] { try f.directory(old, fields: ["peers": [storePeer("stale")]]) }
     try expect(workspace.directory == nil && workspace.queryPending)
     let ranked = [storePeer("rank-first", host: "desktop"), storePeer("rank-second", host: "cloud", hub: "personal", own: false)]
-    try f.directory(four, fields: ["peers": ranked])
+    let sameNamed = [ranked[0].merging(["host_name": "Studio.local"]) { _, update in update },
+                     ranked[1].merging(["host_name": "STUDIO.local"]) { _, update in update }]
+    try f.directory(four, fields: ["peers": sameNamed])
+    try expect(workspace.deviceTitle(.init(wrappedValue: "desktop")) == "Studio · desktop" &&
+               workspace.deviceTitle(.init(wrappedValue: "cloud")) == "STUDIO · cloud", "Case-insensitive device names must both disambiguate")
+    workspace.refresh()
+    try f.directory(f.action(.queryDirectory), fields: ["peers": ranked])
+    try expect(workspace.deviceTitle(.init(wrappedValue: "desktop")) == "desktop" &&
+               workspace.deviceTitle(.init(wrappedValue: "cloud")) == "cloud", "A replacement page must drop stale collisions")
     try expect(workspace.peers.map(\.session_id) == ["rank-first", "rank-second"] && workspace.peers.first?.about == "Daemon ranked snippet")
     let external = try workspace.peers.last.unwrap("No remote result")
     try expect(workspaceLocation(repo: external.repo, branch: external.branch, cwd: external.cwd) == "acme/service @ review")
@@ -3686,8 +3695,325 @@ private func steadySettingsPresentation(verifyBackings: Bool = false) throws {
 }
 
 @MainActor
-func verifyRenderedSettings() throws {
-    try steadySettingsPresentation(verifyBackings: true)
+func renderedSurfaceTests() -> [(String, @MainActor () throws -> Void)] {
+    [("Settings resting surfaces", { try steadySettingsPresentation(verifyBackings: true) }),
+     ("Directory resize and same-query refresh preserve the focused editor and results anchor", directoryResizeRefresh),
+     ("Inbox search and Reply keep their native owners across breakpoints", inboxEditorOwnership),
+     ("Dedicated approval Review retains bounded Activity and distinguishes Superseded", renderedApprovalReview),
+     ("Channel tabs and save settlement; Pair Account and Save Gateway Token contrast in Light", { try renderedChannelEditor(.aqua) }),
+     ("Channel tabs and save settlement; Pair Account and Save Gateway Token contrast in Dark", { try renderedChannelEditor(.darkAqua) }),
+     ("Manual OIDC draft; Save Hub and selected Ask contrast in Light", { try renderedOIDCOverride(.aqua) }),
+     ("Manual OIDC draft; Save Hub and selected Ask contrast in Dark", { try renderedOIDCOverride(.darkAqua) })]
+}
+
+@MainActor
+private final class SurfaceHost {
+    let window: NSWindow
+
+    init<V: View>(_ root: V, width: CGFloat, height: CGFloat = 590, appearance: NSAppearance.Name = .aqua) {
+        let size = CGSize(width: width, height: height)
+        window = NSWindow(contentRect: .init(origin: .zero, size: size), styleMask: .titled, backing: .buffered, defer: true)
+        let host = NSHostingController(rootView: root)
+        host.sizingOptions = []
+        window.appearance = NSAppearance(named: appearance)
+        window.contentViewController = host
+        window.setContentSize(size)
+        layout()
+    }
+
+    // The rendered interaction tests use an invisible window and dispatch
+    // directly to that window; no global events or Accessibility permission.
+    func allowLocalClicks() {
+        window.alphaValue = 0
+        window.orderBack(nil)
+    }
+
+    func backing() throws -> (NSView, NSBitmapImageRep, [(VNRecognizedText, CGRect)]) {
+        let view = try window.contentView.unwrap("No hosted surface")
+        let size = view.bounds.size
+        let bitmap = try NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2), pixelsHigh: Int(size.height * 2),
+                                          bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                          colorSpaceName: .calibratedRGB, bytesPerRow: 0, bitsPerPixel: 0).unwrap("No hosted bitmap")
+        bitmap.size = size
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        let image = try bitmap.cgImage.unwrap("No hosted CGImage")
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .fast
+        request.usesLanguageCorrection = false
+        try VNImageRequestHandler(cgImage: image).perform([request])
+        let lines = (request.results ?? []).compactMap { line in line.topCandidates(1).first.map { ($0, line.boundingBox) } }
+        return (view, bitmap, lines)
+    }
+
+    private func labelBounds(_ label: String, in lines: [(VNRecognizedText, CGRect)]) throws -> CGRect {
+        let stem = label.replacingOccurrences(of: "…", with: "")
+        if let exact = lines.first(where: { text, _ in
+            text.string.replacingOccurrences(of: "...", with: "").replacingOccurrences(of: "…", with: "") == stem
+        }) { return exact.1 }
+        for (text, _) in lines {
+            if let range = text.string.range(of: stem, options: [.caseInsensitive]),
+               let glyphs = try text.boundingBox(for: range) { return glyphs.boundingBox }
+        }
+        throw TestFailure(description: "No rendered \(label) in \(lines.map { $0.0.string })")
+    }
+
+    func press(_ label: String) throws {
+        let (view, _, lines) = try backing()
+        let bounds = try labelBounds(label, in: lines)
+        let point = NSPoint(x: bounds.midX * view.bounds.width,
+                            y: (view.isFlipped ? 1 - bounds.midY : bounds.midY) * view.bounds.height)
+        for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = try NSEvent.mouseEvent(with: kind, location: view.convert(point, to: nil), modifierFlags: [],
+                                               timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                               context: nil, eventNumber: 0, clickCount: 1, pressure: 1).unwrap("No local click event")
+            window.sendEvent(event)
+        }
+        layout()
+    }
+
+    func expectLabel(_ label: String, contrast: Bool = false) throws {
+        let (_, bitmap, lines) = try backing()
+        let bounds = try labelBounds(label, in: lines)
+        guard contrast else { return }
+        let width = Double(bitmap.pixelsWide), height = Double(bitmap.pixelsHigh)
+        let xs = max(0, Int(bounds.minX * width))..<min(bitmap.pixelsWide, Int(ceil(bounds.maxX * width)))
+        let ys = max(0, Int((1 - bounds.maxY) * height))..<min(bitmap.pixelsHigh, Int(ceil((1 - bounds.minY) * height)))
+        var histogram: [UInt32: Int] = [:]
+        for y in ys { for x in xs {
+            guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+            func byte(_ value: CGFloat) -> UInt32 { UInt32((min(max(value, 0), 1) * 255).rounded()) }
+            let pixel = byte(color.redComponent) << 16 | byte(color.greenComponent) << 8 | byte(color.blueComponent)
+            histogram[pixel, default: 0] += 1
+        } }
+        func luminance(_ rgb: UInt32) -> Double {
+            func linear(_ shift: Int) -> Double {
+                let c = Double((rgb >> shift) & 255) / 255
+                return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0)
+        }
+        // Most pixels in a text bounding box are the background. Compare it
+        // with solid glyph pixels, not a border or the antialiased edge.
+        let background = luminance(try histogram.max { $0.value < $1.value }.unwrap("No pixels for \(label)").key) + 0.05
+        let ratio = histogram.filter { $0.value >= 4 }.keys.map { rgb in
+            let pixel = luminance(rgb) + 0.05
+            return max(pixel, background) / min(pixel, background)
+        }.max() ?? 0
+        try expect(ratio >= 4.5, "\(label) rendered at \(ratio):1 in \(window.appearance?.name.rawValue ?? "unknown appearance")")
+    }
+
+    func resize(_ width: CGFloat) {
+        window.setContentSize(.init(width: width, height: window.contentView?.bounds.height ?? 590))
+        layout()
+    }
+
+    func layout() {
+        window.contentView?.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.04))
+        window.contentView?.layoutSubtreeIfNeeded()
+    }
+
+    func views<V: NSView>(_ type: V.Type) -> [V] {
+        func collect(_ view: NSView) -> [V] {
+            (view as? V).map { [$0] } ?? view.subviews.flatMap(collect)
+        }
+        return window.contentView.map(collect) ?? []
+    }
+}
+
+@MainActor
+private func directoryResizeRefresh() throws {
+    let f = StoreFixture(), store = f.app.workspace
+    try f.snapshot()
+    let rows = (0..<35).map { index in
+        storePeer("review-\(index)").merging(["about": "Review"]) { _, value in value }
+    }
+    var query = store.query
+    query.text = .init(wrappedValue: "Review")
+    store.changeQuery(query)
+    store.open()
+    try f.directory(f.action(.openDirectory), fields: ["peers": rows])
+    let peer = try store.visiblePeers.dropFirst(12).first.unwrap("No selectable result below the fold")
+    let hub = try peer.hub.unwrap("No target Hub")
+    let selected = WorkspaceStore.DirectorySelection.peer(.init(wrappedValue: peer.routeID))
+    store.selectDirectory(selected)
+    try expect(store.openComposer(hub: hub, target: peer.routeID, display: "Review"))
+    store.editComposer("Keep this Directory draft")
+    let host = SurfaceHost(QuickSearchView(store: store, copyAddress: { _ in false }, close: {}), width: 760)
+    defer { host.window.contentViewController = nil }
+    let editor = try host.views(ComposerField.TextView.self).first.unwrap("No Directory composer")
+    try expect(host.window.makeFirstResponder(editor))
+    editor.setSelectedRange(NSRange(location: 5, length: 4))
+    let scroll = try (host.views(NSTableView.self).first?.enclosingScrollView).unwrap("No results viewport")
+    scroll.contentView.scroll(to: .init(x: 0, y: 220))
+    scroll.reflectScrolledClipView(scroll.contentView)
+    let anchor = scroll.contentView.bounds.minY
+    try expect(anchor > 100, "Results must actually scroll before refreshing")
+    host.resize(540)
+    store.refresh()
+    try f.directory(f.action(.queryDirectory), fields: ["peers": rows + [storePeer("new-review")]])
+    host.resize(760)
+    try expect(store.directorySelection == selected && store.query == query && !store.queryPending)
+    try expect(host.views(ComposerField.TextView.self).first === editor && host.window.firstResponder === editor &&
+               editor.string == "Keep this Directory draft" && editor.selectedRange() == NSRange(location: 5, length: 4))
+    try expect(host.views(NSTableView.self).first?.enclosingScrollView === scroll &&
+               abs(scroll.contentView.bounds.minY - anchor) <= 1, "The results clip view lost its scroll anchor")
+    try host.expectLabel("Copy Address")
+    try host.expectLabel("@ review")
+    try expect(workspaceLocation(repo: peer.repo, branch: peer.branch, cwd: peer.cwd) == "acme/service @ review")
+}
+
+@MainActor
+private func inboxEditorOwnership() throws {
+    let f = StoreFixture(), store = f.app.workspace
+    try f.snapshot()
+    store.open(mode: .activity)
+    var query = store.query
+    query.text = .init(wrappedValue: "review notes")
+    store.changeQuery(query)
+    _ = try f.action(.openDirectory)
+    try f.activity(f.action(.queryDirectory), rows: [storeRow()])
+    let row = try store.activityRows.first.unwrap("No reply parent")
+    store.selectActivity(.init(row))
+    store.reply(to: row)
+    store.editComposer("Keep this Reply draft")
+    let host = SurfaceHost(InboxView(store: store, app: f.app), width: 840)
+    defer { host.window.contentViewController = nil }
+    let editor = try host.views(ComposerField.TextView.self).first.unwrap("No Reply editor")
+    let search = try host.views(NSTextField.self).first { $0.stringValue == "review notes" }.unwrap("No Activity search field")
+    try expect(host.window.makeFirstResponder(search))
+    let fieldEditor = try search.currentEditor().unwrap("Activity search did not acquire its field editor")
+    fieldEditor.selectedRange = NSRange(location: 2, length: 3)
+    host.resize(580)
+    try expect(search.currentEditor() === fieldEditor && fieldEditor.selectedRange == NSRange(location: 2, length: 3))
+    try expect(host.window.makeFirstResponder(editor))
+    editor.setSelectedRange(NSRange(location: 5, length: 4))
+    host.resize(840)
+    try expect(host.views(NSTextField.self).contains { $0 === search } && host.views(ComposerField.TextView.self).first === editor)
+    try expect(host.window.firstResponder === editor && editor.string == "Keep this Reply draft" &&
+               editor.selectedRange() == NSRange(location: 5, length: 4) && store.selectedActivity == .init(row))
+}
+
+@MainActor
+private func renderedApprovalReview() throws {
+    let f = StoreFixture(), app = f.app, store = app.inbox
+    let raw = storeRow()
+    let device = "11111111-1111-4111-8111-111111111111"
+    var offer = storeApproval(f, id: "review", hub: "work")
+    offer["command"] = ["kind": "device", "action": "set_auto_listen", "host_id": device, "enabled": false]
+    offer["target"] = ["kind": "device", "host_id": device, "revision": 0, "enrollment_cutoff": 0]
+    offer["consequence"] = "Turn off Auto Listen on \(device)."
+    try f.snapshot(fields: ["pending_approvals": [offer]])
+    store.open(mode: .activity)
+    try f.activity(f.action(.openDirectory), rows: [raw])
+    let row = try store.activityRows.first.unwrap("No Activity context")
+    store.selectActivity(.init(row))
+    let approval = try app.pendingApprovals.first.unwrap("No approval")
+    let headline = app.menu.approvalHeadline(for: approval)
+    try expect(approval.target == .device(hostID: device, revision: 0, enrollmentCutoff: 0) && !headline.canApproveDirectly && !headline.text.contains(device))
+    app.menu.approveOnce(approval)
+    try expect(f.written.isEmpty, "An unresolved target with a valid revision must not approve directly")
+    app.menu.review(approval)
+    try expect(store.approvalReview?.approval == approval.id, "Review did not open the exact approval")
+    let host = SurfaceHost(InboxView(store: store, app: app), width: 840)
+    defer { host.window.contentViewController = nil }
+    let scrolls = host.views(NSScrollView.self).map { $0.convert($0.bounds, to: host.window.contentView) }
+    try expect(scrolls.contains { $0.width > 500 && $0.height > 0 && $0.height <= 590 * 0.52 })
+    try expect(host.views(SelectableAttributedText.TextView.self).contains { !$0.string.isEmpty } && store.selectedActivity == .init(row))
+    var settled = try (offer["settlement"] as? [String: Any]).unwrap("Missing settlement")
+    settled["decision_status"] = "approved"
+    settled["execution_status"] = "superseded"
+    offer["settlement"] = settled
+    try f.snapshot(fields: ["pending_approvals": [], "recent_approvals": [offer]])
+    host.layout()
+    try host.expectLabel("Superseded (target changed")
+    settled["execution_status"] = "committed"
+    offer["settlement"] = settled
+    try f.snapshot(fields: ["pending_approvals": [], "recent_approvals": [offer]])
+    host.layout()
+    try host.expectLabel("Approved")
+    try expect(store.selectedActivity == .init(row), "Approval readback displaced the selected message")
+}
+
+@MainActor
+private func renderedChannelEditor(_ appearance: NSAppearance.Name) throws {
+    let f = StoreFixture(), app = f.app, settings = app.settings
+    try f.snapshot()
+    settings.open(tab: .channels, hub: "work")
+    let request = try f.action(.openSettings)
+    let row: [String: Any] = ["id": "relay", "display_name": "Relay", "sf_symbol": "tray", "tint": "blue",
+                             "enabled": false, "configured": true, "status": "ready", "detail": "", "hub_provided": true,
+                             "has_hub_service": true, "hub_ready": true, "can_configure_hub": true, "pairing_supported": false,
+                             "channel_authority": storeAuthority(), "service_identity": "service", "service_save_label": "Save Gateway Token",
+                             "fields": [["key": "gateway", "scope": "hub", "label": "Gateway", "type": "text", "placeholder": "",
+                                         "configured": true, "required": true, "value": "old-gateway"]]]
+    let unpaired = row.merging(["id": "account", "display_name": "Account", "configured": false, "can_pair": true,
+                                "pairing_action_label": "Pair Account…", "pairing_supported": true, "has_hub_service": false,
+                                "hub_provided": false, "can_configure_hub": false, "fields": []]) { _, update in update }
+    try f.receive(.settings, ["request_id": request["request_id"]!, "source_op": "open_settings", "hub": "work",
+                              "settings": storeSettings(channels: [unpaired, row])])
+    let host = SurfaceHost(SettingsAndUpdateView(store: settings, app: app, openUpdates: {}), width: 800, height: 740, appearance: appearance)
+    defer { host.window.orderOut(nil); host.window.contentViewController = nil }
+    host.allowLocalClicks()
+    try host.expectLabel("Pair Account", contrast: true)
+    try host.press("Manage Service…")
+    let field = try host.views(NSTextField.self).first { $0.stringValue == "old-gateway" }.unwrap("Channel editor did not open")
+    let service = try settings.channels(.service).first.unwrap("No service")
+    let key = try settings.channelField(service, scope: .service, key: "gateway").unwrap("No Gateway field")
+    settings.editChannel(key, text: "draft-gateway", original: "old-gateway")
+    for tab in [SettingsStore.Tab.apps, .hubs, .channels] { settings.open(tab: tab); host.layout() }
+    try expect(host.views(NSTextField.self).contains { $0 === field } && field.stringValue == "draft-gateway",
+               "Tab round-trip did not retain the mounted Gateway field and its draft")
+    try host.expectLabel("Save Gateway Token", contrast: true)
+    try host.press("Save Gateway Token")
+    let save = try f.action(.saveHubService)
+    try expect(save["values"] as? [String: String] == ["gateway": "draft-gateway"])
+    let stale = storeSettings(channels: []).merging(["channel_inventory_status": "stale"]) { _, update in update }
+    try f.receive(.settings, ["request_id": save["request_id"]!, "source_op": OutboundOp.saveHubService.rawValue,
+                              "hub": "work", "channel_id": "relay", "ok": true, "committed": true,
+                              "receipt_authority": storeAuthority(), "settings": stale])
+    host.layout()
+    let target = try settings.channelTarget(service).unwrap("Missing save target")
+    try expect(!app.isPending(save["request_id"] as? String ?? "") && settings.channelInventory?.status == .stale,
+               "The save receipt must commit before the current inventory arrives")
+    try expect(app.drafts[.settingsChannelField(key)]?.dirty != true,
+               "Committed service save retained the submitted draft: \(String(describing: app.drafts[.settingsChannelField(key)]))")
+    try expect(settings.pendingActionByChannel[target] == .save && host.views(NSTextField.self).contains { $0 === field },
+               "Stale inventory settled or replaced the Gateway editor")
+    try host.expectLabel("Waiting for current Channel settings")
+    var readback = row
+    readback["fields"] = [["key": "gateway", "scope": "hub", "label": "Gateway", "type": "text", "placeholder": "",
+                           "configured": true, "required": true, "value": "draft-gateway"]]
+    try f.receive(.settings, ["settings": storeSettings(channels: [unpaired, readback])])
+    host.layout()
+    try expect(settings.pendingActionByChannel[target] == nil && settings.channelInventory?.status == .current,
+               "Current Channel inventory did not settle the save")
+    try expect(app.drafts[.settingsChannelField(key)]?.dirty != true && settings.channelFailure(service, scope: .service) == nil,
+               "Current readback left a dirty or failed Gateway editor")
+    try host.expectLabel("Hub service saved")
+}
+
+@MainActor
+private func renderedOIDCOverride(_ appearance: NSAppearance.Name) throws {
+    let f = StoreFixture(), app = f.app, settings = app.settings
+    try f.snapshot(hubs: [storeHub("work", ["management_policy": "ask"])])
+    let original = try app.hub("work").unwrap("No Hub to edit")
+    let host = SurfaceHost(SettingsHubEditor(store: settings, app: app, original: original), width: 480, appearance: appearance)
+    defer { host.window.orderOut(nil); host.window.contentViewController = nil }
+    host.allowLocalClicks()
+    let key = SettingsStore.HubField(name: "work", key: "issuer")
+    let before = host.views(NSTextField.self).count
+    try host.expectLabel("Save Hub", contrast: true)
+    try host.expectLabel("Ask", contrast: true)
+    try host.press("Manual OIDC Override")
+    try expect(host.views(NSTextField.self).count > before, "The override fields must mount on disclosure")
+    settings.editHub(key, text: "https://id.example.com/custom", original: "")
+    host.layout()
+    try host.press("Manual OIDC Override")
+    try expect(!host.views(NSTextField.self).contains { $0.stringValue == "https://id.example.com/custom" })
+    try host.press("Manual OIDC Override")
+    try expect(host.views(NSTextField.self).contains { $0.stringValue == "https://id.example.com/custom" } &&
+               app.drafts[.settingsHubField(key)]?.dirty == true)
 }
 
 @MainActor

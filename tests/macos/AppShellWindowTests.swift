@@ -106,10 +106,15 @@ func verifyPopoverViewport(_ app: AppStore, dense: Bool) throws {
     let host = NSHostingController(rootView: MenuPopoverView(store: app.menu, openDirectory: { _ in },
                                                              openInbox: {}, openSettings: {}, quit: {}))
     host.sizingOptions = []
-    let size = AppShell.popoverContentSize(host, visibleHeight: 388)
-    try expect(size.width == 360 && size.height <= 360)
     let window = NSWindow(contentViewController: host)
     defer { window.contentViewController = nil }
+    window.setContentSize(AppShell.popoverContentSize(host, visibleHeight: 388))
+    host.view.layoutSubtreeIfNeeded()
+    // The persistent scroll view measures its fleet once mounted. Repeat the
+    // shell's post-layout sizing pass before asserting the sparse height.
+    _ = RunLoop.main.run(mode: .default, before: Date())
+    let size = AppShell.popoverContentSize(host, visibleHeight: 388)
+    try expect(size.width == 360 && size.height <= 360)
     window.setContentSize(size)
     host.view.layoutSubtreeIfNeeded()
     func scrollViews(_ view: NSView) -> [NSScrollView] {
@@ -117,8 +122,9 @@ func verifyPopoverViewport(_ app: AppStore, dense: Bool) throws {
         return view.subviews.flatMap(scrollViews)
     }
     let scrolls = scrollViews(host.view)
+    try expect(scrolls.count == 1, "The fleet must keep exactly one scroll owner at every height")
     if dense {
-        try expect(size.height == 360 && scrolls.count == 1, "Dense fleet must have only one scroll owner")
+        try expect(size.height == 360, "Dense fleet must reach the popover height cap")
         guard let scroll = scrolls.first, let document = scroll.documentView else {
             throw TestFailure(description: "Dense fleet has no scroll document")
         }
@@ -135,7 +141,10 @@ func verifyPopoverViewport(_ app: AppStore, dense: Bool) throws {
             try expect(abs(clip.bounds.origin.y - target.y) <= 1 && scroll.convert(scroll.bounds, to: host.view) == viewport)
         }
     } else {
-        try expect(size.height < 360 && scrolls.isEmpty, "Sparse popovers must fit their intrinsic content")
+        try expect(size.height < 360, "Sparse popovers must fit their intrinsic content")
+        let scroll = scrolls[0]
+        guard let document = scroll.documentView else { throw TestFailure(description: "Sparse fleet has no scroll document") }
+        try expect(document.bounds.height <= scroll.contentView.bounds.height + 1, "Sparse fleet must not need to scroll")
     }
 }
 

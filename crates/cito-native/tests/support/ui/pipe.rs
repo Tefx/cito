@@ -13,8 +13,38 @@ fn start(f: &Fixture) -> usize {
 fn companion_decodes_recorded_daemon_projections_and_exits_on_eof() {
     let f = Fixture::new(json!({}));
     let meta = f.provider("delivered_unconfirmed");
+    let second = install_builtin_override(
+        &f,
+        "review",
+        json!({"id":"review","kind":"agent-harness",
+        "displayName":"Review Agent","tier":"experimental","command":["python3","./driver.py"]}),
+    );
+    fs::write(
+        second.join("driver.py"),
+        r#"import json, os, sys
+request = json.loads(sys.stdin.readline())
+caller = dict(harness='review', session_id='session-2', title='Native fixture',
+              cwd=os.environ['HOME'], repo='acme/service', branch='review')
+result = {'ok': True}
+if request['op'] == 'resolve_caller':
+    result['caller'] = caller
+elif request['op'] == 'discover_sessions':
+    result['sessions'] = [caller]
+elif request['op'] == 'probe':
+    result.update(status='alive', current_session_id='session-2')
+elif request['op'] == 'setup_inspect':
+    result.update(installed=False, configured=False, paths=[])
+print(json.dumps(result))
+"#,
+    )
+    .unwrap();
     let daemon = f.recording_daemon();
     f.tool("cito_listen", json!({"about":"Review"}), meta.clone());
+    f.tool(
+        "cito_listen",
+        json!({"about":"Rollback"}),
+        json!({"expected_harness":"review","expected_session_id":"session-2"}),
+    );
     f.action_ok(json!({"op":"management_policy","hub":"local","policy":"ask"}));
     let pending = f.tool(
         "cito_manage_device",
@@ -23,11 +53,78 @@ fn companion_decodes_recorded_daemon_projections_and_exits_on_eof() {
     );
     assert_eq!(pending["status"], "approval_required");
     assert!(pending["approval_id"].is_string());
-    f.tool("cito_send", json!({"to":"@self","message":"Review"}), meta);
+    let message = format!("Review\n{}\n**Full text retained.**", "x".repeat(600));
+    let signal =
+        f.tool("cito_send", json!({"to":"@self","message":message}), meta)["signal_id"].clone();
     f.action_ok(json!({"op":"open_settings","hub":"local","request_id":"settings"}));
     wait(|| f.snapshot()["unread_count"] == 1);
+    let snapshot = f.snapshot();
+    let approval = &snapshot["pending_approvals"][0];
+    assert_eq!(
+        approval["settlement"]["approval_id"],
+        pending["approval_id"]
+    );
+    assert!(approval["target"]["revision"].is_number(), "{approval}");
+    assert!(
+        approval["settlement"]["control_revision"].is_null(),
+        "An unresolved decision must not report an applied revision"
+    );
+    assert_eq!(
+        approval["hub_authority"],
+        snapshot["hubs"][0]["action_authority"]
+    );
+
+    let directory =
+        f.action_ok(json!({"op":"query_directory","mode":"directory","request_id":"directory"}));
+    let peers = directory["peers"].as_array().unwrap();
+    let device = peers
+        .iter()
+        .find(|peer| peer["host_id"] == approval["target"]["host_id"])
+        .unwrap();
+    assert_eq!(
+        approval["target"]["revision"],
+        device["device_control"]["desired_revision"]
+    );
+    let duplicates: Vec<_> = peers
+        .iter()
+        .filter(|p| p["title"] == "Native fixture")
+        .collect();
+    assert_eq!(duplicates.len(), 2, "{directory}");
+    assert_ne!(duplicates[0]["scoped_id"], duplicates[1]["scoped_id"]);
+    assert_ne!(duplicates[0]["about"], duplicates[1]["about"]);
+    let review = duplicates
+        .iter()
+        .find(|p| p["harness"] == "review")
+        .unwrap();
+    assert_eq!(
+        (&review["repo"], &review["branch"]),
+        (&json!("acme/service"), &json!("review"))
+    );
     let page = f.action_ok(json!({"op":"open_directory","filter":"me","request_id":"page"}));
-    f.action_ok(json!({"op":"ack_signals","filter":"me","ack_all":true}));
+    let activity = |id: &str| {
+        f.action_ok(json!({"op":"query_directory","mode":"activity","filter":"me","query":"Full text retained","request_id":id}))
+    };
+    let before = activity("activity-before");
+    // The full-body Activity match must not be constrained by Find results.
+    assert_eq!(before["peers"], json!([]));
+    let row = &before["activity"][0];
+    assert_eq!(row["signal_id"], signal);
+    assert_eq!(row["message_truncated"], true);
+    assert_eq!(row["unread"], true);
+    assert!(row["body_generation"].is_string());
+    f.action_ok(json!({"op":"ack_signals","hub":"local","signal_id":signal,"seq":row["seq"],"expected_row_generation":row["row_generation"]}));
+    let after = activity("activity-after");
+    assert_eq!(after["unread_count"], 0);
+    assert_eq!(after["activity"][0]["unread"], false);
+    assert_eq!(
+        after["activity"][0]["body_generation"],
+        row["body_generation"]
+    );
+    assert!(after["activity"][0]["row_generation"].is_null());
+    f.action_ok(
+        json!({"op":"read_activity_message","hub":"local","signal_id":signal,"seq":row["seq"],
+        "expected_body_generation":row["body_generation"],"request_id":"body-after-mark-read"}),
+    );
     for (op, token) in [
         ("mark_activity_read", "mark_read_snapshot"),
         ("clear_activity_history_protected", "clear_history_snapshot"),
@@ -38,6 +135,19 @@ fn companion_decodes_recorded_daemon_projections_and_exits_on_eof() {
         );
         assert_eq!(status, 400);
     }
+    let fixture_settings = |v: &Value| {
+        v["op"] == "settings"
+            && v["settings"]["hubs"][0]["name"] == "local"
+            && v["settings"]["apps"].as_array().is_some_and(|apps| {
+                apps.iter()
+                    .any(|row| row["id"] == "fixture" && row["installed"] == true)
+                    && apps.iter().any(|row| {
+                        row["id"] == "review"
+                            && row["installed"] == false
+                            && row["status"] == "not_configured"
+                    })
+            })
+    };
     let mut frames = Vec::new();
     wait(|| {
         frames = ui_frames(&f);
@@ -45,16 +155,25 @@ fn companion_decodes_recorded_daemon_projections_and_exits_on_eof() {
             v["op"] == "state"
                 && v["hubs"][0]["name"] == "local"
                 && v["pending_approvals"][0]["settlement"]["approval_id"] == pending["approval_id"]
-        }) && frames
-            .iter()
-            .any(|v| v["op"] == "settings" && v["settings"]["hubs"][0]["name"] == "local")
+        }) && frames.iter().any(fixture_settings)
             && frames.iter().any(|v| {
                 v["op"] == "directory"
-                    && v["activity"][0]["message"] == "Review"
+                    && v["request_id"] == "page"
+                    && v["activity"][0]["signal_id"] == signal
                     && v["peers"][0].is_object()
+            })
+            && frames.iter().any(|v| {
+                v["op"] == "activity_message_body"
+                    && v["request_id"] == "body-after-mark-read"
+                    && v["message"] == message
             })
             && frames.iter().filter(|v| v["op"] == "error").count() == 2
     });
+    let settings = frames.iter().find(|v| fixture_settings(v)).unwrap();
+    assert_eq!(
+        settings["settings"]["hubs"][0]["status"],
+        snapshot["hubs"][0]["status"]
+    );
     // StoreTests replays these same post-submit refusals with its own request IDs.
     let errors: Vec<_> = frames.iter().filter(|v| v["op"] == "error").collect();
     assert_eq!(
@@ -66,6 +185,14 @@ fn companion_decodes_recorded_daemon_projections_and_exits_on_eof() {
     let _desktop = desktop_process_lock();
     let ui = start(&f);
     f.send_raw(ui, &fs::read(f.home.join("ui-frames")).unwrap());
+    f.send(
+        ui,
+        json!({"op":"reopen_ui","reopen_id":"after-projections"}),
+    );
+    wait_for(REOPEN_TIMEOUT, || {
+        f.frames_for(ui, "reopen_ack")
+            .any(|ack| ack["reopen_id"] == "after-projections")
+    });
     f.eof(ui);
     assert_eq!(f.wait_for_exit(ui, REOPEN_TIMEOUT).code(), Some(0));
     let stderr = f.output(ui, true);

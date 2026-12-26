@@ -244,13 +244,10 @@ final class WorkspaceStore: ObservableObject {
         return peers.flatMap(\.attachedDeviceIDs).filter { seen.insert($0).inserted }
     }
     func deviceTitle(_ id: OpaqueString) -> String {
-        let names = deviceNameIndex
-        let name = names[id] ?? ""
-        let collides = names.contains { $0.key != id && $0.value.caseInsensitiveCompare(name) == .orderedSame }
-        return deviceTitleWithSuffix(name, id: id, collides: collides)
+        deviceTitleIndex[id] ?? deviceTitleWithSuffix("", id: id, collides: false)
     }
 
-    private var deviceNameIndex: [OpaqueString: String] = [:]
+    private var deviceTitleIndex: [OpaqueString: String] = [:]
     var showsDeviceFilter: Bool { selectedDeviceFilter != .all || deviceIDs.count >= 2 }
     var visiblePeers: [RemotePeer] {
         guard case .device(let id) = selectedDeviceFilter else { return peers }
@@ -382,7 +379,7 @@ final class WorkspaceStore: ObservableObject {
 
     private func clearPage() {
         retireQuery()
-        deviceNameIndex.removeAll()
+        deviceTitleIndex.removeAll()
         if directory != nil { directory = nil }
         if directoryCoverage != nil { directoryCoverage = nil }
         if directorySelection != nil { directorySelection = nil }
@@ -480,6 +477,7 @@ final class WorkspaceStore: ObservableObject {
                   page.selector.scope == query.scope.rawValue, page.selector.harness == query.harness,
                   page.selector.harness_mode == nil || page.selector.harness_mode == query.harnessMode else {
                 publicationHubs.removeAll()
+                deviceTitleIndex.removeAll()
                 if directory != nil { directory = nil }
                 if directorySelection != nil { directorySelection = nil }
                 queryPending = false
@@ -494,7 +492,15 @@ final class WorkspaceStore: ObservableObject {
                         names[id] = deviceDisplayName(attachment?.display_name ?? peer.host_name)
                     }
                 }
-                deviceNameIndex = names
+                // Sort once using the display comparison so neighboring equal names
+                // are enough to detect collisions, including non-ASCII case variants.
+                let ordered = names.sorted { $0.value.caseInsensitiveCompare($1.value) == .orderedAscending }
+                deviceTitleIndex = Dictionary(uniqueKeysWithValues: ordered.indices.map { i in
+                    let (id, name) = ordered[i]
+                    let collides = (i > 0 && name.caseInsensitiveCompare(ordered[i - 1].value) == .orderedSame) ||
+                        (i + 1 < ordered.count && name.caseInsensitiveCompare(ordered[i + 1].value) == .orderedSame)
+                    return (id, deviceTitleWithSuffix(name, id: id, collides: collides))
+                })
                 directory = page.directory
             }
             let coverage = page.directory?.coverage(for: query.hub)
@@ -600,7 +606,7 @@ final class WorkspaceStore: ObservableObject {
                         else { publicationHubs.formIntersection(membership) }
                     }
                     if query.mode == .directory {
-                        deviceNameIndex.removeAll()
+                        deviceTitleIndex.removeAll()
                         if directory != nil { directory = nil }
                         if directoryCoverage != nil { directoryCoverage = nil }
                         if directorySelection != nil { directorySelection = nil }

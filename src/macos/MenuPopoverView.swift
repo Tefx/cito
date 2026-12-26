@@ -11,6 +11,7 @@ struct MenuPopoverView: View {
     let openInbox: () -> Void
     let openSettings: () -> Void
     let quit: () -> Void
+    var onFleetHeightChange: () -> Void = {}
 
     var body: some View {
         // Back the dark material at its perimeter so its edge survives a white desktop.
@@ -18,7 +19,8 @@ struct MenuPopoverView: View {
         Group {
             if let app = store.app {
                 MenuPopoverContent(store: store, app: app, workspace: app.workspace, feedback: app.copyFeedback,
-                                   openDirectory: openDirectory, openInbox: openInbox, openSettings: openSettings, quit: quit)
+                                   openDirectory: openDirectory, openInbox: openInbox, openSettings: openSettings, quit: quit,
+                                   onFleetHeightChange: onFleetHeightChange)
             } else { Text("Waiting for Cito…").frame(maxWidth: .infinity, minHeight: 40) }
         }
         .background { if !reduceTransparency { Rectangle().fill(NativeSurfaceTokens.material) } }
@@ -39,6 +41,7 @@ private struct MenuPopoverContent: View {
     let openInbox: () -> Void
     let openSettings: () -> Void
     let quit: () -> Void
+    let onFleetHeightChange: () -> Void
     @FocusState private var renameFocused: Bool
     @State private var fleetHeight: CGFloat?
 
@@ -50,7 +53,10 @@ private struct MenuPopoverContent: View {
                 alertStrip(strip).padding(.horizontal, CitoTokens.Spacing.medium).padding(.top, CitoTokens.Spacing.small)
             }
             ScrollView {
-                fleet.onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: { fleetHeight = $0 })
+                fleet.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    fleetHeight = height
+                    onFleetHeightChange()
+                }
             }.frame(maxHeight: fleetHeight, alignment: .top)
             Divider()
             footer

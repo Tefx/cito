@@ -109,6 +109,13 @@ struct OffscreenGallery {
                 badge.frame.size = CGSize(width: ceil(size.width), height: ceil(size.height))
                 try snapshot(badge, key: filename + "-status", output: output, appearance: appearance)
             }
+            if key == "a11" {
+                guard app.menu.devices.contains(where: { $0.title == "Spare Laptop" && $0.sessions.isEmpty && $0.canManage }),
+                      app.menu.devices.flatMap(\.sessions).filter({ $0.title == "Release Review" }).count == 2 else {
+                    throw RenderError.fixture("Expected duplicate sessions and a manageable zero-session device")
+                }
+                app.menu.setAllDevicesExpanded(true)
+            }
             content = AnyView(MenuPopoverView(store: app.menu, openDirectory: { _ in }, openInbox: {}, openSettings: {}, quit: {}))
         case "b":
             if key == "b01" || key == "b10" {
@@ -173,12 +180,20 @@ struct OffscreenGallery {
                 try snapshot(alert.window.contentView!, key: key, output: output, appearance: appearance)
                 return
             }
+            if key == "c08" || key == "c09" {
+                let approvals = key == "c08" ? app.pendingApprovals : app.approvals.recent
+                guard approvals.count == 1, let approval = approvals.first,
+                      key == "c08" ? !app.menu.approvalHeadline(for: approval).canApproveDirectly
+                                   : approval.settlement.execution_status == .superseded else { throw RenderError.fixture(key) }
+                workspace.reviewApproval(approval)
+                guard workspace.selectedActivity == .init(row) else { throw RenderError.fixture("Review dropped Activity context") }
+            }
             if key == "c05" {
                 content = AnyView(InboxReader(store: workspace, app: app, copyFeedback: app.copyFeedback, item: row, reply: {}, details: .constant(true)))
             } else { content = AnyView(InboxView(store: workspace, app: app)) }
         default:
             let tab: SettingsStore.Tab = switch key {
-            case "d02", "d10", "d16", "d18": .channels
+            case "d02", "d10", "d16", "d18", "d22", "d23": .channels
             case "d03", "d06", "d07", "d08", "d09", "d11", "d15", "d19", "d20", "sharing": .hubs
             default: .apps
             }
@@ -226,7 +241,7 @@ struct OffscreenGallery {
                 guard app.settings.hostName?.env_override == true, let hub = app.hub("personal"),
                       hub.can_manage_trust == false, hub.management_policy != nil else { throw RenderError.fixture(key) }
             }
-            if key == "d16" {
+            if key == "d16" || key == "d23" {
                 let services = app.settings.channels(.service)
                 guard services.count == 1, let service = services.first,
                       app.settings.hubServicePresentationState(service) == .summary(changeTitle: "Replace Credentials"),
@@ -236,7 +251,7 @@ struct OffscreenGallery {
                 }
             }
             content = switch key {
-            case "d16": AnyView(SettingsChannelsView(store: app.settings, app: app, openHubSettings: { _, _ in })
+            case "d16", "d23": AnyView(SettingsChannelsView(store: app.settings, app: app, openHubSettings: { _, _ in })
                 .buttonStyle(capture))
             case "sharing": AnyView(SettingsHubsView(store: app.settings, app: app))
             case "d15": AnyView(SettingsHubsView(store: app.settings, app: app, managementExpanded: true))
@@ -278,7 +293,7 @@ struct OffscreenGallery {
             clip.scroll(to: NSPoint(x: clip.bounds.minX, y: y))
             scroll.reflectScrolledClipView(clip)
         }
-        if key == "d16" {
+        if key == "d16" || key == "d23" {
             RunLoop.main.run(until: Date().addingTimeInterval(0.06))
             guard actions.count == 1, let open = actions.popLast() else {
                 throw RenderError.fixture("Expected one Replace Credentials action, got \(actions.count)")

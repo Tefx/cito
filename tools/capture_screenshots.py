@@ -277,17 +277,22 @@ OPTION_C = tuple(
     for key, label, surface, size, text, control, kind in (
         ("a09", "Calm fleet", "Popover", (360, 425), "Folded device name", "Device options", "ui_component"),
         ("a10", "Fleet needs you", "Popover", (360, 560), "Needs You", "Approve Once label", "normal_text"),
+        ("a11", "Duplicate titles, icon-only Copy and zero-session device", "Popover", (360, 620), "Spare Laptop", "Copy icon", "ui_component"),
         ("b08", "Directory + Inspector", "Directory", (760, 510), "Management label", "Copy Address label", "normal_text"),
         ("b09", "Pinned while browsing", "Directory", (760, 510), "Pinned label", "Send label", "normal_text"),
         ("b10", "Filtered zero results", "Directory", (760, 510), "No Results in This View", "Reset Filters label", "normal_text"),
         ("b11", "Empty inventory", "Directory", (760, 510), "No Sessions or People", "Set Up Agent Apps label", "normal_text"),
         ("c06", "Approval + Markdown", "Inbox", (840, 590), "Untrusted note", "Approve Once label", "normal_text"),
         ("c07", "Held message + Reply", "Inbox", (840, 590), "Pagination", "Held pill label", "normal_text"),
-        ("d17", "Agent Apps", "Settings", (800, 600), "Selected sidebar tab", "Repair label", "normal_text"),
+        ("c08", "Single approval Review with Activity context", "Inbox", (840, 590), "Back to Activity", "In Review label", "normal_text"),
+        ("c09", "Superseded approval", "Inbox", (840, 590), "Superseded outcome", "Back to Activity", "normal_text"),
+        ("d17", "Agent Apps, shortcut and neutral uninstalled app", "Settings", (800, 600), "Selected sidebar tab", "Repair label", "normal_text"),
         ("d18", "Human Channels", "Settings", (800, 600), "Destination handle", "Connected label", "normal_text"),
         ("d19", "Hubs & Network", "Settings", (800, 600), "Sharing Options label", "Stopped pill label", "normal_text"),
         ("d20", "Manage Hub", "Settings", (480, 0), "OIDC guidance", "Manual override label", "normal_text"),
         ("d21", "Check for Updates", "Settings", (460, 0), "Installed version", "Install label", "normal_text"),
+        ("d22", "Unpaired account", "Settings", (800, 660), "Not Paired label", "Pair Account…", "normal_text"),
+        ("d23", "Gateway credentials", "Settings", (680, 680), "Editing label", "Save Gateway Token", "normal_text"),
     ) for appearance in ("Dark", "Light")
 )
 
@@ -295,44 +300,58 @@ OPTION_C = tuple(
 OPTION_C_CHECKS = {
     "a09": dict.fromkeys(("Folded Auto track", "Folded Auto thumb"), "ui_component"),
     "c06": {"Deny label": "normal_text", "Approve & Trust label": "normal_text", "Selected unread dot": "ui_component"},
-    "d17": dict.fromkeys(("Login checkbox outline", "Sidebar attention mark"), "ui_component"),
+    "d17": {**dict.fromkeys(("Login checkbox outline", "Sidebar attention mark"), "ui_component"),
+            "Global Search Shortcut": "normal_text", "Optional Agent": "normal_text"},
     "d18": {**dict.fromkeys(("Login checkbox fill", "Login checkmark", "Sidebar healthy mark", "Auto-mark track",
                              "Auto-mark thumb"), "ui_component"), "Visibility label": "normal_text"},
     "d19": dict.fromkeys(("Sharing switch track", "Sharing switch thumb"), "ui_component"),
+    "d20": dict.fromkeys(("Save Hub", "Selected Ask segment"), "normal_text"),
     "d21": {"Release Notes link": "normal_text"},
 }
 
 # Reviewed 2× pixel pairs for the Option C backing stores, in the named check order.
 # Each pair is sampled on the indicated control or glyph, not on the contact sheet.
 OPTION_C_PAIRS = {
-    "a09-dark": [((130, 429), (71, 426)), ((606, 438), (604, 426)), ((520, 438), (570, 440)), ((550, 438), (520, 438))],
-    "a09-light": [((129, 429), (71, 426)), ((607, 437), (604, 426)), ((520, 438), (570, 440)), ((550, 438), (520, 438))],
-    "a10-dark": [((147, 136), (78, 130)), ((590, 288), (462, 279))],
-    "a10-light": [((146, 135), (78, 130)), ((589, 287), (462, 279))],
-    "b08-dark": [((876, 504), (869, 493)), ((1281, 321), (1264, 314))],
-    "b08-light": [((877, 504), (869, 493)), ((1279, 321), (1264, 314))],
+    "a09-dark": [((83, 385), (71, 389)), ((640, 392), (625, 389)), ((560, 395), (545, 395)), ((599, 395), (560, 395))],
+    "a09-light": [((83, 385), (71, 389)), ((641, 392), (625, 389)), ((560, 395), (545, 395)), ((599, 395), (560, 395))],
+    "a10-dark": [((92, 152), (78, 153)), ((493, 316), (459, 313))],
+    "a10-light": [((92, 154), (78, 153)), ((489, 305), (459, 313))],
+    "a11-dark": [((83, 605), (74, 602)), ((531, 319), (515, 314))],
+    "a11-light": [((83, 604), (74, 602)), ((532, 319), (515, 314))],
+    "b08-dark": [((876, 702), (860, 714)), ((1281, 321), (1264, 314))],
+    "b08-light": [((877, 702), (860, 714)), ((1279, 321), (1264, 314))],
     "b09-dark": [((1429, 808), (1399, 800)), ((1372, 967), (1366, 960))],
     "b09-light": [((1429, 808), (1399, 800)), ((1371, 967), (1366, 960))],
     "b10-dark": [((296, 317), (189, 312)), ((376, 423), (310, 421))],
     "b10-light": [((296, 317), (189, 312)), ((376, 423), (310, 421))],
     "b11-dark": [((299, 318), (189, 312)), ((378, 455), (310, 452))],
     "b11-light": [((299, 318), (189, 312)), ((378, 455), (310, 452))],
-    "c06-dark": [((815, 320), (698, 312)), ((1551, 539), (1418, 534)), ((657, 540), (647, 534)), ((1298, 539), (1160, 534)), ((79, 118), (88, 118))],
-    "c06-light": [((708, 321), (698, 312)), ((1549, 539), (1418, 534)), ((657, 540), (647, 534)), ((1188, 540), (1160, 534)), ((79, 118), (88, 118))],
+    "c06-dark": [((815, 320), (698, 312)), ((1460, 574), (1418, 578)), ((657, 570), (647, 578)), ((1190, 570), (1160, 578)), ((79, 118), (88, 118))],
+    "c06-light": [((708, 321), (698, 312)), ((1486, 572), (1418, 578)), ((657, 570), (647, 578)), ((1190, 570), (1160, 578)), ((79, 118), (88, 118))],
     "c07-dark": [((15, 1144), (0, 1130)), ((140, 232), (86, 226))],
     "c07-light": [((55, 1144), (0, 1130)), ((140, 232), (86, 226))],
-    "d17-dark": [((47, 52), (33, 41)), ((1443, 384), (1358, 376)), ((26, 1106), (16, 1106)), ((316, 53), (302, 56))],
-    "d17-light": [((47, 52), (33, 41)), ((1442, 384), (1358, 376)), ((26, 1106), (16, 1106)), ((316, 53), (302, 56))],
-    "d18-dark": [((493, 682), (489, 682)), ((1192, 657), (1179, 653)), ((33, 1101), (16, 1106)), ((43, 1101), (29, 1101)),
+    "c08-dark": [((671, 110), (623, 115)), ((1001, 255), (974, 248))],
+    "c08-light": [((671, 110), (623, 115)), ((1001, 255), (974, 248))],
+    "c09-dark": [((683, 336), (674, 343)), ((671, 110), (623, 115))],
+    "c09-light": [((683, 337), (674, 343)), ((671, 110), (623, 115))],
+    "d17-dark": [((47, 52), (33, 41)), ((1443, 384), (1358, 376)), ((26, 1106), (16, 1106)), ((316, 53), (302, 56)),
+                 ((442, 75), (430, 84)), ((492, 586), (485, 593))],
+    "d17-light": [((47, 52), (33, 41)), ((1442, 384), (1358, 376)), ((26, 1106), (16, 1106)), ((316, 53), (302, 56)),
+                  ((442, 76), (430, 84)), ((492, 587), (485, 593))],
+    "d18-dark": [((492, 729), (483, 733)), ((1192, 716), (1182, 718)), ((33, 1101), (16, 1106)), ((43, 1101), (29, 1101)),
                  ((319, 137), (301, 137)), ((927, 371), (947, 371)), ((891, 372), (927, 371)), ((1123, 310), (1120, 304))],
-    "d18-light": [((493, 682), (489, 682)), ((1193, 657), (1179, 653)), ((33, 1101), (16, 1106)), ((43, 1101), (29, 1101)),
+    "d18-light": [((492, 730), (483, 733)), ((1192, 717), (1182, 718)), ((33, 1101), (16, 1106)), ((43, 1101), (29, 1101)),
                   ((319, 137), (301, 137)), ((927, 371), (947, 371)), ((891, 372), (927, 371)), ((1124, 310), (1120, 304))],
     "d19-dark": [((477, 693), (468, 685)), ((1353, 640), (1343, 638)), ((1530, 647), (1541, 647)), ((1489, 647), (1530, 647))],
     "d19-light": [((478, 693), (468, 685)), ((1354, 640), (1343, 638)), ((1530, 647), (1541, 647)), ((1489, 647), (1530, 647))],
-    "d20-dark": [((43, 344), (20, 340)), ((143, 421), (55, 416))],
-    "d20-light": [((206, 344), (20, 340)), ((144, 421), (55, 416))],
+    "d20-dark": [((43, 344), (20, 340)), ((143, 421), (55, 416)), ((795, 761), (774, 764)), ((412, 531), (402, 522))],
+    "d20-light": [((206, 344), (20, 340)), ((144, 421), (55, 416)), ((794, 756), (774, 764)), ((412, 531), (402, 522))],
     "d21-dark": [((187, 149), (141, 145)), ((710, 427), (647, 424)), ((81, 293), (51, 289))],
     "d21-light": [((188, 149), (141, 145)), ((710, 427), (647, 424)), ((81, 293), (51, 289))],
+    "d22-dark": [((1105, 455), (1098, 464)), ((1286, 461), (1259, 464))],
+    "d22-light": [((1105, 455), (1098, 464)), ((1276, 454), (1259, 464))],
+    "d23-dark": [((1192, 763), (1181, 763)), ((1016, 991), (998, 993))],
+    "d23-light": [((1192, 763), (1181, 763)), ((1015, 986), (998, 993))],
 }
 
 
@@ -671,7 +690,9 @@ def capture_offscreen(output, single_shot=None, *, option_c=False):
     if single_shot:
         print(f"Rendered {output / (single_shot.key + '.png')} ({w}×{h}); no gallery reports changed.")
         return
-    write_reports(output, evidence, shots, offscreen=True)
+    passed = write_reports(output, evidence, shots, offscreen=True)
+    if option_c and not passed:
+        raise ValueError(f"Option C contrast failed: {output / 'contrast-report.json'}")
     if not option_c:
         audit_controls(output / "controls")
     print(f"Rendered {len(shots)} 2x backing-store images in {output}. See the manifest for live-only gaps.")

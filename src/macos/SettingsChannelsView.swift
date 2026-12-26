@@ -189,6 +189,17 @@ private struct SettingsChannelView: View {
     @State private var savingHere = false
     @State private var inboundDraft: String?
 
+    private enum SaveReadback { case waiting, keepEditing, saved }
+
+    private var saveReadback: SaveReadback {
+        guard inventoryCurrent, pending != .save else { return .waiting }
+        // A failed save or an edit newer than the submission stays open.
+        guard editable, failure == nil,
+              !fields.contains(where: { field in draftKey(field).flatMap { app.drafts[$0]?.dirty } == true }),
+              inboundDraft == nil || inboundDraft == committedMode else { return .keepEditing }
+        return .saved
+    }
+
     private var personal: Bool { scope == .personal }
     private var editable: Bool { personal ? row.can_edit_personal == true : row.can_configure_hub == true }
     private var fields: [ChannelFieldItem] { row.fields.filter { $0.scope == scope.rawValue && $0.hidden != true } }
@@ -238,13 +249,10 @@ private struct SettingsChannelView: View {
             if inventoryCurrent && (guideOpen || (!personal && editable && (serviceState == .unconfigured || serviceState == .editing))) {
                 setupGuide
             }
-        }.onChange(of: inventoryCurrent && pending != .save) { settled in
-            guard settled, savingHere else { return }
+        }.onChange(of: saveReadback) { readback in
+            guard savingHere, readback != .waiting else { return }
             savingHere = false
-            // Failed saves and edits newer than the submitted draft keep the drawer open.
-            guard editorOpen, editable, inventoryCurrent, failure == nil,
-                  !fields.contains(where: { field in draftKey(field).flatMap { app.drafts[$0]?.dirty } == true }),
-                  inboundDraft == nil || inboundDraft == committedMode else { return }
+            guard editorOpen, readback == .saved else { return }
             editorOpen = false
             inboundDraft = nil
             saved = true

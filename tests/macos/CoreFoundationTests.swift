@@ -636,9 +636,10 @@ struct CoreFoundationTests {
         if CommandLine.arguments.dropFirst().first == "--rendered-settings" {
             do {
                 _ = NSApplication.shared
-                try verifyRenderedSettings()
+                let tests = renderedSurfaceTests()
+                for (name, test) in tests { try autoreleasepool(invoking: test); print("PASS \(name)") }
                 let seconds = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
-                print(String(format: "PASS 1 rendered Settings case; execution %.3f s", seconds))
+                print(String(format: "PASS %d rendered surface cases; execution %.3f s", tests.count, seconds))
             } catch {
                 fputs("FAIL \(error)\n", stderr)
                 exit(EXIT_FAILURE)
