@@ -110209,7 +110209,7 @@ phases:
   - id: v130.verify-runtime
     name: V130 Independent Runtime, Producer-Consumer, Chromium Functional, Pi PTY
       & Candidate DMG Verification
-    status: pending
+    status: claimed
     description: 'step_type: verification
 
       repo_change_policy: no_repo_change
@@ -110275,10 +110275,12 @@ phases:
     depends_on:
     - v130.consolidate
     agent: integration-verifier
+    claimed_by: integration-verifier
+    claimed_at: '2026-12-26T22:19:48.062621Z'
   - id: v130.verify-uiux
     name: 'V130 Independent UI/UX Visual Audit: Chromium Matrix (360-500px Dark/Light),
       WCAG Contrast & Pi PTY 80/110 Col [REQUIRES_SKILL: ui-craft]'
-    status: pending
+    status: claimed
     description: 'step_type: verification
 
       repo_change_policy: no_repo_change
@@ -110341,10 +110343,12 @@ phases:
     depends_on:
     - v130.consolidate
     agent: uiux-auditor
+    claimed_by: uiux-auditor
+    claimed_at: '2026-12-26T22:19:48.063120Z'
   - id: v130.gate
     name: 'V130 Independent PHASE_GATE / FULL Audit (M1-M5, Boundaries, Structural
       Economy & Peer Verifier Alignment) [REQUIRES_SKILL: contract-and-simplicity]'
-    status: pending
+    status: claimed
     description: 'step_type: gate
 
       repo_change_policy: no_repo_change
@@ -110411,3 +110415,5 @@ phases:
     depends_on:
     - v130.consolidate
     agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-26T22:19:48.063578Z'
