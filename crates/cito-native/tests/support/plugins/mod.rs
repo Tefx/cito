@@ -2829,7 +2829,7 @@ fn pi_bridge_real_typescript_host_contract_without_npm() {
     let f = Fixture::new(json!({"hubs":{"work":{"url":"http://127.0.0.1:1","authMode":"token"}}}));
     let meta = f.provider("delivered_unconfirmed");
     f.daemon(&[]);
-    let status = f.tool("cito_status", json!({}), meta);
+    let status = f.tool("cito_status", json!({}), meta.clone());
     let work = status["hubs"]
         .as_array()
         .unwrap()
@@ -2837,8 +2837,35 @@ fn pi_bridge_real_typescript_host_contract_without_npm() {
         .find(|row| row["name"] == "work")
         .unwrap();
     assert_eq!(work["auth_reason"], "token_missing", "{status}");
-    let status_path = f.dir.join("status.json");
-    fs::write(&status_path, status.to_string()).unwrap();
+    let target = f.tool(
+        "cito_listen",
+        json!({"hub":"local","about":"Review"}),
+        meta.clone(),
+    );
+    f.action_ok(json!({"op":"send_signal","to":target["listener_id"],
+        "message":"First line\nSecond line\nFull inbox body"}));
+    wait(|| !f.rows("SELECT 1 FROM local_signals").is_empty());
+    let inbox = || {
+        f.tool_result(
+            "cito_inbox",
+            json!({"hub":"local","ack_all":false}),
+            meta.clone(),
+        )
+    };
+    let replyable = inbox();
+    // Legacy human signals can carry a handle without a routable node ID.
+    assert_eq!(
+        f.db("state.sqlite")
+            .execute("UPDATE local_signals SET from_listener_id=NULL", &[])
+            .unwrap(),
+        1
+    );
+    let receipts = f.dir.join("receipts.json");
+    fs::write(
+        &receipts,
+        json!({"status":status,"replyable":replyable,"legacy":inbox()}).to_string(),
+    )
+    .unwrap();
     let file = root().join("crates/cito-native/tests/support/pi-bridge.mjs");
     let (ok, out, err) = f.command(
         "node",
@@ -2846,7 +2873,7 @@ fn pi_bridge_real_typescript_host_contract_without_npm() {
             "--experimental-strip-types",
             file.to_str().unwrap(),
             PI,
-            status_path.to_str().unwrap(),
+            receipts.to_str().unwrap(),
         ],
         "",
     );

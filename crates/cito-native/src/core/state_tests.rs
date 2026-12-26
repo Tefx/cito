@@ -2589,6 +2589,7 @@ fn trusted_cards_close_only_dangling_fences_before_metadata_or_next_item() {
         ("~~~lang`\ncode", "\n~~~"),
         (" ~~~~lang\n```\n~~~\n~~~~ extra\n    ~~~~\n", " ~~~~"),
         ("   ```\r\n   code\r", "   ```"),
+        ("   ```rust\n   first\n\n    second\n   ````", ""),
         ("```rust\ncode\n   ```` \t\nnext paragraph", ""),
         ("~~~\r\ncode\r\n~~~\r\n", ""),
         ("```contains`backtick\nplain", ""),
@@ -2628,6 +2629,97 @@ fn trusted_cards_close_only_dangling_fences_before_metadata_or_next_item() {
             );
         }
     }
+}
+
+#[test]
+fn trusted_batch_keeps_code_and_envelope_separate_when_code_exits_the_list() -> Result<(), String> {
+    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+
+    for fence in ["```", "~~~"] {
+        for closed in [false, true] {
+            let f = Fixture::new()?;
+            let listener = f.listener()?;
+            let code = "Example line without extra indentation";
+            let mut body = format!("   {fence}text\n{code}");
+            if closed {
+                body.push_str(&format!("\n   {fence}"));
+            }
+            for (seq, message) in [(1, body.as_str()), (2, "Follow-up")] {
+                let signal = json!({"signal_id":format!("sig_test_{seq}"),"target_generation":1,
+                    "from":{"user":"bob","host_name":"desk","listener_id":"bob-node"},
+                    "message":message,"remote_ingress":false});
+                assert!(f.state.admit(
+                    "local",
+                    &listener,
+                    &signal,
+                    seq,
+                    "now",
+                    now_ms() + 60_000,
+                    &Value::Null
+                )?);
+            }
+            let rows = f.claim_wake_batch()?;
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0]["message"], body);
+            assert_eq!(rows[0]["batch_card"], rows[1]["batch_card"]);
+            let card = string(&rows[0], "batch_card");
+            let mut blocks = Vec::new();
+            let mut outside = String::new();
+            let mut in_code = false;
+            for event in Parser::new(card) {
+                match event {
+                    Event::Start(Tag::CodeBlock(_)) => {
+                        blocks.push(String::new());
+                        in_code = true;
+                    }
+                    Event::End(TagEnd::CodeBlock) => in_code = false,
+                    Event::Text(text) if in_code => blocks.last_mut().unwrap().push_str(&text),
+                    Event::Text(text) => outside.push_str(&text),
+                    _ => {}
+                }
+            }
+            assert_eq!(blocks, [format!("{code}\n")], "{card}");
+            assert!(card.contains("\n2. bob@desk\nFollow-up\n"));
+            assert_eq!(outside.matches("bob@desk").count(), 2);
+            for expected in [
+                "↩ local:bob-node · signal_id: sig_test_1",
+                "Follow-up",
+                "↩ local:bob-node · signal_id: sig_test_2",
+                "[trust: trusted]",
+            ] {
+                assert!(outside.contains(expected), "{expected}: {outside}");
+            }
+            assert!(card.contains(&format!("\n{fence}text\n{code}\n{fence}\n")));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn trusted_fence_lifting_is_local_to_the_numbered_item() {
+    let nested = "   ````md\r\n\r\n  ```\r\n~~~\r\n   ````` \t";
+    let first = "   ~~~text\n   keep\n\n   ~~~";
+    let body = format!("{first}\n{nested}\n   ~~~~text\nroot\n   ~~~~");
+    let row = json!({"from_user":"bob","from_host_name":"desk","message":body});
+    let render =
+        |rows: &[Value]| render_wake_card(&Value::Null, rows, "local", false, HubTrust::Trusted);
+    assert_eq!(
+        render(std::slice::from_ref(&row)),
+        format!("Cito · bob@desk\n\n{body}\n\n[trust: trusted]")
+    );
+    let mut rows = vec![json!({"message":"plain"}); 10];
+    rows[8] = row.clone();
+    rows[9] = row;
+    let batch = render(&rows);
+    let lifted = "````md\r\n\r\n  ```\r\n~~~\r\n````` \t";
+    assert!(batch.ends_with(&format!(
+        "9. bob@desk\n{first}\n{lifted}\n   ~~~~text\nroot\n   ~~~~\n\n10. bob@desk\n{body}\n\n[trust: trusted]"
+    )), "{batch}");
+    let untrusted = format_wake_card(&Value::Null, &rows, "local", false);
+    assert!(untrusted.contains("\n``````\n1. "));
+    assert!(untrusted.ends_with(&format!(
+        "9. bob@desk\n{body}\n\n10. bob@desk\n{body}\n``````"
+    )));
 }
 
 #[test]

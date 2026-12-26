@@ -1494,9 +1494,11 @@ fn format_wake_metadata(signal: &Value, hub: &str, qualify_ids: bool) -> String 
     header_label(&parts.join(" · "))
 }
 
-fn close_dangling_fence(body: &str) -> std::borrow::Cow<'_, str> {
-    let mut open = None;
-    for line in body.split(['\r', '\n']) {
+fn push_trusted_body(card: &mut String, body: &str, mut marker_indent: Option<usize>) {
+    let mut lines = body.split_inclusive(['\r', '\n']);
+    'blocks: while let Some(line) = lines.next() {
+        let opener = card.len();
+        card.push_str(line);
         let start = line.trim_start_matches(' ');
         let indent = line.len() - start.len();
         if indent > 3 {
@@ -1506,31 +1508,45 @@ fn close_dangling_fence(body: &str) -> std::borrow::Cow<'_, str> {
             continue;
         };
         let run = start.bytes().take_while(|&byte| byte == marker).count();
-        let rest = &start[run..];
-        match open {
-            Some((kind, len, _))
-                if marker == kind
-                    && run >= len
-                    && rest.trim_end_matches([' ', '\t']).is_empty() =>
-            {
-                open = None
-            }
-            None if run >= 3 && (marker == b'~' || !rest.contains('`')) => {
-                open = Some((marker, run, indent));
-            }
-            _ => {}
+        if run < 3 || (marker == b'`' && start[run..].contains('`')) {
+            continue;
         }
+        // A root fence ends the numbered item. Inside it, a nonblank line
+        // short of the marker width would end both the item and its fence,
+        // turning the intended closer into a new opener. Lift only the fences.
+        marker_indent = marker_indent.filter(|&width| indent >= width);
+        let mut lifted = false;
+        for line in lines.by_ref() {
+            let start = line.trim_start_matches(' ');
+            let spaces = line.len() - start.len();
+            if marker_indent.is_some_and(|width| spaces < width)
+                && !start.trim_matches([' ', '\t', '\r', '\n']).is_empty()
+            {
+                card.replace_range(opener..opener + indent, "");
+                marker_indent = None;
+                lifted = true;
+            }
+            if spaces <= 3 {
+                let count = start.bytes().take_while(|&byte| byte == marker).count();
+                if count >= run
+                    && start[count..]
+                        .trim_end_matches([' ', '\t', '\r', '\n'])
+                        .is_empty()
+                {
+                    card.push_str(if lifted { start } else { line });
+                    continue 'blocks;
+                }
+            }
+            card.push_str(line);
+        }
+        if !body.ends_with(['\r', '\n']) {
+            card.push('\n');
+        }
+        if !lifted {
+            card.extend(std::iter::repeat_n(' ', indent));
+        }
+        card.extend(std::iter::repeat_n(char::from(marker), run));
     }
-    let Some((marker, len, indent)) = open else {
-        return body.into();
-    };
-    let mut closed = body.to_owned();
-    if !body.ends_with(['\r', '\n']) {
-        closed.push('\n');
-    }
-    closed.extend(std::iter::repeat_n(' ', indent));
-    closed.extend(std::iter::repeat_n(char::from(marker), len));
-    closed.into()
 }
 
 fn fits_wake_card(card: &str) -> Result<bool, String> {
@@ -1550,27 +1566,20 @@ fn render_wake_card(
     qualify_ids: bool,
     trust: HubTrust,
 ) -> String {
-    let message = |signal| {
-        let body = string(signal, "message");
-        match trust {
-            HubTrust::Trusted => close_dangling_fence(body),
-            HubTrust::Untrusted => body.into(),
-        }
-    };
     if let [signal] = signals {
         let sender = format_sender(signal);
-        let body = message(signal);
+        let body = string(signal, "message");
         let meta = format_wake_metadata(signal, hub, qualify_ids);
         return match trust {
             HubTrust::Trusted => {
                 let separator = if meta.is_empty() { "" } else { " " };
-                format!(
-                    "Cito · {sender}\n\n{body}\n\n{meta}{separator}{}",
-                    trust_label(trust)
-                )
+                let mut card = format!("Cito · {sender}\n\n");
+                push_trusted_body(&mut card, body, None);
+                card.push_str(&format!("\n\n{meta}{separator}{}", trust_label(trust)));
+                card
             }
             HubTrust::Untrusted => {
-                let mut card = format!("Cito · {sender} {}", format_wake_payload(trust, &body));
+                let mut card = format!("Cito · {sender} {}", format_wake_payload(trust, body));
                 if !meta.is_empty() {
                     card.push('\n');
                     card.push_str(&meta);
@@ -1589,7 +1598,15 @@ fn render_wake_card(
         .iter()
         .enumerate()
         .map(|(i, s)| {
-            let mut item = format!("{}. {}\n{}", i + 1, format_sender(s), message(s));
+            let mut item = format!("{}. ", i + 1);
+            let marker_indent = item.len();
+            item.push_str(&format_sender(s));
+            item.push('\n');
+            let message = string(s, "message");
+            match trust {
+                HubTrust::Trusted => push_trusted_body(&mut item, message, Some(marker_indent)),
+                HubTrust::Untrusted => item.push_str(message),
+            }
             let meta = format_wake_metadata(s, hub, qualify_ids);
             if !meta.is_empty() {
                 item.push('\n');

@@ -185,13 +185,19 @@ async function checkRendering(t, renderer, tools) {
    assert.doesNotMatch(clean(lines),/│|opaque/);
    assert.doesNotMatch(clean(lines),noRestingClutter);
   }
-  const signals=Array.from({length:5},(_,i)=>({trust:i===0?'untrusted':'trusted',from:{user:`Person ${i}`},message:`Body ${i}\n${mixed.repeat(10)}\nFull body ${i}`,reply_address:`work:opaque-${i}`,signal_id:`sig_private${i}`}));
+  const signals=Array.from({length:5},(_,i)=>({trust:i===0?'untrusted':'trusted',
+   from:{user:`person${i}`,display_address:`work:@person${i}`,listener_id:`opaque-${i}`,reply_address:`work:opaque-${i}`},
+   message:`Body ${i}\n${mixed.repeat(10)}\nFull body ${i}`,signal_id:`sig_private${i}`}));
   const inbox={signals,acknowledged_count:9,unread_count:999};
   const brief=clean(result('inbox',inbox));
-  assert.match(brief,/◉ cito_inbox  5 returned · 9 acknowledged[\s\S]*△ Untrusted · Person 0[\s\S]*Body 0[\s\S]*Body 2[\s\S]*\+2 more messages · F8/);
+  assert.match(brief,/◉ cito_inbox  5 returned · 9 acknowledged[\s\S]*△ Untrusted · work:@person0[\s\S]*Body 0[\s\S]*Body 2[\s\S]*\+2 more messages · F8/);
   assert.doesNotMatch(brief,/999|unread|opaque|Body 3|Full body/);
   assert.doesNotMatch(brief,noRestingClutter);
   assert.match(clean(result('inbox',inbox,{expanded:true})),/Reply to: work:opaque-4 · Signal: sig_private4[\s\S]*Full body 4/);
+  const noRoute={signals:[{...signals[0],from:{user:'alice',listener_id:'opaque',display_address:'work:@alice'}}],acknowledged_count:0};
+  const details=clean(result('inbox',noRoute,{expanded:true}));
+  assert.doesNotMatch(details,/Reply to:/);
+  assert.match(details,/Signal: sig_private0[\s\S]*Full body 0/);
   for(const action of ['manage_node','manage_device']) {
    const args={action:action==='manage_node'?'rename':'set_auto_listen',target:'work:bob/pi',device:'Laptop'};
    for(const [decision_status,execution_status,label] of [
@@ -249,7 +255,7 @@ async function checkRendering(t, renderer, tools) {
 }
 
 test('Pi bridge rendering, socket repair, and shutdown', async t => {
-const [pluginBin, daemonStatusPath] = process.argv.slice(2);
+const [pluginBin, daemonReceiptsPath] = process.argv.slice(2);
 // Keep the nested fixture short enough for Darwin's 104-byte sun_path under TMPDIR.
 const root=fs.mkdtempSync(join(process.env.TMPDIR || '/tmp','p'));
 t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
@@ -497,12 +503,34 @@ try {
  streaming=false;
  await handlers.get('agent_settled')({},context);
  await checkRendering(t,renderer,toolRenderer);
- if(daemonStatusPath) {
-  const actual=JSON.parse(fs.readFileSync(daemonStatusPath,'utf8'));
+ if(daemonReceiptsPath) {
+  const {status:actual,replyable,legacy}=JSON.parse(fs.readFileSync(daemonReceiptsPath,'utf8'));
   const work=actual.hubs.find(row=>row.name==='work');
   const tool=toolRenderer('mcp__cito__cito_status',()=>undefined);
   const output=tool.renderResult({content:JSON.stringify(actual)},{expanded:false},plain,{state:{},outputPad:0}).render(160);
   assert(output.some(line=>line.includes(`△ work: ${work.error}`)));
+  const inbox=toolRenderer('mcp__cito__cito_inbox',()=>undefined);
+  for(const receipt of [replyable,legacy]) {
+   const {signals}=JSON.parse(receipt.content[0].text);
+   assert.equal(signals.length,1);
+   const {from,signal_id,message}=signals[0];
+   assert.equal(from.display_address,'local:@alice');
+   const render=expanded=>clean(inbox.renderResult(receipt,{expanded},plain,{state:{},outputPad:2}).render(80));
+   const brief=render(false);
+   assert(brief.includes(from.display_address));
+   assert(!brief.includes(signal_id) && !brief.includes('Full inbox body'));
+   const full=render(true).split('Raw details')[0].replaceAll('  │ ','');
+   assert.equal(message,'First line\nSecond line\nFull inbox body');
+   assert(full.includes(message),full);
+   if(receipt===replyable) {
+    assert.match(from.reply_address,/^local:c_/);
+    assert(!brief.includes(from.listener_id) && !brief.includes(from.reply_address));
+    assert(full.includes(`Reply to: ${from.reply_address}`),full);
+   } else {
+    assert.equal(from.reply_address,undefined);
+    assert.doesNotMatch(full,/Reply to:/);
+   }
+  }
  }
  const maxHub='A'+'_-'.repeat(15)+'9';
  await new Promise(r=>server.listen(0,'127.0.0.1',r));const port=server.address().port;writeFileSync(join(state,'config.json'),JSON.stringify({daemonPort:1}));process.env.CITO_DAEMON_PORT='\u0085+'+port+'\t ';

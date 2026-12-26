@@ -561,13 +561,14 @@ function toolResult(action: CitoAction, receipt: Record<string, unknown> | undef
     const heading = row(`◉ cito_inbox  ${signals.length} returned · ${receipt?.acknowledged_count ?? 0} acknowledged`, "text", true);
     return component(width => draw(width, [heading], warnings.length ? "warning" : "borderMuted", inner => expanded
       ? items.flatMap(item => {
-        const route = str(item.reply_address);
+        const from = object(item.from);
+        const route = str(from?.reply_address);
         const ref = str(item.signal_id);
         return [row([route && `Reply to: ${route}`, ref && `Signal: ${ref}`].filter(Boolean).join(" · "), "muted"), row(str(item.message) ?? "")];
       })
       : [...items.slice(0, 3).flatMap((item, index) => {
         const from = object(item.from);
-        const sender = str(item.display_address) ?? str(from?.user) ?? "Unknown sender";
+        const sender = str(from?.display_address) ?? str(from?.user) ?? "Unknown sender";
         const untrusted = item.trust === "untrusted";
         return [...(index ? [row("────", "borderMuted")] : []),
           row(oneLine(`${untrusted ? "△ Untrusted · " : ""}${sender}`), untrusted ? "warning" : "muted", true),
