@@ -108772,7 +108772,7 @@ phases:
   - id: v129.verify-uiux
     name: 'UI/UX Visual Audit: CitoStatusIcon vs AppIcon.icns, Rename Device… Surfaces
       & UI_CONTRACT Parity'
-    status: claimed
+    status: done
     description: 'step_type: review
 
       repo_change_policy: no_repo_change
@@ -108857,6 +108857,15 @@ phases:
     agent: uiux-auditor
     claimed_by: uiux-auditor
     claimed_at: '2026-12-26T20:57:08.458619Z'
+    done_at: '2026-12-26T21:14:17.457009+00:00'
+    evidence: 'Completed v129.verify-uiux (R2 UI/UX audit, uiux-auditor) on git:094d120b1422f8e9f50ea1971349e578ebbbdd11
+      (carried forward unchanged to f9ac06d41ab4c73588d8ba7e6d359f49acd982ea; zero
+      UI/view/style/asset/icon changes since R2).
+
+      Validator: /tmp/cito-v129-verify-uiux.r2.report.json -> valid:true, binding_checked:true,
+      schema_version:verifier.report.v2, evidence_disposition:POSITIVE_EVIDENCE, execution_status:COMPLETED,
+      3/3 requirement_results (UIUX-ICON, UIUX-RENAME, UIUX-CONTRACT), 0 findings,
+      1 capture_limitation warning.'
   - id: v129.gate
     name: 'Phase Gate (FULL): Independent Verification & Protected-Boundary Sign-Off
       for v129'
