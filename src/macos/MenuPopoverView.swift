@@ -281,7 +281,7 @@ private struct MenuPopoverContent: View {
 
     @ViewBuilder private func sessionRow(_ row: FleetEntry, device: MenuStore.Device, showsSeparator: Bool) -> some View {
         let meta = store.harnesses.first { $0.id == row.harness }
-        let title = singleLineDisplayText((row.use_app_title == true ? meta?.display_name : row.display_title) ?? row.title ?? meta?.display_name ?? "Session")
+        let title = row.menuTitle(harnessDisplayName: meta?.display_name)
         let canSee = row.can_set_scope && store.currentHub?.supportsSessionVisibility == true
         if store.renaming?.menuRowID == row.menuRowID {
             HStack(spacing: CitoTokens.Spacing.small) {

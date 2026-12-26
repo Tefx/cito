@@ -410,7 +410,7 @@ private func menuSessionApprovalHeadlines() throws {
             "target": ["kind": "attachment", "listener_id": listener, "host_id": host, "revision": 3],
             "consequence": consequence
         ]) { _, value in value })
-        try expect(ApprovalHeadline(approval, devices: []) == .review(expected))
+        try expect(ApprovalHeadline(approval, devices: [], harnesses: []) == .review(expected))
         try expect(approval.consequence == consequence)
     }
 }
@@ -637,6 +637,79 @@ private func daemonApprovalTargets() throws {
     let replacement = storeAuthority().merging(["instance": "new-slot"]) { _, value in value }
     try f.snapshot(hubs: [storeHub("work", ["action_authority": replacement])])
     try expect(app.menu.devices.flatMap(\.sessions).isEmpty)
+}
+
+@MainActor
+private func approvalFleetLabelCollisions() throws {
+    let title = "Review Agent", host = "11111111-1111-4111-8111-111111111111", id = "c_e8df691dbd0116a3"
+    let named = storeFleet(1, local: false, host: host).merging([
+        "listener_id": id, "host_name": "Studio Mac.local", "display_title": title
+    ]) { _, value in value }
+    let harness: [String: Any] = ["id": "agent", "display_name": title, "sf_symbol": "terminal",
+                                  "tint": "blue", "tier": "stable", "order": 0]
+    func fallback(on device: String, hub: String = "work") -> [String: Any] {
+        storeFleet(2, local: false, host: device).merging([
+            "hub": hub, "title": "Session", "display_title": "Session", "use_app_title": true
+        ]) { _, value in value }
+    }
+
+    for attachment in [true, false] {
+        let f = StoreFixture(), app = f.app
+        let kind = attachment ? "attachment" : "node"
+        let frozenTarget: ResolvedTarget = attachment
+            ? .attachment(listenerID: id, hostID: host, revision: 3) : .node(listenerID: id, revision: 3)
+        var target: [String: Any] = ["kind": kind, "listener_id": id, "revision": 3]
+        target["host_id"] = attachment ? host : nil
+        var command = ["kind": "node", "action": attachment ? "stop" : "rename", "listener_id": id]
+        if attachment { command["device"] = host } else { command["title"] = "Release" }
+        let frozen = attachment ? "Stop \(id) on \(host) until explicitly listened to again."
+            : "Rename \(id) to \"Release\" on this Hub only."
+        let offer = storeApproval(f, id: kind, hub: "work").merging([
+            "command": command, "target": target, "consequence": frozen
+        ]) { _, value in value }
+        func project(_ fleet: [[String: Any]]) throws {
+            try f.snapshot(hubs: [storeHub(), storeHub("personal")], fields: [
+                "fleet": fleet, "harnesses": [harness], "pending_approvals": [offer]
+            ])
+        }
+        func checkSurfaces(canApprove: Bool) throws -> ManagementApproval {
+            guard case .pendingApprovals(let pending) = app.menu.alertStrips.first else {
+                throw TestFailure(description: "Missing pending approvals in Menu")
+            }
+            let menu = try app.menu.selectedApproval(in: pending).unwrap("Missing Menu approval")
+            let inbox = try app.approvalCards.first.unwrap("Missing Inbox approval").approval
+            try expect(menu.id == inbox.id)
+            for (surface, approval) in [("Menu", menu), ("Inbox", inbox)] {
+                let headline = app.menu.approvalHeadline(for: approval)
+                try expect(headline.canApproveDirectly == canApprove,
+                           "Expected \(canApprove ? "direct approval" : "review") for \(kind) in \(surface), got \(headline)")
+            }
+            return inbox
+        }
+
+        try project([named])
+        let stale = try checkSurfaces(canApprove: true)
+        try project([named, fallback(on: host)])
+        let current = try checkSurfaces(canApprove: false)
+        app.menu.approveOnce(stale)
+        app.decideApproval(current, decision: .trust)
+        try expect(f.written.isEmpty, "Direct approval or trust escaped the collision check")
+        app.menu.review(current)
+        let review = try app.workspace.approvalReview.unwrap("Missing explicit review")
+        let reviewed = try app.approvals.offers.first { $0.id == review.approval }.unwrap("Missing reviewed offer")
+        try expect(reviewed.consequence == frozen && reviewed.target == frozenTarget)
+
+        try project([named, fallback(on: "laptop")])
+        _ = try checkSurfaces(canApprove: attachment)
+        try project([named, fallback(on: host, hub: "personal")])
+        _ = try checkSurfaces(canApprove: true)
+        try project([named.merging(["use_app_title": true]) { _, value in value }])
+        _ = try checkSurfaces(canApprove: false)
+        try project([named])
+        app.menu.approveOnce(try checkSurfaces(canApprove: true))
+        let request = try f.action(.approvalDecide)
+        try expect(request["decision"] as? String == "approve" && request["approval_id"] as? String == kind)
+    }
 }
 
 @MainActor
@@ -3525,6 +3598,7 @@ func storeTests() -> [(String, @MainActor () throws -> Void)] {
      ("Store approval identity, deadline, urgency, and strip priority", menuApprovals),
      ("Store device approval headlines resolve exact devices or require review", menuDeviceApprovalHeadlines),
      ("Store session approval headlines preserve distinct actions and readable copy", menuSessionApprovalHeadlines),
+     ("Store approval fleet label collisions require review in their exact scope", approvalFleetLabelCollisions),
      ("Store exact cross-Hub approval review", crossHubApprovalReview),
      ("Store Fleet device expansion and discovery defaults", menuFleet),
      ("Native popover caps the fleet and leaves chrome outside the scroll viewport", menuViewport),

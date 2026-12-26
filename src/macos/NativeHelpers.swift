@@ -234,6 +234,13 @@ func describeConsequence(_ approval: ManagementApproval) -> String {
     approval.consequence
 }
 
+extension FleetEntry {
+    func menuTitle(harnessDisplayName: String?) -> String {
+        singleLineDisplayText((use_app_title == true ? harnessDisplayName : display_title)
+                              ?? title ?? harnessDisplayName ?? "Session")
+    }
+}
+
 enum ApprovalHeadline: Equatable {
     case decision(String)
     case review(String)
@@ -251,16 +258,17 @@ enum ApprovalHeadline: Equatable {
     private static let opaqueKey = #/c_[0-9a-f]{16}|c_[a-z2-7]{12}\b|[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}/#
 
     private static func uniqueLabel<Row>(_ rows: [Row], id: String, matches: (Row) -> Bool,
+                                         isIdentifying: (Row) -> Bool = { _ in true },
                                          title: (Row) -> String) -> String? {
         let targets = rows.filter(matches)
-        guard !id.isEmpty, targets.count == 1, let target = targets.first else { return nil }
+        guard !id.isEmpty, targets.count == 1, let target = targets.first, isIdentifying(target) else { return nil }
         let label = title(target)
         guard !label.isEmpty, label != id, !label.contains(opaqueKey),
               rows.filter({ title($0).caseInsensitiveCompare(label) == .orderedSame }).count == 1 else { return nil }
         return label
     }
 
-    init(_ approval: ManagementApproval, devices: [MenuStore.Device]) {
+    init(_ approval: ManagementApproval, devices: [MenuStore.Device], harnesses: [HarnessMeta]) {
         let consequence = approval.consequence
         let listener: String?
         let host: String?
@@ -288,7 +296,12 @@ enum ApprovalHeadline: Equatable {
             }.flatMap(\.sessions)
             let label = Self.uniqueLabel(sessions, id: listener, matches: {
                 $0.listener_id.utf8.elementsEqual(listener.utf8)
-            }, title: { $0.use_app_title == true ? "" : singleLineDisplayText($0.display_title ?? $0.title ?? "") })
+            }, isIdentifying: {
+                // App-name fallbacks count as collisions, but cannot identify the target.
+                $0.use_app_title != true && ($0.display_title != nil || $0.title != nil)
+            }, title: { row in
+                row.menuTitle(harnessDisplayName: harnesses.first { $0.id == row.harness }?.display_name)
+            })
             needsReview = needsReview || label == nil
             // The Hub puts the listener immediately after the verb. Never rewrite a rename's new title.
             if !listener.isEmpty, let start = headline.firstIndex(of: " "),

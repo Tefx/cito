@@ -290,7 +290,7 @@ final class MenuStore: ObservableObject {
 
     func approvalHeadline(for approval: ManagementApproval) -> ApprovalHeadline {
         let verified = projectedHub == approval.hub && currentHub?.action_authority == approval.hub_authority
-        return ApprovalHeadline(approval, devices: verified ? devices : [])
+        return ApprovalHeadline(approval, devices: verified ? devices : [], harnesses: harnesses)
     }
 
     func review(_ approval: ManagementApproval) { app?.reviewApproval(approval) }
