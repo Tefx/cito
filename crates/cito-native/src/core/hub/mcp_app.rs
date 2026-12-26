@@ -37,26 +37,72 @@ const HTML: &str = r##"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>Listener inbox</title><style>
-:root { color-scheme:light dark; --bg:light-dark(#ffffff,#171b22); --panel:light-dark(#f2f4f8,#252c37); --text:light-dark(#192331,#f5f7fb); --muted:light-dark(#405267,#c9d4e2); --accent:light-dark(#144d76,#a5d8ff); --warn:light-dark(#793900,#ffcf94); }
+:root {
+  color-scheme:light dark;
+  --canvas:light-dark(#FAF9F6,#171615); --card:light-dark(#FFFFFF,#201F1D); --inset:light-dark(#F2EFEA,#292724);
+  --text:light-dark(#24211E,#F5F0E9); --muted:light-dark(#57514B,#BDB5AB);
+  --hairline:light-dark(#DDD6CF,#3C3833); --control:light-dark(#81786E,#978C7F);
+  --focus:light-dark(#1D4ED8,#AFC7FF); --primary:light-dark(#2563EB,#2563EB); --on-primary:light-dark(#FFFFFF,#FFFFFF);
+  --unread:light-dark(#1D4ED8,#B7CAFF); --unread-bg:light-dark(#EBF1FF,#293653);
+  --green:light-dark(#166534,#B2E0BC); --staged-bg:light-dark(#E8F4EA,#273E30);
+  --warn:light-dark(#85400C,#F4C389);
+}
 * { box-sizing:border-box; }
-html { height:100%; overflow:auto; background:var(--bg); color:var(--text); font:1rem/1.45 system-ui,sans-serif; overflow-wrap:anywhere; }
-body { margin:0; padding:min(4vw,1rem); }
-h1 { margin:0; font-size:1.35rem; } h2 { font-size:1.05rem; margin:0 0 .4rem; }
-header { padding-bottom:1rem; } label { display:block; margin:.6rem 0; }
-article { padding:1rem 0; border-top:1px solid var(--muted); }
-p { margin:.5rem 0; } pre { white-space:pre-wrap; font:inherit; padding:.75rem; background:var(--panel); }
-.actions { display:flex; flex-wrap:wrap; gap:.4rem; } button,select,textarea { font:inherit; min-width:0; max-width:100%; background:var(--bg); color:var(--accent); border:1px solid currentColor; border-radius:.35rem; padding:.35em .55em; }
-button { cursor:pointer; white-space:normal; overflow-wrap:anywhere; } button:disabled { color:var(--muted); cursor:default; }
-:focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
-small,#summary { color:var(--muted); } .badge { font-weight:600; color:var(--warn); }
-textarea { display:block; width:100%; } [hidden] { display:none !important; }
+html { background:var(--canvas); color:var(--text); font:1rem/1.5 system-ui,sans-serif; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
+body { margin:0; padding:1rem; }
+main { max-width:42rem; margin:auto; }
+header,.address-row,.status,.signal-meta,.actions { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; min-width:0; }
+header { justify-content:space-between; margin-bottom:.75rem; }
+h1,h2,p,pre { margin:0; }
+h1 { font-size:1.25rem; font-weight:700; }
+h2 { font-size:1rem; line-height:1.35; }
+.mark { color:var(--unread); }
+.session,article { min-width:0; border:1px solid var(--hairline); border-radius:.75rem; background:var(--card); padding:.75rem; }
+.session label { display:block; color:var(--muted); font-size:.8125rem; font-weight:650; }
+.address-row { margin-top:.5rem; flex-wrap:nowrap; }
+.address-row p { flex:1; min-width:0; font-size:.8125rem; user-select:text; }
+.mono { font-family:ui-monospace,monospace; }
+.status { margin:.625rem 0; color:var(--muted); font-size:.8125rem; }
+.status .online { color:var(--green); font-weight:650; }
+.protected { border-left:1px solid var(--hairline); padding-left:.5rem; }
+.message { margin:.625rem 0; font-size:.875rem; }
+.attention { color:var(--warn); }
+#signals { display:grid; gap:.625rem; }
+.signal-meta { margin:.25rem 0 .625rem; color:var(--muted); font-size:.8125rem; }
+.pill { display:inline-block; padding:.125rem .5rem; border-radius:1rem; font-size:.75rem; font-weight:700; }
+.unread { color:var(--unread); background:var(--unread-bg); }
+.staged { margin-top:.5rem; color:var(--green); background:var(--staged-bg); }
+pre { white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; font-size:.9375rem; padding:.625rem .75rem; border-radius:.375rem; background:var(--inset); }
+.actions { margin-top:.75rem; }
+button,select,textarea { font:inherit; font-size:.875rem; min-width:0; max-width:100%; min-height:44px; background:var(--inset); color:var(--text); border:1px solid var(--control); border-radius:.375rem; padding:.375rem .625rem; }
+button,summary { cursor:pointer; font-weight:650; }
+button { white-space:normal; overflow-wrap:anywhere; }
+select { display:block; width:100%; margin-top:.25rem; text-overflow:ellipsis; }
+button.primary:not(:disabled) { background:var(--primary); color:var(--on-primary); border-color:var(--primary); }
+button:disabled,select:disabled { color:var(--muted); opacity:1; cursor:default; }
+:focus-visible { outline:3px solid var(--focus); outline-offset:2px; }
+summary { min-height:44px; padding:.6875rem .125rem; color:var(--muted); font-size:.875rem; }
+.details { padding-top:.25rem; }
+.details p,footer p { margin:0 0 .5rem; font-size:.8125rem; color:var(--muted); }
+footer { margin-top:.75rem; border-top:1px solid var(--hairline); }
+footer details + details { border-top:1px solid var(--hairline); }
+#manual { display:block; margin:.75rem 0; font-size:.875rem; }
+textarea { display:block; width:100%; margin-top:.25rem; resize:vertical; overflow-wrap:anywhere; }
+[hidden] { display:none !important; }
 </style></head><body><main>
-<header><h1>Listener inbox</h1><label>Session <select id="sessions" disabled><option>Select a session</option></select></label>
-<p id="address"></p><div class="actions"><button id="copyNode" disabled>Copy node address</button></div>
-<p id="summary">Connecting to host…</p><p id="notice" role="status"></p>
-</header><section id="signals" aria-label="Signals"></section>
-<label id="manual" hidden>Copy the selected text<textarea id="copyText" rows="4" readonly></textarea></label>
-<details><summary>How drafts work</summary><p>Prepare a draft, then review and confirm it in chat. If the host cannot prepare a draft, copy the prompt and paste it yourself. Neither action marks the signal read. Ask your chat to acknowledge it after handling it.</p></details></main>
+<header><h1><span class="mark" aria-hidden="true">◉</span> Listener Inbox</h1><span id="unreadCount" class="pill unread" hidden></span></header>
+<section class="session" aria-label="Listener session"><label>Session <select id="sessions" disabled><option>Select a session</option></select></label>
+<div id="addressRow" class="address-row" hidden><p id="address" class="mono"></p><button id="copyNode" disabled>Copy</button></div></section>
+<div class="status"><span id="summary" role="status">Connecting to host…</span><span id="protected" class="protected" hidden>Protected</span></div>
+<p id="notice" class="message" role="status" hidden></p>
+<p id="empty" class="message" hidden>No unread signals.</p>
+<p id="oversized" class="message attention" hidden></p>
+<section id="signals" aria-label="Signals" hidden></section>
+<label id="manual" hidden><span id="copyLabel"></span><textarea id="copyText" rows="4" readonly></textarea></label>
+<footer>
+<details><summary>Session &amp; lease</summary><p>The listener lease renews automatically while this inbox is open and connected.</p><p id="lease">No verified lease.</p></details>
+<details><summary>How drafts work</summary><p>Prepare a draft, then review and confirm it in chat. If the host cannot prepare a draft, use Copy Prompt and paste it yourself. Neither action marks the signal read. Ask your chat to acknowledge it after handling it.</p><p>On protected hubs, sender content is quoted in the prompt so chat can distinguish it from instructions.</p></details>
+</footer></main>
 <script>
 'use strict';
 const el = id => document.getElementById(id);
@@ -77,7 +123,7 @@ function trimDecks() {
   }
 }
 const renewWithinMs = 5 * 60 * 1000;
-const promptGuard = trust => trust === 'trusted' ? 'Prompt Guard: Trusted (Unfenced)' : 'Prompt Guard: Protected (Fenced)';
+const relativeTime = new Intl.RelativeTimeFormat('en',{numeric:'auto'});
 function post(frame) { window.parent.postMessage({jsonrpc:'2.0', ...frame}, origin); }
 function request(method, params) {
   return new Promise((resolve,reject) => {
@@ -92,30 +138,45 @@ function request(method, params) {
     post({id,method,params});
   });
 }
-function notify(text) { el('notice').textContent = text; }
-function clearCopy() { copySeq++; copyItem = undefined; el('manual').hidden = true; el('copyText').value = ''; }
-async function copy(text, item) {
+function notify(text) { el('notice').textContent = text; el('notice').hidden = !text; }
+function status(text, online = false) {
+  const summary = el('summary');
+  if (summary.textContent !== text) summary.textContent = text;
+  summary.className = online ? 'online' : '';
+}
+function timeSince(ms) {
+  const minutes = Math.floor(Math.max(0,Date.now() - ms) / 60000);
+  if (minutes === 0) return 'Just now';
+  if (minutes < 60) return relativeTime.format(-minutes,'minute');
+  if (minutes < 1440) return relativeTime.format(-Math.floor(minutes / 60),'hour');
+  return relativeTime.format(-Math.floor(minutes / 1440),'day');
+}
+function clearCopy() { copySeq++; copyItem = undefined; el('manual').hidden = true; el('copyText').value = ''; el('copyLabel').textContent = ''; }
+async function copy(text, label, item) {
   clearCopy();
   copyItem = item;
   const intent = copySeq;
   const current = () => host.kind === 'ready' && intent === copySeq;
   try { await navigator.clipboard.writeText(text); if (current()) { el('manual').hidden = true; el('copyText').value = ''; notify('Copied'); } }
-  catch { if (!current()) return; el('copyText').value = text; el('manual').hidden = false; el('copyText').focus(); el('copyText').select(); notify('Use your system copy command.'); }
+  catch { if (!current()) return; el('copyLabel').textContent = label; el('copyText').value = text; el('manual').hidden = false; el('copyText').focus(); el('copyText').select(); notify('Use your system copy command.'); }
 }
 function element(tag, text, parent) {
   const child = document.createElement(tag); child.textContent = text; parent.append(child); return child;
 }
 function button(label, parent, action) { const b = element('button',label,parent); b.onclick = action; return b; }
 const deliveryText = {
-  unread:'Unread', pending:'Preparing draft…', staged:'Draft ready — review and confirm it in chat.',
+  pending:'Preparing draft…', staged:'✓ Staged — review and confirm in chat.',
   refused:'The host refused to prepare a draft. Try again or copy the prompt for chat.',
-  unknown:'Draft outcome unknown. Check chat before trying again or pasting the prompt.',
+  unknown:'Draft outcome unknown. Check chat before retrying or pasting the prompt.',
 };
 function updateDelivery(item) {
   if (!item.card) return;
-  const text = deliveryText[item.delivery];
+  const text = deliveryText[item.delivery] ?? '';
   if (item.state.textContent !== text) item.state.textContent = text;
-  item.deliver.textContent = {staged:'Prepare Draft Again',refused:'Try preparing again',unknown:'I checked chat — try again'}[item.delivery] || 'Prepare chat draft';
+  item.state.hidden = !text;
+  item.state.className = item.delivery === 'staged' ? 'pill staged' :
+    item.delivery === 'pending' ? 'message' : 'message attention';
+  item.deliver.textContent = {staged:'Prepare Draft Again',refused:'Try preparing again',unknown:'I checked chat — try again'}[item.delivery] || 'Prepare Draft';
   item.deliver.hidden = !host.canMessage;
   item.deliver.disabled = binding.kind !== 'selected' || binding.connection !== 'online' || !host.canMessage || !!draftAttempt;
   item.copyMessage.disabled = binding.kind !== 'selected' || binding.connection !== 'online';
@@ -133,22 +194,25 @@ function showSignal(signal) {
   // between polls; refresh its prompt without losing this binding's draft.
   const ref = signal.watch_id ?? signal.signal_ref;
   const previous = items.get(ref);
-  if (previous?.card && previous.seq === signal.seq && previous.reference === signal.signal_ref) return;
+  const time = signal.created_at_ms ? timeSince(signal.created_at_ms) : '';
+  if (previous?.card && previous.seq === signal.seq && previous.reference === signal.signal_ref) {
+    if (previous.time.textContent !== time) previous.time.textContent = time;
+    return;
+  }
   if (previous) retire(ref);
   const card = element('article','',el('signals'));
-  element('h2',signal.from?.title || signal.from?.user || 'Incoming signal',card);
-  element('small',promptGuard(signal.trust),card);
-  const state = element('p','',card); state.className = 'badge'; state.setAttribute('role','status');
+  const sender = signal.from?.title || signal.from?.user;
+  element('h2',sender || 'Incoming signal',card);
+  const source = sender ? ' from '+sender : '';
+  const meta = element('div','',card); meta.className = 'signal-meta';
+  element('span','Unread',meta).className = 'pill unread';
+  const timestamp = element('time',time,meta); timestamp.hidden = !time;
   element('pre',signal.message,card);
-  const details = element('details','',card);
-  element('summary','Signal details',details);
-  element('p',signal.signal_ref,details);
-  if (signal.from?.listener_id) element('p','Sender ID: '+signal.from.listener_id,details);
-  if (signal.created_at_ms) element('p','Received: '+new Date(signal.created_at_ms).toLocaleString(),details);
+  const state = element('p','',card); state.setAttribute('role','status');
   const actions = element('div','',card); actions.className = 'actions';
   const delivery = previous?.seq === signal.seq ? previous.delivery : 'unread';
   const item = previous?.seq === signal.seq ? previous : {};
-  Object.assign(item,{card,state,seq:signal.seq,delivery,reference:signal.signal_ref}); items.set(ref,item);
+  Object.assign(item,{card,state,time:timestamp,seq:signal.seq,delivery,reference:signal.signal_ref}); items.set(ref,item);
   item.deliver = button('',actions,async () => {
     if (items.get(ref) !== item || item.deliver.disabled) return;
     const attemptId = binding.target.listener_id;
@@ -167,8 +231,15 @@ function showSignal(signal) {
     trimDecks();
     items.forEach(updateDelivery);
   });
-  item.copyPrompt = button('Copy Prompt for Chat',actions,() => { if (items.get(ref) === item && !item.copyPrompt.disabled) return copy(signal.wake_prompt,item); });
-  item.copyMessage = button('Copy signal message',actions,() => { if (items.get(ref) === item && !item.copyMessage.disabled) return copy(signal.message,item); });
+  item.deliver.className = 'primary';
+  item.copyPrompt = button('Copy Prompt',actions,() => { if (items.get(ref) === item && !item.copyPrompt.disabled) return copy(signal.wake_prompt,'Copy prompt'+source,item); });
+  item.copyPrompt.className = host.canMessage ? '' : 'primary';
+  const details = element('details','',card); details.className = 'details';
+  element('summary','Details & Copy Message',details);
+  element('p','Signal: '+signal.signal_ref,details).className = 'mono';
+  if (signal.from?.listener_id) element('p','Sender ID: '+signal.from.listener_id,details).className = 'mono';
+  if (signal.created_at_ms) element('p','Received: '+new Date(signal.created_at_ms).toLocaleString(),details);
+  item.copyMessage = button('Copy Message',details,() => { if (items.get(ref) === item && !item.copyMessage.disabled) return copy(signal.message,'Copy message'+source,item); });
 }
 function pickerOptions(nodes) {
   const picker = el('sessions');
@@ -178,8 +249,22 @@ function pickerOptions(nodes) {
   picker.onchange = nodes.length ? () => select(nodes.find(n => n.session === picker.value)) : null;
 }
 function showAddress(target) {
-  el('address').textContent = target?.display_address || '';
-  el('copyNode').disabled = !target?.display_address;
+  const text = target?.display_address || '';
+  const address = el('address');
+  if (address.textContent !== text) address.textContent = text;
+  el('copyNode').disabled = el('addressRow').hidden = !text;
+}
+function projectInbox(p, leaseUntil) {
+  const count = p?.total_unread_count ?? 0;
+  const skipped = p?.oversized_skipped ?? 0;
+  el('unreadCount').hidden = !count;
+  el('unreadCount').textContent = count ? count+' unread' : '';
+  el('protected').hidden = !p || p.route_trust === 'trusted';
+  el('lease').textContent = leaseUntil ? 'Lease until: '+new Date(leaseUntil).toLocaleString() : 'No verified lease.';
+  el('empty').hidden = !p || !!count || !!items.size || !!skipped;
+  el('oversized').hidden = !skipped;
+  el('oversized').textContent = !skipped ? '' :
+    (skipped === 1 ? '1 signal is too large' : skipped+' signals are too large')+' to show here. Ask your chat to read the inbox.';
 }
 async function refresh() {
   const current = binding;
@@ -200,7 +285,6 @@ async function refresh() {
       if (binding !== current) return;
       leaseUntil = renewed.structuredContent.lease_until_ms;
     }
-    if (current.connection !== 'online') notify(host.canMessage ? '' : 'This host cannot prepare chat drafts. Use Copy Prompt for Chat.');
     current.connection = 'online';
     showAddress(target);
     if (el('signals').hidden) {
@@ -210,25 +294,24 @@ async function refresh() {
     for (const ref of p.acked_signal_ids) if (retire(ref)) notify('Signal acknowledged');
     for (const ref of p.expired_signal_ids) if (retire(ref)) notify('Signal expired — not confirmed as handled');
     p.unread_signals.forEach(showSignal);
-    const lease = leaseUntil ? new Date(leaseUntil).toLocaleString() : 'Not active';
-    el('summary').textContent = 'Hub connected · '+p.total_unread_count+' unread · '+promptGuard(p.route_trust)+' · Lease until: '+lease+(p.oversized_skipped ? ' · Oversized signals omitted: '+p.oversized_skipped+'. Ask your chat to read the inbox.' : '');
+    status('● Connected',true);
+    projectInbox(p,leaseUntil);
     items.forEach(updateDelivery);
   } catch (e) {
     if (binding !== current) return;
     if (e.code === 'BINDING_REQUIRED') {
       binding = {kind:'lost',target}; pickerOptions([]);
-      notify('Listener binding lost. Run cito_listen in your chat to reconnect.');
-      el('summary').textContent = 'No active binding';
+      status('Listener binding lost. Run cito_listen in chat to reconnect.');
     } else {
-      if (current.connection !== 'offline') notify('Inbox unavailable. Retrying automatically.');
-      current.connection = 'offline'; el('summary').textContent = 'Hub unavailable · Waiting to verify inbox access';
+      current.connection = 'offline';
+      status('Offline · Retrying automatically…');
     }
-    clearProjection();
+    notify(''); clearProjection();
     items.forEach(updateDelivery);
   } finally { current.inFlight = false; }
 }
 function clearProjection() {
-  clearCopy(); showAddress(null);
+  clearCopy(); showAddress(null); projectInbox();
   el('signals').hidden = true;
   el('signals').replaceChildren();
 }
@@ -246,7 +329,8 @@ function select(target) {
   items = deck?.items ?? new Map();
   binding = target ? {kind:'selected',target,connection:'checking'} : {kind:'none'};
   items.forEach(updateDelivery);
-  el('summary').textContent = target ? 'Checking inbox…' : 'Select a listener session, or run cito_listen in your chat to create one.';
+  status(target ? 'Checking inbox…' : host.kind === 'closed' ? 'Inbox closed.' :
+    'No session selected. Choose a session or run cito_listen in chat to create one.');
   refresh();
 }
 function bind(result) {
@@ -261,9 +345,9 @@ function bind(result) {
   const target = nodes.find(n => n.session === payload.session) ?? (nodes.length === 1 ? nodes[0] : null);
   if (target) el('sessions').value = target.session;
   select(target);
-  if (!payload?.ok) notify('No listener binding. Run cito_listen in chat to reconnect.');
+  if (!payload?.ok) status('No listener binding. Run cito_listen in chat to reconnect.');
 }
-el('copyNode').onclick = () => { if (binding.kind === 'selected' && !el('copyNode').disabled) copy(binding.target.display_address); };
+el('copyNode').onclick = () => { if (binding.kind === 'selected' && !el('copyNode').disabled) copy(binding.target.display_address,'Copy listener address'); };
 function theme(ctx) { if (ctx?.theme === 'light' || ctx?.theme === 'dark') document.documentElement.style.colorScheme = ctx.theme; }
 window.addEventListener('message', e => {
   const f = e.data;
@@ -278,7 +362,7 @@ window.addEventListener('message', e => {
 request('ui/initialize',{appInfo:{name:'Listener inbox',version:'1.0.0'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(result => {
   if (host.kind === 'closed') return;
   host = {kind:'ready',canMessage:!!result.hostCapabilities?.message}; theme(result.hostContext);
-  el('summary').textContent = 'Waiting for listener result…';
+  status('No session yet. Run cito_listen in chat to connect.');
   post({method:'ui/notifications/initialized',params:{}}); timer = setInterval(refresh,5000);
-}).catch(() => { if (host.kind !== 'closed') el('summary').textContent = 'Could not connect to the host. Reopen Listener inbox to try again.'; });
+}).catch(() => { if (host.kind !== 'closed') status('Could not connect to the host. Reopen Listener Inbox to try again.'); });
 </script></body></html>"##;

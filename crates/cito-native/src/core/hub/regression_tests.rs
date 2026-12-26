@@ -664,15 +664,35 @@ fn mcp_app_text_and_controls_have_aa_contrast_in_both_palettes() {
         let (light, dark) = values.split_once(')').unwrap().0.split_once(',').unwrap();
         [luminance(light), luminance(dark)]
     };
-    for surface in ["bg", "panel"] {
-        for ink in ["text", "muted", "accent", "warn"] {
-            for (a, b) in palette(surface).into_iter().zip(palette(ink)) {
-                assert!(
-                    (a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5,
-                    "{ink} on {surface}"
-                );
-            }
+    let contrast = |ink, surface, minimum| {
+        for ((a, b), theme) in palette(ink)
+            .into_iter()
+            .zip(palette(surface))
+            .zip(["light", "dark"])
+        {
+            let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+            assert!(
+                ratio >= minimum,
+                "{theme}: {ink} on {surface} is {ratio:.2}:1, needs {minimum}:1"
+            );
         }
+    };
+    for surface in ["canvas", "card", "inset"] {
+        for ink in ["text", "muted", "green", "warn", "unread"] {
+            contrast(ink, surface, 4.5);
+        }
+        for edge in ["control", "focus"] {
+            contrast(edge, surface, 3.0);
+        }
+    }
+    // The solid cobalt fill defines the control edge against the signal card.
+    contrast("primary", "card", 3.0);
+    for (ink, surface) in [
+        ("on-primary", "primary"),
+        ("unread", "unread-bg"),
+        ("green", "staged-bg"),
+    ] {
+        contrast(ink, surface, 4.5);
     }
 }
 
@@ -886,6 +906,14 @@ fn mcp_app_poll_pages_both_representations_without_truncating_the_wake_prompt() 
     assert_eq!(result["unread_signals"][0]["signal_id"], ids[1]);
     assert_eq!(result["expired_signal_ids"], json!(["absent"]));
     assert_eq!(result["total_unread_count"], 12);
+    let handled = call("cito_inbox", json!({"ack_ids":&ids[1..]}));
+    assert_eq!(handled["acked_count"], 11);
+    let only_oversized = call("cito_poll", json!({"watched_signal_ids":[ids[0]]}));
+    assert_eq!(only_oversized["total_unread_count"], 1);
+    assert_eq!(only_oversized["oversized_skipped"], 1);
+    assert_eq!(only_oversized["unread_signals"], json!([]));
+    assert_eq!(only_oversized["acked_signal_ids"], json!([]));
+    assert_eq!(only_oversized["expired_signal_ids"], json!([]));
     Ok(())
 }
 
