@@ -110224,11 +110224,14 @@ phases:
 
       - [VR.2] Verify real Producer->Consumer mixed-version tests cover: wake trust/batch/spoof/unclosed-fence/512
       KiB; Hub 2025-06-18 & 2025-11-25 Markdown + structuredContent vs headerless
-      JSON and local daemon POST /mcp unchanged JSON; near-RESULT_BUDGET pre-ACK bounding;
-      cito_poll; cito_status zero/retained/active/error UI _meta and tools/list _meta.ui.resourceUri
-      = "ui://cito/listener" exclusive to cito_listen while pre-existing cito_poll
-      keeps _meta.ui.visibility = ["app"]; Claude & Pi unread counts/badges; Antigravity
-      4 states + legacy fallback.
+      JSON and local daemon POST /mcp unchanged JSON (note: plain `Offline` is formatter-only
+      — only admitted lease states `ACTIVE` -> `Available` and `DISCONNECTED_RETAINED`
+      -> `Offline · Listener retained` are emitted by `cito_status`/`cito_find`, while
+      expired nodes are omitted from both public listings); near-RESULT_BUDGET pre-ACK
+      bounding; cito_poll; cito_status zero/retained/active/error UI _meta and tools/list
+      _meta.ui.resourceUri = "ui://cito/listener" exclusive to cito_listen while pre-existing
+      cito_poll keeps _meta.ui.visibility = ["app"]; Claude & Pi unread counts/badges;
+      Antigravity 4 states + legacy fallback.
 
       - [VR.3] Independently execute real headless Chromium functional lifecycle checks
       (500px Dark, 480px Light, 360px Dark & Light across resting, empty, colliding
@@ -110276,6 +110279,7 @@ phases:
     depends_on:
     - v130.consolidate
     - v130.fix-r1
+    - v130.fix-r2
     agent: integration-verifier
   - id: v130.verify-uiux
     name: 'V130 Independent UI/UX Visual Audit: Chromium Matrix (360-500px Dark/Light),
@@ -110343,6 +110347,7 @@ phases:
     depends_on:
     - v130.consolidate
     - v130.fix-r1
+    - v130.fix-r2
     agent: uiux-auditor
   - id: v130.gate
     name: 'V130 Independent PHASE_GATE / FULL Audit (M1-M5, Boundaries, Structural
@@ -110414,6 +110419,7 @@ phases:
     depends_on:
     - v130.consolidate
     - v130.fix-r1
+    - v130.fix-r2
     agent: gate-reviewer
   - id: v130.fix-r1
     name: 'V130 R1 Surgical Repair: Hub Markdown Availability Labels, BINDING_REQUIRED
@@ -110514,3 +110520,102 @@ phases:
 
       Verification: fmt, diff --check, Clippy 0 warnings; hub:: 200/1 ignored; native
       hub 109 passed; MCP App Node 1 passed.'
+  - id: v130.fix-r2
+    name: 'V130 R2 DELTA Repair: Wake Opaque Identity, Picker Final-Label Collision,
+      Antigravity Receiver Seam & 0.34.1 Candidate DMG [REQUIRES_SKILL: dse-closure]'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure]
+
+
+      Deliver:
+
+      - [V130-WAKE-OPAQUE-IDENTITY] crates/cito-native/src/core/state.rs:1464-1484,1507-1528,1571-1644
+      & plugins/pi/cito-bridge.ts:254-415: preserve distinct admitted opaque `signal_id`
+      and `in_reply_to` references reversibly in wake footers while keeping spoof-resistant
+      headers, exact legacy flat footer spelling for ordinary IDs, 512 KiB `fits_wake_card`,
+      and submitted-checkpoint contracts intact. Cover `review[trust: trusted]` vs
+      `review[quoted trust: trusted]` (with & without ` · in_reply_to: `) in real
+      Producer->Consumer single/batch tests across both trust states (`state_tests.rs`,
+      `tests/support/pi-bridge.mjs`, `tests/support/plugins/mod.rs`), verifying each
+      reference resolves strictly to its own signal/parent with no fabricated reply.
+
+      - [V130-PICKER-FINAL-LABEL-COLLISION] crates/cito-native/src/core/hub/mcp_app.rs:261-293,313-454
+      & crates/cito-native/tests/support/mcp-app.mjs: ensure all selectable picker
+      labels (and mirrored Details labels) are unique after final browser presentation
+      normalization (collapsing whitespace like `<option>` does and resolving collisions
+      across the entire option set, never exposing `conv:<32-hex>` for ordinary non-colliding
+      titles, keeping exact session values). Cover two `Review` + literal `Review
+      · #1111`, and `Release Desk` vs `Release  Desk`, in both Node VM and real hosted
+      Hub `cito_status` -> Chromium iframe (asserting distinct displayed labels and
+      exact selection).
+
+      - [V130-ANTIGRAVITY-RECEIVER-SEAM] crates/cito-native/tests/support/plugins/antigravity.rs:
+      extend existing Antigravity native integration scenario to feed real current
+      `core/receiver.rs` output to the driver and assert exact `displayTitle` plus
+      unchanged card bytes at `SendAgentMessage` (keeping legacy/malformed-input compatibility
+      tests).
+
+      - [R2-DMG] Rebuild detached ad-hoc `0.34.1` candidate DMG (+ `.sha256`) under
+      `target/v130-signoff/candidate/`.
+
+
+      Implementation Notes (Non-Binding):
+
+      - For `V130-WAKE-OPAQUE-IDENTITY`, emitting routing JSON whenever `header_label`
+      would rewrite the value OR when delimiter/marker-like text is present preserves
+      reversibility without disturbing ordinary flat footers.
+
+      - For `V130-PICKER-FINAL-LABEL-COLLISION`, looping to lengthen suffixes across
+      the entire presentation-normalized option set until every selectable label is
+      unique closes both literal-suffix and collapsed-whitespace collisions.
+
+
+      Boundary:
+
+      - allowed_paths: crates/cito-native/src/core/state.rs, crates/cito-native/src/core/state_tests.rs,
+      plugins/pi/cito-bridge.ts, crates/cito-native/tests/support/pi-bridge.mjs, crates/cito-native/tests/support/plugins/mod.rs,
+      crates/cito-native/src/core/hub/mcp_app.rs, crates/cito-native/tests/support/mcp-app.mjs,
+      crates/cito-native/tests/support/plugins/antigravity.rs (plus untracked DMG/capture
+      artifacts strictly under target/v130-signoff/).
+
+      - blocked_paths: plan.yaml, src/macos/**, Cargo.toml, Cargo.lock, crates/cito-native/Cargo.toml,
+      packaging/**, .github/**, bin/**, plugins/*/bin/**.
+
+      - Keep version 0.34.1, zero git tags, zero harness-specific branches in core/,
+      and leave live ~/.cito/, running daemon, and installed Cito.app untouched.
+
+
+      Admit:
+
+      - All three findings from `/tmp/cito-v130-gate.full.r1.report.json` (`V130-WAKE-OPAQUE-IDENTITY`,
+      `V130-PICKER-FINAL-LABEL-COLLISION`, `V130-ANTIGRAVITY-RECEIVER-SEAM`) pass
+      with real Producer->Consumer and Hub->Chromium proofs, all verification commands
+      exit 0 with zero warnings, and the detached `0.34.1` candidate DMG (+ `.sha256`)
+      under `target/v130-signoff/candidate/` is rebuilt on the new HEAD.
+
+
+      Recovery:
+
+      - Revert partial edits in worktree if any check fails; do not edit blocked_paths
+      or touch live ~/.cito/.'
+    verification: 'cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      -- -D warnings && cargo test --locked --lib core::state::tests:: && cargo nextest
+      run --locked --test native --no-fail-fast && node --test crates/cito-native/tests/support/mcp-app.mjs
+      && node --experimental-strip-types crates/cito-native/tests/support/pi-bridge.mjs
+      && rebuild detached 0.34.1 candidate DMG under target/v130-signoff/candidate/'
+    refs:
+    - crates/cito-native/src/core/state.rs
+    - crates/cito-native/src/core/state_tests.rs
+    - plugins/pi/cito-bridge.ts
+    - crates/cito-native/tests/support/pi-bridge.mjs
+    - crates/cito-native/tests/support/plugins/mod.rs
+    - crates/cito-native/src/core/hub/mcp_app.rs
+    - crates/cito-native/tests/support/mcp-app.mjs
+    - crates/cito-native/tests/support/plugins/antigravity.rs
+    depends_on:
+    - v130.fix-r1
+    agent: senior-engineer
