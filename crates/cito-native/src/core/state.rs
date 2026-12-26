@@ -1494,11 +1494,10 @@ fn format_wake_metadata(signal: &Value, hub: &str, qualify_ids: bool) -> String 
     header_label(&parts.join(" · "))
 }
 
-fn push_trusted_body(card: &mut String, body: &str, mut marker_indent: Option<usize>) {
-    let mut lines = body.split_inclusive(['\r', '\n']);
-    'blocks: while let Some(line) = lines.next() {
-        let opener = card.len();
-        card.push_str(line);
+fn push_trusted_body(card: &mut String, body: &str) {
+    card.push_str(body);
+    let mut open_fence = None;
+    for line in body.split(['\r', '\n']) {
         let start = line.trim_start_matches(' ');
         let indent = line.len() - start.len();
         if indent > 3 {
@@ -1508,59 +1507,30 @@ fn push_trusted_body(card: &mut String, body: &str, mut marker_indent: Option<us
             continue;
         };
         let run = start.bytes().take_while(|&byte| byte == marker).count();
-        if run < 3 || (marker == b'`' && start[run..].contains('`')) {
+        if run < 3 {
             continue;
         }
-        // A root fence ends the numbered item. Inside it, a nonblank line
-        // short of the marker width would end both the item and its fence,
-        // turning the intended closer into a new opener. Lift only the fences.
-        marker_indent = marker_indent.filter(|&width| indent >= width);
-        let content_start = card.len();
-        let push_lifted_line = |card: &mut String, line: &str| {
-            let strip = line.bytes().take(indent).take_while(|&b| b == b' ').count();
-            card.push_str(&line[strip..]);
-        };
-        let mut lifted = false;
-        for line in lines.by_ref() {
-            let start = line.trim_start_matches(' ');
-            let spaces = line.len() - start.len();
-            if marker_indent.is_some_and(|width| spaces < width)
-                && !start.trim_matches([' ', '\t', '\r', '\n']).is_empty()
-            {
-                // Preserve CommonMark's opener-relative indentation for content
-                // already written before the fence moved to column zero.
-                let content = card.split_off(content_start);
-                card.replace_range(opener..opener + indent, "");
-                for line in content.split_inclusive(['\r', '\n']) {
-                    push_lifted_line(card, line);
-                }
-                marker_indent = None;
-                lifted = true;
-            }
-            if spaces <= 3 {
-                let count = start.bytes().take_while(|&byte| byte == marker).count();
-                if count >= run
-                    && start[count..]
-                        .trim_end_matches([' ', '\t', '\r', '\n'])
-                        .is_empty()
+        let tail = &start[run..];
+        match open_fence {
+            Some((_, opener_marker, opener_run)) => {
+                if marker == opener_marker
+                    && run >= opener_run
+                    && tail.trim_end_matches([' ', '\t']).is_empty()
                 {
-                    card.push_str(if lifted { start } else { line });
-                    continue 'blocks;
+                    open_fence = None;
                 }
             }
-            if lifted {
-                push_lifted_line(card, line);
-            } else {
-                card.push_str(line);
+            None if marker == b'~' || !tail.contains('`') => {
+                open_fence = Some((&line[..indent + run], marker, run));
             }
+            None => {}
         }
+    }
+    if let Some((closer, _, _)) = open_fence {
         if !body.ends_with(['\r', '\n']) {
             card.push('\n');
         }
-        if !lifted {
-            card.extend(std::iter::repeat_n(' ', indent));
-        }
-        card.extend(std::iter::repeat_n(char::from(marker), run));
+        card.push_str(closer);
     }
 }
 
@@ -1589,7 +1559,7 @@ fn render_wake_card(
             HubTrust::Trusted => {
                 let separator = if meta.is_empty() { "" } else { " " };
                 let mut card = format!("Cito · {sender}\n\n");
-                push_trusted_body(&mut card, body, None);
+                push_trusted_body(&mut card, body);
                 card.push_str(&format!("\n\n{meta}{separator}{}", trust_label(trust)));
                 card
             }
@@ -1613,13 +1583,10 @@ fn render_wake_card(
         .iter()
         .enumerate()
         .map(|(i, s)| {
-            let mut item = format!("{}. ", i + 1);
-            let marker_indent = item.len();
-            item.push_str(&format_sender(s));
-            item.push('\n');
+            let mut item = format!("{}. {}\n", i + 1, format_sender(s));
             let message = string(s, "message");
             match trust {
-                HubTrust::Trusted => push_trusted_body(&mut item, message, Some(marker_indent)),
+                HubTrust::Trusted => push_trusted_body(&mut item, message),
                 HubTrust::Untrusted => item.push_str(message),
             }
             let meta = format_wake_metadata(s, hub, qualify_ids);

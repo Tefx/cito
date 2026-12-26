@@ -2586,12 +2586,26 @@ fn trusted_cards_close_only_dangling_fences_before_metadata_or_next_item() {
     for (message, suffix) in [
         ("```rust\ncode", "\n```"),
         ("  ````rust\ncode\n```\n~~~~\n", "  ````"),
+        (
+            "   ~~~~python\n   if True:\n       print(1)\n# comment",
+            "\n   ~~~~",
+        ),
         ("~~~lang`\ncode", "\n~~~"),
         (" ~~~~lang\n```\n~~~\n~~~~ extra\n    ~~~~\n", " ~~~~"),
         ("   ```\r\n   code\r", "   ```"),
         ("   ```rust\n   first\n\n    second\n   ````", ""),
+        (
+            "   ```python\r\n   if True:\r\n       print(1)\r\n# comment\r\n   ```",
+            "",
+        ),
+        (
+            "   ~~~python\n   if True:\n       print(1)\n# comment\n   ~~~",
+            "",
+        ),
+        ("```\ncode\n```", ""),
         ("```rust\ncode\n   ```` \t\nnext paragraph", ""),
         ("~~~\r\ncode\r\n~~~\r\n", ""),
+        ("```rust\ncode\n```\n  ~~~~text\nmore", "\n  ~~~~"),
         ("```contains`backtick\nplain", ""),
         ("    ```\n    ~~~~\n\t~~~\nplain", ""),
     ] {
@@ -2632,150 +2646,38 @@ fn trusted_cards_close_only_dangling_fences_before_metadata_or_next_item() {
 }
 
 #[test]
-fn trusted_batch_keeps_code_and_envelope_separate_when_code_exits_the_list() -> Result<(), String> {
-    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
-
-    let parse = |markdown: &str| {
-        let mut blocks = Vec::new();
-        let mut outside = String::new();
-        let mut in_code = false;
-        for event in Parser::new(markdown) {
-            match event {
-                Event::Start(Tag::CodeBlock(_)) => {
-                    blocks.push(String::new());
-                    in_code = true;
-                }
-                Event::End(TagEnd::CodeBlock) => in_code = false,
-                Event::Text(text) if in_code => blocks.last_mut().unwrap().push_str(&text),
-                Event::Text(text) => outside.push_str(&text),
-                _ => {}
-            }
-        }
-        (blocks, outside)
-    };
-
-    for (fence, closed) in [("```", false), ("```", true), ("~~~", false), ("~~~", true)] {
-        for (code, expected) in [
-            (
-                "   if True:\n       print(1)\n# comment\n",
-                "if True:\n    print(1)\n# comment\n",
-            ),
-            (
-                "   first\r\n       second\r\n  \r\n    \r\n# comment\r\n one\r\n  two\r\n   \tthree\r\n    \r\n   last",
-                "first\n    second\n\n \n# comment\none\ntwo\n\tthree\n \nlast\n",
-            ),
-        ] {
-            let f = Fixture::new()?;
-            let listener = f.listener()?;
-            let mut body = format!("   {fence}python\n{code}");
-            if closed {
-                if !body.ends_with('\n') {
-                    body.push('\n');
-                }
-                body.push_str(&format!("   {fence}"));
-            }
-            for (seq, message) in [(1, body.as_str()), (2, "Follow-up")] {
-                let signal = json!({"signal_id":format!("sig_test_{seq}"),"target_generation":1,
-                    "from":{"user":"bob","host_name":"desk","listener_id":"bob-node"},
-                    "message":message,"remote_ingress":false});
-                assert!(f.state.admit(
-                    "local",
-                    &listener,
-                    &signal,
-                    seq,
-                    "now",
-                    now_ms() + 60_000,
-                    &Value::Null
-                )?);
-            }
-            let rows = f
-                .state
-                .claim_wake_batch_for("local", &listener, false, HubTrust::Trusted)?;
-            assert_eq!(rows.len(), 2);
-            assert_eq!(rows[0]["message"], body);
-            assert_eq!(rows[0]["batch_card"], rows[1]["batch_card"]);
-            let card = string(&rows[0], "batch_card");
-            let (blocks, outside) = parse(card);
-            let (mut standalone, _) = parse(&body);
-            assert_eq!(standalone.len(), 1, "{body}");
-            // A dangling body can end at EOF; the synthesized closer needs its own line.
-            if !closed && !body.ends_with('\n') && !standalone[0].ends_with('\n') {
-                standalone[0].push('\n');
-            }
-            assert_eq!(standalone, [expected], "{body}");
-            assert_eq!(blocks, standalone, "{card}");
-            assert!(card.contains("\n2. bob@desk\nFollow-up\n"));
-            assert_eq!(outside.matches("bob@desk").count(), 2);
-            for expected in [
-                "↩ local:bob-node · signal_id: sig_test_1",
-                "Follow-up",
-                "↩ local:bob-node · signal_id: sig_test_2",
-                "[trust: trusted]",
-            ] {
-                assert!(outside.contains(expected), "{expected}: {outside}");
-            }
-            assert!(card.contains(&format!("\n{fence}python\n")));
-            assert!(card.contains(&format!("\n{fence}\n")));
-        }
+fn trusted_batch_freezes_verbatim_bodies_with_only_the_dangling_fence_closed() -> Result<(), String>
+{
+    let f = Fixture::new()?;
+    let listener = f.listener()?;
+    let closed = "   ```python\r\n   if True:\r\n       print(1)\r\n# comment\r\n   ```";
+    let dangling = "   ~~~~python\n   if True:\n       print(2)\n# comment\n";
+    for (seq, message) in [(1, closed), (2, dangling)] {
+        let signal = json!({"signal_id":format!("sig_test_{seq}"),"target_generation":1,
+            "from":{"user":"bob","host_name":"desk","listener_id":"bob-node"},
+            "message":message,"remote_ingress":false});
+        assert!(f.state.admit(
+            "local",
+            &listener,
+            &signal,
+            seq,
+            "now",
+            now_ms() + 60_000,
+            &Value::Null
+        )?);
+    }
+    let rows = f
+        .state
+        .claim_wake_batch_for("local", &listener, false, HubTrust::Trusted)?;
+    assert_eq!(rows.len(), 2);
+    let expected = format!(
+        "Cito · 2 messages → Target\n\n1. bob@desk\n{closed}\n↩ local:bob-node · signal_id: sig_test_1\n\n2. bob@desk\n{dangling}   ~~~~\n↩ local:bob-node · signal_id: sig_test_2\n\n[trust: trusted]"
+    );
+    for (row, body) in rows.iter().zip([closed, dangling]) {
+        assert_eq!(row["message"], body);
+        assert_eq!(row["batch_card"], expected);
     }
     Ok(())
-}
-
-#[test]
-fn trusted_fence_lifting_is_local_to_the_numbered_item() {
-    let nested = "   ````md\r\n\r\n  ```\r\n~~~\r\n   ````` \t";
-    let first = "   ~~~text\n   keep\n       nested\n    \n   ~~~";
-    let body = format!("{first}\n{nested}\n   ~~~~text\nroot\n   ~~~~");
-    let row = json!({"from_user":"bob","from_host_name":"desk","message":body});
-    let render =
-        |rows: &[Value]| render_wake_card(&Value::Null, rows, "local", false, HubTrust::Trusted);
-    assert_eq!(
-        render(std::slice::from_ref(&row)),
-        format!("Cito · bob@desk\n\n{body}\n\n[trust: trusted]")
-    );
-    let mut rows = vec![json!({"message":"plain"}); 10];
-    rows[8] = row.clone();
-    rows[9] = row;
-    let batch = render(&rows);
-    let lifted = "````md\r\n\r\n```\r\n~~~\r\n````` \t";
-    assert!(batch.ends_with(&format!(
-        "9. bob@desk\n{first}\n{lifted}\n   ~~~~text\nroot\n   ~~~~\n\n10. bob@desk\n{body}\n\n[trust: trusted]"
-    )), "{batch}");
-    let untrusted = format_wake_card(&Value::Null, &rows, "local", false);
-    assert!(untrusted.contains("\n``````\n1. "));
-    assert!(untrusted.ends_with(&format!(
-        "9. bob@desk\n{body}\n\n10. bob@desk\n{body}\n``````"
-    )));
-}
-
-#[test]
-fn trusted_batch_closes_a_dangling_fence_inside_a_numbered_item() {
-    use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag};
-
-    let rows = [
-        json!({"from_user":"alice","from_host_name":"desk","signal_id":"request","message":"   ```rust\n   let x = 1;"}),
-        json!({"from_user":"bob","from_host_name":"desk","message":"next"}),
-    ];
-    let card = render_wake_card(&Value::Null, &rows, "work", false, HubTrust::Trusted);
-    let mut events = Parser::new(&card);
-    assert!(events.any(|event| matches!(event,
-        Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(lang))) if lang.as_ref() == "rust"
-    )));
-    assert_eq!(events.next(), Some(Event::Text("let x = 1;\n".into())));
-    assert_eq!(
-        events.next(),
-        Some(Event::End(pulldown_cmark::TagEnd::CodeBlock))
-    );
-    let remaining: Vec<_> = events.collect();
-    assert!(!remaining
-        .iter()
-        .any(|event| matches!(event, Event::Start(Tag::CodeBlock(_)))));
-    assert!(remaining
-        .iter()
-        .any(|event| matches!(event, Event::Text(text) if text.as_ref() == "signal_id: request")));
-    assert!(remaining
-        .iter()
-        .any(|event| matches!(event, Event::Text(text) if text.as_ref() == "next")));
 }
 
 #[test]
