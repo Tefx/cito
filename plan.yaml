@@ -106265,7 +106265,7 @@ phases:
       0.'
   - id: v127.mcp-app
     name: Surface 3 Remote MCP App narrow embed redesign (mcp_app.rs)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ ui-craft]\n\nDeliver:\n- [S3-1] crates/cito-native/src/core/hub/mcp_app.rs\
       \ — Preserve canonical URI ui://cito/listener, CSP default-src 'none', zero\
@@ -106334,6 +106334,34 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-26T07:26:41.760762Z'
+    done_at: '2026-12-26T07:43:23.831908+00:00'
+    evidence: 'Implemented and integrated v127.mcp-app (original 817b1640, cleanly
+      rebased onto 277e1654 as 3411265794ad63b01faffd3c7217e3c95a221f3c; fast-forwarded
+      onto main; worktree & branch removed; CodeGraph synced 3 files/233 nodes; zero
+      blocked_paths edits). 3 files changed (+304/-105): crates/cito-native/src/core/hub/mcp_app.rs,
+      crates/cito-native/src/core/hub/regression_tests.rs, crates/cito-native/tests/support/mcp-app.mjs.
+
+
+      Preserved ui://cito/listener, CSP default-src ''none'', postMessage checks,
+      wire payloads, decks retention, 5-min lease renewal, ACK/expiry retirement,
+      and VM-compat JS. Implemented Warm Charcoal Dark & Warm Paper Light (360px,
+      zero horizontal overflow, full lifecycle states incl. unread marker on staged,
+      offline hides stale actions, oversized_skipped at 0 cards, readonly clipboard-denial
+      fallback, zero per-card Prompt Guard & zero sig_... beside closed details summary).
+
+      WCAG AA (Dark / Light): body & secondary 13.14:1 / 13.96:1; muted & disabled
+      7.35:1 / 6.82:1; warning 11.20:1 / 7.29:1; connected 12.29:1 / 6.77:1; unread
+      pill 7.39:1 / 5.92:1; staged pill 7.86:1 / 6.30:1; white on Cobalt 5.17:1 /
+      5.17:1; Cobalt edge 3.19:1 / 5.17:1; borders 4.52:1 / 3.78:1; focus-visible
+      8.82:1 / 5.84:1.
+
+      Self-verified 8 states x 2 palettes in 360px headless Chromium (scratch renders
+      deleted).
+
+      Verification: node --test mcp-app.mjs 1 passed; Rust mcp_app lib tests 4 passed;
+      native listener_app_fences_reordered_host_messages_and_binding_loss 1 passed
+      (remote_mcp_app filter matched 0); cargo clippy --workspace --all-targets --
+      -D warnings exit 0; rustfmt --check & git diff --check exit 0.'
   - id: v127.pi-bridge
     name: Surface 1 Pi TUI extension redesign & Producer->Consumer tests (cito-bridge.ts)
     status: pending
