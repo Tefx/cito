@@ -107050,7 +107050,7 @@ phases:
   - id: v128.core-substrate
     name: 'Wave 1: Rust Core Substrate & Plugin Mechanisms (SM-1, SM-3, SM-4 Codex,
       P6)'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -107144,6 +107144,23 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-26T10:05:57.467976Z'
+    done_at: '2026-12-26T10:34:11.950475+00:00'
+    evidence: 'Implemented and integrated v128.core-substrate as 8b1de4c664effac83cf28380fd4d267cba1e46a2
+      (fast-forwarded onto main; worktree & branch removed; 21 allowlisted files changed,
+      +657/-241, zero blocked_paths edits).
+
+
+      Delivered SM-1 (single non-custom default session title authority, discovery.rs
+      about arg, throttled CAS metadata refresh in poll.rs never overwriting custom_title,
+      deleted generic_title/title_fallback_hubs from companion_projection.rs), SM-3
+      (heartbeat vs visible Directory content revision, self-triggered Find non-invalidation,
+      body_generation / expected_body_generation preserving InboxReader full text
+      across Mark Read), SM-4 (Codex marketplace setup_inspect + Antigravity offline
+      parity), and P6 (multi-PID local candidate dedup + listen_readiness / local_discovery_reason).
+
+      Verification: lib 896 passed/7 ignored; native integration test(/discovery_and_setup|mcp_and_inbox|config_and_hubs|codex|antigravity/)
+      217 passed/137 filtered; Codex marketplace unit 1 passed; Clippy 0 warnings;
+      rustfmt & git diff --check clean.'
   - id: v128.swift-foundation
     name: 'Wave 2: Swift Core Foundation, Stores, Shell, Markdown & UI Contract (SM-1..SM-4,
       M1-M6, M9, P1-P6)'
