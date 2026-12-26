@@ -109184,7 +109184,7 @@ phases:
   - id: v129.fix-r3
     name: 'DELTA Repair R3: Near-Cap Snapshot Fallback Directory Effective Device
       Name Overlay'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -109278,3 +109278,20 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-26T19:22:44.017520Z'
+    done_at: '2026-12-26T19:40:12.786331+00:00'
+    evidence: 'Implemented and integrated v129.fix-r3 as e719d6b58f3db8ddc7804ed5d0ebd13bb1ae4214
+      (fast-forwarded onto main; worktree & branch removed; 3 allowlisted files changed,
+      +213/-17; zero blocked_paths edits).
+
+
+      Fixed V129-GATE-03: daemon Directory host: facet, text search, and route labels
+      now overlay the Hub-authoritative device name scoped strictly to (principal_id,
+      hub, host_id), even when kv_snapshot uses the raw value_b64 fallback on a near-2
+      MiB record. Confirmed host:Studio finds the renamed device and host:ReportedDesk
+      does not at both ordinary and near-cap sizes, clearing restores ReportedDesk,
+      and historical/cross-principal/cross-Hub isolation holds. Raw kv_get, value_b64
+      envelope, 2 MiB budget, pagination, and attachment identities untouched.
+
+      Verification (Rust 1.93.1): daemon:: 221 passed; hub:: 195 passed/1 ignored;
+      native nextest 354 passed/4 skipped; Clippy 0 warnings; fmt & git diff --check
+      clean.'
