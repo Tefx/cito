@@ -110348,7 +110348,7 @@ phases:
   - id: v130.gate
     name: 'V130 Independent PHASE_GATE / FULL Audit (M1-M5, Boundaries, Structural
       Economy & Peer Verifier Alignment) [REQUIRES_SKILL: contract-and-simplicity]'
-    status: claimed
+    status: pending
     description: 'step_type: gate
 
       repo_change_policy: no_repo_change
@@ -110415,5 +110415,3 @@ phases:
     depends_on:
     - v130.consolidate
     agent: gate-reviewer
-    claimed_by: gate-reviewer
-    claimed_at: '2026-12-26T22:19:48.063578Z'
