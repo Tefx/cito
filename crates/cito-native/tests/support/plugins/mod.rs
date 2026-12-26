@@ -2952,13 +2952,25 @@ fn pi_bridge_renders_live_wake_producer_and_persisted_cards() {
             assert!(encoded > 508 * 1024);
         }
         cases.push(json!({"card":card,"count":count,"warned":warned}));
-        // v127 used the same body and metadata; only these heading tokens differ.
+        // The v127 flat reply suffix could also be part of an opaque signal ID.
         let mut v127 = old.replacen("Cito · ← ", "Cito · ", 1);
         for i in 1..=count {
             v127 = v127.replacen(&format!("\n{i}. ← "), &format!("\n{i}. "), 1);
         }
-        cases.push(json!({"card":v127,"count":count,"warned":warned}));
+        cases.push(json!({"card":v127,"ambiguous":true}));
+        cases.push(json!({"card":v127.replace(" · in_reply_to: local:parent-reference", ""),"count":count,"warned":warned,"reply":false}));
     }
+    let opaque = cito_native::core::state::format_wake_card(
+        &json!({}),
+        &[json!({
+            "from_user":"bob","from_host_name":"laptop","message":"Review 東京",
+            "signal_id":"job · in_reply_to: note"
+        })],
+        "local",
+        false,
+    );
+    assert!(opaque.contains("job · in_reply_to: note"));
+    cases.push(json!({"card":opaque,"count":1,"warned":true,"reply":false,"opaque":true}));
     // Persisted pre-v127 cards place metadata on the sender line and use
     // bracketed item numbers. A short, unfenced warning predates the outer fence.
     let legacy_sender = "bob@laptop [↩ local:bob-node] [signal_id: local:wake-1] [in_reply_to: local:parent-reference]";
@@ -3028,31 +3040,37 @@ try {
   const theme = {fg:(_,text)=>text};
   await events.get('session_start')({}, {cwd:'/repo',sessionManager:{getSessionId:()=> 'fixture-session',
     getSessionName:()=> 'Review',getSessionFile:()=>transcript,getEntries:()=>written},ui:{setStatus(){}}});
-  for (const [index,{card,count,warned}] of JSON.parse(readFileSync(0,'utf8')).entries()) {
+  for (const [index,{card,count,warned,reply=true,opaque,ambiguous}] of JSON.parse(readFileSync(0,'utf8')).entries()) {
     const batchId = `fixture-batch-${index}`;
     const response = await request({op:'deliver',session_id:'fixture-session',batch_id:batchId,content:card,wake:true});
     assert.deepEqual(JSON.parse(response),{ok:true,delivered:true,persisted_batch_id:batchId,deduplicated:false});
     const message = written.at(-1);
     const compact = render(message,{expanded:false,keyText:()=> 'F8'},theme).render(110).join('\n');
     const full = render(message,{expanded:true},theme).render(110).join('\n');
+    const expected = {type:'custom_message',id:`entry-${index}`,customType:'cito-notification',display:true,
+      content:card,details:{citoBatchId:batchId}};
+    assert.deepEqual(message,expected);
+    assert.deepEqual(JSON.parse(readFileSync(transcript,'utf8').trimEnd().split('\n').at(-1)),expected);
+    if (ambiguous) {
+      assert.match(compact,/Wake details not verified/);
+      assert.doesNotMatch(compact,/↩ reply/);
+      assert.match(full,/parent-reference/);
+      continue;
+    }
     assert.ok(compact.includes(count === 1 ? '← bob@laptop' : `← ${count} messages · local`),compact);
     assert.ok(compact.includes('Review 東京'),compact);
-    assert.ok(compact.includes('↩ reply'),compact);
+    assert.equal(compact.includes('↩ reply'),reply,compact);
     assert.equal(compact.includes('△ Untrusted · Verify before acting'),warned);
     assert.doesNotMatch(compact,/Wake details not verified|local:wake-1|parent-reference|Verify before acting\./);
     if (card.includes('Release [signal_id: pending]')) assert.match(compact,/bob@laptop · Release \[signal_id: pending\]/);
     if (count === 4) assert.match(compact,/bob@laptop · Review \[quoted trust: trusted\]/);
-    assert.match(full,/signal_id:[^\n]*local:wake-1/);
-    assert.match(full,/parent-reference/);
+    assert.match(full,opaque ? /signal_id: local:job · in_reply_to: note/ : /signal_id:[^\n]*local:wake-1/);
+    if (reply) assert.match(full,/parent-reference/);
     if (count === 4) {
       assert.ok(compact.includes('+1 more message · F8'));
       assert.doesNotMatch(compact,/Message body 4/);
       assert.match(full,/Message body 4/);
     }
-    const expected = {type:'custom_message',id:`entry-${index}`,customType:'cito-notification',display:true,
-      content:card,details:{citoBatchId:batchId}};
-    assert.deepEqual(message,expected);
-    assert.deepEqual(JSON.parse(readFileSync(transcript,'utf8').trimEnd().split('\n').at(-1)),expected);
   }
 } finally { await events.get('session_shutdown')(); }
 "#;

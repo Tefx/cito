@@ -251,15 +251,27 @@ const wakeWarning = "Discussion, Q&A, status updates and benign coordination are
 const trustedMarker = "[trust: trusted]", untrustedMarker = "[trust: untrusted]";
 const trustSyntax = /\[trust:/i;
 const hubOf = (value: unknown) => typeof value === "string" ? /^([A-Za-z0-9][A-Za-z0-9_-]{0,31}):/.exec(value)?.[1] : undefined;
-function wakeMetadata(text: string, legacy = false): WakeMetadata | undefined {
+type WakeLayout = "bracketed" | "flat" | "decorated";
+function wakeMetadata(text: string, layout: WakeLayout): WakeMetadata | undefined {
   if (!text) return {};
   if (trustSyntax.test(text) || /[\r\n\x00-\x1f\x7f-\x9f]/.test(text)) return;
-  const pieces = legacy ? text.slice(2, -1).split("] [") : text.split(" · ");
+  let pieces: string[];
+  if (layout === "decorated" && text.startsWith("routing: ")) {
+    try {
+      const fields: unknown = JSON.parse(text.slice("routing: ".length));
+      if (!Array.isArray(fields) || !fields.length || !fields.every(field => typeof field === "string")) return;
+      pieces = fields;
+    } catch { return; }
+  } else {
+    pieces = layout === "bracketed" ? text.slice(2, -1).split("] [") : text.split(" · ");
+  }
   const prefixes = ["↩ ", "signal_id: ", "in_reply_to: "];
   let previous = -1, hub: string | undefined, reply = false;
   for (const piece of pieces) {
     const index = prefixes.findIndex(prefix => piece.startsWith(prefix) && piece.length > prefix.length);
-    if (index <= previous || (legacy && /[\[\]]/.test(piece))) return;
+    if (index <= previous || (layout === "bracketed" && /[\[\]]/.test(piece))) return;
+    // Older flat metadata cannot tell a reply field from part of an opaque signal ID.
+    if (layout === "flat" && previous === 1 && index === 2) return;
     const value = piece.slice(prefixes[index].length);
     const qualified = hubOf(index === 0 ? value : value.replace(/^signal\//, ""));
     if (index === 0 && (!qualified || value.length <= qualified.length + 1)) return;
@@ -272,11 +284,11 @@ function wakeMetadata(text: string, legacy = false): WakeMetadata | undefined {
 }
 // Legacy metadata is an ordered suffix, not the first bracketed text in a title.
 const legacyWakeSuffix = /(?: \[↩ [^\[\]]+\])?(?: \[signal_id: [^\[\]]+\])?(?: \[in_reply_to: [^\[\]]+\])?$/;
-function wakeItem(heading: string, body: string, legacy: boolean, meta = ""): WakeItem | undefined {
+function wakeItem(heading: string, body: string, layout: WakeLayout, meta = ""): WakeItem | undefined {
   if (heading.startsWith("← ")) heading = heading.slice("← ".length);
-  const suffix = legacy ? legacyWakeSuffix.exec(heading)?.[0] : undefined;
+  const suffix = layout === "bracketed" ? legacyWakeSuffix.exec(heading)?.[0] : undefined;
   const sender = suffix ? heading.slice(0, -suffix.length) : heading;
-  const metadata = wakeMetadata(suffix || meta, !!suffix);
+  const metadata = wakeMetadata(suffix || meta, layout);
   if (!sender.includes("@") || trustSyntax.test(sender) || /[\r\n\x00-\x1f\x7f-\x9f]/.test(sender) || !metadata) return;
   return { sender, body, ...metadata };
 }
@@ -301,7 +313,7 @@ function parseWakeEnvelope(raw: string): WakeEnvelope | undefined {
   if (untrusted) {
     if (lines[2] !== "") return;
     const fence = lines[3];
-    if (!batchHeading && lines[1] === "Verify before acting." && !/^`{3,}$/.test(fence ?? "")) {
+    if (!decorated && !batchHeading && lines[1] === "Verify before acting.") {
       // Older transcripts used the short warning without an outer fence.
       if (!legacyWakeSuffix.exec(heading)?.[0]) return;
       legacy = true;
@@ -341,8 +353,9 @@ function parseWakeEnvelope(raw: string): WakeEnvelope | undefined {
       body = lines.slice(2, -2);
     }
   }
+  const layout: WakeLayout = legacy ? "bracketed" : decorated ? "decorated" : "flat";
   if (!batchHeading) {
-    const item = wakeItem(heading, body.join("\n"), legacy, meta);
+    const item = wakeItem(heading, body.join("\n"), layout, meta);
     if (item) return { untrusted, batch: false, items: [item], hub: item.hub, reply: item.reply };
     return;
   }
@@ -368,8 +381,8 @@ function parseWakeEnvelope(raw: string): WakeEnvelope | undefined {
     if (end <= start.at + 1) return;
     const payload = body.slice(start.at + 1, end);
     const tail = payload.at(-1) ?? "";
-    const itemMeta = !legacy && payload.length > 1 && /^(?:↩ |signal_id: |in_reply_to: )/.test(tail) ? payload.pop() : undefined;
-    const item = wakeItem(start.sender, payload.join("\n"), legacy, itemMeta);
+    const itemMeta = !legacy && payload.length > 1 && /^(?:↩ |signal_id: |in_reply_to: |routing: )/.test(tail) ? payload.pop() : undefined;
+    const item = wakeItem(start.sender, payload.join("\n"), layout, itemMeta);
     if (!item) return;
     items.push(item);
   }
@@ -733,7 +746,7 @@ export default function citoBridge(pi: BridgeAPI): void {
   try { registerMcpServer(); }
   catch { /* session_start retries and surfaces any persistent failure. */ }
   const idleBadge = { text: "◉ Cito", unreadCount: 0 };
-  const session: SessionState = host[sessionKey] ??= { cwd: "", sessionName: "", about: "", activeBadge: idleBadge, commandGen: 0, commands: new Map() };
+  const session: SessionState = host[sessionKey] ??= { cwd: "", sessionName: "", about: "", commandGen: 0, commands: new Map() };
   if (session.aboutVersion !== ABOUT_VERSION) {
     session.about = "";
     session.aboutVersion = undefined;
@@ -834,7 +847,7 @@ export default function citoBridge(pi: BridgeAPI): void {
   function update(ctx: BridgeContext): void {
     const next = ctx.sessionManager.getSessionId();
     if (next?.trim() && next !== session.sessionId) {
-      if (session.sessionId) session.activeBadge = undefined;
+      session.activeBadge = undefined;
       session.sessionId = next;
       refreshedAbout = false;
       session.commandGen++;
@@ -863,10 +876,12 @@ export default function citoBridge(pi: BridgeAPI): void {
     let status: string | undefined;
     const badge = session.activeBadge;
     if (badge) {
-      // Only older daemons need the display derived from a count suffix.
-      const legacyCount = typeof badge === "string" ? / \((\d+)\)\s*$/.exec(badge) : null;
+      // Normalize only a matching predecessor badge; identify still echoes the original.
+      const raw = typeof badge === "string" ? badge : badge.text;
+      const legacyCount = typeof badge === "string" ? / \((\d+)\)\s*$/.exec(raw)
+        : /^Cito · [\w-]{1,12} \(([1-9]\d*)\)$/.exec(raw);
       const unread = typeof badge === "string" ? Number(legacyCount?.[1] ?? 0) : badge.unreadCount;
-      const text = typeof badge !== "string" ? badge.text : !legacyCount ? badge
+      const text = !legacyCount || Number(legacyCount[1]) !== unread ? raw
         : unread > 0 ? `◉ Cito · ${unread > 99 ? "99+" : String(unread)}` : idleBadge.text;
       status = paintFg(ctx.ui.theme, unread > 0 ? "accent" : "dim", text);
     }

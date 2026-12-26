@@ -1519,7 +1519,13 @@ fn format_wake_metadata(signal: &Value, hub: &str, qualify_ids: bool) -> String 
             parts.push(format!("{key}: {reference}"));
         }
     }
-    header_label(&parts.join(" · "))
+    let parts: Vec<_> = parts.iter().map(|part| header_label(part)).collect();
+    // Keep opaque references intact when they contain the field separator.
+    if parts.iter().any(|part| part.contains(" · ")) {
+        format!("routing: {}", json!(parts))
+    } else {
+        parts.join(" · ")
+    }
 }
 
 fn push_trusted_body(card: &mut String, body: &str) {

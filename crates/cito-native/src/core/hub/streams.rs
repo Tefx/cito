@@ -577,6 +577,17 @@ pub(super) fn ack_with_audit(
     audit_pid: &str,
     events: &mut Vec<Value>,
 ) -> Result<Value, String> {
+    ack_at(c, p, caller, audit_pid, now_ms(), events)
+}
+
+pub(super) fn ack_at(
+    c: &Connection,
+    p: &Value,
+    caller: Option<&Value>,
+    audit_pid: &str,
+    now: i64,
+    events: &mut Vec<Value>,
+) -> Result<Value, String> {
     let node = required(p, "node_id")?;
     own(c, node, caller)?;
     let exact = exact_signals(p)?;
@@ -584,7 +595,6 @@ pub(super) fn ack_with_audit(
         Some(rows) => ("(seq,signal_id) IN (SELECT json_extract(value,'$.seq'),json_extract(value,'$.signal_id') FROM json_each(?3))", json!(rows)),
         None => ("signal_id IN (SELECT value FROM json_each(?3))", json!(ids(p)?)),
     };
-    let now = now_ms();
     let subject = json!(format!("cito.signal.{node}"));
     let targets = json!(targets.to_string());
     let cutoff = json!(signal_cutoff(&stream_config(c, SIGNALS)?, now));

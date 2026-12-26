@@ -366,6 +366,10 @@ fn unread_badge_clear_requires_an_anchored_ascii_count() {
     let path = root.0.join("claude/badges").join(sid);
     for (input, expected) in [
         ("◉ Cito · 123", "◉ Cito"),
+        ("◉ Cito · 99+", "◉ Cito"),
+        ("Cito · 42", "Cito · 42"),
+        ("Cito · 42 (3)", "Cito · 42"),
+        ("Working · 42", "Working · 42"),
         ("Cito · ", "Cito · "),
         ("Cito · 2 ", "Cito · 2 "),
         ("Cito · ٢", "Cito · ٢"),

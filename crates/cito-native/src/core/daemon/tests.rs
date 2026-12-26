@@ -5389,6 +5389,15 @@ fn poll_dispatches_due_wake_retry_without_live_sse() -> Result<(), String> {
 #[test]
 fn targeted_probe_restores_manual_badge_with_closed_surfaces_and_no_auto_listen(
 ) -> Result<(), String> {
+    check_targeted_probe(json!({"badge":null}))
+}
+
+#[test]
+fn targeted_probe_restores_count_drift_with_unchanged_badge() -> Result<(), String> {
+    check_targeted_probe(json!({"badge":"◉ Cito","unread_count":1}))
+}
+
+fn check_targeted_probe(drift: Value) -> Result<(), String> {
     let dir =
         TestDirectory(std::env::temp_dir().join(format!("cito-probe-badge-{}", random_uuid_v4())));
     let config = profile_config(
@@ -5396,7 +5405,9 @@ fn targeted_probe_restores_manual_badge_with_closed_surfaces_and_no_auto_listen(
         json!({"hubs":{"local":{"url":"local://","autoListen":false}}}),
     );
     let script = dir.join("provider.py");
-    fs::write(&script, r#"import json, pathlib, sys
+    fs::write(
+        &script,
+        r#"import json, pathlib, sys
 root = pathlib.Path(__file__).parent
 req = json.loads(sys.stdin.readline())
 op = req['op']
@@ -5406,12 +5417,16 @@ elif op == 'discover_sessions':
     (root/'discovered').touch()
     result['sessions'] = []
 elif op == 'probe':
-    result.update(status='alive', current_session_id=req['session_id'], badge=json.loads((root/'badge.json').read_text()) if (root/'badge.json').exists() else None)
+    result.update(status='alive', current_session_id=req['session_id'])
+    if (root/'badge.json').exists(): result.update(json.loads((root/'badge.json').read_text()))
 elif op == 'update_badge':
-    (root/'badge.json').write_text(json.dumps(req['badge']))
-    with (root/'effects').open('a') as log: log.write(json.dumps(req['badge'])+'\n')
+    tmp = root/'badge.tmp'
+    tmp.write_text(json.dumps({field:req[field] for field in ('badge','unread_count')}))
+    tmp.replace(root/'badge.json')
 print(json.dumps(result))
-"#).map_err(|e| e.to_string())?;
+"#,
+    )
+    .map_err(|e| e.to_string())?;
     let plugin = script_plugin(&dir, &script);
     let plugins = test_plugins(vec![plugin]);
     let mut service = TestService::open(&config, &plugins)?;
@@ -5428,7 +5443,8 @@ print(json.dumps(result))
             service.poll()?;
             if fs::read_to_string(dir.join("badge.json"))
                 .ok()
-                .is_some_and(|s| s.contains("Cito"))
+                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                .is_some_and(|badge| badge == json!({"badge":"◉ Cito","unread_count":0}))
             {
                 break;
             }
@@ -5437,7 +5453,7 @@ print(json.dumps(result))
         }
         // Lose only the provider's badge, leaving the daemon's normal probe schedule intact.
         let expected = fs::read_to_string(dir.join("badge.json")).map_err(|e| e.to_string())?;
-        fs::write(dir.join("badge.json"), "null").map_err(|e| e.to_string())?;
+        fs::write(dir.join("badge.json"), drift.to_string()).map_err(|e| e.to_string())?;
         let deadline = Instant::now() + Duration::from_secs(4);
         loop {
             service.poll()?;

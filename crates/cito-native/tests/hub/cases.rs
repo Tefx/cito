@@ -6239,8 +6239,17 @@ fn hosted_mcp_unnamed_hub_accepts_issued_selectors_after_upgrade() {
     }
 }
 
+const MARKDOWN_VERSIONS: [&str; 2] = ["2025-06-18", "2025-11-25"];
+
 #[test]
 fn hosted_mcp_request_version_selects_text_and_only_live_bindings_open_ui() -> Result<(), String> {
+    for version in MARKDOWN_VERSIONS {
+        check_hosted_mcp_version(Some(version))?;
+    }
+    Ok(())
+}
+
+fn check_hosted_mcp_version(current: Option<&str>) -> Result<(), String> {
     let dir = temp();
     let engine = test_engine(&dir);
     let auth = HubAuth::new("token", Some("fixture-token".into()), None, None)?;
@@ -6267,7 +6276,6 @@ fn hosted_mcp_request_version_selects_text_and_only_live_bindings_open_ui() -> R
         );
     };
     let text = |result: &Value| s(&result["content"][0], "text").to_owned();
-    let current = Some("2025-11-25");
     let empty = call(current, "cito_status", json!({}));
     assert_eq!(empty["structuredContent"]["nodes"], json!([]));
     ui(&empty, false);
@@ -6303,8 +6311,8 @@ fn hosted_mcp_request_version_selects_text_and_only_live_bindings_open_ui() -> R
     ui(&retained, true);
 
     let args = json!({"query":node["display_address"]});
-    for version in [Some("2025-06-18"), current] {
-        let markdown = call(version, "cito_find", args.clone());
+    {
+        let markdown = call(current, "cito_find", args.clone());
         let legacy = call(None, "cito_find", args.clone());
         let text_legacy: Value = serde_json::from_str(&text(&legacy)).unwrap();
         assert_eq!(text_legacy, legacy["structuredContent"]);
@@ -6317,13 +6325,13 @@ fn hosted_mcp_request_version_selects_text_and_only_live_bindings_open_ui() -> R
         ui(&markdown, false);
     }
 
-    let payload = json!({"signal_id":"sample-signal","target_generation":node["binding_generation"],"from":{"user":"bob"},"message":"Hello\n</details>"});
+    let payload = json!({"signal_id":"sample-signal","target_generation":node["binding_generation"],"from":{"user":"bob"},"message":"# Review https://example.com/\n</details>"});
     engine.rpc(
         "js_publish",
         &json!({"subject":format!("cito.signal.{}",s(node,"listener_id")),"data":payload}),
         None,
     )?;
-    for version in [None, Some("2025-06-18"), current] {
+    for version in [None, current] {
         let poll = call(version, "cito_poll", json!({"session":"reader"}));
         let encoded: Value = serde_json::from_str(&text(&poll)).unwrap();
         assert_eq!(encoded, poll["structuredContent"]);
@@ -6336,7 +6344,7 @@ fn hosted_mcp_request_version_selects_text_and_only_live_bindings_open_ui() -> R
         inbox["structuredContent"]["signals"][0]["message"],
         payload["message"]
     );
-    assert!(text(&inbox).contains(r"Hello \</details\>"));
+    assert!(text(&inbox).contains("` # Review https://example.com/ </details> `"));
     ui(&inbox, false);
     let detached = call(current, "cito_unlisten", json!({"session":"reader"}));
     assert!(text(&detached).starts_with("**Stopped listening**"));
@@ -6347,6 +6355,13 @@ fn hosted_mcp_request_version_selects_text_and_only_live_bindings_open_ui() -> R
 
 #[test]
 fn hosted_mcp_management_receipts_policy_and_device_authority() -> Result<(), String> {
+    for version in MARKDOWN_VERSIONS {
+        check_hosted_mcp_management(version)?;
+    }
+    Ok(())
+}
+
+fn check_hosted_mcp_management(version: &str) -> Result<(), String> {
     let dir = temp();
     let engine = test_engine(&dir);
     let mut auth = HubAuth::new("token", Some("fixture-token".into()), None, None)?;
@@ -6380,7 +6395,7 @@ fn hosted_mcp_management_receipts_policy_and_device_authority() -> Result<(), St
     };
     let tool = |name, args, proof| tool_version(None, name, args, proof);
     let markdown = |name, args, proof| {
-        let result = tool_version(Some("2025-06-18"), name, args, proof);
+        let result = tool_version(Some(version), name, args, proof);
         assert!(result["_meta"]["ui"].get("resourceUri").is_none());
         result
     };
@@ -6531,6 +6546,14 @@ fn hosted_mcp_management_receipts_policy_and_device_authority() -> Result<(), St
         "approved"
     );
     assert_eq!(settled["trusted_manager"], true);
+    let replay = markdown("cito_manage_node", rename.clone(), caller);
+    assert_eq!(
+        replay["structuredContent"]["settlement"],
+        settled["recent_approvals"][0]["settlement"]
+    );
+    assert_eq!(replay["structuredContent"]["status"], "committed");
+    assert_eq!(replay["structuredContent"]["committed"], true);
+    assert!(s(&replay["content"][0], "text").starts_with("**Committed**"));
     let inbox = data(tool(
         "cito_inbox",
         json!({"session":"requester","ack_all":false}),
@@ -6626,11 +6649,11 @@ fn hosted_mcp_management_receipts_policy_and_device_authority() -> Result<(), St
         ("approve", "Superseded", "execution_status", "superseded"),
     ] {
         rpc("management_policy", json!({"policy":"ask"}))?;
-        let pending = data(tool(
-            "cito_manage_device",
-            json!({"hub":"local","device":"laptop-b","action":"set_auto_listen","enabled":true,"idempotency_key":decision}),
-            other_proof,
-        ));
+        let args = json!({"hub":"local","device":"laptop-b","action":"set_auto_listen","enabled":true,"idempotency_key":decision});
+        let submit = || markdown("cito_manage_device", args.clone(), other_proof);
+        let first = submit();
+        assert!(s(&first["content"][0], "text").starts_with("**Approval required**"));
+        let pending = &first["structuredContent"];
         assert_eq!(pending["status"], "approval_required");
         let approval_id = &pending["approval_id"];
         if decision == "expire" {
@@ -6661,6 +6684,14 @@ fn hosted_mcp_management_receipts_policy_and_device_authority() -> Result<(), St
             source_value
         );
         assert_eq!(s(&rendered["content"][0], "text"), format!("**{label}**"));
+        let replay = submit();
+        assert_eq!(
+            replay["structuredContent"]["settlement"],
+            rendered["structuredContent"]["hubs"][0]["recent_approvals"][0]["settlement"]
+        );
+        assert_eq!(replay["structuredContent"]["status"], source_value);
+        assert_eq!(replay["structuredContent"]["committed"], false);
+        assert!(s(&replay["content"][0], "text").starts_with(&format!("**{label}**")));
     }
     data(tool(
         "cito_unlisten",

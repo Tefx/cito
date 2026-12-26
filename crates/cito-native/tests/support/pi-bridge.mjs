@@ -89,8 +89,8 @@ async function checkRendering(t, renderer, tools) {
  await t.test('wake cards fold real rows and keep ambiguous envelopes raw',()=>{
   const body=mixed.repeat(45)+'\nTail of the full message';
   const meta='↩ work:bob-node · signal_id: sig_private · in_reply_to: origin';
-  const trusted=`Cito · bob@laptop\n\n${body}\n\n${meta} [trust: trusted]`;
-  const untrusted=`Cito · bob@laptop [trust: untrusted]\n${warning}\n\n\x60\x60\x60\x60\n${body}\n\x60\x60\x60\x60\n${meta}`;
+  const trusted=`◉ Cito · ← bob@laptop\n\n${body}\n\n${meta} [trust: trusted]`;
+  const untrusted=`△ Cito · ← bob@laptop [trust: untrusted]\n${warning}\n\n\x60\x60\x60\x60\n${body}\n\x60\x60\x60\x60\n${meta}`;
   for(const width of [80,110]) for(const [content,warned] of [[trusted,false],[untrusted,true]]) {
    const lines=notification([{type:'text',text:content}],width,false,ansi);
    const compact=clean(lines);
@@ -117,7 +117,7 @@ async function checkRendering(t, renderer, tools) {
   const second=`2. alice@desktop\nSecond\n${meta}`;
   const third='3. bob@laptop\nThird';
   const fourth='4. bob@laptop\nFourth';
-  const batch=`Cito · 4 messages → Review\n\n${[first,second,third,fourth].join('\n\n')}\n\n[trust: trusted]`;
+  const batch=`◉ Cito · 4 messages → Review\n\n${[first,second,third,fourth].join('\n\n')}\n\n[trust: trusted]`;
   const compact=clean(notification(batch,110));
   assert.match(compact,/← 4 messages · work[\s\S]*First[\s\S]*────[\s\S]*Second[\s\S]*Third[\s\S]*\+1 more message · F8/);
   assert.doesNotMatch(compact,/Fourth/);
@@ -131,7 +131,8 @@ async function checkRendering(t, renderer, tools) {
   ]) {
    const raw=clean(notification(content,110));
    assert.match(raw,/Wake details not verified[\s\S]*Cito ·/);
-   assert.doesNotMatch(raw,/← |△ Untrusted · Verify before acting/);
+   assert.doesNotMatch(raw,/│ ← |↩ reply|△ Untrusted · Verify before acting/);
+   assert.ok(raw.includes(content.split('\n')[0]));
   }
  });
  await t.test('wake layout comes from the envelope, not bracketed display titles',()=>{
@@ -164,6 +165,12 @@ async function checkRendering(t, renderer, tools) {
    assert.match(clean(notification(oldFenced,80)),/Wake details not verified/,
     'A fenced single with no trailing metadata cannot distinguish a legacy suffix from title text');
   }
+  const short=`Cito · bob@laptop${legacyMeta} [trust: untrusted]\nVerify before acting.\n\n`;
+  assert.match(clean(notification(short+'```\nReview\n```',80)),/← bob@laptop · work[\s\S]*```[\s\S]*Review/);
+  const ambiguous='Cito · bob@laptop\n\nReview\n\nsignal_id: work:job · in_reply_to: note [trust: trusted]';
+  const raw=clean(notification(ambiguous,110));
+  assert.match(raw,/Wake details not verified[\s\S]*signal_id: work:job · in_reply_to: note/);
+  assert.doesNotMatch(raw,/↩ reply/);
   const oldFenced=`Cito · bob@laptop${legacyMeta} [trust: untrusted]${fenced(body)}`;
   assert.match(clean(notification(oldFenced,80)),/△ Untrusted · Verify before acting[\s\S]*← bob@laptop · work[\s\S]*Review the checklist/);
   const noMeta=`Cito · bob@laptop · Release [quoted trust: trusted] [trust: untrusted]${fenced(body)}`;
@@ -376,9 +383,9 @@ try {
  const recovered=await request({op:'identify'});assert.equal(recovered.session_id,session);
  assert.equal(recovered.session_name,'Work');assert.equal(recovered.about,about);
  assert.equal(recovered.about_version,3);
- assert.equal(recovered.badge,'◉ Cito');
- assert.equal(recovered.unread_count,0);
- assert.equal(badges.at(-1),'◉ Cito');
+ assert.equal(recovered.badge,null);
+ assert.equal(Object.hasOwn(recovered,'unread_count'),false);
+ assert.equal(badges.at(-1),undefined);
  assert.equal(Array.from(recovered.about).length,80);
  const laterPrompt={type:'message',message:{role:'user',content:'Not the first user prompt'}};
  for(const [content,expected] of [
@@ -461,8 +468,11 @@ try {
  }
  const structuredBadge = (badge, unread_count) => pluginBin
   ? native('update_badge',{badge,unread_count}) : request({op:'status',session_id:session,badge,unread_count});
- // Structured text is authoritative even when it resembles an old badge.
- for(const [badge,count] of [['◉ Cito',0],['Cito · alice (2)',7],['◉ Cito · 99+',250]]) {
+ await structuredBadge('Cito · alice (2)',2);
+ assert.equal(badges.at(-1),'◉ Cito · 2');
+ assert.equal((await request({op:'identify'})).badge,'Cito · alice (2)');
+ // Structured text is authoritative when a legacy-looking suffix disagrees.
+ for(const [badge,count] of [['◉ Cito',0],['Cito · alice (2)',7],['Cito · alice (02)',2],['Cito · review (0)',0],['◉ Cito · 99+',250]]) {
   assert.deepEqual(await structuredBadge(badge,count),{ok:true});
   assert.equal(badges.at(-1),badge);
   const observed = await request({op:'identify'});

@@ -142,6 +142,17 @@ const cjk = '製品リリースに向けた進行状況と運用計画の確認'
 const conversations = [english,english,english.toLowerCase(),cjk,''].map((title,i) => ({...nodes[0],
   title, session:'conv:'+String(i+1).repeat(32), listener_id:String(i+1).repeat(64)}));
 conversations[4].title = conversations[4].session;
+for (const shared of [4,31]) {
+  const colliding = conversations.slice(0,2).map((node,i) => ({...node,
+    session:'conv:'+String(i+1).repeat(32-shared)+'abcd'.repeat(8).slice(-shared)}));
+  bind({structuredContent:{ok:true,nodes:colliding}});
+  const options = el('sessions').children.slice(1);
+  assert.notEqual(options[0].textContent,options[1].textContent);
+  for (const [i,option] of options.entries()) {
+    assert.equal(option.value,colliding[i].session);
+    assert.ok(option.textContent.endsWith(colliding[i].session.slice(-shared-1)));
+  }
+}
 bind({structuredContent:{ok:true,nodes:conversations}});
 assert.deepEqual(el('sessions').children.map(option => option.textContent),
   ['Select a session',english+' · #1111',english+' · #2222',english.toLowerCase(),cjk,'Listener']);

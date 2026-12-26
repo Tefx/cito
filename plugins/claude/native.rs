@@ -878,7 +878,7 @@ fn clear_unread_badge(req: &Value, sid: &str) {
     let label = value
         .trim_end_matches(['\r', '\n'])
         .rsplit_once(" · ")
-        .filter(|(_, count)| *count == "99+" || digits(count))
+        .filter(|(prefix, count)| *prefix == "◉ Cito" && (*count == "99+" || digits(count)))
         .or_else(|| {
             value
                 .trim_end()

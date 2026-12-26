@@ -274,13 +274,20 @@ function pickerOptions(nodes) {
   el('sessionCount').textContent = count === 1 ? '1 session' : count+' sessions';
   picker.replaceChildren(new Option('Select a session',''));
   if (count > 1) {
-    const titles = nodes.map(titleOf), counts = new Map();
-    for (const title of titles) counts.set(title,(counts.get(title) ?? 0) + 1);
-    nodes.forEach((node,i) => {
-      const title = titles[i];
-      const suffix = (node.session.startsWith('conv:') ? node.session : node.listener_id)?.match(/[\da-f]{4}$/i);
-      picker.add(new Option(title+(counts.get(title) > 1 && suffix ? ' · #'+suffix[0] : ''),node.session));
+    const labels = nodes.map(titleOf), groups = new Map();
+    labels.forEach((title,i) => {
+      if (!groups.has(title)) groups.set(title,[]);
+      groups.get(title).push(i);
     });
+    for (const group of groups.values()) {
+      if (group.length === 1) continue;
+      const ids = group.map(i => nodes[i].session.startsWith('conv:') ? nodes[i].session : nodes[i].listener_id);
+      // Widen colliding tails, falling back to the full identifier.
+      let width = 4;
+      while (ids.some(id => id.length > width) && new Set(ids.map(id => id.slice(-width))).size < group.length) width *= 2;
+      group.forEach((i,j) => { labels[i] += ' · #'+ids[j].slice(-width); });
+    }
+    nodes.forEach((node,i) => picker.add(new Option(labels[i],node.session)));
   }
   picker.hidden = picker.disabled = count <= 1; picker.value = '';
   picker.onchange = count > 1 ? () => select(nodes.find(n => n.session === picker.value),count) : null;
@@ -446,5 +453,5 @@ request('ui/initialize',{appInfo:{name:'Listener inbox',version:'1.0.0'},appCapa
   host = {kind:'ready',canMessage:!!result.hostCapabilities?.message}; theme(result.hostContext);
   pickerOptions([]); status('');
   post({method:'ui/notifications/initialized',params:{}}); timer = setInterval(refresh,5000);
-}).catch(() => { if (host.kind !== 'closed') status('Could not connect to the host. Reopen Listener Inbox to try again.'); });
+}).catch(() => { if (host.kind !== 'closed') status('Could not connect to the host. Reopen Listener inbox to try again.'); });
 </script></body></html>"##;

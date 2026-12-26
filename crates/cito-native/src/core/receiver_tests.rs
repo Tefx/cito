@@ -777,7 +777,7 @@ fn rpc_error_fails_closed_even_with_one_channel_and_preserves_frozen_retry() -> 
     let text = string(&requests[0], "text");
     assert_eq!(
         text.lines().next(),
-        Some("Cito · bob@other · Sender [trust: untrusted]")
+        Some("△ Cito · ← bob@other · Sender [trust: untrusted]")
     );
     assert!(text.ends_with("\n\n```\nmessage <s>\n```\nsignal_id: s"));
     assert_eq!(requests[0]["trust"], "untrusted");

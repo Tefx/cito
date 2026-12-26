@@ -1298,16 +1298,27 @@ fn submit(
     };
     let key = bounded(p, "idempotency_key")?;
     let args = [json!(pid), json!(incarnation), json!(key)];
-    if let Some(old) = one(c,"SELECT command,receipt,retain_until_ms FROM hub_management_approvals WHERE principal_id=? AND incarnation=? AND idempotency_key=?",&args)? {
+    if let Some(old) = one(c,"SELECT * FROM hub_management_approvals WHERE principal_id=? AND incarnation=? AND idempotency_key=?",&args)? {
         if n(&old,"retain_until_ms") > now {
-            let receipt: Value = stored(&old, "receipt")?;
+            let mut receipt: Value = stored(&old, "receipt")?;
             let matches = if agent_tool {
                 receipt["requested_command"] == intent && receipt["reason"] == reason
             } else {
                 receipt["requested_command"].is_null() && old["command"] == intent
                     && receipt["stop_review_stamp"].as_str() == review_stamp.as_deref()
             };
-            return if matches { Ok(receipt) } else { Err("IDEMPOTENCY_CONFLICT: Key already used for another control".into()) };
+            if !matches {
+                return Err("IDEMPOTENCY_CONFLICT: Key already used for another control".into());
+            }
+            if agent_tool && matches!(who, Actor::Hosted { .. }) {
+                // Match the original request, but report the current decision and execution.
+                let current = wire(&settlement(&old, now)?)?;
+                let (Value::Object(fields), Value::Object(status)) = (&mut receipt, current) else {
+                    return Err("STATE_ERROR: Invalid control receipt".into());
+                };
+                fields.extend(status);
+            }
+            return Ok(receipt);
         }
         c.execute("DELETE FROM hub_management_approvals WHERE principal_id=? AND incarnation=? AND idempotency_key=?",&args)?;
     }

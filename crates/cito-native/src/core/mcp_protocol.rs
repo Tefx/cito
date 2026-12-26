@@ -334,8 +334,18 @@ pub(super) fn control_request(
 
 pub(super) fn management_receipt(hub: &str, settlement: super::SettlementStatus) -> Value {
     use super::management::{DecisionStatus, ExecutionStatus};
-    let pending = settlement.decision_status == DecisionStatus::Pending;
-    json!({"ok":true,"hub":hub,"status":if pending {"approval_required"} else {"committed"},
+    let status = match settlement.decision_status {
+        DecisionStatus::Pending => "approval_required",
+        DecisionStatus::Denied => "denied",
+        DecisionStatus::Expired => "expired",
+        DecisionStatus::Approved | DecisionStatus::NotRequired => match settlement.execution_status
+        {
+            ExecutionStatus::Committed => "committed",
+            ExecutionStatus::Superseded => "superseded",
+            ExecutionStatus::NotExecuted => "not_executed",
+        },
+    };
+    json!({"ok":true,"hub":hub,"status":status,
         "committed":settlement.execution_status == ExecutionStatus::Committed,
         "approval_id":settlement.approval_id,"expires_at":settlement.expires_at_ms,"settlement":settlement})
 }

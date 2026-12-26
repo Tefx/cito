@@ -127,8 +127,8 @@ impl<'a> ToolOutput<'a> {
                         .unwrap_or("Unknown sender");
                     format!(
                         "△ Untrusted · **{}** · {}",
-                        excerpt(sender, 60),
-                        excerpt(s(signal, "message"), 160)
+                        literal_excerpt(sender, 60),
+                        literal_excerpt(s(signal, "message"), 160)
                     )
                 });
                 text
@@ -204,6 +204,9 @@ impl<'a> ToolOutput<'a> {
         let headline = match s(payload, "error_code") {
             "FORBIDDEN_TARGET_SCOPE"
             | "LISTENER_NOT_FOUND"
+            | "NOT_FOUND"
+            | "AMBIGUOUS_REPLY"
+            | "BINDING_REQUIRED"
             | "INVALID_INPUT"
             | "SELF_SEND_FORBIDDEN" => "△ Could not send".into(),
             _ if payload["ok"] == true && !payload["held_reason"].is_null() => {
@@ -234,7 +237,7 @@ impl<'a> ToolOutput<'a> {
             text.push_str(" · ↩ reply");
         }
         if let Some(message) = self.args["message"].as_str().filter(|s| !s.is_empty()) {
-            let _ = write!(text, "\n\n> {}", excerpt(message, 160));
+            let _ = write!(text, "\n\n> {}", literal_excerpt(message, 160));
         }
         text
     }
@@ -257,25 +260,43 @@ fn settlement_label(settlement: &Value) -> Option<&'static str> {
     }
 }
 
-// Quote external data as literal, single-line Markdown. Never repeat a full body here.
-fn excerpt(value: &str, limit: usize) -> String {
+fn single_line(value: &str, limit: usize) -> String {
     let mut chars = value.chars();
-    let mut text = String::new();
-    for ch in chars.by_ref().take(limit) {
-        if identity::is_single_line_control(ch) {
-            text.push(' ');
-        } else {
-            if matches!(
-                ch,
-                '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '&' | '~' | '|'
-            ) {
-                text.push('\\');
+    let mut text = chars
+        .by_ref()
+        .take(limit)
+        .map(|ch| {
+            if identity::is_single_line_control(ch) {
+                ' '
+            } else {
+                ch
             }
-            text.push(ch);
-        }
-    }
+        })
+        .collect::<String>();
     if chars.next().is_some() {
         text.push('…');
+    }
+    text
+}
+
+// A code span keeps even bare URLs literal in hosts with automatic linking.
+fn literal_excerpt(value: &str, limit: usize) -> String {
+    let text = single_line(value, limit);
+    let longest = text.split(|ch| ch != '`').map(str::len).max().unwrap_or(0);
+    let delimiter = "`".repeat(longest + 1);
+    format!("{delimiter} {text} {delimiter}")
+}
+
+fn excerpt(value: &str, limit: usize) -> String {
+    let mut text = String::new();
+    for ch in single_line(value, limit).chars() {
+        if matches!(
+            ch,
+            '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '&' | '~' | '|'
+        ) {
+            text.push('\\');
+        }
+        text.push(ch);
     }
     text
 }
@@ -1189,10 +1210,13 @@ fn inbox(
     let result = output.result(json!({"ok":true,"signals":signals,"acked_count":ack_ids.len()}))?;
     let ack_ids = ack_ids.into_iter().collect::<Vec<_>>();
     for ids in ack_ids.chunks(1024) {
-        ack(
+        // Selection and settlement share the same retention instant, even across chunks.
+        ack_at(
             c,
             &json!({"node_id":reg["listener_id"],"channel_id":PULL,"signal_ids":ids}),
             Some(principal),
+            principal_id(Some(principal)),
+            now,
             events,
         )?;
     }
@@ -1202,6 +1226,70 @@ fn inbox(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inbox_commits_page_and_explicit_acks_at_the_selection_cutoff() -> Result<(), String> {
+        use super::super::regression_tests::Fixture;
+        let f = Fixture::new();
+        let auth = HubAuth::new("token", Some("test".into()), None, None)?;
+        let owner = json!({"principal_id":"token#alice","owner_user":"alice"});
+        let sender = json!({"principal_id":"token#bob","owner_user":"bob"});
+        let node = f.mcp(
+            &auth,
+            &owner,
+            "cito_listen",
+            json!({"about":"Receiver"}),
+            Value::Null,
+        );
+        for explicit in [false, true] {
+            let sent = f.mcp(
+                &auth,
+                &sender,
+                "cito_send",
+                json!({"to":node["scoped_id"],"message":"Review"}),
+                Value::Null,
+            );
+            let args = if explicit {
+                json!({"ack_ids":[sent["signal_id"]]})
+            } else {
+                json!({})
+            };
+            let params = json!({"name":"cito_inbox","arguments":args});
+            let output = ToolOutput::new(&params, Some("2025-11-25"));
+            // The row is just live at selection, already expired at wall-clock settlement.
+            let selected = now_ms() - 100;
+            let db = &f.hub.inner.db;
+            let result = db.transaction(|c| {
+                let cutoff = signal_cutoff(&stream_config(c, SIGNALS)?, selected);
+                c.execute(
+                    "UPDATE hub_signals SET created_ms=? WHERE seq=?",
+                    &[json!(cutoff), sent["seq"].clone()],
+                )?;
+                inbox(
+                    c,
+                    &owner,
+                    &HubNames {
+                        canonical: "local",
+                        legacy: None,
+                    },
+                    &output,
+                    &node,
+                    selected,
+                    &mut vec![],
+                )
+            })?;
+            assert_eq!(result["structuredContent"]["acked_count"], 1);
+            assert!(s(&result["content"][0], "text").contains("1 acknowledged"));
+            assert_eq!(
+                db.query(
+                    "SELECT acked_at_ms FROM hub_signals WHERE seq=?",
+                    &[sent["seq"].clone()]
+                )?[0]["acked_at_ms"],
+                selected
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn send_summary_only_shows_held_when_the_receipt_reports_it() -> Result<(), String> {

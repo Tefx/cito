@@ -614,8 +614,10 @@ impl DaemonService {
                     .is_ok_and(|result| result["ok"] == true && result["status"] == "alive");
                 let result = result.unwrap_or_else(|error| json!({"ok":false,"error":error}));
                 let mut observation = targets[0].0.clone();
-                if let Some(badge) = result.get("badge") {
-                    observation["badge"] = badge.clone();
+                for field in ["badge", "unread_count"] {
+                    if let Some(value) = result.get(field) {
+                        observation[field] = value.clone();
+                    }
                 }
                 for (row, client) in targets {
                     let _ = crate::core::receiver::apply_probe(&state, &client, &row, &result);

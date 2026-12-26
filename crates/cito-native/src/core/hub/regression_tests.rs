@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) struct Fixture {
-    hub: HubEngine,
+    pub(super) hub: HubEngine,
     dir: PathBuf,
 }
 impl Fixture {
@@ -685,10 +685,22 @@ fn mcp_app_text_and_controls_have_aa_contrast_in_both_palettes() {
             })
             .sum::<f64>()
     };
+    // Measure the native palette. The browser matrix additionally exercises
+    // computed color-mix values with host tints and live theme changes.
     let palette = |token| {
-        let (_, values) = html.split_once(&format!("--{token}:light-dark(")).unwrap();
-        let (light, dark) = values.split_once(')').unwrap().0.split_once(',').unwrap();
-        [luminance(light), luminance(dark)]
+        let (_, values) = html
+            .split_once(&format!("--{token}:"))
+            .unwrap_or_else(|| panic!("Missing palette token --{token}"));
+        let value = values.split_once(';').unwrap().0.trim();
+        if let Some(pair) = value
+            .strip_prefix("light-dark(")
+            .and_then(|v| v.strip_suffix(')'))
+        {
+            let (light, dark) = pair.split_once(',').unwrap();
+            [luminance(light), luminance(dark)]
+        } else {
+            [luminance(value); 2]
+        }
     };
     let contrast = |ink, surface, minimum| {
         for ((a, b), theme) in palette(ink)
@@ -703,16 +715,16 @@ fn mcp_app_text_and_controls_have_aa_contrast_in_both_palettes() {
             );
         }
     };
-    for surface in ["canvas", "card", "inset"] {
-        for ink in ["text", "muted", "green", "warn", "unread"] {
+    for surface in ["paper", "well"] {
+        for ink in ["ink", "subtle-ink", "green", "warn", "unread"] {
             contrast(ink, surface, 4.5);
         }
-        for edge in ["control", "focus"] {
+        for edge in ["edge", "ring"] {
             contrast(edge, surface, 3.0);
         }
     }
-    // The solid cobalt fill defines the control edge against the signal card.
-    contrast("primary", "card", 3.0);
+    // Signals sit on the page; the primary button has a separate visible border.
+    contrast("primary-edge", "paper", 3.0);
     for (ink, surface) in [
         ("on-primary", "primary"),
         ("unread", "unread-bg"),
@@ -960,13 +972,18 @@ fn mcp_send_markdown_distinguishes_publication_from_rejection_and_unknown() -> R
             &auth,
             &sender,
             "cito_send",
-            json!({"to":to,"message":"Hello"}),
+            json!({"to":to,"message":"# Review https://example.com/ ``test``"}),
             Value::Null,
             Some("2025-06-18"),
         )
     };
     let receipt = send(s(&receiver, "scoped_id"));
+    assert!(s(&receipt["content"][0], "text")
+        .contains("> ``` # Review https://example.com/ ``test`` ```"));
     let rejected = send("@missing");
+    let wrong_hub = send("elsewhere:@missing");
+    assert_eq!(wrong_hub["structuredContent"]["error_code"], "NOT_FOUND");
+    assert!(s(&wrong_hub["content"][0], "text").starts_with("**△ Could not send**"));
     f.hub.inner.db.execute("CREATE TRIGGER reject_test_publish BEFORE INSERT ON hub_signals BEGIN SELECT RAISE(ABORT, 'test publish failure'); END", &[])?;
     let unknown = send(s(&receiver, "scoped_id"));
     assert_eq!(receipt["structuredContent"]["status"], "wake_accepted");
