@@ -110104,80 +110104,59 @@ phases:
     name: 'V130 Consolidation: HARNESS_UI_CONTRACT.md Sync, Cross-Track Closure, Full
       Suite & Detached 0.34.1 Candidate DMG [REQUIRES_SKILL: contract-and-simplicity]'
     status: pending
-    description: 'step_type: implementation
-
-      repo_change_policy: modifies_repo
-
-      [REQUIRES_SKILL: contract-and-simplicity]
-
-
-      Deliver:
-
-      - [C1] docs/HARNESS_UI_CONTRACT.md: sync the complete In-Harness Option C contract
-      to reflect all integrated v130 M1-M5 surfaces, rules, and verification criteria
-      (English-only, neutral examples).
-
-      - [C2] Cross-track integration & structural hygiene ([REQUIRES_SKILL: contract-and-simplicity]):
-      reconcile any cross-track assertions (e.g., tests/hub/cases.rs HTML assertions
-      vs M4 mcp_app.rs, tests/support/distribution.rs, tests/support/plugins/mod.rs),
-      verify complete Producer->Consumer mixed-version coverage across M1-M5, eliminate
-      any dead code/gauge redundancy/harness-specific branches in crates/cito-native/src/core/,
-      and confirm zero diffs in blocked_paths and version 0.34.1 unchanged.
-
-      - [C3] Full consolidation verification barrier: pass cargo fmt --check, cargo
-      clippy --workspace --all-targets -- -D warnings (0 warnings), daemon:: + hub::
-      unit tests, full cargo nextest run --locked --test native --no-fail-fast, Pi
-      & MCP App Node tests, real headless Chromium matrix (500px Dark, 480px Light,
-      360px Dark & Light across all states with WCAG contrast & zero overflow), and
-      real Pi PTY checks at 80 and 110 columns.
-
-      - [C4] Fresh detached ad-hoc 0.34.1 candidate DMG: build in an isolated staging
-      checkout/worktree under target/v130-signoff/candidate/ (zero edits to tracked
-      bin/, plugins/*/bin/, packaging/, live ~/.cito/, running daemon, or installed
-      Cito.app; no git tag), verify bundle, CLI, version 0.34.1, and SHA-256 checksum
-      on a private read-only mount, and record exact artifact paths/checksums for
-      peer verifiers.
-
-
-      Implementation Notes (Non-Binding):
-
-      - Keep any Chromium/PTY capture artifacts strictly under untracked target/v130-signoff/
-      so git status stays clean after commit.
-
-      - Verify git diff --name-only 119326173322538f36c07810a0a7881434085f34..HEAD
-      touches zero blocked_paths.
-
-
-      Boundary:
-
-      - allowed_paths: docs/HARNESS_UI_CONTRACT.md, crates/cito-native/src/core/mcp_protocol.rs,
-      crates/cito-native/src/core/hub/http.rs, crates/cito-native/src/core/hub/mcp.rs,
-      crates/cito-native/src/core/hub/mcp_node.rs, crates/cito-native/src/core/hub/mcp_app.rs,
-      crates/cito-native/src/core/hub/regression_tests.rs, crates/cito-native/src/core/state.rs,
-      crates/cito-native/src/core/state_tests.rs, crates/cito-native/src/core/session_activity.rs,
-      plugins/claude/native.rs, plugins/claude/tests.rs, plugins/pi/native.rs, plugins/pi/cito-bridge.ts,
-      plugins/antigravity/native.rs, crates/cito-native/tests/hub/cases.rs, crates/cito-native/tests/support/mcp-app.mjs,
-      crates/cito-native/tests/support/pi-bridge.mjs, crates/cito-native/tests/support/distribution.rs,
-      crates/cito-native/tests/support/plugins/mod.rs, crates/cito-native/tests/support/plugins/claude.rs,
-      crates/cito-native/tests/support/plugins/antigravity.rs
-
-      - blocked_paths: plan.yaml, src/macos/**, Cargo.toml, Cargo.lock, crates/cito-native/Cargo.toml,
-      packaging/**, .github/**, bin/**, plugins/*/bin/**
-
-      - Never touch live ~/.cito/, running daemon, or installed Cito.app; keep version
-      0.34.1; no tags.
-
-
-      Admit:
-
-      - Full workspace verification barrier, real Chromium & Pi PTY checks, and detached
-      ad-hoc 0.34.1 candidate DMG verification all pass cleanly on the committed HEAD.
-
-
-      Recovery:
-
-      - Fix cross-track regressions within allowed_paths or stop and report if any
-      defect requires touching blocked_paths.'
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\nDeliver:\n- [C1] docs/HARNESS_UI_CONTRACT.md:\
+      \ sync the complete In-Harness Option C contract to reflect all integrated v130\
+      \ M1-M5 surfaces, rules, and verification criteria (English-only, neutral examples).\n\
+      - [C2] Cross-track integration & structural hygiene ([REQUIRES_SKILL: contract-and-simplicity]):\
+      \ reconcile any cross-track assertions (e.g., tests/hub/cases.rs HTML assertions\
+      \ vs M4 mcp_app.rs, tests/support/distribution.rs, tests/support/plugins/mod.rs),\
+      \ verify complete Producer->Consumer mixed-version coverage across M1-M5, eliminate\
+      \ any dead code/gauge redundancy/harness-specific branches in crates/cito-native/src/core/,\
+      \ and confirm zero diffs in blocked_paths and version 0.34.1 unchanged.\n- [C3]\
+      \ Full consolidation verification barrier: pass cargo fmt --check, cargo clippy\
+      \ --workspace --all-targets -- -D warnings (0 warnings), daemon:: + hub:: unit\
+      \ tests, full cargo nextest run --locked --test native --no-fail-fast, Pi &\
+      \ MCP App Node tests, real headless Chromium matrix (500px Dark, 480px Light,\
+      \ 360px Dark & Light across all states with WCAG contrast & zero overflow),\
+      \ and real Pi PTY checks at 80 and 110 columns.\n- [C4] Fresh detached ad-hoc\
+      \ 0.34.1 candidate DMG: build in an isolated staging checkout/worktree under\
+      \ target/v130-signoff/candidate/ (zero edits to tracked bin/, plugins/*/bin/,\
+      \ packaging/, live ~/.cito/, running daemon, or installed Cito.app; no git tag),\
+      \ verify bundle, CLI, version 0.34.1, and SHA-256 checksum on a private read-only\
+      \ mount, and record exact artifact paths/checksums for peer verifiers.\n\nImplementation\
+      \ Notes (Non-Binding):\n- Keep any Chromium/PTY capture artifacts strictly under\
+      \ untracked target/v130-signoff/ so git status stays clean after commit.\n-\
+      \ Verify git diff --name-only 119326173322538f36c07810a0a7881434085f34..HEAD\
+      \ touches zero blocked_paths.\n- Additional contract-and-simplicity discovery\
+      \ pass (pathway-auditor + structural-auditor) closure items included in scope:\n\
+      \  - crates/cito-native/src/core/receiver_tests.rs: update obsolete v127 wake\
+      \ heading assertion at :780.\n  - crates/cito-native/src/core/daemon/poll.rs:\
+      \ forward unread_count alongside badge on targeted probe at :617-619.\n  - crates/cito-native/src/core/daemon/tests.rs:\
+      \ targeted probe unread_count-drift test near :5390.\n  - crates/cito-native/src/core/hub/streams.rs:\
+      \ single retention cutoff / exact committed acked_count for Hub inbox ACK at\
+      \ :587-615.\n  - crates/cito-native/src/core/hub/management.rs: current settlement\
+      \ for hosted idempotent replay Markdown at :1301-1310.\n\nBoundary:\n- allowed_paths:\
+      \ docs/HARNESS_UI_CONTRACT.md, crates/cito-native/src/core/mcp_protocol.rs,\
+      \ crates/cito-native/src/core/hub/http.rs, crates/cito-native/src/core/hub/mcp.rs,\
+      \ crates/cito-native/src/core/hub/mcp_node.rs, crates/cito-native/src/core/hub/mcp_app.rs,\
+      \ crates/cito-native/src/core/hub/regression_tests.rs, crates/cito-native/src/core/hub/streams.rs,\
+      \ crates/cito-native/src/core/hub/management.rs, crates/cito-native/src/core/state.rs,\
+      \ crates/cito-native/src/core/state_tests.rs, crates/cito-native/src/core/session_activity.rs,\
+      \ crates/cito-native/src/core/receiver_tests.rs, crates/cito-native/src/core/daemon/poll.rs,\
+      \ crates/cito-native/src/core/daemon/tests.rs, plugins/claude/native.rs, plugins/claude/tests.rs,\
+      \ plugins/pi/native.rs, plugins/pi/cito-bridge.ts, plugins/antigravity/native.rs,\
+      \ crates/cito-native/tests/hub/cases.rs, crates/cito-native/tests/support/mcp-app.mjs,\
+      \ crates/cito-native/tests/support/pi-bridge.mjs, crates/cito-native/tests/support/distribution.rs,\
+      \ crates/cito-native/tests/support/plugins/mod.rs, crates/cito-native/tests/support/plugins/claude.rs,\
+      \ crates/cito-native/tests/support/plugins/antigravity.rs\n- blocked_paths:\
+      \ plan.yaml, src/macos/**, Cargo.toml, Cargo.lock, crates/cito-native/Cargo.toml,\
+      \ packaging/**, .github/**, bin/**, plugins/*/bin/**\n- Never touch live ~/.cito/,\
+      \ running daemon, or installed Cito.app; keep version 0.34.1; no tags.\n\nAdmit:\n\
+      - Full workspace verification barrier, real Chromium & Pi PTY checks, and detached\
+      \ ad-hoc 0.34.1 candidate DMG verification all pass cleanly on the committed\
+      \ HEAD.\n\nRecovery:\n- Fix cross-track regressions within allowed_paths or\
+      \ stop and report if any defect requires touching blocked_paths."
     verification: 'cargo fmt --all -- --check && cargo clippy --workspace --all-targets
       -- -D warnings && cargo test --locked --lib daemon:: && cargo test --locked
       --lib hub:: && cargo nextest run --locked --test native --no-fail-fast && node
