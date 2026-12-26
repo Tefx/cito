@@ -110523,7 +110523,7 @@ phases:
   - id: v130.fix-r2
     name: 'V130 R2 DELTA Repair: Wake Opaque Identity, Picker Final-Label Collision,
       Antigravity Receiver Seam & 0.34.1 Candidate DMG [REQUIRES_SKILL: dse-closure]'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -110619,3 +110619,5 @@ phases:
     depends_on:
     - v130.fix-r1
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-26T23:09:33.426969Z'
