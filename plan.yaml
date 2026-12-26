@@ -108047,3 +108047,775 @@ phases:
       Verification: Swift 444 + 12 rendered (-O -warnings-as-errors); Clippy 0 warnings;
       fmt clean; Rust lib 897 passed/7 ignored; native nextest 351 passed/4 skipped;
       git diff --check clean. Evidence: /tmp/cito-v128-fix-r2.c0dwRQCi/.'
+- id: v129
+  name: 'V129 Field-Feedback Improvements: Quick Search Floating & Activation, AppIcon-Aligned
+    Menu Bar Icon, and Hub-Side Principal Device Display Naming [REQUIRES_SKILL: ui-craft]'
+  status: pending
+  gate: 'Independent PHASE_GATE / FULL across b175aef68e590a60805571dd26409c56db6c29d1..HEAD
+    passes with zero unresolved P0/P1 defects: (1) Deliverable 1 Quick Search .floating
+    + .accessory->.regular activation across Directory/Inbox/Settings verified by
+    Swift tests and live WindowServer stacking proof; (2) Deliverable 2 CitoStatusIcon
+    C·) geometry aligned with bin/AppIcon.icns verified by 1x/2x pixel tests and rendered
+    PNG visual audit; (3) Deliverable 3 Hub-side principal device display naming verified
+    across Storage/Migration, Hub RPC/Auth, exhaustive projections, Daemon local-overlay
+    precedence, CLI cito devices rename, and macOS MenuPopoverView/QuickSearch UI
+    with end-to-end tests; (4) full suite green (run_swift_tests.sh -O -warnings-as-errors,
+    cargo clippy --workspace --all-targets -- -D warnings, cargo fmt --all -- --check,
+    cargo test --locked --lib, cargo nextest run --locked --test native --no-fail-fast);
+    (5) detached ad-hoc 0.34.1 candidate DMG verified at /Users/tefx/Projects/cito/target/route-b-signoff/candidate/Cito-macos-arm64.dmg;
+    (6) protected boundaries intact (version 0.34.1 unchanged, zero edits to packaging/**/.github/**/bin/**/plugins/*/bin/**,
+    zero integration-specific hardcoding in core/ or src/macos/*.swift, v110/v111/v127/v128
+    contracts preserved, zero live ~/.cito/daemon/installed-app mutations).'
+  depends_on:
+  - v128
+  steps:
+  - id: v129.macos-shell-icon
+    name: 'Deliverables 1 & 2: Quick Search .floating + Surface Activation and AppIcon-Aligned
+      CitoStatusIcon (C · ))'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: ui-craft]
+
+
+      Deliver:
+
+      - [D1-SHELL] src/macos/AppShell.swift: Change DirectoryPanel (surface == .directory)
+      from panel.level = .normal to .floating while preserving hidesOnDeactivate =
+      false and collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]; keep
+      Inbox and Settings at .normal. Ensure attached confirmation sheets stack cleanly
+      above DirectoryPanel and Esc / copy-and-restore still closes and restores focus
+      to directoryVisit.caller.
+
+      - [D1-ACTIVATE] src/macos/AppShell.swift: Fix the .accessory -> .regular + popover.close()
+      activation race in AppShell.show(_:) across all 3 sibling surfaces (Directory,
+      Inbox, Settings) so switching activation policy reliably orders the target window
+      front and makes it key (orderFrontRegardless() + NSApp.activate(ignoringOtherApps:
+      true) + makeKeyAndOrderFront(nil), plus a guarded next-runloop re-activation
+      if still visible and not yet key — never stealing focus if already closed or
+      terminating).
+
+      - [D1-TESTS] tests/macos/AppShellWindowTests.swift: Replace stale panel.level
+      == .normal assertion with .floating + activation contract assertions, plus a
+      real WindowServer check proving DirectoryPanel stacks above an overlapping .normal-level
+      window and takes key focus.
+
+      - [D2-ICON] src/macos/CitoStatusIcon.swift: Delete the destructive .active-state
+      .destinationOut halo cutout (indicator/clearance erasure) and render exact C
+      · ) template geometry matching bin/AppIcon.icns at 20x20pt (1x and 2x Retina)
+      with crisp gap between C tips and right wave ): .active renders 100% template
+      ink on all 3 parts (C + centered dot + right wave )) with zero .destinationOut
+      erasure; .idle renders identical C · ) geometry with C at full ink and centered
+      dot + right wave ) at ~40% alpha; .warning renders the same C · ) base silhouette
+      plus only a small bottom-right attention badge dot with tight .destinationOut
+      clearance (~1.2-1.3pt) confined to the bottom-right corner.
+
+      - [D2-TESTS] tests/macos/CoreFoundationTests.swift: Replace inverted statusIconCutoutPixels
+      ("Active halo must erase outer C pixels") with discriminating 1x/2x pixel assertions:
+      (a) all 3 states pairwise distinct; (b) .active preserves outer C arc (zero
+      erasure vs .idle) and renders full-ink centered dot + right wave with clean
+      separation; (c) .warning renders bottom-right badge cutout cleanly.
+
+      - [D1D2-DOCS] docs/UI_CONTRACT.md: Update Quick Search floating/activation and
+      menu-bar status icon contracts to match D1 and D2.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Inspect bin/AppIcon.icns proportions and existing CitoStatusIcon.swift geometry
+      before tuning coordinates so the C arc, centered dot, and right wave ) align
+      cleanly at 20x20pt 1x and 2x.
+
+      - Guard any deferred next-runloop activation closure in AppShell.show(_:) against
+      closed/hidden windows, surface changes, and app termination.
+
+
+      Boundary:
+
+      - scope.allowed_paths: ["src/macos/AppShell.swift", "src/macos/CitoStatusIcon.swift",
+      "tests/macos/AppShellWindowTests.swift", "tests/macos/CoreFoundationTests.swift",
+      "docs/UI_CONTRACT.md"]
+
+      - scope.blocked_paths: ["plan.yaml", "Cargo.toml", "Cargo.lock", "crates/cito-native/Cargo.toml",
+      "packaging/**", ".github/**", "bin/**", "plugins/*/bin/**"]
+
+      - protected_state: Do not bump version 0.34.1, mutate live ~/.cito/, running
+      daemon, or installed Cito.app, or hardcode integration-specific logic in src/macos/*.swift.
+
+
+      Admit:
+
+      - tests/macos/run_swift_tests.sh passes under -O -warnings-as-errors including
+      the new WindowServer .floating stacking and 1x/2x CitoStatusIcon pixel assertions.
+
+
+      Recovery:
+
+      - Revert local worktree changes on irreconcilable failure; escalate only if
+      WindowServer test environment cannot run headless/unlocked.'
+    verification: tests/macos/run_swift_tests.sh
+    evidence_template: '- Commands run + exit codes (tests/macos/run_swift_tests.sh)
+
+      - Exact WindowServer .floating stacking + activation proof summary
+
+      - Exact 1x/2x CitoStatusIcon pixel assertion summary
+
+      - Files changed + git diff --stat'
+    refs:
+    - src/macos/AppShell.swift
+    - src/macos/CitoStatusIcon.swift
+    - tests/macos/AppShellWindowTests.swift
+    - tests/macos/CoreFoundationTests.swift
+    - docs/UI_CONTRACT.md
+    - bin/AppIcon.icns
+    agent: frontend-engineer
+  - id: v129.hub-device-naming
+    name: 'Deliverable 3 (HubEngine): Storage Migration, Authoritative effective_device_host_name,
+      device_set_host_name RPC & Projections'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [D3-STORAGE] crates/cito-native/src/core/hub/storage.rs: Add nullable custom_host_name
+      TEXT column to hub_device_control in SCHEMA plus idempotent PRAGMA table_info
+      ALTER TABLE migration (rollback & rolling-upgrade safe).
+
+      - [D3-HELPER] crates/cito-native/src/core/hub/{management,directory,rpc}.rs:
+      Introduce one authoritative helper effective_device_host_name(custom_host_name,
+      reported_display_host_name, reported_host_name) with strict precedence: non-empty
+      custom_host_name -> display_host_name -> host_name. Project it consistently
+      across EVERY Hub surface for (principal_id, host_id): directory_list / find
+      (entry["host_name"], attachment["host_name"], attachment["display_name"], channels,
+      host filter matching), agent_inventory (devices[*].host_name), and device_control
+      (custom_host_name, reported_host_name, supports_device_rename: true).
+
+      - [D3-RPC] crates/cito-native/src/core/hub/management.rs: Add human-authenticated
+      principal-scoped RPC device_set_host_name (human(p, principal)?; agents cannot
+      rename human devices). Validate via config::validate_host_name (<= 64 non-control
+      chars, trimmed; "" or null clears back to reported name). Reject unknown/foreign
+      host_id fail-closed (NOT_FOUND). Upsert/update hub_device_control cleanly for
+      known devices on that principal (online, human-attached 0-session, or retained)
+      and emit SSE/kv change hint immediately. Embedded local:// inherits automatically
+      via unified HubEngine.
+
+      - [D3-HUB-TESTS] crates/cito-native/src/core/hub/regression_tests.rs: Add unit/regression
+      tests covering schema migration idempotency, effective_device_host_name precedence
+      across directory_list/find/agent_inventory/device_control, host filter matching,
+      agent auth refusal, unknown/foreign host_id NOT_FOUND, online/offline/0-session
+      upsert & clear-to-reported-name, and principal/Hub isolation.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Keep custom_host_name strictly principal- and Hub-scoped in hub_device_control;
+      make config::validate_host_name accessible to hub::management if not already
+      pub(crate).
+
+      - Ensure directory/find host filter matches the resolved effective host name
+      cleanly and SSE/kv change hint fires immediately on set/clear so subscribers
+      refresh without polling delay.
+
+
+      Boundary:
+
+      - scope.allowed_paths: ["crates/cito-native/src/core/hub/storage.rs", "crates/cito-native/src/core/hub/management.rs",
+      "crates/cito-native/src/core/hub/directory.rs", "crates/cito-native/src/core/hub/rpc.rs",
+      "crates/cito-native/src/core/hub.rs", "crates/cito-native/src/core/hub/regression_tests.rs",
+      "crates/cito-native/src/core/config.rs", "crates/cito-native/src/core/lease.rs"]
+
+      - scope.blocked_paths: ["plan.yaml", "Cargo.toml", "Cargo.lock", "crates/cito-native/Cargo.toml",
+      "packaging/**", ".github/**", "bin/**", "plugins/*/bin/**"]
+
+      - protected_state: Preserve version 0.34.1, zero integration-specific hardcoding
+      in core/, preserve all v110/v111/v127/v128 contracts, and never touch live ~/.cito/
+      or running daemons.
+
+
+      Admit:
+
+      - cargo test --locked --lib hub:: and cargo clippy --workspace --all-targets
+      -- -D warnings pass cleanly.
+
+
+      Recovery:
+
+      - Revert worktree changes on irreconcilable schema or RPC contract conflict
+      and report the concrete mismatch.'
+    verification: 'cargo test --locked --lib hub:: && cargo clippy --workspace --all-targets
+      -- -D warnings'
+    evidence_template: '- Exact HubEngine contract summary (hub_device_control migration,
+      effective_device_host_name, device_set_host_name RPC, device_control/directory/agent_inventory
+      fields)
+
+      - Commands run + exit codes (cargo test --locked --lib hub::, cargo clippy --workspace
+      --all-targets -- -D warnings)
+
+      - Files changed + git diff --stat'
+    refs:
+    - crates/cito-native/src/core/hub/storage.rs
+    - crates/cito-native/src/core/hub/management.rs
+    - crates/cito-native/src/core/hub/directory.rs
+    - crates/cito-native/src/core/hub/rpc.rs
+    - crates/cito-native/src/core/config.rs
+    agent: software-engineer
+  - id: v129.daemon-cli-device-naming
+    name: 'Deliverable 3 (Daemon & CLI): Local-Overlay Precedence, set_device_host_name
+      IPC Action & cito devices rename CLI'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [D3-PRECEDENCE] crates/cito-native/src/core/daemon/{projection,poll,companion_projection}.rs:
+      Enforce daemon local-overlay precedence so local self.host_name.current() NEVER
+      overwrites a non-empty Hub custom_host_name for This Mac on that Hub, while
+      None/cleared seamlessly falls back to local effective_host_name. Project custom_host_name,
+      reported_host_name, and supports_device_rename cleanly into companion/daemon
+      device_control snapshots. Preserve cross-Hub isolation (Hub A rename only updates
+      Hub A''s hub_device_control row, never target machine ~/.cito/config.json or
+      Hub B name; works for remote Macs, Linux CLI-only hosts, CITO_HOST_NAME overrides,
+      older v0.34.x daemons, and offline/0-session devices).
+
+      - [D3-IPC] crates/cito-native/src/core/daemon/{http_actions,hub_control,action,ui_ipc}.rs
+      & core/transport.rs: Add daemon UI action set_device_host_name (hub, host_id,
+      host_name) calling Hub RPC device_set_host_name with clean UNSUPPORTED handling
+      against older Hubs (reusing HubClient::management_unsupported).
+
+      - [D3-CLI] crates/cito-native/src/core/cli.rs: Add cito devices rename <device>
+      [<name>] (plus --clear or empty string, honoring --hub and --json, reusing existing
+      cito devices selector resolution).
+
+      - [D3-DAEMON-CLI-TESTS] crates/cito-native/src/core/daemon/{tests,event_tests}.rs
+      & core/cli.rs: Add unit/regression tests covering This Mac precedence over local
+      host_name, clear-to-reported-name fallback, cross-Hub isolation, offline/0-session
+      rename, older-Hub UNSUPPORTED downgrade on set_device_host_name, and CLI cito
+      devices rename / --clear / --hub / --json.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Consume the landed v129.hub-device-naming RPC (device_set_host_name) and device_control
+      fields (custom_host_name, reported_host_name, supports_device_rename) directly.
+
+      - Audit daemon/http_actions/{prepare,receipts}.rs and daemon/mcp/directory.rs
+      so set_device_host_name receipt correlation and MCP/daemon directory views preserve
+      resolved host_name cleanly.
+
+
+      Boundary:
+
+      - scope.allowed_paths: ["crates/cito-native/src/core/transport.rs", "crates/cito-native/src/core/daemon/projection.rs",
+      "crates/cito-native/src/core/daemon/companion_projection.rs", "crates/cito-native/src/core/daemon/poll.rs",
+      "crates/cito-native/src/core/daemon/http_actions.rs", "crates/cito-native/src/core/daemon/http_actions/prepare.rs",
+      "crates/cito-native/src/core/daemon/http_actions/receipts.rs", "crates/cito-native/src/core/daemon/hub_control.rs",
+      "crates/cito-native/src/core/daemon/action.rs", "crates/cito-native/src/core/daemon/ui_ipc.rs",
+      "crates/cito-native/src/core/daemon/mcp/directory.rs", "crates/cito-native/src/core/daemon/tests.rs",
+      "crates/cito-native/src/core/daemon/event_tests.rs", "crates/cito-native/src/core/cli.rs"]
+
+      - scope.blocked_paths: ["plan.yaml", "Cargo.toml", "Cargo.lock", "crates/cito-native/Cargo.toml",
+      "packaging/**", ".github/**", "bin/**", "plugins/*/bin/**"]
+
+      - protected_state: Preserve version 0.34.1, zero integration-specific hardcoding
+      in core/, preserve all v110/v111/v127/v128 contracts, and never touch live ~/.cito/
+      or running daemons.
+
+
+      Admit:
+
+      - cargo test --locked --lib daemon::, cargo test --locked --lib cli::, and cargo
+      clippy --workspace --all-targets -- -D warnings pass cleanly.
+
+
+      Recovery:
+
+      - Revert worktree changes on irreconcilable wire mismatch with v129.hub-device-naming
+      and report the concrete mismatch.'
+    verification: 'cargo test --locked --lib daemon:: && cargo test --locked --lib
+      cli:: && cargo clippy --workspace --all-targets -- -D warnings'
+    evidence_template: '- Exact daemon UI IPC & CLI contract summary (set_device_host_name
+      request/receipt/UNSUPPORTED shape, device_control projection fields, cito devices
+      rename CLI)
+
+      - Commands run + exit codes (cargo test --locked --lib daemon::, cargo test
+      --locked --lib cli::, cargo clippy --workspace --all-targets -- -D warnings)
+
+      - Files changed + git diff --stat'
+    refs:
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/src/core/daemon/poll.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/hub_control.rs
+    - crates/cito-native/src/core/cli.rs
+    - crates/cito-native/src/core/transport.rs
+    depends_on:
+    - v129.hub-device-naming
+    agent: software-engineer
+  - id: v129.macos-device-rename
+    name: 'Deliverable 3 (macOS UI): Rename Device… Menu Action, Inline Device-Card
+      Editor & Live Directory/Quick Search Projection'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: ui-craft]
+
+
+      Deliver:
+
+      - [D3-WIRE] src/macos/{WireModels,Transport,AppStore,IncomingFrame,ReceiptTracker}.swift:
+      Decode device_control.custom_host_name, device_control.reported_host_name, and
+      device_control.supports_device_rename from the compiled v129.daemon-cli-device-naming
+      daemon projection. Add ActionOp set_device_host_name (hub, host_id, host_name)
+      and draft/receipt fence state matching inline session rename discipline.
+
+      - [D3-MENU] src/macos/{MenuStore,MenuPopoverView}.swift: Add "Rename Device…"
+      to each device header ⋯ menu in MenuPopoverView whenever the Hub advertises
+      supports_device_rename (for both remote devices and This Mac, including folded
+      or 0-session devices). Render a calm inline rename editor in the device card
+      matching inline session Rename… draft/receipt fence discipline: pre-filled with
+      current custom/effective name, placeholder showing reported name, Return submits,
+      Esc cancels, blank clears override back to reported name, and inline error banner
+      on failure (including UNSUPPORTED / validation / NOT_FOUND). Hide "Rename Device…"
+      cleanly on older Hubs lacking supports_device_rename. Keep Settings -> Hubs
+      & Network -> This Mac Host Name completely untouched.
+
+      - [D3-DIRECTORY] src/macos/{WorkspaceStore,QuickSearchView,QuickSearchInspector,NativeHelpers}.swift:
+      Ensure Directory / Quick Search device filters, rows, and Inspector reflect
+      renamed devices immediately without losing selection or scroll position.
+
+      - [D3-UI-TESTS] tests/macos/{StoreTests.swift,DaemonProjections.json,DirectoryCoverage.json}:
+      Add Swift store/wire tests verifying supports_device_rename gating (shown vs
+      hidden on older Hubs), remote & This Mac rename including folded/0-session cards,
+      pre-fill & reported-name placeholder, blank clear-to-reported-name, Esc cancel,
+      receipt/draft fence & inline error surfacing, and Directory/Quick Search filter/row/Inspector
+      live rename without losing selection.
+
+      - [D3-DOCS] docs/UI_CONTRACT.md: Document the "Rename Device…" menu item, inline
+      device-card editor, older-Hub hiding, and Settings This Mac Host Name separation.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Verify exact JSON field names against the landed v129.daemon-cli-device-naming
+      daemon projection (crates/cito-native/src/core/daemon/projection.rs and http_actions.rs)
+      before coding WireModels.swift.
+
+      - Keep SettingsStore.swift and SettingsHubsView.swift untouched so Settings
+      -> Hubs & Network -> This Mac Host Name remains unchanged.
+
+      - Ensure folded device cards remain able to display the inline rename editor
+      when "Rename Device…" is triggered from their header ⋯ menu.
+
+
+      Boundary:
+
+      - scope.allowed_paths: ["src/macos/WireModels.swift", "src/macos/Transport.swift",
+      "src/macos/AppStore.swift", "src/macos/MenuStore.swift", "src/macos/MenuPopoverView.swift",
+      "src/macos/WorkspaceStore.swift", "src/macos/QuickSearchView.swift", "src/macos/QuickSearchInspector.swift",
+      "src/macos/NativeHelpers.swift", "src/macos/IncomingFrame.swift", "src/macos/ReceiptTracker.swift",
+      "tests/macos/StoreTests.swift", "tests/macos/DaemonProjections.json", "tests/macos/DirectoryCoverage.json",
+      "docs/UI_CONTRACT.md"]
+
+      - scope.blocked_paths: ["plan.yaml", "Cargo.toml", "Cargo.lock", "crates/cito-native/Cargo.toml",
+      "packaging/**", ".github/**", "bin/**", "plugins/*/bin/**"]
+
+      - protected_state: Do not touch SettingsHubsView.swift / SettingsStore.swift,
+      do not bump 0.34.1, zero integration-specific hardcoding in src/macos/*.swift,
+      and never mutate live ~/.cito/ or installed Cito.app.
+
+
+      Admit:
+
+      - tests/macos/run_swift_tests.sh passes under -O -warnings-as-errors covering
+      all D1, D2, and D3 Swift store/shell/icon tests.
+
+
+      Recovery:
+
+      - If daemon wire fields differ from expectations, stop and report the exact
+      mismatch rather than inventing ad-hoc fallbacks.'
+    verification: tests/macos/run_swift_tests.sh
+    evidence_template: '- Commands run + exit codes (tests/macos/run_swift_tests.sh)
+
+      - Summary of D3 Swift wire, MenuPopoverView/MenuStore, and QuickSearch/Inspector
+      coverage
+
+      - Files changed + git diff --stat'
+    refs:
+    - src/macos/MenuPopoverView.swift
+    - src/macos/MenuStore.swift
+    - src/macos/QuickSearchView.swift
+    - src/macos/QuickSearchInspector.swift
+    - src/macos/WorkspaceStore.swift
+    - src/macos/Transport.swift
+    - src/macos/WireModels.swift
+    - src/macos/AppStore.swift
+    - tests/macos/StoreTests.swift
+    - docs/UI_CONTRACT.md
+    depends_on:
+    - v129.daemon-cli-device-naming
+    - v129.macos-shell-icon
+    agent: frontend-engineer
+  - id: v129.consolidate
+    name: 'Consolidation: Cross-Stack E2E Tests, Docs Parity, Visual Artifacts, Full
+      Suite & Detached 0.34.1 Candidate DMG'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [E2E-TESTS] crates/cito-native/tests/{hub/cases.rs,support/daemon/config_and_hubs.rs,support/ui/mod.rs,support/ui/pipe.rs}:
+      Add end-to-end Hub -> Daemon -> UI stdio companion & CLI (cito devices rename)
+      integration tests covering online, offline, and 0-session device rename, clear-to-reported-name,
+      cross-Hub isolation, This Mac precedence, agent auth refusal, unknown host_id
+      NOT_FOUND, and older-Hub graceful UNSUPPORTED downgrade.
+
+      - [DOCS-PARITY] docs/{UI_CONTRACT.md,DESIGN.md,FEEDBACK.md}: Verify and finalize
+      documentation parity across Deliverables 1-3 (no version bump, neutral vendor-free
+      English).
+
+      - [VISUAL-ARTIFACTS] Render fresh comparison PNGs into gitignored /Users/tefx/Projects/cito/target/route-b-signoff/v129-visual/
+      for independent audit: (a) bin/AppIcon.icns alongside new CitoStatusIcon (.idle,
+      .active, .warning) at enlarged scale and 20pt light/dark menu-bar strips; (b)
+      MenuPopoverView Rename Device… inline editor (light/dark, including folded/0-session
+      states) and Directory/Quick Search renamed-device presentation; update tools/screenshot_fixture.py
+      or tools/offscreen_gallery.swift only if needed to keep gallery fixtures valid.
+
+      - [CANDIDATE-DMG] Build the detached ad-hoc 0.34.1 candidate DMG at /Users/tefx/Projects/cito/target/route-b-signoff/candidate/Cito-macos-arm64.dmg
+      from a detached temporary staging worktree (never mutating repo bin/**, plugins/*/bin/**,
+      live ~/.cito/, running daemon, or installed Cito.app) and verify version 0.34.1,
+      bundle/CLI integrity, and clean git status.
+
+      - [FULL-BARRIER] Run the full required verification matrix cleanly on the converged
+      tree: tests/macos/run_swift_tests.sh (-O -warnings-as-errors), cargo clippy
+      --workspace --all-targets -- -D warnings, cargo fmt --all -- --check, cargo
+      test --locked --lib, and cargo nextest run --locked --test native --no-fail-fast.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Use an isolated temporary git worktree (removed in a trap/finally block) when
+      running cargo/swift release staging and packaging/release.py bundle + create_dmg
+      so the primary checkout''s bin/** and plugins/*/bin/** stay completely untouched
+      (AGENTS.md Native Build & Test).
+
+      - Keep all generated PNGs and DMG artifacts strictly under /Users/tefx/Projects/cito/target/route-b-signoff/
+      (gitignored) and never commit artifacts or touch packaging/**.
+
+
+      Boundary:
+
+      - scope.allowed_paths: ["crates/cito-native/tests/hub/cases.rs", "crates/cito-native/tests/support/daemon/config_and_hubs.rs",
+      "crates/cito-native/tests/support/ui/mod.rs", "crates/cito-native/tests/support/ui/pipe.rs",
+      "docs/UI_CONTRACT.md", "docs/DESIGN.md", "docs/FEEDBACK.md", "tools/screenshot_fixture.py",
+      "tools/offscreen_gallery.swift", "tools/capture_screenshots.py"]
+
+      - scope.blocked_paths: ["plan.yaml", "Cargo.toml", "Cargo.lock", "crates/cito-native/Cargo.toml",
+      "packaging/**", ".github/**", "bin/**", "plugins/*/bin/**"]
+
+      - protected_state: Preserve version 0.34.1, zero edits to packaging/**/.github/**/bin/**/plugins/*/bin/**,
+      zero live ~/.cito/ or running daemon or installed Cito.app mutations.
+
+
+      Admit:
+
+      - All 5 required verification commands pass with exit code 0, visual PNGs exist
+      under /Users/tefx/Projects/cito/target/route-b-signoff/v129-visual/, and detached
+      ad-hoc 0.34.1 candidate DMG exists and verifies at /Users/tefx/Projects/cito/target/route-b-signoff/candidate/Cito-macos-arm64.dmg
+      with clean git status.
+
+
+      Recovery:
+
+      - Clean up any temporary staging worktree on failure; fix integration regressions
+      within allowed_paths or escalate if production source fixes are required.'
+    verification: tests/macos/run_swift_tests.sh && cargo clippy --workspace --all-targets
+      -- -D warnings && cargo fmt --all -- --check && cargo test --locked --lib &&
+      cargo nextest run --locked --test native --no-fail-fast
+    evidence_template: "- Exact commands + exit codes + pass counts for:\n  1. tests/macos/run_swift_tests.sh\n\
+      \  2. cargo clippy --workspace --all-targets -- -D warnings\n  3. cargo fmt\
+      \ --all -- --check\n  4. cargo test --locked --lib\n  5. cargo nextest run --locked\
+      \ --test native --no-fail-fast\n- Rendered PNG paths + dimensions under /Users/tefx/Projects/cito/target/route-b-signoff/v129-visual/\n\
+      - Detached candidate DMG path, SHA-256, size, embedded Cito.app version (0.34.1),\
+      \ and git status --short proof"
+    refs:
+    - crates/cito-native/tests/hub/cases.rs
+    - crates/cito-native/tests/support/daemon/config_and_hubs.rs
+    - crates/cito-native/tests/support/ui/mod.rs
+    - crates/cito-native/tests/support/ui/pipe.rs
+    - docs/UI_CONTRACT.md
+    - tools/capture_screenshots.py
+    - tools/offscreen_gallery.swift
+    - packaging/release.py
+    depends_on:
+    - v129.macos-device-rename
+    agent: software-engineer
+  - id: v129.verify-runtime
+    name: 'Runtime Verification: Live WindowServer Stacking, Hub->Daemon->CLI/UI E2E
+      & Detached 0.34.1 Candidate DMG'
+    status: pending
+    description: 'step_type: verification
+
+      repo_change_policy: no_repo_change
+
+
+      Deliver:
+
+      - [RT-WINDOWSERVER] Independently verify Deliverable 1 on the real compiled
+      companion/test harness under macOS WindowServer: DirectoryPanel uses .floating
+      level, stacks above an overlapping .normal-level window, takes key focus, handles
+      attached confirmation sheets cleanly above the panel, returns focus to directoryVisit.caller
+      on Esc/copy-and-restore, and reliably activates across .accessory -> .regular
+      + popover.close() for all 3 sibling surfaces (Directory, Inbox, Settings) while
+      keeping Inbox and Settings at .normal.
+
+      - [RT-E2E] Independently verify Deliverable 3 end-to-end across real HubEngine
+      -> Daemon -> CLI (cito devices rename) and real daemon-to-companion stdio seams
+      in isolated temp sandboxes (never touching live ~/.cito/ or running daemons):
+      online, offline, and 0-session device rename; blank/--clear fallback to reported
+      name; cross-Hub isolation; This Mac precedence over local host_name; agent-principal
+      refusal; unknown/foreign host_id NOT_FOUND; and older-Hub graceful UNSUPPORTED
+      downgrade.
+
+      - [RT-DMG] Independently verify the detached ad-hoc 0.34.1 candidate DMG at
+      /Users/tefx/Projects/cito/target/route-b-signoff/candidate/Cito-macos-arm64.dmg
+      (mount/inspect in isolated temp path, confirm version 0.34.1, CLI --version
+      0.34.1, clean git status, zero edits to packaging/**/.github/**/bin/**/plugins/*/bin/**,
+      zero live ~/.cito/ or installed Cito.app mutation).
+
+      - [RT-BOUNDARY] Confirm zero integration-specific hardcoding in crates/cito-native/src/core/
+      or src/macos/*.swift and confirm all v110/v111/v127/v128 contracts remain intact.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Run all CLI/daemon/Hub runtime probes with isolated temporary CITO_STATE_DIR
+      / HOME directories and clean up all spawned child processes and mounted DMG
+      volumes in finally/trap blocks.
+
+      - Reuse valid full-suite evidence from v129.consolidate when HEAD is unchanged;
+      focus execution on live runtime seams, WindowServer stacking proof, and candidate
+      DMG verification.
+
+
+      Boundary:
+
+      - scope.allowed_paths: []
+
+      - scope.blocked_paths: ["plan.yaml", "src/**", "crates/**", "tests/**", "docs/**",
+      "packaging/**", ".github/**", "bin/**", "plugins/**"]
+
+      - protected_state: Strictly read-only repository; never mutate ~/.cito/, running
+      daemon, or installed /Applications/Cito.app.
+
+
+      Admit:
+
+      - Produce structured verifier.report.v2 with concrete command/exit-code/output
+      receipts for WindowServer stacking, real Hub->Daemon->CLI/UI rename seams, and
+      detached 0.34.1 DMG inspection.
+
+
+      Recovery:
+
+      - Report FAIL with concrete failing seam and reproduction command; do not edit
+      any repository file.'
+    verification: Read-only live runtime verification against compiled HEAD artifacts
+      and /Users/tefx/Projects/cito/target/route-b-signoff/candidate/Cito-macos-arm64.dmg
+    evidence_template: '- verifier.report.v2 summary (PASS/FAIL)
+
+      - Live WindowServer .floating stacking + 3-surface activation evidence
+
+      - Live Hub->Daemon->CLI/UI device-rename E2E receipts (online/offline/0-session,
+      clear, cross-Hub, This Mac, older-Hub)
+
+      - Detached 0.34.1 DMG mount/CLI/version/clean-tree receipts'
+    refs:
+    - src/macos/AppShell.swift
+    - tests/macos/AppShellWindowTests.swift
+    - crates/cito-native/tests/support/ui/mod.rs
+    - packaging/release.py
+    depends_on:
+    - v129.consolidate
+    agent: integration-verifier
+  - id: v129.verify-uiux
+    name: 'UI/UX Visual Audit: CitoStatusIcon vs AppIcon.icns, Rename Device… Surfaces
+      & UI_CONTRACT Parity'
+    status: pending
+    description: 'step_type: review
+
+      repo_change_policy: no_repo_change
+
+      [REQUIRES_SKILL: ui-craft]
+
+
+      Deliver:
+
+      - [UIUX-ICON] Perform blind screenshot-first inspection of rendered PNGs under
+      /Users/tefx/Projects/cito/target/route-b-signoff/v129-visual/ comparing bin/AppIcon.icns
+      alongside CitoStatusIcon (.idle, .active, .warning) at enlarged scale and 20pt
+      light/dark menu-bar strips: verify exact C · ) alignment and crisp gap between
+      C tips and right wave ), 100% template ink with zero outer-C erasure on .active,
+      ~40% alpha dot+wave with full-ink C on .idle, and clean bottom-right attention
+      badge dot (~1.2-1.3pt clearance) on .warning.
+
+      - [UIUX-RENAME] Inspect rendered PNGs of MenuPopoverView Rename Device… (light/dark,
+      remote & This Mac, folded & 0-session cards, pre-filled value + reported-name
+      placeholder + inline error banner) and Directory/Quick Search renamed-device
+      rows/filters/Inspector: verify calm editorial restraint matching inline session
+      Rename…, contrast, zero clipping/overflow, older-Hub hiding, and Settings ->
+      Hubs & Network -> This Mac Host Name untouched.
+
+      - [UIUX-CONTRACT] Cross-check observed rendered surfaces and WindowServer .floating
+      evidence against docs/UI_CONTRACT.md and v127/v128 Option C visual invariants;
+      classify any visual defect by severity (P0/P1/P2) with exact PNG path and coordinates.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Open every PNG directly via read tool before consulting source code (screenshot-first
+      audit).
+
+      - Verify both Light and Dark appearances at 2x Retina and confirm the 20pt menu-bar
+      strip legibility.
+
+
+      Boundary:
+
+      - scope.allowed_paths: []
+
+      - scope.blocked_paths: ["plan.yaml", "src/**", "crates/**", "tests/**", "docs/**",
+      "packaging/**", ".github/**", "bin/**", "plugins/**"]
+
+      - protected_state: Strictly read-only review; never edit repository files or
+      mutate live desktop/app state.
+
+
+      Admit:
+
+      - Produce structured visual audit verdict (PASS/FAIL) citing every inspected
+      PNG path under /Users/tefx/Projects/cito/target/route-b-signoff/v129-visual/
+      and confirming zero unresolved P0/P1 visual or contract defects.
+
+
+      Recovery:
+
+      - Report FAIL with concrete PNG evidence and defect taxonomy; do not edit repository
+      files.'
+    verification: Read-only multimodal visual audit of rendered PNGs under /Users/tefx/Projects/cito/target/route-b-signoff/v129-visual/
+      against docs/UI_CONTRACT.md
+    evidence_template: '- Visual audit verdict (PASS/FAIL)
+
+      - Inspected PNG inventory (AppIcon.icns vs CitoStatusIcon enlarged + 20pt light/dark
+      strips, Rename Device… states, Directory/Quick Search)
+
+      - Contrast, alignment, clipping, and UI_CONTRACT.md compliance findings'
+    refs:
+    - docs/UI_CONTRACT.md
+    - src/macos/CitoStatusIcon.swift
+    - src/macos/MenuPopoverView.swift
+    - src/macos/QuickSearchView.swift
+    - bin/AppIcon.icns
+    depends_on:
+    - v129.consolidate
+    agent: uiux-auditor
+  - id: v129.gate
+    name: 'Phase Gate (FULL): Independent Verification & Protected-Boundary Sign-Off
+      for v129'
+    status: pending
+    description: 'step_type: gate
+
+      repo_change_policy: no_repo_change
+
+
+      Deliver:
+
+      - [GATE-FULL] Execute independent PHASE_GATE / FULL review across b175aef68e590a60805571dd26409c56db6c29d1..HEAD
+      verifying complete closure of all three v129 deliverables: (1) Deliverable 1
+      Quick Search .floating + reliable .accessory->.regular activation across Directory/Inbox/Settings
+      + WindowServer stacking proof; (2) Deliverable 2 CitoStatusIcon C · ) alignment
+      with bin/AppIcon.icns + 1x/2x pixel assertions + rendered PNG audit; (3) Deliverable
+      3 Hub-side principal device display naming across storage/migration, effective_device_host_name
+      single resolution rule & exhaustive projection closure, device_set_host_name
+      RPC/auth/NOT_FOUND, Daemon local-overlay precedence & cross-Hub isolation &
+      set_device_host_name UNSUPPORTED downgrade, CLI cito devices rename, and macOS
+      MenuPopoverView/QuickSearch UI.
+
+      - [GATE-CHECKS] Verify all required commands passed on final HEAD: tests/macos/run_swift_tests.sh
+      (-O -warnings-as-errors), cargo clippy --workspace --all-targets -- -D warnings,
+      cargo fmt --all -- --check, cargo test --locked --lib, cargo nextest run --locked
+      --test native --no-fail-fast, plus end-to-end Hub->Daemon->UI/CLI tests, rendered
+      PNG inspection, live WindowServer stacking proof, and detached ad-hoc 0.34.1
+      candidate DMG at /Users/tefx/Projects/cito/target/route-b-signoff/candidate/Cito-macos-arm64.dmg.
+
+      - [GATE-BOUNDARIES] Verify all protected boundaries hold on git diff b175aef68e590a60805571dd26409c56db6c29d1..HEAD:
+      Cargo.toml/Cargo.lock/crates/cito-native/Cargo.toml remain 0.34.1; zero edits
+      to packaging/**, .github/**, bin/**, plugins/*/bin/**; zero integration-specific
+      hardcoding in crates/cito-native/src/core/ or src/macos/*.swift; v110/v111/v127/v128
+      contracts preserved; zero live ~/.cito/, daemon, or installed Cito.app mutations;
+      peer v129.verify-runtime and v129.verify-uiux verdicts PASS on identical HEAD.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Inspect full diff across Rust and Swift modules for D/S/E conservation (e.g.,
+      precedence on This Mac vs remote hubs, older-Hub graceful downgrade, .accessory->.regular
+      deferred activation guard against closed/terminating windows, and zero active-state
+      .destinationOut erasure).
+
+
+      Boundary:
+
+      - scope.allowed_paths: []
+
+      - scope.blocked_paths: ["plan.yaml", "src/**", "crates/**", "tests/**", "docs/**",
+      "packaging/**", ".github/**", "bin/**", "plugins/**"]
+
+      - protected_state: Strictly read-only gate review.
+
+
+      Admit:
+
+      - Emit gate.report.v2 with gate_kind: PHASE_GATE, mode: FULL, explicit verdict
+      (PASS/FAIL), checked diff range b175aef68e590a60805571dd26409c56db6c29d1..HEAD,
+      and verified peer receipts.
+
+
+      Recovery:
+
+      - Emit FAIL with exact file:line findings and required repair scope; do not
+      mutate repo or plan.yaml.'
+    verification: Read-only PHASE_GATE / FULL audit across b175aef68e590a60805571dd26409c56db6c29d1..HEAD
+    evidence_template: '- gate.report.v2 (gate_kind: PHASE_GATE, mode: FULL, verdict:
+      PASS/FAIL)
+
+      - Verified diff range (b175aef68e590a60805571dd26409c56db6c29d1..HEAD) & protected-boundary
+      audit
+
+      - Verified full test suite, visual PNG, WindowServer stacking, and 0.34.1 candidate
+      DMG receipts'
+    refs:
+    - docs/UI_CONTRACT.md
+    - src/macos/AppShell.swift
+    - src/macos/CitoStatusIcon.swift
+    - src/macos/MenuPopoverView.swift
+    - crates/cito-native/src/core/hub/storage.rs
+    - crates/cito-native/src/core/hub/management.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/src/core/cli.rs
+    depends_on:
+    - v129.consolidate
+    agent: gate-reviewer
