@@ -109576,3 +109576,750 @@ phases:
       Verification (Rust 1.93.1): daemon:: 222 passed; hub:: 195 passed/1 ignored;
       native nextest 354 passed/4 skipped; Clippy 0 warnings; fmt & git diff --check
       clean.'
+- id: v130
+  name: 'V130 In-Harness Option C (M1-M5): Remote Hub MCP Markdown & UI Gating, Wake
+    Card, Presence Badges, MCP App & Antigravity Title [REQUIRES_SKILL: contract-and-simplicity]'
+  status: pending
+  gate: 'All M1-M5 and docs/HARNESS_UI_CONTRACT.md requirements verified on the same
+    phase HEAD anchored after origin/main @ 119326173322538f36c07810a0a7881434085f34:
+    clippy 0 warnings, cargo fmt --check, daemon:: + hub:: + full cargo nextest run
+    --locked --test native --no-fail-fast, Pi & MCP App Node tests, real Producer->Consumer
+    mixed-version tests across M1-M5, real headless Chromium matrix (500px Dark, 480px
+    Light, 360px Dark & Light) with WCAG contrast and zero horizontal overflow, real
+    Pi PTY 80 & 110 col checks, fresh detached ad-hoc 0.34.1 candidate DMG verified
+    on private read-only mount, zero harness-specific branches in crates/cito-native/src/core/,
+    version kept at 0.34.1 with no tags, zero edits to blocked_paths, untouched live
+    ~/.cito/ / daemon / Cito.app, and PASS from independent v130.verify-runtime, v130.verify-uiux,
+    and PHASE_GATE / FULL v130.gate.'
+  context: 'Authorization & Strict Boundaries:
+
+    - Authorized by trusted upstream Personal:sig_625d67542f154256b7c91b0aa13d62f3
+    (Tier 2 plan-and-dispatch), anchored cleanly after DONE phase v129 on stable origin/main
+    @ 119326173322538f36c07810a0a7881434085f34.
+
+    - Target: normal push origin/main, independent PHASE_GATE / FULL, fresh detached
+    ad-hoc 0.34.1 candidate DMG, report only to upstream Personal:tefx-52de705d4a410f75.
+
+    - blocked_paths for ALL v130 steps: plan.yaml, src/macos/**, Cargo.toml, Cargo.lock,
+    crates/cito-native/Cargo.toml, packaging/**, .github/**, bin/**, plugins/*/bin/**.
+
+    - Zero harness-specific branches in crates/cito-native/src/core/; keep version
+    0.34.1; no tags; never touch live ~/.cito/, running daemon, or installed Cito.app.
+
+
+    Complete Contract (M1-M5 + Docs):
+
+    - M1 Remote Hub MCP: Local daemon POST /mcp keeps existing JSON content[0].text,
+    statelessness, and single 8 MiB budget (NO Markdown). Preserve 2025-06-18 / 2025-11-25
+    negotiation; pass validated per-request MCP-Protocol-Version header into Hub dispatch
+    without session state. With either version header, human tools (cito_status/listen/unlisten/find/send/inbox/manage_node/manage_device)
+    keep full canonical JSON in structuredContent and use compact Option C Markdown
+    in text: plumbing 1-2 lines, collections compact lists; send 4 states `✓ Sent
+    to Hub`, `⏸ Held · <reason>`, `△ Could not send`, `△ Send not confirmed — check
+    before retrying`; management shows exact `Approval required`, `Committed`, `Denied`,
+    `Expired`, `Superseded`, keeping post-commit warnings and error_code. Headerless
+    requests and app-only cito_poll keep JSON text + structuredContent. Extend mcp_protocol::budgeted_tool_result(payload,
+    text, budget) so combined payload+text never exceeds RESULT_BUDGET; bound/compact
+    Markdown BEFORE committing page ACK — accepted signal or committed effect must
+    never fail formatting afterward. tools/list static _meta.ui.resourceUri=ui://cito/listener
+    ONLY on cito_listen, NOT cito_status; tools/call isError never attaches UI; cito_listen
+    attaches UI only on ok; cito_status only on ok with >=1 ACTIVE or DISCONNECTED_RETAINED
+    pollable/resumable binding; stateless tools never attach UI.
+
+    - M2 Wake card: Preserve format_wake_payload, UNTRUSTED_SAFETY_WARNING, unclosable
+    adaptive backtick fence, header_label() spoofing defense, closing unclosed trusted
+    fences, final card raw/JSON <=512 KiB fits_wake_card, and exact v127 signal_id:
+    + [trust: trusted]/[trust: untrusted] footer. Trusted single: `◉ Cito · ← <sender>`,
+    trusted batch: `◉ Cito · <N> messages<target_part>` with `<i+1>. ← <sender>`;
+    untrusted single: `△ Cito · ← <sender> [trust: untrusted]`, untrusted batch: `△
+    Cito · <N> messages<target_part> [trust: untrusted]`.
+
+    - M3 Presence badge: Delete session_activity.rs 47-line slug extraction + dead
+    imports/tests; unify format_badge(unread: u64): 0 -> `◉ Cito`, 1..99 -> `◉ Cito
+    · {unread}`, >=100 -> `◉ Cito · 99+` (IPC numeric count untruncated). Claude hook
+    and sidecar clear_unread_badge strip ` · ` suffix ONLY when all ASCII digits or
+    `99+`, keeping anchored legacy ` (<digits>)` and leaving idle / `Cito · <slug>`
+    intact. Pi native.rs identify/probe carries unread_count; cito-bridge.ts initializes
+    { text: "◉ Cito", unreadCount: 0 }, displays daemon badge directly and keeps legacy
+    ` (N)`; parseWakeEnvelope strips optional `◉ ` / `△ ` and `← ` to accept v130,
+    v127, and pre-v127 without a third syntax.
+
+    - M4 MCP App: In core/hub/mcp_app.rs and tests/support/mcp-app.mjs (built on v127
+    Option C tokens & !host.canMessage CTA): remove `<h1>Listener inbox</h1>`; 1 node
+    line 1 `● <clean title> · <hub>` + copyable address pill (Copy->`✓ Copied`), hide
+    #sessions; multi-node clean-title <select> appending `· #<4-hex>` ONLY on exact
+    active title collision (never exposing `conv:<32-hex>`); 0 nodes `○ No active
+    listener · Run cito_listen in chat` hiding select/address/copy. Line 2: `Connected
+    · 0 unread` (or `N unread`), optional `✓ M staged`, `N sessions`, Hub `Protected`,
+    folded into one `▸ Details`. Responsive 320-550px; <=380px full-width wrapping
+    pill with middle ellipsis copying raw display_address; 360/500px light/dark scrollWidth
+    <= clientWidth. Hairline-separated unread items (no nested boxes), non-color `Unread`
+    / `✓ Draft staged · Still unread`, staging never clears unread; sole Cobalt primary
+    CTA `Prepare Draft` when sendable else `Copy Prompt` (secondary `Copy Prompt`
+    when sendable); literal `Copy Message` inside folded `▸ Info` with signal_ref/sender_id/time.
+    Allowlist standard hostContext.styles.variables with strict color/font validation
+    (forbid url(, var(, ;, braces, angle brackets; guarded document.documentElement?.style?.setProperty(...);
+    no cssText/HTML interpolation); light/dark text/pill >=4.5:1, control borders
+    >=3:1, unclipped focus-visible. Preserve pre-script CSP, zero external resources,
+    postMessage e.source === window.parent + origin pinning (opaque "null" must never
+    pin ''*''), decks, 5-min lease auto-renew, clearProjection() on offline/BINDING_REQUIRED,
+    reachable 0-card oversized_skipped, readonly #copyText only on copy failure, \w+
+    IDs, and Node mock/handshake sync.
+
+    - M5 Antigravity: Derive bounded single-line displayTitle solely from structured
+    req["signals"] + req["trust"] (never req["text"]): trusted single `◉ Cito · <sender>`,
+    untrusted `△ Cito · <sender> (Untrusted)`, trusted batch `◉ Cito · <N> messages`,
+    untrusted batch `△ Cito · <N> messages (Untrusted)`, legacy checkpoint fallback
+    `◉ Cito`.
+
+    - Docs: Sync docs/HARNESS_UI_CONTRACT.md.'
+  depends_on:
+  - v129
+  steps:
+  - id: v130.m1-hub-mcp
+    name: 'M1 Remote Hub MCP: Protocol-Version Option C Markdown, Combined Budget
+      & Pre-ACK Bounding, UI _meta Gating'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [M1.1] core/hub/http.rs & core/hub/mcp.rs: preserve 2025-06-18 / 2025-11-25
+      protocol negotiation and pass validated per-request MCP-Protocol-Version header
+      into Hub mcp::dispatch without session state; leave local daemon POST /mcp untouched
+      (existing JSON content[0].text, statelessness, 8 MiB budget, NO Markdown).
+
+      - [M1.2] core/hub/mcp.rs: when MCP-Protocol-Version is 2025-06-18 or 2025-11-25,
+      human tools (cito_status, cito_listen, cito_unlisten, cito_find, cito_send,
+      cito_inbox, cito_manage_node, cito_manage_device) keep canonical JSON in structuredContent
+      and emit compact Option C Markdown in content[0].text: plumbing 1-2 lines, collections
+      compact lists; cito_send 4 states (`✓ Sent to Hub`, `⏸ Held · <reason>`, `△
+      Could not send`, `△ Send not confirmed — check before retrying`); management
+      shows exact `Approval required`, `Committed`, `Denied`, `Expired`, `Superseded`,
+      keeping post-commit warnings and error_code. Headerless requests and app-only
+      cito_poll keep JSON text + structuredContent.
+
+      - [M1.3] core/mcp_protocol.rs, core/hub/mcp.rs, core/hub/mcp_node.rs: extend
+      mcp_protocol::budgeted_tool_result(payload, text, budget) so combined payload+text
+      never exceeds RESULT_BUDGET; bound/compact Markdown BEFORE committing inbox
+      page ACK so an accepted signal or committed effect can never fail formatting
+      afterward.
+
+      - [M1.4] core/mcp_protocol.rs & core/hub/mcp.rs: tools/list static _meta.ui.resourceUri=ui://cito/listener
+      ONLY on cito_listen (NOT cito_status); tools/call isError never attaches UI;
+      cito_listen attaches UI only on ok; cito_status only on ok with >=1 ACTIVE or
+      DISCONNECTED_RETAINED pollable/resumable binding; stateless tools never attach
+      UI.
+
+      - [M1.5] core/hub/regression_tests.rs & tests/hub/cases.rs: update and add real
+      Producer->Consumer tests covering both header versions Markdown + structuredContent
+      vs headerless JSON, cito_poll, near-RESULT_BUDGET pre-ACK bounding, cito_send
+      4 states, management settlements + warnings/error_code, and cito_status zero/retained/active/error
+      + tools/list UI gating.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Keep format_wake_payload and UNTRUSTED_SAFETY_WARNING in core/mcp_protocol.rs
+      completely unchanged.
+
+      - Handle cito_devices consistently with stateless human collection tools (never
+      attaching UI).
+
+      - Ensure zero harness-specific branches in crates/cito-native/src/core/.
+
+
+      Boundary:
+
+      - allowed_paths: crates/cito-native/src/core/mcp_protocol.rs, crates/cito-native/src/core/hub/http.rs,
+      crates/cito-native/src/core/hub/mcp.rs, crates/cito-native/src/core/hub/mcp_node.rs,
+      crates/cito-native/src/core/hub/regression_tests.rs, crates/cito-native/tests/hub/cases.rs
+
+      - blocked_paths: plan.yaml, src/macos/**, Cargo.toml, Cargo.lock, crates/cito-native/Cargo.toml,
+      packaging/**, .github/**, bin/**, plugins/*/bin/**
+
+      - Never touch live ~/.cito/, running daemon, or installed Cito.app; keep version
+      0.34.1; no tags.
+
+
+      Admit:
+
+      - Targeted Rust unit + hub integration tests and clippy pass with 0 warnings
+      on touched files.
+
+
+      Recovery:
+
+      - Revert worktree changes on irreconcilable budget/protocol ambiguity and report
+      blocker without editing blocked_paths.'
+    verification: 'cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      -- -D warnings && cargo test --locked --lib mcp_protocol:: && cargo test --locked
+      --lib hub:: && cargo nextest run --locked --test native -E ''test(/hub/)'''
+    evidence_template: Commands run, exact pass/fail counts for hub/mcp_protocol unit
+      + integration tests, clippy/fmt results, and list of modified files.
+    refs:
+    - crates/cito-native/src/core/mcp_protocol.rs
+    - crates/cito-native/src/core/hub/http.rs
+    - crates/cito-native/src/core/hub/mcp.rs
+    - crates/cito-native/src/core/hub/mcp_node.rs
+    - crates/cito-native/src/core/hub/regression_tests.rs
+    - crates/cito-native/tests/hub/cases.rs
+    agent: software-engineer
+  - id: v130.m2-wake-and-pi
+    name: M2 Shared Wake Card & M3 Pi Bridge / Native Unread Count + Mixed-Version
+      Envelope Parsing
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [M2.1] core/state.rs: update render_wake_card headers while preserving\
+      \ format_wake_payload, UNTRUSTED_SAFETY_WARNING, unclosable adaptive backtick\
+      \ fence, header_label() spoofing defense, closing unclosed trusted fences, final\
+      \ card raw/JSON <=512 KiB fits_wake_card, and exact v127 signal_id: + [trust:\
+      \ trusted]/[trust: untrusted] footer:\n  - Trusted single: `◉ Cito · ← <sender>`\n\
+      \  - Trusted batch: `◉ Cito · <N> messages<target_part>` with `<i+1>. ← <sender>`\n\
+      \  - Untrusted single: `△ Cito · ← <sender> [trust: untrusted]`\n  - Untrusted\
+      \ batch: `△ Cito · <N> messages<target_part> [trust: untrusted]`\n- [M3.Pi]\
+      \ plugins/pi/native.rs: ensure identify and probe responses carry unread_count\
+      \ faithfully alongside badge.\n- [M3.Bridge] plugins/pi/cito-bridge.ts: initialize\
+      \ badge state to `{ text: \"◉ Cito\", unreadCount: 0 }`, display daemon badge\
+      \ text directly while keeping legacy ` (N)` parsing compatibility, and update\
+      \ parseWakeEnvelope to strip optional `◉ ` / `△ ` and `← ` so it accepts v130,\
+      \ v127, and pre-v127 wake envelopes without introducing a third syntax.\n- [M2/M3.Tests]\
+      \ core/state_tests.rs, tests/support/pi-bridge.mjs, tests/support/plugins/mod.rs:\
+      \ update and add real state.rs -> cito-bridge.ts Producer->Consumer mixed-version\
+      \ tests covering wake trust/batch/spoof/unclosed-fence/512 KiB budget across\
+      \ v130, v127, and pre-v127 layouts, plus Pi identify/probe unread_count and\
+      \ direct daemon badge rendering.\n\nImplementation Notes (Non-Binding):\n- Keep\
+      \ cito-bridge.ts compatible with dependency-free Node type stripping (--experimental-strip-types)\
+      \ and erasableSyntaxOnly.\n- Ensure zero harness-specific branches in crates/cito-native/src/core/.\n\
+      \nBoundary:\n- allowed_paths: crates/cito-native/src/core/state.rs, crates/cito-native/src/core/state_tests.rs,\
+      \ plugins/pi/native.rs, plugins/pi/cito-bridge.ts, crates/cito-native/tests/support/pi-bridge.mjs,\
+      \ crates/cito-native/tests/support/plugins/mod.rs\n- blocked_paths: plan.yaml,\
+      \ src/macos/**, Cargo.toml, Cargo.lock, crates/cito-native/Cargo.toml, packaging/**,\
+      \ .github/**, bin/**, plugins/*/bin/**\n- Never touch live ~/.cito/, running\
+      \ daemon, or installed Cito.app; keep version 0.34.1; no tags.\n\nAdmit:\n-\
+      \ state_tests, Pi Node tests, real state.rs->cito-bridge.ts Producer->Consumer\
+      \ native tests, and clippy pass with 0 warnings.\n\nRecovery:\n- Revert worktree\
+      \ changes if any Pi host compatibility constraint conflicts with the contract\
+      \ and escalate without touching blocked_paths."
+    verification: 'cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      -- -D warnings && cargo test --locked --lib state_tests:: && node --experimental-strip-types
+      crates/cito-native/tests/support/pi-bridge.mjs && cargo nextest run --locked
+      --test native -E ''test(/pi_bridge/)'''
+    evidence_template: Commands run, exact pass/fail counts for state_tests, pi-bridge.mjs,
+      and pi_bridge native tests, clippy/fmt results, and modified files.
+    refs:
+    - crates/cito-native/src/core/state.rs
+    - crates/cito-native/src/core/state_tests.rs
+    - plugins/pi/native.rs
+    - plugins/pi/cito-bridge.ts
+    - crates/cito-native/tests/support/pi-bridge.mjs
+    - crates/cito-native/tests/support/plugins/mod.rs
+    agent: software-engineer
+  - id: v130.m3-badge-and-claude
+    name: M3 Unified Presence Badge (session_activity.rs Pi_down) & Claude Hook/Sidecar
+      clear_unread_badge
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [M3.Core] core/session_activity.rs: delete the 47-line slug extraction logic
+      and its dead imports (normalize_hub_name, normalize_slug, is_generic_session_label
+      if unused) and obsolete slug-extraction tests; unify format_badge(unread: u64)
+      to emit `0` -> `◉ Cito`, `1..99` -> `◉ Cito · {unread}`, `>=100` -> `◉ Cito
+      · 99+`, while keeping IPC numeric unread_count untruncated.
+
+      - [M3.Claude] plugins/claude/native.rs: update Claude hook and sidecar clear_unread_badge
+      to strip a trailing ` · <suffix>` ONLY when `<suffix>` is all ASCII digits or
+      `99+`, while preserving anchored legacy ` (<digits>)` stripping and leaving
+      idle (`◉ Cito`) and slugged (`Cito · <slug>`) badges intact.
+
+      - [M3.Tests] core/session_activity.rs, plugins/claude/tests.rs, tests/support/plugins/claude.rs:
+      update existing badge assertions and add Producer->Consumer tests verifying
+      daemon format_badge(0/1/99/100/250) + untruncated IPC unread_count and Claude
+      hook/sidecar clear_unread_badge across v130 (`◉ Cito · 2`, `◉ Cito · 99+`),
+      idle (`◉ Cito`), legacy (`Working (2)`), and non-numeric slug (`Cito · work`,
+      `Cito · 99x`, `Cito · 99++`).
+
+
+      Implementation Notes (Non-Binding):
+
+      - Verify both hook and sidecar paths in plugins/claude/native.rs route through
+      the unified clear_unread_badge helper so sibling paths cannot diverge.
+
+      - Ensure zero harness-specific branches in crates/cito-native/src/core/.
+
+
+      Boundary:
+
+      - allowed_paths: crates/cito-native/src/core/session_activity.rs, plugins/claude/native.rs,
+      plugins/claude/tests.rs, crates/cito-native/tests/support/plugins/claude.rs
+
+      - blocked_paths: plan.yaml, src/macos/**, Cargo.toml, Cargo.lock, crates/cito-native/Cargo.toml,
+      packaging/**, .github/**, bin/**, plugins/*/bin/**
+
+      - Never touch live ~/.cito/, running daemon, or installed Cito.app; keep version
+      0.34.1; no tags.
+
+
+      Admit:
+
+      - session_activity unit tests, claude plugin unit + native tests, and clippy
+      pass with 0 warnings.
+
+
+      Recovery:
+
+      - Revert worktree changes on irreconcilable seam conflict and report blocker
+      without editing blocked_paths.'
+    verification: 'cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      -- -D warnings && cargo test --locked --lib session_activity:: && cargo test
+      --locked --bin cito-plugin-claude && cargo nextest run --locked --test native
+      -E ''test(/claude/)'''
+    evidence_template: Commands run, exact pass/fail counts for session_activity,
+      claude unit + native tests, clippy/fmt results, and modified files.
+    refs:
+    - crates/cito-native/src/core/session_activity.rs
+    - plugins/claude/native.rs
+    - plugins/claude/tests.rs
+    - crates/cito-native/tests/support/plugins/claude.rs
+    agent: software-engineer
+  - id: v130.m4-mcp-app
+    name: 'M4 Remote MCP App (ui://cito/listener) Option C Refinement, Host Theme
+      Allowlist & Node VM Sync [REQUIRES_SKILL: ui-craft]'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: ui-craft]
+
+
+      Deliver:
+
+      - [M4.Header] core/hub/mcp_app.rs: built on v127 Option C tokens & !host.canMessage
+      CTA, remove `<h1>Listener inbox</h1>`; 1 node line 1 `● <clean title> · <hub>`
+      + copyable address pill (Copy -> `✓ Copied`), hide `#sessions`; multi-node clean-title
+      `<select>` appending `· #<4-hex>` ONLY on exact active title collision (never
+      exposing `conv:<32-hex>`); 0 nodes `○ No active listener · Run cito_listen in
+      chat` hiding select/address/copy. Line 2: `Connected · 0 unread` (or `N unread`),
+      optional `✓ M staged`, `N sessions`, Hub `Protected`, folded into one `▸ Details`.
+
+      - [M4.Layout] core/hub/mcp_app.rs: responsive 320-550px; <=380px full-width
+      wrapping pill with middle ellipsis copying raw `display_address`; 360/500px
+      light/dark `scrollWidth <= clientWidth`; hairline-separated unread items (no
+      nested boxes), non-color `Unread` / `✓ Draft staged · Still unread`, staging
+      never clears unread; sole Cobalt primary CTA `Prepare Draft` when sendable else
+      `Copy Prompt` (secondary `Copy Prompt` when sendable); literal `Copy Message`
+      inside folded `▸ Info` with `signal_ref`/`sender_id`/time.
+
+      - [M4.ThemeSecurity] core/hub/mcp_app.rs: allowlist standard `hostContext.styles.variables`
+      with strict color/font validation (forbid `url(`, `var(`, `;`, braces, angle
+      brackets; guarded `document.documentElement?.style?.setProperty(...)`; no `cssText`/HTML
+      interpolation); light/dark text/pill >=4.5:1, control borders >=3:1, unclipped
+      `focus-visible`; preserve pre-script CSP, zero external resources, `postMessage`
+      `e.source === window.parent` + origin pinning (opaque `"null"` must never pin
+      `''*''`), decks, 5-min lease auto-renew, `clearProjection()` on offline/`BINDING_REQUIRED`,
+      reachable 0-card `oversized_skipped`, readonly `#copyText` only on copy failure,
+      `\w+` IDs.
+
+      - [M4.Tests] tests/support/mcp-app.mjs: sync Node VM mock/handshake and cover
+      all header states, collision `#<4-hex>` disambiguation, CJK/English long titles,
+      responsive address pill copying raw `display_address`, unread/staged cues, CTA
+      polarity, folded `▸ Info` + literal `Copy Message`, `hostContext.styles.variables`
+      allowlist/rejection, origin pinning (including opaque `"null"`), offline/`BINDING_REQUIRED`,
+      0-card `oversized_skipped`, preparing/refused/unknown, and clipboard-denied
+      `#copyText`.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Keep JS compatible with mcp-app.mjs VM primitives (`el(id)` / `className`
+      / `hidden` / `textContent`, `\w+` IDs).
+
+      - If tests/hub/cases.rs has legacy HTML string assertions affected by the removed/renamed
+      summary text, note them for v130.consolidate without editing tests/hub/cases.rs
+      in this step.
+
+      - Verify in real headless Chromium across 500px Dark, 480px Light, 360px Dark
+      & Light before completing.
+
+
+      Boundary:
+
+      - allowed_paths: crates/cito-native/src/core/hub/mcp_app.rs, crates/cito-native/tests/support/mcp-app.mjs
+
+      - blocked_paths: plan.yaml, src/macos/**, Cargo.toml, Cargo.lock, crates/cito-native/Cargo.toml,
+      packaging/**, .github/**, bin/**, plugins/*/bin/**
+
+      - Never touch live ~/.cito/, running daemon, or installed Cito.app; keep version
+      0.34.1; no tags.
+
+
+      Admit:
+
+      - mcp-app.mjs Node tests, hub::mcp_app unit tests, clippy/fmt, and headless
+      Chromium contrast/overflow checks pass.
+
+
+      Recovery:
+
+      - Revert worktree changes on irreconcilable VM or contrast conflict and report
+      blocker without editing blocked_paths.'
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      -- -D warnings && cargo test --locked --lib hub::mcp_app && node --test crates/cito-native/tests/support/mcp-app.mjs
+    evidence_template: Commands run, mcp-app.mjs pass counts, headless Chromium viewport/theme
+      contrast & scrollWidth measurements, clippy/fmt results, and modified files.
+    refs:
+    - crates/cito-native/src/core/hub/mcp_app.rs
+    - crates/cito-native/tests/support/mcp-app.mjs
+    agent: frontend-engineer
+  - id: v130.m5-antigravity
+    name: M5 Antigravity Structured displayTitle Derivation (4 States + Legacy Fallback)
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [M5.1] plugins/antigravity/native.rs: derive bounded single-line\
+      \ `displayTitle` solely from structured `req[\"signals\"]` and `req[\"trust\"\
+      ]` (NEVER parsing or inspecting `req[\"text\"]`):\n  - Trusted single: `◉ Cito\
+      \ · <sender>`\n  - Untrusted single: `△ Cito · <sender> (Untrusted)`\n  - Trusted\
+      \ batch: `◉ Cito · <N> messages`\n  - Untrusted batch: `△ Cito · <N> messages\
+      \ (Untrusted)`\n  - Legacy checkpoint fallback (absent/empty/unusable `req[\"\
+      signals\"]`): `◉ Cito`\n- [M5.2] plugins/antigravity/native.rs & tests/support/plugins/antigravity.rs:\
+      \ sanitize/bound sender to a single line (no control chars/newlines, safe UTF-8\
+      \ truncation), update legacy `\"Cito Wake\"` expectations, and add tests proving\
+      \ all 4 structured states, spoofed/hostile `req[\"text\"]` ignored, missing/malformed\
+      \ `req[\"trust\"]` treated conservatively as untrusted, and legacy checkpoint\
+      \ fallback `◉ Cito`.\n\nImplementation Notes (Non-Binding):\n- Verify sender\
+      \ derivation reuses the structured `from` fields emitted by core/receiver.rs\
+      \ (`from_user`, `from_host_name`, `from_title`, etc. / nested `from` object\
+      \ as present in `req[\"signals\"][0]`).\n- Ensure zero edits to crates/cito-native/src/core/.\n\
+      \nBoundary:\n- allowed_paths: plugins/antigravity/native.rs, crates/cito-native/tests/support/plugins/antigravity.rs\n\
+      - blocked_paths: plan.yaml, src/macos/**, Cargo.toml, Cargo.lock, crates/cito-native/Cargo.toml,\
+      \ packaging/**, .github/**, bin/**, plugins/*/bin/**\n- Never touch live ~/.cito/,\
+      \ running daemon, or installed Cito.app; keep version 0.34.1; no tags.\n\nAdmit:\n\
+      - Antigravity unit + native integration tests and clippy/fmt pass with 0 warnings.\n\
+      \nRecovery:\n- Revert worktree changes if structured wake payload schema differs\
+      \ unexpectedly from receiver.rs and report blocker without editing blocked_paths."
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      -- -D warnings && cargo test --locked --bin cito-plugin-antigravity && cargo
+      nextest run --locked --test native -E 'test(/antigravity/)'
+    evidence_template: Commands run, exact pass/fail counts for antigravity unit +
+      native tests across all 4 states + legacy fallback, clippy/fmt results, and
+      modified files.
+    refs:
+    - plugins/antigravity/native.rs
+    - crates/cito-native/tests/support/plugins/antigravity.rs
+    agent: software-engineer
+  - id: v130.consolidate
+    name: 'V130 Consolidation: HARNESS_UI_CONTRACT.md Sync, Cross-Track Closure, Full
+      Suite & Detached 0.34.1 Candidate DMG [REQUIRES_SKILL: contract-and-simplicity]'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [C1] docs/HARNESS_UI_CONTRACT.md: sync the complete In-Harness Option C contract
+      to reflect all integrated v130 M1-M5 surfaces, rules, and verification criteria
+      (English-only, neutral examples).
+
+      - [C2] Cross-track integration & structural hygiene ([REQUIRES_SKILL: contract-and-simplicity]):
+      reconcile any cross-track assertions (e.g., tests/hub/cases.rs HTML assertions
+      vs M4 mcp_app.rs, tests/support/distribution.rs, tests/support/plugins/mod.rs),
+      verify complete Producer->Consumer mixed-version coverage across M1-M5, eliminate
+      any dead code/gauge redundancy/harness-specific branches in crates/cito-native/src/core/,
+      and confirm zero diffs in blocked_paths and version 0.34.1 unchanged.
+
+      - [C3] Full consolidation verification barrier: pass cargo fmt --check, cargo
+      clippy --workspace --all-targets -- -D warnings (0 warnings), daemon:: + hub::
+      unit tests, full cargo nextest run --locked --test native --no-fail-fast, Pi
+      & MCP App Node tests, real headless Chromium matrix (500px Dark, 480px Light,
+      360px Dark & Light across all states with WCAG contrast & zero overflow), and
+      real Pi PTY checks at 80 and 110 columns.
+
+      - [C4] Fresh detached ad-hoc 0.34.1 candidate DMG: build in an isolated staging
+      checkout/worktree under target/v130-signoff/candidate/ (zero edits to tracked
+      bin/, plugins/*/bin/, packaging/, live ~/.cito/, running daemon, or installed
+      Cito.app; no git tag), verify bundle, CLI, version 0.34.1, and SHA-256 checksum
+      on a private read-only mount, and record exact artifact paths/checksums for
+      peer verifiers.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Keep any Chromium/PTY capture artifacts strictly under untracked target/v130-signoff/
+      so git status stays clean after commit.
+
+      - Verify git diff --name-only 119326173322538f36c07810a0a7881434085f34..HEAD
+      touches zero blocked_paths.
+
+
+      Boundary:
+
+      - allowed_paths: docs/HARNESS_UI_CONTRACT.md, crates/cito-native/src/core/mcp_protocol.rs,
+      crates/cito-native/src/core/hub/http.rs, crates/cito-native/src/core/hub/mcp.rs,
+      crates/cito-native/src/core/hub/mcp_node.rs, crates/cito-native/src/core/hub/mcp_app.rs,
+      crates/cito-native/src/core/hub/regression_tests.rs, crates/cito-native/src/core/state.rs,
+      crates/cito-native/src/core/state_tests.rs, crates/cito-native/src/core/session_activity.rs,
+      plugins/claude/native.rs, plugins/claude/tests.rs, plugins/pi/native.rs, plugins/pi/cito-bridge.ts,
+      plugins/antigravity/native.rs, crates/cito-native/tests/hub/cases.rs, crates/cito-native/tests/support/mcp-app.mjs,
+      crates/cito-native/tests/support/pi-bridge.mjs, crates/cito-native/tests/support/distribution.rs,
+      crates/cito-native/tests/support/plugins/mod.rs, crates/cito-native/tests/support/plugins/claude.rs,
+      crates/cito-native/tests/support/plugins/antigravity.rs
+
+      - blocked_paths: plan.yaml, src/macos/**, Cargo.toml, Cargo.lock, crates/cito-native/Cargo.toml,
+      packaging/**, .github/**, bin/**, plugins/*/bin/**
+
+      - Never touch live ~/.cito/, running daemon, or installed Cito.app; keep version
+      0.34.1; no tags.
+
+
+      Admit:
+
+      - Full workspace verification barrier, real Chromium & Pi PTY checks, and detached
+      ad-hoc 0.34.1 candidate DMG verification all pass cleanly on the committed HEAD.
+
+
+      Recovery:
+
+      - Fix cross-track regressions within allowed_paths or stop and report if any
+      defect requires touching blocked_paths.'
+    verification: 'cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      -- -D warnings && cargo test --locked --lib daemon:: && cargo test --locked
+      --lib hub:: && cargo nextest run --locked --test native --no-fail-fast && node
+      --test crates/cito-native/tests/support/mcp-app.mjs && node --experimental-strip-types
+      crates/cito-native/tests/support/pi-bridge.mjs'
+    evidence_template: Exact commands & pass counts for fmt, clippy, daemon::, hub::,
+      full nextest native, mcp-app.mjs, pi-bridge.mjs; Chromium matrix & Pi PTY 80/110-col
+      evidence; detached 0.34.1 candidate DMG path + SHA-256 + private mount verification;
+      git diff --stat vs 119326173322538f36c07810a0a7881434085f34 confirming zero
+      blocked_paths edits.
+    refs:
+    - docs/HARNESS_UI_CONTRACT.md
+    - crates/cito-native/tests/hub/cases.rs
+    - crates/cito-native/tests/support/distribution.rs
+    - crates/cito-native/tests/support/plugins/mod.rs
+    - crates/cito-native/tests/support/mcp-app.mjs
+    - crates/cito-native/tests/support/pi-bridge.mjs
+    depends_on:
+    - v130.m1-hub-mcp
+    - v130.m2-wake-and-pi
+    - v130.m3-badge-and-claude
+    - v130.m4-mcp-app
+    - v130.m5-antigravity
+    agent: software-engineer
+  - id: v130.verify-runtime
+    name: V130 Independent Runtime, Producer-Consumer, Chromium Functional, Pi PTY
+      & Candidate DMG Verification
+    status: pending
+    description: 'step_type: verification
+
+      repo_change_policy: no_repo_change
+
+
+      Deliver:
+
+      - [VR.1] Independently verify on integrated phase HEAD: cargo fmt --check, cargo
+      clippy --workspace --all-targets -- -D warnings (0 warnings), daemon:: + hub::
+      unit tests, full cargo nextest run --locked --test native --no-fail-fast, Pi
+      & MCP App Node tests.
+
+      - [VR.2] Verify real Producer->Consumer mixed-version tests cover: wake trust/batch/spoof/unclosed-fence/512
+      KiB; Hub 2025-06-18 & 2025-11-25 Markdown + structuredContent vs headerless
+      JSON and local daemon POST /mcp unchanged JSON; near-RESULT_BUDGET pre-ACK bounding;
+      cito_poll; cito_status zero/retained/active/error UI _meta and tools/list static
+      _meta only on cito_listen; Claude & Pi unread counts/badges; Antigravity 4 states
+      + legacy fallback.
+
+      - [VR.3] Independently execute real headless Chromium functional lifecycle checks
+      (500px Dark, 480px Light, 360px Dark & Light across resting, empty, colliding
+      + CJK/English long-title multi-session, unread/staged, offline, BINDING_REQUIRED,
+      0-card oversized_skipped, preparing/refused/unknown, clipboard-denied, valid/invalid
+      host theme, origin pinning including opaque "null", pre-script CSP) and real
+      Pi PTY checks at 80 and 110 columns.
+
+      - [VR.4] Independently verify the fresh detached ad-hoc 0.34.1 candidate DMG
+      on a private read-only mount (bundle structure, CLI --version 0.34.1, SHA-256
+      checksum) and confirm live ~/.cito/, running daemon, installed Cito.app, blocked_paths,
+      and git tags are untouched.
+
+
+      Boundary:
+
+      - Read-only verification (no repo modifications); blocked_paths: plan.yaml,
+      src/macos/**, Cargo.toml, Cargo.lock, crates/cito-native/Cargo.toml, packaging/**,
+      .github/**, bin/**, plugins/*/bin/**.
+
+
+      Admit:
+
+      - Every required executable, Chromium functional, Pi PTY, and detached DMG check
+      passes independently on the exact consolidated HEAD.
+
+
+      Recovery:
+
+      - Report structured FAIL findings with exact reproduction commands/outputs without
+      modifying repo files.'
+    verification: Read-only independent execution of fmt, clippy, daemon::, hub::,
+      full nextest native, Node tests, Chromium lifecycle probes, Pi PTY 80/110-col
+      probes, and detached 0.34.1 DMG mount check on consolidated HEAD.
+    evidence_template: Exact HEAD SHA, verifier.report.v2 / pass-fail receipt for
+      fmt, clippy, daemon::, hub::, full nextest native, Node tests, Producer->Consumer
+      matrix, Chromium functional checks, Pi PTY 80/110-col checks, and detached 0.34.1
+      candidate DMG private-mount check.
+    refs:
+    - docs/HARNESS_UI_CONTRACT.md
+    - crates/cito-native/tests/hub/cases.rs
+    - crates/cito-native/tests/support/mcp-app.mjs
+    - crates/cito-native/tests/support/pi-bridge.mjs
+    - crates/cito-native/tests/support/plugins/mod.rs
+    depends_on:
+    - v130.consolidate
+    agent: integration-verifier
+  - id: v130.verify-uiux
+    name: 'V130 Independent UI/UX Visual Audit: Chromium Matrix (360-500px Dark/Light),
+      WCAG Contrast & Pi PTY 80/110 Col [REQUIRES_SKILL: ui-craft]'
+    status: pending
+    description: 'step_type: verification
+
+      repo_change_policy: no_repo_change
+
+      [REQUIRES_SKILL: ui-craft]
+
+
+      Deliver:
+
+      - [VU.1] Inspect real headless Chromium rendered screenshots across the full
+      M4 matrix: 500px Dark, 480px Light, 360px Dark & Light across resting, empty
+      (`○ No active listener · Run cito_listen in chat`), 1-node (`● <clean title>
+      · <hub>` + pill, `#sessions` hidden), colliding + CJK/English long-title multi-session
+      (`· #<4-hex>` only on exact collision, zero `conv:<32-hex>`), unread/staged
+      (hairline-separated, no nested boxes, non-color `Unread` / `✓ Draft staged ·
+      Still unread`), offline, `BINDING_REQUIRED`, 0-card `oversized_skipped`, preparing/refused/unknown,
+      clipboard-denied readonly `#copyText`, and valid/invalid host theme overrides.
+
+      - [VU.2] Verify computed WCAG contrast (light/dark text & pills >=4.5:1, control
+      borders >=3:1, unclipped `:focus-visible`), zero horizontal overflow (`scrollWidth
+      <= clientWidth`), <=380px full-width wrapping pill with middle ellipsis, sole
+      Cobalt primary CTA polarity, folded `▸ Details` and `▸ Info` with literal `Copy
+      Message`.
+
+      - [VU.3] Inspect real Pi PTY renders at 80 and 110 columns (dark/light) covering
+      badge (`◉ Cito` / `◉ Cito · N` / `◉ Cito · 99+`), v130/v127/pre-v127 wake envelopes,
+      outgoing send 4 states, plumbing, management, and plain-text legibility of M1
+      Hub Markdown and M2 wake cards against docs/HARNESS_UI_CONTRACT.md.
+
+
+      Boundary:
+
+      - Read-only UI/UX verification (no repo modifications); blocked_paths: plan.yaml,
+      src/macos/**, Cargo.toml, Cargo.lock, crates/cito-native/Cargo.toml, packaging/**,
+      .github/**, bin/**, plugins/*/bin/**.
+
+
+      Admit:
+
+      - Blind screenshot-first audit confirms zero visual, contrast, overflow, hierarchy,
+      or contract regressions across every required viewport, theme, and state on
+      consolidated HEAD.
+
+
+      Recovery:
+
+      - Report concrete screenshot-anchored defects (viewport, theme, state, computed
+      contrast/geometry) without editing repo files.'
+    verification: Read-only screenshot-first visual, contrast, overflow, and legibility
+      audit over real headless Chromium renders and real Pi PTY 80/110-col captures
+      on consolidated HEAD.
+    evidence_template: Exact HEAD SHA, screenshot-first inspection log across 500px
+      Dark / 480px Light / 360px Dark & Light + Pi PTY 80/110-col renders, computed
+      WCAG contrast & scrollWidth measurements, and PASS/FAIL verdict.
+    refs:
+    - docs/HARNESS_UI_CONTRACT.md
+    - crates/cito-native/src/core/hub/mcp_app.rs
+    - plugins/pi/cito-bridge.ts
+    - crates/cito-native/src/core/state.rs
+    depends_on:
+    - v130.consolidate
+    agent: uiux-auditor
+  - id: v130.gate
+    name: 'V130 Independent PHASE_GATE / FULL Audit (M1-M5, Boundaries, Structural
+      Economy & Peer Verifier Alignment) [REQUIRES_SKILL: contract-and-simplicity]'
+    status: pending
+    description: 'step_type: gate
+
+      repo_change_policy: no_repo_change
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [G1] Independent PHASE_GATE / FULL audit over 119326173322538f36c07810a0a7881434085f34..HEAD
+      verifying verbatim compliance across M1 Remote Hub MCP, M2 Wake card, M3 Presence
+      badge (session_activity.rs + Claude + Pi), M4 MCP App, M5 Antigravity displayTitle,
+      and docs/HARNESS_UI_CONTRACT.md.
+
+      - [G2] Verify strict boundaries: zero edits to blocked_paths (plan.yaml, src/macos/**,
+      Cargo.toml, Cargo.lock, crates/cito-native/Cargo.toml, packaging/**, .github/**,
+      bin/**, plugins/*/bin/**), zero harness-specific branches in crates/cito-native/src/core/,
+      version kept at 0.34.1, no git tags created, and live ~/.cito/, running daemon,
+      and installed Cito.app untouched.
+
+      - [G3] Audit full diff across U x {D, S, E} and Law II structural economy (pre-ACK
+      Markdown bounding, combined payload+text budget, host theme CSS sanitization,
+      opaque "null" origin pinning, structured-only Antigravity title derivation,
+      Pi_down slug deletion, mixed-version Producer->Consumer test authenticity).
+
+      - [G4] Reconcile independent v130.verify-runtime and v130.verify-uiux verdicts
+      and detached ad-hoc 0.34.1 candidate DMG verification on the exact same HEAD
+      before emitting PASS.
+
+
+      Boundary:
+
+      - Read-only gate review (no repo modifications); blocked_paths: plan.yaml, src/macos/**,
+      Cargo.toml, Cargo.lock, crates/cito-native/Cargo.toml, packaging/**, .github/**,
+      bin/**, plugins/*/bin/**.
+
+
+      Admit:
+
+      - gate.report.v2 PASS with zero Tier 1 [CONTRACT / WIRE] or [SIMPLICITY / DE-BLOAT]
+      blockers and aligned runtime + UI/UX verification on the same HEAD.
+
+
+      Recovery:
+
+      - Emit structured gate.report.v2 FAIL with exact file:line counterexamples so
+      peer terminal steps can defer together and route a bounded DELTA repair.'
+    verification: Read-only PHASE_GATE / FULL audit over 119326173322538f36c07810a0a7881434085f34..HEAD
+      reconciling v130.verify-runtime, v130.verify-uiux, and detached 0.34.1 candidate
+      DMG verification.
+    evidence_template: gate.report.v2 with exact HEAD SHA, diff range 119326173322538f36c07810a0a7881434085f34..HEAD,
+      M1-M5 + docs checklist, blocked_paths & core/ neutrality audit, peer verifier
+      alignment, and PASS/FAIL verdict.
+    refs:
+    - docs/HARNESS_UI_CONTRACT.md
+    - crates/cito-native/src/core/mcp_protocol.rs
+    - crates/cito-native/src/core/hub/mcp.rs
+    - crates/cito-native/src/core/hub/mcp_app.rs
+    - crates/cito-native/src/core/state.rs
+    - crates/cito-native/src/core/session_activity.rs
+    - plugins/claude/native.rs
+    - plugins/pi/cito-bridge.ts
+    - plugins/antigravity/native.rs
+    depends_on:
+    - v130.consolidate
+    agent: gate-reviewer
