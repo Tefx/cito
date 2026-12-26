@@ -59,6 +59,7 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
     private enum ActiveSheet { case confirmation, update(NSWindow), notice }
     private var confirmationKeyMonitor: Any?
     private var reopenPending = false
+    private var activationRequest = UUID()
     private var terminating = false
     private var exitingFromEOF = false
     private var dismissalPending = false
@@ -265,9 +266,8 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
         if restoringCaller, previous?.isTerminated == false { previous?.activate(options: [.activateIgnoringOtherApps]) }
     }
 
-    private func show(_ surface: ConfirmationRequest.Surface) {
+    func show(_ surface: ConfirmationRequest.Surface) {
         guard !terminating else { return }
-        popover.close()
         let window = window(for: surface)
         if !window.isVisible, let screen = activeScreen() {
             window.setFrame(upperThirdWindowFrame(size: window.frame.size, visibleFrame: screen.visibleFrame), display: false)
@@ -277,11 +277,33 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
         case .inbox: store.inbox.open(mode: .activity)
         case .settings: store.settings.open()
         }
-        NSApp.setActivationPolicy(.regular)
-        NSApp.activate(ignoringOtherApps: true)
-        if window.isMiniaturized { window.deminiaturize(nil) }
-        window.makeKeyAndOrderFront(nil)
+        activateSurface(window)
         updateApprovalTimer()
+    }
+
+    private func activateSurface(_ window: NSWindow) {
+        let request = UUID()
+        activationRequest = request
+        NSApp.setActivationPolicy(.regular)
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        // Give AppKit a regular window before dismissing the transient popover.
+        window.orderFrontRegardless()
+        popover.close()
+        Self.makeSurfaceKey(window)
+        DispatchQueue.main.async { [weak self, weak window] in
+            // AppKit can finish restoring the previous app after the initial activation.
+            // Only the latest, still-visible surface can take focus back.
+            guard let self, let window, activationRequest == request, !terminating,
+                  window.isVisible, !window.isMiniaturized, !NSApp.isHidden,
+                  !(window.attachedSheet ?? window).isKeyWindow else { return }
+            Self.makeSurfaceKey(window)
+        }
+    }
+
+    private static func makeSurfaceKey(_ window: NSWindow) {
+        NSApp.activate(ignoringOtherApps: true)
+        if let sheet = window.attachedSheet { sheet.makeKey() }
+        else { window.makeKeyAndOrderFront(nil) }
     }
 
     private func activeScreen() -> NSScreen? {
@@ -296,7 +318,7 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
             let size = NSSize(width: 760, height: 510)
             let panel = DirectoryPanel(contentRect: .init(origin: .zero, size: size),
                                        styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: true)
-            panel.level = .normal
+            panel.level = .floating
             panel.hidesOnDeactivate = false
             panel.title = "Directory"
             let host = NSHostingController(rootView: QuickSearchView(store: store.workspace,
@@ -540,8 +562,7 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         guard !terminating else { return false }
         if let existing = sender.orderedWindows.first(where: { window in windows.values.contains { $0 === window } && window.isVisible }) {
-            NSApp.activate(ignoringOtherApps: true)
-            existing.makeKeyAndOrderFront(nil)
+            activateSurface(existing)
         } else { openSettings() }
         return false
     }

@@ -43,36 +43,36 @@ enum CitoStatusIcon {
 
     private static func draw(_ state: StatusItemPresentation.VisualState) -> NSImage {
         let image = NSImage(size: NSSize(width: 20, height: 20), flipped: false) { _ in
-            let center = NSPoint(x: 9.2, y: 10)
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            // AppIcon's concentric C, relay dot, and thinner right wave, fitted
+            // to the template canvas with the wave's crest on a 1× pixel center.
+            let center = NSPoint(x: 8.5, y: 10)
+            if state == .warning { context.beginTransparencyLayer(auxiliaryInfo: nil) }
             let arc = NSBezierPath()
-            arc.appendArc(withCenter: center, radius: 7.45, startAngle: 42, endAngle: 318, clockwise: false)
-            arc.lineWidth = 2.15
+            arc.appendArc(withCenter: center, radius: 6.5, startAngle: 45, endAngle: 315, clockwise: false)
+            arc.lineWidth = 2.5
             arc.lineCapStyle = .round
             NSColor.black.setStroke()
             arc.stroke()
 
-            let relayInk = NSColor.black.withAlphaComponent(state == .active ? 1 : 0.40)
+            let relayInk = NSColor.black.withAlphaComponent(state == .idle ? 0.40 : 1)
             relayInk.setFill()
-            NSBezierPath(ovalIn: NSRect(x: 7.05, y: 7.85, width: 4.3, height: 4.3)).fill()
+            NSBezierPath(ovalIn: NSRect(x: 7, y: 8.5, width: 3, height: 3)).fill()
             let wave = NSBezierPath()
-            wave.appendArc(withCenter: center, radius: 9.55, startAngle: -28, endAngle: 28, clockwise: false)
-            wave.lineWidth = 2
+            wave.appendArc(withCenter: center, radius: 10, startAngle: -28, endAngle: 28, clockwise: false)
+            wave.lineWidth = 1.4
             wave.lineCapStyle = .round
             relayInk.setStroke()
             wave.stroke()
 
-            if state != .idle, let context = NSGraphicsContext.current?.cgContext {
-                let indicator = state == .warning ? NSRect(x: 13.1, y: 1.7, width: 5.2, height: 5.2)
-                    : NSRect(x: 9.75, y: 7.85, width: 4.3, height: 4.3)
-                // Offset the active relay toward the opening so its halo cuts the C tips.
-                let clearance: CGFloat = state == .warning ? 1.3 : 4.25
-                context.saveGState()
+            if state == .warning {
+                let badge = NSRect(x: 15.15, y: 1.25, width: 3.5, height: 3.5)
                 context.setBlendMode(.destinationOut)
                 NSColor.black.setFill()
-                NSBezierPath(ovalIn: indicator.insetBy(dx: -clearance, dy: -clearance)).fill()
+                NSBezierPath(ovalIn: badge.insetBy(dx: -1.25, dy: -1.25)).fill()
                 context.setBlendMode(.normal)
-                NSBezierPath(ovalIn: indicator).fill()
-                context.restoreGState()
+                NSBezierPath(ovalIn: badge).fill()
+                context.endTransparencyLayer()
             }
             return true
         }

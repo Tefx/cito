@@ -4,26 +4,171 @@ import SwiftUI
 @MainActor
 func appShellWindowTests() -> [(String, @MainActor () throws -> Void)] {
     [
-        ("Directory AppKit content size and normal stacking", {
+        ("Directory AppKit content size and floating stacking", {
             let shell = makeShell()
             let window = shell.window(for: .directory)
             guard let panel = window as? NSPanel else { throw TestFailure(description: "Directory must be a panel") }
-            try expect(!panel.isFloatingPanel && panel.level == .normal, "Directory must stack with other windows")
+            try expect(panel.level == .floating, "Directory must stack above normal windows")
             try expect(!panel.hidesOnDeactivate && panel.collectionBehavior == [.moveToActiveSpace, .fullScreenAuxiliary])
             try expectSurfaceSize(panel, width: 760, height: 510)
         }),
         ("Inbox AppKit content size", {
             let shell = makeShell()
-            try expectSurfaceSize(shell.window(for: .inbox), width: 840, height: 590)
+            let window = shell.window(for: .inbox)
+            try expect(window.level == .normal)
+            try expectSurfaceSize(window, width: 840, height: 590)
         }),
         ("Settings AppKit content size", {
             let shell = makeShell()
-            try expectSurfaceSize(shell.window(for: .settings), width: 800, height: 600)
+            let window = shell.window(for: .settings)
+            try expect(window.level == .normal)
+            try expectSurfaceSize(window, width: 800, height: 600)
         }),
         ("Software Update fits the real hosted content in waiting and available states", updateSheetFit),
         ("C-relay template, status button, and Dock badge stay in sync", statusItemBadge)
     ]
 }
+
+@MainActor
+func appShellWindowServerActivation() throws {
+    let app = NSApplication.shared
+    var result: Result<Void, Error>?
+    Task { @MainActor in
+        do {
+            try await verifyAppShellWindowServerActivation(app)
+            result = .success(())
+        } catch { result = .failure(error) }
+        app.stop(nil)
+        // stop takes effect after AppKit processes another event.
+        if let wake = NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [],
+                                         timestamp: 0, windowNumber: 0, context: nil, subtype: 0, data1: 0, data2: 0) {
+            app.postEvent(wake, atStart: true)
+        }
+    }
+    app.run()
+    guard let result else { throw TestFailure(description: "AppKit stopped before the WindowServer check finished") }
+    try result.get()
+}
+
+@MainActor
+private func verifyAppShellWindowServerActivation(_ app: NSApplication) async throws {
+    let originalPolicy = app.activationPolicy()
+    let caller = NSWorkspace.shared.frontmostApplication
+    let shell = AppShell(store: AppStore(writer: { _, _, _ in }))
+    // Exercise the quit fence without letting the store's quit timeout exit the test process.
+    shell.store.onExit = { _ in }
+    let panel = shell.window(for: .directory)
+    let normal = NSWindow(contentRect: .init(x: 0, y: 0, width: 480, height: 300),
+                          styleMask: .titled, backing: .buffered, defer: false)
+    normal.isReleasedWhenClosed = false
+    defer {
+        for surface in [ConfirmationRequest.Surface.directory, .inbox, .settings] {
+            shell.window(for: surface).close()
+        }
+        normal.close()
+        app.setActivationPolicy(originalPolicy)
+        if caller?.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            caller?.activate(options: [.activateIgnoringOtherApps])
+        }
+    }
+    func nextTurn() async {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+    }
+    func windowServerIndex(_ window: NSWindow) -> Int? {
+        let onScreen = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+            as? [[String: Any]]
+        return onScreen?.firstIndex { $0[kCGWindowNumber as String] as? Int == window.windowNumber }
+    }
+    func waitForKey(_ window: NSWindow) async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(2)
+        while !(app.isActive && window.isKeyWindow) && clock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try expect(app.isActive && window.isKeyWindow,
+                   "Expected key focus for \(window.title); app active: \(app.isActive), key: \(app.keyWindow?.title ?? "none")")
+    }
+
+    try expect(app.setActivationPolicy(.accessory))
+    shell.show(.directory)
+    normal.setFrame(NSRect(origin: panel.frame.origin, size: normal.frame.size), display: false)
+    // Order this *after* the panel, so the panel wins by WindowServer level,
+    // not because it was the last window to be ordered forward.
+    normal.orderFrontRegardless()
+    try await waitForKey(panel)
+    guard let panelIndex = windowServerIndex(panel), let normalIndex = windowServerIndex(normal) else {
+        throw TestFailure(description: "Both overlapping windows must appear in WindowServer's on-screen list")
+    }
+    try expect(panel.frame.intersects(normal.frame) && panelIndex < normalIndex)
+    try expect(app.activationPolicy() == .regular)
+
+    do {
+        let confirmation = NSAlert()
+        confirmation.messageText = "Confirm Directory action"
+        confirmation.addButton(withTitle: "Cancel")
+        confirmation.beginSheetModal(for: panel, completionHandler: nil)
+        defer { panel.endSheet(confirmation.window, returnCode: .cancel) }
+        shell.show(.directory)
+        try await waitForKey(confirmation.window)
+        guard let sheetIndex = windowServerIndex(confirmation.window), let parentIndex = windowServerIndex(panel) else {
+            throw TestFailure(description: "Both the confirmation sheet and its panel must be on screen")
+        }
+        try expect(sheetIndex < parentIndex && !shell.windowShouldClose(panel))
+    }
+
+    for surface in [ConfirmationRequest.Surface.inbox, .settings] {
+        let window = shell.window(for: surface)
+        shell.show(surface)
+        normal.makeKeyAndOrderFront(nil)
+        try expect(!window.isKeyWindow, "Exercise a visible window that has not retained key focus")
+        await nextTurn()
+        try await waitForKey(window)
+    }
+
+    shell.show(.directory)
+    panel.close()
+    await nextTurn()
+    try expect(!panel.isVisible, "Do not reopen a closed target in the deferred activation")
+
+    shell.show(.directory)
+    panel.orderOut(nil)
+    await nextTurn()
+    try expect(!panel.isVisible, "Do not show an ordered-out target in the deferred activation")
+
+    shell.show(.directory)
+    app.hide(nil)
+    await nextTurn()
+    try expect(app.isHidden && !app.isActive, "Do not reactivate an app explicitly hidden before the retry")
+    app.unhide(nil)
+
+    let inbox = shell.window(for: .inbox)
+    shell.show(.directory)
+    shell.show(.inbox)
+    normal.makeKeyAndOrderFront(nil)
+    // Observe the older request before the newer one can mask a focus steal.
+    let keyChanges = KeyChanges()
+    let observer = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification,
+                                                          object: panel, queue: .main) { _ in
+        MainActor.assumeIsolated { keyChanges.count += 1 }
+    }
+    defer { NotificationCenter.default.removeObserver(observer) }
+    await nextTurn()
+    try await waitForKey(inbox)
+    try expect(panel.isVisible && keyChanges.count == 0, "Never reactivate the superseded surface")
+
+    shell.show(.directory)
+    normal.makeKeyAndOrderFront(nil)
+    let beforeQuit = keyChanges.count
+    try expect(shell.applicationShouldTerminate(app) == .terminateLater)
+    await nextTurn()
+    try expect(panel.isVisible && normal.isKeyWindow && keyChanges.count == beforeQuit,
+               "Do not take key focus during termination")
+}
+
+@MainActor
+private final class KeyChanges { var count = 0 }
 
 @MainActor
 func settingsScrollRestoration() async throws {

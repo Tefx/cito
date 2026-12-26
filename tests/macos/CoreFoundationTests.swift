@@ -632,11 +632,37 @@ private func statusIconCutoutPixels() throws {
             return (0..<side * side).map { pixels[$0 * 4 + 3] }
         }
         let idle = try alpha(.idle), active = try alpha(.active), warning = try alpha(.warning)
-        try expect(active != idle && warning != active, "Status mark bitmap states at \(scale)×")
-        // Darkening the relay alone would pass an inequality. Require actual
-        // erasure of the outer C ink (idle dot and wave are at 40% opacity).
-        try expect(zip(idle, active).filter { $0 > 200 && $1 < 64 }.count >= scale * scale,
-                   "Active halo must erase outer C pixels at \(scale)×")
+        try expect(active != idle && warning != active && warning != idle, "Distinct status marks at \(scale)×")
+        func pixel(_ ink: [UInt8], x: CGFloat, y: CGFloat) -> UInt8 {
+            ink[(side - 1 - Int(y * CGFloat(scale))) * side + Int(x * CGFloat(scale))]
+        }
+        for index in active.indices {
+            let x = (index % side) / scale
+            let y = (side - 1 - index / side) / scale
+            try expect(Int(active[index]) + 1 >= Int(idle[index]), "Active never erases ink at \(scale)×")
+            if x < 15 && !(7..<10 ~= x && 8..<12 ~= y) {
+                try expect(active[index] == idle[index], "The entire C is unchanged at \(scale)×")
+            }
+            if x < 13 || y >= 7 {
+                try expect(warning[index] == active[index], "Warning changes only the bottom-right corner at \(scale)×")
+            }
+        }
+        for x: CGFloat in [8.5, 18.5] {
+            try expect(pixel(active, x: x, y: 10) >= 250 && (90...110).contains(pixel(idle, x: x, y: 10)),
+                       "Centered dot and wave use full and 40% ink at \(scale)×")
+        }
+        for y in 0..<side {
+            for x in (15 * scale)..<(16 * scale) {
+                try expect(active[y * side + x] == 0, "C tips and wave remain separated at \(scale)×")
+            }
+        }
+        for x: CGFloat in [4.5, 12.5] {
+            try expect(pixel(active, x: x, y: 10) == 0, "Centered dot is separate at \(scale)×")
+        }
+        try expect(pixel(active, x: 17.5, y: 5.25) > 200 && pixel(warning, x: 17.5, y: 5.25) < 40,
+                   "Badge clearance removes the nearby wave ink at \(scale)×")
+        try expect(pixel(active, x: 16.5, y: 3.5) == 0 && pixel(warning, x: 16.5, y: 3.5) >= 250,
+                   "The warning attention dot adds full ink inside the clearance at \(scale)×")
     }
 }
 
@@ -650,8 +676,10 @@ struct CoreFoundationTests {
                 _ = NSApplication.shared
                 let tests = renderedSurfaceTests()
                 for (name, test) in tests { try autoreleasepool(invoking: test); print("PASS \(name)") }
+                try appShellWindowServerActivation()
+                print("PASS WindowServer Directory and sheet stacking, key focus, and guarded surface activation")
                 let seconds = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
-                print(String(format: "PASS %d rendered surface cases; execution %.3f s", tests.count, seconds))
+                print(String(format: "PASS %d rendered surface cases; execution %.3f s", tests.count + 1, seconds))
             } catch {
                 fputs("FAIL \(error)\n", stderr)
                 exit(EXIT_FAILURE)
@@ -666,7 +694,7 @@ struct CoreFoundationTests {
             ("Native geometry, URLs and shortcuts", nativeHelpers), ("Markdown previews and raw copy", markdownPreviews),
             ("Design-system token contrast in light, dark, and high contrast", designTokens),
             ("Editorial primitives fit compact content with header, disclosure, and actions", editorialPrimitives),
-            ("Status icon active clearance erases outer C pixels at 1× and 2×", statusIconCutoutPixels)
+            ("Status icon preserves the three-part AppIcon mark and isolates warning clearance at 1× and 2×", statusIconCutoutPixels)
         ] + appShellWindowTests()
         let stores = storeTests()
         do {
