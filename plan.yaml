@@ -108752,6 +108752,7 @@ phases:
     - v129.fix-r2
     - v129.fix-r3
     - v129.fix-r4
+    - v129.fix-r5
     agent: integration-verifier
   - id: v129.verify-uiux
     name: 'UI/UX Visual Audit: CitoStatusIcon vs AppIcon.icns, Rename Device… Surfaces
@@ -108837,6 +108838,7 @@ phases:
     - v129.fix-r2
     - v129.fix-r3
     - v129.fix-r4
+    - v129.fix-r5
     agent: uiux-auditor
   - id: v129.gate
     name: 'Phase Gate (FULL): Independent Verification & Protected-Boundary Sign-Off
@@ -108928,6 +108930,7 @@ phases:
     - v129.fix-r2
     - v129.fix-r3
     - v129.fix-r4
+    - v129.fix-r5
     agent: gate-reviewer
   - id: v129.fix-r1
     name: 'DELTA Repair R1: Cleared-Field Prompt Contrast, WindowServer Inbox Activation,
@@ -109408,3 +109411,101 @@ phases:
       native nextest full rerun 354 passed/4 skipped (first run had 1 listener-app
       SQLite lock flake that passed in isolation and on full rerun); Clippy 0 warnings;
       fmt & git diff --check clean.'
+  - id: v129.fix-r5
+    name: 'DELTA Repair R5: Local-Host Precedence in Directory Overlay & Remote Fleet
+      Attachment Parity (V129-GATE-05)'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure]
+
+
+      Deliver:
+
+      - [V129-GATE-05] crates/cito-native/src/core/daemon/{mcp/directory.rs,projection.rs}
+      — Resolve Directory device-name overlay with local-host precedence and unified
+      fallback: pass local `host_id` and current local `host_name` into `HubSample::capture_directory`,
+      and resolve each route/attachment effective name to the first non-empty (`!name.is_empty()`)
+      value across `[custom_host_name, is_local -> local_host_name, inventory host_name,
+      reported_display_host_name or inherited display_name, reported_host_name or
+      inherited host_name]`, falling back to `host_id`.
+
+      - [V129-GATE-05-SIBLING] crates/cito-native/src/core/daemon/projection.rs (`fleet`
+      `project_device`) — Close the remote sibling gap: when `attachment["is_local"]
+      != true` and inventory reports a non-empty `host_name` for `attachment["host_id"]`,
+      apply that resolved `host_name` to both `attachment["host_name"]` and `attachment["display_name"]`
+      for parity with Directory and `devices`.
+
+      - [V129-GATE-05-TESTS] crates/cito-native/src/core/daemon/event_tests.rs — Add
+      regression tests covering: (i) divergent remote reports (`OldDesk` ordinary
+      + `ReportedDesk` raw-fallback + `ReportedDesk` Human attachment) across overlapping
+      clear and subsequent queries (`host:ReportedDesk`, plain text, `host:OldDesk`
+      empty); (ii) `is_local` (`This Mac`) cleared `custom_host_name: null` retaining
+      `self.host_name.current()` over stale Hub inventory; and (iii) remote `fleet`
+      attachment parity with `Directory`/`devices`, while preserving missing-inventory,
+      cross-principal/cross-Hub isolation, `2 MiB` wire cap, and raw `kv_get` byte/revision
+      invariants.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Grounding arbitration: `V129-GATE-05` in `/tmp/cito-v129-gate.full.r4.report.json`.
+
+      - `crates/cito-native/src/core/daemon/mcp/directory.rs:232`: pass `&self.host_id,
+      &self.host_name.current()` to `HubSample::capture_directory`.
+
+      - `crates/cito-native/src/core/daemon/projection.rs:387-391,446-468`: accept
+      `local_host_id: &str, local_host_name: &str` and resolve the first non-empty
+      (`!name.is_empty()`) element in `[names["custom_host_name"], is_local.then_some(local_host_name),
+      names["host_name"], reported_display.or(inherited_display), reported_host.or(inherited_host)]`,
+      fallback `host` (`host_id`).
+
+      - `crates/cito-native/src/core/daemon/projection.rs:1796-1800` (`fleet` `project_device`):
+      when `attachment["is_local"] != true`, if `sample.device_names(string(&attachment,
+      "host_id")).and_then(|n| n["host_name"].as_str()).filter(|n| !n.is_empty())`
+      is `Some(name)`, set both `attachment["host_name"]` and `attachment["display_name"]`
+      to `json!(name)`.
+
+
+      Boundary:
+
+      - owner: software-engineer
+
+      - scope.allowed_paths: ["crates/cito-native/src/core/daemon/projection.rs",
+      "crates/cito-native/src/core/daemon/mcp/directory.rs", "crates/cito-native/src/core/daemon/event_tests.rs",
+      "crates/cito-native/src/core/daemon/tests.rs"]
+
+      - scope.blocked_paths: ["plan.yaml", "Cargo.toml", "Cargo.lock", "crates/cito-native/Cargo.toml",
+      "packaging/**", ".github/**", "bin/**", "plugins/*/bin/**", "src/macos/**"]
+
+      - protected_state: Never mutate live ~/.cito/, running daemons, or installed
+      /Applications/Cito.app; do not alter product version 0.34.1 or Swift/macOS sources.
+
+
+      Admit:
+
+      - All verification commands pass cleanly on HEAD; regression tests verify divergent
+      remote reports across overlapping clear and subsequent queries, `is_local` cleared
+      custom name precedence over stale Hub inventory, and remote `fleet` attachment
+      parity with `Directory`/`devices`, while preserving missing-inventory, cross-principal/cross-Hub,
+      `2 MiB` cap, and raw-byte invariants; `git diff --check` exits 0 with zero edits
+      outside `scope.allowed_paths`.
+
+
+      Recovery:
+
+      - Revert only failing local edits inside `scope.allowed_paths`; escalate with
+      concrete reproduction logs if an external contract contradiction blocks closure.'
+    verification: 'cargo test --locked --lib daemon:: && cargo test --locked --lib
+      hub:: && cargo nextest run --locked --test native --no-fail-fast && cargo clippy
+      --workspace --all-targets -- -D warnings && cargo fmt --all -- --check'
+    refs:
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/src/core/daemon/mcp/directory.rs
+    - crates/cito-native/src/core/daemon/event_tests.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    depends_on:
+    - v129.fix-r4
+    agent: software-engineer
