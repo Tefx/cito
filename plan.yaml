@@ -106830,7 +106830,7 @@ phases:
   - id: v127.fix-r3
     name: 'DELTA repair R3: CommonMark §4.5 content indentation on lifted trusted
       batch fences'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n1. [trusted_fence_lifting_changes_code_indentation] crates/cito-native/src/core/state.rs:push_trusted_body,\
       \ crates/cito-native/src/core/state_tests.rs — When `push_trusted_body` lifts\
@@ -106877,3 +106877,20 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-26T09:12:05.017384Z'
+    done_at: '2026-12-26T09:19:45.771628+00:00'
+    evidence: 'Implemented and integrated v127.fix-r3 as b1c74e5a9e5668894865b0e6a9b76367b465cd1d
+      (fast-forwarded onto main; worktree & branch removed; zero blocked_paths edits).
+      2 files changed (+66/-25): crates/cito-native/src/core/state.rs (+17/-1), crates/cito-native/src/core/state_tests.rs.
+
+
+      Closed trusted_fence_lifting_changes_code_indentation: when push_trusted_body
+      lifts a 3-space batch fence opener/closer to column 0, push_lifted_line strips
+      up to opener indent (ASCII spaces) from ALL content lines inside the lifted
+      fence (both previously emitted via split_off(content_start) and subsequent lines),
+      matching CommonMark §4.5 opener-relative indentation. Unlifted fences, untrusted
+      paths, closed single-message Markdown, persisted raw message bytes, and 512
+      KiB budget unchanged.
+
+      Verification: core::state::tests:: 70/70 passed (incl. mixed-indent Python backtick/tilde
+      x dangling/sender-closed pulldown-cmark regressions); Clippy 0 warnings; rustfmt
+      --check & git diff --check exit 0.'
