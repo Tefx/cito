@@ -108072,7 +108072,7 @@ phases:
   - id: v129.macos-shell-icon
     name: 'Deliverables 1 & 2: Quick Search .floating + Surface Activation and AppIcon-Aligned
       CitoStatusIcon (C · ))'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -108173,6 +108173,21 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-26T15:35:27.067291Z'
+    done_at: '2026-12-26T16:02:28.201819+00:00'
+    evidence: 'Implemented and integrated v129.macos-shell-icon (20b943ea rebased
+      cleanly onto main as 4921230492675ec6f319168e324154ee550ff46c; worktree & branch
+      removed; 5 allowlisted files changed, +232/-36; zero blocked_paths edits).
+
+
+      Delivered D1 Quick Search DirectoryPanel .floating + .accessory->.regular activation-race
+      closure across Directory/Inbox/Settings (guarded next-runloop retry cancelled
+      on close/hide/supersede/terminate), real WindowServer stacking/sheet/key-focus
+      test, D2 AppIcon-aligned C · ) menu-bar icon deleting .active .destinationOut
+      cutout + 1x/2x discriminating pixel tests + 6 inspected PNGs under /tmp/cito-v129-icons/,
+      and docs/UI_CONTRACT.md updates.
+
+      Verification: tests/macos/run_swift_tests.sh 444 + 13 rendered (-O -warnings-as-errors),
+      git diff --check clean.'
   - id: v129.hub-device-naming
     name: 'Deliverable 3 (HubEngine): Storage Migration, Authoritative effective_device_host_name,
       device_set_host_name RPC & Projections'
