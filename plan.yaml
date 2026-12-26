@@ -107448,7 +107448,7 @@ phases:
   - id: v128.ui-settings-sheets
     name: 'Wave 3C: Settings, Manage Hub / Update Sheets & O1/O2 Polish (M6, M7, M9,
       P1, P4, P5, O1-O2)'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -107531,6 +107531,23 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-26T11:19:46.816673Z'
+    done_at: '2026-12-26T11:32:49.410677+00:00'
+    evidence: 'Implemented and integrated v128.ui-settings-sheets as 3749cb0a89d5d2f21fe9989ee9d1a5409a9bfb79
+      (fast-forwarded onto main; worktree & branch removed; 7 allowlisted files changed,
+      +151/-69; plugins/antigravity/icon.png 3353->6086 bytes).
+
+
+      Delivered M6/SM-4 neutral uninstalled/healthy diagnostics, M7 separated Manage
+      Hub policy (''Applies immediately'') vs Save Hub scope, M9 >=4.5:1 contrast
+      (Save Hub & selected Ask measured 4.95:1-6.66:1), P1/P4 inline Experimental
+      & restrained prominent buttons, P5 tab/draft/stale-readback/OIDC/Set Up Service/Invite
+      vs URL/This Mac/Software Update/dark sheet border, O1 Global Search Shortcut
+      tabular-nums, O2 optically centered Antigravity icon.
+
+      Verification: tests/macos/run_swift_tests.sh 444/444 + --rendered-settings (-O
+      -warnings-as-errors), 26 gallery PNGs, git diff --check clean. Deferred to v128.consolidate:
+      rendered tab round-trip/stale-to-current/dirty OIDC/Pair Account & Save Gateway
+      Token direct pixel regressions.'
   - id: v128.consolidate
     name: 'Wave 4: Cross-Track Consolidation, Daemon<->UI Round-Trip Tests & Gallery
       Fixture Sync'
