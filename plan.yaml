@@ -107681,7 +107681,7 @@ phases:
       git diff --check clean.'
   - id: v128.verify-runtime
     name: 'Wave 5A: Full Runtime, Live Round-Trip & Detached 0.34.1 DMG Verification'
-    status: claimed
+    status: pending
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Execute full clean verification suite on merged HEAD (`tests/macos/run_swift_tests.sh`\
       \ zero warnings, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo\
@@ -107722,8 +107722,6 @@ phases:
     depends_on:
     - v128.consolidate
     agent: integration-verifier
-    claimed_by: integration-verifier
-    claimed_at: '2026-12-26T12:50:42.322291Z'
   - id: v128.verify-uiux
     name: 'Wave 5B: Isolated WindowServer Dark/Light UIUX & WCAG Contrast Audit'
     status: claimed
