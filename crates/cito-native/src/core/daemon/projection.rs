@@ -279,6 +279,31 @@ impl InventorySample {
     }
 }
 
+// Projected pages explicitly carry both report fields (even when null).
+// Raw pages still carry the original registration fields instead.
+fn directory_device_report(route: &Value, human: bool) -> (Option<&str>, Option<&str>) {
+    let name = |key| route[key].as_str().filter(|name| !name.is_empty());
+    if route.get("reported_host_name").is_some()
+        || route.get("reported_display_host_name").is_some()
+    {
+        return (
+            name("reported_display_host_name"),
+            name("reported_host_name"),
+        );
+    }
+    let host = name("host_name");
+    let display = name("display_host_name").or_else(|| {
+        let host = host.filter(|_| human)?;
+        let modern = crate::core::lease::raw_machine_name(&route["os_host_name"]).is_some();
+        Some(if modern {
+            host
+        } else {
+            crate::core::primitives::clean_host_display(host)
+        })
+    });
+    (display, host)
+}
+
 impl HubSample {
     fn device_names(&self, host: &str) -> Option<&Value> {
         self.capabilities
@@ -387,39 +412,63 @@ impl HubSample {
         let guard = registration
             .lock()
             .map_err(|_| "STATE_ERROR: Registration lock poisoned")?;
-        let fresh = slot.refresh_device_names().is_ok();
+        // Isolate the naming read from the background cache: an older Hub can
+        // return success from refresh_device_names without supplying inventory.
+        let mut reader = slot.clone();
+        reader.management = Arc::default();
+        let fresh = reader.refresh_device_names().is_ok();
+        if fresh && slot.auth_valid() && slot.check_current().is_ok() {
+            let names = std::mem::take(
+                &mut reader
+                    .management
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .device_names,
+            );
+            let mut cache = slot.management.lock().unwrap_or_else(|e| e.into_inner());
+            if cache.device_names != names {
+                cache.device_names = names;
+                cache.projection_revision = cache.projection_revision.wrapping_add(1);
+            }
+        }
         let mut sample = Self::capture(slot, directory);
         drop(guard);
         if !fresh || !sample.capabilities.auth_valid() {
+            sample.management.device_names.clear();
             return Ok(sample);
         }
         for row in sample.directory.iter_mut().filter(|row| own(row)) {
+            let human = row["harness"] == "human";
             let summary_host = string(row, "host_id").to_owned();
-            let display = string(row, "display_host_name").to_owned();
-            let inherit_display = row["harness"] != "human" && !display.is_empty();
-            let overlay = |route: &mut Value, is_attachment: bool| {
+            let (display, host) = directory_device_report(row, human);
+            let summary_report = (display.map(str::to_owned), host.map(str::to_owned));
+            let overlay = |route: &mut Value, is_attachment| {
                 let host = string(route, "host_id");
                 let Some(names) = sample.management.device_names.get(host) else {
                     return;
                 };
-                // A clear restores this route's advertised report, not the
-                // report from another session in the device inventory.
-                let name = names["custom_host_name"]
-                    .as_str()
-                    .or_else(|| {
-                        route["display_host_name"]
-                            .as_str()
-                            .filter(|s| !s.is_empty())
-                    })
-                    .or_else(|| {
-                        (inherit_display && host == summary_host).then_some(display.as_str())
-                    });
-                if let Some(name) = name {
-                    let name = json!(name);
-                    route["host_name"] = name.clone();
-                    if is_attachment {
-                        route["display_name"] = name;
-                    }
+                let (reported_display, reported_host) = directory_device_report(route, human);
+                let (inherited_display, inherited_host) = if !human && host == summary_host {
+                    (summary_report.0.as_deref(), summary_report.1.as_deref())
+                } else {
+                    (None, None)
+                };
+                // Inventory owns the override, including its removal. Prefer
+                // this record's report over another session's inventory report.
+                let name = [
+                    names["custom_host_name"].as_str(),
+                    reported_display.or(inherited_display),
+                    reported_host.or(inherited_host),
+                    names["host_name"].as_str(),
+                ]
+                .into_iter()
+                .flatten()
+                .find(|name| !name.is_empty())
+                .unwrap_or(host);
+                let name = json!(name);
+                route["host_name"] = name.clone();
+                if is_attachment {
+                    route["display_name"] = name;
                 }
             };
             overlay(row, false);
@@ -2158,6 +2207,15 @@ impl DaemonService {
         *row = project_fields(row, SESSION_FIELDS);
         row["availability"] = json!(availability);
         row["node_availability"] = json!(node_availability);
+        // Unlike Directory and Fleet, the local session starts with the
+        // locally persisted report and has not yet resolved a display name.
+        let own = self.slots.get(string(row, "hub")).is_some_and(|slot| {
+            crate::core::auth::principal_matches(string(row, "principal_id"), &slot.identity)
+        });
+        if own && row["host_id"] == self.host_id {
+            row["host_name"] =
+                json!(sample.device_host_name(&self.host_id, true, string(row, "host_name")));
+        }
         self.project_session_controls(row, sample);
         row["custom_title"] = json!(
             explicit
@@ -2254,16 +2312,7 @@ impl super::HubAccess {
         let host = string(row, "host_id");
         if own && !host.is_empty() && host != "hub" {
             let host = host.to_owned();
-            let report = string(row, "host_name");
-            let name = if host == self.host_id {
-                sample.device_host_name(&host, true, report)
-            } else {
-                // Remote Directory routes already carry their own effective name.
-                report
-            };
-            let control = sample.device_control(&host, agent, name);
-            row["host_name"] = json!(name);
-            if let Some(control) = control {
+            if let Some(control) = sample.device_control(&host, agent, string(row, "host_name")) {
                 row["device_control"] = control;
             }
             sample.project_name_fields(&host, row);

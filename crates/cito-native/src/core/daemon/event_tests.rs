@@ -280,6 +280,7 @@ fn directory_device_names_match_for_ordinary_and_raw_snapshot_routes() -> Result
         &[json!(historical),json!(now),json!(legacy.to_string()),json!(pid)])?;
     let raw = |id: &str| work.rpc("kv_get", &json!({"key":id}));
     let originals = [(&large, raw(&large)?), (&historical, raw(&historical)?)];
+    let ordinary_original = raw(&ordinary)?;
     let studio = format!("Studio{}", "x".repeat(57));
     for name in [json!(studio), Value::Null] {
         // A separate Hub client can change the device name before the daemon polls.
@@ -356,6 +357,129 @@ fn directory_device_names_match_for_ordinary_and_raw_snapshot_routes() -> Result
             summary["host_name"], "Machine",
             "Search must not modify the raw snapshot cache"
         );
+    }
+    // Each query reads real pages from the Hub. Commit the competing write
+    // after the last page has been produced, but before Directory receives it.
+    use crate::core::http_boundary::{accept_test_client, read_head, write_json};
+    use std::io::{BufReader, Read};
+
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    let address = listener.local_addr().map_err(|e| e.to_string())?;
+    let relay = HubClient::new(
+        "work".into(),
+        json!({"url":format!("http://{address}"),"authMode":"none"}),
+        "alice",
+        None,
+    );
+    let work = HubClient::new("work".into(), work.config.clone(), "alice", None);
+    if let Some(old) = f.service.slots.insert("work".into(), relay.clone()) {
+        old.close();
+    }
+    for (initial, overlap, query, effective) in [
+        (
+            Some(&studio),
+            Some(None),
+            "host:ReportedDesk",
+            "ReportedDesk",
+        ),
+        (None, Some(Some(&studio)), "host:Studio", studio.as_str()),
+        (None, None, "host:ReportedDesk", "ReportedDesk"),
+    ] {
+        let set = |name| {
+            work.rpc(
+                "device_set_host_name",
+                &json!({"host_id":"desk","host_name":name}),
+            )
+        };
+        set(initial)?;
+        let result = thread::scope(|scope| {
+            let server = scope.spawn(|| -> Result<(), String> {
+                let mut pages = 0;
+                loop {
+                    let mut stream = accept_test_client(&listener)?;
+                    stream.set_read_timeout(Some(Duration::from_secs(3))).map_err(|e| e.to_string())?;
+                    stream.set_write_timeout(Some(Duration::from_secs(3))).map_err(|e| e.to_string())?;
+                    let mut reader = BufReader::new(&mut stream);
+                    let head = read_head(&mut reader, 16384).map_err(|(_, e)| e)?;
+                    assert_eq!(head.target, "/v1/rpc");
+                    let mut body = vec![0; head.length];
+                    reader.read_exact(&mut body).map_err(|e| e.to_string())?;
+                    let request: Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
+                    let op = string(&request, "op");
+                    let reply = match op {
+                        "kv_snapshot" => {
+                            pages += 1;
+                            let page = work.rpc(op, &request["params"])?;
+                            if page["next_cursor"].is_null() {
+                                assert!(pages > 1, "near-cap record must use a later page");
+                                if let Some(name) = overlap {
+                                    assert_eq!(set(name)?["custom_host_name"], json!(name));
+                                }
+                            }
+                            json!({"ok":true,"result":page})
+                        }
+                        "agent_inventory" => match overlap {
+                            Some(_) => json!({"ok":true,"result":work.rpc(op, &request["params"])?}),
+                            None => json!({"ok":false,"error":"INVALID_INPUT: Unknown hub RPC op: agent_inventory"}),
+                        },
+                        "device_set_host_name" if pages == 0 && overlap.is_none() => {
+                            json!({"ok":true,"result":work.rpc(op, &request["params"])?})
+                        }
+                        _ => panic!("Unexpected RPC: {op}"),
+                    };
+                    let reply = reply.to_string();
+                    assert!(reply.len() <= 2 * 1024 * 1024);
+                    write_json(&mut stream, 200, reply.as_bytes()).map_err(|e| e.to_string())?;
+                    if op == "agent_inventory" {
+                        return Ok(());
+                    }
+                }
+            });
+            if overlap.is_none() {
+                // A previous rename receipt is not evidence that this Hub
+                // supports a naming inventory on the current request.
+                relay.set_device_host_name("desk", &json!(studio))?;
+                set(None)?;
+            }
+            let result = super::mcp::ToolCall::Find {
+                args: json!({"hub":"work","query":query,"limit":50}),
+                harness: None,
+                candidate_hubs: vec!["work".into()],
+                mine: false,
+            }
+            .execute(&f.service.access);
+            server.join().unwrap()?;
+            result
+        })?;
+        assert_eq!(result["warnings"], json!([]));
+        let cached = relay.cached_directory();
+        for (id, expected) in [
+            (&ordinary, initial.map_or("ReportedDesk", String::as_str)),
+            (&large, "ReportedDesk"),
+        ] {
+            let wire = cached.iter().find(|row| row["listener_id"] == *id).unwrap();
+            assert_eq!(wire["host_name"], expected, "pre-write snapshot for {id}");
+            let row = result["listeners"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["listener_id"] == *id)
+                .unwrap_or_else(|| panic!("{id} did not match {query}: {result}"));
+            assert_eq!(row["host_name"], effective);
+            let attachment = &row["attachments"][0];
+            assert_eq!(attachment["channel_id"], "desk:agent");
+            assert_eq!(attachment["host_name"], effective);
+            assert_eq!(attachment["display_name"], effective);
+            assert_eq!(row["custom_host_name"], json!(overlap.flatten()));
+        }
+    }
+    for (id, original) in originals
+        .into_iter()
+        .chain([(&ordinary, ordinary_original)])
+    {
+        let current = work.rpc("kv_get", &json!({"key":id}))?;
+        assert_eq!(current["value_b64"], original["value_b64"]);
+        assert_eq!(current["revision"], original["revision"]);
     }
     Ok(())
 }
