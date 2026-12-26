@@ -254,7 +254,7 @@ private struct MenuPopoverContent: View {
     }
 
     private func approvalLabel(_ approval: ManagementApproval) -> String {
-        [approval.hub, approval.requester_title ?? ""].map(singleLineDisplayText).filter { !$0.isEmpty }.joined(separator: " · ")
+        [singleLineDisplayText(approval.hub), ApprovalHeadline.requester(approval.requester_title)].compactMap { $0 }.joined(separator: " · ")
     }
 
     // Count once for the fleet; MenuStore.deviceTitle(_:) is a single-device lookup.
@@ -477,7 +477,8 @@ private struct MenuPopoverContent: View {
     }
 
     private func candidateRow(_ row: Candidate, meta: HarnessMeta?, hub: Hub) -> some View {
-        let title = SessionPresentation.title(projected: nil, raw: row.title, useAppTitle: nil, appName: meta?.display_name)
+        let title = SessionPresentation.sessionTitle(raw: row.title, appName: meta?.display_name,
+                                                     harness: row.harness, id: row.session_id, custom: row.custom_title)
         let detail = row.needs_reload == true ? row.reload_hint ?? "Reload the app to listen." :
             workspaceLocation(repo: nil, branch: row.branch, cwd: row.cwd)
         return HStack(spacing: 8) {

@@ -128,9 +128,9 @@ struct InboxView: View {
     }
 
     private var activityFilter: some View {
-        Picker("Activity filter", selection: Binding(get: { store.query.filter }, set: { filter in change { $0.filter = filter } })) {
-            ForEach(ActivityFilter.allCases, id: \.self) { Text($0.title).tag($0) }
-        }.pickerStyle(.segmented).labelsHidden().controlSize(.small).disabled(!active)
+        CitoSegmentedPicker(label: "Activity filter", options: ActivityFilter.allCases,
+                            selection: Binding(get: { store.query.filter }, set: { filter in change { $0.filter = filter } }),
+                            title: \.title).disabled(!active)
     }
 
     private var hubFilter: some View {

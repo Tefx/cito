@@ -201,6 +201,66 @@ struct CitoEntityIcon: View {
     }
 }
 
+/// The binding remains authoritative even for policies applied asynchronously.
+struct CitoSegmentedPicker<Value: Hashable>: View {
+    let label: String
+    let options: [Value]
+    @Binding var selection: Value
+    let title: (Value) -> String
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.layoutDirection) private var direction
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(options, id: \.self) { option in
+                Button(title(option)) { choose(option) }
+                    .buttonStyle(CitoSegmentStyle(selected: selection == option))
+                    .focusable(false)
+                    .accessibilityAddTraits(selection == option ? .isSelected : [])
+            }
+        }.padding(2)
+            .background(Color(nsColor: CitoPalette.inset), in: RoundedRectangle(cornerRadius: 6))
+            .focusable(enabled)
+            .onMoveCommand { movement in
+                guard enabled, let index = options.firstIndex(of: selection),
+                      movement == .left || movement == .right else { return }
+                let forward = (movement == .right) == (direction == .leftToRight)
+                let next = index + (forward ? 1 : -1)
+                guard options.indices.contains(next) else { return }
+                choose(options[next])
+            }
+            .accessibilityRepresentation {
+                Picker(label, selection: $selection) {
+                    ForEach(options, id: \.self) { Text(verbatim: title($0)).tag($0) }
+                }.pickerStyle(.segmented).labelsHidden()
+            }
+    }
+
+    private func choose(_ value: Value) {
+        if enabled && selection != value { selection = value }
+    }
+}
+
+private struct CitoSegmentStyle: ButtonStyle {
+    let selected: Bool
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.controlSize) private var size
+
+    func makeBody(configuration: Configuration) -> some View {
+        let palette = CitoTokens.selectedSegment
+        let shape = RoundedRectangle(cornerRadius: 4)
+        let highlighted = selected || (enabled && configuration.isPressed)
+        configuration.label.font((size == .small ? CitoTokens.secondary : CitoTokens.body).weight(selected ? .semibold : .regular))
+            .fixedSize()
+            .padding(.horizontal, CitoTokens.Spacing.small)
+            .frame(minWidth: 42, minHeight: size == .small ? 18 : 24)
+            .foregroundStyle(highlighted ? palette.foreground : NativeSurfaceTokens.secondary)
+            .background(highlighted ? palette.background : .clear, in: shape)
+            .overlay { if highlighted { shape.strokeBorder(palette.border).allowsHitTesting(false) } }
+            .contentShape(shape)
+    }
+}
+
 struct CitoStatusPill: View {
     let tone: CitoTone
     let text: String

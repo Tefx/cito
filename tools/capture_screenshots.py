@@ -15,7 +15,8 @@ from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
-from shutil import copyfile
+import plistlib
+from shutil import copy2, copyfile
 import subprocess
 import sys
 import tempfile
@@ -278,6 +279,7 @@ OPTION_C = tuple(
         ("a09", "Calm fleet", "Popover", (360, 425), "Folded device name", "Device options", "ui_component"),
         ("a10", "Fleet needs you", "Popover", (360, 560), "Needs You", "Approve Once label", "normal_text"),
         ("a11", "Duplicate titles, icon-only Copy and zero-session device", "Popover", (360, 620), "Spare Laptop", "Copy icon", "ui_component"),
+        ("a12", "Session fallback and unresolved approval", "Popover", (360, 560), "Session fallback", "Review label", "normal_text"),
         ("b08", "Directory + Inspector", "Directory", (760, 510), "Management label", "Copy Address label", "normal_text"),
         ("b09", "Pinned while browsing", "Directory", (760, 510), "Pinned label", "Send label", "normal_text"),
         ("b10", "Filtered zero results", "Directory", (760, 510), "No Results in This View", "Reset Filters label", "normal_text"),
@@ -286,6 +288,7 @@ OPTION_C = tuple(
         ("c07", "Held message + Reply", "Inbox", (840, 590), "Pagination", "Held pill label", "normal_text"),
         ("c08", "Single approval Review with Activity context", "Inbox", (840, 590), "Back to Activity", "In Review label", "normal_text"),
         ("c09", "Superseded approval", "Inbox", (840, 590), "Superseded outcome", "Back to Activity", "normal_text"),
+        ("c10", "Approved decision", "Inbox", (840, 590), "Approved outcome", "Back to Activity", "normal_text"),
         ("d17", "Agent Apps, shortcut and neutral uninstalled app", "Settings", (800, 600), "Selected sidebar tab", "Repair label", "normal_text"),
         ("d18", "Human Channels", "Settings", (800, 600), "Destination handle", "Connected label", "normal_text"),
         ("d19", "Hubs & Network", "Settings", (800, 600), "Sharing Options label", "Stopped pill label", "normal_text"),
@@ -293,12 +296,17 @@ OPTION_C = tuple(
         ("d21", "Check for Updates", "Settings", (460, 0), "Installed version", "Install label", "normal_text"),
         ("d22", "Unpaired account", "Settings", (800, 660), "Not Paired label", "Pair Account…", "normal_text"),
         ("d23", "Gateway credentials", "Settings", (680, 680), "Editing label", "Save Gateway Token", "normal_text"),
+        ("d24", "Agent app artwork and availability", "Settings", (800, 720), "Claude Code", "Experimental", "normal_text"),
     ) for appearance in ("Dark", "Light")
 )
 
 
 OPTION_C_CHECKS = {
     "a09": dict.fromkeys(("Folded Auto track", "Folded Auto thumb"), "ui_component"),
+    "b08": {"Selected All scope": "normal_text"},
+    "c08": {"Selected For Me": "normal_text"},
+    "c09": {"Selected Unread": "normal_text"},
+    "c10": {"Selected All Activity": "normal_text"},
     "c06": {"Deny label": "normal_text", "Approve & Trust label": "normal_text", "Selected unread dot": "ui_component"},
     "d17": {**dict.fromkeys(("Login checkbox outline", "Sidebar attention mark"), "ui_component"),
             "Global Search Shortcut": "normal_text", "Optional Agent": "normal_text"},
@@ -318,22 +326,26 @@ OPTION_C_PAIRS = {
     "a10-light": [((92, 154), (78, 153)), ((489, 305), (459, 313))],
     "a11-dark": [((83, 605), (74, 602)), ((531, 319), (515, 314))],
     "a11-light": [((83, 604), (74, 602)), ((532, 319), (515, 314))],
-    "b08-dark": [((876, 702), (860, 714)), ((1281, 321), (1264, 314))],
-    "b08-light": [((877, 702), (860, 714)), ((1279, 321), (1264, 314))],
+    "a12-dark": [((231, 572), (306, 575)), ((591, 321), (550, 325))],
+    "a12-light": [((231, 572), (306, 575)), ((591, 321), (550, 325))],
+    "b08-dark": [((876, 708), (860, 714)), ((1285, 340), (1263, 334)), ((57, 135), (45, 130))],
+    "b08-light": [((877, 708), (860, 714)), ((1285, 328), (1263, 334)), ((57, 135), (45, 130))],
     "b09-dark": [((1429, 808), (1399, 800)), ((1372, 967), (1366, 960))],
     "b09-light": [((1429, 808), (1399, 800)), ((1371, 967), (1366, 960))],
-    "b10-dark": [((296, 317), (189, 312)), ((376, 423), (310, 421))],
-    "b10-light": [((296, 317), (189, 312)), ((376, 423), (310, 421))],
-    "b11-dark": [((299, 318), (189, 312)), ((378, 455), (310, 452))],
-    "b11-light": [((299, 318), (189, 312)), ((378, 455), (310, 452))],
+    "b10-dark": [((287, 319), (189, 323)), ((367, 431), (310, 435))],
+    "b10-light": [((287, 320), (189, 323)), ((367, 431), (310, 435))],
+    "b11-dark": [((290, 324), (189, 330)), ((370, 463), (310, 467))],
+    "b11-light": [((290, 324), (189, 330)), ((370, 464), (310, 467))],
     "c06-dark": [((815, 320), (698, 312)), ((1460, 574), (1418, 578)), ((657, 570), (647, 578)), ((1190, 570), (1160, 578)), ((79, 118), (88, 118))],
     "c06-light": [((708, 321), (698, 312)), ((1486, 572), (1418, 578)), ((657, 570), (647, 578)), ((1190, 570), (1160, 578)), ((79, 118), (88, 118))],
     "c07-dark": [((15, 1144), (0, 1130)), ((140, 232), (86, 226))],
     "c07-light": [((55, 1144), (0, 1130)), ((140, 232), (86, 226))],
-    "c08-dark": [((671, 110), (623, 115)), ((1001, 255), (974, 248))],
-    "c08-light": [((671, 110), (623, 115)), ((1001, 255), (974, 248))],
-    "c09-dark": [((683, 336), (674, 343)), ((671, 110), (623, 115))],
-    "c09-light": [((683, 337), (674, 343)), ((671, 110), (623, 115))],
+    "c08-dark": [((671, 110), (623, 115)), ((796, 304), (783, 307)), ((38, 32), (30, 38))],
+    "c08-light": [((671, 110), (623, 115)), ((796, 305), (783, 307)), ((38, 32), (30, 38))],
+    "c09-dark": [((1022, 249), (998, 253)), ((671, 110), (623, 115)), ((157, 44), (145, 38))],
+    "c09-light": [((1022, 250), (998, 253)), ((671, 110), (623, 115)), ((157, 44), (145, 38))],
+    "c10-dark": [((1001, 264), (1107, 260)), ((671, 110), (623, 115)), ((291, 32), (266, 38))],
+    "c10-light": [((1001, 264), (1107, 260)), ((671, 110), (623, 115)), ((296, 32), (266, 38))],
     "d17-dark": [((47, 52), (33, 41)), ((1443, 384), (1358, 376)), ((26, 1106), (16, 1106)), ((316, 53), (302, 56)),
                  ((442, 75), (430, 84)), ((492, 586), (485, 593))],
     "d17-light": [((47, 52), (33, 41)), ((1442, 384), (1358, 376)), ((26, 1106), (16, 1106)), ((316, 53), (302, 56)),
@@ -352,6 +364,8 @@ OPTION_C_PAIRS = {
     "d22-light": [((1105, 455), (1098, 464)), ((1276, 454), (1259, 464))],
     "d23-dark": [((1192, 763), (1181, 763)), ((1016, 991), (998, 993))],
     "d23-light": [((1192, 763), (1181, 763)), ((1015, 986), (998, 993))],
+    "d24-dark": [((493, 771), (481, 777)), ((681, 775), (659, 777))],
+    "d24-light": [((493, 771), (481, 777)), ((681, 775), (659, 777))],
 }
 
 
@@ -411,6 +425,104 @@ def companion(binary, scratch, shot):
                     process.kill()
                     process.wait()
             thread.join()
+
+
+def check_active(binary, output):
+    """Preauthorized desktop only. Inspect only our fixture's status item and capture only its focused Inbox."""
+    import ApplicationServices as ax
+    import Quartz as cg
+    import re
+    from screenshot_fixture import require
+
+    require(ax.AXIsProcessTrusted() and cg.CGPreflightScreenCaptureAccess() and
+            not cg.CGSessionCopyCurrentDictionary().get("CGSSessionScreenIsLocked"), "Need an unlocked, preauthorized desktop")
+    require(not binary.is_relative_to(Path("/Applications/Cito.app")) and os.access(binary, os.X_OK),
+            "Supply a separately built cito-ui")
+    output.mkdir(parents=True, exist_ok=False)
+
+    def value(node, field):
+        return ax.AXUIElementCopyAttributeValue(node, "AX" + field, None)[1] if node else None
+
+    def descendants(node):
+        for child in value(node, "Children") or []:
+            yield child
+            yield from descendants(child)
+
+    def find(root, role, name):
+        return next((n for n in descendants(root) if value(n, "Role") == role and
+                     (value(n, "Description") or "").startswith(name)), None)
+
+    def wait(read, message):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            check()
+            if result := read():
+                return result
+            time.sleep(0.05)
+        raise ValueError(message)
+
+    def press(node):
+        require(node and ax.AXUIElementPerformAction(node, "AXPress") == 0, "AXPress failed")
+
+    measurements = []
+    for appearance in ("Light", "Dark"):
+        with tempfile.TemporaryDirectory(prefix="cito-active-") as tmp:
+            scratch = Path(tmp)
+            # AppKit can ignore -AppleInterfaceStyle Light on a dark desktop. Use a disposable Aqua bundle.
+            bundle = scratch / "Gallery.app"
+            ui = bundle / "Contents/MacOS/cito-ui"
+            ui.parent.mkdir(parents=True)
+            copy2(binary, ui)
+            (bundle / "Contents/Info.plist").write_bytes(plistlib.dumps(dict(CFBundleExecutable="cito-ui",
+                CFBundleIdentifier="com.example.cito-gallery", CFBundlePackageType="APPL",
+                NSRequiresAquaSystemAppearance=appearance == "Light")))
+            subprocess.run(["/usr/bin/codesign", "-fs", "-", bundle], timeout=10, check=True)
+            shot = Shot("a12", "Unresolved approval", "Popover", appearance, "", "", "")
+            with companion(ui, scratch, shot) as (pid, _, check):
+                app = ax.AXUIElementCreateApplication(pid)
+                item = wait(lambda: next((n for n in descendants(value(app, "ExtrasMenuBar"))
+                                          if value(n, "Role") == "AXMenuBarItem" and
+                                          "1 approval pending" in (value(n, "Description") or "")), None), "No pending status item")
+                # AppKit publishes the status item before its startup transition accepts presses.
+                time.sleep(0.5)
+                press(item)
+                review = wait(lambda: find(item, "AXButton", "Review"), "Missing unresolved Review")
+                # Limit the scan to this popover. Other windows may legitimately expose Technical Details.
+                menu = [{k: str(value(n, k) or "") for k in ("Role", "Title", "Description", "Value", "Help")}
+                        for n in descendants(item)]
+                labels = [(n["Value"], n["Help"]) for n in menu if n["Role"] == "AXStaticText"]
+                title = "Pi session #a31f"
+                uuid = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", re.I)
+                require((title, title) in labels and ("personal", "personal") in labels and
+                        any(text.startswith("Stop a session listener") for text, _ in labels) and
+                        not any(s == "Pi" or uuid.search(s) for n in menu for s in n.values()) and
+                        not find(item, "AXButton", "Approve Once"), f"Incorrect Menu summary: {labels}")
+                (output / f"menu-{appearance.lower()}.json").write_text(json.dumps(menu, indent=2) + "\n")
+                press(review)
+                inbox = wait(lambda: value(app, "FocusedWindow"), "No focused Inbox")
+                require(value(inbox, "Title") == "Inbox", "Wrong focused window")
+                for key, label in (("c08", "For Me"), ("c09", "Unread"), ("c10", "All Activity")):
+                    if key != "c08":
+                        press(find(inbox, "AXRadioButton", label))
+                    wait(lambda: value(find(inbox, "AXRadioButton", label), "Selected"), f"No selected {label} radio button")
+                    # AX selection lands before the opening animation and focus ring finish compositing.
+                    time.sleep(0.35)
+                    require(value(app, "Frontmost") and value(app, "FocusedWindow") == inbox, "Inbox is not active")
+                    windows = cg.CGWindowListCopyWindowInfo(cg.kCGWindowListOptionOnScreenOnly, cg.kCGNullWindowID)
+                    window, = [w for w in windows if w["kCGWindowOwnerPID"] == pid and w.get("kCGWindowName") == "Inbox"]
+                    name = f"{key}-{appearance.lower()}"
+                    path = output / f"{name}.png"
+                    subprocess.run(["/usr/sbin/screencapture", "-x", "-o", f"-l{window['kCGWindowNumber']}", path],
+                                   check=True, timeout=10)
+                    image = png_srgb(path)
+                    require(image.width == 1680 and 1180 <= image.height <= 1260, "Expected 840×590 pt content at 2×")
+                    fg, bg = [image.getpixel((x, y + image.height - 1180))[:3] for x, y in OPTION_C_PAIRS[name][-1]]
+                    measured = ratio(fg, bg)
+                    require((bg[0] < 128) == (appearance == "Dark") and fg[2] > fg[0] and measured >= 4.5,
+                            f"{name} {label} failed: {fg} on {bg} at {measured:.2f}:1")
+                    measurements.append(dict(shot=name, selected=label, foreground=fg, background=bg, ratio=round(measured, 4)))
+    (output / "active-contrast.json").write_text(json.dumps(measurements, indent=2) + "\n")
+    print(f"Verified Menu AX Help, unresolved Review, and {len(measurements)} selected WindowServer segments: {output}")
 
 
 def snapshot(helper, pid):
@@ -623,6 +735,8 @@ def capture_offscreen(output, single_shot=None, *, option_c=False):
         else:
             request.update(op="open_directory", mode="activity" if key.startswith("c") else "directory",
                            query={"b01": "Release Review", "b10": "No matches"}.get(key, ""))
+        if key in {"c09", "c10"}:
+            request["filter"] = "unread" if key == "c09" else "all"
         shot_data = dict(key=key, filename=shot.key, width=w, height=h, dark=shot.appearance == "Dark",
                          opaque=shot.reduce_transparency or (option_c and shot.surface != "Popover"),
                          state=snapshot_frame, response=response(request, now, shot=key))
@@ -746,6 +860,7 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--dry-run", action="store_true", help="validate and print gallery cases; no desktop access")
     modes.add_argument("--validate-fixture", action="store_true", help="validate all 11 NDJSON ops; no desktop access")
+    modes.add_argument("--active-check", action="store_true", help="PID-scoped Menu AX and active Inbox contrast; requires --ui-binary, --output-dir, preauthorized AX/Screen Recording, Pillow and PyObjC ApplicationServices + Quartz")
     modes.add_argument("--offscreen", action="store_true", help="render AppKit backing-store images without desktop interaction")
     modes.add_argument("--audit-only", action="store_true", help="read existing PNGs and run contrast measurements")
     parser.add_argument("--ui-binary", type=Path, help="path to the compiled cito-ui (required for live capture)")
@@ -798,6 +913,11 @@ def main():
         return 0
     if not args.ui_binary:
         parser.error("live capture requires --ui-binary")
+    if args.active_check:
+        if args.output_dir == DEFAULT_OUTPUT:
+            parser.error("--active-check requires a new --output-dir")
+        check_active(args.ui_binary.resolve(strict=True), output)
+        return 0
     capture(args, output)
     return 0
 

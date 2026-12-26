@@ -135,6 +135,24 @@ print(json.dumps(result))
         );
         assert_eq!(status, 400);
     }
+    // Change the real target revision after review, before the approval is submitted.
+    let changed = f.action_ok(json!({"op":"control","hub":"local",
+        "command":{"kind":"device","host_id":approval["target"]["host_id"],"action":"set_auto_listen","enabled":true}}));
+    assert!(
+        changed["settlement"]["control_revision"].as_u64()
+            > approval["target"]["revision"].as_u64()
+    );
+    let decision = f.action_ok(
+        json!({"op":"approval_decide","hub":"local","decision":"approve",
+        "approval_id":pending["approval_id"],"request_id":"changed-target"}),
+    );
+    let settlement = &decision["settlement"];
+    assert_eq!(settlement["approval_id"], pending["approval_id"]);
+    assert_eq!(settlement["decision_status"], "approved");
+    assert_eq!(settlement["execution_status"], "superseded");
+    // The decision was recorded; its frozen command was not executed.
+    assert_eq!(decision["committed"], true);
+    assert!(settlement["control_revision"].is_null());
     let fixture_settings = |v: &Value| {
         v["op"] == "settings"
             && v["settings"]["hubs"][0]["name"] == "local"
@@ -155,6 +173,13 @@ print(json.dumps(result))
             v["op"] == "state"
                 && v["hubs"][0]["name"] == "local"
                 && v["pending_approvals"][0]["settlement"]["approval_id"] == pending["approval_id"]
+        }) && frames.iter().any(|v| {
+            v["op"] == "state"
+                && v["source_op"] == "approval_decide"
+                && v["request_id"] == "changed-target"
+                && v["target"]["approval_id"] == pending["approval_id"]
+                && v["settlement"] == *settlement
+                && v["committed"] == true
         }) && frames.iter().any(fixture_settings)
             && frames.iter().any(|v| {
                 v["op"] == "directory"

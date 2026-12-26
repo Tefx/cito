@@ -94,10 +94,7 @@ struct ApprovalsView: View {
         let model = pending ?? AppStore.ApprovalCard(approval: approval, urgent: false)
         let headline = app.menu.approvalHeadline(for: approval)
         let isReview = review?.approval == approval.id
-        let requester = model.requester.flatMap { title in
-            title.isEmpty || UUID(uuidString: title) != nil ? nil
-                : SessionPresentation.title(projected: title, raw: nil, useAppTitle: nil, appName: nil)
-        }
+        let requester = ApprovalHeadline.requester(model.requester)
         return CitoCard(tone: approval.settlement.decision_status == .pending ? .warning : nil) {
             Text(verbatim: headline.text).font(CitoTokens.question)
                 .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
@@ -149,7 +146,10 @@ struct ApprovalsView: View {
     @ViewBuilder private func context(_ metadata: String, approval: ManagementApproval, model: AppStore.ApprovalCard, submitting: Bool) -> some View {
         Text(verbatim: metadata).font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
             .lineLimit(1).help(metadata).textSelection(.enabled)
-        if approval.id == review?.approval { CitoStatusPill(tone: .accent, text: "In Review") }
+        if approval.id == review?.approval, approval.settlement.decision_status == .pending,
+           approval.settlement.expiresAt > app.approvalClock {
+            CitoStatusPill(tone: .accent, text: "In Review")
+        }
         if submitting {
             Label("Awaiting confirmation", systemImage: "clock").font(CitoTokens.meta.weight(.semibold))
         } else {
@@ -195,7 +195,7 @@ private struct ApprovalTechnicalDetails: View {
             VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
                 detail("Full consequence", approval.consequence)
                 detail("Approval ID", approval.settlement.approval_id)
-                if let title = approval.requester_title, UUID(uuidString: singleLineDisplayText(title)) != nil {
+                if let title = approval.requester_title, !title.trimmedWhitespace.isEmpty, ApprovalHeadline.requester(title) == nil {
                     detail("Requester", title)
                 }
                 if let id = approval.requester_listener_id { detail("Requester session ID", id) }

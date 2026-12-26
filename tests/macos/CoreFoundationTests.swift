@@ -480,6 +480,18 @@ private func nativeHelpers() throws {
     try expect(preferredCopyAddress(copy: "work:canonical", display: "@alice") == "work:canonical")
     try expect(preferredCopyAddress(copy: nil, display: "@alice") == "@alice")
     try expect(SessionPresentation.title(projected: " ", raw: "", useAppTitle: false, appName: "Agent") == "Agent")
+    for title in [nil, "", "Agent", "agent-cli"] {
+        let label = SessionPresentation.sessionTitle(raw: title, appName: "Agent", harness: "agent-cli",
+                                                     id: "c_abcd000000000000", address: "alice/agent#3456")
+        try expect(label == "Agent session #3456")
+    }
+    try expect(SessionPresentation.sessionTitle(raw: "Agent", appName: "Agent", harness: "agent-cli",
+                                                id: "untitled-1234", custom: true) == "Agent")
+    try expect(SessionPresentation.sessionTitle(raw: "", appName: nil, harness: "agent", id: "untitled-1234") == "Session #1234")
+    try expect(ApprovalHeadline.requester("Review\nagent") == "Review agent")
+    for id in ["cf203450-dad1-47b8-8c5a-bc0551801d47", "0194C1C7-CF28-7E51-9F39-B8ACFE407303", "c_e8df691dbd0116a3"] {
+        try expect(ApprovalHeadline.requester(" \(id) ") == nil && ApprovalHeadline.requester("Agent \(id)") == nil)
+    }
     let labels: [SessionPresentation.Label] = [
         .init(title: "Agent", about: "Current review", branch: nil, address: "alice/agent#1a2b", listenerID: "c_1a2b000000000000"),
         .init(title: "agent", about: nil, branch: "release", address: "work:alice/agent#2c3d", listenerID: "c_2c3d000000000000"),
@@ -526,7 +538,7 @@ private func designTokens() throws {
                 let hairline = CitoPalette.hairline.usingColorSpace(.sRGB)
                 try expect(hairline?.redComponent == (dark ? 1 : 0) && abs((hairline?.alphaComponent ?? 0) - 0.08) < 0.001)
                 try expect(try contrast(CitoPalette.primaryInk, CitoPalette.primaryFill) >= 4.5, "Primary action in \(name)")
-                try expect(try contrast(CitoTokens.selectedSegment.ink, CitoTokens.selectedSegment.surface) >= 4.5, "Selected Ask segment in \(name)")
+                try expect(try contrast(CitoTokens.selectedSegment.ink, CitoTokens.selectedSegment.surface) >= 4.5, "Selected segment in \(name)")
                 try expect(CitoPalette.sheetBorder.usingColorSpace(.sRGB)?.alphaComponent == 0.12)
                 for tone in CitoTone.allCases {
                     let colors = CitoTokens.palette(tone)

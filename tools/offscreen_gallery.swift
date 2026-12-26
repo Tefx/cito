@@ -109,6 +109,13 @@ struct OffscreenGallery {
                 badge.frame.size = CGSize(width: ceil(size.width), height: ceil(size.height))
                 try snapshot(badge, key: filename + "-status", output: output, appearance: appearance)
             }
+            if key == "a12" {
+                guard let row = app.menu.devices.flatMap(\.sessions).first(where: { $0.use_app_title == true }),
+                      let name = app.menu.harness(row.harness)?.display_name,
+                      row.menuTitle(harnessDisplayName: name) == "\(name) session #a31f",
+                      let approval = app.pendingApprovals.first, ApprovalHeadline.requester(approval.requester_title) == nil,
+                      !app.menu.approvalHeadline(for: approval).canApproveDirectly else { throw RenderError.fixture(key) }
+            }
             if key == "a11" {
                 guard app.menu.devices.contains(where: { $0.title == "Spare Laptop" && $0.sessions.isEmpty && $0.canManage }),
                       app.menu.devices.flatMap(\.sessions).filter({ $0.title == "Release Review" }).count == 2 else {
@@ -158,6 +165,11 @@ struct OffscreenGallery {
                 content = AnyView(directory.buttonStyle(capture))
             } else { content = AnyView(directory) }
         case "c":
+            if let raw = response["activity_filter"] as? String, let filter = ActivityFilter(rawValue: raw) {
+                var query = workspace.query
+                query.filter = filter
+                workspace.changeQuery(query)
+            }
             workspace.open(mode: .activity)
             try receiveReadback()
             guard let row = workspace.activityRows.first else { throw RenderError.fixture(key) }
@@ -180,11 +192,13 @@ struct OffscreenGallery {
                 try snapshot(alert.window.contentView!, key: key, output: output, appearance: appearance)
                 return
             }
-            if key == "c08" || key == "c09" {
+            if ["c08", "c09", "c10"].contains(key) {
                 let approvals = key == "c08" ? app.pendingApprovals : app.approvals.recent
                 guard approvals.count == 1, let approval = approvals.first,
                       key == "c08" ? !app.menu.approvalHeadline(for: approval).canApproveDirectly
-                                   : approval.settlement.execution_status == .superseded else { throw RenderError.fixture(key) }
+                                   : approval.settlement.execution_status == (key == "c09" ? .superseded : .committed) else {
+                    throw RenderError.fixture(key)
+                }
                 workspace.reviewApproval(approval)
                 guard workspace.selectedActivity == .init(row) else { throw RenderError.fixture("Review dropped Activity context") }
             }

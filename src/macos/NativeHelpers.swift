@@ -283,6 +283,18 @@ struct SessionPresentation {
         return [preferred, raw, appName, "Session"].compactMap { $0.map(singleLineDisplayText) }.first { !$0.isEmpty } ?? "Session"
     }
 
+    static func sessionTitle(projected: String? = nil, raw: String?, useAppTitle: Bool? = nil, appName: String?,
+                             harness: String, id: String, address: String = "", custom: Bool? = nil) -> String {
+        let name = title(projected: projected, raw: raw, useAppTitle: useAppTitle, appName: appName)
+        let app = singleLineDisplayText(appName ?? "")
+        let missing = [projected, raw].allSatisfy { singleLineDisplayText($0 ?? "").isEmpty }
+        guard useAppTitle == true || missing || (custom != true && [app, harness].contains(where: {
+            $0.caseInsensitiveCompare(name) == .orderedSame
+        })) else { return name }
+        let label = app.isEmpty ? "Session" : "\(app) session"
+        return [label, addressSuffix(address, listenerID: id)].filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
     static func addressSuffix(_ address: String, listenerID: String) -> String {
         // Agent handles carry the precise collision-safe prefix chosen by the Hub.
         if let hash = address.lastIndex(of: "#"), hash < address.index(before: address.endIndex) {
@@ -335,13 +347,17 @@ struct SessionPresentation {
 
 extension FleetEntry {
     func menuTitle(harnessDisplayName: String?) -> String {
-        SessionPresentation.title(projected: display_title, raw: title, useAppTitle: use_app_title, appName: harnessDisplayName)
+        SessionPresentation.sessionTitle(projected: display_title, raw: title, useAppTitle: use_app_title,
+                                         appName: harnessDisplayName, harness: harness, id: listener_id,
+                                         address: display_address, custom: custom_title)
     }
 }
 
 extension RemotePeer {
     func directoryTitle(harnessDisplayName: String?) -> String {
-        SessionPresentation.title(projected: display_title, raw: title, useAppTitle: use_app_title, appName: harnessDisplayName)
+        SessionPresentation.sessionTitle(projected: display_title, raw: title, useAppTitle: use_app_title,
+                                         appName: harnessDisplayName, harness: harness, id: listener_id,
+                                         address: display_address, custom: custom_title)
     }
 }
 
@@ -360,6 +376,11 @@ enum ApprovalHeadline: Equatable {
 
     // Redaction only. Identity comes from the frozen target and Hub-scoped fleet, never key shape.
     private static let opaqueKey = #/c_[0-9a-f]{16}|c_[a-z2-7]{12}\b|[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}/#
+
+    static func requester(_ raw: String?) -> String? {
+        guard let title = raw.map(singleLineDisplayText), !title.isEmpty, !title.contains(opaqueKey) else { return nil }
+        return title
+    }
 
     private static func uniqueLabel<Row>(_ rows: [Row], id: String, matches: (Row) -> Bool,
                                          isIdentifying: (Row) -> Bool = { _ in true },
@@ -404,7 +425,9 @@ enum ApprovalHeadline: Equatable {
                 // App-name fallbacks count as collisions, but cannot identify the target.
                 $0.use_app_title != true && ($0.display_title != nil || $0.title != nil)
             }, title: { row in
-                row.menuTitle(harnessDisplayName: harnessByID[row.harness]?.display_name)
+                // A display discriminator must never turn an app-name collision into authorization.
+                SessionPresentation.title(projected: row.display_title, raw: row.title, useAppTitle: row.use_app_title,
+                                          appName: harnessByID[row.harness]?.display_name)
             })
             needsReview = needsReview || label == nil
             // The Hub puts the listener immediately after the verb. Never rewrite a rename's new title.

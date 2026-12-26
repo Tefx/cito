@@ -5,6 +5,7 @@ requires: Python 3.9+ and the companion's IncomingFrame / WireModels contract.
 """
 
 import json
+from pathlib import Path
 
 OPS = (
     "state", "directory", "settings", "hub_invite", "pair_code", "channel_test_result",
@@ -88,8 +89,19 @@ INVITE_URL = "https://studio.example.com"
 UPDATE_FAILURES = {"d13": "check_for_updates", "d14": "install_update"}
 OPTION_MENU = {"a09", "a10"}
 OPTION_DIRECTORY = {"b08", "b09", "b10", "b11"}
-OPTION_INBOX = {"c06", "c07", "c08", "c09"}
-OPTION_HEALTHY = OPTION_MENU | OPTION_DIRECTORY | OPTION_INBOX | {"a11", "d17", "d18", "d19", "d20", "d22", "d23"}
+OPTION_INBOX = {"c06", "c07", "c08", "c09", "c10"}
+OPTION_HEALTHY = OPTION_MENU | OPTION_DIRECTORY | OPTION_INBOX | {"a11", "a12", "d17", "d18", "d19", "d20", "d22", "d23", "d24"}
+REQUESTER_ID = "0194c1c7-cf28-7e51-9f39-b8acfe407303"
+UNRESOLVED_ID = "cf203450-dad1-47b8-8c5a-bc0551801d47"
+
+
+def gallery_apps():
+    plugins = Path(__file__).resolve().parents[1] / "plugins"
+    for name in ("antigravity", "claude"):
+        manifest = json.loads((plugins / name / "plugin.json").read_text())
+        yield dict(id=manifest["id"], display_name=manifest["displayName"], sf_symbol=manifest["sfSymbol"],
+                   tint=manifest["tint"], tier=manifest["tier"], order=manifest["order"], surfaces=manifest["surfaces"],
+                   icon_path=str(plugins / name / "icon.png") if (plugins / name / "icon.png").is_file() else None)
 
 OPTION_FLEET = [*FLEET, *(session(f"review-{i}", title, host, name, repo, branch, harness)
     for i, (title, (host, name, repo, branch, harness)) in enumerate(zip(
@@ -192,7 +204,9 @@ def settings(hub, shot):
                    status="repair_needed", detail="Repair the integration to resume listening.", paths=[]),
               *([dict(id="optional", display_name="Optional Agent", tier="experimental", installed=False,
                        configured=False, status="not_configured", detail="Not detected; Set Up to pre-configure",
-                       paths=[])] if shot == "d17" else [])],
+                       paths=[])] if shot in {"d17", "d24"} else []),
+              *([dict(app, installed=True, configured=True, status="ready", detail="Connected", paths=[])
+                 for app in gallery_apps()] if shot == "d24" else [])],
         settings_hub=hub, hubs=hubs_for(shot), launch_at_login=False, global_shortcut="default", update=settings_update(shot),
         host_name=host_name(shot), host_hub=host,
         channels=channels if hub == channel_hub else [],
@@ -246,18 +260,25 @@ def state(now_ms, *, shot=None):
                                                  supports_policy_cas=True, desired_revision=0, stop_all_revision=0,
                                                  applied_revision=0, attempted_revision=0, reported_auto_listen=False),
                              device_can_manage=True)]
-    if shot == "c08":
-        approval.update(target=dict(approval["target"], listener_id="cf203450-dad1-47b8-8c5a-bc0551801d47"))
+    if shot == "a12":
+        fleet = [dict(FLEET[0], title="", about="", repo="", cwd="", branch="", custom_title=False,
+                      use_app_title=True, display_address="alice/pi#a31f"), *FLEET[1:]]
+        del fleet[0]["display_title"]
+    if shot in {"a12", "c08"}:
+        approval.update(requester_title=REQUESTER_ID, command=dict(approval["command"], listener_id=UNRESOLVED_ID),
+                        target=dict(approval["target"], listener_id=UNRESOLVED_ID),
+                        consequence=f"Stop {UNRESOLVED_ID} on this-mac until explicitly listened to again.")
     recent = [dict(approval, settlement=dict(approval["settlement"], decision_status="approved",
-                                             execution_status="superseded"))] if shot == "c09" else []
+                                             execution_status="superseded" if shot == "c09" else "committed"))] if shot in {"c09", "c10"} else []
     return dict(op="state", status="ready" if shot in OPTION_HEALTHY else "degraded", hubs=hubs, listeners=[], fleet=fleet,
-                available=available, harnesses=HARNESSES, directory_online_count=0 if shot == "b11" else len(PEERS),
+                available=available, harnesses=[*HARNESSES, *gallery_apps()] if shot == "d24" else HARNESSES,
+                directory_online_count=0 if shot == "b11" else len(PEERS),
                 directory_revision=dict(order=[h["name"] for h in hubs], by_hub={h["name"]: "gallery-1" for h in hubs}),
                 composer_reconcile_only=True, approvals_observed_authorities=[AUTHORITY],
-                pending_approvals=approvals if shot in {None, "a04", "a06", "a07", "a10", "c01", "c06", "c08"} else [],
+                pending_approvals=approvals if shot in {None, "a04", "a06", "a07", "a10", "a12", "c01", "c06", "c08"} else [],
                 recent_approvals=recent, unread_count=len(MESSAGES), activity_hub="",
                 update=settings_update(shot) if shot in {"d04", "d12", "d21", *UPDATE_FAILURES} else dict(UPDATE, latest_version=None, state="current"),
-                host_name=host_name(shot), global_shortcut="default")
+                host_name=host_name(shot), global_shortcut="disabled" if shot == "a12" else "default")
 
 
 def directory(request, *, include_history=False, retained_ids=(), shot=None):
@@ -455,9 +476,20 @@ def validate():
     zero = state(now, shot="a11")["fleet"]
     require([row["harness"] for row in zero if row["host_id"] == "device-empty"] == ["human"],
             "The zero-session device must be visible via its Human attachment only")
-    review = state(now, shot="c08")["pending_approvals"]
-    require(len(review) == 1 and not any(row["listener_id"] == review[0]["target"]["listener_id"] for row in FLEET),
-            "Single approval Review must have an unresolved target")
+    for key in ("a12", "c08"):
+        frame = state(now, shot=key)
+        review, = frame["pending_approvals"]
+        require(review["requester_title"] == REQUESTER_ID and UNRESOLVED_ID in review["consequence"] and
+                review["target"]["listener_id"] == review["command"]["listener_id"] == UNRESOLVED_ID and
+                all(row["listener_id"] != UNRESOLVED_ID for row in frame["fleet"]), "Expected an unresolved target and UUID requester")
+    fallback = state(now, shot="a12")["fleet"][0]
+    require(fallback["use_app_title"] and fallback["display_address"].endswith("#a31f") and
+            not any(fallback.get(field) for field in ("title", "display_title", "about", "repo", "cwd")), "Missing app-title fallback")
+    require(state(now, shot="c10")["recent_approvals"][0]["settlement"]["execution_status"] == "committed", "Missing Approved readback")
+    branded = {app["id"]: app for app in settings("personal", "d24")["apps"]}
+    require(Path(branded["antigravity"]["icon_path"]).read_bytes().startswith(b"\x89PNG\r\n\x1a\n") and
+            branded["claude"]["display_name"] == "Claude Code" and branded["claude"]["tier"] == "experimental" and
+            branded["optional"]["installed"] is False, "Missing branded or neutral app cases")
     recent = state(now, shot="c09")["recent_approvals"]
     require(len(recent) == 1 and recent[0]["settlement"]["execution_status"] == "superseded",
             "Missing Superseded readback")

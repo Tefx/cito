@@ -197,10 +197,9 @@ private struct QuickSearchContent: View {
     }
 
     private var scopeFilter: some View {
-        Picker("Scope", selection: Binding(get: { store.query.scope }, set: { scope in change { $0.scope = scope } })) {
-            Text("All").tag(DirectoryScopeFilter.all)
-            Text("Mine").tag(DirectoryScopeFilter.mine)
-        }.pickerStyle(.segmented).labelsHidden().frame(width: 90)
+        CitoSegmentedPicker(label: "Scope", options: [.all, .mine],
+                            selection: Binding(get: { store.query.scope }, set: { scope in change { $0.scope = scope } }),
+                            title: { $0 == .all ? "All" : "Mine" })
     }
 
     private var filterMenus: some View {
@@ -720,7 +719,8 @@ private struct QuickSearchContent: View {
     private var showHubInContext: Bool { store.query.hub.isEmpty && hubs.count > 1 }
 
     private func candidateTitle(_ candidate: DirectoryCandidate) -> String {
-        SessionPresentation.title(projected: nil, raw: candidate.title, useAppTitle: nil, appName: candidate.harness_label)
+        SessionPresentation.sessionTitle(raw: candidate.title, appName: candidate.harness_label,
+                                         harness: candidate.harness, id: candidate.session_id)
     }
 
     private func candidateContext(_ candidate: DirectoryCandidate) -> [String] {

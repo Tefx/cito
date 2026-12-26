@@ -122,12 +122,9 @@ struct QuickSearchInspector: View {
         let scope = peer.scope.flatMap(SessionVisibility.init(rawValue:))
         if let scope, ownsPeer && canSetVisibility {
             CitoInlineRow(title: SessionVisibility.label, trailing: {
-                Picker("Visibility", selection: Binding(get: { scope }, set: { visibility in
-                    guard visibility != scope else { return }
-                    submit(.visibility(visibility))
-                })) {
-                    ForEach(SessionVisibility.allCases, id: \.self) { choice in Text(choice.title).tag(choice) }
-                }.pickerStyle(.segmented).labelsHidden().fixedSize().disabled(!manage)
+                CitoSegmentedPicker(label: SessionVisibility.label, options: SessionVisibility.allCases,
+                                    selection: Binding(get: { scope }, set: { submit(.visibility($0)) }),
+                                    title: \.title).fixedSize().disabled(!manage)
             })
         } else {
             CitoInlineRow(title: SessionVisibility.label, trailing: { fact(scope?.title ?? "Unknown") })

@@ -3699,7 +3699,10 @@ func renderedSurfaceTests() -> [(String, @MainActor () throws -> Void)] {
     [("Settings resting surfaces", { try steadySettingsPresentation(verifyBackings: true) }),
      ("Directory resize and same-query refresh preserve the focused editor and results anchor", directoryResizeRefresh),
      ("Inbox search and Reply keep their native owners across breakpoints", inboxEditorOwnership),
+     ("Menu and Directory expose a discriminated fallback; approval summaries hide identifiers", renderedMenuFallback),
      ("Dedicated approval Review retains bounded Activity and distinguishes Superseded", renderedApprovalReview),
+     ("Selected Activity filters in Light", { try renderedActivityFilters(.aqua) }),
+     ("Selected Activity filters in Dark", { try renderedActivityFilters(.darkAqua) }),
      ("Channel tabs and save settlement; Pair Account and Save Gateway Token contrast in Light", { try renderedChannelEditor(.aqua) }),
      ("Channel tabs and save settlement; Pair Account and Save Gateway Token contrast in Dark", { try renderedChannelEditor(.darkAqua) }),
      ("Manual OIDC draft; Save Hub and selected Ask contrast in Light", { try renderedOIDCOverride(.aqua) }),
@@ -3738,7 +3741,7 @@ private final class SurfaceHost {
         view.cacheDisplay(in: view.bounds, to: bitmap)
         let image = try bitmap.cgImage.unwrap("No hosted CGImage")
         let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .fast
+        request.recognitionLevel = .accurate
         request.usesLanguageCorrection = false
         try VNImageRequestHandler(cgImage: image).perform([request])
         let lines = (request.results ?? []).compactMap { line in line.topCandidates(1).first.map { ($0, line.boundingBox) } }
@@ -3823,9 +3826,14 @@ private final class SurfaceHost {
 
 @MainActor
 private func directoryResizeRefresh() throws {
-    let f = StoreFixture(), store = f.app.workspace
-    try f.snapshot()
-    let rows = (0..<35).map { index in
+    let f = StoreFixture(), store = f.app.workspace, inbox = f.app.inbox
+    func revision(_ value: String, activity: [String: Any] = [:]) throws {
+        var snapshot = activity
+        snapshot["directory_revision"] = ["order": ["work"], "by_hub": ["work": value]]
+        try f.snapshot(fields: snapshot)
+    }
+    try revision("original")
+    var rows = (0..<35).map { index in
         storePeer("review-\(index)").merging(["about": "Review"]) { _, value in value }
     }
     var query = store.query
@@ -3861,6 +3869,52 @@ private func directoryResizeRefresh() throws {
     try host.expectLabel("Copy Address")
     try host.expectLabel("@ review")
     try expect(workspaceLocation(repo: peer.repo, branch: peer.branch, cwd: peer.cwd) == "acme/service @ review")
+
+    func checkAnchor() throws {
+        host.layout()
+        try expect(store.directorySelection == selected && store.query == query && store.visiblePeers.count >= rows.count)
+        try expect(host.views(NSTableView.self).first?.enclosingScrollView === scroll &&
+                   abs(scroll.contentView.bounds.minY - anchor) <= 1, "Lost Directory anchor at \(f.now)")
+    }
+    inbox.open(mode: .activity)
+    try f.activity(f.action(.openDirectory), rows: [storeRow()])
+    let message = try inbox.activityRows.first.unwrap("No unread Activity row")
+    inbox.selectActivity(.init(message))
+    f.now += 1
+    try revision("metadata", activity: f.activityPage([:], rows: [storeRow()]))
+    let find = try f.action(.queryDirectory)
+    try expect(find["mode"] as? String == "directory" && store.queryPending)
+    try checkAnchor()
+    inbox.markRead(message)
+    let ack = try f.action(.ackSignals)
+    var read = storeRow()
+    read["unread"] = false
+    read["row_generation"] = nil
+    let passive = f.activityPage([:], rows: [read]).merging(["activity_snapshot": "read", "activity_unread_count": 0,
+        "unread_count": 0, "request_id": ack["request_id"]!, "source_op": "ack_signals", "committed": true]) { _, new in new }
+    try f.receive(.state, passive)
+    try checkAnchor()
+    rows[12]["branch"] = "updated"
+    try f.directory(find, fields: ["peers": rows])
+    let restored = try f.action(.queryDirectory)
+    try expect(restored["mode"] as? String == "activity")
+    try f.activity(restored, rows: [read], fields: ["activity_snapshot": "read", "unread_count": 0, "activity_unread_count": 0])
+    try checkAnchor()
+    try host.expectLabel("updated")
+    try expect(inbox.selectedActivity == .init(message) && inbox.activityRows.first?.unread == false)
+    // Lease-only snapshots do not change the Directory token. A Find must restore Activity afterwards.
+    f.now += 21
+    try revision("metadata")
+    try expect(f.written.isEmpty && !store.queryPending)
+    try checkAnchor()
+    store.refresh()
+    try checkAnchor()
+    let selfFind = try f.action(.queryDirectory)
+    try expect(selfFind["mode"] as? String == "directory" && selfFind["query"] as? String == query.text.wrappedValue)
+    try f.directory(selfFind, fields: ["peers": rows])
+    try f.activity(f.action(.queryDirectory), rows: [read], fields: ["activity_snapshot": "read", "unread_count": 0, "activity_unread_count": 0])
+    try checkAnchor()
+    try expect(!store.queryPending && f.written.isEmpty && store.directoryActionPeer?.branch == "updated")
 }
 
 @MainActor
@@ -3895,6 +3949,55 @@ private func inboxEditorOwnership() throws {
 }
 
 @MainActor
+private func renderedMenuFallback() throws {
+    let f = StoreFixture(), app = f.app
+    let requester = "0194c1c7-cf28-7e51-9f39-b8acfe407303"
+    let target = "cf203450-dad1-47b8-8c5a-bc0551801d47"
+    var offer = storeApproval(f, id: "review", hub: "work")
+    offer["requester_title"] = requester
+    offer["command"] = ["kind": "node", "action": "rename", "listener_id": target, "title": "Review"]
+    offer["target"] = ["kind": "node", "listener_id": target, "revision": 3]
+    offer["consequence"] = "Rename \(target) to \"Review\" on this Hub only."
+    let meta: [String: Any] = ["id": "agent", "display_name": "Agent", "sf_symbol": "terminal", "tint": "blue", "tier": "stable", "order": 1]
+    let row = storeFleet(1, local: true, host: "desktop").merging(["title": "", "use_app_title": true, "user": "alice",
+        "display_address": "alice/agent#2468"]) { _, new in new }
+    try f.snapshot(fields: ["fleet": [row], "harnesses": [meta], "pending_approvals": [offer]])
+    app.menu.setAllDevicesExpanded(true)
+    let title = "Agent session #2468"
+    try expect(try decode(RemotePeer.self, row).directoryTitle(harnessDisplayName: "Agent") == title)
+    let host = SurfaceHost(MenuPopoverView(store: app.menu, openDirectory: { _ in }, openInbox: {}, openSettings: {}, quit: {}), width: 360)
+    defer { host.window.contentViewController = nil }
+    try host.expectLabel(title)
+    try host.expectLabel("Rename a session listener")
+    let summary = try host.backing().2.map { $0.0.string }
+    try expect(summary.contains("work") && !summary.contains { $0 == "Agent" || $0.contains(requester) || $0.contains(target) })
+    try expect(app.pendingApprovals.first?.requester_title == requester)
+}
+
+@MainActor
+private func renderedActivityFilters(_ appearance: NSAppearance.Name) throws {
+    let f = StoreFixture(), store = f.app.inbox
+    try f.snapshot()
+    store.open(mode: .activity)
+    try f.activity(f.action(.openDirectory), rows: [storeRow()])
+    let host = SurfaceHost(InboxView(store: store, app: f.app), width: 840, appearance: appearance)
+    defer { host.window.orderOut(nil); host.window.contentViewController = nil }
+    host.allowLocalClicks()
+    for filter in ActivityFilter.allCases {
+        if filter != .me {
+            try host.press(filter.title)
+            try expect(store.query.filter == filter, "Clicking \(filter) left \(store.query.filter) selected")
+            let query = try f.action(.queryDirectory)
+            try expect(query["filter"] as? String == filter.rawValue)
+            try f.activity(query, rows: [storeRow()])
+            host.layout()
+        }
+        try expect(store.query.filter == filter)
+        try host.expectLabel(filter.title, contrast: true)
+    }
+}
+
+@MainActor
 private func renderedApprovalReview() throws {
     let f = StoreFixture(), app = f.app, store = app.inbox
     let raw = storeRow()
@@ -3921,18 +4024,19 @@ private func renderedApprovalReview() throws {
     try expect(scrolls.contains { $0.width > 500 && $0.height > 0 && $0.height <= 590 * 0.52 })
     try expect(host.views(SelectableAttributedText.TextView.self).contains { !$0.string.isEmpty } && store.selectedActivity == .init(row))
     var settled = try (offer["settlement"] as? [String: Any]).unwrap("Missing settlement")
-    settled["decision_status"] = "approved"
-    settled["execution_status"] = "superseded"
-    offer["settlement"] = settled
-    try f.snapshot(fields: ["pending_approvals": [], "recent_approvals": [offer]])
-    host.layout()
-    try host.expectLabel("Superseded (target changed")
-    settled["execution_status"] = "committed"
-    offer["settlement"] = settled
-    try f.snapshot(fields: ["pending_approvals": [], "recent_approvals": [offer]])
-    host.layout()
-    try host.expectLabel("Approved")
-    try expect(store.selectedActivity == .init(row), "Approval readback displaced the selected message")
+    try host.expectLabel("In Review")
+    for (decision, execution, cue) in [("approved", "superseded", "Superseded (target changed"), ("approved", "committed", "Approved"),
+                                       ("denied", "not_executed", "Denied"), ("expired", "not_executed", "Expired")] {
+        settled["decision_status"] = decision
+        settled["execution_status"] = execution
+        offer["settlement"] = settled
+        try f.snapshot(fields: ["pending_approvals": [], "recent_approvals": [offer]])
+        host.layout()
+        try host.expectLabel(cue)
+        let text = try host.backing().2.map { $0.0.string }.joined(separator: " ")
+        try expect(text.contains("Back to Activity") && !text.contains("In Review"), "Contradictory review status: \(text)")
+        try expect(store.selectedActivity == .init(row), "Approval readback displaced the selected message")
+    }
 }
 
 @MainActor

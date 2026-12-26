@@ -308,14 +308,9 @@ struct SettingsManagementPolicyControl: View {
             if liveAuthority != nil {
                 TimelineView(.periodic(from: .now, by: 1)) { _ in
                     LabeledContent("Agent Management") {
-                        HStack(spacing: 2) {
-                            ForEach(ManagementPolicy.allCases, id: \.self) { option in
-                                Button(option.rawValue.capitalized) { setPolicy(option) }
-                                    .buttonStyle(ManagementSegmentStyle(selected: option == policy))
-                                    .accessibilityAddTraits(option == policy ? .isSelected : [])
-                            }
-                        }.padding(2)
-                            .background(Color(nsColor: CitoPalette.inset), in: RoundedRectangle(cornerRadius: 6))
+                        CitoSegmentedPicker(label: "Agent Management", options: ManagementPolicy.allCases,
+                                            selection: Binding(get: { policy }, set: { setPolicy($0) }),
+                                            title: { $0.rawValue.capitalized }).controlSize(.regular)
                     }.disabled(app.draftEditFenceActive || request.map(app.isPending) == true)
                 }
             } else {
@@ -339,24 +334,5 @@ struct SettingsManagementPolicyControl: View {
                                                                "policy": policy.rawValue]), fence: { [weak app] in
             app?.hub(name).flatMap { $0.action_authority == authority ? ControlFence($0) : nil }
         })
-    }
-}
-
-private struct ManagementSegmentStyle: ButtonStyle {
-    let selected: Bool
-    @Environment(\.isEnabled) private var enabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        let palette = CitoTokens.selectedSegment
-        let shape = RoundedRectangle(cornerRadius: 4)
-        let highlighted = selected || (enabled && configuration.isPressed)
-        configuration.label.font(CitoTokens.body.weight(selected ? .semibold : .regular))
-            .fixedSize()
-            .padding(.horizontal, CitoTokens.Spacing.small)
-            .frame(minWidth: 42, minHeight: 24)
-            .foregroundStyle(highlighted ? palette.foreground : NativeSurfaceTokens.secondary)
-            .background(highlighted ? palette.background : .clear, in: shape)
-            .overlay { if highlighted { shape.strokeBorder(palette.border).allowsHitTesting(false) } }
-            .contentShape(shape)
     }
 }

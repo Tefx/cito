@@ -365,6 +365,25 @@ mod tests {
     }
 
     #[test]
+    fn metadata_free_agents_retain_address_and_fallback_provenance() {
+        let rows = json!([
+            {"harness":"agent","title":"","about":"","cwd":"","repo":"","display_address":"alice/agent#b47c"},
+            {"harness":"agent","title":"","repo":"acme/service"},
+            {"harness":"agent","title":"Agent","custom_title":true}
+        ]);
+        let mut frame = json!({"fleet":rows,"peers":rows,"listeners":rows});
+        project_companion_frame(&mut frame, Path::new("/home/alice"));
+        for key in ["fleet", "peers", "listeners"] {
+            let projected = &frame[key];
+            assert_eq!(projected[0]["use_app_title"], true);
+            assert_eq!(projected[0]["display_address"], rows[0]["display_address"]);
+            assert_eq!(projected[0]["title"], "");
+            assert_eq!(projected[1]["display_title"], "service");
+            assert_eq!(projected[2], rows[2]);
+        }
+    }
+
+    #[test]
     fn directory_presentation_names_humans_and_preserves_search_snippets() {
         let mut frame = json!({"op":"directory","peers":[
             {"harness":"human","user":"alice","title":"Human","is_self_principal":true},
