@@ -2635,14 +2635,44 @@ fn trusted_cards_close_only_dangling_fences_before_metadata_or_next_item() {
 fn trusted_batch_keeps_code_and_envelope_separate_when_code_exits_the_list() -> Result<(), String> {
     use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 
-    for fence in ["```", "~~~"] {
-        for closed in [false, true] {
+    let parse = |markdown: &str| {
+        let mut blocks = Vec::new();
+        let mut outside = String::new();
+        let mut in_code = false;
+        for event in Parser::new(markdown) {
+            match event {
+                Event::Start(Tag::CodeBlock(_)) => {
+                    blocks.push(String::new());
+                    in_code = true;
+                }
+                Event::End(TagEnd::CodeBlock) => in_code = false,
+                Event::Text(text) if in_code => blocks.last_mut().unwrap().push_str(&text),
+                Event::Text(text) => outside.push_str(&text),
+                _ => {}
+            }
+        }
+        (blocks, outside)
+    };
+
+    for (fence, closed) in [("```", false), ("```", true), ("~~~", false), ("~~~", true)] {
+        for (code, expected) in [
+            (
+                "   if True:\n       print(1)\n# comment\n",
+                "if True:\n    print(1)\n# comment\n",
+            ),
+            (
+                "   first\r\n       second\r\n  \r\n    \r\n# comment\r\n one\r\n  two\r\n   \tthree\r\n    \r\n   last",
+                "first\n    second\n\n \n# comment\none\ntwo\n\tthree\n \nlast\n",
+            ),
+        ] {
             let f = Fixture::new()?;
             let listener = f.listener()?;
-            let code = "Example line without extra indentation";
-            let mut body = format!("   {fence}text\n{code}");
+            let mut body = format!("   {fence}python\n{code}");
             if closed {
-                body.push_str(&format!("\n   {fence}"));
+                if !body.ends_with('\n') {
+                    body.push('\n');
+                }
+                body.push_str(&format!("   {fence}"));
             }
             for (seq, message) in [(1, body.as_str()), (2, "Follow-up")] {
                 let signal = json!({"signal_id":format!("sig_test_{seq}"),"target_generation":1,
@@ -2658,27 +2688,22 @@ fn trusted_batch_keeps_code_and_envelope_separate_when_code_exits_the_list() -> 
                     &Value::Null
                 )?);
             }
-            let rows = f.claim_wake_batch()?;
+            let rows = f
+                .state
+                .claim_wake_batch_for("local", &listener, false, HubTrust::Trusted)?;
             assert_eq!(rows.len(), 2);
             assert_eq!(rows[0]["message"], body);
             assert_eq!(rows[0]["batch_card"], rows[1]["batch_card"]);
             let card = string(&rows[0], "batch_card");
-            let mut blocks = Vec::new();
-            let mut outside = String::new();
-            let mut in_code = false;
-            for event in Parser::new(card) {
-                match event {
-                    Event::Start(Tag::CodeBlock(_)) => {
-                        blocks.push(String::new());
-                        in_code = true;
-                    }
-                    Event::End(TagEnd::CodeBlock) => in_code = false,
-                    Event::Text(text) if in_code => blocks.last_mut().unwrap().push_str(&text),
-                    Event::Text(text) => outside.push_str(&text),
-                    _ => {}
-                }
+            let (blocks, outside) = parse(card);
+            let (mut standalone, _) = parse(&body);
+            assert_eq!(standalone.len(), 1, "{body}");
+            // A dangling body can end at EOF; the synthesized closer needs its own line.
+            if !closed && !body.ends_with('\n') && !standalone[0].ends_with('\n') {
+                standalone[0].push('\n');
             }
-            assert_eq!(blocks, [format!("{code}\n")], "{card}");
+            assert_eq!(standalone, [expected], "{body}");
+            assert_eq!(blocks, standalone, "{card}");
             assert!(card.contains("\n2. bob@desk\nFollow-up\n"));
             assert_eq!(outside.matches("bob@desk").count(), 2);
             for expected in [
@@ -2689,7 +2714,8 @@ fn trusted_batch_keeps_code_and_envelope_separate_when_code_exits_the_list() -> 
             ] {
                 assert!(outside.contains(expected), "{expected}: {outside}");
             }
-            assert!(card.contains(&format!("\n{fence}text\n{code}\n{fence}\n")));
+            assert!(card.contains(&format!("\n{fence}python\n")));
+            assert!(card.contains(&format!("\n{fence}\n")));
         }
     }
     Ok(())
@@ -2698,7 +2724,7 @@ fn trusted_batch_keeps_code_and_envelope_separate_when_code_exits_the_list() -> 
 #[test]
 fn trusted_fence_lifting_is_local_to_the_numbered_item() {
     let nested = "   ````md\r\n\r\n  ```\r\n~~~\r\n   ````` \t";
-    let first = "   ~~~text\n   keep\n\n   ~~~";
+    let first = "   ~~~text\n   keep\n       nested\n    \n   ~~~";
     let body = format!("{first}\n{nested}\n   ~~~~text\nroot\n   ~~~~");
     let row = json!({"from_user":"bob","from_host_name":"desk","message":body});
     let render =
@@ -2711,7 +2737,7 @@ fn trusted_fence_lifting_is_local_to_the_numbered_item() {
     rows[8] = row.clone();
     rows[9] = row;
     let batch = render(&rows);
-    let lifted = "````md\r\n\r\n  ```\r\n~~~\r\n````` \t";
+    let lifted = "````md\r\n\r\n```\r\n~~~\r\n````` \t";
     assert!(batch.ends_with(&format!(
         "9. bob@desk\n{first}\n{lifted}\n   ~~~~text\nroot\n   ~~~~\n\n10. bob@desk\n{body}\n\n[trust: trusted]"
     )), "{batch}");

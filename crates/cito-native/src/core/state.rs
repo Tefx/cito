@@ -1515,6 +1515,11 @@ fn push_trusted_body(card: &mut String, body: &str, mut marker_indent: Option<us
         // short of the marker width would end both the item and its fence,
         // turning the intended closer into a new opener. Lift only the fences.
         marker_indent = marker_indent.filter(|&width| indent >= width);
+        let content_start = card.len();
+        let push_lifted_line = |card: &mut String, line: &str| {
+            let strip = line.bytes().take(indent).take_while(|&b| b == b' ').count();
+            card.push_str(&line[strip..]);
+        };
         let mut lifted = false;
         for line in lines.by_ref() {
             let start = line.trim_start_matches(' ');
@@ -1522,7 +1527,13 @@ fn push_trusted_body(card: &mut String, body: &str, mut marker_indent: Option<us
             if marker_indent.is_some_and(|width| spaces < width)
                 && !start.trim_matches([' ', '\t', '\r', '\n']).is_empty()
             {
+                // Preserve CommonMark's opener-relative indentation for content
+                // already written before the fence moved to column zero.
+                let content = card.split_off(content_start);
                 card.replace_range(opener..opener + indent, "");
+                for line in content.split_inclusive(['\r', '\n']) {
+                    push_lifted_line(card, line);
+                }
                 marker_indent = None;
                 lifted = true;
             }
@@ -1537,7 +1548,11 @@ fn push_trusted_body(card: &mut String, body: &str, mut marker_indent: Option<us
                     continue 'blocks;
                 }
             }
-            card.push_str(line);
+            if lifted {
+                push_lifted_line(card, line);
+            } else {
+                card.push_str(line);
+            }
         }
         if !body.ends_with(['\r', '\n']) {
             card.push('\n');
