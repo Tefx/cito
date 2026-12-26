@@ -105874,7 +105874,7 @@ phases:
   - id: v126.fix-approval-label-collision
     name: 'Wave 4 Repair: Displayed Fleet Label Collision Guard for Approval Headlines
       (V126-GATE-SURF-01) (v126)'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -105974,3 +105974,27 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-25T23:57:06.508468Z'
+    done_at: '2026-12-26T00:13:54.456779+00:00'
+    evidence: 'Implemented and integrated v126.fix-approval-label-collision as 9fa7dc2aa9cf2b5eed0c6926eef7beb4d6d44f54
+      (fast-forwarded onto main; worktree & branch removed; CodeGraph synced 4 files/450
+      nodes in 1.0s; protected production diff vs a9e00617 empty). 4 files changed
+      (+93/-6): MenuPopoverView.swift, MenuStore.swift, NativeHelpers.swift, StoreTests.swift.
+
+
+      Extracted single shared FleetEntry.menuTitle(harnessDisplayName:) helper used
+      by both MenuPopoverView and ApprovalHeadline collision counting (so use_app_title
+      fallback rows count as label collisions in the relevant Hub/device scope), while
+      isIdentifying ensures fallback-only rows still require Review. Unique explicitly
+      named targets stay directly approvable; Technical Details retains frozen Hub
+      consequence & raw IDs; dispatch rechecks the exact same predicate.
+
+      Verification: swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 typecheck
+      exit 0 (0 warnings); tests/macos/run_swift_tests.sh solo 440/440 passed in 1.557s
+      (+1 rendered Settings 0.686s, 100.44s full); cargo fmt --all -- --check & git
+      diff --check exit 0.
+
+      Candidate DMG /Users/tefx/Projects/cito/target/route-b-signoff/candidate/Cito-macos-arm64.dmg:
+      10,242,663 bytes, SHA-256 b2a9fd5978fb997af4a4b300f5f3c46fbea45b3b5d6cde8f839d3d0a408397df;
+      hdiutil verify & strict ad-hoc codesign passed, 60/60 mounted entries matched,
+      8/8 arm64 strip -x identical, 0 forbidden markers, CLI cito v0.34.1, stdio reopen_ack
+      + EOF exit 0.'
