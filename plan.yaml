@@ -107019,7 +107019,7 @@ phases:
 - id: v128
   name: 'V128 macOS App UX, Flicker/Performance, Naming & Visual Polish Closure (SM-1..SM-4,
     M1-M9, P1-P6, O1-O2) [REQUIRES_SKILL: ui-craft]'
-  status: pending
+  status: in_progress
   gate: 'Independent PHASE_GATE / FULL over 11583ea47fde81dfa93e45246e274473d52f9f05..HEAD:
     all SM-1..SM-4, M1-M9, P1-P6, O1-O2 items verified with zero shrinkage; docs/UI_CONTRACT.md
     synced; zero integration-specific hardcoding in core/ or src/macos/*.swift; version
@@ -107050,7 +107050,7 @@ phases:
   - id: v128.core-substrate
     name: 'Wave 1: Rust Core Substrate & Plugin Mechanisms (SM-1, SM-3, SM-4 Codex,
       P6)'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -107142,6 +107142,8 @@ phases:
     - crates/cito-native/src/plugin_support/projection.rs
     - plugins/codex/native.rs
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-26T10:05:57.467976Z'
   - id: v128.swift-foundation
     name: 'Wave 2: Swift Core Foundation, Stores, Shell, Markdown & UI Contract (SM-1..SM-4,
       M1-M6, M9, P1-P6)'
