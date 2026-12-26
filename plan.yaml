@@ -106487,7 +106487,7 @@ phases:
       & 110 at 110 cols (incl. CJK), zero overflow/forbidden resting strings.'
   - id: v127.verify-uiux
     name: Independent real-surface UI/UX audit (80/110-col TUI & 360px Chromium)
-    status: pending
+    status: claimed
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
       \ ui-craft]\n\nDeliver:\n- Emit `verifier.report.v2` auditing real-surface renders\
       \ of Surfaces 1 and 3 against `docs/HARNESS_UI_CONTRACT.md` (and verifying Surface\
@@ -106556,9 +106556,11 @@ phases:
     - v127.fix-r3
     - v127.fix-r4
     agent: uiux-auditor
+    claimed_by: uiux-auditor
+    claimed_at: '2026-12-26T09:42:36.840617Z'
   - id: v127.verify-runtime
     name: Full runtime verification, Producer->Consumer proof & 0.34.1 candidate DMG
-    status: pending
+    status: claimed
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Emit `verifier.report.v2` executing full runtime consolidation and\
       \ candidate DMG staging without modifying tracked repository files or live user\
@@ -106624,9 +106626,11 @@ phases:
     - v127.fix-r3
     - v127.fix-r4
     agent: integration-verifier
+    claimed_by: integration-verifier
+    claimed_at: '2026-12-26T09:42:36.841132Z'
   - id: v127.gate
     name: Independent FULL phase gate (v127)
-    status: pending
+    status: claimed
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
       \ ui-craft]\n\nDeliver:\n- Emit `gate.report.v2` (`PHASE_GATE` / `FULL`) over\
       \ `087ceb8a44627143a6ef6496beb0f539d7bbdf73..HEAD` integrating peer `v127.verify-uiux`\
@@ -106686,6 +106690,8 @@ phases:
     - v127.fix-r3
     - v127.fix-r4
     agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-26T09:42:36.841575Z'
   - id: v127.fix-r1
     name: 'DELTA repair R1: wake-card heading parser & hub MCP App test label'
     status: done
