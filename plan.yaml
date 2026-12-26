@@ -109301,7 +109301,7 @@ phases:
   - id: v129.fix-r4
     name: 'DELTA Repair R4: Single-Authority Directory Device-Name Overlay Across
       Overlapping Set/Clear'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -109388,3 +109388,5 @@ phases:
     depends_on:
     - v129.fix-r3
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-26T19:58:09.622037Z'
