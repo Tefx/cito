@@ -388,6 +388,8 @@ impl HubSample {
         slot: &HubClient,
         directory: Vec<Value>,
         state: &LocalState,
+        local_host_id: &str,
+        local_host_name: &str,
     ) -> Result<Self, String> {
         let own = |row: &Value| {
             principal_ids_equal(
@@ -453,13 +455,15 @@ impl HubSample {
                 } else {
                     (None, None)
                 };
-                // Inventory owns the override, including its removal. Prefer
-                // this record's report over another session's inventory report.
+                // A Hub override wins on any device. After a clear, use the
+                // current local name here and the inventory label on remote devices.
+                let is_local = host == local_host_id;
                 let name = [
                     names["custom_host_name"].as_str(),
+                    is_local.then_some(local_host_name),
+                    names["host_name"].as_str(),
                     reported_display.or(inherited_display),
                     reported_host.or(inherited_host),
-                    names["host_name"].as_str(),
                 ]
                 .into_iter()
                 .flatten()
@@ -1793,7 +1797,14 @@ impl DaemonService {
                 entry
             };
             let local_name = sample.device_host_name(&self.host_id, true, effective_host_name);
-            let project_device = |entry, attachment: Value, mode: &str| {
+            let project_device = |entry, mut attachment: Value, mode: &str| {
+                if attachment["is_local"] != true {
+                    let name = sample.device_host_name(string(&attachment, "host_id"), false, "");
+                    if !name.is_empty() {
+                        attachment["host_name"] = json!(name);
+                        attachment["display_name"] = json!(name);
+                    }
+                }
                 let mut entry = Self::fleet_device_fields(entry, attachment, mode, local_name);
                 self.project_session_controls(&mut entry, sample);
                 entry

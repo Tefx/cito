@@ -229,7 +229,13 @@ impl HubAccess {
                 .map(|(_, slot)| {
                     let worker = thread::Builder::new().spawn_scoped(scope, move || {
                         let directory = self.directory_flights.refresh(slot)?;
-                        HubSample::capture_directory(slot, directory, &self.state)
+                        HubSample::capture_directory(
+                            slot,
+                            directory,
+                            &self.state,
+                            &self.host_id,
+                            &self.host_name.current(),
+                        )
                     });
                     (slot, worker)
                 })

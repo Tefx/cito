@@ -231,6 +231,62 @@ fn device_rename_projects_this_device_and_retained_peers_on_only_the_selected_hu
 }
 
 #[test]
+fn directory_prefers_the_current_local_name_to_a_stale_hub_report() -> Result<(), String> {
+    let mut f = Fixture::new()?;
+    let service = &mut f.service;
+    let work = service.slot("work")?.clone();
+    let host = service.host_id.clone();
+    let channel = format!("{host}:human");
+    let rename = service.action(&json!({"op":"set_host_name","host_name":"This Mac"}))?;
+    assert_eq!(rename["committed"], true);
+    let id = listener_id(string(&work.identity, "principal_id"), "human", "default");
+    let (human, _) = work.kv_get(&id)?.ok_or("Missing Human")?;
+    let route = &human["channels"][&channel];
+    work.human_request(
+        "human_device_heartbeat",
+        &json!({"channel_id":channel,
+        "os_host_name":"stale.local","display_host_name":"StaleDesk",
+        "binding_generation":route["binding_generation"],"owner_token":route["owner_token"]}),
+    )?;
+    let mut query = |text: &str| -> Result<Value, String> {
+        let result = service.action(&json!({"op":"query_directory","hub":"work","query":text}))?;
+        assert_eq!(result["warnings"], json!([]));
+        Ok(result["peers"].clone())
+    };
+    for (name, expected, facet) in [
+        (json!("Studio"), "Studio", "host:Studio"),
+        (Value::Null, "This Mac", "host:This"),
+    ] {
+        let receipt = work.rpc(
+            "device_set_host_name",
+            &json!({"host_id":host,"host_name":name}),
+        )?;
+        assert_eq!(receipt["custom_host_name"], name);
+        let inventory = work.rpc("agent_inventory", &json!({}))?;
+        let device = inventory["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["host_id"] == host)
+            .unwrap();
+        assert_eq!(device["host_name"], name.as_str().unwrap_or("StaleDesk"));
+        let peers = query(facet)?;
+        let [row] = peers.as_array().unwrap().as_slice() else {
+            panic!("Expected one local Human row for {facet}: {peers}");
+        };
+        assert_eq!(row["host_name"], expected);
+        assert_eq!(row["custom_host_name"], name);
+        let attachment = &row["attachments"][0];
+        assert_eq!(attachment["channel_id"], channel);
+        assert_eq!(attachment["is_local"], true);
+        assert_eq!(attachment["host_name"], expected);
+        assert_eq!(attachment["display_name"], expected);
+        assert_eq!(query("host:StaleDesk")?, json!([]));
+    }
+    Ok(())
+}
+
+#[test]
 fn directory_device_names_match_for_ordinary_and_raw_snapshot_routes() -> Result<(), String> {
     let mut f = Fixture::new()?;
     let work = f.service.slot("work")?.clone();
@@ -244,15 +300,19 @@ fn directory_device_names_match_for_ordinary_and_raw_snapshot_routes() -> Result
             "x".repeat((2 * 1024 * 1024 - overhead) / 4 * 3 - row.to_string().len() - margin)
         );
     };
-    let put = |slot: &HubClient, session: &str, near_cap: bool| -> Result<String, String> {
+    let put = |slot: &HubClient,
+               session: &str,
+               name: &str,
+               near_cap: bool|
+     -> Result<String, String> {
         let pid = string(&slot.identity, "principal_id");
         let id = listener_id(pid, "agent", session);
         let now = now_ms();
         let mut row = json!({"listener_id":id,"principal_id":pid,"owner_user":slot.identity["owner_user"],
-            "harness":"agent","session_id":session,"host_id":"desk","host_name":"ReportedDesk",
+            "harness":"agent","session_id":session,"host_id":"desk","host_name":name,
             "state":"ACTIVE","scope":"workspace","updated_at_ms":now,"remote_ingress":true,
             "channels":{
-                "desk:agent":{"host_id":"desk","host_name":"ReportedDesk","state":"ACTIVE","updated_at_ms":now},
+                "desk:agent":{"host_id":"desk","host_name":name,"state":"ACTIVE","updated_at_ms":now},
                 "spare:agent":{"host_id":"spare","host_name":"Spare","state":"ACTIVE","updated_at_ms":now}
             },"pad":""});
         if near_cap {
@@ -262,11 +322,14 @@ fn directory_device_names_match_for_ordinary_and_raw_snapshot_routes() -> Result
         slot.rpc("kv_put", &json!({"key":id,"data":row}))?;
         Ok(id)
     };
-    let ordinary = put(&work, "ordinary", false)?;
-    let large = put(&work, "large", true)?;
-    let foreign = put(&bob, "foreign", false)?;
-    let other = put(&local, "large", false)?;
+    let ordinary = put(&work, "ordinary", "OldDesk", false)?;
+    let large = put(&work, "large", "ReportedDesk", true)?;
+    let foreign = put(&bob, "foreign", "ReportedDesk", false)?;
+    let other = put(&local, "large", "ReportedDesk", false)?;
     let pid = string(&work.identity, "principal_id");
+    work.human_request("human_device_attach", &json!({"host_id":"desk","channel_id":"desk:human",
+        "os_host_name":"desk.local","display_host_name":"ReportedDesk","binding_generation":1,"owner_token":"desk-owner"}))?;
+    let human = listener_id(pid, "human", "default");
     let historical = listener_id(pid, "agent", "historical");
     let now = now_ms();
     let mut legacy = json!({"listener_id":historical,"principal_id":pid,"owner_user":"alice",
@@ -304,7 +367,7 @@ fn directory_device_names_match_for_ordinary_and_raw_snapshot_routes() -> Result
         };
         let owned = |row: &Value| {
             row["hub"] == "work"
-                && [&ordinary, &large, &historical]
+                && [&ordinary, &large, &historical, &human]
                     .into_iter()
                     .any(|id| row["listener_id"] == *id)
         };
@@ -314,10 +377,20 @@ fn directory_device_names_match_for_ordinary_and_raw_snapshot_routes() -> Result
             let studio_query = text.contains("Studio");
             let matching: Vec<_> = rows.iter().filter(|row| owned(row)).collect();
             if studio_query == name.is_string() {
-                assert_eq!(matching.len(), 3, "{text}: {rows:?}");
+                assert_eq!(matching.len(), 4, "{text}: {rows:?}");
                 for row in matching {
-                    assert_eq!(row["host_name"], effective);
                     let attachments = row["attachments"].as_array().unwrap();
+                    if row["listener_id"] == human {
+                        // A Human summary can prefer a local attachment to the remote desk.
+                        let desk = attachments
+                            .iter()
+                            .find(|route| route["host_id"] == "desk")
+                            .unwrap();
+                        assert_eq!(desk["host_name"], effective);
+                        assert_eq!(desk["display_name"], effective);
+                        continue;
+                    }
+                    assert_eq!(row["host_name"], effective);
                     if row["listener_id"] == historical {
                         assert!(attachments.is_empty());
                         continue;
@@ -348,6 +421,7 @@ fn directory_device_names_match_for_ordinary_and_raw_snapshot_routes() -> Result
             }
         }
         assert!(!query("host:Machine")?.iter().any(owned));
+        assert!(query("host:OldDesk")?.is_empty());
         let cached = work.cached_directory();
         let summary = cached
             .iter()
@@ -357,6 +431,49 @@ fn directory_device_names_match_for_ordinary_and_raw_snapshot_routes() -> Result
             summary["host_name"], "Machine",
             "Search must not modify the raw snapshot cache"
         );
+        let ordinary_wire = cached
+            .iter()
+            .find(|row| row["listener_id"] == ordinary)
+            .unwrap();
+        let large_wire = cached
+            .iter()
+            .find(|row| row["listener_id"] == large)
+            .unwrap();
+        assert_eq!(
+            ordinary_wire["host_name"],
+            name.as_str().unwrap_or("OldDesk")
+        );
+        assert_eq!(large_wire["host_name"], "ReportedDesk");
+        let frame = f.service.snapshot()?;
+        let remote_desk = |row: &&Value| row["hub"] == "work" && row["host_id"] == "desk";
+        let device = frame["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(remote_desk)
+            .unwrap();
+        assert_eq!(device["host_name"], effective);
+        let fleet: Vec<_> = frame["fleet"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(remote_desk)
+            .collect();
+        assert_eq!(fleet.len(), 4);
+        for id in [&ordinary, &large, &historical, &human] {
+            let row = fleet.iter().find(|row| row["listener_id"] == *id).unwrap();
+            let attachment = &row["attachments"][0];
+            assert_eq!(attachment["is_local"], false);
+            assert_eq!(row["host_name"], device["host_name"], "Fleet row for {id}");
+            assert_eq!(
+                attachment["host_name"], device["host_name"],
+                "Fleet attachment for {id}"
+            );
+            assert_eq!(
+                attachment["display_name"], device["host_name"],
+                "Fleet attachment for {id}"
+            );
+        }
     }
     // Each query reads real pages from the Hub. Commit the competing write
     // after the last page has been produced, but before Directory receives it.
@@ -383,7 +500,7 @@ fn directory_device_names_match_for_ordinary_and_raw_snapshot_routes() -> Result
             "ReportedDesk",
         ),
         (None, Some(Some(&studio)), "host:Studio", studio.as_str()),
-        (None, None, "host:ReportedDesk", "ReportedDesk"),
+        (None, None, "", "ReportedDesk"),
     ] {
         let set = |name| {
             work.rpc(
@@ -392,9 +509,15 @@ fn directory_device_names_match_for_ordinary_and_raw_snapshot_routes() -> Result
             )
         };
         set(initial)?;
-        let result = thread::scope(|scope| {
+        let followups = if overlap == Some(None) {
+            &["host:ReportedDesk", "ReportedDesk", "host:OldDesk"][..]
+        } else {
+            &[]
+        };
+        let (result, cached, settled) = thread::scope(|scope| {
             let server = scope.spawn(|| -> Result<(), String> {
                 let mut pages = 0;
+                let mut inventories = 0;
                 loop {
                     let mut stream = accept_test_client(&listener)?;
                     stream.set_read_timeout(Some(Duration::from_secs(3))).map_err(|e| e.to_string())?;
@@ -412,7 +535,7 @@ fn directory_device_names_match_for_ordinary_and_raw_snapshot_routes() -> Result
                             let page = work.rpc(op, &request["params"])?;
                             if page["next_cursor"].is_null() {
                                 assert!(pages > 1, "near-cap record must use a later page");
-                                if let Some(name) = overlap {
+                                if let Some(name) = overlap.filter(|_| inventories == 0) {
                                     assert_eq!(set(name)?["custom_host_name"], json!(name));
                                 }
                             }
@@ -431,7 +554,11 @@ fn directory_device_names_match_for_ordinary_and_raw_snapshot_routes() -> Result
                     assert!(reply.len() <= 2 * 1024 * 1024);
                     write_json(&mut stream, 200, reply.as_bytes()).map_err(|e| e.to_string())?;
                     if op == "agent_inventory" {
-                        return Ok(());
+                        pages = 0;
+                        inventories += 1;
+                        if inventories > followups.len() {
+                            return Ok(());
+                        }
                     }
                 }
             });
@@ -441,36 +568,68 @@ fn directory_device_names_match_for_ordinary_and_raw_snapshot_routes() -> Result
                 relay.set_device_host_name("desk", &json!(studio))?;
                 set(None)?;
             }
-            let result = super::mcp::ToolCall::Find {
-                args: json!({"hub":"work","query":query,"limit":50}),
-                harness: None,
-                candidate_hubs: vec!["work".into()],
-                mine: false,
-            }
-            .execute(&f.service.access);
+            let find = |query: &str| {
+                super::mcp::ToolCall::Find {
+                    args: json!({"hub":"work","query":query,"limit":50}),
+                    harness: None,
+                    candidate_hubs: vec!["work".into()],
+                    mine: false,
+                }
+                .execute(&f.service.access)
+            };
+            let result = find(query)?;
+            let cached = relay.cached_directory();
+            let settled = followups
+                .iter()
+                .map(|text| find(text))
+                .collect::<Result<Vec<_>, _>>()?;
             server.join().unwrap()?;
-            result
+            Ok::<_, String>((result, cached, settled))
         })?;
-        assert_eq!(result["warnings"], json!([]));
-        let cached = relay.cached_directory();
         for (id, expected) in [
-            (&ordinary, initial.map_or("ReportedDesk", String::as_str)),
+            (&ordinary, initial.map_or("OldDesk", String::as_str)),
             (&large, "ReportedDesk"),
         ] {
             let wire = cached.iter().find(|row| row["listener_id"] == *id).unwrap();
             assert_eq!(wire["host_name"], expected, "pre-write snapshot for {id}");
-            let row = result["listeners"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|row| row["listener_id"] == *id)
-                .unwrap_or_else(|| panic!("{id} did not match {query}: {result}"));
-            assert_eq!(row["host_name"], effective);
-            let attachment = &row["attachments"][0];
-            assert_eq!(attachment["channel_id"], "desk:agent");
-            assert_eq!(attachment["host_name"], effective);
-            assert_eq!(attachment["display_name"], effective);
-            assert_eq!(row["custom_host_name"], json!(overlap.flatten()));
+        }
+        for (text, response) in
+            std::iter::once((query, result)).chain(followups.iter().copied().zip(settled))
+        {
+            assert_eq!(response["warnings"], json!([]));
+            let rows = response["listeners"].as_array().unwrap();
+            if text == "host:OldDesk" {
+                assert!(rows.is_empty(), "{text}: {rows:?}");
+                continue;
+            }
+            for (id, wire_name) in [
+                (&ordinary, "OldDesk"),
+                (&large, "ReportedDesk"),
+                (&human, "ReportedDesk"),
+            ] {
+                let effective = if overlap.is_some() {
+                    effective
+                } else {
+                    wire_name
+                };
+                let row = rows
+                    .iter()
+                    .find(|row| row["listener_id"] == *id)
+                    .unwrap_or_else(|| panic!("{id} did not match {text}: {rows:?}"));
+                let channel = format!("desk:{}", string(row, "harness"));
+                let attachment = row["attachments"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|route| route["channel_id"] == channel)
+                    .unwrap();
+                assert_eq!(attachment["host_name"], effective);
+                assert_eq!(attachment["display_name"], effective);
+                if id != &human {
+                    assert_eq!(row["host_name"], effective);
+                    assert_eq!(row["custom_host_name"], json!(overlap.flatten()));
+                }
+            }
         }
     }
     for (id, original) in originals
