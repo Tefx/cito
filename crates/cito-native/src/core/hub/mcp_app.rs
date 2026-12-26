@@ -259,7 +259,7 @@ function showSignal(signal) {
   item.copyMessage = button('Copy Message',details,() => { if (items.get(ref) === item && !item.copyMessage.disabled) return copy(signal.message,'Copy message'+source,item); });
 }
 function titleOf(node) {
-  return node.title?.replace(/conv:[\da-f]{32}/gi,'').trim().replace(/[\t\n\f\r ]+/g,' ') || 'Listener';
+  return node.title?.replace(/conv:(?:[\da-f]{32})?/gi,' ').trim().replace(/[\t\n\f\r ]+/g,' ') || 'Listener';
 }
 function pickerOptions(nodes) {
   const picker = el('sessions'), listener = el('listener'), details = el('inboxDetails');
@@ -276,22 +276,45 @@ function pickerOptions(nodes) {
   picker.replaceChildren(new Option(prompt,''));
   if (count > 1) {
     const titles = nodes.map(titleOf), labels = titles.slice(), widths = nodes.map(() => 0);
-    // Generated tails can collide with literal titles anywhere in the picker.
-    for (;;) {
+    const key = label => label.replace(/\s+/g,' ');
+    const countLabels = () => {
       const counts = new Map([[prompt,1]]);
-      for (const label of labels) counts.set(label,(counts.get(label) || 0)+1);
+      for (const label of labels) {
+        const normalized = key(label);
+        counts.set(normalized,(counts.get(normalized) || 0)+1);
+      }
+      return counts;
+    };
+    const original = countLabels();
+    const tails = nodes.map(({session:sid,listener_id}) => {
+      const raw = sid.startsWith('conv:') ? sid.slice(5) : sid;
+      return sid === raw ? listener_id : raw;
+    });
+    // Only originally ambiguous titles move; literal titles keep their labels.
+    let counts = original;
+    for (;;) {
       let changed = false;
       labels.forEach((label,i) => {
-        if (counts.get(label) === 1) return;
-        const node = nodes[i], id = node.session.startsWith('conv:') ? node.session : node.listener_id;
-        if (widths[i] >= id.length) return;
-        widths[i] = widths[i]*2 || 4;
-        labels[i] = titles[i]+' · #'+id.slice(-widths[i]);
+        const tail = tails[i];
+        if (original.get(key(titles[i])) === 1 || counts.get(key(label)) === 1 || widths[i] >= tail.length) return;
+        widths[i] = Math.min(widths[i]*2 || 4,tail.length);
+        labels[i] = titles[i]+' · #'+tail.slice(-widths[i]);
         changed = true;
       });
       if (!changed) break;
+      counts = countLabels();
     }
-    nodes.forEach((node,i) => picker.add(new Option(labels[i],node.session)));
+    // At full width, reserve every current label before assigning ordinals.
+    const used = new Set(counts.keys());
+    nodes.forEach((node,i) => {
+      const base = labels[i];
+      let label = base;
+      if (original.get(key(titles[i])) > 1 && counts.get(key(base)) > 1) {
+        for (let ordinal = 2; used.has(key(label)); ordinal++) label = base+' · ('+ordinal+')';
+        used.add(key(label));
+      }
+      picker.add(new Option(label,node.session));
+    });
   }
   picker.hidden = picker.disabled = count <= 1; picker.value = '';
   picker.onchange = count > 1 ? () => select(nodes.find(n => n.session === picker.value),count) : null;
