@@ -107721,6 +107721,7 @@ phases:
     - packaging/release.py
     depends_on:
     - v128.consolidate
+    - v128.fix-r1
     agent: integration-verifier
   - id: v128.verify-uiux
     name: 'Wave 5B: Isolated WindowServer Dark/Light UIUX & WCAG Contrast Audit'
@@ -107772,6 +107773,7 @@ phases:
     - tools/wcag_contrast.py
     depends_on:
     - v128.consolidate
+    - v128.fix-r1
     agent: uiux-auditor
   - id: v128.gate
     name: 'Wave 5C: Independent PHASE_GATE / FULL Acceptance Review'
@@ -107806,4 +107808,86 @@ phases:
     - docs/EXPERIENCE.md
     depends_on:
     - v128.consolidate
+    - v128.fix-r1
     agent: gate-reviewer
+  - id: v128.fix-r1
+    name: 'Wave 5 DELTA Repair R1: Menu Fallback/UUID Shield, Terminal Approval Pill,
+      Segmented Contrast & Harness Gaps'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n[REQUIRES_SKILL: ui-craft]\n\nDeliver:\n- [UIUX-MENU-POPOVER-360PT]\
+      \ crates/cito-native/src/core/daemon/companion_projection.rs, src/macos/NativeHelpers.swift,\
+      \ src/macos/MenuPopoverView.swift — Eliminate bare \"Pi\" fallback on metadata-free\
+      \ sessions: display a human-readable session label + deterministic short `#xxxx`\
+      \ discriminator matching `display_address` in both row text and AX Help (zero\
+      \ integration-specific hardcoding in core/ or src/macos/*.swift). Shield raw\
+      \ UUIDv7 requester identifiers out of the Menu Needs You summary, keeping full\
+      \ technical identifiers behind disclosure.\n- [UIUX-INBOX-READER-APPROVALS]\
+      \ src/macos/ApprovalsView.swift:151 — Show the blue \"In Review\" pill ONLY\
+      \ while the approval decision is pending (`!isTerminal`); once `Approved` /\
+      \ `Superseded` / `Denied` / `Expired`, retain Back to Activity + context and\
+      \ show ONLY the terminal status cue (zero \"In Review\" pill).\n- [UIUX-WCAG-CONTRAST-DARK-LIGHT]\
+      \ src/macos/InboxView.swift:130, src/macos/CitoDesignSystem.swift (and sibling\
+      \ `.pickerStyle(.segmented)` controls in src/macos/QuickSearchView.swift:203,\
+      \ src/macos/QuickSearchInspector.swift:130; consolidate ManagementSegmentStyle\
+      \ from src/macos/SettingsHubsView.swift:345) — Replace the low-contrast native\
+      \ blue segmented control fill (4.20:1 Light / 3.89:1 Dark on active WindowServer\
+      \ `For Me`) with verified high-contrast `selectedSegment` styling (>= 4.5:1\
+      \ in BOTH active Dark & Light WindowServer appearances, matching Manage Hub's\
+      \ `Ask` segment) across Inbox and identical sibling segmented controls.\n- [RUNTIME-DAEMON-UI-ROUNDTRIPS\
+      \ & UIUX-HARNESS] crates/cito-native/src/core/daemon/tests.rs, crates/cito-native/tests/support/ui/pipe.rs,\
+      \ tests/macos/StoreTests.swift, tests/macos/CoreFoundationTests.swift, tools/screenshot_fixture.py,\
+      \ tools/offscreen_gallery.swift, tools/capture_screenshots.py — Exercise: metadata-free\
+      \ session fallback label + `#xxxx`; UUIDv7 requester shielded in Needs You;\
+      \ terminal `Approved` & `Superseded` with zero \"In Review\" pill; active `For\
+      \ Me`/`Unread`/`All` segment contrast >= 4.5:1; genuinely unresolved approval\
+      \ target with scoped zero-bare-UUID assertion; real `Superseded` receipt; populated\
+      \ Directory selection/scroll anchor across timed metadata/read/renewal/self-Find\
+      \ sequence; real Antigravity icon asset (`plugins/antigravity/icon.png`) fixture\
+      \ case; and Claude Code inline `Experimental` + neutral uninstalled row in gallery.\n\
+      \nImplementation Notes (Non-Binding):\n- Promote `ManagementSegmentStyle` (`SettingsHubsView.swift:345`)\
+      \ into a shared high-contrast segmented control component in `CitoDesignSystem.swift`\
+      \ so Inbox, Manage Hub, Quick Search (`All`/`Mine`), and Inspector (`Visibility`)\
+      \ share one accessible control implementation.\n- Preserve version `0.34.1`,\
+      \ zero integration-specific hardcoding in `core/` or `src/macos/*.swift`, v110/v111\
+      \ `docs/EXPERIENCE.md` guarantees, and v127 wake-card/Pi/MCP-App contracts.\n\
+      \nBoundary:\n- scope.allowed_paths:\n  - crates/cito-native/src/core/daemon/companion_projection.rs\n\
+      \  - crates/cito-native/src/core/daemon/tests.rs\n  - src/macos/NativeHelpers.swift\n\
+      \  - src/macos/MenuPopoverView.swift\n  - src/macos/ApprovalsView.swift\n  -\
+      \ src/macos/InboxView.swift\n  - src/macos/CitoDesignSystem.swift\n  - src/macos/SettingsHubsView.swift\n\
+      \  - src/macos/QuickSearchView.swift\n  - src/macos/QuickSearchInspector.swift\n\
+      \  - tests/macos/StoreTests.swift\n  - tests/macos/CoreFoundationTests.swift\n\
+      \  - crates/cito-native/tests/support/ui/pipe.rs\n  - tools/screenshot_fixture.py\n\
+      \  - tools/offscreen_gallery.swift\n  - tools/capture_screenshots.py\n- scope.blocked_paths:\n\
+      \  - plan.yaml\n  - Cargo.toml\n  - Cargo.lock\n  - crates/cito-native/Cargo.toml\n\
+      \  - packaging/**\n  - .github/**\n  - bin/**\n  - plugins/*/bin/**\n- Never\
+      \ mutate live `~/.cito/`, running daemon, or installed `Cito.app`.\n\nAdmit:\
+      \ All 3 MUST_FIX defects and 2 verifier harness gaps closed, verification command\
+      \ passes cleanly with zero Swift warnings and zero Clippy warnings, and Dark/Light\
+      \ rendered captures confirm >= 4.5:1 active segment contrast and visual closure.\n\
+      Recovery: Keep changes strictly within allowed_paths; do not edit plan.yaml\
+      \ or blocked_paths; report BLOCKED if an upstream contract contradiction arises."
+    verification: tests/macos/run_swift_tests.sh && cargo clippy --workspace --all-targets
+      -- -D warnings && cargo fmt --all -- --check && cargo test --locked --lib &&
+      cargo nextest run --locked --test native --no-fail-fast && python3 tools/capture_screenshots.py
+      --validate-fixture
+    refs:
+    - crates/cito-native/src/core/daemon/companion_projection.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - src/macos/NativeHelpers.swift
+    - src/macos/MenuPopoverView.swift
+    - src/macos/ApprovalsView.swift
+    - src/macos/InboxView.swift
+    - src/macos/CitoDesignSystem.swift
+    - src/macos/SettingsHubsView.swift
+    - src/macos/QuickSearchView.swift
+    - src/macos/QuickSearchInspector.swift
+    - tests/macos/StoreTests.swift
+    - tests/macos/CoreFoundationTests.swift
+    - crates/cito-native/tests/support/ui/pipe.rs
+    - tools/screenshot_fixture.py
+    - tools/offscreen_gallery.swift
+    - tools/capture_screenshots.py
+    depends_on:
+    - v128.consolidate
+    agent: senior-engineer
