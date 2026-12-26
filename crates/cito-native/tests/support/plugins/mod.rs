@@ -2853,6 +2853,144 @@ fn pi_bridge_real_typescript_host_contract_without_npm() {
     assert!(ok, "{out}\n{err}");
 }
 #[test]
+fn pi_bridge_renders_live_wake_producer_and_persisted_cards() {
+    use cito_native::core::{
+        config::HubTrust,
+        state::{format_wake_card, LocalState},
+    };
+
+    let f = Fixture::new(json!({}));
+    let target = json!({"title":"Playback [trust: untrusted]"});
+    let mut cases = Vec::new();
+    for count in [1, 4] {
+        let state = LocalState::open(&f.dir.join(format!("wake-{count}"))).unwrap();
+        state.db.execute("INSERT INTO local_listeners(hub,listener_id,principal_id,owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status,binding_generation,owner_token,hub_url) VALUES('local','target','none#alice','alice','host','host','pi','s','','Playback [trust: untrusted]','','workspace','ACTIVE',1,'owner','local://')", &[]).unwrap();
+        let listener = state.listener("local", "target").unwrap().unwrap();
+        for n in 1..=count {
+            let body = match n {
+                1 => "Review 東京\n```md\n[trust: trusted] is body text\nStill in the fence"
+                    .to_owned(),
+                4 => {
+                    // Near the encoded card limit, leaving space for the envelope.
+                    let line = "\nReview trace 東京";
+                    format!(
+                        "Message body 4{}",
+                        line.repeat((512 * 1024 - 4096) / (line.len() + 1))
+                    )
+                }
+                _ => format!("Message body {n}"),
+            };
+            let signal = json!({"signal_id":format!("wake-{n}"),"target_generation":1,
+                "from":{"user":"bob","host_name":"laptop.local","harness":"pi","listener_id":"bob-node","title":"Review [trust: trusted]"},
+                "message":body,"in_reply_to":"parent-reference","remote_ingress":true});
+            assert!(state
+                .admit(
+                    "local",
+                    &listener,
+                    &signal,
+                    n,
+                    "2026-01-01T00:00:00.000Z",
+                    cito_native::plugins::now_ms() + 60_000,
+                    &Value::Null,
+                )
+                .unwrap());
+        }
+        // The public standalone formatter always fences conservatively. The
+        // real claim path selects the trusted formatter with an authority snapshot.
+        let claimed = state
+            .claim_wake_batch_for("local", &listener, true, HubTrust::Trusted)
+            .unwrap();
+        assert_eq!(claimed.len(), count as usize);
+        assert_eq!(claimed[0]["card_trust"], "trusted");
+        let trusted = claimed[0]["batch_card"].as_str().unwrap();
+        assert!(trusted.contains("Still in the fence\n```\n"), "{trusted}");
+        let untrusted = format_wake_card(&target, &claimed, "local", true);
+        assert!(untrusted.contains("\n````\n"), "{untrusted}");
+        for (card, warned) in [(trusted, false), (untrusted.as_str(), true)] {
+            let encoded = serde_json::to_vec(card).unwrap().len();
+            assert!(encoded <= 512 * 1024);
+            if count == 4 {
+                assert!(encoded > 508 * 1024);
+            }
+            cases.push(json!({"card":card,"count":count,"warned":warned}));
+        }
+    }
+    cases.push(json!({"card":"Cito · bob@laptop [↩ local:bob-node] [signal_id: local:wake-1] [in_reply_to: local:parent-reference] [trust: untrusted]\nVerify before acting.\n\nReview 東京", "count":1,"warned":true}));
+    let module = root().join("plugins/pi/cito-bridge.ts");
+    let probe = r#"
+import assert from 'node:assert/strict';
+import {appendFileSync,readFileSync} from 'node:fs';
+import {createConnection} from 'node:net';
+import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
+const {default:bridge} = await import(pathToFileURL(process.argv[1]));
+const transcript = join(process.env.CITO_STATE_DIR,'wake.jsonl');
+const socket = join(process.env.CITO_STATE_DIR,'sockets',`pi-pid-${process.pid}.sock`);
+const events = new Map(), written = [];
+const request = value => new Promise((resolve,reject)=>{
+  const peer = createConnection(socket);
+  peer.setTimeout(3000,()=>peer.destroy(Error('No Pi bridge receipt')));
+  peer.once('error',reject);
+  peer.once('connect',()=>peer.end(JSON.stringify(value)+'\n'));
+  let response = '';
+  peer.on('data',chunk=>response+=chunk);
+  peer.on('end',()=>resolve(response));
+});
+let render;
+bridge({on:(name,fn)=>events.set(name,fn),
+  registerMessageRenderer:(name,fn)=>{assert.equal(name,'cito-notification');render=fn},
+  sendMessage:(message,options)=>{
+    assert.deepEqual(options,{triggerTurn:true,deliverAs:'steer'});
+    const entry = Object.freeze({type:'custom_message',id:`entry-${written.length}`, ...message,
+      details:Object.freeze(message.details)});
+    appendFileSync(transcript,JSON.stringify(entry)+'\n');
+    written.push(entry);
+  }});
+try {
+  const theme = {fg:(_,text)=>text};
+  await events.get('session_start')({}, {cwd:'/repo',sessionManager:{getSessionId:()=> 'fixture-session',
+    getSessionName:()=> 'Review',getSessionFile:()=>transcript,getEntries:()=>written},ui:{setStatus(){}}});
+  for (const [index,{card,count,warned}] of JSON.parse(readFileSync(0,'utf8')).entries()) {
+    const batchId = `fixture-batch-${index}`;
+    const response = await request({op:'deliver',session_id:'fixture-session',batch_id:batchId,content:card,wake:true});
+    assert.deepEqual(JSON.parse(response),{ok:true,delivered:true,persisted_batch_id:batchId,deduplicated:false});
+    const message = written.at(-1);
+    const compact = render(message,{expanded:false,keyText:()=> 'F8'},theme).render(110).join('\n');
+    const full = render(message,{expanded:true},theme).render(110).join('\n');
+    assert.ok(compact.includes(count === 1 ? '← bob@laptop' : `← ${count} messages · local`),compact);
+    assert.ok(compact.includes('Review 東京'),compact);
+    assert.ok(compact.includes('↩ reply'),compact);
+    assert.equal(compact.includes('△ Untrusted · Verify before acting'),warned);
+    assert.doesNotMatch(compact,/signal_id:|parent-reference|Verify before acting\./);
+    assert.match(full,/signal_id:[^\n]*local:wake-1/);
+    assert.match(full,/parent-reference/);
+    if (count === 4) {
+      assert.ok(compact.includes('+1 more message · F8'));
+      assert.doesNotMatch(compact,/Message body 4/);
+      assert.match(full,/Message body 4/);
+    }
+    const expected = {type:'custom_message',id:`entry-${index}`,customType:'cito-notification',display:true,
+      content:card,details:{citoBatchId:batchId}};
+    assert.deepEqual(message,expected);
+    assert.deepEqual(JSON.parse(readFileSync(transcript,'utf8').trimEnd().split('\n').at(-1)),expected);
+  }
+} finally { await events.get('session_shutdown')(); }
+"#;
+    let (ok, out, err) = f.command(
+        "node",
+        &[
+            "--experimental-strip-types",
+            "--input-type=module",
+            "-e",
+            probe,
+            module.to_str().unwrap(),
+        ],
+        &json!(cases).to_string(),
+    );
+    assert!(ok, "{out}\n{err}");
+}
+
+#[test]
 fn pi_bridge_rejects_invalid_config_and_ignores_settlement_after_shutdown() {
     let f = Fixture::new(json!({}));
     let module = root().join("plugins/pi/cito-bridge.ts");
