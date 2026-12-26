@@ -109054,7 +109054,7 @@ phases:
   - id: v129.fix-r2
     name: 'DELTA Repair R2: Snapshot Page-Budget Readability & Null-Host-Name Committed
       Clear Settlement'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -109157,3 +109157,5 @@ phases:
     depends_on:
     - v129.fix-r1
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-26T18:41:00.622658Z'
