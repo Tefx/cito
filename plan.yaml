@@ -107589,7 +107589,7 @@ phases:
   - id: v128.consolidate
     name: 'Wave 4: Cross-Track Consolidation, Daemon<->UI Round-Trip Tests & Gallery
       Fixture Sync'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -107658,6 +107658,8 @@ phases:
     - v128.ui-inbox-approvals
     - v128.ui-settings-sheets
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-26T11:46:56.405682Z'
   - id: v128.verify-runtime
     name: 'Wave 5A: Full Runtime, Live Round-Trip & Detached 0.34.1 DMG Verification'
     status: pending
