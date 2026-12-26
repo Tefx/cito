@@ -107738,7 +107738,7 @@ phases:
       0.34.1 DMG verified at target/route-b-signoff/candidate/.
   - id: v128.verify-uiux
     name: 'Wave 5B: Isolated WindowServer Dark/Light UIUX & WCAG Contrast Audit'
-    status: claimed
+    status: done
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
       \ ui-craft]\n\nDeliver:\n- Perform blind screenshot-first & live isolated WindowServer\
       \ macOS UIUX audit in **both Dark & Light** appearances (real rendered captures\
@@ -107791,6 +107791,18 @@ phases:
     agent: uiux-auditor
     claimed_by: uiux-auditor
     claimed_at: '2026-12-26T14:42:58.131579Z'
+    done_at: '2026-12-26T15:10:01.091388+00:00'
+    evidence: Independent UI/UX verification R3 PASS (POSITIVE_EVIDENCE, 5/5 PROVEN,
+      0 findings) at /tmp/cito-v128-verify-uiux.r3.report.json bound to git:08d2d0f705bf8ffc78607a626aa059ca2f4ce11c
+      (product commit d10b285f7907a143b1a06173d58d82ea6003da7e). Verified v128.fix-r2
+      delta visuals/code (saved custom title 'Pi' vs genuine fallback '#xxxx', hub-independent
+      reload_command, dead MenuStore.deviceTitle deleted, LocalDiscoveryReason.notConfigured,
+      docs/UI_CONTRACT.md:3-5) plus carried-forward R2 PROVEN Dark/Light gallery (132/132
+      contrast checks), live active WindowServer segmented control contrast (6.1544:1
+      Light / 6.7748:1 Dark, Tab/arrow radio-button accessibility), zero bare 'Pi',
+      zero UUIDv7 in Needs You, zero stale 'In Review' pill on terminal approvals,
+      optically centered Antigravity icon, Claude Code inline Experimental & neutral
+      uninstalled row.
   - id: v128.gate
     name: 'Wave 5C: Independent PHASE_GATE / FULL Acceptance Review'
     status: claimed
