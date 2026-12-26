@@ -107722,6 +107722,7 @@ phases:
     depends_on:
     - v128.consolidate
     - v128.fix-r1
+    - v128.fix-r2
     agent: integration-verifier
   - id: v128.verify-uiux
     name: 'Wave 5B: Isolated WindowServer Dark/Light UIUX & WCAG Contrast Audit'
@@ -107774,6 +107775,7 @@ phases:
     depends_on:
     - v128.consolidate
     - v128.fix-r1
+    - v128.fix-r2
     agent: uiux-auditor
   - id: v128.gate
     name: 'Wave 5C: Independent PHASE_GATE / FULL Acceptance Review'
@@ -107809,6 +107811,7 @@ phases:
     depends_on:
     - v128.consolidate
     - v128.fix-r1
+    - v128.fix-r2
     agent: gate-reviewer
   - id: v128.fix-r1
     name: 'Wave 5 DELTA Repair R1: Menu Fallback/UUID Shield, Terminal Approval Pill,
@@ -107914,3 +107917,78 @@ phases:
       ignored; native nextest 350 passed/4 skipped; UI rerun 8 passed; Clippy 0 warnings;
       fmt & diff check clean; fixture validate 11 ops / 36 baseline & 42 Option C
       scenarios; gallery 132/132 contrast checks. Evidence: /tmp/cito-v128-fix-r1.9V795d/{active-final,gallery-final}.'
+  - id: v128.fix-r2
+    name: 'Wave 5 DELTA Repair R2: Local Candidate Custom Title, Hub-Independent Reload
+      Command, Dead MenuStore.deviceTitle & Wire/Doc Cleanup'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver:\n- [GATE-R1-F1] crates/cito-native/src/core/daemon/mcp/sessions.rs,\
+      \ session_activity.rs, companion_projection.rs, projection.rs -> src/macos/WireModels.swift,\
+      \ NativeHelpers.swift, QuickSearchView.swift, MenuPopoverView.swift — Preserve\
+      \ `custom_title` provenance on daemon-produced `local_candidates[]` so a saved\
+      \ custom title equal to the app display name (e.g. `\"Pi\"`) stays `\"Pi\"`\
+      \ on Directory row & Inspector, while true metadata-free app fallbacks keep\
+      \ `#xxxx`. Audit sibling available/fleet/peer paths without regressing Menu\
+      \ candidates.\n- [GATE-R1-F2] crates/cito-native/src/core/daemon/projection.rs,\
+      \ session_activity.rs -> src/macos/WireModels.swift, QuickSearchView.swift —\
+      \ Decouple local `reload_command` display from `hub_ready` so a selectable local\
+      \ candidate with `needs_reload: true` and `hub_ready: false` retains its exact\
+      \ local reload command in Directory row & Inspector while reporting the Hub\
+      \ issue and keeping Listen disabled; preserve connected and no-reload controls.\n\
+      - [GATE-R1-F3] src/macos/MenuStore.swift:25-36 — Delete dead unused `MenuStore.deviceTitle`\
+      \ (`Pi_down`), keeping indexed `MenuPopoverView.deviceTitle` / `WorkspaceStore`\
+      \ authoritative.\n- [GATE-R1-W1-W2] src/macos/WireModels.swift, IncomingFrame.swift,\
+      \ docs/UI_CONTRACT.md:3-5 — Add `notConfigured` (`\"not_configured\"`) to Swift\
+      \ `LocalDiscoveryReason` matching Rust `not_configured`; update stale `\"Zero\
+      \ Rust/wire protocol changes\"` opening wording in `docs/UI_CONTRACT.md` to\
+      \ reflect `v128` additive fields.\n- [GATE-R1-TESTS] Rust + Swift regression\
+      \ tests (including real daemon-produced `local_candidates[]` -> companion decoding)\
+      \ covering (1)–(4): saved app-name `custom_title`, `hub_ready=false && needs_reload=true`,\
+      \ connected, no-reload, and `not_configured`.\n\nImplementation Notes (Non-Binding):\n\
+      - Source refs from `/tmp/cito-v128-gate.full.r1.report.json`: `sessions.rs:172-182`,\
+      \ `session_activity.rs:190-225,543-590`, `companion_projection.rs:196-212`,\
+      \ `projection.rs:1414-1498`, `WireModels.swift:4-19,309-335`, `IncomingFrame.swift:57-66`,\
+      \ `NativeHelpers.swift:286-296`, `QuickSearchView.swift:617-685,721-724`, `MenuPopoverView.swift:479-482`,\
+      \ `MenuStore.swift:25-36`, `docs/UI_CONTRACT.md:3-5`.\n- Preserve version `0.34.1`,\
+      \ zero integration-specific hardcoding in `core/` or `src/macos/*.swift`, v110/v111\
+      \ `docs/EXPERIENCE.md` guarantees, and v127 wake-card/Pi/MCP-App contracts.\n\
+      \nBoundary:\n- scope.allowed_paths:\n  - crates/cito-native/src/core/daemon/mcp/sessions.rs\n\
+      \  - crates/cito-native/src/core/session_activity.rs\n  - crates/cito-native/src/core/daemon/companion_projection.rs\n\
+      \  - crates/cito-native/src/core/daemon/projection.rs\n  - crates/cito-native/src/core/daemon/tests.rs\n\
+      \  - crates/cito-native/src/core/daemon/event_tests.rs\n  - crates/cito-native/tests/support/ui/pipe.rs\n\
+      \  - src/macos/WireModels.swift\n  - src/macos/IncomingFrame.swift\n  - src/macos/NativeHelpers.swift\n\
+      \  - src/macos/QuickSearchView.swift\n  - src/macos/MenuPopoverView.swift\n\
+      \  - src/macos/MenuStore.swift\n  - docs/UI_CONTRACT.md\n  - tests/macos/StoreTests.swift\n\
+      \  - tests/macos/CoreFoundationTests.swift\n  - tests/macos/DirectoryCoverage.json\n\
+      - scope.blocked_paths:\n  - plan.yaml\n  - Cargo.toml\n  - Cargo.lock\n  - crates/cito-native/Cargo.toml\n\
+      \  - packaging/**\n  - .github/**\n  - bin/**\n  - plugins/*/bin/**\n- Never\
+      \ mutate live `~/.cito/`, running daemon, or installed `Cito.app`.\n\nAdmit:\
+      \ Both product regressions, structural redundancy deletion, both warnings, and\
+      \ real daemon->companion regression tests pass all verification checks with\
+      \ zero Swift/Clippy warnings and zero blocked-path edits.\nRecovery: Keep changes\
+      \ strictly within allowed_paths; do not edit plan.yaml or blocked_paths; report\
+      \ BLOCKED if an upstream contract contradiction arises."
+    verification: tests/macos/run_swift_tests.sh && cargo clippy --workspace --all-targets
+      -- -D warnings && cargo fmt --all -- --check && cargo test --locked --lib &&
+      cargo nextest run --locked --test native --no-fail-fast
+    refs:
+    - crates/cito-native/src/core/daemon/mcp/sessions.rs
+    - crates/cito-native/src/core/session_activity.rs
+    - crates/cito-native/src/core/daemon/companion_projection.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - crates/cito-native/src/core/daemon/event_tests.rs
+    - crates/cito-native/tests/support/ui/pipe.rs
+    - src/macos/WireModels.swift
+    - src/macos/IncomingFrame.swift
+    - src/macos/NativeHelpers.swift
+    - src/macos/QuickSearchView.swift
+    - src/macos/MenuPopoverView.swift
+    - src/macos/MenuStore.swift
+    - docs/UI_CONTRACT.md
+    - tests/macos/StoreTests.swift
+    - tests/macos/CoreFoundationTests.swift
+    - tests/macos/DirectoryCoverage.json
+    depends_on:
+    - v128.fix-r1
+    agent: senior-engineer
