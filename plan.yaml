@@ -109579,7 +109579,7 @@ phases:
 - id: v130
   name: 'V130 In-Harness Option C (M1-M5): Remote Hub MCP Markdown & UI Gating, Wake
     Card, Presence Badges, MCP App & Antigravity Title [REQUIRES_SKILL: contract-and-simplicity]'
-  status: pending
+  status: in_progress
   gate: 'All M1-M5 and docs/HARNESS_UI_CONTRACT.md requirements verified on the same
     phase HEAD anchored after origin/main @ 119326173322538f36c07810a0a7881434085f34:
     clippy 0 warnings, cargo fmt --check, daemon:: + hub:: + full cargo nextest run
@@ -109679,7 +109679,7 @@ phases:
   - id: v130.m1-hub-mcp
     name: 'M1 Remote Hub MCP: Protocol-Version Option C Markdown, Combined Budget
       & Pre-ACK Bounding, UI _meta Gating'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -109768,10 +109768,12 @@ phases:
     - crates/cito-native/src/core/hub/regression_tests.rs
     - crates/cito-native/tests/hub/cases.rs
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-26T21:20:19.266142Z'
   - id: v130.m2-wake-and-pi
     name: M2 Shared Wake Card & M3 Pi Bridge / Native Unread Count + Mixed-Version
       Envelope Parsing
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [M2.1] core/state.rs: update render_wake_card headers while preserving\
       \ format_wake_payload, UNTRUSTED_SAFETY_WARNING, unclosable adaptive backtick\
@@ -109818,10 +109820,12 @@ phases:
     - crates/cito-native/tests/support/pi-bridge.mjs
     - crates/cito-native/tests/support/plugins/mod.rs
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-26T21:20:19.266637Z'
   - id: v130.m3-badge-and-claude
     name: M3 Unified Presence Badge (session_activity.rs Pi_down) & Claude Hook/Sidecar
       clear_unread_badge
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -109890,10 +109894,12 @@ phases:
     - plugins/claude/tests.rs
     - crates/cito-native/tests/support/plugins/claude.rs
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-26T21:20:19.267085Z'
   - id: v130.m4-mcp-app
     name: 'M4 Remote MCP App (ui://cito/listener) Option C Refinement, Host Theme
       Allowlist & Node VM Sync [REQUIRES_SKILL: ui-craft]'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -109980,9 +109986,11 @@ phases:
     - crates/cito-native/src/core/hub/mcp_app.rs
     - crates/cito-native/tests/support/mcp-app.mjs
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-26T21:20:19.267523Z'
   - id: v130.m5-antigravity
     name: M5 Antigravity Structured displayTitle Derivation (4 States + Legacy Fallback)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [M5.1] plugins/antigravity/native.rs: derive bounded single-line\
       \ `displayTitle` solely from structured `req[\"signals\"]` and `req[\"trust\"\
@@ -110016,6 +110024,8 @@ phases:
     - plugins/antigravity/native.rs
     - crates/cito-native/tests/support/plugins/antigravity.rs
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-26T21:20:19.267960Z'
   - id: v130.consolidate
     name: 'V130 Consolidation: HARNESS_UI_CONTRACT.md Sync, Cross-Track Closure, Full
       Suite & Detached 0.34.1 Candidate DMG [REQUIRES_SKILL: contract-and-simplicity]'
