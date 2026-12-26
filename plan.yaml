@@ -108664,7 +108664,7 @@ phases:
   - id: v129.verify-runtime
     name: 'Runtime Verification: Live WindowServer Stacking, Hub->Daemon->CLI/UI E2E
       & Detached 0.34.1 Candidate DMG'
-    status: pending
+    status: claimed
     description: 'step_type: verification
 
       repo_change_policy: no_repo_change
@@ -108749,10 +108749,12 @@ phases:
     depends_on:
     - v129.consolidate
     agent: integration-verifier
+    claimed_by: integration-verifier
+    claimed_at: '2026-12-26T17:04:45.625872Z'
   - id: v129.verify-uiux
     name: 'UI/UX Visual Audit: CitoStatusIcon vs AppIcon.icns, Rename Device… Surfaces
       & UI_CONTRACT Parity'
-    status: pending
+    status: claimed
     description: 'step_type: review
 
       repo_change_policy: no_repo_change
@@ -108830,10 +108832,12 @@ phases:
     depends_on:
     - v129.consolidate
     agent: uiux-auditor
+    claimed_by: uiux-auditor
+    claimed_at: '2026-12-26T17:04:45.626388Z'
   - id: v129.gate
     name: 'Phase Gate (FULL): Independent Verification & Protected-Boundary Sign-Off
       for v129'
-    status: pending
+    status: claimed
     description: 'step_type: gate
 
       repo_change_policy: no_repo_change
@@ -108917,3 +108921,5 @@ phases:
     depends_on:
     - v129.consolidate
     agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-26T17:04:45.626843Z'
