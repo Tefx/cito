@@ -110652,7 +110652,7 @@ phases:
   - id: v130.fix-r3
     name: 'V130 R3 DELTA Repair: Picker Conversation-ID Disclosure, Wake Routing Doc
       Sync & 0.34.1 Candidate DMG'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -110730,3 +110730,5 @@ phases:
     depends_on:
     - v130.fix-r2
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-26T23:44:57.891053Z'
