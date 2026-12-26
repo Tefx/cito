@@ -109773,7 +109773,7 @@ phases:
   - id: v130.m2-wake-and-pi
     name: M2 Shared Wake Card & M3 Pi Bridge / Native Unread Count + Mixed-Version
       Envelope Parsing
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [M2.1] core/state.rs: update render_wake_card headers while preserving\
       \ format_wake_payload, UNTRUSTED_SAFETY_WARNING, unclosable adaptive backtick\
@@ -109822,6 +109822,19 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-26T21:20:19.266637Z'
+    done_at: '2026-12-26T21:35:37.006032+00:00'
+    evidence: 'Implemented and integrated v130.m2-wake-and-pi (rebased cleanly onto
+      main as 26124deacfc5b4e0c0ebe364402888ec4caf0aa0 from verified f6d898fca4f57b572e8fe60eb08063fdc9176d1d;
+      worktree & branch removed; 6 allowlisted files changed, +184/-71; zero blocked_paths
+      edits).
+
+      Updated render_wake_card headers preserving safety warning, fences, metadata,
+      and 512 KiB fits_wake_card. Pi native identify/probe preserves full unread_count;
+      cito-bridge.ts renders daemon badge directly, preserves legacy (N) parsing,
+      and parses v130/v127/pre-v127 wake envelopes.
+
+      Verification (CARGO_BUILD_JOBS=2): fmt clean, Clippy 0 warnings, core::state::tests::
+      68 passed, pi-bridge.mjs 7 passed, native pi_bridge 3 passed.'
   - id: v130.m3-badge-and-claude
     name: M3 Unified Presence Badge (session_activity.rs Pi_down) & Claude Hook/Sidecar
       clear_unread_badge
