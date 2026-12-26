@@ -107294,7 +107294,7 @@ phases:
   - id: v128.ui-menu-search
     name: 'Wave 3A: Menu Popover & Quick Search / Directory / Inspector Surfaces (M1-M5,
       M8, P1-P3, P6)'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -107379,6 +107379,27 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-26T11:19:46.815659Z'
+    done_at: '2026-12-26T11:46:40.784288+00:00'
+    evidence: 'Implemented and integrated v128.ui-menu-search (45af79c0 rebased cleanly
+      onto main as 0847f435dbddca4090d3a3e801b1019d356d938d; worktree & branch removed;
+      4 allowlisted files changed, +432/-267).
+
+
+      Delivered M2 single persistent ScrollView (deleted ViewThatFits switching),
+      SM-1/SM-2/M4/M5 unified title/duplicate disambiguator/.local/repo @ branch +
+      full About on empty search + Inspector read-only fields, M1/M3 breakpoint &
+      same-query persistence + pending action disabling, M8 zero-session header cleanup,
+      P1 13pt Regular / 13pt Semibold / tighter card padding / 38pt rows, P2 permanent
+      icon-only Copy + checkmark + copy_address ?? display_address + plugin command
+      DirectoryReloadButton, P3 quieter Auto + applied_revision/last_error + host_id
+      suffix, P6 filter hint/secondary affordance/listen-readiness empty state/override
+      preservation.
+
+      Verification: -O -warnings-as-errors compile clean, 34 named + 15 Markdown scaling
+      + --rendered-settings passed, git diff --check clean; Layer 1 stopped at obsolete
+      sparse-popover zero-ScrollView assertion (conflicts with M2 — handed off to
+      v128.consolidate along with hosted resize/refresh regression & WorkspaceStore
+      device-collision indexing).'
   - id: v128.ui-inbox-approvals
     name: 'Wave 3B: Inbox, Editorial Reader & Approvals Surfaces (M2, M3, M9, P2,
       P6)'
