@@ -16,6 +16,7 @@ struct StateFrame: Decodable {
         let status: String?
         let available: [Candidate]?, discovery: [DiscoveryState]?, fleet: [FleetEntry]?
         let harnesses: [HarnessMeta]?, directory_online_count: Int?
+        @OptionalProjection var devices: [DeviceInventoryRow]?
         @OptionalProjection var directory_revision: DirectoryRevision?
         @OptionalProjection var composer_reconcile_only: Bool?
         @OptionalProjection var approvals_observed_authorities: Set<ChannelAuthority>?

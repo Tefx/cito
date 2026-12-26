@@ -279,6 +279,10 @@ struct Listener: Decodable, Equatable {
     let listen_mode: String?
     let display_address: String
     let host_name: String?
+    var custom_host_name: String? = nil
+    var reported_host_name: String? = nil
+    var reported_display_host_name: String? = nil
+    var supports_device_rename: Bool? = nil
     let attachments: [ChannelAttachment]?
     var is_self_principal: Bool? = nil
     var can_set_scope: Bool? = nil
@@ -431,6 +435,10 @@ struct FleetEntry: Codable, Equatable {
     var device_can_manage: Bool? = nil
     var supports_remote_management: Bool? = nil
     var node_availability: String? = nil
+    var custom_host_name: String? = nil
+    var reported_host_name: String? = nil
+    var reported_display_host_name: String? = nil
+    var supports_device_rename: Bool? = nil
     var device_control: DeviceControlStatus? = nil
     var trusted_manager: Bool? = nil
     let attachments: [ChannelAttachment]
@@ -1044,6 +1052,40 @@ enum ResolvedTarget: Decodable, Equatable {
     }
 }
 
+struct DeviceKey: Hashable {
+    let hub: String
+    let host: OpaqueString
+}
+
+struct DeviceName: Decodable, Equatable {
+    @OpaqueString var host_id: String
+    let host_name: String
+    let custom_host_name: String?, reported_host_name: String?, reported_display_host_name: String?
+    let supports_device_rename: Bool?
+
+    var prefill: String { custom_host_name ?? host_name }
+    var reportedName: String? { reported_display_host_name ?? reported_host_name }
+}
+
+struct DeviceInventoryRow: Decodable, Equatable {
+    let hub: String, isLocal: Bool, availability: String?
+    let supportsRemoteManagement: Bool
+    let control: DeviceControlStatus?
+    var name: DeviceName
+    var key: DeviceKey { .init(hub: hub, host: .init(wrappedValue: name.host_id)) }
+
+    private enum Key: String, CodingKey { case hub, is_local, availability, supports_remote_management, device_control }
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: Key.self)
+        hub = try fields.decode(String.self, forKey: .hub)
+        isLocal = try fields.decode(Bool.self, forKey: .is_local)
+        availability = try fields.decodeIfPresent(String.self, forKey: .availability)
+        supportsRemoteManagement = try fields.decodeIfPresent(Bool.self, forKey: .supports_remote_management) ?? false
+        control = try fields.decode(OptionalProjection<DeviceControlStatus>.self, forKey: .device_control).wrappedValue
+        name = try DeviceName(from: decoder)
+    }
+}
+
 struct DeviceControlStatus: Codable, Equatable {
     struct Enrollment: Codable, Equatable {
         @OpaqueString var listener_id: String
@@ -1056,6 +1098,11 @@ struct DeviceControlStatus: Codable, Equatable {
     let desired_revision: Int64, stop_all_revision: Int64, applied_revision: Int64, attempted_revision: Int64
     let enrollment_cutoff: Int64?, last_error: String?
     let supports_remote_management: Bool, supports_policy_cas: Bool
+    var host_name: String? = nil
+    var custom_host_name: String? = nil
+    var reported_host_name: String? = nil
+    var reported_display_host_name: String? = nil
+    var supports_device_rename: Bool? = nil
 
     enum AutoApplication: Equatable { case reported(Bool?), pending(desired: Bool?, reported: Bool?), failed(String) }
 
@@ -1148,7 +1195,7 @@ struct ReceiptTarget: Decodable, Equatable {
         hub = fields["hub"] as? String
         action = (command["action"] ?? fields["action"]) as? String
         kind = command["kind"] as? String
-        host_id = command["host_id"] as? String
+        host_id = (command["host_id"] ?? fields["host_id"]) as? String
         device = command["device"] as? String
         approval_id = fields["approval_id"] as? String
         channel_id = fields["channel_id"] as? String
@@ -1198,6 +1245,8 @@ struct ReceiptEnvelope: Decodable {
         static let invalidInput = Self(rawValue: "INVALID_INPUT")
         static let resourceLimit = Self(rawValue: "RESOURCE_LIMIT")
         static let controlRevisionConflict = Self(rawValue: "CONTROL_REVISION_CONFLICT")
+        static let unsupported = Self(rawValue: "UNSUPPORTED")
+        static let notFound = Self(rawValue: "NOT_FOUND")
     }
     @OptionalProjection var error_code: ErrorCode?
     let op: String
@@ -1214,12 +1263,13 @@ struct ReceiptEnvelope: Decodable {
     @OptionalProjection var policy: ManagementPolicy?
     @OptionalProjection var trust_domain: ManagementTrustDomain?
     @OptionalProjection var grants: [SessionGrant]?
+    @OptionalProjection var device_name: DeviceName?
 
     private enum CodingKeys: String, CodingKey {
         case op, request_id, source_op, hub, action, channel, channel_id, scoped_id, display_address, signal_id,
              ok, committed, outcome_unknown, authority_changed, error, error_code, warning, maintenance_warning, target, receipt_authority, origin_authority
         case operationField = "operation"
-        case settlement, policy, trust_domain, grants
+        case settlement, policy, trust_domain, grants, device_name
     }
 
     init(op: String, request_id: String?, source_op: String? = nil, error: String? = nil) {

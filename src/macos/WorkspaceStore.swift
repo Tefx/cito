@@ -244,10 +244,53 @@ final class WorkspaceStore: ObservableObject {
         return peers.flatMap(\.attachedDeviceIDs).filter { seen.insert($0).inserted }
     }
     func deviceTitle(_ id: OpaqueString) -> String {
-        deviceTitleIndex[id] ?? deviceTitleWithSuffix("", id: id, collides: false)
+        if let title = deviceTitleIndex[id] { return title }
+        if let handoff = deviceHandoff, handoff.id == id {
+            let key = DeviceKey(hub: handoff.hub, host: id)
+            return app?.deviceInventory[key]?.name.displayName ?? handoff.title
+        }
+        return deviceTitleWithSuffix("", id: id, collides: false)
     }
 
-    private var deviceTitleIndex: [OpaqueString: String] = [:]
+    func deviceName(for peer: RemotePeer) -> String {
+        if case .device(let id) = selectedDeviceFilter { return attachmentDeviceName(for: peer, id: id) }
+        if peer.is_self_principal == true, let hub = peer.hub, let id = peer.host_id ?? peer.attachedDeviceIDs.first?.wrappedValue,
+           let row = app?.deviceInventory[.init(hub: hub, host: .init(wrappedValue: id))] { return row.name.displayName }
+        return deviceDisplayName(peer.host_name)
+    }
+
+    private func attachmentDeviceName(for peer: RemotePeer, id: OpaqueString) -> String {
+        if peer.is_self_principal == true, let hub = peer.hub,
+           let row = app?.deviceInventory[.init(hub: hub, host: id)] { return row.name.displayName }
+        let attachment = peer.attachments?.first { $0.host_id.map(OpaqueString.init(wrappedValue:)) == id }
+        return deviceDisplayName(attachment?.display_name ?? peer.host_name)
+    }
+
+    @Published private var deviceTitleIndex: [OpaqueString: String] = [:]
+
+    func refreshDeviceTitles() {
+        // One physical-device filter can span multiple Hubs. Do not use one
+        // Hub's custom name for rows attached on another Hub.
+        var namesByHub: [OpaqueString: [String: String]] = [:]
+        for peer in peers {
+            let hub = peer.hub ?? ""
+            for id in peer.attachedDeviceIDs where namesByHub[id]?[hub]?.isEmpty != false {
+                namesByHub[id, default: [:]][hub] = attachmentDeviceName(for: peer, id: id)
+            }
+        }
+        let names = namesByHub.mapValues { names in
+            Set(names.values.filter { !$0.isEmpty }).sorted().joined(separator: " / ")
+        }
+        // Adjacent equal names suffice to detect case-insensitive collisions.
+        let ordered = names.sorted { $0.value.caseInsensitiveCompare($1.value) == .orderedAscending }
+        let next = Dictionary(uniqueKeysWithValues: ordered.indices.map { i in
+            let (id, name) = ordered[i]
+            let collides = (i > 0 && name.caseInsensitiveCompare(ordered[i - 1].value) == .orderedSame) ||
+                (i + 1 < ordered.count && name.caseInsensitiveCompare(ordered[i + 1].value) == .orderedSame)
+            return (id, deviceTitleWithSuffix(name, id: id, collides: collides))
+        })
+        if deviceTitleIndex != next { deviceTitleIndex = next }
+    }
     var showsDeviceFilter: Bool { selectedDeviceFilter != .all || deviceIDs.count >= 2 }
     var visiblePeers: [RemotePeer] {
         guard case .device(let id) = selectedDeviceFilter else { return peers }
@@ -485,23 +528,8 @@ final class WorkspaceStore: ObservableObject {
                 return
             }
             if directory != page.directory {
-                var names: [OpaqueString: String] = [:]
-                for peer in page.directory?.peers ?? [] {
-                    for id in peer.attachedDeviceIDs where names[id]?.isEmpty != false {
-                        let attachment = peer.attachments?.first { $0.host_id.map(OpaqueString.init(wrappedValue:)) == id }
-                        names[id] = deviceDisplayName(attachment?.display_name ?? peer.host_name)
-                    }
-                }
-                // Sort once using the display comparison so neighboring equal names
-                // are enough to detect collisions, including non-ASCII case variants.
-                let ordered = names.sorted { $0.value.caseInsensitiveCompare($1.value) == .orderedAscending }
-                deviceTitleIndex = Dictionary(uniqueKeysWithValues: ordered.indices.map { i in
-                    let (id, name) = ordered[i]
-                    let collides = (i > 0 && name.caseInsensitiveCompare(ordered[i - 1].value) == .orderedSame) ||
-                        (i + 1 < ordered.count && name.caseInsensitiveCompare(ordered[i + 1].value) == .orderedSame)
-                    return (id, deviceTitleWithSuffix(name, id: id, collides: collides))
-                })
                 directory = page.directory
+                refreshDeviceTitles()
             }
             let coverage = page.directory?.coverage(for: query.hub)
             if directoryCoverage != coverage { directoryCoverage = coverage }

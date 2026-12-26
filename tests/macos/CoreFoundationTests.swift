@@ -132,16 +132,17 @@ private func outboundFrames() throws {
     confirm_staged_restart control copy_activity_message disconnect_human_channel hub_action human_inbox_update
     install_update listen_session management_policy mark_activity_read open_directory open_menu open_settings paste_hub_invite
     query_directory quit read_activity_message record_directory_reference refresh_available rename_session reopen_ack
-    save_hub_service send_signal session_grants set_auto_listen set_global_shortcut set_host_hub set_host_name set_human_device
+    save_hub_service send_signal session_grants set_auto_listen set_global_shortcut set_host_hub set_device_host_name set_host_name set_human_device
     set_launch_at_login set_listen_mode set_scope setup_apply setup_disconnect_all setup_remove_app setup_remove_hub
     setup_reorder_hub setup_save_hub setup_set_default_hub setup_toggle_hub unlisten_all unlisten_session
     """.split(whereSeparator: \.isWhitespace).map(String.init)
-    try expect(expected.count == 56 && OutboundOp.allCases.map(\.rawValue) == expected)
+    try expect(expected.count == 57 && OutboundOp.allCases.map(\.rawValue) == expected)
     for op in OutboundOp.allCases {
         let fields: [String: Any] = switch op {
         case .sendSignal: ["message": "Hello\nWorld"]
         case .markActivityRead, .clearActivityHistoryProtected: [:]
         case .setHumanDevice: ["attach": true, "expected_authority": authorityFields, "expected_binding": NSNull()]
+        case .setDeviceHostName: ["hub": "work", "host_id": "desktop", "host_name": "Studio", "expected_authority": authorityFields]
         default: ["hub": "work"]
         }
         let request: OutboundRequest

@@ -44,7 +44,7 @@ struct ConfirmationRequest: Identifiable {
 @MainActor
 final class AppStore: ObservableObject {
     enum Editor: Hashable {
-        case composer, reply, rename
+        case composer, reply, rename, deviceRename
         case settingsHostName, settingsHostPort
         case settingsHubField(SettingsStore.HubField), settingsChannelField(SettingsStore.ChannelField)
     }
@@ -104,6 +104,7 @@ final class AppStore: ObservableObject {
     @Published private(set) var statusItemPresentation = StatusItemPresentation()
     @Published private(set) var unreadCount: Int?
     @Published private(set) var hubs: [Hub] = []
+    @Published private(set) var deviceInventory: [DeviceKey: DeviceInventoryRow] = [:]
     enum UpdateFailure { case check, install, unspecified }
     @Published private(set) var update: UpdateState?
     private(set) var updateFailure: UpdateFailure?
@@ -201,10 +202,12 @@ final class AppStore: ObservableObject {
         if drafts[editor] != nil { drafts.removeValue(forKey: editor) }
     }
 
-    func commit(_ editor: Editor, submitted: Draft) {
+    func commit(_ editor: Editor, submitted: Draft, committedText: String? = nil) {
         guard !draftEditFenceActive, let current = drafts[editor], current.generation == submitted.generation,
               current.original == submitted.original else { return }
-        drafts[editor] = current.text == submitted.text ? nil : .init(generation: current.generation, original: submitted.text, text: current.text)
+        let committed = committedText.map(OpaqueString.init(wrappedValue:)) ?? submitted.text
+        drafts[editor] = current.text == submitted.text || current.text == committed ? nil :
+            .init(generation: current.generation, original: committed, text: current.text)
     }
 
     func enqueue(_ request: ConfirmationRequest) {
@@ -255,7 +258,7 @@ final class AppStore: ObservableObject {
             }
             return id
         } catch {
-            notice("Action not sent", "Review the input and try again.")
+            if action.op != .setDeviceHostName { notice("Action not sent", "Review the input and try again.") }
             return nil
         }
     }
@@ -315,7 +318,8 @@ final class AppStore: ObservableObject {
         let settlement = receipts.receive(envelope, currentFence: receipt.request_id.flatMap { fences[$0]?() },
                                           currentDirectory: queryOwner?.queryScope ?? workspace.queryScope)
         let matched = settlement?.receipt != nil
-        let accepted = matched && !receipt.failed && (settlement?.outcome == .committed || settlement?.outcome == .accepted)
+        let accepted = matched && !receipt.failed && (settlement?.outcome == .committed ||
+            (settlement?.outcome == .accepted && settlement?.op != .setDeviceHostName))
         let unreadBefore = unreadCount
         switch frame {
         case .state(let state):
@@ -417,6 +421,22 @@ final class AppStore: ObservableObject {
         if case .settings(let payload) = frame { resolvedHubName = payload.config?.resolved_name }
         else { resolvedHubName = nil }
         settings.settle(settlement, resolvedHubName: resolvedHubName)
+        if settlement.op == .setDeviceHostName, settlement.outcome == .committed,
+           let receipt = settlement.receipt, let name = receipt.device_name, let hubName = receipt.target?.hub,
+           let stamp = receipt.receipt_authority, let hub = hub(hubName), ControlFence(hub).matches(stamp) {
+            let snapshotHasDevices: Bool
+            if case .state(let state) = frame { snapshotHasDevices = state.snapshot?.devices != nil }
+            else { snapshotHasDevices = false }
+            // A receipt can arrive without an inventory snapshot. Update only the
+            // device already admitted under this authority; never discover one here.
+            let key = DeviceKey(hub: hubName, host: .init(wrappedValue: name.host_id))
+            if !snapshotHasDevices, let row = deviceInventory[key], row.name != name {
+                deviceInventory[key]?.name = name
+                workspace.refreshDeviceTitles()
+                inbox.refreshDeviceTitles()
+                menu.project()
+            }
+        }
         menu.settle(settlement)
         if settlement.op == .confirmStagedRestart,
            settlement.outcome == .failed || settlement.outcome == .authorityChanged {
@@ -431,6 +451,23 @@ final class AppStore: ObservableObject {
     private func apply(_ snapshot: StateFrame.Snapshot, activity: ActivityPage) {
         let previousHubs = hubs
         if hubs != snapshot.hubs { hubs = snapshot.hubs }
+        let nextDevices: [DeviceKey: DeviceInventoryRow]
+        if let devices = snapshot.devices {
+            let enabled = Set(hubs.lazy.filter(\.enabled).map(\.name))
+            nextDevices = Dictionary(devices.lazy.filter { enabled.contains($0.hub) && !$0.name.host_id.isEmpty }
+                .map { ($0.key, $0) }, uniquingKeysWith: { _, last in last })
+        } else {
+            let unchanged = Set(previousHubs.compactMap { before -> String? in
+                guard before.enabled, let after = hub(before.name), ControlFence(before) == ControlFence(after) else { return nil }
+                return before.name
+            })
+            nextDevices = deviceInventory.filter { unchanged.contains($0.key.hub) }
+        }
+        if deviceInventory != nextDevices {
+            deviceInventory = nextDevices
+            workspace.refreshDeviceTitles()
+            inbox.refreshDeviceTitles()
+        }
         workspace.applySnapshot(snapshot, activity: activity)
         inbox.applySnapshot(snapshot, activity: activity)
         menu.apply(snapshot, previousHubs: previousHubs)

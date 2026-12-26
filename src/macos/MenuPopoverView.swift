@@ -43,6 +43,7 @@ private struct MenuPopoverContent: View {
     let quit: () -> Void
     let onFleetHeightChange: () -> Void
     @FocusState private var renameFocused: Bool
+    @FocusState private var deviceRenameFocused: Bool
     @State private var fleetHeight: CGFloat?
 
     var body: some View {
@@ -52,12 +53,17 @@ private struct MenuPopoverContent: View {
             ForEach(Array(store.alertStrips.enumerated()), id: \.offset) { _, strip in
                 alertStrip(strip).padding(.horizontal, CitoTokens.Spacing.medium).padding(.top, CitoTokens.Spacing.small)
             }
-            ScrollView {
-                fleet.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                    fleetHeight = height
-                    onFleetHeightChange()
+            ScrollViewReader { proxy in
+                ScrollView {
+                    fleet.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                        fleetHeight = height
+                        onFleetHeightChange()
+                    }
+                }.frame(maxHeight: fleetHeight, alignment: .top)
+                .onChange(of: deviceRenameFocused) { focused in
+                    if focused, let key = store.deviceRename?.key { proxy.scrollTo(key) }
                 }
-            }.frame(maxHeight: fleetHeight, alignment: .top)
+            }
             Divider()
             footer
         }
@@ -75,6 +81,10 @@ private struct MenuPopoverContent: View {
         let descriptions = Dictionary(zip(devices.flatMap(\.sessions).map(\.menuRowID), zip(labels, disambiguations)),
                                       uniquingKeysWith: { first, _ in first })
         return VStack(alignment: .leading, spacing: 10) {
+            if let edit = store.deviceRename, !devices.contains(where: store.isEditingDevice) {
+                CitoBanner(tone: .warning, message: edit.failure?.message ?? "The device with your rename draft is not in this view.",
+                           secondary: store.canCancelDeviceRename ? .init(title: "Discard Draft", perform: store.cancelDeviceRename) : nil)
+            }
             if store.devices.count > 1 {
                 Picker("Devices", selection: Binding(get: { store.selectedDevice }, set: { store.selectDevice($0) })) {
                     Text("All Devices").tag(nil as MenuStore.DeviceID?)
@@ -88,6 +98,9 @@ private struct MenuPopoverContent: View {
                 let shape = RoundedRectangle(cornerRadius: CitoTokens.Radius.card, style: .continuous)
                 VStack(alignment: .leading, spacing: 0) {
                     deviceHeader(device, title: deviceTitle(device, nameCounts: nameCounts))
+                    if let edit = store.deviceRename, store.isEditingDevice(device) {
+                        deviceRenameEditor(edit).id(edit.key)
+                    }
                     if store.expandedDevices.contains(device.id) {
                         ForEach(device.sessions, id: \.menuRowID) { row in
                             if let (label, detail) = descriptions[row.menuRowID] {
@@ -285,7 +298,11 @@ private struct MenuPopoverContent: View {
             autoControl(device, title: title)
             CitoOverflowMenu(label: "Options for \(title)") {
                 Text(verbatim: title)
-                Button("Copy Device Name") { _ = workspace.copyText(title) }
+                Button("Copy Device Name") { _ = workspace.copyText(device.name?.displayName ?? title) }
+                if device.supportsRename {
+                    Button("Rename Device…") { store.beginDeviceRename(device) }
+                        .disabled(!store.canBeginDeviceRename(device))
+                }
                 if device.hostID != nil {
                     Button("Filter in Quick Search…") {
                         if let filter = store.directoryDevice(device) { openDirectory(filter) }
@@ -298,6 +315,36 @@ private struct MenuPopoverContent: View {
                 }
             }.help("Device Options")
         }.frame(height: 32)
+    }
+
+    private func deviceRenameEditor(_ edit: MenuStore.DeviceRename) -> some View {
+        let placeholder = edit.reportedName.map(singleLineDisplayText) ?? "Device name"
+        return VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
+            HStack(spacing: CitoTokens.Spacing.small) {
+                TextField("Device name", text: Binding(get: { app.drafts[.deviceRename]?.text.wrappedValue ?? "" },
+                                                       set: { store.editDeviceRename($0) }), prompt: Text(verbatim: placeholder))
+                    .textFieldStyle(.roundedBorder).focused($deviceRenameFocused)
+                    .disabled(app.draftEditFenceActive)
+                    .onAppear { deviceRenameFocused = true }
+                    .onSubmit(submitDeviceRename)
+                    .accessibilityLabel("Device name")
+                Button("Cancel", action: store.cancelDeviceRename).disabled(!store.canCancelDeviceRename)
+                Button("Save", action: submitDeviceRename).disabled(!store.canSubmitDeviceRename)
+            }
+            if let failure = edit.failure {
+                CitoBanner(tone: .warning, message: failure.message)
+            } else {
+                Text(edit.pending == nil ? "Leave blank to use the device’s own name." : "Saving device name…")
+                    .font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
+            }
+        }
+        .controlSize(.small).padding(.bottom, CitoTokens.Spacing.small)
+        .onExitCommand(perform: store.cancelDeviceRename)
+    }
+
+    private func submitDeviceRename() {
+        guard (NSApp.keyWindow?.firstResponder as? NSTextInputClient)?.hasMarkedText() != true else { return }
+        store.submitDeviceRename()
     }
 
     @ViewBuilder private func autoControl(_ device: MenuStore.Device, title: String) -> some View {

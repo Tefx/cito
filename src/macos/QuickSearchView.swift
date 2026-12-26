@@ -275,12 +275,12 @@ private struct QuickSearchContent: View {
         Menu {
             deviceChoice("All Devices", filter: .all)
             if store.showsDeviceFilter {
-                ForEach(store.deviceIDs, id: \.self) { id in deviceChoice(deviceName(id), filter: .device(id)) }
+                ForEach(store.deviceIDs, id: \.self) { id in deviceChoice(store.deviceTitle(id), filter: .device(id)) }
             }
         } label: {
             switch store.selectedDeviceFilter {
             case .all: Text("All Devices").lineLimit(1)
-            case .device(let id): Text(verbatim: deviceName(id)).lineLimit(1)
+            case .device(let id): Text(verbatim: store.deviceTitle(id)).lineLimit(1)
             }
         }.menuStyle(.borderlessButton).accessibilityLabel("Device filter")
     }
@@ -294,12 +294,6 @@ private struct QuickSearchContent: View {
                 if store.selectedDeviceFilter == filter { Image(systemName: "checkmark") }
             }
         }
-    }
-
-    private func deviceName(_ id: OpaqueString) -> String {
-        if let handoff = store.deviceHandoff, handoff.id == id,
-           !actionsAvailable || !store.deviceIDs.contains(id) { return handoff.title }
-        return store.deviceTitle(id)
     }
 
     private func results(showSectionHeaders: Bool) -> some View {
@@ -597,7 +591,7 @@ private struct QuickSearchContent: View {
         let title = displayTitle(peer)
         let user = singleLineDisplayText(peer.user)
         let handle = peer.is_self_principal == false && !user.isEmpty && user.lowercased() != title.lowercased() ? "@\(user)" : ""
-        let device = store.selectedDeviceFilter == .all ? deviceDisplayName(peer.host_name) : ""
+        let device = store.selectedDeviceFilter == .all ? store.deviceName(for: peer) : ""
         let path = workspaceLocation(repo: peer.repo, branch: peer.branch, cwd: peer.cwd)
         let hub = showHubInContext ? peer.hub ?? "" : ""
         let idleSearch = store.query.text.wrappedValue.isEmpty

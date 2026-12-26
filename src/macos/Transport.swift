@@ -20,6 +20,7 @@ enum OutboundOp: String, CaseIterable, Encodable {
     case refreshAvailable = "refresh_available", renameSession = "rename_session", reopenAck = "reopen_ack"
     case saveHubService = "save_hub_service", sendSignal = "send_signal", sessionGrants = "session_grants"
     case setAutoListen = "set_auto_listen", setGlobalShortcut = "set_global_shortcut", setHostHub = "set_host_hub"
+    case setDeviceHostName = "set_device_host_name"
     case setHostName = "set_host_name", setHumanDevice = "set_human_device", setLaunchAtLogin = "set_launch_at_login"
     case setListenMode = "set_listen_mode", setScope = "set_scope", setupApply = "setup_apply"
     case setupDisconnectAll = "setup_disconnect_all", setupRemoveApp = "setup_remove_app", setupRemoveHub = "setup_remove_hub"
@@ -91,6 +92,12 @@ struct OutboundRequest {
         if op == .setHumanDevice {
             guard fields["expected_authority"] is [String: Any], let binding = fields["expected_binding"],
                   binding is NSNull || binding is [String: Any] else { throw EncodingError.missingBindingReview }
+        }
+        if op == .setDeviceHostName {
+            guard let hub = fields["hub"] as? String, !hub.isEmpty,
+                  let host = fields["host_id"] as? String, !host.isEmpty,
+                  let name = fields["host_name"], name is String || name is NSNull,
+                  fields["expected_authority"] is [String: Any] else { throw EncodingError.invalidFields }
         }
         var object = fields
         if op == .markActivityRead || op == .clearActivityHistoryProtected {

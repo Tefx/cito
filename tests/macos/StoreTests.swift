@@ -607,8 +607,8 @@ private func deviceStopStore() throws {
 // with a loopback channel and two connected Hubs. Unrelated inventories, local
 // paths and host network details are omitted.
 private func daemonFrames() throws -> [[String: Any]] {
-    let url = URL(fileURLWithPath: CommandLine.arguments[1]).deletingLastPathComponent().appendingPathComponent("DaemonProjections.json")
-    guard let frames = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]], frames.count == 2 else {
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("DaemonProjections.json")
+    guard let frames = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]], frames.count == 4 else {
         throw TestFailure(description: "Missing captured daemon frames")
     }
     return frames
@@ -800,6 +800,136 @@ private func daemonProjections() throws {
     workspace.sendComposer()
     let send = try f.action(.sendSignal)
     try expect(send["to"] as? String == "work:\(peer.listener_id)" && send["message"] as? String == "First\nSecond")
+}
+
+@MainActor
+private func deviceRenameSnapshot(_ f: StoreFixture) throws {
+    var fleet = storeFleet(1, local: false, host: "fleet-host-01")
+    let frames = try daemonFrames()
+    let devices = try (frames[2]["devices"] as? [[String: Any]]).unwrap("Missing device inventory")
+    let remote = devices[1]
+    for field in ["host_name", "custom_host_name", "reported_host_name", "reported_display_host_name", "supports_device_rename", "device_control"] {
+        fleet[field] = remote[field]
+    }
+    let listener = fleet.merging(["cwd": "/workspace/project", "title": "Release Review", "scope": "workspace"]) { _, latest in latest }
+    try f.snapshot(hubs: [storeHub(), storeHub("personal")], fields: ["devices": devices, "fleet": [fleet], "listeners": [listener]])
+}
+
+@MainActor
+private func deviceRenameStore() throws {
+    let f = StoreFixture(), app = f.app, menu = app.menu
+    try deviceRenameSnapshot(f)
+    menu.setAllDevicesExpanded(false)
+    let remote = try menu.devices.first { $0.title == "Workshop" }.unwrap("Missing folded device")
+    let mac = try menu.devices.first.unwrap("Missing This Mac")
+    let spare = try menu.devices.first { $0.title == "Spare Laptop" }.unwrap("Missing idle device")
+    try expect(mac.id == .thisMac && mac.sessions.isEmpty && mac.supportsRename)
+    try expect(remote.sessions.count == 1 && menu.expandedDevices.isEmpty && remote.supportsRename && !remote.canManage)
+    try expect(spare.sessions.isEmpty && spare.supportsRename)
+    let row = try remote.sessions.first.unwrap("Missing projected row")
+    try expect(row.custom_host_name == "Workshop" && row.reported_host_name == "fleet-node-01.local" &&
+               row.reported_display_host_name == "Fleet Node 01" && row.supports_device_rename == true &&
+               remote.control?.host_name == "Workshop" && remote.control?.custom_host_name == "Workshop" &&
+               remote.control?.reported_host_name == "fleet-node-01.local" &&
+               remote.control?.reported_display_host_name == "Fleet Node 01" && remote.control?.supports_device_rename == true)
+    let frame = try daemonFrames()[2]
+    let inventory = try (frame["devices"] as? [[String: Any]]).unwrap("Missing named device projection")
+    let listener = try decode(Listener.self, inventory[1].merging([
+        "listener_id":"review", "scoped_id":"work:review", "harness":"agent", "session_id":"review",
+        "title":"Release Review", "cwd":"/workspace", "scope":"workspace", "display_address":"@alice/review",
+    ]) { _, latest in latest })
+    try expect(listener.custom_host_name == "Workshop" && listener.reported_host_name == "fleet-node-01.local" &&
+               listener.reported_display_host_name == "Fleet Node 01" && listener.supports_device_rename == true)
+
+    menu.beginDeviceRename(spare)
+    try expect(app.drafts[.deviceRename]?.text.wrappedValue == "Spare Laptop")
+    menu.editDeviceRename("Not submitted")
+    menu.cancelDeviceRename()
+    try expect(menu.deviceRename == nil && app.drafts[.deviceRename] == nil && f.written.isEmpty)
+    menu.beginDeviceRename(remote)
+    try expect(app.drafts[.deviceRename]?.text.wrappedValue == "Workshop" && menu.deviceRename?.reportedName == "Fleet Node 01")
+    try deviceRenameSnapshot(f)
+    menu.editDeviceRename("Build Station")
+    menu.submitDeviceRename()
+    menu.submitDeviceRename()
+    let sent = try f.action(.setDeviceHostName)
+    try expect(sent["host_name"] as? String == "Build Station" && sent["host_id"] as? String == "fleet-host-01" &&
+               sent["listener_id"] == nil && sent["expected_binding"] == nil && f.written.isEmpty &&
+               NSDictionary(dictionary: sent["expected_authority"] as? [String: Any] ?? [:]) == NSDictionary(dictionary: storeAuthority()))
+    var receipt = try daemonFrames()[3]
+    receipt["request_id"] = sent["request_id"]
+    let wrong: [[String: Any]] = [
+        ["target": ["hub": "personal", "host_id": "fleet-host-01"]],
+        ["target": ["hub": "work", "host_id": "spare"]],
+        ["receipt_authority": NSNull()], ["receipt_authority": storeAuthority("personal")],
+        ["operation": "rename_session"], ["device_name": NSNull()], ["request_id": "unknown"],
+    ]
+    menu.editDeviceRename("Newer text")
+    for fields in wrong {
+        try f.receive(.state, receipt.merging(fields) { _, latest in latest })
+        try expect(menu.deviceRename?.pending != nil && menu.devices.contains { $0.title == "Workshop" })
+    }
+    try f.receive(.state, receipt)
+    try expect(menu.deviceRename?.pending == nil && menu.devices.contains { $0.title == "Build Station" } &&
+               app.drafts[.deviceRename]?.original.wrappedValue == "Build Station" && app.drafts[.deviceRename]?.text.wrappedValue == "Newer text")
+    menu.editDeviceRename("")
+    menu.submitDeviceRename()
+    let clear = try f.action(.setDeviceHostName)
+    try expect(clear["host_name"] as? String == "")
+    let remoteCleared = try (receipt["device_name"] as? [String: Any]).unwrap("Missing receipt payload")
+        .merging(["host_name": "Fleet Node 01", "custom_host_name": NSNull()]) { _, latest in latest }
+    try f.receive(.state, receipt.merging(["request_id": clear["request_id"]!, "device_name": remoteCleared]) { _, latest in latest })
+    try expect(menu.deviceRename == nil && app.drafts[.deviceRename] == nil && menu.devices.contains { $0.title == "Fleet Node 01" })
+
+    menu.beginDeviceRename(mac)
+    try expect(app.drafts[.deviceRename]?.text.wrappedValue == "Review Mac")
+    menu.editDeviceRename("Editing Mac")
+    for (code, message, inline) in [
+        ("UNSUPPORTED", "Upgrade the Hub to rename devices", "This Hub does not support renaming devices."),
+        ("INVALID_INPUT", "Use a shorter device name.", "Use a shorter device name."),
+        ("NOT_FOUND", "Device not found", "This device is no longer available on the Hub."),
+    ] {
+        menu.submitDeviceRename()
+        let local = try f.action(.setDeviceHostName)
+        try expect(local["host_id"] as? String == "desktop" && local["expected_binding"] == nil)
+        try f.receive(.error, ["request_id": local["request_id"]!, "operation": "set_device_host_name", "ok": false,
+                              "error_code": code, "error": message, "committed": false, "receipt_authority": storeAuthority(),
+                              "target": ["hub": "work", "host_id": "desktop"]])
+        try expect(menu.deviceRename?.pending == nil && menu.deviceRename?.failure?.message == inline && app.alert == nil &&
+                   app.drafts[.deviceRename]?.text.wrappedValue == "Editing Mac")
+    }
+    menu.submitDeviceRename()
+    let local = try f.action(.setDeviceHostName)
+    let localName: [String: Any] = ["host_id": "desktop", "host_name": "Editing Mac", "custom_host_name": "Editing Mac",
+                                    "reported_host_name": "desktop.local", "reported_display_host_name": "Review Mac",
+                                    "supports_device_rename": true]
+    let localReceipt = receipt.merging(["request_id": local["request_id"]!, "device_name": localName,
+        "target": ["hub": "work", "host_id": "desktop"]]) { _, latest in latest }
+    try f.receive(.state, localReceipt.merging(["authority_changed": true, "receipt_authority": NSNull(), "origin_authority": storeAuthority(),
+        "hubs": [storeHub()], "listeners": [], "devices": []]) { _, latest in latest })
+    try expect(menu.deviceRename?.pending == nil && menu.deviceRename?.failure == .authorityChanged &&
+               menu.devices.first?.title == "This Mac · Review Mac" && app.hubs.count == 2)
+    menu.editDeviceRename("Editing Mac")
+    menu.submitDeviceRename()
+    try expect(f.written.isEmpty && !menu.canSubmitDeviceRename)
+    menu.cancelDeviceRename()
+    menu.beginDeviceRename(mac)
+    menu.editDeviceRename("Editing Mac")
+    menu.submitDeviceRename()
+    let success = try f.action(.setDeviceHostName)
+    let refreshedInventory = [inventory[0].merging(localName) { _, latest in latest },
+                              inventory[1].merging(remoteCleared) { _, latest in latest }] + Array(inventory.dropFirst(2))
+    try f.receive(.state, localReceipt.merging(["request_id": success["request_id"]!, "devices": refreshedInventory,
+        "hubs": [storeHub(), storeHub("personal")], "listeners": []]) { _, latest in latest })
+    try expect(menu.deviceRename == nil && menu.devices.first?.title == "This Mac · Editing Mac")
+
+    menu.selectHub("personal")
+    _ = try f.action(.openMenu)
+    let legacy = try menu.devices.first { $0.title == "Home Laptop" }.unwrap("Missing older Hub device")
+    try expect(!legacy.supportsRename && !menu.canBeginDeviceRename(legacy))
+    menu.beginDeviceRename(legacy)
+    menu.beginDeviceRename(remote)
+    try expect(menu.deviceRename == nil && f.written.isEmpty)
 }
 
 @MainActor
@@ -3708,6 +3838,9 @@ func renderedSurfaceTests() -> [(String, @MainActor () throws -> Void)] {
      ("Directory resize and same-query refresh preserve the focused editor and results anchor", directoryResizeRefresh),
      ("Inbox search and Reply keep their native owners across breakpoints", inboxEditorOwnership),
      ("Menu and Directory expose a discriminated fallback; approval summaries hide identifiers", renderedMenuFallback),
+     ("Device card rename editor in Light", { try renderedDeviceRename(.aqua) }),
+     ("Device card rename editor in Dark", { try renderedDeviceRename(.darkAqua) }),
+     ("Live device rename updates Directory filter, row and Inspector without moving the viewport", renderedDirectoryDeviceRename),
      ("Local titles and reload controls survive Hub outages", renderedLocalCandidates),
      ("Dedicated approval Review retains bounded Activity and distinguishes Superseded", renderedApprovalReview),
      ("Selected Activity filters in Light", { try renderedActivityFilters(.aqua) }),
@@ -4046,6 +4179,110 @@ private func renderedMenuFallback() throws {
 }
 
 @MainActor
+private func renderedDeviceRename(_ appearance: NSAppearance.Name) throws {
+    let f = StoreFixture(), menu = f.app.menu
+    try deviceRenameSnapshot(f)
+    menu.setAllDevicesExpanded(false)
+    let remote = try menu.devices.first { $0.title == "Workshop" }.unwrap("Missing rename device")
+    let host = SurfaceHost(MenuPopoverView(store: menu, openDirectory: { _ in }, openInbox: {}, openSettings: {}, quit: {}),
+                           width: 360, height: 345, appearance: appearance)
+    host.window.isReleasedWhenClosed = false
+    defer { host.window.close(); host.window.contentViewController = nil }
+    menu.beginDeviceRename(remote)
+    host.layout()
+    try host.expectLabel("Leave blank to use", contrast: true)
+    try host.expectLabel("own name", contrast: true)
+    try host.expectLabel("Cancel")
+    try host.expectLabel("Save")
+    menu.editDeviceRename("Build Station")
+    host.layout()
+    try host.expectLabel("Build Station")
+    if let path = ProcessInfo.processInfo.environment["CITO_DEVICE_RENAME_PREVIEW_DIR"] {
+        let directory = URL(fileURLWithPath: path, isDirectory: true)
+        let file = appearance == .aqua ? "rename-device-light.png" : "rename-device-dark.png"
+        let image = try host.backing().1.representation(using: .png, properties: [:]).unwrap("No device rename PNG")
+        try image.write(to: directory.appendingPathComponent(file))
+    }
+    menu.editDeviceRename("")
+    host.layout()
+    try host.expectLabel("Fleet Node 01")
+    try expect(menu.expandedDevices.isEmpty, "Editing expanded the folded card")
+    host.allowLocalClicks()
+    try host.press("Fleet Node 01")
+    let escape = try NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+        windowNumber: host.window.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
+        isARepeat: false, keyCode: 53).unwrap("No Escape event")
+    host.window.sendEvent(escape)
+    host.layout()
+    try expect(menu.deviceRename == nil && f.app.drafts[.deviceRename] == nil && f.written.isEmpty, "Escape did not cancel the inline edit")
+
+    menu.beginDeviceRename(remote)
+    menu.editDeviceRename("Build Station")
+    host.layout()
+    try host.press("Build Station")
+    let enter = try NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+        windowNumber: host.window.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+        isARepeat: false, keyCode: 36).unwrap("No Return event")
+    host.window.sendEvent(enter)
+    let action = try f.action(.setDeviceHostName)
+    try expect(action["host_name"] as? String == "Build Station")
+    try f.receive(.error, ["request_id": action["request_id"]!, "operation": "set_device_host_name", "ok": false,
+        "committed": false, "error_code": "UNSUPPORTED", "receipt_authority": storeAuthority(),
+        "target": ["hub": "work", "host_id": "fleet-host-01"]])
+    host.layout()
+    try host.expectLabel("This Hub does not support", contrast: true)
+    try host.expectLabel("renaming devices", contrast: true)
+    try host.expectLabel("Build Station")
+}
+
+@MainActor
+private func renderedDirectoryDeviceRename() throws {
+    let f = StoreFixture(), store = f.app.workspace, menu = f.app.menu
+    try deviceRenameSnapshot(f)
+    let page = try directoryCoveragePages().first { $0["harness"] as? String == "all" }.unwrap("Missing device Directory page")
+    let source = try (page["peers"] as? [[String: Any]]).unwrap("Missing device peers")
+    let peers = (0..<35).map { i in
+        source[0].merging(["listener_id": "review-\(i)", "scoped_id": "work:review-\(i)", "session_id": "review-\(i)",
+                           "title": "Release Review \(i)"]) { _, latest in latest }
+    } + [source[1]]
+    var query = store.query
+    query.hub = "work"
+    store.changeQuery(query)
+    store.open()
+    try f.directory(f.action(.openDirectory), fields: page.merging(["peers": peers]) { _, latest in latest })
+    let peer = try store.peers.dropFirst(12).first.unwrap("No review below the fold")
+    let selected = WorkspaceStore.DirectorySelection.peer(.init(wrappedValue: peer.routeID))
+    store.selectDirectory(selected)
+    let host = SurfaceHost(QuickSearchView(store: store, copyAddress: { _ in false }, close: {}), width: 760)
+    defer { host.window.orderOut(nil); host.window.contentViewController = nil }
+    let scroll = try (host.views(NSTableView.self).first?.enclosingScrollView).unwrap("No results viewport")
+    scroll.contentView.scroll(to: .init(x: 0, y: 220))
+    scroll.reflectScrolledClipView(scroll.contentView)
+    let anchor = scroll.contentView.bounds.minY
+    try expect(anchor > 100)
+    let remote = try menu.devices.first { $0.title == "Workshop" }.unwrap("Missing rename device")
+    menu.beginDeviceRename(remote)
+    menu.editDeviceRename("Build Station")
+    menu.submitDeviceRename()
+    let action = try f.action(.setDeviceHostName)
+    let receipt = try daemonFrames()[3].merging(["request_id": action["request_id"]!]) { _, latest in latest }
+    try f.receive(.state, receipt)
+    host.layout()
+    try expect(store.directorySelection == selected && store.peers == store.visiblePeers && store.visiblePeers.count == peers.count)
+    try expect(store.directoryActionPeer == peer && store.deviceName(for: peer) == "Build Station")
+    try expect(host.views(NSTableView.self).first?.enclosingScrollView === scroll && abs(scroll.contentView.bounds.minY - anchor) <= 1,
+               "Live rename moved the Directory scroll anchor")
+    let labels = try host.backing().2.filter { $0.0.string.contains("Build Station") }
+    try expect(labels.contains { $0.1.midX < 0.52 } && labels.contains { $0.1.midX > 0.52 }, "Missing renamed row or Inspector label")
+    let id = OpaqueString(wrappedValue: "fleet-host-01")
+    store.selectDevice(.device(id))
+    host.layout()
+    try expect(store.selectedDeviceFilter == .device(id) && store.deviceTitle(id) == "Build Station" &&
+               store.directorySelection == selected && store.visiblePeers.count == peers.count - 1 && f.written.isEmpty)
+    try expect(try host.backing().2.filter { $0.0.string.contains("Build Station") }.count >= 2, "Missing renamed filter or Inspector label")
+}
+
+@MainActor
 private func renderedActivityFilters(_ appearance: NSAppearance.Name) throws {
     let f = StoreFixture(), store = f.app.inbox
     try f.snapshot()
@@ -4271,6 +4508,7 @@ func storeTests() -> [(String, @MainActor () throws -> Void)] {
      ("Store approval fleet label collisions require review in their exact scope", approvalFleetLabelCollisions),
      ("Store exact cross-Hub approval review", crossHubApprovalReview),
      ("Store Fleet device expansion and discovery defaults", menuFleet),
+     ("Hub device naming gates by capability and preserves the exact receipt and draft target", deviceRenameStore),
      ("Native popover caps the fleet and leaves chrome outside the scroll viewport", menuViewport),
      ("Store ambient status, registered shortcut, and discovery preview", menuPresentation),
      ("Ambient status separates Human inbox, remote fleet, unread and approval attention", ambientStatusProjection),

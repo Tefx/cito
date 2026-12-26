@@ -299,6 +299,19 @@ final class ReceiptTracker {
         var submitted = pending.target
         if pending.op == .setupSaveHub { submitted.hub = nil } // A save may resolve a new canonical name.
         if receipt.target?.agrees(with: submitted) == false { return false }
+        if pending.op == .setDeviceHostName {
+            guard receipt.operation == pending.op.rawValue, let host = submitted.host_id,
+                  receipt.target?.hub == pending.hub,
+                  receipt.target?.host_id?.utf8.elementsEqual(host.utf8) == true,
+                  let fence = pending.fence else { return false }
+            if receipt.authority_changed != true {
+                guard let stamp = receipt.receipt_authority, fence.matches(stamp) else { return false }
+                if receipt.committed == true {
+                    guard receipt.ok == true, !receipt.failed,
+                          receipt.device_name?.host_id.utf8.elementsEqual(host.utf8) == true else { return false }
+                }
+            }
+        }
         if let hub = submitted.hub, let observed = receipt.hub, receipt.op != "state",
            receipt.target?.hub == nil, hub != observed { return false }
         if !receipt.failed {

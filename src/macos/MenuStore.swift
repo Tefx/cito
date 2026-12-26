@@ -6,7 +6,11 @@ final class MenuStore: ObservableObject {
     enum DeviceID: Hashable { case thisMac, remote(OpaqueString) }
     struct Device: Identifiable, Equatable {
         let id: DeviceID
-        let hostID: OpaqueString?
+        let key: DeviceKey?
+        var hostID: OpaqueString? { key?.host }
+        let name: DeviceName?
+        let renameAuthority: ControlFence?
+        var supportsRename: Bool { name?.supports_device_rename == true }
         let title: String
         let online: Bool
         let sessions: [FleetEntry]
@@ -24,7 +28,7 @@ final class MenuStore: ObservableObject {
 
     func directoryDevice(_ displayed: Device) -> DirectoryDevice? {
         guard let hub = currentHub, let live = devices.first(where: { $0.id == displayed.id }),
-              let id = displayed.hostID, live.hostID == id else { return nil }
+              let id = displayed.hostID, live.key == displayed.key else { return nil }
         return .init(hub: hub.name, id: id, title: live.title)
     }
 
@@ -53,6 +57,30 @@ final class MenuStore: ObservableObject {
         let authority: ControlFence
     }
 
+    struct DeviceRename {
+        let key: DeviceKey
+        let authority: ControlFence
+        let reportedName: String?
+        var pending: Submission?
+        var failure: Failure?
+
+        enum Failure: Equatable {
+            case authorityChanged, action(String)
+
+            var message: String {
+                switch self {
+                case .authorityChanged: "The Hub or account changed. Cancel and reopen Rename Device to try again."
+                case .action(let message): message
+                }
+            }
+        }
+
+        struct Submission {
+            let id: String
+            let draft: AppStore.Draft
+        }
+    }
+
     weak var app: AppStore?
     @Published private(set) var selectedHub: String?
     @Published private(set) var devices: [Device] = []
@@ -63,6 +91,7 @@ final class MenuStore: ObservableObject {
     @Published private(set) var availableExpanded = true
     @Published private(set) var expandedDevices = Set<DeviceID>()
     @Published private(set) var renaming: FleetEntry?
+    @Published private(set) var deviceRename: DeviceRename?
     @Published private(set) var harnesses: [HarnessMeta] = []
     private(set) var harnessByID: [String: HarnessMeta] = [:]
     func harness(_ id: String) -> HarnessMeta? { harnessByID[id] }
@@ -184,7 +213,13 @@ final class MenuStore: ObservableObject {
 
     private var projectedHub: String?
 
-    private func project() {
+    func project() {
+        if let edit = deviceRename, edit.failure != .authorityChanged,
+           app?.hub(edit.key.hub).map({ ControlFence($0) }) != edit.authority {
+            if let pending = edit.pending { app?.retire(pending.id) }
+            deviceRename?.pending = nil
+            deviceRename?.failure = .authorityChanged
+        }
         if currentHub?.name != projectedHub {
             if selectedDevice != nil { selectedDevice = nil }
             projectedHub = currentHub?.name
@@ -199,17 +234,30 @@ final class MenuStore: ObservableObject {
         let rows = fleet.filter { $0.hub == hub.name && $0.is_self_principal }
         let local = rows.filter(\.is_local)
         let localSessions = local.filter { $0.harness != "human" }
+        let inventory = app?.deviceInventory.filter { $0.key.hub == hub.name } ?? [:]
+        func key(_ host: String) -> DeviceKey { .init(hub: hub.name, host: .init(wrappedValue: host)) }
         let localHost = localSessions.first?.host_id ?? local.first?.host_id ?? hub.attachments?.first(where: { $0.is_local })?.host_id
-        let thisMac = Device(id: .thisMac, hostID: localHost.map(OpaqueString.init(wrappedValue:)), title: "This Mac",
-                             online: hub.readiness == .connected, sessions: localSessions, autoListen: hub.auto_listen,
-                             control: nil, canManage: hub.auto_listen != nil)
-        let remote = Dictionary(grouping: rows.filter { !$0.is_local && !$0.host_id.isEmpty }) { OpaqueString(wrappedValue: $0.host_id) }
-        let remoteDevices = remote.compactMap { (id, entries) -> Device? in
-            guard let first = entries.first else { return nil }
-            let metadata = entries.compactMap(\.device_control).first { $0.host_id.utf8.elementsEqual(id.wrappedValue.utf8) }
-            let name = deviceDisplayName(first.host_name)
-            return .init(id: .remote(id), hostID: id, title: name.isEmpty ? "Remote Device" : name,
-                         online: entries.contains { $0.availability == "ACTIVE" }, sessions: entries.filter { $0.harness != "human" },
+        let localDevice = inventory.values.first(where: \.isLocal)
+        let localName = localDevice?.name.displayName ?? ""
+        let title = localDevice?.name.supports_device_rename == true && !localName.isEmpty && localName != "This Mac" ?
+            "This Mac · \(localName)" : "This Mac"
+        let authority = hub.action_authority.map { _ in ControlFence(hub) }
+        let thisMac = Device(id: .thisMac, key: localDevice?.key ?? localHost.map(key), name: localDevice?.name,
+                             renameAuthority: authority, title: title, online: hub.readiness == .connected,
+                             sessions: localSessions, autoListen: hub.auto_listen, control: nil, canManage: hub.auto_listen != nil)
+        let remote = Dictionary(grouping: rows.filter { !$0.is_local && !$0.host_id.isEmpty }) { key($0.host_id) }
+        let remoteKeys = Set(remote.keys).union(inventory.values.lazy.filter { !$0.isLocal }.map(\.key))
+        let remoteDevices = remoteKeys.map { key -> Device in
+            let entries = remote[key] ?? []
+            let row = inventory[key]
+            let metadata = row?.control ?? entries.compactMap(\.device_control).first {
+                $0.host_id.utf8.elementsEqual(key.host.wrappedValue.utf8)
+            }
+            let name = row?.name.displayName ?? deviceDisplayName(entries.first?.host_name ?? "")
+            return .init(id: .remote(key.host), key: key, name: row?.name, renameAuthority: authority,
+                         title: name.isEmpty ? "Remote Device" : name,
+                         online: row.map { $0.availability == "ACTIVE" } ?? entries.contains { $0.availability == "ACTIVE" },
+                         sessions: entries.filter { $0.harness != "human" },
                          autoListen: metadata?.reported_auto_listen, control: metadata,
                          canManage: metadata?.supports_remote_management == true && metadata?.supports_policy_cas == true &&
                             hub.action_authority?.instance != nil && entries.contains { $0.device_can_manage == true })
@@ -372,7 +420,95 @@ final class MenuStore: ObservableObject {
         renameRequests[id] = draft
     }
 
+    func isEditingDevice(_ device: Device) -> Bool {
+        deviceRename.map { $0.key == device.key } == true
+    }
+
+    var canCancelDeviceRename: Bool {
+        deviceRename != nil && deviceRename?.pending == nil && app?.draftEditFenceActive == false
+    }
+
+    func canBeginDeviceRename(_ device: Device) -> Bool {
+        device.supportsRename && device.renameAuthority != nil && deviceRename == nil && app?.draftEditFenceActive == false
+    }
+
+    func beginDeviceRename(_ displayed: Device) {
+        guard let app, canBeginDeviceRename(displayed), let key = displayed.key,
+              let live = devices.first(where: { $0.key == key }), canBeginDeviceRename(live),
+              let authority = live.renameAuthority, authority == displayed.renameAuthority,
+              let name = live.name else { return }
+        app.edit(.deviceRename, text: name.prefill, original: name.prefill)
+        deviceRename = .init(key: key, authority: authority, reportedName: name.reportedName)
+    }
+
+    func editDeviceRename(_ text: String) {
+        guard deviceRename != nil, let app, app.edit(.deviceRename, text: text) else { return }
+        if case .action = deviceRename?.failure { deviceRename?.failure = nil }
+    }
+
+    func cancelDeviceRename() {
+        guard canCancelDeviceRename else { return }
+        app?.discard(.deviceRename)
+        deviceRename = nil
+    }
+
+    var canSubmitDeviceRename: Bool {
+        guard let edit = deviceRename, edit.pending == nil, edit.failure != .authorityChanged,
+              let app, !app.draftEditFenceActive else { return false }
+        return app.drafts[.deviceRename]?.dirty == true
+    }
+
+    func submitDeviceRename() {
+        guard canSubmitDeviceRename, let app, let edit = deviceRename, let draft = app.drafts[.deviceRename] else { return }
+        guard let hub = currentHub, ControlFence(hub) == edit.authority, let stamp = hub.action_authority else {
+            deviceRename?.failure = .authorityChanged
+            return
+        }
+        guard let live = devices.first(where: { $0.key == edit.key }) else {
+            deviceRename?.failure = .action("This device is no longer available on the Hub.")
+            return
+        }
+        guard live.supportsRename else {
+            deviceRename?.failure = .action("This Hub no longer supports renaming this device.")
+            return
+        }
+        let id = UUID().uuidString
+        let host = edit.key.host
+        deviceRename?.failure = nil
+        deviceRename?.pending = .init(id: id, draft: draft)
+        let request = OutboundRequest(.setDeviceHostName, fields: [
+            "request_id": id, "hub": hub.name, "host_id": host.wrappedValue,
+            "host_name": draft.text.wrappedValue, "expected_authority": stamp.wireValue,
+        ])
+        if app.submit(request, fence: { [weak app] in
+            app?.hub(hub.name).map { ControlFence($0, target: .init(device: host)) }
+        }) == nil {
+            deviceRename?.pending = nil
+            deviceRename?.failure = .action("The rename could not be sent. Try again.")
+        }
+    }
+
+    private func settleDeviceRename(_ result: ReceiptTracker.Settlement) {
+        guard let edit = deviceRename, let pending = edit.pending, pending.id == result.requestID else { return }
+        deviceRename?.pending = nil
+        let receipt = result.receipt
+        if result.outcome == .authorityChanged || app?.hub(edit.key.hub).map({ ControlFence($0) }) != edit.authority {
+            deviceRename?.failure = .authorityChanged
+        } else if result.outcome == .committed, let name = receipt?.device_name {
+            app?.commit(.deviceRename, submitted: pending.draft, committedText: name.prefill)
+            if app?.drafts[.deviceRename]?.dirty != true { cancelDeviceRename() }
+        } else if receipt?.error_code == .unsupported {
+            deviceRename?.failure = .action("This Hub does not support renaming devices.")
+        } else if receipt?.error_code == .notFound {
+            deviceRename?.failure = .action("This device is no longer available on the Hub.")
+        } else {
+            let detail = receipt?.error.map(singleLineDisplayText) ?? ""
+            deviceRename?.failure = .action(detail.isEmpty ? "The Hub did not confirm the rename." : detail)
+        }
+    }
+
     func settle(_ result: ReceiptTracker.Settlement) {
+        if result.op == .setDeviceHostName { settleDeviceRename(result); return }
         guard let submitted = renameRequests.removeValue(forKey: result.requestID), result.outcome == .committed else { return }
         app?.commit(.rename, submitted: submitted)
         if app?.drafts[.rename]?.dirty != true { cancelRename() }

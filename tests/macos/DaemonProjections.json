@@ -572,5 +572,20 @@
     "unread_count": 2,
     "warning_kinds": {},
     "warnings": []
+  },
+  {
+    "op": "state",
+    "devices": [
+      {"hub":"work","host_id":"desktop","host_name":"Review Mac","is_local":true,"availability":null,"supports_device_rename":true,"supports_remote_management":false,"custom_host_name":null,"reported_host_name":"desktop.local","reported_display_host_name":"Review Mac","device_control":null},
+      {"hub":"work","host_id":"fleet-host-01","host_name":"Workshop","is_local":false,"availability":"ACTIVE","supports_device_rename":true,"supports_remote_management":false,"custom_host_name":"Workshop","reported_host_name":"fleet-node-01.local","reported_display_host_name":"Fleet Node 01","device_control":{"host_id":"fleet-host-01","host_name":"Workshop","custom_host_name":"Workshop","reported_host_name":"fleet-node-01.local","reported_display_host_name":"Fleet Node 01","supports_device_rename":true,"supports_remote_management":false,"supports_policy_cas":false,"desired_revision":0,"stop_all_revision":0,"applied_revision":0,"attempted_revision":0}},
+      {"hub":"work","host_id":"spare","host_name":"Spare Laptop","is_local":false,"availability":"DISCONNECTED_RETAINED","supports_device_rename":true,"supports_remote_management":false,"custom_host_name":null,"reported_host_name":"spare.local","reported_display_host_name":"Spare Laptop","device_control":null},
+      {"hub":"personal","host_id":"fleet-host-01","host_name":"Home Laptop","is_local":false,"availability":null,"supports_remote_management":false,"device_control":null}
+    ]
+  },
+  {
+    "op":"state", "operation":"set_device_host_name", "ok":true, "committed":true,
+    "target":{"hub":"work","host_id":"fleet-host-01"},
+    "receipt_authority":{"hub":"work","endpoint":"https://work.example.com","auth_mode":"oidc","epoch":7,"principal_id":"alice","instance":"slot"},
+    "device_name":{"host_id":"fleet-host-01","host_name":"Build Station","custom_host_name":"Build Station","reported_host_name":"fleet-node-01.local","reported_display_host_name":"Fleet Node 01","supports_device_rename":true}
   }
 ]

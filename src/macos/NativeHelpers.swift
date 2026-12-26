@@ -262,6 +262,13 @@ func deviceDisplayName(_ raw: String) -> String {
     return name.lowercased().hasSuffix(".local") ? String(name.dropLast(6)) : name
 }
 
+extension DeviceName {
+    var displayName: String {
+        // The .local cleanup is for reported hostnames, not user-authored labels.
+        custom_host_name.map(singleLineDisplayText) ?? deviceDisplayName(host_name)
+    }
+}
+
 func deviceTitleWithSuffix(_ name: String, id: OpaqueString, collides: Bool) -> String {
     let suffix = String(id.wrappedValue.suffix(8))
     if name.isEmpty { return suffix }

@@ -118,7 +118,7 @@ struct QuickSearchInspector: View {
         }
         DirectorySessionFacts(about: peer.about ?? peer.display_about, repository: peer.repo,
                               branch: peer.branch, directory: peer.cwd,
-                              device: deviceDisplayName(peer.host_name))
+                              device: store.deviceName(for: peer))
         let scope = peer.scope.flatMap(SessionVisibility.init(rawValue:))
         if let scope, ownsPeer && canSetVisibility {
             CitoInlineRow(title: SessionVisibility.label, trailing: {
