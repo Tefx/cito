@@ -110209,7 +110209,7 @@ phases:
   - id: v130.verify-runtime
     name: V130 Independent Runtime, Producer-Consumer, Chromium Functional, Pi PTY
       & Candidate DMG Verification
-    status: claimed
+    status: pending
     description: 'step_type: verification
 
       repo_change_policy: no_repo_change
@@ -110281,8 +110281,6 @@ phases:
     - v130.fix-r1
     - v130.fix-r2
     agent: integration-verifier
-    claimed_by: integration-verifier
-    claimed_at: '2026-12-26T23:32:23.754369Z'
   - id: v130.verify-uiux
     name: 'V130 Independent UI/UX Visual Audit: Chromium Matrix (360-500px Dark/Light),
       WCAG Contrast & Pi PTY 80/110 Col [REQUIRES_SKILL: ui-craft]'
