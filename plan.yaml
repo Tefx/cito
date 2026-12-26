@@ -107813,7 +107813,7 @@ phases:
   - id: v128.fix-r1
     name: 'Wave 5 DELTA Repair R1: Menu Fallback/UUID Shield, Terminal Approval Pill,
       Segmented Contrast & Harness Gaps'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n[REQUIRES_SKILL: ui-craft]\n\nDeliver:\n- [UIUX-MENU-POPOVER-360PT]\
       \ crates/cito-native/src/core/daemon/companion_projection.rs, src/macos/NativeHelpers.swift,\
@@ -107893,3 +107893,24 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-26T13:27:31.894351Z'
+    done_at: '2026-12-26T14:02:51.693038+00:00'
+    evidence: 'Implemented and integrated v128.fix-r1 as 06fdef99a84bf3c073007bff715d9fd636772f01
+      (fast-forwarded onto main; worktree & branch removed; 15 files changed, +477/-94;
+      zero blocked_paths edits). Includes authorized Law III sibling closure hoisting
+      private ManagementSegmentStyle from SettingsHubsView.swift into CitoDesignSystem.swift
+      and applying it to InboxView.swift, QuickSearchView.swift, QuickSearchInspector.swift,
+      and SettingsHubsView.swift (SettingsHubSheets uses menu pickers, unchanged).
+
+
+      Fixed: (1) metadata-free sessions render discriminated label (e.g. ''Pi session
+      #a31f'') in both row text & AX Help and UUID requesters stay inside Technical
+      Details; (2) terminal approvals suppress ''In Review'' pill while keeping Back
+      to Activity & context; (3) all 4 segmented controls share high-contrast style
+      (6.1544:1 Light, 6.7748:1 Dark in active WindowServer + live Tab/arrow radio-button
+      accessibility); (4) added daemon-generated Superseded replay, unresolved zero-UUID
+      approval summary check, rendered Directory anchor test, and gallery cases.
+
+      Verification: Swift 444 + 11 rendered (-O -warnings-as-errors); lib 897 passed/7
+      ignored; native nextest 350 passed/4 skipped; UI rerun 8 passed; Clippy 0 warnings;
+      fmt & diff check clean; fixture validate 11 ops / 36 baseline & 42 Option C
+      scenarios; gallery 132/132 contrast checks. Evidence: /tmp/cito-v128-fix-r1.9V795d/{active-final,gallery-final}.'
