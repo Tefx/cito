@@ -105325,7 +105325,7 @@ phases:
   - id: v126.verify-runtime
     name: 'Wave 4 (Peer): Isolated Live WindowServer Companion, Runtime & Candidate
       DMG Verification (v126)'
-    status: claimed
+    status: done
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Independent runtime, isolated live WindowServer companion, and candidate\
       \ DMG verification for `v126` Option C on `af3e90067f52ad40e4488c02f350c6cf4f1d1bbc..HEAD`,\
@@ -105377,6 +105377,16 @@ phases:
     agent: integration-verifier
     claimed_by: integration-verifier
     claimed_at: '2026-12-26T00:14:01.460624Z'
+    done_at: '2026-12-26T00:22:17.135329+00:00'
+    evidence: 'Independent R6 verifier.report.v2 at /tmp/cito-v126-verify-runtime.r6.report.json
+      bound to git:42671a908214fff9490ee2a8e82042b45f3884c9 (product 9fa7dc2aa9cf2b5eed0c6926eef7beb4d6d44f54):
+      valid=true, binding_checked=true, POSITIVE_EVIDENCE, 3/3 PROVEN (RUNTIME-SWIFT-CLIPPY-NEXTEST,
+      RUNTIME-LIVE-WINDOWSERVER-4SURFACES, RUNTIME-DMG-CANDIDATE), 0 findings. Exact
+      candidate DMG /Users/tefx/Projects/cito/target/route-b-signoff/candidate/Cito-macos-arm64.dmg
+      (10,242,663 bytes, SHA-256 b2a9fd5978fb997af4a4b300f5f3c46fbea45b3b5d6cde8f839d3d0a408397df),
+      440/440 Swift (1.557s + rendered Settings 0.686s), 0 Swift/Clippy warnings,
+      348/348 nextest (4 skipped), 60/60 mounted entries, 8/8 arm64 strip -x, 0 forbidden
+      markers, cito v0.34.1, stdio reopen_ack + EOF exit 0.'
   - id: v126.audit-uiux
     name: 'Wave 4 (Peer): Blind Multimodal Option C UI/UX & Baseline Comparison Audit
       (v126)'
