@@ -105390,7 +105390,7 @@ phases:
   - id: v126.audit-uiux
     name: 'Wave 4 (Peer): Blind Multimodal Option C UI/UX & Baseline Comparison Audit
       (v126)'
-    status: claimed
+    status: done
     description: "step_type: review\nrepo_change_policy: no_repo_change\n\n[REQUIRES_SKILL:\
       \ ui-craft] [REQUIRES_SKILL: system-rewrite]\n\nDeliver:\n- Independent blind\
       \ screenshot-first multimodal UI/UX critique of `v126` Option C (`Calm Editorial\
@@ -105442,6 +105442,16 @@ phases:
     agent: uiux-auditor
     claimed_by: uiux-auditor
     claimed_at: '2026-12-26T00:14:01.461114Z'
+    done_at: '2026-12-26T00:22:28.602357+00:00'
+    evidence: 'Independent R6 verifier.report.v2 at /tmp/cito-v126-audit-uiux.r6.report.json
+      bound to git:42671a908214fff9490ee2a8e82042b45f3884c9 (product 9fa7dc2aa9cf2b5eed0c6926eef7beb4d6d44f54):
+      valid=true, binding_checked=true, POSITIVE_EVIDENCE, 7/7 PROVEN (OPTION-C-TOKENS-AND-CONTRAST,
+      C-RELAY-STATUS-ICON, SURF-1-MENU-FLEET, SURF-2-DIRECTORY-52-48, SURF-3-INBOX-EDITORIAL,
+      SURF-4-SETTINGS-SIDEBAR-SHEETS, FORBIDDEN-ABSENCE-AND-M9), 0 findings. 84/84
+      WCAG AA contrast passed (min text 4.9509:1, controls 4.7751:1), 16/16 exact
+      af3e9006 side-by-side comparison tiles match manifest pixels, b10/b11 Dark+Light
+      Directory empty states verified (R2-F02 closed), V126-GATE-SURF-01 collision
+      guard closed, M9 stock NSMenu preserved.'
   - id: v126.gate
     name: 'Wave 4 (Peer): Independent FULL Phase Acceptance Gate (af3e9006..HEAD,
       v126)'
