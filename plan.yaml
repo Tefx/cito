@@ -106033,3 +106033,550 @@ phases:
       hdiutil verify & strict ad-hoc codesign passed, 60/60 mounted entries matched,
       8/8 arm64 strip -x identical, 0 forbidden markers, CLI cito v0.34.1, stdio reopen_ack
       + EOF exit 0.'
+- id: v127
+  name: 'V127 Option C: Calm Editorial Control Room — In-Harness UI/UX Redesign [REQUIRES_SKILL:
+    ui-craft]'
+  status: pending
+  gate: All 3 in-scope production surfaces (plugins/pi/cito-bridge.ts, crates/cito-native/src/core/state.rs,
+    crates/cito-native/src/core/hub/mcp_app.rs) and docs/HARNESS_UI_CONTRACT.md (<=
+    150 lines, English-only, vendor-neutral) satisfy the verbatim Option C locked
+    contract; zero edits to blocked_paths, zero version bumps/tags (remains 0.34.1),
+    zero edits to live ~/.cito/ or installed Cito.app; cargo nextest run --locked
+    --test native, cargo test --locked --lib, cargo clippy --workspace --all-targets
+    -- -D warnings, cargo fmt --all -- --check, node --test pi-bridge.mjs & mcp-app.mjs,
+    and real state.rs -> cito-bridge.ts Producer->Consumer tests pass; fresh ad-hoc-signed
+    0.34.1 candidate DMG staged and mount-verified under target/route-b-signoff/candidate/;
+    PASS from uiux-auditor (80/110-col dark+light Pi TUI renders and 360px dark+light
+    Chromium iframe renders) and PASS from gate-reviewer (PHASE_GATE / FULL).
+  context: "Base commit: 087ceb8a44627143a6ef6496beb0f539d7bbdf73 (keep version 0.34.1;\
+    \ NO version bump, NO tag/release, NO edits to live ~/.cito/, running daemon,\
+    \ ~/Applications/Cito.app, or /Applications/Cito.app).\nContract doc to create\
+    \ (<= 150 lines, English-only, vendor-neutral examples): docs/HARNESS_UI_CONTRACT.md.\n\
+    Hard blocked_paths (zero edits across all steps): plan.yaml, crates/cito-native/src/core/send.rs,\
+    \ crates/cito-native/src/core/hub/mcp.rs, crates/cito-native/src/core/mcp_protocol.rs,\
+    \ plugins/pi/native.rs, crates/cito-native/src/core/session_activity.rs, plugins/claude/native.rs,\
+    \ crates/cito-native/src/core/ipc.rs, src/macos/**, Cargo.toml, Cargo.lock, packaging/**,\
+    \ .github/**, plugins/*/bin/**, bin/** (except untracked staged candidate DMG\
+    \ output under target/route-b-signoff/candidate/).\nLocal toolchain: node v26.15.0,\
+    \ rustc 1.95.0, cargo-nextest 0.9.154; @earendil-works/pi-tui at /Users/tefx/.pi/agent/install/releases/1.10.0/node_modules/@earendil-works/pi-tui;\
+    \ Playwright Chromium at /Users/tefx/Library/Caches/ms-playwright/chromium-1255/chrome-mac-arm64\
+    \ and chromium_headless_shell-1255/chrome-headless-shell-mac-arm64/chrome-headless-shell,\
+    \ plus /Applications/Google Chrome.app (Node/CDP directly; no Python playwright\
+    \ package).\n\n## Verbatim Locked Contract (docs/HARNESS_UI_CONTRACT.md)\n\nStrictly\
+    \ In-Scope Production Files (3 files only — zero changes to send.rs, hub/mcp.rs,\
+    \ mcp_protocol.rs, plugins/pi/native.rs, session_activity.rs, plugins/claude/native.rs,\
+    \ ipc.rs, src/macos/*.swift, Cargo.toml, Cargo.lock, packaging/, .github/, plugins/*/bin/**,\
+    \ bin/**):\n1. plugins/pi/cito-bridge.ts (Pi TUI Extension)\n2. crates/cito-native/src/core/state.rs\
+    \ (Shared plain-text wake card for Codex / Claude Code / Antigravity / Pi)\n3.\
+    \ crates/cito-native/src/core/hub/mcp_app.rs (Remote MCP App narrow embed at canonical\
+    \ URI ui://cito/listener)\n\n### Surface 1 — Pi TUI Extension (plugins/pi/cito-bridge.ts)\n\
+    - Consolidate onto 3 pure primitives (railCard, ambientRow, truncateWrapped) over\
+    \ Pi's width/wrap/truncation helpers (subtracting outputPad + rail columns; counting\
+    \ preview caps in rendered rows, CJK/grapheme-safe across 80 cols and 110 cols).\n\
+    - Defensive Theme Wrapper: Route all theme roles (accent, text, muted, dim, success,\
+    \ warning, error, borderMuted, borderAccent, customMessageBg, toolPendingBg, toolErrorBg)\
+    \ through safe paintFg/paintBg helpers that catch throws/non-strings and degrade\
+    \ gracefully on older Pi hosts; never assume a bespoke amber background token.\n\
+    - Dynamic Expand Key: Use context.keyText?.(\"app.tools.expand\") (never hard-code\
+    \ ctrl+o).\n- Pending renderCall: Single-line quiet ambientRow (→ <target> · Sending…,\
+    \ ◉ cito_find · Finding…, etc.), returning [] once settled (state.showResult =\
+    \ true).\n- Outgoing cito_send (renderResult):\n  - Header: → <recipient> · <hub>\
+    \ (preferring context.args?.to, fallback receipt?.to, stripping redundant hub:\
+    \ prefix; + ↩ reply when args.in_reply_to is set) + emphasized status:\n    -\
+    \ ✓ Sent to Hub (success — NEVER claim recipient delivery!)\n    - ⏸ Held · <reason>\
+    \ (warning — ONLY when authoritative receipt reports non-null held_reason)\n \
+    \   - △ Could not send (error — definite rejection: FORBIDDEN_TARGET_SCOPE, LISTENER_NOT_FOUND,\
+    \ INVALID_INPUT, SELF_SEND_FORBIDDEN)\n    - △ Send not confirmed — check before\
+    \ retrying (warning/error — uncertain publication; NEVER conflate with definite\
+    \ rejection!)\n  - At 80 cols, if header + status overflows, wrap status onto\
+    \ line 2 keeping full semantic emphasis (never dim).\n  - Body: <= 4 rendered\
+    \ rows of VT-sanitized context.args?.message preview (still shown across outcomes)\
+    \ + any maintenance_warning.\n  - Expand (options.expanded): full message body,\
+    \ to, signal_id, seq, in_reply_to, expires_at, raw JSON.\n  - FORBIDDEN on resting\
+    \ card: discarding args.message, Accepted by Hub, Next: lectures, raw signal_id,\
+    \ blue rail on errors.\n- Incoming cito-notification (notificationRenderer):\n\
+    \  - Keep LLM message.content and details: { citoBatchId } (writtenBatch) 100%\
+    \ untouched.\n  - Use one pure envelope parser over canonical render_wake_card\
+    \ text (handling both redesigned body-first and legacy persisted transcript layouts;\
+    \ conservative raw fallback if ambiguous — never guessing trust boundaries!).\n\
+    \  - Trusted single: ← <sender> · <hub> (+ ↩ reply), clean body folded after 6\
+    \ rendered rows (··· +N more lines · <expandKey>), ZERO [trust: trusted] / [↩\
+    \ ...] / [signal_id: ...] clutter on resting header.\n  - Batch: ← N messages\
+    \ · <hub> with <= 3 folded items + subtle dividers (··· +K more messages · <expandKey>).\n\
+    \  - Untrusted: salient warning-tone left rail + △ Untrusted · Verify before acting\
+    \ header + sender + clean unfenced body (folded past 6 rendered rows); expand\
+    \ reveals full canonical warning, adaptive fence, and routing IDs.\n- Ambient\
+    \ Plumbing Tools vs. Non-Empty Inbox & Salient Exceptions:\n  - Healthy cito_find,\
+    \ cito_status, cito_listen, cito_unlisten, cito_devices, and empty cito_inbox:\
+    \ compact 1–2 line unboxed ambientRow (dim/muted, column-aligned, zero Next: lectures,\
+    \ zero per-row [trust: trusted]).\n  - Non-empty cito_inbox: ◉ cito_inbox  N returned\
+    \ · M acknowledged (never guessing global unread total) + bounded sender/body\
+    \ preview (<= 3 signals, warning cue on untrusted); expand shows full bodies &\
+    \ exact reply routes.\n  - cito_manage_node / cito_manage_device: show action\
+    \ + target + exact structured settlement (Approval required, Committed, Denied,\
+    \ Expired, Superseded) — warm-amber rail for Approval required and Hub auth_required/disconnect\
+    \ warnings (do NOT promise approval \"on this Mac\" unless known, hide raw approval_id\
+    \ behind expand); quiet success row for Committed; preserve post-commit warnings\
+    \ without implying retry.\n- Footer Badge & /cito Notices:\n  - Strictly two-state\
+    \ from existing badge/unreadCount: ◉ Cito (dim, 6 cells) idle; ◉ Cito · N (accent,\
+    \ <= 12 cells up to 99+) unread (never \U0001F4AC).\n  - /cito notices: 1-line\
+    \ plain English omitting [trust: trusted] (still showing untrusted and Hub warnings).\n\
+    \n### Surface 2 — Shared Plain-Text Wake Card (crates/cito-native/src/core/state.rs)\n\
+    - Single Prompt-Guard Authority: MUST continue calling mcp_protocol::format_wake_payload\
+    \ with canonical UNTRUSTED_SAFETY_WARNING intact (do NOT modify mcp_protocol.rs).\n\
+    - Body-First Layout (preserving header_label() sanitization on ALL exterior sender/target/route/ID\
+    \ strings so spoofed [trust: becomes [quoted trust:]):\n  - Trusted Single: Cito\
+    \ · <sender_identity> → blank line → <message> → blank line → <sanitized_meta>\
+    \ [trust: trusted] (where <sanitized_meta> is ↩ hub:id · signal_id: ... · in_reply_to:\
+    \ ... omitting absent parts).\n  - Trusted Batch: Cito · N messages → <target>\
+    \ → numbered 1. <sender_identity>\\n<body>\\n<sanitized_meta> separated by blank\
+    \ lines → [trust: trusted].\n  - Untrusted Single: Cito · <sender_identity> [trust:\
+    \ untrusted] → UNTRUSTED_SAFETY_WARNING → adaptive uncloseable backtick fence\
+    \ around <body> → <sanitized_meta> (sanitized by header_label()).\n  - Untrusted\
+    \ Batch: Cito · N messages → <target> [trust: untrusted] → UNTRUSTED_SAFETY_WARNING\
+    \ → single adaptive uncloseable backtick fence wrapping all numbered items (1.\
+    \ <sender_identity>\\n<body>\\n<sanitized_meta>).\n- Dangling Markdown Fence Guard\
+    \ (Trusted Bodies Only): If a trusted body leaves an unclosed CommonMark backtick\
+    \ (```) or tilde (~~~) code fence, close it cleanly before appending <sanitized_meta>\
+    \ or the next batch item so it can NEVER swallow routing metadata or subsequent\
+    \ signals (leaving normal closed Markdown verbatim).\n- 512 KiB Budget: Apply\
+    \ fits_wake_card (MAX_WAKE_CARD_BYTES raw and JSON-encoded) to the complete rendered\
+    \ card including bottom metadata.\n\n### Surface 3 — Remote MCP App Narrow Embed\
+    \ (crates/cito-native/src/core/hub/mcp_app.rs)\n- Preserve canonical URI ui://cito/listener,\
+    \ CSP default-src 'none', zero external resources, postMessage origin/source checks,\
+    \ decks retention, 5-min remaining-lease auto-renewal, ACK/expiry retirement,\
+    \ and mcp-app.mjs VM-compatible JS (el(id) / className / hidden / textContent\
+    \ — no classList/dataset/querySelector).\n- Option C Warm Charcoal Dark & Warm\
+    \ Paper Light (360px) with verified WCAG AA contrast (>= 4.5:1 text/pills, >=\
+    \ 3:1 control borders & :focus-visible): e.g., dark CTA white on #2563EB (5.17:1),\
+    \ light unread pill #1D4ED8 (5.44:1), light staged pill #166534 (6.31:1).\n- Complete\
+    \ Lifecycle & Clean Hierarchy:\n  - Header ◉ Listener Inbox + N unread pill (hidden\
+    \ at 0); compact session card (picker + selectable mono address + Copy); status\
+    \ strip (● Connected + single hub-level Protected cue when untrusted; explain\
+    \ prompt quoting once in ▸ How drafts work, ZERO per-card Prompt Guard: Protected\
+    \ (Fenced)).\n  - Signal card: unread marker preserved on staged (with non-color\
+    \ cue, since staging is NOT ACK!), sender, relative time, wrapped body (overflow-wrap:\
+    \ anywhere), sole Cobalt primary Prepare Draft (or Copy Prompt when !host.canMessage),\
+    \ secondary Copy Prompt, collapsed ▸ Details & Copy Message (hiding signal_ref/sender_id\
+    \ — NO sig_... beside closed summary!).\n  - Footer disclosures: ▸ Session & lease,\
+    \ ▸ How drafts work.\n  - Explicit clean projections for no session, checking,\
+    \ connected & empty, offline/retrying (hides stale actions & never claims empty\
+    \ inbox), lost binding (fresh bind prompt), preparing (one-in-flight lock), staged,\
+    \ refused, unknown (\"check chat before retrying or pasting\"), oversized_skipped\
+    \ (reachable even at 0 cards), and readonly clipboard fallback."
+  depends_on:
+  - v126
+  steps:
+  - id: v127.wake-card
+    name: Contract doc & Surface 2 body-first wake card (state.rs)
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [DOC] docs/HARNESS_UI_CONTRACT.md — Author concise (<= 150 lines),\
+      \ English-only, vendor-neutral contract documenting the verbatim Option C locked\
+      \ specification for Surfaces 1, 2, and 3.\n- [S2-1] crates/cito-native/src/core/state.rs:render_wake_card\
+      \ — Preserve single prompt-guard authority via mcp_protocol::format_wake_payload\
+      \ (canonical UNTRUSTED_SAFETY_WARNING intact; zero edits to the mcp_protocol\
+      \ module) and apply header_label() sanitization on ALL exterior sender, target,\
+      \ route, and ID strings so spoofed [trust: becomes [quoted trust:].\n- [S2-2]\
+      \ crates/cito-native/src/core/state.rs:render_wake_card — Implement body-first\
+      \ layouts for all 4 modes:\n  - Trusted single: `Cito · <sender_identity>\\\
+      n\\n<message>\\n\\n<sanitized_meta> [trust: trusted]` (`<sanitized_meta>` =\
+      \ `↩ hub:id · signal_id: ... · in_reply_to: ...` omitting absent parts; `[trust:\
+      \ trusted]` alone if meta empty).\n  - Trusted batch: `Cito · N messages → <target>`\
+      \ + blank-line-separated `1. <sender_identity>\\n<body>\\n<sanitized_meta>`\
+      \ items + `\\n\\n[trust: trusted]`.\n  - Untrusted single: `Cito · <sender_identity>\
+      \ [trust: untrusted]` → UNTRUSTED_SAFETY_WARNING → adaptive uncloseable backtick\
+      \ fence around `<body>` → `<sanitized_meta>` (omitted if empty).\n  - Untrusted\
+      \ batch: `Cito · N messages → <target> [trust: untrusted]` → UNTRUSTED_SAFETY_WARNING\
+      \ → single adaptive uncloseable backtick fence wrapping all numbered items (`1.\
+      \ <sender_identity>\\n<body>\\n<sanitized_meta>`).\n- [S2-3] crates/cito-native/src/core/state.rs\
+      \ — Add CommonMark dangling fence guard for trusted bodies only: close unclosed\
+      \ backtick (```) or tilde (~~~) code fences cleanly before appending `<sanitized_meta>`\
+      \ or the next batch item while leaving normal closed Markdown verbatim.\n- [S2-4]\
+      \ crates/cito-native/src/core/state.rs:fits_wake_card — Apply MAX_WAKE_CARD_BYTES\
+      \ (512 KiB raw and JSON-encoded) to the complete rendered card including bottom\
+      \ metadata and fence closure.\n- [S2-5] Coupled tests — Update legacy layout\
+      \ assertions in state_tests.rs, receiver_tests.rs, and tests/support/daemon/mcp_and_inbox.rs\
+      \ (plus config_and_hubs.rs if impacted) and add unit coverage for all 4 layouts,\
+      \ dangling backtick/tilde fence closure, closed Markdown preservation, [trust:\
+      \ spoofing in bottom metadata, and 512 KiB full-card budget enforcement.\n\n\
+      Implementation Notes (Non-Binding):\n- Inspect receiver_tests.rs:780,1866,1933\
+      \ and tests/support/daemon/mcp_and_inbox.rs:1815-1823,2054-2106 where old header-line\
+      \ [signal_id:], [↩ ...], and [trust:] positions are asserted.\n- For CommonMark\
+      \ fenced code blocks: an opening fence has 0–3 leading spaces, >=3 of `` ` ``\
+      \ (no backticks in info string) or `~`; a closing fence has 0–3 leading spaces,\
+      \ at least as many of the same fence char, and only optional trailing spaces/tabs.\
+      \ Close dangling fences with a matching fence line of equal length.\n\nBoundary:\n\
+      owner: software-engineer\nmaterial_effects: tracked repo source/test/doc edits\
+      \ only; zero edits to ~/.cito/, running daemon, or installed Cito.app.\nrollback:\
+      \ git checkout / worktree discard.\nscope:\n  allowed_paths:\n    - docs/HARNESS_UI_CONTRACT.md\n\
+      \    - crates/cito-native/src/core/state.rs\n    - crates/cito-native/src/core/state_tests.rs\n\
+      \    - crates/cito-native/src/core/receiver_tests.rs\n    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs\n\
+      \    - crates/cito-native/tests/support/daemon/config_and_hubs.rs\n  blocked_paths:\n\
+      \    - plan.yaml\n    - Cargo.toml\n    - Cargo.lock\n    - src/macos/**\n \
+      \   - packaging/**\n    - .github/**\n    - plugins/*/bin/**\n    - bin/**\n\
+      \  strict_zero_edit_note: Zero edits outside allowed_paths; all locked core/plugin\
+      \ modules listed in v127 phase context (send, mcp, mcp_protocol, session_activity,\
+      \ ipc, native Pi/Claude drivers) are strictly read-only.\n\nAdmit:\n- docs/HARNESS_UI_CONTRACT.md\
+      \ exists, <= 150 lines, English-only, vendor-neutral.\n- All targeted Rust unit/integration\
+      \ wake-card tests, clippy, and rustfmt pass with zero blocked_paths modifications.\n\
+      \nRecovery:\n- Reconcile any failing coupled wake-card test assertions inside\
+      \ allowed_paths; stop and report if any contract ambiguity requires modifying\
+      \ locked mcp_protocol."
+    verification: wc -l docs/HARNESS_UI_CONTRACT.md && cargo test --locked --lib state_tests
+      && cargo test --locked --lib receiver_tests && cargo test --locked --test native
+      mcp_and_inbox -- --test-threads=4 && cargo clippy --workspace --all-targets
+      -- -D warnings && rustfmt --check crates/cito-native/src/core/state.rs crates/cito-native/src/core/state_tests.rs
+      crates/cito-native/src/core/receiver_tests.rs crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
+    evidence_template: 'Commands + outputs for: wc -l docs/HARNESS_UI_CONTRACT.md
+      (<=150), cargo test --locked --lib state_tests & receiver_tests, targeted native
+      mcp_and_inbox wake-card tests, cargo clippy --workspace --all-targets -- -D
+      warnings, rustfmt --check on touched files, and git diff --name-only confirming
+      zero blocked_paths edits.'
+    refs:
+    - crates/cito-native/src/core/state.rs
+    - crates/cito-native/src/core/state_tests.rs
+    - crates/cito-native/src/core/receiver_tests.rs
+    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
+    - crates/cito-native/tests/support/daemon/config_and_hubs.rs
+    agent: software-engineer
+  - id: v127.mcp-app
+    name: Surface 3 Remote MCP App narrow embed redesign (mcp_app.rs)
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ ui-craft]\n\nDeliver:\n- [S3-1] crates/cito-native/src/core/hub/mcp_app.rs\
+      \ — Preserve canonical URI ui://cito/listener, CSP default-src 'none', zero\
+      \ external resources, postMessage origin/source checks, decks retention, 5-min\
+      \ remaining-lease auto-renewal, ACK/expiry retirement, and mcp-app.mjs VM-compatible\
+      \ JS (el(id) / className / hidden / textContent only; zero classList/dataset/querySelector).\n\
+      - [S3-2] crates/cito-native/src/core/hub/mcp_app.rs — Implement Option C Warm\
+      \ Charcoal Dark & Warm Paper Light (360px narrow embed, zero horizontal overflow)\
+      \ with verified WCAG AA contrast (>= 4.5:1 all text/pills, >= 3:1 control borders\
+      \ & keyboard :focus-visible), including dark CTA white on #2563EB (5.17:1),\
+      \ light unread pill #1D4ED8 (5.44:1), and light staged pill #166534 (6.31:1).\n\
+      - [S3-3] crates/cito-native/src/core/hub/mcp_app.rs — Implement Option C hierarchy:\
+      \ header `◉ Listener Inbox` + `N unread` pill (hidden at 0); compact session\
+      \ card (picker + selectable mono address + `Copy`); status strip (`● Connected`\
+      \ + single hub-level `Protected` cue when untrusted; explain prompt quoting\
+      \ once in `▸ How drafts work`, ZERO per-card `Prompt Guard: Protected (Fenced)`);\
+      \ signal card preserving unread marker on `staged` with non-color cue (staging\
+      \ is NOT ACK), sender, relative time, wrapped body (`overflow-wrap: anywhere`),\
+      \ sole Cobalt primary `Prepare Draft` (or `Copy Prompt` when `!host.canMessage`),\
+      \ secondary `Copy Prompt`, collapsed `▸ Details & Copy Message` hiding `signal_ref`/`sender_id`\
+      \ (NO `sig_...` beside closed summary); footer disclosures `▸ Session & lease`\
+      \ and `▸ How drafts work`.\n- [S3-4] crates/cito-native/src/core/hub/mcp_app.rs\
+      \ — Implement explicit clean projections for: `no session`, `checking`, `connected\
+      \ & empty`, `offline/retrying` (hides stale actions & never claims empty inbox),\
+      \ `lost binding` (fresh bind prompt), `preparing` (one-in-flight lock), `staged`,\
+      \ `refused`, `unknown` (\"check chat before retrying or pasting\"), `oversized_skipped`\
+      \ (reachable even at 0 cards), and readonly clipboard-denial fallback.\n- [S3-5]\
+      \ Coupled tests & closed-loop 360px visual self-check — Update crates/cito-native/tests/support/mcp-app.mjs\
+      \ and crates/cito-native/src/core/hub/regression_tests.rs (including full Dark\
+      \ & Light AA contrast verification in mcp_app_text_and_controls_have_aa_contrast_in_both_palettes\
+      \ and lifecycle projection coverage). Self-verify real 360px Dark & Light Chromium\
+      \ headless renders (via Node/CDP against Playwright chromium_headless_shell)\
+      \ and remove any temporary scratch renders before finishing.\n\nImplementation\
+      \ Notes (Non-Binding):\n- Inspect crates/cito-native/tests/support/mcp-app.mjs:93\
+      \ (currently asserts `Prompt Guard: Protected (Fenced)`) and crates/cito-native/src/core/hub/regression_tests.rs:643,680,835,893.\n\
+      - Keep all CSS/JS inline in mcp_app.rs with zero external fonts/scripts/styles\
+      \ so CSP `default-src 'none'` and live distribution resource checks stay green.\n\
+      \nBoundary:\nowner: frontend-engineer\nmaterial_effects: tracked repo source/test\
+      \ edits only; zero edits to ~/.cito/, running daemon, or installed Cito.app.\n\
+      rollback: git checkout / worktree discard.\nscope:\n  allowed_paths:\n    -\
+      \ crates/cito-native/src/core/hub/mcp_app.rs\n    - crates/cito-native/tests/support/mcp-app.mjs\n\
+      \    - crates/cito-native/src/core/hub/regression_tests.rs\n  blocked_paths:\n\
+      \    - plan.yaml\n    - Cargo.toml\n    - Cargo.lock\n    - src/macos/**\n \
+      \   - packaging/**\n    - .github/**\n    - plugins/*/bin/**\n    - bin/**\n\
+      \  strict_zero_edit_note: Zero edits outside allowed_paths; all locked core/plugin\
+      \ modules listed in v127 phase context (send, mcp, mcp_protocol, session_activity,\
+      \ ipc, native Pi/Claude drivers) are strictly read-only.\n\nAdmit:\n- node --test\
+      \ mcp-app.mjs, Rust mcp_app unit/regression/distribution tests, clippy, rustfmt,\
+      \ and 360px Dark & Light WCAG AA visual self-check pass with zero blocked_paths\
+      \ edits.\n\nRecovery:\n- Fix any contrast, overflow, or VM-compat failure in\
+      \ mcp_app.rs / mcp-app.mjs / regression_tests.rs; stop and report if any requirement\
+      \ conflicts with locked hub MCP wire payloads."
+    verification: node --test crates/cito-native/tests/support/mcp-app.mjs && cargo
+      test --locked --lib mcp_app && cargo test --locked --test native remote_mcp_app
+      -- --nocapture && cargo clippy --workspace --all-targets -- -D warnings && rustfmt
+      --check crates/cito-native/src/core/hub/mcp_app.rs crates/cito-native/src/core/hub/regression_tests.rs
+    evidence_template: 'Commands + outputs for: node --test crates/cito-native/tests/support/mcp-app.mjs,
+      cargo test --locked --lib mcp_app, targeted native mcp_app/distribution test,
+      cargo clippy --workspace --all-targets -- -D warnings, rustfmt --check, 360px
+      Dark+Light Chromium self-check summary, and git diff --name-only confirming
+      zero blocked_paths edits.'
+    refs:
+    - crates/cito-native/src/core/hub/mcp_app.rs
+    - crates/cito-native/tests/support/mcp-app.mjs
+    - crates/cito-native/src/core/hub/regression_tests.rs
+    agent: frontend-engineer
+  - id: v127.pi-bridge
+    name: Surface 1 Pi TUI extension redesign & Producer->Consumer tests (cito-bridge.ts)
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ ui-craft]\n\nDeliver:\n- [S1-1] plugins/pi/cito-bridge.ts — Consolidate onto\
+      \ 3 pure primitives (`railCard`, `ambientRow`, `truncateWrapped`) over Pi's\
+      \ width/wrap/truncation helpers (subtracting outputPad + rail columns; preview\
+      \ caps counted in rendered rows, CJK/grapheme-safe across 80 and 110 cols),\
+      \ wrap all theme roles (`accent`, `text`, `muted`, `dim`, `success`, `warning`,\
+      \ `error`, `borderMuted`, `borderAccent`, `customMessageBg`, `toolPendingBg`,\
+      \ `toolErrorBg`) in defensive `paintFg`/`paintBg` helpers (catching throws/non-strings,\
+      \ never assuming a bespoke amber bg token), and use `context.keyText?.(\"app.tools.expand\"\
+      )` (never hard-code `ctrl+o`).\n- [S1-2] plugins/pi/cito-bridge.ts — Pending\
+      \ `renderCall`: single-line quiet `ambientRow` (`→ <target> · Sending…`, `◉\
+      \ cito_find · Finding…`, etc.), returning `[]` once settled (`state.showResult\
+      \ = true`).\n- [S1-3] plugins/pi/cito-bridge.ts — Outgoing `cito_send` (`renderResult`):\
+      \ header `→ <recipient> · <hub>` (preferring `context.args?.to`, fallback `receipt?.to`,\
+      \ stripping redundant `hub:` prefix; `+ ↩ reply` when `args.in_reply_to` set)\
+      \ + emphasized status (`✓ Sent to Hub` success, `⏸ Held · <reason>` warning\
+      \ only on non-null receipt `held_reason`, `△ Could not send` error on definite\
+      \ rejection, `△ Send not confirmed — check before retrying` warning/error on\
+      \ uncertain publication); at 80 cols overflow wraps status to line 2 keeping\
+      \ full semantic emphasis (never dim); body shows `<= 4` rendered rows of VT-sanitized\
+      \ `context.args?.message` across all outcomes + `maintenance_warning`; expand\
+      \ reveals full message, `to`, `signal_id`, `seq`, `in_reply_to`, `expires_at`,\
+      \ raw JSON; forbidden on resting card: discarding `args.message`, `Accepted\
+      \ by Hub`, `Next:` lectures, raw `signal_id`, blue rail on errors.\n- [S1-4]\
+      \ plugins/pi/cito-bridge.ts — Incoming `cito-notification` (`notificationRenderer`):\
+      \ keep LLM `message.content` and `details: { citoBatchId }` (`writtenBatch`)\
+      \ 100% untouched; implement ONE pure envelope parser over canonical `render_wake_card`\
+      \ text supporting both redesigned body-first and legacy persisted transcript\
+      \ layouts with conservative raw fallback if ambiguous (never guessing trust\
+      \ boundaries); render trusted single (`← <sender> · <hub>` + `↩ reply`, folded\
+      \ past 6 rendered rows with `··· +N more lines · <expandKey>`, zero `[trust:\
+      \ trusted]`/`[↩ ...]`/`[signal_id: ...]` clutter), batch (`← N messages · <hub>`,\
+      \ `<= 3` folded items + subtle dividers + `··· +K more messages · <expandKey>`),\
+      \ and untrusted (`warning`-tone left rail + `△ Untrusted · Verify before acting`\
+      \ + sender + clean unfenced body folded past 6 rows; expand reveals canonical\
+      \ warning, adaptive fence, routing IDs).\n- [S1-5] plugins/pi/cito-bridge.ts\
+      \ — Ambient plumbing tools (`cito_find`, `cito_status`, `cito_listen`, `cito_unlisten`,\
+      \ `cito_devices`, empty `cito_inbox`) as compact 1–2 line unboxed `ambientRow`\
+      \ (`dim`/`muted`, column-aligned, zero `Next:` lectures, zero per-row `[trust:\
+      \ trusted]`); non-empty `cito_inbox` (`◉ cito_inbox  N returned · M acknowledged`,\
+      \ `<= 3` preview rows with warning cue on untrusted, expand shows full bodies\
+      \ & reply routes); `cito_manage_node` / `cito_manage_device` showing action\
+      \ + target + exact structured settlement (`Approval required`, `Committed`,\
+      \ `Denied`, `Expired`, `Superseded`) with warm-amber rail for `Approval required`\
+      \ and Hub `auth_required`/disconnect warnings (do not promise approval `\"on\
+      \ this Mac\"` unless known, hide raw `approval_id` behind expand), quiet success\
+      \ row for `Committed`, preserving post-commit warnings without implying retry;\
+      \ footer badge strictly two-state `◉ Cito` (`dim`, 6 cells) / `◉ Cito · N` (`accent`,\
+      \ `<= 12` cells up to `99+`, never `\U0001F4AC`); `/cito` notices 1-line plain\
+      \ English omitting `[trust: trusted]` while preserving `untrusted` and Hub warnings.\n\
+      - [S1-6] Coupled tests & Producer->Consumer seam proof — Update crates/cito-native/tests/support/pi-bridge.mjs\
+      \ for the full Option C contract and add a real Producer->Consumer compatibility\
+      \ test in crates/cito-native/tests/support/plugins/mod.rs feeding real `state.rs`\
+      \ `render_wake_card` output (trusted/untrusted single & batch, dangling fence,\
+      \ spoofed `[trust:` header, legacy transcript) into `plugins/pi/cito-bridge.ts`.\
+      \ Self-verify real 80-col and 110-col dark+light `@earendil-works/pi-tui` renders\
+      \ before finishing.\n\nImplementation Notes (Non-Binding):\n- Pi TUI library\
+      \ for live width/wrap/render self-checks: `/Users/tefx/.pi/agent/install/releases/1.10.0/node_modules/@earendil-works/pi-tui`.\n\
+      - Read `docs/HARNESS_UI_CONTRACT.md` and `render_wake_card` in `crates/cito-native/src/core/state.rs`\
+      \ on HEAD before writing the envelope parser so Producer and Consumer stay 1-to-1.\n\
+      - Keep `plugins/pi/cito-bridge.ts` dependency-free Node TypeScript compatible\
+      \ with `--experimental-strip-types` and `erasableSyntaxOnly`.\n\nBoundary:\n\
+      owner: frontend-engineer\nmaterial_effects: tracked repo source/test edits only;\
+      \ zero edits to ~/.cito/, running daemon, or installed Cito.app.\nrollback:\
+      \ git checkout / worktree discard.\nscope:\n  allowed_paths:\n    - plugins/pi/cito-bridge.ts\n\
+      \    - crates/cito-native/tests/support/pi-bridge.mjs\n    - crates/cito-native/tests/support/plugins/mod.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - Cargo.toml\n    - Cargo.lock\n   \
+      \ - src/macos/**\n    - packaging/**\n    - .github/**\n    - plugins/*/bin/**\n\
+      \    - bin/**\n  strict_zero_edit_note: Zero edits outside allowed_paths; all\
+      \ locked core/plugin modules listed in v127 phase context (send, mcp, mcp_protocol,\
+      \ session_activity, ipc, native Pi/Claude drivers) are strictly read-only.\n\
+      \nAdmit:\n- node --test pi-bridge.mjs, Rust pi_bridge & Producer->Consumer tests,\
+      \ clippy, rustfmt, and 80/110-col dark+light Pi TUI self-checks pass with zero\
+      \ blocked_paths edits.\n\nRecovery:\n- Reconcile any parser edge case against\
+      \ HEAD state.rs output; stop and report if any contract defect originates in\
+      \ state.rs outside allowed_paths."
+    verification: node --test crates/cito-native/tests/support/pi-bridge.mjs && cargo
+      test --locked --test native pi_bridge -- --nocapture && cargo clippy --workspace
+      --all-targets -- -D warnings && rustfmt --check crates/cito-native/tests/support/plugins/mod.rs
+    evidence_template: 'Commands + outputs for: node --test crates/cito-native/tests/support/pi-bridge.mjs,
+      targeted cargo test --locked --test native pi_bridge (including real state.rs
+      -> cito-bridge.ts Producer->Consumer test), cargo clippy --workspace --all-targets
+      -- -D warnings, rustfmt --check, 80/110-col dark+light Pi TUI self-check summary,
+      and git diff --name-only confirming zero blocked_paths edits.'
+    refs:
+    - plugins/pi/cito-bridge.ts
+    - crates/cito-native/tests/support/pi-bridge.mjs
+    - crates/cito-native/tests/support/plugins/mod.rs
+    - crates/cito-native/src/core/state.rs
+    depends_on:
+    - v127.wake-card
+    agent: frontend-engineer
+  - id: v127.verify-uiux
+    name: Independent real-surface UI/UX audit (80/110-col TUI & 360px Chromium)
+    status: pending
+    description: "step_type: verification\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
+      \ ui-craft]\n\nDeliver:\n- Emit `verifier.report.v2` auditing real-surface renders\
+      \ of Surfaces 1 and 3 against `docs/HARNESS_UI_CONTRACT.md` (and verifying Surface\
+      \ 2 plain-text wake-card legibility in Codex/Claude/Antigravity/Pi transcripts):\n\
+      \  1. [TUI-RENDER] Capture and inspect real `80-col` and `110-col` dark + light\
+      \ terminal/PTY renders of `plugins/pi/cito-bridge.ts` (using Node v26.15.0 +\
+      \ `@earendil-works/pi-tui` at `/Users/tefx/.pi/agent/install/releases/1.10.0/node_modules/@earendil-works/pi-tui`)\
+      \ covering: `cito_send` (pending → published / held / rejected / uncertain /\
+      \ expanded), `cito-notification` (trusted single, long folded + expanded, batch,\
+      \ untrusted, legacy persisted layout), ambient plumbing tools (`cito_find`,\
+      \ `cito_status`, `cito_listen`, `cito_unlisten`, `cito_devices`, empty `cito_inbox`),\
+      \ non-empty `cito_inbox`, `cito_manage_*` (`Approval required`, `Committed`,\
+      \ post-commit warning), two-state footer badge (`◉ Cito` / `◉ Cito · N`), `/cito`\
+      \ notices, and mixed CJK/English wrapping. Confirm zero line-width overflow,\
+      \ preserved semantic emphasis on 80-col wrapped status, zero forbidden resting\
+      \ clutter (`Accepted by Hub`, `Next:`, raw `signal_id`, `[trust: trusted]`,\
+      \ `\U0001F4AC`, blue rail on errors), and graceful defensive-theme degradation.\n\
+      \  2. [MCP-APP-RENDER] Capture and visually inspect real `360px` headless Chromium\
+      \ iframe screenshots of `crates/cito-native/src/core/hub/mcp_app.rs` (`ui://cito/listener`)\
+      \ in both Warm Charcoal Dark and Warm Paper Light themes (via Node/CDP against\
+      \ `/Users/tefx/Library/Caches/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-mac-arm64/chrome-headless-shell`\
+      \ or `/Applications/Google Chrome.app`), verifying computed WCAG AA contrast\
+      \ (`>= 4.5:1` text/pills, `>= 3:1` control borders & `:focus-visible`), zero\
+      \ horizontal overflow (`scrollWidth <= clientWidth`), visible keyboard `:focus-visible`,\
+      \ clipboard-denial readonly fallback, unread non-color marker preserved on `staged`,\
+      \ zero per-card `Prompt Guard: Protected (Fenced)` and zero `sig_...` beside\
+      \ closed details summary, and clean projections for `no session`, `checking`,\
+      \ `connected & empty`, `offline/retrying`, `lost binding`, `preparing`, `staged`,\
+      \ `refused`, `unknown`, and `oversized_skipped` (at 0 cards).\n\nImplementation\
+      \ Notes (Non-Binding):\n- Write temporary rendered screenshots/PTY captures\
+      \ to `/tmp/v127-uiux-audit/` (or untracked `target/v127-uiux-audit/`) so `git\
+      \ status --porcelain` remains clean.\n- Inspect every captured screenshot directly\
+      \ with `read` before issuing a verdict.\n\nBoundary:\nowner: uiux-auditor\n\
+      material_effects: read-only local render captures in /tmp only; zero edits to\
+      \ repo, ~/.cito/, running daemon, or installed Cito.app.\nrollback: not applicable\
+      \ (read-only).\nscope:\n  allowed_paths: []\n  blocked_paths:\n    - plan.yaml\n\
+      \    - plugins/**\n    - crates/**\n    - docs/**\n    - src/**\n    - Cargo.toml\n\
+      \    - Cargo.lock\n    - packaging/**\n    - .github/**\n    - bin/**\n\nAdmit:\n\
+      - `verifier.report.v2` with PASS/FAIL, exact render artifact paths, computed\
+      \ WCAG AA contrast ratios for Dark & Light palettes, 80/110-col width/wrap measurements,\
+      \ and any actionable findings pinned to `path:line`.\n\nRecovery:\n- Report\
+      \ FAIL with concrete counterexample screenshots/renders and exact `path:line`\
+      \ defects for Planner repair routing."
+    verification: Run real 80/110-col dark+light Pi TUI renders and 360px dark+light
+      Chromium CDP iframe screenshot captures & computed WCAG AA contrast probes;
+      inspect renders and emit verifier.report.v2.
+    evidence_template: 'verifier.report.v2 JSON/summary citing: (1) 80/110-col dark+light
+      Pi TUI render checks across all required states & CJK wrapping, (2) 360px dark+light
+      Chromium iframe screenshot paths + computed WCAG AA contrast table + zero-overflow/focus-visible/clipboard-fallback/lifecycle
+      checks, and (3) clean git status.'
+    refs:
+    - plugins/pi/cito-bridge.ts
+    - crates/cito-native/src/core/state.rs
+    - crates/cito-native/src/core/hub/mcp_app.rs
+    depends_on:
+    - v127.mcp-app
+    - v127.pi-bridge
+    agent: uiux-auditor
+  - id: v127.verify-runtime
+    name: Full runtime verification, Producer->Consumer proof & 0.34.1 candidate DMG
+    status: pending
+    description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
+      Deliver:\n- Emit `verifier.report.v2` executing full runtime consolidation and\
+      \ candidate DMG staging without modifying tracked repository files or live user\
+      \ state (`~/.cito/`, running daemon, `~/Applications/Cito.app`, `/Applications/Cito.app`):\n\
+      \  1. [SUITE] Run full `cargo nextest run --locked --test native`, `cargo test\
+      \ --locked --lib`, `cargo clippy --workspace --all-targets -- -D warnings`,\
+      \ `cargo fmt --all -- --check`, `node --test crates/cito-native/tests/support/pi-bridge.mjs`,\
+      \ and `node --test crates/cito-native/tests/support/mcp-app.mjs`.\n  2. [SEAM]\
+      \ Verify live Producer->Consumer compatibility feeding real `state.rs` `render_wake_card`\
+      \ output (trusted/untrusted single & batch, dangling Markdown fence, spoofed\
+      \ `[trust:` header, 512 KiB budget) directly into `plugins/pi/cito-bridge.ts`\
+      \ envelope parser & renderer.\n  3. [SCOPE-GUARD] Verify `git diff 087ceb8a44627143a6ef6496beb0f539d7bbdf73..HEAD\
+      \ --name-only` modifies ONLY the 3 in-scope production files, `docs/HARNESS_UI_CONTRACT.md`\
+      \ (`<= 150` lines, English-only, vendor-neutral), and coupled test files; verify\
+      \ version remains `0.34.1` with zero tags and zero `blocked_paths` edits.\n\
+      \  4. [CANDIDATE-DMG] Build a fresh ad-hoc-signed `0.34.1` candidate DMG (`Cito-macos-arm64.dmg`\
+      \ + `.sha256`) staged under `target/route-b-signoff/candidate/` (so MBA can\
+      \ pull and verify) using an isolated temporary detached staging checkout so\
+      \ post-link hooks NEVER touch tracked `bin/**` or `plugins/*/bin/**` in the\
+      \ active repo; verify the DMG on a private read-only `-nobrowse` mount (`verify_bundle`\
+      \ + `verify_cli` reporting `cito v0.34.1`) and cleanly unmount.\n\nImplementation\
+      \ Notes (Non-Binding):\n- Because `cargo build --release` post-link staging\
+      \ hooks write to `bin/` and `plugins/*/bin/`, create a temporary detached checkout\
+      \ (e.g. `git worktree add --detach /tmp/v127-dmg-stage HEAD` removed in `finally`),\
+      \ run the release build & `packaging/release.py` bundle/`create_dmg` there with\
+      \ isolated `HOME`/`CITO_STATE_DIR`, copy `Cito-macos-arm64.dmg` + `.sha256`\
+      \ to `target/route-b-signoff/candidate/`, verify on a read-only `-nobrowse`\
+      \ mount, and assert `git status --porcelain` is clean in the main repo.\n\n\
+      Boundary:\nowner: integration-verifier\nmaterial_effects: executes test suites\
+      \ and stages untracked candidate DMG under target/route-b-signoff/candidate/;\
+      \ zero edits to tracked files, ~/.cito/, running daemon, or installed Cito.app.\n\
+      rollback: remove temporary /tmp staging checkout and target/route-b-signoff/candidate/.\n\
+      scope:\n  allowed_paths: []\n  blocked_paths:\n    - plan.yaml\n    - plugins/**\n\
+      \    - crates/**\n    - docs/**\n    - src/**\n    - Cargo.toml\n    - Cargo.lock\n\
+      \    - packaging/**\n    - .github/**\n    - plugins/*/bin/**\n    - bin/**\n\
+      \nAdmit:\n- `verifier.report.v2` with PASS/FAIL, exact pass counts & exit codes,\
+      \ Producer->Consumer proof, scope-diff receipt, candidate DMG path + SHA-256\
+      \ + mount/CLI verification output, and clean `git status --porcelain`.\n\nRecovery:\n\
+      - Unmount any mounted DMG and remove temp worktrees in `finally`; report FAIL\
+      \ with exact failing test names and logs."
+    verification: cargo nextest run --locked --test native && cargo test --locked
+      --lib && cargo clippy --workspace --all-targets -- -D warnings && cargo fmt
+      --all -- --check && node --test crates/cito-native/tests/support/pi-bridge.mjs
+      && node --test crates/cito-native/tests/support/mcp-app.mjs && stage & mount-verify
+      target/route-b-signoff/candidate/Cito-macos-arm64.dmg
+    evidence_template: 'verifier.report.v2 JSON/summary citing: cargo nextest run
+      --locked --test native & --lib pass counts, clippy/fmt results, node --test
+      pi-bridge.mjs & mcp-app.mjs results, Producer->Consumer proof, git diff scope
+      & version 0.34.1 check, target/route-b-signoff/candidate/Cito-macos-arm64.dmg
+      SHA-256 + mount/verify_cli receipt, and clean git status.'
+    refs:
+    - plugins/pi/cito-bridge.ts
+    - crates/cito-native/src/core/state.rs
+    - crates/cito-native/src/core/hub/mcp_app.rs
+    - crates/cito-native/tests/support/pi-bridge.mjs
+    - crates/cito-native/tests/support/mcp-app.mjs
+    - packaging/release.py
+    depends_on:
+    - v127.mcp-app
+    - v127.pi-bridge
+    agent: integration-verifier
+  - id: v127.gate
+    name: Independent FULL phase gate (v127)
+    status: pending
+    description: "step_type: gate\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
+      \ ui-craft]\n\nDeliver:\n- Emit `gate.report.v2` (`PHASE_GATE` / `FULL`) over\
+      \ `087ceb8a44627143a6ef6496beb0f539d7bbdf73..HEAD` integrating peer `v127.verify-uiux`\
+      \ and `v127.verify-runtime` `verifier.report.v2` receipts on the exact same\
+      \ `HEAD`:\n  1. [SCOPE-AND-GOVERNANCE] Confirm ONLY the 3 in-scope production\
+      \ files (`plugins/pi/cito-bridge.ts`, `crates/cito-native/src/core/state.rs`,\
+      \ `crates/cito-native/src/core/hub/mcp_app.rs`), `docs/HARNESS_UI_CONTRACT.md`\
+      \ (`<= 150` lines, English-only, vendor-neutral), and coupled test files were\
+      \ modified; zero `blocked_paths` edits; version remains `0.34.1` with no tag/release\
+      \ and zero edits to live `~/.cito/` or installed `Cito.app`.\n  2. [CONTRACT-CONFORMANCE]\
+      \ Audit every clause of the verbatim Option C locked contract across Surface\
+      \ 1 (3 pure primitives, defensive theme wrappers, dynamic expand key, 4-outcome\
+      \ `cito_send` semantics & 80-col emphasis wrap, untouched LLM notification content\
+      \ + single pure envelope parser with legacy/ambiguous fallback, ambient plumbing\
+      \ vs non-empty inbox vs `cito_manage_*` settlements, two-state `◉ Cito` badge,\
+      \ plain-English `/cito` notices), Surface 2 (single prompt-guard authority via\
+      \ `mcp_protocol::format_wake_payload`, `header_label()` on all exterior strings,\
+      \ 4 body-first layouts, trusted-only CommonMark dangling fence guard, 512 KiB\
+      \ full-card budget), and Surface 3 (`ui://cito/listener`, CSP `default-src 'none'`,\
+      \ VM-compatible JS, Dark/Light WCAG AA, Option C hierarchy without per-card\
+      \ Prompt Guard or closed `sig_...`, all lifecycle states & readonly clipboard\
+      \ fallback).\n  3. [SIMPLICITY-AND-DSE] Confirm Law II structural economy (no\
+      \ shadow parsers, dead aliases, or redundant helpers) and DSE closure across\
+      \ Producer->Consumer seams and real-surface render evidence.\n\nBoundary:\n\
+      owner: gate-reviewer\nmaterial_effects: read-only review; emits gate.report.v2.\n\
+      rollback: not applicable (read-only).\nscope:\n  allowed_paths: []\n  blocked_paths:\n\
+      \    - plan.yaml\n    - plugins/**\n    - crates/**\n    - docs/**\n    - src/**\n\
+      \    - Cargo.toml\n    - Cargo.lock\n    - packaging/**\n    - .github/**\n\
+      \    - bin/**\n\nAdmit:\n- `gate.report.v2` (`PHASE_GATE` / `FULL`) PASS/FAIL\
+      \ bound to the same `HEAD` as `v127.verify-uiux` and `v127.verify-runtime`.\n\
+      \nRecovery:\n- On FAIL, return structured blocking findings with exact `path:line`\
+      \ and counterexamples so Planner schedules minimal bounded DELTA repair steps."
+    verification: Audit git diff 087ceb8a44627143a6ef6496beb0f539d7bbdf73..HEAD, docs/HARNESS_UI_CONTRACT.md,
+      all 3 surfaces, coupled tests, and peer v127.verify-uiux + v127.verify-runtime
+      verifier.report.v2 receipts; emit gate.report.v2 (PHASE_GATE / FULL).
+    evidence_template: gate.report.v2 (PHASE_GATE / FULL) with HEAD SHA, scope/blocked_paths
+      audit, per-surface Option C contract checklist, peer verifier.report.v2 (v127.verify-uiux
+      & v127.verify-runtime) alignment, and explicit PASS/FAIL verdict.
+    refs:
+    - plugins/pi/cito-bridge.ts
+    - crates/cito-native/src/core/state.rs
+    - crates/cito-native/src/core/hub/mcp_app.rs
+    - crates/cito-native/tests/support/pi-bridge.mjs
+    - crates/cito-native/tests/support/mcp-app.mjs
+    depends_on:
+    - v127.mcp-app
+    - v127.pi-bridge
+    agent: gate-reviewer
