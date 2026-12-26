@@ -871,15 +871,22 @@ fn receipts(req: &Value, sid: &str) -> Result<(PathBuf, WakeReceiptLedger)> {
 }
 fn clear_unread_badge(req: &Value, sid: &str) {
     let path = state(req).join("claude/badges").join(sid);
-    if let Ok(value) = fs::read_to_string(path) {
-        if let Some((label, count)) = value.trim_end().rsplit_once(" (") {
-            if count
-                .strip_suffix(')')
-                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-            {
-                let _ = badge(req, sid, Some(label));
-            }
-        }
+    let Ok(value) = fs::read_to_string(path) else {
+        return;
+    };
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let label = value
+        .trim_end_matches(['\r', '\n'])
+        .rsplit_once(" · ")
+        .filter(|(_, count)| *count == "99+" || digits(count))
+        .or_else(|| {
+            value
+                .trim_end()
+                .rsplit_once(" (")
+                .filter(|(_, count)| count.strip_suffix(')').is_some_and(digits))
+        });
+    if let Some((label, _)) = label {
+        let _ = badge(req, sid, Some(label));
     }
 }
 fn unavailable(error: &std::io::Error) -> bool {

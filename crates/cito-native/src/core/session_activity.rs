@@ -1,8 +1,7 @@
 //! Cached discovery and serialized, endpoint-local badge effects. No worker owns a DB lock.
 use super::{
-    identity::{normalize_hub_name, normalize_slug, string},
+    identity::string,
     mcp_protocol::{rank_text, DirectoryToken, MatchTier},
-    registration::is_generic_session_label,
     state::LocalState,
 };
 use crate::plugins::{
@@ -1272,9 +1271,7 @@ fn desired_badges(
         .map(|r| [&r["hub"], &r["listener_id"]])
         .collect();
     let rows = state.db.query(
-        "SELECT l.*, EXISTS(SELECT 1 FROM session_custom_titles t
-            WHERE t.harness=l.harness AND t.session_id=l.session_id) AS custom_title
-         FROM local_listeners l WHERE harness != 'human' AND l.rowid IN (
+        "SELECT l.* FROM local_listeners l WHERE harness != 'human' AND l.rowid IN (
              SELECT rowid FROM (SELECT rowid FROM local_listeners WHERE harness!='human' ORDER BY rowid DESC LIMIT ?)
              UNION SELECT a.rowid FROM json_each(?) k CROSS JOIN local_listeners a
              WHERE a.hub=json_extract(k.value,'$[0]') AND a.listener_id=json_extract(k.value,'$[1]'))
@@ -1318,7 +1315,7 @@ fn desired_badges(
             (
                 target,
                 Some(BadgeContent {
-                    text: format_badge(target, unread),
+                    text: format_badge(unread),
                     unread_count: unread,
                 }),
             )
@@ -1337,51 +1334,11 @@ fn desired_badges(
     Ok(desired)
 }
 
-fn format_badge(row: &Value, unread: u64) -> String {
-    let owner = row["owner_user"]
-        .as_str()
-        .filter(|user| !user.trim().is_empty())
-        .unwrap_or_else(|| string(row, "user"));
-    let owner_slug = normalize_slug(owner);
-    // A canonical owner-based ID does not describe the session.
-    let slug = string(row, "public_id")
-        .rsplit_once('-')
-        .filter(|(prefix, _)| !prefix.is_empty() && *prefix != owner_slug)
-        .map(|(prefix, _)| prefix.to_owned())
-        .unwrap_or_else(|| {
-            let repo = string(row, "repo").rsplit('/').next().unwrap_or("");
-            let cwd = std::path::Path::new(string(row, "cwd"))
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("");
-            let title = string(row, "title");
-            // SQLite projects EXISTS as an integer; projected JSON rows use a boolean.
-            let custom = row["custom_title"] == true || row["custom_title"] == 1;
-            [
-                Some(string(row, "tag")),
-                custom.then_some(title),
-                Some(repo),
-                Some(cwd),
-                (!is_generic_session_label(title, owner, "")).then_some(title),
-            ]
-            .into_iter()
-            .flatten()
-            .filter_map(normalize_hub_name)
-            .map(|slug| slug.to_ascii_lowercase())
-            .find(|slug| slug != "session" && *slug != owner_slug)
-            .unwrap_or_else(|| string(row, "harness").to_owned())
-        });
-    let short: String = slug.chars().take(12).collect();
-    let short = short.trim_end_matches('-');
-    let short = if short.is_empty() {
-        string(row, "harness")
-    } else {
-        short
-    };
-    if unread > 0 {
-        format!("Cito · {short} ({unread})")
-    } else {
-        format!("Cito · {short}")
+fn format_badge(unread: u64) -> String {
+    match unread {
+        0 => "◉ Cito".into(),
+        1..=99 => format!("◉ Cito · {unread}"),
+        _ => "◉ Cito · 99+".into(),
     }
 }
 #[cfg(test)]
@@ -1717,7 +1674,7 @@ print(json.dumps(response), flush=True)
     #[test]
     fn discovery_badge_observation_repairs_a_reloaded_endpoint() -> Result<(), String> {
         let mut f = Fixture::new()?;
-        let candidate = json!({"harness":"agent","session_id":"s","cwd":"/repo","endpoint_pid":42,"badge":"Cito · abcdefghijk"});
+        let candidate = json!({"harness":"agent","session_id":"s","cwd":"/repo","endpoint_pid":42,"badge":"◉ Cito"});
         f.provider("agent", json!({"sessions":[candidate]}))?;
         f.provider("other", json!({}))?;
         let live = vec![f.listener("local", "s", Some(42), 1)?];
@@ -1738,7 +1695,7 @@ print(json.dumps(response), flush=True)
                     .values()
                     .all(|badge| badge.sent.as_ref() == Some(&badge.desired))
         })?;
-        assert_eq!(f.effect("agent").unwrap()["badge"], "Cito · abcdefghijk");
+        assert_eq!(f.effect("agent").unwrap()["badge"], "◉ Cito");
 
         // The old mismatch is still cached. An unrelated provider completing a
         // scan must not replay that observation against the now-settled badge.
@@ -2525,7 +2482,7 @@ print(json.dumps(response), flush=True)
                 .all(|b| b.sent.as_ref() == Some(&b.desired))
         })?;
         let effect = f.effect("agent").ok_or("Missing badge")?;
-        assert_eq!(effect["badge"], "Cito · abcdefghijk (4)");
+        assert_eq!(effect["badge"], "◉ Cito · 4");
         assert_eq!(effect["unread_count"], 4);
         let count = f.calls("agent", "update_badge").len();
         for _ in 0..10 {
@@ -2547,7 +2504,7 @@ print(json.dumps(response), flush=True)
         })?;
         assert_eq!(
             f.effect("agent").ok_or("Missing badge")?["badge"],
-            "Cito · abcdefghijk (2)"
+            "◉ Cito · 2"
         );
         f.state.db.execute(
             "UPDATE local_signals SET acknowledged_at_ms=? WHERE hub='west'",
@@ -2559,7 +2516,7 @@ print(json.dumps(response), flush=True)
                 .all(|b| b.sent.as_ref() == Some(&b.desired))
         })?;
         let effect = f.effect("agent").ok_or("Missing badge")?;
-        assert_eq!(effect["badge"], "Cito · abcdefghijk");
+        assert_eq!(effect["badge"], "◉ Cito");
         assert_eq!(effect["unread_count"], 0);
         pump(&mut activity, &f, &[], |a| {
             a.badges
@@ -2610,10 +2567,7 @@ print(json.dumps(response), flush=True)
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0]["req"]["session_id"], "old");
         assert_eq!(calls[1]["req"]["session_id"], "new");
-        assert_eq!(
-            f.effect("agent").ok_or("Missing badge")?["badge"],
-            "Cito · new-session"
-        );
+        assert_eq!(f.effect("agent").ok_or("Missing badge")?["badge"], "◉ Cito");
         assert!(!f.records("agent").iter().any(|r| r["stage"] == "overlap"));
         let first_end = f
             .records("agent")
@@ -2655,8 +2609,8 @@ print(json.dumps(response), flush=True)
         })?;
         let calls = f.calls("agent", "update_badge");
         assert_eq!(calls.len(), 2);
-        assert_eq!(calls[0]["req"]["badge"], "Cito · abcdefghijk");
-        assert_eq!(calls[1]["req"]["badge"], "Cito · abcdefghijk (1)");
+        assert_eq!(calls[0]["req"]["badge"], "◉ Cito");
+        assert_eq!(calls[1]["req"]["badge"], "◉ Cito · 1");
         let started = Instant::now();
         activity.shutdown()?;
         assert!(started.elapsed() < Duration::from_secs(2));
@@ -2693,7 +2647,7 @@ print(json.dumps(response), flush=True)
         let desired = desired_badges(&f.state, &live, true, |_| true)?;
         assert_eq!(
             desired[&Target::of(&agent)].badge_text(),
-            Some("Cito · abcdefghijk (2)")
+            Some("◉ Cito · 2")
         );
 
         f.state.pause_listener_for(&agent)?;
@@ -2751,13 +2705,10 @@ print(json.dumps(response), flush=True)
         assert_eq!(desired[&Target::of(&row)].badge, None);
         assert_eq!(
             desired[&Target::of(&second)].badge_text(),
-            Some("Cito · abcdefghijk (1)")
+            Some("◉ Cito · 1")
         );
         let desired = desired_badges(&f.state, &[row.clone(), second], true, |_| true)?;
-        assert_eq!(
-            desired[&Target::of(&row)].badge_text(),
-            Some("Cito · abcdefghijk (1)")
-        );
+        assert_eq!(desired[&Target::of(&row)].badge_text(), Some("◉ Cito · 1"));
         let mut activity = SessionActivity::new(&f.config, &f.plugins);
         // Restoring one session counts its persisted unread even without a new
         // admission; persisted ACTIVE rows for other endpoints remain inactive.
@@ -2804,7 +2755,7 @@ print(json.dumps(response), flush=True)
         );
         assert_eq!(
             f.effect("agent").ok_or("Missing effect")?["badge"],
-            "Cito · abcdefghijk"
+            "◉ Cito"
         );
         activity.shutdown()?;
         assert_reaped(&f);
@@ -2918,89 +2869,35 @@ print(json.dumps(response), flush=True)
     }
 
     #[test]
-    fn badges_prefer_session_metadata_to_an_owner_based_public_id() -> Result<(), String> {
-        let f = Fixture::new()?;
-        f.listener("work", "active", Some(42), 1)?;
-        f.state.db.execute(
-            "UPDATE local_listeners SET public_id='alice-0123456789abcdef', repo='acme/service'",
-            &[],
-        )?;
-        let badge = || -> Result<_, String> {
-            let row = f
-                .state
-                .listener("work", "c_abcdefghijkl")?
-                .ok_or("Missing listener")?;
-            Ok(
-                desired_badges(&f.state, std::slice::from_ref(&row), true, |_| true)?
-                    [&Target::of(&row)]
-                    .badge_text()
-                    .map(str::to_owned),
-            )
-        };
-        assert_eq!(badge()?.as_deref(), Some("Cito · service"));
-        f.state.set_custom_title("agent", "active", "Review Desk")?;
-        assert_eq!(badge()?.as_deref(), Some("Cito · review-desk"));
-        f.state
-            .db
-            .execute("UPDATE local_listeners SET tag='Priority'", &[])?;
-        assert_eq!(badge()?.as_deref(), Some("Cito · priority"));
-        Ok(())
-    }
-
-    #[test]
-    fn badge_formatter_skips_generic_and_owner_labels_before_harness() {
-        let mut row = json!({
-            "user":"Alice.Smith", "public_id":"alice-smith-0123456789abcdef",
-            "tag":"Session", "title":"Alice Smith", "custom_title":true,
-            "repo":"acme/alice-smith", "cwd":"/work/checkout", "harness":"agent"
-        });
-        assert_eq!(format_badge(&row, 2), "Cito · checkout (2)");
-        row["cwd"] = json!("/work/alice-smith");
-        row["custom_title"] = json!(false);
-        row["title"] = json!("Code Review");
-        assert_eq!(format_badge(&row, 0), "Cito · code-review");
-        row["title"] = json!("Coding Session");
-        assert_eq!(format_badge(&row, 0), "Cito · agent");
-        row["owner_user"] = json!("Alice Smith");
-        row["user"] = json!("bob");
-        row["tag"] = json!("Work");
-        for public in [
-            "alice-smith-0123456789abcdef",
-            "-0123456789abcdef",
-            "malformed",
+    fn badge_text_caps_without_truncating_the_ipc_unread_count() -> Result<(), String> {
+        let mut f = Fixture::new()?;
+        f.provider("agent", json!({}))?;
+        let row = f.listener("work", "session", Some(42), 1)?;
+        let mut activity = SessionActivity::new(&f.config, &f.plugins);
+        activity.discovery_demand(false, HashSet::new());
+        let mut seeded = 0;
+        let expires = now_ms() + 60_000;
+        for (unread, text) in [
+            (0, "◉ Cito"),
+            (1, "◉ Cito · 1"),
+            (99, "◉ Cito · 99"),
+            (100, "◉ Cito · 99+"),
+            (250, "◉ Cito · 99+"),
         ] {
-            row["public_id"] = json!(public);
-            assert_eq!(format_badge(&row, 0), "Cito · work");
+            for id in seeded..unread {
+                f.seed("work", &id.to_string(), "RECEIVED", Value::Null, expires)?;
+            }
+            seeded = unread;
+            pump(&mut activity, &f, std::slice::from_ref(&row), |a| {
+                a.badges
+                    .get(&Target::of(&row))
+                    .is_some_and(|badge| badge.sent.as_ref() == Some(&badge.desired))
+            })?;
+            let effect = f.effect("agent").ok_or("Missing badge")?;
+            assert_eq!(effect["badge"], text, "Unread count: {unread}");
+            assert_eq!(effect["unread_count"], unread);
         }
-        row["public_id"] = json!("topic-name-0123456789abcdef");
-        assert_eq!(format_badge(&row, 0), "Cito · topic-name");
-    }
-
-    #[test]
-    fn badge_formatter_preserves_public_slug_fallback_truncation_and_zero() {
-        for public in ["topic-name-abcdefghijkl", "topic-name-0123456789abcdef"] {
-            assert_eq!(
-                format_badge(&json!({"public_id":public,"harness":"agent"}), 0),
-                "Cito · topic-name"
-            );
-        }
-        assert_eq!(
-            format_badge(
-                &json!({"public_id":"------------x-abcdefghijkl","harness":"agent"}),
-                5
-            ),
-            "Cito · agent (5)"
-        );
-        assert_eq!(
-            format_badge(
-                &json!({"tag":"___","repo":"acme/some-repo","cwd":"/work/other","harness":"agent"}),
-                0
-            ),
-            "Cito · some-repo"
-        );
-        assert_eq!(
-            format_badge(&json!({"tag":"abcdefghijkl-long","harness":"agent"}), 2),
-            "Cito · abcdefghijkl (2)"
-        );
+        activity.shutdown()?;
+        Ok(())
     }
 }

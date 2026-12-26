@@ -359,6 +359,29 @@ fn old_custom_title_survives_large_transcript_and_valid_rename_wins() {
 }
 
 #[test]
+fn unread_badge_clear_requires_an_anchored_ascii_count() {
+    let root = Sandbox::new();
+    let req = root.req();
+    let sid = "session-a";
+    let path = root.0.join("claude/badges").join(sid);
+    for (input, expected) in [
+        ("◉ Cito · 123", "◉ Cito"),
+        ("Cito · ", "Cito · "),
+        ("Cito · 2 ", "Cito · 2 "),
+        ("Cito · ٢", "Cito · ٢"),
+        ("Cito · 2+", "Cito · 2+"),
+        ("Working ()", "Working ()"),
+        ("Working (٢)", "Working (٢)"),
+        ("Working (2) later", "Working (2) later"),
+        ("Working (2) (3)", "Working (2)"),
+    ] {
+        badge(&req, sid, Some(input)).unwrap();
+        clear_unread_badge(&req, sid);
+        assert_eq!(fs::read_to_string(&path).unwrap(), format!("{expected}\n"));
+    }
+}
+
+#[test]
 fn session_exit_clears_canonical_and_owned_alias_badges_only() {
     let root = Sandbox::new();
     let req = root.req();

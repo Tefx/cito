@@ -202,9 +202,16 @@ for await (const input of createInterface({input:process.stdin})) {
     verify(); // The sidecar and hook record describe one endpoint.
 
     let badge = f.state.join("claude/badges").join(sid);
-    fs::create_dir_all(badge.parent().unwrap()).unwrap();
+    let publish_badge = |text, unread| {
+        let reply = f.plugin(
+            CLAUDE,
+            json!({"op":"update_badge","endpoint_pid":pid,"session_id":sid,"badge":text,"unread_count":unread}),
+        );
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(fs::read_to_string(&badge).unwrap(), format!("{text}\n"));
+    };
     let queue = f.state.join("claude/wakes").join(format!("{sid}.jsonl"));
-    let wake = |batch, content| {
+    let wake = |batch: &str, content: &str| {
         f.plugin(CLAUDE, json!({"op":"wake","endpoint_pid":pid,"session_id":sid,"cwd":cwd,"batch_id":batch,"text":content}))
     };
     // A live sidecar must report its provider socket rejection as a no-effect outcome.
@@ -249,21 +256,62 @@ for await (const input of createInterface({input:process.stdin})) {
             stream.shutdown(std::net::Shutdown::Write).unwrap();
         })
     };
-    fs::write(&badge, "Working (2)\n").unwrap();
-    let receive = server("Hello\nfrom the sidecar", true);
-    let reply = wake("sidecar-batch", "Hello\nfrom the sidecar");
-    assert!(
-        receive.join().is_ok(),
-        "Provider did not observe the expected frame: {reply}"
-    );
-    assert_eq!(reply["outcome"], "delivered", "{reply}");
-    assert_eq!(fs::read_to_string(&badge).unwrap(), "Working\n");
+    let cases = [
+        ("◉ Cito · 2", 2, "◉ Cito"),
+        ("◉ Cito · 99+", 250, "◉ Cito"),
+        ("◉ Cito", 0, "◉ Cito"),
+        ("Working (2)", 2, "Working"),
+        ("Cito · work", 0, "Cito · work"),
+        ("Cito · 99x", 0, "Cito · 99x"),
+        ("Cito · 99++", 0, "Cito · 99++"),
+    ];
+    for (i, (text, unread, cleared)) in cases.into_iter().enumerate() {
+        publish_badge(text, unread);
+        let receive = server("Hello\nfrom the sidecar", true);
+        let reply = wake(
+            format!("sidecar-batch-{i}").as_str(),
+            "Hello\nfrom the sidecar",
+        );
+        receive.join().unwrap();
+        assert_eq!(reply["outcome"], "delivered", "{reply}");
+        let expected = format!("{cleared}\n");
+        assert_eq!(
+            fs::read_to_string(&badge).unwrap(),
+            expected,
+            "sidecar: {text}"
+        );
+        assert_eq!(hook("Stop"), json!({}), "Sidecar delivery must not replay");
+    }
     assert!(!f
         .output(sidecar, false)
         .contains("notifications/claude/channel"));
     assert!(!f.output(sidecar, true).contains(token));
     assert!(!queue.exists());
+
+    for (i, (text, unread, cleared)) in cases.into_iter().enumerate() {
+        publish_badge(text, unread);
+        let queued = f.plugin(
+            CLAUDE,
+            json!({"op":"wake","session_id":sid,"batch_id":format!("hook-batch-{i}"),"text":"Hello from the hook"}),
+        );
+        assert_eq!(queued["outcome"], "delivered_unconfirmed", "{queued}");
+        assert_eq!(hook("Stop")["reason"], "Hello from the hook");
+        assert_eq!(
+            fs::read_to_string(&badge).unwrap(),
+            format!("{cleared}\n"),
+            "hook: {text}"
+        );
+    }
     assert_eq!(hook("Stop"), json!({}));
+    // Standalone hook wakes leave output-delivered markers. Clear those test
+    // inputs before testing that subsequent direct UDS delivery never queues.
+    let rows = fs::read_to_string(&queue).unwrap();
+    assert_eq!(rows.lines().count(), cases.len());
+    assert!(rows.lines().all(|line| {
+        let row: Value = serde_json::from_str(line).unwrap();
+        row["output_delivered"] == true
+    }));
+    fs::remove_file(&queue).unwrap();
 
     let bridge_path = f.state.join(format!("sockets/claude-pid-{pid}.sock"));
     f.signal(sidecar, libc::SIGKILL);
@@ -273,7 +321,7 @@ for await (const input of createInterface({input:process.stdin})) {
         "SIGKILL must leave the socket inode behind"
     );
     assert_eq!(
-        wake("sidecar-batch", "must not be posted twice")["outcome"],
+        wake("sidecar-batch-0", "must not be posted twice")["outcome"],
         "delivered"
     );
     fs::write(&badge, "Working (10)\n").unwrap();
