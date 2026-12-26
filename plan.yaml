@@ -106830,7 +106830,7 @@ phases:
   - id: v127.fix-r3
     name: 'DELTA repair R3: CommonMark §4.5 content indentation on lifted trusted
       batch fences'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n1. [trusted_fence_lifting_changes_code_indentation] crates/cito-native/src/core/state.rs:push_trusted_body,\
       \ crates/cito-native/src/core/state_tests.rs — When `push_trusted_body` lifts\
@@ -106875,3 +106875,5 @@ phases:
     depends_on:
     - v127.fix-r2
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-26T09:12:05.017384Z'
