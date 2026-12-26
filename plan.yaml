@@ -109054,7 +109054,7 @@ phases:
   - id: v129.fix-r2
     name: 'DELTA Repair R2: Snapshot Page-Budget Readability & Null-Host-Name Committed
       Clear Settlement'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -109159,3 +109159,22 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-26T18:41:00.622658Z'
+    done_at: '2026-12-26T19:00:21.287096+00:00'
+    evidence: 'Implemented and integrated v129.fix-r2 as 6014b7f5fca7344cc295b88d419ca56a968d2108
+      (fast-forwarded onto main; worktree & branch removed; 6 allowlisted files changed,
+      +238/-20; zero blocked_paths edits).
+
+
+      Fixed: (1) V129-GATE-01 unified snapshot byte accounting across write admission
+      and pagination; when an overlay cannot fit even on an empty page, kv_snapshot
+      returns the complete original value_b64 entry while preserving the 2 MiB wire
+      budget, raw registration bytes/revision, ordinary next-page deferral, authoritative
+      inventory/control names, and unrelated third-page readability (regressed on
+      2,097,150-byte admitted and 2,097,152-byte historical records); (2) V129-GATE-02
+      DeviceName preserves explicit null effective name while rejecting missing/malformed
+      fields, verified via real daemon pipe + Swift store regressions (editor closes,
+      Cancel usable on reopen, fallback label, Hub/device isolation).
+
+      Verification (pinned Rust 1.93.1): Swift 464/464 (446 + 17 rendered + 1 WindowServer,
+      -O -warnings-as-errors); Clippy 0 warnings; fmt clean; hub:: 195 passed/1 ignored;
+      native nextest 354 passed/4 skipped; git diff --check clean. Logs: /tmp/cito-v129-fix-r2-checks/.'
