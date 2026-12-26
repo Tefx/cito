@@ -108419,7 +108419,7 @@ phases:
   - id: v129.macos-device-rename
     name: 'Deliverable 3 (macOS UI): Rename Device… Menu Action, Inline Device-Card
       Editor & Live Directory/Quick Search Projection'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -108523,6 +108523,8 @@ phases:
     - v129.daemon-cli-device-naming
     - v129.macos-shell-icon
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-26T16:10:19.477689Z'
   - id: v129.consolidate
     name: 'Consolidation: Cross-Stack E2E Tests, Docs Parity, Visual Artifacts, Full
       Suite & Detached 0.34.1 Candidate DMG'
