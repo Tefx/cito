@@ -107019,7 +107019,7 @@ phases:
 - id: v128
   name: 'V128 macOS App UX, Flicker/Performance, Naming & Visual Polish Closure (SM-1..SM-4,
     M1-M9, P1-P6, O1-O2) [REQUIRES_SKILL: ui-craft]'
-  status: in_progress
+  status: done
   gate: 'Independent PHASE_GATE / FULL over 11583ea47fde81dfa93e45246e274473d52f9f05..HEAD:
     all SM-1..SM-4, M1-M9, P1-P6, O1-O2 items verified with zero shrinkage; docs/UI_CONTRACT.md
     synced; zero integration-specific hardcoding in core/ or src/macos/*.swift; version
@@ -107805,7 +107805,7 @@ phases:
       uninstalled row.
   - id: v128.gate
     name: 'Wave 5C: Independent PHASE_GATE / FULL Acceptance Review'
-    status: claimed
+    status: done
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent **PHASE_GATE / FULL** acceptance review over `11583ea47fde81dfa93e45246e274473d52f9f05..HEAD`\
       \ certifying complete, zero-shrinkage closure of `SM-1..SM-4`, `M1-M9`, `P1-P6`,\
@@ -107841,6 +107841,14 @@ phases:
     agent: gate-reviewer
     claimed_by: gate-reviewer
     claimed_at: '2026-12-26T14:42:58.132032Z'
+    done_at: '2026-12-26T15:10:08.783360+00:00'
+    evidence: Independent FULL PHASE_GATE PASS (POSITIVE_GATE_EVIDENCE, 6/6 PROVEN,
+      0 findings, 0 waivers) at /tmp/cito-v128-gate.full.r2.report.json bound to git:08d2d0f705bf8ffc78607a626aa059ca2f4ce11c
+      (product commit d10b285f7907a143b1a06173d58d82ea6003da7e, cumulative range 11583ea47fde81dfa93e45246e274473d52f9f05..08d2d0f705bf8ffc78607a626aa059ca2f4ce11c).
+      Both R3 peer verifiers POSITIVE_EVIDENCE (9/9 PROVEN, 0 findings). All 4 R1
+      gate findings & 2 warnings closed; zero blocked_paths edits; version 0.34.1
+      unchanged; zero new tags; protected v110/v111/v127 invariants intact; detached
+      ad-hoc 0.34.1 DMG SHA-256 & hdiutil verified.
   - id: v128.fix-r1
     name: 'Wave 5 DELTA Repair R1: Menu Fallback/UUID Shield, Terminal Approval Pill,
       Segmented Contrast & Harness Gaps'
