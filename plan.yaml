@@ -107724,7 +107724,7 @@ phases:
     agent: integration-verifier
   - id: v128.verify-uiux
     name: 'Wave 5B: Isolated WindowServer Dark/Light UIUX & WCAG Contrast Audit'
-    status: claimed
+    status: pending
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
       \ ui-craft]\n\nDeliver:\n- Perform blind screenshot-first & live isolated WindowServer\
       \ macOS UIUX audit in **both Dark & Light** appearances (real rendered captures\
@@ -107773,8 +107773,6 @@ phases:
     depends_on:
     - v128.consolidate
     agent: uiux-auditor
-    claimed_by: uiux-auditor
-    claimed_at: '2026-12-26T12:50:42.322819Z'
   - id: v128.gate
     name: 'Wave 5C: Independent PHASE_GATE / FULL Acceptance Review'
     status: pending
