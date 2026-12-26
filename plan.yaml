@@ -106539,6 +106539,7 @@ phases:
     - v127.mcp-app
     - v127.pi-bridge
     - v127.fix-r1
+    - v127.fix-r2
     agent: uiux-auditor
   - id: v127.verify-runtime
     name: Full runtime verification, Producer->Consumer proof & 0.34.1 candidate DMG
@@ -106604,6 +106605,7 @@ phases:
     - v127.mcp-app
     - v127.pi-bridge
     - v127.fix-r1
+    - v127.fix-r2
     agent: integration-verifier
   - id: v127.gate
     name: Independent FULL phase gate (v127)
@@ -106656,6 +106658,7 @@ phases:
     - v127.mcp-app
     - v127.pi-bridge
     - v127.fix-r1
+    - v127.fix-r2
     agent: gate-reviewer
   - id: v127.fix-r1
     name: 'DELTA repair R1: wake-card heading parser & hub MCP App test label'
@@ -106732,3 +106735,67 @@ phases:
       & git diff --check exit 0; 8/8 real Pi TUI PTY renders (untrusted single/batch
       x 80/110 cols x Dark/Light) showed △ Untrusted · Verify before acting with zero
       fallback warning or overflow.'
+  - id: v127.fix-r2
+    name: 'DELTA repair R2: Pi inbox reply-route DTO level & trusted batch wake-card
+      fence closure'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver:\n1. [pi_inbox_reads_reply_route_from_wrong_level]\
+      \ plugins/pi/cito-bridge.ts:559-575, crates/cito-native/tests/support/pi-bridge.mjs:188-195,\
+      \ crates/cito-native/tests/support/plugins/mod.rs — Read `display_address` and\
+      \ `reply_address` from `signals[n].from` (matching the real daemon DTO shape\
+      \ in `crates/cito-native/src/core/daemon/mcp/inbox.rs:156-201`) instead of unsupported\
+      \ top-level fields. Remove the top-level surrogate in `pi-bridge.mjs`, and assert\
+      \ with a real daemon `cito_inbox` DTO shape in `pi-bridge.mjs` and `plugins/mod.rs`\
+      \ that compact mode shows `from.display_address` without raw routing IDs, expanded\
+      \ mode shows the labeled exact `from.reply_address` and full body, and absent\
+      \ optional `from.reply_address` never guesses a route.\n2. [trusted_numbered_wake_item_can_open_new_fence_at_its_closer]\
+      \ crates/cito-native/src/core/state.rs:1497-1607, crates/cito-native/src/core/state_tests.rs:2628-2659\
+      \ — In trusted batch wake cards (`1. <sender>\\n<body>\\n<meta>`), prevent a\
+      \ 3-space-indented backtick or tilde opener followed by an unindented code line\
+      \ from exiting list item `1.` such that a sender-supplied or appended 3-space\
+      \ closer opens a new root-level fence swallowing `<meta>`, signal 2, and `[trust:\
+      \ trusted]`. Close all 4 variants (dangling & standalone-closed, backtick &\
+      \ tilde, under `1. `–`9. ` list items) so parsing the complete admitted card\
+      \ with `pulldown-cmark` places the intended code in the first code block and\
+      \ keeps both items' metadata, signal 2, and `[trust: trusted]` outside code\
+      \ blocks — preserving trusted single, closed normal Markdown, untrusted adaptive-fence,\
+      \ persisted raw message bytes, and 512 KiB full-card budget contracts. Add `pulldown-cmark`\
+      \ tests in `state_tests.rs` covering all 4 variants, `10.` multi-digit sanity,\
+      \ and normal indented closed fence preservation.\n\nImplementation Notes (Non-Binding):\n\
+      - Inspect read-only Producer DTO `crates/cito-native/src/core/daemon/mcp/inbox.rs:156-201`\
+      \ (do not edit) and full gate receipts `/tmp/cito-v127-gate.full.r2.report.json`\
+      \ & `/tmp/cito-v127-gate.full.r2.fence.log` if present locally.\n- Verify real\
+      \ daemon `cito_inbox` DTO -> `plugins/pi/cito-bridge.ts` rendering and real\
+      \ `state.rs` `render_wake_card` -> `cito-bridge.ts` Producer->Consumer round-trips\
+      \ in `crates/cito-native/tests/support/plugins/mod.rs`.\n\nBoundary:\nowner:\
+      \ senior-engineer\nmaterial_effects: modifies only the 5 allowed source/test\
+      \ files in the isolated worktree; zero edits to blocked_paths, ~/.cito/, running\
+      \ daemon, or installed Cito.app.\nrollback: git revert or discard isolated worktree.\n\
+      scope:\n  allowed_paths:\n    - plugins/pi/cito-bridge.ts\n    - crates/cito-native/tests/support/pi-bridge.mjs\n\
+      \    - crates/cito-native/src/core/state.rs\n    - crates/cito-native/src/core/state_tests.rs\n\
+      \    - crates/cito-native/tests/support/plugins/mod.rs\n  blocked_paths:\n \
+      \   - plan.yaml\n    - crates/cito-native/src/core/hub/mcp_app.rs\n    - crates/cito-native/src/core/mcp_protocol.rs\n\
+      \    - Cargo.toml\n    - Cargo.lock\n    - src/macos/**\n    - packaging/**\n\
+      \    - .github/**\n    - bin/**\n    - plugins/*/bin/**\n\nAdmit:\n- All 5 verification\
+      \ commands exit 0 with zero warnings; tests prove both DTO-level `signals[n].from.{display_address,reply_address}`\
+      \ rendering (compact, expanded, absent optional `reply_address`) and `pulldown-cmark`\
+      \ structural containment across all 4 batch fence variants + `10.` + normal\
+      \ closed indented fences; `git diff --name-only` is strictly a subset of `allowed_paths`.\n\
+      \nRecovery:\n- If an unexpected contract conflict arises outside `allowed_paths`,\
+      \ stop and report `BLOCKED` with exact `path:line` evidence rather than touching\
+      \ `blocked_paths`."
+    verification: node --test crates/cito-native/tests/support/pi-bridge.mjs && cargo
+      test --locked -p cito-native --lib state_tests && cargo test --locked --test
+      native pi_bridge && cargo clippy --workspace --all-targets -- -D warnings &&
+      rustfmt --check crates/cito-native/src/core/state.rs crates/cito-native/src/core/state_tests.rs
+      crates/cito-native/tests/support/plugins/mod.rs
+    refs:
+    - plugins/pi/cito-bridge.ts
+    - crates/cito-native/tests/support/pi-bridge.mjs
+    - crates/cito-native/src/core/state.rs
+    - crates/cito-native/src/core/state_tests.rs
+    - crates/cito-native/tests/support/plugins/mod.rs
+    depends_on:
+    - v127.fix-r1
+    agent: senior-engineer
