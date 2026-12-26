@@ -6736,9 +6736,9 @@ fn http_mcp_stateless_mount_and_protected_resource_admission() -> Result<(), Str
     for expected in [
         "default-src 'none'",
         "ui/message",
-        "Copy Prompt for Chat",
-        "Copy node address",
-        "Copy signal message",
+        "button('Copy Prompt',",
+        "<button id=\"copyNode\" disabled>Copy</button>",
+        "button('Copy Message',",
         ":focus-visible",
         "Ask your chat to read the inbox.",
         "Ask your chat to acknowledge it after handling it.",

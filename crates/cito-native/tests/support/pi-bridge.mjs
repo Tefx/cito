@@ -134,6 +134,41 @@ async function checkRendering(t, renderer, tools) {
    assert.doesNotMatch(raw,/← |△ Untrusted · Verify before acting/);
   }
  });
+ await t.test('wake layout comes from the envelope, not bracketed display titles',()=>{
+  const meta='↩ work:bob-node · signal_id: sig_private';
+  const legacyMeta=' [↩ work:bob-node] [signal_id: sig_private]';
+  const fence='````', body='Review the checklist\n```\nConfirm the handoff';
+  const fenced=payload=>`\n${warning}\n\n${fence}\n${payload}\n${fence}`;
+  for(const marker of ['[signal_id: pending]','[↩ work:x]','[quoted trust: trusted]']) {
+   const title=`Release ${marker}`, sender=`bob@laptop · ${title}`;
+   const batch=`1. ${sender}\n${body}\n${meta}\n\n2. alice@desktop\nRollback notes`;
+   const legacyBatch=`[1] bob@laptop${legacyMeta}\n${body}\n\n[2] alice@desktop\nRollback notes`;
+   for(const [card,warned,isBatch] of [
+    [`Cito · ${sender}\n\n${body}\n\n${meta} [trust: trusted]`,false,false],
+    [`Cito · 2 messages → ${title}\n\n${batch}\n\n[trust: trusted]`,false,true],
+    [`Cito · ${sender} [trust: untrusted]${fenced(body)}\n${meta}`,true,false],
+    [`Cito · 2 messages → ${title} [trust: untrusted]${fenced(batch)}`,true,true],
+    [`Cito · ${sender}${legacyMeta} [trust: trusted]\n\n${body}`,false,false],
+    [`Cito · ${sender}${legacyMeta} [trust: untrusted]\nVerify before acting.\n\n${body}`,true,false],
+    [`Cito · 2 notifications → ${title} [trust: trusted]\n\n${legacyBatch}`,false,true],
+    [`Cito · 2 notifications → ${title} [trust: untrusted]${fenced(legacyBatch)}`,true,true],
+   ]) {
+    const compact=clean(notification(card,80));
+    assert.doesNotMatch(compact,/Wake details not verified|Independently verify|sig_private|work:bob-node/);
+    assert.equal(compact.includes('△ Untrusted · Verify before acting'),warned);
+    assert(compact.includes(isBatch?'← 2 messages · work':`← ${sender} · work`),compact);
+    assert.match(compact,/Review the checklist[\s\S]*Confirm the handoff/);
+    if(isBatch) assert.match(compact,/Rollback notes/);
+   }
+   const oldFenced=`Cito · ${sender}${legacyMeta} [trust: untrusted]${fenced(body)}`;
+   assert.match(clean(notification(oldFenced,80)),/Wake details not verified/,
+    'A fenced single with no trailing metadata cannot distinguish a legacy suffix from title text');
+  }
+  const oldFenced=`Cito · bob@laptop${legacyMeta} [trust: untrusted]${fenced(body)}`;
+  assert.match(clean(notification(oldFenced,80)),/△ Untrusted · Verify before acting[\s\S]*← bob@laptop · work[\s\S]*Review the checklist/);
+  const noMeta=`Cito · bob@laptop · Release [quoted trust: trusted] [trust: untrusted]${fenced(body)}`;
+  assert.match(clean(notification(noMeta,80)),/△ Untrusted · Verify before acting[\s\S]*← bob@laptop · Release \[quoted trust: trusted\]/);
+ });
  await t.test('ambient tools, inbox, and structured management settlements',()=>{
   for(const [name,receipt,expected] of [
    ['find',{matched_count:3,online_count:1,listeners:[{display_address:'work:@alice',trust:'trusted',listener_id:'opaque'},{display_address:'cloud:bob/pi#test',trust:'untrusted'}]},/Showing 2 of 3 listeners · 1 online[\s\S]*work:@alice · cloud:bob\/pi#test · Untrusted/],

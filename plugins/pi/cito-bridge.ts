@@ -270,10 +270,12 @@ function wakeMetadata(text: string, legacy = false): WakeMetadata | undefined {
   }
   return { hub, reply };
 }
+// Legacy metadata is an ordered suffix, not the first bracketed text in a title.
+const legacyWakeSuffix = /(?: \[↩ [^\[\]]+\])?(?: \[signal_id: [^\[\]]+\])?(?: \[in_reply_to: [^\[\]]+\])?$/;
 function wakeItem(heading: string, body: string, legacy: boolean, meta = ""): WakeItem | undefined {
-  const suffix = legacy ? / \[(?:↩ |signal_id: |in_reply_to: ).*$/.exec(heading) : null;
-  const sender = suffix ? heading.slice(0, suffix.index) : heading;
-  const metadata = wakeMetadata(suffix?.[0] ?? meta, !!suffix);
+  const suffix = legacy ? legacyWakeSuffix.exec(heading)?.[0] : undefined;
+  const sender = suffix ? heading.slice(0, -suffix.length) : heading;
+  const metadata = wakeMetadata(suffix || meta, !!suffix);
   if (!sender.includes("@") || trustSyntax.test(sender) || /[\r\n\x00-\x1f\x7f-\x9f]/.test(sender) || !metadata) return;
   return { sender, body, ...metadata };
 }
@@ -291,22 +293,36 @@ function parseWakeEnvelope(raw: string): WakeEnvelope | undefined {
   const batchHeading = /^(\d+) (messages|notifications)(?: → .+)?$/.exec(heading);
   const count = batchHeading ? Number(batchHeading[1]) : 1;
   if (batchHeading && (count < 2 || count > lines.length)) return;
-  const legacy = legacyTrusted || batchHeading?.[2] === "notifications" ||
-    (untrusted && / \[(?:↩ |signal_id: |in_reply_to: )/.test(heading));
+  let legacy = legacyTrusted || batchHeading?.[2] === "notifications";
   let body: string[], meta = "";
   if (untrusted) {
     if (lines[2] !== "") return;
     const fence = lines[3];
-    if (legacy && !batchHeading && lines[1] === "Verify before acting." && !/^`{3,}$/.test(fence ?? "")) {
+    if (!batchHeading && lines[1] === "Verify before acting." && !/^`{3,}$/.test(fence ?? "")) {
       // Older transcripts used the short warning without an outer fence.
+      if (!legacyWakeSuffix.exec(heading)?.[0]) return;
+      legacy = true;
       body = lines.slice(3);
     } else {
       if (lines[1] !== wakeWarning || !/^`{3,}$/.test(fence ?? "")) return;
-      const end = lines.at(-1) === fence ? lines.length - 1 : lines.at(-2) === fence && !batchHeading && !legacy ? lines.length - 2 : -1;
+      const fencedToEnd = lines.at(-1) === fence;
+      const end = fencedToEnd ? lines.length - 1 : lines.at(-2) === fence && !batchHeading ? lines.length - 2 : -1;
       if (end < 5) return;
       body = lines.slice(4, end);
       if (body.some(line => line.includes(fence))) return;
-      meta = lines[end + 1] ?? "";
+      if (!fencedToEnd) {
+        // Only a body-first single has metadata outside the matched fence.
+        meta = lines[end + 1];
+        if (!meta) return;
+      } else if (!batchHeading) {
+        const suffix = legacyWakeSuffix.exec(heading)?.[0];
+        if (suffix) {
+          // With no post-fence metadata, a title ending in a legacy suffix
+          // could be either layout. Do not hide any of it by guessing.
+          if (heading.slice(0, -suffix.length).includes(" · ")) return;
+          legacy = true;
+        }
+      }
     }
   } else {
     if (lines[1] !== "") return;

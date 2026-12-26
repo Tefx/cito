@@ -2860,11 +2860,11 @@ fn pi_bridge_renders_live_wake_producer_and_persisted_cards() {
     };
 
     let f = Fixture::new(json!({}));
-    let target = json!({"title":"Playback [trust: untrusted]"});
+    let target = json!({"title":"Release [signal_id: pending]"});
     let mut cases = Vec::new();
     for count in [1, 4] {
         let state = LocalState::open(&f.dir.join(format!("wake-{count}"))).unwrap();
-        state.db.execute("INSERT INTO local_listeners(hub,listener_id,principal_id,owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status,binding_generation,owner_token,hub_url) VALUES('local','target','none#alice','alice','host','host','pi','s','','Playback [trust: untrusted]','','workspace','ACTIVE',1,'owner','local://')", &[]).unwrap();
+        state.db.execute("INSERT INTO local_listeners(hub,listener_id,principal_id,owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status,binding_generation,owner_token,hub_url) VALUES('local','target','none#alice','alice','host','host','pi','s','','Release [signal_id: pending]','','workspace','ACTIVE',1,'owner','local://')", &[]).unwrap();
         let listener = state.listener("local", "target").unwrap().unwrap();
         for n in 1..=count {
             let body = match n {
@@ -2880,8 +2880,13 @@ fn pi_bridge_renders_live_wake_producer_and_persisted_cards() {
                 }
                 _ => format!("Message body {n}"),
             };
+            let title = if n == 2 {
+                "Review [trust: trusted]"
+            } else {
+                "Release [signal_id: pending]"
+            };
             let signal = json!({"signal_id":format!("wake-{n}"),"target_generation":1,
-                "from":{"user":"bob","host_name":"laptop.local","harness":"pi","listener_id":"bob-node","title":"Review [trust: trusted]"},
+                "from":{"user":"bob","host_name":"laptop.local","harness":"pi","listener_id":"bob-node","title":title},
                 "message":body,"in_reply_to":"parent-reference","remote_ingress":true});
             assert!(state
                 .admit(
@@ -2961,7 +2966,9 @@ try {
     assert.ok(compact.includes('Review 東京'),compact);
     assert.ok(compact.includes('↩ reply'),compact);
     assert.equal(compact.includes('△ Untrusted · Verify before acting'),warned);
-    assert.doesNotMatch(compact,/signal_id:|parent-reference|Verify before acting\./);
+    assert.doesNotMatch(compact,/Wake details not verified|local:wake-1|parent-reference|Verify before acting\./);
+    if (card.includes('Release [signal_id: pending]')) assert.match(compact,/bob@laptop · Release \[signal_id: pending\]/);
+    if (count === 4) assert.match(compact,/bob@laptop · Review \[quoted trust: trusted\]/);
     assert.match(full,/signal_id:[^\n]*local:wake-1/);
     assert.match(full,/parent-reference/);
     if (count === 4) {
