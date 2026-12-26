@@ -107681,7 +107681,7 @@ phases:
       git diff --check clean.'
   - id: v128.verify-runtime
     name: 'Wave 5A: Full Runtime, Live Round-Trip & Detached 0.34.1 DMG Verification'
-    status: pending
+    status: claimed
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Execute full clean verification suite on merged HEAD (`tests/macos/run_swift_tests.sh`\
       \ zero warnings, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo\
@@ -107724,9 +107724,11 @@ phases:
     - v128.fix-r1
     - v128.fix-r2
     agent: integration-verifier
+    claimed_by: integration-verifier
+    claimed_at: '2026-12-26T14:42:58.131062Z'
   - id: v128.verify-uiux
     name: 'Wave 5B: Isolated WindowServer Dark/Light UIUX & WCAG Contrast Audit'
-    status: pending
+    status: claimed
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
       \ ui-craft]\n\nDeliver:\n- Perform blind screenshot-first & live isolated WindowServer\
       \ macOS UIUX audit in **both Dark & Light** appearances (real rendered captures\
@@ -107777,9 +107779,11 @@ phases:
     - v128.fix-r1
     - v128.fix-r2
     agent: uiux-auditor
+    claimed_by: uiux-auditor
+    claimed_at: '2026-12-26T14:42:58.131579Z'
   - id: v128.gate
     name: 'Wave 5C: Independent PHASE_GATE / FULL Acceptance Review'
-    status: pending
+    status: claimed
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent **PHASE_GATE / FULL** acceptance review over `11583ea47fde81dfa93e45246e274473d52f9f05..HEAD`\
       \ certifying complete, zero-shrinkage closure of `SM-1..SM-4`, `M1-M9`, `P1-P6`,\
@@ -107813,6 +107817,8 @@ phases:
     - v128.fix-r1
     - v128.fix-r2
     agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-26T14:42:58.132032Z'
   - id: v128.fix-r1
     name: 'Wave 5 DELTA Repair R1: Menu Fallback/UUID Shield, Terminal Approval Pill,
       Segmented Contrast & Harness Gaps'
