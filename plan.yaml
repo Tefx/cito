@@ -110280,6 +110280,7 @@ phases:
     - v130.consolidate
     - v130.fix-r1
     - v130.fix-r2
+    - v130.fix-r3
     agent: integration-verifier
   - id: v130.verify-uiux
     name: 'V130 Independent UI/UX Visual Audit: Chromium Matrix (360-500px Dark/Light),
@@ -110348,6 +110349,7 @@ phases:
     - v130.consolidate
     - v130.fix-r1
     - v130.fix-r2
+    - v130.fix-r3
     agent: uiux-auditor
   - id: v130.gate
     name: 'V130 Independent PHASE_GATE / FULL Audit (M1-M5, Boundaries, Structural
@@ -110420,6 +110422,7 @@ phases:
     - v130.consolidate
     - v130.fix-r1
     - v130.fix-r2
+    - v130.fix-r3
     agent: gate-reviewer
   - id: v130.fix-r1
     name: 'V130 R1 Surgical Repair: Hub Markdown Availability Labels, BINDING_REQUIRED
@@ -110646,3 +110649,84 @@ phases:
       (10,438,495 bytes, SHA-256 5fffd2127d819d9662ece41ee25a70e51e8810c759041d50ed1fff6f18565f92;
       shasum -c, hdiutil verify, strict codesign, 8 arm64 binaries, 0 forbidden items,
       cito v0.34.1).'
+  - id: v130.fix-r3
+    name: 'V130 R3 DELTA Repair: Picker Conversation-ID Disclosure, Wake Routing Doc
+      Sync & 0.34.1 Candidate DMG'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [V130-PICKER-CONVERSATION-ID-DISCLOSURE] crates/cito-native/src/core/hub/mcp_app.rs:261-297
+      & crates/cito-native/tests/support/mcp-app.mjs: ensure selectable picker option
+      labels and mirrored `Details` labels never expose `conv:<32-hex>` or any `conv:`
+      prefix—even when literal titles collide with every hex suffix length (4, 8,
+      16, and 32 hex)—while keeping exact machine `<option value=...>` session identifiers,
+      unique final whitespace-normalized labels across the entire option set (including
+      placeholder and arbitrary valid literal titles), and normal non-colliding titles
+      untouched. Add regression tests covering the 4/8/16/32-hex successor-collision
+      sequence plus retained normal and whitespace-colliding title behavior, with
+      both Node VM and real Hub -> Chromium iframe proof.
+
+      - [documentation_lag] docs/HARNESS_UI_CONTRACT.md: add one sentence noting that
+      wake routing JSON is also used for marker-like identifiers and escapes embedded
+      brackets (`\u005b`).
+
+      - [R3-DMG] Rebuild the detached ad-hoc `0.34.1` candidate DMG and `.sha256`
+      sidecar at `/Users/tefx/Projects/cito/target/v130-signoff/candidate/Cito-macos-arm64.dmg`
+      (+ `.sha256`) on the new HEAD.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Strip `conv:` before computing collision suffixes in `core/hub/mcp_app.rs:261-297`
+      so suffix width growth never reaches the `conv:` prefix; if hex suffixes up
+      to `raw.length` collide with literal titles (e.g. `Review · #<4/8/16/32-hex>`),
+      fall back to a collision-free ordinal suffix (` · (2)`, ` · (3)`, ...).
+
+      - Counterexample from `/tmp/cito-v130-gate.full.r2.report.json`: two `Review`
+      bindings (one with a `conv:<32-hex>` session) plus four valid literal titles
+      `Review · #<tail>` for that session''s 4-, 8-, 16-, and 32-hex tails previously
+      doubled width `32 -> 64` and emitted `Review · #conv:<32-hex>` in both the `<option>`
+      label and visible `Details`.
+
+
+      Boundary:
+
+      - allowed_paths: crates/cito-native/src/core/hub/mcp_app.rs, crates/cito-native/tests/support/mcp-app.mjs,
+      docs/HARNESS_UI_CONTRACT.md (plus untracked DMG/probe artifacts strictly under
+      target/v130-signoff/).
+
+      - blocked_paths: plan.yaml, src/macos/**, Cargo.toml, Cargo.lock, crates/cito-native/Cargo.toml,
+      packaging/**, .github/**, bin/**, plugins/*/bin/**.
+
+      - Keep version 0.34.1, zero git tags, zero harness-specific branches in crates/cito-native/src/core/,
+      and leave live ~/.cito/, running daemon, and installed Cito.app untouched.
+
+
+      Admit:
+
+      - `V130-PICKER-CONVERSATION-ID-DISCLOSURE` and `documentation_lag` from `/tmp/cito-v130-gate.full.r2.report.json`
+      pass with Node VM and real Hub -> Chromium proofs, all verification commands
+      exit 0 with zero warnings, and the detached `0.34.1` candidate DMG (+ `.sha256`)
+      at `/Users/tefx/Projects/cito/target/v130-signoff/candidate/Cito-macos-arm64.dmg`
+      is rebuilt and verified on the new HEAD.
+
+
+      Recovery:
+
+      - Revert partial edits in worktree if any check fails; do not edit blocked_paths
+      or touch live ~/.cito/.'
+    verification: 'cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      -- -D warnings && cargo test --locked --lib hub:: && cargo nextest run --locked
+      --test native -E ''test(/hub/)'' && node --test crates/cito-native/tests/support/mcp-app.mjs'
+    refs:
+    - crates/cito-native/src/core/hub/mcp_app.rs
+    - crates/cito-native/tests/support/mcp-app.mjs
+    - docs/HARNESS_UI_CONTRACT.md
+    depends_on:
+    - v130.fix-r2
+    agent: software-engineer
