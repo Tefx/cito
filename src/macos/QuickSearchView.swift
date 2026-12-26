@@ -24,6 +24,7 @@ private struct QuickSearchContent: View {
     @FocusState private var searches: Bool
     @FocusState private var resultsFocused: Bool
     @State private var inspecting = false
+    @State private var chromeHeight: CGFloat = 0
     @State private var coverageExpanded = false
     @State private var composerFocusRequest: UUID?
     @State private var actionError: (selection: WorkspaceStore.DirectorySelection, text: String)?
@@ -31,11 +32,12 @@ private struct QuickSearchContent: View {
 
     private var hubs: [Hub] { app.hubs.filter(\.enabled) }
     private var active: Bool { store.isOpen && store.query.mode == .directory }
-    private var candidates: [DirectoryCandidate] {
-        store.visibleCandidates
-    }
+    private var candidates: [DirectoryCandidate] { store.visibleCandidates }
+    private var actionsAvailable: Bool { store.directoryActionsAvailable }
     private var selection: Binding<WorkspaceStore.DirectorySelection?> {
-        Binding(get: { store.directorySelection }, set: { id in store.selectDirectory(id) })
+        Binding(get: { store.directorySelection }, set: { id in
+            if id != nil || !store.queryPending { store.selectDirectory(id) }
+        })
     }
     private var selectedPeer: RemotePeer? {
         store.visiblePeers.first { peerID($0) == store.directorySelection }
@@ -52,28 +54,23 @@ private struct QuickSearchContent: View {
             VStack(spacing: 0) {
                 let compact = geometry.size.width < 500
                 let short = geometry.size.height < 330
-                let compactActions = short && !split && !drilledIn
-                if short {
-                    // Let search, filters and notices scroll before they can push the dock out of the window.
-                    let chrome = VStack(spacing: 0) {
-                        topContent(drilledIn: drilledIn, compact: compact, short: true)
-                        if active && compactActions { footer(split: split, drilledIn: drilledIn) }
-                    }
-                    let cap = geometry.size.height / 3
-                    ViewThatFits(in: .vertical) {
-                        chrome.fixedSize(horizontal: false, vertical: true)
-                        ScrollView { chrome }.frame(height: cap)
-                    }.frame(maxHeight: cap, alignment: .top).clipped()
-                } else {
-                    topContent(drilledIn: drilledIn, compact: compact, short: false)
-                }
+                let messageDraft = store.draft.flatMap { $0.pin.reply == nil ? $0 : nil }
+                // One field and one scroll owner, even when the window has very little height.
+                ScrollView {
+                    topContent(drilledIn: drilledIn, compact: compact, short: short)
+                        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: { chromeHeight = $0 })
+                }.frame(height: min(chromeHeight, geometry.size.height * (short ? 1 / 3 : 0.45)))
                 if active {
-                    HStack(spacing: 0) {
-                        if split {
-                            results.frame(width: floor((geometry.size.width - 1) * 0.52))
-                            Divider()
-                        }
-                        // Keep the dock at the same view identity when resizing or drilling in.
+                    let layout: AnyLayout = if split { AnyLayout(HStackLayout(spacing: 0)) }
+                    else if drilledIn { AnyLayout(ZStackLayout(alignment: .topLeading)) }
+                    else { AnyLayout(VStackLayout(spacing: 0)) }
+                    layout {
+                        // Keep the List mounted so AppKit retains its clip-view position.
+                        results(showSectionHeaders: geometry.size.height >= 270 || messageDraft == nil)
+                            .frame(width: split ? floor((geometry.size.width - 1) * 0.52) : nil)
+                            .clipped().opacity(drilledIn ? 0 : 1).accessibilityHidden(drilledIn)
+                            .allowsHitTesting(!drilledIn)
+                        if split { Divider() }
                         VStack(spacing: 0) {
                             if drilledIn {
                                 Button(action: back) { Label("Back to Results", systemImage: "chevron.left") }
@@ -81,24 +78,29 @@ private struct QuickSearchContent: View {
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .padding([.top, .horizontal], CitoTokens.Spacing.small)
                             }
-                            if split || drilledIn { inspector }
-                            else { results }
-                            if !compactActions { footer(split: split, drilledIn: drilledIn) }
-                            if let draft = store.draft, draft.pin.reply == nil {
+                            let inspectorVisible = split || drilledIn
+                            inspector.frame(height: inspectorVisible ? nil : 0)
+                                .clipped().opacity(inspectorVisible ? 1 : 0).accessibilityHidden(!inspectorVisible)
+                                .allowsHitTesting(inspectorVisible)
+                            footer(split: split, drilledIn: drilledIn)
+                            if let draft = messageDraft {
                                 Divider()
                                 QuickSearchComposer(store: store, app: app, draft: draft,
                                     browsingAway: !isViewingRecipient(draft), windowHeight: geometry.size.height,
                                     focusRequest: composerFocusRequest, onEscape: { escape(split: split) })
                             }
-                        }.frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
+                        }.frame(maxWidth: .infinity, maxHeight: split || drilledIn ? .infinity : nil)
+                    }.frame(maxHeight: .infinity)
                 } else {
                     CitoPlaceholder("Activate Directory to search.")
                 }
             }
             .onExitCommand { escape(split: split) }
             .onAppear { installEscape { escape(split: split) } }
-            .onChange(of: split) { value in installEscape { escape(split: value) } }
+            .onChange(of: split) { value in
+                if !value, !searches, let rename, selectedPeer.map(rename.owns) == true { inspecting = true }
+                installEscape { escape(split: value) }
+            }
             .onDisappear { installEscape(nil) }
         }
         .background(Color(nsColor: CitoPalette.canvas))
@@ -129,10 +131,11 @@ private struct QuickSearchContent: View {
 
     private func topContent(drilledIn: Bool, compact: Bool, short: Bool) -> some View {
         VStack(spacing: 0) {
-            if !drilledIn {
+            VStack(spacing: 0) {
                 header(compact: compact, short: short)
                 Divider()
-            }
+            }.frame(height: drilledIn ? 0 : nil).clipped().opacity(drilledIn ? 0 : 1)
+                .accessibilityHidden(drilledIn).allowsHitTesting(!drilledIn)
             if active {
                 SendAdvisory(store: store)
                 if let feedback = store.enrollmentFeedback {
@@ -162,6 +165,11 @@ private struct QuickSearchContent: View {
                     HStack(spacing: CitoTokens.Spacing.small) { scopeFilter; filterMenus; counts }
                 }
             }.controlSize(.small).disabled(!active)
+            if active, store.query.harnessMode != "all" {
+                Label("Filtered to \(typeTitle)", systemImage: "line.3.horizontal.decrease.circle")
+                    .font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
+                    .lineLimit(1).help("Clear the Type filter to search all types.")
+            }
             if active, let coverage = store.directoryCoverage, let notice = coverage.notice {
                 coverageDisclosure(coverage, notice: notice)
             }
@@ -236,6 +244,14 @@ private struct QuickSearchContent: View {
             .sorted { ($0.order, $0.id) < ($1.order, $1.id) }
     }
 
+    private var typeTitle: String {
+        switch store.query.harnessMode {
+        case "human": "People"
+        case "plugin": singleLineDisplayText(app.menu.harness(store.query.harness)?.display_name ?? store.query.harness)
+        default: "All Types"
+        }
+    }
+
     private var typeMenu: some View {
         Menu {
             typeChoice("All Types", harness: "all", mode: "all")
@@ -244,12 +260,7 @@ private struct QuickSearchContent: View {
                 typeChoice(singleLineDisplayText(type.display_name), harness: type.id, mode: "plugin")
             }
         } label: {
-            let title = switch store.query.harnessMode {
-            case "human": "People"
-            case "plugin": singleLineDisplayText(harnesses.first { $0.id == store.query.harness }?.display_name ?? store.query.harness)
-            default: "All Types"
-            }
-            Text(verbatim: title).lineLimit(1)
+            Text(verbatim: typeTitle).lineLimit(1)
         }.menuStyle(.borderlessButton).accessibilityLabel("Type filter")
     }
 
@@ -287,47 +298,50 @@ private struct QuickSearchContent: View {
     }
 
     private func deviceName(_ id: OpaqueString) -> String {
-        if let handoff = store.deviceHandoff, handoff.id == id { return handoff.title }
-        let raw = singleLineDisplayText(store.peers.first {
-            $0.host_id.map(OpaqueString.init(wrappedValue:)) == id
-        }?.host_name ?? "")
-        return raw.isEmpty ? String(id.wrappedValue.prefix(8)) : (raw.lowercased().hasSuffix(".local") ? String(raw.dropLast(6)) : raw)
+        if let handoff = store.deviceHandoff, handoff.id == id,
+           !actionsAvailable || !store.deviceIDs.contains(id) { return handoff.title }
+        return store.deviceTitle(id)
     }
 
-    private var results: some View {
-        VStack(spacing: 0) {
-            if store.visiblePeers.isEmpty && candidates.isEmpty {
-                if store.queryPending {
-                    CitoPlaceholder("Searching…")
-                } else {
-                    ScrollView { emptyState.padding(CitoTokens.Spacing.medium) }
-                        .frame(maxHeight: .infinity)
-                }
-            } else {
-                resultList
-            }
+    private func results(showSectionHeaders: Bool) -> some View {
+        let peers = store.visiblePeers
+        let local = candidates
+        let empty = peers.isEmpty && local.isEmpty
+        let peerLabels = peers.map { SessionPresentation.directoryLabel($0, harnessDisplayName: app.menu.harness($0.harness)?.display_name) }
+        let localLabels = local.map {
+            SessionPresentation.Label(title: candidateTitle($0), about: nil, branch: $0.branch, address: "", listenerID: $0.session_id)
         }
+        let details = SessionPresentation.disambiguations(peerLabels + localLabels)
+        return resultList(peers, local: local, details: details, showSectionHeaders: showSectionHeaders)
+            .opacity(empty ? 0 : 1).accessibilityHidden(empty).allowsHitTesting(!empty)
+            .overlay {
+                if empty {
+                    if store.queryPending { CitoPlaceholder("Searching…") }
+                    else { ScrollView { emptyState.padding(CitoTokens.Spacing.medium) } }
+                }
+            }
     }
 
-    private var resultList: some View {
+    private func resultList(_ peers: [RemotePeer], local: [DirectoryCandidate], details: [String?],
+                            showSectionHeaders: Bool) -> some View {
         ScrollViewReader { proxy in
             List(selection: selection) {
-                if !store.visiblePeers.isEmpty {
+                if !peers.isEmpty {
                     Section {
-                        ForEach(store.visiblePeers, id: \.directoryRowKey) { peer in
-                            peerRow(peer).tag(peerID(peer)).id(peerID(peer))
+                        ForEach(Array(peers.enumerated()), id: \.element.directoryRowKey) { index, peer in
+                            peerRow(peer, detail: details[index]).tag(peerID(peer)).id(peerID(peer))
                         }
                     } header: {
-                        resultHeader("In Network")
+                        if showSectionHeaders { resultHeader("In Network") }
                     }
                 }
-                if !candidates.isEmpty {
+                if !local.isEmpty {
                     Section {
-                        ForEach(candidates, id: \.directoryRowKey) { candidate in
-                            candidateRow(candidate).tag(candidateID(candidate)).id(candidateID(candidate))
+                        ForEach(Array(local.enumerated()), id: \.element.directoryRowKey) { index, candidate in
+                            candidateRow(candidate, detail: details[peers.count + index]).tag(candidateID(candidate)).id(candidateID(candidate))
                         }
                     } header: {
-                        resultHeader("Available on This Mac")
+                        if showSectionHeaders { resultHeader("Available on This Mac") }
                     }
                 }
             }
@@ -342,8 +356,10 @@ private struct QuickSearchContent: View {
                             store.visiblePeers.contains(peer) && selectResult(id)
                         }, inspect: inspectSelection)
                     } else if let candidate = candidates.first(where: { candidateID($0) == id }) {
-                        Button("Inspect…") { if selectResult(id) { inspectSelection() } }
-                        if canListen(candidate) { Button("Listen") { listen(candidate) } }
+                        Button("Inspect…") { if selectResult(id) { inspectSelection() } }.disabled(!actionsAvailable)
+                        if candidate.listenReadiness == .ready {
+                            Button("Listen") { listen(candidate) }.disabled(!listenEnabled(candidate))
+                        }
                     }
                 }
             } primaryAction: { items in
@@ -365,9 +381,26 @@ private struct QuickSearchContent: View {
                 description: singleLineDisplayText(store.error ?? store.directoryEmptyText),
                 action: .init(title: "Retry", perform: store.refresh))
         }
+        let reason: String? = switch store.localDiscoveryReason {
+        case .checkingSetup: "Checking Agent App setup on this Mac."
+        case .scanning: "Looking for sessions on this Mac."
+        case .discoveryUnavailable: "Local session discovery is unavailable."
+        case .discoveryFailed: "Could not discover sessions on this Mac."
+        case .noEligibleHub: "No Hub in this view is available for local sessions."
+        case .noMatches: "No available sessions on this Mac match this view."
+        case .notApplicable, nil: nil
+        }
         if hasFilters {
             return CitoEmptyState(icon: "magnifyingglass", title: "No Results in This View",
-                description: store.directoryEmptyText, action: .init(title: "Reset Filters", perform: resetFilters))
+                description: reason ?? store.directoryEmptyText, action: .init(title: "Reset Filters", perform: resetFilters))
+        }
+        if let reason {
+            return CitoEmptyState(icon: "person.2", title: "No Sessions or People", description: reason,
+                                  action: .init(title: "Refresh", perform: store.refresh))
+        }
+        if store.localDiscoveryReason == .notApplicable || app.settings.apps.contains(where: \.isConfigured) {
+            return CitoEmptyState(icon: "person.2", title: "No Sessions or People",
+                                  description: store.directoryEmptyText, action: .init(title: "Refresh", perform: store.refresh))
         }
         return CitoEmptyState(icon: "person.2", title: "No Sessions or People",
             description: "Connect an Agent App to make local sessions available to listen.",
@@ -436,18 +469,20 @@ private struct QuickSearchContent: View {
     }
 
     @ViewBuilder private func footer(split: Bool, drilledIn: Bool) -> some View {
-        let peer = ((!split && !drilledIn) || (split && !hasSelection)) ? actionablePeer : nil
-        if (!split && !drilledIn && hasSelection) || peer.map(store.canMessage) == true {
+        let peer = !split && !drilledIn ? selectedPeer ?? actionablePeer : split && !hasSelection ? actionablePeer : nil
+        if (!split && !drilledIn && hasSelection) || peer?.canMessage == true {
             HStack(spacing: CitoTokens.Spacing.small) {
                 if !split && hasSelection {
                     Button("Inspect…", action: inspectSelection).keyboardShortcut("i", modifiers: .command)
                 }
-                if !split, let candidate = selectedCandidate, canListen(candidate) {
+                if !split, let candidate = selectedCandidate, candidate.listenReadiness == .ready {
                     Button("Listen and Compose") { compose(candidate) }.keyboardShortcut(.return, modifiers: .shift)
+                        .disabled(!listenEnabled(candidate))
                 }
                 Spacer(minLength: 0)
-                if let peer, store.canMessage(peer) {
-                    Button("Message…") { compose(to: peer) }.keyboardShortcut(.return, modifiers: .shift)
+                if let peer, peer.canMessage {
+                    Button { compose(to: peer) } label: { Label("Message…", systemImage: "envelope") }
+                        .keyboardShortcut(.return, modifiers: .shift).disabled(!store.canMessage(peer))
                 }
             }.buttonStyle(CitoGhostActionStyle()).controlSize(.small)
                 .padding(.horizontal, CitoTokens.Spacing.small).padding(.vertical, CitoTokens.Spacing.tiny)
@@ -475,17 +510,19 @@ private struct QuickSearchContent: View {
 
     private var actionablePeer: RemotePeer? { store.directoryActionPeer }
 
-    private func canListen(_ candidate: DirectoryCandidate) -> Bool {
-        active && store.canListen(candidate) && !store.enrollmentPending
+    private func listenEnabled(_ candidate: DirectoryCandidate) -> Bool {
+        guard actionsAvailable, !store.enrollmentPending, !app.draftEditFenceActive,
+              candidate.listenReadiness == .ready, let hub = app.hub(candidate.hub) else { return false }
+        return hub.readiness == .connected && hub.action_authority != nil
     }
 
     private func listen(_ candidate: DirectoryCandidate) {
-        guard canListen(candidate) else { return }
+        guard listenEnabled(candidate) else { return }
         store.listen(candidate)
     }
 
     private func compose(_ candidate: DirectoryCandidate) {
-        guard canListen(candidate), selectedCandidate == candidate else { return }
+        guard listenEnabled(candidate), selectedCandidate == candidate else { return }
         guard store.draft?.text.isEmpty != false else {
             actionError = (candidateID(candidate), "Finish or cancel the pinned draft before listening and composing.")
             return
@@ -507,7 +544,7 @@ private struct QuickSearchContent: View {
     }
 
     private func copyOrInspect() {
-        guard active, !store.queryPending else { return }
+        guard actionsAvailable else { return }
         if let peer = actionablePeer, !peer.directoryCopyAddress.isEmpty {
             store.selectDirectory(peerID(peer))
             if !copyAddress(peer) {
@@ -532,7 +569,7 @@ private struct QuickSearchContent: View {
     private func inspectSelection() { inspecting = true; searches = false }
 
     private func selectResult(_ id: WorkspaceStore.DirectorySelection) -> Bool {
-        guard active, !store.queryPending else { return false }
+        guard actionsAvailable else { return false }
         switch id {
         case .peer: guard store.visiblePeers.contains(where: { peerID($0) == id }) else { return false }
         case .candidate: guard candidates.contains(where: { candidateID($0) == id }) else { return false }
@@ -542,7 +579,7 @@ private struct QuickSearchContent: View {
     }
 
     private func move(by step: Int) {
-        guard active, !store.queryPending else { return }
+        guard actionsAvailable else { return }
         let ids = store.visiblePeers.map(peerID) + candidates.map(candidateID)
         guard !ids.isEmpty else { return }
         let previous = store.directorySelection.flatMap { ids.firstIndex(of: $0) } ?? (step > 0 ? -1 : ids.count)
@@ -553,50 +590,47 @@ private struct QuickSearchContent: View {
     private func candidateID(_ candidate: DirectoryCandidate) -> WorkspaceStore.DirectorySelection { candidate.directoryRowKey }
 
     private func displayTitle(_ peer: RemotePeer) -> String {
-        let appName = app.menu.harnesses.first { $0.id == peer.harness }?.display_name
-        let preferred = peer.display_title.flatMap { $0.trimmedWhitespace.isEmpty ? nil : $0 }
-        let name = preferred ?? (peer.use_app_title == true ? appName ?? peer.title : peer.title)
-        let title = singleLineDisplayText(name ?? "")
-        return title.isEmpty ? singleLineDisplayText(appName ?? peer.display_address) : title
+        peer.directoryTitle(harnessDisplayName: app.menu.harness(peer.harness)?.display_name)
     }
 
-    private func peerRow(_ peer: RemotePeer) -> some View {
+    private func peerRow(_ peer: RemotePeer, detail: String?) -> some View {
         let title = displayTitle(peer)
         let user = singleLineDisplayText(peer.user)
         let handle = peer.is_self_principal == false && !user.isEmpty && user.lowercased() != title.lowercased() ? "@\(user)" : ""
-        let host = store.selectedDeviceFilter == .all ? singleLineDisplayText(peer.host_name) : ""
-        let device = host.lowercased().hasSuffix(".local") ? String(host.dropLast(6)) : host
-        let path = location(repo: peer.repo ?? "", branch: peer.branch ?? "", cwd: peer.cwd ?? "")
+        let device = store.selectedDeviceFilter == .all ? deviceDisplayName(peer.host_name) : ""
+        let path = workspaceLocation(repo: peer.repo, branch: peer.branch, cwd: peer.cwd)
         let hub = showHubInContext ? peer.hub ?? "" : ""
-        let snippet = peer.display_about ?? peer.about ?? ""
-        let details = store.query.text.wrappedValue.isEmpty ? [handle, path, device, hub, snippet] : [snippet, handle, path, device, hub]
-        return resultRow(title: title, harness: peer.harness, contexts: details,
-                         id: peer.session_id ?? peer.listener_id) {
+        let idleSearch = store.query.text.wrappedValue.isEmpty
+        let about = (idleSearch ? peer.about ?? peer.display_about : peer.display_about ?? peer.about) ?? ""
+        let branchInPath = !path.isEmpty && detail == peer.branch.map(singleLineDisplayText) && peer.branch != nil
+        let distinguishing = detail == singleLineDisplayText(about) || branchInPath ? "" : detail ?? ""
+        let contexts = idleSearch ? [distinguishing, path, handle, device, hub] :
+            [distinguishing, about, path, handle, device, hub]
+        return resultRow(title: title, harness: peer.harness, contexts: contexts, about: idleSearch ? about : "") {
             if !peer.directoryCopyAddress.isEmpty {
-                Button("Copy") {
+                SessionAddressCopyButton(style: .row, key: WorkspaceStore.addressCopyKey(peer.routeID), feedback: app.copyFeedback) {
                     if selectResult(peerID(peer)), !copyAddress(peer) { inspectSelection() }
-                }.buttonStyle(CitoGhostActionStyle()).disabled(store.queryPending)
-                    .accessibilityLabel("Copy Address").help("Copy Address")
+                }.disabled(!actionsAvailable)
             }
         }
     }
 
-    private func candidateRow(_ candidate: DirectoryCandidate) -> some View {
+    private func candidateRow(_ candidate: DirectoryCandidate, detail: String?) -> some View {
         let title = candidateTitle(candidate)
-        return resultRow(title: title, harness: candidate.harness, contexts: candidateContext(candidate), id: candidate.session_id) {
-            if candidate.needs_reload {
-                if let command = candidate.reload_command, !command.isEmpty {
-                    let key = reloadCopyKey(candidate)
-                    DirectoryReloadButton(command: command, key: key, feedback: app.copyFeedback, copy: store.copyText)
-                } else {
-                    Image(systemName: "arrow.clockwise").foregroundStyle(CitoTokens.foreground(.warning))
-                        .accessibilityLabel("Reload Needed").help("Reload Needed")
-                }
-            } else if store.isEnrolling(candidateID(candidate)) {
+        let reason = candidateReadinessText(candidate)
+        return resultRow(title: title, harness: candidate.harness,
+                         contexts: [detail ?? "", reason ?? ""] + candidateContext(candidate)) {
+            if store.isEnrolling(candidateID(candidate)) {
                 ProgressView().controlSize(.small).accessibilityLabel("Listening request pending")
-            } else if store.canListen(candidate) {
-                Button { listen(candidate) } label: { Text("Listen").foregroundStyle(CitoTokens.foreground(.accent)) }
-                    .buttonStyle(.borderless).controlSize(.small).disabled(!canListen(candidate))
+            } else if candidate.listenReadiness == .needsReload, let command = reloadCommand(candidate) {
+                DirectoryReloadButton(command: command, hub: candidate.hub, harness: candidate.harness,
+                                      session: candidate.session_id, feedback: app.copyFeedback, copy: { text in
+                    guard actionsAvailable, store.visibleCandidates.contains(candidate) else { return false }
+                    return store.copyText(text)
+                }).disabled(!actionsAvailable)
+            } else if candidate.listenReadiness == .ready {
+                Button("Listen") { listen(candidate) }.buttonStyle(CitoGhostActionStyle(tone: .accent))
+                    .controlSize(.small).disabled(!listenEnabled(candidate))
                     .help("Listen on \(singleLineDisplayText(candidate.hub))")
             }
         }
@@ -604,7 +638,7 @@ private struct QuickSearchContent: View {
 
     private func candidateInspector(_ candidate: DirectoryCandidate) -> some View {
         let title = candidateTitle(candidate)
-        let context = contextParts(candidateContext(candidate) + [shortID(candidate.session_id)], excluding: title)
+        let context = contextParts([showHubInContext ? candidate.hub : ""], excluding: title)
             .joined(separator: " · ")
         return ScrollView {
             CitoCard(header: {
@@ -618,51 +652,52 @@ private struct QuickSearchContent: View {
                     Text(verbatim: context).font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
                         .textSelection(.enabled)
                 }
-                if candidate.needs_reload {
+                DirectorySessionFacts(about: nil, repository: candidate.repo, branch: candidate.branch,
+                                      directory: candidate.cwd, device: "This Mac")
+                if store.isEnrolling(candidateID(candidate)) {
+                    ProgressView("Listening request pending…").controlSize(.small)
+                } else if candidate.listenReadiness == .needsReload {
                     CitoSection(title: "Reload Needed") {
                         Text("Reload this session before listening.").font(CitoTokens.secondary)
-                        if let command = candidate.reload_command, !command.isEmpty {
-                            CitoCopyableValue(value: command, key: reloadCopyKey(candidate), feedback: app.copyFeedback,
-                                              copy: { store.copyText(command) })
+                        if let command = reloadCommand(candidate) {
+                            CitoCopyableValue(value: command,
+                                key: DirectoryReloadButton.key(hub: candidate.hub, harness: candidate.harness, session: candidate.session_id),
+                                feedback: app.copyFeedback, copy: {
+                                    actionsAvailable && store.visibleCandidates.contains(candidate) && store.copyText(command)
+                                })
+                                .disabled(!actionsAvailable)
                         }
                     }
-                } else if store.isEnrolling(candidateID(candidate)) {
-                    ProgressView("Listening request pending…").controlSize(.small)
-                } else if store.canListen(candidate) {
+                } else if let reason = candidateReadinessText(candidate) {
+                    CitoInlineRow(title: "Listen Mode", subtitle: reason)
+                } else {
                     CitoActionBar {
                         Button("Listen") { listen(candidate) }.buttonStyle(CitoGhostActionStyle())
-                            .disabled(!canListen(candidate))
+                            .disabled(!listenEnabled(candidate))
                     } trailing: {
                         Button("Listen and Compose") { compose(candidate) }
                             .buttonStyle(CitoPrimaryActionStyle()).keyboardShortcut(.return, modifiers: .shift)
-                            .disabled(!canListen(candidate))
+                            .disabled(!listenEnabled(candidate))
                     }
-                } else {
-                    CitoInlineRow(title: "Listen Mode", subtitle: "This session is not ready to listen.")
                 }
             }.padding(CitoTokens.Spacing.medium)
         }
     }
 
-    private func resultRow<Trailing: View>(title: String, harness: String, contexts: [String], id: String,
+    private func resultRow<Trailing: View>(title: String, harness: String, contexts: [String], about: String = "",
                                            @ViewBuilder trailing: () -> Trailing) -> some View {
-        let suffix = shortID(id)
-        let parts = contextParts(contexts, excluding: title).filter { $0 != suffix }
-        let context = parts.joined(separator: " · ")
-        let full = [context, suffix].filter { !$0.isEmpty }.joined(separator: " · ")
+        let context = contextParts(contexts, excluding: title).joined(separator: " · ")
         return HStack(spacing: CitoTokens.Spacing.small) {
             entityIcon(title: title, harness: harness, size: 20)
             VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: title).font(CitoTokens.body.weight(.medium)).lineLimit(1).help(title)
-                if !full.isEmpty {
-                    HStack(spacing: 0) {
-                        if !context.isEmpty { Text(verbatim: context).lineLimit(1) }
-                        if !suffix.isEmpty {
-                            Text(verbatim: context.isEmpty ? suffix : " · \(suffix)").fixedSize()
-                        }
-                    }
-                    .font(CitoTokens.tabular(CitoTokens.secondary)).foregroundStyle(NativeSurfaceTokens.secondary)
-                    .accessibilityElement(children: .ignore).accessibilityLabel(Text(verbatim: full)).help(full)
+                Text(verbatim: title).font(CitoTokens.sessionTitle).lineLimit(1).help(title)
+                if !about.trimmedWhitespace.isEmpty {
+                    Text(verbatim: about).font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if !context.isEmpty {
+                    Text(verbatim: context).lineLimit(1).font(CitoTokens.secondary)
+                        .foregroundStyle(NativeSurfaceTokens.secondary).help(context)
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
             trailing().fixedSize()
@@ -677,7 +712,7 @@ private struct QuickSearchContent: View {
     }
 
     private func entityIcon(title: String, harness: String, size: CGFloat) -> CitoEntityIcon {
-        let meta = app.menu.harnesses.first { $0.id == harness }
+        let meta = app.menu.harness(harness)
         return CitoEntityIcon(iconPath: meta?.icon_path, title: title, tint: meta?.tint,
                               systemImage: meta?.sf_symbol, size: size)
     }
@@ -685,22 +720,29 @@ private struct QuickSearchContent: View {
     private var showHubInContext: Bool { store.query.hub.isEmpty && hubs.count > 1 }
 
     private func candidateTitle(_ candidate: DirectoryCandidate) -> String {
-        let title = singleLineDisplayText(candidate.title)
-        return title.isEmpty ? singleLineDisplayText(candidate.harness_label) : title
+        SessionPresentation.title(projected: nil, raw: candidate.title, useAppTitle: nil, appName: candidate.harness_label)
     }
 
     private func candidateContext(_ candidate: DirectoryCandidate) -> [String] {
-        [location(repo: candidate.repo, branch: candidate.branch, cwd: candidate.cwd), showHubInContext ? candidate.hub : ""]
+        [workspaceLocation(repo: candidate.repo, branch: candidate.branch, cwd: candidate.cwd), showHubInContext ? candidate.hub : ""]
     }
 
-    private func location(repo: String, branch: String, cwd: String) -> String {
-        let repo = singleLineDisplayText(repo), branch = singleLineDisplayText(branch)
-        return repo.isEmpty ? compactHomePath(singleLineDisplayText(cwd)) : repo + (branch.isEmpty ? "" : "/" + branch)
+    private func candidateReadinessText(_ candidate: DirectoryCandidate) -> String? {
+        let hub = app.hub(candidate.hub)
+        if let blocked = candidate.blockedRoute(hub?.readiness) { return blocked.label }
+        switch candidate.listenReadiness {
+        case .ready:
+            if hub?.readiness != .connected { return "Hub unavailable" }
+            return hub?.action_authority == nil ? "Hub access could not be verified." : nil
+        case .hubUnavailable: return "Hub unavailable"
+        case .needsReload: return "Reload needed"
+        case .endpointUnavailable: return "Open this session in its Agent App to listen."
+        }
     }
 
-    private func shortID(_ raw: String) -> String {
-        let id = singleLineDisplayText(raw)
-        return id.isEmpty ? "" : "#\(id.prefix(8))"
+    private func reloadCommand(_ candidate: DirectoryCandidate) -> String? {
+        [candidate.reload_command, app.menu.harness(candidate.harness)?.reload_command]
+            .compactMap { $0 }.first { !$0.isEmpty }
     }
 
     private func contextParts(_ values: [String], excluding title: String) -> [String] {
@@ -708,27 +750,34 @@ private struct QuickSearchContent: View {
         return values.map(singleLineDisplayText).filter { seen.insert($0.lowercased()).inserted }
     }
 
-    private func reloadCopyKey(_ candidate: DirectoryCandidate) -> CopyFeedbackKey {
-        // The feedback is for copying this command, not a fabricated candidate address.
-        .init(endpoint: .hub(candidate.hub), action: .field(candidate.reload_command ?? ""))
-    }
-
 }
 
 @MainActor
-private struct DirectoryReloadButton: View {
+struct DirectoryReloadButton: View {
     let command: String
-    let key: CopyFeedbackKey
+    let hub: String
+    let harness: String
+    let session: String
     @ObservedObject var feedback: CopyFeedback
     let copy: (String) -> Bool
 
+    static func key(hub: String, harness: String, session: String) -> CopyFeedbackKey {
+        // Plugin IDs are canonical; preserve the session's byte identity through String equality.
+        .init(endpoint: .channel(hub: hub, id: harness), action: .field(Data(session.utf8).base64EncodedString()))
+    }
+
     var body: some View {
+        let key = Self.key(hub: hub, harness: harness, session: session)
         let result = feedback.result(for: key)
         Button {
             feedback.perform(key) { copy(command) }
         } label: {
-            Label(result == .copied ? "Copied" : "/reload", systemImage: result == .copied ? "checkmark" : "doc.on.doc")
-                .font(CitoTokens.opaqueValue).foregroundStyle(CitoTokens.foreground(.warning))
+            Label {
+                Text(verbatim: singleLineDisplayText(command)).lineLimit(1).truncationMode(.middle)
+            } icon: {
+                Image(systemName: result == .copied ? "checkmark" : "doc.on.doc")
+            }.font(CitoTokens.opaqueValue).foregroundStyle(CitoTokens.foreground(.warning))
+                .frame(maxWidth: 116, alignment: .trailing)
                 .padding(.horizontal, CitoTokens.Spacing.small).padding(.vertical, CitoTokens.Spacing.tiny)
                 .background(CitoTokens.background(.warning), in: Capsule())
         }

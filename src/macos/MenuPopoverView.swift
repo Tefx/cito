@@ -40,6 +40,7 @@ private struct MenuPopoverContent: View {
     let openSettings: () -> Void
     let quit: () -> Void
     @FocusState private var renameFocused: Bool
+    @State private var fleetHeight: CGFloat?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -48,34 +49,51 @@ private struct MenuPopoverContent: View {
             ForEach(Array(store.alertStrips.enumerated()), id: \.offset) { _, strip in
                 alertStrip(strip).padding(.horizontal, CitoTokens.Spacing.medium).padding(.top, CitoTokens.Spacing.small)
             }
-            ViewThatFits(in: .vertical) {
-                fleet.fixedSize(horizontal: false, vertical: true)
-                ScrollView { fleet }
-            }
+            ScrollView {
+                fleet.onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: { fleetHeight = $0 })
+            }.frame(maxHeight: fleetHeight, alignment: .top)
             Divider()
             footer
         }
     }
 
     private var fleet: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let devices = store.displayedDevices
+        let nameCounts = Dictionary(grouping: store.devices) { $0.title.lowercased() }.mapValues(\.count)
+        let labels = devices.flatMap { device in
+            device.sessions.map { row in
+                SessionPresentation.fleetLabel(row, harnessDisplayName: store.harness(row.harness)?.display_name)
+            }
+        }
+        let disambiguations = SessionPresentation.disambiguations(labels)
+        let descriptions = Dictionary(zip(devices.flatMap(\.sessions).map(\.menuRowID), zip(labels, disambiguations)),
+                                      uniquingKeysWith: { first, _ in first })
+        return VStack(alignment: .leading, spacing: 10) {
             if store.devices.count > 1 {
                 Picker("Devices", selection: Binding(get: { store.selectedDevice }, set: { store.selectDevice($0) })) {
                     Text("All Devices").tag(nil as MenuStore.DeviceID?)
-                    ForEach(store.devices) { Text(verbatim: $0.title).tag(Optional($0.id)) }
+                    ForEach(store.devices) { device in
+                        Text(verbatim: deviceTitle(device, nameCounts: nameCounts)).tag(Optional(device.id))
+                    }
                 }.labelsHidden().pickerStyle(.menu).controlSize(.small)
                     .help("Filter devices · \(store.displayedActiveCount) online")
             }
-            ForEach(store.displayedDevices) { device in
-                CitoCard(header: { deviceHeader(device) }) {
+            ForEach(devices) { device in
+                let shape = RoundedRectangle(cornerRadius: CitoTokens.Radius.card, style: .continuous)
+                VStack(alignment: .leading, spacing: 0) {
+                    deviceHeader(device, title: deviceTitle(device, nameCounts: nameCounts))
                     if store.expandedDevices.contains(device.id) {
-                        VStack(spacing: 0) {
-                            ForEach(device.sessions, id: \.menuRowID) { row in
-                                sessionRow(row, device: device, showsSeparator: row.menuRowID != device.sessions.last?.menuRowID)
+                        ForEach(device.sessions, id: \.menuRowID) { row in
+                            if let (label, detail) = descriptions[row.menuRowID] {
+                                sessionRow(row, title: label.title, detail: detail, device: device,
+                                           showsSeparator: row.menuRowID != device.sessions.last?.menuRowID)
                             }
                         }
                     }
                 }
+                .padding(.horizontal, CitoTokens.Spacing.medium).padding(.vertical, CitoTokens.Spacing.tiny)
+                .background(Color(nsColor: CitoPalette.card), in: shape)
+                .overlay { shape.strokeBorder(Color(nsColor: CitoPalette.hairline)).allowsHitTesting(false) }
             }
             if let hub = store.currentHub, store.includesSessions(on: .thisMac) {
                 available(on: hub)
@@ -207,7 +225,7 @@ private struct MenuPopoverContent: View {
                         HStack(spacing: CitoTokens.Spacing.tiny) {
                             if headline?.canApproveDirectly == false {
                                 Button("Review") { if let approval { store.review(approval) } }
-                                    .buttonStyle(CitoPrimaryActionStyle())
+                                    .buttonStyle(CitoGhostActionStyle())
                                     .help("Review the full request before approving")
                             } else {
                                 Button("Review") { if let approval { store.review(approval) } }
@@ -233,55 +251,74 @@ private struct MenuPopoverContent: View {
         [approval.hub, approval.requester_title ?? ""].map(singleLineDisplayText).filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
-    private func deviceHeader(_ device: MenuStore.Device) -> some View {
+    // Count once for the fleet; MenuStore.deviceTitle(_:) is a single-device lookup.
+    private func deviceTitle(_ device: MenuStore.Device, nameCounts: [String: Int]) -> String {
+        guard let id = device.hostID else { return device.title }
+        return deviceTitleWithSuffix(device.title, id: id, collides: nameCounts[device.title.lowercased(), default: 0] > 1)
+    }
+
+    private func deviceHeader(_ device: MenuStore.Device, title: String) -> some View {
         let opened = store.expandedDevices.contains(device.id)
         let hasRows = store.includesSessions(on: device.id) && !device.sessions.isEmpty
-        return HStack(spacing: 8) {
-            Button {
-                store.toggleDevice(device.id, all: NSEvent.modifierFlags.contains(.option))
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: opened ? "chevron.down" : "chevron.right").font(.caption2.weight(.semibold)).frame(width: 10)
-                        .foregroundStyle(CitoTokens.foreground(.muted)).accessibilityHidden(true)
-                    Text(verbatim: device.title).lineLimit(1)
-                    Text("· \(device.sessions.count)").font(CitoTokens.tabular()).fixedSize()
-                }.font(CitoTokens.body.weight(.semibold))
-                    .foregroundStyle(hasRows ? Color.primary : CitoTokens.foreground(.muted))
-                    .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading).contentShape(Rectangle())
-            }.buttonStyle(.plain)
-                .disabled(!hasRows)
-                .accessibilityLabel("\(device.title), \(device.sessions.count) sessions")
-                .accessibilityValue(!hasRows ? "No sessions in this filter" : opened ? "Expanded" : "Collapsed")
-                .help("\(device.title) · \(device.online ? "Online" : "Offline") · Option-click to expand or collapse all")
-            if let enabled = device.autoListen {
-                let canToggle = device.canManage && (device.id == .thisMac || device.online)
-                let tone: CitoTone = enabled && canToggle ? .success : .muted
-                Toggle("Auto", isOn: Binding(get: { enabled }, set: { store.setAutoListen(device, enabled: $0) }))
-                    .toggleStyle(CitoToggleStyle(shape: .slider)).font(CitoTokens.meta.weight(.medium))
-                    .foregroundStyle(CitoTokens.foreground(tone)).fixedSize()
-                    .padding(.horizontal, CitoTokens.Spacing.small).padding(.vertical, CitoTokens.Spacing.tiny)
-                    .background(CitoTokens.background(tone), in: Capsule())
-                    .accessibilityLabel("Auto Listen on \(device.title)")
-                    .help(canToggle ? "Auto Listen on \(device.title)" : "Auto Listen cannot be changed on this device")
-                    .disabled(!canToggle || app.draftEditFenceActive)
+        let label = HStack(spacing: 6) {
+            if hasRows {
+                Image(systemName: opened ? "chevron.down" : "chevron.right").font(.caption2.weight(.semibold)).frame(width: 10)
+                    .foregroundStyle(CitoTokens.foreground(.muted)).accessibilityHidden(true)
             }
-            if let id = device.hostID {
-                let stop = store.stopSnapshot(host: id.wrappedValue)
-                CitoOverflowMenu(label: "Options for \(device.title)") {
-                    Button("Filter in Quick Search…") { if let filter = store.directoryDevice(device) { openDirectory(filter) } }
-                    if let stop {
+            Text(verbatim: title).lineLimit(1).truncationMode(.middle).layoutPriority(1)
+            Text("· \(device.sessions.count)").font(CitoTokens.tabular()).fixedSize()
+        }.font(CitoTokens.deviceHeader)
+            .foregroundStyle(hasRows ? Color.primary : CitoTokens.foreground(.muted))
+            .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading).contentShape(Rectangle())
+            .accessibilityLabel("\(title), \(device.sessions.count) sessions")
+        return HStack(spacing: 8) {
+            if hasRows {
+                Button { store.toggleDevice(device.id, all: NSEvent.modifierFlags.contains(.option)) } label: { label }
+                    .buttonStyle(.plain).accessibilityValue(opened ? "Expanded" : "Collapsed")
+                    .help("Option-click to expand or collapse all")
+            } else { label }
+            autoControl(device, title: title)
+            CitoOverflowMenu(label: "Options for \(title)") {
+                Text(verbatim: title)
+                Button("Copy Device Name") { _ = workspace.copyText(title) }
+                if device.hostID != nil {
+                    Button("Filter in Quick Search…") {
+                        if let filter = store.directoryDevice(device) { openDirectory(filter) }
+                    }
+                    if let id = device.hostID, let stop = store.stopSnapshot(host: id.wrappedValue) {
                         Divider()
                         Button("Stop All…", role: .destructive) { app.stopDevice(stop) }
                             .disabled(app.draftEditFenceActive)
                     }
-                }.help("Options for \(device.title)")
-            }
+                }
+            }.help("Device Options")
         }.frame(height: 32)
     }
 
-    @ViewBuilder private func sessionRow(_ row: FleetEntry, device: MenuStore.Device, showsSeparator: Bool) -> some View {
-        let meta = store.harnesses.first { $0.id == row.harness }
-        let title = row.menuTitle(harnessDisplayName: meta?.display_name)
+    @ViewBuilder private func autoControl(_ device: MenuStore.Device, title: String) -> some View {
+        let canToggle = device.canManage && (device.id == .thisMac || device.online) && !app.draftEditFenceActive
+        if let reported = device.autoListen {
+            Toggle("Auto", isOn: Binding(get: { reported }, set: { store.setAutoListen(device, enabled: $0) }))
+                .toggleStyle(CitoToggleStyle(shape: .slider)).font(CitoTokens.meta.weight(.medium)).fixedSize()
+                .accessibilityLabel("Auto Listen on \(title)")
+                .help(canToggle ? "Auto Listen" : "Auto Listen cannot be changed on this device")
+                .disabled(!canToggle)
+        }
+        switch device.autoApplication {
+        case .reported: EmptyView()
+        case .pending(let desired, _):
+            let status = desired.map { $0 ? "Turning Auto on…" : "Turning Auto off…" } ?? "Applying Auto change…"
+            Image(systemName: "clock").foregroundStyle(CitoTokens.foreground(.warning))
+                .accessibilityLabel(status).help(status)
+        case .failed(let error):
+            let status = "Auto change failed: \(singleLineDisplayText(error))"
+            Image(systemName: "exclamationmark.circle").foregroundStyle(CitoTokens.foreground(.warning))
+                .accessibilityLabel(status).help(status)
+        }
+    }
+
+    @ViewBuilder private func sessionRow(_ row: FleetEntry, title: String, detail: String?, device: MenuStore.Device, showsSeparator: Bool) -> some View {
+        let meta = store.harness(row.harness)
         let canSee = row.can_set_scope && store.currentHub?.supportsSessionVisibility == true
         if store.renaming?.menuRowID == row.menuRowID {
             HStack(spacing: CitoTokens.Spacing.small) {
@@ -294,9 +331,20 @@ private struct MenuPopoverContent: View {
                 Button("Save", action: store.submitRename).disabled(app.draftEditFenceActive || app.drafts[.rename]?.dirty != true)
             }.controlSize(.small).frame(height: 38)
         } else {
-            CitoInlineRow(title: title, showsSeparator: showsSeparator, leading: {
-                entityIcon(meta).frame(height: 38)
-            }, trailing: {
+            let location = workspaceLocation(repo: row.repo, branch: row.branch, cwd: row.cwd)
+            let branchInLocation = !location.isEmpty && row.branch.map(singleLineDisplayText) == detail && row.branch != nil
+            let context = [branchInLocation ? nil : detail, location == detail || location.isEmpty ? nil : location]
+                .compactMap { $0 }
+            HStack(spacing: CitoTokens.Spacing.small) {
+                entityIcon(meta)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(verbatim: title).font(CitoTokens.sessionTitle).lineLimit(1)
+                    if !context.isEmpty {
+                        Text(verbatim: context.joined(separator: " · ")).font(CitoTokens.secondary)
+                            .foregroundStyle(NativeSurfaceTokens.secondary).lineLimit(1)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                    .help(([title] + context).joined(separator: " · "))
                 HStack(spacing: CitoTokens.Spacing.tiny) {
                     if device.autoListen == true && row.listen_mode == "manual" {
                         Image(systemName: "pin.fill").accessibilityLabel("Pinned").help("Pinned")
@@ -304,25 +352,27 @@ private struct MenuPopoverContent: View {
                     if row.availability != "ACTIVE" {
                         Image(systemName: "pause.circle").accessibilityLabel("Paused or offline").help("Paused or offline")
                     }
-                    if !row.display_address.isEmpty { copyButton(row) }
-                    if !row.display_address.isEmpty || row.can_message || row.can_rename || row.can_pin || row.can_stop || canSee {
-                        sessionActions(row, title: title, canSee: canSee)
-                    }
+                    copyButton(row)
+                    Group {
+                        if !row.display_address.isEmpty || row.can_message || row.can_rename || row.can_pin || row.can_stop || canSee {
+                            sessionActions(row, title: title, canSee: canSee)
+                        } else { Color.clear.accessibilityHidden(true) }
+                    }.frame(width: 22, height: 26)
                 }.font(CitoTokens.meta).foregroundStyle(CitoTokens.foreground(.muted)).fixedSize()
-            }).lineLimit(1).controlSize(.small)
-                .help([title, row.menuContext].filter { !$0.isEmpty }.joined(separator: " · "))
+            }.frame(height: 38).controlSize(.small)
+                .overlay(alignment: .bottomLeading) {
+                    if showsSeparator {
+                        Rectangle().fill(Color(nsColor: CitoPalette.hairline)).frame(height: 1)
+                            .padding(.leading, 18 + CitoTokens.Spacing.small).allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
         }
     }
 
     private func copyButton(_ row: FleetEntry) -> some View {
-        let result = feedback.result(for: WorkspaceStore.addressCopyKey(row.routeID))
-        let label = result == .copied ? "Copied" : result == .failed ? "Copy failed" : "Copy Address"
-        return Button { store.perform(.copyAddress, on: row) } label: {
-            if let result {
-                Image(systemName: result == .copied ? "checkmark" : "exclamationmark.circle").frame(minWidth: 29)
-            } else { Text("Copy").frame(minWidth: 29) }
-        }.buttonStyle(CitoGhostActionStyle(tone: result == .failed ? .danger : .muted))
-            .accessibilityLabel(label).help("\(label): \(row.display_address)")
+        SessionAddressCopyButton(style: .icon, key: WorkspaceStore.addressCopyKey(row.routeID), feedback: feedback) {
+            store.perform(.copyAddress, on: row)
+        }.disabled(row.display_address.isEmpty)
     }
 
     private func sessionActions(_ row: FleetEntry, title: String, canSee: Bool) -> some View {
@@ -391,7 +441,7 @@ private struct MenuPopoverContent: View {
                     }
                     ForEach(groups) { group in
                         if let count = shown[group.id]?.count {
-                            let meta = store.harnesses.first { $0.id == group.id }
+                            let meta = store.harness(group.id)
                             VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
                                 Text("\(meta?.display_name ?? "Session") · \(group.total)")
                                     .font(CitoTokens.tabular().weight(.semibold)).lineLimit(1).accessibilityAddTraits(.isHeader)
@@ -407,8 +457,10 @@ private struct MenuPopoverContent: View {
                 }
             } label: {
                 HStack(spacing: CitoTokens.Spacing.tiny) {
-                    Text("Available on This Mac").font(CitoTokens.body.weight(.semibold))
-                    Text("· \(total)").font(CitoTokens.tabular())
+                    let quiet = total == 0 && !store.availableExpanded
+                    Text("Available on This Mac").font(quiet ? CitoTokens.sessionTitle : CitoTokens.deviceHeader)
+                        .foregroundStyle(quiet ? CitoTokens.foreground(.muted) : Color.primary)
+                    Text("· \(total)").font(CitoTokens.tabular()).foregroundStyle(CitoTokens.foreground(.muted))
                     if !store.availableExpanded, reloads > 0 {
                         Spacer(minLength: 0)
                         CitoStatusPill(tone: .warning, text: reloadTitle).fixedSize()
@@ -419,24 +471,19 @@ private struct MenuPopoverContent: View {
     }
 
     private func candidateRow(_ row: Candidate, meta: HarnessMeta?, hub: Hub) -> some View {
-        let title = singleLineDisplayText(row.title.isEmpty ? meta?.display_name ?? "Session" : row.title)
-        let detail = row.needs_reload == true ? row.reload_hint ?? "Reload the app to listen." : row.cwd
+        let title = SessionPresentation.title(projected: nil, raw: row.title, useAppTitle: nil, appName: meta?.display_name)
+        let detail = row.needs_reload == true ? row.reload_hint ?? "Reload the app to listen." :
+            workspaceLocation(repo: nil, branch: row.branch, cwd: row.cwd)
         return HStack(spacing: 8) {
             entityIcon(meta)
             VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: title).lineLimit(1).help(title)
+                Text(verbatim: title).font(CitoTokens.sessionTitle).lineLimit(1).help(title)
                 Text(verbatim: detail).font(.caption).foregroundStyle(NativeSurfaceTokens.secondary).lineLimit(1).help(detail)
             }
             Spacer(minLength: 0)
             if row.needs_reload == true, let command = store.reloadCommand(row) {
-                Button { copyReload(command) } label: {
-                    Label(command, systemImage: "doc.on.doc").font(CitoTokens.opaqueValue)
-                        .lineLimit(1).frame(maxWidth: 116, alignment: .trailing).fixedSize(horizontal: true, vertical: false)
-                        .foregroundStyle(CitoTokens.foreground(.warning))
-                        .padding(.horizontal, CitoTokens.Spacing.small).padding(.vertical, CitoTokens.Spacing.tiny)
-                        .background(CitoTokens.background(.warning), in: Capsule())
-                }.buttonStyle(.borderless)
-                    .accessibilityLabel("Copy reload command: \(command)").help("Copy \(command)")
+                DirectoryReloadButton(command: command, hub: hub.name, harness: row.harness, session: row.session_id,
+                                      feedback: feedback, copy: workspace.copyText)
             } else if row.needs_reload != true {
                 Button { listen(row, on: hub) } label: { Label("Listen", systemImage: "plus").foregroundStyle(CitoTokens.foreground(.accent)) }.disabled(!canListen(row, on: hub))
             }
@@ -530,7 +577,7 @@ private struct MenuPopoverContent: View {
 
     private func canListen(_ row: Candidate, on hub: Hub) -> Bool {
         !app.draftEditFenceActive && hub.readiness == .connected && row.needs_reload != true &&
-            (row.endpoint_pid != nil || store.harnesses.first(where: { $0.id == row.harness })?.pid_bound == false)
+            (row.endpoint_pid != nil || store.harness(row.harness)?.pid_bound == false)
     }
 
     private func listen(_ row: Candidate, on hub: Hub) {
@@ -558,12 +605,6 @@ private extension FleetEntry {
               session: session_id.map(OpaqueString.init(wrappedValue:)))
     }
 
-    var menuContext: String {
-        let repoName = repo ?? cwd.map { ($0 as NSString).lastPathComponent }
-        let location = [repoName, branch].compactMap { $0 }.map(singleLineDisplayText).filter { !$0.isEmpty }.joined(separator: "/")
-        let rawID = singleLineDisplayText(session_id ?? listener_id)
-        return [location, rawID.isEmpty ? "" : "#" + rawID].filter { !$0.isEmpty }.joined(separator: " · ")
-    }
 }
 
 private extension Candidate { var opaqueSessionID: OpaqueString { .init(wrappedValue: session_id) } }

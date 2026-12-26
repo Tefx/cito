@@ -38,7 +38,10 @@ struct QuickSearchComposer: View {
     private var content: some View {
         VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
             destinationBar
-            ComposerField(editor: draft.pin.editor, text: Binding(get: { store.draft?.text ?? "" }, set: { text in
+            ComposerField(editor: draft.pin.editor, text: Binding(get: {
+                guard let live = store.draft, live.pin == draft.pin else { return draft.text }
+                return live.text
+            }, set: { text in
                 guard store.draft?.pin == draft.pin, editable else { return }
                 store.editComposer(text)
             }), isEditable: editable, onSubmit: submit, onCancel: onEscape)
@@ -141,17 +144,22 @@ private struct ComposerFocus: NSViewRepresentable {
     let request: UUID?
 
     final class Anchor: NSView {
-        var request: UUID?
+        struct FocusIntent: Equatable {
+            let editor: UUID
+            let request: UUID
+        }
+        var intent: FocusIntent?
     }
 
     func makeNSView(context: Context) -> Anchor { Anchor(frame: .zero) }
 
     func updateNSView(_ anchor: Anchor, context: Context) {
-        guard request != anchor.request else { return }
-        anchor.request = request
-        guard let request else { return }
+        let intent = request.map { Anchor.FocusIntent(editor: editor, request: $0) }
+        guard intent != anchor.intent else { return }
+        anchor.intent = intent
+        guard let intent else { return }
         DispatchQueue.main.async { [weak anchor] in
-            guard let anchor, anchor.request == request, let window = anchor.window, window.attachedSheet == nil,
+            guard let anchor, anchor.intent == intent, let window = anchor.window, window.attachedSheet == nil,
                   (window.firstResponder as? NSTextInputClient)?.hasMarkedText() != true,
                   let content = window.contentView, let field = textView(in: content), field.isEditable else { return }
             window.makeFirstResponder(field)

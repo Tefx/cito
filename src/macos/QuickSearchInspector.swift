@@ -28,14 +28,14 @@ struct QuickSearchInspector: View {
     @FocusState private var titleFocused: Bool
 
     private var hub: Hub? { peer.hub.flatMap(app.hub) }
-    private var live: Bool { store.isOpen && store.query.mode == .directory && !store.queryPending }
+    private var live: Bool { store.directoryActionsAvailable }
     private var manage: Bool { live && peer.is_self_principal == true && hub?.readiness == .connected && !app.draftEditFenceActive }
     private var pinned: Bool { peer.listen_mode == "manual" }
     private var editing: Bool { rename?.owns(peer) == true && app.drafts[.rename]?.generation == rename?.generation }
     private var renamePending: Bool { rename?.request.map(app.isPending) == true }
     private var canRename: Bool { manage && rename == nil && app.drafts[.rename] == nil }
     private var canSetVisibility: Bool { peer.can_set_scope == true && hub?.supportsSessionVisibility == true }
-    private var canCompose: Bool { store.canMessage(peer) }
+    private var canCompose: Bool { peer.canMessage && hub?.readiness == .connected }
     private var ownsPeer: Bool { peer.is_self_principal == true }
     private var canStop: Bool { ownsPeer && peer.can_stop == true }
 
@@ -54,7 +54,7 @@ struct QuickSearchInspector: View {
         Button("Copy Address") { if activate(), !copy(peer) { inspect() } }
             .disabled(!live || peer.directoryCopyAddress.isEmpty)
         if canCompose {
-            Button("Message…") { if activate() { message() } }
+            Button("Message…") { if activate() { message() } }.disabled(!live || app.draftEditFenceActive)
         }
         Button("Inspect…") { if activate() { inspect() } }.disabled(!live)
         if ownsPeer {
@@ -84,7 +84,7 @@ struct QuickSearchInspector: View {
     }
 
     private var header: some View {
-        let meta = app.menu.harnesses.first { $0.id == peer.harness }
+        let meta = app.menu.harness(peer.harness)
         return HStack(spacing: CitoTokens.Spacing.small) {
             CitoEntityIcon(iconPath: meta?.icon_path, title: title, tint: meta?.tint,
                            systemImage: meta?.sf_symbol, size: 32)
@@ -102,10 +102,10 @@ struct QuickSearchInspector: View {
     @ViewBuilder private var fields: some View {
         if editing {
             TextField("Session title", text: Binding(get: { app.drafts[.rename]?.text.wrappedValue ?? "" }, set: { value in
-                guard editing else { return }
-                app.edit(.rename, text: value, original: peer.title ?? "")
+                guard editing, let rename else { return }
+                app.edit(.rename, text: value, original: rename.peer.title ?? "")
             })).focused($titleFocused).onAppear { titleFocused = true }.onSubmit(saveRename)
-                .disabled(!manage || renamePending)
+                .disabled(app.draftEditFenceActive || renamePending)
             HStack {
                 Button("Cancel", action: cancelRename).disabled(app.draftEditFenceActive || renamePending)
                 Button("Save", action: saveRename).disabled(!canSave)
@@ -116,15 +116,18 @@ struct QuickSearchInspector: View {
                              feedback: app.copyFeedback, canCopy: live, copy: { _ = copy(peer) })
             Divider()
         }
+        DirectorySessionFacts(about: peer.about ?? peer.display_about, repository: peer.repo,
+                              branch: peer.branch, directory: peer.cwd,
+                              device: deviceDisplayName(peer.host_name))
         let scope = peer.scope.flatMap(SessionVisibility.init(rawValue:))
-        if let scope, manage && canSetVisibility {
+        if let scope, ownsPeer && canSetVisibility {
             CitoInlineRow(title: SessionVisibility.label, trailing: {
                 Picker("Visibility", selection: Binding(get: { scope }, set: { visibility in
                     guard visibility != scope else { return }
                     submit(.visibility(visibility))
                 })) {
                     ForEach(SessionVisibility.allCases, id: \.self) { choice in Text(choice.title).tag(choice) }
-                }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                }.pickerStyle(.segmented).labelsHidden().fixedSize().disabled(!manage)
             })
         } else {
             CitoInlineRow(title: SessionVisibility.label, trailing: { fact(scope?.title ?? "Unknown") })
@@ -155,6 +158,7 @@ struct QuickSearchInspector: View {
                     Button(action: message) { Label("Message…", systemImage: "envelope") }
                         .buttonStyle(CitoGhostActionStyle())
                         .keyboardShortcut(.return, modifiers: .shift).help("Message… (⇧↵)")
+                        .disabled(!store.canMessage(peer))
                 }
             } trailing: {
                 if canStop {
@@ -222,7 +226,7 @@ struct QuickSearchInspector: View {
         guard manage, canStop, let hub, let scope = store.queryScope else { return }
         let fence = ControlFence(hub)
         let isCurrent = {
-            store.queryScope == scope && store.directorySelection == .peer(.init(wrappedValue: peer.routeID)) &&
+            manage && store.queryScope == scope && store.directorySelection == .peer(.init(wrappedValue: peer.routeID)) &&
                 store.visiblePeers.contains(peer) && self.hub.map { ControlFence($0) } == fence
         }
         app.enqueue(.init(surface: .directory, title: "Stop this session?",
@@ -301,6 +305,69 @@ struct QuickSearchInspector: View {
     }
 }
 
+struct DirectorySessionFacts: View {
+    let about: String?, repository: String?, branch: String?, directory: String?, device: String?
+
+    var body: some View {
+        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: CitoTokens.Spacing.small,
+             verticalSpacing: CitoTokens.Spacing.tiny) {
+            fact("About", about)
+            fact("Repository", repository)
+            fact("Branch", branch)
+            fact("Directory", directory.map { compactHomePath(singleLineDisplayText($0)) })
+            fact("Device", device)
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private func fact(_ label: LocalizedStringKey, _ value: String?) -> some View {
+        if let value, !value.trimmedWhitespace.isEmpty {
+            GridRow {
+                Text(label).font(CitoTokens.secondary.weight(.semibold)).fixedSize()
+                Text(verbatim: value).font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
+                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+@MainActor
+struct SessionAddressCopyButton: View {
+    enum Style { case icon, row, inspector }
+    let style: Style
+    let key: CopyFeedbackKey
+    @ObservedObject var feedback: CopyFeedback
+    let copy: () -> Void
+    @State private var hovering = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        let result = feedback.result(for: key)
+        let status = result == .copied ? "Copied" : result == .failed ? "Copy failed" : "Copy Address"
+        let icon = result == .copied ? "checkmark" : result == .failed ? "exclamationmark.circle" : "doc.on.doc"
+        Group {
+            switch style {
+            case .icon:
+                let shape = RoundedRectangle(cornerRadius: 5)
+                Button(action: copy) {
+                    Image(systemName: icon).frame(width: 30, height: 30).contentShape(Rectangle())
+                }.buttonStyle(.borderless)
+                    .background(hovering ? Color(nsColor: CitoPalette.inset) : .clear, in: shape)
+                    .overlay { if focused { shape.strokeBorder(CitoTokens.border(.accent)).allowsHitTesting(false) } }
+                    .focused($focused).onHover { hovering = $0 }
+            case .row:
+                Button(action: copy) {
+                    if result == nil { Text("Copy").frame(minWidth: 30) }
+                    else { Image(systemName: icon).frame(minWidth: 30) }
+                }.buttonStyle(CitoGhostActionStyle(tone: result == .failed ? .danger : .muted))
+            case .inspector:
+                Button(action: copy) {
+                    Label("Copy Address", systemImage: icon)
+                }.buttonStyle(CitoPrimaryActionStyle())
+            }
+        }.accessibilityLabel("Copy Address").accessibilityValue(result == nil ? "" : status).help(status)
+    }
+}
+
 @MainActor
 private struct DirectoryAddress: View {
     let value: String
@@ -315,8 +382,8 @@ private struct DirectoryAddress: View {
             Text(verbatim: value).font(CitoTokens.opaqueValue).textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Button(result == .copied ? "Copied" : "Copy Address", action: copy)
-                .buttonStyle(CitoPrimaryActionStyle()).disabled(!canCopy).fixedSize()
+            SessionAddressCopyButton(style: .inspector, key: key, feedback: feedback, copy: copy)
+                .disabled(!canCopy).fixedSize()
         }
         if result == .failed {
             Text("Could not copy automatically. Select and copy the address above.")
