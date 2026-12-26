@@ -107779,7 +107779,7 @@ phases:
     claimed_at: '2026-12-26T12:50:42.322819Z'
   - id: v128.gate
     name: 'Wave 5C: Independent PHASE_GATE / FULL Acceptance Review'
-    status: claimed
+    status: pending
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent **PHASE_GATE / FULL** acceptance review over `11583ea47fde81dfa93e45246e274473d52f9f05..HEAD`\
       \ certifying complete, zero-shrinkage closure of `SM-1..SM-4`, `M1-M9`, `P1-P6`,\
@@ -107811,5 +107811,3 @@ phases:
     depends_on:
     - v128.consolidate
     agent: gate-reviewer
-    claimed_by: gate-reviewer
-    claimed_at: '2026-12-26T12:50:42.323587Z'
