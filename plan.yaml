@@ -110652,7 +110652,7 @@ phases:
   - id: v130.fix-r3
     name: 'V130 R3 DELTA Repair: Picker Conversation-ID Disclosure, Wake Routing Doc
       Sync & 0.34.1 Candidate DMG'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -110732,3 +110732,26 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-26T23:44:57.891053Z'
+    done_at: '2026-12-26T23:57:33.660693+00:00'
+    evidence: 'Implemented and integrated v130.fix-r3 as 1d6534c58f1c2ed9b5f809b16565d3190684112e
+      (fast-forwarded onto main; worktree & branch removed; 3 allowlisted files changed,
+      +53/-19; zero blocked_paths edits).
+
+      - V130-PICKER-CONVERSATION-ID-DISCLOSURE: stripped conv: before suffix slicing,
+      capped width at raw.length, and fell back to collision-free ordinal suffixes
+      ( · (2), ...) when 4/8/16/32-hex tails collide with literal titles; zero conv:
+      disclosure in option labels or Details.
+
+      - Real mounted-DMG Hub -> Chromium proof: 12 unique labels incl. placeholder,
+      11 exact cito_poll bindings, 0 conv: disclosures (target/v130-signoff/r3-picker-release.log).
+
+      - documentation_lag: added wake routing JSON marker-like & \u005b escape sentence
+      to docs/HARNESS_UI_CONTRACT.md.
+
+      Verification: fmt & diff --check clean; Clippy 0 warnings; hub:: 200/1 ignored;
+      native hub 109 passed; listener-app integration 1 passed; MCP App Node 1 passed.
+
+      Fresh detached ad-hoc 0.34.1 candidate DMG: /Users/tefx/Projects/cito/target/v130-signoff/candidate/Cito-macos-arm64.dmg
+      (12,004,543 bytes, SHA-256 0c979d4b70aa246404468c39df28797cdcf51803d21aaf8280e88e2d5410e399;
+      shasum -c, hdiutil verify, strict codesign, 8 arm64 binaries, 0 forbidden items,
+      cito v0.34.1).'
