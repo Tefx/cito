@@ -107920,7 +107920,7 @@ phases:
   - id: v128.fix-r2
     name: 'Wave 5 DELTA Repair R2: Local Candidate Custom Title, Hub-Independent Reload
       Command, Dead MenuStore.deviceTitle & Wire/Doc Cleanup'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [GATE-R1-F1] crates/cito-native/src/core/daemon/mcp/sessions.rs,\
       \ session_activity.rs, companion_projection.rs, projection.rs -> src/macos/WireModels.swift,\
@@ -107992,3 +107992,5 @@ phases:
     depends_on:
     - v128.fix-r1
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-26T14:25:06.972484Z'
