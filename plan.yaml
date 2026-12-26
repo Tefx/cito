@@ -108751,6 +108751,7 @@ phases:
     - v129.fix-r1
     - v129.fix-r2
     - v129.fix-r3
+    - v129.fix-r4
     agent: integration-verifier
   - id: v129.verify-uiux
     name: 'UI/UX Visual Audit: CitoStatusIcon vs AppIcon.icns, Rename Device… Surfaces
@@ -108835,6 +108836,7 @@ phases:
     - v129.fix-r1
     - v129.fix-r2
     - v129.fix-r3
+    - v129.fix-r4
     agent: uiux-auditor
   - id: v129.gate
     name: 'Phase Gate (FULL): Independent Verification & Protected-Boundary Sign-Off
@@ -108925,6 +108927,7 @@ phases:
     - v129.fix-r1
     - v129.fix-r2
     - v129.fix-r3
+    - v129.fix-r4
     agent: gate-reviewer
   - id: v129.fix-r1
     name: 'DELTA Repair R1: Cleared-Field Prompt Contrast, WindowServer Inbox Activation,
@@ -109295,3 +109298,93 @@ phases:
       Verification (Rust 1.93.1): daemon:: 221 passed; hub:: 195 passed/1 ignored;
       native nextest 354 passed/4 skipped; Clippy 0 warnings; fmt & git diff --check
       clean.'
+  - id: v129.fix-r4
+    name: 'DELTA Repair R4: Single-Authority Directory Device-Name Overlay Across
+      Overlapping Set/Clear'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure]
+
+
+      Deliver:
+
+      - [V129-GATE-04] crates/cito-native/src/core/daemon/{projection.rs,mcp/directory.rs,poll.rs}
+      — Enforce single-authority device-name overlay in Directory capture and projection:
+      when fresh `agent_inventory` reports a cleared custom name (`custom_host_name:
+      null`) on a device whose pre-clear `kv_snapshot` ordinary entry still carried
+      a removed custom name (e.g., `"Studio"`), overwrite both `host_name` and attachment
+      `display_name` from that single `agent_inventory` snapshot (falling back to
+      the record''s own `reported_display_host_name` / `reported_host_name` when inventory
+      omits a name, never leaving a stale pre-clear `custom_host_name` from `kv_snapshot`).
+      Every route for the same `(principal_id, hub, host_id)` — both ordinary and
+      near-`2 MiB` raw singleton fallback — must agree on one coherent effective name
+      and consistent `host:` facet, text-search, and attachment labels inside a single
+      Directory response, even across an overlapping concurrent set/clear.
+
+      - Preserve principal and Hub fences, attachment identities, raw `kv_get` bytes
+      and revisions, the fixed `2 MiB` cap, and later-page readability.
+
+      - Add regression tests in `crates/cito-native/src/core/daemon/{event_tests.rs,tests.rs}`
+      simulating an overlapping pre-clear `kv_snapshot` + post-clear `agent_inventory`
+      (and the set counterpart) across both an ordinary-size record and a near-cap
+      raw-fallback record for the same device.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Grounding report: `/tmp/cito-v129-gate.full.r3.report.json` (`V129-GATE-04`;
+      counterexample logs `/tmp/cito-v129-gate.full.r3.concurrent-clear.log` and `/tmp/cito-v129-gate.full.r3.concurrent-clear.py`).
+
+      - Inspect `crates/cito-native/src/core/daemon/projection.rs:362-433,2254-2271`,
+      `crates/cito-native/src/core/daemon/mcp/directory.rs:223-259,283-323,387-403`,
+      and `crates/cito-native/src/core/daemon/poll.rs` (plus read-only reference to
+      `crates/cito-native/src/core/hub/directory.rs:130-160` and `crates/cito-native/src/core/hub/rpc.rs:374-391`)
+      so `capture_directory` resolves effective names from one coherent snapshot across
+      all sibling search, ranking, and Route DTO attachment label paths without stale
+      pre-clear leakage.
+
+
+      Boundary:
+
+      - owner: software-engineer
+
+      - scope.allowed_paths: ["crates/cito-native/src/core/daemon/projection.rs",
+      "crates/cito-native/src/core/daemon/mcp/directory.rs", "crates/cito-native/src/core/daemon/poll.rs",
+      "crates/cito-native/src/core/daemon/event_tests.rs", "crates/cito-native/src/core/daemon/tests.rs"]
+
+      - scope.blocked_paths: ["plan.yaml", "Cargo.toml", "Cargo.lock", "crates/cito-native/Cargo.toml",
+      "packaging/**", ".github/**", "bin/**", "plugins/*/bin/**", "src/macos/**"]
+
+      - protected_state: Never mutate live ~/.cito/, running daemons, or installed
+      /Applications/Cito.app; do not alter product version 0.34.1 or Swift/macOS sources.
+
+
+      Admit:
+
+      - All verification commands pass cleanly on HEAD, regression tests reproduce
+      and close `V129-GATE-04` for overlapping pre-clear `kv_snapshot` + post-clear
+      `agent_inventory` (and set counterpart) across ordinary and near-cap raw-fallback
+      records of the same device, principal/Hub fences, attachment identities, raw
+      `kv_get` bytes/revisions, the `2 MiB` cap, and later-page readability remain
+      intact, and `git diff --check` exits 0 with zero edits outside `scope.allowed_paths`.
+
+
+      Recovery:
+
+      - Revert only failing local edits inside `scope.allowed_paths`; escalate with
+      concrete reproduction logs if an external contract contradiction blocks closure.'
+    verification: 'cargo test --locked --lib daemon:: && cargo test --locked --lib
+      hub:: && cargo nextest run --locked --test native --no-fail-fast && cargo clippy
+      --workspace --all-targets -- -D warnings && cargo fmt --all -- --check'
+    refs:
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/src/core/daemon/mcp/directory.rs
+    - crates/cito-native/src/core/daemon/poll.rs
+    - crates/cito-native/src/core/daemon/event_tests.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    depends_on:
+    - v129.fix-r3
+    agent: software-engineer
