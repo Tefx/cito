@@ -108546,7 +108546,7 @@ phases:
   - id: v129.consolidate
     name: 'Consolidation: Cross-Stack E2E Tests, Docs Parity, Visual Artifacts, Full
       Suite & Detached 0.34.1 Candidate DMG'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -108642,6 +108642,25 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-26T16:34:52.637466Z'
+    done_at: '2026-12-26T17:04:37.279690+00:00'
+    evidence: 'Implemented and integrated v129.consolidate as fd08bdddec0c62d4b0e25efa9d758871a42b4dff
+      (fast-forwarded onto main; worktree & branch removed; 11 files changed, +495/-37;
+      includes authorized 2-line site/docs/architecture.html cito devices rename synopsis
+      sync; zero blocked_paths edits).
+
+
+      Delivered E2E Hub->Daemon->UI companion & CLI tests (online/retained-offline/0-session
+      rename, both clear forms, cross-Hub/target-config isolation, This Mac precedence,
+      agent refusal, unknown/foreign NOT_FOUND, older-Hub UNSUPPORTED), docs parity
+      (DESIGN.md, FEEDBACK.md, UI_CONTRACT.md, site/docs/architecture.html), 12 visual
+      PNGs + contact sheet under target/route-b-signoff/v129-visual/, and detached
+      ad-hoc 0.34.1 candidate DMG (10,424,025 bytes, SHA-256 e24842772b7f5c5ca5c3deb625d93536c048a6da1f80089294205b67183fc678,
+      hdiutil verify, strict ad-hoc signatures, 8 arm64 binaries, 0 forbidden items,
+      cito v0.34.1).
+
+      Verification: Swift 445 + 16 rendered (-O -warnings-as-errors); Rust lib 904
+      passed/7 ignored; native nextest 354 passed/4 skipped; Clippy 0 warnings; fmt,
+      py_compile, fixture validate, git diff --check clean.'
   - id: v129.verify-runtime
     name: 'Runtime Verification: Live WindowServer Stacking, Hub->Daemon->CLI/UI E2E
       & Detached 0.34.1 Candidate DMG'
