@@ -108419,7 +108419,7 @@ phases:
   - id: v129.macos-device-rename
     name: 'Deliverable 3 (macOS UI): Rename Device… Menu Action, Inline Device-Card
       Editor & Live Directory/Quick Search Projection'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -108525,6 +108525,24 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-26T16:10:19.477689Z'
+    done_at: '2026-12-26T16:34:46.588875+00:00'
+    evidence: 'Implemented and integrated v129.macos-device-rename as 0ce89363d61cc1a65a6ef232408996225c814c8b
+      (fast-forwarded onto main; worktree & branch removed; 16 files changed, +639/-60;
+      includes authorized minimal CoreFoundationTests.swift update for the 57th OutboundOp
+      set_device_host_name; SettingsHubsView.swift & SettingsStore.swift untouched;
+      zero blocked_paths edits).
+
+
+      Delivered Rename Device… in device header ⋯ menu gated on supports_device_rename
+      (remote & This Mac, including folded/0-session cards), inline device-card editor
+      (pre-filled, reported-name placeholder, Return save, Esc cancel, blank clear,
+      draft preservation on failure, authority_changed receipt rejection), live Directory/Quick
+      Search filter/row/Inspector rename without losing selection/scroll, and docs/UI_CONTRACT.md
+      sync.
+
+      Verification: tests/macos/run_swift_tests.sh 445 + 16 rendered (-O -warnings-as-errors,
+      0 failures), git diff --check clean, offscreen Light/Dark previews visually
+      inspected (/tmp/cito-v129-rename/rename-device-{light,dark}.png).'
   - id: v129.consolidate
     name: 'Consolidation: Cross-Stack E2E Tests, Docs Parity, Visual Artifacts, Full
       Suite & Detached 0.34.1 Candidate DMG'
