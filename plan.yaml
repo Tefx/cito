@@ -110225,9 +110225,10 @@ phases:
       - [VR.2] Verify real Producer->Consumer mixed-version tests cover: wake trust/batch/spoof/unclosed-fence/512
       KiB; Hub 2025-06-18 & 2025-11-25 Markdown + structuredContent vs headerless
       JSON and local daemon POST /mcp unchanged JSON; near-RESULT_BUDGET pre-ACK bounding;
-      cito_poll; cito_status zero/retained/active/error UI _meta and tools/list static
-      _meta only on cito_listen; Claude & Pi unread counts/badges; Antigravity 4 states
-      + legacy fallback.
+      cito_poll; cito_status zero/retained/active/error UI _meta and tools/list _meta.ui.resourceUri
+      = "ui://cito/listener" exclusive to cito_listen while pre-existing cito_poll
+      keeps _meta.ui.visibility = ["app"]; Claude & Pi unread counts/badges; Antigravity
+      4 states + legacy fallback.
 
       - [VR.3] Independently execute real headless Chromium functional lifecycle checks
       (500px Dark, 480px Light, 360px Dark & Light across resting, empty, colliding
@@ -110274,6 +110275,7 @@ phases:
     - crates/cito-native/tests/support/plugins/mod.rs
     depends_on:
     - v130.consolidate
+    - v130.fix-r1
     agent: integration-verifier
   - id: v130.verify-uiux
     name: 'V130 Independent UI/UX Visual Audit: Chromium Matrix (360-500px Dark/Light),
@@ -110340,6 +110342,7 @@ phases:
     - crates/cito-native/src/core/state.rs
     depends_on:
     - v130.consolidate
+    - v130.fix-r1
     agent: uiux-auditor
   - id: v130.gate
     name: 'V130 Independent PHASE_GATE / FULL Audit (M1-M5, Boundaries, Structural
@@ -110410,4 +110413,79 @@ phases:
     - plugins/antigravity/native.rs
     depends_on:
     - v130.consolidate
+    - v130.fix-r1
     agent: gate-reviewer
+  - id: v130.fix-r1
+    name: 'V130 R1 Surgical Repair: Hub Markdown Availability Labels, BINDING_REQUIRED
+      Polish, Capture Top-Up & 0.34.1 Candidate DMG'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [R1.1] crates/cito-native/src/core/hub/mcp.rs:274-334 (MUST_FIX, v130.verify-uiux
+      R1): translate raw availability enums in M1 hosted Hub `cito_status` and `cito_find`
+      Markdown `text` to plain human labels (`ACTIVE` -> `Available`, `DISCONNECTED_RETAINED`
+      -> `Offline · Listener retained`) while keeping exact machine enum values intact
+      in `structuredContent`. Add test assertions in `crates/cito-native/src/core/hub/regression_tests.rs`
+      and `crates/cito-native/tests/hub/cases.rs` verifying both human Markdown labels
+      and preserved `structuredContent` values.
+
+      - [R1.2] crates/cito-native/src/core/hub/mcp_app.rs (Polish, v130.verify-uiux
+      R1): remove the duplicated `cito_listen` instruction in `BINDING_REQUIRED` so
+      one line explains disconnection and one verbatim instruction tells the user
+      to run `cito_listen`; keep `crates/cito-native/tests/support/mcp-app.mjs` and
+      `docs/HARNESS_UI_CONTRACT.md` in sync.
+
+      - [R1.3] Capture-harness top-up (untracked `target/v130-signoff/` only): save
+      missing PNGs for fresh no-listener, invalid-theme, open colliding `<select>`,
+      no-draft `Copy Prompt` primary, and coherent `3 unread / 3 skipped / 0 cards`
+      oversized-only fixture; record `clientWidth` alongside `scrollWidth` plus outline
+      extents against scroll viewport for each keyboard stop; capture v127 body-first
+      wake PTY frames and verbatim M1 hosted Markdown responses.
+
+      - [R1.4] Rebuild detached ad-hoc `0.34.1` candidate DMG at `/Users/tefx/Projects/cito/target/v130-signoff/candidate/Cito-macos-arm64.dmg`
+      (+ `.sha256`).
+
+
+      Boundary:
+
+      - allowed_paths: crates/cito-native/src/core/hub/mcp.rs, crates/cito-native/src/core/hub/mcp_app.rs,
+      crates/cito-native/src/core/hub/regression_tests.rs, crates/cito-native/tests/hub/cases.rs,
+      crates/cito-native/tests/support/mcp-app.mjs, docs/HARNESS_UI_CONTRACT.md (plus
+      untracked capture/DMG artifacts strictly under target/v130-signoff/).
+
+      - blocked_paths: plan.yaml, src/macos/**, Cargo.toml, Cargo.lock, crates/cito-native/Cargo.toml,
+      packaging/**, .github/**, bin/**, plugins/*/bin/**.
+
+      - Keep version 0.34.1, zero git tags, zero harness-specific branches in core/,
+      and leave live ~/.cito/, running daemon, and installed Cito.app untouched.
+
+
+      Admit:
+
+      - All R1.1-R1.4 closure items pass, verification commands exit 0 with zero warnings,
+      untracked target/v130-signoff/ captures and detached 0.34.1 candidate DMG +
+      .sha256 are refreshed on the new HEAD.
+
+
+      Recovery:
+
+      - Revert partial edits in worktree if any check fails; do not edit blocked_paths
+      or touch live ~/.cito/.'
+    verification: 'cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      -- -D warnings && cargo test --locked --lib hub:: && cargo nextest run --locked
+      --test native -E ''test(/hub/)'' && node --test crates/cito-native/tests/support/mcp-app.mjs'
+    refs:
+    - crates/cito-native/src/core/hub/mcp.rs
+    - crates/cito-native/src/core/hub/mcp_app.rs
+    - crates/cito-native/src/core/hub/regression_tests.rs
+    - crates/cito-native/tests/hub/cases.rs
+    - crates/cito-native/tests/support/mcp-app.mjs
+    - docs/HARNESS_UI_CONTRACT.md
+    depends_on:
+    - v130.consolidate
+    agent: software-engineer
