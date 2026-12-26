@@ -107781,7 +107781,7 @@ phases:
     claimed_at: '2026-12-26T14:03:02.155054Z'
   - id: v128.gate
     name: 'Wave 5C: Independent PHASE_GATE / FULL Acceptance Review'
-    status: claimed
+    status: pending
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent **PHASE_GATE / FULL** acceptance review over `11583ea47fde81dfa93e45246e274473d52f9f05..HEAD`\
       \ certifying complete, zero-shrinkage closure of `SM-1..SM-4`, `M1-M9`, `P1-P6`,\
@@ -107814,8 +107814,6 @@ phases:
     - v128.consolidate
     - v128.fix-r1
     agent: gate-reviewer
-    claimed_by: gate-reviewer
-    claimed_at: '2026-12-26T14:03:02.156362Z'
   - id: v128.fix-r1
     name: 'Wave 5 DELTA Repair R1: Menu Fallback/UUID Shield, Terminal Approval Pill,
       Segmented Contrast & Harness Gaps'
