@@ -106605,7 +106605,7 @@ phases:
     agent: integration-verifier
   - id: v127.gate
     name: Independent FULL phase gate (v127)
-    status: claimed
+    status: pending
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
       \ ui-craft]\n\nDeliver:\n- Emit `gate.report.v2` (`PHASE_GATE` / `FULL`) over\
       \ `087ceb8a44627143a6ef6496beb0f539d7bbdf73..HEAD` integrating peer `v127.verify-uiux`\
@@ -106654,5 +106654,3 @@ phases:
     - v127.mcp-app
     - v127.pi-bridge
     agent: gate-reviewer
-    claimed_by: gate-reviewer
-    claimed_at: '2026-12-26T08:09:46.616231Z'
