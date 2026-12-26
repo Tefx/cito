@@ -107382,7 +107382,7 @@ phases:
   - id: v128.ui-inbox-approvals
     name: 'Wave 3B: Inbox, Editorial Reader & Approvals Surfaces (M2, M3, M9, P2,
       P6)'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -107445,6 +107445,23 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-26T11:19:46.816226Z'
+    done_at: '2026-12-26T11:41:32.465442+00:00'
+    evidence: 'Implemented and integrated v128.ui-inbox-approvals (2facc3d6 rebased
+      cleanly onto main as ac676af362bcaaebfdf20427b5656fbeaa2bf882; worktree & branch
+      removed; 3 allowlisted files changed, +137/-87).
+
+
+      Delivered M2 cached InboxActivityExcerpt & off-main-thread Markdown, M3/SM-3
+      persistent search/reply editor ownership across breakpoints + body_generation
+      full-text retention across Mark Read + fixed First->Previous pagination bug,
+      M9/P6 approval review keeps Activity visible + permanent-trust hint + Approved
+      vs Superseded (target changed — not executed) + zero bare UUID above consequence
+      + 4.95:1-7.48:1 approval contrast, SM-1/P2 unified title/.local/copy helpers.
+
+      Verification: tests/macos/run_swift_tests.sh 444/444 + --rendered-settings (-O
+      -warnings-as-errors), git diff --check clean. Deferred to v128.consolidate:
+      gallery contrast sample coordinates, dedicated review/Superseded/breakpoint
+      focus rendered checks.'
   - id: v128.ui-settings-sheets
     name: 'Wave 3C: Settings, Manage Hub / Update Sheets & O1/O2 Polish (M6, M7, M9,
       P1, P4, P5, O1-O2)'
