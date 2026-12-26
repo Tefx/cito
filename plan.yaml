@@ -107016,3 +107016,675 @@ phases:
 
       Verification: core::state::tests:: 68/68 passed; native pi_bridge 3/3 passed;
       Clippy 0 warnings; rustfmt --check & git diff --check exit 0.'
+- id: v128
+  name: 'V128 macOS App UX, Flicker/Performance, Naming & Visual Polish Closure (SM-1..SM-4,
+    M1-M9, P1-P6, O1-O2) [REQUIRES_SKILL: ui-craft]'
+  status: pending
+  gate: 'Independent PHASE_GATE / FULL over 11583ea47fde81dfa93e45246e274473d52f9f05..HEAD:
+    all SM-1..SM-4, M1-M9, P1-P6, O1-O2 items verified with zero shrinkage; docs/UI_CONTRACT.md
+    synced; zero integration-specific hardcoding in core/ or src/macos/*.swift; version
+    remains 0.34.1 (no version bump, packaging/.github edits, tags, releases, or live
+    ~/.cito/ mutations); v110/v111 docs/EXPERIENCE.md and v127 wake-card/Pi/MCP-App
+    guarantees intact; full Swift tests (zero warnings), cargo clippy -D warnings,
+    cargo fmt --check, cargo test --lib, cargo nextest --test native, real isolated
+    WindowServer Dark/Light UIUX + >=4.5:1 contrast audit, real approval frame verification,
+    and fresh detached ad-hoc 0.34.1 DMG candidate build all PASS with 0 blocking
+    findings.'
+  context: 'Base commit: 11583ea47fde81dfa93e45246e274473d52f9f05 (origin/main, post-v127
+    FULL gate PASS). Dispatch: Personal:sig_4ed1f5f0ea134af291164388a33b126c (user
+    approved full closure).
+
+    Contract Sync: update docs/UI_CONTRACT.md for approved v128 UX refinements (icon-only
+    fleet Copy rows, 13pt Regular session titles, quieter Auto switch chrome, neutral
+    uninstalled optional apps, non-path repo @ branch, Global Search Shortcut). Zero
+    harness-specific hardcoding in crates/cito-native/src/core/ or src/macos/*.swift.
+
+    Protected / Forbidden: keep version 0.34.1 (no Cargo.toml/Cargo.lock version bump,
+    packaging/**, .github/**, tags, or releases); never mutate live ~/.cito/, running
+    daemon, or installed Cito.app; never weaken v110/v111 docs/EXPERIENCE.md guarantees
+    (reading = zero ACK, Mark All Read? confirmation, ProtectedActivityBulk, PendingComposerSend.ReplyAck,
+    C5 Markdown) or v127 wake-card/Pi/MCP-App contracts; never reopen DONE phases.'
+  depends_on:
+  - v127
+  steps:
+  - id: v128.core-substrate
+    name: 'Wave 1: Rust Core Substrate & Plugin Mechanisms (SM-1, SM-3, SM-4 Codex,
+      P6)'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [SM-1] crates/cito-native/src/core/daemon/discovery.rs: Auto-Listen passes
+      `about` (not `title`) as arg 5 to `default_session_title`, matching `daemon/mcp/sessions.rs`.
+
+      - [SM-1] crates/cito-native/src/plugin_support/projection.rs, core/registration.rs,
+      core/daemon/mcp/sessions.rs: single non-custom default session title authority
+      (`custom_title` -> explicit plugin session name -> `repo` short name `owner/repo`->`repo`
+      -> `cwd` basename without blacklisting valid repo/workspace dirs or persisting
+      plugin `displayName` `"Pi"` as a stored title -> `about` summary).
+
+      - [SM-1, M5] crates/cito-native/src/core/daemon/poll.rs: throttled CAS sync
+      of `branch`/`repo`/`cwd`/`about` and non-custom auto-`title` for active local
+      listeners; NEVER overwrite `custom_title == true`.
+
+      - [SM-1] crates/cito-native/src/core/daemon/companion_projection.rs: single
+      authoritative companion title projection; delete unused `generic_title` and
+      `title_fallback_hubs` wire fields.
+
+      - [SM-3] crates/cito-native/src/core/daemon/poll.rs, daemon/projection.rs, core/transport.rs:
+      distinguish visible Directory content changes from heartbeat/timestamp renewals;
+      self-triggered Find must not invalidate UI.
+
+      - [SM-3, M3] crates/cito-native/src/core/state/activity.rs: preserve fetched
+      InboxReader full-text stability across Mark Read / `row_generation` transitions
+      while keeping v110/v111 `expected_row_generation` & `ProtectedActivityBulk`
+      intact.
+
+      - [SM-4] plugins/codex/native.rs (+ plugins/codex/tests.rs): `setup_inspect`
+      recognizes Codex marketplace installations cleanly alongside direct MCP config;
+      preserve Antigravity offline state unchanged.
+
+      - [P6] crates/cito-native/src/core/session_activity.rs, daemon/projection.rs,
+      daemon/http_actions/directory.rs, daemon/mcp/directory.rs: disambiguate/dedup
+      multi-PID local candidates for the same session and expose specific listen-readiness
+      reason for local discovery / Directory empty states.
+
+      - Add/update Rust unit & integration tests covering SM-1, SM-3, SM-4 (Codex
+      marketplace + Antigravity offline parity), and P6 multi-PID dedup.
+
+
+      Boundary:
+
+      - scope.allowed_paths: crates/cito-native/src/core/daemon/discovery.rs, crates/cito-native/src/core/daemon/mcp/sessions.rs,
+      crates/cito-native/src/core/daemon/mcp/directory.rs, crates/cito-native/src/core/daemon/http_actions/directory.rs,
+      crates/cito-native/src/core/daemon/poll.rs, crates/cito-native/src/core/daemon/projection.rs,
+      crates/cito-native/src/core/daemon/companion_projection.rs, crates/cito-native/src/core/daemon/tests.rs,
+      crates/cito-native/src/core/daemon/event_tests.rs, crates/cito-native/src/core/registration.rs,
+      crates/cito-native/src/core/transport.rs, crates/cito-native/src/core/transport_tests.rs,
+      crates/cito-native/src/core/state.rs, crates/cito-native/src/core/state/activity.rs,
+      crates/cito-native/src/core/state_tests.rs, crates/cito-native/src/core/session_activity.rs,
+      crates/cito-native/src/plugin_support/projection.rs, plugins/codex/native.rs,
+      plugins/codex/tests.rs, crates/cito-native/tests/support/daemon/**, crates/cito-native/tests/support/plugins/codex.rs,
+      crates/cito-native/tests/support/plugins/antigravity.rs
+
+      - scope.blocked_paths: plan.yaml, Cargo.toml, Cargo.lock, crates/cito-native/Cargo.toml,
+      packaging/**, .github/**, bin/**, plugins/*/bin/**
+
+      - Zero integration-specific hardcoding in crates/cito-native/src/core/. No version
+      bump, no live ~/.cito/ mutation.
+
+
+      Admit: targeted Rust lib + native integration tests and clippy pass with zero
+      warnings.
+
+      Recovery: revert worktree changes on irreconcilable seam conflict and report
+      exact counterexample.'
+    verification: cargo test --locked --lib && cargo nextest run --locked --test native
+      -E 'test(discovery_and_setup|mcp_and_inbox|config_and_hubs|codex|antigravity)'
+      && cargo clippy --workspace --all-targets -- -D warnings
+    evidence_template: Commands run + pass/fail summary for targeted cargo test --lib,
+      cargo nextest --test native (daemon/codex/antigravity cone), and cargo clippy
+      -D warnings; list of changed files and SM-1/SM-3/SM-4/P6 test witnesses.
+    refs:
+    - crates/cito-native/src/core/daemon/discovery.rs
+    - crates/cito-native/src/core/daemon/mcp/sessions.rs
+    - crates/cito-native/src/core/daemon/poll.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/src/core/daemon/companion_projection.rs
+    - crates/cito-native/src/core/registration.rs
+    - crates/cito-native/src/core/transport.rs
+    - crates/cito-native/src/core/state/activity.rs
+    - crates/cito-native/src/core/session_activity.rs
+    - crates/cito-native/src/plugin_support/projection.rs
+    - plugins/codex/native.rs
+    agent: software-engineer
+  - id: v128.swift-foundation
+    name: 'Wave 2: Swift Core Foundation, Stores, Shell, Markdown & UI Contract (SM-1..SM-4,
+      M1-M6, M9, P1-P6)'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: ui-craft]
+
+
+      Deliver:
+
+      - [SM-1, M4, P2, P3] src/macos/WireModels.swift, NativeHelpers.swift, AppStore.swift:
+      delete unused `generic_title` / `title_fallback_hubs`; decode daemon `installed`
+      field; consolidate session title resolution & duplicate-title disambiguation
+      (`about` summary or `branch` inline, else deterministic `#xxxx` matching `display_address`,
+      retiring UUIDv7 `session_id[0..8]`); consolidate all 5 `.local` strippers into
+      one helper; unify `copy_address ?? display_address` helper and duplicate device
+      `host_id` short-suffix helper; dictionary-index `harnesses` in store.
+
+      - [SM-2, M5] src/macos/NativeHelpers.swift, WorkspaceStore.swift: single shared
+      non-path workspace location formatter (`repo @ branch`, never `repo/branch`;
+      separate `compactHomePath(cwd)` from `branch` when no repo); delete zero-caller
+      `WorkspaceStore.swift` helper (`lines 702-714` at review base).
+
+      - [SM-3, M1, M3] src/macos/AppShell.swift, WorkspaceStore.swift: decouple Directory
+      and Activity state so simultaneous windows, same-query/authority Directory refreshes/retries,
+      and Activity ops (Mark Read, pagination) retain page, selection, Inspector,
+      scroll anchor, and fetched `InboxReader` full text (even if Mark Read drops
+      `row_generation`), swapping atomically on response and disabling stale-evidence
+      actions while pending; switching account/authority/query still clears. Preserve
+      v110/v111 reading=zero ACK, `Mark All Read?`, `ProtectedActivityBulk`, `PendingComposerSend.ReplyAck`.
+
+      - [M2, P6] src/macos/AppShell.swift, AppStore.swift, MenuStore.swift, WorkspaceStore.swift,
+      SettingsStore.swift, MarkdownCore.swift, NativeBridges.swift, CitoStatusIcon.swift:
+      coalesce shell height updates; stop approval countdown timer completely when
+      zero approvals; equality short-circuit `@Published` updates; cache/prefill `InboxActivityExcerpt`;
+      move pure Markdown parsing off main thread before committing to `NSTextStorage`
+      (preserving C5 Markdown); `CitoStatusIcon` tooltip-only updates mutate only
+      tooltip; unknown unread distinguished from `0`.
+
+      - [SM-4, M6] src/macos/SettingsStore.swift, MenuStore.swift, AppStore.swift:
+      unify scoped diagnostics so uninstalled/never-configured optional Agent Apps
+      & Human Channels are neutral, checking/connecting is neutral/pending, and only
+      real Repair Needed, Reload Needed, Inspection Failed, or delivery/connection
+      errors show amber `!`; align Hubs sidebar, rows, and menu bar.
+
+      - [M9, P1, P3, P5, P6] src/macos/CitoDesignSystem.swift, MenuStore.swift, WorkspaceStore.swift,
+      SettingsStore.swift: Dark & Light `>= 4.5:1` contrast tokens (`Pair Account…`,
+      `Save Gateway Token`, `Save Hub`, selected Ask segment), subtle dark sheet border
+      token, consistent secondary affordance style, `13pt Regular` session title /
+      `13pt Semibold` device header tokens; remote Auto `applied_revision`/`last_error`
+      pending/error projection; device filter matches attachments; transient Menu
+      disconnect/count change preserves user collapse overrides & approval selections;
+      Settings tab scroll/draft preservation, stale Channel readback freeze without
+      unmounting editor or clearing `savingHere` early, Manual OIDC disclosure decoupled
+      from dirty fields.
+
+      - [Contract Sync] docs/UI_CONTRACT.md: update approved v128 UX refinements (icon-only
+      fleet Copy rows, 13pt Regular titles, quieter Auto switch chrome, neutral uninstalled
+      optional apps, `repo @ branch`, `Global Search Shortcut`).
+
+      - Update & expand Layer 1 Swift tests (`tests/macos/CoreFoundationTests.swift`,
+      `StoreTests.swift`, `MarkdownTests.swift`, `AppShellWindowTests.swift`, `DaemonProjections.json`,
+      `DirectoryCoverage.json`).
+
+
+      Boundary:
+
+      - scope.allowed_paths: src/macos/WireModels.swift, src/macos/IncomingFrame.swift,
+      src/macos/NativeHelpers.swift, src/macos/CitoStatusIcon.swift, src/macos/CitoDesignSystem.swift,
+      src/macos/AppShell.swift, src/macos/AppStore.swift, src/macos/MenuStore.swift,
+      src/macos/WorkspaceStore.swift, src/macos/SettingsStore.swift, src/macos/MarkdownCore.swift,
+      src/macos/NativeBridges.swift, src/macos/ReceiptTracker.swift, src/macos/ComposerAttempts.swift,
+      src/macos/Transport.swift, docs/UI_CONTRACT.md, tests/macos/CoreFoundationTests.swift,
+      tests/macos/StoreTests.swift, tests/macos/MarkdownTests.swift, tests/macos/AppShellWindowTests.swift,
+      tests/macos/DaemonProjections.json, tests/macos/DirectoryCoverage.json
+
+      - scope.blocked_paths: plan.yaml, Cargo.toml, Cargo.lock, crates/cito-native/Cargo.toml,
+      packaging/**, .github/**, bin/**, plugins/*/bin/**
+
+      - Zero integration-specific branches in src/macos/*.swift. Keep all existing
+      views compiling cleanly against the new helpers/stores.
+
+
+      Admit: tests/macos/run_swift_tests.sh compiles with -O -warnings-as-errors and
+      passes Layer 1 + --rendered-settings.
+
+      Recovery: keep public signatures compiling across src/macos/*.swift before handing
+      off to Wave 3 surface tracks.'
+    verification: tests/macos/run_swift_tests.sh
+    evidence_template: tests/macos/run_swift_tests.sh output (0 warnings, all Layer
+      1 + --rendered-settings passing); list of changed files and SM-1..SM-4/M1..M6/M9/P1..P6
+      store & helper test witnesses.
+    refs:
+    - src/macos/WireModels.swift
+    - src/macos/NativeHelpers.swift
+    - src/macos/CitoStatusIcon.swift
+    - src/macos/CitoDesignSystem.swift
+    - src/macos/AppShell.swift
+    - src/macos/AppStore.swift
+    - src/macos/MenuStore.swift
+    - src/macos/WorkspaceStore.swift
+    - src/macos/SettingsStore.swift
+    - src/macos/MarkdownCore.swift
+    - src/macos/NativeBridges.swift
+    - docs/UI_CONTRACT.md
+    - tests/macos/StoreTests.swift
+    depends_on:
+    - v128.core-substrate
+    agent: frontend-engineer
+  - id: v128.ui-menu-search
+    name: 'Wave 3A: Menu Popover & Quick Search / Directory / Inspector Surfaces (M1-M5,
+      M8, P1-P3, P6)'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: ui-craft]
+
+
+      Deliver:
+
+      - [M2] src/macos/MenuPopoverView.swift: one persistent `ScrollView` for menu
+      fleet (delete `ViewThatFits` switching between bare fleet and scroll); eliminate
+      O(N^2) `contains` in Menu/QuickSearch view bodies.
+
+      - [SM-1, SM-2, M4, M5] src/macos/MenuPopoverView.swift, QuickSearchView.swift,
+      QuickSearchInspector.swift: adopt single `NativeHelpers` session-title projection,
+      duplicate-title disambiguator (`about`/`branch` inline or deterministic `#xxxx`),
+      `.local` stripper, and non-path `repo @ branch` workspace formatter; do not
+      truncate `about` on empty search; add read-only About, Repository, Branch, Directory,
+      Device to Inspector.
+
+      - [M1, M3] src/macos/QuickSearchView.swift, QuickSearchInspector.swift, QuickSearchComposer.swift:
+      retain selection, Inspector, scroll anchor, and editor/search ownership across
+      layout breakpoints and same-query refreshes; disable stale-evidence-dependent
+      actions while refresh is pending.
+
+      - [M8] src/macos/MenuPopoverView.swift: zero-session device headers hide disclosure
+      chevron and disabled Option-click tooltip while keeping Auto and `...` usable;
+      long hostnames stay recoverable without tooltip covering neighbor cards.
+
+      - [P1] src/macos/MenuPopoverView.swift: session titles `13pt Regular`, device
+      headers `13pt Semibold`; tighten fleet card vertical padding while keeping 38pt
+      rows.
+
+      - [P2] src/macos/MenuPopoverView.swift, QuickSearchView.swift, QuickSearchInspector.swift:
+      popover rows have permanent right-aligned `doc.on.doc` icon-only Copy (adequate
+      hit target, hover/focus, `Copy Address` tooltip/accessibility label, in-place
+      checkmark); QuickSearch row Copy shows checkmark; Inspector & `...` keep text
+      `Copy Address`; unify `copy_address ?? display_address`; `DirectoryReloadButton`
+      renders plugin `command` (not hardcoded `/reload`), keyed per session.
+
+      - [P3] src/macos/MenuPopoverView.swift: remove thick green outer capsule on
+      Auto switch; remote Auto reflects `applied_revision`/`last_error` (pending/error),
+      never pretending desired == applied; quieter collapsed `Available on This Mac
+      · 0`; duplicate device names append `host_id` short suffix.
+
+      - [P6] src/macos/MenuPopoverView.swift, QuickSearchView.swift, QuickSearchInspector.swift:
+      non-default Directory type filter shows hint; consistent secondary affordance
+      on `Message…`, `Stop Session…`, `Review`; fix Directory empty state when an
+      app is connected and show specific listen-readiness reason; transient Menu disconnect/count
+      change preserves collapse overrides & approval selections.
+
+
+      Boundary:
+
+      - scope.allowed_paths: src/macos/MenuPopoverView.swift, src/macos/QuickSearchView.swift,
+      src/macos/QuickSearchInspector.swift, src/macos/QuickSearchComposer.swift
+
+      - scope.blocked_paths: plan.yaml, Cargo.toml, Cargo.lock, crates/cito-native/Cargo.toml,
+      packaging/**, .github/**, bin/**, plugins/*/bin/**
+
+      - Zero integration-specific branches. Mark any shared-test additions needed
+      as `[DEFER_TO_CONSOLIDATE]`.
+
+
+      Admit: tests/macos/run_swift_tests.sh compiles with -O -warnings-as-errors and
+      passes all Layer 1 + --rendered-settings checks.
+
+      Recovery: do not touch files outside allowed_paths; report any missing foundation
+      primitive immediately.'
+    verification: tests/macos/run_swift_tests.sh
+    evidence_template: tests/macos/run_swift_tests.sh output (0 warnings, PASS) and
+      checklist of M1-M5/M8/P1-P3/P6 surface behaviors verified in MenuPopoverView
+      + QuickSearch/Inspector/Composer.
+    refs:
+    - src/macos/MenuPopoverView.swift
+    - src/macos/QuickSearchView.swift
+    - src/macos/QuickSearchInspector.swift
+    - src/macos/QuickSearchComposer.swift
+    - docs/UI_CONTRACT.md
+    depends_on:
+    - v128.swift-foundation
+    agent: frontend-engineer
+  - id: v128.ui-inbox-approvals
+    name: 'Wave 3B: Inbox, Editorial Reader & Approvals Surfaces (M2, M3, M9, P2,
+      P6)'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: ui-craft]
+
+
+      Deliver:
+
+      - [M2] src/macos/InboxView.swift, InboxReader.swift, ApprovalsView.swift: eliminate
+      O(N^2) `contains` in view bodies; consume cached/prefilled `InboxActivityExcerpt`
+      and off-main-thread Markdown rendering from `v128.swift-foundation`.
+
+      - [M3, SM-3] src/macos/InboxView.swift, InboxReader.swift: open Inbox never
+      clears Directory; Mark Read and pagination never flash-clear the list or drop
+      fetched `InboxReader` full text (even if Mark Read drops `row_generation`);
+      `InboxView` retains editor/search ownership across layout breakpoints. Preserve
+      v110/v111 reading=zero ACK, `Mark All Read?` confirmation, `ProtectedActivityBulk`,
+      `PendingComposerSend.ReplyAck`, and C5 Markdown.
+
+      - [M9, P6] src/macos/ApprovalsView.swift: single approval review adapts height
+      or keeps bounded Activity context (no empty void); explain permanent trust next
+      to `Approve & Trust`; clearly distinguish `Approved` vs `Superseded (target
+      changed — not executed)`; zero bare UUID above consequence; consistent secondary
+      affordance on `Review` and `Approve & Trust`; Dark & Light `>= 4.5:1` contrast.
+
+      - [SM-1, P2] src/macos/InboxView.swift, InboxReader.swift, ApprovalsView.swift:
+      adopt unified `NativeHelpers` session-title, `.local` stripping, and `copy_address
+      ?? display_address` helpers where displayed.
+
+
+      Boundary:
+
+      - scope.allowed_paths: src/macos/InboxView.swift, src/macos/InboxReader.swift,
+      src/macos/ApprovalsView.swift
+
+      - scope.blocked_paths: plan.yaml, Cargo.toml, Cargo.lock, crates/cito-native/Cargo.toml,
+      packaging/**, .github/**, bin/**, plugins/*/bin/**
+
+      - Zero integration-specific branches. Mark any shared-test/fixture updates needed
+      as `[DEFER_TO_CONSOLIDATE]`.
+
+
+      Admit: tests/macos/run_swift_tests.sh compiles with -O -warnings-as-errors and
+      passes all Layer 1 + --rendered-settings checks.
+
+      Recovery: do not touch files outside allowed_paths; report any missing foundation
+      primitive immediately.'
+    verification: tests/macos/run_swift_tests.sh
+    evidence_template: tests/macos/run_swift_tests.sh output (0 warnings, PASS) and
+      checklist of M2/M3/M9/P2/P6 surface behaviors verified in InboxView, InboxReader,
+      and ApprovalsView.
+    refs:
+    - src/macos/InboxView.swift
+    - src/macos/InboxReader.swift
+    - src/macos/ApprovalsView.swift
+    - docs/UI_CONTRACT.md
+    depends_on:
+    - v128.swift-foundation
+    agent: frontend-engineer
+  - id: v128.ui-settings-sheets
+    name: 'Wave 3C: Settings, Manage Hub / Update Sheets & O1/O2 Polish (M6, M7, M9,
+      P1, P4, P5, O1-O2)'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: ui-craft]
+
+
+      Deliver:
+
+      - [M6, SM-4] src/macos/SettingsAndUpdateView.swift, SettingsAppsView.swift,
+      SettingsChannelsView.swift, SettingsHubsView.swift: uninstalled Claude Code
+      in Agent Apps shows NO amber `!`; healthy Shared Inbox and This Mac Human Channels
+      show NO amber `!`; checking/connecting is neutral/pending; Hubs sidebar, rows,
+      and menu bar diagnostics match.
+
+      - [M7] src/macos/SettingsHubSheets.swift: visually separate Manage Hub `Off
+      / Ask / Allow` policy from Save/Cancel draft; label `Applies immediately` with
+      explanation next to policy; clarify `Save Hub` scope.
+
+      - [M9] src/macos/SettingsChannelsView.swift, SettingsHubSheets.swift: `Pair
+      Account…`, `Save Gateway Token`, `Save Hub`, and selected `Ask` segment meet
+      `>= 4.5:1` contrast in both Dark & Light.
+
+      - [P1, P4] src/macos/SettingsAppsView.swift: preserve serene Settings spacing;
+      render `Experimental` as quiet inline identity metadata so status & action align
+      single-row at standard width; reserve prominent blue for active setup/repair
+      (not every unconfigured optional app).
+
+      - [P5] src/macos/SettingsAndUpdateView.swift, SettingsChannelsView.swift, SettingsHubsView.swift,
+      SettingsHubSheets.swift, UpdateSheetView.swift: Settings tab switches preserve
+      scroll/draft; stale Channel readback freezes actions without unmounting active
+      editor or clearing `savingHere` early; decouple Manual OIDC disclosure from
+      dirty fields; explain auto-read applies only on external destination delivery;
+      editor entry uses `Set Up Service…`; distinguish `Join from Invite…` / `Add
+      by URL…`; Manage Hub title includes `This Mac`; update sheet uses `Software
+      Update`, no-update uses `Close` with manual update path note; subtle border
+      on dark sheets.
+
+      - [O1] src/macos/SettingsAppsView.swift: rename `Quick Search Shortcut` -> `Global
+      Search Shortcut` with `tabular-nums`.
+
+      - [O2] plugins/antigravity/icon.png: optically center and balance the Antigravity
+      glyph inside its 128x128 asset canvas so it sits optically centered at 20pt
+      (zero Antigravity-specific Swift branches!).
+
+
+      Boundary:
+
+      - scope.allowed_paths: src/macos/SettingsAndUpdateView.swift, src/macos/SettingsAppsView.swift,
+      src/macos/SettingsChannelsView.swift, src/macos/SettingsHubsView.swift, src/macos/SettingsHubSheets.swift,
+      src/macos/UpdateSheetView.swift, plugins/antigravity/icon.png
+
+      - scope.blocked_paths: plan.yaml, Cargo.toml, Cargo.lock, crates/cito-native/Cargo.toml,
+      packaging/**, .github/**, bin/**, plugins/*/bin/**
+
+      - Zero integration-specific branches in src/macos/*.swift. Mark any shared-test/fixture
+      updates needed as `[DEFER_TO_CONSOLIDATE]`.
+
+
+      Admit: tests/macos/run_swift_tests.sh compiles with -O -warnings-as-errors and
+      passes all Layer 1 + --rendered-settings checks.
+
+      Recovery: do not touch files outside allowed_paths; report any missing foundation
+      primitive immediately.'
+    verification: tests/macos/run_swift_tests.sh
+    evidence_template: tests/macos/run_swift_tests.sh output (0 warnings, PASS), optical
+      bounding-box check for plugins/antigravity/icon.png, and checklist of M6/M7/M9/P1/P4/P5/O1/O2
+      items verified.
+    refs:
+    - src/macos/SettingsAndUpdateView.swift
+    - src/macos/SettingsAppsView.swift
+    - src/macos/SettingsChannelsView.swift
+    - src/macos/SettingsHubsView.swift
+    - src/macos/SettingsHubSheets.swift
+    - src/macos/UpdateSheetView.swift
+    - plugins/antigravity/icon.png
+    - docs/UI_CONTRACT.md
+    depends_on:
+    - v128.swift-foundation
+    agent: frontend-engineer
+  - id: v128.consolidate
+    name: 'Wave 4: Cross-Track Consolidation, Daemon<->UI Round-Trip Tests & Gallery
+      Fixture Sync'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - Resolve any `[DEFER_TO_CONSOLIDATE]` cross-track items across Rust + Swift
+      seams and confirm zero integration-specific hardcoding in `crates/cito-native/src/core/`
+      or `src/macos/*.swift`.
+
+      - [M9, SM-1..SM-4] Update `crates/cito-native/tests/support/ui/` and `tests/macos/`
+      regression tests covering merged daemon<->companion seams: real approval frame
+      with matching revision & unresolved target (verifying zero bare UUID and routing
+      to Review), SM-1 title projection / duplicate disambiguation, SM-2 `repo @ branch`,
+      SM-3 decoupled Directory/Activity & Mark Read full-text retention, SM-4 health/installed/unread
+      alignment, and O1/O2 surface checks.
+
+      - Update `tools/screenshot_fixture.py`, `tools/offscreen_gallery.swift`, and
+      `tools/capture_screenshots.py` so the Option C Dark & Light gallery exercises
+      v128 scenarios (duplicate titles, 0-session device, icon-only Copy, single approval
+      height/context, Settings contrast targets `Pair Account…`, `Save Gateway Token`,
+      `Save Hub`, selected `Ask` segment, `Global Search Shortcut`) and passes fixture
+      validation & dry-run.
+
+      - Confirm final `docs/UI_CONTRACT.md` parity with merged surfaces and confirm
+      `Cargo.toml` remains `0.34.1` with zero edits to `packaging/**` or `.github/**`.
+
+      - Run full consolidation verification (Swift tests with zero warnings, clippy
+      -D warnings, cargo fmt --check, cargo test --lib, cargo nextest --test native).
+
+
+      Boundary:
+
+      - scope.allowed_paths: src/macos/**, tests/macos/**, crates/cito-native/src/**,
+      crates/cito-native/tests/support/ui/**, plugins/codex/**, plugins/antigravity/icon.png,
+      tools/screenshot_fixture.py, tools/offscreen_gallery.swift, tools/capture_screenshots.py,
+      docs/UI_CONTRACT.md
+
+      - scope.blocked_paths: plan.yaml, Cargo.toml, Cargo.lock, crates/cito-native/Cargo.toml,
+      packaging/**, .github/**, bin/**, plugins/*/bin/**
+
+
+      Admit: all Rust, Swift, and gallery fixture checks pass cleanly on merged HEAD.
+
+      Recovery: fix seam/test mismatches directly; escalate only on contract contradiction.'
+    verification: tests/macos/run_swift_tests.sh && cargo clippy --workspace --all-targets
+      -- -D warnings && cargo fmt --all -- --check && cargo test --locked --lib &&
+      cargo nextest run --locked --test native --no-fail-fast && python3 -m py_compile
+      tools/*.py && python3 tools/capture_screenshots.py --validate-fixture && python3
+      tools/capture_screenshots.py --dry-run
+    evidence_template: Exact command outputs for tests/macos/run_swift_tests.sh, cargo
+      clippy --workspace --all-targets -- -D warnings, cargo fmt --all -- --check,
+      cargo test --locked --lib, cargo nextest run --locked --test native --no-fail-fast,
+      and tools/capture_screenshots.py --validate-fixture --dry-run.
+    refs:
+    - crates/cito-native/tests/support/ui/mod.rs
+    - crates/cito-native/tests/support/ui/pipe.rs
+    - tests/macos/StoreTests.swift
+    - tools/screenshot_fixture.py
+    - tools/offscreen_gallery.swift
+    - tools/capture_screenshots.py
+    - docs/UI_CONTRACT.md
+    depends_on:
+    - v128.ui-menu-search
+    - v128.ui-inbox-approvals
+    - v128.ui-settings-sheets
+    agent: software-engineer
+  - id: v128.verify-runtime
+    name: 'Wave 5A: Full Runtime, Live Round-Trip & Detached 0.34.1 DMG Verification'
+    status: pending
+    description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
+      Deliver:\n- Execute full clean verification suite on merged HEAD (`tests/macos/run_swift_tests.sh`\
+      \ zero warnings, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo\
+      \ fmt --all -- --check`, `cargo test --locked --lib`, `cargo nextest run --locked\
+      \ --test native --no-fail-fast`).\n- Execute live daemon <-> companion round-trip\
+      \ verification in an isolated temp `CITO_STATE_DIR` (NEVER touching live `~/.cito/`,\
+      \ running daemon, or installed `Cito.app`):\n  1. [M9] Real approval frame with\
+      \ matching revision & unresolved target -> zero bare UUID, routes to Review,\
+      \ `Approved` vs `Superseded (target changed — not executed)` distinct.\n  2.\
+      \ [SM-1, SM-3, M1, M3, M5] Live branch/metadata refresh and simultaneous Directory\
+      \ + Inbox + Mark Read -> no clearing of Directory/Inspector/selection/scroll\
+      \ or fetched `InboxReader` full text; heartbeat renewals & self-triggered Find\
+      \ do not flicker/invalidate Directory.\n  3. [SM-4, M6] Codex marketplace `setup_inspect`\
+      \ recognition, Antigravity offline state preserved, uninstalled optional apps\
+      \ neutral.\n- Build and smoke-verify a fresh detached ad-hoc `0.34.1` candidate\
+      \ DMG in an isolated temporary detached worktree/staging directory (leaving\
+      \ primary checkout `git status` clean, version unchanged at `0.34.1`, no tags/releases).\n\
+      - Render fresh Dark & Light Option C gallery captures (to a clean primary-checkout\
+      \ `target/v128-signoff/` output dir, not inside an active worktree) for `v128.verify-uiux`\
+      \ & `v128.gate`.\n- Report via `verifier.report.v2`.\n\nBoundary:\n- scope.allowed_paths:\
+      \ []\n- scope.blocked_paths: **\n- Read-only repository verification; isolated\
+      \ temp CITO_STATE_DIR & detached staging dir only.\n\nAdmit: all executable\
+      \ checks, live daemon<->companion round-trips, and detached ad-hoc 0.34.1 DMG\
+      \ build pass cleanly.\nRecovery: emit FAIL with reproducible counterexamples\
+      \ and logs; do not mutate repo."
+    verification: tests/macos/run_swift_tests.sh && cargo clippy --workspace --all-targets
+      -- -D warnings && cargo fmt --all -- --check && cargo test --locked --lib &&
+      cargo nextest run --locked --test native --no-fail-fast
+    evidence_template: verifier.report.v2 with exact outputs/timings for Swift suite,
+      clippy, fmt, cargo test --lib, cargo nextest --test native, live isolated round-trip
+      witnesses (M9/SM-1/SM-3/SM-4), detached 0.34.1 DMG path/checksum/smoke check,
+      and rendered gallery output path.
+    refs:
+    - tests/macos/run_swift_tests.sh
+    - crates/cito-native/tests/support/ui/pipe.rs
+    - tools/README.md
+    - packaging/release.py
+    depends_on:
+    - v128.consolidate
+    agent: integration-verifier
+  - id: v128.verify-uiux
+    name: 'Wave 5B: Isolated WindowServer Dark/Light UIUX & WCAG Contrast Audit'
+    status: pending
+    description: "step_type: verification\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
+      \ ui-craft]\n\nDeliver:\n- Perform blind screenshot-first & live isolated WindowServer\
+      \ macOS UIUX audit in **both Dark & Light** appearances (real rendered captures\
+      \ + live interactive checks against the built companion in an isolated sandbox\
+      \ — never offscreen-only stubs or live `~/.cito/`):\n  - Menu Popover (`360pt`):\
+      \ duplicate titles (`about`/`branch`/`#xxxx`), 0-session device header (no chevron/Option-click\
+      \ tooltip, Auto & `...` usable), collapse preservation across refresh, live\
+      \ no-flicker refresh (persistent `ScrollView`), `13pt Regular` titles / `13pt\
+      \ Semibold` headers, right-aligned icon-only Copy w/ checkmark, quieter Auto\
+      \ switch chrome, quieter collapsed `Available on This Mac · 0`, duplicate device\
+      \ `host_id` suffix.\n  - Directory / Quick Search & Inspector: `repo @ branch`\
+      \ (zero `repo/branch`), read-only About/Repository/Branch/Directory/Device in\
+      \ Inspector, selection/Inspector/scroll retention across refresh, non-default\
+      \ type filter hint, plugin reload command, connected-app empty state.\n  - Inbox,\
+      \ Editorial Reader & Approvals: simultaneous Inbox + Directory without clearing\
+      \ each other, Mark Read / pagination without flash-clear or dropping full text,\
+      \ single approval adaptive height / bounded Activity context, permanent trust\
+      \ explanation next to `Approve & Trust`, `Approved` vs `Superseded (target changed\
+      \ — not executed)`, zero bare UUID, real approval routing to Review.\n  - Settings\
+      \ tabs & sheets: neutral uninstalled Claude Code & healthy Shared Inbox / This\
+      \ Mac (no spurious amber `!`), `Experimental` single-row inline metadata, `Global\
+      \ Search Shortcut` w/ `tabular-nums`, optically centered Antigravity icon at\
+      \ 20pt, Manage Hub `Applies immediately` policy separation & `Save Hub` scope\
+      \ & `This Mac` title, `Join from Invite…`/`Add by URL…`, `Set Up Service…`,\
+      \ `Software Update`/`Close`, subtle dark sheet border, tab switch scroll/draft\
+      \ preservation.\n  - WCAG AA contrast sign-off (`>= 4.5:1` in Dark & Light via\
+      \ `tools/wcag_contrast.py` / `capture_screenshots.py --audit-only` on `Pair\
+      \ Account…`, `Save Gateway Token`, `Save Hub`, selected `Ask` segment, primary/secondary\
+      \ controls, and text).\n- Report via `verifier.report.v2`.\n\nBoundary:\n- scope.allowed_paths:\
+      \ []\n- scope.blocked_paths: **\n- Read-only audit; never edit repo files or\
+      \ touch live `~/.cito/` or installed `Cito.app`.\n\nAdmit: Dark & Light real\
+      \ captures, interactive checks, UI_CONTRACT.md conformance, and WCAG >=4.5:1\
+      \ contrast report all PASS with 0 blocking defects.\nRecovery: emit FAIL with\
+      \ annotated screenshot paths, pixel contrast ratios, and exact counterexamples."
+    verification: python3 tools/capture_screenshots.py --validate-fixture && python3
+      tools/capture_screenshots.py --audit-only --option-c --output-dir target/v128-signoff
+    evidence_template: verifier.report.v2 with Dark/Light screenshot inspection paths,
+      interactive transition witnesses, WCAG >=4.5:1 contrast-report.json results
+      (Pair Account, Save Gateway Token, Save Hub, Ask segment), and UI_CONTRACT.md
+      conformance verdict.
+    refs:
+    - docs/UI_CONTRACT.md
+    - tools/README.md
+    - tools/capture_screenshots.py
+    - tools/wcag_contrast.py
+    depends_on:
+    - v128.consolidate
+    agent: uiux-auditor
+  - id: v128.gate
+    name: 'Wave 5C: Independent PHASE_GATE / FULL Acceptance Review'
+    status: pending
+    description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
+      - Independent **PHASE_GATE / FULL** acceptance review over `11583ea47fde81dfa93e45246e274473d52f9f05..HEAD`\
+      \ certifying complete, zero-shrinkage closure of `SM-1..SM-4`, `M1-M9`, `P1-P6`,\
+      \ `O1-O2`, and `docs/UI_CONTRACT.md` sync.\n- Verify all protected invariants:\n\
+      \  1. Zero integration-specific hardcoding in `crates/cito-native/src/core/`\
+      \ or `src/macos/*.swift`.\n  2. Version remains `0.34.1` (zero edits to `Cargo.toml`/`Cargo.lock`\
+      \ version, `packaging/**`, `.github/**`; no tags/releases; no live `~/.cito/`\
+      \ or `Cito.app` mutation; no edits to `DONE` phases).\n  3. Zero weakening of\
+      \ v110/v111 `docs/EXPERIENCE.md` guarantees (reading = zero ACK, `Mark All Read?`\
+      \ confirmation, `ProtectedActivityBulk`, `PendingComposerSend.ReplyAck`, C5\
+      \ Markdown) or v127 wake-card/Pi/MCP-App contracts.\n  4. All evidence from\
+      \ `v128.verify-runtime` (Swift tests 0 warnings, clippy -D warnings, fmt --check,\
+      \ cargo test --lib, cargo nextest --test native, live round-trips, detached\
+      \ 0.34.1 DMG candidate) and `v128.verify-uiux` (real WindowServer Dark/Light\
+      \ UIUX + WCAG >=4.5:1 contrast audit) matches current `HEAD` with clean `git\
+      \ status`.\n- Emit `gate.report.v2`.\n\nBoundary:\n- scope.allowed_paths: []\n\
+      - scope.blocked_paths: **\n- Read-only terminal acceptance gate (`PHASE_GATE`\
+      \ / `FULL`).\n\nAdmit: 0 blocking findings across code, contract, runtime, detached\
+      \ DMG, and Dark/Light UIUX + contrast evidence on identical HEAD.\nRecovery:\
+      \ emit FAIL with structured blocking findings and exact file:line counterexamples."
+    verification: git diff --stat 11583ea47fde81dfa93e45246e274473d52f9f05..HEAD &&
+      git status --porcelain
+    evidence_template: gate.report.v2 (PHASE_GATE / FULL) for 11583ea47fde81dfa93e45246e274473d52f9f05..HEAD
+      certifying SM-1..SM-4, M1-M9, P1-P6, O1-O2, protected invariants, and parity
+      with v128.verify-runtime + v128.verify-uiux on HEAD.
+    refs:
+    - docs/UI_CONTRACT.md
+    - docs/EXPERIENCE.md
+    depends_on:
+    - v128.consolidate
+    agent: gate-reviewer
