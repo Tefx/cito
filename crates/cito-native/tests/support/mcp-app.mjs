@@ -10,11 +10,15 @@ const html = url ? readFileSync(0, 'utf8') : readFileSync(
 ).match(/r##"(<!doctype html>[\s\S]+?)"##;/)[1];
 const markup = html.split('<script>')[0];
 const script = html.match(/<script>([\s\S]+?)<\/script>/)[1];
-assert.doesNotMatch(script,/\b(?:classList|dataset|querySelector\w*)\b/);
+assert.doesNotMatch(script,/\b(?:cssText|innerHTML)\b/);
+assert.doesNotMatch(markup,/<h1\b|<(?:img|link|iframe)\b|@import/i);
+assert.ok([...markup.matchAll(/\bid="([^"]+)"/g)].every(([,id]) => /^\w+$/.test(id)));
 assert.doesNotMatch(html,/Prompt Guard: Protected \(Fenced\)/);
 assert.match(markup,/<textarea\b[^>]*id="copyText"[^>]*\breadonly\b/);
-assert.match(markup,/<summary>Session &amp; lease<\/summary>/);
-assert.match(markup,/<summary>How drafts work<\/summary>/);
+assert.match(markup,/<details[^>]*id="inboxDetails"[^>]*><summary>Details<\/summary>/);
+assert.match(markup,/summary::before\s*\{\s*content:'▸'/);
+assert.match(markup,/@media \(max-width:380px\)\s*\{\s*\.address-row \{ flex-basis:100%/);
+assert.match(markup,/#addressHead[^\n]*text-overflow:ellipsis/);
 assert.equal([...markup.matchAll(/sender content is quoted/g)].length,1);
 const policies = [...html.matchAll(/<meta\s+http-equiv="Content-Security-Policy"\s+content="([^"]+)"\s*>/gi)];
 assert.equal(policies.length, 1);
@@ -25,8 +29,11 @@ assert.deepEqual(policies[0][1].split(';').map(s => s.trim()).filter(Boolean).so
 ]);
 let activeElement;
 class Element {
-  children = []; textContent = ''; disabled = false; open = false;
+  children = []; text = ''; disabled = false; open = false;
   constructor(tag) { this.tag = tag; }
+  get textContent() { return this.text + this.children.map(child => child.textContent).join(''); }
+  get selectedOptions() { return this.children.filter(child => child.value === this.value); }
+  set textContent(text) { this.text = text; this.children = []; }
   append(child) { child.parent = this; this.children.push(child); }
   remove() { this.parent.children = this.parent.children.filter(child => child !== this); }
   replaceChildren(...children) { this.children = []; for (const child of children) this.append(child); }
@@ -42,8 +49,12 @@ const elements = new Map([...markup.matchAll(/<(\w+)\b[^>]*\bid="(\w+)"[^>]*>/g)
   return [id,node];
 }));
 const el = id => elements.get(id);
+el('address').append(el('addressHead')); el('address').append(el('addressTail'));
+class Option extends Element {
+  constructor(text,value) { super('option'); this.textContent = text; this.value = value; }
+}
 const child = (node,tag) => node.children.find(n => n.tag === tag);
-const drafts = node => node.children.find(n => n.role === 'status');
+const drafts = node => node.children.find(n => n.className === 'signal-meta').children.find(n => n.role === 'status');
 const actions = node => node.children.find(n => n.className === 'actions').children;
 const draftButton = node => actions(node)[0];
 const message = node => child(node,'pre').textContent;
@@ -51,10 +62,12 @@ const details = node => child(node,'details');
 function visibleText(node) {
   if (node.hidden) return '';
   const children = node.tag === 'details' && !node.open ? [child(node,'summary')] : node.children;
-  return [node.textContent,...children.map(visibleText)].join(' ');
+  return [node.text,...children.map(visibleText)].join(' ');
 }
 const frames = [];
-let receive, tick, resolveCopy, rejectCopy, requestTimeout;
+let receive, tick, resolveCopy, rejectCopy, copiedText, requestTimeout;
+const styles = new Map();
+const documentElement = {style:{setProperty: (key,value) => styles.set(key,value), removeProperty: key => styles.delete(key)}};
 const waitForHost = () => new Promise(setImmediate);
 const hostOrigin = 'https://host.example.com';
 let expectedTarget;
@@ -62,12 +75,12 @@ const parent = {postMessage(frame, target) {
   assert.equal(target, expectedTarget, frame.method ?? `reply ${frame.id}`);
   frames.push(frame);
 }};
-const boot = () => {
-  expectedTarget = '*';
+const boot = ({root = documentElement} = {}) => {
+  expectedTarget = '*'; styles.clear();
   return vm.runInNewContext(script, {
   window:{parent, addEventListener:(_,cb) => {receive = cb;}},
-  document:{getElementById:el,createElement:tag => new Element(tag)}, Option:Element,
-  navigator:{clipboard:{writeText:() => new Promise((resolve,reject) => {resolveCopy = resolve; rejectCopy = reject;})}},
+  document:{documentElement:root,getElementById:el,createElement:tag => new Element(tag)}, Option,
+  navigator:{clipboard:{writeText:text => new Promise((resolve,reject) => {copiedText = text; resolveCopy = resolve; rejectCopy = reject;})}},
   setTimeout(cb){ requestTimeout = cb; }, clearTimeout(){}, setInterval(cb){ tick = cb; }, clearInterval(){ tick = null; }
   });
 };
@@ -89,15 +102,60 @@ emit({...fakeHost,jsonrpc:'1.0'},{origin:foreign});
 await waitForHost();
 assert.deepEqual(frames,[]);
 assert.equal(tick,undefined);
-await reply(init, {hostCapabilities:{message:{}}});
+await reply(init, {hostCapabilities:{message:{}},hostContext:{theme:'dark',styles:{variables:{
+  '--color-background-primary':' #111 ', '--color-text-primary':'rgb(245, 245, 245)',
+  '--font-sans':'"Example Sans", system-ui', '--position':'fixed', '--font-md-size':'200px',
+  '--color-border-primary':'rgb(256,0,0)', '--color-ring-primary':'transparent',
+  '--color-background-secondary':'url(https://example.com)', '--color-text-secondary':'var(--white)',
+  '--font-mono':'<script>'
+},css:{fonts:'@import "https://example.com";'}}}});
 assert.equal(frames.shift().method,'ui/notifications/initialized');
-assert.match(el('summary').textContent,/No session yet.*cito_listen/);
+assert.deepEqual(Object.fromEntries(styles),{'color-scheme':'dark','--color-background-primary':'#111',
+  '--color-text-primary':'rgb(245, 245, 245)','--font-sans':'"Example Sans", system-ui'});
+const changeTheme = (params,envelope) => emit({method:'ui/notifications/host-context-changed',params},envelope);
+changeTheme({theme:'light'},{origin:foreign}); assert.equal(styles.get('color-scheme'),'dark');
+changeTheme({theme:'light',styles:{variables:{'--font-mono':"'Example Mono', monospace",'--color-ring-primary':'#abc'}}});
+assert.equal(styles.get('color-scheme'),'light');
+assert.equal(styles.get('--font-sans'),'"Example Sans", system-ui');
+assert.equal(styles.get('--font-mono'),"'Example Mono', monospace");
+assert.equal(styles.get('--color-ring-primary'),'#abc');
+for (const value of ['#fff; color: red','{color: red}','<red>','vAr (--x)','uRl (anything)', '#ffffff00', 25]) {
+  changeTheme({styles:{variables:{'--color-ring-primary':value,'--font-mono':value}}});
+  assert.equal(styles.has('--color-ring-primary'),false);
+  assert.equal(styles.has('--font-mono'),false);
+}
+assert.equal(el('listener').textContent,'○ No active listener · Run cito_listen in chat');
+for (const id of ['sessions','addressRow','inboxDetails']) assert.equal(el(id).hidden,true,id);
 assert.equal(el('empty').hidden,true);
 assert.equal(el('signals').hidden,true);
 const nodes = ['A','B'].map(session => ({session,listener_id:session,binding_generation:1,
-  scoped_id:'work:c_'+session,display_address:'work:alice/mcp#'+session}));
+  title:'Review '+session,hub:'work',scoped_id:'work:c_'+session,display_address:'work:alice/mcp#'+session}));
 const bind = params => emit({method:'ui/notifications/tool-result',params});
+const singleton = node => bind({structuredContent:{ok:true,...node}});
 const status = session => bind({structuredContent:{ok:true,nodes,session}});
+bind({structuredContent:{ok:true,nodes:[]}});
+assert.equal(el('listener').hidden,false);
+assert.equal(el('sessions').hidden,true);
+assert.equal(el('copyNode').disabled,true);
+const english = 'Review deployment readiness and release communications '.repeat(3).trim();
+const cjk = '製品リリースに向けた進行状況と運用計画の確認'.repeat(5);
+const conversations = [english,english,english.toLowerCase(),cjk,''].map((title,i) => ({...nodes[0],
+  title, session:'conv:'+String(i+1).repeat(32), listener_id:String(i+1).repeat(64)}));
+conversations[4].title = conversations[4].session;
+bind({structuredContent:{ok:true,nodes:conversations}});
+assert.deepEqual(el('sessions').children.map(option => option.textContent),
+  ['Select a session',english+' · #1111',english+' · #2222',english.toLowerCase(),cjk,'Listener']);
+assert.equal(el('sessions').children[1].value,conversations[0].session);
+assert.equal(el('sessions').hidden,false);
+assert.equal(el('listener').hidden,true);
+assert.equal(el('sessionCount').textContent,'5 sessions');
+assert.equal(el('inboxDetails').open,false);
+assert.equal(el('selectedSession').hidden,true);
+assert.deepEqual(frames,[]);
+el('sessions').value = conversations[1].session; el('sessions').onchange();
+assert.equal(el('selectedSession').textContent,english+' · #2222');
+assert.equal(el('selectedSession').hidden,false);
+const titlePoll = frames.shift();
 status('A');
 assert.equal(el('summary').textContent,'Checking inbox…');
 assert.equal(el('empty').hidden,true);
@@ -122,18 +180,21 @@ assert.equal(el('sessions').value,'A');
 await reply(third,state('current'));
 await reply(first,state('stale A'));
 await reply(second,state('stale B'));
+await reply(titlePoll,state('stale title test'));
 const [card] = el('signals').children;
 assert.equal(el('signals').children.length,1);
 assert.equal(card.children.find(c => c.textContent === 'current')?.textContent,'current');
 const deliver = draftButton(card);
 assert.equal(el('address').textContent,nodes[0].display_address);
-assert.equal(el('summary').textContent,'● Connected');
+assert.equal(el('summary').textContent+el('unreadCount').textContent,'Connected · 1 unread');
 assert.equal(el('protected').hidden,false);
-assert.equal(el('unreadCount').textContent,'1 unread');
+assert.equal(el('inboxDetails').open,false);
+assert.equal(el('sessionCount').textContent,'2 sessions');
 assert.equal(el('unreadCount').hidden,false);
-assert.match(visibleText(card),/Alice.*Unread.*2 minutes ago/);
-assert.doesNotMatch(visibleText(card),/Protected|sender_fixture|sig_/);
-assert.equal(child(details(card),'summary').textContent,'Details & Copy Message');
+assert.match(visibleText(card),/Alice.*Unread/);
+assert.doesNotMatch(visibleText(card),/Protected|sender_fixture|sig_|Received:|Copy Message/);
+assert.equal(child(details(card),'summary').textContent,'Info');
+assert.equal(child(details(card),'button').textContent,'Copy Message');
 assert.equal(details(card).open,false);
 assert.equal(deliver.textContent,'Prepare Draft');
 assert.equal(deliver.className,'primary');
@@ -190,12 +251,13 @@ const sendAgain = async (button, previous) => {
 const staged = deliver.onclick();
 const stagedAttempt = frames.shift();
 await reply(stagedAttempt,{}); await staged;
-assert.match(drafts(card).textContent,/✓ Staged.*confirm in chat/);
-assert.match(visibleText(card),/Unread.*✓ Staged/); // A draft receipt is not an acknowledgement.
-assert.equal(el('unreadCount').textContent,'1 unread');
+assert.equal(drafts(card).textContent,'✓ Draft staged · Still unread');
+assert.match(visibleText(card),/✓ Draft staged · Still unread/);
+assert.equal(el('unreadCount').textContent,' · 1 unread'); // A draft receipt is not an acknowledgement.
+assert.equal(el('stagedCount').textContent,' · ✓ 1 staged');
 await sendAgain(deliver,stagedAttempt);
 tick(); await reply(frames.shift(),state('current'));
-assert.match(drafts(card).textContent,/Staged/);
+assert.match(drafts(card).textContent,/Draft staged/);
 const lost = {isError:true,structuredContent:{error_code:'BINDING_REQUIRED',message:'Select a session'}};
 await reply(choose('B'),lost);
 assert.equal(el('sessions').disabled,true);
@@ -203,16 +265,36 @@ assert.equal(el('sessions').children.length,1);
 assert.equal(el('sessions').value,'');
 assert.equal(el('copyNode').disabled,true);
 assert.match(el('summary').textContent,/binding lost.*cito_listen/i);
-assert.equal(el('empty').hidden,true);
+assert.equal(el('listener').textContent,'○ No active listener · Run cito_listen in chat');
+for (const id of ['sessions','addressRow','inboxDetails','empty','unreadCount','stagedCount','signals']) {
+  assert.equal(el(id).hidden,true,id);
+}
 tick(); assert.deepEqual(frames,[]);
 status('A'); await reply(frames.shift(),state('current'));
-assert.match(drafts(el('signals').children[0]).textContent,/Staged/);
+assert.match(drafts(el('signals').children[0]).textContent,/Draft staged/);
 bind(lost);
 assert.equal(el('sessions').children.length,1);
 assert.equal(el('signals').children.length,0);
 status('A'); await reply(frames.shift(),state('current'));
 
-const singleton = node => bind({structuredContent:{ok:true,...node}});
+const longAddress = 'work:alice/mcp#'+('release-readiness-check-'.repeat(8))+'9abe';
+const only = {...conversations[3],display_address:longAddress};
+singleton(only);
+assert.equal(el('listener').textContent,'● '+cjk+' · work');
+assert.equal(el('listener').hidden,false);
+assert.equal(el('sessions').hidden,true);
+assert.equal(el('addressRow').hidden,true); // Wait for the binding to be verified.
+await reply(frames.shift(),state('single'));
+assert.equal(el('addressRow').hidden,false);
+assert.equal(el('address').textContent,longAddress);
+assert.equal(el('addressTail').textContent,longAddress.slice(-9));
+assert.equal(el('sessionCount').textContent,'1 session');
+assert.equal(el('copyNode').textContent,'Copy');
+const copyAddress = el('copyNode').onclick();
+assert.equal(copiedText,longAddress);
+resolveCopy(); await copyAddress;
+assert.equal(el('copyNode').textContent,'✓ Copied');
+assert.equal(el('manual').hidden,true);
 
 for (const selectSession of [choose, session => {
   singleton(nodes.find(node => node.session === session));
@@ -270,7 +352,9 @@ const copyCard = el('signals').children[0];
 const [,copyWake] = actions(copyCard);
 const disclosure = details(copyCard);
 disclosure.open = true;
-assert.match(visibleText(copyCard),/sig_current.*sender_fixture/);
+assert.match(visibleText(copyCard),/sig_current.*sender_fixture.*Received:.*Copy Message/);
+const receivedTime = child(disclosure.children.find(node => node.text.startsWith('Received:')),'time');
+assert.equal(receivedTime.textContent,new Date(receivedTime.dateTime).toLocaleString());
 const copyMessage = child(disclosure,'button');
 const denied = copyWake.onclick();
 rejectCopy(Error('Clipboard unavailable')); await denied;
@@ -336,16 +420,16 @@ singleton(clean);
 const withoutCards = (count,skipped) => ({structuredContent:{...state('unused').structuredContent,
   unread_signals:[],total_unread_count:count,oversized_skipped:skipped}});
 await reply(frames.shift(),withoutCards(0,0));
-assert.equal(el('summary').textContent,'● Connected');
+assert.equal(el('summary').textContent+el('unreadCount').textContent,'Connected · 0 unread');
 assert.equal(el('empty').hidden,false);
-assert.equal(el('unreadCount').hidden,true);
+assert.equal(el('unreadCount').hidden,false);
 assert.equal(el('oversized').hidden,true);
 tick(); await reply(frames.shift(),withoutCards(1,1));
 assert.equal(el('signals').children.length,0);
 assert.equal(el('empty').hidden,true);
 assert.equal(el('oversized').hidden,false);
 assert.match(el('oversized').textContent,/1 signal is too large.*Ask your chat/);
-assert.equal(el('unreadCount').textContent,'1 unread');
+assert.equal(el('unreadCount').textContent,' · 1 unread');
 tick(); await reply(frames.shift(),withoutCards(0,0));
 assert.equal(el('oversized').hidden,true);
 assert.equal(el('empty').hidden,false);
@@ -436,7 +520,7 @@ if (url) {
   tick();
   assert.deepEqual([...frames[0].params.arguments.watched_signal_ids],[recovered.unread_signals[0].signal_ref]);
   await poll();
-  assert.match(drafts(cards[1]).textContent,/Staged/);
+  assert.match(drafts(cards[1]).textContent,/Draft staged/);
   await sendAgain(button(cards[1]),draft);
 
   const expiry = new DatabaseSync(dbPath);
@@ -502,6 +586,31 @@ assert.equal(el('copyText').value,'Wake: no host draft capability');
 emit({id:92,method:'ui/resource-teardown'});
 assert.equal(frames.shift().id,92);
 assert.equal(el('copyText').value,'');
+
+// The browser requires '*' as the outbound target of an opaque parent, but
+// its inbound serialization is pinned to 'null', not a wildcard.
+boot({root:null});
+const opaque = {origin:'null'};
+emit({id:frames.shift().id,result:{hostCapabilities:{},hostContext:{theme:'dark'}}},opaque);
+await waitForHost();
+assert.equal(frames.shift().method,'ui/notifications/initialized');
+const bindOpaque = {method:'ui/notifications/tool-result',params:{structuredContent:{ok:true,nodes,session:'A'}}};
+emit(bindOpaque);
+emit(bindOpaque,{...opaque,source:{}});
+assert.deepEqual(frames,[]);
+emit(bindOpaque,opaque);
+const opaquePoll = frames.shift();
+emit({id:opaquePoll.id,result:state('wrong origin')});
+await waitForHost();
+assert.equal(el('signals').hidden,true);
+emit({id:opaquePoll.id,result:state('opaque parent')},opaque);
+await waitForHost();
+assert.equal(message(el('signals').children[0]),'opaque parent');
+emit({id:93,method:'ui/resource-teardown'});
+assert.deepEqual(frames,[]);
+emit({id:94,method:'ui/resource-teardown'},opaque);
+assert.equal(frames.shift().id,94);
+assert.equal(tick,null);
 
 for (const response of [{result:{hostCapabilities:{}}},{error:{message:'Late initialize failure'}}]) {
   boot();
