@@ -106659,7 +106659,7 @@ phases:
     agent: gate-reviewer
   - id: v127.fix-r1
     name: 'DELTA repair R1: wake-card heading parser & hub MCP App test label'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n1. [V127-UIUX-01] plugins/pi/cito-bridge.ts:293-307,325-330,362-372\
       \ — Distinguish current Rust-produced body-first wake-card layouts from legacy\
@@ -106712,3 +106712,23 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-26T08:26:18.594732Z'
+    done_at: '2026-12-26T08:37:10.514459+00:00'
+    evidence: 'Implemented and integrated v127.fix-r1 as 8563cbaa7a0245cf3eace0f8f06af9f2b8e61894
+      (fast-forwarded onto main; worktree & branch removed; CodeGraph synced 4 files/415
+      nodes; zero blocked_paths edits). 4 files changed (+73/-15): plugins/pi/cito-bridge.ts,
+      crates/cito-native/tests/support/pi-bridge.mjs, crates/cito-native/tests/support/plugins/mod.rs,
+      crates/cito-native/tests/hub/cases.rs.
+
+
+      Closed V127-UIUX-01 (structural envelope disambiguation via legacyWakeSuffix
+      & fencedToEnd, preserving legacy transcripts, conservative fallback on genuine
+      ambiguity, canonical warning, LLM message.content, and citoBatchId) and V127-RT-01
+      (updated stale Copy Prompt for Chat / Copy node address / Copy signal message
+      literals in http_mcp_stateless_mount_and_protected_resource_admission to locked
+      Option C labels while preserving all HTTP/resource/CSP/forbidden assertions).
+
+      Verification: Node pi-bridge.mjs 7/7 passed; Rust http_mcp_stateless_mount_and_protected_resource_admission
+      1/1 passed; native pi_bridge 3/3 passed; Clippy 0 warnings; rustfmt --check
+      & git diff --check exit 0; 8/8 real Pi TUI PTY renders (untrusted single/batch
+      x 80/110 cols x Dark/Light) showed △ Untrusted · Verify before acting with zero
+      fallback warning or overflow.'
