@@ -1,5 +1,7 @@
 //! Directory flights, candidate ranking and per-Hub route selection.
+use super::super::projection::{include_local_peers, HubSample};
 use super::*;
+use crate::core::transport::HubClient;
 
 struct DirectoryCandidate {
     row: Value,
@@ -16,10 +18,7 @@ type DirectoryRoute<'a> = (
     &'a [DirectoryCandidate],
 );
 
-type DirectorySnapshot<'a> = (
-    &'a crate::core::transport::HubClient,
-    Result<Vec<Value>, String>,
-);
+type DirectorySnapshot<'a> = (&'a HubClient, Result<HubSample, String>);
 
 fn max_hub_coverage(upcoming: &[&VecDeque<DirectoryRoute<'_>>], excluded: &DirectoryId) -> usize {
     fn augment<'a>(
@@ -64,10 +63,7 @@ pub(in crate::core::daemon) struct DirectoryFlights(
 );
 
 impl DirectoryFlights {
-    pub(in crate::core::daemon) fn refresh(
-        &self,
-        slot: &crate::core::transport::HubClient,
-    ) -> Result<Vec<Value>, String> {
+    pub(in crate::core::daemon) fn refresh(&self, slot: &HubClient) -> Result<Vec<Value>, String> {
         let key = (slot.name.clone(), Arc::as_ptr(&slot.closed) as usize);
         let flight = self
             .0
@@ -231,8 +227,10 @@ impl HubAccess {
                     route.is_ok_and(|target| target.is_none_or(|hub| hub == name.as_str()))
                 })
                 .map(|(_, slot)| {
-                    let worker = thread::Builder::new()
-                        .spawn_scoped(scope, move || self.directory_flights.refresh(slot));
+                    let worker = thread::Builder::new().spawn_scoped(scope, move || {
+                        let directory = self.directory_flights.refresh(slot)?;
+                        HubSample::capture_directory(slot, directory, &self.state)
+                    });
                     (slot, worker)
                 })
                 .collect();
@@ -262,13 +260,8 @@ impl HubAccess {
         for (slot, snapshot) in snapshots {
             let name = slot.name.as_str();
             match snapshot {
-                Ok(directory) => {
-                    let peers = super::super::projection::include_local_peers(
-                        &self.state,
-                        slot,
-                        directory.clone(),
-                    );
-                    let sample = super::super::projection::HubSample::capture(slot, directory);
+                Ok(sample) => {
+                    let peers = include_local_peers(&self.state, slot, sample.directory.clone());
                     let hub_name = name.to_ascii_lowercase();
                     let mut hub_candidates = Vec::new();
                     for row in &sample.directory {

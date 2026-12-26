@@ -231,6 +231,136 @@ fn device_rename_projects_this_device_and_retained_peers_on_only_the_selected_hu
 }
 
 #[test]
+fn directory_device_names_match_for_ordinary_and_raw_snapshot_routes() -> Result<(), String> {
+    let mut f = Fixture::new()?;
+    let work = f.service.slot("work")?.clone();
+    let local = f.service.slot("local")?.clone();
+    let bob = HubClient::new("work".into(), work.config.clone(), "bob", None);
+    let pad = |row: &mut Value, margin: usize| {
+        let wire = json!({"key":row["listener_id"],"revision":1,"created_ms":row["updated_at_ms"],
+            "value_b64":"","operation":"PUT"});
+        let overhead = 128 + wire.to_string().len() + 1 + wire["key"].to_string().len();
+        row["pad"] = json!(
+            "x".repeat((2 * 1024 * 1024 - overhead) / 4 * 3 - row.to_string().len() - margin)
+        );
+    };
+    let put = |slot: &HubClient, session: &str, near_cap: bool| -> Result<String, String> {
+        let pid = string(&slot.identity, "principal_id");
+        let id = listener_id(pid, "agent", session);
+        let now = now_ms();
+        let mut row = json!({"listener_id":id,"principal_id":pid,"owner_user":slot.identity["owner_user"],
+            "harness":"agent","session_id":session,"host_id":"desk","host_name":"ReportedDesk",
+            "state":"ACTIVE","scope":"workspace","updated_at_ms":now,"remote_ingress":true,
+            "channels":{
+                "desk:agent":{"host_id":"desk","host_name":"ReportedDesk","state":"ACTIVE","updated_at_ms":now},
+                "spare:agent":{"host_id":"spare","host_name":"Spare","state":"ACTIVE","updated_at_ms":now}
+            },"pad":""});
+        if near_cap {
+            // Leave room for ingress metadata/revision, but not for both name overlays.
+            pad(&mut row, 16);
+        }
+        slot.rpc("kv_put", &json!({"key":id,"data":row}))?;
+        Ok(id)
+    };
+    let ordinary = put(&work, "ordinary", false)?;
+    let large = put(&work, "large", true)?;
+    let foreign = put(&bob, "foreign", false)?;
+    let other = put(&local, "large", false)?;
+    let pid = string(&work.identity, "principal_id");
+    let historical = listener_id(pid, "agent", "historical");
+    let now = now_ms();
+    let mut legacy = json!({"listener_id":historical,"principal_id":pid,"owner_user":"alice",
+        "harness":"agent","session_id":"historical","host_id":"desk","host_name":"Machine",
+        "display_host_name":"ReportedDesk","state":"ACTIVE","scope":"workspace","updated_at_ms":now,"pad":""});
+    pad(&mut legacy, 0);
+    // A historical summary can fall back even with no custom name: adding
+    // the advertised label and report metadata still exceeds the page budget.
+    let db = crate::core::database::Database::open(&f.root.join("work/hub.sqlite"))?;
+    db.execute("INSERT INTO hub_kv(key,revision,created_ms,value,principal_id,scope) VALUES(?,1,?,CAST(? AS BLOB),?,'workspace')",
+        &[json!(historical),json!(now),json!(legacy.to_string()),json!(pid)])?;
+    let raw = |id: &str| work.rpc("kv_get", &json!({"key":id}));
+    let originals = [(&large, raw(&large)?), (&historical, raw(&historical)?)];
+    let studio = format!("Studio{}", "x".repeat(57));
+    for name in [json!(studio), Value::Null] {
+        // A separate Hub client can change the device name before the daemon polls.
+        work.rpc(
+            "device_set_host_name",
+            &json!({"host_id":"desk","host_name":name}),
+        )?;
+        for (id, original) in &originals {
+            let page = work.rpc("kv_snapshot", &json!({"key":id}))?;
+            assert_eq!(page["entries"].as_array().unwrap().len(), 1);
+            assert_eq!(page["entries"][0]["key"], **id);
+            assert_eq!(page["entries"][0]["value_b64"], original["value_b64"]);
+            assert_eq!(raw(id)?["value_b64"], original["value_b64"]);
+        }
+        let mut query = |text: &str| -> Result<Vec<Value>, String> {
+            let result = f
+                .service
+                .action(&json!({"op":"query_directory","query":text}))?;
+            assert_eq!(result["warnings"], json!([]));
+            Ok(result["peers"].as_array().unwrap().clone())
+        };
+        let owned = |row: &Value| {
+            row["hub"] == "work"
+                && [&ordinary, &large, &historical]
+                    .into_iter()
+                    .any(|id| row["listener_id"] == *id)
+        };
+        let effective = name.as_str().unwrap_or("ReportedDesk");
+        for text in ["host:Studio", "Studio", "host:ReportedDesk", "ReportedDesk"] {
+            let rows = query(text)?;
+            let studio_query = text.contains("Studio");
+            let matching: Vec<_> = rows.iter().filter(|row| owned(row)).collect();
+            if studio_query == name.is_string() {
+                assert_eq!(matching.len(), 3, "{text}: {rows:?}");
+                for row in matching {
+                    assert_eq!(row["host_name"], effective);
+                    let attachments = row["attachments"].as_array().unwrap();
+                    if row["listener_id"] == historical {
+                        assert!(attachments.is_empty());
+                        continue;
+                    }
+                    assert_eq!(attachments.len(), 2);
+                    for (host, label) in [("desk", effective), ("spare", "Spare")] {
+                        let route = attachments
+                            .iter()
+                            .find(|route| route["host_id"] == host)
+                            .unwrap();
+                        assert_eq!(route["channel_id"], format!("{host}:agent"));
+                        assert_eq!(route["host_name"], label);
+                        assert_eq!(route["display_name"], label);
+                    }
+                }
+            } else {
+                assert!(matching.is_empty(), "{text}: {rows:?}");
+            }
+            for (hub, id) in [("work", &foreign), ("local", &other)] {
+                let row = rows
+                    .iter()
+                    .find(|row| row["hub"] == hub && row["listener_id"] == *id);
+                if studio_query {
+                    assert!(row.is_none(), "{text}: {rows:?}");
+                } else {
+                    assert_eq!(row.unwrap()["host_name"], "ReportedDesk");
+                }
+            }
+        }
+        assert!(!query("host:Machine")?.iter().any(owned));
+        let cached = work.cached_directory();
+        let summary = cached
+            .iter()
+            .find(|row| row["listener_id"] == historical)
+            .unwrap();
+        assert_eq!(
+            summary["host_name"], "Machine",
+            "Search must not modify the raw snapshot cache"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn reconnect_refreshes_mcp_before_the_health_ttl_without_replacing_the_slot() -> Result<(), String>
 {
     use crate::core::http_boundary::{accept_test_client, read_head, write_json};

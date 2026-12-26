@@ -359,6 +359,79 @@ impl HubSample {
         sample
     }
 
+    pub(super) fn capture_directory(
+        slot: &HubClient,
+        directory: Vec<Value>,
+        state: &LocalState,
+    ) -> Result<Self, String> {
+        let own = |row: &Value| {
+            principal_ids_equal(
+                string(row, "principal_id"),
+                string(&slot.identity, "principal_id"),
+            )
+        };
+        let device = |route: &Value| !matches!(string(route, "host_id"), "" | "hub");
+        if !directory.iter().any(|row| {
+            own(row)
+                && (device(row)
+                    || row["channels"]
+                        .as_object()
+                        .is_some_and(|routes| routes.values().any(device)))
+        }) {
+            return Ok(Self::capture(slot, directory));
+        }
+        // Raw singleton pages have no fallback marker. Read current naming
+        // authority off the service lock, serialized with rename receipts and
+        // background inventory. If unavailable, keep the names on the wire.
+        let registration = state.registration_lock(&slot.name)?;
+        let guard = registration
+            .lock()
+            .map_err(|_| "STATE_ERROR: Registration lock poisoned")?;
+        let fresh = slot.refresh_device_names().is_ok();
+        let mut sample = Self::capture(slot, directory);
+        drop(guard);
+        if !fresh || !sample.capabilities.auth_valid() {
+            return Ok(sample);
+        }
+        for row in sample.directory.iter_mut().filter(|row| own(row)) {
+            let summary_host = string(row, "host_id").to_owned();
+            let display = string(row, "display_host_name").to_owned();
+            let inherit_display = row["harness"] != "human" && !display.is_empty();
+            let overlay = |route: &mut Value, is_attachment: bool| {
+                let host = string(route, "host_id");
+                let Some(names) = sample.management.device_names.get(host) else {
+                    return;
+                };
+                // A clear restores this route's advertised report, not the
+                // report from another session in the device inventory.
+                let name = names["custom_host_name"]
+                    .as_str()
+                    .or_else(|| {
+                        route["display_host_name"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                    })
+                    .or_else(|| {
+                        (inherit_display && host == summary_host).then_some(display.as_str())
+                    });
+                if let Some(name) = name {
+                    let name = json!(name);
+                    route["host_name"] = name.clone();
+                    if is_attachment {
+                        route["display_name"] = name;
+                    }
+                }
+            };
+            overlay(row, false);
+            if let Some(routes) = row.get_mut("channels").and_then(Value::as_object_mut) {
+                for route in routes.values_mut() {
+                    overlay(route, true);
+                }
+            }
+        }
+        Ok(sample)
+    }
+
     pub(super) fn capture(slot: &HubClient, directory: Vec<Value>) -> Self {
         Self::capture_at(slot, directory, Instant::now())
     }
