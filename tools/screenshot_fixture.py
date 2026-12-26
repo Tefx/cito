@@ -87,7 +87,8 @@ UPDATE = dict(install_ownership="standalone_managed", current_version="0.34.1", 
               release_url="https://releases.example.com/cito", state="available", major_jump=False, progress="idle")
 INVITE_URL = "https://studio.example.com"
 UPDATE_FAILURES = {"d13": "check_for_updates", "d14": "install_update"}
-DEVICE_NAMING = {"a13", "a14", "a15", "b12"}
+DEVICE_NAMING = {"a13", "a14", "a15", "a16", "a17", "b12", "b13"}
+LONG_DEVICE_NAME = "Release Review Laptop — West Conference Room"
 RENAMED_DEVICES = {"this-mac": "Studio Desk", "device-west": "Review Laptop", "device-empty": "Spare Laptop"}
 OPTION_MENU = {"a09", "a10"}
 OPTION_DIRECTORY = {"b08", "b09", "b10", "b11"}
@@ -264,13 +265,14 @@ def state(now_ms, *, shot=None):
                                                  applied_revision=0, attempted_revision=0, reported_auto_listen=False),
                              device_can_manage=True)]
     devices = []
-    if shot in DEVICE_NAMING:
+    if shot in DEVICE_NAMING and shot != "a17":
+        names = {**RENAMED_DEVICES, "device-west": LONG_DEVICE_NAME} if shot == "b13" else RENAMED_DEVICES
         fleet = [*fleet, session("inbox", "Inbox", "device-empty", "Spare Laptop", "", "", "human")]
-        fleet = [dict(row, host_name=RENAMED_DEVICES.get(row["host_id"], row["host_name"])) for row in fleet]
+        fleet = [dict(row, host_name=names.get(row["host_id"], row["host_name"])) for row in fleet]
         devices = [dict(hub="personal", host_id=host, host_name=name, is_local=host == "this-mac",
                         availability="ACTIVE", supports_device_rename=True, custom_host_name=name if host != "device-empty" else None,
                         reported_host_name=reported, reported_display_host_name=reported)
-                   for (host, name), reported in zip(RENAMED_DEVICES.items(), ("This Mac", "West Laptop", "Spare Laptop"))]
+                   for (host, name), reported in zip(names.items(), ("This Mac", "West Laptop", "Spare Laptop"))]
     if shot == "a12":
         fleet = [dict(FLEET[0], title="", about="", repo="", cwd="", branch="", custom_title=False,
                       use_app_title=True, display_address="alice/pi#a31f"), *FLEET[1:]]
@@ -329,8 +331,9 @@ def directory(request, *, include_history=False, retained_ids=(), shot=None):
         return dict(op="directory", **selector, **page)
     inventory = ([dict(row, copy_address=f'{row["hub"]}/{row["display_address"]}') for row in OPTION_FLEET if row["can_message"]]
                  if shot in OPTION_DIRECTORY else PEERS)
-    if shot == "b12":
-        inventory = [dict(row, host_name=RENAMED_DEVICES.get(row["host_id"], row["host_name"])) for row in inventory]
+    if shot in {"b12", "b13"}:
+        names = {**RENAMED_DEVICES, "device-west": LONG_DEVICE_NAME} if shot == "b13" else RENAMED_DEVICES
+        inventory = [dict(row, host_name=names.get(row["host_id"], row["host_name"])) for row in inventory]
     peers = [row for row in inventory if hub in ("", row["hub"]) and harness in ("", "all", row["harness"])
              and query.casefold() in " ".join(row[k] for k in ("title", "session_id", "repo", "branch")).casefold()]
     candidates = [row for row in CANDIDATES if hub in ("", row["hub"]) and harness in ("", "all", row["harness"])
@@ -381,6 +384,9 @@ def response(request, now_ms, *, shot=None):
                 config.update(name="studio", endpoint=url, auth_mode="token", review=dict(
                     revision="gallery-invite", enabled=True, rejoin=False, has_saved_token=False, has_invite_token=True))
             return dict(op="hub_invite", config=config, **receipt)
+    if shot == "a16" and op == "set_device_host_name":
+        return dict(receipt, op="error", operation=op, ok=False, committed=False, error_code="UNSUPPORTED",
+                    receipt_authority=AUTHORITY, target=dict(hub="personal", host_id="device-west"))
     if op == UPDATE_FAILURES.get(shot):
         error = ("Could not check for updates." if op == "check_for_updates" else "Could not download the update.")
         return dict(receipt, op="error", ok=False, error=error, update=dict(UPDATE, progress="failed"))

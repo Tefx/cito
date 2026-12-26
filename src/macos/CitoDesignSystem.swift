@@ -106,6 +106,9 @@ enum CitoTokens {
     static func tabular(_ font: Font = meta) -> Font { font.monospacedDigit() }
     static let opaqueValue: Font = .system(size: 11, design: .monospaced)
     static var secondaryInk: NSColor { palette(.muted).ink }
+    static func fieldPrompt(_ title: String) -> Text {
+        Text(verbatim: title).foregroundColor(foreground(.muted))
+    }
 
     static let readingLineHeight: CGFloat = 1.55
     static let readingMeasure: CGFloat = 64 * ("0" as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: readerSize)]).width

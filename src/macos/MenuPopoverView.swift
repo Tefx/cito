@@ -322,7 +322,7 @@ private struct MenuPopoverContent: View {
         return VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
             HStack(spacing: CitoTokens.Spacing.small) {
                 TextField("Device name", text: Binding(get: { app.drafts[.deviceRename]?.text.wrappedValue ?? "" },
-                                                       set: { store.editDeviceRename($0) }), prompt: Text(verbatim: placeholder))
+                                                       set: { store.editDeviceRename($0) }), prompt: CitoTokens.fieldPrompt(placeholder))
                     .textFieldStyle(.roundedBorder).focused($deviceRenameFocused)
                     .disabled(app.draftEditFenceActive)
                     .onAppear { deviceRenameFocused = true }
@@ -375,7 +375,8 @@ private struct MenuPopoverContent: View {
         if store.renaming?.menuRowID == row.menuRowID {
             HStack(spacing: CitoTokens.Spacing.small) {
                 entityIcon(meta)
-                TextField("Conversation title", text: Binding(get: { app.drafts[.rename]?.text.wrappedValue ?? "" }, set: { store.editRename($0) }))
+                TextField("Conversation title", text: Binding(get: { app.drafts[.rename]?.text.wrappedValue ?? "" },
+                                                              set: { store.editRename($0) }), prompt: CitoTokens.fieldPrompt("Conversation title"))
                     .focused($renameFocused).onAppear { renameFocused = true }
                     .onSubmit(store.submitRename).onExitCommand(perform: store.cancelRename)
                     .disabled(app.draftEditFenceActive)

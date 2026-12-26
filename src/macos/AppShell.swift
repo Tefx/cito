@@ -60,6 +60,7 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
     private var confirmationKeyMonitor: Any?
     private var reopenPending = false
     private var activationRequest = UUID()
+    private var activateAfterPopover: (() -> Void)?
     private var terminating = false
     private var exitingFromEOF = false
     private var dismissalPending = false
@@ -89,7 +90,8 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installMainMenu()
-        installPopover()
+        status.button?.target = self
+        status.button?.action = #selector(toggleStatusPopover)
         hotKey = .init { [weak self] in MainActor.assumeIsolated { self?.openQuickSearch() } }
         store.settings.bindShortcut = { [weak self] in self?.bindGlobalShortcut($0) == true }
         store.$shortcut.sink { [weak self] preference in
@@ -182,17 +184,21 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
         popover.behavior = .transient
         popover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         popover.contentSize = .init(width: MenuPopoverView.width, height: 180)
-        status.button?.target = self
-        status.button?.action = #selector(togglePopover)
     }
 
-    @objc private func togglePopover() {
+    @objc private func toggleStatusPopover() {
         guard !terminating, let button = status.button else { return }
+        togglePopover(relativeTo: button)
+    }
+
+    func togglePopover(relativeTo anchor: NSView) {
+        guard !terminating else { return }
         if popover.isShown { popover.close(); return }
+        if popoverHost == nil { installPopover() }
         mouseOpenedPopover = NSApp.currentEvent?.type == .leftMouseUp || NSApp.currentEvent?.type == .leftMouseDown
         if !menuSubscriptionOpen { store.menu.open(); menuSubscriptionOpen = true }
         sizePopover()
-        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
     }
 
     private func schedulePopoverResize() {
@@ -226,6 +232,9 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
 
     func popoverDidClose(_ notification: Notification) {
         if menuSubscriptionOpen { store.menu.close(); menuSubscriptionOpen = false }
+        let activate = activateAfterPopover
+        activateAfterPopover = nil
+        activate?()
         updateApprovalTimer()
     }
 
@@ -288,22 +297,33 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
         if window.isMiniaturized { window.deminiaturize(nil) }
         // Give AppKit a regular window before dismissing the transient popover.
         window.orderFrontRegardless()
-        popover.close()
-        Self.makeSurfaceKey(window)
-        DispatchQueue.main.async { [weak self, weak window] in
-            // AppKit can finish restoring the previous app after the initial activation.
-            // Only the latest, still-visible surface can take focus back.
-            guard let self, let window, activationRequest == request, !terminating,
-                  window.isVisible, !window.isMiniaturized, !NSApp.isHidden,
-                  !(window.attachedSheet ?? window).isKeyWindow else { return }
-            Self.makeSurfaceKey(window)
+        let deferActivation = { [weak self, weak window] in
+            DispatchQueue.main.async {
+                // Only the latest, still-visible surface may take focus back.
+                guard let self, let window, self.activationRequest == request, !self.terminating,
+                      window.isVisible, !window.isMiniaturized, !NSApp.isHidden else { return }
+                let target = window.attachedSheet ?? window
+                if !NSApp.isActive || NSApp.keyWindow !== target || !target.isKeyWindow {
+                    Self.makeSurfaceKey(window)
+                }
+            }
         }
+        if popover.isShown || activateAfterPopover != nil {
+            // Transient dismissal can restore AppKit focus after the opening turn.
+            activateAfterPopover = deferActivation
+            popover.close()
+        } else { deferActivation() }
+        Self.makeSurfaceKey(window)
     }
 
     private static func makeSurfaceKey(_ window: NSWindow) {
         NSApp.activate(ignoringOtherApps: true)
-        if let sheet = window.attachedSheet { sheet.makeKey() }
-        else { window.makeKeyAndOrderFront(nil) }
+        window.orderFront(nil)
+        // A floating panel can remain above a normal window without retaining
+        // keyboard ownership. Set the main window explicitly before handing off
+        // key focus, including after AppKit restores the parent of a closing sheet.
+        if window.canBecomeMain { window.makeMain() }
+        (window.attachedSheet ?? window).makeKey()
     }
 
     private func activeScreen() -> NSScreen? {

@@ -3840,6 +3840,8 @@ func renderedSurfaceTests() -> [(String, @MainActor () throws -> Void)] {
      ("Menu and Directory expose a discriminated fallback; approval summaries hide identifiers", renderedMenuFallback),
      ("Device card rename editor in Light", { try renderedDeviceRename(.aqua) }),
      ("Device card rename editor in Dark", { try renderedDeviceRename(.darkAqua) }),
+     ("Session rename prompt contrast in Light", { try renderedSessionRenamePrompt(.aqua) }),
+     ("Session rename prompt contrast in Dark", { try renderedSessionRenamePrompt(.darkAqua) }),
      ("Live device rename updates Directory filter, row and Inspector without moving the viewport", renderedDirectoryDeviceRename),
      ("Local titles and reload controls survive Hub outages", renderedLocalCandidates),
      ("Dedicated approval Review retains bounded Activity and distinguishes Superseded", renderedApprovalReview),
@@ -3947,7 +3949,9 @@ private final class SurfaceHost {
             let pixel = luminance(rgb) + 0.05
             return max(pixel, background) / min(pixel, background)
         }.max() ?? 0
-        try expect(ratio >= 4.5, "\(label) rendered at \(ratio):1 in \(window.appearance?.name.rawValue ?? "unknown appearance")")
+        let appearance = window.appearance?.name.rawValue ?? "unknown appearance"
+        try expect(ratio >= 4.5, "\(label) rendered at \(ratio):1 in \(appearance)")
+        print(String(format: "Contrast %@ (%@): %.4f:1", label, appearance, ratio))
     }
 
     func resize(_ width: CGFloat) {
@@ -4205,7 +4209,7 @@ private func renderedDeviceRename(_ appearance: NSAppearance.Name) throws {
     }
     menu.editDeviceRename("")
     host.layout()
-    try host.expectLabel("Fleet Node 01")
+    try host.expectLabel("Fleet Node 01", contrast: true)
     try expect(menu.expandedDevices.isEmpty, "Editing expanded the folded card")
     host.allowLocalClicks()
     try host.press("Fleet Node 01")
@@ -4233,6 +4237,22 @@ private func renderedDeviceRename(_ appearance: NSAppearance.Name) throws {
     try host.expectLabel("This Hub does not support", contrast: true)
     try host.expectLabel("renaming devices", contrast: true)
     try host.expectLabel("Build Station")
+}
+
+@MainActor
+private func renderedSessionRenamePrompt(_ appearance: NSAppearance.Name) throws {
+    let f = StoreFixture(), menu = f.app.menu
+    let row = storeFleet(1, local: true, host: "desktop").merging(["can_rename": true, "title": "Release Review"]) { _, new in new }
+    try f.snapshot(fields: ["fleet": [row]])
+    menu.setAllDevicesExpanded(true)
+    let session = try menu.devices.flatMap(\.sessions).first.unwrap("Missing rename session")
+    menu.beginRename(session)
+    try expect(f.app.drafts[.rename]?.text.wrappedValue == "Release Review")
+    menu.editRename("")
+    let host = SurfaceHost(MenuPopoverView(store: menu, openDirectory: { _ in }, openInbox: {}, openSettings: {}, quit: {}),
+                           width: 360, height: 345, appearance: appearance)
+    defer { host.window.contentViewController = nil }
+    try host.expectLabel("Conversation title", contrast: true)
 }
 
 @MainActor

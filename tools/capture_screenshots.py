@@ -307,11 +307,17 @@ DEVICE_NAMING_SHOTS = tuple(
         ("a13", "rename-this-mac", "Rename This Mac", "Popover", (360, 410)),
         ("a14", "rename-folded-device", "Rename folded device", "Popover", (360, 410)),
         ("a15", "rename-zero-session-device", "Rename zero-session device", "Popover", (360, 410)),
+        ("a16", "rename-error", "Failed rename, draft retained", "Popover", (360, 410)),
         ("b12", "directory-renamed-device", "Directory / Quick Search", "Directory", (760, 510)),
+        ("b13", "directory-selected-renamed-device", "Directory / Selected renamed device", "Directory", (760, 510)),
         ("i01", "app-and-status-icons", "App and status artwork", "Artwork", (520, 170)),
         ("i02", "status-strip-20pt", "20 pt status strip", "Artwork", (204, 32)),
     ) for appearance in ("Light", "Dark")
 )
+
+
+LEGACY_DEVICE_MENU = Shot("older-hub-device-menu-light", "Older Hub device options", "Popover", "Light",
+                          "Capture the open native menu on an isolated fixture window.", "", "", size=(360, 0), scenario="a17")
 
 
 OPTION_C_CHECKS = {
@@ -647,7 +653,8 @@ def contact_sheet(output, shots, *, offscreen=False):
     if offscreen:
         x, y = (len(shots) % 4) * cell_w + gutter, (rows - 1) * cell_h + gutter
         draw.text((x, y), "AppKit backing-store renders", font=font, fill="white")
-        draw.text((x, y + 22), "Not live desktop captures", font=font, fill="white")
+        backing_note = "Older-Hub menu: WindowServer" if LEGACY_DEVICE_MENU in shots else "Not live desktop captures"
+        draw.text((x, y + 22), backing_note, font=font, fill="white")
     sheet.save(output / "contact-sheet.png")
 
 
@@ -729,7 +736,7 @@ def capture_offscreen(output, shots, *, single_shot=False, option_c=False, devic
         prepare_output(output, shots)
     dimensions = {"Popover": (360, 0), "Directory": (700, 510), "Inbox": (790, 590), "Settings": (680, 560)}
     shot_input = []
-    from screenshot_fixture import FIXED_TIME_MS
+    from screenshot_fixture import FIXED_TIME_MS, LONG_DEVICE_NAME, RENAMED_DEVICES
     for shot in shots:
         key = shot.scenario or shot.key
         w, h = shot.size or dimensions[shot.surface]
@@ -758,6 +765,10 @@ def capture_offscreen(output, shots, *, single_shot=False, option_c=False, devic
                          state=snapshot_frame, response=response(request, now, shot=key))
         if shot.surface == "Artwork":
             shot_data["app_icon"] = str(ROOT / "bin/AppIcon.icns")
+        if key in {"b12", "b13"}:
+            shot_data["device_name"] = LONG_DEVICE_NAME if key == "b13" else RENAMED_DEVICES["device-west"]
+        if key == "a16":
+            shot_data["interaction"] = response(dict(op="set_device_host_name", request_id="offscreen"), now, shot=key)
         if key == "b10":
             shot_data["interaction"] = response(dict(request, op="query_directory", query=""), now, shot=key)
         elif key == "d11":
@@ -807,10 +818,16 @@ def capture_offscreen(output, shots, *, single_shot=False, option_c=False, devic
             canvas.alpha_composite(image)
             canvas.save(path)
             image = canvas
+        if shot == LEGACY_DEVICE_MENU:
+            # The isolated WindowServer window tree has a transparent surround.
+            canvas = Image.new("RGBA", image.size, "#E9E7E2")
+            canvas.alpha_composite(image)
+            canvas.save(path)
+            image = canvas
         w, h = image.size
         if not w or not h or w % 2 or h % 2:
             raise ValueError(f"Invalid 2x bitmap dimensions for {shot.key}")
-        if (option_c or device_naming) and shot.size:
+        if (option_c or device_naming) and shot.size and shot != LEGACY_DEVICE_MENU:
             width, height = shot.size
             if w != 2 * width or (height and h != 2 * height) or (not height and not 140 <= h // 2 < 410):
                 raise ValueError(f"Unexpected Option C viewport for {shot.key}: {w // 2}×{h // 2} pt")
@@ -820,13 +837,16 @@ def capture_offscreen(output, shots, *, single_shot=False, option_c=False, devic
                                          "Fixture state only; window attachment, input and tracking are not exercised."
                                          if option_c or device_naming else exceptions.get(shot.key)),
                                   size_points=[w // 2, h // 2], size_pixels=[w, h], sha256=digest(path))
+        if shot == LEGACY_DEVICE_MENU:
+            evidence[shot.key].update(source="WindowServer native tracking menu (isolated fixture)",
+                                      notes="Production device options menu on a flat surround; no Rename Device action on the older Hub.")
     if single_shot:
         print(f"Rendered {output / (shots[0].key + '.png')} ({w}×{h}); no gallery reports changed.")
         return
     if device_naming:
         contact_sheet(output, shots, offscreen=True)
         (output / "capture-manifest.json").write_text(json.dumps(evidence, indent=2) + "\n")
-        print(f"Rendered {len(shots)} 2x backing-store images in {output}; no live desktop actions or contrast sampling.")
+        print(f"Captured {len(shots)} 2x images in {output}; see the manifest for each capture source.")
         return
     passed = write_reports(output, evidence, shots, offscreen=True)
     if option_c and not passed:
@@ -892,12 +912,18 @@ def main():
     gallery = parser.add_mutually_exclusive_group()
     gallery.add_argument("--option-c", action="store_true", help="use the paired Option C backing-store suite")
     gallery.add_argument("--device-naming", action="store_true", help="use the paired device naming and artwork backing-store suite")
-    parser.add_argument("--shot", choices=[shot.key for shot in (*SHOTS, *OPTION_C, *DEVICE_NAMING_SHOTS)],
+    parser.add_argument("--include-native-menu", action="store_true",
+                        help="include the older-Hub tracking menu; requires a 2× desktop and existing Screen Recording permission")
+    parser.add_argument("--shot", choices=[shot.key for shot in (*SHOTS, *OPTION_C, *DEVICE_NAMING_SHOTS, LEGACY_DEVICE_MENU)],
                         help="with --offscreen, add only this PNG without changing gallery reports")
     parser.add_argument("--contrast-samples", type=Path, help="reviewed --audit-only annotations beside the source PNGs")
     parser.add_argument("--delay", type=float, default=8, help="seconds to prepare after triggering a capture (1–30)")
     args = parser.parse_args()
     shots = DEVICE_NAMING_SHOTS if args.device_naming else OPTION_C if args.option_c else SHOTS
+    if args.include_native_menu:
+        if not args.device_naming or not (args.offscreen or args.dry_run):
+            parser.error("--include-native-menu requires --device-naming with --offscreen or --dry-run")
+        shots = (*shots, LEGACY_DEVICE_MENU)
     if args.device_naming and not (args.offscreen or args.dry_run or args.validate_fixture):
         parser.error("--device-naming requires --offscreen, --dry-run or --validate-fixture")
     if args.option_c and not (args.offscreen or args.audit_only or args.dry_run or args.validate_fixture):

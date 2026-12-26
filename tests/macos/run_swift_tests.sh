@@ -14,3 +14,5 @@ LC_ALL=C /usr/bin/time -p "$scratch/cito-core-tests" tests/macos/MarkdownCorpus.
 # Pixel comparisons mount native windows in an isolated process. Their WindowServer
 # startup and drawing time are not charged to the existing Layer 1 compute gate.
 LC_ALL=C /usr/bin/time -p "$scratch/cito-core-tests" --rendered-settings
+# Drive the real application event loop before any hidden rendering hosts exist.
+LC_ALL=C /usr/bin/time -p "$scratch/cito-core-tests" --window-server

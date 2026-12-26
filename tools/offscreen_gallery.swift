@@ -1,6 +1,6 @@
 // Purpose: render production SwiftUI/AppKit content when the desktop is locked.
 // Usage: capture_screenshots.py --offscreen; never linked into the companion.
-// Effects: reads a fixture on stdin and writes its PNGs. No system input events or network.
+// Effects: reads a fixture on stdin and writes its PNGs. The opted-in native menu orders a fixture window only.
 // Requires: macOS 13+, AppKit/SwiftUI, and the in-repo production source files.
 import AppKit
 import SwiftUI
@@ -129,7 +129,7 @@ struct OffscreenGallery {
                 }
                 app.menu.setAllDevicesExpanded(true)
             }
-            let renameIDs = ["a13": "this-mac", "a14": "device-west", "a15": "device-empty"]
+            let renameIDs = ["a13": "this-mac", "a14": "device-west", "a15": "device-empty", "a16": "device-west"]
             if let id = renameIDs[key] {
                 app.menu.setAllDevicesExpanded(key == "a13")
                 guard let device = app.menu.devices.first(where: { $0.hostID?.wrappedValue == id }),
@@ -144,6 +144,19 @@ struct OffscreenGallery {
                 }
                 app.menu.editDeviceRename(key == "a13" ? "Studio Workstation" : key == "a14" ? "" : "Travel Laptop")
                 guard app.menu.canSubmitDeviceRename else { throw RenderError.fixture("Rename draft not editable") }
+                if key == "a16" {
+                    guard let frame = shot["interaction"] as? JSON else { throw RenderError.fixture(key) }
+                    app.menu.submitDeviceRename()
+                    try receiveReadback(frame)
+                    guard app.menu.deviceRename?.failure != nil, app.drafts[.deviceRename]?.text.wrappedValue == "Travel Laptop" else {
+                        throw RenderError.fixture("The failed rename must retain its draft")
+                    }
+                }
+            } else if key == "a17" {
+                guard let legacy = app.menu.devices.first(where: { $0.hostID?.wrappedValue == "device-west" }),
+                      !legacy.supportsRename else { throw RenderError.fixture("Expected a device on an older Hub") }
+                app.menu.selectDevice(legacy.id)
+                app.menu.setAllDevicesExpanded(false)
             }
             content = AnyView(MenuPopoverView(store: app.menu, openDirectory: { _ in }, openInbox: {}, openSettings: {}, quit: {}))
         case "b":
@@ -179,11 +192,13 @@ struct OffscreenGallery {
                     }
                 }
             }
-            if key == "b12" {
+            if key == "b12" || key == "b13" {
                 let id = OpaqueString(wrappedValue: "device-west")
-                guard let peer = workspace.visiblePeers.first(where: { $0.host_id == id.wrappedValue }),
-                      workspace.deviceName(for: peer) == "Review Laptop",
-                      workspace.deviceTitle(id) == "Review Laptop" else {
+                if key == "b13" { workspace.selectDevice(.device(id)) }
+                guard let name = shot["device_name"] as? String,
+                      let peer = workspace.visiblePeers.first(where: { $0.host_id == id.wrappedValue }),
+                      workspace.deviceName(for: peer) == name, workspace.deviceTitle(id) == name,
+                      key != "b13" || (workspace.selectedDeviceFilter == .device(id) && workspace.visiblePeers.count < workspace.peers.count) else {
                     throw RenderError.fixture("Directory must show the renamed device")
                 }
                 workspace.selectDirectory(.peer(.init(wrappedValue: peer.scoped_id)))
@@ -310,7 +325,7 @@ struct OffscreenGallery {
         let opaque = shot["opaque"] as? Bool == true
         let host = NSHostingView(rootView: content)
         let window = NSWindow(contentRect: .init(x: 0, y: 0, width: width, height: height),
-                              styleMask: [.borderless], backing: .buffered, defer: false)
+                              styleMask: key == "a17" ? [.titled] : [.borderless], backing: .buffered, defer: false)
         window.appearance = NSAppearance(named: appearance)
         let surface = NSVisualEffectView(frame: window.contentView!.bounds)
         surface.material = .popover
@@ -350,7 +365,9 @@ struct OffscreenGallery {
                 throw RenderError.fixture("Expected the editor's Cancel action without a request")
             }
         }
-        try snapshot(window.contentView!, key: filename, output: output, appearance: appearance)
+        if key == "a17" {
+            try captureLegacyMenu(in: window, output: output.appendingPathComponent(filename + ".png"))
+        } else { try snapshot(window.contentView!, key: filename, output: output, appearance: appearance) }
         if key == "b10" || key == "b11" {
             guard actions.count == 1, let recover = actions.first else {
                 throw RenderError.fixture("Expected one Directory recovery action, got \(actions.count)")
@@ -368,6 +385,84 @@ struct OffscreenGallery {
         }
         actions.removeAll()
         window.orderOut(nil)
+    }
+
+    private static func captureLegacyMenu(in window: NSWindow, output: URL) throws {
+        guard CGPreflightScreenCaptureAccess(), NSScreen.main?.backingScaleFactor == 2 else {
+            throw RenderError.fixture("Native menu capture requires preauthorized Screen Recording and a 2× desktop")
+        }
+        let app = NSApplication.shared
+        let caller = NSWorkspace.shared.frontmostApplication
+        let pid = ProcessInfo.processInfo.processIdentifier
+        func ownWindows() -> [[String: Any]] {
+            (CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? [])
+                .filter { $0[kCGWindowOwnerPID as String] as? Int32 == pid }
+        }
+        window.isReleasedWhenClosed = false
+        window.center()
+        app.setActivationPolicy(.accessory)
+        app.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        defer {
+            window.orderOut(nil)
+            if caller?.processIdentifier != pid { caller?.activate(options: [.activateIgnoringOtherApps]) }
+        }
+        var result: Result<Void, Error>?
+        func stop() {
+            app.stop(nil)
+            if let wake = NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [],
+                timestamp: 0, windowNumber: 0, context: nil, subtype: 0, data1: 0, data2: 0) {
+                app.postEvent(wake, atStart: true)
+            }
+        }
+        let center = NotificationCenter.default
+        let tracking = center.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { note in
+            MainActor.assumeIsolated {
+                guard let menu = note.object as? NSMenu else { return }
+                // Capture on the menu's tracking loop after its window is composited.
+                let timer = Timer(timeInterval: 0.2, repeats: false) { _ in
+                    MainActor.assumeIsolated {
+                        result = Result {
+                            let labels = menu.items.map(\.title)
+                            let overlays = ownWindows().filter { ($0[kCGWindowLayer as String] as? Int ?? 0) >= NSWindow.Level.popUpMenu.rawValue }
+                            guard labels.contains("Copy Device Name"), labels.contains(where: { $0.hasPrefix("Filter in Quick Search") }),
+                                  !labels.contains(where: { $0.hasPrefix("Rename Device") }), overlays.count == 1,
+                                  let id = overlays.first?[kCGWindowNumber as String] as? Int else {
+                                throw RenderError.fixture("Expected one open older-Hub device options menu; got \(labels)")
+                            }
+                            let capture = Process()
+                            capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                            capture.arguments = ["-x", "-o", "-l\(id)", output.path]
+                            try capture.run()
+                            capture.waitUntilExit()
+                            guard capture.terminationStatus == 0 else { throw RenderError.bitmap("Native menu window \(id)") }
+                        }
+                        menu.cancelTracking()
+                        stop()
+                    }
+                }
+                RunLoop.main.add(timer, forMode: .eventTracking)
+            }
+        }
+        defer { center.removeObserver(tracking) }
+        // The filtered fixture keeps This Mac above the one remote device.
+        // Press the remote row's options button without moving the system pointer.
+        let point = NSPoint(x: 326, y: window.contentView!.bounds.height - 149)
+        let events = try [NSEvent.EventType.leftMouseDown, .leftMouseUp].map { type in
+            guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                eventNumber: 0, clickCount: 1, pressure: 1) else { throw RenderError.fixture("Could not open the device options menu") }
+            return event
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(250)) {
+            events.forEach { app.postEvent($0, atStart: false) }
+        }
+        let timeout = Timer(timeInterval: 3, repeats: false) { _ in MainActor.assumeIsolated { stop() } }
+        RunLoop.main.add(timeout, forMode: .common)
+        defer { timeout.invalidate() }
+        app.run()
+        guard let result else { throw RenderError.fixture("No native device options menu began tracking") }
+        try result.get()
     }
 
     private static func renderArtwork(_ icon: NSImage, strip: Bool, filename: String, width: Int, height: Int,
