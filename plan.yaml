@@ -106364,7 +106364,7 @@ phases:
       -D warnings exit 0; rustfmt --check & git diff --check exit 0.'
   - id: v127.pi-bridge
     name: Surface 1 Pi TUI extension redesign & Producer->Consumer tests (cito-bridge.ts)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ ui-craft]\n\nDeliver:\n- [S1-1] plugins/pi/cito-bridge.ts — Consolidate onto\
       \ 3 pure primitives (`railCard`, `ambientRow`, `truncateWrapped`) over Pi's\
@@ -106459,6 +106459,25 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-26T07:43:30.028707Z'
+    done_at: '2026-12-26T08:09:39.019073+00:00'
+    evidence: 'Implemented and integrated v127.pi-bridge as e48dafd00c7c6182c096d2ef701e5e6ce560eca4
+      (fast-forwarded onto main; worktree & branch removed; CodeGraph synced 3 files/294
+      nodes; zero blocked_paths edits). 3 files changed (+793/-334): plugins/pi/cito-bridge.ts,
+      crates/cito-native/tests/support/pi-bridge.mjs, crates/cito-native/tests/support/plugins/mod.rs.
+
+
+      Consolidated onto railCard/ambientRow/truncateWrapped over Pi width/wrap/truncation
+      helpers with defensive paintFg/paintBg and dynamic keyText; pending renderCall;
+      4-outcome cito_send with 80-col emphasis wrap & forbidden resting clutter; untouched
+      LLM message.content & details.citoBatchId with single pure envelope parser (body-first
+      + legacy transcript + conservative raw fallback); ambient plumbing vs non-empty
+      cito_inbox vs cito_manage_* settlements; two-state ◉ Cito badge; plain-English
+      /cito notices.
+
+      Verification: node --test pi-bridge.mjs 6/6 passed (dep-free + Pi TUI loaded);
+      Rust pi_bridge Producer->Consumer 3/3 passed; Clippy 0 warnings; rustfmt --check
+      & git diff --check exit 0; real Pi TUI Dark/Light PTY max width 80 at 80 cols
+      & 110 at 110 cols (incl. CJK), zero overflow/forbidden resting strings.'
   - id: v127.verify-uiux
     name: Independent real-surface UI/UX audit (80/110-col TUI & 360px Chromium)
     status: pending
