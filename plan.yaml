@@ -110351,7 +110351,7 @@ phases:
   - id: v130.gate
     name: 'V130 Independent PHASE_GATE / FULL Audit (M1-M5, Boundaries, Structural
       Economy & Peer Verifier Alignment) [REQUIRES_SKILL: contract-and-simplicity]'
-    status: claimed
+    status: pending
     description: 'step_type: gate
 
       repo_change_policy: no_repo_change
@@ -110419,8 +110419,6 @@ phases:
     - v130.consolidate
     - v130.fix-r1
     agent: gate-reviewer
-    claimed_by: gate-reviewer
-    claimed_at: '2026-12-26T22:54:03.481110Z'
   - id: v130.fix-r1
     name: 'V130 R1 Surgical Repair: Hub Markdown Availability Labels, BINDING_REQUIRED
       Polish, Capture Top-Up & 0.34.1 Candidate DMG'
