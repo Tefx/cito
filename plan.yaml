@@ -106738,7 +106738,7 @@ phases:
   - id: v127.fix-r2
     name: 'DELTA repair R2: Pi inbox reply-route DTO level & trusted batch wake-card
       fence closure'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n1. [pi_inbox_reads_reply_route_from_wrong_level]\
       \ plugins/pi/cito-bridge.ts:559-575, crates/cito-native/tests/support/pi-bridge.mjs:188-195,\
@@ -106799,3 +106799,5 @@ phases:
     depends_on:
     - v127.fix-r1
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-26T08:48:41.258018Z'
