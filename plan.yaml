@@ -107681,7 +107681,7 @@ phases:
       git diff --check clean.'
   - id: v128.verify-runtime
     name: 'Wave 5A: Full Runtime, Live Round-Trip & Detached 0.34.1 DMG Verification'
-    status: claimed
+    status: done
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Execute full clean verification suite on merged HEAD (`tests/macos/run_swift_tests.sh`\
       \ zero warnings, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo\
@@ -107726,6 +107726,16 @@ phases:
     agent: integration-verifier
     claimed_by: integration-verifier
     claimed_at: '2026-12-26T14:42:58.131062Z'
+    done_at: '2026-12-26T15:09:45.916807+00:00'
+    evidence: Independent runtime verification R3 PASS (POSITIVE_EVIDENCE, 4/4 PROVEN,
+      0 findings) at /tmp/cito-v128-verify-runtime.r3.report.json bound to git:08d2d0f705bf8ffc78607a626aa059ca2f4ce11c
+      (product commit d10b285f7907a143b1a06173d58d82ea6003da7e). Fresh Swift 444+12,
+      Rust lib 897 passed/7 ignored, native nextest 351 passed/4 skipped, Clippy 0
+      warnings, fmt clean; live daemon->companion traces verified unresolved approval
+      (zero bare UUID, Review-only routing), populated Directory continuity (selection/Inspector/scroll
+      anchor + Inbox full body across Mark Read, metadata refresh, lease renewal/self-Find),
+      custom_title preservation, hub-independent reload_command; fresh detached ad-hoc
+      0.34.1 DMG verified at target/route-b-signoff/candidate/.
   - id: v128.verify-uiux
     name: 'Wave 5B: Isolated WindowServer Dark/Light UIUX & WCAG Contrast Audit'
     status: claimed
