@@ -108837,7 +108837,7 @@ phases:
   - id: v129.gate
     name: 'Phase Gate (FULL): Independent Verification & Protected-Boundary Sign-Off
       for v129'
-    status: claimed
+    status: pending
     description: 'step_type: gate
 
       repo_change_policy: no_repo_change
@@ -108921,5 +108921,3 @@ phases:
     depends_on:
     - v129.consolidate
     agent: gate-reviewer
-    claimed_by: gate-reviewer
-    claimed_at: '2026-12-26T17:04:45.626843Z'
