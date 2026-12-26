@@ -106163,7 +106163,14 @@ phases:
     \ connected & empty, offline/retrying (hides stale actions & never claims empty\
     \ inbox), lost binding (fresh bind prompt), preparing (one-in-flight lock), staged,\
     \ refused, unknown (\"check chat before retrying or pasting\"), oversized_skipped\
-    \ (reachable even at 0 cards), and readonly clipboard fallback."
+    \ (reachable even at 0 cards), and readonly clipboard fallback.\n\n### Scope Exclusions\n\
+    - Excluded (`SCOPE_BOUNDARY_CLOSE`, Architect ruling `Personal:sig_c3be3db0d714401c8837afeb9eb44073`):\
+    \ Pathological CommonMark ordered-list continuation edge case where an already-trusted\
+    \ sender writes a 3-space-indented code fence containing `<3`-space continuation\
+    \ lines inside a `1.–9.` numbered trusted batch item (preserving verbatim trusted\
+    \ Markdown without building a userland CommonMark block re-indenter; untrusted\
+    \ isolation remains unconditionally enforced via `format_wake_payload`'s adaptive\
+    \ uncloseable backtick fence)."
   depends_on:
   - v126
   steps:
@@ -106509,21 +106516,27 @@ phases:
       \ zero per-card `Prompt Guard: Protected (Fenced)` and zero `sig_...` beside\
       \ closed details summary, and clean projections for `no session`, `checking`,\
       \ `connected & empty`, `offline/retrying`, `lost binding`, `preparing`, `staged`,\
-      \ `refused`, `unknown`, and `oversized_skipped` (at 0 cards).\n\nImplementation\
-      \ Notes (Non-Binding):\n- Write temporary rendered screenshots/PTY captures\
-      \ to `/tmp/v127-uiux-audit/` (or untracked `target/v127-uiux-audit/`) so `git\
-      \ status --porcelain` remains clean.\n- Inspect every captured screenshot directly\
-      \ with `read` before issuing a verdict.\n\nBoundary:\nowner: uiux-auditor\n\
-      material_effects: read-only local render captures in /tmp only; zero edits to\
-      \ repo, ~/.cito/, running daemon, or installed Cito.app.\nrollback: not applicable\
-      \ (read-only).\nscope:\n  allowed_paths: []\n  blocked_paths:\n    - plan.yaml\n\
-      \    - plugins/**\n    - crates/**\n    - docs/**\n    - src/**\n    - Cargo.toml\n\
-      \    - Cargo.lock\n    - packaging/**\n    - .github/**\n    - bin/**\n\nAdmit:\n\
-      - `verifier.report.v2` with PASS/FAIL, exact render artifact paths, computed\
-      \ WCAG AA contrast ratios for Dark & Light palettes, 80/110-col width/wrap measurements,\
-      \ and any actionable findings pinned to `path:line`.\n\nRecovery:\n- Report\
-      \ FAIL with concrete counterexample screenshots/renders and exact `path:line`\
-      \ defects for Planner repair routing."
+      \ `refused`, `unknown`, and `oversized_skipped` (at 0 cards).\n  - Excluded\
+      \ (`SCOPE_BOUNDARY_CLOSE`, Architect ruling `Personal:sig_c3be3db0d714401c8837afeb9eb44073`):\
+      \ Pathological CommonMark ordered-list continuation edge case where an already-trusted\
+      \ sender writes a 3-space-indented code fence containing `<3`-space continuation\
+      \ lines inside a `1.–9.` numbered trusted batch item (preserving verbatim trusted\
+      \ Markdown without building a userland CommonMark block re-indenter; untrusted\
+      \ isolation remains unconditionally enforced via `format_wake_payload`'s adaptive\
+      \ uncloseable backtick fence).\n\nImplementation Notes (Non-Binding):\n- Write\
+      \ temporary rendered screenshots/PTY captures to `/tmp/v127-uiux-audit/` (or\
+      \ untracked `target/v127-uiux-audit/`) so `git status --porcelain` remains clean.\n\
+      - Inspect every captured screenshot directly with `read` before issuing a verdict.\n\
+      \nBoundary:\nowner: uiux-auditor\nmaterial_effects: read-only local render captures\
+      \ in /tmp only; zero edits to repo, ~/.cito/, running daemon, or installed Cito.app.\n\
+      rollback: not applicable (read-only).\nscope:\n  allowed_paths: []\n  blocked_paths:\n\
+      \    - plan.yaml\n    - plugins/**\n    - crates/**\n    - docs/**\n    - src/**\n\
+      \    - Cargo.toml\n    - Cargo.lock\n    - packaging/**\n    - .github/**\n\
+      \    - bin/**\n\nAdmit:\n- `verifier.report.v2` with PASS/FAIL, exact render\
+      \ artifact paths, computed WCAG AA contrast ratios for Dark & Light palettes,\
+      \ 80/110-col width/wrap measurements, and any actionable findings pinned to\
+      \ `path:line`.\n\nRecovery:\n- Report FAIL with concrete counterexample screenshots/renders\
+      \ and exact `path:line` defects for Planner repair routing."
     verification: Run real 80/110-col dark+light Pi TUI renders and 360px dark+light
       Chromium CDP iframe screenshot captures & computed WCAG AA contrast probes;
       inspect renders and emit verifier.report.v2.
@@ -106541,6 +106554,7 @@ phases:
     - v127.fix-r1
     - v127.fix-r2
     - v127.fix-r3
+    - v127.fix-r4
     agent: uiux-auditor
   - id: v127.verify-runtime
     name: Full runtime verification, Producer->Consumer proof & 0.34.1 candidate DMG
@@ -106608,6 +106622,7 @@ phases:
     - v127.fix-r1
     - v127.fix-r2
     - v127.fix-r3
+    - v127.fix-r4
     agent: integration-verifier
   - id: v127.gate
     name: Independent FULL phase gate (v127)
@@ -106635,15 +106650,22 @@ phases:
       \ Prompt Guard or closed `sig_...`, all lifecycle states & readonly clipboard\
       \ fallback).\n  3. [SIMPLICITY-AND-DSE] Confirm Law II structural economy (no\
       \ shadow parsers, dead aliases, or redundant helpers) and DSE closure across\
-      \ Producer->Consumer seams and real-surface render evidence.\n\nBoundary:\n\
-      owner: gate-reviewer\nmaterial_effects: read-only review; emits gate.report.v2.\n\
-      rollback: not applicable (read-only).\nscope:\n  allowed_paths: []\n  blocked_paths:\n\
-      \    - plan.yaml\n    - plugins/**\n    - crates/**\n    - docs/**\n    - src/**\n\
-      \    - Cargo.toml\n    - Cargo.lock\n    - packaging/**\n    - .github/**\n\
-      \    - bin/**\n\nAdmit:\n- `gate.report.v2` (`PHASE_GATE` / `FULL`) PASS/FAIL\
-      \ bound to the same `HEAD` as `v127.verify-uiux` and `v127.verify-runtime`.\n\
-      \nRecovery:\n- On FAIL, return structured blocking findings with exact `path:line`\
-      \ and counterexamples so Planner schedules minimal bounded DELTA repair steps."
+      \ Producer->Consumer seams and real-surface render evidence.\n  - Excluded (`SCOPE_BOUNDARY_CLOSE`,\
+      \ Architect ruling `Personal:sig_c3be3db0d714401c8837afeb9eb44073`): Pathological\
+      \ CommonMark ordered-list continuation edge case where an already-trusted sender\
+      \ writes a 3-space-indented code fence containing `<3`-space continuation lines\
+      \ inside a `1.–9.` numbered trusted batch item (preserving verbatim trusted\
+      \ Markdown without building a userland CommonMark block re-indenter; untrusted\
+      \ isolation remains unconditionally enforced via `format_wake_payload`'s adaptive\
+      \ uncloseable backtick fence).\n\nBoundary:\nowner: gate-reviewer\nmaterial_effects:\
+      \ read-only review; emits gate.report.v2.\nrollback: not applicable (read-only).\n\
+      scope:\n  allowed_paths: []\n  blocked_paths:\n    - plan.yaml\n    - plugins/**\n\
+      \    - crates/**\n    - docs/**\n    - src/**\n    - Cargo.toml\n    - Cargo.lock\n\
+      \    - packaging/**\n    - .github/**\n    - bin/**\n\nAdmit:\n- `gate.report.v2`\
+      \ (`PHASE_GATE` / `FULL`) PASS/FAIL bound to the same `HEAD` as `v127.verify-uiux`\
+      \ and `v127.verify-runtime`.\n\nRecovery:\n- On FAIL, return structured blocking\
+      \ findings with exact `path:line` and counterexamples so Planner schedules minimal\
+      \ bounded DELTA repair steps."
     verification: Audit git diff 087ceb8a44627143a6ef6496beb0f539d7bbdf73..HEAD, docs/HARNESS_UI_CONTRACT.md,
       all 3 surfaces, coupled tests, and peer v127.verify-uiux + v127.verify-runtime
       verifier.report.v2 receipts; emit gate.report.v2 (PHASE_GATE / FULL).
@@ -106662,6 +106684,7 @@ phases:
     - v127.fix-r1
     - v127.fix-r2
     - v127.fix-r3
+    - v127.fix-r4
     agent: gate-reviewer
   - id: v127.fix-r1
     name: 'DELTA repair R1: wake-card heading parser & hub MCP App test label'
@@ -106894,3 +106917,47 @@ phases:
       Verification: core::state::tests:: 70/70 passed (incl. mixed-indent Python backtick/tilde
       x dangling/sender-closed pulldown-cmark regressions); Clippy 0 warnings; rustfmt
       --check & git diff --check exit 0.'
+  - id: v127.fix-r4
+    name: 'DELTA repair R4: simplify push_trusted_body (PIVOT_PI_DOWN) & verbatim
+      fence closure'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n1. [PIVOT_PI_DOWN] crates/cito-native/src/core/state.rs:push_trusted_body\
+      \ — Delete the bespoke `marker_indent` / `lifted` / `push_lifted_line` CommonMark\
+      \ re-indenter in `push_trusted_body` so `push_trusted_body(card: &mut String,\
+      \ body: &str)` simply writes `body` verbatim and, if a CommonMark backtick/tilde\
+      \ fence (0–3 leading spaces, `>= 3` chars, no backtick in backtick info string)\
+      \ remains unclosed at EOF of that body, emits one closing fence line matching\
+      \ the opener's leading spaces, char, and run length before metadata / next item.\
+      \ Keep `mcp_protocol::format_wake_payload` and untrusted isolation 100% untouched.\n\
+      2. [TESTS] crates/cito-native/src/core/state_tests.rs — Replace the lifted-fence\
+      \ tests with verbatim closed-body preservation + ordinary dangling backtick/tilde\
+      \ closure (single & batch trusted bodies, preserving `512 KiB` `fits_wake_card`\
+      \ budget).\n\nImplementation Notes (Non-Binding):\n- Applies Architect Ruling\
+      \ Option A (`PIVOT_PI_DOWN` + `SCOPE_BOUNDARY_CLOSE`, `Personal:sig_c3be3db0d714401c8837afeb9eb44073`).\n\
+      - Inspect `crates/cito-native/src/core/state.rs` around `push_trusted_body`\
+      \ and `crates/cito-native/src/core/state_tests.rs`.\n\nBoundary:\nowner: software-engineer\n\
+      material_effects: modifies only the 2 allowed source/test files in the isolated\
+      \ worktree; zero edits to blocked_paths, ~/.cito/, running daemon, or installed\
+      \ Cito.app.\nrollback: git revert or discard isolated worktree.\nscope:\n  allowed_paths:\n\
+      \    - crates/cito-native/src/core/state.rs\n    - crates/cito-native/src/core/state_tests.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - plugins/**\n    - crates/cito-native/src/core/hub/mcp_app.rs\n\
+      \    - crates/cito-native/src/core/mcp_protocol.rs\n    - Cargo.toml\n    -\
+      \ Cargo.lock\n    - src/macos/**\n    - packaging/**\n    - .github/**\n   \
+      \ - bin/**\n\nAdmit:\n- All verification commands exit 0 with zero warnings;\
+      \ `marker_indent` / `lifted` / `push_lifted_line` are deleted from `push_trusted_body`;\
+      \ verbatim closed-body preservation + ordinary dangling backtick/tilde closure\
+      \ (single & batch trusted bodies, `512 KiB` `fits_wake_card` budget) are verified;\
+      \ `mcp_protocol::format_wake_payload` and untrusted isolation remain 100% untouched;\
+      \ `git diff --name-only` is strictly a subset of `allowed_paths`.\n\nRecovery:\n\
+      - If an unexpected contract conflict arises outside `allowed_paths`, stop and\
+      \ report `BLOCKED` with exact `path:line` evidence rather than touching `blocked_paths`."
+    verification: 'cargo test --locked -p cito-native --lib core::state::tests:: &&
+      cargo test --locked --test native pi_bridge && cargo clippy --workspace --all-targets
+      -- -D warnings && rustfmt --check crates/cito-native/src/core/state.rs crates/cito-native/src/core/state_tests.rs'
+    refs:
+    - crates/cito-native/src/core/state.rs
+    - crates/cito-native/src/core/state_tests.rs
+    depends_on:
+    - v127.fix-r3
+    agent: software-engineer
