@@ -56,11 +56,13 @@ struct SettingsChannelsView: View {
                     Toggle("Auto-mark read on external delivery", isOn: Binding(get: { read }, set: {
                         store.updateInbox(inbox, ackOnDelivery: $0)
                     })).toggleStyle(CitoToggleStyle(shape: .slider)).font(CitoTokens.body).disabled(app.draftEditFenceActive)
+                    Text("Delivery to this Mac does not mark messages read.")
+                        .font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
                 }
             } else if let hub = selectedHub, hub.readiness != .connected {
                 SettingsSummaryRow(title: "Shared Inbox") { } actions: {
                     HStack(spacing: CitoTokens.Spacing.small) {
-                        HubReadinessPill(readiness: hub.readiness)
+                        HubReadinessPill(hub: hub)
                         if let recovery = hub.readiness.recovery {
                             Button(recovery.title) {
                                 if recovery.hubAction != nil { store.accessHub(hub, action: recovery) }
@@ -86,7 +88,7 @@ struct SettingsChannelsView: View {
                 let attachment = review.attachment
                 let (status, tone): (String, CitoTone) = switch attachment.state {
                 case .attached: ("Attached", .success)
-                case .detached: ("Detached", .warning)
+                case .detached: ("Detached", .muted)
                 case .unknown: ("Unavailable", .muted)
                 }
                 SettingsSummaryRow(title: "This Mac", subtitle: "Delivery to this Mac only") { } actions: {
@@ -138,7 +140,7 @@ struct SettingsChannelsView: View {
             scope == .personal || row.can_configure_hub == true || store.hubServicePresentationState(row) != .unconfigured
         }
         let current = store.channelInventory?.status == .current
-        let pending = current ? store.pendingActionByChannel : [:]
+        let pending = store.pendingActionByChannel
         let tests = current && scope == .personal ? store.testResultByChannel : [:]
         let pairs = current && scope == .personal ? store.pairCodeByChannel : [:]
         return CitoSection(title: title) {
@@ -198,7 +200,7 @@ private struct SettingsChannelView: View {
         store.personalChannelState(row, editing: editorOpen && editable)
     }
     private var serviceState: HubServicePresentationState { store.hubServicePresentationState(row, editing: editorOpen && editable) }
-    private var canAct: Bool { pending == nil && !app.draftEditFenceActive }
+    private var canAct: Bool { store.channelActionsAvailable(row) }
     private var setupSteps: [String] { row.setup_guide ?? [] }
     private var setupURL: URL? { row.setupGuideURL }
     private var hasGuide: Bool { !setupSteps.isEmpty || setupURL != nil }
@@ -229,12 +231,15 @@ private struct SettingsChannelView: View {
             if inventoryCurrent {
                 feedback
                 if personal, personalState == .pairing { pairingDrawer }
-                else if personal ? personalState == .editing : serviceState == .editing { editor }
-                if !personal && serviceState == .unconfigured && editable && hasGuide { setupGuide }
-                else if guideOpen || (!personal && serviceState == .editing && hasGuide) { setupGuide }
+            } else if savingHere {
+                ProgressView("Waiting for current Channel settings…").controlSize(.small)
             }
-        }.onChange(of: pending == .save) { saving in
-            guard !saving, savingHere else { return }
+            if editorOpen && editable { editor }
+            if inventoryCurrent && (guideOpen || (!personal && editable && (serviceState == .unconfigured || serviceState == .editing))) {
+                setupGuide
+            }
+        }.onChange(of: inventoryCurrent && pending != .save) { settled in
+            guard settled, savingHere else { return }
             savingHere = false
             // Failed saves and edits newer than the submitted draft keep the drawer open.
             guard editorOpen, editable, inventoryCurrent, failure == nil,
@@ -267,7 +272,7 @@ private struct SettingsChannelView: View {
                     Button("Link \(reuse.display_label)") { beginAction(); store.linkReusableBinding(row) }
                         .buttonStyle(CitoPrimaryActionStyle()).help("Link the destination from \(reuse.source_hub)")
                 } else if !row.configured, row.can_pair == true {
-                    Button(row.pairing_action_label ?? "Pair…") { act(.pair) }.buttonStyle(.borderedProminent)
+                    Button(row.pairing_action_label ?? "Pair…") { act(.pair) }.buttonStyle(CitoPrimaryActionStyle())
                 } else if !row.configured, editable {
                     Button("Edit Manually…", action: openEditor).buttonStyle(.borderedProminent)
                 } else if row.configured, state == .paused, editable, !row.enabled {
@@ -308,7 +313,7 @@ private struct SettingsChannelView: View {
             switch serviceState {
             case .unconfigured:
                 CitoStatusPill(tone: .muted, text: "Not Set Up")
-                if editable { Button(HubServicePresentationState.setupTitle(row), action: openEditor).buttonStyle(.borderedProminent) }
+                if editable { Button("Set Up Service…", action: openEditor).buttonStyle(.bordered) }
             case .summary(let changeTitle):
                 CitoStatusPill(tone: failure != nil || row.error_origin == "hub" ? .warning : .success,
                                text: failure != nil || row.error_origin == "hub" ? "Attention" : "Ready")
@@ -385,7 +390,7 @@ private struct SettingsChannelView: View {
             CitoActionBar {
                 Button("Cancel Pairing") { act(.cancelPair) }
                 if seconds.map({ $0 <= 0 }) == true, row.can_pair == true {
-                    Button(row.pairing_action_label ?? "Pair Again…") { act(.pair) }.buttonStyle(.borderedProminent)
+                    Button(row.pairing_action_label ?? "Pair Again…") { act(.pair) }.buttonStyle(CitoPrimaryActionStyle())
                 }
             }.disabled(!canAct)
         }
@@ -439,9 +444,9 @@ private struct SettingsChannelView: View {
                 Button("Cancel", action: cancelEditor)
                 if personal, row.can_test == true { Button("Send Test") { act(.test, useDraft: true) }.disabled(!complete) }
                 Button(personal ? "Save" : row.serviceSaveTitle) { act(.save, useDraft: true) }
-                    .buttonStyle(.borderedProminent).disabled(!complete)
+                    .buttonStyle(CitoPrimaryActionStyle()).disabled(!complete)
             }.disabled(!canAct)
-        }.disabled(app.draftEditFenceActive)
+        }.disabled(!inventoryCurrent || app.draftEditFenceActive)
     }
 
     private func modeTitle(_ mode: String) -> String {

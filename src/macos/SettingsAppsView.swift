@@ -41,13 +41,13 @@ struct SettingsAppsView: View {
         CitoCard {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: CitoTokens.Spacing.small) {
-                    Text("Quick Search Shortcut").font(CitoTokens.body.weight(.medium)).fixedSize()
+                    Text("Global Search Shortcut").font(CitoTokens.body.weight(.medium)).fixedSize()
                     Spacer(minLength: 0)
                     shortcutValue.fixedSize()
                     shortcutActions.fixedSize()
                 }
                 VStack(alignment: .leading, spacing: CitoTokens.Spacing.small) {
-                    CitoInlineRow(title: "Quick Search Shortcut", trailing: { shortcutValue })
+                    CitoInlineRow(title: "Global Search Shortcut", trailing: { shortcutValue })
                     shortcutActions
                 }
             }
@@ -61,7 +61,7 @@ struct SettingsAppsView: View {
     }
 
     private var shortcutValue: some View {
-        Text(store.shortcut.binding?.title ?? "Off").foregroundStyle(NativeSurfaceTokens.secondary)
+        Text(store.shortcut.title).font(CitoTokens.tabular(CitoTokens.body)).foregroundStyle(NativeSurfaceTokens.secondary)
     }
 
     private var shortcutActions: some View {
@@ -87,18 +87,12 @@ struct SettingsAppsView: View {
         let subtitle = [state == .healthy && hasDetail ? detail : nil, row.surfaces ?? meta?.surfaces]
             .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
         return VStack(alignment: .leading, spacing: 0) {
-            SettingsSummaryRow(title: row.display_name, subtitle: subtitle.isEmpty ? nil : subtitle) {
+            SettingsSummaryRow(title: row.display_name, subtitle: subtitle.isEmpty ? nil : subtitle,
+                               metadata: row.tier == "experimental" ? "Experimental" : nil) {
                 CitoEntityIcon(iconPath: meta?.icon_path, title: row.display_name, tint: meta?.tint, systemImage: meta?.sf_symbol, size: 20)
             } actions: {
-                let actions = appActions(row, state: state, status: status, tone: tone)
-                if row.tier == "experimental" {
-                    HStack(spacing: CitoTokens.Spacing.small) {
-                        CitoStatusPill(tone: .muted, text: "Experimental").fixedSize()
-                        actions
-                    }
-                } else { actions }
+                appActions(row, state: state, status: status, tone: tone)
             }.frame(minHeight: 50)
-                .padding(.bottom, row.tier == "experimental" ? CitoTokens.Spacing.small : 0)
             if state == .repairNeeded {
                 CitoBanner(tone: tone, message: hasDetail ? detail : "Repair Cito’s integration, then check the app again.")
                     .padding(.bottom, CitoTokens.Spacing.small)
@@ -120,8 +114,13 @@ struct SettingsAppsView: View {
             if state == .checking { ProgressView().controlSize(.small).accessibilityHidden(true) }
             CitoStatusPill(tone: tone, text: status).fixedSize()
             if let title = state.primaryActionTitle {
-                Button(title) { store.configureApp(row) }
-                    .buttonStyle(CitoPrimaryActionStyle()).disabled(app.draftEditFenceActive || disconnectPending)
+                Group {
+                    if state == .repairNeeded {
+                        Button(title) { store.configureApp(row) }.buttonStyle(CitoPrimaryActionStyle())
+                    } else {
+                        Button(title) { store.configureApp(row) }.buttonStyle(.bordered)
+                    }
+                }.disabled(app.draftEditFenceActive || disconnectPending)
             }
             if state.showsActionsMenu { appMenu(row, state: state) }
         }.controlSize(.small)
@@ -145,7 +144,7 @@ struct SettingsAppsView: View {
     private func presentation(_ row: AppSetupItem, state: AppPresentationState) -> (String, CitoTone) {
         switch state {
         case .unconfigured: ("Not Connected", .muted)
-        case .checking: ("Checking…", .accent)
+        case .checking: ("Checking…", .muted)
         case .healthy: ("Connected", .success)
         case .reloadNeeded: ("Reload Needed", .warning)
         case .repairNeeded: row.status == "error" ? ("Inspection Failed", .danger) : ("Repair Needed", .warning)

@@ -1,5 +1,13 @@
 import SwiftUI
 
+extension View {
+    func settingsSheetChrome() -> some View {
+        let shape = RoundedRectangle(cornerRadius: CitoTokens.Radius.editorial, style: .continuous)
+        return background(Color(nsColor: CitoPalette.canvas), in: shape)
+            .overlay { shape.strokeBorder(Color(nsColor: CitoPalette.sheetBorder)).allowsHitTesting(false).accessibilityHidden(true) }
+    }
+}
+
 struct SettingsSheetContent<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
@@ -55,7 +63,7 @@ struct SettingsHubEditor: View {
         let proposal = previewTarget.flatMap(store.hubNameProposal(for:))
         VStack(spacing: 0) {
             SettingsSheetContent {
-                CitoSection(title: original == nil ? "Add Hub" : "Manage Hub") {
+                CitoSection(title: builtIn ? "Manage Hub — This Mac" : (original == nil ? "Add Hub by URL" : "Manage Hub")) {
                     Grid(alignment: .leading, horizontalSpacing: CitoTokens.Spacing.medium, verticalSpacing: CitoTokens.Spacing.small) {
                         if builtIn {
                             hubField("Name") { Text(verbatim: name) }
@@ -127,13 +135,17 @@ struct SettingsHubEditor: View {
                 }
             }
             Divider()
-            HStack {
-                Spacer()
+            HStack(spacing: CitoTokens.Spacing.small) {
+                if !saveRequested {
+                    Text("Save Hub saves only the profile fields.")
+                        .font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
+                }
+                Spacer(minLength: 0)
                 Button(saveRequested ? "Done" : "Cancel", action: close).keyboardShortcut(.cancelAction)
                     .disabled(saveRequested && store.hubSavePending)
                 if !saveRequested {
                     Button(proposal?.revised == true ? "Confirm and Save Hub" : "Save Hub") { save(reviewedName: proposal?.name) }
-                        .buttonStyle(.borderedProminent).keyboardShortcut(proposal?.revised == true ? nil : .defaultAction)
+                        .buttonStyle(CitoPrimaryActionStyle()).keyboardShortcut(proposal?.revised == true ? nil : .defaultAction)
                         .disabled(!valid || (name.isEmpty && proposal == nil) || store.hubSavePending || app.draftEditFenceActive || !isCurrent)
                 } else if diagnostic?.kind == .error, !store.hubSavePending {
                     Button("Edit and Retry") { submitted = nil }
@@ -141,7 +153,7 @@ struct SettingsHubEditor: View {
                 }
             }.padding(CitoTokens.Spacing.medium)
         }.frame(width: 480).fixedSize(horizontal: false, vertical: true)
-            .background(Color(nsColor: CitoPalette.canvas))
+            .settingsSheetChrome()
             .interactiveDismissDisabled(hasDrafts || store.hubSavePending)
             .onAppear { diagnosticOwner = store.openDiagnosticSheet(.hubEditor) }
             .onChange(of: app.confirmation?.id) { _ in if app.restartIsOffered { dismiss() } }
@@ -170,8 +182,11 @@ struct SettingsHubEditor: View {
            builtIn || HubFormProfile.sameDestination(original.formProfile.url, endpoint) {
             if live.management_policy != nil || live.active_grant_count != nil {
                 CitoCard {
-                    SettingsManagementPolicyControl(app: app, hub: live)
-                        .help("Changes the current Hub’s policy immediately, independently of Save Hub.")
+                    if live.management_policy != nil {
+                        SettingsManagementPolicyControl(app: app, hub: live)
+                        Text("\(Text("Applies immediately").bold()). Cancel doesn’t undo policy changes.")
+                            .font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
+                    }
                     if live.active_grant_count.map({ $0 > 0 }) == true {
                         Button("Revoke All…", role: .destructive) {
                             guard !hasDrafts, store.canReviewGrants(live) else { return }
@@ -190,11 +205,10 @@ struct SettingsHubEditor: View {
     }
 
     private var oidcOptions: some View {
-        let dirty = [Field.issuer, .clientID, .port].contains { app.drafts[.settingsHubField(key($0))]?.dirty == true }
-        return VStack(alignment: .leading, spacing: CitoTokens.Spacing.small) {
+        VStack(alignment: .leading, spacing: CitoTokens.Spacing.small) {
             Text("Cito discovers sign-in settings from the Hub. Use an override only if your administrator provides one.")
                 .font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
-            CitoDisclosureRow(isExpanded: Binding(get: { manualOIDC || dirty }, set: { manualOIDC = $0 })) {
+            CitoDisclosureRow(isExpanded: $manualOIDC) {
                 VStack(alignment: .leading, spacing: CitoTokens.Spacing.small) {
                     LabeledContent("Issuer URL") {
                         TextField("Issuer URL", text: binding(.issuer), prompt: Text(verbatim: "https://id.example.com")).labelsHidden()
@@ -315,7 +329,7 @@ struct SettingsInviteReview: View {
     var body: some View {
         VStack(spacing: 0) {
             SettingsSheetContent {
-                CitoSection(title: "Join Hub") {
+                CitoSection(title: "Join from Invite") {
                     Text("Copy an invite or Hub URL and review it here before connecting. Reviewing does not change your Hub profiles.")
                     Button("Review Clipboard Invite") {
                         let raw = NSPasteboard.general.string(forType: .string) ?? ""
@@ -345,7 +359,7 @@ struct SettingsInviteReview: View {
                 }
             }.padding(CitoTokens.Spacing.medium)
         }.frame(width: 480).fixedSize(horizontal: false, vertical: true)
-            .background(Color(nsColor: CitoPalette.canvas))
+            .settingsSheetChrome()
             .interactiveDismissDisabled(joining)
             .onAppear { diagnosticOwner = store.openDiagnosticSheet(.hubInvite) }
             .onDisappear { if let diagnosticOwner { store.dismissDiagnosticSheet(diagnosticOwner) } }

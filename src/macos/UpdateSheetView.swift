@@ -23,6 +23,7 @@ struct UpdateSheetView: View {
         return candidate
     }
     var offersManualDownload: Bool { recovery != nil && installCandidate != nil }
+    private var isUpToDate: Bool { app.update?.state == .current && app.update?.progress == .idle && recovery == nil && !store.updateCommandPending }
     var failureTitle: String {
         switch recovery {
         case .check: "Update check failed."
@@ -33,7 +34,7 @@ struct UpdateSheetView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Label("Check for Updates", systemImage: "arrow.down.circle")
+            Label("Software Update", systemImage: "arrow.down.circle")
                 .font(CitoTokens.title).accessibilityAddTraits(.isHeader)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(CitoTokens.Spacing.medium)
@@ -47,7 +48,7 @@ struct UpdateSheetView: View {
         .background {
             GeometryReader { geometry in UpdateSheetWindowFit(size: geometry.size) }
         }
-        .background(Color(nsColor: CitoPalette.canvas))
+        .settingsSheetChrome()
         .onChange(of: app.candidate) { if $0 != majorReview { majorReview = nil } }
         .onChange(of: app.update?.restart_request) { _ in if app.restartIsOffered { close() } }
         .onChange(of: app.confirmation?.id) { _ in
@@ -73,6 +74,8 @@ struct UpdateSheetView: View {
                         releaseNotes
                         Link("Download Manually", destination: Self.releases.appendingPathComponent("latest/download/Cito-macos-arm64.dmg"))
                     }
+                } else if isUpToDate && store.updateOwnership != .homebrewManaged {
+                    Link("GitHub Releases", destination: Self.releases)
                 } else { releaseNotes }
             }
             if let review = majorReview, review == app.candidate {
@@ -103,7 +106,7 @@ struct UpdateSheetView: View {
                 Button("Install & Relaunch") { install(review, confirmedMajor: true) }
                     .buttonStyle(CitoPrimaryActionStyle()).disabled(!canAct)
             } else {
-                Button("Later", action: close).keyboardShortcut(.cancelAction)
+                Button(app.candidate == nil ? "Close" : "Later", action: close).keyboardShortcut(.cancelAction)
                     .accessibilityHint("Close the Software Update sheet")
                 if let candidate = installCandidate {
                     Button(installTitle(candidate)) {
@@ -160,7 +163,13 @@ struct UpdateSheetView: View {
                 CitoBanner(tone: .danger, message: failureTitle)
             }
         case .idle:
-            if update.state == .current { Text("Cito is up to date.") }
+            if isUpToDate {
+                Text("Cito is up to date.")
+                Text(store.updateOwnership == .homebrewManaged
+                     ? "To update manually, run brew upgrade --cask cito in Terminal."
+                     : "To update manually, download the latest release from GitHub Releases.")
+                    .font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
+            }
         }
         if let diagnostic { SettingsDiagnosticBanner(diagnostic: diagnostic) }
         if diagnostic == nil, let error = update.error, !error.isEmpty { CitoBanner(tone: .danger, message: error) }

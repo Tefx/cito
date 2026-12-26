@@ -8,6 +8,7 @@ struct SettingsAndUpdateView: View {
     @State private var lastTab = SettingsStore.Tab.apps
     @State private var hubToEdit: Hub?
     @State private var disconnectRequest: String?
+    @Environment(\.settingsScrollStore) private var scrollStore
 
     var body: some View {
         GeometryReader { geometry in
@@ -23,10 +24,21 @@ struct SettingsAndUpdateView: View {
             } footer: {
                 footer(compact: compact)
             } content: {
-                switch store.tab == .updates ? lastTab : store.tab {
-                case .apps: SettingsAppsView(store: store, app: app, disconnectRequest: $disconnectRequest)
-                case .channels: SettingsChannelsView(store: store, app: app, openHubSettings: openHubSettings)
-                case .hubs, .updates: SettingsHubsView(store: store, app: app, requestedEditor: $hubToEdit)
+                let tab = store.tab == .updates ? lastTab : store.tab
+                ZStack {
+                    // Keep inline Channel editors (including their delivery-mode draft and save state)
+                    // mounted, but only attach the native scroll observer on the active tab.
+                    SettingsChannelsView(store: store, app: app, openHubSettings: openHubSettings)
+                        .environment(\.settingsScrollStore, tab == .channels ? scrollStore : nil)
+                        .opacity(tab == .channels ? 1 : 0)
+                        .disabled(tab != .channels)
+                        .allowsHitTesting(tab == .channels)
+                        .accessibilityHidden(tab != .channels)
+                    if tab == .apps {
+                        SettingsAppsView(store: store, app: app, disconnectRequest: $disconnectRequest)
+                    } else if tab == .hubs {
+                        SettingsHubsView(store: store, app: app, requestedEditor: $hubToEdit)
+                    }
                 }
             }
         }
@@ -36,14 +48,19 @@ struct SettingsAndUpdateView: View {
 
     private func preference(_ tab: SettingsStore.Tab, title: String, compact: Bool, shortcut: KeyEquivalent? = nil) -> some View {
         let selected = (store.tab == .updates ? lastTab : store.tab) == tab
-        let healthy = store.tabIsHealthy(tab)
-        let health = healthy ? "Healthy" : "Needs attention or not yet confirmed"
+        let status = store.tabHealth(tab)
+        let health = switch status {
+        case .healthy: "Healthy"
+        case .attention: "Needs attention"
+        case .pending: "Checking…"
+        case .neutral: "No active status"
+        }
         let button = Button { store.open(tab: tab) } label: {
             HStack(spacing: CitoTokens.Spacing.small) {
                 Text(title).font((compact ? CitoTokens.meta : CitoTokens.body).weight(selected ? .semibold : .regular))
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
-                CitoHealthDot(tone: healthy ? .success : .warning, label: health)
+                CitoHealthDot(tone: status.tone, label: health).accessibilityHidden(true)
             }.foregroundStyle(selected ? CitoTokens.foreground(.accent) : Color.primary)
                 .padding(.horizontal, CitoTokens.Spacing.small)
                 .frame(minHeight: 36)
@@ -150,6 +167,7 @@ struct SettingsSummaryRow<Icon: View, Actions: View>: View {
     let title: String
     var subtitle: String? = nil
     var selectableIdentity = false
+    var metadata: String? = nil
     @ViewBuilder let icon: () -> Icon
     @ViewBuilder let actions: () -> Actions
 
@@ -171,5 +189,21 @@ struct SettingsSummaryRow<Icon: View, Actions: View>: View {
         else { row }
     }
 
-    private var row: some View { CitoInlineRow(title: title, subtitle: subtitle, leading: icon) }
+    private var row: some View {
+        HStack(spacing: CitoTokens.Spacing.small) {
+            icon()
+            VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
+                HStack(alignment: .firstTextBaseline, spacing: CitoTokens.Spacing.small) {
+                    Text(verbatim: title).font(CitoTokens.body.weight(.medium))
+                    if let metadata {
+                        Text(verbatim: metadata).font(CitoTokens.meta).foregroundStyle(NativeSurfaceTokens.secondary)
+                    }
+                }
+                if let subtitle {
+                    Text(verbatim: subtitle).font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+    }
 }

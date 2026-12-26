@@ -11,16 +11,12 @@ struct PromptGuardPicker: View {
 }
 
 struct HubReadinessPill: View {
-    let readiness: HubReadiness
+    let hub: Hub
 
     var body: some View {
-        let tone: CitoTone = switch readiness {
-        case .connected: .success
-        case .connecting: .accent
-        case .disabled: .muted
-        default: .warning
-        }
-        CitoStatusPill(tone: tone, text: readiness.label).fixedSize(horizontal: false, vertical: true)
+        let health = hub.connectionHealth
+        let label = hub.readiness == .connected && health == .attention ? "Needs Attention" : hub.readiness.label
+        CitoStatusPill(tone: health.tone, text: label).fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -79,8 +75,8 @@ struct SettingsHubsView: View {
             CitoSection(title: "Connected Hubs") {
                 CitoCard(header: {
                     HStack(spacing: CitoTokens.Spacing.small) {
-                        Button("Join Hub…") { present(.join) }
-                        Button { present(.add) } label: { Label("Add Hub…", systemImage: "plus") }
+                        Button("Join from Invite…") { present(.join) }
+                        Button { present(.add) } label: { Label("Add by URL…", systemImage: "plus") }
                     }.controlSize(.small).disabled(app.draftEditFenceActive || store.hubSavePending)
                         .frame(maxWidth: .infinity, alignment: .trailing)
                 }) {
@@ -138,7 +134,7 @@ struct SettingsHubsView: View {
         return VStack(alignment: .leading, spacing: CitoTokens.Spacing.small) {
             SettingsSummaryRow(title: title, subtitle: subtitle.isEmpty ? nil : subtitle, selectableIdentity: true) { } actions: {
                 HStack(spacing: CitoTokens.Spacing.small) {
-                    HubReadinessPill(readiness: hub.readiness)
+                    HubReadinessPill(hub: hub)
                     if let mcpURL, let copyKey {
                         Button(feedback.result(for: copyKey) == .copied ? "Copied" : "Copy MCP URL") {
                             feedback.perform(copyKey) { copyToPasteboard(mcpURL) }
@@ -171,7 +167,7 @@ struct SettingsHubsView: View {
                 CitoBanner(tone: .warning, message: "Could not copy the MCP URL automatically. Select and copy it below.")
                 Text(verbatim: mcpURL).font(CitoTokens.meta.monospaced()).textSelection(.enabled)
             }
-            if let detail = hub.diagnostic, detail != hub.readiness.label {
+            if hub.connectionHealth == .attention, let detail = hub.diagnostic, detail != hub.readiness.label {
                 CitoBanner(tone: .warning, message: detail)
             }
         }
@@ -311,10 +307,16 @@ struct SettingsManagementPolicyControl: View {
         if let policy = hub.management_policy {
             if liveAuthority != nil {
                 TimelineView(.periodic(from: .now, by: 1)) { _ in
-                    Picker("Agent Management", selection: Binding(get: { policy }, set: { setPolicy($0) })) {
-                        ForEach(ManagementPolicy.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
-                    }.pickerStyle(.segmented)
-                        .disabled(app.draftEditFenceActive || request.map(app.isPending) == true)
+                    LabeledContent("Agent Management") {
+                        HStack(spacing: 2) {
+                            ForEach(ManagementPolicy.allCases, id: \.self) { option in
+                                Button(option.rawValue.capitalized) { setPolicy(option) }
+                                    .buttonStyle(ManagementSegmentStyle(selected: option == policy))
+                                    .accessibilityAddTraits(option == policy ? .isSelected : [])
+                            }
+                        }.padding(2)
+                            .background(Color(nsColor: CitoPalette.inset), in: RoundedRectangle(cornerRadius: 6))
+                    }.disabled(app.draftEditFenceActive || request.map(app.isPending) == true)
                 }
             } else {
                 CitoInlineRow(title: "Agent Management", trailing: { Text(policy.rawValue.capitalized) })
@@ -337,5 +339,24 @@ struct SettingsManagementPolicyControl: View {
                                                                "policy": policy.rawValue]), fence: { [weak app] in
             app?.hub(name).flatMap { $0.action_authority == authority ? ControlFence($0) : nil }
         })
+    }
+}
+
+private struct ManagementSegmentStyle: ButtonStyle {
+    let selected: Bool
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        let palette = CitoTokens.selectedSegment
+        let shape = RoundedRectangle(cornerRadius: 4)
+        let highlighted = selected || (enabled && configuration.isPressed)
+        configuration.label.font(CitoTokens.body.weight(selected ? .semibold : .regular))
+            .fixedSize()
+            .padding(.horizontal, CitoTokens.Spacing.small)
+            .frame(minWidth: 42, minHeight: 24)
+            .foregroundStyle(highlighted ? palette.foreground : NativeSurfaceTokens.secondary)
+            .background(highlighted ? palette.background : .clear, in: shape)
+            .overlay { if highlighted { shape.strokeBorder(palette.border).allowsHitTesting(false) } }
+            .contentShape(shape)
     }
 }
