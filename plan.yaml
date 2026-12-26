@@ -108754,7 +108754,7 @@ phases:
   - id: v129.verify-uiux
     name: 'UI/UX Visual Audit: CitoStatusIcon vs AppIcon.icns, Rename Device… Surfaces
       & UI_CONTRACT Parity'
-    status: claimed
+    status: pending
     description: 'step_type: review
 
       repo_change_policy: no_repo_change
@@ -108834,8 +108834,6 @@ phases:
     - v129.fix-r1
     - v129.fix-r2
     agent: uiux-auditor
-    claimed_by: uiux-auditor
-    claimed_at: '2026-12-26T19:00:36.953275Z'
   - id: v129.gate
     name: 'Phase Gate (FULL): Independent Verification & Protected-Boundary Sign-Off
       for v129'
