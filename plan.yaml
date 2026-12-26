@@ -108664,7 +108664,7 @@ phases:
   - id: v129.verify-runtime
     name: 'Runtime Verification: Live WindowServer Stacking, Hub->Daemon->CLI/UI E2E
       & Detached 0.34.1 Candidate DMG'
-    status: claimed
+    status: pending
     description: 'step_type: verification
 
       repo_change_policy: no_repo_change
@@ -108751,8 +108751,6 @@ phases:
     - v129.fix-r1
     - v129.fix-r2
     agent: integration-verifier
-    claimed_by: integration-verifier
-    claimed_at: '2026-12-26T19:00:36.952761Z'
   - id: v129.verify-uiux
     name: 'UI/UX Visual Audit: CitoStatusIcon vs AppIcon.icns, Rename Device… Surfaces
       & UI_CONTRACT Parity'
