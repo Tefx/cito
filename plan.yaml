@@ -106920,7 +106920,7 @@ phases:
   - id: v127.fix-r4
     name: 'DELTA repair R4: simplify push_trusted_body (PIVOT_PI_DOWN) & verbatim
       fence closure'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n1. [PIVOT_PI_DOWN] crates/cito-native/src/core/state.rs:push_trusted_body\
       \ — Delete the bespoke `marker_indent` / `lifted` / `push_lifted_line` CommonMark\
@@ -106963,3 +106963,19 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-26T09:34:00.383159Z'
+    done_at: '2026-12-26T09:42:25.290031+00:00'
+    evidence: 'Implemented and integrated v127.fix-r4 (Architect Ruling Option A:
+      PIVOT_PI_DOWN, Personal:sig_c3be3db0d714401c8837afeb9eb44073) as a41bdad6fa8573f89d4dcb599f8097ee3217997d
+      (fast-forwarded onto main; worktree & branch removed; zero blocked_paths edits).
+      2 files changed (+65/-196, net -131 LOC): crates/cito-native/src/core/state.rs,
+      crates/cito-native/src/core/state_tests.rs.
+
+
+      Deleted bespoke marker_indent/lifted/push_lifted_line CommonMark re-indenter
+      completely; push_trusted_body(card, body) copies each trusted body verbatim
+      and emits one matching closing fence line (opener spaces, char, run length)
+      if unclosed at EOF. Untrusted adaptive fencing and full-card 512 KiB raw/JSON-encoded
+      budgets unchanged.
+
+      Verification: core::state::tests:: 68/68 passed; native pi_bridge 3/3 passed;
+      Clippy 0 warnings; rustfmt --check & git diff --check exit 0.'
