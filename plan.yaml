@@ -109414,7 +109414,7 @@ phases:
   - id: v129.fix-r5
     name: 'DELTA Repair R5: Local-Host Precedence in Directory Overlay & Remote Fleet
       Attachment Parity (V129-GATE-05)'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -109511,3 +109511,26 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-26T20:44:17.767650Z'
+    done_at: '2026-12-26T20:57:03.081229+00:00'
+    evidence: 'Implemented and integrated v129.fix-r5 (V129-GATE-05) as 12d341c5eace832fa142ebd8ae3f952b9cdcbf1f
+      (fast-forwarded onto main; worktree & branch removed; 3 allowlisted files changed,
+      +218/-42; zero blocked_paths edits).
+
+
+      Fixed per software-architect PIVOT_PI_DOWN ruling:
+
+      - capture_directory takes local_host_id & local_host_name (self.host_name.current())
+      and resolves [custom_host_name, is_local.then_some(local_host_name), names["host_name"],
+      reported_display.or(inherited_display), reported_host.or(inherited_host)], fallback
+      host_id.
+
+      - Closed remote fleet attachment sibling gap so Directory, Fleet, and Devices
+      agree on the inventory name even for near-2 MiB raw-fallback records and divergent
+      reports.
+
+      - Isolated loopback probe passed all 3 cases (set, clear, and clear with divergent
+      OldDesk/ReportedDesk reports) with stored bytes and revisions unchanged.
+
+      Verification (Rust 1.93.1): daemon:: 222 passed; hub:: 195 passed/1 ignored;
+      native nextest 354 passed/4 skipped; Clippy 0 warnings; fmt & git diff --check
+      clean.'
