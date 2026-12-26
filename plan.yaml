@@ -106164,13 +106164,16 @@ phases:
     \ inbox), lost binding (fresh bind prompt), preparing (one-in-flight lock), staged,\
     \ refused, unknown (\"check chat before retrying or pasting\"), oversized_skipped\
     \ (reachable even at 0 cards), and readonly clipboard fallback.\n\n### Scope Exclusions\n\
-    - Excluded (`SCOPE_BOUNDARY_CLOSE`, Architect ruling `Personal:sig_c3be3db0d714401c8837afeb9eb44073`):\
-    \ Pathological CommonMark ordered-list continuation edge case where an already-trusted\
-    \ sender writes a 3-space-indented code fence containing `<3`-space continuation\
-    \ lines inside a `1.–9.` numbered trusted batch item (preserving verbatim trusted\
-    \ Markdown without building a userland CommonMark block re-indenter; untrusted\
-    \ isolation remains unconditionally enforced via `format_wake_payload`'s adaptive\
-    \ uncloseable backtick fence)."
+    - Excluded (`SCOPE_BOUNDARY_CLOSE`, Architect ruling `A1`, `Personal:sig_e6b68191d7444068906a89647063ca41`,\
+    \ zero code churn on `a41bdad6`): Full-CommonMark block-nesting edge cases in\
+    \ already-trusted `push_trusted_body` inputs—specifically bare fence delimiters\
+    \ nested inside HTML comments (`<!-- ... -->`), blockquotes, or nested lists,\
+    \ and 3-space-indented code-fence openers with outdented (`<3`-space) continuation\
+    \ or closer lines inside `1.–9.` trusted batch items. `push_trusted_body` is intentionally\
+    \ a lightweight line-level dangling-fence guard for trusted prose rather than\
+    \ a full CommonMark AST parser or block re-indenter. Untrusted isolation remains\
+    \ 100% unconditional via `mcp_protocol::format_wake_payload`'s adaptive uncloseable\
+    \ backtick fence."
   depends_on:
   - v126
   steps:
@@ -106655,15 +106658,18 @@ phases:
       \ fallback).\n  3. [SIMPLICITY-AND-DSE] Confirm Law II structural economy (no\
       \ shadow parsers, dead aliases, or redundant helpers) and DSE closure across\
       \ Producer->Consumer seams and real-surface render evidence.\n  - Excluded (`SCOPE_BOUNDARY_CLOSE`,\
-      \ Architect ruling `Personal:sig_c3be3db0d714401c8837afeb9eb44073`): Pathological\
-      \ CommonMark ordered-list continuation edge case where an already-trusted sender\
-      \ writes a 3-space-indented code fence containing `<3`-space continuation lines\
-      \ inside a `1.–9.` numbered trusted batch item (preserving verbatim trusted\
-      \ Markdown without building a userland CommonMark block re-indenter; untrusted\
-      \ isolation remains unconditionally enforced via `format_wake_payload`'s adaptive\
-      \ uncloseable backtick fence).\n\nBoundary:\nowner: gate-reviewer\nmaterial_effects:\
-      \ read-only review; emits gate.report.v2.\nrollback: not applicable (read-only).\n\
-      scope:\n  allowed_paths: []\n  blocked_paths:\n    - plan.yaml\n    - plugins/**\n\
+      \ Architect ruling `A1`, `Personal:sig_e6b68191d7444068906a89647063ca41`, zero\
+      \ code churn on `a41bdad6`): Full-CommonMark block-nesting edge cases in already-trusted\
+      \ `push_trusted_body` inputs—specifically bare fence delimiters nested inside\
+      \ HTML comments (`<!-- ... -->`), blockquotes, or nested lists, and 3-space-indented\
+      \ code-fence openers with outdented (`<3`-space) continuation or closer lines\
+      \ inside `1.–9.` trusted batch items. `push_trusted_body` is intentionally a\
+      \ lightweight line-level dangling-fence guard for trusted prose rather than\
+      \ a full CommonMark AST parser or block re-indenter. Untrusted isolation remains\
+      \ 100% unconditional via `mcp_protocol::format_wake_payload`'s adaptive uncloseable\
+      \ backtick fence.\n\nBoundary:\nowner: gate-reviewer\nmaterial_effects: read-only\
+      \ review; emits gate.report.v2.\nrollback: not applicable (read-only).\nscope:\n\
+      \  allowed_paths: []\n  blocked_paths:\n    - plan.yaml\n    - plugins/**\n\
       \    - crates/**\n    - docs/**\n    - src/**\n    - Cargo.toml\n    - Cargo.lock\n\
       \    - packaging/**\n    - .github/**\n    - bin/**\n\nAdmit:\n- `gate.report.v2`\
       \ (`PHASE_GATE` / `FULL`) PASS/FAIL bound to the same `HEAD` as `v127.verify-uiux`\
