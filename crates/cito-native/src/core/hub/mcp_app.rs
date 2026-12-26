@@ -360,7 +360,7 @@ async function refresh() {
     if (binding !== current) return;
     if (e.code === 'BINDING_REQUIRED') {
       binding = {kind:'lost',target}; pickerOptions([]);
-      status('Listener binding lost. Run cito_listen in chat to reconnect.');
+      status('Inbox disconnected.');
     } else {
       current.connection = 'offline';
       status('Offline · Retrying automatically…');
@@ -408,7 +408,7 @@ function bind(result) {
   const target = nodes.find(n => n.session === payload.session) ?? (nodes.length === 1 ? nodes[0] : null);
   if (target && nodes.length > 1) el('sessions').value = target.session;
   select(target,nodes.length);
-  if (!payload?.ok) status('No listener binding. Run cito_listen in chat to reconnect.');
+  if (!payload?.ok) status(payload?.error_code === 'BINDING_REQUIRED' ? 'Inbox disconnected.' : 'No listener binding.');
 }
 el('copyNode').onclick = () => { if (binding.kind === 'selected' && !el('copyNode').disabled) return copy(binding.target.display_address,'Copy listener address'); };
 // MCP Apps style variables are optional. Import only the tokens this UI uses,

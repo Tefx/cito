@@ -324,10 +324,17 @@ fn append_preview(text: &mut String, items: &[Value], render: impl Fn(&Value) ->
 fn node_list(label: &str, nodes: &[Value]) -> String {
     let mut text = format!("**{label}** · {}", nodes.len());
     append_preview(&mut text, nodes, |node| {
+        let availability = match s(node, "availability") {
+            "ACTIVE" => "Available",
+            "DISCONNECTED_RETAINED" => "Offline · Listener retained",
+            "OFFLINE" => "Offline",
+            "EXPIRED" => "Expired",
+            "UNLISTENED" => "Not listening",
+            _ => "Availability unknown",
+        };
         format!(
-            "{} · {}",
+            "{} · {availability}",
             excerpt(s(node, "display_address"), 128),
-            excerpt(s(node, "availability"), 32)
         )
     });
     text

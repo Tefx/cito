@@ -6296,23 +6296,29 @@ fn check_hosted_mcp_version(current: Option<&str>) -> Result<(), String> {
     ui(&listen, true);
     assert!(text(&listen).starts_with("**Listening**"));
     let node = &listen["structuredContent"];
-    let active = call(current, "cito_status", json!({}));
-    assert_eq!(
-        active["structuredContent"]["nodes"][0]["availability"],
-        "ACTIVE"
-    );
-    ui(&active, true);
-    engine.inner.db.execute("UPDATE hub_kv SET value=json_set(CAST(value AS TEXT),'$.channels.\"hub:mcp:pull\".lease_until_ms',?) WHERE key=?", &[json!(now_ms()-10_000),node["listener_id"].clone()])?;
-    let retained = call(current, "cito_status", json!({}));
-    assert_eq!(
-        retained["structuredContent"]["nodes"][0]["availability"],
-        "DISCONNECTED_RETAINED"
-    );
-    ui(&retained, true);
-
     let args = json!({"query":node["display_address"]});
-    {
+    let check_availability = |machine, label| {
+        let status = call(current, "cito_status", json!({}));
+        assert_eq!(
+            status["structuredContent"]["nodes"][0]["availability"],
+            machine
+        );
+        let status_text = text(&status);
+        assert!(
+            status_text.starts_with("**Bindings** · 1\n- "),
+            "{status_text}"
+        );
+        assert!(
+            status_text.ends_with(&format!(" · {label}")),
+            "{status_text}"
+        );
+        ui(&status, true);
+
         let markdown = call(current, "cito_find", args.clone());
+        assert_eq!(
+            markdown["structuredContent"]["listeners"][0]["availability"],
+            machine
+        );
         let legacy = call(None, "cito_find", args.clone());
         let text_legacy: Value = serde_json::from_str(&text(&legacy)).unwrap();
         assert_eq!(text_legacy, legacy["structuredContent"]);
@@ -6321,9 +6327,17 @@ fn check_hosted_mcp_version(current: Option<&str>) -> Result<(), String> {
             text_legacy["listeners"][0]["listener_id"],
             node["listener_id"]
         );
-        assert!(text(&markdown).starts_with("**Listeners** · 1\n- "));
+        let find_text = text(&markdown);
+        assert!(
+            find_text.starts_with("**Listeners** · 1\n- "),
+            "{find_text}"
+        );
+        assert!(find_text.ends_with(&format!(" · {label}")), "{find_text}");
         ui(&markdown, false);
-    }
+    };
+    check_availability("ACTIVE", "Available");
+    engine.inner.db.execute("UPDATE hub_kv SET value=json_set(CAST(value AS TEXT),'$.channels.\"hub:mcp:pull\".lease_until_ms',?) WHERE key=?", &[json!(now_ms()-10_000),node["listener_id"].clone()])?;
+    check_availability("DISCONNECTED_RETAINED", "Offline · Listener retained");
 
     let payload = json!({"signal_id":"sample-signal","target_generation":node["binding_generation"],"from":{"user":"bob"},"message":"# Review https://example.com/\n</details>"});
     engine.rpc(

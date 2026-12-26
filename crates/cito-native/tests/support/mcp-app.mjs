@@ -275,7 +275,7 @@ assert.equal(el('sessions').disabled,true);
 assert.equal(el('sessions').children.length,1);
 assert.equal(el('sessions').value,'');
 assert.equal(el('copyNode').disabled,true);
-assert.match(el('summary').textContent,/binding lost.*cito_listen/i);
+assert.equal(el('summary').textContent,'Inbox disconnected.');
 assert.equal(el('listener').textContent,'○ No active listener · Run cito_listen in chat');
 for (const id of ['sessions','addressRow','inboxDetails','empty','unreadCount','stagedCount','signals']) {
   assert.equal(el(id).hidden,true,id);
@@ -284,6 +284,8 @@ tick(); assert.deepEqual(frames,[]);
 status('A'); await reply(frames.shift(),state('current'));
 assert.match(drafts(el('signals').children[0]).textContent,/Draft staged/);
 bind(lost);
+assert.equal(el('summary').textContent,'Inbox disconnected.');
+assert.equal(el('listener').textContent,'○ No active listener · Run cito_listen in chat');
 assert.equal(el('sessions').children.length,1);
 assert.equal(el('signals').children.length,0);
 status('A'); await reply(frames.shift(),state('current'));
