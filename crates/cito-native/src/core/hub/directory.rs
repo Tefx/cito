@@ -9,6 +9,157 @@ pub(super) fn kv_wire(row: &Value) -> Result<Value, String> {
         &stored_bytes(row, "value")?,
     ))
 }
+pub(super) fn effective_device_host_name<'a>(
+    custom_host_name: Option<&'a str>,
+    reported_display_host_name: Option<&'a str>,
+    reported_host_name: Option<&'a str>,
+) -> Option<&'a str> {
+    [
+        custom_host_name,
+        reported_display_host_name,
+        reported_host_name,
+    ]
+    .into_iter()
+    .flatten()
+    .find(|name| !name.is_empty())
+}
+
+#[derive(Default)]
+pub(super) struct ReportedDeviceNames<'a> {
+    pub display: Option<&'a str>,
+    pub host: Option<&'a str>,
+}
+
+impl<'a> ReportedDeviceNames<'a> {
+    pub(super) fn read(reg: &'a Value, route: &'a Value) -> Self {
+        let host_id = s(route, "host_id");
+        if reg["harness"] == "human" && !host_id.is_empty() && host_id != "hub" {
+            return Self::human(route);
+        }
+        let field = |key| {
+            route[key]
+                .as_str()
+                .filter(|name| !name.is_empty())
+                .or_else(|| {
+                    (reg["host_id"] == host_id)
+                        .then(|| reg[key].as_str().filter(|name| !name.is_empty()))
+                        .flatten()
+                })
+        };
+        Self {
+            display: field("display_host_name"),
+            host: field("host_name"),
+        }
+    }
+
+    pub(super) fn human(route: &'a Value) -> Self {
+        // Modern Human attachments persist the advertised label as host_name
+        // and the OS report separately. Before that split, host_name was raw.
+        let os = crate::core::lease::raw_machine_name(&route["os_host_name"]);
+        let host = route["host_name"].as_str().filter(|name| !name.is_empty());
+        Self {
+            display: route["display_host_name"]
+                .as_str()
+                .filter(|name| !name.is_empty())
+                .or_else(|| {
+                    host.map(|name| {
+                        if os.is_some() {
+                            name
+                        } else {
+                            crate::core::primitives::clean_host_display(name)
+                        }
+                    })
+                }),
+            host: os.or(host),
+        }
+    }
+
+    pub(super) fn effective(&self, custom: Option<&'a str>) -> Option<&'a str> {
+        effective_device_host_name(custom, self.display, self.host)
+    }
+}
+
+// Overlay only read-side directory records. kv_get and registration writes keep
+// the original bytes and lease/ownership metadata, including the reported names.
+pub(super) fn directory_wire(
+    c: &Connection,
+    row: &Value,
+    names: &mut std::collections::BTreeMap<(String, String), Option<String>>,
+) -> Result<Value, String> {
+    let mut reg = parse(row, "value");
+    let owner = s(row, "principal_id");
+    if owner.is_empty()
+        || !principal_ids_equal(s(&reg, "principal_id"), owner)
+        || reg["listener_id"] != row["key"]
+        || s(&reg, "harness").is_empty()
+    {
+        return kv_wire(row);
+    }
+    let pid = management::canonical(owner);
+    let mut name_for = |route: &Value| -> Result<Option<_>, String> {
+        let host = s(route, "host_id");
+        if host.is_empty() || host == "hub" {
+            return Ok(None);
+        }
+        let key = (pid.clone(), host.to_owned());
+        let custom = match names.entry(key) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                let (pid, host) = entry.key();
+                let value = one(c,
+                    "SELECT custom_host_name FROM hub_device_control WHERE principal_id=? AND host_id=?",
+                    &[json!(pid), json!(host)])?
+                    .and_then(|mut row| row["custom_host_name"].take().as_str().map(str::to_owned));
+                entry.insert(value)
+            }
+        };
+        let reported = ReportedDeviceNames::read(&reg, route);
+        let custom = custom.as_deref().filter(|name| !name.is_empty());
+        // Baseline fields already carry the report. Legacy Human routes are
+        // cleaned by lease::attachments, rather than losing their raw name here.
+        if custom.is_none()
+            && route.get("display_host_name").is_none()
+            && (reg["harness"] == "human" || reg.get("display_host_name").is_none())
+        {
+            return Ok(None);
+        }
+        Ok(reported
+            .effective(custom)
+            .map(|name| (json!(name), json!(reported.host), json!(reported.display))))
+    };
+    let summary = name_for(&reg)?;
+    let mut channels = Vec::new();
+    if let Some(routes) = reg["channels"].as_object() {
+        for (id, route) in routes {
+            if let Some(names) = name_for(route)? {
+                channels.push((id.clone(), names));
+            }
+        }
+    }
+    if summary.is_none() && channels.is_empty() {
+        return kv_wire(row);
+    }
+    let overlay = |route: &mut Value, (name, raw, display): (Value, Value, Value)| {
+        route["host_name"] = name;
+        route["reported_host_name"] = raw;
+        route["reported_display_host_name"] = display;
+    };
+    if let Some(names) = summary {
+        overlay(&mut reg, names);
+    }
+    for (id, names) in channels {
+        let channel = &mut reg["channels"][&id];
+        channel["display_name"] = names.0.clone();
+        overlay(channel, names);
+    }
+    Ok(kv_entry(
+        s(row, "key"),
+        n(row, "revision"),
+        n(row, "created_ms"),
+        reg.to_string().as_bytes(),
+    ))
+}
+
 fn kv_entry(key: &str, revision: i64, now: i64, raw: &[u8]) -> Value {
     json!({"key":key,"revision":revision,"created_ms":now,"value_b64":B64.encode(raw),"operation":"PUT"})
 }

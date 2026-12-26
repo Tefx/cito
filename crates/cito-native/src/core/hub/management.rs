@@ -94,7 +94,7 @@ fn check_id(value: &str) -> Result<(), String> {
     }
     Ok(())
 }
-fn canonical(pid: &str) -> String {
+pub(super) fn canonical(pid: &str) -> String {
     crate::core::identity::normalize_legacy_principal(pid).unwrap_or_else(|| pid.to_owned())
 }
 fn same(pid: &str, reg: &Value) -> bool {
@@ -649,16 +649,15 @@ fn device_incarnation(
         .and_then(|reg| device_route(reg, host, now))
         .map(|(incarnation, route)| (incarnation, route.clone())))
 }
-fn device_route<'a>(reg: &'a Value, host: &str, now: i64) -> Option<(String, &'a Value)> {
-    if host == "hub" {
-        return None;
-    }
+fn human_device_attachment<'a>(reg: &'a Value, host: &str) -> Option<&'a Value> {
     let route = &reg["channels"][format!("{host}:human")];
+    (host != "hub" && route["host_id"] == host && !s(route, "owner_token").is_empty())
+        .then_some(route)
+}
+fn device_route<'a>(reg: &'a Value, host: &str, now: i64) -> Option<(String, &'a Value)> {
+    let route = human_device_attachment(reg, host)?;
     let token = s(route, "owner_token");
-    if route["host_id"] != host
-        || token.is_empty()
-        || attachment_availability(route, now as u64) != "ACTIVE"
-    {
+    if attachment_availability(route, now as u64) != "ACTIVE" {
         return None;
     }
     Some((
@@ -728,11 +727,90 @@ fn affected_enrollments(
     Ok(complete.then_some(affected))
 }
 
+// The Human attachment is the primary report for the device (including a
+// detached profile). Devices without one may still have active agent sessions.
+fn agent_device_report(
+    c: &Connection,
+    pid: &str,
+    host: &str,
+    now: i64,
+) -> Result<Option<(Value, Value)>, String> {
+    let mut report = None;
+    visit_owned(c, pid, |reg| {
+        if agent(&reg) {
+            if let Some((_, route)) = routes(&reg, host).find(|(_, r)| live(r, now)) {
+                report = Some((reg.clone(), route.clone()));
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    })?;
+    Ok(report)
+}
+
+fn device_name_view(
+    host: &str,
+    custom: Option<&str>,
+    names: ReportedDeviceNames<'_>,
+    known: bool,
+) -> Value {
+    json!({"host_id":host,"host_name":names.effective(custom),
+        "custom_host_name":custom,"reported_host_name":names.host,
+        "reported_display_host_name":names.display,"supports_device_rename":host != "hub" && known})
+}
+
+fn device_name_status(
+    c: &Connection,
+    pid: &str,
+    host: &str,
+    now: i64,
+    human: Option<&Value>,
+    retained: bool,
+    custom: Option<&str>,
+) -> Result<Value, String> {
+    if let Some(route) = human.and_then(|reg| human_device_attachment(reg, host)) {
+        return Ok(device_name_view(
+            host,
+            custom,
+            ReportedDeviceNames::human(route),
+            true,
+        ));
+    }
+    if host != "hub" {
+        if let Some((reg, route)) = agent_device_report(c, pid, host, now)? {
+            return Ok(device_name_view(
+                host,
+                custom,
+                ReportedDeviceNames::read(&reg, &route),
+                true,
+            ));
+        }
+    }
+    Ok(device_name_view(
+        host,
+        custom,
+        ReportedDeviceNames::default(),
+        retained,
+    ))
+}
+
 fn device_status(c: &Connection, pid: &str, host: &str) -> Result<Value, String> {
     let now = now_ms();
-    let device = device_incarnation(c, &principal_wire(pid), host, now)?;
+    let (_, human) = find_human(c, &principal_wire(pid))?;
+    let device = human.as_ref().and_then(|reg| device_route(reg, host, now));
+    let row = device_row(c, pid, host)?;
     let mut status =
-        project_device_status(c, pid, host, device.as_ref().map(|(inc, _)| inc.as_str()))?;
+        project_device_status(&row, host, device.as_ref().map(|(inc, _)| inc.as_str()));
+    let names = device_name_status(
+        c,
+        pid,
+        host,
+        now,
+        human.as_ref(),
+        !row.is_null(),
+        row["custom_host_name"].as_str(),
+    )?;
+    merge(&mut status, &names);
     if status["supports_remote_management"] == true {
         if let Some(affected) = affected_enrollments(c, pid, host, now, true)? {
             status["affected_enrollments"] = wire(&affected)?;
@@ -740,24 +818,51 @@ fn device_status(c: &Connection, pid: &str, host: &str) -> Result<Value, String>
     }
     Ok(status)
 }
-fn project_device_status(
-    c: &Connection,
-    pid: &str,
-    host: &str,
-    incarnation: Option<&str>,
-) -> Result<Value, String> {
-    let row = device_row(c, pid, host)?;
+fn project_device_status(row: &Value, host: &str, incarnation: Option<&str>) -> Value {
     let live = incarnation.is_some_and(|inc| row["device_incarnation"] == inc);
     let supported = live && row["supports_remote_management"] == 1;
-    Ok(
-        json!({"host_id":host,"desired_auto_listen":row["desired_auto_listen"].as_i64().map(|n| n != 0),
-        "desired_revision":n(&row,"desired_revision"),"stop_all_revision":n(&row,"stop_all_revision"),"enrollment_cutoff":row["enrollment_cutoff"],
+    json!({"host_id":host,"desired_auto_listen":row["desired_auto_listen"].as_i64().map(|n| n != 0),
+        "desired_revision":n(row,"desired_revision"),"stop_all_revision":n(row,"stop_all_revision"),"enrollment_cutoff":row["enrollment_cutoff"],
         "reported_auto_listen":live.then(||row["reported_auto_listen"].as_i64().map(|n|n != 0)).flatten(),
-        "applied_revision":if live {n(&row,"applied_revision")} else {0},"attempted_revision":if live {n(&row,"attempted_revision")} else {0},
+        "applied_revision":if live {n(row,"applied_revision")} else {0},"attempted_revision":if live {n(row,"attempted_revision")} else {0},
         "last_error":if live {row["last_error"].clone()} else {Value::Null},"supports_remote_management":supported,
         "supports_policy_cas":incarnation.is_none() || supported,
-        "device_incarnation":supported.then(||device_stamp(s(&row,"device_incarnation").into(), &row))}),
-    )
+        "device_incarnation":supported.then(||device_stamp(s(row,"device_incarnation").into(), row))})
+}
+
+fn set_device_host_name(
+    c: &Connection,
+    pid: &str,
+    principal: &Value,
+    p: &Value,
+    now: i64,
+    events: &mut Vec<Value>,
+) -> Result<Value, String> {
+    human(p, principal)?;
+    let host = bounded(p, "host_id")?;
+    let requested = p
+        .get("host_name")
+        .ok_or("INVALID_INPUT: host_name is required")?;
+    let custom = if requested.is_null() {
+        None
+    } else {
+        crate::core::config::validate_host_name(requested)?
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+    };
+    let row = device_row(c, pid, &host)?;
+    let (_, human) = find_human(c, principal)?;
+    let receipt = device_name_status(c, pid, &host, now, human.as_ref(), !row.is_null(), custom)?;
+    if receipt["supports_device_rename"] != true {
+        return Err("NOT_FOUND: Device not found".into());
+    }
+    c.execute(
+        "INSERT INTO hub_device_control(principal_id,host_id,custom_host_name) VALUES(?,?,?)
+        ON CONFLICT(principal_id,host_id) DO UPDATE SET custom_host_name=excluded.custom_host_name",
+        &[json!(pid), json!(host), json!(custom)],
+    )?;
+    hint(events);
+    Ok(receipt)
 }
 fn report_device(
     c: &Connection,
@@ -820,7 +925,22 @@ fn report_device(
         c.execute("INSERT INTO hub_device_control(principal_id,host_id,device_incarnation,reported_auto_listen,applied_revision,attempted_revision,last_error,supports_remote_management) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(principal_id,host_id) DO UPDATE SET device_incarnation=excluded.device_incarnation,reported_auto_listen=excluded.reported_auto_listen,applied_revision=excluded.applied_revision,attempted_revision=excluded.attempted_revision,last_error=excluded.last_error,capability_epoch=capability_epoch+(supports_remote_management=1 AND excluded.supports_remote_management=0),supports_remote_management=excluded.supports_remote_management",&[json!(pid),json!(host),json!(inc),json!(auto),json!(revisions[0]),json!(revisions[1]),last_error,json!(remote)])?;
     }
     // Heartbeats need policy progress, not a scan of every enrollment.
-    Ok((project_device_status(c, pid, &host, Some(&inc))?, changed))
+    let row = if changed {
+        device_row(c, pid, &host)?
+    } else {
+        old
+    };
+    let mut status = project_device_status(&row, &host, Some(&inc));
+    merge(
+        &mut status,
+        &device_name_view(
+            &host,
+            row["custom_host_name"].as_str(),
+            ReportedDeviceNames::human(&route),
+            true,
+        ),
+    );
+    Ok((status, changed))
 }
 
 fn resolve_target(
@@ -1491,6 +1611,7 @@ pub(super) fn is_management_rpc(op: &str) -> bool {
                 | "approval_decide"
                 | "device_control_get"
                 | "device_control_report"
+                | "device_set_host_name"
                 | "attachment_control_get"
         )
 }
@@ -1537,9 +1658,10 @@ fn resolve_device_name(
                 exact = true;
                 return Ok(false);
             }
-            if ["host_name", "display_host_name", "os_host_name"]
-                .iter()
-                .any(|key| s(route, key).eq_ignore_ascii_case(selector))
+            let control = device_row(c, pid, host)?;
+            if ReportedDeviceNames::read(&reg, route)
+                .effective(control["custom_host_name"].as_str())
+                .is_some_and(|name| name.eq_ignore_ascii_case(selector))
             {
                 if matching.as_deref().is_some_and(|other| other != host) {
                     ambiguous = true;
@@ -1665,20 +1787,36 @@ fn agent_inventory(
                 let device = match devices.entry(host.to_owned()) {
                     std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
                     std::collections::btree_map::Entry::Vacant(entry) => {
+                        let control = device_row(c, pid, host)?;
                         let incarnation =
                             human.as_ref().and_then(|reg| device_route(reg, host, now));
                         let status = project_device_status(
-                            c,
-                            pid,
+                            &control,
                             host,
                             incarnation.as_ref().map(|(inc, _)| inc.as_str()),
-                        )?;
-                        let host_name = route["display_host_name"]
-                            .as_str()
-                            .unwrap_or_else(|| s(route, "host_name"));
-                        let row = json!({"host_id":host,"host_name":host_name,
-                            "capabilities":{"remote_management":status["supports_remote_management"]},
-                            "desired_auto_listen":status["desired_auto_listen"],"reported_auto_listen":status["reported_auto_listen"],"sessions":[]});
+                        );
+                        let names = human
+                            .as_ref()
+                            .and_then(|reg| {
+                                human_device_attachment(reg, host)
+                                    .map(|route| ReportedDeviceNames::read(reg, route))
+                            })
+                            .unwrap_or_else(|| ReportedDeviceNames::read(&reg, route));
+                        let mut row = device_name_view(
+                            host,
+                            control["custom_host_name"].as_str(),
+                            names,
+                            true,
+                        );
+                        // Preserve the original inventory type for legacy clients.
+                        if row["host_name"].is_null() {
+                            row["host_name"] = json!("");
+                        }
+                        merge(
+                            &mut row,
+                            &json!({"capabilities":{"remote_management":status["supports_remote_management"]},
+                            "desired_auto_listen":status["desired_auto_listen"],"reported_auto_listen":status["reported_auto_listen"],"sessions":[]}),
+                        );
                         budget(&mut remaining, &row)?;
                         entry.insert(row)
                     }
@@ -1797,7 +1935,10 @@ impl HubEngine {
                     && principal["auth_mode"] == "token"
                     && !matches!(
                         op,
-                        "host_control" | "device_control_get" | "device_control_report"
+                        "host_control"
+                            | "device_control_get"
+                            | "device_control_report"
+                            | "device_set_host_name"
                     )
                     && principal["management_mcp"] != true =>
             {
@@ -1900,6 +2041,7 @@ impl HubEngine {
                 human(p, principal)?;
                 device_status(c, &pid, &bounded(p, "host_id")?)
             }
+            "device_set_host_name" => set_device_host_name(c, &pid, principal, p, now, events),
             "device_control_report" => {
                 let (report, changed) = report_device(c, &pid, principal, p, now)?;
                 if changed {

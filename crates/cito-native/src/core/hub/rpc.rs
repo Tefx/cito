@@ -367,14 +367,16 @@ impl HubEngine {
                     // Reconciliation may write hub_kv. The SELECT cursor must be
                     // dropped before any connection re-entry or mutation.
                     let mut entries = Vec::new();
+                    let mut names = std::collections::BTreeMap::new();
                     bytes = PAGE_OVERHEAD;
                     for row in rows {
-                        let wire = kv_wire(&reconcile_directory_row(
+                        let row = reconcile_directory_row(
                             c,
                             row,
                             self.inner.default_human_scope,
                             events,
-                        )?)?;
+                        )?;
+                        let wire = directory_wire(c, &row, &mut names)?;
                         let size = serde_json::to_vec(&wire).map_err(|e| e.to_string())?.len() + 1;
                         if bytes + size + wire["key"].to_string().len() > MAX_SNAPSHOT_BYTES {
                             more = true;

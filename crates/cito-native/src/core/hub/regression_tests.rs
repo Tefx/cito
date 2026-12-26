@@ -3006,6 +3006,305 @@ fn device_control_advertises_before_any_agent_and_does_not_undo_stop_all() -> Re
 }
 
 #[test]
+fn device_host_name_migrates_twice_without_rewriting_legacy_control() -> Result<(), String> {
+    let f = Fixture::new();
+    let db = &f.hub.inner.db;
+    let owner = principal("alice");
+    // Re-create a predecessor device-control image without the additive column.
+    db.execute(
+        "ALTER TABLE hub_device_control DROP COLUMN custom_host_name",
+        &[],
+    )?;
+    let pid = owner["principal_id"].clone();
+    db.execute("INSERT INTO hub_device_control(principal_id,host_id,desired_revision,capability_epoch) VALUES(?,'desk',7,2)", &[pid])?;
+    let version = db.query("PRAGMA user_version", &[])?;
+    for custom in [Value::Null, json!("Studio")] {
+        let migrated = HubEngine::open_database(&f.dir)?;
+        let columns = migrated.query("PRAGMA table_info(hub_device_control)", &[])?;
+        let names = columns
+            .iter()
+            .filter(|c| c["name"] == "custom_host_name")
+            .collect::<Vec<_>>();
+        assert_eq!(names.len(), 1);
+        assert_eq!(names[0]["type"], "TEXT");
+        assert_eq!(names[0]["notnull"], 0);
+        assert_eq!(migrated.query("PRAGMA user_version", &[])?, version);
+        assert_eq!(
+            migrated.query(
+                "SELECT custom_host_name,desired_revision,capability_epoch FROM hub_device_control",
+                &[]
+            )?,
+            [json!({"custom_host_name":custom,"desired_revision":7,"capability_epoch":2})]
+        );
+        if custom.is_null() {
+            f.hub.rpc(
+                "device_set_host_name",
+                &json!({"host_id":"desk","host_name":"Studio"}),
+                Some(&owner),
+            )?;
+            // A rollback writer only names the control columns it knows about.
+            db.execute(
+                "UPDATE hub_device_control SET reported_auto_listen=1 WHERE host_id='desk'",
+                &[],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn device_host_name_overlays_directory_inventory_and_control_without_touching_reports(
+) -> Result<(), String> {
+    let a = Fixture::new();
+    let b = Fixture::new();
+    let alice = principal("alice");
+    let bob = principal("bob");
+    let host = "desk";
+    let id = |who: &Value| listener_id(s(who, "principal_id"), "agent", "work");
+    let publish = |f: &Fixture, who: &Value, display: Value| {
+        let listener = id(who);
+        let mut reg = json!({"listener_id":listener,"principal_id":who["principal_id"],"harness":"agent","session_id":"work","scope":"workspace","host_id":host,"host_name":"Raw Desk","state":"ACTIVE","channels":{
+            "desk:agent":{"host_id":host,"host_name":"Raw Desk","state":"ACTIVE"},
+            "spare:agent":{"host_id":"spare","host_name":"Spare","state":"ACTIVE"}
+        }});
+        if !display.is_null() {
+            reg["display_host_name"] = display.clone();
+            reg["channels"]["desk:agent"]["display_host_name"] = display;
+        }
+        f.hub
+            .rpc("kv_create", &json!({"key":listener,"data":reg}), Some(who))
+    };
+    publish(&a, &alice, json!("Reported Desk"))?;
+    publish(&a, &bob, Value::Null)?;
+    publish(&b, &alice, json!("Reported Desk"))?;
+    let decode = |row: &Value| -> Value {
+        serde_json::from_slice(&B64.decode(s(row, "value_b64")).unwrap()).unwrap()
+    };
+    let snapshot = |f: &Fixture, who: &Value| -> Result<Value, String> {
+        Ok(f.hub
+            .rpc("kv_snapshot", &json!({"key":id(who)}), Some(&alice))?["entries"][0]
+            .clone())
+    };
+    let get = || {
+        a.hub
+            .rpc("kv_get", &json!({"key":id(&alice)}), Some(&alice))
+    };
+    let raw = get()?;
+    let status = || {
+        a.hub
+            .rpc("device_control_get", &json!({"host_id":host}), Some(&alice))
+    };
+    let inventory = || a.hub.rpc("agent_inventory", &json!({}), Some(&alice));
+    let events = a.hub.subscribe(Some(alice.clone()))?;
+    for (input, effective, custom) in [
+        (None, "Reported Desk", Value::Null),
+        (
+            Some(json!("  Studio.local  ")),
+            "Studio.local",
+            json!("Studio.local"),
+        ),
+        (Some(json!("")), "Reported Desk", Value::Null),
+        (Some(json!("Workshop")), "Workshop", json!("Workshop")),
+        (Some(Value::Null), "Reported Desk", Value::Null),
+    ] {
+        let expected = json!({"host_id":host,"host_name":effective,"custom_host_name":custom,
+            "reported_host_name":"Raw Desk","reported_display_host_name":"Reported Desk","supports_device_rename":true});
+        if let Some(input) = input {
+            assert_eq!(
+                a.hub.rpc(
+                    "device_set_host_name",
+                    &json!({"host_id":host,"host_name":input}),
+                    Some(&alice)
+                )?,
+                expected
+            );
+            assert_eq!(
+                *events.recv_timeout(Duration::from_millis(200)).unwrap(),
+                json!({"type":"kv"})
+            );
+        }
+        let row = decode(&snapshot(&a, &alice)?);
+        assert_eq!(row["host_name"], effective);
+        assert_eq!(row["display_host_name"], "Reported Desk");
+        assert_eq!(row["channels"]["desk:agent"]["host_name"], effective);
+        assert_eq!(row["channels"]["desk:agent"]["display_name"], effective);
+        assert_eq!(
+            row["channels"]["desk:agent"]["reported_host_name"],
+            "Raw Desk"
+        );
+        assert_eq!(
+            row["channels"]["desk:agent"]["reported_display_host_name"],
+            "Reported Desk"
+        );
+        assert_eq!(row["channels"]["spare:agent"]["host_name"], "Spare");
+        let attachments = crate::core::lease::attachments(&row, "", now_ms() as u64);
+        assert_eq!(attachments[0]["host_name"], effective);
+        assert_eq!(attachments[0]["display_name"], effective);
+        for (key, value) in expected.as_object().unwrap() {
+            assert_eq!(&status()?[key], value);
+            assert_eq!(&inventory()?["devices"][0][key], value);
+        }
+        assert_eq!(get()?["value_b64"], raw["value_b64"]);
+        assert_eq!(get()?["revision"], raw["revision"]);
+        assert_eq!(decode(&snapshot(&a, &bob)?)["host_name"], "Raw Desk");
+        assert_eq!(decode(&snapshot(&b, &alice)?)["host_name"], "Reported Desk");
+    }
+    Ok(())
+}
+
+#[test]
+fn device_host_name_rejects_foreign_and_agent_callers_and_accepts_retained_devices(
+) -> Result<(), String> {
+    let f = Fixture::new();
+    let alice = principal("alice");
+    let bob = principal("bob");
+    let mut mcp = alice.clone();
+    mcp["management_mcp"] = json!(true);
+    let attach = json!({"host_id":"desk","channel_id":"desk:human","os_host_name":"desk.local",
+        "display_host_name":"Desk","owner_token":"device-token","binding_generation":1});
+    let rpc = |op: &str, p: Value| f.hub.rpc(op, &p, Some(&alice));
+    rpc("human_device_attach", attach.clone())?;
+    rpc(
+        "human_device_attach",
+        json!({"host_id":"legacy","channel_id":"legacy:human",
+        "host_name":"legacy.local","owner_token":"legacy-token","binding_generation":1}),
+    )?;
+    let request = json!({"host_id":"desk","host_name":"Office"});
+    let events = f.hub.subscribe(Some(alice.clone()))?;
+    for (who, p, code) in [
+        (None, request.clone(), "FORBIDDEN:"),
+        (Some(&mcp), request.clone(), "FORBIDDEN:"),
+        (
+            Some(&alice),
+            json!({"host_id":"desk","host_name":"Office","caller":{"kind":"native","listener_id":"agent","host_id":"desk","owner_token":"agent-token"}}),
+            "FORBIDDEN:",
+        ),
+        (
+            Some(&alice),
+            json!({"host_id":"desk","host_name":"Office","principal_id":"token#hub"}),
+            "FORBIDDEN:",
+        ),
+        (Some(&bob), request.clone(), "NOT_FOUND:"),
+        (
+            Some(&alice),
+            json!({"host_id":"missing","host_name":null}),
+            "NOT_FOUND:",
+        ),
+        (
+            Some(&alice),
+            json!({"host_id":"hub","host_name":"Office"}),
+            "NOT_FOUND:",
+        ),
+        (Some(&alice), json!({"host_id":"desk"}), "INVALID_INPUT:"),
+        (
+            Some(&alice),
+            json!({"host_id":"desk","host_name":false}),
+            "INVALID_INPUT:",
+        ),
+        (
+            Some(&alice),
+            json!({"host_id":"desk","host_name":"\tOffice"}),
+            "INVALID_INPUT:",
+        ),
+        (
+            Some(&alice),
+            json!({"host_id":"desk","host_name":"x".repeat(65)}),
+            "INVALID_INPUT:",
+        ),
+    ] {
+        assert!(f
+            .hub
+            .rpc("device_set_host_name", &p, who)
+            .unwrap_err()
+            .starts_with(code));
+    }
+    assert!(events.try_recv().is_err());
+    assert!(f
+        .hub
+        .inner
+        .db
+        .query("SELECT host_id FROM hub_device_control", &[])?
+        .is_empty());
+    assert_eq!(rpc("device_set_host_name", request)?["host_name"], "Office");
+    assert_eq!(
+        rpc("agent_inventory", json!({}))?["devices"][0]["sessions"],
+        json!([])
+    );
+    let unicode = "界".repeat(64);
+    assert_eq!(
+        rpc(
+            "device_set_host_name",
+            json!({"host_id":"legacy","host_name":unicode})
+        )?["host_name"],
+        unicode
+    );
+    assert_eq!(
+        rpc(
+            "device_set_host_name",
+            json!({"host_id":"legacy","host_name":""})
+        )?["host_name"],
+        "legacy"
+    );
+    let mut updated = attach.clone();
+    updated["display_host_name"] = json!("New Report");
+    updated["remote_management_v1"] = json!(true);
+    updated["auto_listen"] = json!(false);
+    let heartbeat = rpc("human_device_heartbeat", updated)?;
+    assert_eq!(
+        heartbeat["record"]["channels"]["desk:human"]["host_name"],
+        "New Report"
+    );
+    assert_eq!(heartbeat["device_control"]["host_name"], "Office");
+    assert_eq!(
+        heartbeat["device_control"]["reported_display_host_name"],
+        "New Report"
+    );
+    rpc("human_device_detach", attach.clone())?;
+    let renamed = rpc(
+        "device_set_host_name",
+        json!({"host_id":"desk","host_name":"Offline"}),
+    )?;
+    assert_eq!(renamed["reported_host_name"], "desk.local");
+    assert_eq!(renamed["reported_display_host_name"], "New Report");
+    assert_eq!(
+        rpc(
+            "device_set_host_name",
+            json!({"host_id":"desk","host_name":null})
+        )?["host_name"],
+        "New Report"
+    );
+    // With the Human record gone this is still a known retained device, but
+    // there is no current report to fall back to until it advertises again.
+    f.hub.inner.db.execute(
+        "DELETE FROM hub_kv WHERE principal_id=?",
+        &[alice["principal_id"].clone()],
+    )?;
+    assert_eq!(
+        rpc(
+            "device_set_host_name",
+            json!({"host_id":"desk","host_name":"Retained"})
+        )?["host_name"],
+        "Retained"
+    );
+    assert_eq!(
+        rpc(
+            "device_set_host_name",
+            json!({"host_id":"desk","host_name":""})
+        )?["host_name"],
+        Value::Null
+    );
+    assert_eq!(
+        rpc("human_device_attach", attach)?["record"]["channels"]["desk:human"]["host_name"],
+        "Desk"
+    );
+    assert_eq!(
+        rpc("device_control_get", json!({"host_id":"desk"}))?["host_name"],
+        "Desk"
+    );
+    Ok(())
+}
+
+#[test]
 fn hosted_control_requires_secret_incarnation_and_explicit_stop_supersession() -> Result<(), String>
 {
     let f = Fixture::new();

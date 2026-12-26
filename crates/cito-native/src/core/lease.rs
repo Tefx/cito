@@ -180,6 +180,7 @@ pub fn attachments(reg: &Value, local_host: &str, now: u64) -> Vec<Value> {
                 if !hub
                     && id.ends_with(":human")
                     && raw_machine_name(&channel["os_host_name"]).is_none()
+                    && channel["display_name"] != name
                 {
                     crate::core::primitives::clean_host_display(name)
                 } else {
