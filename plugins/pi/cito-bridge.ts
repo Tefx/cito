@@ -254,7 +254,9 @@ const hubOf = (value: unknown) => typeof value === "string" ? /^([A-Za-z0-9][A-Z
 type WakeLayout = "bracketed" | "flat" | "decorated";
 function wakeMetadata(text: string, layout: WakeLayout): WakeMetadata | undefined {
   if (!text) return {};
-  if (trustSyntax.test(text) || /[\r\n\x00-\x1f\x7f-\x9f]/.test(text)) return;
+  // Trust markers are never literal in metadata. A JSON-escaped bracket
+  // belongs to the decoded reference, not to the envelope.
+  if (trustSyntax.test(text) || /[\x00-\x1f\x7f-\x9f]/.test(text)) return;
   let pieces: string[];
   if (layout === "decorated" && text.startsWith("routing: ")) {
     try {
@@ -269,7 +271,8 @@ function wakeMetadata(text: string, layout: WakeLayout): WakeMetadata | undefine
   let previous = -1, hub: string | undefined, reply = false;
   for (const piece of pieces) {
     const index = prefixes.findIndex(prefix => piece.startsWith(prefix) && piece.length > prefix.length);
-    if (index <= previous || (layout === "bracketed" && /[\[\]]/.test(piece))) return;
+    if (index <= previous || /[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/.test(piece)) return;
+    if (layout === "bracketed" && /[\[\]]/.test(piece)) return;
     // Older flat metadata cannot tell a reply field from part of an opaque signal ID.
     if (layout === "flat" && previous === 1 && index === 2) return;
     const value = piece.slice(prefixes[index].length);

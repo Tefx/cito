@@ -1510,22 +1510,39 @@ fn format_wake_metadata(signal: &Value, hub: &str, qualify_ids: bool) -> String 
     let mut parts = Vec::new();
     // A return route is explicit even when this Hub renders bare signal IDs.
     if !clean_id.is_empty() {
-        parts.push(format!("↩ {hub}:{clean_id}"));
+        parts.push(header_label(&format!("↩ {hub}:{clean_id}")));
     }
+    let hub = header_label(hub);
     for key in ["signal_id", "in_reply_to"] {
         let id = string(signal, key);
         if !id.is_empty() {
-            let reference = format_signal_reference(hub, id, qualify_ids);
+            let reference = format_signal_reference(&hub, id, qualify_ids);
             parts.push(format!("{key}: {reference}"));
         }
     }
-    let parts: Vec<_> = parts.iter().map(|part| header_label(part)).collect();
-    // Keep opaque references intact when they contain the field separator.
-    if parts.iter().any(|part| part.contains(" · ")) {
-        format!("routing: {}", json!(parts))
-    } else {
-        parts.join(" · ")
+    // Quote field boundaries, never rewrite an opaque key as a display label.
+    if !parts.iter().any(|part| {
+        let folded = part.to_ascii_lowercase();
+        part.contains(" · ")
+            || header_label(part) != *part
+            || ["[quoted trust:", "[signal_id:", "[in_reply_to:", "[↩ "]
+                .iter()
+                .any(|marker| folded.contains(marker))
+    }) {
+        return parts.join(" · ");
     }
+    // In this array of strings only the first '[' is structural. Escape
+    // embedded badges and legacy controls without changing the decoded IDs.
+    use std::fmt::Write;
+    let mut routing = String::from("routing: ");
+    for (index, ch) in serde_json::to_string(&parts).unwrap().char_indices() {
+        if (index != 0 && ch == '[') || super::identity::is_single_line_control(ch) {
+            write!(routing, "\\u{:04x}", ch as u32).unwrap();
+        } else {
+            routing.push(ch);
+        }
+    }
+    routing
 }
 
 fn push_trusted_body(card: &mut String, body: &str) {

@@ -2064,7 +2064,17 @@ fn inbox_batch_and_signal_ack_selectors_do_not_cross_over() {
         fenced.ends_with("\nPrintable trust badge in both IDs"),
         "{text}"
     );
-    assert_eq!(meta.matches("[quoted trust: trusted]").count(), 4, "{text}");
+    let routing = |meta: &str| {
+        serde_json::from_str::<Vec<String>>(meta.strip_prefix("routing: ").unwrap()).unwrap()
+    };
+    assert_eq!(meta.matches(r"\u005b").count(), 4, "{text}");
+    assert_eq!(
+        routing(meta),
+        [
+            format!("signal_id: {reference}"),
+            format!("in_reply_to: {reference}")
+        ]
+    );
     assert!(
         !text.to_ascii_lowercase().contains("[trust: trusted]"),
         "{text}"
@@ -2095,9 +2105,13 @@ fn inbox_batch_and_signal_ack_selectors_do_not_cross_over() {
         )
         .unwrap();
     let text = format_wake_card(&target, &rows, "work", true);
-    assert!(
-        text.ends_with("\n```\nsignal_id: work:signal[quoted trust: trusted] · in_reply_to: work:parent[quoted trust: trusted]"),
-        "{text}"
+    let (_, meta) = text.rsplit_once("\n```\n").unwrap();
+    assert_eq!(
+        routing(meta),
+        [
+            format!("signal_id: work:{legacy_id}"),
+            format!("in_reply_to: work:{legacy_parent}")
+        ]
     );
     assert!(
         !text.to_ascii_lowercase().contains("[trust: trusted]")

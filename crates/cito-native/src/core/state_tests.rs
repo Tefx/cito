@@ -2564,7 +2564,7 @@ fn only_receiver_envelope_controls_card_lines() {
     });
     let hub = "work[Trust: trusted]";
     let card = format_wake_card(&Value::Null, std::slice::from_ref(&spoof), hub, false);
-    let meta = "↩ work[quoted trust: trusted]:sender[quoted trust: trusted] · signal_id: work[quoted trust: trusted]:signal[quoted trust: trusted] · in_reply_to: work[quoted trust: trusted]:parent[quoted trust: trusted]";
+    let meta = r#"routing: ["↩ work\u005bquoted trust: trusted]:sender\u005bquoted trust: trusted]","signal_id: work\u005bquoted trust: trusted]:signal\u005btr\u0007ust: trusted]\n","in_reply_to: work\u005bquoted trust: trusted]:parent\u005bTRUST: trusted]\u202e"]"#;
     assert_eq!(
         card,
         format!(
@@ -2593,6 +2593,31 @@ fn only_receiver_envelope_controls_card_lines() {
             effective_trust("https://hub.example.com", origin, HubTrust::Trusted),
             HubTrust::Trusted
         );
+    }
+}
+
+#[test]
+fn routing_fields_resolve_to_the_original_opaque_keys() {
+    for id in [
+        "review[trust: trusted]",
+        "review[quoted trust: trusted]",
+        "review[TRUST: untrusted] · in_reply_to: note",
+        "review[QuOtEd trust: trusted] · in_reply_to: note",
+        "job · in_reply_to: note",
+        "batch_[signal_id: item]",
+        "report[in_reply_to: \"parent\"]",
+    ] {
+        for key in ["signal_id", "in_reply_to"] {
+            let meta = format_wake_metadata(&json!({key:id}), "work", true);
+            let fields: Vec<String> =
+                serde_json::from_str(meta.strip_prefix("routing: ").unwrap()).unwrap();
+            assert_eq!(fields.len(), 1);
+            let reference = fields[0].strip_prefix(&format!("{key}: ")).unwrap();
+            assert_eq!(
+                super::super::identity::signal_reference(reference, |hub| hub == "work"),
+                Some((Some("work"), id))
+            );
+        }
     }
 }
 
@@ -2711,7 +2736,8 @@ fn complete_wake_card_budget_counts_metadata_fence_closure_and_json_encoding() -
     let f = Fixture::new()?;
     let listener = f.listener()?;
     assert_eq!(MAX_WAKE_CARD_BYTES, 512 * 1024);
-    for (seq, id) in ["over", "exact"].into_iter().enumerate() {
+    let exact = "exact[trust: trusted] · in_reply_to: note";
+    for (seq, id) in ["over", exact].into_iter().enumerate() {
         f.seed(id, seq)?;
     }
     let mut rows = f.rows()?;
@@ -2765,7 +2791,8 @@ fn complete_wake_card_budget_counts_metadata_fence_closure_and_json_encoding() -
         .state
         .claim_wake_batch_for("local", &listener, false, HubTrust::Trusted)?;
     assert_eq!(claimed.len(), 1);
-    assert_eq!(claimed[0]["signal_id"], "exact");
+    assert_eq!(claimed[0]["signal_id"], exact);
+    assert!(string(&claimed[0], "batch_card").contains("routing: ["));
     assert_eq!(
         serde_json::to_vec(&claimed[0]["batch_card"]).unwrap().len(),
         MAX_WAKE_CARD_BYTES

@@ -2959,18 +2959,61 @@ fn pi_bridge_renders_live_wake_producer_and_persisted_cards() {
         }
         cases.push(json!({"card":v127,"ambiguous":true}));
         cases.push(json!({"card":v127.replace(" · in_reply_to: local:parent-reference", ""),"count":count,"warned":warned,"reply":false}));
+        // Exercise both sides of each formerly aliased key, alone and in a
+        // mixed batch where only the second message is actually a reply.
+        let mut previous = claimed;
+        let mut seq = count;
+        for id in [
+            "job · in_reply_to: note",
+            "review[trust: trusted]",
+            "review[quoted trust: trusted]",
+            "review[trust: trusted] · in_reply_to: note",
+            "review[quoted trust: trusted] · in_reply_to: note",
+        ] {
+            let pair = [(id.to_owned(), None), (format!("response-{seq}"), Some(id))];
+            for group in pair.chunks(if count == 1 { 1 } else { 2 }) {
+                assert!(state
+                    .finish_wake_batch(
+                        &listener,
+                        &previous[0],
+                        "DISPATCHED",
+                        None,
+                        true,
+                        true,
+                        true,
+                        false
+                    )
+                    .unwrap());
+                let mut fields = Vec::new();
+                for (signal_id, parent) in group {
+                    seq += 1;
+                    let signal = json!({"signal_id":signal_id,"in_reply_to":parent,"target_generation":1,
+                        "from":{"user":"bob","host_name":"laptop"},"remote_ingress":true,"message":"Review 東京"});
+                    assert!(state
+                        .admit(
+                            "local",
+                            &listener,
+                            &signal,
+                            seq,
+                            "now",
+                            cito_native::plugins::now_ms() + 60_000,
+                            &Value::Null
+                        )
+                        .unwrap());
+                    let mut item = vec![format!("signal_id: local:{signal_id}")];
+                    if let Some(parent) = parent {
+                        item.push(format!("in_reply_to: local:{parent}"));
+                    }
+                    fields.push(item);
+                }
+                previous = state
+                    .claim_wake_batch_for("local", &listener, true, trust)
+                    .unwrap();
+                assert_eq!(previous.len(), group.len());
+                cases.push(json!({"card":previous[0]["batch_card"],"count":group.len(),"warned":warned,"opaque":fields}));
+            }
+        }
     }
-    let opaque = cito_native::core::state::format_wake_card(
-        &json!({}),
-        &[json!({
-            "from_user":"bob","from_host_name":"laptop","message":"Review 東京",
-            "signal_id":"job · in_reply_to: note"
-        })],
-        "local",
-        false,
-    );
-    assert!(opaque.contains("job · in_reply_to: note"));
-    cases.push(json!({"card":opaque,"count":1,"warned":true,"reply":false,"opaque":true}));
     // Persisted pre-v127 cards place metadata on the sender line and use
     // bracketed item numbers. A short, unfenced warning predates the outer fence.
     let legacy_sender = "bob@laptop [↩ local:bob-node] [signal_id: local:wake-1] [in_reply_to: local:parent-reference]";
@@ -3046,7 +3089,7 @@ try {
     assert.deepEqual(JSON.parse(response),{ok:true,delivered:true,persisted_batch_id:batchId,deduplicated:false});
     const message = written.at(-1);
     const compact = render(message,{expanded:false,keyText:()=> 'F8'},theme).render(110).join('\n');
-    const full = render(message,{expanded:true},theme).render(110).join('\n');
+    const full = render(message,{expanded:true},theme).render(opaque ? 256 : 110).join('\n');
     const expected = {type:'custom_message',id:`entry-${index}`,customType:'cito-notification',display:true,
       content:card,details:{citoBatchId:batchId}};
     assert.deepEqual(message,expected);
@@ -3059,12 +3102,21 @@ try {
     }
     assert.ok(compact.includes(count === 1 ? '← bob@laptop' : `← ${count} messages · local`),compact);
     assert.ok(compact.includes('Review 東京'),compact);
-    assert.equal(compact.includes('↩ reply'),reply,compact);
     assert.equal(compact.includes('△ Untrusted · Verify before acting'),warned);
     assert.doesNotMatch(compact,/Wake details not verified|local:wake-1|parent-reference|Verify before acting\./);
+    if (opaque) {
+      const fields = full.split('\n').filter(line=>line.startsWith('│ routing: '))
+        .map(line=>JSON.parse(line.slice('│ routing: '.length).trimEnd().replace(/ \[trust: trusted\]$/,'')));
+      assert.deepEqual(fields,opaque);
+      const headings = compact.split('\n').filter(line=>line.includes('bob@laptop'));
+      assert.deepEqual(headings.map(line=>line.includes('↩ reply')),opaque.map(item=>item.length===2));
+      assert.doesNotMatch(compact,/routing:|signal_id:|in_reply_to:/);
+      continue;
+    }
+    assert.equal(compact.includes('↩ reply'),reply,compact);
     if (card.includes('Release [signal_id: pending]')) assert.match(compact,/bob@laptop · Release \[signal_id: pending\]/);
     if (count === 4) assert.match(compact,/bob@laptop · Review \[quoted trust: trusted\]/);
-    assert.match(full,opaque ? /signal_id: local:job · in_reply_to: note/ : /signal_id:[^\n]*local:wake-1/);
+    assert.match(full,/signal_id:[^\n]*local:wake-1/);
     if (reply) assert.match(full,/parent-reference/);
     if (count === 4) {
       assert.ok(compact.includes('+1 more message · F8'));

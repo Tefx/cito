@@ -259,7 +259,7 @@ function showSignal(signal) {
   item.copyMessage = button('Copy Message',details,() => { if (items.get(ref) === item && !item.copyMessage.disabled) return copy(signal.message,'Copy message'+source,item); });
 }
 function titleOf(node) {
-  return node.title?.replace(/conv:[\da-f]{32}/gi,'').trim() || 'Listener';
+  return node.title?.replace(/conv:[\da-f]{32}/gi,'').trim().replace(/[\t\n\f\r ]+/g,' ') || 'Listener';
 }
 function pickerOptions(nodes) {
   const picker = el('sessions'), listener = el('listener'), details = el('inboxDetails');
@@ -272,20 +272,24 @@ function pickerOptions(nodes) {
   if (!count) details.open = false;
   el('selectedSession').hidden = true; el('selectedSession').textContent = '';
   el('sessionCount').textContent = count === 1 ? '1 session' : count+' sessions';
-  picker.replaceChildren(new Option('Select a session',''));
+  const prompt = 'Select a session';
+  picker.replaceChildren(new Option(prompt,''));
   if (count > 1) {
-    const labels = nodes.map(titleOf), groups = new Map();
-    labels.forEach((title,i) => {
-      if (!groups.has(title)) groups.set(title,[]);
-      groups.get(title).push(i);
-    });
-    for (const group of groups.values()) {
-      if (group.length === 1) continue;
-      const ids = group.map(i => nodes[i].session.startsWith('conv:') ? nodes[i].session : nodes[i].listener_id);
-      // Widen colliding tails, falling back to the full identifier.
-      let width = 4;
-      while (ids.some(id => id.length > width) && new Set(ids.map(id => id.slice(-width))).size < group.length) width *= 2;
-      group.forEach((i,j) => { labels[i] += ' · #'+ids[j].slice(-width); });
+    const titles = nodes.map(titleOf), labels = titles.slice(), widths = nodes.map(() => 0);
+    // Generated tails can collide with literal titles anywhere in the picker.
+    for (;;) {
+      const counts = new Map([[prompt,1]]);
+      for (const label of labels) counts.set(label,(counts.get(label) || 0)+1);
+      let changed = false;
+      labels.forEach((label,i) => {
+        if (counts.get(label) === 1) return;
+        const node = nodes[i], id = node.session.startsWith('conv:') ? node.session : node.listener_id;
+        if (widths[i] >= id.length) return;
+        widths[i] = widths[i]*2 || 4;
+        labels[i] = titles[i]+' · #'+id.slice(-widths[i]);
+        changed = true;
+      });
+      if (!changed) break;
     }
     nodes.forEach((node,i) => picker.add(new Option(labels[i],node.session)));
   }
