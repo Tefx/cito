@@ -17,7 +17,8 @@ pub(super) fn correlate_receipt(
         if matches!(
             code,
             "STALE_GENERATION" | "CHANNEL_AUTHORITY_MISMATCH" | "CONTROL_REVISION_CONFLICT"
-        ) {
+        ) || (code == "UNSUPPORTED" && action["op"] == "set_device_host_name")
+        {
             frame["error_code"] = json!(code);
             if frame["committed"].is_null() {
                 frame["committed"] = json!(false);
@@ -54,6 +55,10 @@ pub(super) fn correlate_receipt(
             if let Some(value) = command[key].as_str() {
                 target.insert(key.into(), json!(value));
             }
+        }
+    } else if action["op"] == "set_device_host_name" {
+        if let Some(host) = action["host_id"].as_str() {
+            target.insert("host_id".into(), json!(host));
         }
     } else if action["op"] == "approval_decide" {
         if let Some(id) = action["approval_id"].as_str() {

@@ -242,6 +242,8 @@ pub(super) struct ManagementObservation {
     pub(super) applied_revision: Option<i64>,
     pub(super) supported: bool,
     pub(super) devices: std::collections::BTreeMap<String, Value>,
+    // Naming is independent of the live remote-management binding.
+    pub(super) device_names: std::collections::BTreeMap<String, Value>,
     pub(super) approvals: Arc<[Value]>,
     pub(super) summary: Option<Value>,
     pub(super) projection_revision: u64,
@@ -1310,6 +1312,87 @@ impl HubClient {
 
     pub(super) fn management_unsupported(error: &str, op: &str) -> bool {
         error == format!("INVALID_INPUT: Unknown hub RPC op: {op}")
+    }
+
+    fn device_name_fields(row: &Value, inventory: bool) -> Result<Value, String> {
+        let mut names = json!({"supports_device_rename":true});
+        for key in [
+            "host_name",
+            "custom_host_name",
+            "reported_host_name",
+            "reported_display_host_name",
+        ] {
+            names[key] = match row.get(key) {
+                Some(value)
+                    if value.is_string()
+                        || ((!inventory || key != "host_name") && value.is_null()) =>
+                {
+                    value.clone()
+                }
+                _ => return Err("HUB_UNAVAILABLE: Invalid device name response".into()),
+            };
+        }
+        Ok(names)
+    }
+
+    pub(super) fn set_device_host_name(
+        &self,
+        host_id: &str,
+        host_name: &Value,
+    ) -> Result<Value, String> {
+        let op = "device_set_host_name";
+        match self.rpc(op, &json!({"host_id":host_id,"host_name":host_name})) {
+            Err(error) if Self::management_unsupported(&error, op) => {
+                Err("UNSUPPORTED: Upgrade the Hub to rename devices".into())
+            }
+            Ok(row) if row["host_id"] == host_id && row["supports_device_rename"] == true => {
+                let mut names = Self::device_name_fields(&row, false)?;
+                // Publish the committed view directly, even if the follow-up
+                // Directory refresh cannot reach the Hub.
+                let mut cache = self.management.lock().unwrap_or_else(|e| e.into_inner());
+                if cache.device_names.get(host_id) != Some(&names) {
+                    cache.device_names.insert(host_id.to_owned(), names.clone());
+                    cache.projection_revision = cache.projection_revision.wrapping_add(1);
+                }
+                names["host_id"] = json!(host_id);
+                Ok(names)
+            }
+            Ok(_) => Err("HUB_UNAVAILABLE: Invalid device name response".into()),
+            Err(error) => Err(error),
+        }
+    }
+
+    // Call under the slot's registration lock, alongside device renames, so a
+    // pre-rename observation cannot be installed after a rename receipt.
+    pub(super) fn refresh_device_names(&self) -> Result<(), String> {
+        let op = "agent_inventory";
+        let inventory = match self.rpc(op, &json!({})) {
+            Err(error) if Self::management_unsupported(&error, op) => return Ok(()),
+            result => result?,
+        };
+        let mut devices = std::collections::BTreeMap::new();
+        for row in inventory["devices"]
+            .as_array()
+            .ok_or("HUB_UNAVAILABLE: Invalid device inventory")?
+        {
+            // Older inventories do not carry naming capability. Their Fleet
+            // and remote-management projections remain the fallback.
+            if row["supports_device_rename"] != true {
+                continue;
+            }
+            let host = row["host_id"]
+                .as_str()
+                .filter(|id| !id.is_empty() && *id != "hub")
+                .ok_or("HUB_UNAVAILABLE: Invalid device ID in inventory")?;
+            devices.insert(host.to_owned(), Self::device_name_fields(row, true)?);
+        }
+        self.check_current()?;
+        let mut cache = self.management.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.device_names != devices {
+            cache.device_names = devices;
+            cache.projection_revision = cache.projection_revision.wrapping_add(1);
+        }
+        Ok(())
     }
 
     pub(super) fn attachment_control(

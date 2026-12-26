@@ -171,7 +171,11 @@ impl DaemonService {
         let op = string(action, "op");
         if matches!(
             op,
-            "control" | "approval_decide" | "management_policy" | "session_grants"
+            "control"
+                | "approval_decide"
+                | "management_policy"
+                | "session_grants"
+                | "set_device_host_name"
         ) && action.get("caller").is_some()
         {
             return Err("INVALID_INPUT: Management actions on this channel are Human-only".into());
@@ -189,6 +193,21 @@ impl DaemonService {
             }
             "set_human_device" if !action["attach"].is_boolean() => {
                 return Err("INVALID_INPUT: attach must be a boolean".into())
+            }
+            "set_device_host_name" => {
+                action_hub(action)?;
+                if action["host_id"]
+                    .as_str()
+                    .is_none_or(|id| id.trim().is_empty())
+                {
+                    return Err("INVALID_INPUT: host_id is required".into());
+                }
+                let name = action
+                    .get("host_name")
+                    .ok_or("INVALID_INPUT: host_name is required")?;
+                if !name.is_null() {
+                    crate::core::config::validate_host_name(name)?;
+                }
             }
             "set_launch_at_login" if !action["enabled"].is_boolean() => {
                 return Err("INVALID_INPUT: enabled must be a boolean".into())
@@ -412,7 +431,11 @@ impl DaemonService {
                 self.menu_open = true;
                 self.refresh_available()?;
             }
-            "set_human_device" | "control" | "approval_decide" | "management_policy"
+            "set_human_device"
+            | "set_device_host_name"
+            | "control"
+            | "approval_decide"
+            | "management_policy"
             | "session_grants" => {
                 self.slot(&hub)?;
                 return Ok(ToolCall::HubControl {

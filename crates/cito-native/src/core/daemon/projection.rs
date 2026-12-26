@@ -21,7 +21,7 @@ use crate::core::{
 use crate::plugins::now_ms;
 use crate::setup::inspect_profile_login_item;
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Instant;
@@ -280,6 +280,53 @@ impl InventorySample {
 }
 
 impl HubSample {
+    fn device_names(&self, host: &str) -> Option<&Value> {
+        self.capabilities
+            .auth_valid()
+            .then(|| self.management.device_names.get(host))
+            .flatten()
+    }
+
+    fn device_host_name<'a>(&'a self, host: &str, is_local: bool, fallback: &'a str) -> &'a str {
+        self.device_names(host)
+            .and_then(|names| {
+                names[if is_local {
+                    "custom_host_name"
+                } else {
+                    "host_name"
+                }]
+                .as_str()
+            })
+            .filter(|name| !name.is_empty())
+            .unwrap_or(fallback)
+    }
+
+    fn project_name_fields(&self, host: &str, row: &mut Value) {
+        let names = self.device_names(host);
+        for key in [
+            "custom_host_name",
+            "reported_host_name",
+            "reported_display_host_name",
+        ] {
+            row[key] = names.map_or(Value::Null, |names| names[key].clone());
+        }
+        row["supports_device_rename"] = json!(names.is_some());
+    }
+
+    fn device_control(&self, host: &str, agent: bool, host_name: &str) -> Option<Value> {
+        if !self.capabilities.auth_valid() {
+            return None;
+        }
+        let mut status = self.management.devices.get(host)?.clone();
+        if let Some(fields) = status.as_object_mut().filter(|_| agent) {
+            // Keep the complete stop preview on the device, not on each session.
+            fields.remove("affected_enrollments");
+        }
+        status["host_name"] = json!(host_name);
+        self.project_name_fields(host, &mut status);
+        Some(status)
+    }
+
     fn observed(slot: &HubClient, inventory: InventorySample, now: Instant) -> Self {
         let (sequence, directory) = slot.directory_observation();
         let mut sample = Self::capture_at(slot, directory, now);
@@ -1339,6 +1386,12 @@ impl DaemonService {
         frame["composer_reconcile_only"] = json!(true);
         frame["update"] = settings["update"].clone();
         frame["global_shortcut"] = settings["global_shortcut"].clone();
+        frame["devices"] = json!(self.project_devices(
+            &order,
+            samples,
+            &fleet,
+            string(&settings["host_name"], "effective")
+        ));
         frame["fleet"] = json!(fleet);
         frame["directory_revision"] = self.directory_invalidation(&order)?;
         self.project_approvals(&mut frame, &order, samples);
@@ -1425,7 +1478,11 @@ impl DaemonService {
                     unconfigured_harnesses: unconfigured.clone(),
                     harness,
                     host_id: &self.host_id,
-                    host_name: &host_name,
+                    host_name: samples
+                        .get(hub.as_str())
+                        .map_or(host_name.as_str(), |sample| {
+                            sample.device_host_name(&self.host_id, true, &host_name)
+                        }),
                     owner_user: owner,
                 };
                 let (candidates, count) =
@@ -1613,9 +1670,9 @@ impl DaemonService {
                 }
                 entry
             };
-            let project_device = |entry, attachment, mode: &str| {
-                let mut entry =
-                    Self::fleet_device_fields(entry, attachment, mode, effective_host_name);
+            let local_name = sample.device_host_name(&self.host_id, true, effective_host_name);
+            let project_device = |entry, attachment: Value, mode: &str| {
+                let mut entry = Self::fleet_device_fields(entry, attachment, mode, local_name);
                 self.project_session_controls(&mut entry, sample);
                 entry
             };
@@ -1700,6 +1757,66 @@ impl DaemonService {
             fleet.extend(devices.into_values());
         }
         Ok(fleet)
+    }
+
+    fn project_devices(
+        &self,
+        order: &[String],
+        samples: &HashMap<&str, HubSample>,
+        fleet: &[Value],
+        local_name: &str,
+    ) -> Vec<Value> {
+        let mut routes = BTreeMap::new();
+        for row in fleet {
+            let key = (string(row, "hub"), string(row, "host_id"));
+            if routes
+                .get(&key)
+                .is_none_or(|prior: &&Value| prior["availability"] != "ACTIVE")
+            {
+                routes.insert(key, row);
+            }
+        }
+        let mut devices = Vec::new();
+        for hub in order.iter().map(String::as_str) {
+            let Some(slot) = self.slots.get(hub) else {
+                continue;
+            };
+            let sample = &samples[hub];
+            let hosts: BTreeSet<_> = routes
+                .range((hub, "")..)
+                .take_while(|((name, _), _)| *name == hub)
+                .map(|((_, host), _)| *host)
+                .chain(
+                    sample
+                        .management
+                        .device_names
+                        .keys()
+                        .map(String::as_str)
+                        .filter(|_| sample.capabilities.auth_valid()),
+                )
+                .chain(std::iter::once(self.host_id.as_str()))
+                .collect();
+            for host in hosts {
+                let is_local = host == self.host_id;
+                let route = routes.get(&(hub, host)).copied();
+                let fallback = if is_local {
+                    local_name
+                } else {
+                    route.map_or("", |row| string(row, "host_name"))
+                };
+                let name = sample.device_host_name(host, is_local, fallback);
+                let control = sample.device_control(host, false, name);
+                let mut row = json!({"hub":hub,"host_id":host,"host_name":name,"is_local":is_local,
+                    "availability":route.map(|row| &row["availability"]),
+                    "device_control":control,"supports_remote_management":control.as_ref().is_some_and(|status| status["supports_remote_management"] == true)});
+                if is_local {
+                    row["auto_listen"] = json!(slot.config["autoListen"] == true);
+                }
+                sample.project_name_fields(host, &mut row);
+                devices.push(row);
+            }
+        }
+        devices
     }
 
     fn directory_online_count(
@@ -2061,22 +2178,22 @@ impl super::HubAccess {
                     && supports_device
                     && device.is_some_and(|status| status["supports_policy_cas"] == true)))
         );
-        if let Some(status) = device.filter(|_| own && sample.capabilities.auth_valid()) {
-            // The Human device row owns the complete stop preview. Do not
-            // replicate the enrollment set once per session on that device.
-            row["device_control"] = if agent {
-                Value::Object(
-                    status
-                        .as_object()
-                        .into_iter()
-                        .flatten()
-                        .filter(|(key, _)| *key != "affected_enrollments")
-                        .map(|(key, value)| (key.clone(), value.clone()))
-                        .collect(),
-                )
+        let host = string(row, "host_id");
+        if own && !host.is_empty() && host != "hub" {
+            let host = host.to_owned();
+            let report = string(row, "host_name");
+            let name = if host == self.host_id {
+                sample.device_host_name(&host, true, report)
             } else {
-                status.clone()
+                // Remote Directory routes already carry their own effective name.
+                report
             };
+            let control = sample.device_control(&host, agent, name);
+            row["host_name"] = json!(name);
+            if let Some(control) = control {
+                row["device_control"] = control;
+            }
+            sample.project_name_fields(&host, row);
         }
     }
 
@@ -2452,13 +2569,9 @@ impl DaemonService {
         });
         let (order, configured, _) = self.hub_projection_config();
         let online = self.directory_online_count(&order, &samples);
-        let fleet = self.fleet(
-            &order,
-            &samples,
-            &sessions,
-            &addresses,
-            &self.host_name.current(),
-        )?;
+        let local_name = self.host_name.current();
+        let fleet = self.fleet(&order, &samples, &sessions, &addresses, &local_name)?;
+        frame["devices"] = json!(self.project_devices(&order, &samples, &fleet, &local_name));
         self.project_approvals(&mut frame, &order, &samples);
         frame["directory_online_count"] = json!(online);
         frame["listeners"] = json!(sessions);

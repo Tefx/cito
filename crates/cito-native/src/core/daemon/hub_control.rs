@@ -96,6 +96,16 @@ impl HubAccess {
             return Ok(self.listen_receipt(slot, result));
         }
         let operation = string(action, "op");
+        if operation == "set_device_host_name" {
+            let device =
+                slot.set_device_host_name(string(action, "host_id"), &action["host_name"])?;
+            let directory = slot.directory().map(drop);
+            super::wake_daemon();
+            return Ok(committed_projection(
+                json!({"ok":true,"hub":slot.name,"device_name":device}),
+                directory,
+            ));
+        }
         if matches!(
             operation,
             "management_policy" | "session_grants" | "approval_decide"

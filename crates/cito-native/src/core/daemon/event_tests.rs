@@ -134,6 +134,103 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn device_rename_projects_this_device_and_retained_peers_on_only_the_selected_hub(
+) -> Result<(), String> {
+    let mut f = Fixture::new()?;
+    let service = &mut f.service;
+    let work = service.slot("work")?.clone();
+    let local = service.slot("local")?.clone();
+    let host = service.host_id.clone();
+    let local_name = service.host_name.current();
+    let raw = fs::read(&service.config.config_path).map_err(|e| e.to_string())?;
+    work.human_request("human_device_attach", &json!({"host_id":"desk","channel_id":"desk:human",
+        "os_host_name":"desk.local","display_host_name":"Desk","binding_generation":1,"owner_token":"desk-owner"}))?;
+    let work_id = listener_id(string(&work.identity, "principal_id"), "human", "default");
+    // Age the zero-agent route past the online lease without waiting for its TTL.
+    let db = crate::core::database::Database::open(&f.root.join("work/hub.sqlite"))?;
+    let mut record = work.kv_get(&work_id)?.ok_or("Missing Human")?.0;
+    record["channels"]["desk:human"]["updated_at_ms"] = json!(now_ms() - 60_000);
+    db.execute(
+        "UPDATE hub_kv SET value=CAST(? AS BLOB) WHERE key=?",
+        &[json!(record.to_string()), json!(work_id)],
+    )?;
+    let ui = Arc::new(UiMailbox::default());
+    service.ui = Some(ui.clone());
+    let action = json!({"op":"set_device_host_name","request_id":"rename-desk","hub":"work",
+        "expected_authority":service.hub_authority(&work),"host_id":"desk","host_name":"Workshop"});
+    let mut stale = action.clone();
+    stale["expected_authority"] = service.hub_authority(&local);
+    assert!(service.validate_companion_action(&stale).is_err());
+    service.validate_companion_action(&action)?;
+    let receipt = service.action(&action)?;
+    assert_eq!(
+        receipt["device_name"],
+        json!({"host_id":"desk","host_name":"Workshop",
+        "custom_host_name":"Workshop","reported_host_name":"desk.local","reported_display_host_name":"Desk","supports_device_rename":true})
+    );
+    let frame: Value =
+        serde_json::from_slice(&ui.next().ok_or("Missing companion receipt")?).unwrap();
+    assert_eq!(frame["request_id"], "rename-desk");
+    assert_eq!(frame["target"], json!({"hub":"work","host_id":"desk"}));
+    assert_eq!(frame["operation"], "set_device_host_name");
+    assert_eq!(frame["receipt_authority"], action["expected_authority"]);
+    assert_eq!(frame["device_name"], receipt["device_name"]);
+    let inventory = work.rpc("agent_inventory", &json!({}))?;
+    let desk = inventory["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|device| device["host_id"] == "desk")
+        .unwrap();
+    assert_eq!(desk["sessions"], json!([]));
+    let rename_this =
+        |name| json!({"op":"set_device_host_name","hub":"local","host_id":host,"host_name":name});
+    let (workspace_before, _) = work.kv_get(&work_id)?.ok_or("Missing Human")?;
+    service.access.reconcile_management_locked(&local)?;
+    for (name, expected) in [
+        (json!("Studio"), "Studio"),
+        (Value::Null, local_name.as_str()),
+    ] {
+        service.action(&rename_this(name.clone()))?;
+        let frame = service.snapshot()?;
+        let get = |key: &str, hub: &str, host: &str| {
+            frame[key]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["hub"] == hub && row["host_id"] == host)
+                .unwrap()
+        };
+        let local = get("devices", "local", &host);
+        let remote = get("devices", "work", "desk");
+        assert_eq!(local["host_name"], expected);
+        assert_eq!(local["custom_host_name"], name);
+        assert_eq!(local["device_control"]["custom_host_name"], name);
+        assert_eq!(local["device_control"]["supports_device_rename"], true);
+        assert_eq!(local["reported_display_host_name"], local_name);
+        assert_eq!(get("fleet", "local", &host)["host_name"], expected);
+        assert_eq!(
+            get("fleet", "local", &host)["attachments"][0]["host_name"],
+            expected
+        );
+        assert_eq!(get("devices", "work", &host)["host_name"], local_name);
+        assert_eq!(remote["host_name"], "Workshop");
+        assert_eq!(remote["availability"], "DISCONNECTED_RETAINED");
+        assert_eq!(remote["supports_remote_management"], false);
+        assert_eq!(remote["supports_device_rename"], true);
+        assert_eq!(
+            work.kv_get(&work_id)?.ok_or("Missing Human")?.0,
+            workspace_before
+        );
+        assert_eq!(
+            fs::read(&service.config.config_path).map_err(|e| e.to_string())?,
+            raw
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn reconnect_refreshes_mcp_before_the_health_ttl_without_replacing_the_slot() -> Result<(), String>
 {
     use crate::core::http_boundary::{accept_test_client, read_head, write_json};

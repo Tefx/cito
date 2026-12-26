@@ -3095,6 +3095,8 @@ fn device_host_name_overlays_directory_inventory_and_control_without_touching_re
             .rpc("device_control_get", &json!({"host_id":host}), Some(&alice))
     };
     let inventory = || a.hub.rpc("agent_inventory", &json!({}), Some(&alice));
+    let auth = HubAuth::new("none", None, None, None)?;
+    let find = |f: &Fixture, args| f.mcp(&auth, &alice, "cito_find", args, json!({}));
     let events = a.hub.subscribe(Some(alice.clone()))?;
     for (input, effective, custom) in [
         (None, "Reported Desk", Value::Null),
@@ -3140,6 +3142,33 @@ fn device_host_name_overlays_directory_inventory_and_control_without_touching_re
         let attachments = crate::core::lease::attachments(&row, "", now_ms() as u64);
         assert_eq!(attachments[0]["host_name"], effective);
         assert_eq!(attachments[0]["display_name"], effective);
+        for (field, term) in [
+            ("host", effective.to_lowercase()),
+            (
+                "query",
+                format!("host:{}", effective.split_whitespace().next().unwrap()),
+            ),
+            ("host", "spare".into()),
+        ] {
+            let found = find(&a, json!({(field):term}));
+            let hits = found["listeners"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{found}"));
+            let hit = hits
+                .iter()
+                .find(|value| value["listener_id"] == id(&alice))
+                .unwrap_or_else(|| panic!("{field}, {effective}: {found}"));
+            assert_eq!(hit["host_name"], effective);
+            assert_eq!(hit["attachments"], json!(attachments));
+        }
+        let removed = if custom.is_null() {
+            "Studio.local"
+        } else {
+            "Reported Desk"
+        };
+        assert_eq!(find(&a, json!({"host":removed}))["listeners"], json!([]));
+        let other = find(&b, json!({"host":"Reported Desk"}));
+        assert_eq!(other["listeners"][0]["host_name"], "Reported Desk");
         for (key, value) in expected.as_object().unwrap() {
             assert_eq!(&status()?[key], value);
             assert_eq!(&inventory()?["devices"][0][key], value);

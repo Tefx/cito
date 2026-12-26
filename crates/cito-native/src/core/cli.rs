@@ -24,7 +24,7 @@ Commands:
   inbox      Preview with cito inbox --peek
   unlisten   Stop a session or detach this Human device
   rename     Rename a session on one Hub or across its Hubs
-  devices    List devices associated with your Hub accounts
+  devices    List or rename devices on your Hub accounts
   scope      Change a session's visibility
   pin        Switch a session attachment to manual listening
   unpin      Switch a session attachment to automatic listening
@@ -102,7 +102,10 @@ and turns off local Auto-Listen on the selected or all configured Hubs.
        cito rename <title> [--harness <id> [--session <id>]] [--json]
 Quote the title when specifying a target. Use an exact route from cito find or status.
 Without a target or --hub, rename updates the local session title and reports each Hub outcome.",
-        "devices" => "Usage: cito devices [--hub <hub>] [--json]",
+        "devices" => "Usage: cito devices [--hub <hub>] [--json]
+       cito devices rename <device> <name> [--hub <hub>] [--json]
+       cito devices rename <device> --clear [--hub <hub>] [--json]
+Names are scoped to the selected Hub. Use --clear or an empty name to restore the reported name.",
         "scope" => "Usage: cito scope <self|workspace|only-me|everyone> [<target>] [--hub <hub>] [--json]\nSet Visibility to Only Me or Everyone. Pass the visibility as a positional argument.",
         "pin" => "Usage: cito pin [<target>] [--device <device>] [--hub <hub>] [--json]",
         "unpin" => "Usage: cito unpin [<target>] [--device <device>] [--hub <hub>] [--json]",
@@ -194,7 +197,7 @@ pub fn parse_cli(
             && matches!(flag, "--only-me" | "--everyone" | "--self" | "--workspace");
         let new_switch = matches!(
             (cmd, flag),
-            ("unlisten", "--yes") | ("approvals", "--trust")
+            ("unlisten", "--yes") | ("approvals", "--trust") | ("devices", "--clear")
         );
         if raw.contains('=')
             && (scope_alias
@@ -249,6 +252,9 @@ pub fn parse_cli(
             }
             "--yes" if cmd == "unlisten" => {
                 input.insert("yes".into(), json!(true));
+            }
+            "--clear" if cmd == "devices" => {
+                input.insert("clear".into(), json!(true));
             }
             "--trust" if cmd == "approvals" => {
                 input.insert("trust".into(), json!(true));
@@ -556,11 +562,25 @@ fn parse_management_positionals(
     input: &mut Map<String, Value>,
 ) -> Result<(), String> {
     let words = args.iter().map(String::as_str).collect::<Vec<_>>();
+    let clear = input.remove("clear").is_some();
     let mut put = |key: &str, value: &str| {
         input.insert(key.into(), json!(value));
     };
     match (cmd, words.as_slice()) {
-        ("devices" | "pin" | "unpin" | "unlisten", []) => {}
+        ("devices", []) if !clear => {}
+        ("devices", ["rename", device, rest @ ..]) if !device.trim().is_empty() => {
+            let name = match (clear, rest) {
+                (true, []) => "",
+                (false, [name]) => name,
+                _ => return Err("Pass a name or --clear, not both".into()),
+            };
+            let name = json!(name);
+            crate::core::config::validate_host_name(&name)?;
+            put("subcommand", "rename");
+            put("device", device);
+            input.insert("host_name".into(), name);
+        }
+        ("pin" | "unpin" | "unlisten", []) => {}
         ("pin" | "unpin" | "unlisten", [target]) if !target.is_empty() => put("target", target),
         ("scope", [visibility, rest @ ..]) if rest.len() <= 1 => {
             let scope = match *visibility {
@@ -2134,6 +2154,13 @@ fn snapshot_rows<'a>(snapshot: &'a Value, key: &str) -> impl Iterator<Item = &'a
 }
 
 fn device_inventory(snapshot: &Value, local_id: &str, hub: &Value) -> Vec<Value> {
+    if snapshot["devices"].is_array() {
+        return snapshot_rows(snapshot, "devices")
+            .filter(|row| row["hub"] == hub["name"])
+            .cloned()
+            .collect();
+    }
+    // Compatibility when this client reuses a daemon without device snapshots.
     use std::collections::BTreeMap;
     let mut devices = BTreeMap::new();
     for row in snapshot_rows(snapshot, "fleet").filter(|row| row["hub"] == hub["name"]) {
@@ -2291,20 +2318,29 @@ fn management_request(
         .filter(|raw| crate::is_valid_transcript_uuid(raw.trim()))
         .ok_or("Daemon host ID is missing or invalid")?;
     let local_id = local_id.trim();
-    if cmd == "devices" {
+    if cmd == "devices" && subcommand != "rename" {
         let devices = snapshot_rows(&snapshot, "hubs")
             .filter(|row| !hub_disabled(row) && explicit_hub.is_none_or(|hub| row["name"] == hub))
             .flat_map(|row| device_inventory(&snapshot, local_id, row))
             .collect::<Vec<_>>();
         return Ok(json!({"ok":true,"devices":devices}));
     }
-    let needs_device = matches!(cmd, "pin" | "unpin" | "unlisten" | "auto-listen");
+    let needs_device = matches!(
+        cmd,
+        "devices" | "pin" | "unpin" | "unlisten" | "auto-listen"
+    );
     let devices = needs_device.then(|| device_inventory(&snapshot, local_id, hub_row));
     let selected_device = input["device"]
         .as_str()
         .map(|device| select_device(devices.as_deref().unwrap_or_default(), device))
         .transpose()?;
     let device_id = |device: &Value| string(device, "host_id").to_owned();
+    if cmd == "devices" {
+        let device = selected_device.ok_or("Select a device to rename")?;
+        return request(
+            json!({"op":"set_device_host_name","host_id":device_id(device),"host_name":input["host_name"]}),
+        );
+    }
     if cmd == "auto-listen" || input["all"] == true {
         let device = selected_device.unwrap_or(select_device(
             devices.as_deref().unwrap_or_default(),
@@ -2522,6 +2558,14 @@ fn format_management_receipt(cmd: &str, input: &Value, payload: &Value) -> Strin
     use std::fmt::Write;
     let clean = |row: &Value, key| super::identity::sanitize_single_line_text(string(row, key));
     match (cmd, string(input, "subcommand")) {
+        ("devices", "rename") => {
+            let device = &payload["device_name"];
+            if device["custom_host_name"].is_null() {
+                format!("Restored the reported name for device [{}] on {}.\n", clean(device, "host_id"), clean(payload, "hub"))
+            } else {
+                format!("Renamed device [{}] to {} on {}.\n", clean(device, "host_id"), clean(device, "host_name"), clean(payload, "hub"))
+            }
+        }
         ("devices", _) => {
             let mut text = String::from("Devices\n");
             for row in snapshot_rows(payload, "devices") {
@@ -3517,6 +3561,62 @@ mod tests {
         assert_eq!(
             parse("grant", &["revoke", "grant-id"]).unwrap(),
             json!({"subcommand":"revoke","id":"grant-id"})
+        );
+    }
+
+    #[test]
+    fn devices_rename_accepts_a_hub_scoped_selector_and_two_clear_spellings() {
+        let plugins = LoadedPlugins {
+            plugins: Vec::new(),
+            rejected_ids: Default::default(),
+        };
+        let parse = |args: &[&str]| {
+            parse_cli(
+                "devices",
+                &args.iter().map(|s| (*s).into()).collect::<Vec<_>>(),
+                &plugins,
+            )
+            .map(|(input, _)| input)
+        };
+        let rename = parse(&["rename", "Travel Desk", "Studio", "--hub=work", "--json"]).unwrap();
+        assert_eq!(
+            rename,
+            json!({"subcommand":"rename","device":"Travel Desk","host_name":"Studio","hub":"work"})
+        );
+        let clear = parse(&["rename", "desk", "--clear", "--hub", "work", "--json"]).unwrap();
+        assert_eq!(
+            clear,
+            parse(&["rename", "desk", "", "--hub", "work", "--json"]).unwrap()
+        );
+        assert_eq!(clear["host_name"], "");
+        for args in [
+            &["rename", "desk"][..],
+            &["rename", "desk", "Studio", "--clear"],
+            &["rename", "desk", "--clear=true"],
+            &["rename", "desk", "Bad\nName"],
+            &["--clear"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
+        let snapshot = json!({"devices":[
+            {"hub":"personal","host_id":"other","host_name":"Travel Desk"},
+            {"hub":"work","host_id":"desk","host_name":"Travel Desk","availability":"DISCONNECTED_RETAINED"}
+        ], "fleet":[]});
+        let devices = device_inventory(&snapshot, "local-id", &json!({"name":rename["hub"]}));
+        assert_eq!(
+            select_device(&devices, string(&rename, "device")).unwrap()["host_id"],
+            "desk"
+        );
+        assert_eq!(
+            select_device(&devices, string(&clear, "device")).unwrap()["host_id"],
+            "desk"
+        );
+        let (receipt, exit) = cli_settlement(json!({"ok":true,"committed":true,"hub":"work",
+            "device_name":{"host_id":"desk","host_name":"Studio","custom_host_name":"Studio"}}));
+        assert_eq!(exit, 0);
+        assert_eq!(
+            format_management_receipt("devices", &rename, &receipt),
+            "Renamed device [desk] to Studio on work.\n"
         );
     }
 

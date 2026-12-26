@@ -27,8 +27,11 @@ impl ActionReply {
                 {
                     super::super::channels::encode_channel_error(&mut body, &error)
                 } else {
-                    if action_error_code(&error) == Some(ErrorCode::StaleGeneration) {
-                        body["error_code"] = json!(ErrorCode::StaleGeneration.wire());
+                    let code = crate::core::http_boundary::coded_error(&error).0;
+                    if code == ErrorCode::StaleGeneration.wire()
+                        || (action["op"] == "set_device_host_name" && code == "UNSUPPORTED")
+                    {
+                        body["error_code"] = json!(code);
                         body["committed"] = json!(false);
                     }
                     400
@@ -383,6 +386,7 @@ impl DaemonService {
                     "local_errors",
                     "policy_errors",
                     "settlement",
+                    "device_name",
                     "policy",
                     "trust_domain",
                     "grants",

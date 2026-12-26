@@ -889,6 +889,7 @@ fn authority_bound_action(action: &Value) -> bool {
                 | "set_auto_listen"
                 | "set_listen_mode"
                 | "set_human_device"
+                | "set_device_host_name"
                 | "control"
                 | "approval_decide"
                 | "management_policy"

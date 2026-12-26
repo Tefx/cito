@@ -79,6 +79,7 @@ pub(super) fn mutating_action(action: &Value) -> bool {
                 | "control"
                 | "approval_decide"
                 | "set_human_device"
+                | "set_device_host_name"
                 | "unlisten_session"
                 | "unlisten_all"
                 | "ack_signals"

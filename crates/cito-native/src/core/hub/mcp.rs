@@ -479,20 +479,16 @@ fn visit_directory(
     c: &Connection,
     principal: &Value,
     now: i64,
-    mut visit: impl FnMut(Value) -> Result<(), String>,
+    mut visit: impl FnMut(&Value, Value) -> Result<(), String>,
 ) -> Result<(), String> {
-    c.query_while(
-        "SELECT key,scope,principal_id,CAST(value AS TEXT) AS value FROM hub_kv ORDER BY key",
-        &[],
-        |row| {
-            if let Some(mut reg) = readable_registration(&row, principal) {
-                if available(authoritative_lease(&mut reg, now as u64)) {
-                    visit(reg)?;
-                }
+    c.query_while(&format!("{KV_SELECT} ORDER BY key"), &[], |row| {
+        if let Some(mut reg) = readable_registration(&row, principal) {
+            if available(authoritative_lease(&mut reg, now as u64)) {
+                visit(&row, reg)?;
             }
-            Ok(true)
-        },
-    )
+        }
+        Ok(true)
+    })
 }
 
 fn find(
@@ -513,14 +509,45 @@ fn find(
     let mut hits = BTreeMap::new();
     let mut humans = Vec::new();
     let mut best = None;
-    visit_directory(c, principal, now, |reg| {
+    let mut device_names = BTreeMap::new();
+    visit_directory(c, principal, now, |row, reg| {
+        // Use exactly the same read-side overlay as kv_snapshot, on the
+        // original row before normalizing its identity for MCP.
+        let wire = super::directory::directory_wire(c, row, &mut device_names)?;
+        let bytes = B64
+            .decode(s(&wire, "value_b64"))
+            .map_err(|e| e.to_string())?;
+        let mut projected: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        let mut reg = reg;
+        for key in ["host_name", "channels"] {
+            if let Some(value) = projected.get_mut(key) {
+                reg[key] = value.take();
+            }
+        }
         if reg["harness"] == "human" {
             humans.push(json!({"listener_id":reg["listener_id"],"owner_user":reg["owner_user"],"harness":"human","principal_id":reg["principal_id"]}));
         }
+        let attachments = std::cell::OnceCell::new();
         let host = |term: &str| {
-            [s(&reg, "host_id"), s(&reg, "host_name")]
+            if term.is_empty() {
+                return true;
+            }
+            let term = term.to_lowercase();
+            let matches = |source: &Value, key| s(source, key).to_lowercase().contains(&term);
+            if reg["channels"]
+                .as_object()
+                .is_none_or(|channels| channels.is_empty())
+            {
+                return matches(&reg, "host_id") || matches(&reg, "host_name");
+            }
+            attachments
+                .get_or_init(|| crate::core::lease::attachments(&reg, "", now as u64))
                 .iter()
-                .any(|s| s.to_lowercase().contains(&term.to_lowercase()))
+                .any(|attachment| {
+                    ["display_name", "host_name", "host_id"]
+                        .into_iter()
+                        .any(|key| matches(attachment, key))
+                })
         };
         if args["harness"]
             .as_str()
@@ -577,6 +604,11 @@ fn find(
                 best = rank;
             }
             let mut projected = projection(&reg, names.canonical, now);
+            projected["host_id"] = reg["host_id"].clone();
+            projected["host_name"] = reg["host_name"].clone();
+            projected["attachments"] = json!(attachments
+                .into_inner()
+                .unwrap_or_else(|| crate::core::lease::attachments(&reg, "", now as u64)));
             if reg["harness"] == "human" {
                 projected["principal_id"] = reg["principal_id"].clone();
             }
@@ -630,7 +662,7 @@ fn send(
         let mut found = None;
         let mut best = None;
         let mut tied = false;
-        visit_directory(c, principal, now, |row| {
+        visit_directory(c, principal, now, |_, row| {
             let rank = match &address {
                 protocol::NodeAddress::Human(handle) => identity::match_human_handle(
                     handle,

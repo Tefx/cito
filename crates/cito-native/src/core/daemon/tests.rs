@@ -9157,6 +9157,10 @@ fn human_heartbeat_refreshes_only_aged_channel_observations() -> Result<(), Stri
     let channel = format!("{}:human", service.host_id);
     let hub_db =
         super::super::database::Database::open(&service.config.state_dir.join("hub.sqlite"))?;
+    let action = json!({"op":"set_device_host_name","hub":"local",
+        "host_id":service.host_id,"host_name":"Studio"});
+    let rename = service.action(&action)?;
+    assert_eq!(rename["device_name"]["host_name"], "Studio");
     for (age, expected_heartbeats) in [(0, 0), (21_000, 1), (0, 0)] {
         let mut remote = client.kv_get(id)?.ok_or("Missing remote Human")?.0;
         remote["channels"][&channel]["updated_at_ms"] = json!(now_ms() - age);
@@ -9165,6 +9169,16 @@ fn human_heartbeat_refreshes_only_aged_channel_observations() -> Result<(), Stri
             &[json!(remote.to_string()), json!(id)],
         )?;
         client.directory()?;
+        let own = client
+            .cached_directory()
+            .into_iter()
+            .find(|row| row["listener_id"] == id)
+            .unwrap();
+        assert_eq!(own["channels"][&channel]["host_name"], "Studio");
+        assert_eq!(
+            own["channels"][&channel]["reported_display_host_name"],
+            service.host_name.current()
+        );
         let count = || -> Result<u64, String> {
             Ok(hub_db.query(
                 "SELECT COUNT(*) AS n FROM hub_audit_log WHERE action='human_device_heartbeat'",
@@ -9185,6 +9199,56 @@ fn human_heartbeat_refreshes_only_aged_channel_observations() -> Result<(), Stri
         );
     }
 
+    Ok(())
+}
+
+#[test]
+fn device_rename_reports_unsupported_without_falling_back_to_a_local_edit() -> Result<(), String> {
+    let (_dir, mut service) = TestService::local()?;
+    let legacy = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    let url = format!("http://{}", legacy.local_addr().map_err(|e| e.to_string())?);
+    // Mirror the previous Hub's actual unknown-op envelope and verify the sole request.
+    let server = test_worker(move || -> Result<(), String> {
+        let mut stream = crate::core::http_boundary::accept_test_client(&legacy)?;
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .map_err(|e| e.to_string())?;
+        let mut reader = BufReader::new(&stream);
+        let head = crate::core::http_boundary::read_head(&mut reader, 16384).map_err(|(_, e)| e)?;
+        let mut bytes = vec![0; head.length];
+        reader.read_exact(&mut bytes).map_err(|e| e.to_string())?;
+        assert_eq!(head.target, "/v1/rpc");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).unwrap(),
+            json!({"op":"device_set_host_name","params":{"host_id":"desk","host_name":"Studio"}})
+        );
+        respond(
+            &mut stream,
+            400,
+            &json!({"ok":false,"error":{"code":"INVALID_INPUT","message":"Unknown hub RPC op: device_set_host_name"}}),
+        );
+        Ok(())
+    });
+    let client = HubClient::new(
+        "work".into(),
+        json!({"url":url,"authMode":"none"}),
+        "alice",
+        None,
+    );
+    service.replace_slot(client);
+    let before = service.host_name.current();
+    let action =
+        json!({"op":"set_device_host_name","hub":"work","host_id":"desk","host_name":"Studio"});
+    let result = service.access.execute_hub_control("work", &action);
+    server.join().map_err(|_| "Legacy Hub worker panicked")??;
+    let error = result.unwrap_err();
+    assert_eq!(error, "UNSUPPORTED: Upgrade the Hub to rename devices");
+    let mut frame = json!({"op":"error","error":error});
+    companion_projection::correlate_receipt(&mut frame, &action, Some("work"), Value::Null);
+    assert_eq!(frame["error_code"], "UNSUPPORTED");
+    assert_eq!(frame["target"], json!({"hub":"work","host_id":"desk"}));
+    assert_eq!(frame["committed"], false);
+    assert_eq!(service.host_name.current(), before);
     Ok(())
 }
 

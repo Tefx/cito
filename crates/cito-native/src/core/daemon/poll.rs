@@ -111,7 +111,8 @@ impl DaemonService {
                                 let result = access.reconcile_management_locked(&slot);
                                 let detaches =
                                     Self::reconcile_unlistened_locked(&state, &slot, &host_id);
-                                result.and(detaches)
+                                let names = slot.refresh_device_names();
+                                result.and(detaches).and(names)
                             })();
                             let _ = access.refresh_management_projection(&slot);
                         }
@@ -316,7 +317,8 @@ impl DaemonService {
             .find(|record| record["listener_id"] == id)
             .and_then(|record| record["channels"].get(&channel));
         let legacy_drift = |ch: &Value| {
-            crate::core::lease::raw_machine_name(&ch["os_host_name"]).is_none()
+            crate::core::lease::raw_machine_name(&ch["reported_host_name"]).is_none()
+                && crate::core::lease::raw_machine_name(&ch["os_host_name"]).is_none()
                 && ch["host_name"] != machine_name
         };
         let observed;
@@ -352,9 +354,13 @@ impl DaemonService {
         if attachment.is_none_or(|ch| {
             // The embedded Hub always accepts both names. A baseline remote Hub
             // can return only host_name even after a successful modern attach.
-            let metadata_drift = (slot.local.is_some()
-                || crate::core::lease::raw_machine_name(&ch["os_host_name"]).is_some())
-                && (ch["os_host_name"] != machine_name || ch["host_name"] != host_name);
+            let raw = crate::core::lease::raw_machine_name(&ch["reported_host_name"])
+                .or_else(|| crate::core::lease::raw_machine_name(&ch["os_host_name"]));
+            let display = ch["reported_display_host_name"]
+                .as_str()
+                .unwrap_or_else(|| string(ch, "host_name"));
+            let metadata_drift = (slot.local.is_some() || raw.is_some())
+                && (raw != Some(machine_name) || display != host_name);
             metadata_drift
                 || ch["updated_at_ms"]
                     .as_u64()
