@@ -107920,7 +107920,7 @@ phases:
   - id: v128.fix-r2
     name: 'Wave 5 DELTA Repair R2: Local Candidate Custom Title, Hub-Independent Reload
       Command, Dead MenuStore.deviceTitle & Wire/Doc Cleanup'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [GATE-R1-F1] crates/cito-native/src/core/daemon/mcp/sessions.rs,\
       \ session_activity.rs, companion_projection.rs, projection.rs -> src/macos/WireModels.swift,\
@@ -107994,3 +107994,20 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-26T14:25:06.972484Z'
+    done_at: '2026-12-26T14:42:51.040888+00:00'
+    evidence: 'Implemented and integrated v128.fix-r2 as d10b285f7907a143b1a06173d58d82ea6003da7e
+      (fast-forwarded onto main; worktree & branch removed; 11 allowlisted files changed,
+      +170/-22; zero blocked_paths edits).
+
+
+      Fixed: (1) preserved custom_title provenance on local_candidates[] (Directory
+      row & Inspector keep saved custom app-name title while genuine fallbacks keep
+      #xxxx discriminator); (2) restored local reload_command copying independently
+      of hub_ready (Listen disabled, zero outbound request while offline); (3) removed
+      unused MenuStore.deviceTitle; (4) added not_configured decoding & corrected
+      docs/UI_CONTRACT.md:3-5; (5) added daemon-produced fixture parity & rendered
+      Swift regressions.
+
+      Verification: Swift 444 + 12 rendered (-O -warnings-as-errors); Clippy 0 warnings;
+      fmt clean; Rust lib 897 passed/7 ignored; native nextest 351 passed/4 skipped;
+      git diff --check clean. Evidence: /tmp/cito-v128-fix-r2.c0dwRQCi/.'
