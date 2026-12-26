@@ -107813,7 +107813,7 @@ phases:
   - id: v128.fix-r1
     name: 'Wave 5 DELTA Repair R1: Menu Fallback/UUID Shield, Terminal Approval Pill,
       Segmented Contrast & Harness Gaps'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n[REQUIRES_SKILL: ui-craft]\n\nDeliver:\n- [UIUX-MENU-POPOVER-360PT]\
       \ crates/cito-native/src/core/daemon/companion_projection.rs, src/macos/NativeHelpers.swift,\
@@ -107891,3 +107891,5 @@ phases:
     depends_on:
     - v128.consolidate
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-26T13:27:31.894351Z'
