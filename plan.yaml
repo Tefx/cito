@@ -108664,7 +108664,7 @@ phases:
   - id: v129.verify-runtime
     name: 'Runtime Verification: Live WindowServer Stacking, Hub->Daemon->CLI/UI E2E
       & Detached 0.34.1 Candidate DMG'
-    status: pending
+    status: claimed
     description: 'step_type: verification
 
       repo_change_policy: no_repo_change
@@ -108751,10 +108751,12 @@ phases:
     - v129.fix-r1
     - v129.fix-r2
     agent: integration-verifier
+    claimed_by: integration-verifier
+    claimed_at: '2026-12-26T19:00:36.952761Z'
   - id: v129.verify-uiux
     name: 'UI/UX Visual Audit: CitoStatusIcon vs AppIcon.icns, Rename Device… Surfaces
       & UI_CONTRACT Parity'
-    status: pending
+    status: claimed
     description: 'step_type: review
 
       repo_change_policy: no_repo_change
@@ -108834,10 +108836,12 @@ phases:
     - v129.fix-r1
     - v129.fix-r2
     agent: uiux-auditor
+    claimed_by: uiux-auditor
+    claimed_at: '2026-12-26T19:00:36.953275Z'
   - id: v129.gate
     name: 'Phase Gate (FULL): Independent Verification & Protected-Boundary Sign-Off
       for v129'
-    status: pending
+    status: claimed
     description: 'step_type: gate
 
       repo_change_policy: no_repo_change
@@ -108923,6 +108927,8 @@ phases:
     - v129.fix-r1
     - v129.fix-r2
     agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-26T19:00:36.953729Z'
   - id: v129.fix-r1
     name: 'DELTA Repair R1: Cleared-Field Prompt Contrast, WindowServer Inbox Activation,
       Swift Timing & Visual Evidence'
