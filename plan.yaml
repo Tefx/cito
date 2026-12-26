@@ -108176,7 +108176,7 @@ phases:
   - id: v129.hub-device-naming
     name: 'Deliverable 3 (HubEngine): Storage Migration, Authoritative effective_device_host_name,
       device_set_host_name RPC & Projections'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -108268,6 +108268,26 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-26T15:35:27.067822Z'
+    done_at: '2026-12-26T15:51:02.536137+00:00'
+    evidence: 'Implemented and integrated v129.hub-device-naming as 378c70f475aac20c513f0400ffb8b345011e4014
+      (fast-forwarded onto main; worktree & branch removed; 6 allowlisted files changed,
+      +637/-41; zero blocked_paths edits).
+
+
+      Delivered custom_host_name column + idempotent migration in hub/storage.rs,
+      single authoritative effective_device_host_name helper, device_set_host_name
+      human-authenticated RPC (config validation, ""/null clear, NOT_FOUND on unknown/foreign,
+      online/offline/0-session upsert, post-commit SSE {"type":"kv"} hint), and projection
+      across device_control_get/report/heartbeat, agent_inventory, and kv_snapshot
+      (with supports_device_rename: true, reported_host_name, reported_display_host_name).
+
+      Verification: hub:: 193 passed/0 failed/1 ignored; Clippy 0 warnings; cargo
+      fmt & git diff --check clean.
+
+      Note handed off to v129.daemon-cli-device-naming: standalone Hub MCP cito_find
+      in crates/cito-native/src/core/hub/mcp.rs still needs the same effective_device_host_name
+      projection/host-filter closure, and daemon heartbeat drift check should compare
+      against reported_display_host_name / reported_host_name.'
   - id: v129.daemon-cli-device-naming
     name: 'Deliverable 3 (Daemon & CLI): Local-Overlay Precedence, set_device_host_name
       IPC Action & cito devices rename CLI'
