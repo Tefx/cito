@@ -55,9 +55,14 @@ struct SettingsFrame: Decodable {
 }
 
 struct DirectoryFrame: Decodable {
-    struct Page: Decodable {
+    struct Page: Decodable, Equatable {
+        enum LocalDiscoveryReason: String, Decodable {
+            case notApplicable = "not_applicable", noEligibleHub = "no_eligible_hub", discoveryUnavailable = "discovery_unavailable"
+            case checkingSetup = "checking_setup", scanning, discoveryFailed = "discovery_failed", noMatches = "no_matches"
+        }
         let peers: [RemotePeer]
         let local_candidates: [DirectoryCandidate]?, local_candidate_total: Int?
+        @OptionalProjection var local_discovery_reason: LocalDiscoveryReason?
         let matched_count: Int?, online_count: Int?, shown_count: Int?
         let warnings: [String]?, warning_kinds: [String: String]?
         let effective_scope: DirectoryCoverage.Scope?, query_outcome: DirectoryCoverage.Outcome?
@@ -85,7 +90,7 @@ struct DirectoryFrame: Decodable {
 }
 
 extension DirectoryFrame.Page {
-    struct Coverage {
+    struct Coverage: Equatable {
         let status: DirectoryCoverage.Status
         var details: [String] = []
         var failures: [DirectoryCoverage.HubOutcome] = []

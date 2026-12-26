@@ -4,7 +4,7 @@ struct StatusItemPresentation: Equatable {
     enum VisualState: CaseIterable { case idle, active, warning }
 
     let visualState: VisualState
-    let unreadCount: Int
+    let unreadCount: Int?
     let badgeText: String?
     var dockBadgeLabel: String? { badgeText }
     let tooltip: String
@@ -12,12 +12,12 @@ struct StatusItemPresentation: Equatable {
 
     init(needsAttention: Bool = false, connectedHubCount: Int = 0, connecting: Bool = false,
          personalInboxActive: Bool = false, paused: Bool = false, listeningAgentCount: Int = 0,
-         onlineCount: Int = 0, unreadCount: Int = 0, pendingApprovals: Int = 0, detachedHubs: [String] = []) {
-        let unread = max(0, unreadCount)
+         onlineCount: Int = 0, unreadCount: Int? = nil, pendingApprovals: Int = 0, detachedHubs: [String] = []) {
+        let unread = unreadCount.map { max(0, $0) }
         self.unreadCount = unread
-        badgeText = unread == 0 ? nil : unread >= 100 ? "99+" : String(unread)
+        badgeText = unread.flatMap { $0 == 0 ? nil : $0 >= 100 ? "99+" : String($0) }
         visualState = needsAttention || paused || pendingApprovals > 0 || !detachedHubs.isEmpty ? .warning :
-            (listeningAgentCount > 0 || unread > 0 ? .active : .idle)
+            (listeningAgentCount > 0 || (unread ?? 0) > 0 ? .active : .idle)
         let readiness = connectedHubCount > 0 ? "Connected to \(connectedHubCount) \(connectedHubCount == 1 ? "Hub" : "Hubs")" :
             (connecting || needsAttention ? nil : "No Hubs connected")
         let details = ["Cito", readiness, connecting ? "Connecting to Hubs" : nil,
@@ -27,7 +27,7 @@ struct StatusItemPresentation: Equatable {
                        paused ? (personalInboxActive ? "Inbox paused on some Hubs" : "Inbox paused") : nil,
                        personalInboxActive ? "Personal inbox active" : nil,
                        listeningAgentCount > 0 ? "\(listeningAgentCount) \(listeningAgentCount == 1 ? "agent" : "agents") listening" : nil,
-                       "\(max(0, onlineCount)) online across Hubs", "\(unread) unread"].compactMap { $0 }
+                       "\(max(0, onlineCount)) online across Hubs", unread.map { "\($0) unread" } ?? "Unread count unavailable"].compactMap { $0 }
         tooltip = details.joined(separator: " · ")
         accessibilityLabel = details.joined(separator: ", ")
     }
@@ -80,15 +80,18 @@ enum CitoStatusIcon {
         return image
     }
 
-    static func apply(_ presentation: StatusItemPresentation, to item: NSStatusItem, dockTile: NSDockTile) {
-        dockTile.badgeLabel = presentation.dockBadgeLabel
+    static func apply(_ presentation: StatusItemPresentation, to item: NSStatusItem, dockTile: NSDockTile,
+                      previous: StatusItemPresentation? = nil) {
+        if previous == nil || previous?.dockBadgeLabel != presentation.dockBadgeLabel { dockTile.badgeLabel = presentation.dockBadgeLabel }
         guard let button = item.button else { return }
-        button.image = image(presentation.visualState)
-        button.attributedTitle = NSAttributedString(string: presentation.badgeText.map { " \($0)" } ?? "",
-            attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)])
-        // AppKit may reset the image position when the title becomes empty.
-        button.imagePosition = presentation.badgeText == nil ? .imageOnly : .imageLeading
-        button.toolTip = presentation.tooltip
-        button.setAccessibilityLabel(presentation.accessibilityLabel)
+        if previous?.visualState != presentation.visualState { button.image = image(presentation.visualState) }
+        if previous == nil || previous?.badgeText != presentation.badgeText {
+            button.attributedTitle = NSAttributedString(string: presentation.badgeText.map { " \($0)" } ?? "",
+                attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)])
+            // AppKit may reset the image position when the title becomes empty.
+            button.imagePosition = presentation.badgeText == nil ? .imageOnly : .imageLeading
+        }
+        if previous?.tooltip != presentation.tooltip { button.toolTip = presentation.tooltip }
+        if previous?.accessibilityLabel != presentation.accessibilityLabel { button.setAccessibilityLabel(presentation.accessibilityLabel) }
     }
 }

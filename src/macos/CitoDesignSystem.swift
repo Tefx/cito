@@ -11,6 +11,7 @@ enum CitoPalette {
     static let hairline = adaptive(0x000000, 0xFFFFFF, alpha: 0.08)
     static let primaryFill = adaptive(0x2563EB, 0x3B82F6)
     static let primaryInk = adaptive(0xFFFFFF, 0x171615)
+    static let sheetBorder = adaptive(0x000000, 0xFFFFFF, alpha: 0.12)
 
     /// For a non-text state mark. Use `CitoTokens.foreground` for adjacent text.
     static func mark(_ tone: CitoTone) -> NSColor {
@@ -97,6 +98,9 @@ enum CitoTokens {
     static let readerSize: CGFloat = 16
     static let reading: Font = .system(size: readerSize)
     static let body: Font = .system(size: uiSize)
+    static let sessionTitle = Font.system(size: uiSize, weight: .regular)
+    static let deviceHeader = Font.system(size: uiSize, weight: .semibold)
+    static var selectedSegment: Palette { palette(.accent) }
     static let secondary: Font = .system(size: 12)
     static let meta: Font = .system(size: 11)
     static func tabular(_ font: Font = meta) -> Font { font.monospacedDigit() }
@@ -215,7 +219,20 @@ struct CitoStatusPill: View {
     }
 }
 
+private struct SettingsScrollStoreKey: EnvironmentKey {
+    static let defaultValue: SettingsStore? = nil
+}
+
+extension EnvironmentValues {
+    var settingsScrollStore: SettingsStore? {
+        get { self[SettingsScrollStoreKey.self] }
+        set { self[SettingsScrollStoreKey.self] = newValue }
+    }
+}
+
+@MainActor
 struct CitoSettingsPage<Content: View>: View {
+    @Environment(\.settingsScrollStore) private var store
     @ViewBuilder let content: () -> Content
 
     var body: some View {
@@ -224,6 +241,12 @@ struct CitoSettingsPage<Content: View>: View {
                 .frame(maxWidth: 640, alignment: .leading)
                 .padding(CitoTokens.Spacing.page)
                 .frame(maxWidth: .infinity)
+                .background {
+                    if let store, store.tab != .updates {
+                        SettingsScrollAnchor(store: store, tab: store.tab)
+                            .id(store.tab).frame(width: 0, height: 0).accessibilityHidden(true)
+                    }
+                }
         }
     }
 }

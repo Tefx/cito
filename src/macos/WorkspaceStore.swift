@@ -2,6 +2,12 @@ import Combine
 import Foundation
 
 extension RemotePeer {
+    var attachedDeviceIDs: [OpaqueString] {
+        let attached = (attachments ?? []).compactMap(\.host_id).filter { !$0.isEmpty }
+        let hosts = attached.isEmpty ? [host_id].compactMap { $0 }.filter { !$0.isEmpty } : attached
+        return hosts.map(OpaqueString.init(wrappedValue:))
+    }
+
     var canMessage: Bool {
         !routeID.isEmpty && (can_message ?? (harness != "human" || is_self_principal != true))
     }
@@ -21,7 +27,7 @@ final class WorkspaceStore: ObservableObject {
 
         init(_ item: ActivityItem) {
             row = .init(item)
-            generation = item.row_generation.map(OpaqueString.init(wrappedValue:))
+            generation = (item.body_generation ?? item.row_generation).map(OpaqueString.init(wrappedValue:))
         }
     }
 
@@ -105,12 +111,22 @@ final class WorkspaceStore: ObservableObject {
             }
         }
     }
+    private struct QueryIntent {
+        let op: OutboundOp
+        let offset: UInt64?
+        let snapshot: String?
+        let restoreOffset: UInt64?
+        let selection: DirectorySelection?
+    }
+    private var deferredQuery: QueryIntent?
+
     private struct QueryRequest {
         let id: String
         let selector: Query
         let scope: DirectoryQueryAttempt.Scope
         let offset: UInt64?
-        let selection: DirectorySelection?
+        let restoreOffset: UInt64?
+        var selection: DirectorySelection?
     }
     private struct Enrollment {
         let id: String
@@ -163,8 +179,8 @@ final class WorkspaceStore: ObservableObject {
     @Published private(set) var selectedActivity: ActivityRowID?
     @Published private(set) var activity: ActivityPage?
     @Published private var activityValidity = ActivityValidity.current
-    @Published private(set) var unreadCount: Int?
-    @Published private(set) var scopedUnreadCount: Int?
+    var unreadCount: Int? { app?.unreadCount }
+    var scopedUnreadCount: Int? { activity?.activity_unread_count }
     @Published private(set) var approvalReview: ApprovalReview?
     @Published private(set) var draft: ComposerAttempts.Draft?
     @Published private(set) var composerStatus = ComposerStatus.ready
@@ -189,6 +205,7 @@ final class WorkspaceStore: ObservableObject {
     func isEnrolling(_ selection: DirectorySelection) -> Bool { enrollment?.selection == selection }
     @Published private var bodyTransfer: Transfer?
     private var attemptedEagerBody: ActivityBodyTarget?
+    private var excerptPrefill: Task<Void, Never>?
     @Published private var copyTransfer: (transfer: Transfer, clipboardRevision: Int)?
     enum ReaderAction { case loadOriginal, copy }
     struct ReaderFailure {
@@ -218,26 +235,32 @@ final class WorkspaceStore: ObservableObject {
         let global = unreadCount.map { "\($0) unread" } ?? "Global unread count unavailable"
         return scopedUnreadCount.map { "\(global) · \($0) in this view" } ?? global
     }
-    var hasActivitySnapshot: Bool { activityValidity == .current && activity?.activity_snapshot?.isEmpty == false }
+    var hasActivitySnapshot: Bool { !queryPending && activityValidity == .current && activity?.activity_snapshot?.isEmpty == false }
+    var directoryActionsAvailable: Bool { isOpen && query.mode == .directory && !queryPending && directory != nil }
+    var localDiscoveryReason: DirectoryFrame.Page.LocalDiscoveryReason? { directory?.local_discovery_reason }
     var activityPageSize: Int { 80 }
     var deviceIDs: [OpaqueString] {
         var seen = Set<OpaqueString>()
-        return peers.compactMap { peer in
-            guard let raw = peer.host_id, !raw.isEmpty else { return nil }
-            let id = OpaqueString(wrappedValue: raw)
-            return seen.insert(id).inserted ? id : nil
-        }
+        return peers.flatMap(\.attachedDeviceIDs).filter { seen.insert($0).inserted }
     }
+    func deviceTitle(_ id: OpaqueString) -> String {
+        let names = deviceNameIndex
+        let name = names[id] ?? ""
+        let collides = names.contains { $0.key != id && $0.value.caseInsensitiveCompare(name) == .orderedSame }
+        return deviceTitleWithSuffix(name, id: id, collides: collides)
+    }
+
+    private var deviceNameIndex: [OpaqueString: String] = [:]
     var showsDeviceFilter: Bool { selectedDeviceFilter != .all || deviceIDs.count >= 2 }
     var visiblePeers: [RemotePeer] {
         guard case .device(let id) = selectedDeviceFilter else { return peers }
-        return peers.filter { $0.host_id.map(OpaqueString.init(wrappedValue:)) == id }
+        return peers.filter { $0.attachedDeviceIDs.contains(id) }
     }
 
     func selectDevice(_ filter: DeviceFilter) {
         if case .device(let id) = filter, !showsDeviceFilter || !deviceIDs.contains(id) { return }
         deviceHandoff = nil
-        selectedDeviceFilter = filter
+        if selectedDeviceFilter != filter { selectedDeviceFilter = filter }
     }
 
     func openDeviceDirectory(_ device: MenuStore.DirectoryDevice) {
@@ -268,7 +291,7 @@ final class WorkspaceStore: ObservableObject {
         // Closing the view does not cancel writes already issued to the daemon.
         selectDevice(.all)
         invalidatePage()
-        app?.emit(.init(.closeDirectory))
+        app?.closeWorkspaceSubscriptionIfIdle()
     }
 
     func changeQuery(_ next: Query) {
@@ -281,7 +304,24 @@ final class WorkspaceStore: ObservableObject {
         sendQuery(.queryDirectory)
     }
 
-    func refresh() { sendQuery(.queryDirectory) }
+    func refresh() {
+        let offset = query.mode == .activity ? activity?.activity_offset : nil
+        sendQuery(.queryDirectory, offset: offset.flatMap { $0 > 0 ? $0 : nil })
+    }
+
+    func resumeQuery() {
+        guard let intent = deferredQuery else { return }
+        deferredQuery = nil
+        sendQuery(intent.op, offset: intent.offset, snapshot: intent.snapshot,
+                  restoreOffset: intent.restoreOffset, restoring: intent.selection)
+    }
+
+    // A Find also sets the daemon's passive Activity filter. Restore the
+    // Inbox selector only after Find has settled, without clearing either view.
+    func restoreActivitySelector() {
+        guard isOpen, query.mode == .activity, !queryPending else { return }
+        refresh()
+    }
     func moveActivityPage(forward: Bool) {
         guard query.mode == .activity, let activity, !queryPending, activityValidity == .current else { return }
         let offset = activity.activity_offset ?? 0
@@ -294,25 +334,30 @@ final class WorkspaceStore: ObservableObject {
         }
     }
 
-    private func sendQuery(_ op: OutboundOp, offset: UInt64? = nil, restoring selection: DirectorySelection? = nil) {
+    private func sendQuery(_ op: OutboundOp, offset: UInt64? = nil, snapshot: String? = nil,
+                           restoreOffset: UInt64? = nil, restoring selection: DirectorySelection? = nil) {
         guard let app, let scope = queryScope else { return }
+        if !app.canDispatchQuery(from: self) {
+            let verb = deferredQuery?.op == .openDirectory ? .openDirectory : op
+            deferredQuery = .init(op: verb, offset: offset, snapshot: snapshot, restoreOffset: restoreOffset, selection: selection)
+            if !queryPending { queryPending = true }
+            return
+        }
         var fields: [String: Any] = ["hub": query.hub, "query": query.text.wrappedValue, "mode": query.mode.rawValue,
                                     "scope": query.scope.rawValue, "filter": query.filter.rawValue,
                                     "harness": query.harness, "harness_mode": query.harnessMode]
-        if let offset, let snapshot = activity?.activity_snapshot {
+        if let offset, let snapshot = snapshot ?? activity?.activity_snapshot {
             fields["activity_offset"] = offset
             fields["activity_snapshot"] = snapshot
         }
         if let id = app.submit(.init(op, fields: fields), directory: scope) {
             request = .init(id: id, selector: query, scope: scope, offset: fields["activity_offset"] as? UInt64,
-                            selection: selection ?? directorySelection ?? enrollment?.selection ?? request?.selection)
-            queryPending = true
-            if query.mode == .directory {
-                directory = nil
-                directorySelection = nil
-            }
-            directoryCoverage = nil
-            error = nil
+                            restoreOffset: restoreOffset, selection: selection ?? directorySelection ?? enrollment?.selection ?? request?.selection)
+            app.ownQuery(id, for: self)
+            if !queryPending { queryPending = true }
+            if error != nil { error = nil }
+        } else if queryPending {
+            queryPending = false
         }
     }
 
@@ -331,23 +376,26 @@ final class WorkspaceStore: ObservableObject {
     private func retireQuery() {
         if let request { app?.retire(request.id) }
         request = nil
-        queryPending = false
+        deferredQuery = nil
+        if queryPending { queryPending = false }
     }
 
     private func clearPage() {
         retireQuery()
-        directory = nil
-        directoryCoverage = nil
-        directorySelection = nil
+        deviceNameIndex.removeAll()
+        if directory != nil { directory = nil }
+        if directoryCoverage != nil { directoryCoverage = nil }
+        if directorySelection != nil { directorySelection = nil }
         clearActivityPage()
-        error = nil
+        if error != nil { error = nil }
     }
 
     private func clearActivityPage() {
-        activity = nil
-        activityValidity = .current
+        if activity != nil { activity = nil }
+        excerptPrefill?.cancel()
+        excerptPrefill = nil
+        if activityValidity != .current { activityValidity = .current }
         selectActivity(nil)
-        scopedUnreadCount = nil
     }
 
     func applySnapshot(_ snapshot: StateFrame.Snapshot, activity page: ActivityPage) {
@@ -383,24 +431,22 @@ final class WorkspaceStore: ObservableObject {
                 changedRevision = old != new
             }
         }
-        // A Directory change can affect sender labels or reply eligibility, but
-        // an identical Activity projection must not remount the list, discard
-        // keyboard focus or fetch the same body again. This requires equality
-        // of the displayed page, not just the snapshot token. Never adopt passive rows.
-        if changedRevision, !queryPending, hasActivitySnapshot, activityMatches(page), activity == page {
-            changedRevision = false
-        }
-        if isOpen && (changedRevision || scopeAuthorityChanged) {
-            let selection = scopeAuthorityChanged ? nil : directorySelection ?? request?.selection
+        if isOpen && scopeAuthorityChanged {
             revision += 1
-            if scopeAuthorityChanged {
-                invalidatePage()
-            } else {
-                clearPage()
-                // A row revision invalidates the page, not the submitted Listen intent.
-                if let scope = queryScope { enrollment?.scope = scope }
-            }
+            invalidatePage()
+            sendQuery(.queryDirectory)
+        } else if isOpen, query.mode == .directory, changedRevision {
+            let selection = directorySelection ?? request?.selection
+            retireQuery()
+            revision += 1
+            if let scope = queryScope { enrollment?.scope = scope }
             sendQuery(.queryDirectory, restoring: selection)
+        } else if isOpen, query.mode == .activity, changedRevision, !queryPending,
+                  !activityMatches(page) || page != activity {
+            // Sender/route metadata can change without changing the Activity token.
+            let token = activity?.activity_snapshot.map(OpaqueString.init(wrappedValue:))
+            activityValidity = .revoked(incomingSnapshot: token)
+            refresh()
         }
     }
 
@@ -411,7 +457,6 @@ final class WorkspaceStore: ObservableObject {
 
     func applyDirectory(_ page: DirectoryFrame, request id: String) {
         guard let request, request.id == id, request.scope == queryScope, request.selector == query else { return }
-        applyUnreadCount(page.activity)
         if query.mode == .activity {
             guard activityMatches(page.activity), (page.activity.activity_offset ?? 0) == (request.offset ?? 0) else {
                 publicationHubs.removeAll()
@@ -420,41 +465,58 @@ final class WorkspaceStore: ObservableObject {
                 error = "Activity changed. Refresh to review the latest page."
                 return
             }
+            if let desired = request.restoreOffset, let token = page.activity.activity_snapshot,
+               let total = page.activity.activity_total, total > activityPageSize {
+                let size = UInt64(activityPageSize)
+                let offset = min(desired, UInt64(total - 1) / size * size)
+                if offset > 0 {
+                    sendQuery(.queryDirectory, offset: offset, snapshot: token)
+                    return
+                }
+            }
             applyActivity(page.activity)
         } else {
             guard page.selector.query.map(OpaqueString.init(wrappedValue:)) == query.text,
                   page.selector.scope == query.scope.rawValue, page.selector.harness == query.harness,
                   page.selector.harness_mode == nil || page.selector.harness_mode == query.harnessMode else {
                 publicationHubs.removeAll()
+                if directory != nil { directory = nil }
+                if directorySelection != nil { directorySelection = nil }
                 queryPending = false
                 error = "The Directory reply did not match this search. Refresh to try again."
                 return
             }
-            directory = page.directory
-            directoryCoverage = page.directory?.coverage(for: query.hub)
+            if directory != page.directory {
+                var names: [OpaqueString: String] = [:]
+                for peer in page.directory?.peers ?? [] {
+                    for id in peer.attachedDeviceIDs where names[id]?.isEmpty != false {
+                        let attachment = peer.attachments?.first { $0.host_id.map(OpaqueString.init(wrappedValue:)) == id }
+                        names[id] = deviceDisplayName(attachment?.display_name ?? peer.host_name)
+                    }
+                }
+                deviceNameIndex = names
+                directory = page.directory
+            }
+            let coverage = page.directory?.coverage(for: query.hub)
+            if directoryCoverage != coverage { directoryCoverage = coverage }
             updateRevisionScope(page.directory?.effective_scope, for: request.selector)
-            switch request.selection {
+            let selection = directorySelection ?? request.selection
+            switch selection {
             case .peer(let id) where visiblePeers.contains(where: { $0.routeID.utf8.elementsEqual(id.wrappedValue.utf8) }):
-                directorySelection = request.selection
+                if directorySelection != selection { directorySelection = selection }
             case .candidate(let hub, let harness, let session) where visibleCandidates.contains(where: {
                 $0.hub == hub && $0.harness == harness && $0.session_id.utf8.elementsEqual(session.wrappedValue.utf8)
             }):
-                directorySelection = request.selection
-            default: break
+                if directorySelection != selection { directorySelection = selection }
+            default:
+                if directorySelection != nil { directorySelection = nil }
             }
         }
         publicationHubs = publicationMembership(page.directory?.effective_scope)
         queryPending = false
     }
 
-    private func applyUnreadCount(_ page: ActivityPage) {
-        // Baseline daemon: unread_count is global even in a Hub-scoped frame.
-        if let count = page.unread_count { unreadCount = count }
-        if activityMatches(page) { scopedUnreadCount = page.activity_unread_count }
-    }
-
     func applyPassiveActivity(_ page: ActivityPage) {
-        applyUnreadCount(page)
         guard let activity, activityMatches(page) else { return }
         // State carries only page one, but its token covers every page. Keep the
         // Reader mounted without authorizing actions until a correlated reply.
@@ -465,9 +527,16 @@ final class WorkspaceStore: ObservableObject {
         }
         guard incoming != baseline else { return }
         activityValidity = .revoked(incomingSnapshot: incoming)
-        retireQuery()
-        refresh()
-        if request == nil { clearActivityPage() }
+        let offset = request?.offset ?? deferredQuery?.offset ?? activity.activity_offset ?? 0
+        // Only the passive token attests to the latest page membership. Never
+        // mount its page-one rows directly over a selected later page.
+        if offset > 0, let total = page.activity_total, total > activityPageSize, let incoming {
+            let size = UInt64(activityPageSize)
+            sendQuery(.queryDirectory, offset: min(offset, UInt64(total - 1) / size * size), snapshot: incoming.wrappedValue)
+        } else {
+            sendQuery(.queryDirectory)
+        }
+        if !queryPending { clearActivityPage() }
     }
 
     func reviewApproval(_ approval: ManagementApproval) {
@@ -485,12 +554,18 @@ final class WorkspaceStore: ObservableObject {
 
     private func applyActivity(_ page: ActivityPage) {
         let previous = selectedActivity.flatMap { id in activityRows.first { ActivityRowID($0) == id } }
-        activity = page
-        activityValidity = .current
+        if activity != page {
+            if activity?.activity?.map(\.message) != page.activity?.map(\.message) {
+                excerptPrefill?.cancel()
+                excerptPrefill = ActivityExcerpt.prefill(page.activity ?? [])
+            }
+            activity = page
+        }
+        if activityValidity != .current { activityValidity = .current }
         guard let id = selectedActivity else { return }
         guard let next = activityRows.first(where: { ActivityRowID($0) == id }) else { selectActivity(nil); return }
         guard let previous else {
-            if next.row_generation != nil { resetSelectedActivityBody() }
+            if next.body_generation != nil || next.row_generation != nil { resetSelectedActivityBody() }
             return
         }
         if ActivityBodyTarget(previous) != ActivityBodyTarget(next) || previous.message_truncated != next.message_truncated ||
@@ -510,16 +585,25 @@ final class WorkspaceStore: ObservableObject {
                     retireEnrollment()
                     publicationHubs.removeAll()
                     revisionScopeHubs = nil
+                    if query.mode == .activity { clearActivityPage() }
                 } else {
                     updateRevisionScope(failure?.effective_scope, for: current.selector)
                 }
-                if (current.offset != nil && receipt?.error_code == .staleGeneration) || result.followUp == .retryDirectory(current.scope) {
-                    sendQuery(.queryDirectory, restoring: result.outcome == .authorityChanged ? nil : current.selection)
+                if let offset = current.offset, receipt?.error_code == .staleGeneration {
+                    sendQuery(.queryDirectory, restoreOffset: offset)
+                } else if result.followUp == .retryDirectory(current.scope) {
+                    sendQuery(.queryDirectory, offset: current.offset, restoreOffset: current.restoreOffset, restoring: current.selection)
                 } else {
                     if let scope = failure?.effective_scope, result.outcome != .authorityChanged {
                         let membership = publicationMembership(scope)
                         if query.mode == .directory { publicationHubs = membership }
                         else { publicationHubs.formIntersection(membership) }
+                    }
+                    if query.mode == .directory {
+                        deviceNameIndex.removeAll()
+                        if directory != nil { directory = nil }
+                        if directoryCoverage != nil { directoryCoverage = nil }
+                        if directorySelection != nil { directorySelection = nil }
                     }
                     if query.mode == .directory, let failure, let scope = failure.effective_scope {
                         let outcome = failure.query_outcome ?? .init(status: .unavailable, detail: receipt?.error)
@@ -530,8 +614,9 @@ final class WorkspaceStore: ObservableObject {
             }
             // A decoded matching page restores validity in applyActivity. Only
             // an outstanding retry may keep a revoked page on screen otherwise.
-            if request == nil, activityValidity != .current { clearActivityPage() }
-            queryPending = request != nil
+            if request == nil, deferredQuery == nil, activityValidity != .current { clearActivityPage() }
+            let pending = request != nil || deferredQuery != nil
+            if queryPending != pending { queryPending = pending }
         }
         if let enrollment, result.requestID == enrollment.id {
             self.enrollment = nil
@@ -585,11 +670,11 @@ final class WorkspaceStore: ObservableObject {
             guard let origin, queryScope == origin else { return }
         case .committed, .unknown: break
         }
-        retireQuery()
-        activity = nil
-        activityValidity = .current
-        scopedUnreadCount = nil
-        refresh()
+        if activityValidity == .current {
+            let token = activity?.activity_snapshot.map(OpaqueString.init(wrappedValue:))
+            activityValidity = .revoked(incomingSnapshot: token)
+        }
+        if !queryPending { refresh() }
         // Starting a query clears the page error. Publish the refusal afterwards.
         if result.outcome == .failed || result.outcome == .authorityChanged {
             // Another write may already have acknowledged or removed this reply's parent.
@@ -649,7 +734,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     var directoryActionPeer: RemotePeer? {
-        guard isOpen, query.mode == .directory, !queryPending else { return nil }
+        guard directoryActionsAvailable else { return nil }
         switch directorySelection {
         case .peer(let id): return visiblePeers.first { $0.routeID.utf8.elementsEqual(id.wrappedValue.utf8) }
         case .candidate: return nil
@@ -696,21 +781,8 @@ final class WorkspaceStore: ObservableObject {
     func selectDirectory(_ selection: DirectorySelection?) {
         guard selection != directorySelection else { return }
         if enrollment?.composeOnCommit == true { enrollment?.composeOnCommit = false }
+        request?.selection = selection
         directorySelection = selection
-    }
-
-    static func subtitle(_ peer: RemotePeer, allHubs: Bool, hubCount: Int) -> String {
-        let repo = singleLineDisplayText(peer.repo ?? "")
-        let branch = singleLineDisplayText(peer.branch ?? "")
-        let context = repo.isEmpty ? compactHomePath(singleLineDisplayText(peer.cwd ?? "")) : repo + (branch.isEmpty ? "" : "/" + branch)
-        var host = singleLineDisplayText(peer.host_name)
-        if host.lowercased().hasSuffix(".local") { host = String(host.dropLast(6)) }
-        let id = singleLineDisplayText(peer.session_id ?? peer.listener_id)
-        let user = singleLineDisplayText(peer.user)
-        let hub = allHubs && hubCount > 1 ? singleLineDisplayText(peer.hub ?? "") : ""
-        let components = [context, host, id.isEmpty ? "" : "#\(id.prefix(8))", hub].filter { !$0.isEmpty }
-        let prefix = peer.is_self_principal == false && !user.isEmpty ? "@\(user)" : ""
-        return ([prefix] + components).filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     var copyFeedback: CopyFeedback? { app?.copyFeedback }
@@ -720,7 +792,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func canMessage(_ peer: RemotePeer) -> Bool {
-        guard let app, !app.draftEditFenceActive, isOpen, query.mode == .directory, !queryPending,
+        guard let app, !app.draftEditFenceActive, directoryActionsAvailable,
               let live = visiblePeers.first(where: { $0.routeID.utf8.elementsEqual(peer.routeID.utf8) }),
               let hub = live.hub else { return false }
         return live.canMessage && app.hub(hub)?.readiness == .connected
@@ -728,7 +800,7 @@ final class WorkspaceStore: ObservableObject {
 
     @discardableResult
     func copyAddress(_ peer: RemotePeer) -> Bool {
-        guard let app, isOpen, query.mode == .directory, !queryPending,
+        guard let app, directoryActionsAvailable,
               let live = visiblePeers.first(where: { $0.routeID.utf8.elementsEqual(peer.routeID.utf8) }),
               live.directoryCopyAddress.utf8.elementsEqual(peer.directoryCopyAddress.utf8), !live.directoryCopyAddress.isEmpty,
               app.copyFeedback.perform(Self.addressCopyKey(live.routeID), copy: { copyText(live.directoryCopyAddress) }) else { return false }
@@ -737,7 +809,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func canListen(_ candidate: DirectoryCandidate) -> Bool {
-        guard let app, isOpen, query.mode == .directory, !app.draftEditFenceActive, !queryPending,
+        guard let app, directoryActionsAvailable, !app.draftEditFenceActive,
               visibleCandidates.contains(candidate), candidate.canListen, let hub = app.hub(candidate.hub) else { return false }
         return hub.readiness == .connected && hub.action_authority != nil && candidate.blockedRoute(hub.readiness) == nil
     }
@@ -935,8 +1007,13 @@ final class WorkspaceStore: ObservableObject {
     }
 
     private func transfer(_ op: OutboundOp, row: ActivityItem) -> Transfer? {
-        guard let scope = queryScope, let snapshot = activity?.activity_snapshot,
-              let id = app?.submit(row.historyAction(op, snapshot: snapshot)) else { return nil }
+        guard let scope = queryScope, let snapshot = activity?.activity_snapshot else { return nil }
+        var action = row.historyAction(op, snapshot: snapshot)
+        if let token = row.body_generation {
+            action.fields["activity_snapshot"] = nil
+            action.fields["expected_body_generation"] = token
+        }
+        guard let id = app?.submit(action) else { return nil }
         return .init(request: id, scope: scope, target: .init(row))
     }
 

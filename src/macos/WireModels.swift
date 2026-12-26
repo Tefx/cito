@@ -306,8 +306,6 @@ struct Candidate: Decodable, Equatable {
     let needs_reload: Bool?
     let reload_hint: String?
     var reload_command: String? = nil
-    var generic_title: Bool? = nil
-    var title_fallback_hubs: [String]? = nil
 }
 struct DirectoryCandidate: Decodable, Equatable {
     let harness: String, harness_label: String, title: String, cwd: String
@@ -317,11 +315,22 @@ struct DirectoryCandidate: Decodable, Equatable {
     let hub_ready: Bool?, endpoint_ready: Bool?
     let reload_command: String?
 
-    var canListen: Bool { ready_to_listen && !needs_reload && endpoint_ready != false }
+    enum ListenReadiness: String, Decodable {
+        case ready, hubUnavailable = "hub_unavailable", needsReload = "needs_reload", endpointUnavailable = "endpoint_unavailable"
+    }
+    @OptionalProjection var listen_readiness: ListenReadiness?
+
+    var listenReadiness: ListenReadiness {
+        if let listen_readiness { return listen_readiness }
+        if hub_ready == false { return .hubUnavailable }
+        if needs_reload { return .needsReload }
+        return ready_to_listen && endpoint_ready != false ? .ready : .endpointUnavailable
+    }
+    var canListen: Bool { listenReadiness == .ready }
 
     func blockedRoute(_ readiness: HubReadiness?) -> HubReadiness? {
         if let readiness, readiness.recovery != nil { return readiness }
-        guard hub_ready == false else { return nil }
+        guard listenReadiness == .hubUnavailable else { return nil }
         return readiness == .connecting ? .connecting : .offline(nil)
     }
 }
@@ -379,7 +388,7 @@ struct RemotePeer: Decodable, Equatable {
     @OptionalProjection var scope_generation: String?
     let display_address: String
     var copy_address: String? = nil
-    var directoryCopyAddress: String { copy_address ?? display_address }
+    var directoryCopyAddress: String { preferredCopyAddress(copy: copy_address, display: display_address) }
     let title: String?, about: String?
     var custom_title: Bool? = nil
     let cwd: String?, repo: String?, branch: String?
@@ -530,7 +539,8 @@ struct ActivityItem: Decodable, Equatable {
     let held_reason: String?
     let created_at: String
     var unread: Bool
-    @OptionalProjection var row_generation: String?
+    @OptionalOpaqueString var row_generation: String?
+    @OptionalOpaqueString var body_generation: String?
     var can_reply: Bool? = nil
     var display_from_title: String? = nil
     @OptionalProjection var in_reply_to: OpaqueSignalID?
@@ -643,6 +653,7 @@ struct AppSetupItem: Decodable, Equatable {
     let id: String
     let display_name: String
     let tier: String
+    @OptionalProjection var installed: Bool?
     let configured: Bool?
     var isConfigured: Bool { configured == true }
     var hasCleanInspection: Bool { isConfigured && (status == "ready" || status == "configured") }
@@ -1044,6 +1055,14 @@ struct DeviceControlStatus: Codable, Equatable {
     let desired_revision: Int64, stop_all_revision: Int64, applied_revision: Int64, attempted_revision: Int64
     let enrollment_cutoff: Int64?, last_error: String?
     let supports_remote_management: Bool, supports_policy_cas: Bool
+
+    enum AutoApplication: Equatable { case reported(Bool?), pending(desired: Bool?, reported: Bool?), failed(String) }
+
+    var autoApplication: AutoApplication {
+        guard applied_revision < desired_revision else { return .reported(reported_auto_listen) }
+        if attempted_revision == desired_revision, let error = last_error, !error.isEmpty { return .failed(error) }
+        return .pending(desired: desired_auto_listen, reported: reported_auto_listen)
+    }
 }
 
 enum ManagementPolicy: String, Decodable, CaseIterable { case off, ask, allow }

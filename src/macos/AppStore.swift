@@ -96,9 +96,13 @@ final class AppStore: ObservableObject {
 
     let menu = MenuStore()
     let workspace = WorkspaceStore()
+    let inbox = WorkspaceStore()
+    private weak var queryOwner: WorkspaceStore?
+    private var queryRequestID: String?
     let settings = SettingsStore()
     let copyFeedback = CopyFeedback()
     @Published private(set) var statusItemPresentation = StatusItemPresentation()
+    @Published private(set) var unreadCount: Int?
     @Published private(set) var hubs: [Hub] = []
     enum UpdateFailure { case check, install, unspecified }
     @Published private(set) var update: UpdateState?
@@ -145,6 +149,7 @@ final class AppStore: ObservableObject {
         write = writer ?? { transport.write($0, before: $1, onFailure: $2) }
         menu.app = self
         workspace.app = self
+        inbox.app = self
         settings.app = self
     }
 
@@ -171,6 +176,7 @@ final class AppStore: ObservableObject {
         quitWork?.cancel()
         restartTimer?.invalidate()
         workspace.resetActivityMutations()
+        inbox.resetActivityMutations()
         onExit(nativeQuit)
     }
 
@@ -184,14 +190,15 @@ final class AppStore: ObservableObject {
     func edit(_ editor: Editor, text: String, original: String = "") -> Bool {
         guard !draftEditFenceActive else { return false }
         let previous = drafts[editor]
-        drafts[editor] = .init(generation: previous?.generation ?? UUID(), original: previous?.original ?? .init(wrappedValue: original),
-                               text: .init(wrappedValue: text))
+        let next = Draft(generation: previous?.generation ?? UUID(), original: previous?.original ?? .init(wrappedValue: original),
+                         text: .init(wrappedValue: text))
+        if previous != next { drafts[editor] = next }
         return true
     }
 
     func discard(_ editor: Editor) {
         guard !draftEditFenceActive else { return }
-        drafts.removeValue(forKey: editor)
+        if drafts[editor] != nil { drafts.removeValue(forKey: editor) }
     }
 
     func commit(_ editor: Editor, submitted: Draft) {
@@ -253,7 +260,32 @@ final class AppStore: ObservableObject {
         }
     }
 
+    // The daemon has one superseding query slot. A local Activity query must
+    // not cancel a Find still owned by the other window.
+    func canDispatchQuery(from surface: WorkspaceStore) -> Bool { queryOwner == nil || queryOwner === surface }
+
+    func ownQuery(_ request: String, for surface: WorkspaceStore) {
+        queryOwner = surface
+        queryRequestID = request
+    }
+
+    private func resumeQueries() {
+        guard queryOwner == nil else { return }
+        inbox.resumeQuery()
+        if queryOwner == nil { workspace.resumeQuery() }
+    }
+
+    func closeWorkspaceSubscriptionIfIdle() {
+        if !workspace.isOpen && !inbox.isOpen { emit(.init(.closeDirectory)) }
+        else { resumeQueries() }
+    }
+
+    private func releaseQuery(_ request: String) {
+        if queryRequestID == request { queryOwner = nil; queryRequestID = nil }
+    }
+
     func retire(_ request: String) {
+        releaseQuery(request)
         fences[request] = nil
         receipts.loseTransport(for: request)
     }
@@ -261,7 +293,10 @@ final class AppStore: ObservableObject {
     func publishComposer(_ prepared: OutboundRequest.Prepared) -> Bool {
         guard lifecycle == .running, !draftEditFenceActive else { return false }
         write(prepared, nil) { [weak self] id in
-            if let id { self?.workspace.composerTransportLost(id) }
+            if let id {
+                self?.workspace.composerTransportLost(id)
+                self?.inbox.composerTransportLost(id)
+            }
         }
         return true
     }
@@ -278,29 +313,36 @@ final class AppStore: ObservableObject {
             return
         }
         let settlement = receipts.receive(envelope, currentFence: receipt.request_id.flatMap { fences[$0]?() },
-                                          currentDirectory: workspace.queryScope)
+                                          currentDirectory: queryOwner?.queryScope ?? workspace.queryScope)
         let matched = settlement?.receipt != nil
         let accepted = matched && !receipt.failed && (settlement?.outcome == .committed || settlement?.outcome == .accepted)
-        let unreadBefore = workspace.unreadCount
+        let unreadBefore = unreadCount
         switch frame {
         case .state(let state):
             // An identified state receipt is not a passive refresh; don't apply
             // a stale action's readback to the current authority or editor.
             if receipt.request_id == nil || accepted {
+                observeUnread(state.activity.unread_count)
                 if let snapshot = state.snapshot { apply(snapshot, activity: state.activity) }
                 if let payload = state.settings { settings.apply(payload, receipt: receipt) }
                 if let hostName = state.host_name { settings.applyHostName(hostName) }
-                if let preference = state.global_shortcut ?? state.settings?.global_shortcut { shortcut = preference }
+                if let preference = state.global_shortcut ?? state.settings?.global_shortcut, shortcut != preference { shortcut = preference }
                 if let update = state.update ?? state.settings?.update { applyUpdate(update, receivedAt: receivedAt) }
                 // Exact removal refreshes only its originating visit in settle().
-                if settlement?.op != .clearActivityHistory { workspace.applyPassiveActivity(state.activity) }
+                if settlement?.op != .clearActivityHistory {
+                    workspace.applyPassiveActivity(state.activity)
+                    inbox.applyPassiveActivity(state.activity)
+                }
             }
         case .directory(let page):
-            if accepted, let id = receipt.request_id { workspace.applyDirectory(page, request: id) }
+            if accepted, let id = receipt.request_id {
+                queryOwner?.applyDirectory(page, request: id)
+                observeUnread(page.activity.unread_count)
+            }
         case .settings(let frame):
             if accepted || receipt.request_id == nil {
                 if let payload = frame.settings { settings.apply(payload, receipt: receipt) }
-                if let preference = frame.global_shortcut ?? frame.settings?.global_shortcut { shortcut = preference }
+                if let preference = frame.global_shortcut ?? frame.settings?.global_shortcut, shortcut != preference { shortcut = preference }
                 if let update = frame.update ?? frame.settings?.update { applyUpdate(update, receivedAt: receivedAt) }
             } else if matched, settlement?.op == .setHostHub, let payload = frame.settings {
                 settings.applyFailedPortReadback(payload)
@@ -310,30 +352,47 @@ final class AppStore: ObservableObject {
         case .pairCode(let pair): settings.applyPairCode(pair, receipt: receipt)
         case .channelTestResult(let result):
             if accepted { settings.applyTestResult(result, receipt: receipt) }
-        case .composerResult: workspace.receiveComposer(receipt)
+        case .composerResult:
+            workspace.receiveComposer(receipt)
+            inbox.receiveComposer(receipt)
         case .activityMessage(let raw):
-            if accepted { workspace.receiveActivityCopy(raw, request: receipt.request_id) }
+            if accepted {
+                workspace.receiveActivityCopy(raw, request: receipt.request_id)
+                inbox.receiveActivityCopy(raw, request: receipt.request_id)
+            }
         case .activityMessageBody(let body):
-            if accepted { workspace.receiveActivityBody(body, receipt: receipt) }
+            if accepted {
+                workspace.receiveActivityBody(body, receipt: receipt)
+                inbox.receiveActivityBody(body, receipt: receipt)
+            }
         case .error(let failure):
             if matched, let update = failure.update, let operation = settlement?.op {
                 if operation == .checkForUpdates { applyUpdate(update, failedOperation: .check) }
                 if operation == .installUpdate { applyUpdate(update, failedOperation: .install) }
             }
             workspace.receiveComposer(receipt)
+            inbox.receiveComposer(receipt)
             if receipt.request_id == nil, let error = receipt.error { notice("Daemon error", error) }
         case nil:
             workspace.receiveComposer(receipt)
+            inbox.receiveComposer(receipt)
             if receipt.request_id == nil, let error = receipt.error { notice("Daemon error", error) }
         case .reopenUI: break
         }
         if let settlement { settle(settlement, frame: frame) }
-        if workspace.unreadCount != unreadBefore {
+        if unreadCount != unreadBefore {
             refreshStatusItem()
         }
     }
 
     private func settle(_ settlement: ReceiptTracker.Settlement, frame: IncomingFrame?) {
+        let restoreActivitySelector = queryRequestID == settlement.requestID && queryOwner === workspace &&
+            workspace.query.mode == .directory && inbox.isOpen
+        releaseQuery(settlement.requestID)
+        defer {
+            if restoreActivitySelector { inbox.restoreActivitySelector() }
+            resumeQueries()
+        }
         fences[settlement.requestID] = nil
         if let review = approvalRequests.removeValue(forKey: settlement.requestID) {
             if let status = settlement.receipt?.settlement, status.isTerminalDecision, settlement.outcome == .committed {
@@ -347,8 +406,13 @@ final class AppStore: ObservableObject {
             }
             refreshApprovals()
         }
-        if case .error(let failure) = frame { workspace.settle(settlement, failure: failure) }
-        else { workspace.settle(settlement) }
+        if case .error(let failure) = frame {
+            workspace.settle(settlement, failure: failure)
+            inbox.settle(settlement, failure: failure)
+        } else {
+            workspace.settle(settlement)
+            inbox.settle(settlement)
+        }
         let resolvedHubName: String?
         if case .settings(let payload) = frame { resolvedHubName = payload.config?.resolved_name }
         else { resolvedHubName = nil }
@@ -366,31 +430,49 @@ final class AppStore: ObservableObject {
 
     private func apply(_ snapshot: StateFrame.Snapshot, activity: ActivityPage) {
         let previousHubs = hubs
-        hubs = snapshot.hubs
+        if hubs != snapshot.hubs { hubs = snapshot.hubs }
         workspace.applySnapshot(snapshot, activity: activity)
+        inbox.applySnapshot(snapshot, activity: activity)
         menu.apply(snapshot, previousHubs: previousHubs)
         settings.applySnapshot(snapshot)
-        approvals.apply(pending: snapshot.pending_approvals, recent: snapshot.recent_approvals,
-                        observedAuthorities: snapshot.approvals_observed_authorities, hubs: hubs, now: now())
+        var nextApprovals = approvals
+        nextApprovals.apply(pending: snapshot.pending_approvals, recent: snapshot.recent_approvals,
+                            observedAuthorities: snapshot.approvals_observed_authorities, hubs: hubs, now: now())
+        if approvals != nextApprovals { approvals = nextApprovals }
         refreshApprovals()
     }
 
     func refreshApprovals() {
-        approvalClock = now()
+        if !approvals.offers.isEmpty {
+            let instant = now()
+            let displayChanged = approvals.offers.contains { offer in
+                let end = offer.settlement.expiresAt
+                let before = max(0, end.timeIntervalSince(approvalClock))
+                let after = max(0, end.timeIntervalSince(instant))
+                return ceil(before) != ceil(after) || (before < 60) != (after < 60)
+            }
+            if displayChanged { approvalClock = instant }
+        }
         let current = Set(approvals.offers.map(\.id))
-        approvalFailures = approvalFailures.filter { current.contains($0.key) || workspace.approvalReview?.approval == $0.key }
+        let retained = approvalFailures.filter { current.contains($0.key) || inbox.approvalReview?.approval == $0.key }
+        if retained.count != approvalFailures.count { approvalFailures = retained }
         menu.refreshAlerts()
         refreshStatusItem()
     }
 
+    private func observeUnread(_ count: Int?) {
+        // A partial projection does not turn an unknown count into a measured zero.
+        if let count, unreadCount != count { unreadCount = count }
+    }
+
     private func refreshStatusItem() {
-        let next = menu.statusItemPresentation(unreadCount: workspace.unreadCount ?? 0)
+        let next = menu.statusItemPresentation(unreadCount: unreadCount)
         if statusItemPresentation != next { statusItemPresentation = next }
     }
 
     func reviewApproval(_ approval: ManagementApproval) {
         guard approvals.pending(at: now()).contains(where: { $0.sameReview(as: approval) }) else { return }
-        workspace.reviewApproval(approval)
+        inbox.reviewApproval(approval)
         onReviewApproval()
     }
 
@@ -398,7 +480,7 @@ final class AppStore: ObservableObject {
         guard !draftEditFenceActive, let current = hub(approval.hub), current.action_authority == approval.hub_authority,
               current.can_manage_trust == true else { return }
         if let review {
-            guard review == workspace.approvalReview, review.approval == approval.id else { return }
+            guard review == inbox.approvalReview, review.approval == approval.id else { return }
         } else if decision != .deny, !menu.approvalHeadline(for: approval).canApproveDirectly { return }
         guard approvals.beginSubmit(approval, now: now()) else { return }
         approvalFailures[approval.id] = nil
@@ -436,7 +518,7 @@ final class AppStore: ObservableObject {
             }
             updateFailure = failedOperation ?? observed
         } else { updateFailure = nil }
-        update = state
+        if update != state { update = state }
         guard state.progress == .staged, state.install_ownership == .standaloneManaged,
               let id = state.restart_request, !id.isEmpty else { retireRestart(); return }
         let token = OpaqueString(wrappedValue: id)

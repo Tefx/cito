@@ -13,10 +13,19 @@ enum AppPresentationState: Equatable {
     }
 
     var showsActionsMenu: Bool { self == .healthy || self == .reloadNeeded || self == .repairNeeded }
+    var health: SurfaceHealth {
+        switch self {
+        case .unconfigured: .neutral
+        case .checking: .pending
+        case .healthy: .healthy
+        case .reloadNeeded, .repairNeeded: .attention
+        }
+    }
 
     init(_ row: AppSetupItem, checking: Bool = false) {
         if checking || row.status == "checking" { self = .checking }
         else if row.status == "error" || row.status == "repair_needed" { self = .repairNeeded }
+        else if row.installed == false { self = .unconfigured }
         else if !row.isConfigured { self = .unconfigured }
         else if row.needs_reload == true { self = .reloadNeeded }
         else { self = .healthy }
@@ -29,7 +38,7 @@ enum PersonalChannelState: Equatable {
     init(_ row: ChannelSetupItem, editing: Bool = false, pairing: Bool = false) {
         if pairing || row.pairing_code != nil || row.status == "pairing_pending" { self = .pairing }
         else if editing { self = .editing }
-        else if row.warning == true || row.error_origin != nil { self = .attention }
+        else if row.error_origin != nil || (row.configured && row.warning == true) { self = .attention }
         else if row.configured { self = row.enabled && row.inbox_paused != true ? .connected : .paused }
         else { self = row.reusable_binding == nil ? .unpaired : .reusableAvailable }
     }
@@ -93,7 +102,7 @@ final class SettingsStore: ObservableObject {
         let authority: ChannelAuthority
         let attachment: ThisMacHuman
     }
-    struct ChannelInventory {
+    struct ChannelInventory: Equatable {
         let status: ChannelInventoryStatus
         let channels: [ChannelSetupItem]
         let failure: ChannelInventoryFailure?
@@ -158,6 +167,7 @@ final class SettingsStore: ObservableObject {
         let fence: ControlFence
         let diagnosticOwner: DiagnosticOwner
         let failureTitle: String
+        var awaitsReadback = false
     }
     private struct ChannelReadback<Value> {
         let fence: ControlFence
@@ -200,10 +210,7 @@ final class SettingsStore: ObservableObject {
     @Published private var testReadbacks: [ChannelTarget: ChannelReadback<ChannelTestResult>] = [:]
     @Published private var pairReadbacks: [ChannelTarget: ChannelReadback<PairCodeFrame>] = [:]
     var pendingActionByChannel: [ChannelTarget: ChannelAction] {
-        channelRequests.filter { target, request in
-            isCurrentChannelAuthority(target, fence: request.fence) &&
-                (target.hub != selectedChannelHub || channelReview(target)?.fence == request.fence)
-        }.mapValues(\.action)
+        channelRequests.filter { isCurrentChannelAuthority($0.key, fence: $0.value.fence) }.mapValues(\.action)
     }
     var testResultByChannel: [ChannelTarget: ChannelTestResult] { channelReadbacks(testReadbacks) }
     var pairCodeByChannel: [ChannelTarget: PairCodeFrame] { channelReadbacks(pairReadbacks) }
@@ -217,6 +224,10 @@ final class SettingsStore: ObservableObject {
     }
     @Published private var commandRequests: [OutboundOp: CommandRequest] = [:]
     private var selectedHub: String?
+    private var scrollOrigins: [Tab: CGPoint] = [:]
+
+    func scrollOrigin(for tab: Tab) -> CGPoint? { scrollOrigins[tab] }
+    func recordScrollOrigin(_ origin: CGPoint, for tab: Tab) { scrollOrigins[tab] = origin }
     private var channelAuthority: ControlFence?
     @Published private var listeners: [Listener] = []
     var copyFeedback: CopyFeedback? { app?.copyFeedback }
@@ -227,25 +238,40 @@ final class SettingsStore: ObservableObject {
     var hubs: [Hub] { payload?.hubs ?? app?.hubs ?? [] }
     var apps: [AppSetupItem] { payload?.apps ?? [] }
     var selectedChannelHub: String? { subscription.hub ?? selectedHub ?? app?.defaultHub?.name }
-    func tabIsHealthy(_ tab: Tab) -> Bool {
+    func tabIsHealthy(_ tab: Tab) -> Bool { tabHealth(tab) == .healthy }
+
+    func tabHealth(_ tab: Tab) -> SurfaceHealth {
+        func aggregate(_ states: [SurfaceHealth]) -> SurfaceHealth {
+            if states.contains(.attention) { return .attention }
+            if states.contains(.pending) { return .pending }
+            return states.contains(.healthy) ? .healthy : .neutral
+        }
         switch tab {
-        case .apps:
-            !apps.isEmpty && apps.allSatisfy { appPresentationState($0) == .healthy }
+        case .apps: return aggregate(apps.map { appPresentationState($0).health })
         case .channels:
-            channelInventory?.status == .current && sharedInbox?.paused == false &&
-                thisMacAttachment?.attachment.state == .attached &&
-                channels(.personal).allSatisfy { personalChannelState($0) == .connected && channelFailure($0, scope: .personal) == nil } &&
-                channels(.service).allSatisfy { row in
-                    if case .summary = hubServicePresentationState(row) {
-                        return row.error_origin != "hub" && channelFailure(row, scope: .service) == nil
-                    }
-                    return !((row.can_configure_hub ?? false) || row.error_origin == "hub")
+            if case .failed = subscription { return .attention }
+            if case .waiting = subscription { return .pending }
+            if channelInventory?.status == .error { return .attention }
+            guard channelInventory?.status == .current else { return .neutral }
+            let personal: [SurfaceHealth] = channels(.personal).map { row in
+                if channelFailure(row, scope: .personal) != nil { return .attention }
+                switch personalChannelState(row) {
+                case .attention: return .attention
+                case .connected: return .healthy
+                case .pairing: return .pending
+                default: return .neutral
                 }
+            }
+            let services: [SurfaceHealth] = channels(.service).map { row in
+                if row.error_origin == "hub" || channelFailure(row, scope: .service) != nil { return .attention }
+                if case .summary = hubServicePresentationState(row) { return .healthy }
+                return .neutral
+            }
+            return aggregate(personal + services + [sharedInbox?.paused == false ? .healthy : .neutral])
         case .hubs:
-            hubs.contains(where: \.enabled) && hubs.filter(\.enabled).allSatisfy { $0.readiness == .connected } &&
-                liveHost?.error == nil && liveHost?.action_error == nil
-        case .updates:
-            updateRecovery == nil
+            if liveHost?.error != nil || liveHost?.action_error != nil { return .attention }
+            return aggregate(hubs.map(\.connectionHealth))
+        case .updates: return updateRecovery == nil ? .neutral : .attention
         }
     }
 
@@ -322,8 +348,9 @@ final class SettingsStore: ObservableObject {
 
     func reportDiagnostic(_ message: String?, operation: OutboundOp, owner: DiagnosticOwner, kind: Diagnostic.Kind = .error) {
         guard diagnosticOwner == owner else { return }
-        diagnostics.removeAll { $0.operation == operation }
-        if let message { diagnostics.append(.init(owner: owner, operation: operation, kind: kind, message: message)) }
+        var next = diagnostics.filter { $0.operation != operation }
+        if let message { next.append(.init(owner: owner, operation: operation, kind: kind, message: message)) }
+        if diagnostics != next { diagnostics = next }
     }
 
     private func resetDiagnostics(tab: Tab, sheet: DiagnosticSheet? = nil) {
@@ -337,7 +364,7 @@ final class SettingsStore: ObservableObject {
             self.tab = tab
             resetDiagnostics(tab: tab)
         }
-        isOpen = true
+        if !isOpen { isOpen = true }
         if let name = hub ?? selectedHub ?? app?.defaultHub?.name, subscription.hub != name || subscription == .closed {
             selectChannelHub(name)
         }
@@ -378,6 +405,10 @@ final class SettingsStore: ObservableObject {
 
     func applySnapshot(_ snapshot: StateFrame.Snapshot) {
         if listeners != snapshot.listeners { listeners = snapshot.listeners }
+        let obsolete = channelRequests.compactMap { target, request in
+            request.awaitsReadback && !isCurrentChannelAuthority(target, fence: request.fence) ? target : nil
+        }
+        for target in obsolete { channelRequests[target] = nil }
         guard isOpen, let app else { return }
         let staleTests = testReadbacks.compactMap { key, entry in isCurrentChannelAuthority(key, fence: entry.fence) ? nil : key }
         let stalePairs = pairReadbacks.compactMap { key, entry in isCurrentChannelAuthority(key, fence: entry.fence) ? nil : key }
@@ -398,9 +429,9 @@ final class SettingsStore: ObservableObject {
             guard receipt.request_id == id, receipt.hub == name, payload.settings_hub == name else { return }
             subscription = .observing(hub: name)
         } else if receipt.operation == OutboundOp.openSettings.rawValue, receipt.request_id != nil { return }
-        self.payload = payload
-        observeFirstSignalApps(payload.apps)
-        if let hostName = payload.host_name { self.hostName = hostName }
+        if self.payload?.apps != payload.apps { observeFirstSignalApps(payload.apps) }
+        if self.payload != payload { self.payload = payload }
+        if let hostName = payload.host_name { applyHostName(hostName) }
         if receipt.operation == OutboundOp.setHostHub.rawValue, receipt.committed == true,
            let command = commandRequests[.setHostHub], command.id == receipt.request_id {
             reportDiagnostic(payload.host_hub.action_error, operation: .setHostHub, owner: command.diagnosticOwner)
@@ -409,10 +440,15 @@ final class SettingsStore: ObservableObject {
               let hub = app?.hub(name), channelAuthority?.sharesProfileAuthority(with: .init(hub)) == true else { return }
         let status = payload.channel_inventory_status ?? (payload.channels == nil ? .unfetched : .current)
         let channels = status == .current ? payload.channels ?? [] : channelInventory?.channels ?? payload.channels ?? []
-        channelInventory = .init(status: status, channels: channels, failure: payload.inventoryFailure)
+        let next = ChannelInventory(status: status, channels: channels, failure: payload.inventoryFailure)
+        if channelInventory != next { channelInventory = next }
         if status == .current {
-            testReadbacks = testReadbacks.filter { $0.key.hub != name || channelReview($0.key)?.fence == $0.value.fence }
-            pairReadbacks = pairReadbacks.filter { $0.key.hub != name || channelReview($0.key)?.fence == $0.value.fence }
+            let readBack = channelRequests.compactMap { target, request in target.hub == name && request.awaitsReadback ? target : nil }
+            for target in readBack { channelRequests[target] = nil }
+            let staleTests = testReadbacks.keys.filter { $0.hub == name && channelReview($0)?.fence != testReadbacks[$0]?.fence }
+            let stalePairs = pairReadbacks.keys.filter { $0.hub == name && channelReview($0)?.fence != pairReadbacks[$0]?.fence }
+            for key in staleTests { testReadbacks[key] = nil }
+            for key in stalePairs { pairReadbacks[key] = nil }
         }
     }
 
@@ -423,16 +459,23 @@ final class SettingsStore: ObservableObject {
         self.payload = payload
     }
 
-    func applyHostName(_ name: HostNameSettings) { hostName = name }
+    func applyHostName(_ name: HostNameSettings) { if hostName != name { hostName = name } }
 
     func settle(_ result: ReceiptTracker.Settlement, resolvedHubName: String?) {
         if let submitted = submittedFields.removeValue(forKey: result.requestID), result.outcome == .committed {
             for (editor, draft) in submitted { app?.commit(editor, submitted: draft) }
         }
-        if let request = channelRequests.values.first(where: { $0.id == result.requestID }) {
-            channelRequests[request.operation.target] = nil
+        if var request = channelRequests.values.first(where: { $0.id == result.requestID }) {
+            let target = request.operation.target
+            if request.action == .save, result.outcome == .committed, target.hub == selectedChannelHub,
+               channelInventory?.status != .current, isCurrentChannelAuthority(target, fence: request.fence) {
+                // The save settled, but the editor has no authoritative
+                // readback yet. Keep its progress until this Hub is current.
+                request.awaitsReadback = true
+                channelRequests[target] = request
+            } else { channelRequests[target] = nil }
             if result.outcome != .accepted && result.outcome != .committed,
-               channelReview(request.operation.target)?.fence == request.fence {
+               isCurrentChannelAuthority(target, fence: request.fence) {
                 let detail = result.receipt?.error ?? "The daemon did not confirm the action. Refresh before trying again."
                 reportChannelFailure("\(request.failureTitle) \(detail)", operation: request.operation,
                                      wireOp: request.wireOp, fence: request.fence, owner: request.diagnosticOwner)
@@ -719,10 +762,19 @@ final class SettingsStore: ObservableObject {
         }
     }
 
+    // Editor identity is local and remains bound to the cached account while
+    // inventory is stale. Commands still require a current channelReview.
     func channelField(_ displayed: ChannelSetupItem, scope: ChannelScope, key: String) -> ChannelField? {
-        guard let hub = selectedChannelHub, let live = channelReview(.init(hub: hub, channel: displayed.id)),
-              sameChannel(displayed, live.row) else { return nil }
-        return .init(hub: hub, channel: displayed.id, scope: scope, key: key, authority: displayed.channel_authority?.logicalIdentity)
+        guard let target = channelTarget(displayed), let hub = app?.hub(target.hub),
+              channelAuthority?.sharesProfileAuthority(with: ControlFence(hub)) == true,
+              let cached = channelInventory?.channels.first(where: { $0.id == target.channel }),
+              cached.channel_authority?.logicalIdentity == displayed.channel_authority?.logicalIdentity else { return nil }
+        return .init(hub: target.hub, channel: displayed.id, scope: scope, key: key, authority: displayed.channel_authority?.logicalIdentity)
+    }
+
+    func channelActionsAvailable(_ displayed: ChannelSetupItem) -> Bool {
+        guard let target = channelTarget(displayed), let live = channelReview(target) else { return false }
+        return sameChannel(displayed, live.row) && channelRequests[target] == nil && app?.draftEditFenceActive == false
     }
 
     func editChannel(_ key: ChannelField, text: String, original: String) {

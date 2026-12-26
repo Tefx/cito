@@ -5,7 +5,9 @@
     "op": "settings",
     "request_id": "88693DC8-0FC7-44FB-93A5-E58A5D39B31B",
     "settings": {
-      "apps": [],
+      "apps": [
+        {"id": "optional-agent", "display_name": "Optional Agent", "tier": "stable", "installed": false, "configured": false, "paths": [], "status": "not_configured", "detail": "Not detected; Set Up to pre-configure", "needs_reload": false}
+      ],
       "channel_inventory_error": null,
       "channel_inventory_status": "current",
       "channels": [

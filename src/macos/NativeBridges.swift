@@ -65,6 +65,64 @@ struct KeyboardRowMenu: NSViewRepresentable {
     static func dismantleNSView(_ view: Anchor, coordinator: ()) { view.stopMonitoring() }
 }
 
+/// Tracks the native clip view without replacing SwiftUI's scrolling or focus.
+struct SettingsScrollAnchor: NSViewRepresentable {
+    let store: SettingsStore
+    let tab: SettingsStore.Tab
+
+    final class Probe: NSView {
+        weak var store: SettingsStore?
+        let tab: SettingsStore.Tab
+        private var boundsObserver: NSObjectProtocol?
+        private weak var observedClip: NSClipView?
+
+        init(store: SettingsStore, tab: SettingsStore.Tab) {
+            self.store = store
+            self.tab = tab
+            super.init(frame: .zero)
+        }
+        required init?(coder: NSCoder) { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window == nil { stop(); return }
+            DispatchQueue.main.async { [weak self] in self?.attach() }
+        }
+
+        func attach() {
+            guard window != nil, let store, let scroll = enclosingScrollView, scroll.contentView !== observedClip else { return }
+            stop()
+            scroll.layoutSubtreeIfNeeded()
+            let clip = scroll.contentView
+            if let origin = store.scrollOrigin(for: tab) {
+                var bounds = clip.bounds
+                bounds.origin = origin
+                clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
+                scroll.reflectScrolledClipView(clip)
+            }
+            observedClip = clip
+            clip.postsBoundsChangedNotifications = true
+            boundsObserver = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification,
+                object: clip, queue: .main) { [weak self, weak clip] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let clip, let store = self.store, store.tab == self.tab else { return }
+                    store.recordScrollOrigin(clip.bounds.origin, for: self.tab)
+                }
+            }
+        }
+
+        func stop() {
+            if let boundsObserver { NotificationCenter.default.removeObserver(boundsObserver) }
+            boundsObserver = nil
+            observedClip = nil
+        }
+    }
+
+    func makeNSView(context: Context) -> Probe { .init(store: store, tab: tab) }
+    func updateNSView(_ view: Probe, context: Context) {}
+    static func dismantleNSView(_ view: Probe, coordinator: ()) { view.stop() }
+}
+
 private func textScrollView(_ text: NSTextView) -> NSScrollView {
     let scroll = NSScrollView()
     scroll.hasVerticalScroller = true
@@ -89,6 +147,8 @@ struct SelectableAttributedText: NSViewRepresentable {
 
     final class TextView: NSTextView, NSTextViewDelegate {
         var rendered: MarkdownCore.Rendered?
+        var renderTask: Task<Void, Never>?
+        var requested: OpaqueString?
         var truncated = false
         var pasteboard: NSPasteboard?
         var canCopyRaw = true
@@ -97,7 +157,7 @@ struct SelectableAttributedText: NSViewRepresentable {
         @objc func copyRaw(_ sender: Any?) {
             guard canCopyRaw else { return }
             if let onCopyRaw { onCopyRaw() }
-            else if !truncated, let rendered, let pasteboard { copyToPasteboard(rendered.rawSource, using: pasteboard) }
+            else if !truncated, let requested, let pasteboard { copyToPasteboard(requested.wrappedValue, using: pasteboard) }
         }
 
         override func menu(for event: NSEvent) -> NSMenu? {
@@ -162,12 +222,33 @@ struct SelectableAttributedText: NSViewRepresentable {
         text.pasteboard = pasteboard
         text.canCopyRaw = canCopyRaw
         text.onCopyRaw = onCopyRaw
-        guard text.rendered?.rawSource.utf8.elementsEqual(source.utf8) != true || text.truncated != truncated else { return }
+        let requested = OpaqueString(wrappedValue: source)
+        guard text.requested != requested || text.truncated != truncated else { return }
+        text.renderTask?.cancel()
+        let expandingPreview = text.truncated && !truncated && text.rendered.map { source.utf8.starts(with: $0.rawSource.utf8) } == true
+        text.requested = requested
+        text.truncated = truncated
+        if !expandingPreview, text.rendered != nil {
+            text.rendered = nil
+            text.textStorage?.setAttributedString(NSAttributedString(string: ""))
+        }
+        let truncated = truncated
+        text.renderTask = Task { [weak scroll, weak text] in
+            guard let document = await MarkdownCore.parseOffMain(source, truncated: truncated), !Task.isCancelled,
+                  let text, let scroll else { return }
+            Self.commit(MarkdownCore.render(document), to: text, scroll: scroll)
+            text.renderTask = nil
+        }
+    }
+
+    static func dismantleNSView(_ scroll: NSScrollView, coordinator: ()) {
+        (scroll.documentView as? TextView)?.renderTask?.cancel()
+    }
+
+    private static func commit(_ rendered: MarkdownCore.Rendered, to text: TextView, scroll: NSScrollView) {
         let ranges = text.selectedRanges.map(\.rangeValue)
         let origin = scroll.contentView.bounds.origin
-        let rendered = MarkdownCore.render(source, truncated: truncated)
         text.rendered = rendered
-        text.truncated = truncated
         if let storage = text.textStorage {
             storage.beginEditing()
             storage.setAttributedString(rendered.text)

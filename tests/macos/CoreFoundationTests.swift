@@ -473,6 +473,21 @@ private func nativeHelpers() throws {
     }
     try expect(compactHomePath("/home/alice/work", home: "/home/alice") == "~/work")
     try expect(compactHomePath("/home/alice-other/work", home: "/home/alice") == "/home/alice-other/work")
+    try expect(workspaceLocation(repo: "acme/service", branch: "feature/intent", cwd: "/unused") == "acme/service @ feature/intent")
+    try expect(workspaceLocation(repo: nil, branch: "feature/intent", cwd: NSHomeDirectory() + "/project") == "~/project · feature/intent")
+    try expect(deviceDisplayName("Studio.LOCAL") == "Studio" && deviceDisplayName("Studio.local.example") == "Studio.local.example")
+    try expect(deviceTitleWithSuffix("Studio", id: .init(wrappedValue: "00000000-1111-1111-1111-abcde07fb123"), collides: true) == "Studio · e07fb123")
+    try expect(preferredCopyAddress(copy: "work:canonical", display: "@alice") == "work:canonical")
+    try expect(preferredCopyAddress(copy: nil, display: "@alice") == "@alice")
+    try expect(SessionPresentation.title(projected: " ", raw: "", useAppTitle: false, appName: "Agent") == "Agent")
+    let labels: [SessionPresentation.Label] = [
+        .init(title: "Agent", about: "Current review", branch: nil, address: "alice/agent#1a2b", listenerID: "c_1a2b000000000000"),
+        .init(title: "agent", about: nil, branch: "release", address: "work:alice/agent#2c3d", listenerID: "c_2c3d000000000000"),
+        .init(title: "Agent", about: "Shared", branch: nil, address: "work:alice/agent#34561234", listenerID: "c_3456123400000000"),
+        .init(title: "Agent", about: "Shared", branch: nil, address: "alice/agent#4e5f", listenerID: "c_4e5f000000000000"),
+        .init(title: "One other", about: nil, branch: nil, address: "alice/agent#5a6b", listenerID: "c_5a6b000000000000")
+    ]
+    try expect(SessionPresentation.disambiguations(labels) == ["Current review", "release", "#34561234", "#4e5f", nil])
     let now = Date(timeIntervalSince1970: 10)
     try expect(!NativeSurfaceTokens.isUrgent(expiresAt: now, now: now))
     try expect(NativeSurfaceTokens.isUrgent(expiresAt: now + 59.999, now: now))
@@ -511,6 +526,8 @@ private func designTokens() throws {
                 let hairline = CitoPalette.hairline.usingColorSpace(.sRGB)
                 try expect(hairline?.redComponent == (dark ? 1 : 0) && abs((hairline?.alphaComponent ?? 0) - 0.08) < 0.001)
                 try expect(try contrast(CitoPalette.primaryInk, CitoPalette.primaryFill) >= 4.5, "Primary action in \(name)")
+                try expect(try contrast(CitoTokens.selectedSegment.ink, CitoTokens.selectedSegment.surface) >= 4.5, "Selected Ask segment in \(name)")
+                try expect(CitoPalette.sheetBorder.usingColorSpace(.sRGB)?.alphaComponent == 0.12)
                 for tone in CitoTone.allCases {
                     let colors = CitoTokens.palette(tone)
                     for surface in surfaces + [colors.surface] {
@@ -650,10 +667,16 @@ struct CoreFoundationTests {
             for (name, test) in tests + stores { try autoreleasepool(invoking: test); print("PASS \(name)") }
             let count = try markdownCorpus(path: CommandLine.arguments[1])
             let scaling = try await scalingCount
-            let coreCount = tests.count + 1
+            try await markdownOffMain()
+            print("PASS Off-main Markdown document and main-actor attributes")
+            try await settingsScrollRestoration()
+            print("PASS Settings tabs restore independent native scroll positions")
+            try await inboxEagerBody()
+            print("PASS Inbox compact and split Readers load once, survive passive delivery, and retry dropped bodies")
+            let coreCount = tests.count + 3
             let seconds = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
             print(String(format: "PASS %d cases (%d core, %d Markdown corpus, %d scaling families, %d stores); execution %.3f s",
-                         coreCount + count + scaling + stores.count, coreCount, count, scaling, stores.count, seconds))
+                         coreCount + count + scaling + stores.count + 1, coreCount, count, scaling, stores.count + 1, seconds))
             try expect(seconds < 2, "Layer 1 execution exceeded 2 seconds")
         } catch {
             fputs("FAIL \(error)\n", stderr)

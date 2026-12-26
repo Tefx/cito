@@ -8,8 +8,58 @@ enum MarkdownCore {
         let text: NSAttributedString
     }
 
+    struct Document: Sendable {
+        struct Segment: Sendable {
+            enum Style: Sendable {
+                case literal, lineBreak, prefix, plain
+                case markdown(size: CGFloat, bold: Bool, code: Bool, italic: Bool, quote: Bool, strike: Bool, link: URL?)
+            }
+            let value: String
+            let style: Style
+        }
+        let rawSource: String
+        let segments: [Segment]
+        var string: String { segments.map(\.value).joined() }
+    }
+
     static func render(_ source: String, truncated: Bool = false) -> Rendered {
-        .init(rawSource: source, text: messageBody(source, truncated: truncated))
+        render(parse(source, truncated: truncated))
+    }
+
+    static func render(_ document: Document) -> Rendered {
+        let base = NSFont.systemFont(ofSize: CitoMetrics.readerText)
+        let text = NSMutableAttributedString(string: "")
+        for segment in document.segments {
+            let attributes: [NSAttributedString.Key: Any]
+            switch segment.style {
+            case .literal: attributes = [.font: base, .foregroundColor: NSColor.labelColor]
+            case .lineBreak: attributes = [.font: base]
+            case .prefix: attributes = [.font: base, .foregroundColor: CitoTokens.secondaryInk]
+            case .plain: attributes = [:]
+            case .markdown(let size, let bold, let code, let italic, let quote, let strike, let link):
+                let weight: NSFont.Weight = bold ? .bold : .regular
+                let font = code ? NSFont.monospacedSystemFont(ofSize: size - 1, weight: weight) : NSFont.systemFont(ofSize: size, weight: weight)
+                var styled: [NSAttributedString.Key: Any] = [
+                    .font: italic ? NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask) : font,
+                    .foregroundColor: quote ? CitoTokens.secondaryInk : NSColor.labelColor
+                ]
+                if code { styled[.backgroundColor] = NSColor.labelColor.withAppearanceAlpha(0.07) }
+                if strike { styled[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+                if let link { styled[.link] = link }
+                attributes = styled
+            }
+            text.append(NSAttributedString(string: segment.value, attributes: attributes))
+        }
+        return .init(rawSource: document.rawSource, text: text)
+    }
+
+    static func parseOffMain(_ source: String, truncated: Bool = false) async -> Document? {
+        let task = Task.detached(priority: .userInitiated) { () -> Document? in
+            guard !Task.isCancelled else { return nil }
+            dispatchPrecondition(condition: .notOnQueue(.main))
+            return parse(source, truncated: truncated)
+        }
+        return await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
     }
 
     // Foundation's code-block extent can include the first line outside a
@@ -78,10 +128,11 @@ enum MarkdownCore {
     // Foundation flattens blocks and replaces soft breaks with spaces. Rebuild
     // their boundaries from the parser's intents, importing no HTML or attachments.
     static func messageBody(_ source: String, excerpt: Bool = false, truncated: Bool = false) -> NSAttributedString {
-        let base = NSFont.systemFont(ofSize: CitoMetrics.readerText)
-        func literal() -> NSAttributedString {
-            NSAttributedString(string: source, attributes: [.font: base, .foregroundColor: NSColor.labelColor])
-        }
+        render(parse(source, excerpt: excerpt, truncated: truncated)).text
+    }
+
+    static func parse(_ source: String, excerpt: Bool = false, truncated: Bool = false) -> Document {
+        func literal() -> Document { .init(rawSource: source, segments: [.init(value: source, style: .literal)]) }
         let options = AttributedString.MarkdownParsingOptions(allowsExtendedAttributes: false, interpretedSyntax: .full,
             failurePolicy: .throwError, appliesSourcePositionAttributes: true)
         guard !truncated, !source.utf8.contains(0), let parsed = try? AttributedString(markdown: source, options: options),
@@ -91,7 +142,7 @@ enum MarkdownCore {
                       run.imageURL != nil || !(run.inlinePresentationIntent ?? []).subtracting(.softBreak).isEmpty
               }) else { return literal() }
         let lines = source.split(omittingEmptySubsequences: false) { $0 == "\n" || $0 == "\r" || $0 == "\r\n" }
-        let result = NSMutableAttributedString(string: "")
+        var result: [Document.Segment] = []
         let runs = Array(parsed.runs)
         // Foundation folds escaped hard breaks and some inline spans into
         // logical source lines. Corrections are local to the enclosing block.
@@ -690,9 +741,9 @@ enum MarkdownCore {
             if literalBlocks.contains(block.intent) { literalBlockEndLine[block.intent] = block.closeLine }
         }
         func appendLiteral(_ value: String) {
-            result.append(NSAttributedString(string: value, attributes: [.font: base, .foregroundColor: NSColor.labelColor]))
+            result.append(.init(value: value, style: .literal))
         }
-        let lineBreak = NSAttributedString(string: "\n", attributes: [.font: base])
+        let lineBreak = Document.Segment(value: "\n", style: .lineBreak)
         var previous: PresentationIntent?
         var lastLine = 0
         var unboundedLiteralPending = false
@@ -901,7 +952,7 @@ enum MarkdownCore {
                     else { prefix += list.kind == .orderedList ? "\(ordinal). " : "• " }
                 }
                 if !excerpt && !prefix.isEmpty {
-                    result.append(NSAttributedString(string: prefix, attributes: [.font: base, .foregroundColor: CitoTokens.secondaryInk]))
+                    result.append(.init(value: prefix, style: .prefix))
                 }
                 previous = intent
             }
@@ -919,39 +970,52 @@ enum MarkdownCore {
                 }
             }
             if excerpt {
-                result.append(NSAttributedString(string: value))
+                result.append(.init(value: value, style: .plain))
                 continue
             }
             if literalRun != nil || inline.contains(.inlineHTML) {
                 appendLiteral(value)
                 continue
             }
-            let weight: NSFont.Weight = bold ? .bold : .regular
-            let font = code ? NSFont.monospacedSystemFont(ofSize: size - 1, weight: weight) : NSFont.systemFont(ofSize: size, weight: weight)
-            var attributes: [NSAttributedString.Key: Any] = [
-                .font: inline.contains(.emphasized) ? NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask) : font,
-                .foregroundColor: quoted ? CitoTokens.secondaryInk : NSColor.labelColor
-            ]
-            if code { attributes[.backgroundColor] = NSColor.labelColor.withAppearanceAlpha(0.07) }
-            if inline.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
-            if let url = run.link, let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
-               url.host?.isEmpty == false { attributes[.link] = url }
-            result.append(NSAttributedString(string: value, attributes: attributes))
+            let link = run.link.flatMap { url -> URL? in
+                guard let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme), url.host?.isEmpty == false else { return nil }
+                return url
+            }
+            result.append(.init(value: value, style: .markdown(size: size, bold: bold, code: code,
+                italic: inline.contains(.emphasized), quote: quoted, strike: inline.contains(.strikethrough), link: link)))
         }
         advance(to: lines.count + 1)
-        return result.length > 0 ? result : literal()
+        return result.contains { !$0.value.isEmpty } ? .init(rawSource: source, segments: result) : literal()
     }
 }
 
 struct ActivityExcerpt {
-    private var cached: (source: String, text: String)?
+    private static let cache: NSCache<NSData, NSString> = {
+        let cache = NSCache<NSData, NSString>()
+        cache.countLimit = 320
+        cache.totalCostLimit = 2 * 1024 * 1024
+        return cache
+    }()
 
-    mutating func display(_ source: String) -> String {
-        if let cached, cached.source.utf8.elementsEqual(source.utf8) { return cached.text }
-        let rendered = MarkdownCore.messageBody(source, excerpt: true).string
+    mutating func display(_ source: String) -> String { Self.excerpt(source) }
+
+    private static func excerpt(_ source: String) -> String {
+        let key = Data(source.utf8) as NSData
+        if let cached = cache.object(forKey: key) { return cached as String }
+        let rendered = MarkdownCore.parse(source, excerpt: true).string
         let text = String(rendered.singleLineActivityText.prefix(256))
-        cached = (source, text)
+        cache.setObject(text as NSString, forKey: key, cost: key.length + text.utf8.count)
         return text
+    }
+
+    static func prefill(_ rows: [ActivityItem]) -> Task<Void, Never> {
+        let sources = rows.map(\.message)
+        return Task.detached(priority: .utility) {
+            for source in sources {
+                guard !Task.isCancelled else { return }
+                _ = excerpt(source)
+            }
+        }
     }
 }
 

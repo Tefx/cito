@@ -14,11 +14,18 @@ final class MenuStore: ObservableObject {
         let control: DeviceControlStatus?
         let canManage: Bool
         var activeCount: Int { sessions.filter { $0.availability == "ACTIVE" }.count }
+        var autoApplication: DeviceControlStatus.AutoApplication { control?.autoApplication ?? .reported(autoListen) }
     }
     struct DirectoryDevice {
         let hub: String
         let id: OpaqueString
         let title: String
+    }
+
+    func deviceTitle(_ device: Device) -> String {
+        guard let id = device.hostID else { return device.title }
+        let collides = devices.contains { $0.id != device.id && $0.title.caseInsensitiveCompare(device.title) == .orderedSame }
+        return deviceTitleWithSuffix(device.title, id: id, collides: collides)
     }
 
     func directoryDevice(_ displayed: Device) -> DirectoryDevice? {
@@ -63,6 +70,8 @@ final class MenuStore: ObservableObject {
     @Published private(set) var expandedDevices = Set<DeviceID>()
     @Published private(set) var renaming: FleetEntry?
     @Published private(set) var harnesses: [HarnessMeta] = []
+    private(set) var harnessByID: [String: HarnessMeta] = [:]
+    func harness(_ id: String) -> HarnessMeta? { harnessByID[id] }
     @Published private(set) var discovery: [DiscoveryState] = []
     @Published private(set) var registeredGlobalShortcut: GlobalHotKey.Binding?
     private var networkOnlineCount = 0
@@ -100,7 +109,7 @@ final class MenuStore: ObservableObject {
         return available.filter { $0.needs_reload == true }.compactMap(reloadCommand).filter { seen.insert($0).inserted }
     }
     func reloadCommand(_ candidate: Candidate) -> String? {
-        [candidate.reload_command, harnesses.first { $0.id == candidate.harness }?.reload_command]
+        [candidate.reload_command, harness(candidate.harness)?.reload_command]
             .compactMap { $0 }.first { !$0.isEmpty }
     }
     static let appShortcutDisplay = "⌘K in Cito"
@@ -113,9 +122,11 @@ final class MenuStore: ObservableObject {
     }
     var copyFeedback: CopyFeedback? { app?.copyFeedback }
 
-    func setRegisteredGlobalShortcut(_ binding: GlobalHotKey.Binding?) { registeredGlobalShortcut = binding }
+    func setRegisteredGlobalShortcut(_ binding: GlobalHotKey.Binding?) {
+        if registeredGlobalShortcut != binding { registeredGlobalShortcut = binding }
+    }
 
-    func statusItemPresentation(unreadCount: Int) -> StatusItemPresentation {
+    func statusItemPresentation(unreadCount: Int?) -> StatusItemPresentation {
         let hubs = app?.hubs.filter(\.enabled) ?? []
         let connected = hubs.filter { $0.readiness == .connected }
         // The daemon counts active agent fleet entries, local and remote, before
@@ -125,9 +136,8 @@ final class MenuStore: ObservableObject {
                 $0.hub == hub.name && $0.is_self_principal && $0.harness != "human" && $0.availability == "ACTIVE"
             }.count)
         }
-        return .init(needsAttention: hubs.contains { hub in
-            (hub.readiness != .connected && hub.readiness != .connecting) || hub.diagnostic != nil
-        }, connectedHubCount: connected.count, connecting: hubs.contains { $0.readiness == .connecting },
+        return .init(needsAttention: hubs.contains { $0.connectionHealth == .attention },
+        connectedHubCount: connected.count, connecting: hubs.contains { $0.readiness == .connecting },
         personalInboxActive: connected.contains { $0.human_paused != true && $0.human_availability == "ACTIVE" },
         paused: hubs.contains { $0.human_paused == true }, listeningAgentCount: listeningAgentCount,
         onlineCount: networkOnlineCount, unreadCount: unreadCount,
@@ -151,16 +161,21 @@ final class MenuStore: ObservableObject {
             fleet.removeAll { !unchanged.contains($0.hub) }
         }
         if let rows = snapshot.available { discovered = rows }
-        if let rows = snapshot.harnesses { harnesses = rows }
-        if let rows = snapshot.discovery { discovery = rows }
-        let enabled = Set(snapshot.hubs.filter(\.enabled).map(\.name))
-        let knownRemotes = Set(fleet.lazy.filter { !$0.is_local }.map {
-            GroupKey(hub: $0.hub, device: .remote(.init(wrappedValue: $0.host_id)))
-        })
-        expandedOverrides = expandedOverrides.filter { enabled.contains($0.key.hub) &&
-            ($0.key.device == .thisMac || knownRemotes.contains($0.key))
+        if let rows = snapshot.harnesses, harnesses != rows {
+            harnessByID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+            harnesses = rows
         }
-        availabilityOverrides = availabilityOverrides.filter { enabled.contains($0.key) }
+        if let rows = snapshot.discovery, discovery != rows { discovery = rows }
+        let configured = Set(snapshot.hubs.map(\.name))
+        let replaced = Set(previousHubs.compactMap { old -> String? in
+            guard let next = snapshot.hubs.first(where: { $0.name == old.name }),
+                  !ControlFence(old).sharesDraftAuthority(with: ControlFence(next)) else { return nil }
+            return old.name
+        })
+        expandedOverrides = expandedOverrides.filter { configured.contains($0.key.hub) && !replaced.contains($0.key.hub) }
+        availabilityOverrides = availabilityOverrides.filter { configured.contains($0.key) && !replaced.contains($0.key) }
+        if let choice = approvalChoice, let name = choice.authority.hub,
+           !configured.contains(name) || replaced.contains(name) { approvalChoice = nil }
         if let selectedHub, app?.hub(selectedHub) == nil { self.selectedHub = nil }
         project()
     }
@@ -176,9 +191,15 @@ final class MenuStore: ObservableObject {
     private var projectedHub: String?
 
     private func project() {
-        if currentHub?.name != projectedHub { selectedDevice = nil; projectedHub = currentHub?.name }
+        if currentHub?.name != projectedHub {
+            if selectedDevice != nil { selectedDevice = nil }
+            projectedHub = currentHub?.name
+        }
         guard let hub = currentHub else {
-            devices = []; available = []; expandedDevices = []; availableExpanded = true
+            if !devices.isEmpty { devices = [] }
+            if !available.isEmpty { available = [] }
+            if !expandedDevices.isEmpty { expandedDevices = [] }
+            if !availableExpanded { availableExpanded = true }
             return
         }
         let rows = fleet.filter { $0.hub == hub.name && $0.is_self_principal }
@@ -192,37 +213,40 @@ final class MenuStore: ObservableObject {
         let remoteDevices = remote.compactMap { (id, entries) -> Device? in
             guard let first = entries.first else { return nil }
             let metadata = entries.compactMap(\.device_control).first { $0.host_id.utf8.elementsEqual(id.wrappedValue.utf8) }
-            var title = singleLineDisplayText(first.host_name)
-            if title.lowercased().hasSuffix(".local") { title = String(title.dropLast(6)) }
-            return .init(id: .remote(id), hostID: id, title: title.isEmpty ? "Remote Device" : title,
+            let name = deviceDisplayName(first.host_name)
+            return .init(id: .remote(id), hostID: id, title: name.isEmpty ? "Remote Device" : name,
                          online: entries.contains { $0.availability == "ACTIVE" }, sessions: entries.filter { $0.harness != "human" },
-                         autoListen: metadata?.desired_auto_listen ?? metadata?.reported_auto_listen, control: metadata,
+                         autoListen: metadata?.reported_auto_listen, control: metadata,
                          canManage: metadata?.supports_remote_management == true && metadata?.supports_policy_cas == true &&
                             hub.action_authority?.instance != nil && entries.contains { $0.device_can_manage == true })
         }.sorted {
             let lhs = $0.title.lowercased(), rhs = $1.title.lowercased()
             return lhs == rhs ? ($0.hostID?.wrappedValue ?? "").utf8.lexicographicallyPrecedes(($1.hostID?.wrappedValue ?? "").utf8) : lhs < rhs
         }
-        devices = [thisMac] + remoteDevices
-        if let selectedDevice, !devices.contains(where: { $0.id == selectedDevice }) { self.selectedDevice = nil }
-        available = discovered.filter { candidate in
+        let nextDevices = [thisMac] + remoteDevices
+        if devices != nextDevices { devices = nextDevices }
+        if let selectedDevice, !nextDevices.contains(where: { $0.id == selectedDevice }) { self.selectedDevice = nil }
+        let nextAvailable = discovered.filter { candidate in
             !(candidate.listening_hubs ?? []).contains(hub.name) && !localSessions.contains {
                 $0.harness == candidate.harness && $0.session_id?.utf8.elementsEqual(candidate.session_id.utf8) == true
             }
         }
-        availableExpanded = availabilityOverrides[hub.name] ?? (activeSessionCount == 0)
+        if available != nextAvailable { available = nextAvailable }
+        let nextExpansion = availabilityOverrides[hub.name] ?? (activeSessionCount == 0)
+        if availableExpanded != nextExpansion { availableExpanded = nextExpansion }
         recomputeExpansion()
     }
 
     private func recomputeExpansion() {
         guard let hub = currentHub else { return }
         let smallFleet = devices.count <= 3
-        expandedDevices = Set(devices.filter { device in
+        let expanded = Set(devices.filter { device in
             guard includesSessions(on: device.id), !device.sessions.isEmpty else { return false }
             if let explicit = expandedOverrides[.init(hub: hub.name, device: device.id)] { return explicit }
             if device.id == .thisMac { return true }
             return device.online && device.activeCount > 0 && smallFleet
         }.map(\.id))
+        if expandedDevices != expanded { expandedDevices = expanded }
     }
 
     func toggleDevice(_ id: DeviceID, all: Bool = false) {
@@ -252,10 +276,7 @@ final class MenuStore: ObservableObject {
 
     private func attention(_ hub: Hub) -> HubAttention? {
         let readiness: HubReadiness?
-        switch hub.readiness {
-        case .connected, .connecting, .disabled: readiness = nil
-        default: readiness = hub.readiness
-        }
+        readiness = hub.connectionHealth == .attention ? hub.readiness : nil
         let paused = hub.human_paused == true
         let detached = hub.this_mac_human?.state == .detached
         guard readiness != nil || paused || detached else { return nil }
@@ -266,21 +287,17 @@ final class MenuStore: ObservableObject {
         guard let app else { return }
         var strips: [AlertStrip] = []
         let pending = app.pendingApprovals
-        if pending.isEmpty {
-            if !needsYouExpanded { needsYouExpanded = true }
-        } else {
-            strips.append(.pendingApprovals(pending))
-        }
+        if !pending.isEmpty { strips.append(.pendingApprovals(pending)) }
         let current = currentHub
         if let current, let value = attention(current) { strips.append(.currentHub(value)) }
         let others = app.hubs.filter { $0.enabled && $0.name != current?.name && attention($0) != nil }.map(\.name)
         if !others.isEmpty { strips.append(.otherHubs(others)) }
-        alertStrips = strips
+        if alertStrips != strips { alertStrips = strips }
     }
 
     func chooseApproval(_ id: ManagementApproval.ID) {
         guard app?.pendingApprovals.contains(where: { $0.id == id }) == true else { return }
-        approvalChoice = id
+        if approvalChoice != id { approvalChoice = id }
     }
 
     func selectedApproval(in approvals: [ManagementApproval]) -> ManagementApproval? {
@@ -290,7 +307,7 @@ final class MenuStore: ObservableObject {
 
     func approvalHeadline(for approval: ManagementApproval) -> ApprovalHeadline {
         let verified = projectedHub == approval.hub && currentHub?.action_authority == approval.hub_authority
-        return ApprovalHeadline(approval, devices: verified ? devices : [], harnesses: harnesses)
+        return ApprovalHeadline(approval, devices: verified ? devices : [], harnessByID: harnessByID)
     }
 
     func review(_ approval: ManagementApproval) { app?.reviewApproval(approval) }
@@ -307,10 +324,18 @@ final class MenuStore: ObservableObject {
     func setAutoListen(_ device: Device, enabled: Bool) {
         guard let app, !app.draftEditFenceActive, let hub = currentHub,
               let live = devices.first(where: { $0.id == device.id }), live.canManage, live.hostID == device.hostID,
-              live.autoListen == device.autoListen, let previous = live.autoListen, previous != enabled else { return }
-        if live.id == .thisMac { send(.setAutoListen, hub: hub, fields: ["enabled": enabled]); return }
+              live.autoListen == device.autoListen else { return }
+        if live.id == .thisMac {
+            if let previous = live.autoListen, previous != enabled { send(.setAutoListen, hub: hub, fields: ["enabled": enabled]) }
+            return
+        }
         guard live.online, let host = live.hostID, let status = live.control,
               status.desired_revision == device.control?.desired_revision else { return }
+        switch status.autoApplication {
+        case .pending(let desired, _) where desired == enabled: return
+        case .reported(let reported) where reported == enabled: return
+        default: break // A failed application can be retried at the reviewed revision.
+        }
         sendControl(.device(hostID: host.wrappedValue, action: .setAutoListen(enabled: enabled)), hub: hub,
                     extra: ["expected_revision": status.desired_revision])
     }
@@ -364,8 +389,9 @@ final class MenuStore: ObservableObject {
         guard let app, let row = session(displayed), let hub = currentHub else { return nil }
         switch action {
         case .copyAddress:
-            guard !row.display_address.isEmpty, app.copyFeedback.perform(WorkspaceStore.addressCopyKey(row.routeID), copy: {
-                app.workspace.copyText(row.display_address)
+            let address = preferredCopyAddress(copy: nil, display: row.display_address)
+            guard !address.isEmpty, app.copyFeedback.perform(WorkspaceStore.addressCopyKey(row.routeID), copy: {
+                app.workspace.copyText(address)
             }) else { return nil }
             app.emit(.init(.recordDirectoryReference, fields: ["scoped_id": row.routeID]))
             return nil

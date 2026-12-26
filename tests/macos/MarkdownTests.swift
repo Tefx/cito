@@ -31,6 +31,18 @@ private func runs(_ text: NSAttributedString) -> [Run] {
     return runs
 }
 
+@MainActor
+func markdownOffMain() async throws {
+    let source = "# Deployment review\n\n**Approved** · [Details](https://id.example.com/review)"
+    guard let document = await MarkdownCore.parseOffMain(source) else { throw TestFailure(description: "No worker document") }
+    try expect(document.string == "Deployment review\n\nApproved · Details")
+    let display = MarkdownCore.render(document)
+    try expect(display.rawSource == source && display.text.string == document.string)
+    let styled = runs(display.text)
+    try expect(styled.contains { $0.text == "Approved" && $0.bold })
+    try expect(styled.contains { $0.text == "Details" && $0.link?.host == "id.example.com" })
+}
+
 func markdownCorpus(path: String) throws -> Int {
     let corpus = try JSONDecoder().decode([MarkdownCase].self, from: Data(contentsOf: URL(fileURLWithPath: path)))
     var excerpt = ActivityExcerpt()

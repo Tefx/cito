@@ -187,11 +187,19 @@ private func approvalOnlyAmbientWarning() throws {
     let hub = storeHub("work")
     try f.snapshot(hubs: [hub], fields: ["pending_approvals": [storeApproval(f, id: "offer", hub: "work", expires: 1)], "unread_count": 0])
     let warning = app.statusItemPresentation
+    app.menu.chooseApproval(try app.pendingApprovals.first.unwrap("Missing offered approval").id)
+    let chosen = app.menu.approvalChoice
+    app.menu.needsYouExpanded = false
     try expect(warning.visualState == .warning && warning.badgeText == nil && warning.tooltip.contains("1 approval pending"))
     try expect(warning.tooltip.contains("Connected to 1 Hub") && !warning.tooltip.contains("connection needs attention"))
+    try expect(AppShell.needsApprovalTimer(visible: true, approvals: app.approvals, now: f.now))
+    try expect(!AppShell.needsApprovalTimer(visible: false, approvals: app.approvals, now: f.now))
     f.now += 1
     app.refreshApprovals()
     try expect(app.statusItemPresentation.visualState == .idle && !app.statusItemPresentation.tooltip.contains("approval"))
+    try expect(!AppShell.needsApprovalTimer(visible: true, approvals: app.approvals, now: f.now))
+    try expect(!AppShell.needsApprovalTimer(visible: true, approvals: .init(), now: f.now))
+    try expect(app.menu.approvalChoice == chosen && !app.menu.needsYouExpanded, "A count transition must not reset Menu choices")
 }
 
 @MainActor
@@ -365,13 +373,13 @@ private func menuDeviceApprovalHeadlines() throws {
     app.menu.approveOnce(unmapped)
     try expect(f.written.isEmpty, "Unmapped device must not be approved from Menu")
     app.menu.review(unmapped)
-    let reviewed = try app.approvals.offers.first { $0.id == app.workspace.approvalReview?.approval }
+    let reviewed = try app.approvals.offers.first { $0.id == app.inbox.approvalReview?.approval }
         .unwrap("Review did not open the exact offer")
     try expect(reviewed.consequence == frozen && reviewed.target == .device(hostID: unknown, revision: 3, enrollmentCutoff: 2))
     app.menu.approveOnce(reviewed)
     app.decideApproval(reviewed, decision: .trust)
     try expect(f.written.isEmpty, "Opening Review must not authorize a direct action on another surface")
-    app.decideApproval(reviewed, decision: .approve, review: app.workspace.approvalReview)
+    app.decideApproval(reviewed, decision: .approve, review: app.inbox.approvalReview)
     let reviewedDecision = try f.action(.approvalDecide)
     try expect(reviewedDecision["approval_id"] as? String == unknown && reviewedDecision["decision"] as? String == "approve")
 
@@ -410,7 +418,7 @@ private func menuSessionApprovalHeadlines() throws {
             "target": ["kind": "attachment", "listener_id": listener, "host_id": host, "revision": 3],
             "consequence": consequence
         ]) { _, value in value })
-        try expect(ApprovalHeadline(approval, devices: [], harnesses: []) == .review(expected))
+        try expect(ApprovalHeadline(approval, devices: [], harnessByID: [:]) == .review(expected))
         try expect(approval.consequence == consequence)
     }
 }
@@ -568,6 +576,30 @@ private func deviceStopStore() throws {
     let affected = expected?["affected_enrollments"] as? [[String: String]]
     try expect(expected?["device_incarnation"] as? String == "device-generation" && affected?.first?["listener_id"] == "new")
     try expect(request["expected_revision"] as? Int == 7 && request["expected_authority"] != nil)
+
+    func projectAuto(attempted: Int, applied: Int, reported: Bool, error: String? = nil) throws -> MenuStore.Device {
+        var row = remote("new")
+        var control = try (row["device_control"] as? [String: Any]).unwrap("Missing remote Auto control")
+        control["desired_revision"] = 8
+        control["desired_auto_listen"] = false
+        control["applied_revision"] = applied
+        control["attempted_revision"] = attempted
+        control["reported_auto_listen"] = reported
+        control["last_error"] = error
+        row["device_control"] = control
+        try f.snapshot(fields: ["fleet": [row]])
+        return try app.menu.devices.last.unwrap("Missing remote Auto row")
+    }
+    let pending = try projectAuto(attempted: 7, applied: 7, reported: true, error: "Previous revision failed")
+    try expect(pending.autoListen == true && pending.autoApplication == .pending(desired: false, reported: true) && app.menu.expandedDevices.isEmpty)
+    app.menu.setAutoListen(pending, enabled: false)
+    try expect(f.written.isEmpty, "A pending desired state must not submit the same intent again")
+    let failed = try projectAuto(attempted: 8, applied: 7, reported: true, error: "Device could not apply Auto Listen")
+    try expect(failed.autoListen == true && failed.autoApplication == .failed("Device could not apply Auto Listen"))
+    app.menu.setAutoListen(failed, enabled: false)
+    try expect(f.action(.control)["expected_revision"] as? Int == 8)
+    let applied = try projectAuto(attempted: 8, applied: 8, reported: false)
+    try expect(applied.autoListen == false && applied.autoApplication == .reported(false))
 }
 
 // Captured open_settings and open_directory responses from the packaged daemon
@@ -579,6 +611,28 @@ private func daemonFrames() throws -> [[String: Any]] {
         throw TestFailure(description: "Missing captured daemon frames")
     }
     return frames
+}
+
+@MainActor
+private func optionalProjectionHealth() throws {
+    let f = StoreFixture(), app = f.app
+    let fields = try (daemonFrames()[0]["settings"] as? [String: Any]).unwrap("Missing Settings replay")
+    let rows = try (fields["apps"] as? [[String: Any]]).unwrap("Missing installed projection")
+    let optional = try rows.first.unwrap("Missing optional app fixture")
+    let hub = storeHub("work", ["status": "connecting", "error": "Refreshing connection"])
+    try f.snapshot(hubs: [hub])
+    let settings = storeSettings(hubs: [hub]).merging(["apps": [optional]]) { _, update in update }
+    try f.receive(.settings, ["settings": settings])
+    let row = try app.settings.apps.first.unwrap("Missing optional app")
+    try expect(row.installed == false && app.settings.appPresentationState(row) == .unconfigured && app.settings.tabHealth(.apps) == .neutral)
+    try expect(app.settings.tabHealth(.hubs) == .pending && app.statusItemPresentation.visualState == .idle)
+    let failed = optional.merging(["status": "error", "detail": "Could not inspect setup"]) { _, update in update }
+    try f.receive(.settings, ["settings": settings.merging(["apps": [failed]]) { _, update in update }])
+    try expect(app.settings.tabHealth(.apps) == .attention)
+    let offline = storeHub("work", ["status": "offline", "error": "Connection unavailable"])
+    try f.snapshot(hubs: [offline])
+    try f.receive(.settings, ["settings": storeSettings(hubs: [offline])])
+    try expect(app.settings.tabHealth(.hubs) == .attention && app.statusItemPresentation.visualState == .warning)
 }
 
 @MainActor
@@ -695,7 +749,7 @@ private func approvalFleetLabelCollisions() throws {
         app.decideApproval(current, decision: .trust)
         try expect(f.written.isEmpty, "Direct approval or trust escaped the collision check")
         app.menu.review(current)
-        let review = try app.workspace.approvalReview.unwrap("Missing explicit review")
+        let review = try app.inbox.approvalReview.unwrap("Missing explicit review")
         let reviewed = try app.approvals.offers.first { $0.id == review.approval }.unwrap("Missing reviewed offer")
         try expect(reviewed.consequence == frozen && reviewed.target == frozenTarget)
 
@@ -769,8 +823,8 @@ private func directoryStore() throws {
     try f.directory(four, fields: ["peers": ranked])
     try expect(workspace.peers.map(\.session_id) == ["rank-first", "rank-second"] && workspace.peers.first?.about == "Daemon ranked snippet")
     let external = try workspace.peers.last.unwrap("No remote result")
-    try expect(WorkspaceStore.subtitle(external, allHubs: true, hubCount: 2) == "@alice · acme/service/review · cloud · #rank-sec · personal")
-    try expect(!WorkspaceStore.subtitle(external, allHubs: false, hubCount: 2).hasSuffix("personal"))
+    try expect(workspaceLocation(repo: external.repo, branch: external.branch, cwd: external.cwd) == "acme/service @ review")
+    try expect(deviceDisplayName(external.host_name) == "cloud")
     try expect(workspace.showsDeviceFilter && workspace.selectedDeviceFilter == .all)
     workspace.selectDevice(.device(.init(wrappedValue: "desktop")))
     try expect(workspace.visiblePeers.count == 1 && f.written.isEmpty)
@@ -792,8 +846,8 @@ private func directoryStore() throws {
     try expect(feedback.result(for: WorkspaceStore.addressCopyKey("work:rank-second")) == nil)
     try f.snapshot(fields: ["directory_revision": ["order": ["personal"], "by_hub": ["personal": "revision-one"]]])
     let sameCountSwap = try f.action(.queryDirectory)
-    try f.directory(four, fields: ["peers": ranked])
-    try expect(workspace.peers.isEmpty)
+    try f.directory(four, fields: ["peers": [storePeer("stale")]])
+    try expect(workspace.peers.map(\.session_id) == ["rank-first", "rank-second"] && workspace.directoryActionPeer == nil)
     workspace.close()
     _ = try f.action(.closeDirectory)
     workspace.open()
@@ -918,7 +972,7 @@ private func directoryHotkeyReuse() throws {
 
 @MainActor
 private func crossHubApprovalReview() throws {
-    let f = StoreFixture(), app = f.app, workspace = app.workspace
+    let f = StoreFixture(), app = f.app, workspace = app.inbox
     let hubs = [storeHub(), storeHub("personal")]
     let offers = [storeApproval(f, id: "same-id", hub: "work"), storeApproval(f, id: "same-id", hub: "personal")]
     try f.snapshot(hubs: hubs, fields: ["pending_approvals": offers])
@@ -958,6 +1012,7 @@ private func directoryCoverage() throws {
     let pages = try (JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]]).unwrap("Missing coverage frames")
     let f = StoreFixture(), workspace = f.app.workspace
     try f.snapshot(hubs: [storeHub("local"), storeHub("work", ["status": "offline"])])
+    let localReasons: [DirectoryFrame.Page.LocalDiscoveryReason?] = [.noEligibleHub, .noEligibleHub, .scanning, nil, .noMatches]
     let notices = ["The search Hub could not be resolved.", "The search Hub conflicts with the selected Hub.",
                    "Network search is unavailable.", "Network results may be incomplete.", "No matching sessions or people."]
     try expect(pages.count == notices.count)
@@ -970,7 +1025,18 @@ private func directoryCoverage() throws {
         try expect(workspace.directoryEmptyText == "Searching…")
         if index == 3 { fields["peers"] = [storePeer("peer", hub: "local")] }
         try f.directory(f.action(index == 0 ? .openDirectory : .queryDirectory), fields: fields)
+        try expect(workspace.localDiscoveryReason == localReasons[index])
         if index == 3 {
+            let candidate = try workspace.visibleCandidates.first.unwrap("Missing a local endpoint in partial coverage")
+            try expect(candidate.endpoint_pid == 501 && candidate.listenReadiness == .ready && candidate.canListen)
+            var raw = try (fields["local_candidates"] as? [[String: Any]])?.first.unwrap("Missing candidate fixture") ?? [:]
+            for (wire, readiness): (String, DirectoryCandidate.ListenReadiness) in [
+                ("hub_unavailable", .hubUnavailable), ("needs_reload", .needsReload), ("endpoint_unavailable", .endpointUnavailable)
+            ] {
+                raw["listen_readiness"] = wire
+                let blocked = try decode(DirectoryCandidate.self, raw)
+                try expect(blocked.listenReadiness == readiness && !blocked.canListen)
+            }
             try expect(workspace.visiblePeers.first?.hub == "local" && workspace.directoryCoverage?.notice == notices[index])
             let page = try workspace.directory.unwrap("No partial page")
             try expect(page.coverage(for: "local").notice == nil && page.coverage(for: "local").details.isEmpty)
@@ -1178,7 +1244,7 @@ private func enrollmentRefresh(revision: Bool, order: EnrollmentRefreshOrder) th
         store.refresh()
     }
     let query = try f.action(.queryDirectory)
-    try expect(store.queryPending && store.directory == nil && store.directorySelection == nil && store.directoryCoverage == nil)
+    try expect(store.queryPending && store.directory != nil && store.directorySelection == replay.selection && store.directoryCoverage?.status == .partial)
     try expect(store.directoryActionPeer == nil && f.app.isPending(replay.listenID))
     store.listen(replay.candidate, compose: true)
     try expect(f.written.isEmpty, "Stale candidate could send a second Listen")
@@ -1208,7 +1274,7 @@ private func enrollmentRefresh(revision: Bool, order: EnrollmentRefreshOrder) th
                store.composerDisplayTarget == address && store.composerStatus == .ready)
     try expect(!f.app.isPending(replay.listenID))
     if order == .commitFirst {
-        try expect(store.queryPending && store.directory == nil && store.directorySelection == nil)
+        try expect(store.queryPending && store.directory != nil && store.directorySelection == replay.selection)
         try finishRefresh()
     }
     store.closeComposer()
@@ -1689,6 +1755,15 @@ private final class MountedInbox {
         window.contentView?.layoutSubtreeIfNeeded()
     }
 
+    func awaitReaderText(_ expected: String) async throws {
+        let deadline = ContinuousClock.now + .milliseconds(250)
+        while reader?.string != expected, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(1))
+            layout()
+        }
+        try expect(reader?.string == expected, "The mounted Reader did not commit \(expected.debugDescription); got \(reader?.string.debugDescription ?? "no reader")")
+    }
+
     var reader: SelectableAttributedText.TextView? {
         func find(_ view: NSView) -> SelectableAttributedText.TextView? {
             if let reader = view as? SelectableAttributedText.TextView { return reader }
@@ -1700,13 +1775,14 @@ private final class MountedInbox {
 
 @MainActor
 private func passiveInboxReader(_ f: StoreFixture, inbox: MountedInbox, width: CGFloat,
-                                open: [String: Any], rows: [[String: Any]]) throws {
+                                open: [String: Any], rows: [[String: Any]]) async throws {
     let app = f.app, store = app.workspace
     let row = store.activityRows[0], id = WorkspaceStore.ActivityRowID(row)
     let reader = try inbox.reader.unwrap("Expected mounted Reader")
     let menu = try store.activityMenu(for: row).unwrap("Missing menu before passive delivery")
     try expect(inbox.window.contentView?.bounds.size == CGSize(width: width, height: 590))
-    try expect(reader.string == "Expanded" && store.canReply(row) && store.canMarkRead(row) && store.canRemove(row))
+    try await inbox.awaitReaderText("Expanded")
+    try expect(store.canReply(row) && store.canMarkRead(row) && store.canRemove(row))
     try f.snapshot(fields: f.activityPage(open, rows: rows))
     try expect(!store.queryPending && store.activity?.activity_offset == 0 && store.selectedActivity == id &&
                store.activityMenu(for: row)?.target == menu.target && store.selectedMessageBody == "Expanded" &&
@@ -1767,7 +1843,79 @@ private func passiveInboxReader(_ f: StoreFixture, inbox: MountedInbox, width: C
     try expect(retry["activity_snapshot"] as? String == "T4" && retry["signal_id"] as? String == "M" && f.written.isEmpty)
     try f.receive(.activityMessageBody, ["request_id": retry["request_id"]!, "hub": "work", "signal_id": "M", "seq": 7, "message": "Current"])
     inbox.layout()
-    try expect(inbox.reader?.string == "Current" && !deselected && !copied && f.written.isEmpty)
+    try await inbox.awaitReaderText("Current")
+    try expect(!deselected && !copied && f.written.isEmpty)
+}
+
+@MainActor
+private func independentDirectoryAndInbox() throws {
+    let f = StoreFixture(), app = f.app, directory = app.workspace, inbox = app.inbox
+    try f.snapshot()
+    directory.open()
+    let directoryOpen = try f.action(.openDirectory)
+    inbox.open(mode: .activity)
+    try expect(inbox.queryPending && f.written.isEmpty, "Activity must not supersede the daemon's in-flight Find")
+    let attachment: [String: Any] = ["host_id": "studio", "location": "device", "display_name": "Studio.local", "availability": "ACTIVE", "is_local": false]
+    let peer = storePeer("target").merging(["attachments": [attachment]]) { _, update in update }
+    try f.directory(directoryOpen, fields: ["peers": [peer]])
+    let inboxOpen = try f.action(.openDirectory)
+    directory.selectDirectory(.peer(.init(wrappedValue: "work:target")))
+    directory.selectDevice(.device(.init(wrappedValue: "studio")))
+    try expect(directory.deviceIDs == [.init(wrappedValue: "studio")] && directory.deviceTitle(.init(wrappedValue: "studio")) == "Studio")
+    try expect(directory.visiblePeers.map(\.scoped_id) == ["work:target"])
+    let raw = storeRow("parent").merging(["body_generation": "body-v1", "message_truncated": true]) { _, update in update }
+    try f.activity(inboxOpen, rows: [storeRow("first")], fields: ["activity_total": 81, "activity_next_offset": 80])
+    inbox.moveActivityPage(forward: true)
+    try f.activity(f.action(.queryDirectory), rows: [raw], fields: ["activity_total": 81])
+    let parent = try inbox.activityRows.first.unwrap("Missing selected original")
+    let selection = WorkspaceStore.ActivityRowID(parent)
+    inbox.selectActivity(selection)
+    inbox.loadVisibleMessageBody(inbox.eagerBodyTarget(for: parent))
+    let read = try f.action(.readActivityMessage)
+    try expect(read["expected_body_generation"] as? String == "body-v1" && read["expected_row_generation"] == nil && read["activity_snapshot"] == nil)
+    try f.receive(.activityMessageBody, ["request_id": read["request_id"]!, "hub": "work", "signal_id": "parent", "seq": 7, "message": "Full original"])
+    try expect(inbox.selectedMessageBody == "Full original" && f.written.isEmpty, "Loading an original must not acknowledge it")
+    inbox.copyMessage(parent)
+    let copy = try f.action(.copyActivityMessage)
+    try expect(copy["expected_body_generation"] as? String == "body-v1" && copy["expected_row_generation"] == nil)
+    try f.receive(.error, ["request_id": copy["request_id"]!, "source_op": "copy_activity_message", "error": "Stale original", "error_code": "STALE_GENERATION"])
+
+    directory.refresh()
+    let find = try f.action(.queryDirectory)
+    try expect(directory.directorySelection != nil && directory.peers.count == 1 && !directory.directoryActionsAvailable)
+    inbox.markRead(parent)
+    let ack = try f.action(.ackSignals)
+    try expect(ack["expected_row_generation"] as? String == "generation-7" && ack["expected_body_generation"] == nil)
+    var readback = raw
+    readback["row_generation"] = nil
+    readback["unread"] = false
+    let passive = f.activityPage(inboxOpen, rows: [storeRow("first")]).merging([
+        "activity_snapshot": "after-read", "activity_total": 81, "activity_unread_count": 0,
+        "request_id": ack["request_id"]!, "source_op": "ack_signals", "committed": true
+    ]) { _, update in update }
+    try f.receive(.state, passive)
+    try expect(inbox.queryPending && !inbox.canCopyMessage(parent) && !inbox.canMarkRead(parent) && f.written.isEmpty)
+    try expect(inbox.activity?.activity_offset == 80 && inbox.selectedActivity == selection && inbox.selectedMessageBody == "Full original")
+    try f.directory(find, fields: ["peers": [peer]])
+    try expect(directory.directoryActionsAvailable && directory.directorySelection == .peer(.init(wrappedValue: "work:target")))
+    let refresh = try f.action(.queryDirectory)
+    try expect(refresh["activity_offset"] as? Int == 80 && refresh["activity_snapshot"] as? String == "after-read")
+    try f.activity(refresh, rows: [readback], fields: ["activity_snapshot": "after-read", "activity_total": 81, "activity_unread_count": 0])
+    try expect(inbox.selectedActivity == selection && inbox.selectedMessageBody == "Full original" && !inbox.queryPending)
+    try expect(inbox.activityRows.first?.row_generation == nil && inbox.activityRows.first?.body_generation == "body-v1" && f.written.isEmpty)
+    inbox.refresh()
+    readback["body_generation"] = "body-v2"
+    try f.activity(f.action(.queryDirectory), rows: [readback], fields: ["activity_snapshot": "new-original", "activity_total": 81])
+    try expect(inbox.selectedActivity == selection && inbox.selectedMessageBody == nil,
+               "A changed body generation must discard the old full text even if the preview did not change")
+    var query = inbox.query
+    query.text = .init(wrappedValue: "different account activity search")
+    inbox.changeQuery(query)
+    try expect(inbox.activity == nil && inbox.selectedActivity == nil && inbox.selectedMessageBody == nil && directory.directoryActionsAvailable)
+    let search = try f.action(.queryDirectory)
+    try f.activity(search, rows: [])
+    inbox.close()
+    try expect(directory.isOpen && f.written.isEmpty, "Closing Inbox must not close the shared daemon subscription")
 }
 
 @MainActor
@@ -1816,7 +1964,7 @@ private func passiveActivityReplacementFailures() throws {
 }
 
 @MainActor
-private func inboxEagerBody() throws {
+func inboxEagerBody() async throws {
     let f = StoreFixture(), app = f.app, store = app.workspace
     try f.snapshot()
     store.open(mode: .activity)
@@ -1853,7 +2001,7 @@ private func inboxEagerBody() throws {
     inbox.window.setContentSize(.init(width: 540, height: 590))
     layoutReader()
     try expect(store.selectedMessageBody == "Expanded" && store.readerFailure == nil && f.written.isEmpty)
-    try passiveInboxReader(f, inbox: inbox, width: 540, open: compactOpen, rows: [raw, second])
+    try await passiveInboxReader(f, inbox: inbox, width: 540, open: compactOpen, rows: [raw, second])
 
     store.close()
     _ = try f.action(.closeDirectory)
@@ -1876,7 +2024,7 @@ private func inboxEagerBody() throws {
     try expect(store.selectedActivity == .init(row) && store.loadingOriginal && f.written.isEmpty)
     try f.receive(.activityMessageBody, ["request_id": fresh["request_id"]!, "hub": "work", "signal_id": "M", "seq": 7, "message": "Expanded"])
     layoutReader()
-    try passiveInboxReader(f, inbox: inbox, width: 790, open: open, rows: [raw, second])
+    try await passiveInboxReader(f, inbox: inbox, width: 790, open: open, rows: [raw, second])
     store.selectActivity(.init(store.activityRows[2]))
     layoutReader()
     let split = try f.action(.readActivityMessage)
@@ -1890,8 +2038,10 @@ private func inboxEagerBody() throws {
     try expect(f.written.isEmpty && clipboard == "Unrelated clipboard text" && store.activityRows.allSatisfy(\.unread),
                "Visibility and manual body retry must not ACK or copy")
     try revision("sender-changed", rows: [arrival, raw, second.merging(["can_reply": false]) { _, new in new }], snapshot: "T2")
-    _ = try f.action(.queryDirectory)
-    try expect(store.selectedActivity == nil && store.selectedMessageBody == nil && store.queryPending)
+    let update = try f.action(.queryDirectory)
+    try expect(store.selectedActivity == .init(store.activityRows[2]) && store.selectedMessageBody == "Split body" && store.queryPending)
+    try f.activity(update, rows: [arrival, raw, second.merging(["can_reply": false]) { _, new in new }], fields: ["activity_snapshot": "T2"])
+    try expect(!store.queryPending && store.selectedMessageBody == "Split body" && !store.canReply(store.activityRows[2]))
 }
 
 @MainActor
@@ -2104,7 +2254,8 @@ private func activitySettlement(in view: ActivitySettlementView) throws {
                 let action = op == .ackSignals ? "Mark Read" : op == .markActivityRead ? "Mark All Read" : op == .clearActivityHistory ? "Remove" : "Clear History"
                 let expectedError = diagnostic.map { "\(action): No change was made. Review the refreshed counts and items before retrying. \($0)" }
                 try expect(workspace.error == expectedError, context)
-                try expect(workspace.activity == nil && workspace.scopedUnreadCount == nil && workspace.queryPending, context)
+                try expect(workspace.activity?.activity_snapshot == previousPage && workspace.scopedUnreadCount == previousCount &&
+                           workspace.queryPending && !workspace.hasActivitySnapshot, context)
                 let refresh = try f.action(.queryDirectory)
                 try expect(refresh["mode"] as? String == "activity" && refresh["hub"] as? String == workspace.query.hub &&
                            refresh["filter"] as? String == workspace.query.filter.rawValue && refresh["activity_snapshot"] == nil, context)
@@ -2264,7 +2415,7 @@ private func committedSendAdvisory() throws {
         if reply {
             // Settling the reply acknowledgement invalidates the Activity page.
             try f.receive(.state, ["request_id": ack["request_id"]!, "source_op": "ack_signals", "committed": true])
-            try expect(workspace.activity == nil)
+            try expect(workspace.activity != nil && workspace.queryPending && !workspace.hasActivitySnapshot)
         } else { workspace.refresh() }
         try expectHidden(pending: true)
         try failQuery(f.action(.queryDirectory))
@@ -2302,8 +2453,12 @@ private func committedSendAdvisory() throws {
         try expectCopyable()
         try f.snapshot(hubs: wireHubs, fields: directoryRevision("after-rename", personal: reply ? "unchanged" : "off-scope-rename"))
         try expect(f.app.hubs.filter(\.enabled).map { ControlFence($0) } == fences && workspace.query == rowQuery)
-        try expect(workspace.directory == nil && workspace.activity == nil && workspace.directoryCoverage == nil &&
-                   workspace.directorySelection == nil && workspace.selectedActivity == nil)
+        if reply {
+            try expect(workspace.activity != nil && workspace.selectedActivity != nil && !workspace.hasActivitySnapshot)
+        } else {
+            try expect(workspace.directory != nil && workspace.directoryCoverage != nil && workspace.directorySelection != nil &&
+                       !workspace.directoryActionsAvailable)
+        }
         try expectHidden(pending: true)
         try failQuery(f.action(.queryDirectory))
         try expect(workspace.error == "Refresh failed" && workspace.peers.isEmpty && workspace.activityRows.isEmpty)
@@ -2465,7 +2620,8 @@ private func effectiveDirectoryRevision() throws {
                workspace.peers.map(\.scoped_id) == ["local:target"])
     try revision("local-2", "work-3")
     let inScope = try f.action(.queryDirectory)
-    try expect(workspace.queryPending && workspace.directorySelection == nil && workspace.queryScope != scope)
+    try expect(workspace.queryPending && workspace.directorySelection == selection && workspace.queryScope != scope &&
+               workspace.directoryActionPeer == nil)
     try f.receive(.error, ["request_id": inScope["request_id"]!, "error": "No scope from refresh"])
     try revision("local-2", "work-4")
     try expect(!workspace.queryPending && f.written.isEmpty, "A scope-less failure must preserve the same-selector watch")
@@ -2503,8 +2659,8 @@ private func pendingDirectoryRevision(manual: Bool) throws {
     if manual { workspace.refresh() } else { try revision(local, "work-1") }
     let pending = try f.action(.queryDirectory)
     let scope = workspace.queryScope
-    try expect(workspace.queryPending && workspace.directory == nil && workspace.directoryCoverage == nil &&
-               workspace.directorySelection == nil && workspace.directoryActionPeer == nil && workspace.error == nil)
+    try expect(workspace.queryPending && workspace.directory != nil && workspace.directoryCoverage != nil &&
+               workspace.directorySelection == selection && workspace.directoryActionPeer == nil && workspace.error == nil)
     try revision(local, "work-2")
     try expect(workspace.queryScope == scope && workspace.queryPending && f.written.isEmpty,
                "A Work-only revision superseded the pending Local refresh")
@@ -2519,7 +2675,7 @@ private func pendingDirectoryRevision(manual: Bool) throws {
     let replacement = try f.action(.queryDirectory)
     try f.directory(superseded, fields: page)
     try expect(replacement["request_id"] as? String != superseded["request_id"] as? String &&
-               workspace.queryPending && workspace.directory == nil && workspace.directorySelection == nil)
+               workspace.queryPending && workspace.directory != nil && workspace.directorySelection == selection)
     try f.directory(replacement, fields: ["effective_scope": page["effective_scope"]!])
     try expect(!workspace.queryPending && workspace.directorySelection == nil && f.written.isEmpty,
                "A selection whose row disappeared must not be restored")
@@ -2759,7 +2915,7 @@ private func replyStore() throws {
         if navigate {
             try expect(workspace.error == nil && workspace.scopedUnreadCount == 1 && workspace.activity != nil)
         } else {
-            try expect(workspace.error?.hasSuffix("The replied-to row changed.") == true && workspace.activity == nil)
+            try expect(workspace.error?.hasSuffix("The replied-to row changed.") == true && workspace.queryPending && !workspace.hasActivitySnapshot)
             _ = try f.action(.queryDirectory)
         }
         try expect(workspace.pendingActivityMutations.isEmpty && f.written.isEmpty)
@@ -2820,12 +2976,15 @@ private func replyAcknowledgementWaitsForBulk() throws {
         try f.receive(.state, ["request_id": pending["request_id"]!, "source_op": op.rawValue, "committed": true])
         let ack = try f.action(.ackSignals)
         try expect(!store.bulkPending && store.markReadPending(item) && ack["expected_row_generation"] as? String == "generation-7")
-        if bulk == .markRead { _ = try f.action(.queryDirectory) }
+        let activityRefresh = try bulk == .markRead ? f.action(.queryDirectory) : nil
         try f.receive(.composerResult, committed)
         try expect(f.written.isEmpty, "Duplicate receipt must not issue a second ACK")
         try f.receive(.error, ["request_id": ack["request_id"]!, "source_op": "ack_signals", "ok": false,
                                "error_code": "STALE_GENERATION", "error": "The parent is no longer unread."])
-        if bulk == .markRead { _ = try f.action(.queryDirectory) }
+        if let activityRefresh {
+            try expect(store.queryPending && f.app.isPending(try (activityRefresh["request_id"] as? String).unwrap("No refresh ID")))
+            try f.activity(activityRefresh, rows: [])
+        }
         try expect(store.pendingActivityMutations.isEmpty && store.error == nil && f.written.isEmpty)
     }
 }
@@ -3216,8 +3375,17 @@ private func channelStore() throws {
     settings.actOnChannel(.save, scope: .personal, displayed: row, values: ["destination": "alice"])
     try expect(settings.channelFailure(row, scope: .personal) == nil)
     let retry = try f.action(.channelSave)
+    let key = try settings.channelField(row, scope: .personal, key: "destination").unwrap("Missing visible editor identity")
+    let target = try settings.channelTarget(row).unwrap("Missing save target")
+    let stale = storeSettings(channels: [], hubs: [hub]).merging(["channel_inventory_status": "stale"]) { _, next in next }
     try f.receive(.settings, ["request_id": retry["request_id"]!, "source_op": "channel_save", "hub": "work", "channel_id": "inbox",
-                              "ok": true, "committed": true, "receipt_authority": storeAuthority(), "settings": storeSettings(channels: [channel], hubs: [hub])])
+                              "ok": true, "committed": true, "receipt_authority": storeAuthority(), "settings": stale])
+    try expect(settings.channelInventory?.status == .stale && settings.pendingActionByChannel[target] == .save)
+    try expect(settings.channelField(row, scope: .personal, key: "destination") == key && !settings.channelActionsAvailable(row))
+    settings.actOnChannel(.save, scope: .personal, displayed: row, values: ["destination": "not reviewed"])
+    try expect(f.written.isEmpty)
+    try f.receive(.settings, ["settings": storeSettings(channels: [channel], hubs: [hub])])
+    try expect(settings.pendingActionByChannel.isEmpty && settings.channelActionsAvailable(row))
     settings.actOnChannel(.save, scope: .service, displayed: row, values: ["destination": "alice", "gateway": "service value"])
     let service = try f.action(.saveHubService)
     try expect(service["reset_user"] == nil && service["scope"] as? String == "hub" && service["values"] as? [String: String] == ["gateway": "service value"])
@@ -3590,6 +3758,7 @@ func storeTests() -> [(String, @MainActor () throws -> Void)] {
     [("Store Composer intent and 1800-second boundary", composerStore),
      ("Store unchanged draft retries only after definite non-commit", composerRetriesDefiniteNonCommit),
      ("Shared composer honors marked text and protected sends for both draft types", sharedComposerSubmission),
+     ("Optional app and connecting Hub diagnostics remain neutral until a failure", optionalProjectionHealth),
      ("Captured daemon session targets require positive approval identification", daemonApprovalTargets),
      ("Store healthy Hub approval-only ambient warning and expiry", approvalOnlyAmbientWarning),
      ("Store update check and install recovery keep the known release", updateRecoveryKeepsKnownRelease),
@@ -3617,6 +3786,7 @@ func storeTests() -> [(String, @MainActor () throws -> Void)] {
      ("Store Directory message eligibility matches Inspector policy", directoryMessagingEligibility),
      ("Directory hotkey reuses the existing window disposition", directoryHotkeyReuse),
      ("Store Directory effective coverage and scoped recovery", directoryCoverage),
+     ("Simultaneous Directory and Inbox keep page, selection and original across Mark Read", independentDirectoryAndInbox),
      ("Store Directory qualification and partial Hub recovery actions", directoryRecovery),
      ("Store last sent publication scope and account replacement", publicationScope),
      ("Store reviewed Prompt Guard follows canonical Hub destination", promptGuardDestination),
@@ -3633,7 +3803,6 @@ func storeTests() -> [(String, @MainActor () throws -> Void)] {
      ("Activity row menu keeps retained history actions and rejects stale Hub authority", disabledHubActivityMenu),
      ("Passive Activity snapshots invalidate revoked retained menus on page 2", passiveActivityRefreshesLaterPage),
      ("Revoked retained Activity rows clear on removal, mismatch or failed replacement", passiveActivityReplacementFailures),
-     ("Inbox compact and split Readers load once, survive passive delivery, and retry dropped bodies", inboxEagerBody),
      ("Store Clear History hides and acknowledges the reviewed counts", clearHistoryDisclosure),
      ("Store Activity settlement in its originating scope", { try activitySettlement(in: .origin) }),
      ("Store Activity settlement after navigating to Personal Directory", { try activitySettlement(in: .personalDirectory) }),

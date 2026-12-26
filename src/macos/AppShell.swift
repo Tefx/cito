@@ -43,6 +43,7 @@ private final class DirectoryPanel: NSPanel {
 final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopoverDelegate, NSMenuItemValidation {
     let store: AppStore
     private lazy var status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    private var appliedStatus: StatusItemPresentation?
     private let popover = NSPopover()
     private var popoverHost: NSHostingController<MenuPopoverView>?
     private var pendingPopoverResize = false
@@ -79,8 +80,10 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
         store.onReviewApproval = { [weak self] in self?.openInbox() }
         store.captureEditors = { [weak self] in self?.captureEditors() == true }
         store.workspace.showSettings = { [weak self] in self?.openSettings() }
-        store.workspace.copyText = { copyToPasteboard($0) }
-        store.workspace.clipboardRevision = { NSPasteboard.general.changeCount }
+        for surface in [store.workspace, store.inbox] {
+            surface.copyText = { copyToPasteboard($0) }
+            surface.clipboardRevision = { NSPasteboard.general.changeCount }
+        }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -107,9 +110,13 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
             updateApprovalTimer()
         }.store(in: &subscriptions)
         store.menu.objectWillChange.sink { [weak self] in self?.schedulePopoverResize() }.store(in: &subscriptions)
+        store.$approvals.sink { [weak self] _ in
+            DispatchQueue.main.async { self?.updateApprovalTimer() }
+        }.store(in: &subscriptions)
         store.$statusItemPresentation.sink { [weak self] presentation in
             guard let self else { return }
-            CitoStatusIcon.apply(presentation, to: status, dockTile: NSApp.dockTile)
+            CitoStatusIcon.apply(presentation, to: status, dockTile: NSApp.dockTile, previous: appliedStatus)
+            appliedStatus = presentation
         }.store(in: &subscriptions)
         store.start()
     }
@@ -155,7 +162,7 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        if menuItem.action == #selector(showLastSent) { return store.workspace.lastSent != nil }
+        if menuItem.action == #selector(showLastSent) { return lastSentWorkspace.lastSent != nil }
         if menuItem.action == #selector(openInboxShortcut) {
             menuItem.title = settingsIsKey ? "Channels" : "Inbox"
         }
@@ -189,7 +196,7 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
     private func schedulePopoverResize() {
         guard popover.isShown, !pendingPopoverResize else { return }
         pendingPopoverResize = true
-        DispatchQueue.main.async { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(16)) { [weak self] in
             guard let self else { return }
             pendingPopoverResize = false
             if popover.isShown { sizePopover() }
@@ -265,7 +272,7 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
         }
         switch surface {
         case .directory: store.workspace.open(mode: .directory)
-        case .inbox: store.workspace.open(mode: .activity)
+        case .inbox: store.inbox.open(mode: .activity)
         case .settings: store.settings.open()
         }
         NSApp.setActivationPolicy(.regular)
@@ -301,11 +308,12 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
             window = panel
         case .inbox:
             window = makeWindow(title: "Inbox", width: 840, height: 590,
-                                root: InboxView(store: store.workspace, app: store))
+                                root: InboxView(store: store.inbox, app: store))
         case .settings:
             window = makeWindow(title: "Cito Settings", width: 800, height: 600,
                                 root: SettingsAndUpdateView(store: store.settings, app: store,
-                                    openUpdates: { [weak self] in self?.openUpdateSheet() }))
+                                    openUpdates: { [weak self] in self?.openUpdateSheet() })
+                                    .environment(\.settingsScrollStore, store.settings))
         }
         // The window backing is opaque in both appearances, also under Reduce Transparency.
         window.backgroundColor = CitoPalette.canvas
@@ -332,7 +340,7 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
     func windowDidBecomeKey(_ notification: Notification) {
         guard let window = notification.object as? NSWindow else { return }
         if window === windows[.directory] { store.workspace.open(mode: .directory) }
-        else if window === windows[.inbox] { store.workspace.open(mode: .activity) }
+        else if window === windows[.inbox] { store.inbox.open(mode: .activity) }
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -342,12 +350,12 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
     func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow else { return }
         if window === windows[.settings] { store.settings.close() }
-        if window === windows[.directory] { directoryVisit.close() }
-        if window === windows[.directory] || window === windows[.inbox] {
-            let other: ConfirmationRequest.Surface = window === windows[.directory] ? .inbox : .directory
-            if windows[other]?.isVisible == true { store.workspace.open(mode: other == .directory ? .directory : .activity) }
-            else { store.workspace.close() }
+        if window === windows[.directory] {
+            directoryVisit.close()
+            store.workspace.close()
+            store.inbox.restoreActivitySelector()
         }
+        if window === windows[.inbox] { store.inbox.close() }
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             if !windows.values.contains(where: \.isVisible) { NSApp.setActivationPolicy(.accessory) }
@@ -357,19 +365,25 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
 
     func windowDidChangeOcclusionState(_ notification: Notification) { updateApprovalTimer() }
 
+    static func needsApprovalTimer(visible: Bool, approvals: ApprovalProjection, now: Date) -> Bool {
+        visible && approvals.offers.contains { $0.settlement.expiresAt > now }
+    }
+
     private func updateApprovalTimer() {
-        let visible = windows.values.contains { $0.occlusionState.contains(.visible) } ||
-            popoverHost?.view.window?.occlusionState.contains(.visible) == true
-        guard visible else { approvalTimer?.invalidate(); approvalTimer = nil; return }
+        let visible = !terminating && (windows.values.contains { $0.occlusionState.contains(.visible) } || popover.isShown)
+        guard Self.needsApprovalTimer(visible: visible, approvals: store.approvals, now: store.now()) else {
+            if approvalTimer != nil { store.refreshApprovals() }
+            approvalTimer?.invalidate()
+            approvalTimer = nil
+            return
+        }
         guard approvalTimer == nil else { return }
         store.refreshApprovals()
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] timer in
             MainActor.assumeIsolated {
                 guard let self else { timer.invalidate(); return }
-                if self.windows.values.contains(where: { $0.occlusionState.contains(.visible) }) ||
-                   self.popoverHost?.view.window?.occlusionState.contains(.visible) == true {
-                    self.store.refreshApprovals()
-                } else { self.updateApprovalTimer() }
+                self.store.refreshApprovals()
+                self.updateApprovalTimer()
             }
         }
         approvalTimer = timer
@@ -515,7 +529,11 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
         presentNextConfirmation()
     }
 
-    @objc private func showLastSent() { store.workspace.reviewLastSent() }
+    private var lastSentWorkspace: WorkspaceStore {
+        windows[.inbox]?.isKeyWindow == true ? store.inbox : store.workspace
+    }
+
+    @objc private func showLastSent() { lastSentWorkspace.reviewLastSent() }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         guard !terminating else { return false }
@@ -532,6 +550,7 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
         if exitingFromEOF { return .terminateNow }
         if !terminating {
             terminating = true
+            updateApprovalTimer()
             popover.close()
             store.quit()
         }

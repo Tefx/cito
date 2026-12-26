@@ -26,6 +26,53 @@ func appShellWindowTests() -> [(String, @MainActor () throws -> Void)] {
 }
 
 @MainActor
+func settingsScrollRestoration() async throws {
+    struct Fixture: View {
+        @ObservedObject var store: SettingsStore
+        var body: some View {
+            CitoSettingsPage {
+                ForEach(0..<24) { row in Text("\(store.tab.rawValue) settings row \(row)").frame(height: 36) }
+            }
+            .id(store.tab)
+            .environment(\.settingsScrollStore, store)
+        }
+    }
+    let store = SettingsStore()
+    let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 420, height: 300), styleMask: .titled,
+                          backing: .buffered, defer: true)
+    let host = NSHostingController(rootView: Fixture(store: store))
+    host.sizingOptions = []
+    window.contentViewController = host
+    defer { window.contentViewController = nil }
+    func findScroll(_ view: NSView) -> NSScrollView? {
+        if let scroll = view as? NSScrollView { return scroll }
+        return view.subviews.lazy.compactMap(findScroll).first
+    }
+    func mountedScroll() async throws -> NSScrollView {
+        host.view.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(1))
+        host.view.layoutSubtreeIfNeeded()
+        guard let scroll = findScroll(host.view) else { throw TestFailure(description: "Missing native Settings scroll view") }
+        return scroll
+    }
+    func scroll(_ view: NSScrollView, to y: CGFloat) {
+        view.contentView.scroll(to: .init(x: 0, y: y))
+        view.reflectScrolledClipView(view.contentView)
+    }
+    let apps = try await mountedScroll()
+    scroll(apps, to: 200)
+    guard let saved = store.scrollOrigin(for: .apps) else { throw TestFailure(description: "No scroll origin recorded from the native clip view") }
+    try expect(saved.y == 200)
+    store.open(tab: .channels)
+    let channels = try await mountedScroll()
+    scroll(channels, to: 350)
+    try expect(store.scrollOrigin(for: .channels)?.y == 350 && store.scrollOrigin(for: .apps) == saved)
+    store.open(tab: .apps)
+    let restored = try await mountedScroll()
+    try expect(restored.contentView.bounds.origin == saved, "The remounted Apps scroll view must restore its own previous position")
+}
+
+@MainActor
 private func updateSheetFit() throws {
     _ = NSApplication.shared
     let store = AppStore(writer: { _, _, _ in preconditionFailure("Sizing must not send a request") })
@@ -114,13 +161,25 @@ private func statusItemBadge() throws {
     try expect(attention.visualState == .warning && attention.badgeText == nil && attention.dockBadgeLabel == nil)
     for clause in ["Connected to 1 Hub", "Connecting to Hubs", "Hub connection needs attention", "2 approvals pending",
                    "This Mac detached from work", "Inbox paused on some Hubs", "Personal inbox active",
-                   "3 agents listening", "7 online across Hubs", "0 unread"] {
+                   "3 agents listening", "7 online across Hubs", "Unread count unavailable"] {
         try expect(attention.tooltip.contains(clause) && attention.accessibilityLabel.contains(clause), clause)
     }
+    try expect(attention.unreadCount == nil && StatusItemPresentation(unreadCount: 0).tooltip.contains("0 unread"))
     try expect(StatusItemPresentation(listeningAgentCount: 1).visualState == .active)
     try expect(StatusItemPresentation(unreadCount: 2, pendingApprovals: 1).visualState == .warning)
     try expect(StatusItemPresentation(paused: true, listeningAgentCount: 1).visualState == .warning)
     try expect(StatusItemPresentation(detachedHubs: ["work"]).visualState == .warning)
+    let initial = StatusItemPresentation(connectedHubCount: 1, unreadCount: 2)
+    let changedTooltip = StatusItemPresentation(connectedHubCount: 2, unreadCount: 2)
+    CitoStatusIcon.apply(initial, to: item, dockTile: app.dockTile)
+    // A collateral rewrite would replace these independently owned values.
+    let originalImage = NSImage(size: .init(width: 20, height: 20))
+    button.image = originalImage
+    button.title = "Existing badge"
+    app.dockTile.badgeLabel = "Existing Dock badge"
+    CitoStatusIcon.apply(changedTooltip, to: item, dockTile: app.dockTile, previous: initial)
+    try expect(button.image === originalImage && button.title == "Existing badge" && app.dockTile.badgeLabel == "Existing Dock badge")
+    try expect(button.toolTip == changedTooltip.tooltip)
     for unread in [1, 99, 100, 200, 0, -1] {
         let presentation = StatusItemPresentation(needsAttention: unread == 100, unreadCount: unread)
         let badge = unread <= 0 ? nil : unread >= 100 ? "99+" : String(unread)

@@ -234,10 +234,114 @@ func describeConsequence(_ approval: ManagementApproval) -> String {
     approval.consequence
 }
 
+enum SurfaceHealth: Equatable {
+    case neutral, pending, healthy, attention
+
+    var tone: CitoTone {
+        switch self {
+        case .neutral, .pending: .muted
+        case .healthy: .success
+        case .attention: .warning
+        }
+    }
+}
+
+extension Hub {
+    var connectionHealth: SurfaceHealth {
+        switch readiness {
+        case .disabled: .neutral
+        case .connecting: .pending
+        case .connected: diagnostic == nil ? .healthy : .attention
+        default: .attention
+        }
+    }
+}
+
+func deviceDisplayName(_ raw: String) -> String {
+    let name = singleLineDisplayText(raw)
+    return name.lowercased().hasSuffix(".local") ? String(name.dropLast(6)) : name
+}
+
+func deviceTitleWithSuffix(_ name: String, id: OpaqueString, collides: Bool) -> String {
+    let suffix = String(id.wrappedValue.suffix(8))
+    if name.isEmpty { return suffix }
+    return collides ? "\(name) · \(suffix)" : name
+}
+
+func preferredCopyAddress(copy: String?, display: String) -> String { copy ?? display }
+
+func workspaceLocation(repo: String?, branch: String?, cwd: String?) -> String {
+    let repo = singleLineDisplayText(repo ?? "")
+    let branch = singleLineDisplayText(branch ?? "")
+    let location = repo.isEmpty ? compactHomePath(singleLineDisplayText(cwd ?? "")) : repo
+    return [location, branch].filter { !$0.isEmpty }.joined(separator: repo.isEmpty ? " · " : " @ ")
+}
+
+struct SessionPresentation {
+    static func title(projected: String?, raw: String?, useAppTitle: Bool?, appName: String?) -> String {
+        let preferred = useAppTitle == true ? appName : projected
+        return [preferred, raw, appName, "Session"].compactMap { $0.map(singleLineDisplayText) }.first { !$0.isEmpty } ?? "Session"
+    }
+
+    static func addressSuffix(_ address: String, listenerID: String) -> String {
+        // Agent handles carry the precise collision-safe prefix chosen by the Hub.
+        if let hash = address.lastIndex(of: "#"), hash < address.index(before: address.endIndex) {
+            return singleLineDisplayText(String(address[hash...]))
+        }
+        let identity = listenerID.hasPrefix("c_") ? String(listenerID.dropFirst(2).prefix(4)) : String(listenerID.suffix(4))
+        return identity.isEmpty ? "" : "#" + singleLineDisplayText(identity)
+    }
+
+    struct Label {
+        let title: String
+        let about: String?
+        let branch: String?
+        let address: String
+        let listenerID: String
+    }
+
+    /// Inline descriptions for duplicate titles, in the same order as their rows.
+    static func disambiguations(_ labels: [Label]) -> [String?] {
+        struct Key: Hashable { let title: String; let text: String }
+        let titles = labels.map { $0.title.lowercased() }
+        let options = labels.map { label in
+            [label.about, label.branch].compactMap { $0.map(singleLineDisplayText) }.filter { !$0.isEmpty }
+        }
+        var titleCounts: [String: Int] = [:]
+        var optionCounts: [Key: Int] = [:]
+        for (title, row) in zip(titles, options) {
+            titleCounts[title, default: 0] += 1
+            for option in Set(row.map { $0.lowercased() }) { optionCounts[.init(title: title, text: option), default: 0] += 1 }
+        }
+        return labels.indices.map { index in
+            let title = titles[index]
+            guard titleCounts[title, default: 0] > 1 else { return nil }
+            let row = labels[index]
+            return options[index].first { optionCounts[.init(title: title, text: $0.lowercased())] == 1 }
+                ?? addressSuffix(row.address, listenerID: row.listenerID)
+        }
+    }
+
+    static func fleetLabel(_ row: FleetEntry, harnessDisplayName: String?) -> Label {
+        .init(title: row.menuTitle(harnessDisplayName: harnessDisplayName), about: row.display_about ?? row.about,
+              branch: row.branch, address: row.display_address, listenerID: row.listener_id)
+    }
+
+    static func directoryLabel(_ row: RemotePeer, harnessDisplayName: String?) -> Label {
+        .init(title: row.directoryTitle(harnessDisplayName: harnessDisplayName), about: row.display_about ?? row.about,
+              branch: row.branch, address: row.display_address, listenerID: row.listener_id)
+    }
+}
+
 extension FleetEntry {
     func menuTitle(harnessDisplayName: String?) -> String {
-        singleLineDisplayText((use_app_title == true ? harnessDisplayName : display_title)
-                              ?? title ?? harnessDisplayName ?? "Session")
+        SessionPresentation.title(projected: display_title, raw: title, useAppTitle: use_app_title, appName: harnessDisplayName)
+    }
+}
+
+extension RemotePeer {
+    func directoryTitle(harnessDisplayName: String?) -> String {
+        SessionPresentation.title(projected: display_title, raw: title, useAppTitle: use_app_title, appName: harnessDisplayName)
     }
 }
 
@@ -268,7 +372,7 @@ enum ApprovalHeadline: Equatable {
         return label
     }
 
-    init(_ approval: ManagementApproval, devices: [MenuStore.Device], harnesses: [HarnessMeta]) {
+    init(_ approval: ManagementApproval, devices: [MenuStore.Device], harnessByID: [String: HarnessMeta]) {
         let consequence = approval.consequence
         let listener: String?
         let host: String?
@@ -300,7 +404,7 @@ enum ApprovalHeadline: Equatable {
                 // App-name fallbacks count as collisions, but cannot identify the target.
                 $0.use_app_title != true && ($0.display_title != nil || $0.title != nil)
             }, title: { row in
-                row.menuTitle(harnessDisplayName: harnesses.first { $0.id == row.harness }?.display_name)
+                row.menuTitle(harnessDisplayName: harnessByID[row.harness]?.display_name)
             })
             needsReview = needsReview || label == nil
             // The Hub puts the listener immediately after the verb. Never rewrite a rename's new title.
