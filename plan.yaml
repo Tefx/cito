@@ -106364,7 +106364,7 @@ phases:
       -D warnings exit 0; rustfmt --check & git diff --check exit 0.'
   - id: v127.pi-bridge
     name: Surface 1 Pi TUI extension redesign & Producer->Consumer tests (cito-bridge.ts)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ ui-craft]\n\nDeliver:\n- [S1-1] plugins/pi/cito-bridge.ts — Consolidate onto\
       \ 3 pure primitives (`railCard`, `ambientRow`, `truncateWrapped`) over Pi's\
@@ -106457,6 +106457,8 @@ phases:
     depends_on:
     - v127.wake-card
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-26T07:43:30.028707Z'
   - id: v127.verify-uiux
     name: Independent real-surface UI/UX audit (80/110-col TUI & 360px Chromium)
     status: pending
