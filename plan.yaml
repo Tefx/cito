@@ -108664,7 +108664,7 @@ phases:
   - id: v129.verify-runtime
     name: 'Runtime Verification: Live WindowServer Stacking, Hub->Daemon->CLI/UI E2E
       & Detached 0.34.1 Candidate DMG'
-    status: claimed
+    status: done
     description: 'step_type: verification
 
       repo_change_policy: no_repo_change
@@ -108756,6 +108756,19 @@ phases:
     agent: integration-verifier
     claimed_by: integration-verifier
     claimed_at: '2026-12-26T20:57:08.457901Z'
+    done_at: '2026-12-26T21:14:10.659673+00:00'
+    evidence: 'Completed v129.verify-runtime (R6 DELTA, integration-verifier task
+      fa1a6950) on exact git:f9ac06d41ab4c73588d8ba7e6d359f49acd982ea (product commit
+      12d341c5eace832fa142ebd8ae3f952b9cdcbf1f).
+
+      Validator: /tmp/cito-v129-verify-runtime.r6.report.json -> valid:true, binding_checked:true,
+      schema_version:verifier.report.v2, evidence_disposition:POSITIVE_EVIDENCE, execution_status:COMPLETED,
+      4/4 requirement_results (RT-WINDOWSERVER, RT-E2E, RT-DMG, RT-BOUNDARY), 0 findings,
+      2 scope warnings.
+
+      Fresh detached ad-hoc 0.34.1 candidate DMG verified: /Users/tefx/Projects/cito/target/route-b-signoff/candidate/Cito-macos-arm64.dmg
+      (10,422,421 bytes, SHA-256 bc3db716a776f582dd0833f55ba171b6b80176240c8598fa620db62938b2a74c;
+      shasum -c OK). All three loopback repro probes (V129-GATE-03/04/05) passed.'
   - id: v129.verify-uiux
     name: 'UI/UX Visual Audit: CitoStatusIcon vs AppIcon.icns, Rename Device… Surfaces
       & UI_CONTRACT Parity'
