@@ -106490,7 +106490,7 @@ phases:
       & 110 at 110 cols (incl. CJK), zero overflow/forbidden resting strings.'
   - id: v127.verify-uiux
     name: Independent real-surface UI/UX audit (80/110-col TUI & 360px Chromium)
-    status: claimed
+    status: done
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
       \ ui-craft]\n\nDeliver:\n- Emit `verifier.report.v2` auditing real-surface renders\
       \ of Surfaces 1 and 3 against `docs/HARNESS_UI_CONTRACT.md` (and verifying Surface\
@@ -106561,6 +106561,13 @@ phases:
     agent: uiux-auditor
     claimed_by: uiux-auditor
     claimed_at: '2026-12-26T09:42:36.840617Z'
+    done_at: '2026-12-26T09:58:40.106457+00:00'
+    evidence: Independent UI/UX verification R5 PASS (POSITIVE_EVIDENCE, 4/4 PROVEN,
+      0 findings) at /tmp/cito-v127-verify-uiux.r5.report.json bound to git:82bd2e424857a44ad0c5cda0f3003b5703c5a288
+      (product commit a41bdad6fa8573f89d4dcb599f8097ee3217997d; subsequent diff to
+      gate target 244639a1 is plan.yaml only). Real 80/110-col Dark+Light PTY + 24/24
+      360px Dark+Light Chromium screenshots & WCAG AA verified; Architect Option A/A1
+      SCOPE_BOUNDARY_CLOSE exclusion recorded transparently.
   - id: v127.verify-runtime
     name: Full runtime verification, Producer->Consumer proof & 0.34.1 candidate DMG
     status: claimed
