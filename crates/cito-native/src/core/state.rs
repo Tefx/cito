@@ -546,6 +546,34 @@ impl LocalState {
         )?;
         Ok(())
     }
+    pub(super) fn sync_agent_metadata(
+        &self,
+        slot: &super::transport::HubClient,
+        row: &Value,
+        metadata: &Value,
+    ) -> Result<(), String> {
+        self.db.transaction(|db| {
+            slot.check_current()?;
+            let title = if row["hub_title_explicit"] == 1
+                || Self::custom_title_on(db, string(row, "harness"), string(row, "session_id"))?.is_some()
+            {
+                Value::Null
+            } else {
+                metadata["title"].clone()
+            };
+            if ["cwd", "repo", "branch", "about"].iter().all(|key| row[*key] == metadata[*key])
+                && (title.is_null() || row["title"] == title)
+            {
+                return Ok(());
+            }
+            // Metadata is not a registration or activity transition: leave its timestamps alone.
+            db.execute("UPDATE local_listeners SET cwd=?,repo=?,branch=?,about=?,title=CASE WHEN hub_title_explicit=0 THEN COALESCE(?,title) ELSE title END WHERE hub=? AND listener_id=? AND status='ACTIVE' AND binding_generation=? AND owner_token=? AND hub_url=?", &[
+                metadata["cwd"].clone(), metadata["repo"].clone(), metadata["branch"].clone(), metadata["about"].clone(), title,
+                row["hub"].clone(), row["listener_id"].clone(), row["binding_generation"].clone(), row["owner_token"].clone(), row["hub_url"].clone(),
+            ])?;
+            Ok(())
+        })
+    }
     fn decode_listener(mut row: Value) -> Result<Value, String> {
         if let Some(encoded) = row["process_identity"].as_str() {
             row["process_identity"] = serde_json::from_str(encoded)

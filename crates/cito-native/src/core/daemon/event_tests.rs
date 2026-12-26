@@ -325,7 +325,7 @@ fn directory_scope_preserves_unconstrained_search_with_one_enabled_hub() -> Resu
 #[test]
 fn directory_revision_covers_same_count_replacements_and_permissions_in_scope() -> Result<(), String>
 {
-    let f = Fixture::new()?;
+    let mut f = Fixture::new()?;
     let slot = f.service.slot("work")?.clone();
     let state = LocalState::open(&f.root.join("peer"))?;
     let enroll = |id| {
@@ -339,23 +339,51 @@ fn directory_revision_covers_same_count_replacements_and_permissions_in_scope() 
     };
     let first = enroll("first")?;
     slot.directory()?;
-    let revision = || Ok::<_, String>(f.service.snapshot()?["directory_revision"].clone());
-    let original = revision()?;
+    let revision = |service: &DaemonService| {
+        Ok::<_, String>(service.snapshot()?["directory_revision"].clone())
+    };
+    let original = revision(&f.service)?;
     let id = string(&first, "canonical_listener_id");
+    let (mut heartbeat, rev) = slot.kv_get(id)?.ok_or("Missing peer")?;
+    heartbeat["channels"]["peer:agent"]["updated_at_ms"] = json!(slot.server_now() + 1000);
+    slot.kv_save(id, &heartbeat, Some(rev))?;
+    let renewed = slot.kv_get(id)?.ok_or("Missing renewed peer")?.0;
+    let result = f
+        .service
+        .action(&json!({"op":"query_directory","hub":"work","query":"Review"}))?;
+    assert_eq!(result["matched_count"], 1);
+    assert_eq!(
+        revision(&f.service)?,
+        original,
+        "Find must not invalidate itself after observing a renewal"
+    );
+    let cached = slot
+        .cached_directory()
+        .into_iter()
+        .find(|row| row["listener_id"] == id)
+        .unwrap();
+    assert_eq!(
+        cached["channels"]["peer:agent"]["updated_at_ms"],
+        renewed["channels"]["peer:agent"]["updated_at_ms"]
+    );
+    assert_ne!(
+        cached["directory_kv_revision"], rev,
+        "Keep the actual CAS fence"
+    );
     slot.rpc("kv_delete", &json!({"key":id}))?;
     let second = enroll("second")?;
     let before = slot.cached_directory().len();
     let id = string(&second, "canonical_listener_id");
     slot.directory()?;
     assert_eq!(before, slot.cached_directory().len());
-    let swapped = revision()?;
+    let swapped = revision(&f.service)?;
     assert_ne!(swapped["by_hub"]["work"], original["by_hub"]["work"]);
     assert_eq!(swapped["by_hub"]["local"], original["by_hub"]["local"]);
     let (mut record, rev) = slot.kv_get(id)?.ok_or("Missing peer")?;
     record["title"] = json!("Renamed");
     slot.kv_save(id, &record, Some(rev))?;
     slot.directory()?;
-    let renamed = revision()?;
+    let renamed = revision(&f.service)?;
     assert_ne!(renamed["by_hub"]["work"], swapped["by_hub"]["work"]);
     let (mut record, rev) = slot.kv_get(id)?.ok_or("Missing peer")?;
     record["scope"] = json!(if record["scope"] == "workspace" {
@@ -366,9 +394,103 @@ fn directory_revision_covers_same_count_replacements_and_permissions_in_scope() 
     record["scope_explicit"] = json!(true);
     slot.kv_save(id, &record, Some(rev))?;
     slot.directory()?;
-    let scope_changed = revision()?;
+    let scope_changed = revision(&f.service)?;
     assert_ne!(scope_changed["by_hub"]["work"], renamed["by_hub"]["work"]);
     assert_eq!(scope_changed["by_hub"]["local"], renamed["by_hub"]["local"]);
+    Ok(())
+}
+
+#[test]
+fn agent_heartbeat_syncs_metadata_at_renewal_and_does_not_clobber_a_cas_winner(
+) -> Result<(), String> {
+    let f = Fixture::new()?;
+    let s = &f.service;
+    let slot = s.slot("local")?;
+    let caller = json!({"harness":"agent","session_id":"initial","cwd":"/src/old","repo":"acme/old","branch":"main","title_is_fallback":true});
+    let registered = s.listen("local", &json!({"about":"Original"}), &caller)?;
+    let id = string(&registered, "canonical_listener_id");
+    let channel = format!("{}:agent", s.host_id);
+    let row = || s.state.listener("local", id).map(|row| row.unwrap());
+    let remote = || slot.kv_get(id).map(|row| row.unwrap());
+    let hub = crate::core::database::Database::open(&s.config.state_dir.join("hub.sqlite"))?;
+    let age_lease = || {
+        let (mut value, _) = remote()?;
+        value["channels"][&channel]["updated_at_ms"] =
+            json!(slot.server_now().saturating_sub(21_000));
+        // The Hub stamps every changed active channel on write. Backdate the
+        // fixture's stored lease to exercise the real clock without sleeping.
+        hub.execute(
+            "UPDATE hub_kv SET value=CAST(? AS BLOB) WHERE key=?",
+            &[json!(value.to_string()), json!(id)],
+        )?;
+        Ok::<_, String>(())
+    };
+    let mut candidate = caller.clone();
+    candidate["branch"] = json!("topic");
+    candidate["repo"] = json!("acme/new");
+    candidate["cwd"] = json!("/src/different-worktree");
+    candidate["about"] = json!("New description");
+    let run = |observation| {
+        DaemonService::heartbeat_agent(&s.state, slot, &s.host_id, &channel, &row()?, observation)
+    };
+    assert!(run(|| panic!("A fresh lease must not sample metadata"))?);
+    age_lease()?;
+    // A second writer wins after the heartbeat reads its revision, but before it writes.
+    let queued = row()?;
+    assert!(DaemonService::heartbeat_agent(
+        &s.state,
+        slot,
+        &s.host_id,
+        &channel,
+        &queued,
+        || {
+            let (mut value, revision) = remote().unwrap();
+            value["tag"] = json!("concurrent");
+            slot.kv_save(id, &value, Some(revision)).unwrap();
+            Some(candidate.clone())
+        }
+    )?);
+    assert_eq!(remote()?.0["tag"], "concurrent");
+    assert_eq!(remote()?.0["branch"], "main");
+    assert_eq!(row()?["branch"], "main");
+    assert!(DaemonService::heartbeat_agent(
+        &s.state,
+        slot,
+        &s.host_id,
+        &channel,
+        &queued,
+        || Some(candidate.clone())
+    )?);
+    for value in [remote()?.0, row()?] {
+        assert_eq!(value["title"], "new");
+        for key in ["repo", "branch", "cwd", "about"] {
+            assert_eq!(value[key], candidate[key]);
+        }
+    }
+    // Hub-authored custom names need not exist in the session-level title table.
+    let (mut named, revision) = remote()?;
+    named["title"] = json!("Keep this title");
+    named["custom_title"] = json!(true);
+    slot.kv_save(id, &named, Some(revision))?;
+    let joined = s.listen("local", &json!({"about":"New description"}), &candidate)?;
+    assert_eq!(joined["title"], "Keep this title");
+    assert_eq!(s.state.custom_title("agent", "initial")?, None);
+    age_lease()?;
+    candidate["repo"] = json!("acme/another");
+    candidate["branch"] = json!("topic-2");
+    assert!(DaemonService::heartbeat_agent(
+        &s.state,
+        slot,
+        &s.host_id,
+        &channel,
+        &row()?,
+        || Some(candidate.clone())
+    )?);
+    for value in [remote()?.0, row()?] {
+        assert_eq!(value["title"], "Keep this title");
+        assert_eq!(value["branch"], "topic-2");
+        assert_eq!(value["repo"], "acme/another");
+    }
     Ok(())
 }
 
@@ -592,7 +714,8 @@ fn remote_approval_hints_project_without_changing_activity_or_unread() -> Result
                 &slot,
                 &s.host_id,
                 &format!("{}:agent", s.host_id),
-                &row
+                &row,
+                || None,
             )?);
         } else if stage == "rejoin" {
             s.retire_id("work", id, "hard_exit")?;

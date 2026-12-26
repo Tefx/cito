@@ -2,28 +2,7 @@
 use super::*;
 use crate::core::transport::HubClient;
 
-pub(in crate::core::daemon) fn default_session_title(
-    caller: &Value,
-    home: &std::path::Path,
-    harness_name: &str,
-    user: &str,
-    about: &str,
-) -> String {
-    let raw = string(caller, "title");
-    let title = raw.trim();
-    let home_basename = home
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("");
-    // Home-directory sessions may already carry a promoted meaningful title.
-    if caller["harness"] == "human" || !is_generic_session_label(title, user, home_basename) {
-        return raw.to_owned();
-    }
-    let about = about.trim();
-    distinct_label(about, title, user, home_basename)
-        .unwrap_or(harness_name)
-        .to_owned()
-}
+pub(in crate::core::daemon) use crate::support::session_title as default_session_title;
 
 pub(in crate::core::daemon) fn validate_agent_session(
     harness: &str,
@@ -265,28 +244,7 @@ impl HubAccess {
         caller: &Value,
         registration: std::sync::MutexGuard<'_, ()>,
     ) -> Result<Value, String> {
-        let mut caller = caller.clone();
-        if caller["harness"] != "human"
-            && self
-                .state
-                .custom_title(string(&caller, "harness"), string(&caller, "session_id"))?
-                .is_none()
-            && !args["title"].is_string()
-        {
-            let name = self
-                .plugins
-                .find_by_id(string(&caller, "harness"))
-                .map(|p| p.display_name.as_str())
-                .unwrap_or(string(&caller, "harness"));
-            caller["title"] = json!(default_session_title(
-                &caller,
-                &self.config.home_dir,
-                name,
-                string(&self.slot(hub)?.identity, "owner_user"),
-                string(args, "about")
-            ));
-        }
-        let caller = &caller;
+        // Registration owns the title decision for both manual and automatic enrollment.
         let mut result = crate::core::registration::register_endpoint_locked(
             &self.state,
             self.slot(hub)?,

@@ -482,6 +482,7 @@ impl LocalState {
                         },
                         std::slice::from_ref(&row["activity_row_id"]),
                     )?.pop().ok_or("STATE_ERROR: Activity row missing")?;
+                    item["body_generation"] = json!(scope.body_generation(&row));
                     if is_unread {
                         item["row_generation"] = json!(scope.row_generation(&row));
                     }
@@ -569,6 +570,12 @@ impl ActivityScope {
     // Only issued and checked after access has admitted this row.
     fn row_generation(&self, row: &Value) -> String {
         hash(&json!([self.epoch, activity_identity(row)]).to_string())
+    }
+
+    // Content transfers outlive read-state transitions, not replacement,
+    // history purges, or changes to the active Hub/profile authority.
+    fn body_generation(&self, row: &Value) -> String {
+        hash(&json!(["body", self.epoch, activity_identity(row)]).to_string())
     }
 
     fn activity_snapshot(&self, ceiling: (i64, i64)) -> String {
@@ -824,6 +831,10 @@ impl LocalState {
             return Err("INVALID_INPUT: Invalid Activity message ID".into());
         }
         let publication = ActivityPublication::parse(action)?;
+        let expected_body = action
+            .get("expected_body_generation")
+            .map(|_| optional_string(action, "expected_body_generation"))
+            .transpose()?;
         self.db.read(|db| {
             let scope = self.activity_scope()?;
             let ceiling = action
@@ -835,7 +846,9 @@ impl LocalState {
                 .map_or((i64::MAX, i64::MAX), |entry| entry.0);
             let mut message = None;
             visit_activity(&scope, db, ("all", hub, ""), ceiling, id, |row, _| {
-                if !publication.matches(&row) {
+                if !publication.matches(&row)
+                    || expected_body.is_some_and(|token| token != scope.body_generation(&row))
+                {
                     return Ok(());
                 }
                 if message.is_some() {
@@ -851,7 +864,14 @@ impl LocalState {
                     .pop();
                 Ok(())
             })?;
-            message.ok_or_else(|| "LISTENER_NOT_FOUND: Message no longer available".into())
+            message.ok_or_else(|| {
+                if expected_body.is_some() {
+                    "STALE_GENERATION: Activity message no longer available"
+                } else {
+                    "LISTENER_NOT_FOUND: Message no longer available"
+                }
+                .into()
+            })
         })
     }
     #[cfg(test)]

@@ -4352,7 +4352,7 @@ fn directory_open_refreshes_once_while_queries_search_the_installed_inventory() 
     let rows = &after["local_candidates"];
     assert_eq!(
         rows,
-        &json!([{"harness":"agent","harness_label":"agent","session_id":"new-note","title":"Work","cwd":"/workspace","repo":"","branch":"","hub":"local","endpoint_pid":null,"hub_ready":true,"endpoint_ready":false,"ready_to_listen":false,"needs_reload":false,"reload_command":null,"last_active_ms":null}])
+        &json!([{"harness":"agent","harness_label":"agent","session_id":"new-note","title":"Work","cwd":"/workspace","repo":"","branch":"","hub":"local","endpoint_pid":null,"hub_ready":true,"endpoint_ready":false,"ready_to_listen":false,"listen_readiness":"endpoint_unavailable","needs_reload":false,"reload_command":null,"last_active_ms":null}])
     );
     assert_eq!(s.action(&query("initial"))?["local_candidates"], json!([]));
     s.poll()?;
@@ -5601,6 +5601,10 @@ print(json.dumps(v))
     };
     let plugins = test_plugins(vec![plugin.clone()]);
     let mut candidates:Vec<Value>=(0..12).map(|i|json!({"harness":"fixture","session_id":format!("s{i}"),"title":"Work","about":"Review session routing","cwd":"/workspace","activity":{"revision":10,"at_ms":now_ms(),"kind":"unknown"}})).collect();
+    candidates[1]["title"] = json!("");
+    candidates[1]["cwd"] = json!("/");
+    candidates[2]["title"] = json!("workspace");
+    candidates[2]["repo"] = json!("acme/service");
     let save = |rows: &Vec<Value>| {
         fs::write(dir.join("sessions.json"), json!(rows).to_string()).map_err(|e| e.to_string())
     };
@@ -5634,6 +5638,14 @@ print(json.dumps(v))
         assert_eq!(row()?["last_activity_revision"], "10");
         assert_eq!(row()?["title"], "Work");
         assert_eq!(row()?["about"], "Review session routing");
+        for (session, title) in [("s1", "Review session routing"), ("s2", "service")] {
+            let id = listener_id("none#alice", "fixture", session);
+            assert_eq!(state.listener("local", &id)?.unwrap()["title"], title);
+            assert_eq!(
+                service.slot("local")?.kv_get(&id)?.unwrap().0["title"],
+                title
+            );
+        }
         // Retirement of a sibling invalidates the provider after candidates
         // were collected. Even embedded enrollment must recheck that revision.
         state.db.execute(
@@ -5740,7 +5752,8 @@ print(json.dumps(v))
             client,
             &service.host_id,
             &channel,
-            &manual
+            &manual,
+            || None,
         )?);
         let (shared, _) = client.kv_get(&id)?.unwrap();
         assert_eq!(shared["listen_mode"], "auto");
@@ -5756,7 +5769,8 @@ print(json.dumps(v))
             client,
             &service.host_id,
             &channel,
-            &stopped
+            &stopped,
+            || None,
         )?);
         service.state.db.execute(
             "UPDATE local_listeners SET last_activity_at_ms=?,lease_until_ms=? WHERE listener_id=?",
@@ -7348,66 +7362,26 @@ fn agent_stop_all_and_url_scoped_send_reservations_preserve_personal_state() -> 
 }
 
 #[test]
-fn default_titles_prefer_specific_session_labels_and_are_idempotent() {
-    let caller = json!({"harness":"fixture","cwd":"/home/alice","title":"alice"});
-    let home = std::path::Path::new("/home/alice");
-    assert_eq!(
-        default_session_title(&caller, home, "Fixture", "alice", ""),
-        "Fixture"
-    );
-    assert_eq!(
-        default_session_title(&caller, home, "Fixture", "alice", "Session"),
-        "Fixture"
-    );
-    assert_eq!(
-        default_session_title(&caller, home, "Fixture", "alice", "Release audit"),
-        "Release audit"
-    );
-    let mut promoted = caller.clone();
-    promoted["title"] = json!("Auth refactor");
-    for cwd in ["/home/alice", "~", "/tmp"] {
-        promoted["cwd"] = json!(cwd);
-        for about in ["Auth refactor", "", "CLI session"] {
-            assert_eq!(
-                default_session_title(&promoted, home, "Fixture", "alice", about),
-                "Auth refactor"
-            );
-        }
-    }
-    let other_home = std::path::Path::new("/home/account");
-    for raw in [
-        "",
-        "alice",
-        "@alice",
-        "account",
-        "@account",
-        "Agent",
-        "Agent session",
-        "Session",
-        "CLI session",
-        "Human",
-        "Human node",
-        "Human channel",
+fn default_titles_prefer_explicit_names_then_repo_cwd_and_about() {
+    let about = "Release audit";
+    for (row, expected) in [
+        (
+            json!({"title":"Review","cwd":"/work/Review","repo":"acme/service","title_is_fallback":false}),
+            "Review",
+        ),
+        (
+            json!({"title":"Review","cwd":"/work/Review","repo":"acme/service"}),
+            "service",
+        ),
+        (
+            json!({"title":"old-dir","title_is_fallback":true,"cwd":"/home/alice","repo":"acme/session"}),
+            "session",
+        ),
+        (json!({"cwd":"/work/workspace"}), "workspace"),
+        (json!({"cwd":"/home/alice"}), "alice"),
+        (json!({"cwd":"/","title_is_fallback":true}), about),
     ] {
-        let generic = json!({"harness":"fixture","cwd":"~","title":raw});
-        for (about, expected) in [
-            ("Auth refactor", "Auth refactor"),
-            ("CLI session", "Fixture"),
-            ("alice", "Fixture"),
-            ("@alice", "Fixture"),
-            ("account", "Fixture"),
-            ("@account", "Fixture"),
-        ] {
-            let title = default_session_title(&generic, other_home, "Fixture", "alice", about);
-            assert_eq!(title, expected, "raw={raw}, about={about}");
-            let mut second_pass = generic.clone();
-            second_pass["title"] = json!(title);
-            assert_eq!(
-                default_session_title(&second_pass, other_home, "Fixture", "alice", about),
-                expected,
-                "second pass: raw={raw}, about={about}"
-            );
-        }
+        assert_eq!(default_session_title(&row, about), expected, "{row}");
     }
 }
 
@@ -10359,7 +10333,12 @@ fn outbound_activity_survives_profile_replacement_without_crossing_authority() -
     }
     bind(&mut service, &endpoint, "alice", true)?;
     let restored = page(&mut service)?;
-    assert_eq!(restored["activity"], old["activity"]);
+    let mut expected = old["activity"].clone();
+    let legacy_body = &old["activity"][0]["body_generation"];
+    assert_ne!(&restored["activity"][0]["body_generation"], legacy_body);
+    assert!(service.action(&json!({"op":"read_activity_message","hub":"work","signal_id":id,"outbound":true,"expected_body_generation":legacy_body})).unwrap_err().starts_with("STALE_GENERATION:"));
+    expected[0]["body_generation"] = restored["activity"][0]["body_generation"].clone();
+    assert_eq!(restored["activity"], expected);
     assert_eq!(restored["activity_has_any"], true);
     assert_ne!(restored["activity_snapshot"], old["activity_snapshot"]);
     assert_eq!(

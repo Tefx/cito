@@ -1,10 +1,7 @@
 use crate::core::{
     cli::{companion_error, hub_blocked_copy, hub_disabled},
     identity::string,
-    plugins::account_home_dir,
-    registration::{
-        available_session_uses_title_fallback, distinct_label, is_generic_session_label,
-    },
+    registration::distinct_label,
 };
 use serde_json::{json, Value};
 use std::{borrow::Cow, collections::HashMap, path::Path};
@@ -167,19 +164,12 @@ fn basename(path: &Path) -> &str {
 
 pub(super) struct NodeLabels<'a> {
     process_home: &'a str,
-    account_home: String,
 }
 
 impl<'a> NodeLabels<'a> {
     pub(super) fn new(process_home: &'a Path) -> Self {
         Self {
             process_home: basename(process_home),
-            account_home: account_home_dir()
-                .as_deref()
-                .map(Path::new)
-                .map(basename)
-                .unwrap_or_default()
-                .to_owned(),
         }
     }
 
@@ -195,28 +185,29 @@ impl<'a> NodeLabels<'a> {
         } else if row["harness"] == "human" {
             let suffix = if is_self { " (You)" } else { "" };
             Some(format!("@{user}{suffix}").into())
-        } else if is_generic_session_label(title, user, &self.account_home) {
-            distinct_label(string(row, "about"), title, user, self.process_home).map(Cow::Borrowed)
+        } else if title.trim().is_empty() {
+            let fallback = crate::support::session_title(row, string(row, "about"));
+            (!fallback.is_empty()).then_some(Cow::Borrowed(fallback))
         } else {
             Some(title.into())
         }
     }
 
     pub(super) fn directory_candidate(
-        &self,
         row: crate::core::session_activity::LocalDirectoryCandidate<'_>,
-        user: &str,
     ) -> Value {
-        let title = row.custom_title.as_deref().unwrap_or_else(|| {
-            if is_generic_session_label(row.title, user, &self.account_home) {
+        let title = row
+            .custom_title
+            .as_deref()
+            .unwrap_or(if row.title.is_empty() {
                 row.harness_label
             } else {
                 row.title
-            }
-        });
+            });
         json!({"harness":row.harness,"harness_label":row.harness_label,"session_id":row.session_id,"title":title,
             "cwd":row.cwd,"repo":row.repo,"branch":row.branch,"hub":row.hub,"endpoint_pid":row.endpoint_pid,
             "hub_ready":row.hub_ready,"endpoint_ready":row.endpoint_ready,"ready_to_listen":row.ready_to_listen(),
+            "listen_readiness":row.listen_readiness().wire(),
             "needs_reload":row.needs_reload,"reload_command":row.reload_command,"last_active_ms":row.last_active_ms})
     }
 
@@ -314,26 +305,6 @@ pub fn project_companion_frame(frame: &mut Value, process_home: &Path) {
         for row in rows(frame, key) {
             let user = string(row, "user").to_owned();
             labels.node_presentation(row, &user);
-        }
-    }
-    for row in rows(frame, "available") {
-        if row["custom_title"] == true {
-            continue;
-        }
-        if available_session_uses_title_fallback(row, "", &labels.account_home) {
-            row["generic_title"] = json!(true);
-        } else {
-            let mut fallback_hubs: Vec<_> = hub_users
-                .iter()
-                .filter_map(|(hub, user)| {
-                    available_session_uses_title_fallback(row, user, &labels.account_home)
-                        .then_some(hub)
-                })
-                .collect();
-            if !fallback_hubs.is_empty() {
-                fallback_hubs.sort_unstable();
-                row["title_fallback_hubs"] = json!(fallback_hubs);
-            }
         }
     }
     for item in rows(frame, "activity") {

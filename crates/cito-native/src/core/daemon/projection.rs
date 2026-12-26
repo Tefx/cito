@@ -66,6 +66,7 @@ const FLEET_NODE_FIELDS: &[&str] = &[
 const ACTIVITY_FIELDS: &[&str] = &[
     "seq",
     "row_generation",
+    "body_generation",
     "hub",
     "signal_id",
     "listener_id",
@@ -1387,13 +1388,16 @@ impl DaemonService {
         samples: &HashMap<&str, HubSample>,
         query: &str,
         harness: Option<&str>,
-    ) -> Result<(Vec<Value>, usize), String> {
-        let Some(activity) = &self.session_activity else {
-            return Ok((Vec::new(), 0));
-        };
-        if hubs.is_empty() {
-            return Ok((Vec::new(), 0));
+    ) -> Result<(Vec<Value>, usize, Option<&'static str>), String> {
+        if harness == Some("human") {
+            return Ok((Vec::new(), 0, Some("not_applicable")));
         }
+        if hubs.is_empty() {
+            return Ok((Vec::new(), 0, Some("no_eligible_hub")));
+        }
+        let Some(activity) = &self.session_activity else {
+            return Ok((Vec::new(), 0, Some("discovery_unavailable")));
+        };
         let enabled = self.directory_enabled_hubs();
         let folded = query.to_lowercase();
         let tokens = crate::core::mcp_protocol::directory_tokens(query, &folded, |name| {
@@ -1403,8 +1407,7 @@ impl DaemonService {
         let unconfigured = unconfigured_harnesses(&apps);
         let live = self.live_receivers()?;
         let host_name = self.host_name.current();
-        let labels = super::companion_projection::NodeLabels::new(&self.config.home_dir);
-        self.state.db.read(|db| {
+        let (rows, total) = self.state.db.read(|db| {
             let mut rows = Vec::new();
             let mut total = 0;
             for hub in hubs {
@@ -1433,11 +1436,41 @@ impl DaemonService {
                 rows.extend(
                     candidates
                         .into_iter()
-                        .map(|row| labels.directory_candidate(row, owner)),
+                        .map(super::companion_projection::NodeLabels::directory_candidate),
                 );
             }
             Ok((rows, total))
-        })
+        })?;
+        let reason =
+            (total == 0).then(|| {
+                let selected = |id: &str| harness.is_none_or(|harness| harness == id);
+                let statuses = activity.discovery_status();
+                if apps
+                    .iter()
+                    .any(|app| selected(string(app, "id")) && app["status"] == "checking")
+                {
+                    "checking_setup"
+                } else if statuses.iter().any(|status| {
+                    selected(string(status, "harness")) && status["status"] == "scanning"
+                }) {
+                    "scanning"
+                } else if statuses.iter().any(|status| {
+                    selected(string(status, "harness")) && status["status"] == "error"
+                }) || apps
+                    .iter()
+                    .any(|app| selected(string(app, "id")) && app["status"] == "error")
+                {
+                    "discovery_failed"
+                } else if !apps
+                    .iter()
+                    .any(|app| selected(string(app, "id")) && app["configured"] == true)
+                {
+                    "not_configured"
+                } else {
+                    "no_matches"
+                }
+            });
+        Ok((rows, total, reason))
     }
 
     fn discovery_rows<'a, 'b>(
@@ -2218,7 +2251,7 @@ impl DaemonService {
             "SELECT * FROM session_custom_titles ORDER BY harness,session_id",
             &[],
         )?;
-        let listeners = self.state.db.query("SELECT hub, listener_id, status, scope, title, binding_generation, listen_mode, user_stopped FROM local_listeners WHERE harness!='human' AND status!='FENCED_INACTIVE' ORDER BY hub,listener_id", &[])?;
+        let listeners = self.state.db.query("SELECT hub, listener_id, status, scope, title, cwd, repo, branch, about, binding_generation, listen_mode, user_stopped FROM local_listeners WHERE harness!='human' AND status!='FENCED_INACTIVE' ORDER BY hub,listener_id", &[])?;
         let mut listeners_by_hub = BTreeMap::<&str, Vec<&Value>>::new();
         for row in &listeners {
             listeners_by_hub
@@ -2293,7 +2326,7 @@ impl DaemonService {
                 let managed = slot.management.lock().unwrap_or_else(|e| e.into_inner());
                 json!([
                     name,
-                    slot.event_revision(),
+                    slot.reconnect_revision(),
                     slot.directory_revision(),
                     managed.projection_revision,
                     slot.capabilities(),

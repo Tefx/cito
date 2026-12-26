@@ -186,9 +186,40 @@ pub(super) struct LocalDirectoryCandidate<'a> {
     pub last_active_ms: Option<u64>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ListenReadiness {
+    Ready,
+    HubUnavailable,
+    NeedsReload,
+    EndpointUnavailable,
+}
+
+impl ListenReadiness {
+    pub(super) fn wire(self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::HubUnavailable => "hub_unavailable",
+            Self::NeedsReload => "needs_reload",
+            Self::EndpointUnavailable => "endpoint_unavailable",
+        }
+    }
+}
+
 impl LocalDirectoryCandidate<'_> {
+    pub(super) fn listen_readiness(&self) -> ListenReadiness {
+        if !self.hub_ready {
+            ListenReadiness::HubUnavailable
+        } else if self.needs_reload {
+            ListenReadiness::NeedsReload
+        } else if !self.endpoint_ready {
+            ListenReadiness::EndpointUnavailable
+        } else {
+            ListenReadiness::Ready
+        }
+    }
+
     pub fn ready_to_listen(&self) -> bool {
-        self.hub_ready && self.endpoint_ready && !self.needs_reload
+        self.listen_readiness() == ListenReadiness::Ready
     }
 }
 
@@ -509,7 +540,7 @@ impl SessionActivity {
                 {
                     continue;
                 }
-                let title = string(row, "title");
+                let title = crate::support::session_title(row, string(row, "about"));
                 let custom_title = lookup_title(harness, session_id)?;
                 let cwd = string(row, "cwd");
                 let branch = string(row, "branch");
@@ -548,7 +579,9 @@ impl SessionActivity {
                         hub,
                         endpoint_pid: pid,
                         hub_ready: query.hub_ready,
-                        endpoint_ready: pid.is_some() || !provider.plugin.pid_bound,
+                        endpoint_ready: pid.map_or(!provider.plugin.pid_bound, |pid| {
+                            u32::try_from(pid).is_ok_and(crate::support::alive)
+                        }),
                         needs_reload,
                         reload_command: provider
                             .plugin
@@ -562,21 +595,32 @@ impl SessionActivity {
         }
         matched.sort_by_key(|(tier, row)| {
             (
+                row.harness,
+                row.session_id,
+                row.needs_reload || !row.endpoint_ready,
+                *tier,
+                Reverse(row.last_active_ms),
+                row.endpoint_pid,
+            )
+        });
+        matched.dedup_by(|(_, a), (_, b)| (a.harness, a.session_id) == (b.harness, b.session_id));
+        let total = matched.len();
+        matched.sort_by_key(|(tier, row)| {
+            (
                 *tier,
                 Reverse(row.last_active_ms),
                 row.harness,
                 row.session_id,
-                row.endpoint_pid,
             )
         });
-        let mut seen = HashSet::new();
-        let mut rows = Vec::new();
-        for (_, row) in matched {
-            if seen.insert((row.harness, row.session_id, row.endpoint_pid)) && rows.len() < LIMIT {
-                rows.push(row);
-            }
-        }
-        Ok((rows, seen.len()))
+        Ok((
+            matched
+                .into_iter()
+                .take(LIMIT)
+                .map(|(_, row)| row)
+                .collect(),
+            total,
+        ))
     }
 
     /// Return the bounded display rows from the retained discovery inventory.
@@ -636,8 +680,13 @@ impl SessionActivity {
                     continue;
                 }
                 let mut candidate = candidate.clone();
+                candidate["title"] = json!(crate::support::session_title(
+                    &candidate,
+                    string(&candidate, "about")
+                ));
                 if let Some(object) = candidate.as_object_mut() {
                     object.remove("listening_hubs");
+                    object.remove("title_is_fallback");
                     if !hubs.is_empty() {
                         object.insert("listening_hubs".into(), json!(hubs));
                     }
@@ -804,10 +853,7 @@ impl SessionActivity {
                                         row["reload_hint"] = json!(hint);
                                     }
                                 }
-                                row["title"] = json!(row["title"]
-                                    .as_str()
-                                    .filter(|s| !s.trim().is_empty())
-                                    .unwrap_or(&plugin.display_name)
+                                row["title"] = json!(string(&row, "title")
                                     .trim()
                                     .chars()
                                     .take(500)
@@ -925,7 +971,6 @@ impl SessionActivity {
                 continue;
             }
             if let Some(worker) = provider.flight.worker.take() {
-                changed = true;
                 let completion = worker.join();
                 // Keep retained display data, but never use a superseded refresh
                 // to authorize enrollment while its replacement waits for a worker.
@@ -938,7 +983,7 @@ impl SessionActivity {
                     provider.due = Instant::now();
                     continue;
                 }
-                provider.error = None;
+                let previous_error = provider.error.take();
                 let rows = match completion {
                     Ok(Ok(rows)) => Some(rows),
                     Ok(Err(error)) => {
@@ -957,12 +1002,15 @@ impl SessionActivity {
                         revision.load(Ordering::SeqCst) != provider.flight.started_revision
                     });
                 let invalidated = provider.stale && rows.is_some();
+                changed |= previous_error != provider.error;
                 if rows.is_none() {
+                    changed |= !provider.cached.is_empty();
                     provider.cached.clear();
                 }
                 if let Some(rows) = rows {
                     // A refresh already in flight at revocation is not newer evidence,
                     // even if its result is joined after the revocation transaction.
+                    changed |= provider.refreshed_at == 0 && !provider.stale;
                     provider.refreshed_at = provider.flight.started_at;
                     provider.refreshed_revision = provider.flight.started_revision;
                     if !provider.stale {
@@ -974,6 +1022,7 @@ impl SessionActivity {
                                 }
                             }
                         }
+                        changed |= provider.cached != rows;
                         provider.cached = rows;
                     }
                 }
@@ -2306,11 +2355,12 @@ print(json.dumps(response), flush=True)
         use super::super::mcp_protocol::directory_tokens;
 
         let mut f = Fixture::new()?;
+        let pid = u64::from(std::process::id());
         f.provider(
             "all",
             json!({"reloadCommand":"/refresh", "sessions":[
                 {"harness":"all","session_id":"target","title":"Review notebook","cwd":"/workspace",
-                 "repo":"acme/service","branch":"topic","endpoint_pid":42,"updated_at_ms":123,
+                 "repo":"acme/service","branch":"topic","endpoint_pid":pid,"updated_at_ms":123,
                  "needs_reload":true,"reload_command":"Not authoritative"}
             ]}),
         )?;
@@ -2381,7 +2431,7 @@ print(json.dumps(response), flush=True)
                 repo: "acme/service",
                 branch: "topic",
                 hub: "work",
-                endpoint_pid: Some(42),
+                endpoint_pid: Some(pid),
                 hub_ready: true,
                 endpoint_ready: true,
                 needs_reload: true,
@@ -2411,7 +2461,7 @@ print(json.dumps(response), flush=True)
         assert_eq!(rows.len(), 1);
         assert!(rows[0].ready_to_listen());
         let switched =
-            [json!({"harness":"all","session_id":"switched","endpoint_pid":42,"hub":"work"})];
+            [json!({"harness":"all","session_id":"switched","endpoint_pid":pid,"hub":"work"})];
         assert!(activity
             .query_local_directory(
                 &LocalDirectoryQuery {

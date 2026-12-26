@@ -57,6 +57,33 @@ fn codex_multiline_toml_and_complete_subtree_removal() {
 }
 
 #[test]
+fn codex_setup_inspect_recognizes_the_marketplace_bundle_without_rewriting_config() {
+    let f = Fixture::new(json!({}));
+    let home = f.home.join(".codex");
+    let root = home.join("plugins/cache/cito/cito/local");
+    fs::create_dir_all(root.join(".codex-plugin")).unwrap();
+    let config = home.join("config.toml");
+    let enabled = "[plugins.\"cito@cito\"]\nenabled = true\n";
+    fs::write(&config, enabled).unwrap();
+    fs::write(
+        root.join(".codex-plugin/plugin.json"),
+        include_str!("../../../../../plugins/codex/.codex-plugin/plugin.json"),
+    )
+    .unwrap();
+    let inspect = || f.plugin(CODEX, json!({"op":"setup_inspect"}));
+    assert_eq!(inspect()["configured"], false);
+    fs::write(
+        root.join(".mcp.json"),
+        include_str!("../../../../../plugins/codex/.mcp.json"),
+    )
+    .unwrap();
+    assert_eq!(inspect()["configured"], true);
+    assert_eq!(fs::read_to_string(&config).unwrap(), enabled);
+    fs::write(&config, format!("{enabled}\n[features]\nplugins = false\n")).unwrap();
+    assert_eq!(inspect()["configured"], false);
+}
+
+#[test]
 fn codex_rollout_errors_are_isolated_and_non_utf8_lines_are_lossy() {
     let _discovery = discovery_serial();
     let f = Fixture::new(json!({}));

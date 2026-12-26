@@ -351,17 +351,18 @@ impl DaemonService {
                                 && s.chars().count() <= 500
                         })
                     })
-                    .unwrap_or(title);
+                    .unwrap_or_else(|| {
+                        let fallback = mcp::default_session_title(&candidate, "");
+                        if fallback.is_empty() {
+                            "Session"
+                        } else {
+                            fallback
+                        }
+                    });
                 let args = json!({"about":about,"discovered_at":candidate["discovered_at"],"_auto":true,"_restore":restoring,"_expected_revision":candidate["discovery_revision"]});
                 {
-                    let mut caller = candidate.clone();
-                    caller["title"] = json!(mcp::default_session_title(
-                        &candidate,
-                        &self.config.home_dir,
-                        &plugin.display_name,
-                        string(&slot.identity, "owner_user"),
-                        title
-                    ));
+                    // Pass the resolved about to the same registration path as MCP Listen.
+                    let caller = candidate.clone();
                     if slot.local.is_none() {
                         remote.entry(hub.clone()).or_default().push((args, caller));
                     } else {

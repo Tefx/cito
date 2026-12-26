@@ -15,6 +15,45 @@ use std::time::{Duration, Instant};
 #[path = "transport_tests.rs"]
 mod tests;
 
+// Keep raw timestamps and CAS revisions in the cache, but don't refresh a
+// Directory search for a renewal alone. Lease transitions are sampled separately.
+fn same_directory_content(a: &Value, b: &Value) -> bool {
+    fn fields(a: &Value, b: &Value, skip: &[&str]) -> bool {
+        let (Some(a), Some(b)) = (a.as_object(), b.as_object()) else {
+            return a == b;
+        };
+        let filtered = |key: &str| !skip.contains(&key);
+        a.iter()
+            .filter(|(key, _)| filtered(key))
+            .all(|(key, value)| b.get(key) == Some(value))
+            && b.keys()
+                .filter(|key| filtered(key))
+                .all(|key| a.contains_key(key))
+    }
+    if !fields(
+        a,
+        b,
+        &[
+            "updated_at_ms",
+            "server_now_ms",
+            "directory_kv_revision",
+            "channels",
+        ],
+    ) {
+        return false;
+    }
+    match (a["channels"].as_object(), b["channels"].as_object()) {
+        (Some(a), Some(b)) => {
+            a.len() == b.len()
+                && a.iter().all(|(id, channel)| {
+                    b.get(id)
+                        .is_some_and(|other| fields(channel, other, &["updated_at_ms"]))
+                })
+        }
+        _ => a["channels"] == b["channels"],
+    }
+}
+
 fn hub_error(code: &str, message: &str) -> String {
     if message.starts_with(&format!("{code}:")) {
         message.into()
@@ -1196,11 +1235,24 @@ impl HubClient {
             }
             if let Ok(mut cache) = self.directory_cache.lock() {
                 cache.0 = self.next_observation();
-                cache
+                let id = string(&record, "listener_id");
+                let changed = match cache
                     .1
-                    .retain(|row| row["listener_id"] != record["listener_id"]);
-                cache.1.push(record);
-                self.directory_revision.fetch_add(1, Ordering::Release);
+                    .binary_search_by(|row| string(row, "listener_id").cmp(id))
+                {
+                    Ok(index) => {
+                        let changed = !same_directory_content(&cache.1[index], &record);
+                        cache.1[index] = record;
+                        changed
+                    }
+                    Err(index) => {
+                        cache.1.insert(index, record);
+                        true
+                    }
+                };
+                if changed {
+                    self.directory_revision.fetch_add(1, Ordering::Release);
+                }
             }
         }
     }
@@ -1396,12 +1448,20 @@ impl HubClient {
                 fields.remove("server_now_ms");
             }
         }
+        rows.sort_by(|a, b| string(a, "listener_id").cmp(string(b, "listener_id")));
         if let Ok(mut cache) = self.directory_cache.lock() {
             cache.0 = self.next_observation();
-            if cache.1 != rows {
-                cache.1 = rows.clone();
+            if cache.1.len() != rows.len()
+                || !cache
+                    .1
+                    .iter()
+                    .zip(&rows)
+                    .all(|(a, b)| same_directory_content(a, b))
+            {
                 self.directory_revision.fetch_add(1, Ordering::Release);
             }
+            // Even a timestamp-only renewal changes lease and write fences.
+            cache.1.clone_from(&rows);
         }
         let now = Instant::now();
         if let Ok(mut observed) = self.directory_observed_at.lock() {

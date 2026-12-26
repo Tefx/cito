@@ -195,6 +195,7 @@ impl DaemonService {
             let state_dir = self.config.state_dir.clone();
             let host_id = self.host_id.clone();
             let plugin = self.plugins.find_by_id(string(&row, "harness")).cloned();
+            let access = self.access.clone();
             let machine_name = machine_name.clone();
             let host_name = self.host_name.clone();
             let worker = spawn_worker(move || {
@@ -232,8 +233,17 @@ impl DaemonService {
                     }
                 } else {
                     let channel = format!("{}:{}", host_id, string(&row, "harness"));
-                    if !Self::heartbeat_agent(&state, &slot, &host_id, &channel, &row)
-                        .unwrap_or(false)
+                    if !Self::heartbeat_agent(&state, &slot, &host_id, &channel, &row, || {
+                        // Closed surfaces do not need a full provider scan just
+                        // to update one bound listener's metadata.
+                        let mut meta = json!({"expected_harness":row["harness"],
+                            "expected_session_id":row["session_id"]});
+                        if row["endpoint_pid"].is_number() {
+                            meta["endpoint_pid"] = row["endpoint_pid"].clone();
+                        }
+                        access.caller(&meta, true).ok().flatten()
+                    })
+                    .unwrap_or(false)
                     {
                         return;
                     }
@@ -362,6 +372,7 @@ impl DaemonService {
         host_id: &str,
         channel: &str,
         queued: &Value,
+        observe_metadata: impl FnOnce() -> Option<Value>,
     ) -> Result<bool, String> {
         let id = string(queued, "listener_id");
         let lock = state.registration_lock(&slot.name)?;
@@ -375,6 +386,7 @@ impl DaemonService {
         }) else {
             return Ok(false);
         };
+        slot.check_current()?;
         if let Ok(Some((mut remote, revision))) = slot.kv_get(id) {
             if !crate::core::registration::remote_matches_listener(&remote, &row, channel)
                 || remote["channels"][channel]["state"] != "ACTIVE"
@@ -409,16 +421,51 @@ impl DaemonService {
                 remote["host_name"] = host_name.clone();
                 changed = true;
             }
-            if let Ok(Some(title)) =
-                state.custom_title(string(&row, "harness"), string(&row, "session_id"))
-            {
+            let custom = state.custom_title(string(&row, "harness"), string(&row, "session_id"))?;
+            if let Some(title) = &custom {
                 // A failed naming-intent save leaves the newly committed binding title intact.
-                if row["title"] == title
-                    && (remote["title"] != title || remote["custom_title"] != true)
+                if row["title"] == *title
+                    && (remote["title"] != *title || remote["custom_title"] != true)
                 {
                     remote["title"] = json!(title);
                     remote["custom_title"] = json!(true);
                     changed = true;
+                }
+            }
+            let now = slot.server_now();
+            let renew = now.saturating_sub(
+                remote["channels"][channel]["updated_at_ms"]
+                    .as_u64()
+                    .unwrap_or(0),
+            ) >= 20_000;
+            // Piggyback on the lease renewal's revision-fenced write; neither
+            // event hints nor user-triggered Directory reads accelerate sync.
+            let metadata = renew.then(observe_metadata).flatten().filter(|candidate| {
+                !string(candidate, "cwd").trim().is_empty()
+                    && candidate["endpoint_pid"] == row["endpoint_pid"]
+                    && candidate["process_identity"] == row["process_identity"]
+                    && candidate["session_id"] == row["session_id"]
+                    && candidate["harness"] == row["harness"]
+            }).map(|mut source| {
+                for key in ["branch", "repo"] {
+                    if source.get(key).is_none() {
+                        source[key] = row[key].clone();
+                    }
+                }
+                let about = source["about"].as_str()
+                    .filter(|s| !s.trim().is_empty() && s.chars().count() <= 500)
+                    .unwrap_or_else(|| string(&row, "about"));
+                let title = (custom.is_none() && row["hub_title_explicit"] != 1 && remote["custom_title"] != true)
+                    .then(|| crate::support::session_title(&source, about));
+                json!({"cwd":source["cwd"],"repo":source["repo"],"branch":source["branch"],"about":about,"title":title})
+            });
+            if let Some(metadata) = metadata.as_ref().filter(|_| remote["host_id"] == host_id) {
+                for key in ["cwd", "repo", "branch", "about", "title"] {
+                    if (key != "title" || metadata[key].is_string()) && remote[key] != metadata[key]
+                    {
+                        remote[key] = metadata[key].clone();
+                        changed = true;
+                    }
                 }
             }
             if let Some(ch) = remote["channels"]
@@ -433,16 +480,20 @@ impl DaemonService {
                     ch.insert("host_name".into(), host_name.clone());
                     changed = true;
                 }
-                let now = slot.server_now();
-                if now.saturating_sub(ch.get("updated_at_ms").and_then(Value::as_u64).unwrap_or(0))
-                    >= 20_000
-                {
+                if renew {
                     ch.insert("updated_at_ms".into(), json!(now));
                     changed = true;
                 }
             }
             if changed {
-                let _ = slot.kv_save(id, &remote, Some(revision));
+                if let Ok(saved) = slot.kv_save(id, &remote, Some(revision)) {
+                    if let Some(mut metadata) = metadata {
+                        if saved["explicit_title"].is_string() {
+                            metadata["title"] = Value::Null;
+                        }
+                        state.sync_agent_metadata(slot, &row, &metadata)?;
+                    }
+                }
             }
         }
         Ok(true)

@@ -278,6 +278,7 @@ fn antigravity_offline_setup_preserves_denies_ownership_and_permissions() {
         f.plugin(ANTIGRAVITY, json!({"op":"setup_inspect"}))["configured"],
         false
     );
+    assert_eq!(fs::read_to_string(&config).unwrap(), denied.to_string());
     let activity = f.state.join("activity/antigravity");
     fs::create_dir_all(&activity).unwrap();
     assert_eq!(

@@ -70,6 +70,8 @@ fn marketplace_probe_requires_installed_enabled_mcp_then_checks_thread_state() {
     let mut req = f.request("probe");
     req["session_id"] = json!("thread");
     let probe = || handle(&req).unwrap();
+    let inspect = || handle(&f.request("setup_inspect")).unwrap();
+    assert_eq!(inspect()["configured"], false);
     assert_eq!(probe()["reason"], "Integration is disconnected");
 
     let root = f.0.join("plugins/cache/cito/cito/local");
@@ -81,6 +83,8 @@ fn marketplace_probe_requires_installed_enabled_mcp_then_checks_thread_state() {
     .unwrap();
     assert_eq!(probe()["reason"], "Integration is disconnected");
     fs::write(root.join(".mcp.json"), include_str!(".mcp.json")).unwrap();
+    assert_eq!(inspect()["configured"], true);
+    assert_eq!(fs::read_to_string(&config).unwrap(), enabled);
     let pending = probe();
     assert_eq!(pending["status"], "transient_error");
     assert_eq!(pending["current_session_id"], "thread");
@@ -95,6 +99,7 @@ fn marketplace_probe_requires_installed_enabled_mcp_then_checks_thread_state() {
         format!("{enabled}\n[plugins.\"cito@cito\".mcp_servers.cito]\nenabled = false\n"),
     ] {
         fs::write(&config, disabled).unwrap();
+        assert_eq!(inspect()["configured"], false);
         assert_eq!(probe()["reason"], "Integration is disconnected");
     }
 }

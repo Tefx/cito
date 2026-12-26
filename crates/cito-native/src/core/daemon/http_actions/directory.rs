@@ -33,7 +33,9 @@ pub(super) fn run_directory_action(
         if let ToolCall::Find { harness, .. } = work {
             guard.directory_result(action, harness.as_deref(), Some(&scope), result)?;
         }
-        guard.push_ui();
+        if guard.should_poll_push_ui() {
+            guard.push_ui();
+        }
         Ok(())
     })();
     if let Err(error) = outcome {
@@ -158,14 +160,16 @@ impl DaemonService {
             frame["harness_mode"] = json!(mode);
         }
         let samples = self.hub_samples(false);
-        let (local_candidates, local_candidate_total) = self.directory_local_candidates(
-            scope.map_or(&[], super::super::projection::DirectoryScope::hubs),
-            &samples,
-            string(action, "query"),
-            harness,
-        )?;
+        let (local_candidates, local_candidate_total, local_discovery_reason) = self
+            .directory_local_candidates(
+                scope.map_or(&[], super::super::projection::DirectoryScope::hubs),
+                &samples,
+                string(action, "query"),
+                harness,
+            )?;
         frame["local_candidates"] = json!(local_candidates);
         frame["local_candidate_total"] = json!(local_candidate_total);
+        frame["local_discovery_reason"] = json!(local_discovery_reason);
         let continuation = match action.get("activity_offset") {
             Some(value) if action["mode"] == "activity" => {
                 match value

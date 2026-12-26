@@ -352,9 +352,18 @@ impl HubAccess {
                                 format!("{}/{harness}#{fingerprint}", normalize_slug(user));
                             let title = labels.title(row, user, own);
                             let repo = string(row, "repo");
+                            let raw_title = string(row, "title");
                             let primary = [
                                 title.as_deref().unwrap_or_default(),
-                                string(row, "title"),
+                                // Keep legacy raw names searchable, but don't give
+                                // placeholder titles the rank of a session name.
+                                if row["custom_title"] != true
+                                    && is_generic_session_label(raw_title, user, "")
+                                {
+                                    ""
+                                } else {
+                                    raw_title
+                                },
                                 repo,
                                 repo.rsplit('/').next().unwrap_or_default(),
                                 display_address,
@@ -397,8 +406,18 @@ impl HubAccess {
                         };
                         let mut dto = self.peer_dto(name, row, display_address, &sample);
                         if let Some(matched) = prose_match.filter(|_| ui_filters.is_some()) {
-                            dto["display_about"] =
-                                json!(about_snippet(string(row, "about"), matched));
+                            let about = string(row, "about");
+                            if distinct_label(
+                                about,
+                                string(row, "title"),
+                                string(row, "owner_user"),
+                                "",
+                            )
+                            .is_some()
+                            {
+                                // The ranker's byte offsets belong to the untrimmed source.
+                                dto["display_about"] = json!(about_snippet(about, matched));
+                            }
                         }
                         hub_candidates.push(DirectoryCandidate {
                             mru_rank: mru_rank(name, &dto),

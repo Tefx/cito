@@ -2148,6 +2148,11 @@ fn directory_reports_the_filtered_local_total_beyond_its_display_cap() {
         let page = query(term);
         assert_eq!(page["local_candidate_total"], total, "{page}");
         assert_eq!(
+            page["local_discovery_reason"],
+            json!((total == 0).then_some("no_matches")),
+            "{page}"
+        );
+        assert_eq!(
             page["local_candidates"].as_array().unwrap().len(),
             shown,
             "{page}"
@@ -2469,13 +2474,26 @@ fn auto_listen_reenrollment_preserves_ui_scope_on_the_hub() {
         json!({"defaultHub":"work","hubs":{"work":{"url":format!("http://127.0.0.1:{port}"),"defaultScope":"self","autoListen":true}}}),
     );
     f.provider("delivered");
+    let provider = f.state.join("plugins/fixture");
+    let mut manifest = read_json(provider.join("plugin.json"));
+    manifest["displayName"] = json!("Pi");
+    fs::write(provider.join("plugin.json"), manifest.to_string()).unwrap();
+    let mut options = read_json(provider.join("options.json"));
+    options["cwd"] = json!("/");
+    options["title"] = json!("");
+    options["endpoint_pid"] = json!(std::process::id());
+    options["sessions"] = json!([{"harness":"fixture","session_id":options["session_id"],
+        "cwd":options["cwd"],"endpoint_pid":options["endpoint_pid"],"about":"Release audit"}]);
+    fs::write(provider.join("options.json"), options.to_string()).unwrap();
     f.daemon(&[]);
     let active = || {
-        f.rows("SELECT listener_id,scope FROM local_listeners WHERE hub='work' AND harness='fixture' AND listen_mode='auto' AND status='ACTIVE'")
+        f.rows("SELECT listener_id,scope,title,about FROM local_listeners WHERE hub='work' AND harness='fixture' AND listen_mode='auto' AND status='ACTIVE'")
     };
     wait(|| !active().is_empty());
     let before = &active()[0];
     assert_eq!(before["scope"], "workspace");
+    assert_eq!(before["title"], "Release audit");
+    assert_eq!(before["about"], "Release audit");
     f.action_ok(
         json!({"op":"set_scope","hub":"work","listener_id":before["listener_id"],"scope":"self"}),
     );

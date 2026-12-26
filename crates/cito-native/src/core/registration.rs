@@ -165,8 +165,10 @@ pub(super) fn reconcile_human_scope(
     host_id: &str,
     remote: &Value,
 ) -> Result<(), String> {
-    if remote["harness"] == "human" {
-        reconcile_directory_scope(state, client, host_id, remote)?;
+    if remote["harness"] == "human" && !client.closed.load(Ordering::SeqCst) {
+        if let Some(row) = state.listener(&client.name, string(remote, "listener_id"))? {
+            project_listener_scope(state, client, &format!("{host_id}:human"), &row, remote)?;
+        }
     }
     Ok(())
 }
@@ -183,6 +185,11 @@ pub(super) fn reconcile_directory_scope(
     let Some(row) = state.listener(&client.name, string(remote, "listener_id"))? else {
         return Ok(());
     };
+    // An idempotent observation is not a user policy write. Avoid touching
+    // SQLite or waking the companion for unchanged Human policy.
+    if row["harness"] == "human" && row["scope"] == remote["scope"] {
+        return Ok(());
+    }
     project_listener_scope(
         state,
         client,
@@ -649,8 +656,8 @@ fn register_locked(
         })
         .transpose()?;
     let initial_title = state.custom_title(harness, session)?;
-    let custom_title = requested_title.or(initial_title.as_deref());
-    let title = custom_title.unwrap_or_else(|| string(caller, "title"));
+    let requested_custom_title = requested_title.or(initial_title.as_deref());
+    let default_title = crate::support::session_title(caller, about);
     let process_identity = caller["process_identity"]
         .as_object()
         .map(|identity| json!(identity).to_string());
@@ -813,6 +820,11 @@ fn register_locked(
             .unwrap_or_default();
         let host_name = name.current();
         channels.insert(channel.clone(),json!({"channel_id":channel,"kind":harness,"host_id":host_id,"host_name":host_name,"listen_mode":listen_mode,"delivery_mode":"wake_exclusive","priority":100,"state":"ACTIVE","owner_token":owner,"updated_at_ms":hub_now}));
+        let retained_title = (previous["custom_title"] == true)
+            .then(|| previous["title"].as_str())
+            .flatten();
+        let custom_title = requested_custom_title.or(retained_title);
+        let title = custom_title.unwrap_or(default_title);
         let mut value = json!({"listener_id":id,"public_id":public,"tag":tag,"principal_id":client.identity["principal_id"],"owner_user":client.identity["owner_user"],"host_id":host_id,"host_name":host_name,"harness":harness,"session_id":session,"cwd":string(caller,"cwd"),"repo":caller["repo"],"branch":caller["branch"],"title":title,"about":about,"scope":scope,"state":"ACTIVE","binding_generation":generation,"owner_token":node_owner,"channels":channels});
         if explicit_scope.is_some() {
             value["scope_explicit"] = json!(true);
@@ -881,7 +893,7 @@ fn register_locked(
                 &[json!(hub),json!(id),json!(public),tag.clone(),client.identity["principal_id"].clone(),client.identity["owner_user"].clone(),json!(host_id),json!(host_name),json!(harness),json!(session),caller["endpoint_pid"].clone(),json!(process_identity),json!(string(caller,"cwd")),caller["repo"].clone(),caller["branch"].clone(),json!(committed_title),json!(about),json!(scope),json!(if stale { "UNLISTENED" } else { "ACTIVE" }),json!(generation),json!(owner),json!(now_ms().max(cutoff))],
             )?;
             if changed == 0 { return Err("STALE_GENERATION: Local binding was replaced".into()); }
-            connection.execute("UPDATE local_listeners SET hub_url=?,hub_title_explicit=? WHERE hub=? AND listener_id=?", &[json!(client.binding_url()),json!(explicit.is_some()),json!(hub),json!(id)])?;
+            connection.execute("UPDATE local_listeners SET hub_url=?,hub_title_explicit=? WHERE hub=? AND listener_id=?", &[json!(client.binding_url()),json!(explicit.is_some() || retained_title.is_some()),json!(hub),json!(id)])?;
             if stale {
                 // Preserve local stop/recovery intent while retaining the published owner for cleanup.
                 connection.execute("INSERT INTO pending_hub_detaches(hub,listener_id,hub_url) VALUES(?,?,?) ON CONFLICT(hub,listener_id) DO UPDATE SET hub_url=excluded.hub_url", &[json!(hub),json!(id),json!(client.binding_url())])?;
@@ -1094,7 +1106,7 @@ mod tests {
                 ("human", json!(""), "Human"),
                 ("human", json!(" \n\t"), "Human"),
                 ("human", json!("Review desk"), "Human"),
-                ("fixture", json!(""), ""),
+                ("fixture", json!(""), "Human receiver"),
                 ("fixture", json!("Agent title"), "Agent title"),
             ] {
                 let response = register_endpoint(

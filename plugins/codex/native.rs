@@ -265,7 +265,8 @@ fn marketplace_mcp_configured(doc: &DocumentMut, home: &Path) -> Result<bool> {
 }
 
 fn setup(req: &Value) -> Result<Value> {
-    let path = codex_home(req).join("config.toml");
+    let home = codex_home(req);
+    let path = home.join("config.toml");
     let command = state(req)
         .join("bin/cito-mcp")
         .to_string_lossy()
@@ -274,7 +275,7 @@ fn setup(req: &Value) -> Result<Value> {
     if op == "setup_inspect" {
         let old = read_optional(&path)?;
         let d = parse(old.as_deref())?;
-        let configured = direct_mcp_configured(&d);
+        let configured = direct_mcp_configured(&d) || marketplace_mcp_configured(&d, &home)?;
         return Ok(
             json!({"ok":true,"installed":path.parent().map(Path::exists).unwrap_or(false)||binary(req).is_some(),"configured":configured,"paths":[path]}),
         );

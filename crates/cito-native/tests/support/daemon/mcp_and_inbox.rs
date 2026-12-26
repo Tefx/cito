@@ -3480,6 +3480,24 @@ fn activity_excerpts_preserve_literal_markdown_and_full_lookup_bytes() {
     assert_eq!(boundary["message_truncated"], false);
     assert_eq!(boundary["message"], exact_limit);
 
+    let read = f.action_ok(json!({"op":"read_activity_message","hub":"local","signal_id":parent,"request_id":"read-parent"}));
+    assert_eq!(read["signal_id"], parent);
+    assert_eq!(read["message"], body);
+    assert!(projected["row_generation"].is_string());
+    assert!(projected["body_generation"].is_string());
+    let mark = json!({"op":"ack_signals","hub":"local","signal_id":parent,
+        "seq":projected["seq"],"expected_row_generation":projected["row_generation"]});
+    f.action_ok(mark.clone());
+    let marked = row_for(&parent).unwrap();
+    assert!(marked["row_generation"].is_null());
+    assert_eq!(marked["body_generation"], projected["body_generation"]);
+    assert_ne!(
+        f.action(mark).0,
+        200,
+        "The read mutation token must not survive Mark Read"
+    );
+    let read = f.action_ok(json!({"op":"read_activity_message","hub":"local","signal_id":parent,"seq":projected["seq"],"expected_body_generation":projected["body_generation"],"request_id":"reread-parent"}));
+    assert_eq!(read["message"], body);
     let reply = send_human(
         &f,
         json!({"hub":"local","to":projected["from_scoped_id"],"message":"Reply","in_reply_to":parent}),
@@ -3490,10 +3508,6 @@ fn activity_excerpts_preserve_literal_markdown_and_full_lookup_bytes() {
     let projected_reply = row_for(&reply).unwrap();
     assert_eq!(projected_reply["in_reply_to"], parent);
     assert_eq!(projected_reply["reply_preview"], expected);
-
-    let read = f.action_ok(json!({"op":"read_activity_message","hub":"local","signal_id":parent,"request_id":"read-parent"}));
-    assert_eq!(read["signal_id"], parent);
-    assert_eq!(read["message"], body);
     f.action_ok(json!({"op":"copy_activity_message","hub":"local","signal_id":parent,"request_id":"copy-parent"}));
     wait(|| {
         ui_frames(&f).iter().any(|frame| {
@@ -4809,7 +4823,8 @@ fn directory_local_candidates_keep_endpoint_readiness_when_target_hub_is_unavail
             "fixture",
             true,
             vec![
-                json!({"session_id":"endpoint","endpoint_pid":pid}),
+                json!({"session_id":"endpoint","endpoint_pid":pid,"updated_at_ms":1}),
+                json!({"session_id":"endpoint","endpoint_pid":i32::MAX,"updated_at_ms":2}),
                 json!({"session_id":"missing"}),
                 json!({"session_id":"reload","endpoint_pid":pid,"needs_reload":true}),
             ],
@@ -4871,6 +4886,19 @@ fn directory_local_candidates_keep_endpoint_readiness_when_target_hub_is_unavail
             assert_eq!(row["endpoint_pid"], json!(endpoint_pid), "{row}");
             assert_eq!(row["endpoint_ready"], endpoint_ready, "{row}");
             assert_eq!(row["needs_reload"], needs_reload, "{row}");
+            assert_eq!(
+                row["listen_readiness"],
+                if !hub_ready {
+                    "hub_unavailable"
+                } else if needs_reload {
+                    "needs_reload"
+                } else if !endpoint_ready {
+                    "endpoint_unavailable"
+                } else {
+                    "ready"
+                },
+                "{row}"
+            );
             assert_eq!(
                 row["reload_command"],
                 json!(needs_reload.then_some("/refresh")),

@@ -164,6 +164,31 @@ pub fn cached_file_projection(
     }
     Ok(value)
 }
+/// Title for an agent session without a user override. Older providers that
+/// emitted a cwd-derived title without provenance remain compatible.
+pub fn session_title<'a>(row: &'a Value, about: &'a str) -> &'a str {
+    let text = |key: &str| row[key].as_str().unwrap_or_default().trim();
+    let cwd = Path::new(text("cwd"))
+        .file_name()
+        .and_then(|part| part.to_str())
+        .filter(|part| *part != "~")
+        .unwrap_or_default();
+    let name = text("title");
+    let explicit = row["title_is_fallback"].as_bool().map_or(
+        name != cwd && !(cwd.is_empty() && name == "session"),
+        |fallback| !fallback,
+    );
+    let repo = text("repo")
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or_default();
+    [if explicit { name } else { "" }, repo, cwd, about.trim()]
+        .into_iter()
+        .find(|text| !text.is_empty())
+        .unwrap_or_default()
+}
+
 pub fn caller(
     req: &Value,
     id: &str,
@@ -181,9 +206,11 @@ pub fn caller(
     };
     let cwd = fallback_cwd.as_deref().unwrap_or(cwd);
     let (repo, branch) = git_metadata(req, cwd);
-    remember_process(
-        json!({"harness":id,"session_id":sid,"cwd":cwd,"repo":repo,"branch":branch,"title":title.unwrap_or_else(||Path::new(cwd).file_name().and_then(|s|s.to_str()).unwrap_or("session")),"endpoint_pid":pid}),
-    )
+    let title = title.filter(|title| !title.trim().is_empty());
+    let mut row = json!({"harness":id,"session_id":sid,"cwd":cwd,"repo":repo,"branch":branch,
+        "title":title,"title_is_fallback":title.is_none(),"endpoint_pid":pid});
+    row["title"] = json!(session_title(&row, ""));
+    remember_process(row)
 }
 
 #[cfg(test)]
