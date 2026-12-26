@@ -106538,6 +106538,7 @@ phases:
     depends_on:
     - v127.mcp-app
     - v127.pi-bridge
+    - v127.fix-r1
     agent: uiux-auditor
   - id: v127.verify-runtime
     name: Full runtime verification, Producer->Consumer proof & 0.34.1 candidate DMG
@@ -106602,6 +106603,7 @@ phases:
     depends_on:
     - v127.mcp-app
     - v127.pi-bridge
+    - v127.fix-r1
     agent: integration-verifier
   - id: v127.gate
     name: Independent FULL phase gate (v127)
@@ -106653,4 +106655,58 @@ phases:
     depends_on:
     - v127.mcp-app
     - v127.pi-bridge
+    - v127.fix-r1
     agent: gate-reviewer
+  - id: v127.fix-r1
+    name: 'DELTA repair R1: wake-card heading parser & hub MCP App test label'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n1. [V127-UIUX-01] plugins/pi/cito-bridge.ts:293-307,325-330,362-372\
+      \ — Distinguish current Rust-produced body-first wake-card layouts from legacy\
+      \ persisted transcript layouts using validated structural markers (canonical\
+      \ warning, adaptive backtick fence, post-fence metadata, numbered batch items)\
+      \ rather than checking for metadata-like substrings inside the display heading,\
+      \ so a sender title (single) or listener title (batch) containing `\"Release\
+      \ [signal_id: pending]\"` on a valid Hub renders cleanly instead of falling\
+      \ back to `\"Wake details not verified\"`. Preserve legacy persisted transcript\
+      \ rendering, conservative fallback for genuinely ambiguous inputs, the canonical\
+      \ prompt guard, and exact LLM `message.content` and `details.citoBatchId`. Add\
+      \ regression coverage for `\"Release [signal_id: pending]\"` in single and batch\
+      \ trusted/untrusted cards in `crates/cito-native/tests/support/pi-bridge.mjs`\
+      \ and `crates/cito-native/tests/support/plugins/mod.rs`.\n2. [V127-RT-01] crates/cito-native/tests/hub/cases.rs:6739-6765\
+      \ — Update the stale `\"Copy Prompt for Chat\"` literal assertion in `core::hub::tests::http_mcp_stateless_mount_and_protected_resource_admission`\
+      \ to match the locked Option C `mcp_app.rs` resource label (`\"Copy Prompt\"\
+      `), preserving all HTTP, resource, CSP, and forbidden-string assertions.\n\n\
+      Implementation Notes (Non-Binding):\n- Inspect `plugins/pi/cito-bridge.ts:293-372`\
+      \ so body-first untrusted/trusted parsing validates structural layout before\
+      \ treating heading brackets as legacy inline metadata, without loosening ambiguity\
+      \ guards on malformed cards.\n- Verify both unit cases in `crates/cito-native/tests/support/pi-bridge.mjs`\
+      \ and real Rust-produced `render_wake_card` -> `cito-bridge.ts` Producer->Consumer\
+      \ cases in `crates/cito-native/tests/support/plugins/mod.rs`.\n\nBoundary:\n\
+      owner: frontend-engineer\nmaterial_effects: modifies only the 4 allowed source/test\
+      \ files in the isolated worktree; zero edits to blocked_paths, ~/.cito/, running\
+      \ daemon, or installed Cito.app.\nrollback: git revert or discard isolated worktree.\n\
+      scope:\n  allowed_paths:\n    - plugins/pi/cito-bridge.ts\n    - crates/cito-native/tests/support/pi-bridge.mjs\n\
+      \    - crates/cito-native/tests/support/plugins/mod.rs\n    - crates/cito-native/tests/hub/cases.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - crates/cito-native/src/core/state.rs\n\
+      \    - crates/cito-native/src/core/hub/mcp_app.rs\n    - crates/cito-native/src/core/mcp_protocol.rs\n\
+      \    - Cargo.toml\n    - Cargo.lock\n    - src/macos/**\n    - packaging/**\n\
+      \    - .github/**\n    - bin/**\n    - plugins/*/bin/**\n\nAdmit:\n- All 5 verification\
+      \ commands exit 0 with zero warnings, regression tests cover `\"Release [signal_id:\
+      \ pending]\"` across single & batch trusted/untrusted wake cards, and `git diff\
+      \ --name-only` is strictly a subset of `allowed_paths`.\n\nRecovery:\n- If an\
+      \ unexpected structural ambiguity appears outside `allowed_paths`, stop and\
+      \ report `BLOCKED` with exact `path:line` evidence rather than touching `blocked_paths`."
+    verification: node --test crates/cito-native/tests/support/pi-bridge.mjs && cargo
+      test --locked --lib core::hub::tests::http_mcp_stateless_mount_and_protected_resource_admission
+      && cargo test --locked --test native pi_bridge && cargo clippy --workspace --all-targets
+      -- -D warnings && rustfmt --check crates/cito-native/tests/hub/cases.rs crates/cito-native/tests/support/plugins/mod.rs
+    refs:
+    - plugins/pi/cito-bridge.ts
+    - crates/cito-native/tests/support/pi-bridge.mjs
+    - crates/cito-native/tests/support/plugins/mod.rs
+    - crates/cito-native/tests/hub/cases.rs
+    depends_on:
+    - v127.pi-bridge
+    - v127.mcp-app
+    agent: frontend-engineer
