@@ -107164,7 +107164,7 @@ phases:
   - id: v128.swift-foundation
     name: 'Wave 2: Swift Core Foundation, Stores, Shell, Markdown & UI Contract (SM-1..SM-4,
       M1-M6, M9, P1-P6)'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -107275,6 +107275,22 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-26T10:34:21.181863Z'
+    done_at: '2026-12-26T11:19:34.210390+00:00'
+    evidence: 'Implemented and integrated v128.swift-foundation as ed9abe2e9634b55e59b9680511d8ed315085a16c
+      (fast-forwarded onto main; worktree & branch removed; 19 allowlisted files changed,
+      +1150/-329, zero blocked_paths edits).
+
+
+      Delivered SM-1..SM-4 Swift foundation, decoupled Directory/Inbox state with
+      body_generation/expected_body_generation, off-main-thread Markdown parsing,
+      zero-approval timer stop, @Published equality short-circuiting, neutral installed:false
+      diagnostics, contrast/typography/sheet-border tokens, Settings tab scroll restoration,
+      and docs/UI_CONTRACT.md updates.
+
+      Verification: tests/macos/run_swift_tests.sh 444/444 passed (21 core, 320 Markdown
+      corpus, 15 scaling, 88 store) + --rendered-settings passed; all src/macos/*.swift
+      compiled with -O -warnings-as-errors; offscreen gallery 26 PNGs + 84/84 contrast
+      checks passed; git diff --check clean.'
   - id: v128.ui-menu-search
     name: 'Wave 3A: Menu Popover & Quick Search / Directory / Inspector Surfaces (M1-M5,
       M8, P1-P3, P6)'
