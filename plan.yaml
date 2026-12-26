@@ -107294,7 +107294,7 @@ phases:
   - id: v128.ui-menu-search
     name: 'Wave 3A: Menu Popover & Quick Search / Directory / Inspector Surfaces (M1-M5,
       M8, P1-P3, P6)'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -107377,10 +107377,12 @@ phases:
     depends_on:
     - v128.swift-foundation
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-26T11:19:46.815659Z'
   - id: v128.ui-inbox-approvals
     name: 'Wave 3B: Inbox, Editorial Reader & Approvals Surfaces (M2, M3, M9, P2,
       P6)'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -107441,10 +107443,12 @@ phases:
     depends_on:
     - v128.swift-foundation
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-26T11:19:46.816226Z'
   - id: v128.ui-settings-sheets
     name: 'Wave 3C: Settings, Manage Hub / Update Sheets & O1/O2 Polish (M6, M7, M9,
       P1, P4, P5, O1-O2)'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -107525,6 +107529,8 @@ phases:
     depends_on:
     - v128.swift-foundation
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-26T11:19:46.816673Z'
   - id: v128.consolidate
     name: 'Wave 4: Cross-Track Consolidation, Daemon<->UI Round-Trip Tests & Gallery
       Fixture Sync'
