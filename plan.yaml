@@ -106659,7 +106659,7 @@ phases:
     agent: gate-reviewer
   - id: v127.fix-r1
     name: 'DELTA repair R1: wake-card heading parser & hub MCP App test label'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n1. [V127-UIUX-01] plugins/pi/cito-bridge.ts:293-307,325-330,362-372\
       \ — Distinguish current Rust-produced body-first wake-card layouts from legacy\
@@ -106710,3 +106710,5 @@ phases:
     - v127.pi-bridge
     - v127.mcp-app
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-26T08:26:18.594732Z'
