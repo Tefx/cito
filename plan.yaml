@@ -110418,7 +110418,7 @@ phases:
   - id: v130.fix-r1
     name: 'V130 R1 Surgical Repair: Hub Markdown Availability Labels, BINDING_REQUIRED
       Polish, Capture Top-Up & 0.34.1 Candidate DMG'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -110489,3 +110489,5 @@ phases:
     depends_on:
     - v130.consolidate
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-26T22:37:53.631214Z'
