@@ -108306,7 +108306,7 @@ phases:
   - id: v129.daemon-cli-device-naming
     name: 'Deliverable 3 (Daemon & CLI): Local-Overlay Precedence, set_device_host_name
       IPC Action & cito devices rename CLI'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -108400,6 +108400,22 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-26T15:51:10.757917Z'
+    done_at: '2026-12-26T16:10:06.886061+00:00'
+    evidence: 'Implemented and integrated v129.daemon-cli-device-naming (fb1f1e52
+      rebased cleanly onto main as 09537d593595d8b3e2c96dc66931ab214187262c; worktree
+      & branch removed; 14 files changed, +626/-58; includes authorized Law III sibling
+      closure in core/hub/mcp.rs & regression_tests.rs; zero blocked_paths edits).
+
+
+      Delivered Hub-scoped device naming precedence (override beats local This Mac
+      label; clearing restores local effective name), heartbeat drift check against
+      reported_display_host_name/reported_host_name, standalone Hub cito_find effective
+      name & host filter parity, set_device_host_name daemon UI IPC action with UNSUPPORTED
+      older-Hub handling, state.devices[]/device_control/fleet/listeners projections,
+      and CLI cito devices rename <device> [<name>|--clear] (--hub, --json).
+
+      Verification: daemon:: 220 passed, hub:: 193 passed/1 ignored, cli:: 26 passed,
+      Clippy 0 warnings, cargo fmt & git diff --check clean.'
   - id: v129.macos-device-rename
     name: 'Deliverable 3 (macOS UI): Rename Device… Menu Action, Inline Device-Card
       Editor & Live Directory/Quick Search Projection'
