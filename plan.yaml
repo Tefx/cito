@@ -106036,7 +106036,7 @@ phases:
 - id: v127
   name: 'V127 Option C: Calm Editorial Control Room — In-Harness UI/UX Redesign [REQUIRES_SKILL:
     ui-craft]'
-  status: pending
+  status: in_progress
   gate: All 3 in-scope production surfaces (plugins/pi/cito-bridge.ts, crates/cito-native/src/core/state.rs,
     crates/cito-native/src/core/hub/mcp_app.rs) and docs/HARNESS_UI_CONTRACT.md (<=
     150 lines, English-only, vendor-neutral) satisfy the verbatim Option C locked
@@ -106169,7 +106169,7 @@ phases:
   steps:
   - id: v127.wake-card
     name: Contract doc & Surface 2 body-first wake card (state.rs)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [DOC] docs/HARNESS_UI_CONTRACT.md — Author concise (<= 150 lines),\
       \ English-only, vendor-neutral contract documenting the verbatim Option C locked\
@@ -106240,9 +106240,11 @@ phases:
     - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
     - crates/cito-native/tests/support/daemon/config_and_hubs.rs
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-26T07:26:41.760210Z'
   - id: v127.mcp-app
     name: Surface 3 Remote MCP App narrow embed redesign (mcp_app.rs)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ ui-craft]\n\nDeliver:\n- [S3-1] crates/cito-native/src/core/hub/mcp_app.rs\
       \ — Preserve canonical URI ui://cito/listener, CSP default-src 'none', zero\
@@ -106309,6 +106311,8 @@ phases:
     - crates/cito-native/tests/support/mcp-app.mjs
     - crates/cito-native/src/core/hub/regression_tests.rs
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-26T07:26:41.760762Z'
   - id: v127.pi-bridge
     name: Surface 1 Pi TUI extension redesign & Producer->Consumer tests (cito-bridge.ts)
     status: pending
