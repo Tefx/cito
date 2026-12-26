@@ -107589,7 +107589,7 @@ phases:
   - id: v128.consolidate
     name: 'Wave 4: Cross-Track Consolidation, Daemon<->UI Round-Trip Tests & Gallery
       Fixture Sync'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -107660,6 +107660,25 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-26T11:46:56.405682Z'
+    done_at: '2026-12-26T12:50:31.083430+00:00'
+    evidence: 'Implemented and integrated v128.consolidate as 29520c778de71631b4bd1e5d35bc0e3379be2483
+      (fast-forwarded onto main; worktree & branch removed; 12 allowlisted files changed,
+      +620/-62, zero blocked_paths edits).
+
+
+      Closed all [DEFER_TO_CONSOLIDATE] items from Wave 3A/3B/3C: fixed sparse popover
+      sizing + updated zero-ScrollView test to single scroll owner, fixed Channel
+      save settlement after stale inventory, indexed WorkspaceStore device-title collisions,
+      added hosted regressions (resize/focus/drafts/approval readback/tab round-trips/Superseded
+      vs Approved), replayed real daemon frames through companion in pipe.rs, updated
+      gallery fixtures/coordinates.
+
+      Verification: Swift 444 Layer 1 + 8 rendered (-O -warnings-as-errors); Clippy
+      0 warnings; fmt clean; lib 896 passed/7 ignored; native nextest 350 passed/0
+      failed/4 skipped (prior run had 1 timeout in unchanged plugin test); py_compile
+      3/3; fixture validate & dry-run 11 ops / 36 scenarios; 36 Dark+Light renders
+      & 112/112 contrast checks (/tmp/cito-v128-gallery.K2CJhr/contrast-report.json);
+      git diff --check clean.'
   - id: v128.verify-runtime
     name: 'Wave 5A: Full Runtime, Live Round-Trip & Detached 0.34.1 DMG Verification'
     status: pending
