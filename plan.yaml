@@ -106169,7 +106169,7 @@ phases:
   steps:
   - id: v127.wake-card
     name: Contract doc & Surface 2 body-first wake card (state.rs)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [DOC] docs/HARNESS_UI_CONTRACT.md — Author concise (<= 150 lines),\
       \ English-only, vendor-neutral contract documenting the verbatim Option C locked\
@@ -106242,6 +106242,27 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-26T07:26:41.760210Z'
+    done_at: '2026-12-26T07:43:14.293313+00:00'
+    evidence: 'Implemented and integrated v127.wake-card as 277e1654725db61188ac9999be1fe54fea97ead6
+      (fast-forwarded onto main; worktree & branch removed; CodeGraph synced 5 files/372
+      nodes; zero blocked_paths edits). 6 files changed (+419/-99): docs/HARNESS_UI_CONTRACT.md
+      (69 lines, English-only, vendor-neutral), state.rs, state_tests.rs, receiver_tests.rs,
+      tests/support/daemon/mcp_and_inbox.rs, plus authorized coupled test update tests/support/plugins/codex.rs:1177,1198
+      (only remaining old [↩ ...]/[signal_id: ...] assertions outside initial allowed_paths;
+      verified via repo-wide grep).
+
+
+      Arbitrated CommonMark pulldown-cmark list-indent finding: preserved exact locked
+      trusted batch layout & verbatim closed Markdown; dangling-fence guard matches
+      opener char, length, and leading indent (0-3 spaces) per body; untrusted isolation
+      stays strictly in mcp_protocol::format_wake_payload. Full-card 512 KiB budget
+      enforced including bottom metadata and fence closure.
+
+      Verification: core::state::tests:: 68 passed; core::receiver::tests:: 49 passed;
+      native mcp_and_inbox (4 threads) 81 passed (rerun after one transient HTTP 400
+      Invalid request line); targeted codex wake delivery 1 passed; cargo clippy --workspace
+      --all-targets -- -D warnings exit 0; rustfmt --check & git diff --check exit
+      0.'
   - id: v127.mcp-app
     name: Surface 3 Remote MCP App narrow embed redesign (mcp_app.rs)
     status: claimed
