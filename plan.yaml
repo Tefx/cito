@@ -106920,7 +106920,7 @@ phases:
   - id: v127.fix-r4
     name: 'DELTA repair R4: simplify push_trusted_body (PIVOT_PI_DOWN) & verbatim
       fence closure'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n1. [PIVOT_PI_DOWN] crates/cito-native/src/core/state.rs:push_trusted_body\
       \ — Delete the bespoke `marker_indent` / `lifted` / `push_lifted_line` CommonMark\
@@ -106961,3 +106961,5 @@ phases:
     depends_on:
     - v127.fix-r3
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-26T09:34:00.383159Z'
