@@ -106738,7 +106738,7 @@ phases:
   - id: v127.fix-r2
     name: 'DELTA repair R2: Pi inbox reply-route DTO level & trusted batch wake-card
       fence closure'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n1. [pi_inbox_reads_reply_route_from_wrong_level]\
       \ plugins/pi/cito-bridge.ts:559-575, crates/cito-native/tests/support/pi-bridge.mjs:188-195,\
@@ -106801,3 +106801,26 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-26T08:48:41.258018Z'
+    done_at: '2026-12-26T09:00:20.028585+00:00'
+    evidence: 'Implemented and integrated v127.fix-r2 as e18001c0d230d183318a1394ca5b9457fc789c86
+      (fast-forwarded onto main; worktree & branch removed; CodeGraph synced 6 files/486
+      nodes; zero blocked_paths edits). 5 files changed (+213/-48): plugins/pi/cito-bridge.ts,
+      crates/cito-native/tests/support/pi-bridge.mjs, crates/cito-native/src/core/state.rs,
+      crates/cito-native/src/core/state_tests.rs, crates/cito-native/tests/support/plugins/mod.rs.
+
+
+      Closed both FULL gate findings from /tmp/cito-v127-gate.full.r2.report.json:
+
+      1. pi_inbox_reads_reply_route_from_wrong_level: cito-bridge.ts reads from.display_address
+      and from.reply_address exclusively; real sandbox daemon DTO tests cover compact/expanded/absent-route
+      rendering (top-level test surrogate removed).
+
+      2. trusted_numbered_wake_item_can_open_new_fence_at_its_closer: numbered-item
+      fence handling passes all 4 counterexamples (dangling & standalone-closed, backtick
+      & tilde, 3-space opener + unindented code line) under complete-card pulldown-cmark
+      parsing, plus multiple fences, blank lines, longer delimiters, multi-digit items,
+      unchanged persisted messages, untrusted adaptive fencing, and 512 KiB budget.
+
+      Verification: Node pi-bridge.mjs 7/7; Rust core::state::tests:: 70/70 (state_tests
+      filter matched 0); native pi_bridge 3/3; Clippy 0 warnings; rustfmt --check
+      & git diff --check exit 0.'
