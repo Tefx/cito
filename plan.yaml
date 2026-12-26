@@ -110523,7 +110523,7 @@ phases:
   - id: v130.fix-r2
     name: 'V130 R2 DELTA Repair: Wake Opaque Identity, Picker Final-Label Collision,
       Antigravity Receiver Seam & 0.34.1 Candidate DMG [REQUIRES_SKILL: dse-closure]'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -110621,3 +110621,28 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-26T23:09:33.426969Z'
+    done_at: '2026-12-26T23:32:12.489921+00:00'
+    evidence: 'Implemented and integrated v130.fix-r2 as d2ea4c9cfedd6e10b643ac597d1a3258b18cf1de
+      (fast-forwarded onto main; worktree & branch removed; 9 files changed, +264/-59;
+      zero blocked_paths edits; codegraph sync updated; 9th test file crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
+      was explicitly authorized to replace old lossy [quoted trust: trusted] flat-footer
+      rewrite assertion with reversible routing JSON \u005b escaping).
+
+      - V130-WAKE-OPAQUE-IDENTITY: reversible routing JSON preserves opaque signal_id/in_reply_to
+      with \u005b escaping while keeping ordinary flat footers unchanged; real Rust->Pi
+      single & batch tests pass in both trust states.
+
+      - V130-PICKER-FINAL-LABEL-COLLISION: deduplicates final whitespace-normalized
+      labels across entire option set incl. generated suffix collisions & placeholder;
+      release Hub->Chromium 14/14 selections verified (target/v130-signoff/r2-picker-release.log).
+
+      - V130-ANTIGRAVITY-RECEIVER-SEAM: real Hub->receiver->driver integration verifies
+      exact displayTitle & unchanged card bytes at SendAgentMessage.
+
+      Verification: fmt & diff --check clean; Clippy 0 warnings; state:: 69/69; full
+      native nextest 355/355 (4 skipped); MCP App Node 1/1; Pi bridge Node 7/7.
+
+      Fresh detached ad-hoc 0.34.1 candidate DMG: /Users/tefx/Projects/cito/target/v130-signoff/candidate/Cito-macos-arm64.dmg
+      (10,438,495 bytes, SHA-256 5fffd2127d819d9662ece41ee25a70e51e8810c759041d50ed1fff6f18565f92;
+      shasum -c, hdiutil verify, strict codesign, 8 arm64 binaries, 0 forbidden items,
+      cito v0.34.1).'
