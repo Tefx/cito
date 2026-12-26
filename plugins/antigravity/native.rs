@@ -1,4 +1,4 @@
-use cito_native::support::*;
+use cito_native::{core::identity::sanitize_single_line_text, support::*};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::fs;
@@ -1749,6 +1749,31 @@ fn delivered(confirmed: bool) -> Value {
     }
 }
 
+fn wake_display_title(signals: &Value, trust: &Value) -> String {
+    const MAX_SENDER_BYTES: usize = 96;
+    let label = match signals.as_array().map(Vec::as_slice) {
+        // Receiver forwards local signal rows, with flat from_* fields.
+        Some([signal]) => ["from_title", "from_user", "from_host_name"]
+            .into_iter()
+            .filter_map(|key| signal[key].as_str())
+            .map(sanitize_single_line_text)
+            .find_map(|sender| {
+                let sender = sender.trim();
+                let end = sender.floor_char_boundary(MAX_SENDER_BYTES);
+                (end > 0).then(|| sender[..end].trim_end().to_owned())
+            }),
+        Some(batch) if !batch.is_empty() && batch.iter().all(|s| s["from_user"].is_string()) => {
+            Some(format!("{} messages", batch.len()))
+        }
+        _ => None,
+    };
+    match (label, trust.as_str()) {
+        (Some(label), Some("trusted")) => format!("◉ Cito · {label}"),
+        (Some(label), _) => format!("△ Cito · {label} (Untrusted)"),
+        (None, _) => "◉ Cito".into(),
+    }
+}
+
 fn wake(req: &Value) -> Result<Value> {
     let sid = session_id(req)?;
     let path = activity_ledger_path(req, ID, &sid);
@@ -1810,7 +1835,7 @@ fn wake(req: &Value) -> Result<Value> {
     match hub.unary(
         LS,
         "SendAgentMessage",
-        json!({"recipient":sid,"content":text,"displayTitle":"Cito Wake"}),
+        json!({"recipient":sid,"content":text,"displayTitle":wake_display_title(&req["signals"], &req["trust"])}),
         Instant::now() + Duration::from_secs(10),
     ) {
         Ok(_) => {
@@ -2006,6 +2031,38 @@ pub fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wake_title_sanitizes_and_truncates_the_sender_at_utf8_boundaries() {
+        let title = format!(
+            "\u{202e} Al\r\ni\tce\u{2028}\u{2029}\u{85}\0{}",
+            "界".repeat(100)
+        );
+        let signals = json!([{"from_title":title,"from_user":"alice","from_host_name":"work"}]);
+        assert_eq!(
+            wake_display_title(&signals, &json!("untrusted")),
+            format!("△ Cito · Alice{} (Untrusted)", "界".repeat(30))
+        );
+        let signals = json!([{"from_title":"\r\n\0 ","from_user":"alice","from_host_name":"work"}]);
+        assert_eq!(
+            wake_display_title(&signals, &json!("trusted")),
+            "◉ Cito · alice"
+        );
+    }
+
+    #[test]
+    fn wake_title_falls_back_when_structured_signals_are_unusable() {
+        for signals in [
+            Value::Null,
+            json!([]),
+            json!({"from_user":"alice"}),
+            json!([{}]),
+            json!([{"from_title":"\n\0","from_user":123}]),
+            json!([{"from_user":"alice"}, null]),
+        ] {
+            assert_eq!(wake_display_title(&signals, &json!("untrusted")), "◉ Cito");
+        }
+    }
 
     #[test]
     fn only_cli_and_language_server_processes_are_harness_boundaries() {
