@@ -108050,7 +108050,7 @@ phases:
 - id: v129
   name: 'V129 Field-Feedback Improvements: Quick Search Floating & Activation, AppIcon-Aligned
     Menu Bar Icon, and Hub-Side Principal Device Display Naming [REQUIRES_SKILL: ui-craft]'
-  status: in_progress
+  status: done
   gate: 'Independent PHASE_GATE / FULL across b175aef68e590a60805571dd26409c56db6c29d1..HEAD
     passes with zero unresolved P0/P1 defects: (1) Deliverable 1 Quick Search .floating
     + .accessory->.regular activation across Directory/Inbox/Settings verified by
@@ -108869,7 +108869,7 @@ phases:
   - id: v129.gate
     name: 'Phase Gate (FULL): Independent Verification & Protected-Boundary Sign-Off
       for v129'
-    status: claimed
+    status: done
     description: 'step_type: gate
 
       repo_change_policy: no_repo_change
@@ -108960,6 +108960,20 @@ phases:
     agent: gate-reviewer
     claimed_by: gate-reviewer
     claimed_at: '2026-12-26T20:57:08.459240Z'
+    done_at: '2026-12-26T21:14:25.178526+00:00'
+    evidence: 'Completed v129.gate (R5 independent PHASE_GATE / FULL, gate-reviewer
+      task fd64e079) on exact git:f9ac06d41ab4c73588d8ba7e6d359f49acd982ea (product
+      commit 12d341c5eace832fa142ebd8ae3f952b9cdcbf1f).
+
+      Validator: /tmp/cito-v129-gate.full.r5.report.json -> valid:true, binding_checked:true,
+      schema_version:gate.report.v2, status:PASS, review_mode:FULL, evidence_disposition:POSITIVE_GATE_EVIDENCE,
+      GATE-FULL:PROVEN, GATE-CHECKS:PROVEN, GATE-BOUNDARIES:PROVEN, 0 findings, 1
+      warning.
+
+      Boundaries verified: b175aef6..f9ac06d4 = 51 files (+3,661/-279, zero blocked_paths
+      edits), version 0.34.1 unchanged, latest tag v0.34.1 unchanged, detached candidate
+      DMG SHA-256 bc3db716a776f582dd0833f55ba171b6b80176240c8598fa620db62938b2a74c
+      (10,422,421 bytes).'
   - id: v129.fix-r1
     name: 'DELTA Repair R1: Cleared-Field Prompt Contrast, WindowServer Inbox Activation,
       Swift Timing & Visual Evidence'
