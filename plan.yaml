@@ -109679,7 +109679,7 @@ phases:
   - id: v130.m1-hub-mcp
     name: 'M1 Remote Hub MCP: Protocol-Version Option C Markdown, Combined Budget
       & Pre-ACK Bounding, UI _meta Gating'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -109770,6 +109770,24 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-26T21:20:19.266142Z'
+    done_at: '2026-12-26T21:40:24.140251+00:00'
+    evidence: 'Implemented and integrated v130.m1-hub-mcp (rebased cleanly onto main
+      as e84403fee451ce2f12025f57b584e0abb9725889 from verified 5c66fe80b236200b3bb5798aa687fca078aa70ed;
+      worktree & branch removed; 6 allowlisted files changed, +832/-104; zero blocked_paths
+      edits).
+
+      Hosted Hub MCP emits compact Option C Markdown alongside canonical structuredContent
+      for MCP-Protocol-Version 2025-06-18 / 2025-11-25 while keeping headerless requests
+      and cito_poll JSON. Extended mcp_protocol::budgeted_tool_result(payload, text,
+      budget) and bounded Markdown before inbox ACK. Gated ui://cito/listener strictly
+      to cito_listen in tools/list, successful cito_listen, and successful cito_status
+      with ACTIVE/DISCONNECTED_RETAINED binding. Local daemon /mcp and wake formatting
+      untouched.
+
+      Verification (CARGO_BUILD_JOBS=2): fmt clean, Clippy 0 warnings, mcp_protocol::
+      13 passed, hub:: 199 passed/1 ignored (v0.32.0 Hub binary), native -E ''test(/hub/)''
+      109 passed/249 skipped. Note: hosted publication does not emit held_reason,
+      so the Held test injects that optional field at the rendering boundary.'
   - id: v130.m2-wake-and-pi
     name: M2 Shared Wake Card & M3 Pi Bridge / Native Unread Count + Mixed-Version
       Envelope Parsing
