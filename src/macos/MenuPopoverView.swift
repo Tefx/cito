@@ -257,7 +257,6 @@ private struct MenuPopoverContent: View {
         [singleLineDisplayText(approval.hub), ApprovalHeadline.requester(approval.requester_title)].compactMap { $0 }.joined(separator: " · ")
     }
 
-    // Count once for the fleet; MenuStore.deviceTitle(_:) is a single-device lookup.
     private func deviceTitle(_ device: MenuStore.Device, nameCounts: [String: Int]) -> String {
         guard let id = device.hostID else { return device.title }
         return deviceTitleWithSuffix(device.title, id: id, collides: nameCounts[device.title.lowercased(), default: 0] > 1)

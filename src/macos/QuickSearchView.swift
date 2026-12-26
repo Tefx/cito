@@ -387,7 +387,7 @@ private struct QuickSearchContent: View {
         case .discoveryFailed: "Could not discover sessions on this Mac."
         case .noEligibleHub: "No Hub in this view is available for local sessions."
         case .noMatches: "No available sessions on this Mac match this view."
-        case .notApplicable, nil: nil
+        case .notApplicable, .notConfigured, nil: nil
         }
         if hasFilters {
             return CitoEmptyState(icon: "magnifyingglass", title: "No Results in This View",
@@ -397,7 +397,8 @@ private struct QuickSearchContent: View {
             return CitoEmptyState(icon: "person.2", title: "No Sessions or People", description: reason,
                                   action: .init(title: "Refresh", perform: store.refresh))
         }
-        if store.localDiscoveryReason == .notApplicable || app.settings.apps.contains(where: \.isConfigured) {
+        if store.localDiscoveryReason == .notApplicable ||
+            (store.localDiscoveryReason == nil && app.settings.apps.contains(where: \.isConfigured)) {
             return CitoEmptyState(icon: "person.2", title: "No Sessions or People",
                                   description: store.directoryEmptyText, action: .init(title: "Refresh", perform: store.refresh))
         }
@@ -621,7 +622,7 @@ private struct QuickSearchContent: View {
                          contexts: [detail ?? "", reason ?? ""] + candidateContext(candidate)) {
             if store.isEnrolling(candidateID(candidate)) {
                 ProgressView().controlSize(.small).accessibilityLabel("Listening request pending")
-            } else if candidate.listenReadiness == .needsReload, let command = reloadCommand(candidate) {
+            } else if candidate.needs_reload, let command = reloadCommand(candidate) {
                 DirectoryReloadButton(command: command, hub: candidate.hub, harness: candidate.harness,
                                       session: candidate.session_id, feedback: app.copyFeedback, copy: { text in
                     guard actionsAvailable, store.visibleCandidates.contains(candidate) else { return false }
@@ -655,7 +656,10 @@ private struct QuickSearchContent: View {
                                       directory: candidate.cwd, device: "This Mac")
                 if store.isEnrolling(candidateID(candidate)) {
                     ProgressView("Listening request pending…").controlSize(.small)
-                } else if candidate.listenReadiness == .needsReload {
+                } else if candidate.needs_reload {
+                    if let blocked = candidate.blockedRoute(app.hub(candidate.hub)?.readiness) {
+                        CitoInlineRow(title: "Listen Mode", subtitle: blocked.label)
+                    }
                     CitoSection(title: "Reload Needed") {
                         Text("Reload this session before listening.").font(CitoTokens.secondary)
                         if let command = reloadCommand(candidate) {
@@ -720,7 +724,7 @@ private struct QuickSearchContent: View {
 
     private func candidateTitle(_ candidate: DirectoryCandidate) -> String {
         SessionPresentation.sessionTitle(raw: candidate.title, appName: candidate.harness_label,
-                                         harness: candidate.harness, id: candidate.session_id)
+                                         harness: candidate.harness, id: candidate.session_id, custom: candidate.custom_title)
     }
 
     private func candidateContext(_ candidate: DirectoryCandidate) -> [String] {

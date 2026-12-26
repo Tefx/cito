@@ -1,7 +1,7 @@
 # Cito macOS UI Contract (`Option C: Calm Editorial Control Room · 100% Feature-Complete`)
 
 - **Mode**: `redesign` (`baseline_ref`: `main @ af3e9006`, historical reference: `v0.34.1 @ a9e00617`)
-- **Platform**: macOS 13–27 native SwiftUI views + thin AppKit shell (`src/macos/`). Zero Rust/wire protocol changes; zero integration-specific Swift branches; zero resurrection of legacy manual `.frame` / `MenuControl` / `HeadlessOracle` engines.
+- **Platform**: macOS 13–27 native SwiftUI views + thin AppKit shell (`src/macos/`). The Rust daemon adds backward-compatible companion fields for Directory coverage, local discovery, title provenance, Listen readiness, and Activity body generation. No integration-specific Swift branches or legacy manual `.frame` / `MenuControl` / `HeadlessOracle` engines.
 - **Token Authority**: Native Swift code (`src/macos/CitoStatusIcon.swift` + `src/macos/CitoDesignSystem.swift`) is the single source of truth.
 
 ## 1. Visual Direction & Style Overrides

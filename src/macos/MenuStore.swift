@@ -22,12 +22,6 @@ final class MenuStore: ObservableObject {
         let title: String
     }
 
-    func deviceTitle(_ device: Device) -> String {
-        guard let id = device.hostID else { return device.title }
-        let collides = devices.contains { $0.id != device.id && $0.title.caseInsensitiveCompare(device.title) == .orderedSame }
-        return deviceTitleWithSuffix(device.title, id: id, collides: collides)
-    }
-
     func directoryDevice(_ displayed: Device) -> DirectoryDevice? {
         guard let hub = currentHub, let live = devices.first(where: { $0.id == displayed.id }),
               let id = displayed.hostID, live.hostID == id else { return nil }

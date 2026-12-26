@@ -10,6 +10,71 @@ fn start(f: &Fixture) -> usize {
 }
 
 #[test]
+fn directory_candidates_keep_local_title_and_reload_on_an_unreachable_hub() {
+    let f = Fixture::new(json!({"hubs":{
+        "local":{"url":"local://","autoListen":false},
+        "work":{"url":format!("http://127.0.0.1:{}", port()),"autoListen":false}
+    }}));
+    let meta = f.provider("delivered_unconfirmed");
+    let plugin = f.state.join("plugins/fixture");
+    let mut manifest = read_json(plugin.join("plugin.json"));
+    manifest["pidBound"] = json!(false);
+    manifest["reloadCommand"] = json!("/sync now");
+    install_builtin_override(&f, "fixture", manifest);
+    let options_path = plugin.join("options.json");
+    let mut options = read_json(&options_path);
+    options["sessions"] = json!([
+        {"harness":"fixture","session_id":"session-1","cwd":"/workspace","needs_reload":true},
+        {"harness":"fixture","session_id":"session-2468","cwd":"/"}
+    ]);
+    fs::write(options_path, options.to_string()).unwrap();
+    f.recording_daemon();
+    f.tool("cito_listen", json!({"hub":"local","about":"Review"}), meta);
+    f.action_ok(json!({"op":"rename_session","harness":"fixture","session_id":"session-1","title":"Fixture"}));
+    f.action_ok(
+        json!({"op":"unlisten_session","hub":"local","harness":"fixture","session_id":"session-1"}),
+    );
+    f.action_ok(json!({"op":"refresh_available"}));
+    wait(|| {
+        f.snapshot()["available"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| {
+                row["harness"] == "fixture"
+                    && row["session_id"] == "session-1"
+                    && row["custom_title"] == true
+            })
+    });
+    // Compare the actual companion wire with the rows mounted by StoreTests.
+    let pages = read_json(root().join("tests/macos/DirectoryCoverage.json"));
+    for hub in ["work", "local"] {
+        f.action_ok(json!({"op":"query_directory","mode":"directory","hub":hub,
+            "harness_mode":"plugin","harness":"fixture","request_id":hub}));
+        let mut frame = None;
+        wait(|| {
+            frame = ui_frames(&f)
+                .into_iter()
+                .find(|row| row["request_id"] == hub);
+            frame.is_some()
+        });
+        let frame = frame.unwrap();
+        assert_eq!(frame["op"], "directory", "{frame}");
+        let recorded = pages
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|page| page["hub"] == hub && page["harness"] == "fixture")
+            .unwrap();
+        assert_eq!(frame["local_candidates"], recorded["local_candidates"]);
+        assert_eq!(
+            frame["query_outcome"]["status"],
+            recorded["query_outcome"]["status"]
+        );
+    }
+}
+
+#[test]
 fn companion_decodes_recorded_daemon_projections_and_exits_on_eof() {
     let f = Fixture::new(json!({}));
     let meta = f.provider("delivered_unconfirmed");

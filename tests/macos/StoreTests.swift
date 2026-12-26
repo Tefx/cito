@@ -1013,12 +1013,16 @@ private func crossHubApprovalReview() throws {
     try expect(workspace.approvalReview?.approval == personal.id && opened == 2 && f.written.isEmpty)
 }
 
-@MainActor
-private func directoryCoverage() throws {
+private func directoryCoveragePages() throws -> [[String: Any]] {
     // Actual companion projection fields from a local Hub and an unreachable
     // loopback Hub. Replay with fresh request IDs and a neutral peer identity.
-    let url = URL(fileURLWithPath: CommandLine.arguments[1]).deletingLastPathComponent().appendingPathComponent("DirectoryCoverage.json")
-    let pages = try (JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]]).unwrap("Missing coverage frames")
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("DirectoryCoverage.json")
+    return try (JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]]).unwrap("Missing coverage frames")
+}
+
+@MainActor
+private func directoryCoverage() throws {
+    let pages = try directoryCoveragePages().filter { $0["harness"] == nil }
     let f = StoreFixture(), workspace = f.app.workspace
     try f.snapshot(hubs: [storeHub("local"), storeHub("work", ["status": "offline"])])
     let localReasons: [DirectoryFrame.Page.LocalDiscoveryReason?] = [.noEligibleHub, .noEligibleHub, .scanning, nil, .noMatches]
@@ -1038,6 +1042,7 @@ private func directoryCoverage() throws {
         if index == 3 {
             let candidate = try workspace.visibleCandidates.first.unwrap("Missing a local endpoint in partial coverage")
             try expect(candidate.endpoint_pid == 501 && candidate.listenReadiness == .ready && candidate.canListen)
+            try expect(candidate.custom_title == nil, "Older candidates have no title provenance")
             var raw = try (fields["local_candidates"] as? [[String: Any]])?.first.unwrap("Missing candidate fixture") ?? [:]
             for (wire, readiness): (String, DirectoryCandidate.ListenReadiness) in [
                 ("hub_unavailable", .hubUnavailable), ("needs_reload", .needsReload), ("endpoint_unavailable", .endpointUnavailable)
@@ -1057,6 +1062,9 @@ private func directoryCoverage() throws {
             try expect(workspace.directoryRecoveries == (index < 2 ? [.clearSearch] : []))
         }
     }
+    workspace.refresh()
+    try f.directory(f.action(.queryDirectory), fields: ["local_discovery_reason": "not_configured"])
+    try expect(workspace.localDiscoveryReason == .notConfigured)
     workspace.refresh()
     try f.receive(.error, ["request_id": f.action(.queryDirectory)["request_id"]!, "source_op": "query_directory", "error": "Refresh failed."])
     try expect(workspace.directoryEmptyText == "Search results could not be verified.")
@@ -3700,6 +3708,7 @@ func renderedSurfaceTests() -> [(String, @MainActor () throws -> Void)] {
      ("Directory resize and same-query refresh preserve the focused editor and results anchor", directoryResizeRefresh),
      ("Inbox search and Reply keep their native owners across breakpoints", inboxEditorOwnership),
      ("Menu and Directory expose a discriminated fallback; approval summaries hide identifiers", renderedMenuFallback),
+     ("Local titles and reload controls survive Hub outages", renderedLocalCandidates),
      ("Dedicated approval Review retains bounded Activity and distinguishes Superseded", renderedApprovalReview),
      ("Selected Activity filters in Light", { try renderedActivityFilters(.aqua) }),
      ("Selected Activity filters in Dark", { try renderedActivityFilters(.darkAqua) }),
@@ -3762,7 +3771,10 @@ private final class SurfaceHost {
 
     func press(_ label: String) throws {
         let (view, _, lines) = try backing()
-        let bounds = try labelBounds(label, in: lines)
+        try press(labelBounds(label, in: lines), in: view)
+    }
+
+    func press(_ bounds: CGRect, in view: NSView) throws {
         let point = NSPoint(x: bounds.midX * view.bounds.width,
                             y: (view.isFlipped ? 1 - bounds.midY : bounds.midY) * view.bounds.height)
         for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
@@ -3949,6 +3961,56 @@ private func inboxEditorOwnership() throws {
 }
 
 @MainActor
+private func renderedLocalCandidates() throws {
+    let pages = try directoryCoveragePages().filter { $0["harness"] as? String == "fixture" }
+    try expect(pages.count == 2)
+    for page in pages {
+        let f = StoreFixture(), store = f.app.workspace
+        let hub = try (page["hub"] as? String).unwrap("Missing Hub")
+        let online = hub == "local"
+        let meta: [String: Any] = ["id": "fixture", "display_name": "Fixture", "sf_symbol": "terminal", "tint": "blue",
+                                   "tier": "stable", "order": 1, "reload_command": "/cached"]
+        try f.snapshot(hubs: [storeHub(hub, ["status": online ? "connected" : "offline"])], fields: ["harnesses": [meta]])
+        var query = store.query
+        query.hub = hub
+        query.harness = "fixture"
+        query.harnessMode = "plugin"
+        store.changeQuery(query)
+        store.open()
+        try f.directory(f.action(.openDirectory), fields: page)
+        let saved = try store.visibleCandidates.first.unwrap("Missing saved session")
+        let fallback = try store.visibleCandidates.last.unwrap("Missing app-only session")
+        try expect(saved.custom_title == true && fallback.custom_title == false && saved.title == fallback.title)
+        try expect(saved.listenReadiness == (online ? .needsReload : .hubUnavailable) && !store.canListen(saved))
+        try expect(!fallback.needs_reload && store.canListen(fallback) == online)
+        store.selectDirectory(.candidate(hub: hub, harness: saved.harness, session: .init(wrappedValue: saved.session_id)))
+        let host = SurfaceHost(QuickSearchView(store: store, copyAddress: { _ in false }, close: {}), width: 760, height: 420)
+        defer { host.window.orderOut(nil); host.window.contentViewController = nil }
+        host.allowLocalClicks()
+        let (view, _, lines) = try host.backing()
+        let labels = lines.map { $0.0.string }
+        try expect(labels.filter { $0 == "Fixture" }.count == 2 && labels.contains("Fixture session #2468"), "\(labels)")
+        if !online {
+            try expect(labels.contains("Offline") && labels.contains { $0.contains("Offline") && $0.contains("workspace") }, "\(labels)")
+        }
+        let commands = lines.filter { $0.0.string.contains("sync now") }.map(\.1).sorted { $0.midX < $1.midX }
+        try expect(commands.count == 2 && !labels.contains { $0.contains("cached") }, "\(labels)")
+        // Locate Copy beside the Inspector value, not the identically keyed row button.
+        let copy = try lines.first { $0.1.minX > commands[1].maxX && ($0.1.minY...$0.1.maxY).contains(commands[1].midY) }
+            .unwrap("No Inspector copy button").1
+        var copied: [String] = []
+        store.copyText = { copied.append($0); return true }
+        try host.press(copy, in: view)
+        try host.press(commands[0], in: view)
+        try expect(copied == ["/sync now", "/sync now"] && f.written.isEmpty, "\(hub): \(copied)")
+        store.selectDirectory(.candidate(hub: hub, harness: fallback.harness, session: .init(wrappedValue: fallback.session_id)))
+        host.layout()
+        let inspector = try host.backing().2.filter { $0.1.midX > 0.52 }.map { $0.0.string }
+        try expect(inspector.contains("Fixture session #2468") && !inspector.contains { $0.contains("Reload") || $0.contains("cached") }, "\(inspector)")
+    }
+}
+
+@MainActor
 private func renderedMenuFallback() throws {
     let f = StoreFixture(), app = f.app
     let requester = "0194c1c7-cf28-7e51-9f39-b8acfe407303"
@@ -3972,6 +4034,15 @@ private func renderedMenuFallback() throws {
     let summary = try host.backing().2.map { $0.0.string }
     try expect(summary.contains("work") && !summary.contains { $0 == "Agent" || $0.contains(requester) || $0.contains(target) })
     try expect(app.pendingApprovals.first?.requester_title == requester)
+
+    let custom = row.merging(["title": "Agent", "custom_title": true, "use_app_title": false]) { _, new in new }
+    try expect(try decode(RemotePeer.self, custom).directoryTitle(harnessDisplayName: "Agent") == "Agent")
+    let desktop = storeFleet(2, local: false, host: "desktop-1234").merging(["host_name": "Studio.local"]) { _, new in new }
+    let laptop = storeFleet(3, local: false, host: "laptop-5678").merging(["host_name": "STUDIO.local"]) { _, new in new }
+    try f.snapshot(fields: ["fleet": [custom, desktop, laptop], "pending_approvals": []])
+    host.layout()
+    let updated = try host.backing().2.map { $0.0.string }
+    try expect(updated.contains("Agent") && updated.contains { $0.contains("1234") } && updated.contains { $0.contains("5678") }, "\(updated)")
 }
 
 @MainActor

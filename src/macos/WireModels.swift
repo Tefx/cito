@@ -309,6 +309,7 @@ struct Candidate: Decodable, Equatable {
 }
 struct DirectoryCandidate: Decodable, Equatable {
     let harness: String, harness_label: String, title: String, cwd: String
+    @OptionalProjection var custom_title: Bool?
     @OpaqueString var session_id: String
     let repo: String, branch: String, hub: String
     let endpoint_pid: UInt64?, ready_to_listen: Bool, needs_reload: Bool

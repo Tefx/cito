@@ -4352,7 +4352,7 @@ fn directory_open_refreshes_once_while_queries_search_the_installed_inventory() 
     let rows = &after["local_candidates"];
     assert_eq!(
         rows,
-        &json!([{"harness":"agent","harness_label":"agent","session_id":"new-note","title":"Work","cwd":"/workspace","repo":"","branch":"","hub":"local","endpoint_pid":null,"hub_ready":true,"endpoint_ready":false,"ready_to_listen":false,"listen_readiness":"endpoint_unavailable","needs_reload":false,"reload_command":null,"last_active_ms":null}])
+        &json!([{"harness":"agent","harness_label":"agent","session_id":"new-note","title":"Work","custom_title":false,"cwd":"/workspace","repo":"","branch":"","hub":"local","endpoint_pid":null,"hub_ready":true,"endpoint_ready":false,"ready_to_listen":false,"listen_readiness":"endpoint_unavailable","needs_reload":false,"reload_command":null,"last_active_ms":null}])
     );
     assert_eq!(s.action(&query("initial"))?["local_candidates"], json!([]));
     s.poll()?;
@@ -4396,6 +4396,9 @@ fn directory_and_discovery_share_setup_eligibility_for_retained_sessions() -> Re
         assert_eq!(ids(&snapshot["discovery"]), expected, "{status}");
         let page = service.action(&query)?;
         assert_eq!(ids(&page["local_candidates"]), expected, "{status}");
+        if status == "not_configured" {
+            assert_eq!(page["local_discovery_reason"], "not_configured");
+        }
     }
     Ok(())
 }
@@ -4489,6 +4492,7 @@ fn directory_routes_peers_candidates_and_listen_receipts_to_the_same_hub() -> Re
     let found = s.action(&json!({"op":"query_directory","query":"hub:Work incident","harness_mode":"all","harness":"human"}))?;
     let candidate = &found["local_candidates"][0];
     assert_eq!(candidate["title"], "Incident notebook");
+    assert_eq!(candidate["custom_title"], true);
     assert_eq!(
         query(s, "Work", "#initial")?["local_candidates"][0],
         *candidate

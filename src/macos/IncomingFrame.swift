@@ -58,7 +58,8 @@ struct DirectoryFrame: Decodable {
     struct Page: Decodable, Equatable {
         enum LocalDiscoveryReason: String, Decodable {
             case notApplicable = "not_applicable", noEligibleHub = "no_eligible_hub", discoveryUnavailable = "discovery_unavailable"
-            case checkingSetup = "checking_setup", scanning, discoveryFailed = "discovery_failed", noMatches = "no_matches"
+            case checkingSetup = "checking_setup", notConfigured = "not_configured", scanning
+            case discoveryFailed = "discovery_failed", noMatches = "no_matches"
         }
         let peers: [RemotePeer]
         let local_candidates: [DirectoryCandidate]?, local_candidate_total: Int?
