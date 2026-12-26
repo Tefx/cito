@@ -109414,7 +109414,7 @@ phases:
   - id: v129.fix-r5
     name: 'DELTA Repair R5: Local-Host Precedence in Directory Overlay & Remote Fleet
       Attachment Parity (V129-GATE-05)'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -109509,3 +109509,5 @@ phases:
     depends_on:
     - v129.fix-r4
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-26T20:44:17.767650Z'
