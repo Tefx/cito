@@ -2,13 +2,22 @@ import SwiftUI
 
 struct InboxActivityExcerpt: View {
     let source: OpaqueString
-    @State private var excerpt = ActivityExcerpt()
-    @State private var display = ""
+    @State private var display: (source: OpaqueString, text: String)?
 
     var body: some View {
-        Text(verbatim: display).lineLimit(2)
-            .onAppear { display = excerpt.display(source.wrappedValue) }
-            .onChange(of: source) { value in display = excerpt.display(value.wrappedValue) }
+        Text(verbatim: display?.source == source ? display?.text ?? "" : " ").lineLimit(2)
+            .task(id: source) {
+                guard display?.source != source else { return }
+                // Share the store's prefill cache, including on cold mounts where
+                // prefill may not yet have finished or an entry may have been evicted.
+                let work = Task.detached(priority: .utility) {
+                    guard !Task.isCancelled else { return "" }
+                    var excerpt = ActivityExcerpt()
+                    return excerpt.display(source.wrappedValue)
+                }
+                let text = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+                if !Task.isCancelled { display = (source, text) }
+            }
     }
 }
 
@@ -119,10 +128,10 @@ struct InboxReader: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
-            let route = "\(singleLineDisplayText(item.readerSender)) → \(singleLineDisplayText(item.readerDestination))"
+            let route = "\(item.inboxSender) → \(item.inboxDestination)"
             Text(verbatim: route).font(CitoTokens.title).lineLimit(2).help(route)
                 .accessibilityAddTraits(.isHeader)
-            let context = [item.hub, item.from_host_name, activityDateLabel(item.created_at)]
+            let context = [item.hub, deviceDisplayName(item.from_host_name), activityDateLabel(item.created_at)]
                 .map(singleLineDisplayText).filter { !$0.isEmpty }.joined(separator: " · ")
             metadataLine(context)
             if let parent = item.reply_preview, !parent.isEmpty {
@@ -188,14 +197,16 @@ struct InboxReader: View {
                 metadata("Hub", item.hub)
                 metadata("Signal ID", item.signal_id)
                 if let seq = item.seq { metadata("Sequence", String(seq)) }
-                metadata("From", item.from_scoped_id ?? item.readerSender)
+                let senderAddress = preferredCopyAddress(copy: item.from_scoped_id, display: item.from_display_address ?? item.inboxSender)
+                metadata("From", senderAddress)
                 let destination = item.target_display_address.flatMap { $0.isEmpty ? nil : $0 }
-                    ?? item.target_scoped_id ?? item.readerDestination
+                    ?? item.target_scoped_id ?? item.inboxDestination
                 metadata("To", destination)
                 if let id = item.target_scoped_id, !id.isEmpty, !id.utf8.elementsEqual(destination.utf8) {
                     metadata("Target ID", id)
                 }
-                if !item.from_host_name.isEmpty { metadata("From device", item.from_host_name) }
+                let device = deviceDisplayName(item.from_host_name)
+                if !device.isEmpty { metadata("From device", device) }
                 metadata("Time", item.created_at)
                 if let parent = item.in_reply_to { metadata("Parent", parent.wrappedValue) }
                 if let reason = item.activityHeldReason { metadata("Held", reason) }
@@ -210,5 +221,15 @@ struct InboxReader: View {
 
     private func metadata(_ label: String, _ value: String) -> some View {
         Text(verbatim: "\(label): \(singleLineDisplayText(value))")
+    }
+}
+
+extension ActivityItem {
+    var inboxSender: String {
+        SessionPresentation.title(projected: readerSender, raw: nil, useAppTitle: nil, appName: "Unknown sender")
+    }
+
+    var inboxDestination: String {
+        SessionPresentation.title(projected: readerDestination, raw: nil, useAppTitle: nil, appName: "Agent")
     }
 }

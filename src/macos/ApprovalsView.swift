@@ -21,27 +21,25 @@ struct ApprovalsView: View {
         } ?? []
 
         if let review = review?.approval, let onBack {
-            VStack(alignment: .leading, spacing: CitoTokens.Spacing.small) {
-                CitoActionBar(leading: {
+            fittedScroll {
+                VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
                     Button(action: onBack) { Label("Back to Activity", systemImage: "chevron.left") }
-                }, trailing: { EmptyView() })
-                if let approval = (offers + recent).first(where: { $0.id == review }) {
-                    ScrollView {
+                        .buttonStyle(CitoGhostActionStyle(tone: .accent))
+                    if let approval = offers.first(where: { $0.id == review }) ?? recent.first(where: { $0.id == review }) {
                         card(approval, pending: actionable[review], submitting: isSubmitting(approval, unsubmitted: unsubmitted))
-                            .padding(.bottom, CitoTokens.Spacing.small)
+                    } else {
+                        CitoEmptyState(icon: "checklist", title: "Request no longer available",
+                                       description: app.approvalFailure(review).map { "\($0) Check Recent Decisions for the latest outcome." }
+                                           ?? "Check Recent Decisions for any confirmed outcome.")
                     }
-                } else {
-                    CitoEmptyState(icon: "checklist", title: "Request no longer available",
-                                   description: app.approvalFailure(review).map { "\($0) Check Recent Decisions for the latest outcome." }
-                                       ?? "Check Recent Decisions for any confirmed outcome.")
                 }
+                .padding(.horizontal, CitoTokens.Spacing.medium).padding(.vertical, CitoTokens.Spacing.small)
             }
-            .padding(.horizontal, CitoTokens.Spacing.medium)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            separator
         } else if !offers.isEmpty || !recent.isEmpty {
             let isExpanded = expanded ?? (heightLimit >= 160 && !offers.isEmpty)
             CitoDisclosureRow(isExpanded: Binding(get: { isExpanded }, set: { expanded = $0 })) {
-                ScrollView {
+                fittedScroll {
                     VStack(alignment: .leading, spacing: CitoTokens.Spacing.medium) {
                         if !offers.isEmpty {
                             if !recent.isEmpty { sectionTitle("Requests") }
@@ -56,8 +54,7 @@ struct ApprovalsView: View {
                         }
                     }
                     .padding(.top, CitoTokens.Spacing.tiny)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
-                }.frame(height: min(heightLimit, contentHeight ?? heightLimit))
+                }
             } label: {
                 HStack {
                     sectionTitle("Management Approvals")
@@ -68,8 +65,19 @@ struct ApprovalsView: View {
                 }
             }
             .padding(.horizontal, CitoTokens.Spacing.medium).padding(.vertical, CitoTokens.Spacing.small)
-            Rectangle().fill(Color(nsColor: CitoPalette.hairline)).frame(height: 1).accessibilityHidden(true)
+            separator
         }
+    }
+
+    private func fittedScroll<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        ScrollView {
+            content().frame(maxWidth: .infinity, alignment: .leading)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+        }.frame(height: min(heightLimit, contentHeight ?? heightLimit))
+    }
+
+    private var separator: some View {
+        Rectangle().fill(Color(nsColor: CitoPalette.hairline)).frame(height: 1).accessibilityHidden(true)
     }
 
     private func inScope(_ approval: ManagementApproval) -> Bool { hub.isEmpty || hub == approval.hub }
@@ -86,7 +94,10 @@ struct ApprovalsView: View {
         let model = pending ?? AppStore.ApprovalCard(approval: approval, urgent: false)
         let headline = app.menu.approvalHeadline(for: approval)
         let isReview = review?.approval == approval.id
-        let requester = model.requester.flatMap { !$0.isEmpty && UUID(uuidString: $0) == nil ? $0 : nil }
+        let requester = model.requester.flatMap { title in
+            title.isEmpty || UUID(uuidString: title) != nil ? nil
+                : SessionPresentation.title(projected: title, raw: nil, useAppTitle: nil, appName: nil)
+        }
         return CitoCard(tone: approval.settlement.decision_status == .pending ? .warning : nil) {
             Text(verbatim: headline.text).font(CitoTokens.question)
                 .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
@@ -112,7 +123,7 @@ struct ApprovalsView: View {
                 let canApprove = isReview || headline.canApproveDirectly
                 let blocked = app.draftEditFenceActive || app.hub(approval.hub)?.can_manage_trust != true
                 if canApprove {
-                    Text("Trust skips future management prompts for this requester session on this Hub.")
+                    Text("Grant permanent trust to this requester session on this Hub. Future requests skip approval while trust is active.")
                         .font(CitoTokens.meta).foregroundStyle(NativeSurfaceTokens.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -123,12 +134,12 @@ struct ApprovalsView: View {
                     if canApprove {
                         HStack(spacing: CitoTokens.Spacing.tiny) {
                             Button("Approve & Trust") { app.decideApproval(approval, decision: .trust, review: review) }
-                                .buttonStyle(CitoGhostActionStyle())
+                                .buttonStyle(CitoGhostActionStyle(tone: .accent))
                             Button("Approve Once") { app.decideApproval(approval, decision: .approve, review: review) }
                                 .buttonStyle(CitoPrimaryActionStyle())
                         }.disabled(blocked)
                     } else {
-                        Button("Review") { app.reviewApproval(approval) }.buttonStyle(CitoPrimaryActionStyle())
+                        Button("Review") { app.reviewApproval(approval) }.buttonStyle(CitoGhostActionStyle(tone: .accent))
                     }
                 }).controlSize(.small)
             }
@@ -160,7 +171,13 @@ struct ApprovalsView: View {
                     }
                 } else { CitoStatusPill(tone: .muted, text: "Time to decide has ended") }
             case .approved:
-                CitoStatusPill(tone: .success, text: approval.settlement.grant_status == .granted ? "Approved & Trusted" : "Approved")
+                if approval.settlement.execution_status == .superseded {
+                    Label("Superseded (target changed — not executed)", systemImage: "exclamationmark.triangle")
+                        .font(CitoTokens.meta.weight(.semibold)).foregroundStyle(CitoTokens.foreground(.warning))
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    CitoStatusPill(tone: .success, text: approval.settlement.grant_status == .granted ? "Approved & Trusted" : "Approved")
+                }
             case .denied: CitoStatusPill(tone: .muted, text: "Denied")
             case .expired: CitoStatusPill(tone: .muted, text: "Expired")
             case .notRequired: CitoStatusPill(tone: .muted, text: "No approval required")
