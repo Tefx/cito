@@ -110103,7 +110103,7 @@ phases:
   - id: v130.consolidate
     name: 'V130 Consolidation: HARNESS_UI_CONTRACT.md Sync, Cross-Track Closure, Full
       Suite & Detached 0.34.1 Candidate DMG [REQUIRES_SKILL: contract-and-simplicity]'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ contract-and-simplicity]\n\nDeliver:\n- [C1] docs/HARNESS_UI_CONTRACT.md:\
       \ sync the complete In-Harness Option C contract to reflect all integrated v130\
@@ -110183,6 +110183,29 @@ phases:
     agent: software-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-26T21:52:54.916006Z'
+    done_at: '2026-12-26T22:19:37.025423+00:00'
+    evidence: 'Implemented and integrated v130.consolidate as 43eb67819470ea127adf2ff701993ca4f2163a79
+      (fast-forwarded onto main; worktree & branch removed; 18 allowlisted files changed,
+      +396/-150; zero blocked_paths edits; codegraph sync updated).
+
+      Closed all 7 BLOCKING + 7 NON_BLOCKING discovery findings (P-B1..B4, P-N1..N4,
+      S-B1..B3, S-NB1..NB3) and synced all 7 sections of docs/HARNESS_UI_CONTRACT.md.
+
+      Verification: fmt & git diff --check clean; Clippy 0 warnings; full lib (RUST_TEST_THREADS=4)
+      911 passed/7 ignored (daemon:: 223, hub:: 200/1 ignored); Claude 18/18; Antigravity
+      17/17; full native nextest 355 passed/4 skipped (89.461s); MCP App Node 1/1;
+      Pi bridge Node 7/7.
+
+      Chromium: 4 viewport/theme configs passed, 0 overflow, min text 5.02:1, control
+      3.10:1, focus 4.17:1.
+
+      Pi PTY: 4 real POSIX PTY runs (80/110 cols, dark/light, 24 scenes each), 502
+      renderer / 116 UDS / 224 PTY checks passed.
+
+      Detached ad-hoc 0.34.1 candidate DMG: /Users/tefx/Projects/cito/target/v130-signoff/candidate/Cito-macos-arm64.dmg
+      (10,453,903 bytes, SHA-256 104addf79e1ded02022805bdc004df43d4d2b71e948c8cb182111f867c15658f;
+      shasum -c, hdiutil verify, strict codesign, 8 arm64 binaries, 0 forbidden items,
+      cito v0.34.1).'
   - id: v130.verify-runtime
     name: V130 Independent Runtime, Producer-Consumer, Chromium Functional, Pi PTY
       & Candidate DMG Verification
