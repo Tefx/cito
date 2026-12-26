@@ -1452,7 +1452,7 @@ pub(super) fn header_label(text: &str) -> String {
     quoted
 }
 
-fn format_sender(signal: &Value, hub: &str, qualify_ids: bool) -> String {
+fn format_sender(signal: &Value) -> String {
     let raw_host = string(signal, "from_host_name");
     let host = if raw_host.to_ascii_lowercase().ends_with(".local") && raw_host.len() > 6 {
         &raw_host[..raw_host.len() - 6]
@@ -1460,8 +1460,6 @@ fn format_sender(signal: &Value, hub: &str, qualify_ids: bool) -> String {
         raw_host
     };
     let raw_id = string(signal, "from_listener_id");
-    let clean_id = raw_id.strip_prefix(&format!("{hub}:")).unwrap_or(raw_id);
-
     let title = string(signal, "from_title").trim();
     // Match the baseline public-ID title suppression, including legacy base32 IDs.
     let id = raw_id.rsplit(':').next().unwrap_or(raw_id);
@@ -1472,29 +1470,69 @@ fn format_sender(signal: &Value, hub: &str, qualify_ids: bool) -> String {
     } else {
         String::new()
     };
-    // A return route is explicit even when this Hub renders bare signal IDs.
-    let reply = if clean_id.is_empty() {
-        String::new()
-    } else {
-        format!(" [↩ {hub}:{clean_id}]")
-    };
-    let correlation = ["signal_id", "in_reply_to"]
-        .into_iter()
-        .filter_map(|key| {
-            let id = string(signal, key);
-            (!id.is_empty()).then(|| {
-                let reference = format_signal_reference(hub, id, qualify_ids);
-                format!(" [{key}: {reference}]")
-            })
-        })
-        .collect::<String>();
-    let label = header_label(&format!(
+    header_label(&format!(
         "{}@{host}{title_part}",
         string(signal, "from_user")
-    ));
-    let references = header_label(&format!("{reply}{correlation}"));
-    format!("{label}{references}")
+    ))
 }
+
+fn format_wake_metadata(signal: &Value, hub: &str, qualify_ids: bool) -> String {
+    let raw_id = string(signal, "from_listener_id");
+    let clean_id = raw_id.strip_prefix(&format!("{hub}:")).unwrap_or(raw_id);
+    let mut parts = Vec::new();
+    // A return route is explicit even when this Hub renders bare signal IDs.
+    if !clean_id.is_empty() {
+        parts.push(format!("↩ {hub}:{clean_id}"));
+    }
+    for key in ["signal_id", "in_reply_to"] {
+        let id = string(signal, key);
+        if !id.is_empty() {
+            let reference = format_signal_reference(hub, id, qualify_ids);
+            parts.push(format!("{key}: {reference}"));
+        }
+    }
+    header_label(&parts.join(" · "))
+}
+
+fn close_dangling_fence(body: &str) -> std::borrow::Cow<'_, str> {
+    let mut open = None;
+    for line in body.split(['\r', '\n']) {
+        let start = line.trim_start_matches(' ');
+        let indent = line.len() - start.len();
+        if indent > 3 {
+            continue;
+        }
+        let Some(marker @ (b'`' | b'~')) = start.bytes().next() else {
+            continue;
+        };
+        let run = start.bytes().take_while(|&byte| byte == marker).count();
+        let rest = &start[run..];
+        match open {
+            Some((kind, len, _))
+                if marker == kind
+                    && run >= len
+                    && rest.trim_end_matches([' ', '\t']).is_empty() =>
+            {
+                open = None
+            }
+            None if run >= 3 && (marker == b'~' || !rest.contains('`')) => {
+                open = Some((marker, run, indent));
+            }
+            _ => {}
+        }
+    }
+    let Some((marker, len, indent)) = open else {
+        return body.into();
+    };
+    let mut closed = body.to_owned();
+    if !body.ends_with(['\r', '\n']) {
+        closed.push('\n');
+    }
+    closed.extend(std::iter::repeat_n(' ', indent));
+    closed.extend(std::iter::repeat_n(char::from(marker), len));
+    closed.into()
+}
+
 fn fits_wake_card(card: &str) -> Result<bool, String> {
     Ok(card.len() <= MAX_WAKE_CARD_BYTES
         && serde_json::to_vec(card).map_err(|e| e.to_string())?.len() <= MAX_WAKE_CARD_BYTES)
@@ -1512,15 +1550,34 @@ fn render_wake_card(
     qualify_ids: bool,
     trust: HubTrust,
 ) -> String {
-    let format_card = |heading: &str, body: &str| match trust {
-        HubTrust::Trusted => format!("{heading} {}\n\n{body}", trust_label(trust)),
-        HubTrust::Untrusted => format!("{heading} {}", format_wake_payload(trust, body)),
+    let message = |signal| {
+        let body = string(signal, "message");
+        match trust {
+            HubTrust::Trusted => close_dangling_fence(body),
+            HubTrust::Untrusted => body.into(),
+        }
     };
     if let [signal] = signals {
-        return format_card(
-            &format!("Cito · {}", format_sender(signal, hub, qualify_ids)),
-            string(signal, "message"),
-        );
+        let sender = format_sender(signal);
+        let body = message(signal);
+        let meta = format_wake_metadata(signal, hub, qualify_ids);
+        return match trust {
+            HubTrust::Trusted => {
+                let separator = if meta.is_empty() { "" } else { " " };
+                format!(
+                    "Cito · {sender}\n\n{body}\n\n{meta}{separator}{}",
+                    trust_label(trust)
+                )
+            }
+            HubTrust::Untrusted => {
+                let mut card = format!("Cito · {sender} {}", format_wake_payload(trust, &body));
+                if !meta.is_empty() {
+                    card.push('\n');
+                    card.push_str(&meta);
+                }
+                card
+            }
+        };
     }
     let title = header_label(string(target, "title").trim());
     let target_part = if title.is_empty() {
@@ -1532,17 +1589,19 @@ fn render_wake_card(
         .iter()
         .enumerate()
         .map(|(i, s)| {
-            format!(
-                "[{}] {}\n{}",
-                i + 1,
-                format_sender(s, hub, qualify_ids),
-                string(s, "message")
-            )
+            let mut item = format!("{}. {}\n{}", i + 1, format_sender(s), message(s));
+            let meta = format_wake_metadata(s, hub, qualify_ids);
+            if !meta.is_empty() {
+                item.push('\n');
+                item.push_str(&meta);
+            }
+            item
         })
         .collect::<Vec<_>>()
         .join("\n\n");
-    format_card(
-        &format!("Cito · {} notifications{target_part}", signals.len()),
-        &body,
-    )
+    let heading = format!("Cito · {} messages{target_part}", signals.len());
+    match trust {
+        HubTrust::Trusted => format!("{heading}\n\n{body}\n\n{}", trust_label(trust)),
+        HubTrust::Untrusted => format!("{heading} {}", format_wake_payload(trust, &body)),
+    }
 }

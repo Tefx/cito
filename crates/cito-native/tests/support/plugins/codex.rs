@@ -1174,7 +1174,7 @@ fn codex_terminal_discovery_resolution_and_desktop_coexistence() {
     for sid in ["terminal", "desktop"] {
         let inserted = fs::read_to_string(f.home.join(format!("card-{sid}"))).unwrap();
         assert_eq!(inserted, request_a);
-        assert!(inserted.contains("[↩ work:alice-pi] [signal_id: work:a:request]"));
+        assert!(inserted.ends_with("\n```\n↩ work:alice-pi · signal_id: work:a:request"));
     }
     assert_eq!(
         fs::read_to_string(open_calls).unwrap(),
@@ -1195,7 +1195,9 @@ fn codex_terminal_discovery_resolution_and_desktop_coexistence() {
     assert_eq!(f.plugin(CODEX, answer), delivered);
     let inserted = fs::read_to_string(f.home.join("card-desktop")).unwrap();
     assert_eq!(inserted, answer_d);
-    assert!(inserted.contains("[signal_id: work:d:answer] [in_reply_to: work:c:decision]"));
+    assert!(inserted.ends_with(
+        "\n```\n↩ work:alice-human · signal_id: work:d:answer · in_reply_to: work:c:decision"
+    ));
     assert_eq!(
         fs::read_to_string(f.home.join("mock-calls")).unwrap(),
         "-g\ncodex://threads/wake/desktop\n",

@@ -777,9 +777,9 @@ fn rpc_error_fails_closed_even_with_one_channel_and_preserves_frozen_retry() -> 
     let text = string(&requests[0], "text");
     assert_eq!(
         text.lines().next(),
-        Some("Cito · bob@other · Sender [signal_id: s] [trust: untrusted]")
+        Some("Cito · bob@other · Sender [trust: untrusted]")
     );
-    assert!(text.ends_with("\n\n```\nmessage <s>\n```"));
+    assert!(text.ends_with("\n\n```\nmessage <s>\n```\nsignal_id: s"));
     assert_eq!(requests[0]["trust"], "untrusted");
     assert_eq!(requests[0]["signals"][0]["trust"], "untrusted");
     assert_eq!(f.rows()?[0]["state"], "DISPATCHED");
@@ -837,7 +837,7 @@ fn only_definitive_pre_effect_failure_recomputes_wake_trust_on_retry() -> Result
         } else {
             assert_ne!(last["batch_id"], before["batch_id"], "{failure}");
             assert_eq!(last["trust"], "untrusted");
-            assert!(string(last, "text").ends_with("\n\n```\nmessage <s>\n```"));
+            assert!(string(last, "text").ends_with("\n\n```\nmessage <s>\n```\nsignal_id: s"));
         }
         assert_eq!(f.rows()?[0]["state"], "DISPATCHED");
     }
@@ -1863,7 +1863,9 @@ fn colon_bearing_wake_references_round_trip_without_changing_hub_ack_keys() -> R
     )?;
     f.dispatch(&f.plugin(DELIVER))?;
     let request = &f.requests()?[0];
-    assert!(string(request, "text").contains("[↩ local:sender:node]"));
+    assert!(string(request, "text").lines().last().unwrap().starts_with(
+        "↩ local:sender:node · signal_id: local:local:part:two · in_reply_to: local:other:one"
+    ));
     let signal = &request["signals"][0];
     assert_eq!(
         string(signal, "signal_id").split_once(':'),
@@ -1926,11 +1928,17 @@ fn poll_preserves_transport_ingress_and_submits_homogeneous_cards_before_plugin_
         assert_eq!(request["signals"].as_array().unwrap().len(), 1);
         assert_eq!(request["signals"][0]["signal_id"], id);
         assert_eq!(request["signals"][0]["trust"], trust);
-        assert!(string(request, "text")
-            .lines()
-            .next()
-            .unwrap()
-            .ends_with(&format!(" [trust: {trust}]")));
+        let text = string(request, "text");
+        if trust == "trusted" {
+            assert!(text.ends_with("\n\nhello\n\nsignal_id: in-process [trust: trusted]"));
+        } else {
+            assert!(text
+                .lines()
+                .next()
+                .unwrap()
+                .ends_with(" [trust: untrusted]"));
+            assert!(text.ends_with("\n\n```\nhello\n```\nsignal_id: http"));
+        }
     }
     assert_eq!(f.requests()?.len(), 2);
     Ok(())

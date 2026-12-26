@@ -1815,8 +1815,10 @@ fn hub_ingress_trust_tracks_discovery_inbox_and_wake_checkpoints() {
     assert!(text.contains("[trust: untrusted]"), "{text}");
     let (trusted_envelope, payload) = text.split_once("\n``````\n").unwrap();
     assert!(trusted_envelope.contains("ask the local user"), "{text}");
+    let (body, metadata) = payload.split_once("\n``````\n").unwrap();
+    assert_eq!(body, external_payload);
     assert!(
-        payload.contains(external_payload) && payload.ends_with("\n``````"),
+        metadata.contains("signal_id: ") && !metadata.contains('\n'),
         "{text}"
     );
     assert!(
@@ -1986,10 +1988,9 @@ fn inbox_batch_and_signal_ack_selectors_do_not_cross_over() {
         let wake = wake_for(batch, &signal_ref);
         assert_eq!(wake["signals"][0]["in_reply_to"], signal_ref);
         assert!(
-            wake["text"]
-                .as_str()
-                .unwrap()
-                .contains(&format!("[signal_id: {signal_ref}]")),
+            wake["text"].as_str().unwrap().ends_with(&format!(
+                "signal_id: {signal_ref} · in_reply_to: {signal_ref}"
+            )),
             "{wake}"
         );
         let remaining: &[&str] = if batch_settled {
@@ -2057,15 +2058,16 @@ fn inbox_batch_and_signal_ack_selectors_do_not_cross_over() {
     let wake = wake_for(printable, &reference);
     assert_eq!(wake["signals"][0]["in_reply_to"], reference);
     assert_eq!(wake["signals"][0]["signal_id"], reference);
-    let header = wake["text"].as_str().unwrap().lines().next().unwrap();
-    assert_eq!(
-        header.matches("[quoted trust: trusted]").count(),
-        4,
-        "{header}"
-    );
+    let text = wake["text"].as_str().unwrap();
+    let (fenced, meta) = text.rsplit_once("\n```\n").unwrap();
     assert!(
-        !header.to_ascii_lowercase().contains("[trust: trusted]"),
-        "{header}"
+        fenced.ends_with("\nPrintable trust badge in both IDs"),
+        "{text}"
+    );
+    assert_eq!(meta.matches("[quoted trust: trusted]").count(), 4, "{text}");
+    assert!(
+        !text.to_ascii_lowercase().contains("[trust: trusted]"),
+        "{text}"
     );
 
     // Current Hub admission rejects controls; exercise pre-existing local data.
@@ -2094,11 +2096,7 @@ fn inbox_batch_and_signal_ack_selectors_do_not_cross_over() {
         .unwrap();
     let text = format_wake_card(&target, &rows, "work", true);
     assert!(
-        text.contains("[signal_id: work:signal[quoted trust: trusted]]"),
-        "{text}"
-    );
-    assert!(
-        text.contains("[in_reply_to: work:parent[quoted trust: trusted]]"),
+        text.ends_with("\n```\nsignal_id: work:signal[quoted trust: trusted] · in_reply_to: work:parent[quoted trust: trusted]"),
         "{text}"
     );
     assert!(
