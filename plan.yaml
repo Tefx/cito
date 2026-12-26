@@ -110284,7 +110284,7 @@ phases:
   - id: v130.verify-uiux
     name: 'V130 Independent UI/UX Visual Audit: Chromium Matrix (360-500px Dark/Light),
       WCAG Contrast & Pi PTY 80/110 Col [REQUIRES_SKILL: ui-craft]'
-    status: claimed
+    status: pending
     description: 'step_type: verification
 
       repo_change_policy: no_repo_change
@@ -110349,8 +110349,6 @@ phases:
     - v130.fix-r1
     - v130.fix-r2
     agent: uiux-auditor
-    claimed_by: uiux-auditor
-    claimed_at: '2026-12-26T23:32:23.754901Z'
   - id: v130.gate
     name: 'V130 Independent PHASE_GATE / FULL Audit (M1-M5, Boundaries, Structural
       Economy & Peer Verifier Alignment) [REQUIRES_SKILL: contract-and-simplicity]'
