@@ -106570,7 +106570,7 @@ phases:
       SCOPE_BOUNDARY_CLOSE exclusion recorded transparently.
   - id: v127.verify-runtime
     name: Full runtime verification, Producer->Consumer proof & 0.34.1 candidate DMG
-    status: claimed
+    status: done
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Emit `verifier.report.v2` executing full runtime consolidation and\
       \ candidate DMG staging without modifying tracked repository files or live user\
@@ -106638,6 +106638,16 @@ phases:
     agent: integration-verifier
     claimed_by: integration-verifier
     claimed_at: '2026-12-26T09:42:36.841132Z'
+    done_at: '2026-12-26T09:58:47.613552+00:00'
+    evidence: Independent runtime verification R5 PASS (POSITIVE_EVIDENCE, 4/4 PROVEN,
+      0 findings) at /tmp/cito-v127-verify-runtime.r5.report.json bound to git:82bd2e424857a44ad0c5cda0f3003b5703c5a288
+      (product commit a41bdad6fa8573f89d4dcb599f8097ee3217997d; subsequent diff to
+      gate target 244639a1 is plan.yaml only). Fresh lib 895 passed/7 ignored, native
+      nextest 349 passed/4 skipped, Pi Node 7/7, MCP Node 1/1, Clippy 0 warnings,
+      fmt clean; Producer->Consumer seams verified; fresh detached ad-hoc 0.34.1 DMG
+      at /Users/tefx/Projects/cito/target/route-b-signoff/candidate/Cito-macos-arm64.dmg
+      (SHA-256 c343b9930c8dafb756109d272050e76977b63587f1333314da0934669b85ef54, bundled
+      Pi bridge byte-exact match).
   - id: v127.gate
     name: Independent FULL phase gate (v127)
     status: claimed
