@@ -110418,7 +110418,7 @@ phases:
   - id: v130.fix-r1
     name: 'V130 R1 Surgical Repair: Hub Markdown Availability Labels, BINDING_REQUIRED
       Polish, Capture Top-Up & 0.34.1 Candidate DMG'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -110491,3 +110491,26 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-26T22:37:53.631214Z'
+    done_at: '2026-12-26T22:53:54.923164+00:00'
+    evidence: 'Implemented and integrated v130.fix-r1 as 7e15b2d442e07e11f5e74d8a1d34e7461b18dda2
+      (fast-forwarded onto main; worktree & branch removed; 5 allowlisted files changed,
+      +47/-24; zero blocked_paths edits).
+
+      - M1 hosted cito_status/cito_find Markdown translates raw availability enums
+      to plain human labels (Available / Offline · Listener retained / Offline) while
+      keeping machine values in structuredContent (covered across 2025-06-18 & 2025-11-25).
+
+      - BINDING_REQUIRED now shows "Inbox disconnected." + single "Run cito_listen
+      in chat" instruction.
+
+      - Topped up untracked target/v130-signoff/ Chromium (40 PNGs total, 52 unclipped
+      focus-outline measurements, clientWidth+scrollWidth) and Pi PTY captures (v127
+      body-first wakes + 8 verbatim M1 hosted Markdown responses).
+
+      - Fresh detached ad-hoc 0.34.1 candidate DMG: /Users/tefx/Projects/cito/target/v130-signoff/candidate/Cito-macos-arm64.dmg
+      (10,438,206 bytes, SHA-256 3a42ec8be29660d5343400fe4fa0c8381bddd0764b9704cfb33f0efb42824d9c;
+      shasum -c, hdiutil verify, strict ad-hoc codesign, 8 arm64 binaries, 0 forbidden
+      items, cito v0.34.1).
+
+      Verification: fmt, diff --check, Clippy 0 warnings; hub:: 200/1 ignored; native
+      hub 109 passed; MCP App Node 1 passed.'
