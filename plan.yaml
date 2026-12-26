@@ -107164,7 +107164,7 @@ phases:
   - id: v128.swift-foundation
     name: 'Wave 2: Swift Core Foundation, Stores, Shell, Markdown & UI Contract (SM-1..SM-4,
       M1-M6, M9, P1-P6)'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -107273,6 +107273,8 @@ phases:
     depends_on:
     - v128.core-substrate
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-26T10:34:21.181863Z'
   - id: v128.ui-menu-search
     name: 'Wave 3A: Menu Popover & Quick Search / Directory / Inspector Surfaces (M1-M5,
       M8, P1-P3, P6)'
