@@ -109825,7 +109825,7 @@ phases:
   - id: v130.m3-badge-and-claude
     name: M3 Unified Presence Badge (session_activity.rs Pi_down) & Claude Hook/Sidecar
       clear_unread_badge
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -109896,6 +109896,20 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-26T21:20:19.267085Z'
+    done_at: '2026-12-26T21:33:58.218005+00:00'
+    evidence: 'Implemented and integrated v130.m3-badge-and-claude (rebased cleanly
+      onto main as c08613e7f8407540c85e4d1594679687c802c5a4 from verified 25003c02f5dd1a4844e246bc62e89ff3699e3898;
+      worktree & branch removed; 4 allowlisted files changed, +147/-172 net deletion;
+      zero blocked_paths edits).
+
+      Deleted slug extraction bloat in core/session_activity.rs; unified format_badge(unread)
+      -> ◉ Cito / ◉ Cito · N / ◉ Cito · 99+ while keeping IPC unread_count untruncated.
+      Claude hook & sidecar share clear_unread_badge stripping numeric/99+ ` · ` suffixes
+      and anchored legacy ` (N)` while preserving idle and non-numeric slugs.
+
+      Verification (CARGO_BUILD_JOBS=2): fmt clean, Clippy 0 warnings, session_activity::
+      26 passed, cito-plugin-claude 18 passed, native -E ''test(/claude/)'' 27 passed/0
+      failed/331 skipped.'
   - id: v130.m4-mcp-app
     name: 'M4 Remote MCP App (ui://cito/listener) Option C Refinement, Host Theme
       Allowlist & Node VM Sync [REQUIRES_SKILL: ui-craft]'
