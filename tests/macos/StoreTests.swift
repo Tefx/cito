@@ -933,6 +933,57 @@ private func deviceRenameStore() throws {
 }
 
 @MainActor
+private func namelessDeviceClear() throws {
+    // Replay the clear-legacy state from companion_decodes_real_hub_device_rename_and_clear_readbacks.
+    // The receipt carries null; the same frame's inventory uses the legacy empty string.
+    let cleared: [String: Any] = ["host_id": "fleet-host-01", "host_name": NSNull(), "custom_host_name": NSNull(),
+                                  "reported_host_name": NSNull(), "reported_display_host_name": NSNull(), "supports_device_rename": true]
+    for fullSnapshot in [true, false] {
+        let f = StoreFixture(), app = f.app, menu = app.menu
+        try deviceRenameSnapshot(f)
+        let device = try menu.devices.first { $0.title == "Workshop" }.unwrap("Missing renamed device")
+        let others = app.deviceInventory.filter { $0.key != device.key }
+        // A page-sized registration can carry only the original report. Both
+        // surfaces use the owner's Hub-specific device inventory in preference.
+        let peer = try decode(RemotePeer.self, storePeer("review", host: "fleet-host-01"))
+        try expect(app.workspace.deviceName(for: peer) == device.title)
+        menu.beginDeviceRename(device)
+        menu.editDeviceRename("")
+        menu.submitDeviceRename()
+        let action = try f.action(.setDeviceHostName)
+        let id = try (action["request_id"] as? String).unwrap("Missing clear request ID")
+        try expect(action["host_name"] as? String == "" && app.isPending(id) && !menu.canCancelDeviceRename)
+        var receipt = try daemonFrames()[3]
+        receipt["request_id"] = id
+        receipt["source_op"] = "set_device_host_name"
+        receipt["device_name"] = cleared
+        for invalid in [cleared.merging(["host_id": "spare"]) { _, value in value }, cleared.filter { $0.key != "host_name" }] {
+            try f.receive(.state, receipt.merging(["device_name": invalid]) { _, value in value })
+            try expect(app.isPending(id) && menu.deviceRename?.pending != nil)
+        }
+        if fullSnapshot {
+            var devices = try (daemonFrames()[2]["devices"] as? [[String: Any]]).unwrap("Missing inventory")
+            devices[1].merge(cleared) { _, value in value }
+            devices[1]["host_name"] = ""
+            devices[1]["device_control"] = NSNull()
+            receipt["devices"] = devices
+            receipt["hubs"] = [storeHub(), storeHub("personal")]
+            receipt["listeners"] = []
+        }
+        try f.receive(.state, receipt)
+        try expect(!app.isPending(id) && menu.deviceRename == nil && app.drafts[.deviceRename] == nil)
+        try expect(app.deviceInventory.filter { $0.key != device.key } == others)
+        let fallback = try menu.devices.first { $0.key == device.key }.unwrap("Cleared device disappeared")
+        try expect(fallback.title == "Remote Device" && fallback.name?.reportedName == nil)
+        try expect(fallback.name?.effectiveName == (fullSnapshot ? "" : nil))
+        menu.beginDeviceRename(fallback)
+        try expect(menu.canCancelDeviceRename && app.drafts[.deviceRename]?.text.wrappedValue == "")
+        menu.cancelDeviceRename()
+        try expect(menu.deviceRename == nil && f.written.isEmpty)
+    }
+}
+
+@MainActor
 private func directoryStore() throws {
     let f = StoreFixture(), workspace = f.app.workspace
     try f.snapshot(fields: ["directory_revision": ["order": ["work"], "by_hub": ["work": "revision-one"]]])
@@ -4529,6 +4580,7 @@ func storeTests() -> [(String, @MainActor () throws -> Void)] {
      ("Store exact cross-Hub approval review", crossHubApprovalReview),
      ("Store Fleet device expansion and discovery defaults", menuFleet),
      ("Hub device naming gates by capability and preserves the exact receipt and draft target", deviceRenameStore),
+     ("A committed device clear without a reported name releases the matching editor", namelessDeviceClear),
      ("Native popover caps the fleet and leaves chrome outside the scroll viewport", menuViewport),
      ("Store ambient status, registered shortcut, and discovery preview", menuPresentation),
      ("Ambient status separates Human inbox, remote fleet, unread and approval attention", ambientStatusProjection),

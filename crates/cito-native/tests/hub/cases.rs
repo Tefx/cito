@@ -7334,6 +7334,109 @@ fn kv_snapshot_reconciles_expired_humans_after_collecting_each_bounded_page() {
 }
 
 #[test]
+fn snapshot_pages_admitted_and_legacy_registrations_across_device_renames() -> Result<(), String> {
+    use super::super::transport::HubClient;
+    let dir = temp();
+    let engine = test_engine(&dir);
+    let server = engine.start_server("127.0.0.1", 0, HubAuth::new("none", None, None, None)?)?;
+    let client = HubClient::new(
+        "work".into(),
+        json!({"url":format!("http://{}", server.address),"authMode":"none"}),
+        "alice",
+        None,
+    );
+    let now = now_ms();
+    let registration = |key: &str, host: &str| {
+        json!({"listener_id":key,"principal_id":"none#alice","harness":"agent","session_id":key,
+            "state":"ACTIVE","scope":"workspace","updated_at_ms":now,"host_id":host,"host_name":"Desk"})
+    };
+    let mut originals = Vec::new();
+    for (key, host) in [("aa", "modern"), ("b", "legacy")] {
+        let mut reg = registration(key, host);
+        if host == "modern" {
+            reg["channels"] = json!({"modern:agent":{"state":"ACTIVE","host_id":host,"host_name":"Desk","updated_at_ms":now}});
+            reg["remote_ingress"] = json!(true);
+        } else {
+            // An older, summary-only registration with a display report expands even after clear.
+            reg["display_host_name"] = json!("Reported Desk");
+        }
+        let wire =
+            json!({"key":key,"revision":1,"created_ms":now,"value_b64":"","operation":"PUT"});
+        let overhead = PAGE_OVERHEAD + wire.to_string().len() + 1 + wire["key"].to_string().len();
+        reg["pad"] = json!("");
+        reg["pad"] =
+            json!("x".repeat((MAX_SNAPSHOT_BYTES - overhead) / 4 * 3 - reg.to_string().len()));
+        if host == "modern" {
+            client.rpc("kv_put", &json!({"key":key,"data":reg}))?;
+        } else {
+            engine.inner.db.execute("INSERT INTO hub_kv(key,revision,created_ms,value,principal_id,scope) VALUES(?,1,?,CAST(? AS BLOB),'none#alice','workspace')",
+                &[json!(key),json!(now),json!(reg.to_string())])?;
+        }
+        let raw = client.rpc("kv_get", &json!({"key":key}))?;
+        assert_eq!(
+            overhead + s(&raw, "value_b64").len(),
+            if host == "modern" {
+                2_097_150
+            } else {
+                2_097_152
+            }
+        );
+        originals.push(raw);
+    }
+    client.rpc(
+        "kv_put",
+        &json!({"key":"z","data":registration("z", "other")}),
+    )?;
+    for custom in [json!("x".repeat(63)), Value::Null] {
+        for (host, report) in [("modern", "Desk"), ("legacy", "Reported Desk")] {
+            let result = client.rpc(
+                "device_set_host_name",
+                &json!({"host_id":host,"host_name":custom}),
+            )?;
+            let effective = custom.as_str().unwrap_or(report);
+            assert_eq!(result["host_name"], effective);
+            let status = client.rpc("device_control_get", &json!({"host_id":host}))?;
+            client.refresh_device_names()?;
+            let inventory = client.management.lock().unwrap();
+            for row in [&status, &inventory.device_names[host]] {
+                assert_eq!(row["host_name"], effective);
+                assert_eq!(row["custom_host_name"], custom);
+            }
+        }
+        let mut cursor = Value::Null;
+        for (i, key) in ["aa", "b", "z"].iter().enumerate() {
+            let page = client.rpc("kv_snapshot", &json!({"after_key":cursor}))?;
+            assert!(json!({"ok":true,"result":page}).to_string().len() <= MAX_SNAPSHOT_BYTES);
+            assert_eq!(page["entries"].as_array().unwrap().len(), 1);
+            let entry = &page["entries"][0];
+            assert_eq!(entry["key"], *key);
+            cursor = page["next_cursor"].clone();
+            if let Some(original) = originals.get(i) {
+                assert_eq!(cursor, *key);
+                let stored = client.rpc("kv_get", &json!({"key":key}))?;
+                for field in ["revision", "value_b64"] {
+                    assert_eq!(stored[field], original[field]);
+                    assert_eq!(entry[field], original[field]);
+                }
+            } else {
+                assert!(cursor.is_null());
+            }
+        }
+        let rows = client.directory()?;
+        assert_eq!(
+            rows.iter()
+                .map(|row| s(row, "listener_id"))
+                .collect::<Vec<_>>(),
+            ["aa", "b", "z"]
+        );
+        assert_eq!(rows[2]["host_id"], "other");
+        assert_eq!(client.cached_directory()[2]["host_name"], "Desk");
+    }
+    server.shutdown();
+    Ok(())
+}
+
+#[test]
 fn snapshot_reserves_the_last_key_before_and_after_reconciliation() {
     const BUDGET: usize = 2 * 1024 * 1024;
     for shrinks in [true, false] {

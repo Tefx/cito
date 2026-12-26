@@ -341,6 +341,45 @@ fn companion_decodes_real_hub_device_rename_and_clear_readbacks() {
             })
         });
     }
+    // A legacy summary can identify a live device without reporting a hostname.
+    let id = cito_native::core::identity::listener_id("none#alice", "agent", "review");
+    let mut reg = json!({"listener_id":id,"principal_id":"none#alice","owner_user":"alice","harness":"agent",
+        "session_id":"review","host_id":"fleet-host-01","scope":"workspace","state":"ACTIVE","pad":""});
+    // Leave room for the KV envelope and Hub ingress stamps, but not an overlay.
+    reg["pad"] = json!("x".repeat((2 * 1024 * 1024 - 256) / 4 * 3 - 64 - reg.to_string().len()));
+    let (status, response) = http(
+        port,
+        "/v1/rpc",
+        Some(&json!({"op":"kv_put","key":id,"data":reg})),
+    );
+    assert_eq!(status, 200, "{response}");
+    for (request, name) in [("name-legacy", "Temporary Desk"), ("clear-legacy", "")] {
+        let receipt = f.action_ok(
+            json!({"op":"set_device_host_name","hub":"work","host_id":"fleet-host-01",
+            "host_name":name,"request_id":request,"expected_authority":authority}),
+        );
+        assert_eq!(receipt["committed"], true);
+        let expected = (!name.is_empty()).then_some(name);
+        assert_eq!(
+            receipt["device_name"],
+            json!({"host_id":"fleet-host-01","host_name":expected,
+            "custom_host_name":expected,"reported_host_name":null,"reported_display_host_name":null,"supports_device_rename":true})
+        );
+        wait(|| {
+            ui_frames(&f).iter().any(|frame| {
+                frame["request_id"] == request
+                    && frame["committed"] == true
+                    && frame["receipt_authority"] == authority
+                    && frame["device_name"] == receipt["device_name"]
+                    && frame["target"] == json!({"hub":"work","host_id":"fleet-host-01"})
+                    && frame["devices"].as_array().is_some_and(|rows| {
+                        rows.iter().any(|device| {
+                            device["host_id"] == "fleet-host-01" && device["host_name"] == name
+                        })
+                    })
+            })
+        });
+    }
     assert_eq!(fs::read(&f.config).unwrap(), before);
     f.signal(daemon, libc::SIGTERM);
     assert!(f.wait_for_exit(daemon, REOPEN_TIMEOUT).success());

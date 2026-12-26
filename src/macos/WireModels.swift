@@ -1059,10 +1059,26 @@ struct DeviceKey: Hashable {
 
 struct DeviceName: Decodable, Equatable {
     @OpaqueString var host_id: String
-    let host_name: String
+    let effectiveName: String?
     let custom_host_name: String?, reported_host_name: String?, reported_display_host_name: String?
     let supports_device_rename: Bool?
 
+    private enum Key: CodingKey {
+        case host_id, host_name, custom_host_name, reported_host_name, reported_display_host_name, supports_device_rename
+    }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: Key.self)
+        _host_id = try fields.decode(OpaqueString.self, forKey: .host_id)
+        // A clear can commit with no report. Null is valid, a missing field is not.
+        effectiveName = try fields.decode(String?.self, forKey: .host_name)
+        custom_host_name = try fields.decodeIfPresent(String.self, forKey: .custom_host_name)
+        reported_host_name = try fields.decodeIfPresent(String.self, forKey: .reported_host_name)
+        reported_display_host_name = try fields.decodeIfPresent(String.self, forKey: .reported_display_host_name)
+        supports_device_rename = try fields.decodeIfPresent(Bool.self, forKey: .supports_device_rename)
+    }
+
+    var host_name: String { effectiveName ?? "" }
     var prefill: String { custom_host_name ?? host_name }
     var reportedName: String? { reported_display_host_name ?? reported_host_name }
 }

@@ -163,13 +163,16 @@ pub(super) fn directory_wire(
 fn kv_entry(key: &str, revision: i64, now: i64, raw: &[u8]) -> Value {
     json!({"key":key,"revision":revision,"created_ms":now,"value_b64":B64.encode(raw),"operation":"PUT"})
 }
+// Reserve the last key for next_cursor, but charge only entries to the running total.
+pub(super) fn snapshot_page_bytes(used: usize, entry: &Value) -> Option<usize> {
+    let total = used + entry.to_string().len() + 1;
+    (total + entry["key"].to_string().len() <= MAX_SNAPSHOT_BYTES).then_some(total)
+}
+
 fn check_entry_budget(entry: &Value) -> Result<(), String> {
-    if PAGE_OVERHEAD + entry.to_string().len() + 1 + entry["key"].to_string().len()
-        > MAX_SNAPSHOT_BYTES
-    {
-        return Err("INVALID_INPUT: Registration exceeds snapshot page budget".into());
-    }
-    Ok(())
+    snapshot_page_bytes(PAGE_OVERHEAD, entry)
+        .map(|_| ())
+        .ok_or_else(|| "INVALID_INPUT: Registration exceeds snapshot page budget".into())
 }
 
 pub(super) fn write_kv(

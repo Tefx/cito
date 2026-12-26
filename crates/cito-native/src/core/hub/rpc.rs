@@ -350,17 +350,15 @@ impl HubEngine {
                         if !visible(&row, caller) || !matches(s(&row, "key"), s(p, "key")) {
                             return Ok(true);
                         }
-                        let size = serde_json::to_vec(&kv_wire(&row)?)
-                            .map_err(|e| e.to_string())?
-                            .len()
-                            + 1;
-                        if rows.len() >= limit
-                            || bytes + size + row["key"].to_string().len() > MAX_SNAPSHOT_BYTES
-                        {
+                        if rows.len() >= limit {
                             more = true;
                             return Ok(false);
                         }
-                        bytes += size;
+                        let Some(total) = snapshot_page_bytes(bytes, &kv_wire(&row)?) else {
+                            more = true;
+                            return Ok(false);
+                        };
+                        bytes = total;
                         rows.push(row);
                         Ok(true)
                     })?;
@@ -376,13 +374,20 @@ impl HubEngine {
                             self.inner.default_human_scope,
                             events,
                         )?;
-                        let wire = directory_wire(c, &row, &mut names)?;
-                        let size = serde_json::to_vec(&wire).map_err(|e| e.to_string())?.len() + 1;
-                        if bytes + size + wire["key"].to_string().len() > MAX_SNAPSHOT_BYTES {
+                        let mut wire = directory_wire(c, &row, &mut names)?;
+                        let mut total = snapshot_page_bytes(bytes, &wire);
+                        // Only a projection too large for an empty page may fall back
+                        // to the complete stored report. Otherwise defer to the next
+                        // page so normal rows keep their effective device names.
+                        if entries.is_empty() && total.is_none() {
+                            wire = kv_wire(&row)?;
+                            total = snapshot_page_bytes(bytes, &wire);
+                        }
+                        let Some(total) = total else {
                             more = true;
                             break;
-                        }
-                        bytes += size;
+                        };
+                        bytes = total;
                         entries.push(wire);
                     }
                     if more && entries.is_empty() {
