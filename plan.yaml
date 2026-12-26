@@ -108050,7 +108050,7 @@ phases:
 - id: v129
   name: 'V129 Field-Feedback Improvements: Quick Search Floating & Activation, AppIcon-Aligned
     Menu Bar Icon, and Hub-Side Principal Device Display Naming [REQUIRES_SKILL: ui-craft]'
-  status: pending
+  status: in_progress
   gate: 'Independent PHASE_GATE / FULL across b175aef68e590a60805571dd26409c56db6c29d1..HEAD
     passes with zero unresolved P0/P1 defects: (1) Deliverable 1 Quick Search .floating
     + .accessory->.regular activation across Directory/Inbox/Settings verified by
@@ -108072,7 +108072,7 @@ phases:
   - id: v129.macos-shell-icon
     name: 'Deliverables 1 & 2: Quick Search .floating + Surface Activation and AppIcon-Aligned
       CitoStatusIcon (C · ))'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -108171,10 +108171,12 @@ phases:
     - docs/UI_CONTRACT.md
     - bin/AppIcon.icns
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-26T15:35:27.067291Z'
   - id: v129.hub-device-naming
     name: 'Deliverable 3 (HubEngine): Storage Migration, Authoritative effective_device_host_name,
       device_set_host_name RPC & Projections'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -108264,6 +108266,8 @@ phases:
     - crates/cito-native/src/core/hub/rpc.rs
     - crates/cito-native/src/core/config.rs
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-26T15:35:27.067822Z'
   - id: v129.daemon-cli-device-naming
     name: 'Deliverable 3 (Daemon & CLI): Local-Overlay Precedence, set_device_host_name
       IPC Action & cito devices rename CLI'
