@@ -109301,7 +109301,7 @@ phases:
   - id: v129.fix-r4
     name: 'DELTA Repair R4: Single-Authority Directory Device-Name Overlay Across
       Overlapping Set/Clear'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -109390,3 +109390,21 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-26T19:58:09.622037Z'
+    done_at: '2026-12-26T20:22:13.273805+00:00'
+    evidence: 'Implemented and integrated v129.fix-r4 as 8d8b5a52366084e3cf96a8e295f3104bb91de9e8
+      (fast-forwarded onto main; worktree & branch removed; 2 allowlisted files changed,
+      +205/-32; zero blocked_paths edits).
+
+
+      Fixed V129-GATE-04: Directory now uses one device-name inventory snapshot per
+      Hub query so an overlapping concurrent clear/set yields one coherent effective
+      name, host: filter, text ranking, and attachment labels across both ordinary
+      and near-2 MiB raw-fallback records (falling back to reported names when cleared;
+      older Hubs without naming inventory keep supplied names). Original loopback
+      repro returns ReportedDesk for both records and attachments in one response;
+      raw kv_get bytes/revisions, 2 MiB wire cap, and later-page readability preserved.
+
+      Verification (Rust 1.93.1): daemon:: 221 passed; hub:: 195 passed/1 ignored;
+      native nextest full rerun 354 passed/4 skipped (first run had 1 listener-app
+      SQLite lock flake that passed in isolation and on full rerun); Clippy 0 warnings;
+      fmt & git diff --check clean.'
