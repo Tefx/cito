@@ -108749,6 +108749,7 @@ phases:
     depends_on:
     - v129.consolidate
     - v129.fix-r1
+    - v129.fix-r2
     agent: integration-verifier
   - id: v129.verify-uiux
     name: 'UI/UX Visual Audit: CitoStatusIcon vs AppIcon.icns, Rename Device… Surfaces
@@ -108831,6 +108832,7 @@ phases:
     depends_on:
     - v129.consolidate
     - v129.fix-r1
+    - v129.fix-r2
     agent: uiux-auditor
   - id: v129.gate
     name: 'Phase Gate (FULL): Independent Verification & Protected-Boundary Sign-Off
@@ -108919,6 +108921,7 @@ phases:
     depends_on:
     - v129.consolidate
     - v129.fix-r1
+    - v129.fix-r2
     agent: gate-reviewer
   - id: v129.fix-r1
     name: 'DELTA Repair R1: Cleared-Field Prompt Contrast, WindowServer Inbox Activation,
@@ -109048,3 +109051,109 @@ phases:
       Verification: two consecutive runs of tests/macos/run_swift_tests.sh (-O -warnings-as-errors)
       passed 463/463 (Run 1: 1.780s/22.497s/7.346s, 149.95s; Run 2: 1.826s/21.051s/6.670s,
       145.85s); git diff --check clean.'
+  - id: v129.fix-r2
+    name: 'DELTA Repair R2: Snapshot Page-Budget Readability & Null-Host-Name Committed
+      Clear Settlement'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure]
+
+
+      Deliver:
+
+      - [V129-GATE-01] crates/cito-native/src/core/hub/{directory.rs,management.rs,rpc.rs},
+      crates/cito-native/src/core/transport.rs — Fix the write/read snapshot page-budget
+      mismatch where committing a valid 63-char `device_set_host_name` on a near-`2
+      MiB` admitted registration (counterexample: 2,097,150 / 2,097,152 bytes) expands
+      `kv_snapshot` past its fixed `2,097,152`-byte cap and returns HTTP 400 `INVALID_INPUT`,
+      blocking Directory refresh for healthy peers. Preserve the fixed `2 MiB` wire
+      budget, complete pagination, raw `kv_get` identity, and readability of unrelated
+      records on later pages across both near-cap newly admitted records and supported
+      historical records (enforcing any tighter new-write admission before persistence
+      without stranding older records). Add public Hub regressions in `crates/cito-native/src/core/hub/regression_tests.rs`
+      and `crates/cito-native/tests/hub/cases.rs` covering set/clear on near-cap records,
+      historical records, and unrelated later-page readability.
+
+      - [V129-GATE-02] src/macos/{WireModels.swift,ReceiptTracker.swift,AppStore.swift,MenuStore.swift}
+      (plus `crates/cito-native/tests/support/ui/pipe.rs` and `docs/DESIGN.md:74`
+      if wording diverges) — Preserve valid committed `device_name.host_name: null`
+      (legacy known device with no reported name after blank clear) through Swift
+      `DeviceName` decoding and settlement: keep authority and `host_id` matching
+      intact, clear pending state, close the inline editor when the submitted draft
+      is unchanged, and project the fallback cleanly without renaming another device
+      or Hub. Replay a real `host_name: null` committed clear frame through the store
+      in `tests/macos/StoreTests.swift` (and cover decoding in `tests/macos/CoreFoundationTests.swift`
+      as needed).
+
+
+      Implementation Notes (Non-Binding):
+
+      - Grounding report: `/tmp/cito-v129-gate.full.r1.report.json` (`directory.rs:84-190`,
+      `management.rs:751-795,833-866`, `rpc.rs:347-394`, `transport.rs:1317-1363,1457-1528`,
+      `WireModels.swift:7-14,1059-1068`, `ReceiptTracker.swift:301-313`, `AppStore.swift:317-339`,
+      `MenuStore.swift:427-429,491-507`, `docs/DESIGN.md:74`).
+
+      - Audit both new-write admission and read-side snapshot pagination for historical
+      records so prior-version registrations stay readable and never block unrelated
+      peers on later pages.
+
+      - Audit all Swift consumers of `DeviceName.hostName` after making it optional
+      so blank-clear fallback, unchanged-draft dismissal, and cross-device/cross-Hub
+      isolation hold across all sibling branches.
+
+
+      Boundary:
+
+      - owner: senior-engineer
+
+      - scope.allowed_paths: ["crates/cito-native/src/core/hub/directory.rs", "crates/cito-native/src/core/hub/management.rs",
+      "crates/cito-native/src/core/hub/rpc.rs", "crates/cito-native/src/core/hub/regression_tests.rs",
+      "crates/cito-native/src/core/transport.rs", "crates/cito-native/tests/hub/cases.rs",
+      "crates/cito-native/tests/support/ui/pipe.rs", "src/macos/WireModels.swift",
+      "src/macos/ReceiptTracker.swift", "src/macos/AppStore.swift", "src/macos/MenuStore.swift",
+      "tests/macos/StoreTests.swift", "tests/macos/CoreFoundationTests.swift", "docs/DESIGN.md"]
+
+      - scope.blocked_paths: ["plan.yaml", "Cargo.toml", "Cargo.lock", "crates/cito-native/Cargo.toml",
+      "packaging/**", ".github/**", "bin/**", "plugins/*/bin/**", "src/macos/SettingsHubsView.swift",
+      "src/macos/SettingsStore.swift"]
+
+      - protected_state: Never mutate live ~/.cito/, running daemons, or installed
+      /Applications/Cito.app; do not alter Settings -> Hubs & Network -> This Mac
+      Host Name or product version 0.34.1.
+
+
+      Admit:
+
+      - All verification commands pass cleanly on HEAD, regressions reproduce and
+      close both `V129-GATE-01` and `V129-GATE-02`, and `git diff --check` exits 0
+      with zero edits outside `scope.allowed_paths`.
+
+
+      Recovery:
+
+      - Revert only failing local edits inside `scope.allowed_paths`; escalate with
+      concrete reproduction logs if an external contract contradiction blocks closure.'
+    verification: 'tests/macos/run_swift_tests.sh && cargo clippy --workspace --all-targets
+      -- -D warnings && cargo fmt --all -- --check && cargo test --locked --lib hub::
+      && cargo nextest run --locked --test native --no-fail-fast'
+    refs:
+    - crates/cito-native/src/core/hub/directory.rs
+    - crates/cito-native/src/core/hub/management.rs
+    - crates/cito-native/src/core/hub/rpc.rs
+    - crates/cito-native/src/core/hub/regression_tests.rs
+    - crates/cito-native/src/core/transport.rs
+    - crates/cito-native/tests/hub/cases.rs
+    - crates/cito-native/tests/support/ui/pipe.rs
+    - src/macos/WireModels.swift
+    - src/macos/ReceiptTracker.swift
+    - src/macos/AppStore.swift
+    - src/macos/MenuStore.swift
+    - tests/macos/StoreTests.swift
+    - tests/macos/CoreFoundationTests.swift
+    - docs/DESIGN.md
+    depends_on:
+    - v129.fix-r1
+    agent: senior-engineer
