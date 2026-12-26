@@ -1579,20 +1579,24 @@ fn render_wake_card(
     qualify_ids: bool,
     trust: HubTrust,
 ) -> String {
+    let icon = match trust {
+        HubTrust::Trusted => "◉",
+        HubTrust::Untrusted => "△",
+    };
     if let [signal] = signals {
-        let sender = format_sender(signal);
+        let heading = format!("{icon} Cito · ← {}", format_sender(signal));
         let body = string(signal, "message");
         let meta = format_wake_metadata(signal, hub, qualify_ids);
         return match trust {
             HubTrust::Trusted => {
                 let separator = if meta.is_empty() { "" } else { " " };
-                let mut card = format!("Cito · {sender}\n\n");
+                let mut card = format!("{heading}\n\n");
                 push_trusted_body(&mut card, body);
                 card.push_str(&format!("\n\n{meta}{separator}{}", trust_label(trust)));
                 card
             }
             HubTrust::Untrusted => {
-                let mut card = format!("Cito · {sender} {}", format_wake_payload(trust, body));
+                let mut card = format!("{heading} {}", format_wake_payload(trust, body));
                 if !meta.is_empty() {
                     card.push('\n');
                     card.push_str(&meta);
@@ -1611,7 +1615,7 @@ fn render_wake_card(
         .iter()
         .enumerate()
         .map(|(i, s)| {
-            let mut item = format!("{}. {}\n", i + 1, format_sender(s));
+            let mut item = format!("{}. ← {}\n", i + 1, format_sender(s));
             let message = string(s, "message");
             match trust {
                 HubTrust::Trusted => push_trusted_body(&mut item, message),
@@ -1626,7 +1630,7 @@ fn render_wake_card(
         })
         .collect::<Vec<_>>()
         .join("\n\n");
-    let heading = format!("Cito · {} messages{target_part}", signals.len());
+    let heading = format!("{icon} Cito · {} messages{target_part}", signals.len());
     match trust {
         HubTrust::Trusted => format!("{heading}\n\n{body}\n\n{}", trust_label(trust)),
         HubTrust::Untrusted => format!("{heading} {}", format_wake_payload(trust, &body)),

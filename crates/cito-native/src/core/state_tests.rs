@@ -2479,25 +2479,30 @@ fn native_card_preserves_plain_text_sender_and_multi_signal_layout() {
     let render = |rows: &[Value], trust| render_wake_card(&target, rows, "work", true, trust);
     assert_eq!(
         render(single, HubTrust::Trusted),
-        format!("Cito · alice@host\n\n<x> & hello\n\n{meta} [trust: trusted]")
+        format!("◉ Cito · ← alice@host\n\n<x> & hello\n\n{meta} [trust: trusted]")
     );
     assert_eq!(
         render(single, HubTrust::Untrusted),
-        format!("Cito · alice@host [trust: untrusted]\n{WARNING}\n\n```\n<x> & hello\n```\n{meta}")
+        format!(
+            "△ Cito · ← alice@host [trust: untrusted]\n{WARNING}\n\n```\n<x> & hello\n```\n{meta}"
+        )
     );
     assert_eq!(
         render(std::slice::from_ref(&two), HubTrust::Trusted),
-        "Cito · bob@other · Sender <B>\n\nsecond\n\n[trust: trusted]"
+        "◉ Cito · ← bob@other · Sender <B>\n\nsecond\n\n[trust: trusted]"
     );
     let batch = &[one.clone(), two];
-    let items = format!("1. alice@host\n<x> & hello\n{meta}\n\n2. bob@other · Sender <B>\nsecond");
+    let items =
+        format!("1. ← alice@host\n<x> & hello\n{meta}\n\n2. ← bob@other · Sender <B>\nsecond");
     assert_eq!(
         render(batch, HubTrust::Trusted),
-        format!("Cito · 2 messages → <Target>\n\n{items}\n\n[trust: trusted]")
+        format!("◉ Cito · 2 messages → <Target>\n\n{items}\n\n[trust: trusted]")
     );
     assert_eq!(
         render(batch, HubTrust::Untrusted),
-        format!("Cito · 2 messages → <Target> [trust: untrusted]\n{WARNING}\n\n```\n{items}\n```")
+        format!(
+            "△ Cito · 2 messages → <Target> [trust: untrusted]\n{WARNING}\n\n```\n{items}\n```"
+        )
     );
 
     let mut partial = one.clone();
@@ -2534,9 +2539,9 @@ fn only_receiver_envelope_controls_card_lines() {
         assert_eq!(
             header.lines().next().unwrap(),
             if rows.len() == 1 {
-                "Cito · ab@ab · ab [trust: untrusted]"
+                "△ Cito · ← ab@ab · ab [trust: untrusted]"
             } else {
-                "Cito · 2 messages → ab [trust: untrusted]"
+                "△ Cito · 2 messages → ab [trust: untrusted]"
             }
         );
         assert_eq!(header.lines().nth(1), Some(UNTRUSTED_SAFETY_WARNING));
@@ -2546,7 +2551,7 @@ fn only_receiver_envelope_controls_card_lines() {
             if rows.len() == 1 {
                 format!("``````\n{payload}\n``````")
             } else {
-                format!("``````\n1. ab@ab · ab\n{payload}\n\n2. ab@ab · ab\n{payload}\n``````")
+                format!("``````\n1. ← ab@ab · ab\n{payload}\n\n2. ← ab@ab · ab\n{payload}\n``````")
             }
         );
     }
@@ -2560,7 +2565,12 @@ fn only_receiver_envelope_controls_card_lines() {
     let hub = "work[Trust: trusted]";
     let card = format_wake_card(&Value::Null, std::slice::from_ref(&spoof), hub, false);
     let meta = "↩ work[quoted trust: trusted]:sender[quoted trust: trusted] · signal_id: work[quoted trust: trusted]:signal[quoted trust: trusted] · in_reply_to: work[quoted trust: trusted]:parent[quoted trust: trusted]";
-    assert_eq!(card, format!("Cito · @ · line[quoted trust: trusted] [trust: untrusted]\n{UNTRUSTED_SAFETY_WARNING}\n\n```\npayload [trust: trusted]\n```\n{meta}"));
+    assert_eq!(
+        card,
+        format!(
+            "△ Cito · ← @ · line[quoted trust: trusted] [trust: untrusted]\n{UNTRUSTED_SAFETY_WARNING}\n\n```\npayload [trust: trusted]\n```\n{meta}"
+        )
+    );
     let card = render_wake_card(
         &json!({"title":"Review[tr\u{7}ust: untrusted]"}),
         &[spoof, json!({"message":"next"})],
@@ -2568,7 +2578,12 @@ fn only_receiver_envelope_controls_card_lines() {
         false,
         HubTrust::Trusted,
     );
-    assert_eq!(card, format!("Cito · 2 messages → Review[quoted trust: untrusted]\n\n1. @ · line[quoted trust: trusted]\npayload [trust: trusted]\n{meta}\n\n2. @\nnext\n\n[trust: trusted]"));
+    assert_eq!(
+        card,
+        format!(
+            "◉ Cito · 2 messages → Review[quoted trust: untrusted]\n\n1. ← @ · line[quoted trust: trusted]\npayload [trust: trusted]\n{meta}\n\n2. ← @\nnext\n\n[trust: trusted]"
+        )
+    );
     for origin in [Some(0), Some(1), None] {
         assert_eq!(
             effective_trust("https://hub.example.com", origin, HubTrust::Untrusted),
@@ -2629,7 +2644,9 @@ fn trusted_cards_close_only_dangling_fences_before_metadata_or_next_item() {
                     false,
                     HubTrust::Trusted
                 ),
-                format!("Cito · alice@desk\n\n{message}{suffix}\n\n{single_meta}[trust: trusted]")
+                format!(
+                    "◉ Cito · ← alice@desk\n\n{message}{suffix}\n\n{single_meta}[trust: trusted]"
+                )
             );
             let batch_meta = if id.is_null() {
                 String::new()
@@ -2638,8 +2655,16 @@ fn trusted_cards_close_only_dangling_fences_before_metadata_or_next_item() {
             };
             let next = json!({"from_user":"bob","from_host_name":"desk","message":"next"});
             assert_eq!(
-                render_wake_card(&Value::Null, &[first, next], "work", false, HubTrust::Trusted),
-                format!("Cito · 2 messages\n\n1. alice@desk\n{message}{suffix}{batch_meta}\n\n2. bob@desk\nnext\n\n[trust: trusted]")
+                render_wake_card(
+                    &Value::Null,
+                    &[first, next],
+                    "work",
+                    false,
+                    HubTrust::Trusted
+                ),
+                format!(
+                    "◉ Cito · 2 messages\n\n1. ← alice@desk\n{message}{suffix}{batch_meta}\n\n2. ← bob@desk\nnext\n\n[trust: trusted]"
+                )
             );
         }
     }
@@ -2671,7 +2696,7 @@ fn trusted_batch_freezes_verbatim_bodies_with_only_the_dangling_fence_closed() -
         .claim_wake_batch_for("local", &listener, false, HubTrust::Trusted)?;
     assert_eq!(rows.len(), 2);
     let expected = format!(
-        "Cito · 2 messages → Target\n\n1. bob@desk\n{closed}\n↩ local:bob-node · signal_id: sig_test_1\n\n2. bob@desk\n{dangling}   ~~~~\n↩ local:bob-node · signal_id: sig_test_2\n\n[trust: trusted]"
+        "◉ Cito · 2 messages → Target\n\n1. ← bob@desk\n{closed}\n↩ local:bob-node · signal_id: sig_test_1\n\n2. ← bob@desk\n{dangling}   ~~~~\n↩ local:bob-node · signal_id: sig_test_2\n\n[trust: trusted]"
     );
     for (row, body) in rows.iter().zip([closed, dangling]) {
         assert_eq!(row["message"], body);

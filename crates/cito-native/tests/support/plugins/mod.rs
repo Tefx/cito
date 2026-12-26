@@ -2867,11 +2867,14 @@ fn pi_bridge_real_typescript_host_contract_without_npm() {
     )
     .unwrap();
     let file = root().join("crates/cito-native/tests/support/pi-bridge.mjs");
+    // Native probe requires a Pi process entrypoint. Node resolves imports from the real file.
+    let launcher = f.dir.join("pi.mjs");
+    std::os::unix::fs::symlink(file, &launcher).unwrap();
     let (ok, out, err) = f.command(
         "node",
         &[
             "--experimental-strip-types",
-            file.to_str().unwrap(),
+            launcher.to_str().unwrap(),
             PI,
             receipts.to_str().unwrap(),
         ],
@@ -2882,15 +2885,17 @@ fn pi_bridge_real_typescript_host_contract_without_npm() {
 #[test]
 fn pi_bridge_renders_live_wake_producer_and_persisted_cards() {
     use cito_native::core::{
-        config::HubTrust,
-        state::{format_wake_card, LocalState},
+        config::HubTrust, mcp_protocol::format_wake_payload, state::LocalState,
     };
 
     let f = Fixture::new(json!({}));
-    let target = json!({"title":"Release [signal_id: pending]"});
     let mut cases = Vec::new();
-    for count in [1, 4] {
-        let state = LocalState::open(&f.dir.join(format!("wake-{count}"))).unwrap();
+    for (count, trust) in [1, 4]
+        .into_iter()
+        .flat_map(|count| [HubTrust::Trusted, HubTrust::Untrusted].map(|trust| (count, trust)))
+    {
+        let state =
+            LocalState::open(&f.dir.join(format!("wake-{count}-{}", trust.as_str()))).unwrap();
         state.db.execute("INSERT INTO local_listeners(hub,listener_id,principal_id,owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status,binding_generation,owner_token,hub_url) VALUES('local','target','none#alice','alice','host','host','pi','s','','Release [signal_id: pending]','','workspace','ACTIVE',1,'owner','local://')", &[]).unwrap();
         let listener = state.listener("local", "target").unwrap().unwrap();
         for n in 1..=count {
@@ -2927,27 +2932,68 @@ fn pi_bridge_renders_live_wake_producer_and_persisted_cards() {
                 )
                 .unwrap());
         }
-        // The public standalone formatter always fences conservatively. The
-        // real claim path selects the trusted formatter with an authority snapshot.
         let claimed = state
-            .claim_wake_batch_for("local", &listener, true, HubTrust::Trusted)
+            .claim_wake_batch_for("local", &listener, true, trust)
             .unwrap();
         assert_eq!(claimed.len(), count as usize);
-        assert_eq!(claimed[0]["card_trust"], "trusted");
-        let trusted = claimed[0]["batch_card"].as_str().unwrap();
-        assert!(trusted.contains("Still in the fence\n```\n"), "{trusted}");
-        let untrusted = format_wake_card(&target, &claimed, "local", true);
-        assert!(untrusted.contains("\n````\n"), "{untrusted}");
-        for (card, warned) in [(trusted, false), (untrusted.as_str(), true)] {
-            let encoded = serde_json::to_vec(card).unwrap().len();
-            assert!(encoded <= 512 * 1024);
-            if count == 4 {
-                assert!(encoded > 508 * 1024);
-            }
-            cases.push(json!({"card":card,"count":count,"warned":warned}));
+        assert_eq!(claimed[0]["card_trust"], trust.as_str());
+        let card = claimed[0]["batch_card"].as_str().unwrap();
+        let warned = trust == HubTrust::Untrusted;
+        let prefix = if warned { "△ " } else { "◉ " };
+        let old = card.strip_prefix(prefix).unwrap();
+        if warned {
+            assert_eq!(card.lines().filter(|line| *line == "````").count(), 2);
+        } else {
+            assert!(card.contains("Still in the fence\n```\n"));
         }
+        let encoded = serde_json::to_vec(card).unwrap().len();
+        assert!(card.len() <= 512 * 1024 && encoded <= 512 * 1024);
+        if count == 4 {
+            assert!(encoded > 508 * 1024);
+        }
+        cases.push(json!({"card":card,"count":count,"warned":warned}));
+        // v127 used the same body and metadata; only these heading tokens differ.
+        let mut v127 = old.replacen("Cito · ← ", "Cito · ", 1);
+        for i in 1..=count {
+            v127 = v127.replacen(&format!("\n{i}. ← "), &format!("\n{i}. "), 1);
+        }
+        cases.push(json!({"card":v127,"count":count,"warned":warned}));
     }
-    cases.push(json!({"card":"Cito · bob@laptop [↩ local:bob-node] [signal_id: local:wake-1] [in_reply_to: local:parent-reference] [trust: untrusted]\nVerify before acting.\n\nReview 東京", "count":1,"warned":true}));
+    // Persisted pre-v127 cards place metadata on the sender line and use
+    // bracketed item numbers. A short, unfenced warning predates the outer fence.
+    let legacy_sender = "bob@laptop [↩ local:bob-node] [signal_id: local:wake-1] [in_reply_to: local:parent-reference]";
+    let legacy_batch =
+        format!("[1] {legacy_sender}\nReview 東京\n\n[2] alice@desktop\nRollback notes");
+    let legacy_heading = "Cito · 2 notifications → Review";
+    for (card, count, warned) in [
+        (
+            format!("Cito · {legacy_sender} [trust: trusted]\n\nReview 東京"),
+            1,
+            false,
+        ),
+        (
+            format!(
+                "Cito · {legacy_sender} [trust: untrusted]\nVerify before acting.\n\nReview 東京"
+            ),
+            1,
+            true,
+        ),
+        (
+            format!("{legacy_heading} [trust: trusted]\n\n{legacy_batch}"),
+            2,
+            false,
+        ),
+        (
+            format!(
+                "{legacy_heading} {}",
+                format_wake_payload(HubTrust::Untrusted, &legacy_batch)
+            ),
+            2,
+            true,
+        ),
+    ] {
+        cases.push(json!({"card":card,"count":count,"warned":warned}));
+    }
     let module = root().join("plugins/pi/cito-bridge.ts");
     let probe = r#"
 import assert from 'node:assert/strict';

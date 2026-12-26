@@ -168,6 +168,12 @@ async function checkRendering(t, renderer, tools) {
   assert.match(clean(notification(oldFenced,80)),/△ Untrusted · Verify before acting[\s\S]*← bob@laptop · work[\s\S]*Review the checklist/);
   const noMeta=`Cito · bob@laptop · Release [quoted trust: trusted] [trust: untrusted]${fenced(body)}`;
   assert.match(clean(notification(noMeta,80)),/△ Untrusted · Verify before acting[\s\S]*← bob@laptop · Release \[quoted trust: trusted\]/);
+  const decoratedNoMeta=`△ Cito · ← bob@laptop · Release [signal_id: pending] [trust: untrusted]${fenced(body)}`;
+  assert.match(clean(notification(decoratedNoMeta,80)),/△ Untrusted · Verify before acting[\s\S]*← bob@laptop · Release \[signal_id: pending\]/);
+  for(const malformed of [decoratedNoMeta.replace(' [trust: untrusted]',''),
+   decoratedNoMeta.replace('Release','[trust: trusted] Release')]) {
+   assert.match(clean(notification(malformed,80)),/Wake details not verified/);
+  }
  });
  await t.test('ambient tools, inbox, and structured management settlements',()=>{
   for(const [name,receipt,expected] of [
@@ -370,6 +376,9 @@ try {
  const recovered=await request({op:'identify'});assert.equal(recovered.session_id,session);
  assert.equal(recovered.session_name,'Work');assert.equal(recovered.about,about);
  assert.equal(recovered.about_version,3);
+ assert.equal(recovered.badge,'◉ Cito');
+ assert.equal(recovered.unread_count,0);
+ assert.equal(badges.at(-1),'◉ Cito');
  assert.equal(Array.from(recovered.about).length,80);
  const laterPrompt={type:'message',message:{role:'user',content:'Not the first user prompt'}};
  for(const [content,expected] of [
@@ -403,7 +412,7 @@ try {
  // The first session_start owns the transition; all later socket operations use that session.
  const early={op:'deliver',session_id:recovered.session_id,batch_id:'before-start',content:'Wake after session_start',wake:true};
  assert.equal((await request({op:'status',session_id:recovered.session_id,badge:'listening before start'})).ok,true);
- assert.equal(badges.at(-1),'◉ Cito');
+ assert.equal(badges.at(-1),'listening before start');
  const badgeWrites=badges.length;
  session=undefined;
  assert.deepEqual(await request({op:'ping'}),{ok:true});
@@ -418,7 +427,7 @@ try {
  assert.deepEqual(messages,[{m:{customType:'cito-notification',content:early.content,display:true,details:{citoBatchId:early.batch_id}},o:{triggerTurn:true,deliverAs:'steer'}}]);
  session=recovered.session_id;
  await handlers.get('session_start')({},context);await handlers.get('session_start')({},context);
- assert.equal(badges.at(-1),'◉ Cito','Repeated session_start must retain the session badge');
+ assert.equal(badges.at(-1),'listening before start','Repeated session_start must retain the session badge');
  assert.equal((await request(early)).deduplicated,true);assert.equal(messages.length,1,'Repeated session_start must retain batch deduplication');
  session='session-a';await handlers.get('session_tree')({},context);assert.equal(badges.at(-1),undefined);
  messages.length=0;
@@ -431,34 +440,53 @@ try {
   assert.equal((await request({op:'identify'})).badge,badge);
   assert.deepEqual(badges.slice(before),writes);
  }
- await checkBadge('Cito · alice','◉ Cito');
- await checkBadge('Cito · alice (0)');
+ await checkBadge('Cito · alice','Cito · alice');
+ await checkBadge('Cito · alice (0)','◉ Cito');
+ assert.equal(Object.hasOwn(await request({op:'identify'}),'unread_count'),false);
  await checkBadge('Cito · alice (2)','◉ Cito · 2');
  await checkBadge('Cito · bob (02)  ');
  await checkBadge('Cito · alice (99)','◉ Cito · 99');
  await checkBadge('Cito · alice (120)','◉ Cito · 99+');
  await checkBadge('Cito · alice (121)');
- const structuredBadge = async (badge, unread_count) => {
-  if(!pluginBin) return request({op:'status',session_id:session,badge,unread_count});
+ async function native(op, fields={}) {
   const child = promisify(execFile)(pluginBin,[],{timeout:2500});
-  child.child.stdin.end(JSON.stringify({op:'update_badge',state_dir:state,endpoint_pid:process.pid,session_id:session,badge,unread_count})+'\n');
+  child.child.stdin.end(JSON.stringify({op,state_dir:state,endpoint_pid:process.pid,session_id:session,...fields})+'\n');
   return JSON.parse((await child).stdout);
- };
- for(const [count,expected] of [[0,'◉ Cito'],[7,'◉ Cito · 7'],[100,'◉ Cito · 99+']]) {
-  assert.deepEqual(await structuredBadge('Cito · alice (2)',count),{ok:true});
-  assert.equal(badges.at(-1),expected);
+ }
+ if(pluginBin) {
+  const legacyProbe=await native('probe');
+  assert.equal(legacyProbe.status,'alive',JSON.stringify(legacyProbe));
+  assert.equal(legacyProbe.badge,'Cito · alice (121)');
+  assert.equal(Object.hasOwn(legacyProbe,'unread_count'),false);
+ }
+ const structuredBadge = (badge, unread_count) => pluginBin
+  ? native('update_badge',{badge,unread_count}) : request({op:'status',session_id:session,badge,unread_count});
+ // Structured text is authoritative even when it resembles an old badge.
+ for(const [badge,count] of [['◉ Cito',0],['Cito · alice (2)',7],['◉ Cito · 99+',250]]) {
+  assert.deepEqual(await structuredBadge(badge,count),{ok:true});
+  assert.equal(badges.at(-1),badge);
   const observed = await request({op:'identify'});
-  assert.equal(observed.badge,'Cito · alice (2)');
+  assert.equal(observed.badge,badge);
   assert.equal(observed.unread_count,count);
+  if(pluginBin) {
+   const resolved = await native('resolve_caller');
+   assert.equal(resolved.ok,true,JSON.stringify(resolved));
+   assert.equal(resolved.caller.badge,badge);
+   assert.equal(resolved.caller.unread_count,count);
+   const probed = await native('probe');
+   assert.equal(probed.status,'alive',JSON.stringify(probed));
+   assert.equal(probed.badge,badge);
+   assert.equal(probed.unread_count,count);
+  }
  }
  for(const invalid of [-1,1.5,'9']) {
   assert.equal((await structuredBadge('Invalid',invalid)).error,'INVALID_REQUEST');
-  assert.equal((await request({op:'identify'})).unread_count,100);
+  assert.equal((await request({op:'identify'})).unread_count,250);
  }
  await checkBadge('',undefined);
  await checkBadge(null);
  context.ui.theme={fg:(c,t)=>`[${c}:${t}]`};
- await checkBadge('Cito · alice','[dim:◉ Cito]');
+ await checkBadge('Cito · alice','[dim:Cito · alice]');
  await checkBadge('Cito · alice (2)','[accent:◉ Cito · 2]');
  const beforeContextChange=badges.length;
  await handlers.get('session_info_changed')({}, {...context});
@@ -558,7 +586,9 @@ try {
   await command.handler(arg,context);
   if(arg.startsWith('on ')) {
    assert.equal(badges.at(-1),'◉ Cito');
-   assert.equal((await request({op:'identify'})).badge,'Cito');
+   const identified=await request({op:'identify'});
+   assert.equal(identified.badge,'◉ Cito');
+   assert.equal(identified.unread_count,0);
    assert.deepEqual(notices.at(-1),{s:'Cito listening as work:alice/pi#review (Everyone) · Untrusted',t:'info'});
   } else if(arg.startsWith('only-me')) {
    assert.deepEqual(notices.at(-1),{s:`Cito listening as ${legacyAddress} (Only Me)`,t:'info'});
@@ -749,7 +779,7 @@ try {
  assert.deepEqual(await request(queuedAcrossReload),{id:17,ok:true,delivered:true,persisted_batch_id:queuedAcrossReload.batch_id,deduplicated:true});
  streaming=false;
  await handlers.get('agent_settled')({},context);
- assert.equal(badges.at(-1),'◉ Cito');
+ assert.equal(badges.at(-1),'Retained badge');
  const offAfterReload=begin('');
  await request({op:'ping'});
  assert.equal(calls.length,reloadCallCount,'The new command must wait for the old instance’s in-flight request');

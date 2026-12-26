@@ -273,6 +273,7 @@ function wakeMetadata(text: string, legacy = false): WakeMetadata | undefined {
 // Legacy metadata is an ordered suffix, not the first bracketed text in a title.
 const legacyWakeSuffix = /(?: \[↩ [^\[\]]+\])?(?: \[signal_id: [^\[\]]+\])?(?: \[in_reply_to: [^\[\]]+\])?$/;
 function wakeItem(heading: string, body: string, legacy: boolean, meta = ""): WakeItem | undefined {
+  if (heading.startsWith("← ")) heading = heading.slice("← ".length);
   const suffix = legacy ? legacyWakeSuffix.exec(heading)?.[0] : undefined;
   const sender = suffix ? heading.slice(0, -suffix.length) : heading;
   const metadata = wakeMetadata(suffix || meta, !!suffix);
@@ -283,8 +284,10 @@ function parseWakeEnvelope(raw: string): WakeEnvelope | undefined {
   // Parse original bytes before display sanitation: controls cannot create delimiters.
   const lines = raw.split("\n");
   const prefix = "Cito · ";
-  if (!lines[0].startsWith(prefix)) return;
-  let heading = lines[0].slice(prefix.length);
+  const headingLine = lines[0].replace(/^[◉△] /, "");
+  const decorated = headingLine !== lines[0];
+  if (!headingLine.startsWith(prefix)) return;
+  let heading = headingLine.slice(prefix.length);
   const untrusted = heading.endsWith(` ${untrustedMarker}`);
   const legacyTrusted = heading.endsWith(` ${trustedMarker}`);
   const marker = untrusted ? untrustedMarker : legacyTrusted ? trustedMarker : "";
@@ -314,7 +317,7 @@ function parseWakeEnvelope(raw: string): WakeEnvelope | undefined {
         // Only a body-first single has metadata outside the matched fence.
         meta = lines[end + 1];
         if (!meta) return;
-      } else if (!batchHeading) {
+      } else if (!batchHeading && !decorated) {
         const suffix = legacyWakeSuffix.exec(heading)?.[0];
         if (suffix) {
           // With no post-fence metadata, a title ending in a legacy suffix
@@ -729,7 +732,8 @@ export default function citoBridge(pi: BridgeAPI): void {
   // Some hosts initialize the registry after synchronous extension loading.
   try { registerMcpServer(); }
   catch { /* session_start retries and surfaces any persistent failure. */ }
-  const session: SessionState = host[sessionKey] ??= { cwd: "", sessionName: "", about: "", commandGen: 0, commands: new Map() };
+  const idleBadge = { text: "◉ Cito", unreadCount: 0 };
+  const session: SessionState = host[sessionKey] ??= { cwd: "", sessionName: "", about: "", activeBadge: idleBadge, commandGen: 0, commands: new Map() };
   if (session.aboutVersion !== ABOUT_VERSION) {
     session.about = "";
     session.aboutVersion = undefined;
@@ -830,9 +834,9 @@ export default function citoBridge(pi: BridgeAPI): void {
   function update(ctx: BridgeContext): void {
     const next = ctx.sessionManager.getSessionId();
     if (next?.trim() && next !== session.sessionId) {
+      if (session.sessionId) session.activeBadge = undefined;
       session.sessionId = next;
       refreshedAbout = false;
-      session.activeBadge = undefined;
       session.commandGen++;
       pending.clear();
       scans.clear();
@@ -859,10 +863,12 @@ export default function citoBridge(pi: BridgeAPI): void {
     let status: string | undefined;
     const badge = session.activeBadge;
     if (badge) {
-      // Project the display without rewriting the badge used by daemon reconciliation.
-      const unread = typeof badge === "string" ? Number(/\((\d+)\)\s*$/.exec(badge)?.[1] ?? 0) : badge.unreadCount;
-      const raw = unread > 0 ? `◉ Cito · ${unread > 99 ? "99+" : String(unread)}` : "◉ Cito";
-      status = paintFg(ctx.ui.theme, unread > 0 ? "accent" : "dim", raw);
+      // Only older daemons need the display derived from a count suffix.
+      const legacyCount = typeof badge === "string" ? / \((\d+)\)\s*$/.exec(badge) : null;
+      const unread = typeof badge === "string" ? Number(legacyCount?.[1] ?? 0) : badge.unreadCount;
+      const text = typeof badge !== "string" ? badge.text : !legacyCount ? badge
+        : unread > 0 ? `◉ Cito · ${unread > 99 ? "99+" : String(unread)}` : idleBadge.text;
+      status = paintFg(ctx.ui.theme, unread > 0 ? "accent" : "dim", text);
     }
     if (ctx === renderedContext && status === renderedStatus) return;
     ctx.ui.setStatus("cito", status);
@@ -1256,7 +1262,7 @@ export default function citoBridge(pi: BridgeAPI): void {
       if (!stop) {
         const visibility = payload.scope === "self" ? "Only Me" : payload.scope === "workspace" ? "Everyone" : undefined;
         if (!visibility) throw new Error("Invalid cito_listen scope");
-        session.activeBadge ??= "Cito";
+        session.activeBadge ??= idleBadge;
         ui?.notify?.(notice(`Cito listening as ${String(payload.display_address ?? payload.listener_id)} (${visibility})${plainTrust(payload.trust)}`), "info");
       } else {
         const { removed } = payload;

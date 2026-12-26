@@ -661,7 +661,7 @@ fn as_caller(req: &Value, p: u32, v: &Value) -> Value {
         Some(p),
         str_at(v, "session_name"),
     );
-    for key in ["about", "badge"] {
+    for key in ["about", "badge", "unread_count"] {
         if let Some(value) = v.get(key) {
             result[key] = value.clone();
         }
@@ -827,8 +827,10 @@ pub fn handle(req: &Value) -> Result<Value> {
             }
             let sid = raw_str_at(v, "session_id");
             let mut result = json!({"ok":true,"status":if sid==raw_str_at(req,"session_id"){"alive"}else{"switched"},"current_session_id":sid,"reason":null});
-            if let Some(badge) = v.get("badge") {
-                result["badge"] = badge.clone();
+            for key in ["badge", "unread_count"] {
+                if let Some(value) = v.get(key) {
+                    result[key] = value.clone();
+                }
             }
             Ok(result)
         }
