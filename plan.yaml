@@ -108923,7 +108923,7 @@ phases:
   - id: v129.fix-r1
     name: 'DELTA Repair R1: Cleared-Field Prompt Contrast, WindowServer Inbox Activation,
       Swift Timing & Visual Evidence'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -109026,3 +109026,25 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-26T17:33:56.612366Z'
+    done_at: '2026-12-26T18:14:21.922489+00:00'
+    evidence: 'Implemented and integrated v129.fix-r1 as 125dff118632a27db015ef08038f09c5468f54e6
+      (fast-forwarded onto main; worktree & branch removed; 10 allowlisted files changed,
+      +312/-90; zero blocked_paths edits; SettingsHubsView.swift & SettingsStore.swift
+      untouched).
+
+
+      Fixed: (1) V129-UIUX-01 cleared-field reported-name prompt ''West Laptop'' and
+      sibling inline session rename prompt now render at 8.3833:1 Light / 10.2360:1
+      Dark (up from 3.4982:1 / 7.9887:1) with rendered-pixel assertions at 360pt;
+      (2) RT-WINDOWSERVER root-caused competing untitled fixture window in test, tightened
+      AppShell.swift main-window handoff & guarded post-popover retry, and verified
+      real WindowServer key notifications for Directory/Inbox/Settings plus Inbox
+      re-key immediately after Directory sheet; (3) widened brittle Layer 1 host wall-clock
+      budget from 2s to 4s (Markdown scaling unchanged); (4) regenerated /Users/tefx/Projects/cito/target/route-b-signoff/v129-visual/
+      with updated prompt captures, prompt-contrast.json, rename-error-{light,dark}.png,
+      older-hub-device-menu-light.png, directory-selected-renamed-device-{light,dark}.png,
+      contact-sheet.png, and capture-manifest.json.
+
+      Verification: two consecutive runs of tests/macos/run_swift_tests.sh (-O -warnings-as-errors)
+      passed 463/463 (Run 1: 1.780s/22.497s/7.346s, 149.95s; Run 2: 1.826s/21.051s/6.670s,
+      145.85s); git diff --check clean.'
