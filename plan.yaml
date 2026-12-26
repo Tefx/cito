@@ -106036,7 +106036,7 @@ phases:
 - id: v127
   name: 'V127 Option C: Calm Editorial Control Room — In-Harness UI/UX Redesign [REQUIRES_SKILL:
     ui-craft]'
-  status: in_progress
+  status: done
   gate: All 3 in-scope production surfaces (plugins/pi/cito-bridge.ts, crates/cito-native/src/core/state.rs,
     crates/cito-native/src/core/hub/mcp_app.rs) and docs/HARNESS_UI_CONTRACT.md (<=
     150 lines, English-only, vendor-neutral) satisfy the verbatim Option C locked
@@ -106650,7 +106650,7 @@ phases:
       Pi bridge byte-exact match).
   - id: v127.gate
     name: Independent FULL phase gate (v127)
-    status: claimed
+    status: done
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
       \ ui-craft]\n\nDeliver:\n- Emit `gate.report.v2` (`PHASE_GATE` / `FULL`) over\
       \ `087ceb8a44627143a6ef6496beb0f539d7bbdf73..HEAD` integrating peer `v127.verify-uiux`\
@@ -106715,6 +106715,14 @@ phases:
     agent: gate-reviewer
     claimed_by: gate-reviewer
     claimed_at: '2026-12-26T09:57:32.743614Z'
+    done_at: '2026-12-26T09:59:01.038345+00:00'
+    evidence: Independent FULL PHASE_GATE PASS (POSITIVE_GATE_EVIDENCE, 6/6 PROVEN,
+      0 findings) at /tmp/cito-v127-gate.full.r6.report.json bound to git:244639a1813c7397728bea990746c5c3166303be
+      (product commit a41bdad6fa8573f89d4dcb599f8097ee3217997d; delta from R5 peer-verified
+      82bd2e42 is plan.yaml only). Both R5 peer verifiers POSITIVE_EVIDENCE (8/8 PROVEN,
+      0 findings). Architect Ruling A1 SCOPE_BOUNDARY_CLOSE (Personal:sig_e6b68191d7444068906a89647063ca41)
+      recorded verbatim in plan.yaml and gate warnings; untrusted isolation via mcp_protocol::format_wake_payload
+      remains 100% unconditional.
   - id: v127.fix-r1
     name: 'DELTA repair R1: wake-card heading parser & hub MCP App test label'
     status: done
