@@ -108748,6 +108748,7 @@ phases:
     - packaging/release.py
     depends_on:
     - v129.consolidate
+    - v129.fix-r1
     agent: integration-verifier
   - id: v129.verify-uiux
     name: 'UI/UX Visual Audit: CitoStatusIcon vs AppIcon.icns, Rename Device… Surfaces
@@ -108829,6 +108830,7 @@ phases:
     - bin/AppIcon.icns
     depends_on:
     - v129.consolidate
+    - v129.fix-r1
     agent: uiux-auditor
   - id: v129.gate
     name: 'Phase Gate (FULL): Independent Verification & Protected-Boundary Sign-Off
@@ -108916,4 +108918,109 @@ phases:
     - crates/cito-native/src/core/cli.rs
     depends_on:
     - v129.consolidate
+    - v129.fix-r1
     agent: gate-reviewer
+  - id: v129.fix-r1
+    name: 'DELTA Repair R1: Cleared-Field Prompt Contrast, WindowServer Inbox Activation,
+      Swift Timing & Visual Evidence'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure]
+
+      [REQUIRES_SKILL: ui-craft]
+
+
+      Deliver:
+
+      - [V129-UIUX-01] src/macos/MenuPopoverView.swift:320-348 (and src/macos/CitoDesignSystem.swift
+      if needed) — Replace the cleared-field reported-name prompt foreground ("West
+      Laptop", currently #898989 on #FFFFFF at 3.4982:1) with a semantic muted foreground
+      achieving >= 4.5:1 WCAG contrast in BOTH Light and Dark appearances against
+      the actual enabled field background while remaining visually distinct from entered
+      text and fitting cleanly at 360pt. Add a rendered contrast assertion for the
+      cleared-field prompt in tests/macos/StoreTests.swift.
+
+      - [RT-WINDOWSERVER] src/macos/AppShell.swift + tests/macos/AppShellWindowTests.swift
+      — Diagnose and fix why Inbox failed to become key (app active: true, key: [empty
+      title]) after Directory (.floating, hidesOnDeactivate = false) held key focus
+      and an attached alert sheet went key. Keep DirectoryPanel .floating and Inbox/Settings
+      .normal. Test real WindowServer activation across actual open transient popover
+      dismissal + .accessory -> .regular for all 3 sibling surfaces (Directory, Inbox,
+      Settings), including Inbox re-key immediately after a Directory attached sheet.
+
+      - [SWIFT-TIMING] tests/macos/CoreFoundationTests.swift / tests/macos/StoreTests.swift
+      — Inspect the brittle Layer 1 wall-clock check at line 722 of the Swift test
+      runner (2.019 s vs 2.0 s in swift-serial.log): optimize any genuine slowdown
+      (keeping meaningful performance checks) or modestly widen the non-realtime host
+      timing budget without weakening any functional or scaling invariant.
+
+      - [V129-VISUAL] tools/screenshot_fixture.py, tools/offscreen_gallery.swift,
+      tools/capture_screenshots.py — Regenerate /Users/tefx/Projects/cito/target/route-b-signoff/v129-visual/
+      including paired Light/Dark rename error banner, opened older-Hub device ⋯ menu
+      (confirming no Rename Device…), selected long renamed-device filter in Directory,
+      and updated cleared-field prompt captures.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Inspect MenuPopoverView.swift:320-348 and measure rendered pixel contrast
+      in both Light and Dark appearances against the real enabled text-field background.
+
+      - Check AppShell.swift activation/window-ordering sequence when dismissing an
+      open transient popover or transitioning from a .floating panel with an attached
+      alert sheet back to .normal Inbox/Settings windows.
+
+      - Visually inspect the regenerated PNGs under /Users/tefx/Projects/cito/target/route-b-signoff/v129-visual/
+      via read before handoff (ui-craft Layer 2 self-polish).
+
+
+      Boundary:
+
+      - owner: frontend-engineer
+
+      - scope.allowed_paths: ["src/macos/MenuPopoverView.swift", "src/macos/AppShell.swift",
+      "src/macos/CitoDesignSystem.swift", "tests/macos/AppShellWindowTests.swift",
+      "tests/macos/StoreTests.swift", "tests/macos/CoreFoundationTests.swift", "tests/macos/run_swift_tests.sh",
+      "tools/screenshot_fixture.py", "tools/offscreen_gallery.swift", "tools/capture_screenshots.py"]
+
+      - scope.blocked_paths: ["plan.yaml", "Cargo.toml", "Cargo.lock", "crates/cito-native/Cargo.toml",
+      "packaging/**", ".github/**", "bin/**", "plugins/*/bin/**", "src/macos/SettingsHubsView.swift",
+      "src/macos/SettingsStore.swift"]
+
+      - protected_state: Never mutate live ~/.cito/, running daemons, or installed
+      /Applications/Cito.app; do not alter Settings -> Hubs & Network -> This Mac
+      Host Name or product version 0.34.1.
+
+
+      Admit:
+
+      - tests/macos/run_swift_tests.sh (-O -warnings-as-errors) passes cleanly twice
+      in a row with zero activation flakiness, git diff --check exits 0, and regenerated
+      PNGs under /Users/tefx/Projects/cito/target/route-b-signoff/v129-visual/ cover
+      all required states.
+
+
+      Recovery:
+
+      - Revert only failing local edits inside scope.allowed_paths; escalate with
+      concrete WindowServer/contrast reproduction receipts if an external host constraint
+      blocks verification.'
+    verification: tests/macos/run_swift_tests.sh (run twice cleanly with -O -warnings-as-errors)
+      && git diff --check
+    refs:
+    - src/macos/MenuPopoverView.swift
+    - src/macos/AppShell.swift
+    - src/macos/CitoDesignSystem.swift
+    - tests/macos/AppShellWindowTests.swift
+    - tests/macos/StoreTests.swift
+    - tests/macos/CoreFoundationTests.swift
+    - tests/macos/run_swift_tests.sh
+    - tools/screenshot_fixture.py
+    - tools/offscreen_gallery.swift
+    - tools/capture_screenshots.py
+    depends_on:
+    - v129.consolidate
+    agent: frontend-engineer
