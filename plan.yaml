@@ -108750,6 +108750,7 @@ phases:
     - v129.consolidate
     - v129.fix-r1
     - v129.fix-r2
+    - v129.fix-r3
     agent: integration-verifier
   - id: v129.verify-uiux
     name: 'UI/UX Visual Audit: CitoStatusIcon vs AppIcon.icns, Rename Device… Surfaces
@@ -108833,6 +108834,7 @@ phases:
     - v129.consolidate
     - v129.fix-r1
     - v129.fix-r2
+    - v129.fix-r3
     agent: uiux-auditor
   - id: v129.gate
     name: 'Phase Gate (FULL): Independent Verification & Protected-Boundary Sign-Off
@@ -108922,6 +108924,7 @@ phases:
     - v129.consolidate
     - v129.fix-r1
     - v129.fix-r2
+    - v129.fix-r3
     agent: gate-reviewer
   - id: v129.fix-r1
     name: 'DELTA Repair R1: Cleared-Field Prompt Contrast, WindowServer Inbox Activation,
@@ -109178,3 +109181,98 @@ phases:
       Verification (pinned Rust 1.93.1): Swift 464/464 (446 + 17 rendered + 1 WindowServer,
       -O -warnings-as-errors); Clippy 0 warnings; fmt clean; hub:: 195 passed/1 ignored;
       native nextest 354 passed/4 skipped; git diff --check clean. Logs: /tmp/cito-v129-fix-r2-checks/.'
+  - id: v129.fix-r3
+    name: 'DELTA Repair R3: Near-Cap Snapshot Fallback Directory Effective Device
+      Name Overlay'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure]
+
+
+      Deliver:
+
+      - [V129-GATE-03] crates/cito-native/src/core/daemon/{mcp/directory.rs,projection.rs,poll.rs}
+      (plus crates/cito-native/src/core/hub/rpc.rs only if needed) — When `kv_snapshot`
+      returns the permitted raw `value_b64` singleton fallback on a valid near-`2
+      MiB` registration, ensure the daemon''s Directory `host:` facet matching, text
+      ranking, and Route DTO (`core/daemon/mcp/directory.rs:276-326,391-413`, `core/daemon/projection.rs:2181-2196`)
+      reflect the Hub-authoritative `agent_inventory` / `device_control` effective
+      device name strictly scoped to `(principal_id, hub, host_id)` so `host:Studio`
+      finds the renamed device, `host:ReportedDesk` does not, and clearing restores
+      `host:ReportedDesk`, matching ordinary-size records identically.
+
+      - Preserve Hub, principal, and attachment identity boundaries (other principals
+      or Hubs never inherit the current inventory''s effective device name), unchanged
+      raw `kv_get`, the fixed `2 MiB` wire budget, and complete snapshot pagination.
+
+      - Add real daemon Directory regression tests in `crates/cito-native/src/core/daemon/{tests.rs,event_tests.rs}`
+      and/or `crates/cito-native/tests/{hub/cases.rs,support/daemon/config_and_hubs.rs}`
+      covering ordinary-size and near-`2 MiB` admitted and historical records across
+      set, query by custom name and reported name, clear, post-clear query, and cross-principal/cross-Hub
+      isolation.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Grounding report: `/tmp/cito-v129-gate.full.r2.report.json` (`V129-GATE-03`;
+      counterexample: `/tmp/cito-v129-gate.full.r2.directory-query.log` where padding
+      an owned remote registration into the permitted raw `value_b64` singleton fallback
+      left daemon device inventory at `Studio...` while Directory `host:Studio` missed
+      and `host:ReportedDesk` matched).
+
+      - Inspect `crates/cito-native/src/core/daemon/mcp/directory.rs:276-326,391-413`,
+      `crates/cito-native/src/core/daemon/projection.rs:2181-2196`, `crates/cito-native/src/core/daemon/poll.rs`,
+      and `crates/cito-native/src/core/hub/rpc.rs:377-389` across all sibling Directory
+      search, ranking, and Route DTO projection paths so overlay scoping strictly
+      binds `(principal_id, hub, host_id)` and never bleeds across principals, Hubs,
+      or local vs. remote attachments.
+
+
+      Boundary:
+
+      - owner: software-engineer
+
+      - scope.allowed_paths: ["crates/cito-native/src/core/daemon/mcp/directory.rs",
+      "crates/cito-native/src/core/daemon/projection.rs", "crates/cito-native/src/core/daemon/poll.rs",
+      "crates/cito-native/src/core/daemon/tests.rs", "crates/cito-native/src/core/daemon/event_tests.rs",
+      "crates/cito-native/src/core/hub/rpc.rs", "crates/cito-native/tests/hub/cases.rs",
+      "crates/cito-native/tests/support/daemon/config_and_hubs.rs"]
+
+      - scope.blocked_paths: ["plan.yaml", "Cargo.toml", "Cargo.lock", "crates/cito-native/Cargo.toml",
+      "packaging/**", ".github/**", "bin/**", "plugins/*/bin/**", "src/macos/**"]
+
+      - protected_state: Never mutate live ~/.cito/, running daemons, or installed
+      /Applications/Cito.app; do not alter product version 0.34.1 or Swift/macOS sources.
+
+
+      Admit:
+
+      - All verification commands pass cleanly on HEAD, real daemon Directory regressions
+      reproduce and close `V129-GATE-03` for both ordinary-size and near-`2 MiB` admitted/historical
+      records (set, query custom/reported, clear, query again, cross-principal/cross-Hub
+      isolation), raw `kv_get` and the `2 MiB` pagination budget remain intact, and
+      `git diff --check` exits 0 with zero edits outside `scope.allowed_paths`.
+
+
+      Recovery:
+
+      - Revert only failing local edits inside `scope.allowed_paths`; escalate with
+      concrete reproduction logs if an external contract contradiction blocks closure.'
+    verification: 'cargo test --locked --lib daemon:: && cargo test --locked --lib
+      hub:: && cargo nextest run --locked --test native --no-fail-fast && cargo clippy
+      --workspace --all-targets -- -D warnings && cargo fmt --all -- --check'
+    refs:
+    - crates/cito-native/src/core/daemon/mcp/directory.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/src/core/daemon/poll.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - crates/cito-native/src/core/daemon/event_tests.rs
+    - crates/cito-native/src/core/hub/rpc.rs
+    - crates/cito-native/tests/hub/cases.rs
+    - crates/cito-native/tests/support/daemon/config_and_hubs.rs
+    depends_on:
+    - v129.fix-r2
+    agent: software-engineer
