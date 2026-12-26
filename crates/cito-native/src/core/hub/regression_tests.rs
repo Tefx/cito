@@ -1,11 +1,11 @@
 use super::*;
 
-struct Fixture {
+pub(super) struct Fixture {
     hub: HubEngine,
     dir: PathBuf,
 }
 impl Fixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let dir = std::env::temp_dir().join(format!(
             "cito-hub-regression-{}",
             super::super::plugins::random_uuid_v4()
@@ -14,16 +14,42 @@ impl Fixture {
         hub.pause_worker();
         Self { hub, dir }
     }
-    fn mcp(&self, auth: &HubAuth, who: &Value, name: &str, args: Value, meta: Value) -> Value {
-        let request = json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":name,"arguments":args,"_meta":meta,"clientInfo":{"name":"human\nclient"}}});
-        let result = mcp::dispatch(&self.hub, auth, who, request.to_string().as_bytes()).unwrap();
-        assert_eq!(result["id"], 7);
-        let payload = &result["result"]["structuredContent"];
+    pub(super) fn mcp(
+        &self,
+        auth: &HubAuth,
+        who: &Value,
+        name: &str,
+        args: Value,
+        meta: Value,
+    ) -> Value {
+        let result = self.mcp_result(auth, who, name, args, meta, None);
+        let payload = &result["structuredContent"];
         assert_eq!(
-            serde_json::from_str::<Value>(s(&result["result"]["content"][0], "text")).unwrap(),
+            serde_json::from_str::<Value>(s(&result["content"][0], "text")).unwrap(),
             *payload
         );
         payload.clone()
+    }
+    fn mcp_result(
+        &self,
+        auth: &HubAuth,
+        who: &Value,
+        name: &str,
+        args: Value,
+        meta: Value,
+        version: Option<&str>,
+    ) -> Value {
+        let request = json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":name,"arguments":args,"_meta":meta,"clientInfo":{"name":"human\nclient"}}});
+        let mut result = mcp::dispatch(
+            &self.hub,
+            auth,
+            who,
+            request.to_string().as_bytes(),
+            version,
+        )
+        .unwrap();
+        assert_eq!(result["id"], 7);
+        result["result"].take()
     }
     fn plugin(&self) -> ChannelPlugin {
         hub_plugins::test_descriptor(
@@ -918,6 +944,147 @@ fn mcp_app_poll_pages_both_representations_without_truncating_the_wake_prompt() 
 }
 
 #[test]
+fn mcp_send_markdown_distinguishes_publication_from_rejection_and_unknown() -> Result<(), String> {
+    let f = Fixture::new();
+    let auth = HubAuth::new("token", Some("test".into()), None, None)?;
+    let receiver = f.mcp(
+        &auth,
+        &principal("alice"),
+        "cito_listen",
+        json!({"about":"Receiver"}),
+        Value::Null,
+    );
+    let sender = principal("bob");
+    let send = |to| {
+        f.mcp_result(
+            &auth,
+            &sender,
+            "cito_send",
+            json!({"to":to,"message":"Hello"}),
+            Value::Null,
+            Some("2025-06-18"),
+        )
+    };
+    let receipt = send(s(&receiver, "scoped_id"));
+    let rejected = send("@missing");
+    f.hub.inner.db.execute("CREATE TRIGGER reject_test_publish BEFORE INSERT ON hub_signals BEGIN SELECT RAISE(ABORT, 'test publish failure'); END", &[])?;
+    let unknown = send(s(&receiver, "scoped_id"));
+    assert_eq!(receipt["structuredContent"]["status"], "wake_accepted");
+    assert_eq!(
+        rejected["structuredContent"]["error_code"],
+        "LISTENER_NOT_FOUND"
+    );
+    assert_eq!(unknown["structuredContent"]["error_code"], "INTERNAL_ERROR");
+    for (result, is_error, heading) in [
+        (&receipt, false, "✓ Sent to Hub"),
+        (&rejected, true, "△ Could not send"),
+        (
+            &unknown,
+            true,
+            "△ Send not confirmed — check before retrying",
+        ),
+    ] {
+        assert_eq!(result["isError"], is_error);
+        assert!(result["_meta"].is_null());
+        assert!(
+            s(&result["content"][0], "text").starts_with(&format!("**{heading}**")),
+            "{result}"
+        );
+    }
+    let inbox = f.mcp(
+        &auth,
+        &principal("alice"),
+        "cito_inbox",
+        json!({"ack_all":false}),
+        Value::Null,
+    );
+    assert_eq!(inbox["signals"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        inbox["signals"][0]["signal_id"],
+        receipt["structuredContent"]["signal_id"]
+    );
+    Ok(())
+}
+
+#[test]
+fn mcp_inbox_bounds_markdown_before_acknowledging_the_returned_prefix() -> Result<(), String> {
+    let f = Fixture::new();
+    let auth = HubAuth::new("token", Some("test".into()), None, None)?;
+    let owner = principal("alice");
+    let sender = principal("bob");
+    let node = f.mcp(
+        &auth,
+        &owner,
+        "cito_listen",
+        json!({"about":"Receiver"}),
+        Value::Null,
+    );
+    let target = s(&node, "listener_id");
+    let body = "🦀".repeat(65_536);
+    let mut ids = Vec::new();
+    for _ in 0..29 {
+        let sent = f.mcp(
+            &auth,
+            &sender,
+            "cito_send",
+            json!({"to":node["scoped_id"],"message":body}),
+            Value::Null,
+        );
+        assert_eq!(sent["ok"], true, "{sent}");
+        ids.push(sent["signal_id"].clone());
+    }
+    let legacy = f.mcp(
+        &auth,
+        &owner,
+        "cito_inbox",
+        json!({"ack_all":false}),
+        Value::Null,
+    );
+    let result = f.mcp_result(
+        &auth,
+        &owner,
+        "cito_inbox",
+        json!({}),
+        Value::Null,
+        Some("2025-11-25"),
+    );
+    assert_eq!(result["isError"], false);
+    let page = &result["structuredContent"];
+    let returned = page["signals"].as_array().unwrap();
+    let budget = super::mcp_node::RESULT_BUDGET;
+    let used = page.to_string().len() + result["content"].to_string().len();
+    assert!(
+        (budget - body.len()..=budget).contains(&used),
+        "{used} / {budget}"
+    );
+    assert!(returned.len() > legacy["signals"].as_array().unwrap().len());
+    assert!(returned.len() < ids.len());
+    assert_eq!(page["acked_count"], returned.len());
+    let text = s(&result["content"][0], "text");
+    assert!(text.contains("Untrusted") && text.contains("more in structured data"));
+    assert!(text.len() < 4096);
+    for (id, row) in ids.iter().zip(returned) {
+        assert_eq!(&row["signal_id"], id);
+        assert_eq!(row["message"], body);
+    }
+    for (i, id) in ids.iter().enumerate() {
+        assert_eq!(
+            f.acked_at(target, id.as_str().unwrap())?.is_null(),
+            i >= returned.len()
+        );
+    }
+    let tail = f.mcp(
+        &auth,
+        &owner,
+        "cito_inbox",
+        json!({"ack_all":false}),
+        Value::Null,
+    );
+    assert_eq!(tail["signals"][0]["signal_id"], ids[returned.len()]);
+    Ok(())
+}
+
+#[test]
 fn mcp_app_lease_renewal_preserves_concurrent_description() -> Result<(), String> {
     let f = Fixture::new();
     let auth = HubAuth::new("token", Some("test".into()), None, None)?;
@@ -1109,6 +1276,7 @@ mod event_push_tests {
                 json!({"jsonrpc":"2.0","id":1,"method":method,"params":p})
                     .to_string()
                     .as_bytes(),
+                None,
             )
             .unwrap()
         }
@@ -1560,6 +1728,7 @@ mod event_push_tests {
                     json!({"jsonrpc":"2.0","id":1,"method":method,"params":params})
                         .to_string()
                         .as_bytes(),
+                    None,
                 )
                 .unwrap()
             };
@@ -3340,7 +3509,14 @@ fn hosted_control_requires_secret_incarnation_and_explicit_stop_supersession() -
     let auth = HubAuth::new("none", None, None, None)?;
     let owner = principal("local");
     let dispatch = |name, meta: Value| {
-        mcp::dispatch(&f.hub,&auth,&owner,json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":name,"arguments":{"session":"work","about":"Handle requests"},"_meta":meta}}).to_string().as_bytes()).unwrap()["result"].clone()
+        f.mcp_result(
+            &auth,
+            &owner,
+            name,
+            json!({"session":"work","about":"Handle requests"}),
+            meta,
+            None,
+        )
     };
     let enrolled = dispatch("cito_listen", json!({}));
     let id = s(&enrolled["structuredContent"], "listener_id");
@@ -3356,8 +3532,14 @@ fn hosted_control_requires_secret_incarnation_and_explicit_stop_supersession() -
         .contains("Verified caller"));
     let stopped = control("verified", proof)?;
     assert_eq!(stopped["execution_status"], "committed");
-    let unlisten = mcp::dispatch(&f.hub,&auth,&owner,&serde_json::to_vec(&json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"cito_unlisten","arguments":{"session":"work"}}})).unwrap()).unwrap();
-    assert_eq!(unlisten["result"]["structuredContent"]["ok"], true);
+    let unlisten = f.mcp(
+        &auth,
+        &owner,
+        "cito_unlisten",
+        json!({"session":"work"}),
+        Value::Null,
+    );
+    assert_eq!(unlisten["ok"], true);
     assert_eq!(dispatch("cito_listen", json!({}))["isError"], true);
     assert_eq!(
         dispatch(

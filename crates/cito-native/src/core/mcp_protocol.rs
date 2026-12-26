@@ -120,7 +120,7 @@ pub fn hub_tools_list() -> Value {
         } else {
             description.to_owned()
         };
-        if matches!(name, "cito_listen" | "cito_status") {
+        if name == "cito_listen" {
             tool["_meta"]["ui"]["resourceUri"] = json!(LISTENER_RESOURCE_URI);
         }
         tool["description"] = json!(description);
@@ -342,10 +342,10 @@ pub(super) fn management_receipt(hub: &str, settlement: super::SettlementStatus)
 
 /// Build a success result only if both MCP representations fit together. The
 /// budget counts UTF-8 JSON bytes of the two values, excluding envelope keys.
-pub fn budgeted_tool_result(payload: Value, budget: usize) -> Option<Value> {
-    let text = payload.to_string();
-    let remaining = budget.checked_sub(text.len())?;
-    let content = json!([{"type":"text","text":text}]);
+pub fn budgeted_tool_result(payload: Value, text: Option<String>, budget: usize) -> Option<Value> {
+    let encoded = payload.to_string();
+    let remaining = budget.checked_sub(encoded.len())?;
+    let content = json!([{"type":"text","text":text.unwrap_or(encoded)}]);
     (content.to_string().len() <= remaining)
         .then(|| json!({"isError":false,"structuredContent":payload,"content":content}))
 }
@@ -978,13 +978,17 @@ mod tests {
                 );
             }
             tool["description"] = base_tool["description"].clone();
-            if matches!(tool["name"].as_str(), Some("cito_status" | "cito_listen")) {
-                assert_eq!(tool["_meta"]["ui"]["resourceUri"], "ui://cito/listener");
+            if matches!(tool["name"].as_str(), Some("cito_listen" | "cito_status")) {
                 assert_eq!(
                     tool["inputSchema"]["properties"]["session"],
                     poll["inputSchema"]["properties"]["session"]
                 );
+            }
+            if tool["name"] == "cito_listen" {
+                assert_eq!(tool["_meta"]["ui"]["resourceUri"], "ui://cito/listener");
                 tool.as_object_mut().unwrap().remove("_meta");
+            } else {
+                assert!(tool["_meta"]["ui"].get("resourceUri").is_none());
             }
         }
         assert_eq!(hub, base);
@@ -1059,16 +1063,19 @@ mod tests {
     #[test]
     fn combined_budget_counts_both_wire_representations_and_escaping() {
         let payload = json!({"message":"\"🦀\\\n\t"});
-        let text = payload.to_string();
-        let content = json!([{"type":"text","text":text}]);
-        let budget = text.len() + content.to_string().len();
-        let result = budgeted_tool_result(payload.clone(), budget).unwrap();
-        assert_eq!(
-            result,
-            json!({"isError":false,"structuredContent":payload,"content":content})
-        );
-        assert!(budgeted_tool_result(payload.clone(), budget - 1).is_none());
-        assert!(budgeted_tool_result(payload, 0).is_none());
+        for text in [None, Some("**Summary** · 🦀\n\"\\".into())] {
+            let encoded = payload.to_string();
+            let content =
+                json!([{"type":"text","text":text.as_deref().unwrap_or(encoded.as_str())}]);
+            let budget = encoded.len() + content.to_string().len();
+            let result = budgeted_tool_result(payload.clone(), text.clone(), budget).unwrap();
+            assert_eq!(
+                result,
+                json!({"isError":false,"structuredContent":payload,"content":content})
+            );
+            assert!(budgeted_tool_result(payload.clone(), text, budget - 1).is_none());
+        }
+        assert!(budgeted_tool_result(payload, None, 0).is_none());
     }
 
     #[test]

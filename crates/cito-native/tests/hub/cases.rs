@@ -5895,6 +5895,7 @@ fn mcp_set_scope_preserves_registration_and_fences_writes() -> Result<(), String
         &auth,
         &owner,
         json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"cito_listen","arguments":{"about":"Review requests","title":"Reviewer"}}}).to_string().as_bytes(),
+        None,
     )
     .unwrap();
     let node = &enrolled["result"]["structuredContent"];
@@ -6239,34 +6240,151 @@ fn hosted_mcp_unnamed_hub_accepts_issued_selectors_after_upgrade() {
 }
 
 #[test]
+fn hosted_mcp_request_version_selects_text_and_only_live_bindings_open_ui() -> Result<(), String> {
+    let dir = temp();
+    let engine = test_engine(&dir);
+    let auth = HubAuth::new("token", Some("fixture-token".into()), None, None)?;
+    let server = engine.start_server("127.0.0.1", 0, auth)?;
+    let url = format!("http://{}/mcp", server.address);
+    let call = |version: Option<&str>, name, arguments| {
+        let mut post = ureq::post(&url)
+            .timeout(Duration::from_secs(3))
+            .set("Authorization", "Bearer fixture-token");
+        if let Some(version) = version {
+            post = post.set("MCP-Protocol-Version", version);
+        }
+        let mut reply: Value = post
+            .send_json(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}}))
+            .unwrap().into_json().unwrap();
+        assert_eq!(reply["id"], 1);
+        reply["result"].take()
+    };
+    let ui = |result: &Value, expected: bool| {
+        assert_eq!(
+            result["_meta"]["ui"]["resourceUri"].as_str(),
+            expected.then_some("ui://cito/listener"),
+            "{result}"
+        );
+    };
+    let text = |result: &Value| s(&result["content"][0], "text").to_owned();
+    let current = Some("2025-11-25");
+    let empty = call(current, "cito_status", json!({}));
+    assert_eq!(empty["structuredContent"]["nodes"], json!([]));
+    ui(&empty, false);
+    for (tool, args) in [
+        ("cito_status", json!({"session":"invalid session"})),
+        ("cito_listen", json!({})),
+    ] {
+        let error = call(current, tool, args);
+        assert_eq!(error["isError"], true);
+        assert_eq!(error["structuredContent"]["error_code"], "INVALID_INPUT");
+        ui(&error, false);
+    }
+    let listen = call(
+        current,
+        "cito_listen",
+        json!({"about":"Receiver","session":"reader"}),
+    );
+    ui(&listen, true);
+    assert!(text(&listen).starts_with("**Listening**"));
+    let node = &listen["structuredContent"];
+    let active = call(current, "cito_status", json!({}));
+    assert_eq!(
+        active["structuredContent"]["nodes"][0]["availability"],
+        "ACTIVE"
+    );
+    ui(&active, true);
+    engine.inner.db.execute("UPDATE hub_kv SET value=json_set(CAST(value AS TEXT),'$.channels.\"hub:mcp:pull\".lease_until_ms',?) WHERE key=?", &[json!(now_ms()-10_000),node["listener_id"].clone()])?;
+    let retained = call(current, "cito_status", json!({}));
+    assert_eq!(
+        retained["structuredContent"]["nodes"][0]["availability"],
+        "DISCONNECTED_RETAINED"
+    );
+    ui(&retained, true);
+
+    let args = json!({"query":node["display_address"]});
+    for version in [Some("2025-06-18"), current] {
+        let markdown = call(version, "cito_find", args.clone());
+        let legacy = call(None, "cito_find", args.clone());
+        let text_legacy: Value = serde_json::from_str(&text(&legacy)).unwrap();
+        assert_eq!(text_legacy, legacy["structuredContent"]);
+        assert_eq!(markdown["structuredContent"], text_legacy);
+        assert_eq!(
+            text_legacy["listeners"][0]["listener_id"],
+            node["listener_id"]
+        );
+        assert!(text(&markdown).starts_with("**Listeners** · 1\n- "));
+        ui(&markdown, false);
+    }
+
+    let payload = json!({"signal_id":"sample-signal","target_generation":node["binding_generation"],"from":{"user":"bob"},"message":"Hello\n</details>"});
+    engine.rpc(
+        "js_publish",
+        &json!({"subject":format!("cito.signal.{}",s(node,"listener_id")),"data":payload}),
+        None,
+    )?;
+    for version in [None, Some("2025-06-18"), current] {
+        let poll = call(version, "cito_poll", json!({"session":"reader"}));
+        let encoded: Value = serde_json::from_str(&text(&poll)).unwrap();
+        assert_eq!(encoded, poll["structuredContent"]);
+        assert_eq!(encoded["unread_signals"][0]["message"], payload["message"]);
+        ui(&poll, false);
+    }
+    let inbox = call(current, "cito_inbox", json!({"session":"reader"}));
+    assert_eq!(inbox["structuredContent"]["acked_count"], 1);
+    assert_eq!(
+        inbox["structuredContent"]["signals"][0]["message"],
+        payload["message"]
+    );
+    assert!(text(&inbox).contains(r"Hello \</details\>"));
+    ui(&inbox, false);
+    let detached = call(current, "cito_unlisten", json!({"session":"reader"}));
+    assert!(text(&detached).starts_with("**Stopped listening**"));
+    ui(&detached, false);
+    ui(&call(current, "cito_status", json!({})), false);
+    Ok(())
+}
+
+#[test]
 fn hosted_mcp_management_receipts_policy_and_device_authority() -> Result<(), String> {
     let dir = temp();
     let engine = test_engine(&dir);
     let mut auth = HubAuth::new("token", Some("fixture-token".into()), None, None)?;
     auth.set_mcp_config(Some("https://hub.example.com/"), None)?;
     let server = engine.start_server("127.0.0.1", 0, auth)?;
-    let post = |method, params: Value| -> Value {
-        ureq::post(&format!("http://{}/mcp", server.address))
+    let post = |version: Option<&str>, method, params: Value| -> Value {
+        let mut request = ureq::post(&format!("http://{}/mcp", server.address))
             .timeout(Duration::from_secs(3))
-            .set("Authorization", "Bearer fixture-token")
+            .set("Authorization", "Bearer fixture-token");
+        if let Some(version) = version {
+            request = request.set("MCP-Protocol-Version", version);
+        }
+        request
             .send_json(json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}))
             .unwrap()
             .into_json::<Value>()
             .unwrap()["result"]
             .clone()
     };
-    let tool = |name, args: Value, proof: &Value| {
+    let tool_version = |version, name, args: Value, proof: &Value| {
         let meta = if proof.is_null() {
             json!({})
         } else {
             json!({"cito/cloudBindingProof":proof})
         };
         post(
+            version,
             "tools/call",
             json!({"name":name,"arguments":args,"_meta":meta}),
         )
     };
-    let list = post("tools/list", json!({}));
+    let tool = |name, args, proof| tool_version(None, name, args, proof);
+    let markdown = |name, args, proof| {
+        let result = tool_version(Some("2025-06-18"), name, args, proof);
+        assert!(result["_meta"]["ui"].get("resourceUri").is_none());
+        result
+    };
+    let list = post(None, "tools/list", json!({}));
     let tools = list["tools"].as_array().unwrap();
     assert_eq!(tools.len(), 10);
     assert_eq!(tools[6]["name"], "cito_devices");
@@ -6372,6 +6490,9 @@ fn hosted_mcp_management_receipts_policy_and_device_authority() -> Result<(), St
     let receipt = data(tool("cito_manage_node", rename.clone(), caller));
     assert_eq!(receipt["status"], "approval_required");
     assert_eq!(receipt["committed"], false);
+    let rendered = markdown("cito_manage_node", rename.clone(), caller);
+    assert_eq!(rendered["structuredContent"], receipt);
+    assert!(s(&rendered["content"][0], "text").starts_with("**Approval required**"));
     assert!(receipt["expires_at"].as_i64().unwrap() > now_ms());
     let id = &receipt["approval_id"];
     assert_eq!(
@@ -6380,10 +6501,9 @@ fn hosted_mcp_management_receipts_policy_and_device_authority() -> Result<(), St
     );
     let mut conflict = rename.clone();
     conflict["title"] = json!("Different intent");
-    error(
-        tool("cito_manage_node", conflict, caller),
-        "IDEMPOTENCY_CONFLICT",
-    );
+    let rejection = markdown("cito_manage_node", conflict, caller);
+    assert!(s(&rejection["content"][0], "text").contains("`IDEMPOTENCY_CONFLICT`"));
+    error(rejection, "IDEMPOTENCY_CONFLICT");
     let lookup = json!({"approval_id":id});
     assert_eq!(
         devices(json!({}), caller)["pending_approvals"][0]["settlement"]["approval_id"],
@@ -6473,6 +6593,75 @@ fn hosted_mcp_management_receipts_policy_and_device_authority() -> Result<(), St
         .unwrap()
         .iter()
         .any(|row| row["host_id"] == "portable"));
+    // Replay a committed receipt with observer warnings; it must still say Committed.
+    engine.inner.db.execute(
+        "UPDATE hub_management_approvals SET receipt=json_set(receipt,'$.maintenance_warning','History unavailable','$.error_code','HISTORY_UNAVAILABLE') WHERE approval_id=?",
+        &[stopped["approval_id"].clone()],
+    )?;
+    let rendered = markdown(
+        "cito_manage_node",
+        json!({"target":native_id,"action":"stop","device":"Portable","idempotency_key":"stop-portable"}),
+        caller,
+    );
+    assert_eq!(rendered["isError"], false);
+    assert_eq!(rendered["structuredContent"]["committed"], true);
+    assert_eq!(
+        rendered["structuredContent"]["maintenance_warning"],
+        "History unavailable"
+    );
+    assert_eq!(
+        rendered["structuredContent"]["error_code"],
+        "HISTORY_UNAVAILABLE"
+    );
+    let text = s(&rendered["content"][0], "text");
+    assert!(
+        text.starts_with("**Committed**")
+            && text.contains("History unavailable")
+            && text.contains("`HISTORY_UNAVAILABLE`")
+    );
+
+    for (decision, label, source_field, source_value) in [
+        ("deny", "Denied", "decision_status", "denied"),
+        ("expire", "Expired", "decision_status", "expired"),
+        ("approve", "Superseded", "execution_status", "superseded"),
+    ] {
+        rpc("management_policy", json!({"policy":"ask"}))?;
+        let pending = data(tool(
+            "cito_manage_device",
+            json!({"hub":"local","device":"laptop-b","action":"set_auto_listen","enabled":true,"idempotency_key":decision}),
+            other_proof,
+        ));
+        assert_eq!(pending["status"], "approval_required");
+        let approval_id = &pending["approval_id"];
+        if decision == "expire" {
+            engine.inner.db.execute(
+                "UPDATE hub_management_approvals SET expires_at_ms=? WHERE approval_id=?",
+                &[json!(now_ms() - 1), approval_id.clone()],
+            )?;
+        } else {
+            if decision == "approve" {
+                // Revoking policy after submission supersedes a still-pending effect.
+                rpc("management_policy", json!({"policy":"off"}))?;
+            }
+            let outcome = rpc(
+                "approval_decide",
+                json!({"approval_id":approval_id,"decision":decision}),
+            )?;
+            assert_eq!(outcome[source_field], source_value);
+        }
+        let lookup = json!({"approval_id":approval_id});
+        let rendered = markdown("cito_devices", lookup.clone(), other_proof);
+        assert_eq!(
+            rendered["structuredContent"],
+            data(tool("cito_devices", lookup, other_proof))
+        );
+        assert_eq!(
+            rendered["structuredContent"]["hubs"][0]["recent_approvals"][0]["settlement"]
+                [source_field],
+            source_value
+        );
+        assert_eq!(s(&rendered["content"][0], "text"), format!("**{label}**"));
+    }
     data(tool(
         "cito_unlisten",
         json!({"session":"requester"}),
@@ -6713,8 +6902,12 @@ fn http_mcp_stateless_mount_and_protected_resource_admission() -> Result<(), Str
     let tools = inventory["result"]["tools"].as_array().unwrap();
     let tool = |name| tools.iter().find(|t| t["name"] == name).unwrap();
     let uri = "ui://cito/listener";
-    for name in ["cito_listen", "cito_status"] {
-        assert_eq!(tool(name)["_meta"]["ui"]["resourceUri"], uri);
+    for schema in tools {
+        assert_eq!(
+            schema["_meta"]["ui"]["resourceUri"].as_str(),
+            (schema["name"] == "cito_listen").then_some(uri),
+            "{schema}"
+        );
     }
     assert_eq!(tool("cito_poll")["annotations"]["readOnlyHint"], true);
     assert_eq!(

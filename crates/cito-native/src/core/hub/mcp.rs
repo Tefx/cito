@@ -4,7 +4,10 @@ use super::mcp_node::{
 };
 use super::*;
 use crate::core::{http_boundary::coded_error, identity, mcp_protocol as protocol};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+};
 
 const PULL: &str = "hub:mcp:pull";
 const LEASE_MS: i64 = 1_800_000;
@@ -14,45 +17,299 @@ pub(super) fn dispatch(
     auth: &HubAuth,
     principal: &Value,
     body: &[u8],
+    version: Option<&str>,
 ) -> Option<Value> {
     let (id, method, params) = match protocol::classify_json_rpc(body) {
         Err(err) => return Some(err.response()),
         Ok(protocol::RpcEnvelope::Notification) => return None,
         Ok(protocol::RpcEnvelope::Request { id, method, params }) => (id, method, params),
     };
-    let mut result = match method.as_str() {
+    let result = match method.as_str() {
         "initialize" => json!({
             "protocolVersion": if params["protocolVersion"] == "2025-06-18" { "2025-06-18" } else { "2025-11-25" },
             "capabilities": {"tools": {}, "resources": {}, "events": {}, "extensions":{event_push::EXT:{}}},
             "serverInfo": {"name": "cito-hub", "version": crate::core::primitives::CITO_VERSION}
         }),
-        "events/list" | "events/subscribe" | "events/unsubscribe" | "server/discover" => return Some(event_push::dispatch_request(engine, auth, principal, id, &method, &params)),
+        "events/list" | "events/subscribe" | "events/unsubscribe" | "server/discover" => {
+            return Some(event_push::dispatch_request(
+                engine, auth, principal, id, &method, &params,
+            ))
+        }
         "ping" => json!({}),
         "tools/list" => protocol::hub_tools_list(),
         "resources/list" => json!({"resources":[mcp_app::resource(false)]}),
-        "resources/read" if params["uri"] == protocol::LISTENER_RESOURCE_URI => json!({"contents":[mcp_app::resource(true)]}),
-        "resources/read" => return Some(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32002,"message":"Resource not found"}})),
-        "tools/call" => tool_call(engine,auth,principal,&params).unwrap_or_else(|err| {
-            let (code,message) = coded_error(&err);
-            let message = if matches!(code,"INTERNAL_ERROR"|"STATE_ERROR") {"Hub internal error"} else {message.trim()};
-            tool_result(json!({"ok":false,"error_code":code,"message":message})).unwrap_or_else(|_| json!({"isError":true,"content":[{"type":"text","text":"Response exceeds budget"}]}))
-        }),
-        _ => return Some(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Method not found"}})),
+        "resources/read" if params["uri"] == protocol::LISTENER_RESOURCE_URI => {
+            json!({"contents":[mcp_app::resource(true)]})
+        }
+        "resources/read" => {
+            return Some(
+                json!({"jsonrpc":"2.0","id":id,"error":{"code":-32002,"message":"Resource not found"}}),
+            )
+        }
+        "tools/call" => {
+            let output = ToolOutput::new(&params, version);
+            tool_call(engine, auth, principal, &params, &output).unwrap_or_else(|err| {
+                let (code, message) = coded_error(&err);
+                let message = if matches!(code, "INTERNAL_ERROR" | "STATE_ERROR") {"Hub internal error"} else {message.trim()};
+                output.result(json!({"ok":false,"error_code":code,"message":message})).unwrap_or_else(|_| json!({"isError":true,"content":[{"type":"text","text":"Response exceeds budget"}]}))
+            })
+        }
+        _ => {
+            return Some(
+                json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Method not found"}}),
+            )
+        }
     };
-    if method == "tools/call"
-        && matches!(params["name"].as_str(), Some("cito_listen" | "cito_status"))
-    {
-        result["_meta"]["ui"]["resourceUri"] = json!(protocol::LISTENER_RESOURCE_URI);
-    }
     Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
 }
 
-fn tool_result(payload: Value) -> Result<Value, String> {
-    let error = payload["ok"] == false;
-    let mut result = protocol::budgeted_tool_result(payload, RESULT_BUDGET)
-        .ok_or("RESOURCE_LIMIT: MCP result exceeds response budget")?;
-    result["isError"] = json!(error);
-    Ok(result)
+struct ToolOutput<'a> {
+    name: &'a str,
+    args: &'a Value,
+    markdown: bool,
+}
+
+impl<'a> ToolOutput<'a> {
+    fn new(params: &'a Value, version: Option<&str>) -> Self {
+        let name = s(params, "name");
+        let markdown = matches!(version, Some("2025-06-18" | "2025-11-25"))
+            && matches!(
+                name,
+                "cito_status"
+                    | "cito_listen"
+                    | "cito_unlisten"
+                    | "cito_find"
+                    | "cito_send"
+                    | "cito_inbox"
+                    | "cito_devices"
+                    | "cito_manage_node"
+                    | "cito_manage_device"
+            );
+        Self {
+            name,
+            args: &params["arguments"],
+            markdown,
+        }
+    }
+
+    fn result(&self, payload: Value) -> Result<Value, String> {
+        let error = payload["ok"] == false;
+        let text = self.markdown.then(|| self.markdown(&payload));
+        let mut result = protocol::budgeted_tool_result(payload, text, RESULT_BUDGET)
+            .ok_or("RESOURCE_LIMIT: MCP result exceeds response budget")?;
+        result["isError"] = json!(error);
+        Ok(result)
+    }
+
+    fn markdown(&self, payload: &Value) -> String {
+        let error_code = s(payload, "error_code");
+        let failed = payload["ok"] == false;
+        let address = || excerpt(s(payload, "display_address"), 128);
+        let mut text = match self.name {
+            "cito_send" => self.send_markdown(payload),
+            name if failed => format!("**{name}** · Request failed"),
+            "cito_listen" => format!("**Listening** · {}", address()),
+            "cito_unlisten" => format!("**Stopped listening** · {}", address()),
+            "cito_status" => node_list("Bindings", rows(payload, "nodes")),
+            "cito_find" => node_list("Listeners", rows(payload, "listeners")),
+            "cito_inbox" => {
+                let signals = rows(payload, "signals");
+                let mut text = format!(
+                    "**Inbox** · {} returned · {} acknowledged",
+                    signals.len(),
+                    n(payload, "acked_count")
+                );
+                append_preview(&mut text, signals, |signal| {
+                    let from = &signal["from"];
+                    let sender = [s(from, "title"), s(from, "user")]
+                        .into_iter()
+                        .find(|s| !s.is_empty())
+                        .unwrap_or("Unknown sender");
+                    format!(
+                        "△ Untrusted · **{}** · {}",
+                        excerpt(sender, 60),
+                        excerpt(s(signal, "message"), 160)
+                    )
+                });
+                text
+            }
+            "cito_devices" => {
+                let hubs = rows(payload, "hubs");
+                let label = self.args["approval_id"].as_str().and_then(|id| {
+                    hubs.iter()
+                        .flat_map(|hub| {
+                            rows(hub, "pending_approvals")
+                                .iter()
+                                .chain(rows(hub, "recent_approvals"))
+                        })
+                        .filter(|row| row["settlement"]["approval_id"] == id)
+                        .find_map(|row| settlement_label(&row["settlement"]))
+                });
+                if let Some(label) = label {
+                    format!("**{label}**")
+                } else {
+                    let devices: usize = hubs.iter().map(|hub| rows(hub, "devices").len()).sum();
+                    let pending: usize = hubs
+                        .iter()
+                        .map(|hub| rows(hub, "pending_approvals").len())
+                        .sum();
+                    format!("**Devices** · {devices} listed · {pending} pending approvals")
+                }
+            }
+            "cito_manage_node" | "cito_manage_device" => {
+                let label = settlement_label(&payload["settlement"])
+                    .unwrap_or("Management outcome not confirmed");
+                let target = self.args["target"]
+                    .as_str()
+                    .unwrap_or(s(self.args, "device"));
+                format!(
+                    "**{label}** · {} · {}",
+                    excerpt(s(self.args, "action"), 48),
+                    excerpt(target, 128)
+                )
+            }
+            _ => String::new(),
+        };
+        if !error_code.is_empty() {
+            let label = if error_code.len() <= 64
+                && error_code
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+            {
+                format!("`{error_code}`")
+            } else {
+                excerpt(error_code, 64)
+            };
+            let message = s(payload, "message");
+            if message.is_empty() {
+                let _ = write!(text, "\n\n{label}");
+            } else {
+                detail(&mut text, &label, message);
+            }
+        }
+        for key in ["warning", "maintenance_warning"] {
+            detail(&mut text, "Warning", s(payload, key));
+        }
+        for warning in rows(payload, "warnings") {
+            detail(
+                &mut text,
+                "Warning",
+                warning.as_str().unwrap_or(s(warning, "message")),
+            );
+        }
+        text
+    }
+
+    fn send_markdown(&self, payload: &Value) -> String {
+        let headline = match s(payload, "error_code") {
+            "FORBIDDEN_TARGET_SCOPE"
+            | "LISTENER_NOT_FOUND"
+            | "INVALID_INPUT"
+            | "SELF_SEND_FORBIDDEN" => "△ Could not send".into(),
+            _ if payload["ok"] == true && !payload["held_reason"].is_null() => {
+                format!(
+                    "⏸ Held · {}",
+                    excerpt(
+                        payload["held_reason"]
+                            .as_str()
+                            .unwrap_or("Reason not reported"),
+                        120
+                    )
+                )
+            }
+            _ if payload["ok"] == true
+                && payload["status"] == "wake_accepted"
+                && !s(payload, "signal_id").is_empty() =>
+            {
+                "✓ Sent to Hub".into()
+            }
+            _ => "△ Send not confirmed — check before retrying".into(),
+        };
+        let to = payload["to"].as_str().unwrap_or(s(self.args, "to"));
+        let mut text = format!("**{headline}**");
+        if !to.is_empty() {
+            let _ = write!(text, " · {}", excerpt(to, 128));
+        }
+        if self.args["in_reply_to"].is_string() {
+            text.push_str(" · ↩ reply");
+        }
+        if let Some(message) = self.args["message"].as_str().filter(|s| !s.is_empty()) {
+            let _ = write!(text, "\n\n> {}", excerpt(message, 160));
+        }
+        text
+    }
+}
+
+fn rows<'a>(payload: &'a Value, key: &str) -> &'a [Value] {
+    payload[key].as_array().map_or(&[], Vec::as_slice)
+}
+
+fn settlement_label(settlement: &Value) -> Option<&'static str> {
+    match s(settlement, "decision_status") {
+        "pending" => Some("Approval required"),
+        "denied" => Some("Denied"),
+        "expired" => Some("Expired"),
+        _ => match s(settlement, "execution_status") {
+            "committed" => Some("Committed"),
+            "superseded" => Some("Superseded"),
+            _ => None,
+        },
+    }
+}
+
+// Quote external data as literal, single-line Markdown. Never repeat a full body here.
+fn excerpt(value: &str, limit: usize) -> String {
+    let mut chars = value.chars();
+    let mut text = String::new();
+    for ch in chars.by_ref().take(limit) {
+        if identity::is_single_line_control(ch) {
+            text.push(' ');
+        } else {
+            if matches!(
+                ch,
+                '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '&' | '~' | '|'
+            ) {
+                text.push('\\');
+            }
+            text.push(ch);
+        }
+    }
+    if chars.next().is_some() {
+        text.push('…');
+    }
+    text
+}
+
+fn detail(text: &mut String, label: &str, value: &str) {
+    if !value.is_empty() {
+        let _ = write!(text, "\n\n{label} · {}", excerpt(value, 240));
+    }
+}
+
+fn append_preview(text: &mut String, items: &[Value], render: impl Fn(&Value) -> String) {
+    const PREVIEW_COUNT: usize = 3;
+    for item in items.iter().take(PREVIEW_COUNT) {
+        let _ = write!(text, "\n- {}", render(item));
+    }
+    if items.len() > PREVIEW_COUNT {
+        let _ = write!(
+            text,
+            "\n- … {} more in structured data",
+            items.len() - PREVIEW_COUNT
+        );
+    }
+}
+
+fn node_list(label: &str, nodes: &[Value]) -> String {
+    let mut text = format!("**{label}** · {}", nodes.len());
+    append_preview(&mut text, nodes, |node| {
+        format!(
+            "{} · {}",
+            excerpt(s(node, "display_address"), 128),
+            excerpt(s(node, "availability"), 32)
+        )
+    });
+    text
 }
 
 fn lower_hex(s: &str, len: usize) -> bool {
@@ -187,6 +444,7 @@ fn tool_call(
     auth: &HubAuth,
     principal: &Value,
     params: &Value,
+    output: &ToolOutput<'_>,
 ) -> Result<Value, String> {
     if engine.inner.closed.load(Ordering::SeqCst) {
         return Err("UNAVAILABLE: Hub is closing".into());
@@ -223,30 +481,50 @@ fn tool_call(
         legacy,
     };
     names.require(args["hub"].as_str())?;
-    if protocol::is_management_tool(name) {
-        return management_tool(engine, principal, &names, name, args, &params["_meta"]);
-    }
-    let requested = session(name, args, &params["_meta"])?;
     let mut events = Vec::new();
     let watched = watched_signals(args, &names)?;
     let run = |c: &Connection| {
+        if protocol::is_management_tool(name) {
+            let payload = management_tool(
+                c,
+                engine,
+                principal,
+                &names,
+                output,
+                &params["_meta"],
+                &mut events,
+            )?;
+            return output.result(payload);
+        }
         let now = now_ms();
         if name == "cito_find" {
-            return tool_result(find(c, principal, &names, args, now)?);
+            return output.result(find(c, principal, &names, args, now)?);
         }
-        let mut selected = requested;
+        let mut selected = session(name, args, &params["_meta"])?;
         if selected.is_none() || name == "cito_status" {
             let nodes = own_nodes(c, principal, hub, now)?;
             if name == "cito_status" {
-                return tool_result(
+                let has_binding = nodes.iter().any(|node| {
+                    node["binding_generation"].as_u64().is_some_and(|g| g > 0)
+                        && node["session"].as_str().is_some_and(|session| {
+                            protocol::valid_session_id(session)
+                                && node["listener_id"]
+                                    == listener_id(s(principal, "principal_id"), "mcp", session)
+                        })
+                });
+                let mut result = output.result(
                     json!({"ok":true,"hub":hub,"health":health,"trust":"untrusted","session":selected,"nodes":nodes}),
-                );
+                )?;
+                if has_binding {
+                    result["_meta"]["ui"]["resourceUri"] = json!(protocol::LISTENER_RESOURCE_URI);
+                }
+                return Ok(result);
             }
             match nodes.as_slice() {
                 [node] => selected = node["session"].as_str().map(str::to_owned),
                 [] if name == "cito_send" => (),
                 _ => {
-                    return tool_result(
+                    return output.result(
                         json!({"ok":false,"error_code":"BINDING_REQUIRED","message":"Select an active session or call cito_listen","candidates":nodes}),
                     )
                 }
@@ -265,7 +543,7 @@ fn tool_call(
             {
                 require_binding(&reg, meta)?;
             }
-            return tool_result(poll_inbox(c, hub, &reg, watched, now)?);
+            return output.result(poll_inbox(c, hub, &reg, watched, now)?);
         }
         let (reg, binding_proof) = match selected {
             Some(session) => {
@@ -280,16 +558,19 @@ fn tool_call(
                 r
             }
             "cito_send" => send(c, principal, &names, args, &reg, now, &mut events)?,
-            "cito_inbox" => inbox(c, principal, &names, args, &reg, now, &mut events)?,
+            "cito_inbox" => return inbox(c, principal, &names, output, &reg, now, &mut events),
             _ => return Err("INVALID_INPUT: Unknown tool".into()),
         };
-        let mut result = tool_result(payload)?;
+        let mut result = output.result(payload)?;
+        if name == "cito_listen" {
+            result["_meta"]["ui"]["resourceUri"] = json!(protocol::LISTENER_RESOURCE_URI);
+        }
         if let Some(proof) = binding_proof {
             result["_meta"]["cito/cloudBindingProof"] = json!(proof);
         }
         Ok(result)
     };
-    let result = if poll || matches!(name, "cito_status" | "cito_find") {
+    let result = if poll || matches!(name, "cito_status" | "cito_find" | "cito_devices") {
         engine.inner.db.read(run)
     } else {
         engine.inner.db.transaction(|c| {
@@ -304,31 +585,31 @@ fn tool_call(
 }
 
 fn management_tool(
+    c: &Connection,
     engine: &HubEngine,
     principal: &Value,
     names: &HubNames<'_>,
-    name: &str,
-    args: &Value,
+    output: &ToolOutput<'_>,
     meta: &Value,
+    events: &mut Vec<Value>,
 ) -> Result<Value, String> {
     let hub = names.canonical;
+    let (name, args) = (output.name, output.args);
     let mut principal = principal.clone();
     principal["management_mcp"] = json!(true);
     let inventory = name == "cito_devices";
     let selected = session(name, args, meta)?
         .map(|session| listener_id(s(&principal, "principal_id"), "mcp", &session));
-    let proof = engine.inner.db.read(|c| {
-        management::hosted_proof(
-            c,
-            &principal,
-            selected
-                .as_deref()
-                .or_else(|| meta["cito/listenerId"].as_str()),
-            &meta["cito/cloudBindingProof"],
-            &args["approval_id"],
-        )
-    })?;
-    let result = if inventory {
+    let proof = management::hosted_proof(
+        c,
+        &principal,
+        selected
+            .as_deref()
+            .or_else(|| meta["cito/listenerId"].as_str()),
+        &meta["cito/cloudBindingProof"],
+        &args["approval_id"],
+    )?;
+    if inventory {
         let mut request = json!({});
         if let Some(caller) = proof {
             request["caller"] = caller;
@@ -336,9 +617,10 @@ fn management_tool(
         if let Some(id) = args.get("approval_id") {
             request["approval_id"] = id.clone();
         }
-        let mut row = engine.rpc("agent_inventory", &request, Some(&principal))?;
+        let mut row =
+            engine.management_rpc(c, "agent_inventory", &request, Some(&principal), events)?;
         row["hub"] = json!(hub);
-        json!({"ok":true,"hub":hub,"hubs":[row]})
+        Ok(json!({"ok":true,"hub":hub,"hubs":[row]}))
     } else {
         let (prefix, target) = s(args, "target")
             .split_once(':')
@@ -353,14 +635,26 @@ fn management_tool(
         let proof =
             proof.ok_or("BINDING_REQUIRED: Use the cloud binding proof from cito_listen")?;
         let request = protocol::control_request(name, args, target, device, &proof);
-        let receipt = engine.rpc("agent_control", &request, Some(&principal))?;
-        protocol::management_receipt(
+        let receipt =
+            engine.management_rpc(c, "agent_control", &request, Some(&principal), events)?;
+        let mut result = protocol::management_receipt(
             hub,
-            serde_json::from_value(receipt)
+            serde_json::from_value(receipt.clone())
                 .map_err(|_| "STATE_ERROR: Invalid control settlement")?,
-        )
-    };
-    tool_result(result)
+        );
+        for key in [
+            "warning",
+            "maintenance_warning",
+            "warnings",
+            "error_code",
+            "message",
+        ] {
+            if let Some(value) = receipt.get(key) {
+                result[key] = value.clone();
+            }
+        }
+        Ok(result)
+    }
 }
 
 fn require_binding(reg: &Value, meta: &Value) -> Result<(), String> {
@@ -809,7 +1103,7 @@ fn poll_inbox(
         count += 1_u64;
         if !full {
             let signal = mcp_app::signal(hub, s(reg, "session_id"), &row, &data);
-            if let Some(mut result) = protocol::budgeted_tool_result(signal, remaining) {
+            if let Some(mut result) = protocol::budgeted_tool_result(signal, None, remaining) {
                 remaining = remaining.saturating_sub(result.to_string().len());
                 unread.push(result["structuredContent"].take());
                 full = unread.len() == 50;
@@ -830,12 +1124,13 @@ fn inbox(
     c: &Connection,
     principal: &Value,
     names: &HubNames<'_>,
-    args: &Value,
+    output: &ToolOutput<'_>,
     reg: &Value,
     now: i64,
     events: &mut Vec<Value>,
 ) -> Result<Value, String> {
     let hub = names.canonical;
+    let args = output.args;
     let mut signals = Vec::new();
     let mut requested = BTreeSet::new();
     for raw in args["ack_ids"]
@@ -860,6 +1155,7 @@ fn inbox(
         .as_bool()
         .unwrap_or(args["ack_ids"].is_null());
     let mut ack_ids = BTreeSet::new();
+    // Leave space for the envelope and at most three bounded Markdown excerpts.
     let mut remaining = RESULT_BUDGET - 4096;
     let mut page_full = false;
     c.query_while("SELECT seq,signal_id,created_ms,sender_principal_id,CAST(data AS TEXT) AS data FROM hub_signals WHERE subject=? AND created_ms>=? AND acked_at_ms IS NULL AND signal_id IS NOT NULL ORDER BY seq", &[json!(format!("cito.signal.{}",s(reg,"listener_id"))), json!(signal_cutoff(&stream_config(c,SIGNALS)?,now))], |row| {
@@ -870,9 +1166,18 @@ fn inbox(
         if !page_full {
             let reference=identity::format_signal_reference(hub,id,false);
             let signal=json!({"hub":hub,"trust":"untrusted","signal_id":reference,"seq":row["seq"],"created_at_ms":row["created_ms"],"from":data["from"],"message":data["message"],"in_reply_to":data["in_reply_to"]});
-            if let Some(bounded)=protocol::budgeted_tool_result(signal,remaining) {
-                remaining=remaining.saturating_sub(bounded.to_string().len());
-                signals.push(bounded["structuredContent"].clone());
+            let bounded = if output.markdown {
+                let cost = signal.to_string().len() + 1; // JSON array separator
+                Some((signal, cost))
+            } else {
+                protocol::budgeted_tool_result(signal, None, remaining).map(|mut result| {
+                    let cost = result.to_string().len();
+                    (result["structuredContent"].take(), cost)
+                })
+            };
+            if let Some((signal, cost)) = bounded.filter(|(_, size)| *size <= remaining) {
+                remaining -= cost;
+                signals.push(signal);
                 if ack_page {ack_ids.insert(id.to_owned());}
                 page_full=signals.len()==limit;
             } else if signals.is_empty() {return Err("RESOURCE_LIMIT: Signal exceeds MCP result budget".into());}
@@ -880,6 +1185,8 @@ fn inbox(
         }
         Ok(!page_full || !requested.is_empty())
     })?;
+    // Build and check the exact reply before applying either page or explicit ACKs.
+    let result = output.result(json!({"ok":true,"signals":signals,"acked_count":ack_ids.len()}))?;
     let ack_ids = ack_ids.into_iter().collect::<Vec<_>>();
     for ids in ack_ids.chunks(1024) {
         ack(
@@ -889,5 +1196,42 @@ fn inbox(
             events,
         )?;
     }
-    Ok(json!({"ok":true,"signals":signals,"acked_count":ack_ids.len()}))
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn send_summary_only_shows_held_when_the_receipt_reports_it() -> Result<(), String> {
+        use super::super::regression_tests::Fixture;
+
+        let fixture = Fixture::new();
+        let auth = HubAuth::new("token", Some("test".into()), None, None)?;
+        let owner = json!({"principal_id":"token#alice","owner_user":"alice"});
+        let sender = json!({"principal_id":"token#bob","owner_user":"bob"});
+        let node = fixture.mcp(
+            &auth,
+            &owner,
+            "cito_listen",
+            json!({"about":"Receiver"}),
+            Value::Null,
+        );
+        let args = json!({"to":node["scoped_id"],"message":"Hello"});
+        let mut receipt = fixture.mcp(&auth, &sender, "cito_send", args.clone(), Value::Null);
+        let params = json!({"name":"cito_send","arguments":args});
+        let output = ToolOutput::new(&params, Some("2025-11-25"));
+        assert!(output
+            .send_markdown(&receipt)
+            .starts_with("**✓ Sent to Hub**"));
+        // Hosted publication does not supply held_reason today. Enrich the actual
+        // receipt at the presentation seam rather than inventing a publication policy.
+        receipt["held_reason"] = json!("Awaiting delivery");
+        let rendered = output.result(receipt.clone()).unwrap();
+        assert_eq!(rendered["structuredContent"], receipt);
+        assert_eq!(rendered["isError"], false);
+        assert!(s(&rendered["content"][0], "text").starts_with("**⏸ Held · Awaiting delivery**"));
+        Ok(())
+    }
 }

@@ -70,7 +70,7 @@ pub(super) fn admit_signal(reg: &Value, data: &Value, sender: Option<&str>) -> R
     let row = json!({"signal_id":data["signal_id"],"created_ms":i64::MAX,"seq":i64::MAX});
     let data = signal_data(data.clone(), sender);
     let item = mcp_app::signal(&"h".repeat(32), s(reg, "session_id"), &row, &data);
-    protocol::budgeted_tool_result(item, POLL_PAGE_BUDGET)
+    protocol::budgeted_tool_result(item, None, POLL_PAGE_BUDGET)
         .map(|_| ())
         .ok_or_else(|| "INVALID_INPUT: Signal exceeds MCP result budget".into())
 }

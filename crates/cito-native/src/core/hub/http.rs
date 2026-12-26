@@ -397,7 +397,9 @@ fn serve_mcp(
     if expires_at.is_some_and(|exp| sse_wait(Some(exp), now_ms()).is_zero()) {
         return Err("AUTHORIZATION_VIOLATION: Token expired".into());
     }
-    let response = mcp::dispatch(engine, auth, &principal, &body);
+    // Boundary validation above admitted this request's header; there is no session state.
+    let version = head.headers.get("mcp-protocol-version").map(String::as_str);
+    let response = mcp::dispatch(engine, auth, &principal, &body, version);
     let _ = authenticated_response(stream, expires_at, response);
     Ok(())
 }
