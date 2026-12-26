@@ -108291,7 +108291,7 @@ phases:
   - id: v129.daemon-cli-device-naming
     name: 'Deliverable 3 (Daemon & CLI): Local-Overlay Precedence, set_device_host_name
       IPC Action & cito devices rename CLI'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -108383,6 +108383,8 @@ phases:
     depends_on:
     - v129.hub-device-naming
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-26T15:51:10.757917Z'
   - id: v129.macos-device-rename
     name: 'Deliverable 3 (macOS UI): Rename Device… Menu Action, Inline Device-Card
       Editor & Live Directory/Quick Search Projection'
