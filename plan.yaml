@@ -106609,7 +106609,7 @@ phases:
     agent: integration-verifier
   - id: v127.gate
     name: Independent FULL phase gate (v127)
-    status: claimed
+    status: pending
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
       \ ui-craft]\n\nDeliver:\n- Emit `gate.report.v2` (`PHASE_GATE` / `FULL`) over\
       \ `087ceb8a44627143a6ef6496beb0f539d7bbdf73..HEAD` integrating peer `v127.verify-uiux`\
@@ -106660,8 +106660,6 @@ phases:
     - v127.fix-r1
     - v127.fix-r2
     agent: gate-reviewer
-    claimed_by: gate-reviewer
-    claimed_at: '2026-12-26T09:00:29.353617Z'
   - id: v127.fix-r1
     name: 'DELTA repair R1: wake-card heading parser & hub MCP App test label'
     status: done
