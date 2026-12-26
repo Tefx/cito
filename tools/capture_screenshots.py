@@ -301,6 +301,19 @@ OPTION_C = tuple(
 )
 
 
+DEVICE_NAMING_SHOTS = tuple(
+    Shot(f"{slug}-{appearance.lower()}", label, surface, appearance, "", "", "", size=size, scenario=key)
+    for key, slug, label, surface, size in (
+        ("a13", "rename-this-mac", "Rename This Mac", "Popover", (360, 410)),
+        ("a14", "rename-folded-device", "Rename folded device", "Popover", (360, 410)),
+        ("a15", "rename-zero-session-device", "Rename zero-session device", "Popover", (360, 410)),
+        ("b12", "directory-renamed-device", "Directory / Quick Search", "Directory", (760, 510)),
+        ("i01", "app-and-status-icons", "App and status artwork", "Artwork", (520, 170)),
+        ("i02", "status-strip-20pt", "20 pt status strip", "Artwork", (204, 32)),
+    ) for appearance in ("Light", "Dark")
+)
+
+
 OPTION_C_CHECKS = {
     "a09": dict.fromkeys(("Folded Auto track", "Folded Auto thumb"), "ui_component"),
     "b08": {"Selected All scope": "normal_text"},
@@ -625,8 +638,12 @@ def contact_sheet(output, shots, *, offscreen=False):
         image.thumbnail((cell_w - 2 * gutter, cell_h - caption - gutter), Image.Resampling.LANCZOS)
         x, y = (i % 4) * cell_w, (i // 4) * cell_h
         sheet.paste(image, (x + (cell_w - image.width) // 2, y + gutter), image)
-        draw.text((x + gutter, y + cell_h - caption + 5), f"{shot.key.upper()}  {shot.label}",
-                  font=font, fill="white")
+        label = f"{shot.label} · {shot.appearance}"
+        if draw.textlength(label, font=font) > cell_w - 2 * gutter:
+            while draw.textlength(label + "…", font=font) > cell_w - 2 * gutter:
+                label = label[:-1]
+            label += "…"
+        draw.text((x + gutter, y + cell_h - caption + 5), label, font=font, fill="white")
     if offscreen:
         x, y = (len(shots) % 4) * cell_w + gutter, (rows - 1) * cell_h + gutter
         draw.text((x, y), "AppKit backing-store renders", font=font, fill="white")
@@ -700,13 +717,12 @@ def audit_controls(directory):
     audit(directory, CONTROLS, annotations)
 
 
-def capture_offscreen(output, single_shot=None, *, option_c=False):
+def capture_offscreen(output, shots, *, single_shot=False, option_c=False, device_naming=False):
     if sys.platform != "darwin":
         raise ValueError("Offscreen capture requires macOS AppKit and SwiftUI")
-    shots = (single_shot,) if single_shot else OPTION_C if option_c else SHOTS
     if single_shot:
         output.mkdir(parents=True, exist_ok=True)
-        path = output / f"{single_shot.key}.png"
+        path = output / f"{shots[0].key}.png"
         if path.exists() or path.is_symlink():
             raise ValueError(f"Refusing to overwrite {path}")
     else:
@@ -740,6 +756,8 @@ def capture_offscreen(output, single_shot=None, *, option_c=False):
         shot_data = dict(key=key, filename=shot.key, width=w, height=h, dark=shot.appearance == "Dark",
                          opaque=shot.reduce_transparency or (option_c and shot.surface != "Popover"),
                          state=snapshot_frame, response=response(request, now, shot=key))
+        if shot.surface == "Artwork":
+            shot_data["app_icon"] = str(ROOT / "bin/AppIcon.icns")
         if key == "b10":
             shot_data["interaction"] = response(dict(request, op="query_directory", query=""), now, shot=key)
         elif key == "d11":
@@ -792,7 +810,7 @@ def capture_offscreen(output, single_shot=None, *, option_c=False):
         w, h = image.size
         if not w or not h or w % 2 or h % 2:
             raise ValueError(f"Invalid 2x bitmap dimensions for {shot.key}")
-        if option_c and shot.size:
+        if (option_c or device_naming) and shot.size:
             width, height = shot.size
             if w != 2 * width or (height and h != 2 * height) or (not height and not 140 <= h // 2 < 410):
                 raise ValueError(f"Unexpected Option C viewport for {shot.key}: {w // 2}×{h // 2} pt")
@@ -800,9 +818,15 @@ def capture_offscreen(output, single_shot=None, *, option_c=False):
                                   notes=("Production recovery action triggered in-process after capture; no desktop input."
                                          if shot.scenario in {"b10", "b11"} else
                                          "Fixture state only; window attachment, input and tracking are not exercised."
-                                         if option_c else exceptions.get(shot.key)), size_points=[w // 2, h // 2], size_pixels=[w, h], sha256=digest(path))
+                                         if option_c or device_naming else exceptions.get(shot.key)),
+                                  size_points=[w // 2, h // 2], size_pixels=[w, h], sha256=digest(path))
     if single_shot:
-        print(f"Rendered {output / (single_shot.key + '.png')} ({w}×{h}); no gallery reports changed.")
+        print(f"Rendered {output / (shots[0].key + '.png')} ({w}×{h}); no gallery reports changed.")
+        return
+    if device_naming:
+        contact_sheet(output, shots, offscreen=True)
+        (output / "capture-manifest.json").write_text(json.dumps(evidence, indent=2) + "\n")
+        print(f"Rendered {len(shots)} 2x backing-store images in {output}; no live desktop actions or contrast sampling.")
         return
     passed = write_reports(output, evidence, shots, offscreen=True)
     if option_c and not passed:
@@ -865,17 +889,21 @@ def main():
     modes.add_argument("--audit-only", action="store_true", help="read existing PNGs and run contrast measurements")
     parser.add_argument("--ui-binary", type=Path, help="path to the compiled cito-ui (required for live capture)")
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT)
-    parser.add_argument("--option-c", action="store_true", help="use the paired Option C backing-store suite")
-    parser.add_argument("--shot", choices=[shot.key for shot in (*SHOTS, *OPTION_C)],
+    gallery = parser.add_mutually_exclusive_group()
+    gallery.add_argument("--option-c", action="store_true", help="use the paired Option C backing-store suite")
+    gallery.add_argument("--device-naming", action="store_true", help="use the paired device naming and artwork backing-store suite")
+    parser.add_argument("--shot", choices=[shot.key for shot in (*SHOTS, *OPTION_C, *DEVICE_NAMING_SHOTS)],
                         help="with --offscreen, add only this PNG without changing gallery reports")
     parser.add_argument("--contrast-samples", type=Path, help="reviewed --audit-only annotations beside the source PNGs")
     parser.add_argument("--delay", type=float, default=8, help="seconds to prepare after triggering a capture (1–30)")
     args = parser.parse_args()
-    shots = OPTION_C if args.option_c else SHOTS
+    shots = DEVICE_NAMING_SHOTS if args.device_naming else OPTION_C if args.option_c else SHOTS
+    if args.device_naming and not (args.offscreen or args.dry_run or args.validate_fixture):
+        parser.error("--device-naming requires --offscreen, --dry-run or --validate-fixture")
     if args.option_c and not (args.offscreen or args.audit_only or args.dry_run or args.validate_fixture):
         parser.error("--option-c requires --offscreen, --audit-only or fixture validation")
-    if args.option_c and args.output_dir == DEFAULT_OUTPUT and not (args.dry_run or args.validate_fixture):
-        parser.error("--option-c requires an explicit --output-dir to preserve the baseline")
+    if (args.option_c or args.device_naming) and args.output_dir == DEFAULT_OUTPUT and not (args.dry_run or args.validate_fixture):
+        parser.error("This gallery requires an explicit --output-dir to preserve the baseline")
     if args.shot and args.shot not in {shot.key for shot in shots}:
         parser.error("--shot does not belong to the selected suite")
     if args.shot and not args.offscreen:
@@ -909,7 +937,8 @@ def main():
         print(f"Contrast {'passed' if passed else 'failed or not sampled'}: {output / 'contrast-report.json'}")
         return 0 if passed else 1
     if args.offscreen:
-        capture_offscreen(output, next((shot for shot in shots if shot.key == args.shot), None), option_c=args.option_c)
+        selected = tuple(shot for shot in shots if not args.shot or shot.key == args.shot)
+        capture_offscreen(output, selected, single_shot=bool(args.shot), option_c=args.option_c, device_naming=args.device_naming)
         return 0
     if not args.ui_binary:
         parser.error("live capture requires --ui-binary")

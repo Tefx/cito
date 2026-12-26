@@ -6956,6 +6956,87 @@ fn http_wire_and_stoppable_shared_engine() {
     assert!(e.rpc("account_info", &json!({}), None).is_ok());
 }
 #[test]
+fn http_device_rename_refuses_agent_and_conceals_foreign_devices() {
+    let dir = temp();
+    let engine = test_engine(&dir);
+    let server = engine
+        .start_server(
+            "127.0.0.1",
+            0,
+            HubAuth::new("none", None, None, None).unwrap(),
+        )
+        .unwrap();
+    let url = format!("http://{}/v1/rpc", server.address);
+    let call = |user: &str, op, params: Value| {
+        let response = match ureq::post(&url)
+            .set("X-Cito-User", user)
+            .timeout(Duration::from_secs(2))
+            .send_json(json!({"op":op,"params":params}))
+        {
+            Ok(response) | Err(ureq::Error::Status(_, response)) => response,
+            Err(error) => panic!("{error}"),
+        };
+        (response.status(), response.into_json::<Value>().unwrap())
+    };
+    for (user, host) in [("alice", "desk"), ("bob", "foreign")] {
+        let (status, body) = call(
+            user,
+            "human_device_attach",
+            json!({"host_id":host,
+            "channel_id":format!("{host}:human"),"host_name":"Reported Desk",
+            "binding_generation":1,"owner_token":"human-owner"}),
+        );
+        assert_eq!(status, 200, "{body}");
+    }
+    let agent = listener_id("none#alice", "agent", "review");
+    let (status, body) = call(
+        "alice",
+        "kv_create",
+        json!({"key":agent,"data":{
+            "listener_id":agent,"principal_id":"none#alice","harness":"agent","session_id":"review",
+            "scope":"workspace","state":"ACTIVE","channels":{"desk:agent":{
+                "state":"ACTIVE","host_id":"desk","host_name":"Reported Desk",
+                "owner_token":"agent-owner","binding_generation":1}}
+        }}),
+    );
+    assert_eq!(status, 200, "{body}");
+    let rename = "device_set_host_name";
+    let (status, refusal) = call(
+        "alice",
+        rename,
+        json!({"host_id":"desk","host_name":"Rejected",
+        "caller":{"kind":"native","listener_id":agent,"host_id":"desk","owner_token":"agent-owner"}}),
+    );
+    assert_eq!(status, 403, "{refusal}");
+    assert_eq!(refusal["error"]["code"], "FORBIDDEN");
+    let missing = |host| {
+        call(
+            "alice",
+            rename,
+            json!({"host_id":host,"host_name":"Rejected"}),
+        )
+    };
+    let (status, absent) = missing("missing");
+    assert_eq!(status, 404, "{absent}");
+    assert_eq!(absent["error"]["code"], "NOT_FOUND");
+    assert_eq!(missing("foreign"), (404, absent));
+    for (user, host) in [("alice", "desk"), ("bob", "foreign")] {
+        let (status, readback) = call(user, "device_control_get", json!({"host_id":host}));
+        assert_eq!(status, 200, "{readback}");
+        assert_eq!(readback["result"]["host_name"], "Reported Desk");
+        assert!(readback["result"]["custom_host_name"].is_null());
+    }
+    let (status, renamed) = call(
+        "alice",
+        rename,
+        json!({"host_id":"desk","host_name":"Review Desk"}),
+    );
+    assert_eq!(status, 200, "{renamed}");
+    assert_eq!(renamed["result"]["custom_host_name"], "Review Desk");
+    server.shutdown();
+}
+
+#[test]
 fn http_human_replies_resolve_marked_references_before_raw_shadows() {
     let dir = temp();
     let e = test_engine(&dir);

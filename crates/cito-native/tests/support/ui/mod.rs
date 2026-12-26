@@ -132,4 +132,22 @@ fn control_reopen_opens_settings_before_remote_inventory_settles() {
     cycle.shutdown();
 }
 
+// Feed unmodified frames from the daemon-owned recorder into the production
+// companion. Its reopen ack is a barrier after decoding the recorded stream.
+fn replay_daemon_frames(fixture: &Fixture, barrier: &str) {
+    let _desktop = desktop_process_lock();
+    let ui = fixture.spawn(built_ui(), &["--daemon-stdio"], &[]);
+    fixture.send_raw(ui, &fs::read(fixture.home.join("ui-frames")).unwrap());
+    fixture.send(ui, json!({"op":"reopen_ui","reopen_id":barrier}));
+    wait_for(REOPEN_TIMEOUT, || {
+        fixture
+            .frames_for(ui, "reopen_ack")
+            .any(|ack| ack["reopen_id"] == barrier)
+    });
+    fixture.eof(ui);
+    assert!(fixture.wait_for_exit(ui, REOPEN_TIMEOUT).success());
+    let stderr = fixture.output(ui, true);
+    assert!(!stderr.contains("cito-ui:"), "{stderr}");
+}
+
 mod pipe;

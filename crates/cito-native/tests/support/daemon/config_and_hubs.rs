@@ -1352,6 +1352,134 @@ fn cli_management_projects_real_hub_receipts_and_preserves_rename_fanout() {
 }
 
 #[test]
+fn cli_device_rename_is_hub_scoped_across_the_device_lifecycle() {
+    let personal = Fixture::new(json!({}));
+    let work = Fixture::new(json!({}));
+    let (_, a) = personal.hub();
+    let (_, b) = work.hub();
+    let config = |name| {
+        json!({"host_name":name,"default_hub":"personal","hubs":{
+            "local":{"url":"local://","enabled":false},
+            "personal":{"url":format!("http://127.0.0.1:{a}"),"user":"local","autoListen":false},
+            "work":{"url":format!("http://127.0.0.1:{b}"),"user":"local","autoListen":false}
+        }})
+    };
+    let mut target = Fixture::new(config("Reported Laptop"));
+    target.env.remove("CITO_HOST_NAME");
+    let operator = Fixture::new(config("Operator Desk"));
+    let agent = target.provider("delivered_unconfirmed");
+    let target_daemon = target.daemon(&[]);
+    let operator_daemon = operator.daemon(&[]);
+    for hub in ["personal", "work"] {
+        target.action_ok(json!({"op":"set_human_device","hub":hub,"attach":true}));
+        target.tool(
+            "cito_listen",
+            json!({"hub":hub,"about":"Review"}),
+            agent.clone(),
+        );
+    }
+    let id = fs::read_to_string(target.state.join("host-id")).unwrap();
+    let id = id.trim();
+    let device = |f: &Fixture, hub| {
+        f.snapshot()["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["host_id"] == id && row["hub"] == hub)
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    let sessions = || {
+        rpc(a, "agent_inventory", json!({}))["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["host_id"] == id)
+            .unwrap()["sessions"]
+            .clone()
+    };
+    wait(|| {
+        device(&operator, "personal")["availability"] == "ACTIVE"
+            && device(&operator, "work")["host_name"] == "Reported Laptop"
+    });
+    assert_eq!(sessions().as_array().unwrap().len(), 1);
+    let unchanged_config = fs::read(&target.config).unwrap();
+    let other_hub = rpc(b, "device_control_get", json!({"host_id":id}));
+    let rename = |value: &str, expected| {
+        let args = [
+            "devices", "rename", id, value, "--hub", "personal", "--json",
+        ];
+        let (ok, out, err) = operator.command(NATIVE, &args, "");
+        assert!(ok && err.is_empty(), "{args:?}: {out} {err}");
+        let receipt: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(receipt["committed"], true, "{receipt}");
+        assert_eq!(receipt["device_name"]["host_name"], expected);
+        assert_eq!(
+            receipt["device_name"]["reported_display_host_name"],
+            "Reported Laptop"
+        );
+        assert_eq!(
+            receipt["device_name"]["custom_host_name"],
+            if value == "--clear" {
+                Value::Null
+            } else {
+                json!(value)
+            }
+        );
+        assert_eq!(device(&operator, "personal")["host_name"], expected);
+        assert_eq!(device(&operator, "work")["host_name"], "Reported Laptop");
+        let readback = rpc(a, "device_control_get", json!({"host_id":id}));
+        assert_eq!(readback["host_name"], expected);
+        let other_readback = rpc(b, "device_control_get", json!({"host_id":id}));
+        for field in [
+            "host_name",
+            "custom_host_name",
+            "reported_display_host_name",
+        ] {
+            assert_eq!(other_readback[field], other_hub[field], "{field}");
+        }
+        assert_eq!(fs::read(&target.config).unwrap(), unchanged_config);
+    };
+    rename("Review Laptop", "Review Laptop");
+    wait(|| device(&target, "personal")["host_name"] == "Review Laptop");
+    assert_eq!(device(&target, "personal")["is_local"], true);
+    assert_eq!(device(&target, "work")["host_name"], "Reported Laptop");
+    assert_eq!(
+        target.snapshot()["settings"]["host_name"]["effective"],
+        "Reported Laptop"
+    );
+
+    target.action_ok(json!({"op":"unlisten_session","hub":"personal","harness":"fixture","session_id":"session-1"}));
+    assert_eq!(sessions(), json!([]));
+    assert_eq!(device(&operator, "personal")["availability"], "ACTIVE");
+    rename("Spare Laptop", "Spare Laptop");
+
+    target.stop(target_daemon);
+    operator.stop(operator_daemon);
+    // Advance only the real Hub lease into its retained-offline window. An
+    // explicit detach would remove this route rather than model a lost device.
+    let human = cito_native::core::identity::listener_id("none#local", "human", "default");
+    let channel = format!(r#"$.channels."{id}:human""#);
+    assert_eq!(
+        personal
+            .db("hub/hub.sqlite")
+            .execute(
+                "UPDATE hub_kv SET value=CAST(json_set(CAST(value AS TEXT), ?1 || '.updated_at_ms',
+         CAST(strftime('%s','now') AS INTEGER)*1000 - 65000) AS BLOB)
+         WHERE key=?2 AND json_extract(CAST(value AS TEXT), ?1 || '.state')='ACTIVE'",
+                &[json!(channel), json!(human)],
+            )
+            .unwrap(),
+        1
+    );
+    operator.daemon(&[]);
+    wait(|| device(&operator, "personal")["availability"] == "DISCONNECTED_RETAINED");
+    assert_eq!(sessions(), json!([]));
+    rename("Offline Laptop", "Offline Laptop");
+    rename("--clear", "Reported Laptop");
+}
+
+#[test]
 fn cli_prints_a_committed_warning_once_on_stderr() {
     let f = Fixture::new(json!({}));
     f.provider("delivered_unconfirmed");

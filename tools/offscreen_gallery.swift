@@ -49,6 +49,12 @@ struct OffscreenGallery {
               let state = shot["state"] as? JSON, let response = shot["response"] as? JSON else { throw RenderError.fixture("Malformed shot") }
         let filename = shot["filename"] as? String ?? key
         let appearance: NSAppearance.Name = shot["dark"] as? Bool == true ? .darkAqua : .aqua
+        if let path = shot["app_icon"] as? String {
+            guard let icon = NSImage(contentsOfFile: path) else { throw RenderError.fixture(path) }
+            try renderArtwork(icon, strip: key == "i02", filename: filename, width: width, height: height,
+                              output: output, appearance: appearance)
+            return
+        }
         let now = Date(timeIntervalSince1970: 1_780_000_000)
         var writes: [OutboundRequest.Prepared] = []
         let app = AppStore(now: { now }, writer: { action, _, _ in writes.append(action) })
@@ -123,6 +129,22 @@ struct OffscreenGallery {
                 }
                 app.menu.setAllDevicesExpanded(true)
             }
+            let renameIDs = ["a13": "this-mac", "a14": "device-west", "a15": "device-empty"]
+            if let id = renameIDs[key] {
+                app.menu.setAllDevicesExpanded(key == "a13")
+                guard let device = app.menu.devices.first(where: { $0.hostID?.wrappedValue == id }),
+                      app.menu.expandedDevices.contains(device.id) == (key == "a13"),
+                      device.sessions.isEmpty == (key == "a15"), app.menu.canBeginDeviceRename(device) else {
+                    throw RenderError.fixture(key)
+                }
+                app.menu.beginDeviceRename(device)
+                guard app.menu.isEditingDevice(device),
+                      app.drafts[.deviceRename]?.text.wrappedValue == device.name?.prefill else {
+                    throw RenderError.fixture("Device rename did not open with its effective name")
+                }
+                app.menu.editDeviceRename(key == "a13" ? "Studio Workstation" : key == "a14" ? "" : "Travel Laptop")
+                guard app.menu.canSubmitDeviceRename else { throw RenderError.fixture("Rename draft not editable") }
+            }
             content = AnyView(MenuPopoverView(store: app.menu, openDirectory: { _ in }, openInbox: {}, openSettings: {}, quit: {}))
         case "b":
             if key == "b01" || key == "b10" {
@@ -156,6 +178,15 @@ struct OffscreenGallery {
                         guard workspace.lastSent?.advisory != nil else { throw RenderError.fixture(key) }
                     }
                 }
+            }
+            if key == "b12" {
+                let id = OpaqueString(wrappedValue: "device-west")
+                guard let peer = workspace.visiblePeers.first(where: { $0.host_id == id.wrappedValue }),
+                      workspace.deviceName(for: peer) == "Review Laptop",
+                      workspace.deviceTitle(id) == "Review Laptop" else {
+                    throw RenderError.fixture("Directory must show the renamed device")
+                }
+                workspace.selectDirectory(.peer(.init(wrappedValue: peer.scoped_id)))
             }
             let directory = QuickSearchView(store: workspace, copyAddress: { _ in false }, close: {})
             if key == "b10" || key == "b11" {
@@ -337,6 +368,30 @@ struct OffscreenGallery {
         }
         actions.removeAll()
         window.orderOut(nil)
+    }
+
+    private static func renderArtwork(_ icon: NSImage, strip: Bool, filename: String, width: Int, height: Int,
+                                      output: URL, appearance: NSAppearance.Name) throws {
+        let states = StatusItemPresentation.VisualState.allCases
+        let size: CGFloat = strip ? 20 : 88
+        let host = NSHostingView(rootView: HStack(spacing: strip ? 34 : 25) {
+            if !strip {
+                VStack(spacing: 10) {
+                    Image(nsImage: icon).resizable().frame(width: size, height: size)
+                    Text("AppIcon").font(.caption)
+                }
+            }
+            ForEach(states.indices, id: \.self) { index in
+                let state = states[index]
+                VStack(spacing: 10) {
+                    Image(nsImage: CitoStatusIcon.image(state)).renderingMode(.template).resizable()
+                        .frame(width: size, height: size).foregroundStyle(Color.primary)
+                    if !strip { Text(String(describing: state).capitalized).font(.caption) }
+                }
+            }
+        }.frame(width: CGFloat(width), height: CGFloat(height)).background(Color(nsColor: .windowBackgroundColor)))
+        host.frame.size = CGSize(width: width, height: height)
+        try snapshot(host, key: filename, output: output, appearance: appearance)
     }
 
     private static func fleetScroll(in view: NSView) -> NSScrollView? {

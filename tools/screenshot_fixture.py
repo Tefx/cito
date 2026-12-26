@@ -87,10 +87,13 @@ UPDATE = dict(install_ownership="standalone_managed", current_version="0.34.1", 
               release_url="https://releases.example.com/cito", state="available", major_jump=False, progress="idle")
 INVITE_URL = "https://studio.example.com"
 UPDATE_FAILURES = {"d13": "check_for_updates", "d14": "install_update"}
+DEVICE_NAMING = {"a13", "a14", "a15", "b12"}
+RENAMED_DEVICES = {"this-mac": "Studio Desk", "device-west": "Review Laptop", "device-empty": "Spare Laptop"}
 OPTION_MENU = {"a09", "a10"}
 OPTION_DIRECTORY = {"b08", "b09", "b10", "b11"}
 OPTION_INBOX = {"c06", "c07", "c08", "c09", "c10"}
 OPTION_HEALTHY = OPTION_MENU | OPTION_DIRECTORY | OPTION_INBOX | {"a11", "a12", "d17", "d18", "d19", "d20", "d22", "d23", "d24"}
+HEALTHY_SCENARIOS = OPTION_HEALTHY | DEVICE_NAMING
 REQUESTER_ID = "0194c1c7-cf28-7e51-9f39-b8acfe407303"
 UNRESOLVED_ID = "cf203450-dad1-47b8-8c5a-bc0551801d47"
 
@@ -125,13 +128,13 @@ def hubs_for(shot):
         return [dict(HUBS[0], can_manage_trust=False, active_grant_count=0)]
     if shot in {"d16", "d22", "d23"}:
         return HUBS[:1]
-    if shot not in {"d02", "d06", "d07", *OPTION_HEALTHY}:
+    if shot not in {"d02", "d06", "d07", *HEALTHY_SCENARIOS}:
         return HUBS
     authority = dict(AUTHORITY, hub="work", endpoint="https://work.example.com", auth_mode="oidc")
     personal = HUBS[0]
     work = dict(HUBS[1], status="connected", action_authority=authority, capabilities={},
                 user="alice", principal_id="alice", authority_epoch=1, can_login=False)
-    if shot in OPTION_HEALTHY:
+    if shot in HEALTHY_SCENARIOS:
         personal = dict(personal, human_paused=False, human_scope="self", human_can_set_scope=True,
                         human_control_revision=3, this_mac_human=dict(state="attached", can_attach=False, can_detach=True,
                             binding=dict(listener_id="human-alice", generation=1, status="active", revision="gallery-inbox")))
@@ -260,6 +263,14 @@ def state(now_ms, *, shot=None):
                                                  supports_policy_cas=True, desired_revision=0, stop_all_revision=0,
                                                  applied_revision=0, attempted_revision=0, reported_auto_listen=False),
                              device_can_manage=True)]
+    devices = []
+    if shot in DEVICE_NAMING:
+        fleet = [*fleet, session("inbox", "Inbox", "device-empty", "Spare Laptop", "", "", "human")]
+        fleet = [dict(row, host_name=RENAMED_DEVICES.get(row["host_id"], row["host_name"])) for row in fleet]
+        devices = [dict(hub="personal", host_id=host, host_name=name, is_local=host == "this-mac",
+                        availability="ACTIVE", supports_device_rename=True, custom_host_name=name if host != "device-empty" else None,
+                        reported_host_name=reported, reported_display_host_name=reported)
+                   for (host, name), reported in zip(RENAMED_DEVICES.items(), ("This Mac", "West Laptop", "Spare Laptop"))]
     if shot == "a12":
         fleet = [dict(FLEET[0], title="", about="", repo="", cwd="", branch="", custom_title=False,
                       use_app_title=True, display_address="alice/pi#a31f"), *FLEET[1:]]
@@ -270,8 +281,8 @@ def state(now_ms, *, shot=None):
                         consequence=f"Stop {UNRESOLVED_ID} on this-mac until explicitly listened to again.")
     recent = [dict(approval, settlement=dict(approval["settlement"], decision_status="approved",
                                              execution_status="superseded" if shot == "c09" else "committed"))] if shot in {"c09", "c10"} else []
-    return dict(op="state", status="ready" if shot in OPTION_HEALTHY else "degraded", hubs=hubs, listeners=[], fleet=fleet,
-                available=available, harnesses=[*HARNESSES, *gallery_apps()] if shot == "d24" else HARNESSES,
+    return dict(op="state", status="ready" if shot in HEALTHY_SCENARIOS else "degraded", hubs=hubs, listeners=[], fleet=fleet,
+                devices=devices, available=available, harnesses=[*HARNESSES, *gallery_apps()] if shot == "d24" else HARNESSES,
                 directory_online_count=0 if shot == "b11" else len(PEERS),
                 directory_revision=dict(order=[h["name"] for h in hubs], by_hub={h["name"]: "gallery-1" for h in hubs}),
                 composer_reconcile_only=True, approvals_observed_authorities=[AUTHORITY],
@@ -318,6 +329,8 @@ def directory(request, *, include_history=False, retained_ids=(), shot=None):
         return dict(op="directory", **selector, **page)
     inventory = ([dict(row, copy_address=f'{row["hub"]}/{row["display_address"]}') for row in OPTION_FLEET if row["can_message"]]
                  if shot in OPTION_DIRECTORY else PEERS)
+    if shot == "b12":
+        inventory = [dict(row, host_name=RENAMED_DEVICES.get(row["host_id"], row["host_name"])) for row in inventory]
     peers = [row for row in inventory if hub in ("", row["hub"]) and harness in ("", "all", row["harness"])
              and query.casefold() in " ".join(row[k] for k in ("title", "session_id", "repo", "branch")).casefold()]
     candidates = [row for row in CANDIDATES if hub in ("", row["hub"]) and harness in ("", "all", row["harness"])
@@ -325,7 +338,7 @@ def directory(request, *, include_history=False, retained_ids=(), shot=None):
     if shot == "b11":
         peers, candidates = [], []
     scoped = [h["name"] for h in HUBS if hub in ("", h["name"])]
-    blocked = "work" in scoped and shot not in OPTION_DIRECTORY
+    blocked = "work" in scoped and shot not in OPTION_DIRECTORY | DEVICE_NAMING
     return dict(op="directory", **selector, peers=peers, local_candidates=candidates,
                 local_candidate_total=len(candidates), matched_count=len(peers), online_count=len(peers), shown_count=len(peers),
                 effective_scope=dict(constraint="resolved", all_hubs=not hub, hubs=scoped, searched_hubs=scoped),
@@ -476,6 +489,16 @@ def validate():
     zero = state(now, shot="a11")["fleet"]
     require([row["harness"] for row in zero if row["host_id"] == "device-empty"] == ["human"],
             "The zero-session device must be visible via its Human attachment only")
+    naming = state(now, shot="a15")
+    names = {row["host_id"]: row for row in naming["devices"]}
+    require(names.keys() == RENAMED_DEVICES.keys() and all(row["supports_device_rename"] for row in names.values()) and
+            names["device-west"]["reported_display_host_name"] != names["device-west"]["host_name"] and
+            [row["harness"] for row in naming["fleet"] if row["host_id"] == "device-empty"] == ["human"],
+            "Missing reported/custom name distinction or zero-session rename target")
+    renamed = directory({}, shot="b12")["peers"]
+    require({row["host_id"]: row["host_name"] for row in renamed if row["host_id"] in names} ==
+            {host: row["host_name"] for host, row in names.items() if host != "device-empty"},
+            "Directory must agree with the renamed fleet")
     for key in ("a12", "c08"):
         frame = state(now, shot=key)
         review, = frame["pending_approvals"]

@@ -272,21 +272,137 @@ print(json.dumps(result))
     );
     f.signal(daemon, libc::SIGTERM);
     assert!(f.wait_for_exit(daemon, REOPEN_TIMEOUT).success());
-    let _desktop = desktop_process_lock();
-    let ui = start(&f);
-    f.send_raw(ui, &fs::read(f.home.join("ui-frames")).unwrap());
-    f.send(
-        ui,
-        json!({"op":"reopen_ui","reopen_id":"after-projections"}),
+    replay_daemon_frames(&f, "after-projections");
+}
+
+#[test]
+fn companion_decodes_real_hub_device_rename_and_clear_readbacks() {
+    let hub = Fixture::new(json!({}));
+    let (_, port) = hub.hub();
+    let mut f = Fixture::new(
+        json!({"host_name":"Reported Desk", "default_hub":"work","hubs":{
+            "local":{"url":"local://","enabled":false},
+            "work":{"url":format!("http://127.0.0.1:{port}"),"autoListen":false}
+        }}),
     );
-    wait_for(REOPEN_TIMEOUT, || {
-        f.frames_for(ui, "reopen_ack")
-            .any(|ack| ack["reopen_id"] == "after-projections")
+    f.env.remove("CITO_HOST_NAME");
+    let agent = f.provider("delivered_unconfirmed");
+    let daemon = f.recording_daemon();
+    f.action_ok(json!({"op":"set_human_device","hub":"work","attach":true}));
+    let session = f.tool("cito_listen", json!({"hub":"work","about":"Review"}), agent);
+    let id = fs::read_to_string(f.state.join("host-id")).unwrap();
+    let host = id.trim();
+    let before = fs::read(&f.config).unwrap();
+    let authority = f.snapshot()["hubs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "work")
+        .unwrap()["action_authority"]
+        .clone();
+    for (request, name, effective) in [
+        ("rename-device", "Review Desk", "Review Desk"),
+        ("clear-device", "", "Reported Desk"),
+    ] {
+        let receipt = f.action_ok(
+            json!({"op":"set_device_host_name","hub":"work","host_id":host,
+            "host_name":name,"request_id":request,"expected_authority":authority}),
+        );
+        assert_eq!(receipt["committed"], true, "{receipt}");
+        assert_eq!(receipt["device_name"]["host_name"], effective);
+        let directory_id = format!("directory-{request}");
+        f.action_ok(json!({"op":"query_directory","mode":"directory","hub":"work","request_id":directory_id}));
+        wait(|| {
+            let frames = ui_frames(&f);
+            frames.iter().any(|frame| {
+                frame["request_id"] == request
+                    && frame["operation"] == "set_device_host_name"
+                    && frame["committed"] == true
+                    && frame["target"] == json!({"hub":"work","host_id":host})
+                    && frame["receipt_authority"] == authority
+                    && frame["device_name"] == receipt["device_name"]
+                    && frame["devices"].as_array().is_some_and(|devices| {
+                        devices.iter().any(|device| {
+                            device["is_local"] == true
+                                && device["hub"] == "work"
+                                && device["host_id"] == host
+                                && device["host_name"] == effective
+                        })
+                    })
+            }) && frames.iter().any(|frame| {
+                frame["request_id"] == directory_id
+                    && frame["op"] == "directory"
+                    && frame["peers"].as_array().is_some_and(|peers| {
+                        peers.iter().any(|peer| {
+                            peer["listener_id"] == session["canonical_listener_id"]
+                                && peer["host_name"] == effective
+                        })
+                    })
+            })
+        });
+    }
+    assert_eq!(fs::read(&f.config).unwrap(), before);
+    f.signal(daemon, libc::SIGTERM);
+    assert!(f.wait_for_exit(daemon, REOPEN_TIMEOUT).success());
+    replay_daemon_frames(&f, "after-device-renames");
+}
+
+#[test]
+fn legacy_hub_rename_refusal_is_correlated_on_the_companion_pipe() {
+    let p = port();
+    let f = Fixture::new(
+        json!({"host_name":"Reported Desk","default_hub":"work","hubs":{
+            "local":{"url":"local://","enabled":false}, "work":{"url":format!("http://127.0.0.1:{p}")}
+        }}),
+    );
+    // Only the missing legacy capability is doubled. The production daemon
+    // processes the historical refusal; the production companion decodes it.
+    let legacy = r#"
+import http.server, json, sys
+class Hub(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        op = request['op']
+        if op == 'device_set_host_name':
+            print(json.dumps(request), flush=True)
+        body = json.dumps(dict(ok=False, error=dict(code='INVALID_INPUT',
+                         message='Unknown hub RPC op: ' + op))).encode()
+        self.send_response(400)
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+with http.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), Hub) as server:
+    print(json.dumps(dict(op='ready')), flush=True)
+    server.serve_forever()
+"#;
+    let server = f.spawn("python3", &["-c", legacy, &p.to_string()], &[]);
+    wait(|| f.frames_for(server, "ready").next().is_some());
+    let daemon = f.recording_daemon();
+    let before = fs::read(&f.config).unwrap();
+    let (status, receipt) = f.action(json!({"op":"set_device_host_name","hub":"work",
+        "request_id":"legacy-rename","host_id":"desk","host_name":"Review Desk"}));
+    assert_ne!(status, 200, "{receipt}");
+    assert_eq!(receipt["error_code"], "UNSUPPORTED", "{receipt}");
+    assert_eq!(
+        f.frames_for(server, "device_set_host_name")
+            .collect::<Vec<_>>(),
+        [
+            json!({"op":"device_set_host_name","params":{"host_id":"desk","host_name":"Review Desk"}})
+        ]
+    );
+    wait(|| {
+        ui_frames(&f).iter().any(|frame| {
+            frame["request_id"] == "legacy-rename"
+                && frame["op"] == "error"
+                && frame["error_code"] == "UNSUPPORTED"
+                && frame["target"] == json!({"hub":"work","host_id":"desk"})
+                && frame["committed"] == false
+        })
     });
-    f.eof(ui);
-    assert_eq!(f.wait_for_exit(ui, REOPEN_TIMEOUT).code(), Some(0));
-    let stderr = f.output(ui, true);
-    assert!(!stderr.contains("cito-ui:"), "{stderr}");
+    assert_eq!(fs::read(&f.config).unwrap(), before);
+    f.signal(daemon, libc::SIGTERM);
+    assert!(f.wait_for_exit(daemon, REOPEN_TIMEOUT).success());
+    replay_daemon_frames(&f, "after-legacy-refusal");
 }
 
 #[test]

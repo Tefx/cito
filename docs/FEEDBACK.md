@@ -38,6 +38,9 @@ None pending triage.
 | **FB-22** | 0.32.0 candidate | The listener card blurred delivery to chat with acknowledgment; clipboard restrictions left users without guidance. | Separate chat-input staging, retry, and inbox acknowledgment; offer manual prompt copy. Website copy controls announce the result and provide manual-copy guidance when clipboard access fails. | `RESOLVED (v100)` |
 | **FB-23** | 0.32.0 candidate | The homepage tutorial led with protocol details and the screenshots no longer matched the shipped interface. | Show asking, reading, and replying first; link to the guide for routing conditions and use the current Retina captures. | `RESOLVED (v100)` |
 
+| **FB-24** | 0.34.1 candidate | Opening a surface from the menu could leave it without keyboard focus; the menu icon did not match the app mark. | Bring the selected surface forward before dismissing the popover and retry focus only while that surface is still current. Use the app mark for the menu icon, with distinct idle, active, and warning artwork. | `RESOLVED (v129)` |
+| **FB-25** | 0.34.1 candidate | A device's reported name was the only label, so an operator could not distinguish work and personal devices without changing the device itself. | Rename known devices on the selected Hub from the menu or CLI, including offline and zero-session devices. Directory uses the resulting label without changing the device's configuration or identity. Clearing restores the reported name. | `RESOLVED (v129)` |
+
 ### Earlier resolutions
 
 | ID | Date | Source / Context | Category | Observation & Root Cause | Resolution | Status |
