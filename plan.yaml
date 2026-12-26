@@ -106541,7 +106541,7 @@ phases:
     agent: uiux-auditor
   - id: v127.verify-runtime
     name: Full runtime verification, Producer->Consumer proof & 0.34.1 candidate DMG
-    status: claimed
+    status: pending
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Emit `verifier.report.v2` executing full runtime consolidation and\
       \ candidate DMG staging without modifying tracked repository files or live user\
@@ -106603,8 +106603,6 @@ phases:
     - v127.mcp-app
     - v127.pi-bridge
     agent: integration-verifier
-    claimed_by: integration-verifier
-    claimed_at: '2026-12-26T08:09:46.615767Z'
   - id: v127.gate
     name: Independent FULL phase gate (v127)
     status: claimed
