@@ -112654,7 +112654,7 @@ phases:
   - id: v133.macos-menu-settings-guidance
     name: Menu Popover single-pass sizing & card rhythm, Settings Option C controls,
       UpdateSheet reasons & How Cito Works modal
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -112784,10 +112784,12 @@ phases:
     depends_on:
     - v133.macos-foundation
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-27T10:24:24.476952Z'
   - id: v133.macos-workspace-surfaces
     name: 'Workspace surfaces: QuickSearch/Approvals/Inbox single-pass layout, Cloud/Remote
       MCP & All Types filter layering, copy & contextual guidance'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -112897,6 +112899,8 @@ phases:
     depends_on:
     - v133.macos-foundation
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-27T10:24:24.477579Z'
   - id: v133.consolidate
     name: Consolidate, sync UI_CONTRACT.md, run full suite, build detached 0.34.1
       candidate DMG & capture real WindowServer Dark+Light screenshots
