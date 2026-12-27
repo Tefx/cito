@@ -113029,7 +113029,7 @@ phases:
   - id: v133.verify-runtime
     name: Independent runtime, detached 0.34.1 candidate DMG & WindowServer capture
       verification
-    status: claimed
+    status: pending
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Independently verify live runtime seams, candidate DMG integrity,\
       \ and real WindowServer capture completeness on the merged `v133.repair-r1`\
@@ -113072,8 +113072,6 @@ phases:
     - v133.consolidate
     - v133.repair-r1
     agent: integration-verifier
-    claimed_by: integration-verifier
-    claimed_at: '2026-12-27T12:31:19.114133Z'
   - id: v133.audit-uiux
     name: Independent blind UI/UX visual audit over target/v133-signoff/final/ vs
       approved Option C references
