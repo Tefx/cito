@@ -111334,7 +111334,7 @@ phases:
   - id: v131.verify-runtime
     name: 'Peer Terminal Verification: Live Runtime Smoke & Detached 0.34.1 Candidate
       DMG'
-    status: claimed
+    status: pending
     description: 'step_type: verification
 
       repo_change_policy: no_repo_change
@@ -111407,8 +111407,6 @@ phases:
     - v131.consolidate
     - v131.repair-legacy-rotation
     agent: integration-verifier
-    claimed_by: integration-verifier
-    claimed_at: '2026-12-27T07:09:58.140230Z'
   - id: v131.gate
     name: 'Peer Terminal Gate: Independent PHASE_GATE / FULL Acceptance'
     status: claimed
