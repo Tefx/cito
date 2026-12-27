@@ -114104,7 +114104,7 @@ phases:
       the 2 SVG findings before uiux-audit & FULL gate.
   - id: v134.uiux-audit
     name: Independent Blind Side-by-Side Visual Audit vs Approved Design Plates
-    status: pending
+    status: claimed
     description: "step_type: review\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
       \ ui-craft]\n\nDeliver:\n- [D5-UIUX] Perform an independent, blind screenshot-first\
       \ visual craft and redesign-conservation audit comparing the ACTUAL built `site/`\
@@ -114152,9 +114152,11 @@ phases:
     - v134.topology-svg-fix
     - v134.visual-polish
     agent: uiux-auditor
+    claimed_by: uiux-auditor
+    claimed_at: '2026-12-27T16:19:52.304595Z'
   - id: v134.gate
     name: Independent FULL Stage 1 Acceptance Gate (v134)
-    status: pending
+    status: claimed
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
       \ ui-craft]\n\nDeliver:\n- [D5-GATE] Perform an independent FULL acceptance\
       \ gate over `8687965ffbf7f89e1685fcb4276c899d93599db0..HEAD` certifying all\
@@ -114216,6 +114218,8 @@ phases:
     - v134.visual-polish
     - v134.gate-repair
     agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-27T16:19:52.305128Z'
   - id: v134.topology-svg-fix
     name: Fix Topology SVG Vertical Clearance & Remote MCP Copy
     status: done
