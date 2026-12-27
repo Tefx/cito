@@ -112235,7 +112235,7 @@ phases:
     agent: uiux-auditor
   - id: v132.gate
     name: Phase v132 FULL Acceptance Gate
-    status: claimed
+    status: pending
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nPHASE_GATE\
       \ / FULL for Phase v132 (733b3a61547364a4716d328ea78e18c37b13cbeb..HEAD).\n\
       Peer Terminal Acceptance Wave (3/3): shares depends_on: [v132.remediate] with\
@@ -112280,5 +112280,3 @@ phases:
     depends_on:
     - v132.remediate
     agent: gate-reviewer
-    claimed_by: gate-reviewer
-    claimed_at: '2026-12-27T09:06:59.717336Z'
