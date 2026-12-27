@@ -476,7 +476,7 @@ impl LocalState {
                                     target_public_id,target_harness,target_user,target_title,message,in_reply_to,parent_seq,created_at,1 AS outbound
                              FROM local_outbound_activity WHERE id=?"
                         } else {
-                            "SELECT hub,signal_id,listener_id,seq,hub_url,principal_id,from_user,from_host_name,
+                            "SELECT hub,signal_id,listener_id,seq,hub_url,principal_id,from_user,from_host_name,from_host_id,
                                     from_harness,from_listener_id,from_title,from_about,message,in_reply_to,parent_seq,created_at,
                                     state,held_reason,acknowledged_at_ms FROM local_signals WHERE rowid=?"
                         },

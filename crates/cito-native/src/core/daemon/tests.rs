@@ -11472,6 +11472,75 @@ fn config_publication_follows_dangling_and_relative_symlinks() -> Result<(), Str
 }
 
 #[test]
+fn activity_sender_placement_survives_version_seven_upgrade() -> Result<(), String> {
+    let (_dir, mut service) = TestService::local()?;
+    let target = service.listen(
+        "local",
+        &json!({"about":"Inbox"}),
+        &json!({"harness":"fixture","session_id":"target"}),
+    )?;
+    let id = string(&target, "canonical_listener_id");
+    let slot = service.slot("local")?;
+    let listener = service.state.listener("local", id)?.unwrap();
+    let receive = || {
+        poll_listener(
+            &service.state,
+            slot,
+            &listener,
+            None,
+            &service.config.state_dir,
+            |_| {},
+        )
+    };
+    let reply = |message, host: Option<&str>, name| {
+        slot.rpc(
+            "send_reply_from_human",
+            &json!({"to":id,"message":message,"host_id":host,"host_name":name}),
+        )
+    };
+    reply("legacy", None, "mail")?;
+    receive()?;
+    // An otherwise complete v7 store must not skip the additive migration.
+    let db = &service.state.db;
+    db.execute("ALTER TABLE local_signals DROP COLUMN from_host_id", &[])?;
+    for _ in 0..2 {
+        let reopened = LocalState::open(&service.config.state_dir)?;
+        assert_eq!(
+            reopened.db.query("PRAGMA user_version", &[])?[0]["user_version"],
+            7
+        );
+    }
+    let server =
+        service
+            .local
+            .start_server("127.0.0.1", 0, HubAuth::new("none", None, None, None)?)?;
+    let sent: Value = ureq::post(&format!("http://{}/mcp", server.address))
+        .timeout(Duration::from_secs(3))
+        .send_json(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"cito_send","arguments":{"to":id,"message":"hosted"}}}))
+        .unwrap().into_json().unwrap();
+    assert_eq!(sent["result"]["structuredContent"]["ok"], true, "{sent}");
+    reply("channel", None, "mail")?;
+    reply("physical", Some("laptop-a"), "Hub")?;
+    receive()?;
+    let mut page =
+        service.action(&json!({"op":"query_directory","mode":"activity","filter":"all"}))?;
+    project_companion_frame(&mut page, &service.config.home_dir);
+    let mut senders = json!({});
+    for row in page["activity"].as_array().unwrap() {
+        let mut sender = json!({});
+        for key in ["from_host_id", "from_host_name", "from_harness"] {
+            sender[key] = row[key].clone();
+        }
+        senders[string(row, "message")] = sender;
+    }
+    // Swift replays these exact projection fields through the Inbox store and reader.
+    let expected: Value =
+        serde_json::from_str(include_str!("../../../tests/activity-senders.json")).unwrap();
+    assert_eq!(senders, expected);
+    Ok(())
+}
+
+#[test]
 fn session_and_activity_projections_do_not_expose_ownership_secrets() -> Result<(), String> {
     let (_dir, mut service) = TestService::local()?;
     // Local state contains ownership secrets; every exported session/activity

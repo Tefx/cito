@@ -72,6 +72,7 @@ const ACTIVITY_FIELDS: &[&str] = &[
     "listener_id",
     "from_user",
     "from_host_name",
+    "from_host_id",
     "from_harness",
     "from_listener_id",
     "from_title",

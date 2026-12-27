@@ -41,6 +41,7 @@ const PENDING_ACK_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS pending_hub_acks(
     hub TEXT NOT NULL,node_id TEXT NOT NULL,signal_id TEXT NOT NULL,seq INTEGER,channel_id TEXT NOT NULL,
     acked_at_ms INTEGER NOT NULL,hub_url TEXT,principal_id TEXT,PRIMARY KEY(hub,node_id,signal_id,seq));";
 const PARENT_SEQ_COLUMN: (&str, &str) = ("parent_seq", "INTEGER");
+const FROM_HOST_ID: (&str, &str) = ("from_host_id", "TEXT");
 const PREVIOUS_POLICY_KEY: (&str, &str) = ("previous_key", "TEXT");
 const EXPLICIT_HUB_TITLE: (&str, &str) = ("hub_title_explicit", "INTEGER NOT NULL DEFAULT 0");
 const ADDED_SIGNAL_COLUMNS: &[(&str, &str)] = &[
@@ -324,14 +325,14 @@ impl LocalState {
                 )?
                 .is_empty())
         };
-        let has_sent_receipt_columns = |c: &Connection| -> Result<bool, String> {
+        let has_additions = |c: &Connection| -> Result<bool, String> {
             Ok(has_columns(
+                &c.query("PRAGMA table_info(local_signals)", &[])?,
+                &[FROM_HOST_ID],
+            ) && has_columns(
                 &c.query("PRAGMA table_info(local_sent_idempotency)", &[])?,
                 SENT_RECEIPT_COLUMNS,
-            ))
-        };
-        let has_control_columns = |c: &Connection| -> Result<bool, String> {
-            Ok(has_columns(
+            ) && has_columns(
                 &c.query("PRAGMA table_info(local_device_control)", &[])?,
                 &[PREVIOUS_POLICY_KEY],
             ) && has_columns(
@@ -340,6 +341,7 @@ impl LocalState {
             ))
         };
         let ensure_additions = |c: &Connection| -> Result<(), String> {
+            add_missing_columns(c, "local_signals", &[FROM_HOST_ID])?;
             add_missing_columns(c, "local_sent_idempotency", SENT_RECEIPT_COLUMNS)?;
             c.execute("CREATE TABLE IF NOT EXISTS local_device_control (
                 endpoint TEXT NOT NULL, principal_id TEXT NOT NULL, host_id TEXT NOT NULL,
@@ -351,11 +353,7 @@ impl LocalState {
             add_missing_columns(c, "local_device_control", &[PREVIOUS_POLICY_KEY])?;
             add_missing_columns(c, "local_listeners", &[EXPLICIT_HUB_TITLE])
         };
-        if current != 7
-            || !db.read(|c| {
-                Ok(schema_complete(c)? && has_sent_receipt_columns(c)? && has_control_columns(c)?)
-            })?
-        {
+        if current != 7 || !db.read(|c| Ok(schema_complete(c)? && has_additions(c)?))? {
             db.transaction(|c| {
             let version=c.query("PRAGMA user_version",&[])?.first().and_then(|v|v["user_version"].as_i64()).unwrap_or(0);
             if version == 7 && schema_complete(c)? { return ensure_additions(c); }
@@ -696,9 +694,9 @@ impl LocalState {
                 seq if signal["in_reply_to"].is_string() && seq.as_i64().is_some_and(|n| n > 0) => seq.clone(),
                 _ => json!(0),
             };
-            let changed = c.execute("INSERT OR IGNORE INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_harness,from_listener_id,from_title,from_about,message,held_reason,in_reply_to,parent_seq,created_at,expires_at_ms,state,acknowledged_at_ms,hub_url,principal_id,remote_ingress,hub_ack_source) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", &[
+            let changed = c.execute("INSERT OR IGNORE INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_host_id,from_harness,from_listener_id,from_title,from_about,message,held_reason,in_reply_to,parent_seq,created_at,expires_at_ms,state,acknowledged_at_ms,hub_url,principal_id,remote_ingress,hub_ack_source) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", &[
                 json!(hub), signal["signal_id"].clone(), listener["listener_id"].clone(), json!(seq), current["binding_generation"].clone(),
-                signal["from"]["user"].clone(), signal["from"]["host_name"].clone(), signal["from"]["harness"].clone(), signal["from"]["listener_id"].clone(),
+                signal["from"]["user"].clone(), signal["from"]["host_name"].clone(), json!(signal["from"]["host_id"].as_str()), signal["from"]["harness"].clone(), signal["from"]["listener_id"].clone(),
                 json!(string(&signal["from"], "title")), signal["from"]["about"].clone(), signal["message"].clone(),
                 if stale { json!("stale_generation") } else { Value::Null },
                 signal["in_reply_to"].clone(), parent_seq, json!(created), json!(expires), json!(if stale || already_acked { "STORED_PASSIVE" } else { "RECEIVED" }),

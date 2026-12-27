@@ -1,0 +1,6 @@
+{
+  "hosted": {"from_host_id":"hub", "from_host_name":"Hub", "from_harness":"mcp"},
+  "channel": {"from_host_id":"hub", "from_host_name":"mail", "from_harness":"human"},
+  "physical": {"from_host_id":"laptop-a", "from_host_name":"Hub", "from_harness":"human"},
+  "legacy": {"from_host_id":null, "from_host_name":"mail", "from_harness":"human"}
+}

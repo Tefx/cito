@@ -99,13 +99,13 @@ private struct MenuPopoverContent: View {
                 deviceFilter(filter)
             }
             ForEach(devices) { device in
-                let shape = RoundedRectangle(cornerRadius: CitoTokens.Radius.card, style: .continuous)
-                VStack(alignment: .leading, spacing: 0) {
-                    deviceHeader(device, title: deviceTitle(device, nameCounts: nameCounts))
-                    if let edit = store.deviceRename, store.isEditingDevice(device) {
-                        deviceRenameEditor(edit).id(edit.key)
-                    }
-                    if store.expandedDevices.contains(device.id) {
+                let expanded = store.expandedDevices.contains(device.id)
+                let edit = store.isEditingDevice(device) ? store.deviceRename : nil
+                CitoCollapsibleCard(isExpanded: expanded || edit != nil, bottomInset: 0) {
+                    deviceHeader(device, title: deviceTitle(device, nameCounts: nameCounts), opened: expanded)
+                } content: {
+                    if let edit { deviceRenameEditor(edit).id(edit.key) }
+                    if expanded {
                         ForEach(device.sessions, id: \.menuRowID) { row in
                             if let (label, detail) = descriptions[row.menuRowID] {
                                 sessionRow(row, title: label.title, detail: detail, device: device,
@@ -114,9 +114,6 @@ private struct MenuPopoverContent: View {
                         }
                     }
                 }
-                .padding(.horizontal, CitoTokens.Spacing.medium)
-                .background(Color(nsColor: CitoPalette.card), in: shape)
-                .overlay { shape.strokeBorder(Color(nsColor: CitoPalette.hairline)).allowsHitTesting(false) }
                 .id(device.id)
             }
             if let hub = store.currentHub, store.includesSessions(on: .thisMac) {
@@ -313,8 +310,7 @@ private struct MenuPopoverContent: View {
         return deviceTitleWithSuffix(device.title, id: id, collides: nameCounts[device.title.lowercased(), default: 0] > 1)
     }
 
-    private func deviceHeader(_ device: MenuStore.Device, title: String) -> some View {
-        let opened = store.expandedDevices.contains(device.id)
+    private func deviceHeader(_ device: MenuStore.Device, title: String, opened: Bool) -> some View {
         let hasRows = store.includesSessions(on: device.id) && !device.sessions.isEmpty
         let label = HStack(spacing: 6) {
             if hasRows {
@@ -324,7 +320,7 @@ private struct MenuPopoverContent: View {
             Text("· \(device.sessions.count)").font(CitoTokens.tabular()).fixedSize()
         }.font(CitoTokens.deviceHeader)
             .foregroundStyle(hasRows ? Color.primary : CitoTokens.foreground(.muted))
-            .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading).contentShape(Rectangle())
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading).contentShape(Rectangle())
             .accessibilityLabel("\(title), \(device.sessions.count) sessions")
         return HStack(spacing: 8) {
             if hasRows {
@@ -333,7 +329,7 @@ private struct MenuPopoverContent: View {
                     .help("Option-click to expand or collapse all")
             } else { label }
             if device.id != .cloudRemoteMCP { deviceControls(device, title: title) }
-        }.frame(height: 32)
+        }
     }
 
     private func deviceControls(_ device: MenuStore.Device, title: String) -> some View {
@@ -544,7 +540,7 @@ private struct MenuPopoverContent: View {
                     if !store.availableExpanded, reloads > 0 {
                         CitoStatusPill(tone: .warning, text: reloadTitle).fixedSize()
                     }
-                }.frame(maxWidth: .infinity, minHeight: 32, alignment: .leading).contentShape(Rectangle())
+                }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading).contentShape(Rectangle())
             }.buttonStyle(.plain)
                 .accessibilityLabel("Available on This Mac, \(total) sessions")
                 .accessibilityValue(store.availableExpanded ? "Expanded" : "Collapsed")

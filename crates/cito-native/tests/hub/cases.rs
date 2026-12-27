@@ -1381,6 +1381,9 @@ fn token_access_to_embedded_hub_uses_workspace_scope_and_preserves_explicit_pair
         let data: Value =
             serde_json::from_slice(&B64.decode(s(reply, "data_b64")).unwrap()).unwrap();
         assert_eq!(data["signal_id"], result["signal_id"]);
+        assert_eq!(data["from"]["host_id"], "hub");
+        assert_eq!(data["from"]["host_name"], "fixture");
+        assert_eq!(data["from"]["harness"], "human");
         assert_eq!(reply.get("remote_ingress"), Some(&provenance));
     };
     let maintenance = || {

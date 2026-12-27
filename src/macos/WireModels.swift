@@ -583,6 +583,7 @@ struct ActivityItem: Decodable, Equatable {
     let listener_id: String
     let from_user: String
     let from_host_name: String
+    @OptionalProjection var fromHostId: String?
     let from_harness: String?
     let from_scoped_id: String?
     let from_display_address: String?
@@ -602,6 +603,14 @@ struct ActivityItem: Decodable, Equatable {
     @OptionalProjection var target_display_address: String?
     @OptionalProjection var target_scoped_id: String?
     @OptionalProjection var outbound: Bool?
+
+    private enum CodingKeys: String, CodingKey {
+        case hub, signal_id, seq, listener_id, from_user, from_host_name, from_harness, from_scoped_id, from_display_address
+        case fromHostId = "from_host_id"
+        case message_truncated, target_harness, target_title, message, held_reason, created_at, unread
+        case row_generation, body_generation, can_reply, display_from_title, in_reply_to, reply_preview
+        case target_display_address, target_scoped_id, outbound
+    }
 
     var unreadAcknowledgement: OutboundRequest? {
         guard isUnreadHuman, let row_generation else { return nil }

@@ -88,7 +88,7 @@ private struct QuickSearchContent: View {
                             let inspectorVisible = split || drilledIn
                             inspector.frame(height: inspectorVisible ? nil : 0)
                                 .clipped().opacity(inspectorVisible ? 1 : 0).accessibilityHidden(!inspectorVisible)
-                                .allowsHitTesting(inspectorVisible)
+                                .allowsHitTesting(inspectorVisible).disabled(!inspectorVisible)
                             footer(split: split, drilledIn: drilledIn, showsHint: !short && messageDraft == nil)
                             if let draft = messageDraft {
                                 Divider()
@@ -434,21 +434,22 @@ private struct QuickSearchContent: View {
     }
 
     @ViewBuilder private func footer(split: Bool, drilledIn: Bool, showsHint: Bool) -> some View {
-        let peer = !split && !drilledIn ? selectedPeer ?? actionablePeer : split && !hasSelection ? actionablePeer : nil
-        let showsActions = (!split && !drilledIn && hasSelection) || peer?.canMessage == true
+        let compactSelection = !split && !drilledIn && hasSelection
+        let peer = compactSelection || !hasSelection ? actionablePeer : nil
+        let showsActions = compactSelection || peer?.canMessage == true
         if showsHint || showsActions {
             HStack(spacing: CitoTokens.Spacing.small) {
-                if !split && hasSelection {
+                if compactSelection {
                     Button("Inspect…", action: inspectSelection).keyboardShortcut("i", modifiers: .command)
-                }
-                if !split, let candidate = selectedCandidate, candidate.listenReadiness == .ready {
-                    Button("Listen and Compose") { compose(candidate) }.keyboardShortcut(.return, modifiers: .shift)
-                        .disabled(!listenEnabled(candidate))
+                    if let candidate = selectedCandidate, candidate.listenReadiness == .ready {
+                        Button("Listen and Compose") { compose(candidate) }.keyboardShortcut(.return, modifiers: .shift)
+                            .disabled(!listenEnabled(candidate))
+                    }
                 }
                 Spacer(minLength: 0)
                 if showsHint {
                     ViewThatFits(in: .horizontal) {
-                        Text("↵ Copy · ⇧↵ Message · ⌘K Search")
+                        Text(drilledIn || selectedCandidate != nil ? "⌘K Search" : "↵ Copy · ⇧↵ Message · ⌘K Search")
                             .font(CitoTokens.tabular()).foregroundStyle(CitoTokens.foreground(.muted))
                             .padding(.vertical, showsActions ? 0 : CitoTokens.Spacing.tiny)
                             .fixedSize().accessibilityHidden(true)

@@ -350,13 +350,18 @@ final class WorkspaceStore: ObservableObject {
         return deviceDisplayName(peer.host_name)
     }
 
-    /// Activity currently projects the sender's harness and display name, not its route ID.
     func senderLocation(for item: ActivityItem) -> (label: String, value: String)? {
-        if item.from_harness == Self.remoteMCPHarness && item.from_host_name == "Hub" {
-            return ("From", "Remote MCP (via Hub)")
+        switch NodePlacement(hostID: item.fromHostId) {
+        case .hubHosted:
+            let source = item.from_harness == Self.remoteMCPHarness ? NodePlacement.remoteMCPTitle : singleLineDisplayText(item.from_host_name)
+            return ("From", source.isEmpty ? "Via Hub" : "\(source) (via Hub)")
+        case .device:
+            let name = deviceDisplayName(item.from_host_name)
+            return name.isEmpty ? nil : ("From device", name)
+        case nil:
+            let name = singleLineDisplayText(item.from_host_name)
+            return name.isEmpty ? nil : ("From", name)
         }
-        let name = deviceDisplayName(item.from_host_name)
-        return name.isEmpty ? nil : ("From device", name)
     }
 
     private func attachmentDeviceName(for peer: RemotePeer, id: OpaqueString) -> String {

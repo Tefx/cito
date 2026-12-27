@@ -1112,10 +1112,28 @@ private func cloudPlacementAndFilters(verifyBackings: Bool = false) throws {
     try expect(workspace.selectedDeviceScope == .cloudRemoteMCP && workspace.visiblePeers.compactMap(\.session_id) == ["reserved", "located", "mixed"])
     workspace.selectDeviceScope(physical)
     try expect(workspace.visiblePeers.compactMap(\.session_id) == ["physical", "mixed"])
-    let sender = try decode(ActivityItem.self, storeRow().merging(["from_harness": "mcp", "from_host_name": "Hub"]) { _, new in new })
-    try expect(workspace.senderLocation(for: sender)?.label == "From" && workspace.senderLocation(for: sender)?.value == "Remote MCP (via Hub)")
-    let namedDevice = try decode(ActivityItem.self, storeRow().merging(["from_harness": "agent", "from_host_name": "Hub"]) { _, new in new })
-    try expect(workspace.senderLocation(for: namedDevice)?.label == "From device")
+    // These sender fields are checked against the live daemon's Activity projection in Rust.
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .appendingPathComponent("../../crates/cito-native/tests/activity-senders.json")
+    let fields = try (JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: [String: Any]])
+        .unwrap("Missing sender projections")
+    let expected = ["hosted": ("From", "Remote MCP (via Hub)"), "channel": ("From", "mail (via Hub)"),
+                    "physical": ("From device", "Hub"), "legacy": ("From", "mail")]
+    let inbox = f.app.inbox
+    inbox.open(mode: .activity)
+    let rows = fields.map { id, sender in storeRow(id).merging(sender) { _, new in new } }
+    try f.activity(f.action(.openDirectory), rows: rows)
+    try expect(Set(inbox.activityRows.map(\.signal_id)) == Set(expected.keys))
+    for sender in inbox.activityRows {
+        let location = try inbox.senderLocation(for: sender).unwrap("Missing sender location")
+        try expect((location.label, location.value) == expected[sender.signal_id]!)
+    }
+    for host in [nil, "laptop-a"] as [String?] {
+        var row = storeRow().merging(fields["hosted"]!) { _, new in new }
+        row["from_host_id"] = host
+        let location = inbox.senderLocation(for: try decode(ActivityItem.self, row))
+        try expect(location?.label == (host == nil ? "From" : "From device") && location?.value == "Hub")
+    }
     workspace.selectDeviceScope(.all)
     try expect(workspace.visiblePeers.count == 4 && f.written.isEmpty)
     guard verifyBackings else { return }
@@ -1140,18 +1158,23 @@ private func cloudPlacementAndFilters(verifyBackings: Bool = false) throws {
         try expect(compact.contains(label), "Missing \(label) at minimum window size: \(compact)")
     }
 
-    for showDetails in [false, true] {
-        let reader = SurfaceHost(InboxReader(store: f.app.inbox, app: f.app, copyFeedback: f.app.copyFeedback,
-                                            item: sender, reply: {}, details: .constant(showDetails)), width: 560, height: 330)
-        defer { reader.window.contentViewController = nil }
-        let (_, _, lines) = try reader.backing()
-        let labels = lines.map { $0.0.string }.joined(separator: " ")
-        try expect(labels.contains("Remote MCP (via Hub)") && !labels.contains("From device: Hub"), labels)
-        if !showDetails {
-            let context = lines.first { $0.0.string.contains("Remote MCP (via Hub)") }
-            let body = lines.first { $0.0.string.contains("Raw message") }
-            try expect(try body.unwrap("No message body").1.maxY < context.unwrap("No sender location").1.minY,
-                       "The document must start below reader metadata")
+    for sender in inbox.activityRows {
+        let (label, value) = expected[sender.signal_id]!
+        for showDetails in [false, true] {
+            let reader = SurfaceHost(InboxReader(store: inbox, app: f.app, copyFeedback: f.app.copyFeedback,
+                                                item: sender, reply: {}, details: .constant(showDetails)), width: 560, height: 390)
+            defer { reader.window.contentViewController = nil }
+            let (_, _, lines) = try reader.backing()
+            let labels = lines.map { $0.0.string }.joined(separator: " ")
+            try expect(labels.contains(value) && (label == "From device" || !labels.contains("From device:")), labels)
+            if showDetails {
+                try expect(labels.contains("\(label): \(value)"), labels)
+            } else {
+                let context = lines.first { $0.0.string.contains(value) }
+                let body = lines.first { $0.0.string.contains("Raw message") }
+                try expect(try body.unwrap("No message body").1.maxY < context.unwrap("No sender location").1.minY,
+                           "The document must start below reader metadata")
+            }
         }
     }
 }
@@ -4075,6 +4098,7 @@ func renderedSurfaceTests() -> [(String, @MainActor () throws -> Void)] {
      ("Session rename prompt contrast in Dark", { try renderedSessionRenamePrompt(.darkAqua) }),
      ("Live device rename updates Directory filter, row and Inspector without moving the viewport", renderedDirectoryDeviceRename),
      ("Hub-hosted Directory and Inbox labels and highlighted filters", { try cloudPlacementAndFilters(verifyBackings: true) }),
+     ("Compact Directory routes actions from results to the Inspector", renderedCompactDirectory),
      ("Local titles and reload controls survive Hub outages", renderedLocalCandidates),
      ("Dedicated approval Review retains bounded Activity and distinguishes Superseded", renderedApprovalReview),
      ("Selected Activity filters in Light", { try renderedActivityFilters(.aqua) }),
@@ -4327,6 +4351,37 @@ private func inboxEditorOwnership() throws {
     try expect(host.views(NSTextField.self).contains { $0 === search } && host.views(ComposerField.TextView.self).first === editor)
     try expect(host.window.firstResponder === editor && editor.string == "Keep this Reply draft" &&
                editor.selectedRange() == NSRange(location: 5, length: 4) && store.selectedActivity == .init(row))
+}
+
+@MainActor
+private func renderedCompactDirectory() throws {
+    let page = try directoryCoveragePages().first { $0["local_candidate_total"] as? Int == 1 }.unwrap("Missing local candidate")
+    let f = StoreFixture(), store = f.app.workspace
+    try f.snapshot(hubs: [storeHub("local"), storeHub()])
+    store.open()
+    try f.directory(f.action(.openDirectory), fields: page.merging(["peers": [storePeer("review", hub: "local")]]) { _, new in new })
+    let peer = try store.visiblePeers.first.unwrap("Missing peer")
+    let candidate = try store.visibleCandidates.first.unwrap("Missing candidate")
+    try expect(store.canMessage(peer) && store.canListen(candidate))
+    let host = SurfaceHost(QuickSearchView(store: store, copyAddress: { _ in false }, close: {}), width: 560, height: 480)
+    defer { host.window.orderOut(nil); host.window.contentViewController = nil }
+    host.allowLocalClicks()
+    for local in [false, true] {
+        store.selectDirectory(local ? .candidate(hub: candidate.hub, harness: candidate.harness, session: .init(wrappedValue: candidate.session_id))
+                                    : .peer(.init(wrappedValue: peer.routeID)))
+        host.layout()
+        for inspecting in [false, true] {
+            if inspecting { try host.press("Inspect") }
+            let labels = try host.backing().2.map { $0.0.string }
+            try expect(labels.contains { $0.contains("Back to Results") } == inspecting, "\(labels)")
+            try expect(labels.filter { $0.contains("Inspect") }.count == (inspecting ? 0 : 1), "\(labels)")
+            // Vision can group the shortcut hint and the adjacent button on one line.
+            let text = labels.joined(separator: " ").replacingOccurrences(of: "...", with: "…")
+            try expect(text.ranges(of: local ? "Listen and Compose" : "Message…").count == 1, text)
+            if inspecting { try expect(text.contains("Search") && !text.contains("Directory coverage"), text) }
+        }
+        try host.press("Back to Results")
+    }
 }
 
 @MainActor

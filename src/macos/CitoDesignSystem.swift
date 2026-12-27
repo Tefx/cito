@@ -427,6 +427,7 @@ enum CitoContentSizing {
 /// The caller supplies the interactive header, including any disclosure action.
 struct CitoCollapsibleCard<Header: View, Content: View>: View {
     let isExpanded: Bool
+    var bottomInset: CGFloat = CitoTokens.Spacing.small
     @ViewBuilder let header: () -> Header
     @ViewBuilder let content: () -> Content
 
@@ -434,7 +435,7 @@ struct CitoCollapsibleCard<Header: View, Content: View>: View {
         let shape = RoundedRectangle(cornerRadius: CitoTokens.Radius.card, style: .continuous)
         VStack(alignment: .leading, spacing: 0) {
             header().frame(height: 32)
-            if isExpanded { content().padding(.bottom, CitoTokens.Spacing.small) }
+            if isExpanded { content().padding(.bottom, bottomInset) }
         }
         .padding(.horizontal, CitoTokens.Spacing.medium)
         .frame(maxWidth: .infinity, alignment: .leading)

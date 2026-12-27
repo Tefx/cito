@@ -31,6 +31,7 @@ struct InboxReader: View {
     @Binding var details: Bool
 
     private var source: String { store.selectedMessageBody ?? item.message }
+    private var senderLocation: (label: String, value: String)? { store.senderLocation(for: item) }
     private var preview: Bool { item.message_truncated == true && store.selectedMessageBody == nil }
     private var hasSnapshot: Bool { store.hasActivitySnapshot }
     private var canAct: Bool { !store.queryPending && store.selectedActivity == WorkspaceStore.ActivityRowID(item) }
@@ -128,7 +129,7 @@ struct InboxReader: View {
             let route = "\(item.inboxSender) → \(item.inboxDestination)"
             Text(verbatim: route).font(CitoTokens.title).lineLimit(2).help(route)
                 .accessibilityAddTraits(.isHeader)
-            let context = [item.hub, store.senderLocation(for: item)?.value ?? "", activityDateLabel(item.created_at)]
+            let context = [item.hub, senderLocation?.value ?? "", activityDateLabel(item.created_at)]
                 .map(singleLineDisplayText).filter { !$0.isEmpty }.joined(separator: " · ")
             metadataLine(context)
             if let parent = item.reply_preview, !parent.isEmpty {
@@ -202,7 +203,7 @@ struct InboxReader: View {
                 if let id = item.target_scoped_id, !id.isEmpty, !id.utf8.elementsEqual(destination.utf8) {
                     metadata("Target ID", id)
                 }
-                if let location = store.senderLocation(for: item) { metadata(location.label, location.value) }
+                if let senderLocation { metadata(senderLocation.label, senderLocation.value) }
                 metadata("Time", item.created_at)
                 if let parent = item.in_reply_to { metadata("Parent", parent.wrappedValue) }
                 if let reason = item.activityHeldReason { metadata("Held", reason) }
