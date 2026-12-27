@@ -111092,7 +111092,7 @@ phases:
       into lib suite, covered by hub::); site-clipboard.mjs 37/37.'
   - id: v131.delivery-hint
     name: 'Wave 2A: P2 delivery_hint Across Hub, Hosted MCP, Replies & Local Daemon'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [P0a-MCP] hub/mcp.rs reuses HubAuth::advertised_name(&self) instead\
       \ of duplicating health[\"name\"] lookup.\n- [P2-Hub] hub/streams.rs:publish_payload\
@@ -111159,10 +111159,12 @@ phases:
     depends_on:
     - v131.hub-push
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-27T05:55:44.214979Z'
   - id: v131.docs
     name: 'Wave 2B: CLI USAGE & Reference Documentation Sync (architecture, hosting,
       DESIGN, deploy)'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [Docs-CLI] Sync crates/cito-native/src/core/hub/cli.rs USAGE (add\
       \ [--no-challenge] on cito hub push add and update credential summary for StandardMcpEvent\
@@ -111211,6 +111213,8 @@ phases:
     depends_on:
     - v131.hub-push
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-27T05:55:44.215491Z'
   - id: v131.consolidate
     name: 'Consolidation, Seam Audit & Full Suite Barrier [REQUIRES_SKILL: contract-and-simplicity]'
     status: pending
