@@ -166,14 +166,11 @@ func upperThirdWindowFrame(size: CGSize, visibleFrame: CGRect) -> CGRect {
                   y: min(max(y, visibleFrame.minY), visibleFrame.maxY - height), width: width, height: height)
 }
 
-/// Foregrounds follow the system; the fixed gray only compensates for the dark
-/// vibrancy treatment drawn on a white backdrop, not ordinary body text.
 enum NativeSurfaceTokens {
     static let material: Material = .regularMaterial
     static let opaqueSurface = Color(nsColor: CitoPalette.canvas)
     static let primary = Color.primary
     static let secondary = Color(nsColor: CitoTokens.secondaryInk)
-    static let darkVibrancyOnWhite = Color(red: 126.0 / 255, green: 126.0 / 255, blue: 126.0 / 255)
 
     // Managed workspaces use the same opaque canvas with or without Reduce Transparency.
     static func background(reduceTransparency _: Bool) -> AnyShapeStyle { AnyShapeStyle(opaqueSurface) }

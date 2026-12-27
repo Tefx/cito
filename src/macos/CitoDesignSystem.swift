@@ -11,7 +11,6 @@ enum CitoPalette {
     static let hairline = adaptive(0x000000, 0xFFFFFF, alpha: 0.08)
     static let primaryFill = adaptive(0x2563EB, 0x3B82F6)
     static let primaryInk = adaptive(0xFFFFFF, 0x171615)
-    static let sheetBorder = adaptive(0x000000, 0xFFFFFF, alpha: 0.12)
 
     /// For a non-text state mark. Use `CitoTokens.foreground` for adjacent text.
     static func mark(_ tone: CitoTone) -> NSColor {
@@ -452,17 +451,12 @@ struct CitoFilterMenu<Content: View>: View {
 
     var body: some View {
         Menu(content: content) {
-            HStack(spacing: CitoTokens.Spacing.tiny) {
-                Text(verbatim: title).lineLimit(1)
-                Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)).accessibilityHidden(true)
-            }
-            .font(CitoTokens.secondary.weight(isActive ? .semibold : .regular))
-            .foregroundStyle(CitoTokens.foreground(isActive ? .accent : .muted))
-            .padding(.horizontal, CitoTokens.Spacing.small)
-            .padding(.vertical, CitoTokens.Spacing.tiny)
-            .background(isActive ? CitoTokens.background(.accent) : .clear, in: RoundedRectangle(cornerRadius: 6))
+            Text(verbatim: title).lineLimit(1)
+                .font(CitoTokens.secondary.weight(isActive ? .semibold : .regular))
+                .foregroundStyle(CitoTokens.foreground(isActive ? .accent : .muted))
         }
-        .menuStyle(.borderlessButton).menuIndicator(.hidden)
+        .menuStyle(.borderlessButton).controlSize(.small)
+        .background(isActive ? CitoTokens.background(.accent) : .clear, in: RoundedRectangle(cornerRadius: 6))
         .accessibilityLabel(Text(verbatim: accessibilityTitle))
         .accessibilityValue(Text(verbatim: title))
     }
@@ -578,7 +572,7 @@ struct CitoHelpButton: View {
         .font(CitoTokens.secondary)
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(CitoTokens.Spacing.medium)
+        .padding(CitoTokens.Spacing.large)
         .frame(width: 260)
         .background(Color(nsColor: CitoPalette.card))
     }

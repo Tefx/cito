@@ -540,7 +540,6 @@ private func designTokens() throws {
                 try expect(hairline?.redComponent == (dark ? 1 : 0) && abs((hairline?.alphaComponent ?? 0) - 0.08) < 0.001)
                 try expect(try contrast(CitoPalette.primaryInk, CitoPalette.primaryFill) >= 4.5, "Primary action in \(name)")
                 try expect(try contrast(CitoTokens.selectedSegment.ink, CitoTokens.selectedSegment.surface) >= 4.5, "Selected segment in \(name)")
-                try expect(CitoPalette.sheetBorder.usingColorSpace(.sRGB)?.alphaComponent == 0.12)
                 for tone in CitoTone.allCases {
                     let colors = CitoTokens.palette(tone)
                     for surface in surfaces + [colors.surface] {

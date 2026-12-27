@@ -2,9 +2,7 @@ import SwiftUI
 
 extension View {
     func settingsSheetChrome() -> some View {
-        let shape = RoundedRectangle(cornerRadius: CitoTokens.Radius.editorial, style: .continuous)
-        return background(Color(nsColor: CitoPalette.canvas), in: shape)
-            .overlay { shape.strokeBorder(Color(nsColor: CitoPalette.sheetBorder)).allowsHitTesting(false).accessibilityHidden(true) }
+        background(Color(nsColor: CitoPalette.canvas))
     }
 }
 

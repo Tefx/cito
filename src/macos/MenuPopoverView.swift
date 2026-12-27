@@ -4,9 +4,7 @@ import SwiftUI
 struct MenuPopoverView: View {
     static let width: CGFloat = 360
     @ObservedObject var store: MenuStore
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.displayScale) private var scale
     let openDirectory: (MenuStore.DirectoryDevice?) -> Void
     let openInbox: () -> Void
     let openSettings: () -> Void
@@ -14,8 +12,6 @@ struct MenuPopoverView: View {
     var openHowCitoWorks: () -> Void = {}
 
     var body: some View {
-        // Back the dark material at its perimeter so its edge survives a white desktop.
-        let darkBacking = colorScheme == .dark && !reduceTransparency
         Group {
             if let app = store.app {
                 MenuPopoverContent(store: store, app: app, workspace: app.workspace, feedback: app.copyFeedback,
@@ -25,14 +21,6 @@ struct MenuPopoverView: View {
         }
         .background { if !reduceTransparency { Rectangle().fill(NativeSurfaceTokens.material) } }
         .background(NativeSurfaceTokens.opaqueSurface)
-        // Keep the one-pixel backing out of layout: a detached host may measure
-        // at a different display scale before the popover joins its screen.
-        .overlay {
-            if darkBacking {
-                Rectangle().strokeBorder(NativeSurfaceTokens.darkVibrancyOnWhite, lineWidth: 1 / scale)
-                    .allowsHitTesting(false).accessibilityHidden(true)
-            }
-        }
         .frame(width: Self.width)
     }
 }
@@ -208,7 +196,7 @@ private struct MenuPopoverContent: View {
                 .buttonStyle(CitoGhostActionStyle()).fixedSize().keyboardShortcut("k").help("Quick Search · \(shortcut)")
             Button(action: openSettings) { Label("Settings", systemImage: "gearshape").labelStyle(.iconOnly) }
                 .buttonStyle(CitoGhostActionStyle()).fixedSize().help("Settings (⌘,)")
-        }.controlSize(.small).padding(.horizontal, CitoTokens.Spacing.medium).frame(height: 40)
+        }.controlSize(.small).padding(.horizontal, CitoTokens.Spacing.large).frame(height: 40)
     }
 
     @ViewBuilder private func alertStrip(_ strip: MenuStore.AlertStrip) -> some View {
@@ -618,7 +606,7 @@ private struct MenuPopoverContent: View {
             Button("Quit", action: quit).fixedSize().help("Quit Cito (⌘Q)")
         }.font(CitoTokens.tabular(CitoTokens.secondary)).buttonStyle(.borderless)
             .foregroundStyle(CitoTokens.foreground(.muted)).frame(height: 34)
-            .padding(.horizontal, CitoTokens.Spacing.medium)
+            .padding(.horizontal, CitoTokens.Spacing.large)
     }
 
     private func message(_ row: FleetEntry) {
