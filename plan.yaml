@@ -111774,7 +111774,7 @@ phases:
   steps:
   - id: v132.archive
     name: Archive 27 SHA-Verified UI Ground-Truth Files & Contract Backlinks
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -111836,6 +111836,14 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-27T07:51:29.411142Z'
+    done_at: '2026-12-27T07:53:14.911536+00:00'
+    evidence: Archived exact 27 SHA-verified UI ground-truth files from /tmp/cito-ui-design-archive/
+      into docs/design/ (7 macos/baseline + 6 macos/approved + 14 harnesses/approved;
+      SHA256SUMS not copied; 27/27 OK) and added 13 relative links to docs/UI_CONTRACT.md
+      + 14 to docs/HARNESS_UI_CONTRACT.md with zero /tmp/ references and byte-for-byte
+      preservation of all existing contract text. Committed & fast-forwarded as 09888b53ecd44987900e29eeb1ebcd263701892a
+      (worktree & branch removed, 29 files +1,881/-0, zero blocked_paths edits, git
+      diff --check clean).
   - id: v132.capture-before
     name: Capture Multi-State Pre-Remediation Screenshots & Manifest (3 Surface Families)
     status: pending
