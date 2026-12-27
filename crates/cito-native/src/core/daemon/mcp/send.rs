@@ -176,9 +176,9 @@ fn store_sent_receipt(
     if slot.closed.load(Ordering::Acquire) {
         return Err(STALE_HUB.into());
     }
-    // A concurrent sequence-only recovery must not overwrite a settled hint.
+    // Keep the first known hint regardless of when sequence-only recovery settles.
     let changed = c.execute(
-        "UPDATE local_sent_idempotency SET signal_id=?,seq=?,status='wake_accepted',delivery_hint=CASE WHEN status='PENDING_PUBLISH' THEN ? ELSE delivery_hint END WHERE hub=? AND dedup_id=? AND signal_id=?",
+        "UPDATE local_sent_idempotency SET signal_id=?,seq=?,status='wake_accepted',delivery_hint=COALESCE(delivery_hint,?) WHERE hub=? AND dedup_id=? AND signal_id=?",
         &[json!(signal_id),json!(seq),json!(delivery_hint),row["hub"].clone(),row["dedup_id"].clone(),row["signal_id"].clone()],
     )?;
     if changed == 0 {

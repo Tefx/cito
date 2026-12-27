@@ -535,7 +535,7 @@ impl Push {
         let (rows, frames) = hub.inner.db.transaction(|c| {
             let now = now_ms();
             let cutoff = signal_cutoff(&stream_config(c, SIGNALS)?, now);
-            let rows = c.query(&format!("SELECT s.subscription_id,s.node_id,s.binding_generation,s.principal_id,s.secret_b64,s.delivery_mode,d.event_id,d.attempts {DUE} AND d.next_retry_ms<=? ORDER BY d.next_retry_ms LIMIT ?"), &[json!(now),json!(cutoff),json!(now),json!(slots)])?;
+            let rows = c.query(&format!("SELECT s.subscription_id,s.node_id,s.binding_generation,s.principal_id,s.credential_epoch,d.event_id,d.attempts {DUE} AND d.next_retry_ms<=? ORDER BY d.next_retry_ms LIMIT ?"), &[json!(now),json!(cutoff),json!(now),json!(slots)])?;
             let mut reserved = Vec::new();
             let mut frames = Vec::new();
             for mut row in rows {
@@ -794,13 +794,19 @@ fn sender_projection(
             from[key] = bounded(raw, limit);
         }
     }
-    if let (Some(pid), Some(id)) = (principal, sender["listener_id"].as_str()) {
-        if !id.is_empty() && from["listener_id"] == id && !pid.is_empty() {
-            if let Some(node) = kv_row(c, id)?.filter(|kv| kv["principal_id"] == pid) {
-                let reg = parse(&node, "value");
-                let public = identity::public_listener_id(s(&reg, "owner_user"), id);
-                from["display_address"] = bounded(&identity::qualify_address(hub, public), 256);
-            }
+    let (Some(pid), Some(id)) = (principal, sender["listener_id"].as_str()) else {
+        return Ok(from);
+    };
+    let Ok(canonical) = identity::canonical_node_id(id) else {
+        return Ok(from);
+    };
+    if let Some(node) =
+        kv_row(c, &canonical)?.filter(|kv| principal_ids_equal(s(kv, "principal_id"), pid))
+    {
+        let reg = parse(&node, "value");
+        let public = identity::public_listener_id(s(&reg, "owner_user"), &canonical);
+        if id == canonical || id == public {
+            from["display_address"] = bounded(&identity::qualify_address(hub, public), 256);
         }
     }
     Ok(from)
@@ -863,10 +869,10 @@ fn deliver(hub: &HubEngine, job: &Value) -> Result<(), String> {
     let frame = db.transaction(|c| {
         if current_node(c, &row)?.is_none() { return Ok(None); }
         let now = now_ms();
-        // A renewal changes the expiry, not the destination. A credential rotation
-        // can inherit a successful receipt but not an old rejection.
-        let Some(current) = one(c, "SELECT expires_at_ms,secret_b64,delivery_mode FROM hub_event_subscriptions WHERE subscription_id=? AND node_id=? AND binding_generation=? AND status='active'", &[row["subscription_id"].clone(),row["node_id"].clone(),row["binding_generation"].clone()])? else { return Ok(None); };
-        let same_credential = current["secret_b64"] == row["secret_b64"] && current["delivery_mode"] == row["delivery_mode"];
+        // The pre-POST snapshot captured the epoch alongside the actual credential.
+        // Even after rotating back, only the delivery can inherit its old success.
+        let Some(current) = one(c, "SELECT expires_at_ms,credential_epoch FROM hub_event_subscriptions WHERE subscription_id=? AND node_id=? AND binding_generation=? AND status='active'", &[row["subscription_id"].clone(),row["node_id"].clone(),row["binding_generation"].clone()])? else { return Ok(None); };
+        let same_credential = current["credential_epoch"] == row["credential_epoch"];
         if !matches!(outcome, Outcome::Accepted) && !same_credential { return Ok(None); }
         let attempt = n(job,"attempts");
         let (mut status, http, attempts, next) = match outcome {
@@ -910,12 +916,11 @@ fn settle_terminal_failure(
     let current = one(
         c,
         "UPDATE hub_event_subscriptions SET consecutive_failures=consecutive_failures+1
-        WHERE subscription_id=? AND secret_b64=? AND delivery_mode=? AND status='active'
+        WHERE subscription_id=? AND credential_epoch=? AND status='active'
         RETURNING consecutive_failures",
         &[
             row["subscription_id"].clone(),
-            row["secret_b64"].clone(),
-            row["delivery_mode"].clone(),
+            row["credential_epoch"].clone(),
         ],
     )?;
     if current.is_some_and(|r| {
@@ -947,7 +952,9 @@ fn inspect_subscriptions<T>(
         let columns = reader.query("PRAGMA table_info(hub_event_subscriptions)", &[])?;
         let has = |name: &str| columns.iter().any(|r| r["name"] == name);
         let has_failures = has("consecutive_failures");
-        if !has("subscription_id") || adding && (!has_failures || has("canonical_key")) {
+        if !has("subscription_id")
+            || adding && (!has_failures || !has("credential_epoch") || has("canonical_key"))
+        {
             return Err("STATE_ERROR: Hub database schema requires restarting the Hub server before adding push subscriptions".into());
         }
         action(reader, has_failures)

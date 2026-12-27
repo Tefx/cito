@@ -10044,10 +10044,86 @@ fn human_activity_tracks_remote_targets_without_duplicate_local_echoes() -> Resu
     Ok(())
 }
 
+fn next_send_rpc(listener: &TcpListener) -> Result<(TcpStream, Value), String> {
+    use crate::core::http_boundary::{accept_test_client, read_head};
+    let stream = accept_test_client(listener)?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .map_err(|e| e.to_string())?;
+    let mut reader = BufReader::new(&stream);
+    let head = read_head(&mut reader, 16384).map_err(|(_, e)| e)?;
+    let mut body = vec![0; head.length];
+    reader.read_exact(&mut body).map_err(|e| e.to_string())?;
+    let request = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
+    Ok((stream, request))
+}
+
+#[test]
+fn racing_send_recovery_retains_the_publish_hint_in_either_order() -> Result<(), String> {
+    let (_dir, mut service) = TestService::local()?;
+    let target = service.listen(
+        "local",
+        &json!({"about":"Review"}),
+        &json!({"harness":"fixture","session_id":"review"}),
+    )?;
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    service.replace_slot(HubClient::new(
+        "work".into(),
+        json!({"url":format!("http://{}", listener.local_addr().unwrap())}),
+        "alice",
+        None,
+    ));
+    // Commit on the real Hub, holding both HTTP responses until both calls saw pending.
+    let forward = |expected| -> Result<_, String> {
+        let (stream, request) = next_send_rpc(&listener)?;
+        assert_eq!(request["op"], expected);
+        let result = service.slot("local")?.rpc(expected, &request["params"])?;
+        Ok((stream, json!({"ok":true,"result":result})))
+    };
+    for recovery_first in [false, true] {
+        let args = json!({"hub":"work","to":target["listener_id"],"message":"Review","idempotency_key":format!("race-{recovery_first}")});
+        let access = &service.access;
+        let send = || access.send_from("work", &args, None, SendMode::Publish);
+        let published = thread::scope(|scope| -> Result<_, String> {
+            let original = scope.spawn(send);
+            let (mut stream, directory) = forward("kv_snapshot")?;
+            respond(&mut stream, 200, &directory);
+            let publication = forward("js_publish")?;
+            let retry = scope.spawn(send);
+            let recovery = forward("sent_receipt")?;
+            assert_eq!(publication.1["result"]["delivery_hint"], "live_stream");
+            assert!(recovery.1["result"].get("delivery_hint").is_none());
+            assert_eq!(publication.1["result"]["seq"], recovery.1["result"]["seq"]);
+            let mut replies = [(original, publication), (retry, recovery)];
+            if recovery_first {
+                replies.reverse();
+            }
+            for (call, (mut stream, response)) in replies {
+                respond(&mut stream, 200, &response);
+                let receipt = call.join().unwrap()?;
+                assert!(receipt["maintenance_warning"].is_null());
+                assert_eq!(receipt["seq"], response["result"]["seq"]);
+                assert_eq!(
+                    receipt.get("delivery_hint"),
+                    response["result"].get("delivery_hint")
+                );
+            }
+            send()
+        })?;
+        assert_eq!(published["delivery_hint"], "live_stream");
+        assert_eq!(
+            service.state.db.query(
+                "SELECT delivery_hint FROM local_sent_idempotency WHERE seq=?",
+                &[published["seq"].clone()]
+            )?,
+            [json!({"delivery_hint":"live_stream"})]
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn racing_human_retry_recovers_the_receipt_without_echoing_a_stopped_agent() -> Result<(), String> {
-    use crate::core::http_boundary::{accept_test_client, read_head};
-
     let (_dir, mut service) = TestService::local()?;
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let config = json!({"url":format!("http://{}", listener.local_addr().unwrap())});
@@ -10080,22 +10156,10 @@ fn racing_human_retry_recovers_the_receipt_without_echoing_a_stopped_agent() -> 
         "work".into(),
         HubClient::new("work".into(), config, "alice", None),
     );
-    let next_rpc = || -> Result<(TcpStream, Value), String> {
-        let stream = accept_test_client(&listener)?;
-        stream
-            .set_read_timeout(Some(Duration::from_secs(3)))
-            .map_err(|e| e.to_string())?;
-        let mut reader = BufReader::new(&stream);
-        let head = read_head(&mut reader, 16384).map_err(|(_, e)| e)?;
-        let mut body = vec![0; head.length];
-        reader.read_exact(&mut body).map_err(|e| e.to_string())?;
-        let request = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
-        Ok((stream, request))
-    };
     let (first, recovered) = thread::scope(|threads| -> Result<_, String> {
         let retry = threads
             .spawn(|| racing.send_from("work", &args, Some(human.clone()), SendMode::Publish));
-        let (mut stream, request) = next_rpc()?;
+        let (mut stream, request) = next_send_rpc(&listener)?;
         assert_eq!(request["op"], "kv_snapshot");
         let directory = slot.rpc("kv_snapshot", &request["params"])?;
         let first = service.send_from("work", &args, Some(human.clone()), SendMode::Publish)?;
@@ -10133,7 +10197,7 @@ fn racing_human_retry_recovers_the_receipt_without_echoing_a_stopped_agent() -> 
             "UNLISTENED"
         );
         respond(&mut stream, 200, &json!({"ok":true,"result":directory}));
-        let (mut stream, request) = next_rpc()?;
+        let (mut stream, request) = next_send_rpc(&listener)?;
         let op = string(&request, "op");
         let result = slot.rpc(op, &request["params"]);
         let response = match result {

@@ -264,6 +264,7 @@ fn legacy_event_schema_preserves_subscriptions_and_delivery_state(
     }
     sub.as_object_mut().unwrap().remove("canonical_key");
     sub["consecutive_failures"] = json!(0);
+    sub["credential_epoch"] = json!(0);
     drop(old);
     let backup = dir.join("backup");
     std::fs::create_dir(&backup)?;
@@ -300,19 +301,21 @@ fn legacy_event_schema_preserves_subscriptions_and_delivery_state(
             [json!({"delivery_hint":null})]
         );
     }
-    let db = HubEngine::open_database(&dir)?;
-    db.execute(
+    for downgrade in [
         "ALTER TABLE hub_event_subscriptions DROP COLUMN consecutive_failures",
-        &[],
-    )?;
-    drop(db);
-    let original = std::fs::read(dir.join("hub.sqlite"))?;
-    assert_eq!(push_cli(&dir, PUSH_ADD).unwrap_err(), PUSH_RESTART);
-    assert_eq!(
-        push_cli(&dir, &["list"])?["subscriptions"][0]["consecutive_failures"],
-        0
-    );
-    assert_eq!(std::fs::read(dir.join("hub.sqlite"))?, original);
+        "DROP TRIGGER hub_event_credential_rotated; ALTER TABLE hub_event_subscriptions DROP COLUMN credential_epoch",
+    ] {
+        let db = HubEngine::open_database(&dir)?;
+        db.execute(downgrade, &[])?;
+        drop(db);
+        let original = std::fs::read(dir.join("hub.sqlite"))?;
+        assert_eq!(push_cli(&dir, PUSH_ADD).unwrap_err(), PUSH_RESTART);
+        assert_eq!(
+            push_cli(&dir, &["list"])?["subscriptions"][0]["consecutive_failures"],
+            0
+        );
+        assert_eq!(std::fs::read(dir.join("hub.sqlite"))?, original);
+    }
     let db = HubEngine::open_database(&dir)?;
     assert_eq!(
         db.query("SELECT * FROM hub_event_subscriptions", &[])?,
@@ -1641,13 +1644,47 @@ mod event_push_tests {
         let schema = e.req("alice", "events/list", json!({"_meta":meta}))["result"]["events"][0]
             ["payloadSchema"]
             .clone();
+        // A Human registered before the OIDC spelling change replies with a public ID.
+        let legacy = json!({"principal_id":"https://id.example.com#bob","owner_user":"bob"});
+        let current = json!({"principal_id":"oidc:https://id.example.com|bob","owner_user":"bob","oidc":true});
+        let human = e
+            .hub
+            .rpc(
+                "human_inbox_update",
+                &json!({"expected_control_revision":1,"about":"Reviewer"}),
+                Some(&legacy),
+            )
+            .unwrap();
+        let reply = e
+            .hub
+            .rpc(
+                "send_reply_from_human",
+                &json!({"to":node["listener_id"],"message":"Approved"}),
+                Some(&current),
+            )
+            .unwrap();
+        let post = e.peer.accept();
+        let from = &post.body["data"]["from"];
+        let public = s(&human["record"], "public_id");
+        assert_eq!(from["principal_id"], current["principal_id"]);
+        assert_eq!(from["listener_id"], public);
+        assert_eq!(from["display_address"], format!("work:{public}"));
+        post.reply(204, Value::Null, None);
+        e.row(&reply["signal_id"], "delivered");
+
         let message = format!("\0{}🧪", "\u{b}".repeat(65_535));
-        for (who, id, owned) in [
-            ("bob", "budget-owned", true),
-            ("carol", "budget-forged", false),
+        let wrong_slug = json!(crate::core::identity::public_listener_id(
+            "evil",
+            s(&bob, "listener_id")
+        ));
+        for (who, id, sender, owned) in [
+            ("bob", "budget-owned", &bob["listener_id"], true),
+            ("bob", "budget-public", &bob["public_id"], true),
+            ("bob", "budget-slug", &wrong_slug, false),
+            ("carol", "budget-forged", &bob["listener_id"], false),
         ] {
             let signal = json!({"signal_id":id,"message":message,"target_generation":node["binding_generation"],"in_reply_to":"work:note",
-                "from":{"listener_id":bob["listener_id"],"principal_id":"forged","display_address":"forged","secret":"never expose",
+                "from":{"listener_id":sender,"principal_id":"forged","display_address":"forged","secret":"never expose",
                     "about":"\n\u{202e}🧪\\\"".repeat(30_000),"title":"\rTitle","harness":"mcp\t","user":"sender"}});
             let receipt = e.hub.rpc("js_publish", &json!({"subject":format!("cito.signal.{}",node["listener_id"].as_str().unwrap()),"data_b64":B64.encode(signal.to_string())}), Some(&principal(who))).unwrap();
             let post = e.peer.accept();
@@ -1684,7 +1721,7 @@ mod event_push_tests {
             assert!((256 * 1024 - 6..=256 * 1024).contains(&bytes), "{bytes}");
             let from = &data["from"];
             assert_eq!(from["principal_id"], principal(who)["principal_id"]);
-            assert_eq!(from["listener_id"], bob["listener_id"]);
+            assert_eq!(&from["listener_id"], sender);
             assert_eq!(from["title"], "Title");
             assert_eq!(from["harness"], "mcp");
             let about = from["about"].as_str().unwrap();
@@ -1956,6 +1993,12 @@ mod event_push_tests {
 
     #[test]
     fn event_push_rotated_credentials_do_not_inherit_stale_terminal_outcomes() {
+        for rotate_back in [false, true] {
+            check_rotated_credentials(rotate_back);
+        }
+    }
+
+    fn check_rotated_credentials(rotate_back: bool) {
         let e = Events::new();
         let node = e.listen("default");
         let mut params = e.params();
@@ -1982,13 +2025,22 @@ mod event_push_tests {
             challenge.reply(200, json!({"challenge":echo}), None);
             assert_eq!(pending.join().unwrap()["result"]["id"], id);
         });
+        let key = if rotate_back {
+            assert_eq!(e.subscribe(e.params(), true)["result"]["id"], id);
+            [42; 32]
+        } else {
+            key
+        };
         assert_eq!(e.row(&stale_failure, "in_flight")["attempts"], 4);
         let fresh_failure = e.send(&node, "rejected with the new credential");
         e.peer.accept_signed(&key).reply(400, Value::Null, None);
         e.row(&fresh_failure, "failed");
-        old_success_post.reply(204, Value::Null, None);
+        old_success_post.reply(200, Value::Null, None);
         e.row(&stale_success, "delivered");
         old_failure_post.reply(410, Value::Null, None);
+        // Join both responses before shutting down the Hub could cancel settlement.
+        e.hub.inner.push.shutdown();
+        assert_eq!(e.row(&stale_failure, "in_flight")["attempts"], 4);
         let list = || e.admin(&e.dir, &["list"]).unwrap()["subscriptions"][0].clone();
         assert_eq!(
             list()["consecutive_failures"],

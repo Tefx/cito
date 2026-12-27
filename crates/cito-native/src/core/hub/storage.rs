@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS hub_pairing_codes(code TEXT PRIMARY KEY,plugin_id TEX
 CREATE TABLE IF NOT EXISTS hub_audit_log(id INTEGER PRIMARY KEY AUTOINCREMENT,ts_ms INTEGER NOT NULL,principal_id TEXT NOT NULL,action TEXT NOT NULL,target_id TEXT NOT NULL,detail_json TEXT);
 CREATE TABLE IF NOT EXISTS hub_processed_replies(plugin_id TEXT NOT NULL,update_id TEXT NOT NULL,processed_at_ms INTEGER NOT NULL,PRIMARY KEY(plugin_id,update_id));
 CREATE TABLE IF NOT EXISTS hub_consumers(name TEXT PRIMARY KEY,stream TEXT NOT NULL,filter_subject TEXT,start_seq INTEGER NOT NULL,cursor_seq INTEGER NOT NULL,principal_id TEXT);
-CREATE TABLE IF NOT EXISTS hub_event_subscriptions(subscription_id TEXT PRIMARY KEY,principal_id TEXT NOT NULL,node_id TEXT NOT NULL,binding_generation INTEGER NOT NULL,callback_url TEXT NOT NULL,event_name TEXT NOT NULL,arguments_json TEXT NOT NULL,secret_b64 TEXT NOT NULL,delivery_mode TEXT NOT NULL,status TEXT NOT NULL,expires_at_ms INTEGER NOT NULL,created_at_ms INTEGER NOT NULL,updated_at_ms INTEGER NOT NULL,consecutive_failures INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS hub_event_subscriptions(subscription_id TEXT PRIMARY KEY,principal_id TEXT NOT NULL,node_id TEXT NOT NULL,binding_generation INTEGER NOT NULL,callback_url TEXT NOT NULL,event_name TEXT NOT NULL,arguments_json TEXT NOT NULL,secret_b64 TEXT NOT NULL,delivery_mode TEXT NOT NULL,status TEXT NOT NULL,expires_at_ms INTEGER NOT NULL,created_at_ms INTEGER NOT NULL,updated_at_ms INTEGER NOT NULL,consecutive_failures INTEGER NOT NULL DEFAULT 0,credential_epoch INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS idx_event_node ON hub_event_subscriptions(node_id,binding_generation);
 CREATE INDEX IF NOT EXISTS idx_event_principal ON hub_event_subscriptions(principal_id);
 CREATE TABLE IF NOT EXISTS hub_event_deliveries(subscription_id TEXT NOT NULL REFERENCES hub_event_subscriptions(subscription_id) ON DELETE CASCADE,signal_id TEXT NOT NULL,event_id TEXT NOT NULL UNIQUE,status TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,next_retry_ms INTEGER NOT NULL DEFAULT 0,last_status INTEGER,last_error TEXT,created_at_ms INTEGER NOT NULL,updated_at_ms INTEGER NOT NULL,PRIMARY KEY(subscription_id,signal_id));
@@ -78,7 +78,9 @@ impl HubEngine {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
             .map_err(|e| e.to_string())?;
         db.transaction(|c|{
-            let migrate_events = c.query("PRAGMA table_info(hub_event_subscriptions)", &[])?.iter().any(|r| r["name"] == "canonical_key");
+            let event_columns = c.query("PRAGMA table_info(hub_event_subscriptions)", &[])?;
+            let has_event_column = |name: &str| event_columns.iter().any(|r| r["name"] == name);
+            let migrate_events = has_event_column("canonical_key");
             if migrate_events {
                 // Keep foreign keys enabled. Move the referencing table with its parent,
                 // then recreate both from the same definitions used for a fresh Hub.
@@ -89,7 +91,13 @@ impl HubEngine {
             let backfill_acks = one(c, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='hub_ack_tombstones'", &[])?.is_none();
             c.execute(SCHEMA, &[])?;
             if migrate_events {
-                let subscriptions = "subscription_id,principal_id,node_id,binding_generation,callback_url,event_name,arguments_json,secret_b64,delivery_mode,status,expires_at_ms,created_at_ms,updated_at_ms";
+                let mut subscriptions = String::from("subscription_id,principal_id,node_id,binding_generation,callback_url,event_name,arguments_json,secret_b64,delivery_mode,status,expires_at_ms,created_at_ms,updated_at_ms");
+                for column in ["consecutive_failures", "credential_epoch"] {
+                    if has_event_column(column) {
+                        subscriptions.push(',');
+                        subscriptions.push_str(column);
+                    }
+                }
                 let deliveries = "subscription_id,signal_id,event_id,status,attempts,next_retry_ms,last_status,last_error,created_at_ms,updated_at_ms";
                 c.execute(&format!("INSERT INTO hub_event_subscriptions({subscriptions}) SELECT {subscriptions} FROM old_subscriptions;
                     INSERT INTO hub_event_deliveries({deliveries}) SELECT {deliveries} FROM old_deliveries;
@@ -100,6 +108,7 @@ impl HubEngine {
             for(table,column,ty)in [("hub_signals","remote_ingress","INTEGER DEFAULT NULL"),("hub_human_channels","remote_ingress","INTEGER DEFAULT NULL"),("hub_pairing_codes","remote_ingress","INTEGER DEFAULT NULL"),("hub_signals","signal_id","TEXT"),("hub_signals","claimed_by_channel","TEXT"),("hub_signals","claim_until_ms","INTEGER"),("hub_signals","acked_at_ms","INTEGER"),("hub_pairing_codes","initial_human_scope","TEXT NOT NULL DEFAULT 'self'"),("hub_pairing_codes","instruction","TEXT"),("hub_pairing_codes","pairing_command","TEXT"),("hub_pairing_codes","pairing_url","TEXT"),("hub_pairing_codes","bot_username","TEXT"),("hub_pairing_codes","redemption_json","TEXT"),("hub_human_channels","delivery_verified_ms","INTEGER"),("hub_human_channels","binding_generation","INTEGER NOT NULL DEFAULT 0"),("hub_channel_deliveries","reservation_id","TEXT"),("hub_channel_deliveries","attempts","INTEGER NOT NULL DEFAULT 0"),("hub_channel_deliveries","next_retry_ms","INTEGER NOT NULL DEFAULT 0"),("hub_channel_deliveries","last_error","TEXT")]{let columns=c.query(&format!("PRAGMA table_info({table})"),&[])?;if !columns.iter().any(|v|s(v,"name")==column){c.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {ty}"),&[])?;}}
             for (table, column, ty) in [
                 ("hub_event_subscriptions", "consecutive_failures", "INTEGER NOT NULL DEFAULT 0"),
+                ("hub_event_subscriptions", "credential_epoch", "INTEGER NOT NULL DEFAULT 0"),
                 ("hub_signals", "delivery_hint", "TEXT"),
                 ("hub_device_control", "capability_epoch", "INTEGER NOT NULL DEFAULT 0"),
                 ("hub_device_control", "custom_host_name", "TEXT"),
@@ -124,6 +133,9 @@ impl HubEngine {
             }
             // A previous-version writer can share this WAL. Keep credential rotation
             // atomic even when its statement knows nothing about the generation.
+            c.execute("CREATE TRIGGER IF NOT EXISTS hub_event_credential_rotated AFTER UPDATE OF secret_b64,delivery_mode ON hub_event_subscriptions
+                WHEN NEW.secret_b64!=OLD.secret_b64 OR NEW.delivery_mode!=OLD.delivery_mode BEGIN
+                UPDATE hub_event_subscriptions SET credential_epoch=OLD.credential_epoch+1 WHERE subscription_id=NEW.subscription_id; END", &[])?;
             c.execute("CREATE TRIGGER IF NOT EXISTS hub_service_installed AFTER INSERT ON hub_plugin_services WHEN NEW.config_generation IS NULL BEGIN
                 UPDATE hub_plugin_services SET config_generation=lower(hex(randomblob(16))) WHERE plugin_id=NEW.plugin_id; END;
                 CREATE TRIGGER IF NOT EXISTS hub_service_replaced AFTER UPDATE OF config_json ON hub_plugin_services WHEN NEW.config_json!=OLD.config_json BEGIN
