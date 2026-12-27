@@ -48,3 +48,24 @@
   - **Content-Fitted Sheets**: **`Manage Hub`** (`Prompt Guard`, independent **`Agent Management`** + `Revoke All…`, collapsed `▸ Manual OIDC Override`) & **`Check for Updates`** (`Later` / primary `Install & Relaunch`).
   - A Settings tab round-trip keeps the Channel editor and draft mounted. A committed Channel save waits for current inventory before closing its editor; an intervening stale readback does not clear the pending save. Collapsing the Manual OIDC Override preserves a dirty draft.
   - FORBIDDEN: duplicated `"Connected"` or `@handle`, permanent `First Signal Guide` on healthy apps, 3-button walls, `Connect` on `repair_needed`, manual `Chat ID`/`Save Destination`/10-min pairing text/sibling `Open Setup Guide` on connected Channel (`S2`), inline `Management Policy` / `Active Trusted Managers: 0` on every Hub row, exposed `Port`/`Prompt Guard` when Sharing is stopped, fixed `480×410`/`460×370` empty voids, parent+sheet duplicate errors.
+
+## Ground-Truth Design Archive
+
+### Baseline captures
+
+- [Menu popover, v0.34 reference](design/macos/baseline/menu-v034.png)
+- [Menu popover, pre-redesign baseline](design/macos/baseline/menu-current.png)
+- [Quick Search / Directory](design/macos/baseline/directory-current.png)
+- [Inbox](design/macos/baseline/inbox-current.png)
+- [Settings — Agent Apps](design/macos/baseline/settings-apps-current.png)
+- [Settings — Human Channels](design/macos/baseline/settings-channels-current.png)
+- [Settings — Hubs & Network](design/macos/baseline/settings-hubs-current.png)
+
+### Approved Option C designs
+
+- [Menu popover, dark](design/macos/approved/menu-dark.png)
+- [Menu popover, compact fleet layout](design/macos/approved/menu-compact.png)
+- [Inbox workspace, dark](design/macos/approved/workspace-inbox-dark.png)
+- [Settings, all three tabs, dark](design/macos/approved/settings-all-tabs-dark.png)
+- [macOS surface overview, light](design/macos/approved/overview-light.png)
+- [Complete macOS surface preview](design/macos/approved/option-c-complete.html)

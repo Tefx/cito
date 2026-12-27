@@ -1,0 +1,1838 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Cito — Option C: Calm Editorial Control Room (100% Feature-Complete Master Preview)</title>
+<style>
+  :root {
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Helvetica Neue", system-ui, sans-serif;
+    --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif;
+    --font-mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, monospace;
+  }
+
+  /* ==================== OPTION C TOKENS — DARK (WARM CHARCOAL-ESPRESSO) ==================== */
+  [data-theme="dark"] {
+    --page-bg: #11100F;
+    --page-surface: #181715;
+    --page-surface-2: #201E1C;
+    --page-border: rgba(255, 247, 237, 0.09);
+    --page-text: #F5F2EB;
+    --page-muted: #ADA69C;
+    --page-subtle: #7E776E;
+    --chrome-bar: rgba(20, 19, 17, 0.90);
+    --desk-bg: radial-gradient(circle at 22% 0%, #27231E 0%, #161412 65%, #0F0E0D 100%);
+
+    --c-win: #171615;
+    --c-sidebar: #1C1A18;
+    --c-card: #201F1D;
+    --c-recess: #292724;
+    --c-hover: rgba(255, 247, 237, 0.055);
+    --c-border: rgba(255, 247, 237, 0.095);
+    --c-border-strong: rgba(255, 247, 237, 0.16);
+    --c-hairline: rgba(255, 247, 237, 0.068);
+    --c-text: #F5F2EB;
+    --c-secondary: #ADA69C;
+    --c-tertiary: #7E776E;
+    --c-accent: #2563EB;
+    --c-accent-text: #60A5FA;
+    --c-accent-soft: rgba(59, 130, 246, 0.16);
+    --c-green: #22C55E;
+    --c-green-soft: rgba(34, 197, 94, 0.14);
+    --c-amber: #F59E0B;
+    --c-amber-card: rgba(217, 119, 6, 0.135);
+    --c-amber-border: rgba(245, 158, 11, 0.32);
+    --c-red: #F87171;
+    --c-red-soft: rgba(239, 68, 68, 0.12);
+    --c-red-border: rgba(239, 68, 68, 0.28);
+    --c-btn: rgba(255, 247, 237, 0.075);
+    --c-shadow: 0 24px 60px rgba(0, 0, 0, 0.68), 0 0 0 0.5px rgba(255, 247, 237, 0.12);
+    --c-card-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
+    --c-menubar: #1C1A18;
+    --c-menu-pop: #262421;
+  }
+
+  /* ==================== OPTION C TOKENS — LIGHT (WARM PAPER) ==================== */
+  [data-theme="light"] {
+    --page-bg: #EFECE6;
+    --page-surface: #FFFFFF;
+    --page-surface-2: #F6F4EF;
+    --page-border: #E5E0D6;
+    --page-text: #1C1917;
+    --page-muted: #57534E;
+    --page-subtle: #8A847C;
+    --chrome-bar: rgba(250, 249, 246, 0.92);
+    --desk-bg: linear-gradient(155deg, #EAE5DC 0%, #F2EFE9 55%, #E7E2D8 100%);
+
+    --c-win: #FAF9F6;
+    --c-sidebar: #F3F1EC;
+    --c-card: #FFFFFF;
+    --c-recess: #F2EFEA;
+    --c-hover: rgba(28, 25, 23, 0.042);
+    --c-border: #E6E2D8;
+    --c-border-strong: #D4CEC2;
+    --c-hairline: #EFECE6;
+    --c-text: #1C1917;
+    --c-secondary: #57534E;
+    --c-tertiary: #8A847C;
+    --c-accent: #2563EB;
+    --c-accent-text: #1D4ED8;
+    --c-accent-soft: rgba(37, 99, 235, 0.10);
+    --c-green: #15803D;
+    --c-green-soft: rgba(21, 128, 61, 0.11);
+    --c-amber: #B45309;
+    --c-amber-card: #FFFBEB;
+    --c-amber-border: #F4CE83;
+    --c-red: #DC2626;
+    --c-red-soft: #FEF2F2;
+    --c-red-border: #FECACA;
+    --c-btn: #F2EFEA;
+    --c-shadow: 0 20px 50px rgba(28, 25, 23, 0.12), 0 0 0 0.5px rgba(28, 25, 23, 0.08);
+    --c-card-shadow: 0 1px 2px rgba(28, 25, 23, 0.05);
+    --c-menubar: #F4F2EC;
+    --c-menu-pop: #FFFFFF;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: var(--font-sans);
+    background: var(--page-bg);
+    color: var(--page-text);
+    -webkit-font-smoothing: antialiased;
+    line-height: 1.4;
+    min-height: 100vh;
+  }
+
+  /* ==================== STICKY TOPBAR ==================== */
+  .topbar {
+    position: sticky; top: 0; z-index: 200;
+    background: var(--chrome-bar);
+    backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+    border-bottom: 1px solid var(--page-border);
+    padding: 10px 22px;
+    display: flex; align-items: center; justify-content: space-between; gap: 14px;
+    flex-wrap: nowrap;
+  }
+  .brand-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .brand-logo {
+    width: 28px; height: 28px; border-radius: 7px;
+    background: #0057BF; color: #fff;
+    display: grid; place-items: center; flex-shrink: 0;
+  }
+  .brand-title { font-weight: 700; font-size: 14px; letter-spacing: -0.015em; white-space: nowrap; }
+  .brand-sub { font-size: 11px; color: var(--page-muted); white-space: nowrap; }
+
+  .nav-tabs {
+    display: flex; align-items: center; gap: 3px;
+    background: var(--page-surface-2); border: 1px solid var(--page-border);
+    padding: 3px; border-radius: 9px;
+  }
+  .nav-tab {
+    border: none; background: transparent; color: var(--page-muted);
+    font-family: inherit; font-size: 11.5px; font-weight: 500;
+    padding: 5.5px 10px; border-radius: 6.5px; cursor: pointer;
+    white-space: nowrap; transition: all 0.13s;
+  }
+  .nav-tab:hover { color: var(--page-text); background: var(--c-hover); }
+  .nav-tab.active { background: #D97706; color: #fff; font-weight: 600; }
+
+  .top-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+  .back-link {
+    text-decoration: none; color: var(--page-muted);
+    font-size: 11.5px; font-weight: 500;
+    padding: 5px 10px; border-radius: 7px;
+    border: 1px solid var(--page-border); background: var(--page-surface);
+    white-space: nowrap;
+  }
+  .back-link:hover { color: var(--page-text); }
+  .theme-toggle {
+    display: flex; align-items: center; gap: 2px;
+    background: var(--page-surface-2); border: 1px solid var(--page-border);
+    padding: 3px; border-radius: 8px;
+  }
+  .theme-btn {
+    border: none; background: transparent; color: var(--page-muted);
+    font-family: inherit; font-size: 11.5px; font-weight: 600;
+    padding: 4.5px 9px; border-radius: 5.5px; cursor: pointer;
+  }
+  .theme-btn.active { background: var(--page-surface); color: var(--page-text); box-shadow: 0 1px 2px rgba(0,0,0,0.16); }
+
+  /* ==================== LAYOUT CONTAINER ==================== */
+  .container { max-width: 1720px; margin: 0 auto; padding: 20px 24px 60px; }
+  .view-section { display: none; }
+  .view-section.active { display: block; }
+
+  .section-header {
+    display: flex; align-items: baseline; justify-content: space-between;
+    gap: 16px; margin: 26px 0 14px; padding-bottom: 9px;
+    border-bottom: 1px solid var(--page-border);
+  }
+  .section-header:first-child { margin-top: 2px; }
+  .section-title { font-family: var(--font-display); font-size: 17px; font-weight: 700; letter-spacing: -0.02em; }
+  .section-sub { font-size: 12.5px; color: var(--page-muted); margin-top: 2px; }
+
+  .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; align-items: start; }
+  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; align-items: start; }
+  .grid-work-inbox { display: grid; grid-template-columns: minmax(0, 0.94fr) minmax(0, 1.06fr); gap: 18px; align-items: start; }
+
+  .stage-card {
+    background: var(--page-surface);
+    border: 1px solid var(--page-border);
+    border-radius: 14px;
+    overflow: hidden;
+    display: flex; flex-direction: column;
+  }
+  .stage-label {
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--page-border);
+    background: var(--page-surface-2);
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  }
+  .stage-label-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .stage-badge {
+    font-size: 10px; font-weight: 700; letter-spacing: 0.03em; text-transform: uppercase;
+    padding: 2.5px 7px; border-radius: 5px; white-space: nowrap; flex-shrink: 0;
+    background: rgba(217,119,6,0.16); color: var(--c-amber);
+  }
+  .stage-badge.green { background: var(--c-green-soft); color: var(--c-green); }
+  .stage-badge.blue { background: var(--c-accent-soft); color: var(--c-accent-text); }
+  .stage-title { font-size: 12.5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .stage-note { font-size: 11px; color: var(--page-muted); white-space: nowrap; flex-shrink: 0; }
+  .stage-canvas {
+    padding: 18px 16px;
+    background: var(--desk-bg);
+    display: flex; flex-direction: column; align-items: center; justify-content: flex-start;
+    gap: 12px;
+  }
+  .stage-foot {
+    padding: 8px 14px; border-top: 1px solid var(--page-border);
+    font-size: 11px; color: var(--page-muted);
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    background: var(--page-surface);
+  }
+
+  /* ==================== SHARED TYPO & CONTROLS ==================== */
+  .mono { font-family: var(--font-mono); }
+  .tabular { font-variant-numeric: tabular-nums; }
+  .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .app-icon { width: 18px; height: 18px; border-radius: 4.5px; object-fit: cover; flex-shrink: 0; display: block; }
+  .app-icon-20 { width: 20px; height: 20px; border-radius: 5px; object-fit: cover; flex-shrink: 0; display: block; }
+  .app-icon-26 { width: 26px; height: 26px; border-radius: 6.5px; object-fit: cover; flex-shrink: 0; display: block; }
+  .traffic-lights { display: flex; gap: 6px; align-items: center; flex-shrink: 0; }
+  .tl { width: 10px; height: 10px; border-radius: 50%; }
+  .tl.r { background: #FF5F57; }
+  .tl.y { background: #FEBC2E; }
+  .tl.g { background: #28C840; }
+
+  /* Option C Core Primitives */
+  .c-win {
+    width: 100%;
+    background: var(--c-win); color: var(--c-text);
+    border-radius: 14px; box-shadow: var(--c-shadow);
+    overflow: hidden; font-size: 13px;
+    position: relative;
+  }
+  .c-card {
+    background: var(--c-card);
+    border: 1px solid var(--c-border);
+    border-radius: 11px;
+    box-shadow: var(--c-card-shadow);
+    overflow: hidden;
+  }
+  .c-btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 4.5px;
+    padding: 4.5px 9.5px; border-radius: 7.5px;
+    background: var(--c-btn); border: 1px solid var(--c-border);
+    color: var(--c-text); font-family: inherit; font-size: 11.5px; font-weight: 600;
+    cursor: pointer; white-space: nowrap; flex-shrink: 0; transition: all 0.12s;
+  }
+  .c-btn:hover { border-color: var(--c-border-strong); }
+  .c-btn.primary { background: var(--c-accent); border-color: transparent; color: #fff; }
+  .c-btn.primary:hover { filter: brightness(1.08); }
+  .c-btn.destructive { background: var(--c-red-soft); border-color: var(--c-red-border); color: var(--c-red); }
+  .c-btn.amber { background: var(--c-amber-card); border-color: var(--c-amber-border); color: var(--c-amber); }
+  .c-btn.quiet { background: transparent; border-color: transparent; color: var(--c-secondary); padding: 4px 6px; font-weight: 500; }
+  .c-btn.quiet:hover { background: var(--c-hover); color: var(--c-text); }
+  .c-btn.ghost { background: var(--c-btn); border-color: transparent; color: var(--c-secondary); font-weight: 500; padding: 3.5px 7px; border-radius: 6px; font-size: 11px; }
+  .c-btn.ghost:hover { color: var(--c-text); border-color: var(--c-border); }
+  .c-btn.copied { background: var(--c-green-soft) !important; color: var(--c-green) !important; border-color: transparent !important; }
+
+  .c-pill-green {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 2.5px 8.5px; border-radius: 99px;
+    background: var(--c-green-soft); color: var(--c-green);
+    font-size: 11px; font-weight: 600; white-space: nowrap; flex-shrink: 0;
+  }
+  .c-pill-amber {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 2px 7px; border-radius: 99px;
+    background: var(--c-amber-card); border: 1px solid var(--c-amber-border);
+    color: var(--c-amber); font-size: 10.5px; font-weight: 600; white-space: nowrap;
+  }
+  .c-seg {
+    display: inline-flex; padding: 2px; border-radius: 8px;
+    background: var(--c-recess); border: 1px solid var(--c-border);
+  }
+  .c-seg-item {
+    border: none; background: transparent; color: var(--c-secondary);
+    font-family: inherit; font-size: 11.5px; font-weight: 500;
+    padding: 3px 9px; border-radius: 6px; cursor: pointer; white-space: nowrap;
+  }
+  .c-seg-item.active {
+    background: var(--c-card); color: var(--c-text); font-weight: 600;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.14);
+  }
+  .c-select-quiet {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 3px 7px; border-radius: 6px;
+    font-size: 11.5px; font-weight: 500; color: var(--c-secondary);
+    cursor: pointer; white-space: nowrap;
+  }
+  .c-select-quiet:hover { background: var(--c-hover); color: var(--c-text); }
+
+  /* Interactive Mini Pill Switch (for Auto-Listen & Settings toggles) */
+  .c-switch {
+    width: 28px; height: 16px; border-radius: 99px;
+    background: rgba(130, 124, 116, 0.34);
+    border: 1px solid var(--c-border);
+    position: relative; cursor: pointer; flex-shrink: 0;
+    transition: background 0.15s ease;
+    display: inline-block; vertical-align: middle;
+  }
+  .c-switch::after {
+    content: ""; width: 12px; height: 12px; border-radius: 50%;
+    background: #FFFFFF; position: absolute; top: 1px; left: 1px;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.3);
+    transition: transform 0.15s ease;
+  }
+  .c-switch.on { background: var(--c-green); border-color: transparent; }
+  .c-switch.on::after { transform: translateX(12px); }
+
+  /* Floating Dropdown Context Menu */
+  .c-menu-wrap { position: relative; display: inline-flex; }
+  .c-dropdown {
+    display: none;
+    position: absolute; top: calc(100% + 4px); right: 0; z-index: 60;
+    min-width: 196px;
+    background: var(--c-menu-pop); color: var(--c-text);
+    border: 1px solid var(--c-border-strong);
+    border-radius: 10px; padding: 4px;
+    box-shadow: 0 14px 36px rgba(0,0,0,0.45);
+    font-size: 12px;
+  }
+  .c-dropdown.open { display: flex; flex-direction: column; gap: 1px; }
+  .c-dd-item {
+    border: none; background: transparent; color: var(--c-text);
+    font-family: inherit; font-size: 12px; text-align: left;
+    padding: 6px 9px; border-radius: 6px; cursor: pointer;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    white-space: nowrap;
+  }
+  .c-dd-item:hover { background: var(--c-hover); }
+  .c-dd-item.muted { color: var(--c-secondary); cursor: default; font-size: 11px; }
+  .c-dd-item.muted:hover { background: transparent; }
+  .c-dd-item.danger { color: var(--c-red); }
+  .c-dd-sep { height: 1px; background: var(--c-hairline); margin: 3px 6px; }
+
+  /* ==================== SURFACE 1: MENU BAR & COMPACT POPOVER (360px) ==================== */
+  .icon-legend-bar {
+    background: var(--page-surface); border: 1px solid var(--page-border);
+    border-radius: 12px; padding: 11px 16px; margin-bottom: 16px;
+    display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+  }
+  .icon-state-pill {
+    display: inline-flex; align-items: center; gap: 8px;
+    background: var(--page-surface-2); border: 1px solid var(--page-border);
+    padding: 5px 10px; border-radius: 8px; font-size: 12px;
+  }
+  .menubar-strip {
+    width: 100%; max-width: 360px; height: 28px; border-radius: 7px;
+    padding: 0 10px; display: flex; align-items: center; justify-content: flex-end; gap: 12px;
+    font-size: 12px; font-weight: 500;
+    background: var(--c-menubar); color: var(--c-text); border: 1px solid var(--c-border);
+  }
+  .mb-item { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: 5px; position: relative; }
+
+  .pop-shell { width: 360px; max-width: 100%; }
+  .pop-header {
+    padding: 11px 12px 9px;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .pop-icon-btn {
+    border: none; background: var(--c-btn); color: var(--c-secondary);
+    width: 26px; height: 26px; border-radius: 7px;
+    display: inline-grid; place-items: center; cursor: pointer; font-size: 12.5px;
+  }
+  .pop-icon-btn:hover { color: var(--c-text); }
+
+  .pop-radar {
+    margin: 0 12px 10px; padding: 9px 12px; border-radius: 11px;
+    background: var(--c-amber-card); border: 1px solid var(--c-amber-border);
+    display: flex; flex-direction: column; gap: 6px;
+  }
+  .pop-radar-top {
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 10.5px; font-weight: 700; color: var(--c-amber);
+  }
+
+  .pop-cards { padding: 0 12px 10px; display: flex; flex-direction: column; gap: 10px; }
+  .dev-hdr {
+    height: 32px; padding: 0 9px 0 10px;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    user-select: none;
+  }
+  .dev-hdr-left {
+    display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1;
+    cursor: pointer; font-size: 11.5px; font-weight: 600; color: var(--c-secondary);
+  }
+  .dev-hdr-left:hover { color: var(--c-text); }
+  .dev-chev { font-size: 10px; width: 11px; text-align: center; color: var(--c-tertiary); flex-shrink: 0; }
+  .dev-count { font-size: 10.5px; color: var(--c-tertiary); font-weight: 500; }
+  .dev-hdr-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .auto-wrap {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-size: 10.5px; font-weight: 500; color: var(--c-tertiary); cursor: pointer;
+  }
+  .auto-wrap.is-on { color: var(--c-green); }
+
+  .dev-body { border-top: 1px solid var(--c-hairline); }
+  .dev-body.collapsed { display: none; }
+
+  .pop-row {
+    position: relative; min-height: 38px;
+    padding: 4.5px 7px 4.5px 10px;
+    display: flex; align-items: center; gap: 8.5px;
+    transition: background 0.12s;
+  }
+  .pop-row + .pop-row::before {
+    content: ""; position: absolute; top: 0; left: 37px; right: 10px; height: 1px;
+    background: var(--c-hairline);
+  }
+  .pop-row:hover { background: var(--c-hover); }
+  .pop-row-main { flex: 1; min-width: 0; }
+  .pop-row-title {
+    font-size: 12.5px; font-weight: 600; color: var(--c-text); line-height: 1.22;
+    display: flex; align-items: center; gap: 4px;
+  }
+  .pop-row-sub { font-size: 10.5px; color: var(--c-tertiary); line-height: 1.2; margin-top: 1px; }
+  .pop-badge-mini {
+    font-size: 9.5px; padding: 0.5px 4px; border-radius: 4px;
+    background: var(--c-recess); color: var(--c-secondary); flex-shrink: 0;
+  }
+  .pop-row-more {
+    border: none; background: transparent; color: var(--c-tertiary);
+    font-size: 13px; padding: 2px 4px; border-radius: 5px; cursor: pointer; flex-shrink: 0;
+  }
+  .pop-row-more:hover { color: var(--c-text); background: var(--c-hover); }
+
+  .pop-rename-inline {
+    display: flex; align-items: center; gap: 5px; width: 100%; padding: 2px 0;
+  }
+  .pop-rename-input {
+    flex: 1; min-width: 0; height: 24px; padding: 0 7px; border-radius: 6px;
+    border: 1px solid var(--c-accent); background: var(--c-win); color: var(--c-text);
+    font-family: inherit; font-size: 12px; outline: none;
+  }
+
+  .pop-local-row {
+    position: relative; min-height: 33px;
+    padding: 4px 8px 4px 10px;
+    display: flex; align-items: center; gap: 8px;
+  }
+  .pop-local-row + .pop-local-row::before {
+    content: ""; position: absolute; top: 0; left: 34px; right: 10px; height: 1px;
+    background: var(--c-hairline);
+  }
+  .pop-footer {
+    padding: 8px 12px 10px;
+    border-top: 1px solid var(--c-hairline);
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-size: 11.5px; color: var(--c-secondary);
+  }
+
+  /* ==================== SURFACE 2: QUICK SEARCH / DIRECTORY (760px) ==================== */
+  .qs-header {
+    padding: 10px 14px 9px;
+    border-bottom: 1px solid var(--c-hairline);
+    background: var(--c-sidebar);
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .qs-search-box {
+    display: flex; align-items: center; gap: 8px;
+    background: var(--c-card); border: 1px solid var(--c-border-strong);
+    border-radius: 9px; padding: 6.5px 10px;
+  }
+  .qs-split { display: grid; grid-template-columns: 51% 49%; min-height: 452px; }
+  .qs-left {
+    border-right: 1px solid var(--c-hairline);
+    padding: 8px 8px 10px;
+    display: flex; flex-direction: column; gap: 3px;
+  }
+  .qs-res-row {
+    min-height: 44px; padding: 6px 9px; border-radius: 9px;
+    display: flex; align-items: center; gap: 9px; cursor: pointer;
+    border: 1px solid transparent; transition: all 0.12s;
+  }
+  .qs-res-row:hover { background: var(--c-hover); }
+  .qs-res-row.selected {
+    background: var(--c-card); border-color: var(--c-border-strong);
+    box-shadow: var(--c-card-shadow);
+  }
+  .qs-right {
+    padding: 12px 14px;
+    display: flex; flex-direction: column; justify-content: space-between; gap: 12px;
+    background: var(--c-win);
+  }
+  .qs-prop-row {
+    padding: 8px 12px; border-bottom: 1px solid var(--c-hairline);
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    font-size: 12px;
+  }
+  .qs-prop-row:last-child { border-bottom: none; }
+  .qs-composer {
+    background: var(--c-card); border: 1px solid var(--c-border-strong);
+    border-radius: 11px; padding: 10px 11px;
+    display: flex; flex-direction: column; gap: 8px;
+  }
+
+  /* ==================== SURFACE 3: INBOX & EDITORIAL READER (840px) ==================== */
+  .inb-toolbar {
+    padding: 9px 14px;
+    border-bottom: 1px solid var(--c-hairline);
+    background: var(--c-sidebar);
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  }
+  .inb-split { display: grid; grid-template-columns: 34% 66%; min-height: 492px; }
+  .inb-list-pane {
+    border-right: 1px solid var(--c-hairline);
+    background: var(--c-sidebar);
+    display: flex; flex-direction: column; justify-content: space-between;
+  }
+  .inb-msg-row {
+    padding: 10px 11px; margin: 5px 7px 0; border-radius: 10px;
+    cursor: pointer; border: 1px solid transparent;
+    display: flex; flex-direction: column; gap: 3px;
+  }
+  .inb-msg-row:hover { background: var(--c-hover); }
+  .inb-msg-row.selected { background: var(--c-card); border-color: var(--c-border-strong); box-shadow: var(--c-card-shadow); }
+  .inb-desk {
+    padding: 14px 18px;
+    display: flex; flex-direction: column; justify-content: space-between; gap: 14px;
+    min-width: 0;
+  }
+  .inb-editorial { max-width: 64ch; font-size: 14.5px; line-height: 1.56; color: var(--c-text); }
+  .inb-editorial h4 { font-family: var(--font-display); font-size: 17px; font-weight: 700; letter-spacing: -0.02em; margin-bottom: 6px; }
+  .inb-editorial ul { margin: 7px 0 9px 18px; color: var(--c-secondary); font-size: 13.5px; }
+  .c-code { font-family: var(--font-mono); font-size: 11.5px; background: var(--c-recess); border: 1px solid var(--c-border); padding: 2px 5.5px; border-radius: 5px; }
+  .c-code-block {
+    font-family: var(--font-mono); font-size: 11.5px;
+    background: var(--c-recess); border: 1px solid var(--c-border);
+    padding: 7px 10px; border-radius: 8px; color: var(--c-text);
+  }
+  .untrusted-note {
+    background: var(--c-win); border: 1px dashed var(--c-border-strong);
+    border-radius: 8px; padding: 6px 9px;
+    font-size: 11px; color: var(--c-secondary);
+  }
+
+  /* ==================== SURFACE 4: SETTINGS SIDEBAR PREFERENCES ==================== */
+  .set-shell { display: grid; grid-template-columns: 184px 1fr; min-height: 454px; }
+  .set-sidebar {
+    background: var(--c-sidebar); border-right: 1px solid var(--c-hairline);
+    padding: 12px 10px; display: flex; flex-direction: column; justify-content: space-between;
+  }
+  .set-nav-item {
+    padding: 8px 10px; border-radius: 9px; cursor: pointer;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-size: 12.5px; font-weight: 500; color: var(--c-secondary);
+  }
+  .set-nav-item.active {
+    background: var(--c-card); color: var(--c-text); font-weight: 600;
+    box-shadow: var(--c-card-shadow);
+  }
+  .health-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+  .set-canvas {
+    padding: 15px 18px; display: flex; flex-direction: column; gap: 12px; min-width: 0;
+  }
+  .set-kicker {
+    font-size: 11px; font-weight: 700; color: var(--c-secondary);
+    display: flex; align-items: center; justify-content: space-between; margin-bottom: 5px;
+  }
+  .set-row {
+    min-height: 50px; padding: 8px 12px;
+    border-bottom: 1px solid var(--c-hairline);
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  }
+  .set-row:last-child { border-bottom: none; }
+  .set-inline-drawer {
+    background: var(--c-recess);
+    border-top: 1px solid var(--c-hairline);
+    border-bottom: 1px solid var(--c-hairline);
+    padding: 9px 12px;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    font-size: 11.5px;
+  }
+  .disclosure-btn {
+    border: none; background: transparent; color: var(--c-secondary);
+    font-family: inherit; font-size: 11.5px; font-weight: 600;
+    cursor: pointer; display: inline-flex; align-items: center; gap: 5px; padding: 2px 0;
+  }
+  .disclosure-btn:hover { color: var(--c-text); }
+  .disclosure-body {
+    display: none; margin-top: 6px; padding: 8px 10px;
+    background: var(--c-recess); border: 1px solid var(--c-border);
+    border-radius: 8px; font-size: 11.5px; color: var(--c-secondary);
+  }
+  .disclosure-body.open { display: block; }
+
+  .theme-scope {
+    background: var(--page-bg); color: var(--page-text);
+  }
+
+  @media (max-width: 1320px) {
+    .grid-3, .grid-2, .grid-work-inbox { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+
+<!-- ==================== SHARED SVG SYMBOLS ==================== -->
+<svg width="0" height="0" style="position:absolute;visibility:hidden;">
+  <defs>
+    <g id="cito-relay">
+      <path d="M 12.09 5.32 A 5.50 5.50 0 1 0 12.09 12.68" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" fill="none"/>
+      <circle cx="8" cy="9" r="1.7" fill="currentColor"/>
+      <path d="M 14.84 5.36 A 7.75 7.75 0 0 1 14.84 12.64" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" fill="none"/>
+    </g>
+    <g id="cito-relay-idle">
+      <path d="M 12.09 5.32 A 5.50 5.50 0 1 0 12.09 12.68" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" fill="none" opacity="0.72"/>
+      <circle cx="8" cy="9" r="1.6" fill="currentColor" opacity="0.72"/>
+      <path d="M 14.84 5.36 A 7.75 7.75 0 0 1 14.84 12.64" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" fill="none" opacity="0.28"/>
+    </g>
+    <g id="ic-copy">
+      <rect x="6" y="6" width="8.5" height="9.5" rx="1.6" stroke="currentColor" stroke-width="1.4" fill="none"/>
+      <path d="M4.2 12.2H3.6A1.6 1.6 0 0 1 2 10.6V3.6A1.6 1.6 0 0 1 3.6 2h5.8A1.6 1.6 0 0 1 11 3.6v.6" stroke="currentColor" stroke-width="1.4" fill="none" stroke-linecap="round"/>
+    </g>
+    <g id="ic-search">
+      <circle cx="7.5" cy="7.5" r="4.8" stroke="currentColor" stroke-width="1.5" fill="none"/>
+      <path d="M11.2 11.2L14.8 14.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+    </g>
+    <g id="ic-settings">
+      <circle cx="9" cy="9" r="2.4" stroke="currentColor" stroke-width="1.4" fill="none"/>
+      <path d="M9 2.2v1.6M9 14.2v1.6M2.2 9h1.6M14.2 9h1.6M4.2 4.2l1.1 1.1M12.7 12.7l1.1 1.1M13.8 4.2l-1.1 1.1M5.3 12.7l-1.1 1.1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+    </g>
+    <g id="ic-pencil">
+      <path d="M11.8 3.2l3 3-8.4 8.4H3.4v-3l8.4-8.4z" stroke="currentColor" stroke-width="1.35" fill="none" stroke-linejoin="round"/>
+    </g>
+  </defs>
+</svg>
+
+<!-- ==================== STICKY HEADER ==================== -->
+<header class="topbar">
+  <div class="brand-head">
+    <div class="brand-logo"><svg viewBox="0 0 18 18" width="18" height="18"><use href="#cito-relay"/></svg></div>
+    <div>
+      <div class="brand-title">Option C · Calm Editorial Control Room — Complete Master Preview</div>
+      <div class="brand-sub">100% Feature Parity with <span class="mono">src/macos/*.swift</span> · Holistically Re-Architected · Dark &amp; Light</div>
+    </div>
+  </div>
+
+  <nav class="nav-tabs" role="tablist">
+    <button class="nav-tab active" data-tab="overview">All Surfaces</button>
+    <button class="nav-tab" data-tab="menu">1. Menu Bar &amp; Popover</button>
+    <button class="nav-tab" data-tab="workspace-inbox">2 &amp; 3. Quick Search + Inbox</button>
+    <button class="nav-tab" data-tab="settings">4. Settings (All 3 Tabs)</button>
+  </nav>
+
+  <div class="top-right">
+    <a class="back-link" href="./compare.html">← A / B / C Comparison</a>
+    <div class="theme-toggle" role="group" aria-label="Appearance">
+      <button class="theme-btn active" data-set-theme="dark">Dark</button>
+      <button class="theme-btn" data-set-theme="light">Light</button>
+    </div>
+  </div>
+</header>
+
+<main class="container">
+
+  <!-- ==================== SURFACE 1: MENU BAR & RATIONALLY COMPACT POPOVER ==================== -->
+  <section id="sec-menu" class="view-section active">
+    <div class="section-header">
+      <div>
+        <div class="section-title">1. Menu Bar &amp; Collapsible Fleet Popover (360px) — 100% Feature Complete</div>
+        <div class="section-sub">Per-machine ▾/▸ folding (Option-Click: Collapse/Expand All) · Live per-machine <strong>Auto</strong> switch · Hub ⋯ &amp; Device ⋯ &amp; Row ⋯ menus · Inline Rename · Pinned 📌 &amp; Paused ⏸ badges · Collapsible Needs You &amp; Available on MBA</div>
+      </div>
+      <div style="display:flex;gap:6px;flex-shrink:0;">
+        <button class="c-btn amber" id="btn-toggle-calm-all">Toggle Calm State</button>
+        <button class="c-btn" id="btn-demo-rename">Demo Inline Rename</button>
+      </div>
+    </div>
+
+    <div class="icon-legend-bar">
+      <div style="font-size:12px;font-weight:700;">Bespoke 20×20pt C-Relay Menu Bar States <span style="font-weight:400;color:var(--page-muted);">(Priority: .warning &gt; .active &gt; .idle · Tabular unread 1..99+ · Dock badge synced)</span></div>
+      <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+        <div class="icon-state-pill"><svg viewBox="0 0 18 18" width="17" height="17"><use href="#cito-relay-idle"/></svg><strong>.idle</strong><span style="color:var(--page-muted);font-size:11px;">Resting</span></div>
+        <div class="icon-state-pill"><svg viewBox="0 0 18 18" width="17" height="17"><use href="#cito-relay"/></svg><strong>.active</strong><span style="color:var(--page-muted);font-size:11px;">Online</span></div>
+        <div class="icon-state-pill"><span style="display:inline-flex;align-items:center;gap:4px;"><svg viewBox="0 0 18 18" width="17" height="17"><use href="#cito-relay"/></svg><span class="tabular" style="font-weight:700;">2</span></span><strong>.unread</strong></div>
+        <div class="icon-state-pill"><span style="position:relative;display:inline-flex;align-items:center;gap:4px;"><svg viewBox="0 0 18 18" width="17" height="17"><use href="#cito-relay"/></svg><span style="width:6px;height:6px;border-radius:50%;background:var(--c-amber);position:absolute;top:0;left:12px;"></span><span class="tabular" style="font-weight:700;color:var(--c-amber);">1</span></span><strong>.warning</strong></div>
+      </div>
+    </div>
+
+    <div class="grid-3">
+      <!-- COL 1: Dark Attention (9 agents, workstation folded!) -->
+      <div class="stage-card">
+        <div class="stage-label">
+          <div class="stage-label-left"><span class="stage-badge">Attention · Folded</span><span class="stage-title">9 Agents · workstation Folded</span></div>
+          <span class="stage-note">Click ▾/▸, Auto, or ⋯</span>
+        </div>
+        <div class="stage-canvas">
+          <div class="menubar-strip">
+            <span style="opacity:0.45;font-size:11px;">Wi-Fi</span>
+            <span class="mb-item" style="background:var(--c-amber-card);"><svg viewBox="0 0 18 18" width="16" height="16"><use href="#cito-relay"/></svg><span style="width:5.5px;height:5.5px;border-radius:50%;background:var(--c-amber);position:absolute;top:2px;left:18px;"></span><span class="tabular" style="font-weight:700;color:var(--c-amber);">2</span></span>
+            <span style="opacity:0.75;font-size:11.5px;">Tue 4:07 PM</span>
+          </div>
+          <div data-pop-slot="dark-attention"></div>
+        </div>
+        <div class="stage-foot"><span>Option-Click any device chevron to Collapse/Expand All</span><span class="mono">360px</span></div>
+      </div>
+
+      <!-- COL 2: Dark Calm (0px radar, all 3 machines expanded!) -->
+      <div class="stage-card">
+        <div class="stage-label">
+          <div class="stage-label-left"><span class="stage-badge green">Calm · All Open</span><span class="stage-title">0px Radar · All 3 Machines Open</span></div>
+          <span class="stage-note">9 active + 2 local</span>
+        </div>
+        <div class="stage-canvas">
+          <div class="menubar-strip">
+            <span style="opacity:0.45;font-size:11px;">Wi-Fi</span>
+            <span class="mb-item"><svg viewBox="0 0 18 18" width="16" height="16"><use href="#cito-relay"/></svg></span>
+            <span style="opacity:0.75;font-size:11.5px;">Tue 4:12 PM</span>
+          </div>
+          <div data-pop-slot="dark-calm"></div>
+        </div>
+        <div class="stage-foot"><span>Per-machine Auto switch works even when machine is folded</span><span class="mono">38px rows</span></div>
+      </div>
+
+      <!-- COL 3: Light Warm Paper -->
+      <div class="stage-card theme-scope" data-theme="light">
+        <div class="stage-label">
+          <div class="stage-label-left"><span class="stage-badge">Light · Warm Paper</span><span class="stage-title">9 Agents · #FAF9F6</span></div>
+          <span class="stage-note">Daylight verified</span>
+        </div>
+        <div class="stage-canvas">
+          <div class="menubar-strip">
+            <span style="opacity:0.45;font-size:11px;">Wi-Fi</span>
+            <span class="mb-item" style="background:var(--c-amber-card);"><svg viewBox="0 0 18 18" width="16" height="16"><use href="#cito-relay"/></svg><span style="width:5.5px;height:5.5px;border-radius:50%;background:var(--c-amber);position:absolute;top:2px;left:18px;"></span><span class="tabular" style="font-weight:700;color:var(--c-amber);">2</span></span>
+            <span style="opacity:0.75;font-size:11.5px;">Tue 4:07 PM</span>
+          </div>
+          <div data-pop-slot="light-attention"></div>
+        </div>
+        <div class="stage-foot"><span>Warm Paper #FAF9F6 + crisp #FFFFFF floating cards</span><span class="mono">WCAG AA+</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== SURFACES 2 & 3: QUICK SEARCH + INBOX & APPROVALS ==================== -->
+  <section id="sec-workspace-inbox" class="view-section active">
+    <div class="section-header">
+      <div>
+        <div class="section-title">2. Quick Search / Directory (760px) &amp; 3. Inbox, Urgent Approvals &amp; 64ch Editorial Reader (840px)</div>
+        <div class="section-sub">Balanced dual-pane Directory with live Inspector + docked Composer · Consequence-first Approval card with Approve Once primary, Untrusted note boundary &amp; on-demand Technical Details · Pagination + Reply-To + 64ch Markdown reader</div>
+      </div>
+    </div>
+
+    <div class="grid-work-inbox">
+      <!-- SURFACE 2: QUICK SEARCH / DIRECTORY -->
+      <div class="stage-card">
+        <div class="stage-label">
+          <div class="stage-label-left"><span class="stage-badge blue">Surface 2</span><span class="stage-title">Quick Search / Directory — Balanced 52/48 Dual-Pane</span></div>
+          <span class="stage-note">Click rows or Management disclosure</span>
+        </div>
+        <div class="stage-canvas">
+          <div class="c-win" style="max-width:760px;">
+            <!-- Unified Calm Header -->
+            <div class="qs-header">
+              <div style="display:flex;align-items:center;gap:10px;">
+                <div class="traffic-lights"><span class="tl r"></span><span class="tl y"></span><span class="tl g"></span></div>
+                <div class="qs-search-box" style="flex:1;">
+                  <svg viewBox="0 0 18 18" width="14" height="14" style="color:var(--c-tertiary);flex-shrink:0;"><use href="#ic-search"/></svg>
+                  <span style="flex:1;font-size:13px;color:var(--c-secondary);">Search sessions, people, repos, or addresses…</span>
+                  <span class="mono" style="font-size:10.5px;color:var(--c-tertiary);background:var(--c-recess);padding:1.5px 6px;border-radius:5px;">⌘K</span>
+                </div>
+              </div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <div class="c-seg">
+                    <button class="c-seg-item active">All</button>
+                    <button class="c-seg-item">Mine</button>
+                  </div>
+                  <span class="c-select-quiet">All Types ▾</span>
+                  <span class="c-select-quiet">All Devices ▾</span>
+                  <span class="c-select-quiet">All Hubs ▾</span>
+                </div>
+                <span class="tabular" style="font-size:11px;color:var(--c-tertiary);">9 online · 2 local</span>
+              </div>
+            </div>
+
+            <!-- 52% Left Results / 48% Right Warm Inspector + Docked Composer -->
+            <div class="qs-split">
+              <!-- Left Results -->
+              <div class="qs-left" id="qs-results">
+                <div class="qs-res-row selected" data-qs-idx="0">
+                  <img src="./assets/codex.png" class="app-icon-20" alt="Codex">
+                  <div style="flex:1;min-width:0;">
+                    <div class="truncate" style="font-size:12.5px;font-weight:600;">Release Cutover</div>
+                    <div class="truncate" style="font-size:11px;color:var(--c-tertiary);">acme/service · MBP-16 · <span class="mono">#9f12</span></div>
+                  </div>
+                  <button class="c-btn ghost copy-btn" data-copy="Work:alice/codex#9f12">Copy</button>
+                </div>
+                <div class="qs-res-row" data-qs-idx="1">
+                  <img src="./assets/pi.png" class="app-icon-20" alt="Pi">
+                  <div style="flex:1;min-width:0;">
+                    <div class="truncate" style="font-size:12.5px;font-weight:600;">架构评审 · v125 视觉探索 <span class="pop-badge-mini">📌</span></div>
+                    <div class="truncate" style="font-size:11px;color:var(--c-tertiary);">acme/cito · MBA · <span class="mono">#52de</span></div>
+                  </div>
+                  <button class="c-btn ghost copy-btn" data-copy="Personal:tefx/pi#52de">Copy</button>
+                </div>
+                <div class="qs-res-row" data-qs-idx="2">
+                  <img src="./assets/claude.png" class="app-icon-20" alt="Claude">
+                  <div style="flex:1;min-width:0;">
+                    <div class="truncate" style="font-size:12.5px;font-weight:600;">API v2 Schema Migration</div>
+                    <div class="truncate" style="font-size:11px;color:var(--c-tertiary);">acme/core · workstation · <span class="mono">#7b04</span></div>
+                  </div>
+                  <button class="c-btn ghost copy-btn" data-copy="Personal:tefx/claude#7b04">Copy</button>
+                </div>
+                <div class="qs-res-row" data-qs-idx="3">
+                  <img src="./assets/antigravity.png" class="app-icon-20" alt="Antigravity">
+                  <div style="flex:1;min-width:0;">
+                    <div class="truncate" style="font-size:12.5px;font-weight:600;">Telegram UTF-16 Entities</div>
+                    <div class="truncate" style="font-size:11px;color:var(--c-tertiary);">acme/bot · MBP-16 · <span class="mono">#1e44</span></div>
+                  </div>
+                  <button class="c-btn ghost copy-btn" data-copy="Personal:tefx/antigravity#1e44">Copy</button>
+                </div>
+
+                <!-- Available on This Mac section inside Directory -->
+                <div style="margin-top:8px;padding:7px 9px 3px;border-top:1px solid var(--c-hairline);font-size:10.5px;font-weight:700;color:var(--c-tertiary);display:flex;justify-content:space-between;">
+                  <span>Available on This Mac</span>
+                  <span style="color:var(--c-amber);">1 reload · 1 open</span>
+                </div>
+                <div class="qs-res-row" style="min-height:36px;">
+                  <img src="./assets/pi.png" class="app-icon" alt="Pi">
+                  <span class="truncate" style="flex:1;font-size:12px;color:var(--c-secondary);">Build Checks</span>
+                  <button class="c-btn amber copy-btn" data-copy="/reload" style="font-family:var(--font-mono);font-size:10.5px;padding:2.5px 7px;">/reload</button>
+                </div>
+                <div class="qs-res-row" style="min-height:36px;">
+                  <img src="./assets/claude.png" class="app-icon" alt="Claude">
+                  <span class="truncate" style="flex:1;font-size:12px;color:var(--c-secondary);">Design Review</span>
+                  <button class="c-btn ghost" style="padding:2.5px 7px;">+ Listen</button>
+                </div>
+              </div>
+
+              <!-- Right Inspector (Warm Card + Docked Composer) -->
+              <div class="qs-right">
+                <div style="display:flex;flex-direction:column;gap:10px;">
+                  <div class="c-card">
+                    <div style="padding:11px 12px;border-bottom:1px solid var(--c-hairline);display:flex;flex-direction:column;gap:8px;">
+                      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                        <div style="display:flex;align-items:center;gap:9px;min-width:0;">
+                          <img src="./assets/codex.png" class="app-icon-26" id="qs-insp-icon" alt="">
+                          <div style="min-width:0;">
+                            <div class="truncate" style="font-weight:700;font-size:14px;" id="qs-insp-title">Release Cutover</div>
+                            <div class="truncate" style="font-size:11px;color:var(--c-secondary);" id="qs-insp-sub">acme/service · Zhaomengs-MBP-16</div>
+                          </div>
+                        </div>
+                        <button class="c-btn quiet" title="Rename session"><svg viewBox="0 0 18 18" width="13" height="13"><use href="#ic-pencil"/></svg></button>
+                      </div>
+                      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;background:var(--c-recess);padding:6px 8px;border-radius:8px;">
+                        <span class="mono truncate" style="font-size:11.5px;user-select:all;" id="qs-insp-addr">Work:alice/codex#9f12</span>
+                        <button class="c-btn primary copy-btn" id="qs-insp-copy" data-copy="Work:alice/codex#9f12" style="padding:3.5px 9px;font-size:11px;">Copy Address</button>
+                      </div>
+                    </div>
+
+                    <div class="qs-prop-row">
+                      <span style="color:var(--c-secondary);">Visibility</span>
+                      <div class="c-seg">
+                        <button class="c-seg-item">Only Me</button>
+                        <button class="c-seg-item active">Everyone</button>
+                      </div>
+                    </div>
+                    <div class="qs-prop-row">
+                      <span style="color:var(--c-secondary);">Listen Mode</span>
+                      <div style="display:flex;align-items:center;gap:7px;">
+                        <span class="c-pill-green">Pinned</span>
+                        <button class="c-btn quiet" style="font-size:11px;">Unpin</button>
+                      </div>
+                    </div>
+                    <div style="padding:8px 12px;">
+                      <div style="display:flex;align-items:center;justify-content:space-between;">
+                        <button class="disclosure-btn" data-disc="qs-mgmt-disc">▸ Management</button>
+                        <span style="font-size:11.5px;color:var(--c-amber);font-weight:600;">Approval required</span>
+                      </div>
+                      <div class="disclosure-body" id="qs-mgmt-disc">
+                        <div><strong>Hub policy (Work):</strong> Ask before remote rename or stop.</div>
+                        <div style="margin-top:3px;"><strong>Explicit grants:</strong> 0 active trusted managers for this session.</div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div style="display:flex;justify-content:flex-end;">
+                    <button class="c-btn quiet" style="color:var(--c-red);font-size:11.5px;">Stop Session…</button>
+                  </div>
+                </div>
+
+                <!-- Docked Pinned Draft Composer (Zero To: + Pinned to duplication!) -->
+                <div class="qs-composer">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                    <span class="truncate" style="font-size:11.5px;font-weight:600;color:var(--c-secondary);">Message to <span class="mono" style="color:var(--c-text);" id="qs-comp-target">Work:alice/codex#9f12</span></span>
+                    <span class="pop-badge-mini" id="qs-comp-pin" style="display:none;">📌 Pinned</span>
+                  </div>
+                  <div style="font-size:13px;color:var(--c-tertiary);min-height:46px;line-height:1.45;">Confirm rollback test result before tagging v0.35.0…</div>
+                  <div style="display:flex;align-items:center;justify-content:flex-end;gap:6px;">
+                    <button class="c-btn quiet" style="font-size:11.5px;">Cancel</button>
+                    <button class="c-btn primary">Send <span class="mono" style="opacity:0.8;font-size:10px;">⌘↵</span></button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="stage-foot"><span>Zero empty Form void · Single composer header (📌 only when browsing away)</span><span class="mono">52% / 48% Split</span></div>
+      </div>
+
+      <!-- SURFACE 3: INBOX, URGENT APPROVALS & 64ch EDITORIAL READER -->
+      <div class="stage-card">
+        <div class="stage-label">
+          <div class="stage-label-left"><span class="stage-badge">Surface 3</span><span class="stage-title">Inbox, Approvals &amp; 64ch Editorial Reader</span></div>
+          <span class="stage-note">Approve Once primary · Click Technical Details or ⋯</span>
+        </div>
+        <div class="stage-canvas">
+          <div class="c-win" style="max-width:840px;">
+            <!-- Single Sleek Top Toolbar -->
+            <div class="inb-toolbar">
+              <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+                <div class="traffic-lights"><span class="tl r"></span><span class="tl y"></span><span class="tl g"></span></div>
+                <div class="c-seg">
+                  <button class="c-seg-item active">For Me</button>
+                  <button class="c-seg-item">Unread</button>
+                  <button class="c-seg-item">All Activity</button>
+                </div>
+                <span class="c-select-quiet">All Hubs ▾</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:7px;">
+                <div style="display:flex;align-items:center;gap:5px;background:var(--c-card);border:1px solid var(--c-border);border-radius:7px;padding:3.5px 8px;width:146px;">
+                  <svg viewBox="0 0 18 18" width="12" height="12" style="color:var(--c-tertiary);"><use href="#ic-search"/></svg>
+                  <span style="font-size:11.5px;color:var(--c-tertiary);">Search Activity…</span>
+                </div>
+                <span class="tabular" style="font-size:11px;font-weight:700;background:var(--c-accent-soft);color:var(--c-accent-text);padding:2.5px 7.5px;border-radius:99px;white-space:nowrap;">2 unread</span>
+                <div class="c-menu-wrap">
+                  <button class="c-btn quiet dd-trigger">⋯</button>
+                  <div class="c-dropdown">
+                    <button class="c-dd-item">Mark All Read…</button>
+                    <div class="c-dd-sep"></div>
+                    <button class="c-dd-item danger">Clear History…</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 35% Message List / 65% Editorial Desk -->
+            <div class="inb-split">
+              <!-- Left Thread List + Pagination -->
+              <div class="inb-list-pane">
+                <div>
+                  <div class="inb-msg-row selected">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:5px;">
+                      <div style="display:flex;align-items:center;gap:6px;min-width:0;">
+                        <span style="width:6.5px;height:6.5px;border-radius:50%;background:var(--c-accent);flex-shrink:0;"></span>
+                        <img src="./assets/codex.png" class="app-icon" style="width:16px;height:16px;" alt="Codex">
+                        <span class="truncate" style="font-weight:700;font-size:12px;">Release Cutover</span>
+                      </div>
+                      <span style="font-size:10px;color:var(--c-tertiary);flex-shrink:0;">4:07p</span>
+                    </div>
+                    <div style="display:flex;align-items:center;justify-content:space-between;padding-left:12px;">
+                      <span class="truncate" style="font-size:10.5px;color:var(--c-tertiary);">→ @alice · Work</span>
+                    </div>
+                    <div style="font-size:11.5px;color:var(--c-secondary);padding-left:12px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">Ready for final sign-off on v0.35.0 before tagging…</div>
+                  </div>
+
+                  <div class="inb-msg-row">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:5px;">
+                      <div style="display:flex;align-items:center;gap:6px;min-width:0;">
+                        <span style="width:6.5px;height:6.5px;border-radius:50%;background:var(--c-accent);flex-shrink:0;"></span>
+                        <img src="./assets/pi.png" class="app-icon" style="width:16px;height:16px;" alt="Pi">
+                        <span class="truncate" style="font-weight:700;font-size:12px;">架构评审 · v125</span>
+                      </div>
+                      <span style="font-size:10px;color:var(--c-tertiary);flex-shrink:0;">3:52p</span>
+                    </div>
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;padding-left:12px;">
+                      <span class="truncate" style="font-size:10.5px;color:var(--c-tertiary);">→ @alice · Personal</span>
+                      <span class="c-pill-amber" style="padding:0.5px 5px;font-size:9.5px;">Held</span>
+                    </div>
+                    <div style="font-size:11.5px;color:var(--c-secondary);padding-left:12px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">Queued while Inbox was paused on MBA.</div>
+                  </div>
+
+                  <div class="inb-msg-row">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:5px;">
+                      <div style="display:flex;align-items:center;gap:6px;min-width:0;padding-left:12px;">
+                        <img src="./assets/claude.png" class="app-icon" style="width:16px;height:16px;" alt="Claude">
+                        <span class="truncate" style="font-weight:600;font-size:12px;color:var(--c-secondary);">API v2 Schema</span>
+                      </div>
+                      <span style="font-size:10px;color:var(--c-tertiary);flex-shrink:0;">2:14p</span>
+                    </div>
+                    <div class="truncate" style="font-size:11px;color:var(--c-tertiary);padding-left:12px;">WAL migration verified cleanly.</div>
+                  </div>
+                </div>
+
+                <!-- Clean Pagination Bar -->
+                <div style="padding:8px 11px;border-top:1px solid var(--c-hairline);display:flex;align-items:center;justify-content:space-between;font-size:10.5px;color:var(--c-tertiary);">
+                  <span class="tabular">1–50 of 182</span>
+                  <div style="display:flex;gap:8px;">
+                    <span style="opacity:0.45;">First</span>
+                    <span style="color:var(--c-secondary);font-weight:600;cursor:pointer;">Next →</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Right Editorial Reading & Approval Desk -->
+              <div class="inb-desk">
+                <div style="display:flex;flex-direction:column;gap:12px;">
+                  <!-- Collapsible Warm Amber Consequence-First Approval Card -->
+                  <div class="pop-radar" style="margin:0;padding:11px 13px;gap:7px;">
+                    <div class="pop-radar-top">
+                      <span>Pending Approval · Work Hub</span>
+                      <span class="tabular">0:45 remaining</span>
+                    </div>
+                    <div style="font-family:var(--font-display);font-size:15px;font-weight:700;letter-spacing:-0.015em;line-height:1.3;">
+                      Rename session "api-v2" to "Release Cutover" on MBA
+                    </div>
+                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:11.5px;color:var(--c-secondary);">
+                      <span>Requested by <span class="mono">Work:alice/codex#9f12</span></span>
+                      <button class="disclosure-btn" data-disc="inb-tech-uuid" style="font-size:11px;color:var(--c-amber);">▸ Technical Details</button>
+                    </div>
+                    <div class="disclosure-body" id="inb-tech-uuid" style="margin-top:2px;">
+                      <div class="mono" style="font-size:10.5px;line-height:1.5;">
+                        Requester ID: c_f5fb7a192fd09efc<br>
+                        Device UUID: 506a82ae-d460-4bb9-8c2d-2da171f531f7<br>
+                        Target Session: c_7a776fe860381139
+                      </div>
+                    </div>
+                    <div class="untrusted-note">
+                      <strong style="color:var(--c-text);font-size:10px;text-transform:uppercase;letter-spacing:0.03em;">Untrusted note</strong> — "Aligning session title with release cutover ticket #412"
+                    </div>
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:2px;">
+                      <button class="c-btn destructive">Deny</button>
+                      <div style="display:flex;align-items:center;gap:6px;">
+                        <button class="c-btn">Approve &amp; Trust</button>
+                        <button class="c-btn primary">Approve Once</button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- Message Header + Clean Action Rail (NO 5-button wall!) -->
+                  <div style="display:flex;flex-direction:column;gap:5px;padding-bottom:9px;border-bottom:1px solid var(--c-hairline);">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                      <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+                        <img src="./assets/codex.png" class="app-icon-26" alt="Codex">
+                        <div style="min-width:0;">
+                          <div class="truncate" style="font-weight:700;font-size:13px;">Release Cutover <span style="font-weight:400;color:var(--c-secondary);">→ @alice</span></div>
+                          <div class="truncate" style="font-size:11px;color:var(--c-tertiary);">Work · MBP-16 · 4:07 PM</div>
+                        </div>
+                      </div>
+                      <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
+                        <button class="c-btn primary">Reply</button>
+                        <button class="c-btn quiet" style="font-size:11.5px;">Mark Read</button>
+                        <div class="c-menu-wrap">
+                          <button class="c-btn quiet dd-trigger">⋯</button>
+                          <div class="c-dropdown">
+                            <button class="c-dd-item">Copy Raw</button>
+                            <button class="c-dd-item">Details…</button>
+                            <button class="c-dd-item">Load Original</button>
+                            <div class="c-dd-sep"></div>
+                            <button class="c-dd-item danger">Remove…</button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                    <div style="font-size:11px;color:var(--c-tertiary);padding-left:34px;">↩ In reply to: <em>Check rollback checklist before tagging</em></div>
+                  </div>
+
+                  <!-- 64ch Editorial Markdown Reader -->
+                  <div class="inb-editorial">
+                    <h4>Release Verification</h4>
+                    <p style="font-size:14px;color:var(--c-secondary);">Ready for final sign-off on <strong style="color:var(--c-text);">v0.35.0</strong> before tagging:</p>
+                    <ul>
+                      <li>Confirm rollback smoke test passed on MBA</li>
+                      <li>Verify <span class="c-code">cito_send</span> delivery to <span class="c-code">@alice</span> via Telegram</li>
+                    </ul>
+                    <div class="c-code-block">git tag -a v0.35.0 -m "Release v0.35.0"</div>
+                  </div>
+                </div>
+
+                <!-- Docked Inline Reply Composer -->
+                <div style="background:var(--c-card);border:1px solid var(--c-border-strong);border-radius:11px;padding:8px 11px;display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                  <span style="font-size:12.5px;color:var(--c-tertiary);">Write a reply to Release Cutover…</span>
+                  <div style="display:flex;align-items:center;gap:6px;">
+                    <button class="c-btn quiet" style="font-size:11px;">Cancel Reply</button>
+                    <button class="c-btn primary">Send <span class="mono" style="opacity:0.8;font-size:10px;">⌘↵</span></button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="stage-foot"><span>Zero raw UUIDs above consequence · Clean Reply + Mark Read + ⋯ overflow</span><span class="mono">64ch Editorial</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== SURFACE 4: SETTINGS (ALL 3 COMPLETE TABS + PROGRESSIVE SHEETS) ==================== -->
+  <section id="sec-settings" class="view-section active">
+    <div class="section-header">
+      <div>
+        <div class="section-title">4. Settings — Option C Sidebar Preferences (All 3 Complete Tabs + Content-Fitted Sheets)</div>
+        <div class="section-sub">Every real feature from Agent Apps, Human Channels &amp; Hubs &amp; Network integrated cleanly · Zero double "Connected", zero permanent First Signal Guide, zero Telegram Chat ID DTO dump, zero empty 480×410 modal voids</div>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <!-- TAB 1: AGENT APPS -->
+      <div class="stage-card">
+        <div class="stage-label">
+          <div class="stage-label-left"><span class="stage-badge">Settings · Tab 1</span><span class="stage-title">Agent Apps · Global Shortcut · Remote MCP</span></div>
+          <span class="stage-note">Zero double "Connected"</span>
+        </div>
+        <div class="stage-canvas">
+          <div class="c-win">
+            <div class="set-shell">
+              <div class="set-sidebar">
+                <div>
+                  <div style="display:flex;align-items:center;gap:8px;padding:2px 6px 12px;"><div class="traffic-lights"><span class="tl r"></span><span class="tl y"></span><span class="tl g"></span></div><span style="font-size:12px;font-weight:700;color:var(--c-secondary);">Settings</span></div>
+                  <div class="set-nav-item active"><span>Agent Apps</span><span class="health-dot" style="background:var(--c-amber);"></span></div>
+                  <div class="set-nav-item"><span>Human Channels</span><span class="health-dot" style="background:var(--c-green);"></span></div>
+                  <div class="set-nav-item"><span>Hubs &amp; Network</span><span class="health-dot" style="background:var(--c-green);"></span></div>
+                </div>
+                <div style="padding:10px 8px 2px;border-top:1px solid var(--c-hairline);display:flex;flex-direction:column;gap:7px;font-size:11.5px;color:var(--c-secondary);">
+                  <label style="display:flex;align-items:center;gap:7px;cursor:pointer;"><input type="checkbox" checked style="accent-color:var(--c-accent);"><span>Start at Login</span></label>
+                  <div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--c-tertiary);">
+                    <span class="mono">v0.34.1</span>
+                    <button class="c-btn quiet" style="font-size:11px;padding:2px 5px;color:var(--c-accent-text);">Updates…</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="set-canvas">
+                <!-- Single-row Global Shortcut -->
+                <div class="c-card">
+                  <div class="set-row" style="min-height:44px;">
+                    <div><div style="font-weight:600;font-size:12.5px;">Quick Search Shortcut</div><div style="font-size:11px;color:var(--c-tertiary);">Global hotkey across macOS</div></div>
+                    <div style="display:flex;align-items:center;gap:6px;">
+                      <span class="mono" style="font-size:11.5px;background:var(--c-recess);border:1px solid var(--c-border);padding:2.5px 7px;border-radius:6px;">⌃⌥K</span>
+                      <button class="c-btn" style="padding:3.5px 8px;">Record…</button>
+                      <button class="c-btn quiet" style="font-size:11px;">Turn Off</button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Agent Apps -->
+                <div>
+                  <div class="set-kicker"><span>Agent Apps</span><span style="font-weight:400;color:var(--c-tertiary);">2 healthy · 1 needs repair</span></div>
+                  <div class="c-card">
+                    <div class="set-row">
+                      <div style="display:flex;align-items:center;gap:10px;"><img src="./assets/pi.png" class="app-icon-26" alt="Pi"><div><div style="font-weight:600;">Pi</div><div style="font-size:11px;color:var(--c-secondary);">pi CLI</div></div></div>
+                      <div style="display:flex;align-items:center;gap:7px;"><span class="c-pill-green">Connected</span><button class="c-btn quiet">⋯</button></div>
+                    </div>
+                    <div class="set-row">
+                      <div style="display:flex;align-items:center;gap:10px;"><img src="./assets/codex.png" class="app-icon-26" alt="Codex"><div><div style="font-weight:600;">Codex</div><div style="font-size:11px;color:var(--c-secondary);">codex CLI · Codex.app</div></div></div>
+                      <div style="display:flex;align-items:center;gap:7px;"><span class="c-pill-green">Connected</span><button class="c-btn quiet">⋯</button></div>
+                    </div>
+                    <div class="set-row">
+                      <div style="display:flex;align-items:center;gap:10px;"><img src="./assets/antigravity.png" class="app-icon-26" alt="Antigravity"><div><div style="font-weight:600;">Antigravity</div><div style="font-size:11px;color:var(--c-amber);">Hook update needed</div></div></div>
+                      <div style="display:flex;align-items:center;gap:6px;">
+                        <button class="c-btn primary" style="padding:4px 9px;">Repair</button>
+                        <div class="c-menu-wrap"><button class="c-btn quiet dd-trigger">⋯</button><div class="c-dropdown"><button class="c-dd-item danger">Disconnect…</button></div></div>
+                      </div>
+                    </div>
+                    <div class="set-row">
+                      <div style="display:flex;align-items:center;gap:10px;"><img src="./assets/claude.png" class="app-icon-26" style="opacity:0.75;" alt="Claude"><div><div style="font-weight:600;">Claude Code</div><div style="font-size:11px;color:var(--c-tertiary);">Not connected</div></div></div>
+                      <button class="c-btn">Set Up</button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Remote MCP Card -->
+                <div class="c-card" style="padding:10px 12px;display:flex;flex-direction:column;gap:7px;">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                    <div style="display:flex;align-items:center;gap:6px;"><strong style="font-size:12.5px;">Remote MCP</strong><span class="c-select-quiet" style="background:var(--c-recess);padding:2px 7px;">Personal ▾</span></div>
+                    <button class="c-btn copy-btn" data-copy="https://hub.example.com/mcp/personal" style="padding:3.5px 8px;">Copy URL</button>
+                  </div>
+                  <div class="mono truncate" style="font-size:11px;color:var(--c-secondary);background:var(--c-recess);padding:5px 8px;border-radius:6px;">https://hub.example.com/mcp/personal</div>
+                  <div>
+                    <button class="disclosure-btn" data-disc="mcp-setup-disc">▸ Setup instructions</button>
+                    <div class="disclosure-body" id="mcp-setup-disc">Paste this Streamable HTTP endpoint into any remote MCP client and authenticate with your Personal Hub account.</div>
+                  </div>
+                </div>
+
+                <div style="display:flex;justify-content:flex-end;">
+                  <button class="c-btn quiet" style="color:var(--c-red);font-size:11px;">Disconnect All Apps…</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="stage-foot"><span>Zero permanent First Signal Guide · Repair &amp; Set Up surface only when needed</span><span class="mono">Tab 1 / 3</span></div>
+      </div>
+
+      <!-- TAB 2: HUMAN CHANNELS -->
+      <div class="stage-card">
+        <div class="stage-label">
+          <div class="stage-label-left"><span class="stage-badge green">Settings · Tab 2</span><span class="stage-title">Human Channels · Unified Inbox &amp; This Mac · Hub Services</span></div>
+          <span class="stage-note">Zero Chat ID DTO dump · Click Edit…</span>
+        </div>
+        <div class="stage-canvas">
+          <div class="c-win">
+            <div class="set-shell">
+              <div class="set-sidebar">
+                <div>
+                  <div style="display:flex;align-items:center;gap:8px;padding:2px 6px 12px;"><div class="traffic-lights"><span class="tl r"></span><span class="tl y"></span><span class="tl g"></span></div><span style="font-size:12px;font-weight:700;color:var(--c-secondary);">Settings</span></div>
+                  <div class="set-nav-item"><span>Agent Apps</span><span class="health-dot" style="background:var(--c-amber);"></span></div>
+                  <div class="set-nav-item active"><span>Human Channels</span><span class="health-dot" style="background:var(--c-green);"></span></div>
+                  <div class="set-nav-item"><span>Hubs &amp; Network</span><span class="health-dot" style="background:var(--c-green);"></span></div>
+                </div>
+                <div style="padding:10px 8px 2px;border-top:1px solid var(--c-hairline);font-size:11px;color:var(--c-tertiary);">@alice · 2 Hubs</div>
+              </div>
+
+              <div class="set-canvas">
+                <!-- Hub Scope Selector -->
+                <div style="display:flex;align-items:center;justify-content:space-between;">
+                  <div class="c-seg">
+                    <button class="c-seg-item active">Personal</button>
+                    <button class="c-seg-item">Work</button>
+                  </div>
+                  <span style="font-size:11.5px;color:var(--c-secondary);">Human Node: <strong style="color:var(--c-text);">@alice</strong></span>
+                </div>
+
+                <!-- Unified Compact 2-Row Inbox & This Mac Card -->
+                <div>
+                  <div class="set-kicker"><span>Inbox &amp; This Mac</span><span style="font-weight:400;color:var(--c-tertiary);">Consolidated from 2 Form sections</span></div>
+                  <div class="c-card">
+                    <div class="set-row" style="min-height:46px;">
+                      <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+                        <strong style="font-size:12.5px;">Shared Inbox</strong>
+                        <span class="c-pill-green">Active</span>
+                      </div>
+                      <div style="display:flex;align-items:center;gap:8px;">
+                        <span class="c-select-quiet" style="font-size:11px;">Visibility: Everyone ▾</span>
+                        <button class="c-btn" style="padding:3.5px 8px;">Pause</button>
+                      </div>
+                    </div>
+                    <div class="set-row" style="min-height:40px;padding-top:6px;padding-bottom:6px;">
+                      <span style="font-size:11.5px;color:var(--c-secondary);">Auto-mark read on external delivery</span>
+                      <span class="c-switch on toggle-switch"></span>
+                    </div>
+                    <div class="set-row" style="min-height:42px;">
+                      <div style="display:flex;align-items:center;gap:7px;">
+                        <strong style="font-size:12.5px;">This Mac (MBA)</strong>
+                        <span style="font-size:11.5px;color:var(--c-green);">Attached ✓</span>
+                      </div>
+                      <button class="c-btn quiet" style="font-size:11.5px;">Detach…</button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Personal Destinations (S2 Healthy = 1 serene row + S0 Reusable = Link @alice!) -->
+                <div>
+                  <div class="set-kicker"><span>Personal Destinations</span><span style="font-weight:400;color:var(--c-tertiary);">Resting S2 = 1 serene row</span></div>
+                  <div class="c-card">
+                    <div class="set-row">
+                      <div style="display:flex;align-items:center;gap:10px;"><img src="./assets/telegram.png" class="app-icon-26" alt="Telegram"><div><div style="font-weight:600;">Telegram <span style="font-weight:400;color:var(--c-secondary);">· Personal</span></div><div style="font-size:11px;color:var(--c-secondary);">@alice · Replies active</div></div></div>
+                      <div style="display:flex;align-items:center;gap:6px;">
+                        <span class="c-pill-green">Connected</span>
+                        <button class="c-btn test-btn" style="padding:3.5px 8px;">Send Test</button>
+                        <div class="c-menu-wrap">
+                          <button class="c-btn quiet dd-trigger">⋯</button>
+                          <div class="c-dropdown">
+                            <button class="c-dd-item" data-toggle-inline="tg-inline-edit">Edit…</button>
+                            <button class="c-dd-item">Pause</button>
+                            <button class="c-dd-item">Re-pair…</button>
+                            <button class="c-dd-item">Setup Guide</button>
+                            <div class="c-dd-sep"></div>
+                            <button class="c-dd-item danger">Unpair…</button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                    <!-- Clickable Inline Edit Drawer (Hidden by default? Or sleekly collapsible on click) -->
+                    <div class="set-inline-drawer" id="tg-inline-edit" style="display:none;">
+                      <span style="color:var(--c-secondary);"><strong style="color:var(--c-text);">Edit Destination</strong> · Paired private chat @alice</span>
+                      <div style="display:flex;gap:5px;"><button class="c-btn">Re-pair…</button><button class="c-btn destructive">Unpair…</button></div>
+                    </div>
+                    <div class="set-row">
+                      <div style="display:flex;align-items:center;gap:10px;"><img src="./assets/telegram.png" class="app-icon-26" style="opacity:0.75;" alt="Telegram"><div><div style="font-weight:600;">Telegram <span style="font-weight:400;color:var(--c-secondary);">· Work</span></div><div style="font-size:11px;color:var(--c-secondary);">Reuse verified @alice binding</div></div></div>
+                      <div style="display:flex;align-items:center;gap:6px;"><button class="c-btn primary">Link @alice</button><button class="c-btn quiet">⋯</button></div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Hub Services -->
+                <div>
+                  <div class="set-kicker"><span>Hub Services</span></div>
+                  <div class="c-card">
+                    <div class="set-row" style="min-height:46px;">
+                      <div style="display:flex;align-items:center;gap:10px;"><img src="./assets/telegram.png" class="app-icon-26" alt="Bot"><div><div style="font-weight:600;">Telegram Bot · Personal</div><div style="font-size:11px;color:var(--c-secondary);">Primary mode · <span class="mono">@cito_bot</span></div></div></div>
+                      <div style="display:flex;align-items:center;gap:6px;">
+                        <button class="c-btn">Manage Service…</button>
+                        <div class="c-menu-wrap"><button class="c-btn quiet dd-trigger">⋯</button><div class="c-dropdown"><button class="c-dd-item danger">Clear Service…</button></div></div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="stage-foot"><span>Zero Chat ID / Save Destination / 10-min instructions on connected Telegram</span><span class="mono">Tab 2 / 3</span></div>
+      </div>
+
+      <!-- TAB 3: HUBS & NETWORK -->
+      <div class="stage-card">
+        <div class="stage-label">
+          <div class="stage-label-left"><span class="stage-badge green">Settings · Tab 3</span><span class="stage-title">Hubs &amp; Network · Host Name · Share This Mac</span></div>
+          <span class="stage-note">Zero 7-line Hub form bloat</span>
+        </div>
+        <div class="stage-canvas">
+          <div class="c-win">
+            <div class="set-shell">
+              <div class="set-sidebar">
+                <div>
+                  <div style="display:flex;align-items:center;gap:8px;padding:2px 6px 12px;"><div class="traffic-lights"><span class="tl r"></span><span class="tl y"></span><span class="tl g"></span></div><span style="font-size:12px;font-weight:700;color:var(--c-secondary);">Settings</span></div>
+                  <div class="set-nav-item"><span>Agent Apps</span><span class="health-dot" style="background:var(--c-amber);"></span></div>
+                  <div class="set-nav-item"><span>Human Channels</span><span class="health-dot" style="background:var(--c-green);"></span></div>
+                  <div class="set-nav-item active"><span>Hubs &amp; Network</span><span class="health-dot" style="background:var(--c-green);"></span></div>
+                </div>
+                <div style="padding:10px 8px 2px;border-top:1px solid var(--c-hairline);font-size:11px;color:var(--c-tertiary);">2 Hubs connected</div>
+              </div>
+
+              <div class="set-canvas">
+                <!-- Connected Hubs -->
+                <div>
+                  <div class="set-kicker">
+                    <span>Connected Hubs</span>
+                    <div style="display:flex;gap:6px;">
+                      <button class="c-btn" style="padding:3px 8px;font-size:11px;">Join Hub…</button>
+                      <button class="c-btn primary" style="padding:3px 8px;font-size:11px;">+ Add Hub…</button>
+                    </div>
+                  </div>
+                  <div class="c-card">
+                    <div class="set-row">
+                      <div>
+                        <div style="display:flex;align-items:center;gap:6px;">
+                          <span style="width:7px;height:7px;border-radius:50%;background:var(--c-green);"></span>
+                          <strong>This Mac</strong>
+                          <span style="font-size:10px;background:var(--c-accent-soft);color:var(--c-accent-text);padding:1px 6px;border-radius:99px;font-weight:600;">Default</span>
+                        </div>
+                        <div style="font-size:11px;color:var(--c-secondary);padding-left:13px;">Built-in local:// · Connected</div>
+                      </div>
+                      <div style="display:flex;align-items:center;gap:6px;"><button class="c-btn">Manage…</button><button class="c-btn quiet">⋯</button></div>
+                    </div>
+
+                    <div class="set-row">
+                      <div style="min-width:0;">
+                        <div style="display:flex;align-items:center;gap:6px;">
+                          <span style="width:7px;height:7px;border-radius:50%;background:var(--c-green);"></span>
+                          <strong>Personal</strong>
+                        </div>
+                        <div class="truncate" style="font-size:11px;color:var(--c-secondary);padding-left:13px;"><span class="mono">hub.example.com</span> · alice · Connected</div>
+                      </div>
+                      <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                        <button class="c-btn ghost copy-btn" data-copy="https://hub.example.com/mcp">Copy MCP URL</button>
+                        <button class="c-btn">Manage…</button>
+                        <div class="c-menu-wrap">
+                          <button class="c-btn quiet dd-trigger">⋯</button>
+                          <div class="c-dropdown">
+                            <button class="c-dd-item">Enabled ✓</button>
+                            <button class="c-dd-item">Set as Default</button>
+                            <button class="c-dd-item">Move Up / Down</button>
+                            <div class="c-dd-sep"></div>
+                            <button class="c-dd-item danger">Remove Hub…</button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- This Mac Host Name (Sleek 1-line card) -->
+                <div>
+                  <div class="set-kicker"><span>This Mac Host Name</span></div>
+                  <div class="c-card">
+                    <div class="set-row" style="min-height:44px;">
+                      <input type="text" value="MBA" aria-label="This Mac Host Name" style="flex:1;background:var(--c-recess);border:1px solid var(--c-border);border-radius:7px;padding:5px 9px;color:var(--c-text);font-family:inherit;font-size:12.5px;font-weight:600;outline:none;">
+                      <button class="c-btn quiet" style="opacity:0.55;">Apply</button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Share This Mac (Sleek 1-line card + collapsed Sharing Options!) -->
+                <div>
+                  <div class="set-kicker"><span>Share This Mac</span></div>
+                  <div class="c-card" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+                      <div>
+                        <div style="font-weight:600;font-size:12.5px;">Expose embedded Hub over LAN / Tailscale</div>
+                        <div style="font-size:11px;color:var(--c-tertiary);">Stopped · Local sessions only</div>
+                      </div>
+                      <span class="c-switch toggle-switch" title="Start/Stop Sharing"></span>
+                    </div>
+                    <div style="border-top:1px solid var(--c-hairline);padding-top:7px;">
+                      <button class="disclosure-btn" data-disc="share-opts-disc">▸ Sharing Options (Prompt Guard · Access · Port)</button>
+                      <div class="disclosure-body" id="share-opts-disc">
+                        <div style="display:flex;justify-content:space-between;margin-bottom:4px;"><span>Prompt Guard</span><strong>Standard</strong></div>
+                        <div style="display:flex;justify-content:space-between;margin-bottom:4px;"><span>Access Mode</span><strong>Token Required</strong></div>
+                        <div style="display:flex;justify-content:space-between;"><span>Listen Port</span><span class="mono">8787</span></div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="stage-foot"><span>Stopped Share This Mac hides Port/Access/Prompt Guard behind ▸ disclosure</span><span class="mono">Tab 3 / 3</span></div>
+      </div>
+
+      <!-- CONTENT-FITTED PROGRESSIVE SHEETS (Edit Hub + Check for Updates) -->
+      <div class="stage-card">
+        <div class="stage-label">
+          <div class="stage-label-left"><span class="stage-badge blue">Content-Fitted Sheets</span><span class="stage-title">Manage Hub Sheet + Check for Updates Sheet</span></div>
+          <span class="stage-note">Zero 480×410 empty voids</span>
+        </div>
+        <div class="stage-canvas" style="gap:14px;">
+          <!-- Sheet 1: Manage Hub (Personal) -->
+          <div class="c-win" style="max-width:520px;">
+            <div style="padding:11px 14px;border-bottom:1px solid var(--c-hairline);display:flex;align-items:center;justify-content:space-between;">
+              <strong style="font-size:13.5px;">Manage Hub · Personal</strong>
+              <span style="font-size:11px;color:var(--c-green);font-weight:600;">● Connected</span>
+            </div>
+            <div style="padding:12px 14px;display:flex;flex-direction:column;gap:10px;">
+              <div class="c-card">
+                <div class="qs-prop-row">
+                  <div><div style="font-weight:600;">Prompt Guard</div><div style="font-size:10.5px;color:var(--c-tertiary);">Screen incoming remote messages</div></div>
+                  <span class="c-select-quiet" style="background:var(--c-recess);padding:3px 8px;">Standard ▾</span>
+                </div>
+                <div class="qs-prop-row">
+                  <div><div style="font-weight:600;">Agent Management</div><div style="font-size:10.5px;color:var(--c-tertiary);">Independent of Prompt Guard · 2 trusted managers</div></div>
+                  <div style="display:flex;align-items:center;gap:6px;">
+                    <span class="c-select-quiet" style="background:var(--c-recess);padding:3px 8px;">Ask ▾</span>
+                    <button class="c-btn destructive" style="padding:3px 7.5px;font-size:11px;">Revoke All…</button>
+                  </div>
+                </div>
+              </div>
+              <div>
+                <button class="disclosure-btn" data-disc="oidc-disc">▸ Manual OIDC Override</button>
+                <div class="disclosure-body" id="oidc-disc">
+                  Issuer URL: <span class="mono">https://id.example.com</span> · Client ID: <span class="mono">cito-desktop</span>
+                </div>
+              </div>
+              <div style="display:flex;justify-content:flex-end;gap:7px;padding-top:4px;border-top:1px solid var(--c-hairline);">
+                <button class="c-btn quiet">Cancel</button>
+                <button class="c-btn primary">Save Changes</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sheet 2: Check for Updates -->
+          <div class="c-win" style="max-width:520px;">
+            <div style="padding:12px 14px;display:flex;align-items:center;justify-content:space-between;gap:12px;">
+              <div style="display:flex;align-items:center;gap:10px;">
+                <div class="brand-logo" style="width:34px;height:34px;border-radius:9px;"><svg viewBox="0 0 18 18" width="20" height="20"><use href="#cito-relay"/></svg></div>
+                <div>
+                  <div style="font-weight:700;font-size:13.5px;">Cito v0.35.0 is ready</div>
+                  <div style="font-size:11.5px;color:var(--c-secondary);">Current: <span class="mono">v0.34.1</span> · Calm Editorial UI &amp; collapsible fleet</div>
+                </div>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                <button class="c-btn">Later</button>
+                <button class="c-btn primary">Install &amp; Relaunch</button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="stage-foot"><span>Independent Agent Management policy · Revoke All · OIDC behind disclosure</span><span class="mono">Content-Fitted</span></div>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<script>
+  (function () {
+    const html = document.documentElement;
+    const tabs = document.querySelectorAll('.nav-tab');
+    const themeBtns = document.querySelectorAll('.theme-btn');
+    const sections = {
+      menu: document.getElementById('sec-menu'),
+      'workspace-inbox': document.getElementById('sec-workspace-inbox'),
+      settings: document.getElementById('sec-settings')
+    };
+
+    // ==================== FLEET DATA (9 Active Agents + 2 Local Available) ====================
+    const DEVICES = [
+      {
+        id: 'mba',
+        name: 'MBA · This Mac',
+        autoOn: true,
+        items: [
+          { icon: 'pi.png', title: '架构评审 · v125 视觉探索', sub: 'acme/cito', id: '#52de', copy: 'Personal:tefx/pi#52de', pinned: true },
+          { icon: 'codex.png', title: 'Auth Token Refresh', sub: 'acme/auth', id: '#81af', copy: 'Personal:tefx/codex#81af' },
+          { icon: 'claude.png', title: 'SwiftUI Settings Refactor', sub: 'acme/cito', id: '#c401', copy: 'Personal:tefx/claude#c401' },
+          { icon: 'pi.png', title: 'SQLite WAL Migration', sub: 'acme/core', id: '#3d92', copy: 'Personal:tefx/pi#3d92', paused: true }
+        ]
+      },
+      {
+        id: 'mbp16',
+        name: 'Zhaomengs-MacBook-Pro-16',
+        autoOn: true,
+        items: [
+          { icon: 'codex.png', title: 'Release Cutover', sub: 'acme/service', id: '#9f12', copy: 'Work:alice/codex#9f12' },
+          { icon: 'pi.png', title: 'WindowServer Capture Gate', sub: 'acme/cito', id: '#acf1', copy: 'Personal:tefx/pi#acf1' },
+          { icon: 'antigravity.png', title: 'Telegram UTF-16 Entities', sub: 'acme/bot', id: '#1e44', copy: 'Personal:tefx/antigravity#1e44' }
+        ]
+      },
+      {
+        id: 'workstation',
+        name: 'workstation',
+        autoOn: false,
+        items: [
+          { icon: 'claude.png', title: 'API v2 Schema Migration', sub: 'acme/core', id: '#7b04', copy: 'Personal:tefx/claude#7b04' },
+          { icon: 'pi.png', title: 'Fedora SELinux Daemon', sub: 'acme/linux', id: '#60b8', copy: 'Personal:tefx/pi#60b8' }
+        ]
+      }
+    ];
+
+    function renderPopover({ showRadar, foldWorkstation }) {
+      const radarHtml = showRadar ? `
+        <div class="pop-radar" data-pop-radar>
+          <div class="pop-radar-top">
+            <span>Needs You · 1 approval · 2 unread</span>
+            <span class="tabular">0:45</span>
+          </div>
+          <div style="font-size:12.5px;font-weight:600;line-height:1.3;">Rename "api-v2" to "Release Cutover" on MBA</div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:1px;">
+            <button class="c-btn quiet" style="color:var(--c-red);font-size:11px;padding:2.5px 5px;">Deny</button>
+            <div style="display:flex;align-items:center;gap:5px;">
+              <button class="c-btn" style="padding:3px 7.5px;font-size:11px;">Review</button>
+              <button class="c-btn primary" style="padding:3px 8.5px;font-size:11px;">Approve Once</button>
+            </div>
+          </div>
+        </div>` : '';
+
+      const devHtml = DEVICES.map((d, dIdx) => {
+        const isFolded = foldWorkstation && d.id === 'workstation';
+        return `
+        <div class="c-card" data-dev-card="${d.id}">
+          <div class="dev-hdr">
+            <div class="dev-hdr-left" data-fold-toggle title="Click to collapse/expand · Option-Click for all">
+              <span class="dev-chev">${isFolded ? '▸' : '▾'}</span>
+              <span class="truncate">${d.name}</span>
+              <span class="dev-count tabular">· ${d.items.length}</span>
+            </div>
+            <div class="dev-hdr-right">
+              <span class="auto-wrap ${d.autoOn ? 'is-on' : ''}" data-auto-toggle title="Toggle Auto-Listen on ${d.name}">
+                <span>Auto</span>
+                <span class="c-switch ${d.autoOn ? 'on' : ''}"></span>
+              </span>
+              <div class="c-menu-wrap">
+                <button class="pop-row-more dd-trigger" title="Device actions">⋯</button>
+                <div class="c-dropdown">
+                  <button class="c-dd-item">Filter in Quick Search…</button>
+                  <div class="c-dd-sep"></div>
+                  <button class="c-dd-item danger">Stop All on ${d.name.split(' ')[0]}…</button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="dev-body ${isFolded ? 'collapsed' : ''}">
+            ${d.items.map((it, iIdx) => `
+              <div class="pop-row" ${dIdx === 0 && iIdx === 0 ? 'data-rename-demo-row' : ''}>
+                <img src="./assets/${it.icon}" class="app-icon-20" alt="">
+                <div class="pop-row-main">
+                  <div class="pop-row-title">
+                    <span class="truncate" data-row-title-text>${it.title}</span>
+                    ${it.pinned ? '<span class="pop-badge-mini" title="Pinned session">📌</span>' : ''}
+                    ${it.paused ? '<span class="pop-badge-mini" title="Paused / Offline">⏸</span>' : ''}
+                  </div>
+                  <div class="pop-row-sub truncate">${it.sub} · <span class="mono">${it.id}</span></div>
+                </div>
+                <button class="c-btn ghost copy-btn" data-copy="${it.copy}">
+                  <svg viewBox="0 0 18 18" width="11" height="11"><use href="#ic-copy"/></svg>
+                  <span>Copy</span>
+                </button>
+                <div class="c-menu-wrap">
+                  <button class="pop-row-more dd-trigger" title="Session actions">⋯</button>
+                  <div class="c-dropdown">
+                    <button class="c-dd-item">Message…</button>
+                    <button class="c-dd-item" data-trigger-rename>Rename…</button>
+                    <button class="c-dd-item">${it.pinned ? 'Unpin' : 'Pin Session'}</button>
+                    <button class="c-dd-item">Visibility: Everyone</button>
+                    <div class="c-dd-sep"></div>
+                    <button class="c-dd-item danger">Stop Session…</button>
+                  </div>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        </div>`;
+      }).join('');
+
+      const localHtml = `
+        <div class="c-card" data-dev-card="local">
+          <div class="dev-hdr">
+            <div class="dev-hdr-left" data-fold-toggle>
+              <span class="dev-chev">▾</span>
+              <span class="truncate">Available on MBA</span>
+              <span class="dev-count" style="color:var(--c-amber);">· 1 reload · 1 open</span>
+            </div>
+          </div>
+          <div class="dev-body">
+            <div class="pop-local-row">
+              <img src="./assets/pi.png" class="app-icon" style="width:16px;height:16px;" alt="Pi">
+              <span class="truncate" style="flex:1;font-size:12px;color:var(--c-secondary);">Build Checks</span>
+              <button class="c-btn amber copy-btn" data-copy="/reload" style="font-family:var(--font-mono);font-size:10.5px;padding:2px 7px;">⧉ /reload</button>
+            </div>
+            <div class="pop-local-row">
+              <img src="./assets/claude.png" class="app-icon" style="width:16px;height:16px;" alt="Claude">
+              <span class="truncate" style="flex:1;font-size:12px;color:var(--c-secondary);">Design Review</span>
+              <button class="c-btn ghost" style="padding:2px 7px;">+ Listen</button>
+            </div>
+          </div>
+        </div>`;
+
+      return `
+        <div class="c-win pop-shell" data-pop-instance>
+          <div class="pop-header">
+            <div style="display:flex;align-items:center;gap:7px;">
+              <span style="width:7.5px;height:7.5px;border-radius:50%;background:var(--c-green);"></span>
+              <span style="font-family:var(--font-display);font-weight:700;font-size:15px;letter-spacing:-0.015em;">Cito</span>
+              <span style="font-size:12px;color:var(--c-secondary);background:var(--c-btn);padding:2px 8px;border-radius:99px;font-weight:500;">Personal ▾</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:5px;">
+              <div class="c-menu-wrap">
+                <button class="pop-icon-btn dd-trigger" title="Hub &amp; Inbox Options">⋯</button>
+                <div class="c-dropdown">
+                  <div class="c-dd-item muted">This Mac Inbox: Attached ✓</div>
+                  <div class="c-dd-sep"></div>
+                  <button class="c-dd-item">Pause Inbox</button>
+                  <button class="c-dd-item">Detach This Mac…</button>
+                  <div class="c-dd-sep"></div>
+                  <button class="c-dd-item">Channels…</button>
+                  <button class="c-dd-item">Hub Settings…</button>
+                </div>
+              </div>
+              <button class="pop-icon-btn" title="Quick Search (⌘K)"><svg viewBox="0 0 18 18" width="13" height="13"><use href="#ic-search"/></svg></button>
+              <button class="pop-icon-btn" title="Settings (⌘,)"><svg viewBox="0 0 18 18" width="13" height="13"><use href="#ic-settings"/></svg></button>
+            </div>
+          </div>
+
+          ${radarHtml}
+
+          <div class="pop-cards">
+            ${devHtml}
+            ${localHtml}
+          </div>
+
+          <div class="pop-footer">
+            <span style="font-weight:600;color:var(--c-text);cursor:pointer;">${showRadar ? 'Inbox · 2 unread' : 'Inbox · Caught up'}</span>
+            <div style="display:flex;align-items:center;gap:10px;">
+              <span style="font-size:11px;color:var(--c-accent-text);font-weight:600;cursor:pointer;">Update v0.35.0 ↑</span>
+              <span style="color:var(--c-tertiary);cursor:pointer;">Quit</span>
+            </div>
+          </div>
+        </div>`;
+    }
+
+    document.querySelector('[data-pop-slot="dark-attention"]').innerHTML = renderPopover({ showRadar: true, foldWorkstation: true });
+    document.querySelector('[data-pop-slot="dark-calm"]').innerHTML = renderPopover({ showRadar: false, foldWorkstation: false });
+    document.querySelector('[data-pop-slot="light-attention"]').innerHTML = renderPopover({ showRadar: true, foldWorkstation: true });
+
+    // ==================== INTERACTIVE BEHAVIOR ====================
+    // 1. Collapsible device cards (with Option-Click collapse/expand all!)
+    document.querySelectorAll('[data-fold-toggle]').forEach(hdr => {
+      hdr.addEventListener('click', (e) => {
+        const card = hdr.closest('.c-card');
+        const body = card.querySelector('.dev-body');
+        const chev = hdr.querySelector('.dev-chev');
+        const willCollapse = !body.classList.contains('collapsed');
+        if (e.altKey) {
+          const pop = hdr.closest('[data-pop-instance]');
+          pop.querySelectorAll('.dev-body').forEach(b => b.classList.toggle('collapsed', willCollapse));
+          pop.querySelectorAll('.dev-chev').forEach(c => { c.textContent = willCollapse ? '▸' : '▾'; });
+        } else {
+          body.classList.toggle('collapsed', willCollapse);
+          chev.textContent = willCollapse ? '▸' : '▾';
+        }
+      });
+    });
+
+    // 2. Per-machine Auto switch & Settings switches
+    document.querySelectorAll('[data-auto-toggle]').forEach(wrap => {
+      wrap.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const sw = wrap.querySelector('.c-switch');
+        const on = !sw.classList.contains('on');
+        sw.classList.toggle('on', on);
+        wrap.classList.toggle('is-on', on);
+      });
+    });
+    document.querySelectorAll('.toggle-switch').forEach(sw => {
+      sw.addEventListener('click', () => sw.classList.toggle('on'));
+    });
+
+    // 3. Dropdown menus (Hub ⋯, Device ⋯, Row ⋯, Inbox ⋯, Settings ⋯)
+    function closeAllMenus() {
+      document.querySelectorAll('.c-dropdown.open').forEach(d => d.classList.remove('open'));
+    }
+    document.querySelectorAll('.dd-trigger').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const menu = btn.parentElement.querySelector('.c-dropdown');
+        const wasOpen = menu.classList.contains('open');
+        closeAllMenus();
+        if (!wasOpen) menu.classList.add('open');
+      });
+    });
+    document.addEventListener('click', closeAllMenus);
+
+    // 4. Inline Rename Demo
+    function activateInlineRename(row) {
+      if (!row || row.dataset.renaming === '1') return;
+      row.dataset.renaming = '1';
+      const origHtml = row.innerHTML;
+      const titleEl = row.querySelector('[data-row-title-text]');
+      const curTitle = titleEl ? titleEl.textContent : 'Session';
+      row.innerHTML = `
+        <div class="pop-rename-inline">
+          <input class="pop-rename-input" type="text" value="${curTitle}">
+          <button class="c-btn quiet" data-rn-cancel style="font-size:11px;padding:3px 6px;">Cancel</button>
+          <button class="c-btn primary" data-rn-save style="font-size:11px;padding:3px 8px;">Save</button>
+        </div>`;
+      const input = row.querySelector('.pop-rename-input');
+      input.focus(); input.select();
+      const finish = (save) => {
+        const nextVal = input.value.trim() || curTitle;
+        row.innerHTML = origHtml;
+        row.dataset.renaming = '0';
+        if (save) {
+          const t = row.querySelector('[data-row-title-text]');
+          if (t) t.textContent = nextVal;
+        }
+      };
+      row.querySelector('[data-rn-cancel]').addEventListener('click', () => finish(false));
+      row.querySelector('[data-rn-save]').addEventListener('click', () => finish(true));
+    }
+    document.querySelectorAll('[data-trigger-rename]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        closeAllMenus();
+        activateInlineRename(btn.closest('.pop-row'));
+      });
+    });
+    const demoRenameBtn = document.getElementById('btn-demo-rename');
+    if (demoRenameBtn) {
+      demoRenameBtn.addEventListener('click', () => {
+        const row = document.querySelector('[data-pop-slot="dark-attention"] [data-rename-demo-row]');
+        activateInlineRename(row);
+      });
+    }
+
+    // 5. Toggle Calm State globally on Attention popovers
+    const toggleCalmBtn = document.getElementById('btn-toggle-calm-all');
+    if (toggleCalmBtn) {
+      toggleCalmBtn.addEventListener('click', () => {
+        const radars = document.querySelectorAll('[data-pop-radar]');
+        const hide = radars[0] && radars[0].style.display !== 'none';
+        radars.forEach(r => { r.style.display = hide ? 'none' : 'flex'; });
+        toggleCalmBtn.textContent = hide ? 'Show "Needs You"' : 'Toggle Calm State';
+      });
+    }
+
+    // 6. Copy & Send Test feedback
+    document.querySelectorAll('.copy-btn').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const orig = btn.innerHTML;
+        const val = btn.dataset.copy || '';
+        if (navigator.clipboard && val) navigator.clipboard.writeText(val).catch(() => {});
+        btn.classList.add('copied');
+        btn.textContent = 'Copied ✓';
+        setTimeout(() => { btn.classList.remove('copied'); btn.innerHTML = orig; }, 1200);
+      });
+    });
+    document.querySelectorAll('.test-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const orig = btn.textContent;
+        btn.classList.add('copied'); btn.textContent = 'Sent ✓';
+        setTimeout(() => { btn.classList.remove('copied'); btn.textContent = orig; }, 1400);
+      });
+    });
+
+    // 7. Interactive Disclosures (Management, Technical Details UUIDs, Remote MCP, Sharing Options, OIDC)
+    document.querySelectorAll('[data-disc]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const target = document.getElementById(btn.dataset.disc);
+        if (!target) return;
+        const open = target.classList.toggle('open');
+        btn.textContent = (open ? '▾' : '▸') + btn.textContent.slice(1);
+      });
+    });
+    document.querySelectorAll('[data-toggle-inline]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        closeAllMenus();
+        const el = document.getElementById(btn.dataset.toggleInline);
+        if (el) el.style.display = el.style.display === 'none' ? 'flex' : 'none';
+      });
+    });
+
+    // 8. Quick Search interactive row selection (shows 📌 Pinned badge when browsing away!)
+    const QS_DATA = [
+      { icon: 'codex.png', title: 'Release Cutover', sub: 'acme/service · Zhaomengs-MBP-16', addr: 'Work:alice/codex#9f12' },
+      { icon: 'pi.png', title: '架构评审 · v125 视觉探索', sub: 'acme/cito · MBA', addr: 'Personal:tefx/pi#52de' },
+      { icon: 'claude.png', title: 'API v2 Schema Migration', sub: 'acme/core · workstation', addr: 'Personal:tefx/claude#7b04' },
+      { icon: 'antigravity.png', title: 'Telegram UTF-16 Entities', sub: 'acme/bot · Zhaomengs-MBP-16', addr: 'Personal:tefx/antigravity#1e44' }
+    ];
+    document.querySelectorAll('#qs-results [data-qs-idx]').forEach(row => {
+      row.addEventListener('click', () => {
+        document.querySelectorAll('#qs-results [data-qs-idx]').forEach(r => r.classList.remove('selected'));
+        row.classList.add('selected');
+        const item = QS_DATA[Number(row.dataset.qsIdx)];
+        if (!item) return;
+        document.getElementById('qs-insp-icon').src = './assets/' + item.icon;
+        document.getElementById('qs-insp-title').textContent = item.title;
+        document.getElementById('qs-insp-sub').textContent = item.sub;
+        document.getElementById('qs-insp-addr').textContent = item.addr;
+        document.getElementById('qs-insp-copy').dataset.copy = item.addr;
+        document.getElementById('qs-comp-pin').style.display = item.addr !== 'Work:alice/codex#9f12' ? 'inline-block' : 'none';
+      });
+    });
+
+    // 9. Tab & Theme Routing
+    function setTab(tab) {
+      tabs.forEach(t => t.classList.toggle('active', t.dataset.tab === tab));
+      if (tab === 'overview') {
+        Object.values(sections).forEach(s => s.classList.add('active'));
+      } else {
+        Object.keys(sections).forEach(k => sections[k].classList.toggle('active', k === tab));
+      }
+    }
+    function setTheme(theme) {
+      html.setAttribute('data-theme', theme);
+      themeBtns.forEach(b => b.classList.toggle('active', b.dataset.setTheme === theme));
+    }
+    tabs.forEach(t => t.addEventListener('click', () => setTab(t.dataset.tab)));
+    themeBtns.forEach(b => b.addEventListener('click', () => setTheme(b.dataset.setTheme)));
+
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('theme') === 'light' || params.get('theme') === 'dark') setTheme(params.get('theme'));
+    if (params.get('tab')) setTab(params.get('tab'));
+  })();
+</script>
+</body>
+</html>

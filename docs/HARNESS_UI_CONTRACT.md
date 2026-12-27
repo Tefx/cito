@@ -57,3 +57,25 @@ The daemon owns listening and unread state. The Hub owns publication, acknowledg
 - Run `node --test crates/cito-native/tests/support/mcp-app.mjs` and `node --experimental-strip-types crates/cito-native/tests/support/pi-bridge.mjs`. Inspect real Pi TUI PTYs at 80 and 110 columns for badge lifecycle, wake folding, expansion, mixed-width text and outcome emphasis.
 - Inspect headless Chromium iframes at 500px dark, 480px light and 360px in both themes. Exercise resting and empty states, colliding and long mixed-script titles, unread and staged signals, connection and draft failures, oversized skips, denied clipboard and valid/invalid host themes. Measure contrast, keyboard focus and overflow.
 - Store verification artifacts under `target/v130-signoff/` in the primary checkout. After native tests finish, build an ad-hoc candidate from the same commit in a detached temporary checkout. Verify checksum, disk image, read-only private mount, strict signatures, eight arm64 binaries, bundle contents and CLI version. Unmount and remove the temporary checkout; do not replace earlier signoff artifacts.
+
+## Ground-Truth Design Archive
+
+### Approved Option C comparisons and state matrices
+
+- [Baseline versus redesign, dark](design/harnesses/approved/01-baseline-vs-redesign-dark.png)
+- [In-harness overview, resting state, dark](design/harnesses/approved/02-overview-resting-dark.png)
+- [In-harness overview, unread state, light](design/harnesses/approved/03-overview-unread-light.png)
+- [Listener MCP App, unread states](design/harnesses/approved/04-mcp-app-unread-matrix.png)
+- [Listener MCP App, multiple listeners](design/harnesses/approved/05-mcp-app-multi-matrix.png)
+- [Listener MCP App, error states](design/harnesses/approved/06-mcp-app-error-matrix.png)
+- [Cross-harness untrusted wakes, dark](design/harnesses/approved/07-harnesses-untrusted-dark.png)
+- [Cross-harness batch wakes, light](design/harnesses/approved/08-harnesses-batch-light.png)
+- [Listener MCP App, empty states](design/harnesses/approved/09-mcp-app-empty-matrix.png)
+
+### Approved harness details
+
+- [Pi message rows, dark](design/harnesses/approved/pi-messages-dark.png)
+- [Pi tools and status bar, dark](design/harnesses/approved/pi-tools-and-bar-dark.png)
+- [Pi send results and wake cards, dark](design/harnesses/approved/pi-send-wake-dark.png)
+- [Pi send results and wake cards, light](design/harnesses/approved/pi-send-wake-light.png)
+- [Codex and Claude wake cards, dark](design/harnesses/approved/codex-claude-wake-dark.png)
