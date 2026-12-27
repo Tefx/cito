@@ -112123,7 +112123,7 @@ phases:
       ad-hoc codesign, cito v0.34.1).'
   - id: v132.verify-runtime
     name: Final Multi-State Capture, Live Runtime Smoke & Candidate DMG Verification
-    status: claimed
+    status: done
     description: 'step_type: verification
 
       repo_change_policy: no_repo_change
@@ -112196,6 +112196,24 @@ phases:
     agent: integration-verifier
     claimed_by: integration-verifier
     claimed_at: '2026-12-27T09:39:20.441343Z'
+    done_at: '2026-12-27T09:40:57.465846+00:00'
+    evidence: 'v132.verify-runtime evidence verified & accepted at gate R2 DELTA PASS
+      (git:354766e934cf92ab190cd8d37cd04091f59a44ff; product/test/DMG unchanged since
+      442b9888). Report: /tmp/cito-v132-verify-runtime.r1.report.json (bound to git:7ab90cfa)
+      + target/v132-signoff/final/MANIFEST.md (100 final PNGs: 32 Chromium MCP App
+      + 28 macOS WindowServer + 40 real Pi PTY + 9 native wake cards; 0 overflow,
+      0 sampled contrast failures; pi-bridge.mjs 7/7, mcp-app.mjs 1/1, real daemon->companion
+      reopen HTTP 200).
+
+      Detached ad-hoc 0.34.1 DMG: /Users/tefx/Projects/cito/target/v132-signoff/candidate/Cito-macos-arm64.dmg
+      (12,012,189 bytes, SHA-256 39133cb45e26e2ba81200c30cbb442c53f6ff40799224404d42ef063cd9496e4;
+      shasum -c, hdiutil verify, strict deep codesign, 60/60 entries, 8/8 arm64, 0
+      forbidden items, cito v0.34.1).
+
+      Note preserved honestly: literal R1 VR-BOUNDARIES flagged Vectl-managed plan.yaml
+      (0 product blocked_paths edited); isolated Dark WindowServer probe used source-built
+      harness while Light used exact DMG companion (accepted as non-blocking warning
+      in v132.gate R2).'
   - id: v132.verify-uiux
     name: Independent 3-Way Blind Final Visual Verification
     status: claimed
