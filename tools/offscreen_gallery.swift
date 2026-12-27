@@ -74,6 +74,10 @@ struct OffscreenGallery {
         let capture = CaptureButtonStyle { actions.append($0) }
         var showedSettings = false
         switch key.first {
+        case "g":
+            content = AnyView(HowCitoWorksView(close: {}))
+        case "h":
+            content = AnyView(QuickSearchView.searchHelp.popoverContent)
         case "a":
             if key == "a04" || key == "a06" {
                 guard let other = app.pendingApprovals.first(where: { $0.settlement.approval_id == "approval-follow-up" }) else {

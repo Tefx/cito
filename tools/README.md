@@ -26,7 +26,7 @@ Compare a04 and a06 at the same popover width: only the fleet changes between th
 
 ## Option C configured gallery (dark and light)
 
-Use a clean output directory in the primary checkout, not under the active worktree. The paired gallery covers the nine-agent fleet (calm and attention), the Directory inspector and pinned draft, approval and Reply in the Inbox with 97 messages, three Settings tabs, and both fitted sheets. Captures are AppKit backing stores at 2×, not WindowServer or accessibility recordings. The four `-status.png` crops show the production C-relay artwork and unread projection separately from the popover; they are not real menu-bar captures.
+Use a clean output directory in the primary checkout, not under the active worktree. The paired gallery covers the nine-agent fleet (calm and attention), the Directory inspector and pinned draft, approval and Reply in the Inbox with 97 messages, three Settings tabs, both fitted sheets, the How Cito Works guide, and the Search Directory help content. The help capture renders the production popover body without its native attachment or arrow. Captures are AppKit backing stores at 2×, not WindowServer or accessibility recordings. The four `-status.png` crops show the production C-relay artwork and unread projection separately from the popover; they are not real menu-bar captures.
 
 ```sh
 out=/absolute/path/to/primary-checkout/target/route-b-signoff/screenshots-v126

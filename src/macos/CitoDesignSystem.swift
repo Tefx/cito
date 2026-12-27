@@ -479,19 +479,21 @@ struct CitoHelpButton: View {
         .buttonStyle(.borderless)
         .accessibilityLabel(Text(verbatim: "Help: \(title)"))
         .help(title)
-        .popover(isPresented: $isPresented, arrowEdge: .bottom) {
-            VStack(alignment: .leading, spacing: CitoTokens.Spacing.small) {
-                Text(verbatim: title).font(CitoTokens.body.weight(.semibold)).accessibilityAddTraits(.isHeader)
-                Text(verbatim: explanation)
-                Text(verbatim: consequence).foregroundStyle(CitoTokens.foreground(.muted))
-            }
-            .font(CitoTokens.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(CitoTokens.Spacing.medium)
-            .frame(width: 260)
-            .background(Color(nsColor: CitoPalette.card))
+        .popover(isPresented: $isPresented, arrowEdge: .bottom) { popoverContent }
+    }
+
+    var popoverContent: some View {
+        VStack(alignment: .leading, spacing: CitoTokens.Spacing.small) {
+            Text(verbatim: title).font(CitoTokens.body.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            Text(verbatim: explanation)
+            Text(verbatim: consequence).foregroundStyle(CitoTokens.foreground(.muted))
         }
+        .font(CitoTokens.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(CitoTokens.Spacing.medium)
+        .frame(width: 260)
+        .background(Color(nsColor: CitoPalette.card))
     }
 }
 

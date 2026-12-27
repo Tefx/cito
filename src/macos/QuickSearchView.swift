@@ -7,6 +7,12 @@ struct QuickSearchView: View {
     let close: () -> Void
     var installEscape: ((() -> Void)?) -> Void = { _ in }
 
+    static var searchHelp: CitoHelpButton {
+        CitoHelpButton(title: "Search Directory",
+            explanation: "Use Types to find People or Agent Apps. Use Devices to find sessions on a specific device or choose Cloud / Remote MCP for sessions hosted on a Hub.",
+            consequence: "Press Return in search to copy an available address, Shift-Return to message, or Command-K to open or refocus search.")
+    }
+
     var body: some View {
         if let app = store.app {
             QuickSearchContent(store: store, app: app, copyAddress: copyAddress, close: close, installEscape: installEscape)
@@ -211,9 +217,7 @@ private struct QuickSearchContent: View {
             if !compact {
                 ViewThatFits(in: .horizontal) { counts; EmptyView() }
             }
-            CitoHelpButton(title: "Search Directory",
-                explanation: "Use Types to find People or Agent Apps. Use Devices to find sessions on a specific device or choose Cloud / Remote MCP for sessions hosted on a Hub.",
-                consequence: "Press Return in search to copy an available address, Shift-Return to message, or Command-K to open or refocus search.")
+            QuickSearchView.searchHelp
         }
     }
 

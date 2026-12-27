@@ -231,6 +231,12 @@ print(json.dumps(result))
                     })
             })
     };
+    // An initial or incremental state can arrive before the ownership check.
+    let settled_update = |v: &Value| {
+        v["op"] == "state"
+            && v["settings"]["hubs"].is_array()
+            && v["update"]["install_ownership"].is_string()
+    };
     let mut frames = Vec::new();
     wait(|| {
         frames = ui_frames(&f);
@@ -238,14 +244,16 @@ print(json.dumps(result))
             v["op"] == "state"
                 && v["hubs"][0]["name"] == "local"
                 && v["pending_approvals"][0]["settlement"]["approval_id"] == pending["approval_id"]
-        }) && frames.iter().any(|v| {
-            v["op"] == "state"
-                && v["source_op"] == "approval_decide"
-                && v["request_id"] == "changed-target"
-                && v["target"]["approval_id"] == pending["approval_id"]
-                && v["settlement"] == *settlement
-                && v["committed"] == true
-        }) && frames.iter().any(fixture_settings)
+        }) && frames.iter().any(settled_update)
+            && frames.iter().any(|v| {
+                v["op"] == "state"
+                    && v["source_op"] == "approval_decide"
+                    && v["request_id"] == "changed-target"
+                    && v["target"]["approval_id"] == pending["approval_id"]
+                    && v["settlement"] == *settlement
+                    && v["committed"] == true
+            })
+            && frames.iter().any(fixture_settings)
             && frames.iter().any(|v| {
                 v["op"] == "directory"
                     && v["request_id"] == "page"
@@ -259,6 +267,14 @@ print(json.dumps(result))
             })
             && frames.iter().filter(|v| v["op"] == "error").count() == 2
     });
+    // Incremental state frames can omit updates. Check the real full state
+    // before replaying the same stream through the production companion.
+    let full_state = frames.iter().find(|v| settled_update(v)).unwrap();
+    assert_eq!(full_state["update"]["install_ownership"], "unmanaged");
+    assert_eq!(
+        full_state["update"]["unmanaged_reason"],
+        "unsigned_or_dev_build"
+    );
     let settings = frames.iter().find(|v| fixture_settings(v)).unwrap();
     assert_eq!(
         settings["settings"]["hubs"][0]["status"],
