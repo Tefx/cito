@@ -111334,7 +111334,7 @@ phases:
   - id: v131.verify-runtime
     name: 'Peer Terminal Verification: Live Runtime Smoke & Detached 0.34.1 Candidate
       DMG'
-    status: pending
+    status: claimed
     description: 'step_type: verification
 
       repo_change_policy: no_repo_change
@@ -111408,9 +111408,11 @@ phases:
     - v131.repair-legacy-rotation
     - v131.repair-equal-expiry-renewal
     agent: integration-verifier
+    claimed_by: integration-verifier
+    claimed_at: '2026-12-27T07:37:08.754131Z'
   - id: v131.gate
     name: 'Peer Terminal Gate: Independent PHASE_GATE / FULL Acceptance'
-    status: pending
+    status: claimed
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - [PHASE_GATE / FULL] Independent full-diff review of 2769ea2b9eb1b258b91d9930665f37d2eaa6f940..HEAD\
       \ certifying:\n  1. Complete conformance to P0a (HubAuth::advertised_name, HubEngine\
@@ -111464,6 +111466,8 @@ phases:
     - v131.repair-legacy-rotation
     - v131.repair-equal-expiry-renewal
     agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-27T07:37:08.754673Z'
   - id: v131.repair-legacy-rotation
     name: 'Repair Legacy v0.34.1 CLI Rotation Trigger, Exhausted Delivery Handling
       & DESIGN Sync [REQUIRES_SKILL: dse-closure]'
