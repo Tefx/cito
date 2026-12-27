@@ -114442,7 +114442,7 @@ phases:
   - id: v134.gate-repair
     name: Fix Hosting Table Identifier Wrapping, Social Card Alt Metadata & Hosting
       UI Labels (v134)
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -114530,3 +114530,15 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-27T16:15:13.967384Z'
+    done_at: '2026-12-27T16:19:39.621680+00:00'
+    evidence: 'Fast-forwarded 0c31477688ad8ccb95a3427fbb6820b0e91a99c3 onto main (worktree
+      & branch removed; 7 files +83/-33). Closed both v134.gate R1 blockers + HOSTING_UI_LABEL_LAG:
+      (1) all 127 atomic identifier instances across ALL Hosting table columns stay
+      on one line at 390, 1080, and 1440 CSS px in both themes (multiword snippets
+      still wrappable, keyboard-scrollable overflow, zero page-level overflow); (2)
+      og:image:alt & twitter:image:alt updated across all 5 HTML pages to accurately
+      describe the new 1200x630 RGBA og-card.png; (3) hosting.html synced to Share
+      This Mac, Local Network, and Add by URL…. Verified site-visual-audit.mjs 30/30
+      + 1080px Hosting checks PASS (13 refreshed PNGs in /tmp/cito-v134-signoff/final/),
+      site-clipboard.mjs 37/37 PASS, python3.12 packaging/release.py check (0.34.1),
+      0 inline styles, git diff --check clean.'
