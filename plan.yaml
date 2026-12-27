@@ -111405,6 +111405,7 @@ phases:
     - crates/cito-native/tests/support/site-clipboard.mjs
     depends_on:
     - v131.consolidate
+    - v131.repair-legacy-rotation
     agent: integration-verifier
   - id: v131.gate
     name: 'Peer Terminal Gate: Independent PHASE_GATE / FULL Acceptance'
@@ -111459,4 +111460,115 @@ phases:
     - crates/cito-native/tests/support/site-clipboard.mjs
     depends_on:
     - v131.consolidate
+    - v131.repair-legacy-rotation
     agent: gate-reviewer
+  - id: v131.repair-legacy-rotation
+    name: 'Repair Legacy v0.34.1 CLI Rotation Trigger, Exhausted Delivery Handling
+      & DESIGN Sync [REQUIRES_SKILL: dse-closure]'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure]
+
+
+      Deliver:
+
+      - [V131-01 / G-P0C] crates/cito-native/src/core/hub/storage.rs & crates/cito-native/src/core/hub/event_push.rs:
+      Replace/recreate the `hub_event_credential_rotated` trigger in `open_database`
+      (`DROP TRIGGER IF EXISTS` + `CREATE TRIGGER`) so ANY writer (including the shipped
+      `v0.34.1` local admin CLI upsert) rotating `secret_b64` or `delivery_mode`,
+      reactivating from non-`active` to `active`, or renewing `expires_at_ms` atomically
+      resets `consecutive_failures = 0`, increments `credential_epoch` on credential/mode
+      change or reactivation from non-`active`, and fails pre-rotation exhausted (`attempts
+      >= 5`) `pending`/`in_flight` deliveries so `dispatch_due()` never charges them
+      to the renewed credential. Audit and reconcile coupled seams in `event_push.rs`
+      (`subscribe`, `deliver`, `dispatch_due`, `settle_terminal_failure`) so there
+      are no duplicate or conflicting updates across same-credential renewal, reactivation,
+      `dispatch_due` reclaim, or `PRAGMA recursive_triggers`. Keep current-epoch HTTP
+      `410` and 5 genuine terminal failures deactivating cleanly.
+
+      - [V131-01 / Regression] crates/cito-native/src/core/hub/regression_tests.rs:
+      Add discriminating regression tests executing the exact `v0.34.1` admin CLI
+      upsert SQL (`ON CONFLICT(subscription_id) DO UPDATE SET status=''active'', secret_b64=excluded.secret_b64,
+      expires_at_ms=excluded.expires_at_ms, updated_at_ms=excluded.updated_at_ms`)
+      against an upgraded `hub.sqlite`, verifying: (1) `A -> B -> A` after 4 terminal
+      failures resets `consecutive_failures = 0` and the first new-epoch failure records
+      `1` (not `5`); (2) same-credential `expires_at_ms` renewal resets `consecutive_failures
+      = 0`; (3) reactivation from `inactive` resets `consecutive_failures = 0` and
+      advances `credential_epoch`; (4) a due pre-rotation `attempts = 5` reservation
+      is NOT charged to the renewed credential on `dispatch_due()` reclaim; (5) current-epoch
+      HTTP `410` and 5 genuine terminal failures still deactivate; (6) `PRAGMA recursive_triggers
+      = ON` remains safe.
+
+      - [V131-01 / G-DOCS] docs/DESIGN.md:308-310: Align §3.6 Queue and settlement
+      prose with the verified trigger-enforced guarantee (including legacy local admin
+      writer renewals, reactivation, and pre-rotation exhausted reservation settlement).
+
+      - [Verify & Candidate DMG]: Pass `cargo fmt --all -- --check`, `git diff --check`,
+      `cargo clippy --workspace --all-targets -- -D warnings` (0 warnings), `cargo
+      test --locked --lib hub::`, `node --test crates/cito-native/tests/support/site-clipboard.mjs`,
+      and rebuild the fresh detached ad-hoc `0.34.1` candidate DMG strictly under
+      gitignored `target/v131-signoff/candidate/` (never touching `bin/`, `plugins/*/bin/`,
+      `~/.cito/`, or `/Applications/Cito.app`).
+
+
+      Implementation Notes (Non-Binding):
+
+      - Validated trigger report: `/tmp/cito-v131-gate.full.r1.report.json` (finding
+      `V131-01`, blocking `G-P0C` and `G-DOCS` on `80b2796a`).
+
+      - Watch two trigger hazards: (a) gate reactivation strictly on `OLD.status !=
+      ''active'' AND NEW.status = ''active''` so `settle_terminal_failure` setting
+      `status = ''inactive''` never fires the renewal trigger; (b) scope `AFTER UPDATE
+      OF secret_b64, delivery_mode, status, expires_at_ms` (excluding `consecutive_failures`/`credential_epoch`)
+      and test under `PRAGMA recursive_triggers = ON`.
+
+      - Reconcile `event_push.rs:384-388` (`subscribe`''s `UPDATE hub_event_deliveries
+      SET attempts = MAX_ATTEMPTS - 1 ...`) with the trigger failing `attempts >=
+      5` deliveries so the `subscribe` path and legacy-CLI path share one clean, non-conflicting
+      invariant (check existing `event_push` unit/regression tests for any assertion
+      expecting `attempts = 4` vs `status = ''failed''`).
+
+
+      Boundary:
+
+      - Owner: software-engineer (`step_type: implementation`, `repo_change_policy:
+      modifies_repo`).
+
+      - scope.allowed_paths: `crates/cito-native/src/core/hub/storage.rs`, `crates/cito-native/src/core/hub/event_push.rs`,
+      `crates/cito-native/src/core/hub/regression_tests.rs`, `docs/DESIGN.md` (plus
+      gitignored `target/v131-signoff/candidate/` for detached candidate DMG output).
+
+      - scope.blocked_paths: `plan.yaml`, `src/macos/**`, `Cargo.toml`, `Cargo.lock`,
+      `crates/cito-native/Cargo.toml`, `packaging/**`, `.github/**`, `bin/**`, `plugins/*/bin/**`.
+
+      - Keep version `0.34.1`, no tags, English-only & neutral examples, never touch
+      live `~/.cito/`, running daemon, or installed `Cito.app`.
+
+
+      Admit:
+
+      - `V131-01` closure condition proven by discriminating regression tests running
+      the exact `v0.34.1` upsert SQL against an upgraded `hub.sqlite`; `docs/DESIGN.md`
+      synced; `fmt`, `diff --check`, Clippy `0` warnings, `hub::` tests, `site-clipboard.mjs`,
+      and fresh detached `0.34.1` candidate DMG under `target/v131-signoff/candidate/`
+      all pass with zero `blocked_paths` touched.
+
+
+      Recovery:
+
+      - Revert only local uncommitted edits within `allowed_paths` if blocked; report
+      concrete counterexamples without widening scope or touching `blocked_paths`.'
+    verification: 'cargo fmt --all -- --check && git diff --check && cargo clippy
+      --workspace --all-targets -- -D warnings && cargo test --locked --lib hub::
+      && node --test crates/cito-native/tests/support/site-clipboard.mjs'
+    refs:
+    - crates/cito-native/src/core/hub/storage.rs
+    - crates/cito-native/src/core/hub/event_push.rs
+    - crates/cito-native/src/core/hub/regression_tests.rs
+    - docs/DESIGN.md
+    depends_on:
+    - v131.consolidate
+    agent: software-engineer
