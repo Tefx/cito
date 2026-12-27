@@ -154,23 +154,36 @@ for (const shared of [4,31]) {
   }
 }
 const raw = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaa1111';
-const collisionTitles = ['Review','Review','Release Desk',' Release  Desk ','Personal','Select a session',
-  ...[4,8,16,32].map(width => 'Review · #'+raw.slice(-width)),
-  ' Review  ·  #'+raw+'  ·  (2) '];
+const ordinaryTitle = 'iconv: UTF-8 migration';
+const guideTitle = 'conv:guide';
+const titleWithId = 'Review (CONV:'+raw.toUpperCase()+')';
+const collisionTitles = ['Review','Review CONV:'+raw.toUpperCase(),'Release Desk',' Release  Desk ',
+  ordinaryTitle,'Select a session', ...[4,8,16,32].map(width => 'Review · #'+raw.slice(-width)),
+  ' Review  ·  #'+raw+'  ·  (2) ',guideTitle];
 const collisions = collisionTitles.map((title,i) => ({...nodes[0],title,
   session:'conv:'+(i ? i.toString(16).repeat(32) : raw), listener_id:'c_'+i.toString(16).repeat(16)}));
+const conversationId = /\bconv:[\da-f]{32}\b/i;
+const emptyInbox = {structuredContent:{acked_signal_ids:[],expired_signal_ids:[],unread_signals:[]}};
+for (const [title,expected] of [[ordinaryTitle,ordinaryTitle],[guideTitle,guideTitle],[titleWithId,'Review ( )']]) {
+  singleton({...nodes[0],title});
+  assert.equal(el('listener').hidden,false);
+  assert.equal(el('listener').textContent,'● '+expected+' · work');
+  assert.equal(el('sessions').hidden,true);
+  await reply(frames.shift(),emptyInbox);
+}
+// Literal successors occupy every suffix width, then reserve the first ordinal.
 for (const order of [collisions,collisions.toReversed()]) {
   bind({structuredContent:{ok:true,nodes:order}});
   const options = el('sessions').children;
   assert.equal(new Set(options.map(o=>o.textContent.trim().replace(/[\t\n\f\r ]+/g,' '))).size,order.length+1);
   assert.deepEqual(options.slice(1).map(o=>o.value),order.map(n=>n.session));
   const labels = new Map(options.map(o=>[o.value,o.textContent]));
-  assert.ok(options.every(o => !o.textContent.includes('conv:')));
+  assert.ok(options.every(o => !conversationId.test(o.textContent)));
   assert.equal(labels.get(collisions[0].session),'Review · #'+raw+' · (3)');
   assert.equal(labels.get(collisions[1].session),'Review · #11111111');
   assert.equal(labels.get(collisions[2].session),'Release Desk · #2222');
   assert.equal(labels.get(collisions[3].session),'Release Desk · #3333');
-  assert.equal(labels.get(collisions[4].session),'Personal');
+  assert.equal(labels.get(collisions[4].session),ordinaryTitle);
   assert.equal(labels.get(collisions[5].session),'Select a session · #5555');
   for (const node of collisions.slice(6)) {
     assert.equal(labels.get(node.session),node.title.trim().replace(/ +/g,' '));
@@ -183,8 +196,9 @@ for (const order of [collisions,collisions.toReversed()]) {
     assert.equal(poll.params._meta['cito/listenerId'],node.listener_id);
     assert.equal(poll.params._meta['cito/bindingGeneration'],node.binding_generation);
     assert.equal(el('selectedSession').textContent,labels.get(node.session));
-    assert.doesNotMatch(el('selectedSession').textContent,/conv:/);
-    await reply(poll,{structuredContent:{acked_signal_ids:[],expired_signal_ids:[],unread_signals:[]}});
+    assert.equal(el('selectedSession').hidden,false);
+    assert.doesNotMatch(el('selectedSession').textContent,conversationId);
+    await reply(poll,emptyInbox);
   }
 }
 bind({structuredContent:{ok:true,nodes:conversations}});

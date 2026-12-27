@@ -259,7 +259,7 @@ function showSignal(signal) {
   item.copyMessage = button('Copy Message',details,() => { if (items.get(ref) === item && !item.copyMessage.disabled) return copy(signal.message,'Copy message'+source,item); });
 }
 function titleOf(node) {
-  return node.title?.replace(/conv:(?:[\da-f]{32})?/gi,' ').trim().replace(/[\t\n\f\r ]+/g,' ') || 'Listener';
+  return node.title?.replace(/\bconv:[\da-f]{32}\b/gi,' ').trim().replace(/[\t\n\f\r ]+/g,' ') || 'Listener';
 }
 function pickerOptions(nodes) {
   const picker = el('sessions'), listener = el('listener'), details = el('inboxDetails');
