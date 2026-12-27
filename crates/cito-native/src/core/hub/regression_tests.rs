@@ -2015,12 +2015,15 @@ mod event_push_tests {
         let expires = n(&original, "expires_at_ms");
         let a = original["secret_b64"].clone();
         let b = json!(B64.encode([43; 32]));
-        let renew = |secret: &Value, expiry: i64, updated: i64| {
-            // The exact v0.34.1 upsert omits both newer bookkeeping columns.
-            legacy.execute("INSERT INTO hub_event_subscriptions(subscription_id,principal_id,node_id,binding_generation,callback_url,event_name,arguments_json,secret_b64,delivery_mode,status,expires_at_ms,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,?,?,?,?,'active',?,?,?) ON CONFLICT(subscription_id) DO UPDATE SET status='active',secret_b64=excluded.secret_b64,expires_at_ms=excluded.expires_at_ms,updated_at_ms=excluded.updated_at_ms", &[
+        let upsert = |writer: &Database, secret: &Value, expiry: i64, updated: i64| {
+            // Both v0.34.1 and the current writer use this exact upsert, which
+            // omits both bookkeeping columns. Bind the clock-derived fields
+            // directly to reproduce an equal expiry without relying on timing.
+            writer.execute("INSERT INTO hub_event_subscriptions(subscription_id,principal_id,node_id,binding_generation,callback_url,event_name,arguments_json,secret_b64,delivery_mode,status,expires_at_ms,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,?,?,?,?,'active',?,?,?) ON CONFLICT(subscription_id) DO UPDATE SET status='active',secret_b64=excluded.secret_b64,expires_at_ms=excluded.expires_at_ms,updated_at_ms=excluded.updated_at_ms", &[
                 id.clone(), original["principal_id"].clone(), original["node_id"].clone(), original["binding_generation"].clone(), original["callback_url"].clone(), original["event_name"].clone(), original["arguments_json"].clone(), secret.clone(), original["delivery_mode"].clone(), json!(expiry), original["created_at_ms"].clone(), json!(updated),
             ]).unwrap();
         };
+        let renew = |secret: &Value, expiry, updated| upsert(&legacy, secret, expiry, updated);
         let state = |epoch, failures, status: &str| {
             assert_eq!(db.query("SELECT credential_epoch,consecutive_failures,status FROM hub_event_subscriptions", &[]).unwrap(),
                 [json!({"credential_epoch":epoch,"consecutive_failures":failures,"status":status})]);
@@ -2063,7 +2066,53 @@ mod event_push_tests {
         fenced(&in_flight, updated);
         reject(400);
         state(2, 1, "active");
-        renew(&a, expires + 3, updated + 2);
+
+        let equal_expiry = expires + 2;
+        let mut renewal_ms = updated + 1;
+        for writer in [&legacy, db] {
+            for failures in 2..=4 {
+                reject(400);
+                state(2, failures, "active");
+            }
+            let retry = e.send(&node, "Retry across an equal-expiry renewal");
+            dispatch();
+            let post = e.peer.accept();
+            assert_eq!(post.body["eventId"], retry);
+            post.reply(503, Value::Null, Some(60));
+            let pending = e.row(&retry, "pending");
+            assert_eq!(pending["attempts"], 1);
+            assert_eq!(pending["last_status"], 503);
+            assert!(n(&pending, "next_retry_ms") < equal_expiry);
+            state(2, 4, "active");
+
+            renewal_ms += 1;
+            upsert(writer, &a, equal_expiry, renewal_ms);
+            assert_eq!(
+                db.query(
+                    "SELECT expires_at_ms,updated_at_ms FROM hub_event_subscriptions",
+                    &[]
+                )
+                .unwrap(),
+                [json!({"expires_at_ms":equal_expiry,"updated_at_ms":renewal_ms})]
+            );
+            state(2, 0, "active");
+            assert_eq!(e.row(&retry, "pending"), pending);
+
+            db.execute(
+                "UPDATE hub_event_deliveries SET next_retry_ms=0 WHERE signal_id=?",
+                std::slice::from_ref(&retry),
+            )
+            .unwrap();
+            dispatch();
+            let post = e.peer.accept();
+            assert_eq!(post.body["eventId"], retry);
+            post.reply(400, Value::Null, None);
+            let failed = e.row(&retry, "failed");
+            assert_eq!(failed["attempts"], 2);
+            assert_eq!(failed["last_status"], 400);
+            state(2, 1, "active");
+        }
+        renew(&a, expires + 3, renewal_ms);
         state(2, 0, "active");
 
         let retained = e.send(&node, "Reservation retained by an inactive subscription");
@@ -2076,10 +2125,10 @@ mod event_push_tests {
         state(2, 1, "inactive");
         // Model an exhausted reservation retained by the predecessor's inactive row.
         exhaust(&retained, "in_flight");
-        renew(&a, expires + 3, updated + 3);
+        renew(&a, expires + 3, renewal_ms + 1);
         state(3, 0, "active");
         dispatch();
-        fenced(&retained, updated + 3);
+        fenced(&retained, renewal_ms + 1);
         state(3, 0, "active");
         for failures in 1..=5 {
             reject(400);

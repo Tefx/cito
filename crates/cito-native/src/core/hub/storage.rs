@@ -136,9 +136,9 @@ impl HubEngine {
             let max_attempts = event_push::MAX_ATTEMPTS;
             c.execute(&format!("DROP TRIGGER IF EXISTS hub_event_credential_rotated;
                 CREATE TRIGGER hub_event_credential_rotated
-                AFTER UPDATE OF secret_b64,delivery_mode,expires_at_ms,status ON hub_event_subscriptions
+                AFTER UPDATE OF secret_b64,delivery_mode,expires_at_ms,status,updated_at_ms ON hub_event_subscriptions
                 WHEN NEW.secret_b64!=OLD.secret_b64 OR NEW.delivery_mode!=OLD.delivery_mode
-                     OR (NEW.status='active' AND (OLD.status!='active' OR NEW.expires_at_ms!=OLD.expires_at_ms))
+                     OR (NEW.status='active' AND (OLD.status!='active' OR NEW.expires_at_ms!=OLD.expires_at_ms OR NEW.updated_at_ms!=OLD.updated_at_ms))
                 BEGIN
                     UPDATE hub_event_subscriptions
                     SET consecutive_failures=0,
