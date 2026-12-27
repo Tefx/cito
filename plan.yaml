@@ -113175,7 +113175,7 @@ phases:
     name: 'Repair R1 Frame-0 popover sizing, How Cito Works bottom-card alignment,
       All Types header contrast & refresh candidate DMG/captures (v133) [REQUIRES_SKILL:
       dse-closure]'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -113263,3 +113263,5 @@ phases:
     depends_on:
     - v133.consolidate
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-27T11:53:23.753434Z'
