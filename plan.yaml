@@ -111986,7 +111986,7 @@ phases:
   - id: v132.remediate
     name: Targeted Gap-Ledger Remediation, Full Verification Barrier & Detached 0.34.1
       Candidate DMG
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -112084,6 +112084,8 @@ phases:
     depends_on:
     - v132.audit-before
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-27T08:35:44.907802Z'
   - id: v132.verify-runtime
     name: Final Multi-State Capture, Live Runtime Smoke & Candidate DMG Verification
     status: pending
