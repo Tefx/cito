@@ -114150,6 +114150,7 @@ phases:
     depends_on:
     - v134.consolidate-and-verify
     - v134.topology-svg-fix
+    - v134.visual-polish
     agent: uiux-auditor
   - id: v134.gate
     name: Independent FULL Stage 1 Acceptance Gate (v134)
@@ -114212,6 +114213,7 @@ phases:
     depends_on:
     - v134.consolidate-and-verify
     - v134.topology-svg-fix
+    - v134.visual-polish
     agent: gate-reviewer
   - id: v134.topology-svg-fix
     name: Fix Topology SVG Vertical Clearance & Remote MCP Copy
@@ -114301,3 +114303,124 @@ phases:
       (exit 0, refreshed 13 PNGs in /tmp/cito-v134-signoff/final/), site-clipboard.mjs
       37/37 PASS, python3.12 packaging/release.py check (0.34.1), git diff --check
       clean.'
+  - id: v134.visual-polish
+    name: Fix 4 Blind UI/UX Audit Findings (Docs TOC Active State, Env & Mobile Table
+      Wrapping, Route Contrast)
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: ui-craft]
+
+
+      Deliver:
+
+      - [DOCS-TOC-CURRENT] `site/scripts/site-ui.js`, `site/styles/main.css`: across
+      all 4 docs pages (`site/docs/{guide,hosting,plugins,architecture}.html`), mark
+      the first visible section heading active immediately on initial load (`y = 0`,
+      even when `location.hash` is empty) and update cleanly on scroll and hash navigation
+      in both `.docs-toc` and `.toc-compact`, setting `aria-current="location"` with
+      a non-color-alone visual cue matching the approved Cito Blue accent indicator
+      in `docs/design/website/renders/docs-{light,dark}.png`.
+
+      - [DOCS-HOSTING-TABLE-WRAP] `site/styles/main.css`, `site/docs/hosting.html`:
+      prevent exact `CITO_*` environment variable identifiers in the Environment Variable
+      Reference table from breaking mid-token (`CITO_HU`/`B`, `CITO_CO`/`NFIG_PAT`/`H`)
+      across desktop and compact viewports while keeping `.docs-table-wrap` horizontally
+      scrollable with zero page-level horizontal overflow.
+
+      - [MOBILE-MATRIX-WRAP] `site/styles/main.css`, `site/index.html`: prevent the
+      `Terminal` column header (and sibling headers) in the Connected Apps & Channels
+      matrix from breaking mid-word (`Termi`/`nal`) at `390px`, preserving the terminal-vs-desktop
+      distinction and zero page-level horizontal overflow.
+
+      - [ROUTE-CONTRAST] `site/styles/tokens.css`, `site/styles/main.css`, `site/index.html`:
+      raise contrast of meaningful gray route strokes/arrows — specifically the Grok-to-Pi
+      workflow arrow and Codex-to-Hub integration diagram connector (and symmetric
+      peer route connectors) — from `1.47:1` Light / `1.88:1` Dark to `>= 3.2:1` against
+      their backing surface in both Light and Dark themes while preserving Calm Architectural
+      Modernism aesthetics and blue/sage emphasis hierarchy.
+
+      - [VERIFY-VISUAL-POLISH] Preserve zero inline `style=` on all 5 `site/` HTML
+      pages and all 12 DMG links; re-run `node crates/cito-native/tests/support/site-visual-audit.mjs`
+      (`30/30 PASS`, refreshing all 13 `dpr=2` PNGs in `/tmp/cito-v134-signoff/final/`),
+      `node crates/cito-native/tests/support/site-clipboard.mjs` (`37/37 PASS`), `python3.12
+      packaging/release.py check`, and `git diff --check`.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Grounded counterexample ledger: `/tmp/cito-v134-uiux-audit.r1.report.json`
+      (`git:b99e53ac`).
+
+      - `site/scripts/site-ui.js`: `updateOutline()` currently only matches `link.hash
+      === location.hash`; extend with scroll/IntersectionObserver tracking that defaults
+      to the first heading at `y = 0` and stays synced with hash clicks and `hashchange`.
+
+      - `site/styles/tokens.css`: introduce a semantic route-stroke token (e.g., `--route-stroke`
+      with `>= 3.2:1` contrast on `--surface` in both light `#FFFFFF` and dark `#1B1A18`)
+      rather than overloading subtle structural `--line` / `--line-strong` hairlines.
+
+      - `site/styles/main.css`: keep `white-space: nowrap; word-break: normal` on
+      `.docs-table` code identifier cells / matrix headers inside scrollable wrappers
+      so tokens never split mid-word while page `scrollWidth <= innerWidth`.
+
+      - Optionally add lightweight assertions in `crates/cito-native/tests/support/site-visual-audit.mjs`
+      covering active TOC on initial load, zero mid-token wrapping, and route-stroke
+      contrast while keeping `30/30 PASS` green.
+
+      - Perform a quick Layer 2 self-inspection of the refreshed PNGs in `/tmp/cito-v134-signoff/final/`
+      against `docs/design/website/renders/docs-{light,dark}.png`, `home-light-mobile.png`,
+      and `home-{light,dark}-{hero,differentiators}.png` before completing.
+
+
+      Boundary:
+
+      - Owner: frontend-engineer.
+
+      - scope.allowed_paths: ["site/styles/tokens.css", "site/styles/main.css", "site/scripts/site-ui.js",
+      "site/index.html", "site/docs/guide.html", "site/docs/hosting.html", "site/docs/plugins.html",
+      "site/docs/architecture.html", "crates/cito-native/tests/support/site-visual-audit.mjs"]
+
+      - scope.blocked_paths: ["Cargo.toml", "Cargo.lock", "crates/cito-native/Cargo.toml",
+      "crates/cito-native/src/**", "src/macos/**", "plugins/**", "packaging/**", ".github/**",
+      "bin/**", "plan.yaml"]
+
+      - Protected state: all DONE steps, version `0.34.1`, `docs/design/website/`
+      archive, `site/assets/**`, and all blocked paths.
+
+
+      Admit:
+
+      - All 4 blocking findings from `/tmp/cito-v134-uiux-audit.r1.report.json` resolved
+      within `allowed_paths`, zero inline `style=` on all 5 HTML pages, `site-visual-audit.mjs`
+      exits `0` (`30/30 PASS`) with all 13 `dpr=2` PNGs refreshed in `/tmp/cito-v134-signoff/final/`,
+      `site-clipboard.mjs` exits `0` (`37/37 PASS`), `python3.12 packaging/release.py
+      check` exits `0`, and `git diff --check` is clean.
+
+
+      Recovery:
+
+      - Revert local edits within `allowed_paths` and re-run `site-visual-audit.mjs`
+      and `site-clipboard.mjs` if layout, overflow, or contrast regresses.'
+    verification: node crates/cito-native/tests/support/site-visual-audit.mjs && node
+      crates/cito-native/tests/support/site-clipboard.mjs && python3.12 packaging/release.py
+      check && git diff --check
+    refs:
+    - site/styles/tokens.css
+    - site/styles/main.css
+    - site/scripts/site-ui.js
+    - site/index.html
+    - site/docs/guide.html
+    - site/docs/hosting.html
+    - site/docs/plugins.html
+    - site/docs/architecture.html
+    - crates/cito-native/tests/support/site-visual-audit.mjs
+    - docs/WEBSITE_UI_CONTRACT.md
+    - docs/design/website/renders/docs-light.png
+    - docs/design/website/renders/docs-dark.png
+    - docs/design/website/renders/home-light-mobile.png
+    depends_on:
+    - v134.topology-svg-fix
+    agent: frontend-engineer
