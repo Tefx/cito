@@ -112302,7 +112302,7 @@ phases:
     agent: gate-reviewer
   - id: v132.sanitize-archive
     name: Sanitize Archived option-c-complete.html & Verify 27/27 Checksums
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -112361,3 +112361,9 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-27T09:38:15.812318Z'
+    done_at: '2026-12-27T09:39:13.327849+00:00'
+    evidence: Updated docs/design/macos/approved/option-c-complete.html with the architect-sanitized
+      neutral copy (b16ec16ab09954909693bcc54bb204036c7c5346, fast-forwarded onto
+      main; worktree & branch removed; 1 file +47/-47; SHA-256 1516ed85743e7dc0012b76ef24b372494169960593e171c68b130ec70f9b9e73).
+      Archive checksum manifest 27/27 OK (all other 26 PNGs untouched); 0 hits for
+      Zhaomeng/MBP-16/Personal:tefx/CJK; git diff --check passed.
