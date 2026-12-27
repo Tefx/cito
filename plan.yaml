@@ -111914,7 +111914,7 @@ phases:
       Clean git status, DMG detached, zero orphans.'
   - id: v132.audit-before
     name: Independent 3-Way Blind Visual Audit & Gap Ledger
-    status: claimed
+    status: done
     description: "step_type: review\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - [U1] Perform an independent read-only 3-way side-by-side blind visual audit\
       \ — MUST inspect rendered images BEFORE reading any implementation source code:\n\
@@ -111958,6 +111958,31 @@ phases:
     agent: uiux-auditor
     claimed_by: uiux-auditor
     claimed_at: '2026-12-27T08:29:14.873781Z'
+    done_at: '2026-12-27T08:35:26.537996+00:00'
+    evidence: 'Completed independent read-only 3-way blind visual audit across all
+      3 surface families (71 PNGs + 9 native wake-card texts + badge receipts; zero
+      implementation source code read; split into 3 parallel slices to respect provider
+      50-image-per-request limit):
+
+      - Slice A — Remote MCP App (/tmp/cito-v132-audit-before-mcp-app.md, 21 PNGs):
+      8 BLOCKING (B1 active dot/header hierarchy, B2 wide multi-session header layout,
+      B3 aggregate unread/staged capsules, B4 signal sender/status same-row & warm
+      inset body bubble, B5 compact action buttons & inline right-aligned Info, B6
+      multi-session summary & right-aligned Details, B7 offline fault dot/callout,
+      B8 grouped clipboard-denied manual copy fallback), 2 NON_BLOCKING (N1, N2),
+      5 FAITHFUL (falsified blanket single-session 480px wrap).
+
+      - Slice B — macOS Native (/tmp/cito-v132-audit-before-macos.md, 27 PNGs + WindowServer
+      probes): 3 BLOCKING (B1 Menu 32/38pt compact rhythm, B2 Directory 2-line rows
+      without redundant About, B3 Settings/Human Channels active Shared Inbox missing
+      visible Visibility), 3 NON_BLOCKING (N1-N3), 8 FAITHFUL.
+
+      - Slice C — Pi TUI & Harnesses (/tmp/cito-v132-audit-before-harnesses.md, 23
+      PNGs + 9 wake cards): 1 BLOCKING (C-01 folded failed-send omits short verified
+      reason), 3 NON_BLOCKING (C-02..C-04), 7 FAITHFUL.
+
+      Merged Gap Ledger: /tmp/cito-v132-audit-before.gap-ledger.md (12 BLOCKING, 8
+      NON_BLOCKING, 20 FAITHFUL). Zero repo edits.'
   - id: v132.remediate
     name: Targeted Gap-Ledger Remediation, Full Verification Barrier & Detached 0.34.1
       Candidate DMG
