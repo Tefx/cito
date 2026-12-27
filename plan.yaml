@@ -112789,7 +112789,7 @@ phases:
   - id: v133.macos-workspace-surfaces
     name: 'Workspace surfaces: QuickSearch/Approvals/Inbox single-pass layout, Cloud/Remote
       MCP & All Types filter layering, copy & contextual guidance'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -112901,6 +112901,18 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-27T10:24:24.477579Z'
+    done_at: '2026-12-27T10:44:47.112936+00:00'
+    evidence: 'Fast-forwarded 84dabc4266b5c6a863aae97bf9ed166771e37ceb onto main (worktree
+      & branch removed; 7 files +198/-139). Single-pass layout applied to QuickSearchView,
+      ApprovalsView, and InboxReader; Directory/Inbox use shared filter models (Cloud/Remote
+      MCP separation, All Types grouping, reset dividers, hairline vertical separators,
+      active highlights); Hub-hosted nodes display Remote MCP labels; Inspector/Inbox
+      copy refined; Quick Search footer hint (truthful "⌘K Search" since AppShell
+      opens/refocuses Directory), 5th CitoHelpButton, and Inbox empty-state micro-guidance
+      added. Verified tests/macos/run_swift_tests.sh: 449 core/store/corpus cases,
+      20 rendered surface cases, 1 WindowServer case all PASS. Deferred to consolidate:
+      recalibrate fixed-coordinate gallery contrast audit (40/132 samples shifted
+      off-glyph), native menu tracking, and help-popover interaction verification.'
   - id: v133.consolidate
     name: Consolidate, sync UI_CONTRACT.md, run full suite, build detached 0.34.1
       candidate DMG & capture real WindowServer Dark+Light screenshots
