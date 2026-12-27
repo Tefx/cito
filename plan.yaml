@@ -112427,7 +112427,7 @@ phases:
 - id: v133
   name: 'V133 macOS Layout Single-Pass Closure, Card/Control Consistency, Cloud/Remote
     MCP Layering & 4-Layer Progressive Contextual Guidance [REQUIRES_SKILL: ui-craft]'
-  status: pending
+  status: in_progress
   gate: All 4 root-cause clusters (15 concrete gaps) closed on origin/main baseline
     8ad61b7a6308d99c597820ddd8e1ad6399042bea at version 0.34.1 (no tags/Release/Homebrew/Pages;
     blocked_paths untouched; ~/.cito, running daemon, installed Cito.app, and prior
@@ -112467,7 +112467,7 @@ phases:
   - id: v133.updater-reason
     name: 'Gap #9 Rust updater unmanaged_reason classification, daemon projection
       & tests'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -112529,10 +112529,12 @@ phases:
     - crates/cito-native/src/core/daemon/updates.rs
     - crates/cito-native/src/core/daemon/tests.rs
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-27T10:07:50.727652Z'
   - id: v133.macos-foundation
     name: 'Swift foundation: single-pass layout & Option C primitives, unmanaged_reason
       wire decode, Cloud/Remote MCP store classification & All Types grouping'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -112624,6 +112626,8 @@ phases:
     - docs/design/macos/approved/overview-light.png
     - docs/design/macos/approved/option-c-complete.html
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-27T10:07:50.728258Z'
   - id: v133.macos-menu-settings-guidance
     name: Menu Popover single-pass sizing & card rhythm, Settings Option C controls,
       UpdateSheet reasons & How Cito Works modal
