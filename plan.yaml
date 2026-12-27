@@ -114306,7 +114306,7 @@ phases:
   - id: v134.visual-polish
     name: Fix 4 Blind UI/UX Audit Findings (Docs TOC Active State, Env & Mobile Table
       Wrapping, Route Contrast)
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -114426,3 +114426,15 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-27T15:53:48.369692Z'
+    done_at: '2026-12-27T16:00:52.841747+00:00'
+    evidence: 'Fast-forwarded ceb2e254f9dc594e9eb382f299cfc8c9a38228f1 onto main (worktree
+      & branch removed; 6 files +165/-37). Closed all 4 blind v134.uiux-audit findings:
+      (1) all 4 docs pages highlight first section immediately on load (aria-current=location
+      + Cito Blue marker) and update cleanly on scroll; (2) Hosting env var names
+      never split mid-token with zero page-level overflow; (3) mobile Compatibility
+      matrix Terminal header stays intact at 390px with zero page-level overflow;
+      (4) Grok->Pi, Codex->Hub, and all homepage route strokes/workflow steps measure
+      >=3.92:1 Light / >=3.70:1 Dark. Verified site-visual-audit.mjs 30/30 PASS (exit
+      0, 13 refreshed DPR-2 PNGs in /tmp/cito-v134-signoff/final/), site-clipboard.mjs
+      37/37 PASS, python3.12 packaging/release.py check (0.34.1), git diff --check
+      clean.'
