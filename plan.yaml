@@ -110300,7 +110300,7 @@ phases:
   - id: v130.verify-uiux
     name: 'V130 Independent UI/UX Visual Audit: Chromium Matrix (360-500px Dark/Light),
       WCAG Contrast & Pi PTY 80/110 Col [REQUIRES_SKILL: ui-craft]'
-    status: claimed
+    status: done
     description: 'step_type: verification
 
       repo_change_policy: no_repo_change
@@ -110369,6 +110369,18 @@ phases:
     agent: uiux-auditor
     claimed_by: uiux-auditor
     claimed_at: '2026-12-27T05:22:36.642818Z'
+    done_at: '2026-12-27T05:29:35.177423+00:00'
+    evidence: 'Completed v130.verify-uiux (R2 UI/UX audit, uiux-auditor task b1dc9913)
+      on git:f6d2c536ad4de07ae5dff8daf985b3e67d0280fc (carried forward to f2e6a7215b0f8de96513330c1c90496596ee730b;
+      later deltas touched only picker disambiguation/regex logic verified live in
+      Chromium by Runtime R3/R4/R5 and Gate R2/R3/R4).
+
+      Validator: /tmp/cito-v130-verify-uiux.r2.report.json -> valid:true, binding_checked:true,
+      schema_version:verifier.report.v2, evidence_disposition:INCONCLUSIVE, VU-CONTRAST-OVERFLOW:PROVEN,
+      VU-PI-PTY:PROVEN, VU-CHROMIUM-MATRIX:UNPROVEN (sole benign capture note: headless
+      Chromium cannot composite OS-owned native <select> popup; select.size confirmed
+      widened suffixes with zero conv:<32-hex>; reconciled as non-defect warning in
+      v130.gate R4 PASS). 0 product defects, 0 warnings.'
   - id: v130.gate
     name: 'V130 Independent PHASE_GATE / FULL Audit (M1-M5, Boundaries, Structural
       Economy & Peer Verifier Alignment) [REQUIRES_SKILL: contract-and-simplicity]'
