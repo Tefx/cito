@@ -24,19 +24,22 @@
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
   <link rel="stylesheet" href="../styles/tokens.css" />
   <link rel="stylesheet" href="../styles/main.css" />
+  <script src="../scripts/hero-preview.js" defer></script>
+  <script src="../scripts/site-ui.js" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to content</a>
   <header class="site-header">
     <div class="nav-inner">
       <a class="brand-link" href="../index.html" aria-label="Cito Home">
-        <img src="../assets/brand/cito-mark.svg" width="30" height="30" alt="" /> Cito
+        <img src="../assets/brand/cito-mark.svg" width="28" height="28" alt="" /> Cito
       </a>
-      <nav class="nav-links" aria-label="Primary Navigation">
-        <a href="../index.html">Overview</a>
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a class="hide-mobile" href="../index.html#why-cito">How it works</a>
+        <a class="hide-mobile" href="../index.html#scenarios">Scenarios</a>
         <a href="./guide.html" aria-current="true">Docs</a>
-        <a href="https://github.com/Tefx/cito/releases/latest/download/Cito-macos-arm64.dmg" target="_blank" rel="noopener noreferrer">Download</a>
         <a href="https://github.com/Tefx/cito" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a class="header-cta" href="https://github.com/Tefx/cito/releases/latest/download/Cito-macos-arm64.dmg" target="_blank" rel="noopener noreferrer">Download</a>
       </nav>
     </div>
   </header>
@@ -57,6 +60,7 @@
           <a class="docs-nav-link" href="./plugins.html" aria-current="page">Plugin Authoring</a>
           <a class="docs-nav-link" href="./architecture.html">Architecture &amp; Reference</a>
         </div>
+        <div class="docs-version-tag">Cito v0.34.1 · macOS &amp; Linux</div>
       </nav>
     </aside>
 
@@ -86,26 +90,23 @@
 
     <main id="main-content" class="docs-content" tabindex="-1">
       <div>
-        <span class="eyebrow">Extensibility · stdin/stdout NDJSON</span>
+        <div class="docs-eyebrow">Plugin authoring · NDJSON protocol</div>
         <h1>Connect another app or channel</h1>
       </div>
-      <p>
-        Cito launches agent harness and external human channel integrations as subprocesses. The native macOS companion is packaged as <code>Cito.app/Contents/Helpers/Cito.app</code>, outside plugin discovery; <code>human</code> is a reserved Node identity and cannot be used as a plugin ID. A declarative <code>plugin.json</code> supplies the executable command, UI metadata, and configuration fields. Implement the protocol in any language; no in-process adapter or external SDK package is required. Write one JSON object per line to <code>stdout</code>, read requests from <code>stdin</code>, and send diagnostic logs to <code>stderr</code>.
-      </p>
-      <p>A cloud chat connector is not a subprocess plugin. It connects directly to the Hub's <a class="text-link" href="./hosting.html#remote-mcp">remote MCP endpoint</a> and may render the Hub-provided <a class="text-link" href="./architecture.html#hub-mcp">listener App</a>. <a class="text-link" href="./hosting.html#event-push">MCP Events and Standard Webhooks</a> are Hub transports, not additional plugin kinds. Local agent app integration instead registers <a class="text-link" href="./guide.html#local-mcp"><code>cito-mcp</code> over stdio</a>.</p>
+      <p class="docs-lead">Build an agent harness or an external human channel as a subprocess. A <code>plugin.json</code> manifest declares how to launch and configure it. Implement the protocol in any language; no in-process adapter or external SDK is required.</p>
 
-      <nav class="task-strip" aria-label="Plugin authoring tasks">
-        <a href="#overview">Find or override a manifest</a>
-        <a href="#agent-plugins">Add an agent harness</a>
-        <a href="#human-plugins">Add a Human channel</a>
-        <a href="#two-scope-fields">Declare settings and pairing</a>
+      <nav class="docs-jump-strip" aria-label="Plugin authoring tasks">
+        <a href="#overview">Manifest discovery</a>
+        <a href="#agent-plugins">Agent harness</a>
+        <a href="#human-plugins">Human channel</a>
+        <a href="#two-scope-fields">Settings &amp; pairing</a>
       </nav>
 
       <h2 id="overview">1. Plugin Discovery &amp; Manifests<a class="heading-anchor" href="#overview" aria-label="Link to 1. Plugin Discovery &amp; Manifests">#</a></h2>
-      <p>
-        Plugin discovery selects one manifest per ID using this priority, highest first:
-      </p>
-      <ol>
+      <p>The manifest supplies the executable command, UI metadata, and configuration fields. Read requests from <code>stdin</code>, write one JSON object per line to <code>stdout</code>, and send diagnostic logs to <code>stderr</code>.</p>
+      <p>The native macOS companion is packaged as <code>Cito.app/Contents/Helpers/Cito.app</code>, outside plugin discovery. The <code>human</code> Node identity is reserved and cannot be used as a plugin ID.</p>
+      <p>Plugin discovery selects one manifest per ID using this priority, highest first:</p>
+      <ol class="docs-steps">
         <li><code>CITO_PLUGIN_PATH</code>: colon-separated plugin-root directories, searched left-to-right.</li>
         <li><code>${CITO_STATE_DIR}/plugins/&lt;id&gt;/</code> (default <code>~/.cito/plugins/&lt;id&gt;/</code>): reserved exclusively for user-authored plugins and same-ID overrides of built-in <code>pi</code>, <code>codex</code>, <code>antigravity</code>, <code>claude</code>, or <code>telegram</code> plugins. Deleting an override falls back to the built-in plugin automatically.</li>
         <li>Bundled defaults in <code>Cito.app/Contents/Resources/plugins/&lt;id&gt;/</code>, with internal CLI staging isolated under <code>~/.cito/runtime/plugins/&lt;id&gt;/</code>. Runtime staging never overwrites the user-plugin directory. During upgrade, Cito recognizes an old staged copy by comparing its manifest with the bundled manifest, ignoring only the version field. A different command, field, or other customization in the manifest preserves the override.</li>
@@ -132,6 +133,8 @@
       <p>
         External plugins that omit <code>command</code> can provide an <code>index.js</code> entrypoint (or <code>index.ts</code> with Node's <code>--experimental-strip-types</code>) when a local Node runtime is installed. Specifying an explicit <code>command</code> allows native executables, Python scripts, or shell scripts with zero Node dependency.
       </p>
+
+      <p class="docs-callout"><strong>Connecting a cloud chat app?</strong> It is not a subprocess plugin: use the Hub's <a class="text-link" href="./hosting.html#remote-mcp">remote MCP endpoint</a> and, where supported, the Hub-provided <a class="text-link" href="./architecture.html#hub-mcp">listener App</a>. <a class="text-link" href="./hosting.html#event-push">MCP Events and Standard Webhooks</a> are Hub transports, not plugin kinds. Local agent app integration instead registers <a class="text-link" href="./guide.html#local-mcp"><code>cito-mcp</code> over stdio</a>.</p>
 
       <h2 id="agent-plugins">2. Contract 1: <code>agent-harness</code><a class="heading-anchor" href="#agent-plugins" aria-label="Link to 2. Contract 1: agent-harness">#</a></h2>
       <p>Start with a manifest at <code>~/.cito/plugins/sample-agent/plugin.json</code>. The JSON declares a launch command; it is not a runnable plugin by itself. Supply an executable at <code>bin/cito-plugin-sample-agent</code> relative to this manifest and implement the operations below.</p>
@@ -297,23 +300,43 @@
       <p>
         Field <code>hidden</code> is an access-control visibility flag: non-admin OIDC users cannot edit Hub-scoped fields. <code>redacted</code> independently suppresses secret values on the wire; <code>configured</code> reports whether a saved value exists. Omitted or blank configured secrets retain saved credentials unless an explicit clear/reset flag is provided. A channel <code>test</code> request receives merged candidate values without persisting them. For plugins declaring <code>serviceIdentity</code>, keep the supplied cursor on same-identity credential rotation; a change of service identity resets it. An empty cursor starts a new polling position; callbacks from a stopped process cannot outlive its shutdown.
       </p>
-      <nav class="doc-pagination" aria-label="Documentation pagination">
-        <a rel="prev" href="./hosting.html"><small>Previous</small>Host a Hub</a>
-        <a rel="next" href="./architecture.html"><small>Next</small>Architecture &amp; Reference</a>
+      <nav class="docs-pager" aria-label="Documentation pagination">
+        <a rel="prev" href="./hosting.html"><small>Previous</small>←&nbsp;Host a Hub</a>
+        <a rel="next" href="./architecture.html"><small>Next</small>Architecture &amp; Reference&nbsp;→</a>
       </nav>
     </main>
+
+    <nav class="docs-toc" aria-labelledby="page-outline">
+      <div id="page-outline" class="toc-heading">On this page</div>
+      <ul class="toc-list">
+        <li><a class="docs-nav-link" href="#overview">1. Plugin Discovery &amp; Manifests</a></li>
+        <li><a class="docs-nav-link" href="#agent-plugins">2. Contract 1: agent-harness</a>
+          <ul>
+            <li><a class="docs-nav-link" href="#agent-operations">Agent operation reference</a></li>
+            <li><a class="docs-nav-link" href="#bundled-agent-surfaces">Bundled agent surfaces</a></li>
+            <li><a class="docs-nav-link" href="#bundled-listener-lifecycles">Bundled listener lifecycles</a></li>
+            <li><a class="docs-nav-link" href="#optional-streaming-sidecar">Optional streaming sidecar</a></li>
+          </ul>
+        </li>
+        <li><a class="docs-nav-link" href="#human-plugins">3. Contract 2: human-channel</a>
+          <ul>
+            <li><a class="docs-nav-link" href="#hub-plugin-stdin-ndjson">Hub → plugin (stdin NDJSON)</a></li>
+            <li><a class="docs-nav-link" href="#plugin-hub-stdout-ndjson">Plugin → Hub (stdout NDJSON)</a></li>
+          </ul>
+        </li>
+        <li><a class="docs-nav-link" href="#two-scope-fields">4. Configuration &amp; Pairing</a></li>
+      </ul>
+    </nav>
   </div>
 
-  <footer class="site-footer">
-    <strong>Cito v0.34.1</strong>
+  <footer class="site-footer"><strong>Cito v0.34.1</strong>
     <nav class="footer-links" aria-label="Footer">
       <a href="../index.html">Overview</a>
       <a href="./guide.html">Docs</a>
       <a href="https://github.com/Tefx/cito/releases/latest/download/Cito-macos-arm64.dmg" target="_blank" rel="noopener noreferrer">Download Cito for macOS</a>
       <a href="https://github.com/Tefx/cito" target="_blank" rel="noopener noreferrer">GitHub</a>
+      <button class="theme-toggle" type="button" data-theme-toggle hidden>Dark mode</button>
     </nav>
   </footer>
-
-  <script src="../scripts/hero-preview.js"></script>
 </body>
 </html>
