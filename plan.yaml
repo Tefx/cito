@@ -111092,7 +111092,7 @@ phases:
       into lib suite, covered by hub::); site-clipboard.mjs 37/37.'
   - id: v131.delivery-hint
     name: 'Wave 2A: P2 delivery_hint Across Hub, Hosted MCP, Replies & Local Daemon'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [P0a-MCP] hub/mcp.rs reuses HubAuth::advertised_name(&self) instead\
       \ of duplicating health[\"name\"] lookup.\n- [P2-Hub] hub/streams.rs:publish_payload\
@@ -111161,6 +111161,22 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-27T05:55:44.214979Z'
+    done_at: '2026-12-27T06:11:58.517649+00:00'
+    evidence: 'Implemented and integrated v131.delivery-hint (rebased cleanly onto
+      main as fcaa8c80f10a902624a1c71f7940d2eaefb53e3b from verified 82d8d069acf3af3e80bed3a3ee7e3995bac3434b;
+      worktree & branch removed; 9 allowlisted files changed, +312/-57; zero blocked_paths
+      edits; codegraph sync updated).
+
+      Hub records push_queued/live_stream/inbox_only transactionally in publish_payload
+      while preserving canonical wake_accepted. Hosted MCP, Human replies, and local
+      daemon MCP (local_sent_idempotency, no user_version bump) return the original
+      hint on idempotent replay even after unlisten; legacy/older-Hub/sequence-only
+      recovery omit when NULL. Local daemon MCP text stays strict JSON. js_publish
+      forwards verbatim; nc_publish, management.rs, and inbound_reply untouched.
+
+      Verification (CARGO_BUILD_JOBS=4): fmt & diff --check clean; Clippy 0 warnings;
+      hub:: 207/1 ignored; daemon:: 223/223; state:: 69/69; native nextest selection
+      169/169 (190 skipped).'
   - id: v131.docs
     name: 'Wave 2B: CLI USAGE & Reference Documentation Sync (architecture, hosting,
       DESIGN, deploy)'
