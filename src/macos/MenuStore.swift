@@ -262,7 +262,10 @@ final class MenuStore: ObservableObject {
         } ?? [:]
         func key(_ host: String) -> DeviceKey { .init(hub: hub.name, host: .init(wrappedValue: host)) }
         let attachedHere = hub.attachments?.first { $0.is_local && $0.placement?.deviceID != nil }?.host_id
-        let localHost = localSessions.first?.host_id ?? local.first?.host_id ?? attachedHere
+        let localHost: String?
+        if let sessionHost = localSessions.first?.host_id { localHost = sessionHost }
+        else if let physicalHost = local.first?.host_id { localHost = physicalHost }
+        else { localHost = attachedHere }
         let localDevice = inventory.values.first(where: \.isLocal)
         let localName = localDevice?.name.displayName ?? ""
         let title = localDevice?.name.supports_device_rename == true && !localName.isEmpty && localName != "This Mac" ?

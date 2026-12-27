@@ -420,9 +420,15 @@ private struct SettingsChannelView: View {
                 CitoCopyableValue(value: command, key: copyKey(target, action: .pairingCommand), feedback: app.copyFeedback)
             }
         }
-        if let instruction = pair?.instruction ?? row.pairing_instruction ?? row.pairing_help_text {
+        if let instruction = pairingInstruction(pair) {
             Text(instruction).font(CitoTokens.secondary)
         }
+    }
+
+    private func pairingInstruction(_ pair: PairCodeFrame?) -> String? {
+        if let instruction = pair?.instruction { return instruction }
+        if let instruction = row.pairing_instruction { return instruction }
+        return row.pairing_help_text
     }
 
     private func copyKey(_ target: SettingsStore.ChannelTarget, action: CopyFeedbackKey.Action) -> CopyFeedbackKey {

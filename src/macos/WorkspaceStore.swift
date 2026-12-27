@@ -511,8 +511,13 @@ final class WorkspaceStore: ObservableObject {
             fields["activity_snapshot"] = snapshot
         }
         if let id = app.submit(.init(op, fields: fields), directory: scope) {
+            let restoredSelection: DirectorySelection?
+            if let selection { restoredSelection = selection }
+            else if let directorySelection { restoredSelection = directorySelection }
+            else if let enrolledSelection = enrollment?.selection { restoredSelection = enrolledSelection }
+            else { restoredSelection = request?.selection }
             request = .init(id: id, selector: query, scope: scope, offset: fields["activity_offset"] as? UInt64,
-                            restoreOffset: restoreOffset, selection: selection ?? directorySelection ?? enrollment?.selection ?? request?.selection)
+                            restoreOffset: restoreOffset, selection: restoredSelection)
             app.ownQuery(id, for: self)
             if !queryPending { queryPending = true }
             if error != nil { error = nil }
@@ -1343,7 +1348,10 @@ final class WorkspaceStore: ObservableObject {
 
     func receiveComposer(_ receipt: ReceiptEnvelope) {
         var draft = draft
-        let hub = receipt.target?.hub ?? receipt.hub ?? draft?.pin.authority.hub
+        let hub: String?
+        if let targetHub = receipt.target?.hub { hub = targetHub }
+        else if let receiptHub = receipt.hub { hub = receiptHub }
+        else { hub = draft?.pin.authority.hub }
         let fence = hub.flatMap { app?.hub($0) }.map { ControlFence($0) }
         guard let result = attempts.receive(receipt, current: fence, draft: &draft) else { return }
         self.draft = draft

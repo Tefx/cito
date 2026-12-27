@@ -191,9 +191,10 @@ struct SettingsAppsView: View {
             endpoints.append(.init(id: .sharedMac, label: "This Mac (Shared)", url: url))
         }
         let choices = endpoints
-        let selected = choices.first { $0.id == remoteSelection }
-            ?? choices.first { $0.id == app.defaultHub.map { .hub($0.name) } }
-            ?? choices.first
+        let selected: Endpoint?
+        if let preferred = choices.first(where: { $0.id == remoteSelection }) { selected = preferred }
+        else if let defaultChoice = choices.first(where: { $0.id == app.defaultHub.map { .hub($0.name) } }) { selected = defaultChoice }
+        else { selected = choices.first }
         return CitoSection(title: NodePlacement.remoteMCPTitle, trailing: {
             CitoHelpButton(title: NodePlacement.remoteMCPTitle,
                            explanation: "Use a Hub’s Remote MCP URL to connect an agent app that runs in the cloud or on another device. Apps on this Mac can use the local setup above.",

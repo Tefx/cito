@@ -336,7 +336,9 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
     }
 
     private func activeScreen() -> NSScreen? {
-        NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSApp.keyWindow?.screen ?? NSScreen.main
+        if let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) { return screen }
+        if let screen = NSApp.keyWindow?.screen { return screen }
+        return NSScreen.main
     }
 
     func window(for surface: ConfirmationRequest.Surface) -> NSWindow {

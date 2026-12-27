@@ -241,7 +241,11 @@ final class SettingsStore: ObservableObject {
 
     var hubs: [Hub] { payload?.hubs ?? app?.hubs ?? [] }
     var apps: [AppSetupItem] { payload?.apps ?? [] }
-    var selectedChannelHub: String? { subscription.hub ?? selectedHub ?? app?.defaultHub?.name }
+    var selectedChannelHub: String? {
+        if let hub = subscription.hub { return hub }
+        if let selectedHub { return selectedHub }
+        return app?.defaultHub?.name
+    }
     func tabIsHealthy(_ tab: Tab) -> Bool { tabHealth(tab) == .healthy }
 
     func tabHealth(_ tab: Tab) -> SurfaceHealth {
@@ -369,7 +373,11 @@ final class SettingsStore: ObservableObject {
             resetDiagnostics(tab: tab)
         }
         if !isOpen { isOpen = true }
-        if let name = hub ?? selectedHub ?? app?.defaultHub?.name, subscription.hub != name || subscription == .closed {
+        let preferredHub: String?
+        if let hub { preferredHub = hub }
+        else if let selectedHub { preferredHub = selectedHub }
+        else { preferredHub = app?.defaultHub?.name }
+        if let name = preferredHub, subscription.hub != name || subscription == .closed {
             selectChannelHub(name)
         }
     }

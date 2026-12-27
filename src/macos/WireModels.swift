@@ -996,8 +996,16 @@ struct HubInviteConfig: Decodable, Equatable {
 
     var authenticationMode: String? { authMode ?? auth_mode }
     var oidcIssuerURL: String? { issuer ?? oidcIssuer }
-    var oidcClientID: String? { clientId ?? client_id ?? oidcClientId }
-    var oidcPort: InvitePort? { redirect_port ?? redirectPort ?? oidcRedirectPort }
+    var oidcClientID: String? {
+        if let clientId { return clientId }
+        if let client_id { return client_id }
+        return oidcClientId
+    }
+    var oidcPort: InvitePort? {
+        if let redirect_port { return redirect_port }
+        if let redirectPort { return redirectPort }
+        return oidcRedirectPort
+    }
 }
 enum SessionVisibility: String, Codable, CaseIterable {
     case onlyMe = "self", everyone = "workspace"
@@ -1324,7 +1332,11 @@ struct ReceiptEnvelope: Decodable {
     var source_op: String?
     var hub: String?
     var action: String?
-    var operation: String? { operationField ?? source_op ?? action }
+    var operation: String? {
+        if let operationField { return operationField }
+        if let source_op { return source_op }
+        return action
+    }
     @OptionalProjection private var operationField: String?
     @OptionalProjection var target: ReceiptTarget?
     @OptionalProjection var receipt_authority: ReceiptAuthority?
