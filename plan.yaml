@@ -113548,7 +113548,7 @@ phases:
   - id: v134.archive-and-assets
     name: Archive Design Plates, Author WEBSITE_UI_CONTRACT.md, Refresh Option C Screenshots
       & OG Card
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -113638,6 +113638,15 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-27T15:01:34.801541Z'
+    done_at: '2026-12-27T15:05:54.066017+00:00'
+    evidence: Fast-forwarded 1fdc9c8cbcbab6223f62c93824589b2134e76762 onto main (worktree
+      & branch removed; 23 files +3124/-2). Archived 13 verbatim plates in docs/design/website/
+      (SHA256SUMS 13/13 OK, preview.html outside site/), authored 96-line docs/WEBSITE_UI_CONTRACT.md
+      citing all 13 files with 3 ledgers, refreshed all 6 Option C screenshots (menu
+      772x668, directory 1520x1084, activity 1680x1244, settings-* 1600x1264), updated
+      README.md directory-dark.png to 760x542, regenerated 1200x630 RGBA color_type=6
+      og-card.png. Verified python3.14 packaging/release.py check (0.34.1), 5 HTML
+      files under site/, 12 DMG links, git diff --check clean.
   - id: v134.styles-and-homepage
     name: Build Calm Architectural Modernism Design System, Vanilla UI Script & Pi-First
       Homepage
