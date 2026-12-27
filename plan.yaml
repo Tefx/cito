@@ -110898,7 +110898,7 @@ phases:
       cito v0.34.1).'
 - id: v131
   name: V131 Cloud Agent Webhook & delivery_hint (P0a, P0b, P0c, P2 & Docs)
-  status: in_progress
+  status: done
   gate: All v131 steps complete on HEAD; cargo fmt --check, cargo clippy --all-targets
     -- -D warnings (0 warnings), full cargo test --locked --lib, full cargo nextest
     run --locked --test native --no-fail-fast, and node --test crates/cito-native/tests/support/site-clipboard.mjs
@@ -111428,7 +111428,7 @@ phases:
       clean git status, live ~/.cito/ & installed app untouched.'
   - id: v131.gate
     name: 'Peer Terminal Gate: Independent PHASE_GATE / FULL Acceptance'
-    status: claimed
+    status: done
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - [PHASE_GATE / FULL] Independent full-diff review of 2769ea2b9eb1b258b91d9930665f37d2eaa6f940..HEAD\
       \ certifying:\n  1. Complete conformance to P0a (HubAuth::advertised_name, HubEngine\
@@ -111484,6 +111484,20 @@ phases:
     agent: gate-reviewer
     claimed_by: gate-reviewer
     claimed_at: '2026-12-27T07:37:08.754673Z'
+    done_at: '2026-12-27T07:43:15.070622+00:00'
+    evidence: 'v131.gate R3 PHASE_GATE / DELTA PASS (6/6 PROVEN: G-P0A, G-P0B, G-P0C,
+      G-P2, G-DOCS, G-BOUNDARIES; validator valid=true, binding_checked=true, POSITIVE_GATE_EVIDENCE,
+      0 errors, 0 findings; V131-01 closed) at git:66681960359332bec0c8663d093a229e6f476fbc.
+      Report: /tmp/cito-v131-gate.delta.r3.report.json (following R1 FULL /tmp/cito-v131-gate.full.r1.report.json
+      and R2 DELTA /tmp/cito-v131-gate.delta.r2.report.json; note explicitly that
+      final PASS is R3 DELTA after R1 FULL).
+
+      All 18 focused Rust tests, 37/37 clipboard tests, fmt, diff --check, and Clippy
+      (0 warnings) passed; released v0.34.1 and current SQLite upsert replays confirmed
+      equal-expiry active renewal clears 4 prior failures, keeps credential_epoch
+      and pending delivery intact, and leaves webhook active after next rejection
+      at count 1. Zero blocked_paths edits, version 0.34.1 unchanged, no tags, clean
+      worktree.'
   - id: v131.repair-legacy-rotation
     name: 'Repair Legacy v0.34.1 CLI Rotation Trigger, Exhausted Delivery Handling
       & DESIGN Sync [REQUIRES_SKILL: dse-closure]'
