@@ -111164,7 +111164,7 @@ phases:
   - id: v131.docs
     name: 'Wave 2B: CLI USAGE & Reference Documentation Sync (architecture, hosting,
       DESIGN, deploy)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [Docs-CLI] Sync crates/cito-native/src/core/hub/cli.rs USAGE (add\
       \ [--no-challenge] on cito hub push add and update credential summary for StandardMcpEvent\
@@ -111215,6 +111215,17 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-27T05:55:44.215491Z'
+    done_at: '2026-12-27T06:04:25.666492+00:00'
+    evidence: 'Implemented and integrated v131.docs as 64bdf718cdc7fea03402d27d24cc03c5acf96633
+      (fast-forwarded onto main; worktree & branch removed; 5 allowlisted files changed,
+      +74/-23; zero blocked_paths edits).
+
+      Synced hub/cli.rs USAGE atomically with site/docs/architecture.html #cmd-hub
+      (--no-challenge & credential summary), updated site/docs/hosting.html, docs/DESIGN.md,
+      and deploy/hub/README.md prose without modifying fixed quickstart blocks.
+
+      Verification: fmt & diff --check clean; Clippy 0 warnings; site-clipboard.mjs
+      37/37; native distribution 12 passed/0 failed/347 skipped.'
   - id: v131.consolidate
     name: 'Consolidation, Seam Audit & Full Suite Barrier [REQUIRES_SKILL: contract-and-simplicity]'
     status: pending
