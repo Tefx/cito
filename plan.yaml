@@ -112123,7 +112123,7 @@ phases:
       ad-hoc codesign, cito v0.34.1).'
   - id: v132.verify-runtime
     name: Final Multi-State Capture, Live Runtime Smoke & Candidate DMG Verification
-    status: pending
+    status: claimed
     description: 'step_type: verification
 
       repo_change_policy: no_repo_change
@@ -112194,9 +112194,11 @@ phases:
     depends_on:
     - v132.remediate
     agent: integration-verifier
+    claimed_by: integration-verifier
+    claimed_at: '2026-12-27T09:39:20.441343Z'
   - id: v132.verify-uiux
     name: Independent 3-Way Blind Final Visual Verification
-    status: pending
+    status: claimed
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Peer Terminal Acceptance Wave (2/3): shares depends_on: [v132.remediate] with\
       \ v132.verify-runtime and v132.gate. Dispatched after v132.verify-runtime populates\
@@ -112233,9 +112235,11 @@ phases:
     depends_on:
     - v132.remediate
     agent: uiux-auditor
+    claimed_by: uiux-auditor
+    claimed_at: '2026-12-27T09:39:20.441854Z'
   - id: v132.gate
     name: Phase v132 FULL Acceptance Gate
-    status: pending
+    status: claimed
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nPHASE_GATE\
       \ / DELTA (R2) for Phase v132 (733b3a61547364a4716d328ea78e18c37b13cbeb..HEAD).\n\
       Peer Terminal Acceptance Wave (3/3): depends_on [v132.remediate, v132.sanitize-archive].\
@@ -112300,6 +112304,8 @@ phases:
     - v132.remediate
     - v132.sanitize-archive
     agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-27T09:39:20.442306Z'
   - id: v132.sanitize-archive
     name: Sanitize Archived option-c-complete.html & Verify 27/27 Checksums
     status: done
