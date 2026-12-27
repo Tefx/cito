@@ -113774,7 +113774,7 @@ phases:
       verified).
   - id: v134.docs-user-operator
     name: Redesign User Guide & Host a Hub Docs to 3-Column Layout with Option C Captures
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -113877,6 +113877,15 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-27T15:18:32.317486Z'
+    done_at: '2026-12-27T15:28:49.941981+00:00'
+    evidence: Rebased onto main (1ab6cef1) and fast-forwarded as f308ffc15363fe60ad93300acdcd7640cc2bf9a8
+      (worktree & branch removed; 2 files +143/-104). Migrated site/docs/guide.html
+      (Pi-first, all 6 refreshed Option C screenshots w/ exact logical dimensions,
+      README.md parity, 3 DMG anchors) and site/docs/hosting.html (100% operator technical
+      reference, 2 DMG anchors) to 3-column Calm Architectural Modernism layout w/
+      desktop + compact outlines, rel=prev/next, zero inline styles. Verified python3
+      packaging/release.py check (0.34.1), site-clipboard.mjs 37/37 passed, Playwright
+      20/20 docs cases across light/dark & both sides of 1080px breakpoint.
   - id: v134.docs-dev-reference
     name: Redesign Plugin Authoring & Architecture/Reference Docs to 3-Column Layout
     status: done
