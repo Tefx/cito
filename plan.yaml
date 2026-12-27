@@ -111465,7 +111465,7 @@ phases:
   - id: v131.repair-legacy-rotation
     name: 'Repair Legacy v0.34.1 CLI Rotation Trigger, Exhausted Delivery Handling
       & DESIGN Sync [REQUIRES_SKILL: dse-closure]'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -111572,3 +111572,5 @@ phases:
     depends_on:
     - v131.consolidate
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-27T06:53:43.682117Z'
