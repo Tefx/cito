@@ -113296,7 +113296,7 @@ phases:
     name: 'Repair R2 shared collapsible shell, Activity from_host_id placement seam,
       compact Inspector footer actions & UI_CONTRACT sync (v133) [REQUIRES_SKILL:
       dse-closure]'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -113428,3 +113428,40 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-27T12:44:13.781342Z'
+    done_at: '2026-12-27T13:20:42.456110+00:00'
+    evidence: 'Fast-forwarded d453534c75a2ae9ad2eaba4ff7bbaa962a72b98a onto main (worktree
+      & branch removed; 14 files +213/-68; CodeGraph synced 13 files in 1.9s). SQLite
+      user_version stays 7; product version stays 0.34.1.
+
+      Closed all 4 v133.gate R2 findings:
+
+      - V133-R2-01: physical devices, Cloud/Remote MCP, and Available on This Mac
+      all render through CitoCollapsibleCard (5 folded cards at 32 pt / 64 px, 10
+      pt gaps, physical controls, rename focus, Frame-0 equality, synchronous collapse/re-expansion).
+
+      - V133-R2-02: additive nullable from_host_id TEXT through v7 migration, signal
+      ingress, Activity projection, Swift ActivityItem, WorkspaceStore.senderLocation,
+      and both InboxReader metadata sites via NodePlacement; Rust+Swift tests cover
+      hosted MCP, Hub-hosted human-channel replies ("mail (via Hub)" visible in real
+      WindowServer Inbox), physical senders named "Hub", and legacy v7 DB reopen without
+      column.
+
+      - V133-R2-03: compact footer actions decoupled from hint visibility; 560x480pt
+      rendered regression tests peer & ready-candidate states before/after drill-in
+      (0 redundant Inspect buttons, 1 action, Search hint present).
+
+      - V133-R2-04: docs/UI_CONTRACT.md corrected (Cloud jump scrolls in-popover;
+      single-capsule Hub picker is in Settings -> Human Channels; related device/Inbox/footer
+      lines synced).
+
+      All 6 full checks PASS: cargo fmt (0), git diff --check (0), Clippy -D warnings
+      (0), lib 924/0/7 ignored, Swift 451+21 rendered+1 WindowServer, native nextest
+      355/0/4 skipped (NEXTEST_TEST_THREADS=4, 136.448s; earlier 2 parallel runs saw
+      5 & 1 transient failures that passed individually, root cause unestablished).
+
+      Rebuilt detached 0.34.1 DMG: /Users/tefx/Projects/cito/target/v133-signoff/candidate/Cito-macos-arm64.dmg
+      (10,502,697 bytes, SHA-256 31645b21874f90ab7ee809191f9040fca2b40c47cdf105662a285ec2a061d454;
+      shasum -c OK, hdiutil verify PASS, strict deep codesign PASS, 60 entries, 8/8
+      arm64, 0 forbidden items, cito v0.34.1). Refreshed 6 WindowServer captures (folded
+      Menu, Inbox, Directory Dark+Light) + MANIFEST.md (105/105 links verified). Light
+      Menu remains Aqua-fixture launcher.'
