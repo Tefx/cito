@@ -111749,3 +111749,444 @@ phases:
       (12,011,614 bytes, SHA-256 3d283997f1d05baccc5a7dfa6e942309cc31622c757ef60073e05823e57fed35;
       shasum -c, hdiutil verify, 60/60 entries, 8/8 arm64, 0 forbidden items, strict
       ad-hoc codesign, cito v0.34.1).'
+- id: v132
+  name: 'V132 UI Ground-Truth Archival, 3-Way Blind Audit & Targeted Remediation [REQUIRES_SKILL:
+    ui-craft]'
+  status: pending
+  gate: (a) Exact 27 SHA-256 verified ground-truth files archived under docs/design/{macos/baseline,macos/approved,harnesses/approved}/
+    with repo-relative backlinks in docs/UI_CONTRACT.md and docs/HARNESS_UI_CONTRACT.md
+    (zero /tmp/ dependency; prior clauses preserved verbatim); (b) Independent 3-way
+    blind audit Gap Ledger produced in v132.audit-before and every BLOCKING finding
+    closed in v132.remediate with zero churn/regressions to surfaces already faithful
+    to Option C; (c) Security & craft invariants intact (CSP default-src 'none', parent
+    origin/source check, text >= 4.5:1 / control & focus >= 3:1, zero horizontal overflow,
+    host theme variable allowlist, conflict disambiguation, draft staging never ACKs,
+    clipboard-denied fallback, WindowServer z-order/focus/refresh stability); (d)
+    Full test/lint/Swift/plugin/Node/nextest verification barrier green, fresh detached
+    ad-hoc 0.34.1 candidate DMG under target/v132-signoff/candidate/ verified, and
+    target/v132-signoff/final/ manifest + 3-way blind v132.verify-uiux PASS; (e) Zero
+    edits to blocked_paths (Cargo.toml, Cargo.lock, crates/cito-native/Cargo.toml,
+    packaging/**, .github/**, bin/**, plugins/*/bin/**), version remains 0.34.1, no
+    new tags/Release/Homebrew/Pages, zero live ~/.cito/ or installed Cito.app or prior
+    target/*-signoff/ mutations, English-only neutral examples, clean git status.
+  depends_on:
+  - v131
+  steps:
+  - id: v132.archive
+    name: Archive 27 SHA-Verified UI Ground-Truth Files & Contract Backlinks
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Base anchor: origin/main @ 733b3a61547364a4716d328ea78e18c37b13cbeb.
+
+
+      Deliver:
+
+      - [A1] docs/design/** — Copy the exact 27 SHA-256 verified ground-truth files
+      from /tmp/cito-ui-design-archive/ into docs/design/ preserving directory structure
+      (docs/design/macos/baseline/ 7 PNGs, docs/design/macos/approved/ 5 PNGs + option-c-complete.html,
+      docs/design/harnesses/approved/ 14 PNGs). Verify 27/27 OK against /tmp/cito-ui-design-archive/SHA256SUMS.
+      Do NOT copy SHA256SUMS into docs/design/ (exact 27 files only).
+
+      - [A2] docs/UI_CONTRACT.md — Add explicit repository-relative docs/design/macos/baseline/...
+      and docs/design/macos/approved/... ground-truth reference links/section (zero
+      host /tmp/ dependency). Preserve ALL existing behavioral, layout, and visual
+      clauses verbatim.
+
+      - [A3] docs/HARNESS_UI_CONTRACT.md — Add explicit repository-relative docs/design/harnesses/approved/...
+      ground-truth reference links/section (zero host /tmp/ dependency). Preserve
+      ALL existing behavioral, layout, and visual clauses verbatim.
+
+
+      Boundary:
+
+      - scope.allowed_paths: ["docs/design/**", "docs/UI_CONTRACT.md", "docs/HARNESS_UI_CONTRACT.md"]
+
+      - scope.blocked_paths: ["plan.yaml", "Cargo.toml", "Cargo.lock", "crates/cito-native/Cargo.toml",
+      "packaging/**", ".github/**", "bin/**", "plugins/*/bin/**"]
+
+      - Hard boundaries: product version stays 0.34.1; no tags/Release/Homebrew/Pages;
+      never touch live ~/.cito/, running daemon, installed Cito.app, or existing target/{route-b,v130,v131}-signoff/;
+      English-only neutral examples.
+
+
+      Admit:
+
+      - 27/27 SHA-256 matches against /tmp/cito-ui-design-archive/SHA256SUMS, exact
+      file count = 27 under docs/design/, zero /tmp/ references in both contract docs,
+      git diff --check clean, zero deleted existing clauses.
+
+
+      Recovery:
+
+      - Revert only docs/design/, docs/UI_CONTRACT.md, and docs/HARNESS_UI_CONTRACT.md
+      on checksum mismatch or unintended diff.'
+    verification: (cd docs/design && shasum -a 256 -c /tmp/cito-ui-design-archive/SHA256SUMS)
+      && test "$(find docs/design -type f | wc -l | tr -d ' ')" = "27" && ! grep -n
+      "/tmp/" docs/UI_CONTRACT.md docs/HARNESS_UI_CONTRACT.md && git diff --check
+    evidence_template: SHA256 verification (27/27 OK), docs/design/ file count (27),
+      grep check showing zero /tmp/ references in docs/UI_CONTRACT.md and docs/HARNESS_UI_CONTRACT.md,
+      git diff --stat and git diff --check output.
+    refs:
+    - docs/UI_CONTRACT.md
+    - docs/HARNESS_UI_CONTRACT.md
+    agent: software-engineer
+  - id: v132.capture-before
+    name: Capture Multi-State Pre-Remediation Screenshots & Manifest (3 Surface Families)
+    status: pending
+    description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
+      Deliver:\n- [C1] target/v132-signoff/audit-before/ — Build/capture multi-state\
+      \ pre-remediation screenshots of current origin/main (733b3a61 + docs/design/)\
+      \ covering ALL 3 surface families:\n  1. macOS native Option C surfaces: Menu\
+      \ Popover, Quick Search / Directory, Inbox + Approvals + Reader, Settings (all\
+      \ 3 tabs: Agent Apps, Human Channels, Hubs & Network), Manage Hub Sheet — Dark\
+      \ + Light; include real desktop WindowServer captures (not offscreen backing-store\
+      \ alone) and check window z-order/stacking, keyboard focus, and background refresh\
+      \ stability.\n  2. Remote MCP App (ui://cito/listener): headless Chromium at\
+      \ 360px (Dark & Light), 480px (Light), and 500px (Dark) covering resting, empty,\
+      \ unread+staged, multi-session conflict, and offline/error/clipboard-denied\
+      \ states.\n  3. Pi TUI & approved in-harness surfaces: real Pi PTY at 80 and\
+      \ 110 columns (Dark & Light), plus Claude/Codex/Antigravity wake cards and status\
+      \ badges.\n- [C2] target/v132-signoff/audit-before/MANIFEST.md — Concise manifest\
+      \ mapping every captured file to its surface family, viewport/width, theme,\
+      \ state, capture modality (WindowServer vs offscreen vs Chromium vs PTY), and\
+      \ observed WindowServer z-order/focus/refresh probe findings.\n\nImplementation\
+      \ Notes (Non-Binding):\n- Use isolated temporary state directories and non-production\
+      \ ports; tear down all spawned daemons, companion processes, Chromium instances,\
+      \ and PTYs cleanly in finally blocks.\n- Reuse existing tools/capture_screenshots.py,\
+      \ crates/cito-native/tests/support/mcp-app.mjs, and pi-bridge.mjs seams where\
+      \ applicable, augmenting with real WindowServer desktop captures so z-order,\
+      \ focus, and live refresh stability are directly observed.\n\nBoundary:\n- Strictly\
+      \ read-only (no_repo_change); zero tracked repo edits; all outputs under target/v132-signoff/audit-before/.\n\
+      - scope.blocked_paths: [\"plan.yaml\", \"Cargo.toml\", \"Cargo.lock\", \"crates/cito-native/Cargo.toml\"\
+      , \"packaging/**\", \".github/**\", \"bin/**\", \"plugins/*/bin/**\"]\n- Never\
+      \ touch live ~/.cito/, running daemon, installed Cito.app, or existing target/{route-b,v130,v131}-signoff/.\n\
+      \nAdmit:\n- Complete non-blank captures across all 3 surface families in target/v132-signoff/audit-before/,\
+      \ complete MANIFEST.md, clean git status, zero leaked test processes.\n\nRecovery:\n\
+      - Re-capture missing/blank slice in isolation; if host Screen Recording or display\
+      \ state blocks a WindowServer shot, report exact blocker without fabricating\
+      \ WindowServer evidence."
+    verification: test -s target/v132-signoff/audit-before/MANIFEST.md && test "$(find
+      target/v132-signoff/audit-before -name '*.png' | wc -l | tr -d ' ')" -gt 0 &&
+      test -z "$(git status --porcelain)"
+    evidence_template: Path to target/v132-signoff/audit-before/MANIFEST.md, surface
+      coverage summary (macOS WindowServer + offscreen, MCP App Chromium viewports/states,
+      Pi PTY 80/110 + Claude/Codex/Antigravity), WindowServer z-order/focus/refresh
+      observations, process teardown confirmation, clean git status.
+    refs:
+    - docs/UI_CONTRACT.md
+    - docs/HARNESS_UI_CONTRACT.md
+    - tools/README.md
+    - tools/capture_screenshots.py
+    - crates/cito-native/tests/support/mcp-app.mjs
+    - crates/cito-native/tests/support/pi-bridge.mjs
+    depends_on:
+    - v132.archive
+    agent: integration-verifier
+  - id: v132.audit-before
+    name: Independent 3-Way Blind Visual Audit & Gap Ledger
+    status: pending
+    description: "step_type: review\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
+      - [U1] Perform an independent read-only 3-way side-by-side blind visual audit\
+      \ — MUST inspect rendered images BEFORE reading any implementation source code:\n\
+      \  (a) Legacy baseline: docs/design/macos/baseline/* + docs/design/harnesses/approved/01-baseline-vs-redesign-dark.png\n\
+      \  (b) Approved Option C ground-truth plates: docs/design/macos/approved/* +\
+      \ docs/design/harnesses/approved/*\n  (c) Current built/live renders: target/v132-signoff/audit-before/*\
+      \ (plus MANIFEST.md WindowServer/interaction notes)\n- [U2] Independently falsify\
+      \ or confirm pre-observed MCP App deviations (480px Light address+Copy wrapping\
+      \ into 2 bloated rows; active status dot monochrome instead of Sage-Emerald;\
+      \ missing unread/staged soft semantic capsules; missing signal card sender/status\
+      \ row & warm inset body bubble; heavy action buttons pushing \"▸ Info\" to row\
+      \ 5 instead of inline right-aligned) AND inspect macOS native & Pi/in-harness\
+      \ surfaces for genuine visual/layout/contrast/interaction/contract gaps (e.g.,\
+      \ Settings row wrapping, WindowServer z-order/focus/refresh).\n- [U3] Emit structured\
+      \ Gap Ledger at target/v132-signoff/audit-before/GAP_LEDGER.md (and summarize\
+      \ in completion evidence) classifying each finding: ID, severity (BLOCKING /\
+      \ NON_BLOCKING), surface, exact (approved_plate, audit_before_capture) screenshot\
+      \ pair proving it, minimal observable fix, PLUS an explicit \"Faithful Surfaces\
+      \ (DO NOT CHURN)\" section naming surfaces that already faithfully match Option\
+      \ C.\n\nBoundary:\n- Strictly read-only (no_repo_change); zero tracked repo\
+      \ edits; audit artifact strictly under target/v132-signoff/audit-before/GAP_LEDGER.md.\n\
+      - scope.blocked_paths: [\"plan.yaml\", \"Cargo.toml\", \"Cargo.lock\", \"crates/cito-native/Cargo.toml\"\
+      , \"packaging/**\", \".github/**\", \"bin/**\", \"plugins/*/bin/**\"]\n- Never\
+      \ touch live ~/.cito/, running daemon, installed Cito.app, or existing target/{route-b,v130,v131}-signoff/.\n\
+      \nAdmit:\n- Blind-first visual inspection completed prior to source inspection;\
+      \ every finding backed by concrete image pairs; explicit Faithful Surfaces list\
+      \ included; clean git status.\n\nRecovery:\n- If any required audit-before screenshot\
+      \ is missing or unreadable, fail with exact missing capture IDs instead of guessing\
+      \ from code."
+    verification: test -s target/v132-signoff/audit-before/GAP_LEDGER.md && test -z
+      "$(git status --porcelain)"
+    evidence_template: Path to target/v132-signoff/audit-before/GAP_LEDGER.md, counts
+      of BLOCKING vs NON_BLOCKING findings by surface family, verdict on each pre-observed
+      MCP App hypothesis (Confirmed/Falsified), explicit Faithful Surfaces (DO NOT
+      CHURN) list, clean git status.
+    refs:
+    - docs/UI_CONTRACT.md
+    - docs/HARNESS_UI_CONTRACT.md
+    depends_on:
+    - v132.capture-before
+    agent: uiux-auditor
+  - id: v132.remediate
+    name: Targeted Gap-Ledger Remediation, Full Verification Barrier & Detached 0.34.1
+      Candidate DMG
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: ui-craft]
+
+
+      Deliver:
+
+      - [R1] Close every BLOCKING Gap Ledger finding from target/v132-signoff/audit-before/GAP_LEDGER.md
+      (plus tightly coupled low-risk NON_BLOCKING items where warranted) to match
+      the archived Option C ground-truth plates in docs/design/{macos/approved,harnesses/approved}/
+      and contracts in docs/UI_CONTRACT.md and docs/HARNESS_UI_CONTRACT.md. Strictly
+      FORBID churn to any surface listed as already faithful to Option C in GAP_LEDGER.md.
+
+      - [R2] Preserve ALL security, accessibility, and functional invariants with
+      regression coverage: CSP default-src ''none'', parent origin/source check, text
+      >= 4.5:1 & control/focus >= 3:1 contrast, zero horizontal overflow across viewports,
+      host theme variable allowlist (8% mix, 160-char bound, no stylesheet/resource
+      directives), conflict disambiguation, draft staging never ACKs, clipboard-denied
+      read-only fallback, WindowServer z-order/focus/background-refresh stability,
+      zero integration-specific branches in core/Swift, English-only neutral examples.
+
+      - [R3] Perform one bounded builder self-polish check of modified renders against
+      docs/design/ plates, then pass the full verification barrier: cargo fmt --all
+      -- --check, git diff --check, cargo clippy --workspace --all-targets -- -D warnings,
+      cargo test --locked --lib, tests/macos/run_swift_tests.sh, Claude & Antigravity
+      plugin binary test suites, node --test crates/cito-native/tests/support/mcp-app.mjs,
+      node --experimental-strip-types crates/cito-native/tests/support/pi-bridge.mjs,
+      and cargo nextest run --locked --test native --no-fail-fast.
+
+      - [R4] Build a fresh detached ad-hoc 0.34.1 candidate DMG from the exact verified
+      commit into target/v132-signoff/candidate/Cito-macos-arm64.dmg (+ .sha256) using
+      an isolated temporary checkout that is removed afterward, leaving bin/, plugins/*/bin/,
+      live ~/.cito/, running daemon, installed Cito.app, and prior target/{route-b,v130,v131}-signoff/
+      untouched.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Scope edits strictly from target/v132-signoff/audit-before/GAP_LEDGER.md before
+      touching any file.
+
+      - Update corresponding contract tests (mcp-app.mjs, pi-bridge.mjs, tests/macos/**,
+      crates/cito-native/tests/**) alongside behavioral/layout fixes so every closed
+      Gap Ledger item has automated regression protection.
+
+
+      Boundary:
+
+      - scope.allowed_paths: ["crates/cito-native/src/core/hub/mcp_app.rs", "crates/cito-native/src/core/hub/mcp.rs",
+      "crates/cito-native/src/core/state.rs", "crates/cito-native/src/core/mcp_protocol.rs",
+      "crates/cito-native/tests/support/mcp-app.mjs", "crates/cito-native/tests/support/pi-bridge.mjs",
+      "crates/cito-native/tests/support/ui/**", "crates/cito-native/tests/hub/**",
+      "src/macos/**", "tests/macos/**", "plugins/pi/**", "plugins/claude/**", "plugins/antigravity/**",
+      "docs/UI_CONTRACT.md", "docs/HARNESS_UI_CONTRACT.md"]
+
+      - scope.blocked_paths: ["plan.yaml", "Cargo.toml", "Cargo.lock", "crates/cito-native/Cargo.toml",
+      "packaging/**", ".github/**", "bin/**", "plugins/*/bin/**"]
+
+      - Product version stays 0.34.1; no tags/Release/Homebrew/Pages; zero live ~/.cito/,
+      daemon, installed Cito.app, or prior target/*-signoff/ mutations.
+
+
+      Admit:
+
+      - Item-by-item Gap Ledger closure summary confirming zero churn to faithful
+      surfaces, full verification barrier pass outputs, candidate DMG + SHA-256 receipts,
+      git diff --stat showing zero blocked_paths edits.
+
+
+      Recovery:
+
+      - Revert any hunk that regresses tests or faithful surfaces and re-verify before
+      building the detached candidate DMG.'
+    verification: cargo fmt --all -- --check && git diff --check && cargo clippy --workspace
+      --all-targets -- -D warnings && cargo test --locked --lib && tests/macos/run_swift_tests.sh
+      && node --test crates/cito-native/tests/support/mcp-app.mjs && node --experimental-strip-types
+      crates/cito-native/tests/support/pi-bridge.mjs && cargo nextest run --locked
+      --test native --no-fail-fast && test -s target/v132-signoff/candidate/Cito-macos-arm64.dmg
+      && test -s target/v132-signoff/candidate/Cito-macos-arm64.dmg.sha256
+    evidence_template: Gap Ledger item-by-item closure table (confirming faithful
+      surfaces untouched), full verification barrier command results (fmt, diff --check,
+      clippy, cargo test --lib, Swift tests, Claude/Antigravity tests, mcp-app.mjs,
+      pi-bridge.mjs, nextest native), detached candidate DMG path & SHA-256 under
+      target/v132-signoff/candidate/, git diff --stat confirming zero blocked_paths
+      changes.
+    refs:
+    - docs/UI_CONTRACT.md
+    - docs/HARNESS_UI_CONTRACT.md
+    - crates/cito-native/src/core/hub/mcp_app.rs
+    - crates/cito-native/tests/support/mcp-app.mjs
+    - crates/cito-native/tests/support/pi-bridge.mjs
+    - tests/macos/run_swift_tests.sh
+    depends_on:
+    - v132.audit-before
+    agent: senior-engineer
+  - id: v132.verify-runtime
+    name: Final Multi-State Capture, Live Runtime Smoke & Candidate DMG Verification
+    status: pending
+    description: 'step_type: verification
+
+      repo_change_policy: no_repo_change
+
+
+      Peer Terminal Acceptance Wave (1/3): shares depends_on: [v132.remediate] with
+      v132.verify-uiux and v132.gate. Orchestrator claims all 3 together, runs v132.verify-runtime
+      FIRST to populate target/v132-signoff/final/ for v132.verify-uiux, and holds
+      all 3 CLAIMED until v132.gate PASSes on the same HEAD (deferring all 3 together
+      on failure).
+
+
+      Deliver:
+
+      - [VR1] target/v132-signoff/final/ — Capture fresh post-remediation multi-state
+      screenshots matching audit-before/ coverage across ALL 3 surface families (macOS
+      native Option C Dark+Light incl. real desktop WindowServer captures + z-order/focus/background-refresh
+      checks; Remote MCP App Chromium 360px Dark/Light, 480px Light, 500px Dark across
+      all lifecycle/error/conflict/clipboard-denied states with contrast/overflow/focus
+      probes; real Pi PTY 80/110-col Dark+Light + Claude/Codex/Antigravity wake cards
+      & badges) and write target/v132-signoff/final/MANIFEST.md.
+
+      - [VR2] Verify live runtime smoke across isolated daemon/companion/MCP App/Pi
+      seams AND verify detached 0.34.1 candidate DMG (target/v132-signoff/candidate/Cito-macos-arm64.dmg
+      + .sha256): SHA-256 match, read-only private mount, strict codesign verification,
+      expected arm64 binaries & bundle contents, CLI --version == 0.34.1, clean unmount.
+
+      - [VR3] Verify HEAD matches the tested commit with full suite proof intact,
+      zero leaked processes, untouched live ~/.cito/ / running daemon / installed
+      Cito.app / prior target/{route-b,v130,v131}-signoff/, and clean git status.
+
+
+      Boundary:
+
+      - Strictly read-only (no_repo_change); all final capture artifacts strictly
+      under target/v132-signoff/final/.
+
+      - scope.blocked_paths: ["plan.yaml", "Cargo.toml", "Cargo.lock", "crates/cito-native/Cargo.toml",
+      "packaging/**", ".github/**", "bin/**", "plugins/*/bin/**"]
+
+
+      Admit:
+
+      - Complete target/v132-signoff/final/MANIFEST.md, WindowServer/Chromium/PTY
+      live verification logs, candidate DMG verification receipts (SHA-256, codesign,
+      arm64 binaries, version 0.34.1, unmount), clean teardown and git status.
+
+
+      Recovery:
+
+      - Report exact runtime, DMG, or capture failures without editing code so Orchestrator
+      defers all 3 terminal steps together for targeted repair.'
+    verification: test -s target/v132-signoff/final/MANIFEST.md && test "$(find target/v132-signoff/final
+      -name '*.png' | wc -l | tr -d ' ')" -gt 0 && (cd target/v132-signoff/candidate
+      && shasum -a 256 -c Cito-macos-arm64.dmg.sha256) && test -z "$(git status --porcelain)"
+    evidence_template: Path to target/v132-signoff/final/MANIFEST.md, surface capture
+      & live runtime smoke results (WindowServer z-order/focus/refresh, Chromium contrast/overflow/focus,
+      Pi PTY 80/110), candidate DMG verification receipts (checksum, mount/unmount,
+      codesign, 8 arm64 binaries, --version 0.34.1), clean git status & process teardown.
+    refs:
+    - docs/UI_CONTRACT.md
+    - docs/HARNESS_UI_CONTRACT.md
+    - tools/README.md
+    - tools/capture_screenshots.py
+    - crates/cito-native/tests/support/mcp-app.mjs
+    - crates/cito-native/tests/support/pi-bridge.mjs
+    - tests/macos/run_swift_tests.sh
+    depends_on:
+    - v132.remediate
+    agent: integration-verifier
+  - id: v132.verify-uiux
+    name: Independent 3-Way Blind Final Visual Verification
+    status: pending
+    description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
+      Peer Terminal Acceptance Wave (2/3): shares depends_on: [v132.remediate] with\
+      \ v132.verify-runtime and v132.gate. Dispatched after v132.verify-runtime populates\
+      \ target/v132-signoff/final/; held CLAIMED until v132.gate PASSes on the same\
+      \ HEAD (deferred together on failure).\n\nDeliver:\n- [VU1] Perform independent\
+      \ read-only 3-way (+ before/after) blind visual verification — MUST inspect\
+      \ images BEFORE reading implementation diffs:\n  (a) Legacy baseline: docs/design/macos/baseline/*\
+      \ + docs/design/harnesses/approved/01-baseline-vs-redesign-dark.png\n  (b) Approved\
+      \ Option C plates: docs/design/macos/approved/* + docs/design/harnesses/approved/*\n\
+      \  (c) Pre-remediation captures: target/v132-signoff/audit-before/*\n  (d) Final\
+      \ post-remediation captures: target/v132-signoff/final/* (plus MANIFEST.md)\n\
+      - [VU2] Confirm every BLOCKING item in target/v132-signoff/audit-before/GAP_LEDGER.md\
+      \ is visually closed, confirm ZERO regressions or unintended churn on Faithful\
+      \ Surfaces, and verify WCAG AA contrast (>= 4.5:1 text, >= 3:1 controls/focus),\
+      \ zero overflow/clipping, English-only neutral UI text, and WindowServer ergonomics\
+      \ evidence.\n\nBoundary:\n- Strictly read-only (no_repo_change); zero tracked\
+      \ repo edits.\n- scope.blocked_paths: [\"plan.yaml\", \"Cargo.toml\", \"Cargo.lock\"\
+      , \"crates/cito-native/Cargo.toml\", \"packaging/**\", \".github/**\", \"bin/**\"\
+      , \"plugins/*/bin/**\"]\n\nAdmit:\n- Item-by-item Gap Ledger closure verification\
+      \ table referencing exact final/ vs audit-before/ vs docs/design/ image pairs,\
+      \ Faithful Surfaces regression check, and explicit PASS/FAIL verdict.\n\nRecovery:\n\
+      - Emit structured FAIL with exact screenshot pairs if any BLOCKING visual gap\
+      \ persists or any faithful surface regressed so Orchestrator defers all 3 terminal\
+      \ steps together."
+    verification: test -s target/v132-signoff/final/MANIFEST.md && test -s target/v132-signoff/audit-before/GAP_LEDGER.md
+      && test -z "$(git status --porcelain)"
+    evidence_template: Blind 3-way verification verdict (PASS/FAIL), item-by-item
+      Gap Ledger closure table citing final/ vs audit-before/ vs docs/design/ pairs,
+      Faithful Surfaces zero-regression attestation, contrast/overflow/WindowServer
+      ergonomics summary, clean git status.
+    refs:
+    - docs/UI_CONTRACT.md
+    - docs/HARNESS_UI_CONTRACT.md
+    depends_on:
+    - v132.remediate
+    agent: uiux-auditor
+  - id: v132.gate
+    name: Phase v132 FULL Acceptance Gate
+    status: pending
+    description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nPHASE_GATE\
+      \ / FULL for Phase v132 (733b3a61547364a4716d328ea78e18c37b13cbeb..HEAD).\n\
+      Peer Terminal Acceptance Wave (3/3): shares depends_on: [v132.remediate] with\
+      \ v132.verify-runtime and v132.verify-uiux. All 3 stay CLAIMED until this FULL\
+      \ gate PASSes on the same HEAD, or defer together to PENDING on failure.\n\n\
+      Deliver:\n- Independently verify and adjudicate all 5 Phase v132 acceptance\
+      \ gates:\n  (a) 27-file docs/design/ archival (27/27 SHA-256 OK vs /tmp/cito-ui-design-archive/SHA256SUMS,\
+      \ exact 27 files, no extra SHA256SUMS) and explicit repo-relative backlinks\
+      \ in docs/UI_CONTRACT.md & docs/HARNESS_UI_CONTRACT.md (zero /tmp/ refs, prior\
+      \ clauses preserved verbatim).\n  (b) Every BLOCKING finding in v132.audit-before\
+      \ Gap Ledger closed in v132.remediate and independently confirmed by v132.verify-uiux\
+      \ with zero churn/regressions to surfaces already faithful to Option C.\n  (c)\
+      \ Security & craft invariants intact (CSP default-src 'none', parent origin/source\
+      \ check, text >= 4.5:1 / control & focus >= 3:1, zero overflow, host theme allowlist,\
+      \ conflict disambiguation, draft staging never ACKs, clipboard-denied fallback,\
+      \ WindowServer z-order/focus/refresh stability).\n  (d) Full test/lint/Swift/plugin/Node/nextest\
+      \ verification barrier green on HEAD, detached 0.34.1 candidate DMG under target/v132-signoff/candidate/\
+      \ verified by v132.verify-runtime, and complete target/v132-signoff/final/ manifest\
+      \ + v132.verify-uiux PASS.\n  (e) Zero edits to blocked_paths (Cargo.toml, Cargo.lock,\
+      \ crates/cito-native/Cargo.toml, packaging/**, .github/**, bin/**, plugins/*/bin/**)\
+      \ across 733b3a61..HEAD, product version remains 0.34.1, no new Git tags / Release\
+      \ / Homebrew / Pages, zero live ~/.cito/ / daemon / installed Cito.app / prior\
+      \ target/*-signoff/ mutations, English-only neutral examples, clean git status.\n\
+      \nBoundary:\n- Strictly read-only (no_repo_change).\n- scope.blocked_paths:\
+      \ [\"plan.yaml\", \"Cargo.toml\", \"Cargo.lock\", \"crates/cito-native/Cargo.toml\"\
+      , \"packaging/**\", \".github/**\", \"bin/**\", \"plugins/*/bin/**\"]\n\nAdmit:\n\
+      - gate.report.v2 PASS verdict directly verifying (a)-(e) on HEAD with git diff/status/checksum/evidence\
+      \ audit.\n\nRecovery:\n- Emit structured gate.report.v2 FAIL with exact blocking\
+      \ findings so Orchestrator defers v132.verify-runtime, v132.verify-uiux, and\
+      \ v132.gate together and routes targeted repair."
+    verification: git diff --name-only 733b3a61547364a4716d328ea78e18c37b13cbeb..HEAD
+      && (cd docs/design && shasum -a 256 -c /tmp/cito-ui-design-archive/SHA256SUMS)
+      && test "$(find docs/design -type f | wc -l | tr -d ' ')" = "27" && test -s
+      target/v132-signoff/final/MANIFEST.md && test -z "$(git status --porcelain)"
+    evidence_template: gate.report.v2 JSON/summary with PASS/FAIL verdict across gates
+      (a)-(e), git diff --name-only 733b3a61547364a4716d328ea78e18c37b13cbeb..HEAD
+      blocked_paths audit, 27-file SHA verification, Gap Ledger & verify-runtime/verify-uiux
+      reconciliation, clean git status & tag/version check (0.34.1).
+    refs:
+    - docs/UI_CONTRACT.md
+    - docs/HARNESS_UI_CONTRACT.md
+    depends_on:
+    - v132.remediate
+    agent: gate-reviewer
