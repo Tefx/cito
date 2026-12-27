@@ -43,11 +43,32 @@ struct HarnessMeta: Decodable, Equatable {
     var reload_command: String? = nil
     var surfaces: String? = nil
 }
+/// A route's placement, not its Node identity or its harness. Hub routes do not
+/// have a physical device ID, even if a projection includes a host ID for them.
+enum NodePlacement: Hashable {
+    case device(OpaqueString), hubHosted
+
+    init?(hostID: String?, location: String? = nil) {
+        if location == "hub" || hostID == "hub" { self = .hubHosted }
+        else if let hostID, !hostID.isEmpty { self = .device(.init(wrappedValue: hostID)) }
+        else { return nil }
+    }
+
+    var deviceID: OpaqueString? {
+        if case .device(let id) = self { return id }
+        return nil
+    }
+
+    static let cloudGroupTitle = "Cloud / Remote MCP"
+    static let remoteMCPTitle = "Remote MCP"
+}
+
 struct ChannelAttachment: Codable, Equatable {
     let location: String, display_name: String, availability: String
     let is_local: Bool
     var channel_id: String? = nil
     var host_id: String? = nil
+    var placement: NodePlacement? { .init(hostID: host_id, location: location) }
 }
 
 struct DiscoveryState: Decodable, Equatable {
@@ -375,6 +396,12 @@ struct UpdateState: Decodable, Equatable {
     let state: Availability, major_jump: Bool
     let progress: Progress, error: String?
     let restart_request: String?
+    @OptionalProjection var unmanagedReason: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case install_ownership, current_version, latest_version, release_url, state, major_jump, progress, error, restart_request
+        case unmanagedReason = "unmanaged_reason"
+    }
 }
 
 // Older Hub rows can lack a public ID. The daemon then projects just the
@@ -416,6 +443,15 @@ struct RemotePeer: Decodable, Equatable {
     var display_title: String? = nil
     var use_app_title: Bool? = nil
     var display_about: String? = nil
+
+    var placements: [NodePlacement] {
+        var placements = (attachments ?? []).compactMap(\.placement)
+        if let primary = NodePlacement(hostID: host_id),
+           primary == .hubHosted || placements.isEmpty {
+            placements.append(primary)
+        }
+        return placements
+    }
 }
 struct FleetEntry: Codable, Equatable {
     // listener_id identifies the Node; host_id identifies this device on the route.
@@ -444,6 +480,15 @@ struct FleetEntry: Codable, Equatable {
     let attachments: [ChannelAttachment]
     private(set) var last_referenced_at_ms: UInt64?, mru_rank: Int?
     let display_title: String?, use_app_title: Bool?, display_about: String?
+
+    var placement: NodePlacement? {
+        // A fleet row describes a single route, not all the Node's attachments.
+        let primary = NodePlacement(hostID: host_id)
+        if primary == .hubHosted || attachments.contains(where: {
+            $0.placement == .hubHosted && (attachments.count == 1 || $0.host_id?.utf8.elementsEqual(host_id.utf8) == true)
+        }) { return .hubHosted }
+        return primary
+    }
 
     var withoutRecency: Self {
         var row = self

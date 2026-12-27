@@ -558,6 +558,21 @@ private func designTokens() throws {
     try expect(displayInitials("  Review  Queue") == "RQ" && displayInitials("") == "")
 }
 
+private func unmanagedUpdateReason() throws {
+    let base: [String: Any] = ["install_ownership": "unmanaged", "current_version": "0.34.1",
+                               "state": "unmanaged", "major_jump": false, "progress": "idle"]
+    for reason in [nil, "unsigned_or_dev_build", "outside_applications", "future_reason"] as [String?] {
+        var fields = base
+        fields["unmanaged_reason"] = reason
+        let state = try decode(UpdateState.self, fields)
+        try expect(state.unmanagedReason == reason && state.install_ownership == .unmanaged && state.state == .unmanaged)
+    }
+    for missing in [NSNull(), 7] as [Any] {
+        let state = try decode(UpdateState.self, base.merging(["unmanaged_reason": missing]) { _, new in new })
+        try expect(state.unmanagedReason == nil && state.progress == .idle)
+    }
+}
+
 @MainActor
 private func editorialPrimitives() throws {
     _ = NSApplication.shared
@@ -585,6 +600,24 @@ private func editorialPrimitives() throws {
     let compact = basic.sizeThatFits(in: proposal), expanded = editorial.sizeThatFits(in: proposal)
     try expect(compact.height > 0 && expanded.height > compact.height && expanded.height < proposal.height)
     try expect(expanded.width <= proposal.width, "Editorial card fits the compact content width")
+
+    func fleet(rows: Int, expanded: Bool, limit: CGFloat) -> NSSize {
+        let host = NSHostingController(rootView: CitoFittedHeightLayout {
+            Text("Fleet header").frame(height: 40)
+            CitoFittedHeightLayout.flexible(ScrollView {
+                CitoCollapsibleCard(isExpanded: expanded) {
+                    Text("Available on This Mac")
+                } content: {
+                    VStack(spacing: 0) { ForEach(0..<rows, id: \.self) { _ in row.frame(height: 38) } }
+                }
+            })
+            Text("Inbox footer").frame(height: 28)
+        })
+        return CitoContentSizing.fittedSize(of: host, width: 360, maxHeight: limit)
+    }
+    try expect(fleet(rows: 9, expanded: false, limit: 300) == .init(width: 360, height: 100))
+    try expect(fleet(rows: 1, expanded: true, limit: 300) == .init(width: 360, height: 146))
+    try expect(fleet(rows: 9, expanded: true, limit: 300) == .init(width: 360, height: 300))
 }
 
 @MainActor
@@ -697,7 +730,8 @@ struct CoreFoundationTests {
             return
         }
         let tests: [(String, @MainActor () throws -> Void)] = [
-            ("Inbound wire variants and aliases", inboundFrames), ("Outbound operations and preflight", outboundFrames),
+            ("Inbound wire variants and aliases", inboundFrames), ("Unmanaged update reason decodes across daemon versions", unmanagedUpdateReason),
+            ("Outbound operations and preflight", outboundFrames),
             ("Real pipe framing and EOF", transportStream), ("Receipt settlement and expiry", receiptSettlement),
             ("Receipt authority and object fences", authorityFences), ("Bounded Directory projection-loss retry", directoryRecovery),
             ("Composer draft pin and protection", composerProtection), ("Device CAS and approval identities", managementModels),

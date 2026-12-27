@@ -3,14 +3,27 @@ import Foundation
 
 extension RemotePeer {
     var attachedDeviceIDs: [OpaqueString] {
-        let attached = (attachments ?? []).compactMap(\.host_id).filter { !$0.isEmpty }
-        let hosts = attached.isEmpty ? [host_id].compactMap { $0 }.filter { !$0.isEmpty } : attached
-        return hosts.map(OpaqueString.init(wrappedValue:))
+        placements.compactMap(\.deviceID)
     }
 
     var canMessage: Bool {
         !routeID.isEmpty && (can_message ?? (harness != "human" || is_self_principal != true))
     }
+}
+
+/// Menu order is reset, then a divider only when at least one section has choices.
+struct CitoFilterMenuModel<Value: Hashable> {
+    struct Choice: Equatable, Identifiable {
+        let id: Value
+        let title: String
+    }
+    struct Section: Equatable {
+        let title: String?
+        let choices: [Choice]
+    }
+    let reset: Choice
+    let sections: [Section]
+    var showsResetDivider: Bool { sections.contains { !$0.choices.isEmpty } }
 }
 
 @MainActor
@@ -74,7 +87,11 @@ final class WorkspaceStore: ObservableObject {
             }
         }
     }
+    // Kept for the exhaustive switch in the Wave 1 Quick Search view.
     enum DeviceFilter: Hashable { case all, device(OpaqueString) }
+    enum DeviceScope: Hashable { case all, device(OpaqueString), cloudRemoteMCP }
+    enum DirectoryType: Hashable { case all, people, harness(String) }
+
     struct Query: Equatable {
         var hub = ""
         var text = OpaqueString(wrappedValue: "")
@@ -173,7 +190,11 @@ final class WorkspaceStore: ObservableObject {
     @Published private(set) var directoryCoverage: DirectoryFrame.Page.Coverage?
     @Published private(set) var queryPending = false
     @Published private(set) var error: String?
-    @Published private(set) var selectedDeviceFilter = DeviceFilter.all
+    @Published private(set) var selectedDeviceScope = DeviceScope.all
+    var selectedDeviceFilter: DeviceFilter {
+        if case .device(let id) = selectedDeviceScope { return .device(id) }
+        return .all
+    }
     private(set) var deviceHandoff: MenuStore.DirectoryDevice?
     @Published private(set) var directorySelection: DirectorySelection?
     @Published private(set) var selectedActivity: ActivityRowID?
@@ -239,6 +260,66 @@ final class WorkspaceStore: ObservableObject {
     var directoryActionsAvailable: Bool { isOpen && query.mode == .directory && !queryPending && directory != nil }
     var localDiscoveryReason: DirectoryFrame.Page.LocalDiscoveryReason? { directory?.local_discovery_reason }
     var activityPageSize: Int { 80 }
+    private static let remoteMCPHarness = "mcp"
+
+    var selectedDirectoryType: DirectoryType {
+        switch query.harnessMode {
+        case "human": .people
+        case "plugin": .harness(query.harness)
+        default: .all
+        }
+    }
+
+    func selectDirectoryType(_ type: DirectoryType) {
+        var next = query
+        switch type {
+        case .all: (next.harness, next.harnessMode) = ("all", "all")
+        case .people: (next.harness, next.harnessMode) = ("human", "human")
+        case .harness(let id): (next.harness, next.harnessMode) = (id, "plugin")
+        }
+        changeQuery(next)
+    }
+
+    var directoryTypeMenu: CitoFilterMenuModel<DirectoryType> {
+        let metadata = app?.menu.harnessByID.values.sorted { ($0.order, $0.id) < ($1.order, $1.id) } ?? []
+        let agents: [CitoFilterMenuModel<DirectoryType>.Choice] = metadata.compactMap { type in
+            guard type.id != "human", type.id != Self.remoteMCPHarness,
+                  type.kind == nil || type.kind == "agent" || type.kind == "agent-harness" else { return nil }
+            return .init(id: .harness(type.id), title: singleLineDisplayText(type.display_name))
+        }
+        var sections: [CitoFilterMenuModel<DirectoryType>.Section] = [
+            .init(title: nil, choices: [.init(id: .people, title: "People")])
+        ]
+        if !agents.isEmpty { sections.append(.init(title: "Agent Apps", choices: agents)) }
+        let remote = DirectoryType.harness(Self.remoteMCPHarness)
+        if selectedDirectoryType == remote || app?.menu.harness(Self.remoteMCPHarness) != nil ||
+            peers.contains(where: { $0.harness == Self.remoteMCPHarness }) {
+            sections.append(.init(title: nil, choices: [.init(id: remote, title: NodePlacement.remoteMCPTitle)]))
+        }
+        return .init(reset: .init(id: .all, title: "All Types"), sections: sections)
+    }
+
+    /// Shared by Directory and Inbox; a reset-only menu never ends in a divider.
+    var hubFilterMenu: CitoFilterMenuModel<String> {
+        let hubs = (app?.hubs ?? []).filter(\.enabled).map {
+            CitoFilterMenuModel<String>.Choice(id: $0.name, title: singleLineDisplayText($0.name))
+        }
+        return .init(reset: .init(id: "", title: "All Hubs"), sections: hubs.isEmpty ? [] : [.init(title: nil, choices: hubs)])
+    }
+
+    var deviceFilterMenu: CitoFilterMenuModel<DeviceScope> {
+        var devices = deviceIDs
+        if case .device(let id) = selectedDeviceScope, !devices.contains(id) { devices.append(id) }
+        var sections: [CitoFilterMenuModel<DeviceScope>.Section] = []
+        if !devices.isEmpty {
+            sections.append(.init(title: nil, choices: devices.map { .init(id: .device($0), title: deviceTitle($0)) }))
+        }
+        if hasCloudPeers || selectedDeviceScope == .cloudRemoteMCP {
+            sections.append(.init(title: nil, choices: [.init(id: .cloudRemoteMCP, title: NodePlacement.cloudGroupTitle)]))
+        }
+        return .init(reset: .init(id: .all, title: "All Devices"), sections: sections)
+    }
+
     var deviceIDs: [OpaqueString] {
         var seen = Set<OpaqueString>()
         return peers.flatMap(\.attachedDeviceIDs).filter { seen.insert($0).inserted }
@@ -253,16 +334,35 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func deviceName(for peer: RemotePeer) -> String {
-        if case .device(let id) = selectedDeviceFilter { return attachmentDeviceName(for: peer, id: id) }
-        if peer.is_self_principal == true, let hub = peer.hub, let id = peer.host_id ?? peer.attachedDeviceIDs.first?.wrappedValue,
-           let row = app?.deviceInventory[.init(hub: hub, host: .init(wrappedValue: id))] { return row.name.displayName }
+        let placements = peer.placements
+        if case .device(let id) = selectedDeviceScope, placements.contains(.device(id)) {
+            return attachmentDeviceName(for: peer, id: id)
+        }
+        let primary = NodePlacement(hostID: peer.host_id)
+        let devices = placements.compactMap(\.deviceID)
+        if placements.contains(.hubHosted), selectedDeviceScope == .cloudRemoteMCP || primary == .hubHosted || devices.isEmpty {
+            return peer.harness == "human" ? "Via Hub" : NodePlacement.remoteMCPTitle
+        }
+        if let id = primary?.deviceID, devices.contains(id) {
+            return attachmentDeviceName(for: peer, id: id)
+        }
+        if let id = devices.first { return attachmentDeviceName(for: peer, id: id) }
         return deviceDisplayName(peer.host_name)
+    }
+
+    /// Activity currently projects the sender's harness and display name, not its route ID.
+    func senderLocation(for item: ActivityItem) -> (label: String, value: String)? {
+        if item.from_harness == Self.remoteMCPHarness && item.from_host_name == "Hub" {
+            return ("From", "Remote MCP (via Hub)")
+        }
+        let name = deviceDisplayName(item.from_host_name)
+        return name.isEmpty ? nil : ("From device", name)
     }
 
     private func attachmentDeviceName(for peer: RemotePeer, id: OpaqueString) -> String {
         if peer.is_self_principal == true, let hub = peer.hub,
            let row = app?.deviceInventory[.init(hub: hub, host: id)] { return row.name.displayName }
-        let attachment = peer.attachments?.first { $0.host_id.map(OpaqueString.init(wrappedValue:)) == id }
+        let attachment = peer.attachments?.first { $0.placement == .device(id) }
         return deviceDisplayName(attachment?.display_name ?? peer.host_name)
     }
 
@@ -291,16 +391,31 @@ final class WorkspaceStore: ObservableObject {
         })
         if deviceTitleIndex != next { deviceTitleIndex = next }
     }
-    var showsDeviceFilter: Bool { selectedDeviceFilter != .all || deviceIDs.count >= 2 }
+    private var hasCloudPeers: Bool { peers.contains { $0.placements.contains(.hubHosted) } }
+    var showsDeviceFilter: Bool { selectedDeviceScope != .all || hasCloudPeers || deviceIDs.count >= 2 }
     var visiblePeers: [RemotePeer] {
-        guard case .device(let id) = selectedDeviceFilter else { return peers }
-        return peers.filter { $0.attachedDeviceIDs.contains(id) }
+        switch selectedDeviceScope {
+        case .all: peers
+        case .device(let id): peers.filter { $0.placements.contains(.device(id)) }
+        case .cloudRemoteMCP: peers.filter { $0.placements.contains(.hubHosted) }
+        }
     }
 
     func selectDevice(_ filter: DeviceFilter) {
-        if case .device(let id) = filter, !showsDeviceFilter || !deviceIDs.contains(id) { return }
+        switch filter {
+        case .all: selectDeviceScope(.all)
+        case .device(let id): selectDeviceScope(.device(id))
+        }
+    }
+
+    func selectDeviceScope(_ scope: DeviceScope) {
+        switch scope {
+        case .device(let id) where !deviceIDs.contains(id): return
+        case .cloudRemoteMCP where !hasCloudPeers: return
+        default: break
+        }
         deviceHandoff = nil
-        if selectedDeviceFilter != filter { selectedDeviceFilter = filter }
+        if selectedDeviceScope != scope { selectedDeviceScope = scope }
     }
 
     func openDeviceDirectory(_ device: MenuStore.DirectoryDevice) {
@@ -309,7 +424,7 @@ final class WorkspaceStore: ObservableObject {
         next.hub = device.hub
         changeQuery(next)
         deviceHandoff = device
-        selectedDeviceFilter = .device(device.id)
+        selectedDeviceScope = .device(device.id)
         open()
     }
 
@@ -764,7 +879,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     var visibleCandidates: [DirectoryCandidate] {
-        selectedDeviceFilter == .all ? directory?.local_candidates ?? [] : []
+        selectedDeviceScope == .all ? directory?.local_candidates ?? [] : []
     }
 
     var directoryActionPeer: RemotePeer? {

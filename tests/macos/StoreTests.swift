@@ -1068,6 +1068,91 @@ private func directoryStore() throws {
 }
 
 @MainActor
+private func cloudPlacementAndFilters() throws {
+    let f = StoreFixture(), workspace = f.app.workspace, menu = f.app.menu
+    let cloudID = "cloud-remote-mcp" // A valid physical ID, not a filter sentinel.
+    let locatedID = "hosted-route"
+    let hostedAttachment: [String: Any] = ["location": "hub", "host_id": locatedID, "display_name": "Hub",
+                                          "availability": "ACTIVE", "is_local": false]
+    let physicalAttachment: [String: Any] = ["location": "device", "host_id": cloudID, "display_name": "Build Mac",
+                                            "availability": "ACTIVE", "is_local": false]
+    func fleet(_ id: Int, _ host: String, _ fields: [String: Any]) -> [String: Any] {
+        storeFleet(id, local: false, host: host).merging(fields) { _, new in new }
+    }
+    try f.snapshot(fields: ["fleet": [fleet(1, "hub", ["host_name": "Hub", "harness": "mcp"]),
+                                     fleet(2, locatedID, ["attachments": [hostedAttachment], "harness": "mcp"]),
+                                     fleet(3, cloudID, ["host_name": "Build Mac"])],
+                            "devices": ["hub", locatedID].map { ["hub": "work", "host_id": $0, "host_name": "Hub",
+                                                                  "is_local": false, "supports_device_rename": true] as [String: Any] }])
+    let cloud = try menu.cloudRemoteMCP.unwrap("No Cloud / Remote MCP fleet group")
+    try expect(menu.devices.map(\.title) == ["This Mac", "Build Mac"] && menu.displayedDevices.last == cloud)
+    try expect(cloud.title == "Cloud / Remote MCP" && cloud.sessions.map(\.session_id) == ["session-1", "session-2"])
+    try expect(cloud.hostID == nil && !cloud.supportsRename && !menu.canBeginDeviceRename(cloud) && !cloud.canManage)
+    try expect(menu.directoryDevice(cloud) == nil && menu.stopSnapshot(host: "hub") == nil && menu.stopSnapshot(host: locatedID) == nil)
+    try expect(menu.activeSessionCount == 3 && menu.deviceFilterMenu.showsResetDivider)
+    try expect(menu.deviceFilterMenu.reset == .init(id: nil, title: "All Devices"))
+    try expect(menu.deviceFilterMenu.sections.flatMap(\.choices).map(\.title) == ["This Mac", "Build Mac"])
+    menu.selectDevice(.remote(.init(wrappedValue: cloudID)))
+    try expect(menu.displayedDevices.map(\.title) == ["This Mac", "Build Mac"] && menu.displayedActiveCount == 1)
+    menu.selectDevice(nil)
+    try expect(menu.displayedDevices.last == cloud)
+
+    workspace.open()
+    let scoped = storePeer("located", host: locatedID).merging(["host_name": "Hub", "harness": "mcp",
+                                                                 "attachments": [hostedAttachment]]) { _, new in new }
+    let mixed = storePeer("mixed", host: cloudID).merging(["harness": "human", "attachments": [hostedAttachment, physicalAttachment]]) { _, new in new }
+    try f.directory(f.action(.openDirectory), fields: ["peers": [storePeer("reserved", host: "hub").merging(["host_name": "Hub", "harness": "mcp"]) { _, new in new },
+                                                               scoped, storePeer("physical", host: cloudID), mixed]])
+    let physical = WorkspaceStore.DeviceScope.device(.init(wrappedValue: cloudID))
+    try expect(workspace.deviceIDs.map(\.wrappedValue) == [cloudID] && workspace.showsDeviceFilter)
+    try expect(workspace.deviceFilterMenu.reset.title == "All Devices" && workspace.deviceFilterMenu.showsResetDivider)
+    try expect(workspace.deviceFilterMenu.sections.map { $0.choices.map(\.id) } == [[physical], [.cloudRemoteMCP]])
+    try expect(workspace.peers.prefix(2).map { workspace.deviceName(for: $0) } == ["Remote MCP", "Remote MCP"])
+    workspace.selectDeviceScope(.cloudRemoteMCP)
+    try expect(workspace.selectedDeviceScope == .cloudRemoteMCP && workspace.visiblePeers.compactMap(\.session_id) == ["reserved", "located", "mixed"])
+    workspace.selectDeviceScope(physical)
+    try expect(workspace.visiblePeers.compactMap(\.session_id) == ["physical", "mixed"])
+    let sender = try decode(ActivityItem.self, storeRow().merging(["from_harness": "mcp", "from_host_name": "Hub"]) { _, new in new })
+    try expect(workspace.senderLocation(for: sender)?.label == "From" && workspace.senderLocation(for: sender)?.value == "Remote MCP (via Hub)")
+    let namedDevice = try decode(ActivityItem.self, storeRow().merging(["from_harness": "agent", "from_host_name": "Hub"]) { _, new in new })
+    try expect(workspace.senderLocation(for: namedDevice)?.label == "From device")
+    workspace.selectDeviceScope(.all)
+    try expect(workspace.visiblePeers.count == 4 && f.written.isEmpty)
+}
+
+@MainActor
+private func structuredFilterMenus() throws {
+    let f = StoreFixture(), workspace = f.app.workspace
+    try expect(workspace.directoryTypeMenu.showsResetDivider, "People is a choice even without plugin metadata")
+    try expect(!workspace.deviceFilterMenu.showsResetDivider && !workspace.hubFilterMenu.showsResetDivider &&
+               !f.app.inbox.hubFilterMenu.showsResetDivider && !f.app.menu.deviceFilterMenu.showsResetDivider)
+    let apps = [("pi", "Pi", "agent-harness", 0), ("codex", "Codex", "agent-harness", 1),
+                ("claude", "Claude Code", "agent", 2), ("antigravity", "Antigravity", "agent-harness", 3),
+                ("mcp", "MCP", "agent", 4), ("mail", "Mail", "human-channel", 5)]
+    let metadata = apps.reversed().map { id, name, kind, order in
+        ["id": id, "display_name": name, "kind": kind, "order": order,
+         "sf_symbol": "bolt", "tint": "blue", "tier": "stable"] as [String: Any]
+    }
+    try f.snapshot(hubs: [storeHub(), storeHub("personal", ["enabled": false])], fields: ["harnesses": metadata])
+    let types = workspace.directoryTypeMenu
+    try expect(types.reset == .init(id: .all, title: "All Types") && types.showsResetDivider)
+    try expect(types.sections.map(\.title) == [nil, "Agent Apps", nil])
+    try expect(types.sections.map { $0.choices.map(\.title) } == [["People"], ["Pi", "Codex", "Claude Code", "Antigravity"], ["Remote MCP"]])
+    try expect(types.sections.last?.choices.first?.id == .harness("mcp"))
+    for store in [workspace, f.app.inbox] {
+        try expect(store.hubFilterMenu.reset == .init(id: "", title: "All Hubs") && store.hubFilterMenu.showsResetDivider)
+        try expect(store.hubFilterMenu.sections.flatMap(\.choices).map(\.id) == ["work"])
+    }
+    workspace.open()
+    _ = try f.action(.openDirectory)
+    for (type, harness, mode) in [(WorkspaceStore.DirectoryType.people, "human", "human"), (.harness("mcp"), "mcp", "plugin"), (.all, "all", "all")] {
+        workspace.selectDirectoryType(type)
+        let request = try f.action(.queryDirectory)
+        try expect(workspace.selectedDirectoryType == type && request["harness"] as? String == harness && request["harness_mode"] as? String == mode)
+    }
+}
+
+@MainActor
 private func directoryMessagingEligibility() throws {
     let f = StoreFixture(), workspace = f.app.workspace
     try f.snapshot()
@@ -3884,8 +3969,41 @@ private func steadySettingsPresentation(verifyBackings: Bool = false) throws {
 }
 
 @MainActor
+private func renderedFoundationPrimitives(_ appearance: NSAppearance.Name) throws {
+    let titles = ["Quarterly release readiness review", "Session enrollment follow-up", "Workspace account migration",
+                  "Configuration sync investigation", "Notification delivery review", "Remote access handoff"]
+    let surface = SurfaceHost(CitoFittedHeightLayout {
+        HStack {
+            CitoFilterMenu(title: "All Types", accessibilityTitle: "Type filter", isActive: false) { Button("People") {} }
+            CitoFilterMenu(title: "Remote MCP", accessibilityTitle: "Device filter", isActive: true) { Button("All Devices") {} }
+            Spacer()
+            CitoHelpButton(title: "About delivery", explanation: "Signals arrive through your Hub. Active sessions receive them immediately.",
+                           consequence: "Offline sessions receive them when they reconnect.")
+        }.padding(.horizontal, 12).frame(height: 40)
+        CitoFittedHeightLayout.flexible(ScrollView {
+            VStack(spacing: 10) {
+                CitoCollapsibleCard(isExpanded: false) { Text("Available on This Mac") } content: { Text("Hidden discovery row") }
+                CitoCollapsibleCard(isExpanded: true) { Text("Build Mac") } content: {
+                    ForEach(titles, id: \.self) { title in Text(verbatim: title).frame(height: 38) }
+                }
+            }.padding(.horizontal, 12)
+        })
+        Text("Inbox footer").frame(height: 28)
+    }.background(Color(nsColor: CitoPalette.canvas)), width: 360, height: 220, appearance: appearance)
+    let (_, _, lines) = try surface.backing()
+    let visible = lines.map { $0.0.string }.joined(separator: " ")
+    for label in ["All Types", "Remote MCP", "Available on This Mac", "Build Mac", titles[0], "Inbox footer"] {
+        try expect(visible.contains(label), "Missing \(label) in \(appearance): \(visible)")
+    }
+    try expect(!visible.contains("Hidden discovery row") && !visible.contains(titles[5]) && !visible.contains("Signals arrive"),
+               "The collapsed card, scroll clipping, and help disclosure must keep resting text out of view")
+}
+
+@MainActor
 func renderedSurfaceTests() -> [(String, @MainActor () throws -> Void)] {
-    [("Settings resting surfaces", { try steadySettingsPresentation(verifyBackings: true) }),
+    [("Fitted fleet chrome, compact cards, and quiet controls in Light", { try renderedFoundationPrimitives(.aqua) }),
+     ("Fitted fleet chrome, compact cards, and quiet controls in Dark", { try renderedFoundationPrimitives(.darkAqua) }),
+     ("Settings resting surfaces", { try steadySettingsPresentation(verifyBackings: true) }),
      ("Directory resize and same-query refresh preserve the focused editor and results anchor", directoryResizeRefresh),
      ("Inbox search and Reply keep their native owners across breakpoints", inboxEditorOwnership),
      ("Menu and Directory expose a discriminated fallback; approval summaries hide identifiers", renderedMenuFallback),
@@ -4591,6 +4709,8 @@ func storeTests() -> [(String, @MainActor () throws -> Void)] {
      ("Store Device Stop stale revalidation and remote CAS", deviceStopStore),
      ("Packaged daemon channel inventory and five-peer Directory", daemonProjections),
      ("Store Directory visit, revision, query bytes, and clipboard", directoryStore),
+     ("Hub-hosted routes stay separate from physical devices across Directory and Menu", cloudPlacementAndFilters),
+     ("Directory, Inbox, and Menu reset dividers and concrete Agent Apps grouping", structuredFilterMenus),
      ("Store Directory revisions follow effective scope through failures", effectiveDirectoryRevision),
      ("Store Directory manual refresh preserves its scoped revision watch", { try pendingDirectoryRevision(manual: true) }),
      ("Store Directory row refresh preserves its scoped revision watch", { try pendingDirectoryRevision(manual: false) }),

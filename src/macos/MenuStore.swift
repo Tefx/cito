@@ -3,7 +3,7 @@ import Foundation
 
 @MainActor
 final class MenuStore: ObservableObject {
-    enum DeviceID: Hashable { case thisMac, remote(OpaqueString) }
+    enum DeviceID: Hashable { case thisMac, remote(OpaqueString), cloudRemoteMCP }
     struct Device: Identifiable, Equatable {
         let id: DeviceID
         let key: DeviceKey?
@@ -83,7 +83,9 @@ final class MenuStore: ObservableObject {
 
     weak var app: AppStore?
     @Published private(set) var selectedHub: String?
-    @Published private(set) var devices: [Device] = []
+    @Published private var fleetGroups: [Device] = []
+    var devices: [Device] { fleetGroups.filter { $0.id != .cloudRemoteMCP } }
+    var cloudRemoteMCP: Device? { fleetGroups.last.flatMap { $0.id == .cloudRemoteMCP ? $0 : nil } }
     @Published private(set) var alertStrips: [AlertStrip] = []
     @Published private(set) var approvalChoice: ManagementApproval.ID?
     @Published var needsYouExpanded = true
@@ -106,9 +108,20 @@ final class MenuStore: ObservableObject {
     private var renameRequests: [String: AppStore.Draft] = [:]
 
     var currentHub: Hub? { selectedHub.flatMap { app?.hub($0) } ?? app?.defaultHub }
-    var activeSessionCount: Int { devices.reduce(0) { $0 + $1.activeCount } }
+    var activeSessionCount: Int { fleetGroups.reduce(0) { $0 + $1.activeCount } }
     @Published private(set) var selectedDevice: DeviceID?
-    var displayedDevices: [Device] { devices.filter { $0.id == .thisMac || includesSessions(on: $0.id) } }
+    var displayedDevices: [Device] { fleetGroups.filter { $0.id == .thisMac || includesSessions(on: $0.id) } }
+    var deviceFilterMenu: CitoFilterMenuModel<DeviceID?> {
+        let devices = self.devices
+        let counts = Dictionary(grouping: devices) { $0.title.lowercased() }.mapValues(\.count)
+        let choices: [CitoFilterMenuModel<DeviceID?>.Choice] = devices.map { device in
+            let title = device.hostID.map {
+                deviceTitleWithSuffix(device.title, id: $0, collides: (counts[device.title.lowercased()] ?? 0) > 1)
+            } ?? device.title
+            return .init(id: device.id, title: title)
+        }
+        return .init(reset: .init(id: nil, title: "All Devices"), sections: choices.isEmpty ? [] : [.init(title: nil, choices: choices)])
+    }
     var displayedActiveCount: Int {
         if let selectedDevice { return devices.first { $0.id == selectedDevice }?.activeCount ?? 0 }
         return currentHub?.fleet_active_count ?? activeSessionCount
@@ -225,18 +238,31 @@ final class MenuStore: ObservableObject {
             projectedHub = currentHub?.name
         }
         guard let hub = currentHub else {
-            if !devices.isEmpty { devices = [] }
+            if !fleetGroups.isEmpty { fleetGroups = [] }
             if !available.isEmpty { available = [] }
             if !expandedDevices.isEmpty { expandedDevices = [] }
             if !availableExpanded { availableExpanded = true }
             return
         }
         let rows = fleet.filter { $0.hub == hub.name && $0.is_self_principal }
-        let local = rows.filter(\.is_local)
+        var hosted: [FleetEntry] = [], physical: [FleetEntry] = []
+        for row in rows {
+            if row.placement == .hubHosted { hosted.append(row) }
+            else { physical.append(row) }
+        }
+        let local = physical.filter(\.is_local)
         let localSessions = local.filter { $0.harness != "human" }
-        let inventory = app?.deviceInventory.filter { $0.key.hub == hub.name } ?? [:]
+        // Inventory has no location field. Prefer explicit physical-route evidence
+        // if the same host ID also appears on a Hub-hosted fleet route.
+        let cloudOnlyIDs = Set(hosted.map { OpaqueString(wrappedValue: $0.host_id) })
+            .subtracting(physical.map { OpaqueString(wrappedValue: $0.host_id) })
+        let inventory = app?.deviceInventory.filter {
+            $0.key.hub == hub.name && NodePlacement(hostID: $0.key.host.wrappedValue)?.deviceID != nil &&
+                !cloudOnlyIDs.contains($0.key.host)
+        } ?? [:]
         func key(_ host: String) -> DeviceKey { .init(hub: hub.name, host: .init(wrappedValue: host)) }
-        let localHost = localSessions.first?.host_id ?? local.first?.host_id ?? hub.attachments?.first(where: { $0.is_local })?.host_id
+        let attachedHere = hub.attachments?.first { $0.is_local && $0.placement?.deviceID != nil }?.host_id
+        let localHost = localSessions.first?.host_id ?? local.first?.host_id ?? attachedHere
         let localDevice = inventory.values.first(where: \.isLocal)
         let localName = localDevice?.name.displayName ?? ""
         let title = localDevice?.name.supports_device_rename == true && !localName.isEmpty && localName != "This Mac" ?
@@ -245,7 +271,7 @@ final class MenuStore: ObservableObject {
         let thisMac = Device(id: .thisMac, key: localDevice?.key ?? localHost.map(key), name: localDevice?.name,
                              renameAuthority: authority, title: title, online: hub.readiness == .connected,
                              sessions: localSessions, autoListen: hub.auto_listen, control: nil, canManage: hub.auto_listen != nil)
-        let remote = Dictionary(grouping: rows.filter { !$0.is_local && !$0.host_id.isEmpty }) { key($0.host_id) }
+        let remote = Dictionary(grouping: physical.filter { !$0.is_local && !$0.host_id.isEmpty }) { key($0.host_id) }
         let remoteKeys = Set(remote.keys).union(inventory.values.lazy.filter { !$0.isLocal }.map(\.key))
         let remoteDevices = remoteKeys.map { key -> Device in
             let entries = remote[key] ?? []
@@ -266,7 +292,12 @@ final class MenuStore: ObservableObject {
             return lhs == rhs ? ($0.hostID?.wrappedValue ?? "").utf8.lexicographicallyPrecedes(($1.hostID?.wrappedValue ?? "").utf8) : lhs < rhs
         }
         let nextDevices = [thisMac] + remoteDevices
-        if devices != nextDevices { devices = nextDevices }
+        let cloudSessions = hosted.filter { $0.harness != "human" }
+        let cloud = cloudSessions.isEmpty ? [] : [Device(id: .cloudRemoteMCP, key: nil, name: nil, renameAuthority: nil,
+            title: NodePlacement.cloudGroupTitle, online: cloudSessions.contains { $0.availability == "ACTIVE" },
+            sessions: cloudSessions, autoListen: nil, control: nil, canManage: false)]
+        let nextGroups = nextDevices + cloud
+        if fleetGroups != nextGroups { fleetGroups = nextGroups }
         if let selectedDevice, !nextDevices.contains(where: { $0.id == selectedDevice }) { self.selectedDevice = nil }
         let nextAvailable = discovered.filter { candidate in
             !(candidate.listening_hubs ?? []).contains(hub.name) && !localSessions.contains {
@@ -281,8 +312,8 @@ final class MenuStore: ObservableObject {
 
     private func recomputeExpansion() {
         guard let hub = currentHub else { return }
-        let smallFleet = devices.count <= 3
-        let expanded = Set(devices.filter { device in
+        let smallFleet = fleetGroups.count <= 3
+        let expanded = Set(fleetGroups.filter { device in
             guard includesSessions(on: device.id), !device.sessions.isEmpty else { return false }
             if let explicit = expandedOverrides[.init(hub: hub.name, device: device.id)] { return explicit }
             if device.id == .thisMac { return true }
@@ -304,7 +335,7 @@ final class MenuStore: ObservableObject {
 
     func setAllDevicesExpanded(_ expanded: Bool) {
         guard let hub = currentHub else { return }
-        for device in devices where !device.sessions.isEmpty {
+        for device in fleetGroups where !device.sessions.isEmpty {
             expandedOverrides[.init(hub: hub.name, device: device.id)] = expanded
         }
         recomputeExpansion()

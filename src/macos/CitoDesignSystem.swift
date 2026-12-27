@@ -373,6 +373,128 @@ struct CitoCard<Content: View>: View {
     }
 }
 
+/// A vertical stack with one optional height-flexible child (typically a
+/// ScrollView). Other children keep their intrinsic height and stay mounted.
+struct CitoFittedHeightLayout: Layout {
+    var maxHeight: CGFloat = .infinity
+
+    private struct FlexibleHeight: LayoutValueKey { static let defaultValue = false }
+
+    static func flexible<Content: View>(_ content: Content) -> some View {
+        content.layoutValue(key: FlexibleHeight.self, value: true)
+    }
+
+    private func measure(_ subviews: Subviews, width: CGFloat?, limit: CGFloat) -> (width: CGFloat, heights: [CGFloat]) {
+        let sizes = subviews.map { $0.sizeThatFits(.init(width: width, height: nil)) }
+        var heights = sizes.map(\.height)
+        if let index = subviews.firstIndex(where: { $0[FlexibleHeight.self] }) {
+            let chrome = heights.indices.reduce(CGFloat.zero) { $0 + ($1 == index ? 0 : heights[$1]) }
+            heights[index] = min(heights[index], max(0, limit - chrome))
+        }
+        return (width ?? sizes.map(\.width).max() ?? 0, heights)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil }
+        let fit = measure(subviews, width: width, limit: min(maxHeight, proposal.height ?? .infinity))
+        return .init(width: fit.width, height: fit.heights.reduce(0, +))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let fit = measure(subviews, width: bounds.width, limit: min(maxHeight, bounds.height))
+        var y = bounds.minY
+        for (subview, height) in zip(subviews, fit.heights) {
+            subview.place(at: .init(x: bounds.midX, y: y), anchor: .top,
+                          proposal: .init(width: bounds.width, height: height))
+            y += height
+        }
+    }
+}
+
+@MainActor
+enum CitoContentSizing {
+    /// Measure an already configured host before presenting its popover or sheet.
+    static func fittedSize<Content: View>(of host: NSHostingController<Content>, width: CGFloat,
+                                          minHeight: CGFloat = 0, maxHeight: CGFloat) -> NSSize {
+        let size = host.sizeThatFits(in: .init(width: width, height: maxHeight))
+        return .init(width: width, height: min(maxHeight, max(minHeight, ceil(size.height))))
+    }
+}
+
+/// The caller supplies the interactive header, including any disclosure action.
+struct CitoCollapsibleCard<Header: View, Content: View>: View {
+    let isExpanded: Bool
+    @ViewBuilder let header: () -> Header
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: CitoTokens.Radius.card, style: .continuous)
+        VStack(alignment: .leading, spacing: 0) {
+            header().frame(height: 32)
+            if isExpanded { content().padding(.bottom, CitoTokens.Spacing.small) }
+        }
+        .padding(.horizontal, CitoTokens.Spacing.medium)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(nsColor: CitoPalette.card), in: shape)
+        .overlay { shape.strokeBorder(Color(nsColor: CitoPalette.hairline)).allowsHitTesting(false) }
+    }
+}
+
+struct CitoFilterMenu<Content: View>: View {
+    let title: String
+    let accessibilityTitle: String
+    let isActive: Bool
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        Menu(content: content) {
+            HStack(spacing: CitoTokens.Spacing.tiny) {
+                Text(verbatim: title).lineLimit(1)
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)).accessibilityHidden(true)
+            }
+            .font(CitoTokens.secondary.weight(isActive ? .semibold : .regular))
+            .foregroundStyle(CitoTokens.foreground(isActive ? .accent : .muted))
+            .padding(.horizontal, CitoTokens.Spacing.small)
+            .padding(.vertical, CitoTokens.Spacing.tiny)
+            .background(isActive ? CitoTokens.background(.accent) : .clear, in: RoundedRectangle(cornerRadius: 6))
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden)
+        .accessibilityLabel(Text(verbatim: accessibilityTitle))
+        .accessibilityValue(Text(verbatim: title))
+    }
+}
+
+struct CitoHelpButton: View {
+    let title: String
+    let explanation: String
+    let consequence: String
+    @State private var isPresented = false
+
+    var body: some View {
+        Button { isPresented.toggle() } label: {
+            Image(systemName: "questionmark.circle")
+                .font(.system(size: 13)).foregroundStyle(CitoTokens.foreground(.muted))
+                .frame(width: 24, height: 24).contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(Text(verbatim: "Help: \(title)"))
+        .help(title)
+        .popover(isPresented: $isPresented, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: CitoTokens.Spacing.small) {
+                Text(verbatim: title).font(CitoTokens.body.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                Text(verbatim: explanation)
+                Text(verbatim: consequence).foregroundStyle(CitoTokens.foreground(.muted))
+            }
+            .font(CitoTokens.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(CitoTokens.Spacing.medium)
+            .frame(width: 260)
+            .background(Color(nsColor: CitoPalette.card))
+        }
+    }
+}
+
 struct CitoInlineRow<Leading: View, Trailing: View>: View {
     let title: String
     var subtitle: String? = nil
