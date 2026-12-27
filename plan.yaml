@@ -112467,7 +112467,7 @@ phases:
   - id: v133.updater-reason
     name: 'Gap #9 Rust updater unmanaged_reason classification, daemon projection
       & tests'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -112531,6 +112531,18 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-27T10:07:50.727652Z'
+    done_at: '2026-12-27T10:17:15.096032+00:00'
+    evidence: 'Integrated 95feb57d1d3452fcd730c7f459ffe24b468e3d78 onto main (worktree
+      & branch removed; 3 files +107/-22): crates/cito-native/src/core/updater.rs
+      adds UnmanagedReason::{UnsignedOrDevBuild, OutsideApplications}; crates/cito-native/src/core/daemon/updates.rs
+      emits optional update.unmanaged_reason ("unsigned_or_dev_build" | "outside_applications")
+      and omits the key for managed/unchecked states; daemon/tests.rs & updater.rs
+      tests cover both reasons and omission. Verified: cargo fmt --all -- --check
+      (0), cargo clippy --workspace --all-targets -- -D warnings (0), cargo test --locked
+      --lib updater (13 passed), daemon::tests::update (3 passed), daemon::tests::staged_
+      (2 passed). Logs: /tmp/cito-v133-updater-reason.IaLeDJ/. Note: outside_applications
+      verified via classifier/projection unit tests, not by launching a signed release
+      bundle from Downloads.'
   - id: v133.macos-foundation
     name: 'Swift foundation: single-pass layout & Option C primitives, unmanaged_reason
       wire decode, Cloud/Remote MCP store classification & All Types grouping'
