@@ -1068,7 +1068,7 @@ private func directoryStore() throws {
 }
 
 @MainActor
-private func cloudPlacementAndFilters() throws {
+private func cloudPlacementAndFilters(verifyBackings: Bool = false) throws {
     let f = StoreFixture(), workspace = f.app.workspace, menu = f.app.menu
     let cloudID = "cloud-remote-mcp" // A valid physical ID, not a filter sentinel.
     let locatedID = "hosted-route"
@@ -1079,7 +1079,7 @@ private func cloudPlacementAndFilters() throws {
     func fleet(_ id: Int, _ host: String, _ fields: [String: Any]) -> [String: Any] {
         storeFleet(id, local: false, host: host).merging(fields) { _, new in new }
     }
-    try f.snapshot(fields: ["fleet": [fleet(1, "hub", ["host_name": "Hub", "harness": "mcp"]),
+    try f.snapshot(hubs: [storeHub(), storeHub("personal")], fields: ["fleet": [fleet(1, "hub", ["host_name": "Hub", "harness": "mcp"]),
                                      fleet(2, locatedID, ["attachments": [hostedAttachment], "harness": "mcp"]),
                                      fleet(3, cloudID, ["host_name": "Build Mac"])],
                             "devices": ["hub", locatedID].map { ["hub": "work", "host_id": $0, "host_name": "Hub",
@@ -1118,6 +1118,42 @@ private func cloudPlacementAndFilters() throws {
     try expect(workspace.senderLocation(for: namedDevice)?.label == "From device")
     workspace.selectDeviceScope(.all)
     try expect(workspace.visiblePeers.count == 4 && f.written.isEmpty)
+    guard verifyBackings else { return }
+
+    let peer = try workspace.visiblePeers.first.unwrap("Missing Hub-hosted peer")
+    workspace.selectDirectory(.peer(.init(wrappedValue: peer.routeID)))
+    let directory = SurfaceHost(QuickSearchView(store: workspace, copyAddress: { _ in false }, close: {}), width: 760)
+    defer { directory.window.contentViewController = nil }
+    let locations = try directory.backing().2.filter { $0.0.string.contains("Remote MCP") }
+    try expect(locations.contains { $0.1.midX < 0.52 } && locations.contains { $0.1.midX > 0.52 },
+               "Remote MCP must be visible in both the results and Inspector")
+    let directoryText = try directory.backing().2.map { $0.0.string }.joined(separator: " ")
+    try expect(!directoryText.contains("Hub · work") && !directoryText.contains("Hub · personal"), directoryText)
+    for filter in ["All Types", "All Devices", "All Hubs"] { try directory.expectLabel(filter) }
+    workspace.selectDeviceScope(.cloudRemoteMCP)
+    directory.layout()
+    try directory.expectLabel("Cloud / Remote MCP", contrast: true)
+    directory.window.setContentSize(.init(width: 320, height: 240))
+    directory.layout()
+    let compact = try directory.backing().2.map { $0.0.string }.joined(separator: " ")
+    for label in ["Search Directory", "All Types", "All Hubs", "Cloud"] {
+        try expect(compact.contains(label), "Missing \(label) at minimum window size: \(compact)")
+    }
+
+    for showDetails in [false, true] {
+        let reader = SurfaceHost(InboxReader(store: f.app.inbox, app: f.app, copyFeedback: f.app.copyFeedback,
+                                            item: sender, reply: {}, details: .constant(showDetails)), width: 560, height: 330)
+        defer { reader.window.contentViewController = nil }
+        let (_, _, lines) = try reader.backing()
+        let labels = lines.map { $0.0.string }.joined(separator: " ")
+        try expect(labels.contains("Remote MCP (via Hub)") && !labels.contains("From device: Hub"), labels)
+        if !showDetails {
+            let context = lines.first { $0.0.string.contains("Remote MCP (via Hub)") }
+            let body = lines.first { $0.0.string.contains("Raw message") }
+            try expect(try body.unwrap("No message body").1.maxY < context.unwrap("No sender location").1.minY,
+                       "The document must start below reader metadata")
+        }
+    }
 }
 
 @MainActor
@@ -1149,6 +1185,17 @@ private func structuredFilterMenus() throws {
         workspace.selectDirectoryType(type)
         let request = try f.action(.queryDirectory)
         try expect(workspace.selectedDirectoryType == type && request["harness"] as? String == harness && request["harness_mode"] as? String == mode)
+        try expect(WorkspaceFilterMenu(model: workspace.directoryTypeMenu, selected: workspace.selectedDirectoryType,
+                                       accessibilityTitle: "Type filter", select: workspace.selectDirectoryType).isActive == (type != .all))
+    }
+    for store in [workspace, f.app.inbox] {
+        for hub in ["work", ""] {
+            var query = store.query
+            query.hub = hub
+            store.changeQuery(query)
+            try expect(WorkspaceFilterMenu(model: store.hubFilterMenu, selected: store.query.hub,
+                                           accessibilityTitle: "Hub filter", select: { _ in }).isActive == !hub.isEmpty)
+        }
     }
 }
 
@@ -4012,6 +4059,7 @@ func renderedSurfaceTests() -> [(String, @MainActor () throws -> Void)] {
      ("Session rename prompt contrast in Light", { try renderedSessionRenamePrompt(.aqua) }),
      ("Session rename prompt contrast in Dark", { try renderedSessionRenamePrompt(.darkAqua) }),
      ("Live device rename updates Directory filter, row and Inspector without moving the viewport", renderedDirectoryDeviceRename),
+     ("Hub-hosted Directory and Inbox labels and highlighted filters", { try cloudPlacementAndFilters(verifyBackings: true) }),
      ("Local titles and reload controls survive Hub outages", renderedLocalCandidates),
      ("Dedicated approval Review retains bounded Activity and distinguishes Superseded", renderedApprovalReview),
      ("Selected Activity filters in Light", { try renderedActivityFilters(.aqua) }),
@@ -4480,9 +4528,15 @@ private func renderedActivityFilters(_ appearance: NSAppearance.Name) throws {
     let host = SurfaceHost(InboxView(store: store, app: f.app), width: 840, appearance: appearance)
     defer { host.window.orderOut(nil); host.window.contentViewController = nil }
     host.allowLocalClicks()
+    func renderedTitle(_ filter: ActivityFilter) throws -> String {
+        guard filter == .all else { return filter.title }
+        // Vision can merge the adjacent lowercase l glyphs in the small native control.
+        let text = try host.backing().2.map { $0.0.string }
+        return text.contains("Al Activity") ? "Al Activity" : filter.title
+    }
     for filter in ActivityFilter.allCases {
         if filter != .me {
-            try host.press(filter.title)
+            try host.press(renderedTitle(filter))
             try expect(store.query.filter == filter, "Clicking \(filter) left \(store.query.filter) selected")
             let query = try f.action(.queryDirectory)
             try expect(query["filter"] as? String == filter.rawValue)
@@ -4490,7 +4544,7 @@ private func renderedActivityFilters(_ appearance: NSAppearance.Name) throws {
             host.layout()
         }
         try expect(store.query.filter == filter)
-        try host.expectLabel(filter.title, contrast: true)
+        try host.expectLabel(renderedTitle(filter), contrast: true)
     }
 }
 
@@ -4709,7 +4763,7 @@ func storeTests() -> [(String, @MainActor () throws -> Void)] {
      ("Store Device Stop stale revalidation and remote CAS", deviceStopStore),
      ("Packaged daemon channel inventory and five-peer Directory", daemonProjections),
      ("Store Directory visit, revision, query bytes, and clipboard", directoryStore),
-     ("Hub-hosted routes stay separate from physical devices across Directory and Menu", cloudPlacementAndFilters),
+     ("Hub-hosted routes stay separate from physical devices across Directory and Menu", { try cloudPlacementAndFilters() }),
      ("Directory, Inbox, and Menu reset dividers and concrete Agent Apps grouping", structuredFilterMenus),
      ("Store Directory revisions follow effective scope through failures", effectiveDirectoryRevision),
      ("Store Directory manual refresh preserves its scoped revision watch", { try pendingDirectoryRevision(manual: true) }),

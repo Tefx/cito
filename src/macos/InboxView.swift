@@ -134,26 +134,10 @@ struct InboxView: View {
     }
 
     private var hubFilter: some View {
-        let hubs = app.hubs.filter(\.enabled)
-        let selected = store.query.hub
-        let title = selected.isEmpty ? "All Hubs" : singleLineDisplayText(selected)
-        return Menu {
-            Button { change { $0.hub = "" } } label: {
-                Label { Text("All Hubs") } icon: { if selected.isEmpty { Image(systemName: "checkmark") } }
-            }
-            ForEach(hubs, id: \.name) { hub in
-                Button { change { $0.hub = hub.name } } label: {
-                    Label { Text(verbatim: singleLineDisplayText(hub.name)) } icon: {
-                        if selected == hub.name { Image(systemName: "checkmark") }
-                    }
-                }
-            }
-        } label: {
-            Text(verbatim: title).lineLimit(1)
-        }.menuStyle(.borderlessButton)
-            .fixedSize(horizontal: selected.isEmpty, vertical: true)
-            .frame(maxWidth: selected.isEmpty ? nil : 124)
-            .accessibilityLabel("Hub filter").accessibilityValue(title).help(title).disabled(!active)
+        WorkspaceFilterMenu(model: store.hubFilterMenu, selected: store.query.hub, accessibilityTitle: "Hub filter",
+                            unlistedTitle: singleLineDisplayText(store.query.hub)) { hub in
+            change { $0.hub = hub }
+        }.disabled(!active)
     }
 
     private var bulkMenu: some View {
@@ -167,7 +151,7 @@ struct InboxView: View {
                 Button("Clear History…", role: .destructive) { if let clear { store.confirmBulk(clear) } }.disabled(clear == nil)
             }
             .disabled(mark == nil && clear == nil)
-            .help(mark == nil && clear == nil ? "No protected bulk action is available for this view." : "Activity bulk actions")
+            .help(mark == nil && clear == nil ? "No unread messages or history to act on in this view." : "Activity bulk actions")
         }.controlSize(.small).disabled(!active)
     }
 
@@ -194,7 +178,8 @@ struct InboxView: View {
                                    change { $0.hub = ""; $0.text = .init(wrappedValue: ""); $0.filter = .me }
                                }))
             } else {
-                CitoEmptyState(icon: "tray", title: "Inbox is empty", description: "Messages will appear here as they arrive.")
+                CitoEmptyState(icon: "tray", title: "Inbox is empty",
+                               description: "Messages appear here as they arrive. To send one, choose a person or session in Directory and select Message.")
             }
         }
     }

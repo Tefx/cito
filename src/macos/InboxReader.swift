@@ -29,7 +29,6 @@ struct InboxReader: View {
     let item: ActivityItem
     let reply: () -> Void
     @Binding var details: Bool
-    @State private var measuredChromeHeight: CGFloat?
 
     private var source: String { store.selectedMessageBody ?? item.message }
     private var preview: Bool { item.message_truncated == true && store.selectedMessageBody == nil }
@@ -50,13 +49,11 @@ struct InboxReader: View {
     var body: some View {
         let eagerTarget = store.eagerBodyTarget(for: item)
         GeometryReader { geometry in
-            let spacing = CitoTokens.Spacing.tiny
-            // Short windows scroll the reader as a unit instead of squeezing its actions and text
-            // into separate slivers. The native text view stays mounted across height changes.
+            // Short windows scroll the reader as a unit, including the minimum document area.
             ScrollView {
-                VStack(alignment: .leading, spacing: spacing) {
-                    chrome.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measuredChromeHeight = $0 }
-                    document.frame(height: max(112, geometry.size.height - (measuredChromeHeight ?? 0) - spacing))
+                InboxReaderLayout(viewportHeight: geometry.size.height) {
+                    chrome.frame(maxWidth: .infinity, alignment: .leading)
+                    document
                 }
             }
         }
@@ -131,7 +128,7 @@ struct InboxReader: View {
             let route = "\(item.inboxSender) → \(item.inboxDestination)"
             Text(verbatim: route).font(CitoTokens.title).lineLimit(2).help(route)
                 .accessibilityAddTraits(.isHeader)
-            let context = [item.hub, deviceDisplayName(item.from_host_name), activityDateLabel(item.created_at)]
+            let context = [item.hub, store.senderLocation(for: item)?.value ?? "", activityDateLabel(item.created_at)]
                 .map(singleLineDisplayText).filter { !$0.isEmpty }.joined(separator: " · ")
             metadataLine(context)
             if let parent = item.reply_preview, !parent.isEmpty {
@@ -198,15 +195,14 @@ struct InboxReader: View {
                 metadata("Signal ID", item.signal_id)
                 if let seq = item.seq { metadata("Sequence", String(seq)) }
                 let senderAddress = preferredCopyAddress(copy: item.from_scoped_id, display: item.from_display_address ?? item.inboxSender)
-                metadata("From", senderAddress)
+                metadata("Sender address", senderAddress)
                 let destination = item.target_display_address.flatMap { $0.isEmpty ? nil : $0 }
                     ?? item.target_scoped_id ?? item.inboxDestination
                 metadata("To", destination)
                 if let id = item.target_scoped_id, !id.isEmpty, !id.utf8.elementsEqual(destination.utf8) {
                     metadata("Target ID", id)
                 }
-                let device = deviceDisplayName(item.from_host_name)
-                if !device.isEmpty { metadata("From device", device) }
+                if let location = store.senderLocation(for: item) { metadata(location.label, location.value) }
                 metadata("Time", item.created_at)
                 if let parent = item.in_reply_to { metadata("Parent", parent.wrappedValue) }
                 if let reason = item.activityHeldReason { metadata("Held", reason) }
@@ -221,6 +217,30 @@ struct InboxReader: View {
 
     private func metadata(_ label: String, _ value: String) -> some View {
         Text(verbatim: "\(label): \(singleLineDisplayText(value))")
+    }
+}
+
+/// Unlike capped chrome, a reader must include the document's minimum height in the outer scroll extent.
+private struct InboxReaderLayout: Layout {
+    let viewportHeight: CGFloat
+    private let spacing = CitoTokens.Spacing.tiny
+
+    private func heights(_ subviews: Subviews, width: CGFloat?) -> (chrome: CGSize, document: CGFloat) {
+        let chrome = subviews[0].sizeThatFits(.init(width: width, height: nil))
+        return (chrome, max(112, viewportHeight - chrome.height - spacing))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let fit = heights(subviews, width: proposal.width)
+        return .init(width: proposal.width ?? fit.chrome.width, height: fit.chrome.height + spacing + fit.document)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let fit = heights(subviews, width: bounds.width)
+        subviews[0].place(at: bounds.origin, anchor: .topLeading,
+                          proposal: .init(width: bounds.width, height: fit.chrome.height))
+        subviews[1].place(at: .init(x: bounds.minX, y: bounds.minY + fit.chrome.height + spacing), anchor: .topLeading,
+                          proposal: .init(width: bounds.width, height: fit.document))
     }
 }
 

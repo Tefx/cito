@@ -190,29 +190,46 @@ struct SendAdvisory: View {
 }
 
 @MainActor
-struct QuickSearchHubMenu: View {
-    let hubs: [Hub]
-    let selected: String
-    var alwaysVisible = false
-    let select: (String) -> Void
+struct WorkspaceFilterMenu<Value: Hashable>: View {
+    let model: CitoFilterMenuModel<Value>
+    let selected: Value
+    let accessibilityTitle: String
+    var unlistedTitle: String? = nil
+    let select: (Value) -> Void
 
-    var body: some View {
-        if alwaysVisible || hubs.count > 1 || !selected.isEmpty {
-            Menu {
-                Button { select("") } label: { choice("All Hubs", checked: selected.isEmpty) }
-                ForEach(hubs, id: \.name) { hub in
-                    Button { select(hub.name) } label: { choice(singleLineDisplayText(hub.name), checked: selected == hub.name) }
-                }
-            } label: {
-                Text(verbatim: selected.isEmpty ? "All Hubs" : singleLineDisplayText(selected)).lineLimit(1)
-            }
-            .menuStyle(.borderlessButton)
-            .fixedSize(horizontal: false, vertical: true)
-            .accessibilityLabel("Hub filter")
-        }
+    var isActive: Bool { selected != model.reset.id }
+
+    private var title: String {
+        guard isActive else { return model.reset.title }
+        return model.sections.lazy.flatMap(\.choices).first { $0.id == selected }?.title
+            ?? unlistedTitle ?? model.reset.title
     }
 
-    private func choice(_ title: String, checked: Bool) -> some View {
-        Label { Text(verbatim: title) } icon: { if checked { Image(systemName: "checkmark") } }
+    var body: some View {
+        CitoFilterMenu(title: title, accessibilityTitle: accessibilityTitle, isActive: isActive) {
+            choice(model.reset)
+            if model.showsResetDivider { Divider() }
+            ForEach(Array(model.sections.filter { !$0.choices.isEmpty }.enumerated()), id: \.offset) { index, section in
+                if index > 0 { Divider() }
+                if let title = section.title {
+                    Section { ForEach(section.choices, content: choice) } header: { Text(verbatim: title) }
+                } else {
+                    ForEach(section.choices, content: choice)
+                }
+            }
+        }
+        .fixedSize(horizontal: !isActive, vertical: true)
+        .frame(maxWidth: isActive ? 124 : nil)
+        // Native Menu may draw its title outside the SwiftUI label's background.
+        .background(isActive ? CitoTokens.background(.accent) : .clear, in: RoundedRectangle(cornerRadius: 6))
+        .help(title)
+    }
+
+    private func choice(_ choice: CitoFilterMenuModel<Value>.Choice) -> some View {
+        Button { select(choice.id) } label: {
+            Label { Text(verbatim: choice.title) } icon: {
+                if selected == choice.id { Image(systemName: "checkmark") }
+            }
+        }
     }
 }

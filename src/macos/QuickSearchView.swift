@@ -24,7 +24,6 @@ private struct QuickSearchContent: View {
     @FocusState private var searches: Bool
     @FocusState private var resultsFocused: Bool
     @State private var inspecting = false
-    @State private var chromeHeight: CGFloat = 0
     @State private var coverageExpanded = false
     @State private var composerFocusRequest: UUID?
     @State private var actionError: (selection: WorkspaceStore.DirectorySelection, text: String)?
@@ -56,10 +55,12 @@ private struct QuickSearchContent: View {
                 let short = geometry.size.height < 330
                 let messageDraft = store.draft.flatMap { $0.pin.reply == nil ? $0 : nil }
                 // One field and one scroll owner, even when the window has very little height.
-                ScrollView {
-                    topContent(drilledIn: drilledIn, compact: compact, short: short)
-                        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: { chromeHeight = $0 })
-                }.frame(height: min(chromeHeight, geometry.size.height * (short ? 1 / 3 : 0.45)))
+                let chromeLimit = geometry.size.height * (short ? (compact ? 0.40 : 1 / 3) : 0.45)
+                CitoFittedHeightLayout(maxHeight: chromeLimit) {
+                    CitoFittedHeightLayout.flexible(ScrollView {
+                        topContent(drilledIn: drilledIn, compact: compact, short: short)
+                    })
+                }
                 if active {
                     let layout: AnyLayout = if split { AnyLayout(HStackLayout(spacing: 0)) }
                     else if drilledIn { AnyLayout(ZStackLayout(alignment: .topLeading)) }
@@ -82,7 +83,7 @@ private struct QuickSearchContent: View {
                             inspector.frame(height: inspectorVisible ? nil : 0)
                                 .clipped().opacity(inspectorVisible ? 1 : 0).accessibilityHidden(!inspectorVisible)
                                 .allowsHitTesting(inspectorVisible)
-                            footer(split: split, drilledIn: drilledIn)
+                            footer(split: split, drilledIn: drilledIn, showsHint: !short && messageDraft == nil)
                             if let draft = messageDraft {
                                 Divider()
                                 QuickSearchComposer(store: store, app: app, draft: draft,
@@ -160,16 +161,9 @@ private struct QuickSearchContent: View {
             VStack(alignment: .leading, spacing: short ? 0 : CitoTokens.Spacing.tiny) {
                 if compact {
                     HStack(spacing: CitoTokens.Spacing.small) { scopeFilter; Spacer(minLength: 0); counts }
-                    filterMenus
-                } else {
-                    HStack(spacing: CitoTokens.Spacing.small) { scopeFilter; filterMenus; counts }
                 }
+                filterBar(compact: compact)
             }.controlSize(.small).disabled(!active)
-            if active, store.query.harnessMode != "all" {
-                Label("Filtered to \(typeTitle)", systemImage: "line.3.horizontal.decrease.circle")
-                    .font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
-                    .lineLimit(1).help("Clear the Type filter to search all types.")
-            }
             if active, let coverage = store.directoryCoverage, let notice = coverage.notice {
                 coverageDisclosure(coverage, notice: notice)
             }
@@ -202,13 +196,30 @@ private struct QuickSearchContent: View {
                             title: { $0 == .all ? "All" : "Mine" })
     }
 
-    private var filterMenus: some View {
+    private func filterBar(compact: Bool) -> some View {
         HStack(spacing: CitoTokens.Spacing.tiny) {
+            if !compact {
+                scopeFilter.fixedSize()
+                filterDivider
+            }
             typeMenu
+            filterDivider
             deviceMenu
-            QuickSearchHubMenu(hubs: hubs, selected: store.query.hub, alwaysVisible: true) { hub in change { $0.hub = hub } }
+            WorkspaceFilterMenu(model: store.hubFilterMenu, selected: store.query.hub, accessibilityTitle: "Hub filter",
+                                unlistedTitle: singleLineDisplayText(store.query.hub)) { hub in change { $0.hub = hub } }
             Spacer(minLength: 0)
+            if !compact {
+                ViewThatFits(in: .horizontal) { counts; EmptyView() }
+            }
+            CitoHelpButton(title: "Search Directory",
+                explanation: "Use Types to find People or Agent Apps. Use Devices to find sessions on a specific device or choose Cloud / Remote MCP for sessions hosted on a Hub.",
+                consequence: "Press Return in search to copy an available address, Shift-Return to message, or Command-K to open or refocus search.")
         }
+    }
+
+    private var filterDivider: some View {
+        Rectangle().fill(Color(nsColor: CitoPalette.hairline)).frame(width: 1, height: 14)
+            .accessibilityHidden(true)
     }
 
     private var counts: some View {
@@ -238,61 +249,17 @@ private struct QuickSearchContent: View {
         }
     }
 
-    private var harnesses: [HarnessMeta] {
-        app.menu.harnesses.filter { $0.id != "human" && ($0.kind == nil || $0.kind == "agent" || $0.kind == "agent-harness") }
-            .sorted { ($0.order, $0.id) < ($1.order, $1.id) }
-    }
-
-    private var typeTitle: String {
-        switch store.query.harnessMode {
-        case "human": "People"
-        case "plugin": singleLineDisplayText(app.menu.harness(store.query.harness)?.display_name ?? store.query.harness)
-        default: "All Types"
-        }
-    }
-
     private var typeMenu: some View {
-        Menu {
-            typeChoice("All Types", harness: "all", mode: "all")
-            typeChoice("People", harness: "human", mode: "human")
-            ForEach(harnesses, id: \.id) { type in
-                typeChoice(singleLineDisplayText(type.display_name), harness: type.id, mode: "plugin")
-            }
-        } label: {
-            Text(verbatim: typeTitle).lineLimit(1)
-        }.menuStyle(.borderlessButton).accessibilityLabel("Type filter")
-    }
-
-    private func typeChoice(_ title: String, harness: String, mode: String) -> some View {
-        Button { change { $0.harness = harness; $0.harnessMode = mode } } label: {
-            Label { Text(verbatim: title) } icon: {
-                if store.query.harnessMode == mode && store.query.harness == harness { Image(systemName: "checkmark") }
-            }
-        }
+        WorkspaceFilterMenu(model: store.directoryTypeMenu, selected: store.selectedDirectoryType,
+                            accessibilityTitle: "Type filter", unlistedTitle: singleLineDisplayText(store.query.harness),
+                            select: store.selectDirectoryType)
     }
 
     private var deviceMenu: some View {
-        Menu {
-            deviceChoice("All Devices", filter: .all)
-            if store.showsDeviceFilter {
-                ForEach(store.deviceIDs, id: \.self) { id in deviceChoice(store.deviceTitle(id), filter: .device(id)) }
-            }
-        } label: {
-            switch store.selectedDeviceFilter {
-            case .all: Text("All Devices").lineLimit(1)
-            case .device(let id): Text(verbatim: store.deviceTitle(id)).lineLimit(1)
-            }
-        }.menuStyle(.borderlessButton).accessibilityLabel("Device filter")
-    }
-
-    private func deviceChoice(_ title: String, filter: WorkspaceStore.DeviceFilter) -> some View {
-        Button {
-            store.selectDevice(filter)
+        WorkspaceFilterMenu(model: store.deviceFilterMenu, selected: store.selectedDeviceScope,
+                            accessibilityTitle: "Device filter") { scope in
+            store.selectDeviceScope(scope)
             if !hasSelection { store.selectDirectory(nil); inspecting = false }
-        } label: {
-            Label { Text(verbatim: title) } icon: {
-                if store.selectedDeviceFilter == filter { Image(systemName: "checkmark") }
-            }
         }
     }
 
@@ -406,11 +373,11 @@ private struct QuickSearchContent: View {
 
     private var hasFilters: Bool {
         !store.query.text.wrappedValue.isEmpty || !store.query.hub.isEmpty || store.query.scope != .all ||
-            store.query.harnessMode != "all" || store.selectedDeviceFilter != .all
+            store.selectedDirectoryType != .all || store.selectedDeviceScope != .all
     }
 
     private func resetFilters() {
-        store.selectDevice(.all)
+        store.selectDeviceScope(.all)
         store.changeQuery(.init())
         searches = true
     }
@@ -462,9 +429,10 @@ private struct QuickSearchContent: View {
         }.font(CitoTokens.secondary).controlSize(.small).padding(CitoTokens.Spacing.small)
     }
 
-    @ViewBuilder private func footer(split: Bool, drilledIn: Bool) -> some View {
+    @ViewBuilder private func footer(split: Bool, drilledIn: Bool, showsHint: Bool) -> some View {
         let peer = !split && !drilledIn ? selectedPeer ?? actionablePeer : split && !hasSelection ? actionablePeer : nil
-        if (!split && !drilledIn && hasSelection) || peer?.canMessage == true {
+        let showsActions = (!split && !drilledIn && hasSelection) || peer?.canMessage == true
+        if showsHint || showsActions {
             HStack(spacing: CitoTokens.Spacing.small) {
                 if !split && hasSelection {
                     Button("Inspect…", action: inspectSelection).keyboardShortcut("i", modifiers: .command)
@@ -474,18 +442,27 @@ private struct QuickSearchContent: View {
                         .disabled(!listenEnabled(candidate))
                 }
                 Spacer(minLength: 0)
+                if showsHint {
+                    ViewThatFits(in: .horizontal) {
+                        Text("↵ Copy · ⇧↵ Message · ⌘K Search")
+                            .font(CitoTokens.tabular()).foregroundStyle(CitoTokens.foreground(.muted))
+                            .padding(.vertical, showsActions ? 0 : CitoTokens.Spacing.tiny)
+                            .fixedSize().accessibilityHidden(true)
+                        EmptyView()
+                    }
+                }
                 if let peer, peer.canMessage {
                     Button { compose(to: peer) } label: { Label("Message…", systemImage: "envelope") }
                         .keyboardShortcut(.return, modifiers: .shift).disabled(!store.canMessage(peer))
                 }
             }.buttonStyle(CitoGhostActionStyle()).controlSize(.small)
-                .padding(.horizontal, CitoTokens.Spacing.small).padding(.vertical, CitoTokens.Spacing.tiny)
+                .padding(.horizontal, CitoTokens.Spacing.small).padding(.vertical, showsActions ? CitoTokens.Spacing.tiny : 0)
         }
     }
 
     private var summary: String {
         guard let page = store.directory else { return "" }
-        let allDevices = store.selectedDeviceFilter == .all
+        let allDevices = store.selectedDeviceScope == .all
         let local = allDevices ? page.local_candidate_total ?? candidates.count : 0
         let network = (allDevices ? page.online_count : nil).map { "\($0) online" } ?? "\(store.visiblePeers.count) shown"
         return "\(network) · \(local) local"
@@ -591,7 +568,7 @@ private struct QuickSearchContent: View {
         let title = displayTitle(peer)
         let user = singleLineDisplayText(peer.user)
         let handle = peer.is_self_principal == false && !user.isEmpty && user.lowercased() != title.lowercased() ? "@\(user)" : ""
-        let device = store.selectedDeviceFilter == .all ? store.deviceName(for: peer) : ""
+        let device = if case .device = store.selectedDeviceScope { "" } else { store.deviceName(for: peer) }
         let path = workspaceLocation(repo: peer.repo, branch: peer.branch, cwd: peer.cwd)
         let hub = showHubInContext ? peer.hub ?? "" : ""
         let branchInPath = !path.isEmpty && detail == peer.branch.map(singleLineDisplayText)

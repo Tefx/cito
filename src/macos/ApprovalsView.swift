@@ -8,7 +8,6 @@ struct ApprovalsView: View {
     var review: WorkspaceStore.ApprovalReview? = nil
     var onBack: (() -> Void)? = nil
     @State private var expanded: Bool?
-    @State private var contentHeight: CGFloat?
 
     var body: some View {
         let offers = app.approvals.offers.filter(inScope)
@@ -70,10 +69,11 @@ struct ApprovalsView: View {
     }
 
     private func fittedScroll<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        ScrollView {
-            content().frame(maxWidth: .infinity, alignment: .leading)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
-        }.frame(height: min(heightLimit, contentHeight ?? heightLimit))
+        CitoFittedHeightLayout(maxHeight: heightLimit) {
+            CitoFittedHeightLayout.flexible(ScrollView {
+                content().frame(maxWidth: .infinity, alignment: .leading)
+            })
+        }
     }
 
     private var separator: some View {
@@ -120,7 +120,7 @@ struct ApprovalsView: View {
                 let canApprove = isReview || headline.canApproveDirectly
                 let blocked = app.draftEditFenceActive || app.hub(approval.hub)?.can_manage_trust != true
                 if canApprove {
-                    Text("Grant permanent trust to this requester session on this Hub. Future requests skip approval while trust is active.")
+                    Text("Trust skips future approvals for this session on this Hub until revoked.")
                         .font(CitoTokens.meta).foregroundStyle(NativeSurfaceTokens.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }

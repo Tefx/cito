@@ -181,15 +181,21 @@ struct QuickSearchInspector: View {
     }
 
     private var grantDescription: String {
-        "Explicit grant: " + (peer.trusted_manager.map { $0 ? "Granted" : "Not granted" } ?? "Unknown")
+        switch peer.trusted_manager {
+        case true?: "Trusted manager: Yes — this session has been trusted on this Hub."
+        case false? where hub?.management_policy == .ask && peer.supports_remote_management != false:
+            "Trusted manager: No — asks before managing other devices."
+        case false?: "Trusted manager: No."
+        case nil: "Trusted manager: Unknown."
+        }
     }
 
     private var policyDescription: String {
         switch hub?.management_policy {
-        case .off: "Hub policy: management is blocked."
-        case .allow: "Hub policy: approval is not required."
-        case .ask: "Hub policy: approval is required unless an explicit grant applies."
-        case nil: "Hub policy is unknown."
+        case .off: "This Hub does not allow remote management."
+        case .allow: "This Hub allows remote management without approval."
+        case .ask: "Approval required unless this session is trusted on this Hub."
+        case nil: "This Hub’s approval policy is unknown."
         }
     }
 
