@@ -461,7 +461,8 @@ pre code { font-size: inherit; }
 .apps-table-wrap a:focus-visible { outline-offset: -2px; }
 :is(.docs-table, .docs-prose table) :is(th, td) { padding: 9px clamp(5px, 1vw, 12px); border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
 :is(.docs-table, .docs-prose table) thead th { background: var(--inset); }
-:is(.docs-table, .docs-prose table) :is(th, td):first-child code { white-space: nowrap; overflow-wrap: normal; word-break: normal; }
+/* Keep identifiers intact; multiword snippets can opt into wrapping. */
+:is(.docs-table, .docs-prose table) :is(th, td) code:not(.code-wrap) { white-space: nowrap; word-break: normal; overflow-wrap: normal; }
 :is(.docs-table, .docs-prose table) td { color: var(--secondary); }
 .env-table td { min-width: 20ch; }
 .config-reference, .reference-card { border-top: 1px solid var(--line); }

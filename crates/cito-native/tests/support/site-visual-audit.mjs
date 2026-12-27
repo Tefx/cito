@@ -21,6 +21,7 @@ const output = process.env.CITO_SITE_CAPTURES ?? '/tmp/cito-v134-signoff/final';
 const site = await realpath(new URL('../../../../site/', import.meta.url));
 const pages = ['index.html', ...['guide', 'hosting', 'plugins', 'architecture'].map(name => `docs/${name}.html`)];
 const viewports = [{width: 1440, height: 900}, {width: 1024, height: 800}, {width: 390, height: 844}];
+const hostingBreakpoint = {width: 1080, height: 800};
 const mime = {'.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.png': 'image/png', '.svg': 'image/svg+xml', '.woff2': 'font/woff2'};
 
 const server = createServer(async (req, res) => {
@@ -162,11 +163,19 @@ function measureTables() {
   const issues = [];
   const range = document.createRange();
   const fragments = () => [...range.getClientRects()].filter(rect => rect.width && rect.height);
-  let envNames = 0;
-  for (const code of document.querySelectorAll('.docs-table :is(th, td):first-child code')) {
-    if (code.closest('.env-table') && code.textContent.startsWith('CITO_')) envNames++;
+  const identifiersByColumn = [0, 0, 0];
+  for (const code of document.querySelectorAll('.docs-table :is(th, td) code')) {
+    const text = code.textContent.trim();
+    // Classify from the rendered content, not from the CSS opt-out class.
+    if (!/^\S+$/.test(text)) {
+      if (getComputedStyle(code).whiteSpace !== 'normal') issues.push(`table snippet cannot wrap: ${text}`);
+      continue;
+    }
+    const column = code.closest('th, td').cellIndex;
+    identifiersByColumn[column] = (identifiersByColumn[column] ?? 0) + 1;
     range.selectNodeContents(code);
-    if (fragments().length !== 1) issues.push(`split table token: ${code.textContent}`);
+    const count = fragments().length;
+    if (count !== 1) issues.push(`table token ${text}: ${count} line fragments in column ${column + 1}`);
   }
   const headers = [...document.querySelectorAll('.apps-table thead th')];
   for (const th of headers) {
@@ -184,12 +193,41 @@ function measureTables() {
   for (const wrap of document.querySelectorAll('.docs-table-wrap, .apps-table-wrap')) {
     const {overflowX} = getComputedStyle(wrap);
     if (!/^(auto|scroll)$/.test(overflowX) || wrap.tabIndex !== 0) issues.push('Table has no keyboard-accessible scroll container');
-    if (wrap.scrollWidth <= wrap.clientWidth) continue;
-    wrap.scrollLeft = wrap.scrollWidth;
-    if (wrap.scrollLeft < wrap.scrollWidth - wrap.clientWidth - 1) issues.push('Last table column is unreachable');
-    wrap.scrollLeft = 0;
   }
-  return {issues, envNames, headers: headers.map(th => th.textContent)};
+  return {issues, identifiersByColumn, headers: headers.map(th => th.textContent)};
+}
+
+async function exerciseTableScroll(page) {
+  let scrolled = 0;
+  for (const wrap of await page.locator('.docs-table-wrap, .apps-table-wrap').all()) {
+    const name = await wrap.getAttribute('aria-label');
+    await wrap.focus();
+    await page.keyboard.press('Shift+Tab');
+    assert.ok(await wrap.evaluate(el => el !== document.activeElement), `${name}: cannot tab away`);
+    await page.keyboard.press('Tab');
+    assert.ok(await wrap.evaluate(el => el === document.activeElement && el.matches(':focus-visible')), `${name}: not keyboard focusable`);
+
+    const max = await wrap.evaluate(el => el.scrollWidth - el.clientWidth);
+    if (!max) continue;
+    assert.equal(await wrap.evaluate(el => el.scrollLeft), 0, `${name}: table did not start at the first column`);
+    for (let step = 0; step < 30; step++) {
+      const left = await wrap.evaluate(el => el.scrollLeft);
+      if (left >= max - 1) break;
+      await page.keyboard.press('ArrowRight');
+      await page.waitForFunction(left => document.activeElement.scrollLeft > left, left);
+    }
+    assert.ok(await wrap.evaluate(el => {
+      const left = el.getBoundingClientRect().left + el.clientLeft;
+      const right = left + el.clientWidth;
+      return el === document.activeElement && el.scrollLeft >= el.scrollWidth - el.clientWidth - 1 &&
+        [...el.querySelectorAll('tr > :last-child')].every(cell => {
+          const rect = cell.getBoundingClientRect();
+          return rect.left >= left - 1 && rect.right <= right + 1;
+        });
+    }), `${name}: last column not fully reachable by keyboard`);
+    scrolled++;
+  }
+  return scrolled;
 }
 
 function measureRouteContrast() {
@@ -384,26 +422,31 @@ async function capture(page, path, theme, viewport, files) {
 
 let browser;
 const files = [], failures = [];
+let matrixPassed = 0;
 try {
   browser = await chromium.launch({executablePath, headless: true});
   console.log(`Chromium ${browser.version()} · DPR 2`);
   await mkdir(output, {recursive: true});
-  for (const theme of ['light', 'dark']) for (const viewport of viewports) {
+  for (const theme of ['light', 'dark']) for (const viewport of [...viewports, hostingBreakpoint]) {
+    const supplemental = viewport === hostingBreakpoint;
     const context = await browser.newContext({viewport, colorScheme: theme, deviceScaleFactor: 2, reducedMotion: 'reduce'});
     context.setDefaultTimeout(5000);
     try {
-      for (const path of pages) {
+      for (const path of supplemental ? ['docs/hosting.html'] : pages) {
         const page = await context.newPage();
         const issues = [];
         const cell = `${path} ${theme} ${viewport.width}×${viewport.height}`;
         trackErrors(page, issues);
         const diagrams = [];
+        let hostingCoverage = '';
         try {
           await ready(page, path);
           issues.push(...await page.evaluate(measureLayout));
           const tables = await page.evaluate(measureTables);
           issues.push(...tables.issues);
-          if (path === 'docs/hosting.html') assert.ok(tables.envNames > 0, 'No environment variables measured');
+          if (path === 'docs/hosting.html') {
+            assert.ok(tables.identifiersByColumn.every(count => count > 0), 'Expected identifiers in all three Hosting table columns');
+          }
           if (path === 'index.html') assert.deepEqual(tables.headers, ['App or channel', 'Terminal', 'Desktop']);
           diagrams.push(await page.evaluate(measureSvg));
           if (path === 'docs/architecture.html') {
@@ -428,13 +471,19 @@ try {
               console.log(`Route contrast (${theme}): Grok → Pi ${contrast[2].arrows[0].toFixed(2)}:1, Codex → Hub ${contrast[2].connectors[1].toFixed(2)}:1, minimum across all routes and steps ${minimum.toFixed(2)}:1`);
             }
           } else await exerciseOutline(page, issues);
+          const scrolled = await exerciseTableScroll(page);
+          if (path === 'docs/hosting.html') {
+            if (viewport.width === 390) assert.ok(scrolled > 0, 'Expected keyboard scrolling in compact Hosting tables');
+            hostingCoverage = `; Hosting identifiers by column: ${tables.identifiersByColumn.join('/')}, ${scrolled} overflowing tables keyboard-scrolled through last column`;
+          }
         } catch (error) {
           issues.push(error.stack ?? String(error));
         } finally { await page.close(); }
         const defects = [...new Set(issues)];
         const boxes = diagrams.reduce((count, diagram) => count + diagram.checked, 0);
         const clearance = boxes ? `, minimum ${Math.min(...diagrams.map(d => d.minX)).toFixed(2)} × ${Math.min(...diagrams.map(d => d.minY)).toFixed(2)}` : '';
-        console.log(`${defects.length ? 'FAIL' : 'PASS'} ${cell} (${boxes} SVG labels${clearance})`);
+        console.log(`${defects.length ? 'FAIL' : 'PASS'} ${cell} (${boxes} SVG labels${clearance}${hostingCoverage})`);
+        if (!supplemental && !defects.length) matrixPassed++;
         if (defects.length) {
           failures.push(cell);
           for (const defect of defects) console.error(`  ${defect}`);
@@ -444,7 +493,7 @@ try {
   }
   assert.equal(new Set(files).size, 13, 'Expected 13 distinct saved screenshots');
   console.log(`Saved ${files.length} PNGs in ${output}:\n${files.sort().join('\n')}`);
-  console.log(`${30 - failures.length}/30 cells passed (including workflow/reply on home and outline navigation on docs)`);
+  console.log(`${matrixPassed}/${pages.length * viewports.length * 2} cells passed (including workflow/reply on home and outline navigation on docs)`);
   assert.equal(failures.length, 0, 'Visual audit defects');
 } finally {
   await browser?.close();
