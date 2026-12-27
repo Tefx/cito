@@ -1,31 +1,44 @@
 :root {
   color-scheme: light dark;
-  --paper: #faf7ef;
-  --panel: #efebe0;
-  --ink: #1d232b;
-  --muted: #4b5666;
-  --rule: #c7c1b4;
-  --cobalt: #1746a5;
-  --on-cobalt: #ffffff;
-  --tint: #e4ecfd;
-  --warning: #784306;
-  --sans: system-ui, -apple-system, sans-serif;
-  --serif: Georgia, 'Times New Roman', serif;
-  --mono: ui-monospace, Menlo, Consolas, monospace;
-  --gutter: clamp(1rem, 4vw, 3rem);
-  --shell: 84rem;
+  --canvas: light-dark(#faf9f6, #131211);
+  --surface: light-dark(#ffffff, #1b1a18);
+  --inset: light-dark(#f3f0ea, #24221f);
+  --inset-hover: light-dark(#eae5dc, #2e2b27);
+  --header: light-dark(rgb(250 249 246 / 92%), rgb(19 18 17 / 92%));
+  --ink: light-dark(#161514, #f6f3ec);
+  --secondary: light-dark(#57534e, #b5afa6);
+  --muted: light-dark(#6b655f, #a39c93);
+  --line: light-dark(rgb(22 21 20 / 10%), rgb(255 255 255 / 10%));
+  --line-strong: light-dark(rgb(22 21 20 / 18%), rgb(255 255 255 / 20%));
+  --control-border: light-dark(#8e867d, #79736c);
+  --accent: light-dark(#2563eb, #60a5fa);
+  --accent-hover: light-dark(#1d4ed8, #93c5fd);
+  --accent-ink: light-dark(#1d4ed8, #60a5fa);
+  --on-accent: light-dark(#ffffff, #131211);
+  --accent-tint: light-dark(rgb(37 99 235 / 8%), rgb(59 130 246 / 14%));
+  --accent-border: light-dark(rgb(37 99 235 / 30%), rgb(96 165 250 / 40%));
+  --sage: light-dark(#16a34a, #22c55e);
+  --sage-ink: light-dark(#166534, #4ade80);
+  --sage-tint: light-dark(rgb(22 163 74 / 10%), rgb(34 197 94 / 14%));
+  --sage-border: light-dark(rgb(22 163 74 / 26%), rgb(34 197 94 / 32%));
+  --amber: light-dark(#d97706, #f59e0b);
+  --amber-ink: light-dark(#92400e, #fbbf24);
+  --amber-tint: light-dark(rgb(217 119 6 / 10%), rgb(245 158 11 / 14%));
+  --amber-border: light-dark(rgb(217 119 6 / 28%), rgb(245 158 11 / 34%));
+  --shadow-card: 0 1px 2px light-dark(rgb(22 21 20 / 4%), rgb(0 0 0 / 32%)),
+    0 12px 30px -14px light-dark(rgb(22 21 20 / 10%), rgb(0 0 0 / 55%));
+  --sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --container: 1140px;
+  --docs-container: 1202px;
+  --gutter: clamp(20px, 3vw, 32px);
+  --grid-gap: 32px;
+  --header-height: 64px;
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --paper: #181b21;
-    --panel: #232831;
-    --ink: #f6f3eb;
-    --muted: #bcc5d2;
-    --rule: #4c5666;
-    --cobalt: #a5bfff;
-    --on-cobalt: #111a32;
-    --tint: #263553;
-    --warning: #ffc583;
-  }
-}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }

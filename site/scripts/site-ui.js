@@ -1,0 +1,109 @@
+(() => {
+  const root = document.documentElement;
+  const systemTheme = matchMedia('(prefers-color-scheme: dark)');
+  const themeToggle = document.querySelector('[data-theme-toggle]');
+  try {
+    const saved = localStorage.getItem('cito-theme');
+    if (!root.dataset.theme && (saved === 'light' || saved === 'dark')) root.dataset.theme = saved;
+  } catch { /* The system palette still works without storage. */ }
+  const theme = () => root.dataset.theme || (systemTheme.matches ? 'dark' : 'light');
+  if (themeToggle) {
+    const labelTheme = () => {
+      themeToggle.textContent = theme() === 'dark' ? 'Light mode' : 'Dark mode';
+    };
+    labelTheme();
+    themeToggle.hidden = false;
+    systemTheme.addEventListener('change', labelTheme);
+    themeToggle.addEventListener('click', () => {
+      root.dataset.theme = theme() === 'dark' ? 'light' : 'dark';
+      try { localStorage.setItem('cito-theme', root.dataset.theme); } catch { /* Optional persistence. */ }
+      labelTheme();
+    });
+  }
+
+  const stepper = document.querySelector('.stepper');
+  if (stepper) {
+    const steps = [
+      // Each pair describes a node's badge and the next event for that node.
+      [
+        ['Sending', 'Hands off the analysis without uploading local files'],
+        ['Woken', 'Pi wakes on Mac Studio to inspect the report'],
+        ['Standing by', 'Available in Mac Inbox or paired Telegram'],
+      ],
+      [
+        ['Waiting', 'Can receive the summary once Pi is done'],
+        ['Asking @alice', 'Waits for a pricing decision before regenerating charts'],
+        ['New question', 'The question reaches Mac Inbox and Telegram'],
+      ],
+      [
+        ['Subscribed', 'Can receive the summary via a configured webhook'],
+        ['Woken', 'Pi receives your reply in the original session'],
+        ['Replied', 'Your answer routes to the exact Pi session'],
+      ],
+    ];
+    const links = [...stepper.querySelectorAll('.signal-nav a')];
+    const nodes = [...stepper.querySelectorAll('.node-card')];
+    const panels = links.map(link => document.getElementById(link.hash.slice(1)));
+    const actions = [...stepper.querySelectorAll('.step-next')];
+
+    function showStep() {
+      const index = Math.max(0, links.findIndex(link =>
+        location.hash === link.hash || location.hash === `#${link.id}`));
+      stepper.dataset.step = panels[index].id.replace('stage-', '');
+      links.forEach((link, i) => {
+        if (i === index) link.setAttribute('aria-current', 'step');
+        else link.removeAttribute('aria-current');
+        panels[i].hidden = i !== index;
+        actions[i].hidden = i !== index;
+      });
+      nodes.forEach((node, i) => {
+        const [badge, note] = steps[index][i];
+        node.querySelector('.node-badge').textContent = badge;
+        node.querySelector('.msg-subnote').textContent = note;
+      });
+    }
+
+    links.forEach(link => link.addEventListener('click', event => {
+      if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      event.preventDefault();
+      if (location.hash !== link.hash) history.pushState(null, '', link.hash);
+      showStep();
+    }));
+    // The continuation links keep normal fragment navigation and move focus to the new trace.
+    window.addEventListener('hashchange', () => {
+      showStep();
+      panels.find(panel => `#${panel.id}` === location.hash)?.focus({ preventScroll: true });
+    });
+    window.addEventListener('popstate', showStep);
+    showStep();
+  }
+
+  const demo = document.querySelector('[data-reply-demo]');
+  if (demo) {
+    const button = demo.querySelector('[data-demo-reply]');
+    const status = demo.querySelector('[data-demo-status]');
+    const waiting = status.textContent;
+    button.hidden = false;
+    button.addEventListener('click', () => {
+      const sent = demo.dataset.reply !== 'sent';
+      demo.dataset.reply = sent ? 'sent' : 'ready';
+      button.textContent = sent ? 'Replay demo' : 'Reply & Wake';
+      status.textContent = sent ? 'Demo: Reply delivered. The original Pi session woke.' : waiting;
+    });
+  }
+
+  const outlineLinks = [...document.querySelectorAll('.docs-toc a[href^="#"], .toc-compact a[href^="#"]')];
+  if (outlineLinks.length) {
+    const updateOutline = () => outlineLinks.forEach(link => {
+      if (link.hash === location.hash) link.setAttribute('aria-current', 'location');
+      else link.removeAttribute('aria-current');
+    });
+    // Use the browser's normal history, scrolling and keyboard navigation.
+    window.addEventListener('hashchange', updateOutline);
+    const compact = document.querySelector('.toc-compact');
+    compact?.addEventListener('click', event => {
+      if (event.target.closest('a[href^="#"]') && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) compact.open = false;
+    });
+    updateOutline();
+  }
+})();

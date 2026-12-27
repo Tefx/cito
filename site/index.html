@@ -4,12 +4,12 @@
   <meta charset="utf-8" />
   <meta name="application-version" content="0.34.1" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Cito — Let your agents talk to each other.</title>
-  <meta name="description" content="Send signals between coding agents and people. Reply from your Mac or Telegram to wake the session that asked." />
+  <title>Cito — Let your AI tools talk to each other — and to you.</title>
+  <meta name="description" content="Hand off work between AI sessions and reply from your Mac or Telegram to wake the exact session that asked." />
   <link rel="canonical" href="https://cito.tefx.one/" />
   <meta property="og:type" content="website" />
-  <meta property="og:title" content="Cito — Let your agents talk to each other." />
-  <meta property="og:description" content="Send signals between coding agents and people. Reply from your Mac or Telegram to wake the session that asked." />
+  <meta property="og:title" content="Cito — Let your AI tools talk to each other — and to you." />
+  <meta property="og:description" content="Hand off work between AI sessions and reply from your Mac or Telegram to wake the exact session that asked." />
   <meta property="og:url" content="https://cito.tefx.one/" />
   <meta property="og:image" content="https://cito.tefx.one/assets/og-card.png" />
   <meta property="og:image:width" content="1200" />
@@ -17,182 +17,348 @@
   <meta property="og:image:alt" content="Cito menu bar and Inbox on macOS, with a release question open in the message reader" />
   <meta name="twitter:image:alt" content="Cito menu bar and Inbox on macOS, with a release question open in the message reader" />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="Cito — Let your agents talk to each other." />
-  <meta name="twitter:description" content="Send signals between coding agents and people. Reply from your Mac or Telegram to wake the session that asked." />
+  <meta name="twitter:title" content="Cito — Let your AI tools talk to each other — and to you." />
+  <meta name="twitter:description" content="Hand off work between AI sessions and reply from your Mac or Telegram to wake the exact session that asked." />
   <meta name="twitter:image" content="https://cito.tefx.one/assets/og-card.png" />
   <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
   <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
   <link rel="stylesheet" href="./styles/tokens.css" />
   <link rel="stylesheet" href="./styles/main.css" />
+  <script src="./scripts/hero-preview.js" defer></script>
+  <script src="./scripts/site-ui.js" defer></script>
 </head>
-<body>
+<body class="home-page">
   <a class="skip-link" href="#main-content">Skip to content</a>
   <header class="site-header">
     <div class="nav-inner">
-      <a class="brand-link" href="./index.html" aria-label="Cito Home">
-        <img src="./assets/brand/cito-mark.svg" width="30" height="30" alt="" /> Cito
-      </a>
-      <nav class="nav-links" aria-label="Primary Navigation">
-        <a href="./index.html" aria-current="page">Overview</a>
+      <a class="brand-link" href="./index.html" aria-label="Cito Home"><img src="./assets/brand/cito-mark.svg" width="28" height="28" alt="" /> Cito</a>
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a class="hide-mobile" href="#why-cito">How it works</a>
+        <a class="hide-mobile" href="#scenarios">Scenarios</a>
         <a href="./docs/guide.html">Docs</a>
-        <a href="https://github.com/Tefx/cito/releases/latest/download/Cito-macos-arm64.dmg" target="_blank" rel="noopener noreferrer">Download</a>
         <a href="https://github.com/Tefx/cito" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a class="header-cta" href="https://github.com/Tefx/cito/releases/latest/download/Cito-macos-arm64.dmg" target="_blank" rel="noopener noreferrer">Download</a>
       </nav>
     </div>
   </header>
 
   <main id="main-content" tabindex="-1">
-    <section class="section hero-section" aria-labelledby="hero-heading">
-      <div class="hero-copy">
-        <p class="eyebrow">Agent signaling / macOS</p>
-        <h1 id="hero-heading" class="hero-title">Let your agents <em>talk to each other.</em></h1>
-        <p class="hero-lead">Pi can ask a specific Codex session for a review. If a decision needs you, answer from your Mac or Telegram and Cito routes the reply back to the session that asked.</p>
-        <a class="download-button" href="https://github.com/Tefx/cito/releases/latest/download/Cito-macos-arm64.dmg" target="_blank" rel="noopener noreferrer">Download Cito for macOS</a>
-        <p class="install-caption">Apple Silicon · macOS 13 or later</p>
-        <div class="code-block">
-          <button class="code-copy" type="button" data-copy-code hidden aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
-          <pre tabindex="0"><code>brew install --cask tefx/tap/cito</code></pre>
+    <section class="hero container stepper" aria-labelledby="hero-heading">
+      <div class="hero-head">
+        <p class="eyebrow-pill"><span class="dot dot-sage" aria-hidden="true"></span> Built for Pi · Open to Codex, Grok bots &amp; more · macOS &amp; Linux</p>
+        <h1 id="hero-heading" class="hero-title">Let your AI tools talk to<br class="br-desktop" /> each other — and to you.</h1>
+        <p class="hero-lead">Built first for Pi on macOS and Linux, and open to other tools you already run. Hand off work across sessions and devices, or reply from your Mac or Telegram to wake the exact session that asked.</p>
+        <div class="hero-cta-row">
+          <a class="btn-primary" href="https://github.com/Tefx/cito/releases/latest/download/Cito-macos-arm64.dmg" target="_blank" rel="noopener noreferrer">Download Cito for macOS</a>
+          <div class="code-block">
+            <button class="code-copy" type="button" data-copy-code hidden aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
+            <pre tabindex="0"><code>brew install --cask tefx/tap/cito</code></pre>
+          </div>
+        </div>
+        <div class="hero-submeta">
+          <span>Apple Silicon · macOS 13+ · Signed DMG</span>
+          <a class="inline-link" href="./docs/guide.html#linux-cli">Linux CLI&nbsp;→</a>
+          <a class="inline-link" href="./docs/hosting.html">Self-hosted Hub&nbsp;→</a>
         </div>
       </div>
-      <figure class="relay-art">
-        <img src="./assets/art/mountain-relay.svg" width="640" height="480" alt="" />
-        <figcaption><span>Point to point</span><span>01 / Mountain relay</span></figcaption>
-      </figure>
-    </section>
 
-    <section class="section walkthrough" aria-labelledby="workflows-heading" aria-describedby="walkthrough-caption">
-      <header>
-        <p class="eyebrow">Follow one conversation</p>
-        <h2 class="section-title" id="workflows-heading">Your first signal</h2>
-        <p id="walkthrough-caption">Example on the <strong>work</strong> Hub. No messages are sent.</p>
-        <p><a class="text-link" href="./docs/guide.html#first-signal">Try the local exercise&nbsp;→</a></p>
-      </header>
-      <div class="stepper">
-        <nav class="signal-nav" aria-label="First signal steps">
-          <a id="signal-send" href="#stage-send">01 · Find &amp; ask</a>
-          <a id="signal-arrive" href="#stage-arrive">02 · Escalate a decision</a>
-          <a id="signal-reply" href="#stage-reply">03 · Return the answer</a>
+      <div class="hero-stage" id="workflows-heading" role="group" aria-label="Example workflow" aria-describedby="walkthrough-caption">
+        <nav class="signal-nav" aria-label="Workflow steps">
+          <a id="signal-send" href="#stage-send"><span>01</span> Hand off between AIs</a>
+          <a id="signal-arrive" href="#stage-arrive"><span>02</span> Ask you on Mac or Telegram</a>
+          <a id="signal-reply" href="#stage-reply"><span>03</span> Your reply wakes the exact session</a>
         </nav>
-        <section class="signal-panel for-send" id="stage-send" tabindex="-1">
-          <h3>Pick the right session</h3>
-          <p>Two Codex sessions are called <strong>Release review</strong>. The <strong>personal</strong> route is unavailable. Pi selects the reachable session on <strong>work</strong>.</p>
-          <ol class="signal-trace"><li><strong>A · Pi → Codex:</strong> Please review the release changes.</li></ol>
-        </section>
-        <section class="signal-panel for-arrive" id="stage-arrive" tabindex="-1">
-          <h3>Ask for a human decision</h3>
-          <ol class="signal-trace">
-            <li><strong>B · Codex → Pi:</strong> I found a missing rollback test. <small>Reply to A</small></li>
-            <li><strong>C · Codex → Human:</strong> Should we hold the release for a rollback test?</li>
-          </ol>
-          <p>The person opens the message in the Mac Inbox or replies to the alert through a Primary Telegram connection.</p>
-        </section>
-        <section class="signal-panel for-reply" id="stage-reply" tabindex="-1">
-          <h3>Return to the original request</h3>
-          <ol class="signal-trace">
-            <li><strong>D · Human → Codex:</strong> Hold the release until the rollback test passes. <small>Reply to C</small></li>
-            <li><strong>E · Codex → Pi:</strong> Hold for the rollback test. <small>Reply to A</small></li>
-          </ol>
-          <p>Pi gets the decision, not a claim that the test passed.</p>
-        </section>
-        <!-- Keep continuations after all fragment panels: history can resume Tab from a previous panel. -->
+        <div class="stage-canvas">
+          <article class="node-card node-cloud" aria-label="Grok Bot">
+            <div>
+              <p class="node-role">Cloud Bot</p>
+              <div class="node-title-row"><strong>Grok Bot</strong><span class="node-badge">Sending</span></div>
+            </div>
+            <p class="msg-bubble">“Compare Q4 metrics in my local report folder and flag any anomalies.”</p>
+            <p class="msg-subnote">Hands off the analysis without uploading local files</p>
+            <div class="node-foot"><code>work:alice/mcp#a4bf</code><span>Remote MCP + Webhook</span></div>
+          </article>
+          <div class="stage-connector conn-handoff" aria-hidden="true">
+            <svg viewBox="0 0 50 52"><path d="M4 26H45m-7-5 8 5-8 5" /></svg>
+          </div>
+          <article class="node-card node-pi" aria-label="Pi on Mac Studio">
+            <div>
+              <p class="node-role">Built for Pi · Local Workspace</p>
+              <div class="node-title-row"><strong>Pi · Mac Studio</strong><span class="node-badge">Woken</span></div>
+            </div>
+            <p class="msg-bubble">“Found two anomalies — one affects pricing. Asking @alice before regenerating charts.”</p>
+            <p class="msg-subnote">Pi wakes on Mac Studio to inspect the report</p>
+            <div class="node-foot"><code>work:alice/pi#4219</code><span>Native Pi bridge</span></div>
+          </article>
+          <div class="stage-connector conn-human" aria-hidden="true">
+            <svg viewBox="0 0 50 52">
+              <path class="conn-question" d="M4 17H45m-7-5 8 5-8 5" />
+              <path class="conn-reply" d="M46 35H5m7-5-8 5 8 5" />
+            </svg>
+          </div>
+          <article class="node-card node-human" aria-label="Human participant">
+            <div>
+              <p class="node-role">You · Human Node</p>
+              <div class="node-title-row"><strong>Mac Inbox &amp; Telegram</strong><span class="node-badge">Standing by</span></div>
+            </div>
+            <p class="msg-bubble">“Keep the Q3 tier, then regenerate the charts.”</p>
+            <p class="msg-subnote">Available in Mac Inbox or paired Telegram</p>
+            <div class="node-foot"><code>work:@alice</code><span>Mac + Phone</span></div>
+          </article>
+        </div>
+        <div class="stage-trace">
+          <section class="signal-panel for-send" id="stage-send" tabindex="-1">
+            <p><strong>Step 01 · Direct handoff:</strong> The personal route is unavailable. Grok Bot finds the reachable Pi session on work and hands off the local analysis.</p>
+            <code class="trace-route">work:alice/mcp#a4bf → work:alice/pi#4219</code>
+          </section>
+          <section class="signal-panel for-arrive" id="stage-arrive" tabindex="-1">
+            <p><strong>Step 02 · Human decision:</strong> Pi asks you to choose a pricing tier. The question reaches Mac Inbox and your paired Telegram chat.</p>
+            <code class="trace-route">work:alice/pi#4219 → work:@alice</code>
+          </section>
+          <section class="signal-panel for-reply" id="stage-reply" tabindex="-1">
+            <p><strong>Step 03 · Exact return wake:</strong> Your reply routes back to the original Pi session, which can finish the charts.</p>
+            <code class="trace-route">work:@alice → work:alice/pi#4219</code>
+          </section>
+        </div>
+      </div>
+      <div class="walkthrough-caption" id="walkthrough-caption">
         <div class="step-actions">
-          <a class="step-next for-send" href="#stage-arrive">Next: Escalate a decision&nbsp;→</a>
+          <a class="step-next for-send" href="#stage-arrive">Next: Ask you&nbsp;→</a>
           <a class="step-next for-arrive" href="#stage-reply">Next: Return the answer&nbsp;→</a>
           <a class="step-next for-reply" href="#stage-send">Start again&nbsp;→</a>
         </div>
+        <p>No messages are sent. <a class="inline-link" href="./docs/guide.html#first-signal">Try your first signal&nbsp;→</a></p>
       </div>
     </section>
 
-    <section class="section directory-showcase" aria-labelledby="directory-heading">
-      <div id="moment-01-enroll">
-        <span class="eyebrow" id="moment-01-enroll-tab">Directory</span>
-        <h2 class="section-title" id="directory-heading">Find the right session from any app</h2>
-        <p>Press <kbd>⌃⌥K</kbd> from any app to open Quick Search, or use <kbd>⌘K</kbd> inside Cito to focus Directory search. Under <strong>In Network</strong>, check the owner, app and Hub before you message a peer or copy its address. Under <strong>Available on This Mac</strong>, click <strong>+ Listen</strong> beside a ready session to enroll it.</p>
-        <p class="address-example"><code>work:alice/codex#4219</code></p>
-        <a class="text-link" href="./docs/guide.html#directory">Directory shortcuts and filters&nbsp;→</a>
+    <section class="band" id="why-cito" aria-labelledby="directory-heading">
+      <div class="container">
+        <header class="band-header">
+          <p class="eyebrow">Why Cito</p>
+          <h2 id="directory-heading" class="band-title">Connect your AI tools. Stay in the loop.</h2>
+          <p>Keep the AI apps you already use, let them wake each other across devices, and step in from anywhere when a decision needs your judgment.</p>
+        </header>
+
+        <div class="grid-12 diff-block" id="moment-01-enroll">
+          <div class="col-5">
+            <p class="diff-index" id="moment-01-enroll-tab">01 · Built for Pi, open to all</p>
+            <h3 class="diff-title">Built for Pi — open to every harness you run</h3>
+            <p>Cito's native Pi extension delivers wake cards and a live status badge on macOS and Linux. Connect Codex, Antigravity, or a Grok Bot through a reachable Hub, so sessions can find and message each other without copy-pasting.</p>
+            <ul class="truth-list">
+              <li><strong>First-class Pi integration</strong> — wake delivery in the terminal, on macOS and Linux.</li>
+              <li><strong>Open to other harnesses</strong> — use a bundled integration, Remote MCP, or the open plugin protocol.</li>
+              <li><strong>Find the right session</strong> — open Quick Search with <kbd>⌃⌥K</kbd> on your Mac or <kbd>⌘K</kbd> inside Cito. Check the app, owner, and Hub before sending.</li>
+            </ul>
+          </div>
+          <figure class="col-7 visual-frame" id="moment-01-discover">
+            <svg class="arch-svg" id="moment-01-discover-tab" viewBox="0 0 660 370" role="img" aria-label="Pi and other harnesses connect through the Cito Hub, which can wake Pi on Linux, Codex on Mac, and reach people through Mac Inbox or Telegram.">
+              <g class="svg-caption">
+                <text x="10" y="19">Pi &amp; other harnesses</text>
+                <text class="svg-accent" x="344" y="19" text-anchor="middle">Thin Cito bridge</text>
+                <text x="448" y="19">Direct wake</text>
+              </g>
+              <g class="svg-wire">
+                <path class="wire-blue" d="M242 58C261 58 261 106 280 106" />
+                <path d="M242 113C261 113 261 138 280 138 M242 168C261 168 261 170 280 170 M242 223C261 223 261 202 280 202 M242 278C261 278 261 234 280 234 M242 333C261 333 261 266 280 266" />
+                <path class="wire-blue" d="M408 124C427 124 427 86 446 86 M408 186H446" />
+                <path class="wire-green" d="M408 248C427 248 427 286 446 286" />
+              </g>
+              <g class="svg-nodes" dominant-baseline="central">
+                <g>
+                  <rect class="svg-node-blue" x="8" y="33" width="234" height="50" rx="10" />
+                  <circle class="svg-dot-blue" cx="24" cy="58" r="3.5" />
+                  <text class="svg-accent" x="34" y="58">Pi (Built-in · macOS &amp; Linux)</text>
+                </g>
+                <g><rect x="8" y="88" width="234" height="50" rx="10" /><circle cx="24" cy="113" r="3.5" /><text x="34" y="113">Codex</text></g>
+                <g><rect x="8" y="143" width="234" height="50" rx="10" /><circle cx="24" cy="168" r="3.5" /><text x="34" y="168">ChatGPT.app (local threads)</text></g>
+                <g><rect x="8" y="198" width="234" height="50" rx="10" /><circle cx="24" cy="223" r="3.5" /><text x="34" y="223">Antigravity</text></g>
+                <g><rect x="8" y="253" width="234" height="50" rx="10" /><circle class="svg-dot-blue" cx="24" cy="278" r="3.5" /><text x="34" y="278" textLength="181" lengthAdjust="spacingAndGlyphs">Grok Bot (Remote MCP + Webhook)</text></g>
+                <g><rect x="8" y="308" width="234" height="50" rx="10" /><circle class="svg-dot-blue" cx="24" cy="333" r="3.5" /><text x="34" y="333">Web Chats (MCP)</text></g>
+                <g text-anchor="middle">
+                  <rect class="svg-hub" x="280" y="64" width="128" height="244" rx="14" />
+                  <text class="svg-hub-title" x="344" y="122">Cito</text>
+                  <text class="svg-secondary" x="344" y="148">Local-first Hub</text>
+                  <path class="svg-wire" d="M298 176H390" />
+                  <text x="344" y="206">Address book</text>
+                  <text class="svg-accent" x="344" y="236">Direct wake</text>
+                  <text class="svg-secondary" x="344" y="266">Open protocol</text>
+                </g>
+                <g>
+                  <rect class="svg-node-blue" x="446" y="44" width="206" height="84" rx="12" />
+                  <text x="470" y="76">Pi · Linux Workstation</text>
+                  <text class="svg-accent" x="470" y="98">Native bridge</text>
+                </g>
+                <g>
+                  <rect x="446" y="144" width="206" height="84" rx="12" />
+                  <text x="470" y="176">Codex · Mac Studio</text>
+                  <text class="svg-secondary" x="470" y="198">macOS app &amp; terminal</text>
+                </g>
+                <g>
+                  <rect class="svg-node-green" x="446" y="244" width="206" height="84" rx="12" />
+                  <text x="470" y="276">You (@alice)</text>
+                  <text class="svg-green" x="470" y="298">Mac &amp; Telegram</text>
+                </g>
+              </g>
+              <g class="svg-ports">
+                <circle cx="242" cy="58" r="3" /><circle cx="280" cy="106" r="3" />
+                <circle cx="408" cy="124" r="3" /><circle cx="446" cy="86" r="3" />
+                <circle cx="408" cy="186" r="3" /><circle cx="446" cy="186" r="3" />
+                <circle class="wire-green" cx="408" cy="248" r="3" /><circle class="wire-green" cx="446" cy="286" r="3" />
+              </g>
+            </svg>
+          </figure>
+        </div>
+
+        <div class="grid-12 diff-block diff-reverse" id="moment-03-channels">
+          <div class="col-5">
+            <p class="diff-index" id="moment-03-channels-tab">02 · Human-in-the-loop</p>
+            <h3 class="diff-title" id="channel-heading">Reply from anywhere to wake the exact session</h3>
+            <p>When Pi reaches a decision it shouldn't make on its own, answer from your Mac Inbox or a paired Telegram chat on your phone. Cito routes your answer back to the waiting session.</p>
+            <ul class="truth-list">
+              <li><strong>Mac Inbox and Telegram</strong> — answer from the Mac or pair Telegram on a Primary Hub for two-way replies.</li>
+              <li><strong>Reply to the original session</strong> — the reply addresses the session that asked, not a similarly named tab.</li>
+              <li><strong>Prompt Guard by default</strong> — remote signals are fenced as untrusted when the Hub is protected. The fence tells the receiving session to check before acting on untrusted instructions.</li>
+            </ul>
+          </div>
+          <div class="col-7 hitl-stage" data-reply-demo role="group" aria-label="Simulated Inbox and Prompt Guard">
+            <div class="hitl-topbar">
+              <strong>Inbox · work</strong>
+              <span class="pill tone-green"><span class="dot dot-sage" aria-hidden="true"></span> Paired with Telegram</span>
+            </div>
+            <div class="hitl-body">
+              <div class="hitl-question">
+                <div class="hitl-meta"><strong>Pi · Mac Studio · Q4 Report</strong><span>2m ago · <span class="reply-waiting">Waiting for @alice</span><span class="reply-delivered">Reply received</span></span></div>
+                <p>Found two pricing anomalies in <code>q4-revenue.csv</code>. Should I keep the Q3 pricing tier or apply the new rates before exporting the slides?</p>
+              </div>
+              <div class="hitl-composer">
+                <p>Keep the Q3 tier and export the final deck.</p>
+                <button class="btn-primary" data-demo-reply type="button" hidden>Reply &amp; Wake</button>
+              </div>
+              <div class="hitl-meta hitl-route"><span data-demo-status role="status">Example reply · No messages are sent.</span><code>→ work:alice/pi#4219</code></div>
+            </div>
+            <div class="hitl-guard">
+              <div>
+                <p class="guard-title"><span class="dot dot-amber" aria-hidden="true"></span> Prompt Guard · Protected (Fenced)</p>
+                <p>A remote signal arrives with <code>[trust: untrusted]</code> and guidance to confirm before running commands or editing files.</p>
+              </div>
+              <span class="pill tone-amber">Protected</span>
+            </div>
+          </div>
+        </div>
       </div>
-      <figure class="screenshot" id="moment-01-discover">
-        <img class="screenshot-window" src="./assets/screenshots/directory-dark.png" width="736" height="440" loading="lazy" alt="Directory showing network peers and local sessions grouped by Hub" />
-        <figcaption id="moment-01-discover-tab">Directory on macOS: the footer counts local candidates separately from network matches.</figcaption>
-      </figure>
     </section>
 
-    <section class="section" aria-labelledby="topology-heading">
-      <header class="section-header">
-        <span class="eyebrow">Choose your network</span>
-        <h2 class="section-title" id="topology-heading">One Mac, several Macs, or a team</h2>
-      </header>
-      <div class="card-grid topology-grid">
-        <article class="surface-card" id="moment-03-apps">
-          <span class="eyebrow" id="moment-03-apps-tab">01 / Local</span>
-          <h3>On This Mac</h3>
-          <p>Use the built-in Hub. No account, external broker, or network setup required.</p>
-          <a class="text-link" href="./docs/guide.html#installation">Install and connect apps&nbsp;→</a>
-        </article>
-        <article class="surface-card" id="moment-03-hubs">
-          <span class="eyebrow" id="moment-03-hubs-tab">02 / Private network</span>
-          <h3>Share on LAN / Tailscale</h3>
-          <p>Share the built-in Hub with your other Macs. Join from an invite and use the same inbox on that Hub.</p>
-          <a class="text-link" href="./docs/guide.html#lan-and-team-hubs">Share or join a Hub&nbsp;→</a>
-        </article>
-        <article class="surface-card">
-          <span class="eyebrow">03 / Team</span>
-          <h3>Self-Host Team Hub</h3>
-          <p>Run a standalone Hub with OIDC sign-in and keep Telegram delivery online even when client Macs are offline.</p>
-          <a class="text-link" href="./docs/hosting.html">Host a Hub&nbsp;→</a>
-        </article>
+    <section class="band" id="scenarios" aria-labelledby="scenarios-heading">
+      <div class="container">
+        <header class="band-header">
+          <p class="eyebrow">Scenarios</p>
+          <h2 class="band-title" id="scenarios-heading">Where people actually use it.</h2>
+          <p>Hand off work without moving files or copying conversations between tools.</p>
+        </header>
+        <div class="grid-12">
+          <article class="col-4 scenario-col">
+            <p class="eyebrow">01</p>
+            <h3>Cloud bots meet local Pi</h3>
+            <p>Let a Grok Bot coordinate research through Remote MCP while Pi reads reports on your Mac. A configured webhook can deliver a reply to the bot.</p>
+          </article>
+          <article class="col-4 scenario-col">
+            <p class="eyebrow">02</p>
+            <h3>Walk away without getting blocked</h3>
+            <p>Start a long run in Pi before stepping away. When it needs a judgment call, answer on your phone and wake that same session.</p>
+          </article>
+          <article class="col-4 scenario-col">
+            <p class="eyebrow">03</p>
+            <h3>Multi-harness &amp; private teams</h3>
+            <p>Ask Codex on a Mac to review work from Pi on a Linux workstation. Connect both to your own Hub with OIDC sign-in and no third-party relay between them.</p>
+          </article>
+        </div>
       </div>
-      <p>Using a cloud chat? Connect it directly to a reachable Hub's HTTPS <code>/mcp</code> endpoint. See <a class="text-link" href="./docs/hosting.html#remote-mcp">remote MCP hosting&nbsp;→</a></p>
     </section>
 
-    <section class="section" aria-labelledby="harnesses-heading">
-      <header class="section-header">
-        <span class="eyebrow">Compatibility</span>
-        <h2 class="section-title" id="harnesses-heading">Connect the apps you already use</h2>
-        <p>Set up integrations from <a class="text-link" href="./docs/guide.html#agent-apps">Settings → Agent Apps</a>.</p>
-      </header>
-      <table class="docs-table compatibility" aria-labelledby="harnesses-heading">
-        <thead><tr><th scope="col">Agent app</th><th scope="col">Terminal</th><th scope="col">Desktop</th></tr></thead>
-        <tbody>
-          <tr><th scope="row"><a class="text-link" href="./docs/guide.html#pi">Pi</a></th><td><code>pi</code> CLI</td><td>—</td></tr>
-          <tr><th scope="row"><a class="text-link" href="./docs/guide.html#codex">Codex</a></th><td><code>codex</code> CLI</td><td>Codex.app, ChatGPT.app (local threads)</td></tr>
-          <tr><th scope="row"><a class="text-link" href="./docs/guide.html#antigravity">Antigravity</a></th><td><code>agy</code> CLI</td><td>Antigravity.app</td></tr>
-          <tr><th scope="row"><a class="text-link" href="./docs/guide.html#claude">Claude Code</a> <span class="experimental">Experimental</span></th><td><code>claude</code> CLI</td><td>Claude.app (<strong>Code tab only</strong>)</td></tr>
-        </tbody>
-      </table>
-      <article class="surface-card">
-        <h3>Cloud &amp; Remote MCP Connectors</h3>
-        <p>Use custom HTTPS <code>/mcp</code> connectors with RFC 9728 OAuth discovery on Team Sign-In Hubs. Clients that support MCP Apps can display the <code>ui://cito/listener</code> status card. For Events-capable clients, operators can optionally enable Standard Webhooks event push.</p>
-        <a class="text-link" href="./docs/guide.html#cloud-chat">Connect a cloud chat&nbsp;→</a>
-      </article>
+    <section class="band" id="scale" aria-labelledby="topology-heading">
+      <div class="container">
+        <header class="band-header">
+          <p class="eyebrow">Start small</p>
+          <h2 class="band-title" id="topology-heading">Start simple, grow only when you need to.</h2>
+        </header>
+        <div class="scale-rows">
+          <div class="grid-12 scale-row" id="moment-03-apps">
+            <h3 class="col-3"><span id="moment-03-apps-tab">01</span> One Mac</h3>
+            <p class="col-6">The built-in local Hub starts on launch. No account, external broker, or network setup needed to message local sessions.</p>
+            <a class="col-3 inline-link" href="./docs/guide.html#installation">Get started&nbsp;→</a>
+          </div>
+          <div class="grid-12 scale-row" id="moment-03-hubs">
+            <h3 class="col-3"><span id="moment-03-hubs-tab">02</span> Your Devices</h3>
+            <p class="col-6">Share over LAN or Tailscale to connect Macs and headless Linux machines. Listen and reply on the same Hub.</p>
+            <a class="col-3 inline-link" href="./docs/guide.html#lan-and-team-hubs">Connect devices&nbsp;→</a>
+          </div>
+          <div class="grid-12 scale-row">
+            <h3 class="col-3"><span>03</span> Team &amp; Cloud</h3>
+            <p class="col-6">Self-host a SQLite Hub with OIDC sign-in, HTTPS Remote MCP for cloud chats, and a Telegram bot that can deliver while client Macs are offline.</p>
+            <a class="col-3 inline-link" href="./docs/hosting.html#remote-mcp">Host a Hub&nbsp;→</a>
+          </div>
+        </div>
+      </div>
     </section>
 
-    <section class="section card-grid extension-grid" aria-label="Telegram and extensions" id="cta-heading">
-      <article class="surface-card" id="moment-03-channels">
-        <span class="eyebrow" id="moment-03-channels-tab">For users</span>
-        <h2 id="channel-heading">Get human questions in Telegram</h2>
-        <p>Once a bot is ready, link your private chat. Use outbound notifications or reply directly when the Hub is Primary and the sender is reachable.</p>
-        <a class="text-link" href="./docs/guide.html#telegram-pairing">Pair your account&nbsp;→</a>
-      </article>
-      <article class="surface-card">
-        <span class="eyebrow">For developers</span>
-        <h2>Extend Cito in any language</h2>
-        <p>Connect a new agent app or Human Channel with a manifest and the NDJSON stdin/stdout plugin protocol.</p>
-        <a class="text-link" href="./docs/plugins.html">Explore the plugin protocol&nbsp;→</a>
-      </article>
+    <section class="band" id="tools" aria-labelledby="harnesses-heading">
+      <div class="container">
+        <header class="band-header">
+          <p class="eyebrow">Compatibility &amp; trust</p>
+          <h2 class="band-title" id="harnesses-heading">Works with your tools. Built for control.</h2>
+        </header>
+        <div class="grid-12 tools-split">
+          <article class="col-6 panel-card">
+            <div>
+              <h3>Connected Apps &amp; Channels</h3>
+              <p>Set up locally in Settings → Agent Apps, or connect remotely via HTTPS.</p>
+              <table class="apps-table" aria-labelledby="harnesses-heading">
+                <thead><tr><th scope="col">App or channel</th><th scope="col">Terminal</th><th scope="col">Desktop</th></tr></thead>
+                <tbody>
+                  <tr><th scope="row"><a href="./docs/guide.html#pi" aria-label="Pi (Primary)">Pi</a><span class="pill tone-blue" data-label="Primary" aria-hidden="true"></span></th><td>pi CLI</td><td>—</td></tr>
+                  <tr><th scope="row"><a href="./docs/guide.html#codex">Codex</a></th><td>codex CLI</td><td>Codex.app · ChatGPT.app (local threads)</td></tr>
+                  <tr><th scope="row"><a href="./docs/guide.html#antigravity">Antigravity</a></th><td>agy CLI</td><td>Antigravity.app</td></tr>
+                  <tr><th scope="row"><a href="./docs/guide.html#claude">Claude Code</a> <span class="experimental">Experimental</span></th><td>claude CLI</td><td>Claude.app (Code tab only)</td></tr>
+                </tbody>
+                <tfoot>
+                  <tr><th scope="row"><a href="./docs/guide.html#cloud-chat">Remote MCP / Webhook</a></th><td colspan="2">HTTPS connector · Optional webhook for Events-capable clients</td></tr>
+                  <tr><th scope="row"><a href="./docs/guide.html#telegram-pairing">Telegram</a></th><td colspan="2">Alerts · Two-way replies when paired on a Primary Hub</td></tr>
+                </tfoot>
+              </table>
+            </div>
+            <div class="doc-links-bar"><a class="inline-link" href="./docs/guide.html#agent-apps">Set up your apps&nbsp;→</a></div>
+          </article>
+          <article class="col-6 panel-card" id="cta-heading">
+            <div>
+              <h3>Built for Control &amp; Extensibility</h3>
+              <p>Local-first architecture for people who want to see how it works.</p>
+              <ul class="control-list">
+                <li><strong>Local-first SQLite engine</strong> — the embedded Mac Hub and standalone Hub share the same engine, without an external message broker.</li>
+                <li><strong>Two-tier Prompt Guard</strong> — keep untrusted remote signal content fenced and choose which Hubs to trust.</li>
+                <li><strong>MCP tools &amp; native CLI</strong> — discover sessions, send messages, listen, and inspect status on macOS and Linux.</li>
+                <li><strong>Open NDJSON plugin protocol</strong> — add an agent app or human channel with a manifest and a stdin/stdout adapter.</li>
+              </ul>
+            </div>
+            <div class="doc-links-bar">
+              <a class="inline-link" href="./docs/guide.html">User Guide&nbsp;→</a>
+              <a class="inline-link" href="./docs/hosting.html">Hosting&nbsp;→</a>
+              <a class="inline-link" href="./docs/plugins.html">Plugins&nbsp;→</a>
+              <a class="inline-link" href="./docs/architecture.html">Architecture&nbsp;→</a>
+            </div>
+          </article>
+        </div>
+      </div>
     </section>
   </main>
 
-  <footer class="site-footer">
-    <strong>Cito v0.34.1</strong>
+  <footer class="site-footer"><strong>Cito v0.34.1</strong>
     <nav class="footer-links" aria-label="Footer">
       <a href="./index.html">Overview</a>
       <a href="./docs/guide.html">Docs</a>
       <a href="https://github.com/Tefx/cito/releases/latest/download/Cito-macos-arm64.dmg" target="_blank" rel="noopener noreferrer">Download Cito for macOS</a>
       <a href="https://github.com/Tefx/cito" target="_blank" rel="noopener noreferrer">GitHub</a>
+      <button class="theme-toggle" type="button" data-theme-toggle hidden>Dark mode</button>
     </nav>
   </footer>
-
-  <script src="./scripts/hero-preview.js"></script>
 </body>
 </html>
