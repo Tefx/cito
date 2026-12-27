@@ -111605,7 +111605,7 @@ phases:
   - id: v131.repair-equal-expiry-renewal
     name: 'Repair Equal-Expiry Active Same-Credential Renewal Trigger & DESIGN Sync
       [REQUIRES_SKILL: dse-closure]'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -111695,3 +111695,23 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-27T07:21:16.091718Z'
+    done_at: '2026-12-27T07:37:01.145673+00:00'
+    evidence: 'Implemented and integrated v131.repair-equal-expiry-renewal as e33ee08b154158c66e8a2c932d2fce02f50b2b1a
+      (fast-forwarded onto main; worktree & branch removed; 3 allowlisted files changed,
+      +58/-9; zero blocked_paths edits; codegraph sync updated).
+
+      Applied software-architect ruling APPROVE_TRIGGER_UPDATED_AT_MS: updated hub_event_credential_rotated
+      trigger in storage.rs with updated_at_ms so equal-expiry active same-credential
+      renewals reset consecutive_failures=0 without advancing credential_epoch or
+      retiring still-eligible pending deliveries for both v0.34.1 and current writers.
+      Updated docs/DESIGN.md:308-310 (site/docs/hosting.html:270 unchanged and accurate).
+      Extended regression test reproduced the old failure and now passes for both
+      writers.
+
+      Verification: fmt & diff --check clean; Clippy 0 warnings; hub:: 208 passed/1
+      ignored/0 failed; site-clipboard.mjs 37/37.
+
+      Fresh detached ad-hoc 0.34.1 candidate DMG: /Users/tefx/Projects/cito/target/v131-signoff/candidate/Cito-macos-arm64.dmg
+      (12,011,614 bytes, SHA-256 3d283997f1d05baccc5a7dfa6e942309cc31622c757ef60073e05823e57fed35;
+      shasum -c, hdiutil verify, 60/60 entries, 8/8 arm64, 0 forbidden items, strict
+      ad-hoc codesign, cito v0.34.1).'
