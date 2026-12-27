@@ -109579,7 +109579,7 @@ phases:
 - id: v130
   name: 'V130 In-Harness Option C (M1-M5): Remote Hub MCP Markdown & UI Gating, Wake
     Card, Presence Badges, MCP App & Antigravity Title [REQUIRES_SKILL: contract-and-simplicity]'
-  status: in_progress
+  status: done
   gate: 'All M1-M5 and docs/HARNESS_UI_CONTRACT.md requirements verified on the same
     phase HEAD anchored after origin/main @ 119326173322538f36c07810a0a7881434085f34:
     clippy 0 warnings, cargo fmt --check, daemon:: + hub:: + full cargo nextest run
@@ -110384,7 +110384,7 @@ phases:
   - id: v130.gate
     name: 'V130 Independent PHASE_GATE / FULL Audit (M1-M5, Boundaries, Structural
       Economy & Peer Verifier Alignment) [REQUIRES_SKILL: contract-and-simplicity]'
-    status: claimed
+    status: done
     description: 'step_type: gate
 
       repo_change_policy: no_repo_change
@@ -110457,6 +110457,20 @@ phases:
     agent: gate-reviewer
     claimed_by: gate-reviewer
     claimed_at: '2026-12-27T05:22:36.643279Z'
+    done_at: '2026-12-27T05:29:44.566302+00:00'
+    evidence: 'Completed v130.gate (R4 independent PHASE_GATE / FULL, gate-reviewer
+      task 75bb88a1) on exact git:f2e6a7215b0f8de96513330c1c90496596ee730b (product
+      commit c02006323f4556cfea3c3614c68529a5c8fcc0ce).
+
+      Validator: /tmp/cito-v130-gate.full.r4.report.json -> valid:true, binding_checked:true,
+      schema_version:gate.report.v2, status:PASS, review_mode:FULL, evidence_disposition:POSITIVE_GATE_EVIDENCE,
+      G1-CONTRACT/G2-BOUNDARIES/G3-DSE-ECONOMY/G4-ALIGNMENT all PROVEN, 0 findings,
+      1 warning (OS-owned native <select> popup capture limitation).
+
+      Boundaries verified: 11932617..f2e6a721 = 27 files (+2,235/-576, zero blocked_paths
+      edits), version 0.34.1 unchanged, latest tag v0.34.1 unchanged, detached candidate
+      DMG SHA-256 dd36826ba9219e1564551e266081180872bc3bc939149b81e1308735cb02066c
+      (12,004,529 bytes).'
   - id: v130.fix-r1
     name: 'V130 R1 Surgical Repair: Hub Markdown Availability Labels, BINDING_REQUIRED
       Polish, Capture Top-Up & 0.34.1 Candidate DMG'
