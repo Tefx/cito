@@ -111406,6 +111406,7 @@ phases:
     depends_on:
     - v131.consolidate
     - v131.repair-legacy-rotation
+    - v131.repair-equal-expiry-renewal
     agent: integration-verifier
   - id: v131.gate
     name: 'Peer Terminal Gate: Independent PHASE_GATE / FULL Acceptance'
@@ -111461,6 +111462,7 @@ phases:
     depends_on:
     - v131.consolidate
     - v131.repair-legacy-rotation
+    - v131.repair-equal-expiry-renewal
     agent: gate-reviewer
   - id: v131.repair-legacy-rotation
     name: 'Repair Legacy v0.34.1 CLI Rotation Trigger, Exhausted Delivery Handling
@@ -111600,3 +111602,94 @@ phases:
       (12,011,576 bytes, SHA-256 ae7be95117a096d30f7b088437d14e56745f10fd3c6f891a47848e6c32bfaad2;
       shasum -c, hdiutil verify, 60/60 entries, 8/8 arm64, 0 forbidden items, strict
       ad-hoc codesign, cito v0.34.1).'
+  - id: v131.repair-equal-expiry-renewal
+    name: 'Repair Equal-Expiry Active Same-Credential Renewal Trigger & DESIGN Sync
+      [REQUIRES_SKILL: dse-closure]'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure]
+
+
+      Deliver:
+
+      - [V131-02 / G-P0C] crates/cito-native/src/core/hub/storage.rs:137-152: Update
+      the `hub_event_credential_rotated` trigger verbatim to `AFTER UPDATE OF secret_b64,delivery_mode,expires_at_ms,status,updated_at_ms
+      ON hub_event_subscriptions WHEN NEW.secret_b64!=OLD.secret_b64 OR NEW.delivery_mode!=OLD.delivery_mode
+      OR (NEW.status=''active'' AND (OLD.status!=''active'' OR NEW.expires_at_ms!=OLD.expires_at_ms
+      OR NEW.updated_at_ms!=OLD.updated_at_ms))` (keeping `DROP TRIGGER IF EXISTS`,
+      `CASE`, and `hub_event_deliveries` update unchanged).
+
+      - [V131-02 / G-DOCS] docs/DESIGN.md:308-310: State that the trigger resets `consecutive_failures`
+      on credential/delivery-mode change, inactive reactivation, or any active renewal
+      (`expires_at_ms` or `updated_at_ms` change), incrementing `credential_epoch`
+      only for the first three cases. Leave `site/docs/hosting.html:270` unchanged.
+
+      - [V131-02 / Regression] crates/cito-native/src/core/hub/regression_tests.rs:
+      Extend `event_push_legacy_cli_renewal_fences_exhausted_reservations_after_upgrade`
+      to cover equal-expiry active same-credential renewal after 4 terminal failures
+      for both `v0.34.1` and current writer upserts (verifying a still-eligible pending
+      delivery remains `pending`, `credential_epoch` is unchanged, `consecutive_failures
+      == 0`, `status == "active"`, and the next ordinary rejection yields `consecutive_failures
+      == 1` while `active`).
+
+      - [Verify & Candidate DMG]: Pass `cargo fmt --all -- --check`, `git diff --check`,
+      `cargo clippy --workspace --all-targets -- -D warnings` (0 warnings), `cargo
+      test --locked --lib hub::`, `node --test crates/cito-native/tests/support/site-clipboard.mjs`,
+      and rebuild a fresh detached ad-hoc `0.34.1` candidate DMG strictly under gitignored
+      `target/v131-signoff/candidate/`.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Basis: `/tmp/cito-v131-gate.delta.r2.report.json` (`4/6` `PROVEN`; only equal-expiry
+      active same-credential renewal blocks `G-P0C` & `G-DOCS`) and `software-architect`
+      ruling `APPROVE_TRIGGER_UPDATED_AT_MS` (verified zero counterexamples across
+      all production writers on `HEAD` and `v0.34.1`).
+
+      - Keep `DROP TRIGGER IF EXISTS`, `CASE`, and `hub_event_deliveries` update unchanged
+      in `storage.rs:137-152`, and leave `site/docs/hosting.html:270` untouched.
+
+
+      Boundary:
+
+      - Owner: software-engineer (`step_type: implementation`, `repo_change_policy:
+      modifies_repo`).
+
+      - scope.allowed_paths: `crates/cito-native/src/core/hub/storage.rs`, `crates/cito-native/src/core/hub/regression_tests.rs`,
+      `docs/DESIGN.md` (plus gitignored `target/v131-signoff/candidate/` for detached
+      candidate DMG output).
+
+      - scope.blocked_paths: `plan.yaml`, `src/macos/**`, `Cargo.toml`, `Cargo.lock`,
+      `crates/cito-native/Cargo.toml`, `packaging/**`, `.github/**`, `bin/**`, `plugins/*/bin/**`.
+
+      - Keep version `0.34.1`, no tags, English-only & neutral examples, never touch
+      live `~/.cito/`, running daemon, or installed `Cito.app`.
+
+
+      Admit:
+
+      - Trigger updated verbatim in `storage.rs:137-152`, `docs/DESIGN.md:308-310`
+      synced, `regression_tests.rs` proves equal-expiry active same-credential renewal
+      for both `v0.34.1` and current writer upserts, and `fmt`, `diff --check`, Clippy
+      `0` warnings, `hub::` tests, `site-clipboard.mjs`, and fresh detached `0.34.1`
+      candidate DMG under `target/v131-signoff/candidate/` all pass with zero `blocked_paths`
+      touched.
+
+
+      Recovery:
+
+      - Revert only local uncommitted edits within `allowed_paths` if blocked; report
+      concrete counterexamples without widening scope or touching `blocked_paths`.'
+    verification: 'cargo fmt --all -- --check && git diff --check && cargo clippy
+      --workspace --all-targets -- -D warnings && cargo test --locked --lib hub::
+      && node --test crates/cito-native/tests/support/site-clipboard.mjs'
+    refs:
+    - crates/cito-native/src/core/hub/storage.rs
+    - crates/cito-native/src/core/hub/regression_tests.rs
+    - docs/DESIGN.md
+    depends_on:
+    - v131.repair-legacy-rotation
+    agent: software-engineer
