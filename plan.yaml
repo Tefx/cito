@@ -113175,7 +113175,7 @@ phases:
     name: 'Repair R1 Frame-0 popover sizing, How Cito Works bottom-card alignment,
       All Types header contrast & refresh candidate DMG/captures (v133) [REQUIRES_SKILL:
       dse-closure]'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -113265,3 +113265,27 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-27T11:53:23.753434Z'
+    done_at: '2026-12-27T12:31:09.725795+00:00'
+    evidence: 'Fast-forwarded a6a62646d2bfe077efc785b64ce66b4eb48300f0 onto main (worktree
+      & branch removed; 6 files +134/-20; CodeGraph synced 6 files in 1.2s).
+
+      1. VR-RUNTIME-SMOKE fixed: detached 1x vs attached 2x Retina 1px perimeter border
+      caused 360x264 vs 360x263pt mismatch; border now paints without affecting layout.
+      tests/macos/run_swift_tests.sh passed TWICE consecutively with exact Frame-0
+      assertion unchanged, including immediate collapse/re-expansion.
+
+      2. UX-HOW-IT-WORKS fixed: paired cards in HowCitoWorksView.swift share identical
+      lower edge (y = 676 px at 2x, 0 px difference) in both Dark & Light at 520x394
+      pt without scrolling/clipping.
+
+      3. UX-DIRECTORY-FILTERS fixed: non-interactive Agent Apps section header in
+      stock AppKit tracking menu measured 8.79:1 Dark / 8.81:1 Light (was 2.12:1 /
+      1.88:1).
+
+      4. Rebuilt detached 0.34.1 DMG: /Users/tefx/Projects/cito/target/v133-signoff/candidate/Cito-macos-arm64.dmg
+      (10,543,440 bytes, SHA-256 81a5350ce6a4365d3da70d26f3480f669bb0dc3be42b9a0d31f5a967e7aca98f;
+      shasum -c OK, hdiutil verify VALID, strict deep codesign PASS, 60 entries, 8/8
+      arm64, 0 forbidden items, cito v0.34.1). Refreshed 8 WindowServer captures (incl.
+      menu-all-devices-{dark,light}.png) + MANIFEST.md. Light MenuPopover captures
+      remain Aqua-forcing fixture launcher (exact-candidate Light status-menu rendering
+      unverified).'
