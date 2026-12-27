@@ -1,0 +1,3013 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Cito — Let your AI tools talk to each other — and to you.</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    /* =========================================================================
+       Cito Web Design System — "Calm Architectural Modernism"
+       Harmonized with Cito Option C macOS tokens
+       ========================================================================= */
+    :root {
+      --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif;
+      --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+      --container: 1140px;
+      --docs-container: 1202px;
+      --gutter: 32px;
+      --preview-bar-h: 42px;
+      --header-h: 64px;
+
+      /* Light theme (Warm Paper default) */
+      --bg-canvas: #FAF9F6;
+      --bg-surface: #FFFFFF;
+      --bg-inset: #F3F0EA;
+      --bg-inset-hover: #EAE5DC;
+      --bg-header: rgba(250, 249, 246, 0.86);
+      --bg-preview-bar: #161514;
+      --ink-preview-bar: #F6F3EC;
+      --ink-preview-muted: #A8A29E;
+
+      --ink-primary: #161514;
+      --ink-secondary: #57534E;
+      --ink-tertiary: #6B655F;
+
+      --line: rgba(22, 21, 20, 0.09);
+      --line-strong: rgba(22, 21, 20, 0.16);
+
+      --accent: #2563EB;
+      --accent-hover: #1D4ED8;
+      --accent-ink: #1D4ED8;
+      --accent-tint: rgba(37, 99, 235, 0.08);
+      --accent-border: rgba(37, 99, 235, 0.28);
+
+      --sage: #16A34A;
+      --sage-ink: #15803D;
+      --sage-tint: rgba(22, 163, 74, 0.10);
+      --sage-border: rgba(22, 163, 74, 0.26);
+
+      --amber: #D97706;
+      --amber-ink: #B45309;
+      --amber-tint: rgba(217, 119, 6, 0.10);
+      --amber-border: rgba(217, 119, 6, 0.28);
+
+      --shadow-card: 0 1px 2px rgba(22, 21, 20, 0.04), 0 10px 28px -14px rgba(22, 21, 20, 0.08);
+      --shadow-subtle: 0 1px 2px rgba(22, 21, 20, 0.04);
+
+      --radius-sm: 8px;
+      --radius-md: 10px;
+      --radius-lg: 14px;
+      --radius-xl: 18px;
+    }
+
+    [data-theme="dark"] {
+      --bg-canvas: #131211;
+      --bg-surface: #1B1A18;
+      --bg-inset: #24221F;
+      --bg-inset-hover: #2E2B27;
+      --bg-header: rgba(19, 18, 17, 0.86);
+      --bg-preview-bar: #0C0B0A;
+      --ink-preview-bar: #F6F3EC;
+      --ink-preview-muted: #9A948C;
+
+      --ink-primary: #F6F3EC;
+      --ink-secondary: #B5AFA6;
+      --ink-tertiary: #948E86;
+
+      --line: rgba(255, 255, 255, 0.09);
+      --line-strong: rgba(255, 255, 255, 0.18);
+
+      --accent: #3B82F6;
+      --accent-hover: #60A5FA;
+      --accent-ink: #60A5FA;
+      --accent-tint: rgba(59, 130, 246, 0.14);
+      --accent-border: rgba(59, 130, 246, 0.36);
+
+      --sage: #22C55E;
+      --sage-ink: #4ADE80;
+      --sage-tint: rgba(34, 197, 94, 0.14);
+      --sage-border: rgba(34, 197, 94, 0.32);
+
+      --amber: #F59E0B;
+      --amber-ink: #FBBF24;
+      --amber-tint: rgba(245, 158, 11, 0.14);
+      --amber-border: rgba(245, 158, 11, 0.34);
+
+      --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.32), 0 14px 36px -14px rgba(0, 0, 0, 0.55);
+      --shadow-subtle: 0 1px 2px rgba(0, 0, 0, 0.28);
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    body {
+      margin: 0;
+      font-family: var(--font-sans);
+      font-size: 15px;
+      line-height: 1.6;
+      color: var(--ink-primary);
+      background: var(--bg-canvas);
+      overflow-x: hidden;
+    }
+
+    a {
+      color: inherit;
+      text-decoration: none;
+    }
+
+    button {
+      font-family: inherit;
+      cursor: pointer;
+    }
+
+    code, pre {
+      font-family: var(--font-mono);
+    }
+
+    /* =========================================================================
+       Minimal Preview Switcher Bar
+       ========================================================================= */
+    .preview-bar {
+      position: sticky;
+      top: 0;
+      z-index: 100;
+      height: var(--preview-bar-h);
+      background: var(--bg-preview-bar);
+      color: var(--ink-preview-bar);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.10);
+      font-size: 12.5px;
+    }
+
+    .preview-bar-inner {
+      max-width: var(--docs-container);
+      height: 100%;
+      margin: 0 auto;
+      padding: 0 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .preview-label {
+      color: var(--ink-preview-muted);
+      font-weight: 500;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .preview-controls {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      flex-shrink: 0;
+    }
+
+    .preview-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .preview-group-label {
+      color: var(--ink-preview-muted);
+      font-size: 12px;
+    }
+
+    .seg {
+      display: inline-flex;
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.10);
+      border-radius: 7px;
+      padding: 2px;
+      gap: 2px;
+    }
+
+    .seg button {
+      border: 0;
+      background: transparent;
+      color: var(--ink-preview-muted);
+      font-size: 12px;
+      font-weight: 500;
+      padding: 3px 9px;
+      border-radius: 5px;
+      line-height: 1.3;
+      white-space: nowrap;
+      transition: background 140ms ease, color 140ms ease;
+    }
+
+    .seg button:hover {
+      color: #FFFFFF;
+    }
+
+    .seg button[aria-pressed="true"] {
+      background: rgba(255, 255, 255, 0.18);
+      color: #FFFFFF;
+    }
+
+    /* =========================================================================
+       Shared Container & Minimal Sticky Header
+       ========================================================================= */
+    .container {
+      width: 100%;
+      max-width: calc(var(--container) + var(--gutter) * 2);
+      margin: 0 auto;
+      padding: 0 var(--gutter);
+    }
+
+    .site-header {
+      position: sticky;
+      top: var(--preview-bar-h);
+      z-index: 60;
+      height: var(--header-h);
+      background: var(--bg-header);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border-bottom: 1px solid var(--line);
+    }
+
+    .header-inner {
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 24px;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 16px;
+      font-weight: 650;
+      letter-spacing: -0.02em;
+      color: var(--ink-primary);
+      flex-shrink: 0;
+    }
+
+    .brand svg {
+      width: 28px;
+      height: 28px;
+      display: block;
+    }
+
+    .nav-cluster {
+      display: flex;
+      align-items: center;
+      gap: 28px;
+    }
+
+    .site-nav {
+      display: flex;
+      align-items: center;
+      gap: 24px;
+    }
+
+    .site-nav a {
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--ink-secondary);
+      transition: color 140ms ease;
+      white-space: nowrap;
+    }
+
+    .site-nav a:hover,
+    .site-nav a[aria-current="page"] {
+      color: var(--ink-primary);
+    }
+
+    .header-cta {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      height: 34px;
+      padding: 0 14px;
+      border-radius: var(--radius-sm);
+      background: var(--ink-primary);
+      color: var(--bg-canvas);
+      font-size: 13.5px;
+      font-weight: 550;
+      letter-spacing: -0.01em;
+      white-space: nowrap;
+      transition: opacity 140ms ease;
+    }
+
+    .header-cta:hover {
+      opacity: 0.88;
+    }
+
+    /* Page View Switching */
+    .page-view {
+      display: none;
+    }
+    .page-view.is-active {
+      display: block;
+    }
+
+    /* =========================================================================
+       HOMEPAGE — Band 1: Commanding Open Hero
+       ========================================================================= */
+    .hero {
+      padding: 76px 0 96px;
+    }
+
+    .hero-head {
+      max-width: 820px;
+      margin: 0 auto;
+      text-align: center;
+    }
+
+    .eyebrow-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 13px;
+      border-radius: 999px;
+      background: var(--bg-surface);
+      border: 1px solid var(--line);
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--ink-secondary);
+      box-shadow: var(--shadow-subtle);
+      margin-bottom: 24px;
+    }
+
+    .dot-sage {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--sage);
+      flex-shrink: 0;
+    }
+
+    .dot-cobalt {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--accent);
+      flex-shrink: 0;
+    }
+
+    .dot-amber {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--amber);
+      flex-shrink: 0;
+    }
+
+    .hero-title {
+      margin: 0 0 22px;
+      font-size: clamp(2.5rem, 4.7vw, 3.85rem);
+      font-weight: 700;
+      line-height: 1.07;
+      letter-spacing: -0.036em;
+      color: var(--ink-primary);
+      text-wrap: balance;
+    }
+
+    .hero-lead {
+      margin: 0 auto 32px;
+      max-width: 720px;
+      font-size: 17.5px;
+      line-height: 1.62;
+      color: var(--ink-secondary);
+      font-weight: 420;
+      text-wrap: pretty;
+    }
+
+    .hero-cta-row {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      max-width: 100%;
+    }
+
+    .btn-primary {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      height: 46px;
+      padding: 0 22px;
+      border-radius: var(--radius-md);
+      background: var(--accent);
+      color: #FFFFFF;
+      font-size: 14.5px;
+      font-weight: 560;
+      letter-spacing: -0.01em;
+      border: 1px solid transparent;
+      white-space: nowrap;
+      transition: background 140ms ease, transform 140ms ease;
+    }
+
+    .btn-primary:hover {
+      background: var(--accent-hover);
+    }
+
+    .brew-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 12px;
+      height: 46px;
+      padding: 0 7px 0 16px;
+      border-radius: var(--radius-md);
+      background: var(--bg-surface);
+      border: 1px solid var(--line-strong);
+      box-shadow: var(--shadow-subtle);
+      max-width: 100%;
+    }
+
+    .brew-pill code {
+      font-size: 13.5px;
+      color: var(--ink-primary);
+      white-space: nowrap;
+    }
+
+    .copy-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      height: 32px;
+      padding: 0 11px;
+      border-radius: 7px;
+      border: 1px solid var(--line);
+      background: var(--bg-inset);
+      color: var(--ink-secondary);
+      font-size: 12.5px;
+      font-weight: 550;
+      white-space: nowrap;
+      transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+    }
+
+    .copy-btn:hover {
+      background: var(--bg-inset-hover);
+      color: var(--ink-primary);
+    }
+
+    .copy-btn.is-copied {
+      background: var(--sage-tint);
+      border-color: var(--sage-border);
+      color: var(--sage-ink);
+    }
+
+    .hero-submeta {
+      margin-top: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      font-size: 13px;
+      color: var(--ink-tertiary);
+    }
+
+    .hero-submeta .sep {
+      opacity: 0.45;
+    }
+
+    .inline-link {
+      color: var(--accent-ink);
+      font-weight: 520;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      transition: opacity 140ms ease;
+      white-space: nowrap;
+    }
+
+    .inline-link:hover {
+      opacity: 0.78;
+    }
+
+    /* =========================================================================
+       Hero Focal Stage — Interactive 3-Node Architectural Visual (1140px)
+       ========================================================================= */
+    .hero-stage {
+      margin-top: 52px;
+      background: var(--bg-surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-xl);
+      box-shadow: var(--shadow-card);
+      overflow: hidden;
+    }
+
+    .stage-tabs {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      border-bottom: 1px solid var(--line);
+      background: var(--bg-canvas);
+    }
+
+    .stage-tab {
+      position: relative;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 15px 22px;
+      border: 0;
+      border-right: 1px solid var(--line);
+      background: transparent;
+      color: var(--ink-secondary);
+      font-size: 13.5px;
+      font-weight: 520;
+      text-align: left;
+      transition: background 150ms ease, color 150ms ease;
+    }
+
+    .stage-tab:last-child {
+      border-right: 0;
+    }
+
+    .stage-tab:hover {
+      color: var(--ink-primary);
+      background: var(--bg-inset);
+    }
+
+    .stage-tab[aria-selected="true"] {
+      background: var(--bg-surface);
+      color: var(--ink-primary);
+      font-weight: 600;
+    }
+
+    .stage-tab[aria-selected="true"]::after {
+      content: "";
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: -1px;
+      height: 2px;
+      background: var(--accent);
+    }
+
+    .step-num {
+      font-variant-numeric: tabular-nums;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ink-tertiary);
+      flex-shrink: 0;
+    }
+
+    .stage-tab[aria-selected="true"] .step-num {
+      color: var(--accent-ink);
+    }
+
+    .stage-canvas {
+      padding: 32px;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 58px minmax(0, 1fr) 58px minmax(0, 1fr);
+      align-items: stretch;
+      gap: 0;
+    }
+
+    .node-card {
+      background: var(--bg-canvas);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-lg);
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 16px;
+      transition: border-color 180ms ease, box-shadow 180ms ease, opacity 180ms ease;
+    }
+
+    .node-card.is-active {
+      background: var(--bg-surface);
+      border-color: var(--accent-border);
+      box-shadow: 0 0 0 3px var(--accent-tint);
+    }
+
+    .node-card.is-amber {
+      background: var(--bg-surface);
+      border-color: var(--amber-border);
+      box-shadow: 0 0 0 3px var(--amber-tint);
+    }
+
+    .node-card.is-sage {
+      background: var(--bg-surface);
+      border-color: var(--sage-border);
+      box-shadow: 0 0 0 3px var(--sage-tint);
+    }
+
+    .node-card.is-muted {
+      opacity: 0.72;
+    }
+
+    .node-head {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .node-title-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .node-role {
+      font-size: 12px;
+      font-weight: 550;
+      color: var(--ink-tertiary);
+      line-height: 1.3;
+    }
+
+    .node-name {
+      font-size: 15px;
+      font-weight: 650;
+      letter-spacing: -0.015em;
+      color: var(--ink-primary);
+    }
+
+    .node-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 560;
+      white-space: nowrap;
+      flex-shrink: 0;
+      background: var(--bg-inset);
+      color: var(--ink-secondary);
+      border: 1px solid var(--line);
+    }
+
+    .node-badge.badge-cobalt {
+      background: var(--accent-tint);
+      color: var(--accent-ink);
+      border-color: var(--accent-border);
+    }
+
+    .node-badge.badge-amber {
+      background: var(--amber-tint);
+      color: var(--amber-ink);
+      border-color: var(--amber-border);
+    }
+
+    .node-badge.badge-sage {
+      background: var(--sage-tint);
+      color: var(--sage-ink);
+      border-color: var(--sage-border);
+    }
+
+    .node-body {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      flex: 1;
+    }
+
+    .msg-bubble {
+      padding: 13px 14px;
+      border-radius: var(--radius-md);
+      background: var(--bg-surface);
+      border: 1px solid var(--line);
+      font-size: 13.5px;
+      line-height: 1.5;
+      color: var(--ink-primary);
+    }
+
+    .node-card.is-active .msg-bubble,
+    .node-card.is-amber .msg-bubble,
+    .node-card.is-sage .msg-bubble {
+      background: var(--bg-inset);
+      border-color: transparent;
+    }
+
+    .msg-subnote {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      padding: 9px 12px;
+      border-radius: var(--radius-sm);
+      font-size: 12.5px;
+      font-weight: 540;
+      line-height: 1.35;
+      background: var(--bg-inset);
+      color: var(--ink-secondary);
+      border: 1px solid var(--line);
+    }
+
+    .msg-subnote.is-wake {
+      background: var(--sage-tint);
+      border-color: var(--sage-border);
+      color: var(--sage-ink);
+    }
+
+    .msg-subnote.is-ask {
+      background: var(--amber-tint);
+      border-color: var(--amber-border);
+      color: var(--amber-ink);
+    }
+
+    .node-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-top: 12px;
+      border-top: 1px solid var(--line);
+      font-size: 12px;
+      color: var(--ink-tertiary);
+    }
+
+    .node-foot code {
+      font-size: 11.5px;
+      color: var(--ink-secondary);
+    }
+
+    /* Connectors between Hero Nodes */
+    .stage-connector {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 0 4px;
+    }
+
+    .stage-connector svg {
+      width: 50px;
+      height: 52px;
+      overflow: visible;
+    }
+
+    .conn-line {
+      stroke: var(--line-strong);
+      stroke-width: 1.75;
+      fill: none;
+      transition: stroke 180ms ease, stroke-width 180ms ease;
+    }
+
+    .conn-head {
+      fill: var(--line-strong);
+      transition: fill 180ms ease;
+    }
+
+    .conn-active-cobalt .conn-line { stroke: var(--accent); stroke-width: 2.25; }
+    .conn-active-cobalt .conn-head { fill: var(--accent); }
+
+    .conn-active-amber .conn-line { stroke: var(--amber); stroke-width: 2.25; }
+    .conn-active-amber .conn-head { fill: var(--amber); }
+
+    .conn-active-sage .conn-line { stroke: var(--sage); stroke-width: 2.25; }
+    .conn-active-sage .conn-head { fill: var(--sage); }
+
+    .stage-connector-mobile {
+      display: none;
+    }
+
+    .stage-trace {
+      padding: 15px 28px;
+      border-top: 1px solid var(--line);
+      background: var(--bg-inset);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
+      font-size: 13.5px;
+    }
+
+    .trace-text {
+      color: var(--ink-secondary);
+    }
+
+    .trace-text strong {
+      color: var(--ink-primary);
+      font-weight: 600;
+    }
+
+    .trace-route {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--ink-secondary);
+      background: var(--bg-surface);
+      border: 1px solid var(--line);
+      padding: 4px 10px;
+      border-radius: 6px;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    /* =========================================================================
+       Shared Band Scaffolding (Strict 1140px 12-Col Architectural Rhythm)
+       ========================================================================= */
+    .band {
+      padding: 108px 0;
+      border-top: 1px solid var(--line);
+    }
+
+    .band-header {
+      max-width: 780px;
+      margin-bottom: 56px;
+    }
+
+    .band-eyebrow {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--accent-ink);
+      margin-bottom: 10px;
+      letter-spacing: -0.005em;
+    }
+
+    .band-title {
+      margin: 0 0 14px;
+      font-size: clamp(1.85rem, 3vw, 2.45rem);
+      font-weight: 680;
+      line-height: 1.13;
+      letter-spacing: -0.028em;
+      color: var(--ink-primary);
+      text-wrap: balance;
+    }
+
+    .band-lead {
+      margin: 0;
+      font-size: 16.5px;
+      line-height: 1.6;
+      color: var(--ink-secondary);
+    }
+
+    .grid-12 {
+      display: grid;
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+      gap: 32px;
+      align-items: center;
+    }
+
+    /* =========================================================================
+       Band 2 — Two Killer Differentiators (Spacious Alternating Feature Bands)
+       ========================================================================= */
+    .diff-block {
+      display: grid;
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+      gap: 48px 32px;
+      align-items: center;
+    }
+
+    .diff-block + .diff-block {
+      margin-top: 96px;
+      padding-top: 96px;
+      border-top: 1px solid var(--line);
+    }
+
+    .col-5 { grid-column: span 5; }
+    .col-7 { grid-column: span 7; }
+
+    .diff-index {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      color: var(--ink-tertiary);
+      margin-bottom: 12px;
+    }
+
+    .diff-title {
+      margin: 0 0 16px;
+      font-size: clamp(1.55rem, 2.3vw, 1.95rem);
+      font-weight: 660;
+      line-height: 1.18;
+      letter-spacing: -0.025em;
+      color: var(--ink-primary);
+    }
+
+    .diff-copy {
+      margin: 0 0 24px;
+      font-size: 15.5px;
+      line-height: 1.65;
+      color: var(--ink-secondary);
+    }
+
+    .truth-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .truth-list li {
+      display: flex;
+      align-items: flex-start;
+      gap: 11px;
+      font-size: 14.5px;
+      line-height: 1.55;
+      color: var(--ink-secondary);
+    }
+
+    .truth-list li strong {
+      color: var(--ink-primary);
+      font-weight: 600;
+    }
+
+    .truth-check {
+      width: 18px;
+      height: 18px;
+      margin-top: 2px;
+      flex-shrink: 0;
+      color: var(--accent);
+    }
+
+    /* Visual Frame for Differentiator 01 (Crisp SVG Diagram) */
+    .visual-frame {
+      background: var(--bg-surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-xl);
+      padding: 28px;
+      box-shadow: var(--shadow-card);
+    }
+
+    .arch-svg {
+      width: 100%;
+      height: auto;
+      display: block;
+    }
+
+    /* Visual Frame for Differentiator 02 (Native HTML/CSS Inbox + Telegram + Approval) */
+    .hitl-stage {
+      background: var(--bg-surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-xl);
+      box-shadow: var(--shadow-card);
+      overflow: hidden;
+    }
+
+    .hitl-topbar {
+      padding: 14px 22px;
+      border-bottom: 1px solid var(--line);
+      background: var(--bg-canvas);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 13px;
+    }
+
+    .hitl-title-group {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 600;
+      color: var(--ink-primary);
+    }
+
+    .hitl-sync-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: var(--sage-tint);
+      border: 1px solid var(--sage-border);
+      color: var(--sage-ink);
+      font-size: 12px;
+      font-weight: 560;
+      white-space: nowrap;
+    }
+
+    .hitl-body {
+      padding: 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .hitl-question {
+      padding: 16px 18px;
+      border-radius: var(--radius-lg);
+      background: var(--bg-canvas);
+      border: 1px solid var(--line);
+    }
+
+    .hitl-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 8px;
+      font-size: 12.5px;
+      color: var(--ink-tertiary);
+    }
+
+    .hitl-sender {
+      font-weight: 600;
+      color: var(--ink-primary);
+    }
+
+    .hitl-question p {
+      margin: 0;
+      font-size: 14px;
+      line-height: 1.55;
+      color: var(--ink-secondary);
+    }
+
+    .hitl-question code {
+      font-size: 12.5px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: var(--bg-inset);
+      color: var(--ink-primary);
+    }
+
+    .hitl-composer {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 8px 8px 16px;
+      border-radius: var(--radius-md);
+      background: var(--bg-surface);
+      border: 1px solid var(--accent-border);
+      box-shadow: 0 0 0 3px var(--accent-tint);
+    }
+
+    .hitl-reply-text {
+      flex: 1;
+      font-size: 13.5px;
+      color: var(--ink-primary);
+      min-width: 0;
+    }
+
+    .hitl-send-btn {
+      height: 34px;
+      padding: 0 14px;
+      border-radius: 7px;
+      border: 0;
+      background: var(--accent);
+      color: #FFFFFF;
+      font-size: 13px;
+      font-weight: 560;
+      white-space: nowrap;
+      flex-shrink: 0;
+      transition: background 140ms ease;
+    }
+
+    .hitl-send-btn:hover {
+      background: var(--accent-hover);
+    }
+
+    .hitl-send-btn.is-sent {
+      background: var(--sage);
+    }
+
+    .hitl-route-note {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 12.5px;
+      color: var(--ink-tertiary);
+    }
+
+    .hitl-route-note code {
+      font-size: 12px;
+      color: var(--ink-secondary);
+    }
+
+    .hitl-approval {
+      padding: 16px 22px;
+      border-top: 1px solid var(--amber-border);
+      background: var(--amber-tint);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .approval-copy {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 0;
+    }
+
+    .approval-label {
+      display: inline-flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 7px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--amber-ink);
+    }
+
+    .approval-source {
+      color: var(--ink-secondary);
+      font-weight: 520;
+    }
+
+    .approval-desc {
+      font-size: 13.5px;
+      line-height: 1.48;
+      color: var(--ink-primary);
+      font-weight: 480;
+    }
+
+    .approval-desc code {
+      font-size: 12px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: var(--bg-surface);
+      border: 1px solid var(--amber-border);
+      color: var(--amber-ink);
+      white-space: nowrap;
+    }
+
+    .guard-pill {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 4px 11px;
+      border-radius: 999px;
+      border: 1px solid var(--amber-border);
+      background: var(--bg-surface);
+      color: var(--amber-ink);
+      font-size: 12px;
+      font-weight: 600;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    /* =========================================================================
+       Band 3 — Scenarios (Strict 3×4-Col Hairline Grid)
+       ========================================================================= */
+    .scenarios-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 32px;
+      align-items: stretch;
+    }
+
+    .scenario-col {
+      border-top: 1px solid var(--line-strong);
+      padding-top: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .scenario-num {
+      font-variant-numeric: tabular-nums;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--accent-ink);
+    }
+
+    .scenario-title {
+      margin: 0;
+      font-size: 19px;
+      font-weight: 650;
+      line-height: 1.28;
+      letter-spacing: -0.02em;
+      color: var(--ink-primary);
+    }
+
+    .scenario-desc {
+      margin: 0;
+      font-size: 14.5px;
+      line-height: 1.65;
+      color: var(--ink-secondary);
+    }
+
+    /* =========================================================================
+       Band 4 — Start Simple, Grow Only When You Need To (3+6+3 Hairline Rows)
+       ========================================================================= */
+    .scale-rows {
+      border-top: 1px solid var(--line);
+    }
+
+    .scale-row {
+      display: grid;
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+      gap: 32px;
+      align-items: baseline;
+      padding: 28px 0;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .scale-col-label {
+      grid-column: span 3;
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+    }
+
+    .scale-idx {
+      font-variant-numeric: tabular-nums;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ink-tertiary);
+    }
+
+    .scale-name {
+      font-size: 17px;
+      font-weight: 640;
+      letter-spacing: -0.015em;
+      color: var(--ink-primary);
+    }
+
+    .scale-col-desc {
+      grid-column: span 6;
+      margin: 0;
+      font-size: 15px;
+      line-height: 1.6;
+      color: var(--ink-secondary);
+    }
+
+    .scale-col-action {
+      grid-column: span 3;
+      text-align: right;
+    }
+
+    /* =========================================================================
+       Band 5 — Works With Your Tools (Strict 6+6 Equal-Height Split)
+       ========================================================================= */
+    .tools-split {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 32px;
+      align-items: stretch;
+    }
+
+    .panel-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-xl);
+      padding: 28px 30px;
+      box-shadow: var(--shadow-card);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 20px;
+    }
+
+    .panel-title {
+      margin: 0 0 6px;
+      font-size: 18px;
+      font-weight: 650;
+      letter-spacing: -0.02em;
+      color: var(--ink-primary);
+    }
+
+    .panel-sub {
+      margin: 0;
+      font-size: 14px;
+      color: var(--ink-secondary);
+    }
+
+    .apps-table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 16px;
+    }
+
+    .apps-table th,
+    .apps-table td {
+      text-align: left;
+      padding: 12px 0;
+      border-bottom: 1px solid var(--line);
+      font-size: 14px;
+      vertical-align: baseline;
+    }
+
+    .apps-table thead th {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ink-tertiary);
+      padding-top: 0;
+    }
+
+    .apps-table tbody tr:last-child th,
+    .apps-table tbody tr:last-child td {
+      border-bottom: 0;
+      padding-bottom: 0;
+    }
+
+    .apps-table tbody th {
+      font-weight: 600;
+      color: var(--ink-primary);
+      width: 40%;
+      padding-right: 16px;
+      white-space: nowrap;
+    }
+
+    .apps-table tbody td {
+      color: var(--ink-secondary);
+    }
+
+    .primary-pill {
+      display: inline-flex;
+      align-items: center;
+      margin-left: 7px;
+      padding: 1px 7px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      line-height: 1.45;
+      letter-spacing: -0.005em;
+      background: var(--accent-tint);
+      color: var(--accent-ink);
+      border: 1px solid var(--accent-border);
+      vertical-align: 1px;
+    }
+
+    .node-role.is-pi {
+      color: var(--accent-ink);
+    }
+
+    .control-list {
+      list-style: none;
+      margin: 16px 0 0;
+      padding: 0;
+    }
+
+    .control-list li {
+      padding: 12px 0;
+      border-bottom: 1px solid var(--line);
+      font-size: 14px;
+      line-height: 1.55;
+      color: var(--ink-secondary);
+    }
+
+    .control-list li:first-child {
+      padding-top: 4px;
+    }
+
+    .control-list li:last-child {
+      border-bottom: 0;
+      padding-bottom: 0;
+    }
+
+    .control-list strong {
+      color: var(--ink-primary);
+      font-weight: 600;
+    }
+
+    .doc-links-bar {
+      padding-top: 16px;
+      border-top: 1px solid var(--line);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px 20px;
+      font-size: 13.5px;
+    }
+
+    /* =========================================================================
+       Minimal Footer
+       ========================================================================= */
+    .site-footer {
+      border-top: 1px solid var(--line);
+      padding: 36px 0 52px;
+    }
+
+    .footer-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 16px;
+    }
+
+    .footer-brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--ink-primary);
+    }
+
+    .footer-brand span {
+      color: var(--ink-tertiary);
+      font-weight: 500;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .footer-nav {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 22px;
+      font-size: 13.5px;
+      color: var(--ink-secondary);
+    }
+
+    .footer-nav a:hover {
+      color: var(--ink-primary);
+    }
+
+    /* =========================================================================
+       DOCS PAGE (/docs/guide) — Calm 3-Column Option C Layout
+       ========================================================================= */
+    .docs-shell {
+      width: 100%;
+      max-width: calc(var(--docs-container) + var(--gutter) * 2);
+      margin: 0 auto;
+      padding: 44px var(--gutter) 96px;
+      display: grid;
+      grid-template-columns: 220px minmax(0, 700px) 210px;
+      gap: 36px;
+      align-items: start;
+    }
+
+    .docs-left {
+      position: sticky;
+      top: calc(var(--preview-bar-h) + var(--header-h) + 32px);
+      display: flex;
+      flex-direction: column;
+      gap: 24px;
+    }
+
+    .docs-group-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ink-tertiary);
+      margin-bottom: 8px;
+      padding-left: 10px;
+    }
+
+    .docs-nav-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .docs-nav-list a {
+      display: block;
+      padding: 7px 10px;
+      border-radius: var(--radius-sm);
+      font-size: 14px;
+      font-weight: 480;
+      color: var(--ink-secondary);
+      transition: background 140ms ease, color 140ms ease;
+    }
+
+    .docs-nav-list a:hover {
+      background: var(--bg-inset);
+      color: var(--ink-primary);
+    }
+
+    .docs-nav-list a[aria-current="page"] {
+      background: var(--accent-tint);
+      color: var(--accent-ink);
+      font-weight: 600;
+    }
+
+    .docs-version-tag {
+      padding: 12px 10px 0;
+      border-top: 1px solid var(--line);
+      font-size: 12px;
+      color: var(--ink-tertiary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .docs-prose {
+      min-width: 0;
+    }
+
+    .docs-eyebrow {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--accent-ink);
+      margin-bottom: 10px;
+    }
+
+    .docs-prose h1 {
+      margin: 0 0 16px;
+      font-size: clamp(2rem, 3.2vw, 2.55rem);
+      font-weight: 700;
+      line-height: 1.12;
+      letter-spacing: -0.032em;
+      color: var(--ink-primary);
+    }
+
+    .docs-lead {
+      margin: 0 0 28px;
+      font-size: 16.5px;
+      line-height: 1.65;
+      color: var(--ink-secondary);
+    }
+
+    .docs-jump-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 14px 16px;
+      background: var(--bg-surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-lg);
+      margin-bottom: 40px;
+    }
+
+    .docs-jump-strip a {
+      padding: 5px 12px;
+      border-radius: 7px;
+      background: var(--bg-inset);
+      color: var(--ink-primary);
+      font-size: 13px;
+      font-weight: 530;
+      transition: background 140ms ease, color 140ms ease;
+    }
+
+    .docs-jump-strip a:hover {
+      background: var(--accent-tint);
+      color: var(--accent-ink);
+    }
+
+    .docs-prose h2 {
+      margin: 48px 0 14px;
+      padding-top: 28px;
+      border-top: 1px solid var(--line);
+      font-size: 22px;
+      font-weight: 660;
+      line-height: 1.25;
+      letter-spacing: -0.022em;
+      color: var(--ink-primary);
+      scroll-margin-top: calc(var(--preview-bar-h) + var(--header-h) + 24px);
+    }
+
+    .docs-prose h2:first-of-type {
+      margin-top: 0;
+    }
+
+    .docs-prose h3 {
+      margin: 28px 0 10px;
+      font-size: 16.5px;
+      font-weight: 640;
+      letter-spacing: -0.015em;
+      color: var(--ink-primary);
+      scroll-margin-top: calc(var(--preview-bar-h) + var(--header-h) + 24px);
+    }
+
+    .docs-prose p {
+      margin: 0 0 16px;
+      font-size: 15px;
+      line-height: 1.7;
+      color: var(--ink-secondary);
+    }
+
+    .docs-prose strong {
+      color: var(--ink-primary);
+      font-weight: 600;
+    }
+
+    .docs-prose p code,
+    .docs-prose li code {
+      font-size: 13px;
+      padding: 2px 6px;
+      border-radius: 5px;
+      background: var(--bg-inset);
+      border: 1px solid var(--line);
+      color: var(--ink-primary);
+    }
+
+    .docs-code {
+      margin: 14px 0 20px;
+      background: var(--bg-surface);
+      border: 1px solid var(--line-strong);
+      border-radius: var(--radius-md);
+      overflow: hidden;
+      box-shadow: var(--shadow-subtle);
+    }
+
+    .docs-code-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 10px 8px 16px;
+      background: var(--bg-inset);
+      border-bottom: 1px solid var(--line);
+      font-size: 12px;
+      font-weight: 550;
+      color: var(--ink-tertiary);
+    }
+
+    .docs-code pre {
+      margin: 0;
+      padding: 15px 16px;
+      overflow-x: auto;
+      font-size: 13.5px;
+      line-height: 1.55;
+      color: var(--ink-primary);
+    }
+
+    .docs-steps {
+      list-style: none;
+      margin: 16px 0 22px;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      counter-reset: doc-step;
+    }
+
+    .docs-steps li {
+      counter-increment: doc-step;
+      position: relative;
+      padding-left: 36px;
+      font-size: 15px;
+      line-height: 1.68;
+      color: var(--ink-secondary);
+    }
+
+    .docs-steps li::before {
+      content: counter(doc-step);
+      position: absolute;
+      left: 0;
+      top: 1px;
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      background: var(--bg-inset);
+      border: 1px solid var(--line-strong);
+      color: var(--ink-primary);
+      font-size: 12px;
+      font-weight: 650;
+      font-variant-numeric: tabular-nums;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .docs-callout {
+      margin: 22px 0;
+      padding: 16px 18px;
+      border-radius: var(--radius-md);
+      background: var(--bg-surface);
+      border: 1px solid var(--line);
+      border-left: 3px solid var(--accent);
+      font-size: 14px;
+      line-height: 1.6;
+      color: var(--ink-secondary);
+    }
+
+    .docs-callout strong {
+      color: var(--ink-primary);
+    }
+
+    .docs-next {
+      margin-top: 48px;
+      padding-top: 24px;
+      border-top: 1px solid var(--line);
+      display: flex;
+      justify-content: flex-end;
+    }
+
+    .docs-next-card {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 3px;
+      padding: 14px 18px;
+      border-radius: var(--radius-md);
+      background: var(--bg-surface);
+      border: 1px solid var(--line);
+      transition: border-color 140ms ease;
+    }
+
+    .docs-next-card:hover {
+      border-color: var(--accent-border);
+    }
+
+    .docs-next-card span {
+      font-size: 12px;
+      color: var(--ink-tertiary);
+    }
+
+    .docs-next-card strong {
+      font-size: 14.5px;
+      color: var(--accent-ink);
+    }
+
+    /* Right Sticky Outline ("On this page" — Always Visible) */
+    .docs-right {
+      position: sticky;
+      top: calc(var(--preview-bar-h) + var(--header-h) + 32px);
+    }
+
+    .toc-heading {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ink-primary);
+      margin-bottom: 12px;
+    }
+
+    .toc-rail {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      border-left: 1px solid var(--line);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .toc-rail a {
+      display: block;
+      padding: 4px 0 4px 14px;
+      margin-left: -1px;
+      border-left: 2px solid transparent;
+      font-size: 13px;
+      line-height: 1.4;
+      color: var(--ink-tertiary);
+      transition: color 140ms ease, border-color 140ms ease;
+    }
+
+    .toc-rail a.is-sub {
+      padding-left: 24px;
+      font-size: 12.5px;
+    }
+
+    .toc-rail a:hover {
+      color: var(--ink-primary);
+    }
+
+    .toc-rail a.is-active {
+      border-left-color: var(--accent);
+      color: var(--accent-ink);
+      font-weight: 560;
+    }
+
+    /* =========================================================================
+       BASELINE COMPARISON VIEW
+       ========================================================================= */
+    .baseline-wrap {
+      padding: 48px 0 88px;
+    }
+
+    .baseline-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 16px;
+      margin-bottom: 28px;
+    }
+
+    .baseline-head h1 {
+      margin: 0;
+      font-size: 24px;
+      letter-spacing: -0.02em;
+    }
+
+    .baseline-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 28px;
+      align-items: start;
+    }
+
+    .baseline-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-lg);
+      overflow: hidden;
+      box-shadow: var(--shadow-card);
+    }
+
+    .baseline-card figcaption {
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--line);
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ink-secondary);
+      background: var(--bg-inset);
+    }
+
+    .baseline-card img {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+
+    /* =========================================================================
+       Responsive Breakpoints (1024px Tablet & 390px Mobile)
+       ========================================================================= */
+    @media (max-width: 1120px) {
+      .docs-shell {
+        grid-template-columns: 190px minmax(0, 1fr) 186px;
+        gap: 26px;
+      }
+    }
+
+    @media (max-width: 960px) {
+      .stage-canvas {
+        grid-template-columns: 1fr;
+        gap: 12px;
+        padding: 24px;
+      }
+      .stage-connector {
+        display: none;
+      }
+      .stage-connector-mobile {
+        display: flex;
+        justify-content: center;
+        color: var(--ink-tertiary);
+        font-size: 13px;
+        padding: 2px 0;
+      }
+      .diff-block {
+        grid-template-columns: 1fr;
+        gap: 32px;
+      }
+      .col-5, .col-7 {
+        grid-column: span 1;
+      }
+      .diff-block--reverse .diff-visual-slot {
+        order: 2;
+      }
+      .diff-block--reverse .diff-copy-slot {
+        order: 1;
+      }
+      .scenarios-grid,
+      .tools-split,
+      .baseline-grid {
+        grid-template-columns: 1fr;
+      }
+      .scale-row {
+        grid-template-columns: 1fr;
+        gap: 10px;
+      }
+      .scale-col-label,
+      .scale-col-desc,
+      .scale-col-action {
+        grid-column: span 1;
+        text-align: left;
+      }
+      .docs-shell {
+        grid-template-columns: 1fr;
+        gap: 28px;
+      }
+      .docs-left,
+      .docs-right {
+        position: static;
+      }
+      .docs-right {
+        order: -1;
+        padding: 16px;
+        background: var(--bg-surface);
+        border: 1px solid var(--line);
+        border-radius: var(--radius-md);
+      }
+    }
+
+    @media (max-width: 680px) {
+      :root {
+        --gutter: 20px;
+      }
+      .preview-label,
+      .preview-group-label {
+        display: none;
+      }
+      .preview-bar-inner {
+        justify-content: center;
+        padding: 0 10px;
+      }
+      .preview-controls {
+        gap: 8px;
+      }
+      .seg button {
+        padding: 3px 7px;
+        font-size: 11.5px;
+      }
+      .site-nav {
+        gap: 14px;
+      }
+      .site-nav .hide-mobile {
+        display: none;
+      }
+      .nav-cluster {
+        gap: 14px;
+      }
+      .hero {
+        padding: 48px 0 64px;
+      }
+      .hero-title {
+        font-size: 2.1rem;
+      }
+      .br-desktop {
+        display: none;
+      }
+      .hero-lead {
+        font-size: 16px;
+      }
+      .hero-cta-row {
+        display: flex;
+        flex-direction: column;
+        width: 100%;
+      }
+      .btn-primary,
+      .brew-pill {
+        width: 100%;
+        justify-content: center;
+      }
+      .brew-pill {
+        justify-content: space-between;
+        padding: 0 6px 0 12px;
+      }
+      .brew-pill code {
+        font-size: 12.5px;
+      }
+      .stage-tabs {
+        grid-template-columns: 1fr;
+      }
+      .stage-tab {
+        border-right: 0;
+        border-bottom: 1px solid var(--line);
+        padding: 12px 16px;
+      }
+      .stage-tab:last-child {
+        border-bottom: 0;
+      }
+      .stage-canvas {
+        padding: 16px;
+      }
+      .stage-trace {
+        flex-direction: column;
+        align-items: flex-start;
+        padding: 14px 16px;
+      }
+      .trace-route {
+        max-width: 100%;
+        overflow-x: auto;
+      }
+      .band {
+        padding: 56px 0;
+      }
+      .band-header {
+        margin-bottom: 36px;
+      }
+      .diff-block + .diff-block {
+        margin-top: 48px;
+        padding-top: 48px;
+      }
+      .visual-frame {
+        padding: 14px;
+      }
+      .hitl-composer {
+        flex-direction: column;
+        align-items: stretch;
+        padding: 12px;
+      }
+      .hitl-route-note {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 4px;
+      }
+      .hitl-approval {
+        flex-direction: column;
+        align-items: flex-start;
+      }
+      .panel-card {
+        padding: 22px 20px;
+      }
+      .apps-table tbody th {
+        width: 44%;
+        white-space: normal;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        transition: none !important;
+        scroll-behavior: auto !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <!-- =====================================================================
+       MINIMAL PREVIEW CONTROL BAR (Page & Theme Switcher Only)
+       ===================================================================== -->
+  <div class="preview-bar" role="region" aria-label="Design preview controls">
+    <div class="preview-bar-inner">
+      <div class="preview-label">Cito Web Redesign · Calm Architectural Modernism</div>
+      <div class="preview-controls">
+        <div class="preview-group">
+          <span class="preview-group-label">Page</span>
+          <div class="seg" role="group" aria-label="Page selector">
+            <button type="button" data-page-btn="home" aria-pressed="true">Homepage (/)</button>
+            <button type="button" data-page-btn="docs" aria-pressed="false">Docs (/docs/guide)</button>
+            <button type="button" data-page-btn="baseline" aria-pressed="false">Baseline</button>
+          </div>
+        </div>
+        <div class="preview-group">
+          <span class="preview-group-label">Theme</span>
+          <div class="seg" role="group" aria-label="Theme selector">
+            <button type="button" data-theme-btn="light" aria-pressed="true">Light</button>
+            <button type="button" data-theme-btn="dark" aria-pressed="false">Dark</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- =====================================================================
+       MINIMAL STICKY HEADER
+       ===================================================================== -->
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#top" data-switch-page="home" aria-label="Cito Home">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+          <rect x="1" y="1" width="34" height="34" rx="8.5" fill="#0057BF"/>
+          <g transform="translate(3.6, 3.6) scale(1.6)">
+            <path d="M 12.09 5.32 A 5.50 5.50 0 1 0 12.09 12.68" stroke="#FFFFFF" stroke-width="1.65" stroke-linecap="round"/>
+            <circle cx="8" cy="9" r="1.65" fill="#FFFFFF"/>
+            <path d="M 14.84 5.36 A 7.75 7.75 0 0 1 14.84 12.64" stroke="#E0F2FE" stroke-width="1.55" stroke-linecap="round"/>
+          </g>
+        </svg>
+        <span>Cito</span>
+      </a>
+      <div class="nav-cluster">
+        <nav class="site-nav" aria-label="Primary navigation">
+          <a href="#why-cito" class="hide-mobile" data-home-anchor="#why-cito">How it works</a>
+          <a href="#scenarios" class="hide-mobile" data-home-anchor="#scenarios">Scenarios</a>
+          <a href="#docs" data-switch-page="docs" id="nav-docs-link">Docs</a>
+          <a href="https://github.com/Tefx/cito" target="_blank" rel="noopener noreferrer">GitHub</a>
+        </nav>
+        <a class="header-cta" href="https://github.com/Tefx/cito/releases/latest/download/Cito-macos-arm64.dmg" target="_blank" rel="noopener noreferrer">Download</a>
+      </div>
+    </div>
+  </header>
+
+  <!-- =====================================================================
+       VIEW 1: HOMEPAGE (/)
+       ===================================================================== -->
+  <div id="view-home" class="page-view is-active">
+    <main id="top">
+      <!-- BAND 1: COMMANDING OPEN HERO -->
+      <section class="hero" id="section-hero" aria-labelledby="hero-h1">
+        <div class="container">
+          <div class="hero-head">
+            <div class="eyebrow-pill">
+              <span class="dot-sage" aria-hidden="true"></span>
+              <span>Built for Pi · Open to Codex, ChatGPT, Grok bots &amp; more · macOS &amp; Linux</span>
+            </div>
+            <h1 id="hero-h1" class="hero-title">Let your AI tools talk to<br class="br-desktop" /> each other — and to you.</h1>
+            <p class="hero-lead">
+              Built first for Pi on macOS and Linux — and open to every AI harness you already run, from Codex and ChatGPT to Antigravity and Grok bots. Hand off work across sessions and devices, or reply from your Mac or Telegram to wake the exact session that asked.
+            </p>
+            <div class="hero-cta-row">
+              <a class="btn-primary" href="https://github.com/Tefx/cito/releases/latest/download/Cito-macos-arm64.dmg" target="_blank" rel="noopener noreferrer">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M8 2.25v7.5m0 0L4.75 6.5M8 9.75L11.25 6.5M2.75 12.75h10.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+                <span>Download Cito for macOS</span>
+              </a>
+              <div class="brew-pill">
+                <code>brew install --cask tefx/tap/cito</code>
+                <button type="button" class="copy-btn" data-copy="brew install --cask tefx/tap/cito">Copy</button>
+              </div>
+            </div>
+            <div class="hero-submeta">
+              <span>Apple Silicon · macOS 13+ · Signed DMG</span>
+              <span class="sep" aria-hidden="true">·</span>
+              <a class="inline-link" href="#docs-linux" data-switch-page="docs" data-docs-anchor="#linux-cli">Linux CLI &amp; Self-Hosted Hub →</a>
+            </div>
+          </div>
+
+          <!-- HERO FOCAL STAGE: 3-Beat Interactive Native HTML/CSS Visual -->
+          <div class="hero-stage" aria-label="Interactive walkthrough of AI-to-AI and human-in-the-loop wake">
+            <div class="stage-tabs" role="tablist" aria-label="Workflow steps">
+              <button type="button" class="stage-tab" role="tab" data-step="1" aria-selected="true">
+                <span class="step-num">01</span>
+                <span>Hand off between AIs</span>
+              </button>
+              <button type="button" class="stage-tab" role="tab" data-step="2" aria-selected="false">
+                <span class="step-num">02</span>
+                <span>Ask you on Mac or Telegram</span>
+              </button>
+              <button type="button" class="stage-tab" role="tab" data-step="3" aria-selected="false">
+                <span class="step-num">03</span>
+                <span>Your reply wakes the exact session</span>
+              </button>
+            </div>
+
+            <div class="stage-canvas">
+              <!-- Node 1: Cloud Bot -->
+              <article class="node-card is-active" id="hero-node-1">
+                <div class="node-head">
+                  <div class="node-role">Cloud Bot</div>
+                  <div class="node-title-row">
+                    <div class="node-name">Grok Bot</div>
+                    <span class="node-badge badge-cobalt" id="node-1-badge">
+                      <span class="dot-cobalt" aria-hidden="true"></span>Sending
+                    </span>
+                  </div>
+                </div>
+                <div class="node-body">
+                  <div class="msg-bubble">
+                    “Compare Q4 metrics in my local report folder and flag any anomalies.”
+                  </div>
+                  <div class="msg-subnote" id="node-1-sub">
+                    Handed off directly — no file uploads or copy-pasting
+                  </div>
+                </div>
+                <div class="node-foot">
+                  <code>work:alice/mcp#a4bf</code>
+                  <span>Remote MCP</span>
+                </div>
+              </article>
+
+              <!-- Connector 1 -> 2 (Desktop) -->
+              <div class="stage-connector conn-active-cobalt" id="conn-1-2" aria-hidden="true">
+                <svg viewBox="0 0 50 52">
+                  <path class="conn-line" d="M 4 26 L 40 26" stroke-linecap="round"/>
+                  <polygon class="conn-head" points="38,21 47,26 38,31"/>
+                </svg>
+              </div>
+              <div class="stage-connector-mobile" aria-hidden="true">↓</div>
+
+              <!-- Node 2: Local Workspace (Pi) -->
+              <article class="node-card" id="hero-node-2">
+                <div class="node-head">
+                  <div class="node-role is-pi">Built for Pi · Local Workspace</div>
+                  <div class="node-title-row">
+                    <div class="node-name">Pi · Mac Studio</div>
+                    <span class="node-badge" id="node-2-badge">
+                      <span class="dot-sage" aria-hidden="true"></span>Ready
+                    </span>
+                  </div>
+                </div>
+                <div class="node-body">
+                  <div class="msg-bubble">
+                    “Found 2 anomalies — one affects pricing. Asking @alice before regenerating charts.”
+                  </div>
+                  <div class="msg-subnote" id="node-2-sub">
+                    Pi session listening on your local folder
+                  </div>
+                </div>
+                <div class="node-foot">
+                  <code>work:alice/pi#4219</code>
+                  <span>Native Pi bridge</span>
+                </div>
+              </article>
+
+              <!-- Connector 2 <-> 3 (Desktop) -->
+              <div class="stage-connector" id="conn-2-3" aria-hidden="true">
+                <svg viewBox="0 0 50 52">
+                  <g id="conn-2-3-fwd">
+                    <path class="conn-line" d="M 4 17 L 40 17" stroke-linecap="round"/>
+                    <polygon class="conn-head" points="38,12.5 47,17 38,21.5"/>
+                  </g>
+                  <g id="conn-2-3-back">
+                    <path class="conn-line" d="M 46 35 L 10 35" stroke-linecap="round"/>
+                    <polygon class="conn-head" points="12,30.5 3,35 12,39.5"/>
+                  </g>
+                </svg>
+              </div>
+              <div class="stage-connector-mobile" aria-hidden="true">⇅</div>
+
+              <!-- Node 3: Human Participant -->
+              <article class="node-card is-muted" id="hero-node-3">
+                <div class="node-head">
+                  <div class="node-role">You · Human Node</div>
+                  <div class="node-title-row">
+                    <div class="node-name">Mac Inbox &amp; Telegram</div>
+                    <span class="node-badge" id="node-3-badge">Synced</span>
+                  </div>
+                </div>
+                <div class="node-body">
+                  <div class="msg-bubble">
+                    “Keep the old pricing tier, regenerate the charts.”
+                  </div>
+                  <div class="msg-subnote is-wake" id="node-3-sub">
+                    Reply wakes exact Pi session
+                  </div>
+                </div>
+                <div class="node-foot">
+                  <code>work:@alice</code>
+                  <span>Mac + Phone</span>
+                </div>
+              </article>
+            </div>
+
+            <div class="stage-trace">
+              <div class="trace-text" id="hero-trace-text">
+                <strong>Step 01 · Direct handoff:</strong> Grok Bot delegates local folder analysis to Pi on Mac Studio and wakes it automatically.
+              </div>
+              <div class="trace-route" id="hero-trace-route">work:alice/mcp#a4bf → work:alice/pi#4219</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- BAND 2: WHY CITO (THE TWO KILLER DIFFERENTIATORS) -->
+      <section class="band" id="why-cito" aria-labelledby="why-h2">
+        <div class="container">
+          <header class="band-header">
+            <div class="band-eyebrow">Why Cito</div>
+            <h2 id="why-h2" class="band-title">Two things no other AI tool connects.</h2>
+            <p class="band-lead">
+              Keep the AI apps you already love, let them wake each other across devices, and step in from anywhere when a real decision needs your judgment.
+            </p>
+          </header>
+
+          <!-- DIFFERENTIATOR 01 -->
+          <div class="diff-block">
+            <div class="col-5 diff-copy-slot">
+              <div class="diff-index">01 · Built for Pi, open to all</div>
+              <h3 class="diff-title">Built for Pi. Open to every harness you run.</h3>
+              <p class="diff-copy">
+                Cito is built from the ground up for Pi — with a native TUI extension, live status badge, direct wake delivery, and first-class Linux support. Yet it never locks you into one tool: connect Codex, ChatGPT, Antigravity, Grok bots, and web chats onto the same Hub so every session can find, message, and wake the rest without copy-pasting.
+              </p>
+              <ul class="truth-list">
+                <li>
+                  <svg class="truth-check" viewBox="0 0 18 18" fill="none" aria-hidden="true"><path d="M3.75 9.5L7.25 13L14.25 5.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  <span><strong>First-class Pi integration</strong> — native TUI wake cards, live status badge, and macOS + Linux support out of the box.</span>
+                </li>
+                <li>
+                  <svg class="truth-check" viewBox="0 0 18 18" fill="none" aria-hidden="true"><path d="M3.75 9.5L7.25 13L14.25 5.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  <span><strong>Every other harness welcome</strong> — bridge Codex, ChatGPT.app, Antigravity, Grok bots, and Remote MCP web chats into the same network.</span>
+                </li>
+                <li>
+                  <svg class="truth-check" viewBox="0 0 18 18" fill="none" aria-hidden="true"><path d="M3.75 9.5L7.25 13L14.25 5.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  <span><strong>Zero lock-in across devices</strong> — link laptops, Mac Studios, Linux workstations, and cloud bots without rewriting workflows.</span>
+                </li>
+              </ul>
+            </div>
+
+            <div class="col-7 diff-visual-slot">
+              <div class="visual-frame">
+                <svg class="arch-svg" viewBox="0 0 660 356" role="img" aria-label="Architecture diagram: Pi (Built-in on macOS and Linux) and other harnesses connect through the Thin Cito Bridge to wake Pi on Linux Workstation, Codex on Mac Studio, and You on Mac and Telegram">
+                  <!-- Column captions -->
+                  <text x="10" y="18" font-family="Inter, -apple-system, sans-serif" font-size="11.5" font-weight="600" fill="var(--ink-tertiary)">Pi &amp; other harnesses</text>
+                  <text x="344" y="18" text-anchor="middle" font-family="Inter, -apple-system, sans-serif" font-size="11.5" font-weight="600" fill="var(--accent-ink)">Thin Cito bridge</text>
+                  <text x="448" y="18" font-family="Inter, -apple-system, sans-serif" font-size="11.5" font-weight="600" fill="var(--ink-tertiary)">Direct wake</text>
+
+                  <!-- Curved Connectors: Left Apps -> Center Bridge -->
+                  <g fill="none" stroke="var(--line-strong)" stroke-width="1.5">
+                    <path d="M 242 56 C 261 56, 261 106, 280 106" stroke="var(--accent)" stroke-width="1.9" />
+                    <path d="M 242 108 C 261 108, 261 138, 280 138" />
+                    <path d="M 242 160 C 261 160, 261 170, 280 170" />
+                    <path d="M 242 212 C 261 212, 261 202, 280 202" />
+                    <path d="M 242 264 C 261 264, 261 234, 280 234" />
+                    <path d="M 242 316 C 261 316, 261 266, 280 266" />
+                  </g>
+
+                  <!-- Curved Connectors: Center Bridge -> Right Targets -->
+                  <g fill="none" stroke="var(--accent)" stroke-width="1.8">
+                    <path d="M 408 124 C 427 124, 427 86, 446 86" />
+                    <path d="M 408 186 C 427 186, 427 186, 446 186" />
+                    <path d="M 408 248 C 427 248, 427 286, 446 286" stroke="var(--sage)" />
+                  </g>
+
+                  <!-- Left Column: Pi (#1 Primary Highlight) & 5 Other Harnesses (width=234, height=44) -->
+                  <g font-family="Inter, -apple-system, sans-serif" font-size="12.5" font-weight="550" fill="var(--ink-primary)">
+                    <rect x="8" y="34" width="234" height="44" rx="10" fill="var(--accent-tint)" stroke="var(--accent-border)" stroke-width="1.35" />
+                    <circle cx="24" cy="56" r="3.5" fill="var(--accent)" />
+                    <text x="36" y="56" dominant-baseline="central" font-weight="620" fill="var(--accent-ink)">Pi (Built-in · macOS &amp; Linux)</text>
+
+                    <rect x="8" y="86" width="234" height="44" rx="10" fill="var(--bg-canvas)" stroke="var(--line-strong)" />
+                    <circle cx="24" cy="108" r="3.5" fill="var(--sage)" />
+                    <text x="36" y="108" dominant-baseline="central">Codex</text>
+
+                    <rect x="8" y="138" width="234" height="44" rx="10" fill="var(--bg-canvas)" stroke="var(--line-strong)" />
+                    <circle cx="24" cy="160" r="3.5" fill="var(--sage)" />
+                    <text x="36" y="160" dominant-baseline="central">ChatGPT.app</text>
+
+                    <rect x="8" y="190" width="234" height="44" rx="10" fill="var(--bg-canvas)" stroke="var(--line-strong)" />
+                    <circle cx="24" cy="212" r="3.5" fill="var(--sage)" />
+                    <text x="36" y="212" dominant-baseline="central">Antigravity</text>
+
+                    <rect x="8" y="242" width="234" height="44" rx="10" fill="var(--bg-canvas)" stroke="var(--line-strong)" />
+                    <circle cx="24" cy="264" r="3.5" fill="var(--accent)" />
+                    <text x="36" y="264" dominant-baseline="central">Grok Bot (Webhook)</text>
+
+                    <rect x="8" y="294" width="234" height="44" rx="10" fill="var(--bg-canvas)" stroke="var(--line-strong)" />
+                    <circle cx="24" cy="316" r="3.5" fill="var(--accent)" />
+                    <text x="36" y="316" dominant-baseline="central">Web Chats (MCP)</text>
+                  </g>
+
+                  <!-- Center Column: Thin Cito Bridge -->
+                  <g font-family="Inter, -apple-system, sans-serif">
+                    <rect x="280" y="64" width="128" height="244" rx="14" fill="var(--bg-canvas)" stroke="var(--accent-border)" stroke-width="1.5" />
+                    <text x="344" y="122" text-anchor="middle" dominant-baseline="central" font-size="18" font-weight="700" fill="var(--ink-primary)">Cito</text>
+                    <text x="344" y="148" text-anchor="middle" dominant-baseline="central" font-size="12.5" font-weight="500" fill="var(--ink-secondary)">Local-first Hub</text>
+                    <line x1="298" y1="176" x2="390" y2="176" stroke="var(--line-strong)" />
+                    <text x="344" y="206" text-anchor="middle" dominant-baseline="central" font-size="12.5" font-weight="550" fill="var(--ink-primary)">Address book</text>
+                    <text x="344" y="236" text-anchor="middle" dominant-baseline="central" font-size="12.5" font-weight="550" fill="var(--accent-ink)">Direct wake</text>
+                    <text x="344" y="266" text-anchor="middle" dominant-baseline="central" font-size="12.5" font-weight="550" fill="var(--ink-secondary)">Zero lock-in</text>
+                  </g>
+
+                  <!-- Right Column: 3 Direct Wake Targets (width=206, height=84) -->
+                  <g font-family="Inter, -apple-system, sans-serif">
+                    <rect x="446" y="44" width="206" height="84" rx="12" fill="var(--accent-tint)" stroke="var(--accent-border)" stroke-width="1.35" />
+                    <text x="462" y="75" dominant-baseline="central" font-size="13.5" font-weight="640" fill="var(--ink-primary)">Pi · Linux Workstation</text>
+                    <text x="462" y="99" dominant-baseline="central" font-size="12" font-weight="520" fill="var(--accent-ink)">Native bridge · Always on</text>
+
+                    <rect x="446" y="144" width="206" height="84" rx="12" fill="var(--bg-canvas)" stroke="var(--line-strong)" />
+                    <text x="462" y="175" dominant-baseline="central" font-size="13.5" font-weight="640" fill="var(--ink-primary)">Codex · Mac Studio</text>
+                    <text x="462" y="199" dominant-baseline="central" font-size="12" font-weight="480" fill="var(--ink-secondary)">macOS app &amp; terminal</text>
+
+                    <rect x="446" y="244" width="206" height="84" rx="12" fill="var(--sage-tint)" stroke="var(--sage-border)" />
+                    <text x="462" y="275" dominant-baseline="central" font-size="13.5" font-weight="640" fill="var(--ink-primary)">You (@alice)</text>
+                    <text x="462" y="299" dominant-baseline="central" font-size="12" font-weight="520" fill="var(--sage-ink)">Mac &amp; Telegram</text>
+                  </g>
+
+                  <!-- Port Terminal Dots -->
+                  <g fill="var(--bg-surface)" stroke="var(--accent)" stroke-width="1.6">
+                    <circle cx="242" cy="56" r="3" />
+                    <circle cx="280" cy="106" r="3" />
+                    <circle cx="408" cy="124" r="3" />
+                    <circle cx="408" cy="186" r="3" />
+                    <circle cx="446" cy="86" r="3" />
+                    <circle cx="446" cy="186" r="3" />
+                  </g>
+                  <g fill="var(--bg-surface)" stroke="var(--sage)" stroke-width="1.6">
+                    <circle cx="408" cy="248" r="3" />
+                    <circle cx="446" cy="286" r="3" />
+                  </g>
+                </svg>
+              </div>
+            </div>
+          </div>
+
+          <!-- DIFFERENTIATOR 02 -->
+          <div class="diff-block diff-block--reverse">
+            <div class="col-7 diff-visual-slot">
+              <div class="hitl-stage" aria-label="Interactive human-in-the-loop inbox reply and Prompt Guard preview">
+                <div class="hitl-topbar">
+                  <div class="hitl-title-group">
+                    <span>Inbox · work</span>
+                  </div>
+                  <span class="hitl-sync-pill">
+                    <span class="dot-sage" aria-hidden="true"></span>Synced with Telegram
+                  </span>
+                </div>
+
+                <div class="hitl-body">
+                  <div class="hitl-question">
+                    <div class="hitl-meta">
+                      <span class="hitl-sender">Pi · Mac Studio · Q4 Report</span>
+                      <span>2m ago · Waiting for @alice</span>
+                    </div>
+                    <p>
+                      Found 2 pricing anomalies in <code>q4-revenue.csv</code>. Should I keep the Q3 pricing tier or apply the new enterprise rates before exporting the slides?
+                    </p>
+                  </div>
+
+                  <div class="hitl-composer">
+                    <div class="hitl-reply-text">Keep the Q3 tier and export the final deck.</div>
+                    <button type="button" class="hitl-send-btn" id="hitl-reply-btn">Reply &amp; Wake</button>
+                  </div>
+
+                  <div class="hitl-route-note">
+                    <span id="hitl-reply-status">Read state stays in sync across Mac and Telegram</span>
+                    <code>→ work:alice/pi#4219</code>
+                  </div>
+                </div>
+
+                <div class="hitl-approval">
+                  <div class="approval-copy">
+                    <span class="approval-label">
+                      <span class="dot-amber" aria-hidden="true"></span>
+                      <span>Prompt Guard · Protected (Fenced)</span>
+                      <span class="approval-source">· Pi · Linux Workstation</span>
+                    </span>
+                    <span class="approval-desc">Remote untrusted signal fenced with <code>[trust: untrusted]</code> — asks you before running commands or editing files.</span>
+                  </div>
+                  <span class="guard-pill" id="hitl-guard-pill">Protected</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="col-5 diff-copy-slot">
+              <div class="diff-index">02 · Human-in-the-loop</div>
+              <h3 class="diff-title">Reply from anywhere to wake the exact session</h3>
+              <p class="diff-copy">
+                Dead-end push notifications leave you walking back to your desk, and unguided bots shouldn’t guess on high-stakes calls. On Cito, people and AI sessions are symmetric participants — reply in your Mac Inbox or Telegram on your phone, and your answer routes straight back into the exact waiting session to finish the job.
+              </p>
+              <ul class="truth-list">
+                <li>
+                  <svg class="truth-check" viewBox="0 0 18 18" fill="none" aria-hidden="true"><path d="M3.75 9.5L7.25 13L14.25 5.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  <span><strong>Mac Inbox &amp; Telegram in sync</strong> — answer from whichever screen is in front of you.</span>
+                </li>
+                <li>
+                  <svg class="truth-check" viewBox="0 0 18 18" fill="none" aria-hidden="true"><path d="M3.75 9.5L7.25 13L14.25 5.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  <span><strong>Verified return routing</strong> — replies wake the exact paused session, never a similarly named tab.</span>
+                </li>
+                <li>
+                  <svg class="truth-check" viewBox="0 0 18 18" fill="none" aria-hidden="true"><path d="M3.75 9.5L7.25 13L14.25 5.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  <span><strong>Prompt Guard by default</strong> — remote Hub signals are fenced as untrusted so sessions ask you before taking action.</span>
+                </li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- BAND 3: WHERE PEOPLE ACTUALLY USE IT (3×4-COL HAIRLINE GRID) -->
+      <section class="band" id="scenarios" aria-labelledby="scenarios-h2">
+        <div class="container">
+          <header class="band-header">
+            <div class="band-eyebrow">Scenarios</div>
+            <h2 id="scenarios-h2" class="band-title">Where people actually use it.</h2>
+            <p class="band-lead">
+              Whether you are analyzing reports, writing strategy, researching across tabs, or shipping software, Cito removes the copy-paste bottleneck.
+            </p>
+          </header>
+
+          <div class="scenarios-grid">
+            <article class="scenario-col">
+              <div class="scenario-num">01</div>
+              <h3 class="scenario-title">Cloud bots meet local Pi</h3>
+              <p class="scenario-desc">
+                Ask a Grok bot or web chat to research or coordinate, hand off local file, data, or code work to a Pi or Codex session on your Mac or Linux workstation, and get the finished result back automatically.
+              </p>
+            </article>
+
+            <article class="scenario-col">
+              <div class="scenario-num">02</div>
+              <h3 class="scenario-title">Walk away without getting blocked</h3>
+              <p class="scenario-desc">
+                Start a long research, writing, or engineering run in Pi before stepping away. When your session hits a judgment call, answer in one line from Telegram on your phone and wake that exact Pi session.
+              </p>
+            </article>
+
+            <article class="scenario-col">
+              <div class="scenario-num">03</div>
+              <h3 class="scenario-title">Multi-harness &amp; private teams</h3>
+              <p class="scenario-desc">
+                Mix Pi on Linux workstations, Codex or ChatGPT on Macs, and Grok bots in the cloud on one private Hub — with OIDC sign-in, Prompt Guard boundaries, and zero third-party SaaS relay.
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- BAND 4: START SIMPLE, GROW ONLY WHEN YOU NEED TO (3+6+3 FULL-WIDTH ROWS) -->
+      <section class="band" id="scale" aria-labelledby="scale-h2">
+        <div class="container">
+          <header class="band-header">
+            <div class="band-eyebrow">Start small</div>
+            <h2 id="scale-h2" class="band-title">Start simple, grow only when you need to.</h2>
+          </header>
+
+          <div class="scale-rows">
+            <div class="scale-row">
+              <div class="scale-col-label">
+                <span class="scale-idx">01</span>
+                <span class="scale-name">One Mac</span>
+              </div>
+              <p class="scale-col-desc">
+                Built-in local Hub starts automatically on launch. Zero account, zero server, works offline with every AI app on your Mac.
+              </p>
+              <div class="scale-col-action">
+                <a class="inline-link" href="#docs-install" data-switch-page="docs" data-docs-anchor="#installation">Get started →</a>
+              </div>
+            </div>
+
+            <div class="scale-row">
+              <div class="scale-col-label">
+                <span class="scale-idx">02</span>
+                <span class="scale-name">Your Devices</span>
+              </div>
+              <p class="scale-col-desc">
+                Share over LAN or Tailscale to connect multiple Macs and headless Linux machines. Control Auto-Listen and reply from one unified Inbox.
+              </p>
+              <div class="scale-col-action">
+                <a class="inline-link" href="#docs-share" data-switch-page="docs" data-docs-anchor="#share-hub">Connect devices →</a>
+              </div>
+            </div>
+
+            <div class="scale-row">
+              <div class="scale-col-label">
+                <span class="scale-idx">03</span>
+                <span class="scale-name">Team &amp; Cloud</span>
+              </div>
+              <p class="scale-col-desc">
+                Self-host a single-binary SQLite Hub with OIDC sign-in, HTTPS Remote MCP for cloud chats, always-on Telegram, and Webhook wake.
+              </p>
+              <div class="scale-col-action">
+                <a class="inline-link" href="#docs-host" data-switch-page="docs" data-docs-anchor="#share-hub">Host a Hub →</a>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- BAND 5: WORKS WITH YOUR TOOLS (STRICT 6+6 SPLIT) -->
+      <section class="band" id="tools" aria-labelledby="tools-h2">
+        <div class="container">
+          <header class="band-header">
+            <div class="band-eyebrow">Compatibility &amp; trust</div>
+            <h2 id="tools-h2" class="band-title">Works with your tools. Built for control.</h2>
+          </header>
+
+          <div class="tools-split">
+            <!-- Left 6 cols: Connected Apps & Channels -->
+            <article class="panel-card">
+              <div>
+                <h3 class="panel-title">Connected Apps &amp; Channels</h3>
+                <p class="panel-sub">Set up locally in Settings → Agent Apps, or connect remotely via HTTPS.</p>
+                <table class="apps-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">App or channel</th>
+                      <th scope="col">Where it runs</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <th scope="row">Pi<span class="primary-pill">Primary</span></th>
+                      <td>macOS &amp; Linux · native TUI &amp; direct wake</td>
+                    </tr>
+                    <tr>
+                      <th scope="row">ChatGPT &amp; Codex</th>
+                      <td>macOS desktop app &amp; terminal</td>
+                    </tr>
+                    <tr>
+                      <th scope="row">Grok Bots &amp; Web Chats</th>
+                      <td>Remote MCP over HTTPS + Webhook wake</td>
+                    </tr>
+                    <tr>
+                      <th scope="row">Antigravity</th>
+                      <td>macOS desktop app &amp; terminal</td>
+                    </tr>
+                    <tr>
+                      <th scope="row">Claude</th>
+                      <td>macOS desktop app &amp; terminal</td>
+                    </tr>
+                    <tr>
+                      <th scope="row">Telegram</th>
+                      <td>iOS, Android &amp; desktop (two-way reply)</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <div class="doc-links-bar">
+                <a class="inline-link" href="#docs-apps" data-switch-page="docs" data-docs-anchor="#connect-apps">Setup guide for every app →</a>
+              </div>
+            </article>
+
+            <!-- Right 6 cols: Built for Control & Extensibility -->
+            <article class="panel-card">
+              <div>
+                <h3 class="panel-title">Built for Control &amp; Extensibility</h3>
+                <p class="panel-sub">Clean local architecture for teams, operators, and developers who inspect how things work.</p>
+                <ul class="control-list">
+                  <li><strong>Local-first SQLite engine</strong> — the embedded Mac Hub and standalone team Hub run the exact same single binary, with no external message broker.</li>
+                  <li><strong>Two-tier Prompt Guard</strong> — remote Hub signals are fenced as untrusted by default so sessions ask you before mutating local workspaces.</li>
+                  <li><strong>9 MCP tools &amp; native CLI</strong> — discover sessions, send messages, listen, and inspect status from scripts on macOS and Linux.</li>
+                  <li><strong>Open NDJSON plugin protocol</strong> — add any new AI app or human channel in any language with a manifest over stdin/stdout.</li>
+                </ul>
+              </div>
+              <div class="doc-links-bar">
+                <a class="inline-link" href="#docs-guide" data-switch-page="docs">User Guide →</a>
+                <a class="inline-link" href="#docs-hosting" data-switch-page="docs" data-docs-anchor="#share-hub">Hosting →</a>
+                <a class="inline-link" href="#docs-plugins" data-switch-page="docs" data-docs-anchor="#connect-apps">Plugins →</a>
+                <a class="inline-link" href="#docs-arch" data-switch-page="docs" data-docs-anchor="#first-signal">Architecture →</a>
+              </div>
+            </article>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- CLEAN MINIMAL FOOTER -->
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <div class="footer-brand">
+          <svg width="20" height="20" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+            <rect x="1" y="1" width="34" height="34" rx="8.5" fill="#0057BF"/>
+            <g transform="translate(3.6, 3.6) scale(1.6)">
+              <path d="M 12.09 5.32 A 5.50 5.50 0 1 0 12.09 12.68" stroke="#FFFFFF" stroke-width="1.65" stroke-linecap="round"/>
+              <circle cx="8" cy="9" r="1.65" fill="#FFFFFF"/>
+              <path d="M 14.84 5.36 A 7.75 7.75 0 0 1 14.84 12.64" stroke="#E0F2FE" stroke-width="1.55" stroke-linecap="round"/>
+            </g>
+          </svg>
+          <strong>Cito</strong>
+          <span>v0.34.1</span>
+        </div>
+        <nav class="footer-nav" aria-label="Footer">
+          <a href="#top" data-switch-page="home">Overview</a>
+          <a href="#docs" data-switch-page="docs">Docs</a>
+          <a href="https://github.com/Tefx/cito/releases/latest/download/Cito-macos-arm64.dmg" target="_blank" rel="noopener noreferrer">Download Cito for macOS</a>
+          <a href="https://github.com/Tefx/cito" target="_blank" rel="noopener noreferrer">GitHub</a>
+        </nav>
+      </div>
+    </footer>
+  </div>
+
+  <!-- =====================================================================
+       VIEW 2: REDESIGNED DOCS PAGE (/docs/guide) — 3-Column Option C Layout
+       ===================================================================== -->
+  <div id="view-docs" class="page-view">
+    <div class="docs-shell">
+      <!-- Left Sticky Sidebar (220px) -->
+      <aside class="docs-left" aria-label="Documentation sections">
+        <div>
+          <div class="docs-group-title">For Users</div>
+          <ul class="docs-nav-list">
+            <li><a href="#installation" aria-current="page">User Guide</a></li>
+          </ul>
+        </div>
+        <div>
+          <div class="docs-group-title">For Hub Operators</div>
+          <ul class="docs-nav-list">
+            <li><a href="#share-hub">Host a Hub</a></li>
+          </ul>
+        </div>
+        <div>
+          <div class="docs-group-title">For Developers</div>
+          <ul class="docs-nav-list">
+            <li><a href="#connect-apps">Plugin Authoring</a></li>
+            <li><a href="#first-signal">Architecture &amp; Reference</a></li>
+          </ul>
+        </div>
+        <div class="docs-version-tag">Cito v0.34.1 · macOS &amp; Linux</div>
+      </aside>
+
+      <!-- Center Authoritative Prose (700px) -->
+      <main class="docs-prose" aria-labelledby="docs-h1">
+        <div class="docs-eyebrow">Onboarding &amp; daily workflow</div>
+        <h1 id="docs-h1">Get your first reply</h1>
+        <p class="docs-lead">
+          Start on one Mac in under two minutes: install Cito, connect an AI app you already use, send a test question to yourself, and reply from your Mac Inbox or Telegram to watch the session wake up.
+        </p>
+
+        <nav class="docs-jump-strip" aria-label="Quick start steps">
+          <a href="#installation">1. Install</a>
+          <a href="#connect-apps">2. Connect apps</a>
+          <a href="#first-signal">3. First signal</a>
+          <a href="#telegram">4. Telegram</a>
+          <a href="#share-hub">5. Multi-device</a>
+        </nav>
+
+        <h2 id="installation">1. Install &amp; First Launch</h2>
+        <p>
+          The macOS app requires Apple Silicon and macOS 13 (Ventura) or later. Launching Cito starts the built-in local Hub automatically — no account, cloud relay, or server setup is required.
+        </p>
+
+        <h3 id="homebrew">Option A · Homebrew (Recommended)</h3>
+        <div class="docs-code">
+          <div class="docs-code-head">
+            <span>Terminal · macOS</span>
+            <button type="button" class="copy-btn" data-copy="brew install --cask tefx/tap/cito">Copy</button>
+          </div>
+          <pre><code>brew install --cask tefx/tap/cito</code></pre>
+        </div>
+        <p>
+          Homebrew installs <code>Cito.app</code> into Applications and links both <code>cito</code> and <code>cito-mcp</code> in your PATH automatically.
+        </p>
+
+        <h3 id="direct-dmg">Option B · Direct macOS Download</h3>
+        <ol class="docs-steps">
+          <li>Download the signed <code>Cito-macos-arm64.dmg</code> from GitHub Releases.</li>
+          <li>Drag <strong>Cito.app</strong> into Applications and open it. The Cito icon appears in your menu bar and the local Hub starts immediately.</li>
+          <li>Verify the install anytime with <code>cito status</code> to confirm the daemon and local Hub are healthy.</li>
+        </ol>
+
+        <div class="docs-callout">
+          <strong>Private by default:</strong> On a single Mac, all messages and session state live strictly in a local SQLite database on your machine. Nothing leaves your computer unless you explicitly share or join a remote Hub.
+        </div>
+
+        <h3 id="linux-cli">Linux CLI (Headless &amp; Workstation)</h3>
+        <p>
+          On <code>x86_64</code> and <code>aarch64</code> Linux machines, extract the release tarball to a user-owned prefix, enable your terminal integration, and run the daemon (or register a <code>systemd --user</code> login service).
+        </p>
+        <div class="docs-code">
+          <div class="docs-code-head">
+            <span>Terminal · Linux</span>
+            <button type="button" class="copy-btn" data-copy="cito setup --enable pi&#10;cito setup --login-item">Copy</button>
+          </div>
+          <pre><code>cito setup --enable pi
+cito setup --login-item</code></pre>
+        </div>
+
+        <h2 id="connect-apps">2. Connect Your AI Apps</h2>
+        <p>
+          <strong>Pi</strong> is Cito’s first-class harness on both macOS and Linux — enable the native Pi bridge in <strong>Settings → Agent Apps</strong> or run <code>cito setup --enable pi</code>. You can also connect <strong>Codex</strong>, <strong>ChatGPT</strong>, <strong>Antigravity</strong>, or any other installed app from the same screen without Cito touching configs until you choose Set Up.
+        </p>
+        <p>
+          Connecting a <strong>Grok bot or web chat</strong>? Copy your Hub’s HTTPS <code>/mcp</code> URL under <strong>Settings → Agent Apps → Remote MCP Connectors</strong> (and pair Webhook push wake for sleeping cloud bots).
+        </p>
+
+        <h2 id="first-signal">3. Send &amp; Reply to Your First Signal</h2>
+        <ol class="docs-steps">
+          <li>Open the Cito menu bar popover, expand <strong>Available on This Mac</strong>, and click <strong>+ Listen</strong> beside an open AI session so it can receive wake messages.</li>
+          <li>Ask that session to send a quick test message to <code>@self</code> (for example: <em>“Ask me via Cito whether to keep the Q3 pricing tier.”</em>).</li>
+          <li>Open <strong>Inbox</strong> from the menu bar, type your answer in the inline <strong>Reply</strong> field, and press Return. Watch the original AI session wake immediately with your answer.</li>
+        </ol>
+
+        <h2 id="telegram">4. Optional Telegram Pairing</h2>
+        <p>
+          Link your private Telegram chat in <strong>Settings → Human Channels</strong> so AI questions reach your phone while you are away from your desk. Read state syncs cleanly between Mac Inbox and Telegram, and replying to any alert routes straight back into the paused session that asked.
+        </p>
+
+        <h2 id="share-hub">5. Share Across Devices or Team</h2>
+        <p>
+          Ready to link a second Mac, a headless Linux workstation, or teammates? Turn on sharing over <strong>LAN / Tailscale</strong> right from the built-in Hub, or deploy a standalone single-binary Hub with OIDC sign-in, HTTPS Remote MCP, and always-on Telegram delivery.
+        </p>
+        <div class="docs-code">
+          <div class="docs-code-head">
+            <span>Terminal · Standalone Hub</span>
+            <button type="button" class="copy-btn" data-copy="cito hub --port 4291 --auth none --data-dir /var/lib/cito-hub">Copy</button>
+          </div>
+          <pre><code>cito hub --port 4291 --auth none --data-dir /var/lib/cito-hub</code></pre>
+        </div>
+
+        <div class="docs-next">
+          <a class="docs-next-card" href="#top" data-switch-page="home">
+            <span>Back to overview</span>
+            <strong>← Homepage</strong>
+          </a>
+        </div>
+      </main>
+
+      <!-- Right Sticky Outline (210px, Always Visible) -->
+      <aside class="docs-right" aria-label="On this page">
+        <div class="toc-heading">On this page</div>
+        <ul class="toc-rail" id="docs-toc">
+          <li><a href="#installation" class="is-active">1. Install &amp; First Launch</a></li>
+          <li><a href="#homebrew" class="is-sub">Homebrew</a></li>
+          <li><a href="#direct-dmg" class="is-sub">Direct macOS Download</a></li>
+          <li><a href="#linux-cli" class="is-sub">Linux CLI</a></li>
+          <li><a href="#connect-apps">2. Connect Your AI Apps</a></li>
+          <li><a href="#first-signal">3. Send &amp; Reply</a></li>
+          <li><a href="#telegram">4. Optional Telegram Pairing</a></li>
+          <li><a href="#share-hub">5. Share Across Devices</a></li>
+        </ul>
+      </aside>
+    </div>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <div class="footer-brand">
+          <svg width="20" height="20" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+            <rect x="1" y="1" width="34" height="34" rx="8.5" fill="#0057BF"/>
+            <g transform="translate(3.6, 3.6) scale(1.6)">
+              <path d="M 12.09 5.32 A 5.50 5.50 0 1 0 12.09 12.68" stroke="#FFFFFF" stroke-width="1.65" stroke-linecap="round"/>
+              <circle cx="8" cy="9" r="1.65" fill="#FFFFFF"/>
+              <path d="M 14.84 5.36 A 7.75 7.75 0 0 1 14.84 12.64" stroke="#E0F2FE" stroke-width="1.55" stroke-linecap="round"/>
+            </g>
+          </svg>
+          <strong>Cito</strong>
+          <span>v0.34.1</span>
+        </div>
+        <nav class="footer-nav" aria-label="Footer">
+          <a href="#top" data-switch-page="home">Overview</a>
+          <a href="#docs" data-switch-page="docs">Docs</a>
+          <a href="https://github.com/Tefx/cito/releases/latest/download/Cito-macos-arm64.dmg" target="_blank" rel="noopener noreferrer">Download Cito for macOS</a>
+          <a href="https://github.com/Tefx/cito" target="_blank" rel="noopener noreferrer">GitHub</a>
+        </nav>
+      </div>
+    </footer>
+  </div>
+
+  <!-- =====================================================================
+       VIEW 3: BASELINE COMPARISON SNAPSHOTS
+       ===================================================================== -->
+  <div id="view-baseline" class="page-view">
+    <div class="container baseline-wrap">
+      <div class="baseline-head">
+        <h1>Current Live Baseline (cito.tefx.one)</h1>
+        <a class="inline-link" href="#top" data-switch-page="home">← Return to Redesigned Proposal</a>
+      </div>
+      <div class="baseline-grid">
+        <figure class="baseline-card" style="margin:0">
+          <figcaption>Current Homepage — Desktop (baseline/current-home-desktop.png)</figcaption>
+          <img src="./baseline/current-home-desktop.png" alt="Current Cito homepage baseline screenshot" />
+        </figure>
+        <figure class="baseline-card" style="margin:0">
+          <figcaption>Current Docs Guide — Desktop (baseline/current-guide-desktop.png)</figcaption>
+          <img src="./baseline/current-guide-desktop.png" alt="Current Cito user guide baseline screenshot" />
+        </figure>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const root = document.documentElement;
+      const views = {
+        home: document.getElementById("view-home"),
+        docs: document.getElementById("view-docs"),
+        baseline: document.getElementById("view-baseline"),
+      };
+      const navDocs = document.getElementById("nav-docs-link");
+
+      function setPage(page, anchor) {
+        const target = views[page] ? page : "home";
+        Object.entries(views).forEach(([k, el]) => {
+          el.classList.toggle("is-active", k === target);
+        });
+        document.querySelectorAll("[data-page-btn]").forEach((btn) => {
+          btn.setAttribute("aria-pressed", btn.dataset.pageBtn === target ? "true" : "false");
+        });
+        if (navDocs) {
+          if (target === "docs") navDocs.setAttribute("aria-current", "page");
+          else navDocs.removeAttribute("aria-current");
+        }
+        if (anchor) {
+          requestAnimationFrame(() => {
+            const el = document.querySelector(anchor);
+            if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+          });
+        } else {
+          window.scrollTo({ top: 0, behavior: "instant" });
+        }
+      }
+
+      function setTheme(theme) {
+        const t = theme === "dark" ? "dark" : "light";
+        root.setAttribute("data-theme", t);
+        document.querySelectorAll("[data-theme-btn]").forEach((btn) => {
+          btn.setAttribute("aria-pressed", btn.dataset.themeBtn === t ? "true" : "false");
+        });
+      }
+
+      // Preview bar buttons
+      document.querySelectorAll("[data-page-btn]").forEach((btn) => {
+        btn.addEventListener("click", () => setPage(btn.dataset.pageBtn));
+      });
+      document.querySelectorAll("[data-theme-btn]").forEach((btn) => {
+        btn.addEventListener("click", () => setTheme(btn.dataset.themeBtn));
+      });
+
+      // Internal page switch links
+      document.querySelectorAll("[data-switch-page]").forEach((a) => {
+        a.addEventListener("click", (e) => {
+          e.preventDefault();
+          setPage(a.dataset.switchPage, a.dataset.docsAnchor || null);
+        });
+      });
+      document.querySelectorAll("[data-home-anchor]").forEach((a) => {
+        a.addEventListener("click", (e) => {
+          e.preventDefault();
+          setPage("home", a.dataset.homeAnchor);
+        });
+      });
+
+      // Copy buttons
+      document.querySelectorAll("[data-copy]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const text = btn.dataset.copy;
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).catch(() => {});
+          }
+          const orig = btn.textContent;
+          btn.textContent = "Copied";
+          btn.classList.add("is-copied");
+          setTimeout(() => {
+            btn.textContent = orig;
+            btn.classList.remove("is-copied");
+          }, 1600);
+        });
+      });
+
+      // Hero 3-Beat Interactive Stepper
+      const heroSteps = {
+        1: {
+          n1Class: "node-card is-active",
+          n2Class: "node-card is-active",
+          n3Class: "node-card is-muted",
+          b1: { cls: "node-badge badge-cobalt", html: '<span class="dot-cobalt"></span>Sending' },
+          b2: { cls: "node-badge badge-sage", html: '<span class="dot-sage"></span>Woken' },
+          b3: { cls: "node-badge", html: "Synced" },
+          s1: { cls: "msg-subnote", text: "Handed off directly — no file uploads or copy-pasting" },
+          s2: { cls: "msg-subnote", text: "Pi wakes on Mac Studio to inspect local reports" },
+          s3: { cls: "msg-subnote", text: "Standing by in Mac Inbox & Telegram" },
+          c12: "stage-connector conn-active-cobalt",
+          c23Fwd: "",
+          c23Back: "",
+          trace: "<strong>Step 01 · Direct handoff:</strong> Grok Bot delegates local folder analysis to Pi on Mac Studio and wakes it automatically.",
+          route: "work:alice/mcp#a4bf → work:alice/pi#4219",
+        },
+        2: {
+          n1Class: "node-card is-muted",
+          n2Class: "node-card is-amber",
+          n3Class: "node-card is-amber",
+          b1: { cls: "node-badge", html: "Waiting" },
+          b2: { cls: "node-badge badge-amber", html: '<span class="dot-amber"></span>Asking @alice' },
+          b3: { cls: "node-badge badge-amber", html: '<span class="dot-amber"></span>New question' },
+          s1: { cls: "msg-subnote", text: "Waiting for finished local analysis" },
+          s2: { cls: "msg-subnote is-ask", text: "Paused for pricing decision before regenerating charts" },
+          s3: { cls: "msg-subnote is-ask", text: "Delivered to Mac Inbox & Telegram simultaneously" },
+          c12: "stage-connector",
+          c23Fwd: "conn-active-amber",
+          c23Back: "",
+          trace: "<strong>Step 02 · Human decision:</strong> Pi pauses on pricing and reaches you in Mac Inbox and Telegram.",
+          route: "work:alice/pi#4219 → work:@alice",
+        },
+        3: {
+          n1Class: "node-card is-muted",
+          n2Class: "node-card is-sage",
+          n3Class: "node-card is-active",
+          b1: { cls: "node-badge", html: "Subscribed" },
+          b2: { cls: "node-badge badge-sage", html: '<span class="dot-sage"></span>Woken & running' },
+          b3: { cls: "node-badge badge-cobalt", html: '<span class="dot-cobalt"></span>Replied' },
+          s1: { cls: "msg-subnote", text: "Receives final Q4 summary once charts finish" },
+          s2: { cls: "msg-subnote is-wake", text: "Reply received · Steering Pi session now" },
+          s3: { cls: "msg-subnote is-wake", text: "Reply wakes exact Pi session" },
+          c12: "stage-connector",
+          c23Fwd: "",
+          c23Back: "conn-active-sage",
+          trace: "<strong>Step 03 · Exact return wake:</strong> Your 1-line reply routes straight back to Pi and wakes it to finish.",
+          route: "work:@alice → work:alice/pi#4219",
+        },
+      };
+
+      const n1 = document.getElementById("hero-node-1");
+      const n2 = document.getElementById("hero-node-2");
+      const n3 = document.getElementById("hero-node-3");
+      const b1 = document.getElementById("node-1-badge");
+      const b2 = document.getElementById("node-2-badge");
+      const b3 = document.getElementById("node-3-badge");
+      const s1 = document.getElementById("node-1-sub");
+      const s2 = document.getElementById("node-2-sub");
+      const s3 = document.getElementById("node-3-sub");
+      const c12 = document.getElementById("conn-1-2");
+      const c23Fwd = document.getElementById("conn-2-3-fwd");
+      const c23Back = document.getElementById("conn-2-3-back");
+      const traceText = document.getElementById("hero-trace-text");
+      const traceRoute = document.getElementById("hero-trace-route");
+
+      function setHeroStep(step) {
+        const cfg = heroSteps[step] || heroSteps[1];
+        document.querySelectorAll(".stage-tab").forEach((t) => {
+          t.setAttribute("aria-selected", Number(t.dataset.step) === Number(step) ? "true" : "false");
+        });
+        n1.className = cfg.n1Class;
+        n2.className = cfg.n2Class;
+        n3.className = cfg.n3Class;
+        b1.className = cfg.b1.cls; b1.innerHTML = cfg.b1.html;
+        b2.className = cfg.b2.cls; b2.innerHTML = cfg.b2.html;
+        b3.className = cfg.b3.cls; b3.innerHTML = cfg.b3.html;
+        s1.className = cfg.s1.cls; s1.textContent = cfg.s1.text;
+        s2.className = cfg.s2.cls; s2.textContent = cfg.s2.text;
+        s3.className = cfg.s3.cls; s3.textContent = cfg.s3.text;
+        c12.className = cfg.c12;
+        c23Fwd.setAttribute("class", cfg.c23Fwd);
+        c23Back.setAttribute("class", cfg.c23Back);
+        traceText.innerHTML = cfg.trace;
+        traceRoute.textContent = cfg.route;
+      }
+
+      document.querySelectorAll(".stage-tab").forEach((tab) => {
+        tab.addEventListener("click", () => setHeroStep(tab.dataset.step));
+      });
+
+      // Differentiator 02 Interactive Reply
+      const replyBtn = document.getElementById("hitl-reply-btn");
+      const replyStatus = document.getElementById("hitl-reply-status");
+      if (replyBtn) {
+        let replied = false;
+        replyBtn.addEventListener("click", () => {
+          replied = !replied;
+          if (replied) {
+            replyBtn.textContent = "Session Woken";
+            replyBtn.classList.add("is-sent");
+            replyStatus.textContent = "Reply delivered · Pi session resumed automatically";
+          } else {
+            replyBtn.textContent = "Reply & Wake";
+            replyBtn.classList.remove("is-sent");
+            replyStatus.textContent = "Read state stays in sync across Mac and Telegram";
+          }
+        });
+      }
+
+      // Docs TOC active highlighting
+      const tocLinks = Array.from(document.querySelectorAll("#docs-toc a"));
+      tocLinks.forEach((link) => {
+        link.addEventListener("click", () => {
+          tocLinks.forEach((l) => l.classList.remove("is-active"));
+          link.classList.add("is-active");
+        });
+      });
+
+      // Initialize from URL query (?page=home|docs|baseline&theme=light|dark&step=1|2|3)
+      const params = new URLSearchParams(window.location.search);
+      if (params.get("theme")) setTheme(params.get("theme"));
+      if (params.get("page")) setPage(params.get("page"));
+      if (params.get("step")) setHeroStep(params.get("step"));
+      else setHeroStep(3); // Default to Step 3 on initial load so all 3 nodes tell the full return-wake story clearly? Wait: let's check Step 1 vs Step 3! Actually Step 1 or Step 3: let's start on Step 1 so the user sees 01 active first, OR Step 2/3. Starting on Step 1 is natural left-to-right!
+      if (!params.get("step")) setHeroStep(1);
+    })();
+  </script>
+</body>
+</html>

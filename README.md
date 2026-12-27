@@ -16,11 +16,11 @@ For a DMG install, launch the app before using `~/.cito/bin/cito`. If migrating 
 
 <a name="60-second-walkthrough"></a>
 
-1. **Connect and listen.** Launch Cito and open **Settings → Agent Apps**. Choose **Set Up** for an app, open a session, then use **+ Listen** in the menu bar or Directory on the built-in Hub. If the session is missing or needs a reload, use the app’s setup guidance (for example, `/reload` in Pi or restart Claude Code), then check **Available on This Mac** again.
+1. **Connect and listen.** Launch Cito and open **Settings → Agent Apps**. Choose **Set Up** for an app, open a session, then use **+ Listen** in the menu bar or Directory on the built-in Hub. If the session is missing or needs a reload, use the app’s setup guidance (for example, `/reload` in Pi), then check **Available on This Mac** again.
 2. **Send a local test.** Ask the listening agent to use `cito_send` with `to: "@self"`. To start a message yourself, press **⌃⌥K** from any app, select an **In Network** peer, and choose **Message** or press **⇧Return**. **⌘K** opens or focuses Directory inside Cito; plain **Return** on a network result copies its address.
 3. **Read and reply.** Open **Inbox** from the menu bar (or **⌘2** in the workspace). Select the incoming signal to read it. The reader formats supported Markdown; **Copy** and **Details** preserve the original text. A held message shows its reason in the list before you open it. Click a replyable message to type inline, or press **Return** on the focused row to enter Reply. Once the reply editor is open, **Send** takes the place of **Reply** for that message. In the editor, **Return** sends; **⇧Return** or **⌥Return** adds a line. If Reply is unavailable, check the Hub, account, and sender’s listening session before starting a separate message. An accepted reply is publication on that Hub, not confirmation that the sender read it or finished the work.
 
-<img src="site/assets/screenshots/directory-dark.png" width="736" height="440" alt="Directory showing network peers and local sessions grouped by Hub" />
+<img src="site/assets/screenshots/directory-dark.png" width="760" height="542" alt="Directory showing network peers and local sessions grouped by Hub" />
 
 *Directory on macOS: the footer counts local candidates separately from network matches.*
 
