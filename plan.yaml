@@ -114215,7 +114215,7 @@ phases:
     agent: gate-reviewer
   - id: v134.topology-svg-fix
     name: Fix Topology SVG Vertical Clearance & Remote MCP Copy
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -114293,3 +114293,11 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-27T15:44:34.682695Z'
+    done_at: '2026-12-27T15:47:01.923757+00:00'
+    evidence: 'Fast-forwarded 10635ed9715685022700eca164efafacc40fdc58 onto main (worktree
+      & branch removed; 2 files +6/-6). Fixed Human Node vertical clearance in site/assets/art/architecture-topology-mobile.svg
+      (10.00 above / 11.00 below, >= 8.00 required) and replaced Claude Code with
+      Remote MCP in both topology SVGs. Verified: site-visual-audit.mjs 30/30 PASS
+      (exit 0, refreshed 13 PNGs in /tmp/cito-v134-signoff/final/), site-clipboard.mjs
+      37/37 PASS, python3.12 packaging/release.py check (0.34.1), git diff --check
+      clean.'
