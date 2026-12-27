@@ -124,7 +124,7 @@ struct ApprovalsView: View {
                         .font(CitoTokens.meta).foregroundStyle(NativeSurfaceTokens.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                CitoActionBar(leading: {
+                CitoActionBar(verticalPadding: 0, leading: {
                     Button("Deny", role: .destructive) { app.decideApproval(approval, decision: .deny) }
                         .buttonStyle(CitoGhostActionStyle(tone: .danger)).disabled(blocked)
                 }, trailing: {

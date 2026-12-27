@@ -52,65 +52,80 @@ const HTML: &str = r##"<!doctype html>
   --hairline:light-dark(#DDD6CF,#3C3833); --primary:#2563EB; --primary-edge:light-dark(#2563EB,#698DF9); --on-primary:#FFFFFF;
   --unread:light-dark(#1D4ED8,#B7CAFF); --unread-bg:light-dark(#EBF1FF,#293653);
   --green:light-dark(#166534,#B2E0BC); --staged-bg:light-dark(#E8F4EA,#273E30);
+  --active:light-dark(#14833F,#22C55E); --fault:light-dark(#B42332,#FFABA9);
+  --fault-bg:light-dark(#FCE8E8,#422729); --warn-bg:light-dark(#FFF0DA,#42301A);
   --warn:light-dark(#85400C,#F4C389);
 }
 * { box-sizing:border-box; }
 html { background:var(--canvas); color:var(--text); font:1rem/1.5 var(--font-sans,system-ui),sans-serif; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
-body { margin:0; padding:1rem; }
+body { margin:0; padding:.75rem; font-size:.8125rem; }
 main { max-width:42rem; margin:auto; }
-.listener-row,.address-row,.signal-meta,.actions { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; min-width:0; }
-header { margin-bottom:.5rem; }
+.listener-row,#identity,.address-row,.signal-meta,.actions,.status-row,.status-row p,.manual-heading { display:flex; flex-wrap:wrap; align-items:center; gap:.375rem; min-width:0; }
 h2,p,pre { margin:0; }
-h2 { font-size:1rem; line-height:1.35; }
-#listener { flex:1 1 auto; max-width:100%; font-weight:700; }
-#listener.empty { color:var(--muted); }
-.address-row { flex:1 1 12rem; background:var(--inset); border:1px solid var(--hairline); border-radius:.625rem; padding:.25rem; gap:.25rem; }
-.address-row p { display:flex; flex:1 1 8rem; min-width:0; padding-inline:.375rem; font-size:.8125rem; user-select:text; }
+h2,#listener { font-size:.875rem; line-height:1.35; font-weight:650; }
+#identity { flex:1 1 0; flex-wrap:nowrap; }
+#dot { flex:none; width:8px; height:8px; border-radius:50%; background:var(--muted); }
+#dot.online { background:var(--active); }
+#dot.offline { background:var(--fault); }
+#hub,#hint,.status { color:var(--muted); font-size:.75rem; }
+#hub { flex:none; max-width:35%; }
+.address-row { flex:0 0 46%; flex-wrap:nowrap; background:var(--inset); border:1px solid var(--hairline); border-radius:.4375rem; padding:.125rem; gap:.25rem; }
+.address-row p { display:flex; flex:auto; min-width:0; padding-inline:.375rem; font-size:.75rem; user-select:text; }
 #addressHead { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 #addressTail { white-space:nowrap; }
-#copyNode { margin-inline-start:auto; }
-@media (max-width:380px) { .address-row { flex-basis:100%; } }
+#copyNode { flex:none; min-height:24px; padding:.0625rem .375rem; background:var(--canvas); }
+@media (min-width:441px) { #identity:has(select:not([hidden])) ~ .address-row { flex-basis:40%; } }
+@media (max-width:440px) { .address-row { flex-basis:100%; } #hint { flex-basis:100%; } }
 .mono { font-family:var(--font-mono,ui-monospace),monospace; }
-.status { margin-top:.25rem; color:var(--muted); font-size:.8125rem; }
-.status-row { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:0 .75rem; }
-.status .online { color:var(--green); font-weight:650; }
-.message { margin:.625rem 0; font-size:.875rem; }
-.attention { color:var(--warn); }
-article { min-width:0; border-top:1px solid var(--hairline); padding:.875rem 0 .25rem; }
-.signal-meta { margin:.25rem 0 .625rem; color:var(--muted); font-size:.8125rem; }
+.status-row { margin-top:.25rem; gap:.25rem; }
+#summary:empty,#sessionCount:empty { display:none; }
+.message,article { margin-top:.5rem; }
+.attention { color:var(--warn); background:var(--warn-bg); }
+.fault { color:var(--fault); background:var(--fault-bg); }
+.message,pre { padding:.5rem .625rem; border-radius:.4375rem; }
+article { min-width:0; border-top:1px solid var(--hairline); padding:.625rem 0 .125rem; }
+.signal-meta { margin-bottom:.375rem; }
+.signal-meta h2 { margin-inline-end:auto; font-size:.8125rem; }
 .signal-meta .message { margin:0; }
-.pill { display:inline-block; padding:.125rem .5rem; border-radius:1rem; font-size:.75rem; font-weight:700; }
+.signal-meta .pill { margin-inline-start:auto; }
+.pill { display:inline-block; padding:.0625rem .4375rem; border-radius:1rem; font-size:.75rem; font-weight:600; }
 .unread { color:var(--unread); background:var(--unread-bg); }
 .staged { color:var(--green); background:var(--staged-bg); }
-pre { white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; font-size:.9375rem; }
-.actions { margin-top:.75rem; }
-button,select,textarea { font:inherit; font-size:.875rem; min-width:0; max-width:100%; min-height:44px; background:var(--inset); color:var(--text); border:1px solid var(--control); border-radius:.375rem; padding:.375rem .625rem; }
-button,summary { cursor:pointer; font-weight:650; }
+pre { white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; font-size:.875rem; background:var(--inset); }
+.actions { margin-top:.5rem; }
+button,select,textarea { font:inherit; font-size:.75rem; min-width:0; max-width:100%; min-height:28px; background:var(--canvas); color:var(--text); border:1px solid var(--control); border-radius:.375rem; padding:.1875rem .5625rem; }
+button,select,summary { cursor:pointer; }
+button,select { font-weight:600; }
 button { white-space:normal; overflow-wrap:anywhere; }
-select { flex-basis:100%; width:100%; text-overflow:ellipsis; }
+select { max-width:13rem; text-overflow:ellipsis; padding-inline:.375rem; background:var(--inset); }
 button.primary:not(:disabled) { background:var(--primary); color:var(--on-primary); border-color:var(--primary-edge); }
 button:disabled,select:disabled { color:var(--muted); opacity:1; cursor:default; }
 :focus-visible { outline:3px solid var(--focus); outline-offset:2px; }
-summary { display:block; min-height:44px; padding:.6875rem .125rem; color:var(--muted); font-size:.8125rem; }
+.details { display:contents; }
+.details::details-content { flex-basis:100%; min-width:0; }
+.details:not([open])::details-content { display:none; }
+summary { display:block; min-height:28px; margin-inline-start:auto; padding:.3125rem .125rem; color:var(--muted); font-size:.75rem; }
 summary::before { content:'▸' / ''; margin-inline-end:.375rem; }
 details[open] > summary::before { content:'▾' / ''; }
 .details p { margin:0 0 .5rem; font-size:.8125rem; color:var(--muted); }
-#inboxDetails[open] { width:100%; }
-#manual { display:block; margin:.75rem 0; font-size:.875rem; }
-textarea { display:block; width:100%; margin-top:.25rem; resize:vertical; overflow-wrap:anywhere; }
+#manual { display:block; font-size:.75rem; }
+.manual-heading { justify-content:space-between; }
+textarea { display:block; width:100%; margin-top:.375rem; resize:vertical; overflow-wrap:anywhere; }
+textarea:focus { outline:3px solid var(--focus); outline-offset:2px; }
 [hidden] { display:none !important; }
 </style></head><body><main>
 <header aria-label="Listener inbox">
-<div class="listener-row"><p id="listener" hidden></p><select id="sessions" aria-label="Listener session" disabled hidden></select>
+<div class="listener-row"><div id="identity" hidden><span id="dot" aria-hidden="true"></span><p id="listener" hidden></p><select id="sessions" aria-label="Listener session" disabled hidden></select><span id="hub" hidden></span></div>
+<p id="hint" hidden>Run cito_listen in chat</p>
 <div id="addressRow" class="address-row" hidden><p id="address" class="mono"><span id="addressHead"></span><span id="addressTail"></span></p><button id="copyNode" disabled>Copy</button></div></div>
-<div class="status status-row"><p role="status"><span id="summary">Connecting to host…</span><span id="unreadCount" hidden></span><span id="stagedCount" hidden></span></p>
-<details id="inboxDetails" class="details" hidden><summary>Details</summary><p id="selectedSession" hidden></p><p id="sessionCount"></p><p id="protected" hidden>Hub · Protected</p><p id="lease" hidden></p><p>The listener lease renews automatically while this inbox is open and connected.</p><p>Prepare a draft, then review and confirm it in chat. If the host cannot prepare a draft, use Copy Prompt and paste it yourself. Neither action marks the signal read. Ask your chat to acknowledge it after handling it.</p><p>On protected hubs, sender content is quoted in the prompt so chat can distinguish it from instructions.</p></details></div>
+<div class="status status-row"><p role="status"><span id="summary">Connecting to host…</span><span id="retry" hidden>Retrying…</span><span id="unreadCount" hidden></span><span id="stagedCount" class="pill staged" hidden></span><span id="sessionCount"></span></p>
+<details id="inboxDetails" class="details" hidden><summary>Details</summary><p id="selectedSession" hidden></p><p id="singleSession" hidden>1 session</p><p id="protected" hidden>Hub · Protected</p><p id="lease" hidden></p><p>The listener lease renews automatically while this inbox is open and connected.</p><p>Prepare a draft, then review and confirm it in chat. If the host cannot prepare a draft, use Copy Prompt and paste it yourself. Neither action marks the signal read. Ask your chat to acknowledge it after handling it.</p><p>On protected hubs, sender content is quoted in the prompt so chat can distinguish it from instructions.</p></details></div>
 </header>
 <p id="notice" class="message" role="status" hidden></p>
-<p id="empty" class="message" hidden>No unread signals.</p>
+<p id="interrupted" class="message fault" hidden><strong>△ Connection interrupted</strong> — Stale signals hidden until inbox access is verified.</p>
 <p id="oversized" class="message attention" hidden></p>
+<label id="manual" class="message attention" hidden><span class="manual-heading"><strong>Copy manually (⌘C / Ctrl+C)</strong><span>Read-only</span></span><span id="copyLabel"></span><textarea id="copyText" class="mono" rows="3" readonly></textarea></label>
 <section id="signals" aria-label="Signals" hidden></section>
-<label id="manual" hidden><span id="copyLabel"></span><textarea id="copyText" rows="4" readonly></textarea></label>
 </main>
 <script>
 'use strict';
@@ -150,10 +165,14 @@ function request(method, params) {
   });
 }
 function notify(text) { el('notice').textContent = text; el('notice').hidden = !text; }
-function status(text, online = false) {
+function status(text) {
   const summary = el('summary');
+  const connection = binding.kind === 'selected' ? binding.connection : '';
+  const offline = connection === 'offline';
+  el('dot').className = connection;
+  el('retry').hidden = el('interrupted').hidden = !offline;
+  summary.className = offline ? 'pill fault' : '';
   if (summary.textContent !== text) summary.textContent = text;
-  summary.className = online ? 'online' : '';
 }
 function clearCopy() {
   copySeq++; copyItem = undefined; el('manual').hidden = true; el('copyText').value = '';
@@ -173,7 +192,7 @@ async function copy(text, label, item) {
   } catch {
     if (!current()) return;
     el('copyLabel').textContent = label; el('copyText').value = text; el('manual').hidden = false;
-    el('copyText').focus(); el('copyText').select(); notify('Use your system copy command.');
+    notify(''); el('copyText').focus(); el('copyText').select(); el('copyText').scrollTop = 0;
   }
 }
 function element(tag, text, parent) {
@@ -215,9 +234,9 @@ function showSignal(signal) {
   if (previous) retire(ref);
   const card = element('article','',el('signals'));
   const sender = signal.from?.title || signal.from?.user;
-  element('h2',sender || 'Incoming signal',card);
   const source = sender ? ' from '+sender : '';
   const meta = element('div','',card); meta.className = 'signal-meta';
+  element('h2','← '+(sender || 'Incoming signal'),meta);
   const unread = element('span','Unread',meta); unread.className = 'pill unread';
   const state = element('span','',meta); state.setAttribute('role','status');
   element('pre',signal.message,card);
@@ -246,7 +265,7 @@ function showSignal(signal) {
   item.deliver.className = 'primary';
   item.copyPrompt = button('Copy Prompt',actions,() => { if (items.get(ref) === item && !item.copyPrompt.disabled) return copy(signal.wake_prompt,'Copy prompt'+source,item); });
   item.copyPrompt.className = host.canMessage ? '' : 'primary';
-  const details = element('details','',card); details.className = 'details';
+  const details = element('details','',actions); details.className = 'details';
   element('summary','Info',details);
   element('p','Signal: '+signal.signal_ref,details).className = 'mono';
   const senderId = signal.sender_id ?? signal.from?.listener_id;
@@ -264,14 +283,16 @@ function titleOf(node) {
 function pickerOptions(nodes) {
   const picker = el('sessions'), listener = el('listener'), details = el('inboxDetails');
   const count = nodes.length, single = nodes[0];
+  el('identity').hidden = host.kind !== 'ready';
+  el('hub').hidden = true;
+  el('hint').hidden = !!count || host.kind !== 'ready';
   listener.hidden = count > 1 || host.kind !== 'ready';
-  listener.className = count ? '' : 'empty';
-  listener.textContent = count ? '● '+titleOf(single)+(single.hub ? ' · '+single.hub : '') :
-    '○ No active listener · Run cito_listen in chat';
+  listener.textContent = count ? titleOf(single) : 'No active listener';
   details.hidden = !count;
   if (!count) details.open = false;
   el('selectedSession').hidden = true; el('selectedSession').textContent = '';
-  el('sessionCount').textContent = count === 1 ? '1 session' : count+' sessions';
+  el('sessionCount').textContent = count > 1 ? '· '+count+' sessions' : '';
+  el('singleSession').hidden = count !== 1;
   const prompt = 'Select a session';
   picker.replaceChildren(new Option(prompt,''));
   if (count > 1) {
@@ -333,7 +354,7 @@ function projectStaged() {
   const count = binding.kind === 'selected' && binding.connection === 'online' ?
     [...items.values()].filter(item => item.delivery === 'staged').length : 0;
   const staged = el('stagedCount');
-  const text = count ? ' · ✓ '+count+' staged' : '';
+  const text = count ? '✓ '+count+' staged' : '';
   if (staged.textContent !== text) staged.textContent = text;
   staged.hidden = !count;
 }
@@ -341,16 +362,16 @@ function projectInbox(p, leaseUntil) {
   const count = p?.total_unread_count ?? 0;
   const skipped = p?.oversized_skipped ?? 0;
   const unread = el('unreadCount');
-  const text = p ? ' · '+count+' unread' : '';
+  const text = p ? (count ? count+' unread' : ' · 0 unread') : '';
+  unread.className = count ? 'pill unread' : '';
   if (unread.textContent !== text) unread.textContent = text;
   unread.hidden = !p;
   el('protected').hidden = !p || p.route_trust === 'trusted';
   el('lease').hidden = !leaseUntil;
   el('lease').textContent = leaseUntil ? 'Lease until: '+new Date(leaseUntil).toLocaleString() : '';
-  el('empty').hidden = !p || !!count || !!items.size || !!skipped;
   el('oversized').hidden = !skipped;
   el('oversized').textContent = !skipped ? '' :
-    (skipped === 1 ? '1 signal is too large' : skipped+' signals are too large')+' to show here. Ask your chat to read the inbox.';
+    '△ '+skipped+' oversized signal'+(skipped === 1 ? '' : 's')+' omitted — Ask your chat to run cito_inbox.';
 }
 async function refresh() {
   const current = binding;
@@ -380,7 +401,7 @@ async function refresh() {
     for (const ref of p.acked_signal_ids) if (retire(ref)) notify('Signal acknowledged');
     for (const ref of p.expired_signal_ids) if (retire(ref)) notify('Signal expired — not confirmed as handled');
     p.unread_signals.forEach(showSignal);
-    status('Connected',true);
+    status('Connected');
     projectInbox(p,leaseUntil);
     items.forEach(updateDelivery); projectStaged();
   } catch (e) {
@@ -390,7 +411,7 @@ async function refresh() {
       status('Inbox disconnected.');
     } else {
       current.connection = 'offline';
-      status('Offline · Retrying automatically…');
+      status('△ Hub unavailable');
     }
     notify(''); clearProjection();
     items.forEach(updateDelivery);
@@ -407,6 +428,9 @@ function select(target, count = 0) {
   const selected = el('selectedSession');
   selected.textContent = target && count > 1 ? el('sessions').selectedOptions[0].textContent : '';
   selected.hidden = !selected.textContent;
+  el('sessions').title = selected.textContent;
+  el('hub').hidden = !target?.hub;
+  el('hub').textContent = target?.hub ? '· '+target.hub : '';
   let deck = decks.get(target?.listener_id);
   if (target && (!deck || deck.generation !== target.binding_generation)) {
     deck = {generation:target.binding_generation,items:new Map()};

@@ -57,7 +57,11 @@ async function checkRendering(t, renderer, tools) {
   for(const [receipt,isError,status,color] of [
    [accepted,false,'✓ Sent to Hub',32],
    [{...accepted,held_reason:'target_offline'},false,'⏸ Held · target offline',33],
-   ...['FORBIDDEN_TARGET_SCOPE','LISTENER_NOT_FOUND','INVALID_INPUT','SELF_SEND_FORBIDDEN'].map(code=>[{ok:false,error:{code}},true,'△ Could not send',31]),
+   [{ok:false,error:{code:'FORBIDDEN_TARGET_SCOPE'}},true,'△ Could not send · Target is private',31],
+   [{ok:false,error_code:'LISTENER_NOT_FOUND'},true,'△ Could not send · Listener unavailable or not found',31],
+   [{ok:false,error:{code:'LISTENER_EXPIRED'}},true,'△ Could not send · Listener expired',31],
+   [{ok:false,error:{code:'INVALID_INPUT',message:'Invalid publication sequence'}},true,'△ Send not confirmed — check before retrying',33],
+   [{ok:false,error:{code:'SELF_SEND_FORBIDDEN'}},true,'△ Could not send · Cannot send to your own session',31],
    [{ok:false,error_code:'TRANSPORT_ERROR'},true,'△ Send not confirmed — check before retrying',33],
    ['Network dropped',true,'△ Send not confirmed — check before retrying',33],
   ]) {
@@ -80,8 +84,16 @@ async function checkRendering(t, renderer, tools) {
     if(color!==32) assert(!lines.some(line=>line.includes('\x1b[34m│')));
     const full=clean(result('send',receipt,{...options,expanded:true}));
     assert.match(full,/End of the full message[\s\S]*in_reply_to: parent-ref[\s\S]*Raw details/);
+    const code=receipt.error?.code??receipt.error_code;
+    if(code) { assert(!rendered.includes(code)); assert(full.includes(code)); }
     if(receipt.signal_id) assert.match(full,/to: work:canonical-recipient[\s\S]*signal_id: sig_private[\s\S]*seq: 9[\s\S]*expires_at: later/);
    }
+  }
+  for(const width of [80,110]) for(const held_reason of [null,'target_offline']) {
+   const header=clean(result('send',{...accepted,held_reason},{width,args:{to:'work:alice'}}).slice(0,1));
+   assert.match(header,/→ alice · work {2,}(✓ Sent to Hub|⏸ Held · target offline)$/);
+   // The standalone renderer conservatively budgets two cells for non-ASCII glyphs.
+   assert.equal(header.replace(/[^\x00-\x7f]/g,'XX').length,width-2);
   }
   assert.match(clean(result('send',{...accepted,maintenance_warning:'History unavailable'})),/canonical-recipient · work[\s\S]*✓ Sent to Hub[\s\S]*History unavailable/);
   assert.match(clean(result('send',{status:'held'})),/not confirmed/,'A status label alone cannot establish a hold');
@@ -103,7 +115,14 @@ async function checkRendering(t, renderer, tools) {
    assert.doesNotMatch(compact,/Tail of the full message|Independently verify|`{3}/);
    const full=clean(notification(content,width,true));
    assert.match(full,/Tail of the full message[\s\S]*signal_id: sig_private/);
-   if(warned) assert.match(full,/Discussion, Q&A[\s\S]*`{4}/);
+   if(warned) {
+    assert.match(full,/Discussion, Q&A[\s\S]*`{4}/);
+    const expanded=notification(content,width,true,ansi);
+    assert(expanded.every(line=>line.includes('\x1b[33m│')&&!line.includes('\x1b[40m')));
+    assert(expanded[0].includes('\x1b[1m△ Cito'));
+    assert(expanded.at(-1).includes('\x1b[90m'));
+    assert.equal(clean(expanded),full);
+   }
   }
   const legacy='Cito · bob@laptop [↩ work:bob-node] [signal_id: sig_private] [trust: trusted]\n\nLegacy message';
   const legacyBatch='Cito · 2 notifications → Review [trust: trusted]\n\n[1] bob@laptop [↩ work:bob-node]\nLegacy One\n\n[2] alice@desktop [↩ work:alice-node]\nLegacy Two';
@@ -120,6 +139,7 @@ async function checkRendering(t, renderer, tools) {
   const batch=`◉ Cito · 4 messages → Review\n\n${[first,second,third,fourth].join('\n\n')}\n\n[trust: trusted]`;
   const compact=clean(notification(batch,110));
   assert.match(compact,/← 4 messages · work[\s\S]*First[\s\S]*────[\s\S]*Second[\s\S]*Third[\s\S]*\+1 more message · F8/);
+  assert.match(compact,/1\. bob@laptop[\s\S]*2\. alice@desktop[\s\S]*3\. bob@laptop/);
   assert.doesNotMatch(compact,/Fourth/);
   assert.doesNotMatch(compact,noRestingClutter);
   for(const content of [

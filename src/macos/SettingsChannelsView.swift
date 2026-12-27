@@ -37,14 +37,18 @@ struct SettingsChannelsView: View {
     private var sharedInbox: some View {
         VStack(alignment: .leading, spacing: CitoTokens.Spacing.small) {
             if let inbox = store.sharedInbox {
-                SettingsSummaryRow(title: "Shared Inbox", subtitle: inbox.deliverySummary) { } actions: {
+                SettingsSummaryRow(title: "Shared Inbox") { } actions: {
                     HStack(spacing: CitoTokens.Spacing.small) {
                         CitoStatusPill(tone: inbox.paused == true ? .warning : inbox.paused == nil ? .muted : .success,
                                        text: inbox.paused.map { $0 ? "Paused" : "Active" } ?? "Unavailable")
-                        if inbox.canSetScope, selectedHub?.auth_mode == "oidc", let current = SessionVisibility(rawValue: inbox.scope ?? "") {
-                            Picker("Visibility", selection: Binding(get: { current }, set: { store.updateInbox(inbox, scope: $0.rawValue) })) {
+                        let visibility = inbox.scope.flatMap(SessionVisibility.init(rawValue:))
+                        if inbox.canSetScope, selectedHub?.auth_mode == "oidc", let current = visibility {
+                            Picker(SessionVisibility.label, selection: Binding(get: { current }, set: { store.updateInbox(inbox, scope: $0.rawValue) })) {
                                 ForEach(SessionVisibility.allCases, id: \.self) { Text($0.title).tag($0) }
                             }.pickerStyle(.menu).disabled(app.draftEditFenceActive)
+                        } else {
+                            Text("\(SessionVisibility.label): \(visibility?.title ?? "Unavailable")")
+                                .font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
                         }
                         if let paused = inbox.paused {
                             Button(paused ? "Resume" : "Pause") { store.updateInbox(inbox, paused: !paused) }
@@ -52,6 +56,8 @@ struct SettingsChannelsView: View {
                         }
                     }.controlSize(.small)
                 }
+                Text(verbatim: inbox.deliverySummary).font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 if let read = inbox.acknowledgeOnDelivery {
                     Toggle("Auto-mark read on external delivery", isOn: Binding(get: { read }, set: {
                         store.updateInbox(inbox, ackOnDelivery: $0)

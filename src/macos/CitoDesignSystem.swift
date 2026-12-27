@@ -423,7 +423,11 @@ struct CitoActionBar<Leading: View, Trailing: View>: View {
     @ViewBuilder let leading: () -> Leading
     @ViewBuilder let trailing: () -> Trailing
 
-    init(@ViewBuilder leading: @escaping () -> Leading = { EmptyView() }, @ViewBuilder trailing: @escaping () -> Trailing) {
+    private let verticalPadding: CGFloat
+
+    init(verticalPadding: CGFloat = CitoTokens.Spacing.small, @ViewBuilder leading: @escaping () -> Leading = { EmptyView() },
+         @ViewBuilder trailing: @escaping () -> Trailing) {
+        self.verticalPadding = verticalPadding
         self.leading = leading
         self.trailing = trailing
     }
@@ -433,7 +437,7 @@ struct CitoActionBar<Leading: View, Trailing: View>: View {
             leading()
             Spacer(minLength: 0)
             trailing()
-        }.padding(.vertical, CitoTokens.Spacing.small)
+        }.padding(.vertical, verticalPadding)
     }
 }
 

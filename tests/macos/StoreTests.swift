@@ -4421,7 +4421,9 @@ private func renderedApprovalReview() throws {
 @MainActor
 private func renderedChannelEditor(_ appearance: NSAppearance.Name) throws {
     let f = StoreFixture(), app = f.app, settings = app.settings
-    try f.snapshot()
+    let hub = storeHub("work", ["human_listener_id": "inbox", "human_control_revision": 1, "human_paused": false,
+                                "human_can_set_scope": false, "human_scope": appearance == .aqua ? "workspace" : "self"])
+    try f.snapshot(hubs: [hub])
     settings.open(tab: .channels, hub: "work")
     let request = try f.action(.openSettings)
     let row: [String: Any] = ["id": "relay", "display_name": "Relay", "sf_symbol": "tray", "tint": "blue",
@@ -4434,10 +4436,12 @@ private func renderedChannelEditor(_ appearance: NSAppearance.Name) throws {
                                 "pairing_action_label": "Pair Account…", "pairing_supported": true, "has_hub_service": false,
                                 "hub_provided": false, "can_configure_hub": false, "fields": []]) { _, update in update }
     try f.receive(.settings, ["request_id": request["request_id"]!, "source_op": "open_settings", "hub": "work",
-                              "settings": storeSettings(channels: [unpaired, row])])
+                              "settings": storeSettings(channels: [unpaired, row], hubs: [hub])])
     let host = SurfaceHost(SettingsAndUpdateView(store: settings, app: app, openUpdates: {}), width: 800, height: 740, appearance: appearance)
     defer { host.window.orderOut(nil); host.window.contentViewController = nil }
     host.allowLocalClicks()
+    try host.expectLabel(appearance == .aqua ? "Visibility: Everyone" : "Visibility: Only Me", contrast: true)
+    try host.expectLabel("Pause")
     try host.expectLabel("Pair Account", contrast: true)
     try host.press("Manage Service…")
     let field = try host.views(NSTextField.self).first { $0.stringValue == "old-gateway" }.unwrap("Channel editor did not open")

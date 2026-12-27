@@ -7060,7 +7060,7 @@ fn http_mcp_stateless_mount_and_protected_resource_admission() -> Result<(), Str
         "<button id=\"copyNode\" disabled>Copy</button>",
         "button('Copy Message',",
         ":focus-visible",
-        "Ask your chat to read the inbox.",
+        "omitted — Ask your chat to run cito_inbox.",
         "Ask your chat to acknowledge it after handling it.",
     ] {
         assert!(html.contains(expected), "missing {expected}");

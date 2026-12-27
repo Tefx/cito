@@ -594,13 +594,9 @@ private struct QuickSearchContent: View {
         let device = store.selectedDeviceFilter == .all ? store.deviceName(for: peer) : ""
         let path = workspaceLocation(repo: peer.repo, branch: peer.branch, cwd: peer.cwd)
         let hub = showHubInContext ? peer.hub ?? "" : ""
-        let idleSearch = store.query.text.wrappedValue.isEmpty
-        let about = (idleSearch ? peer.about ?? peer.display_about : peer.display_about ?? peer.about) ?? ""
-        let branchInPath = !path.isEmpty && detail == peer.branch.map(singleLineDisplayText) && peer.branch != nil
-        let distinguishing = detail == singleLineDisplayText(about) || branchInPath ? "" : detail ?? ""
-        let contexts = idleSearch ? [distinguishing, path, handle, device, hub] :
-            [distinguishing, about, path, handle, device, hub]
-        return resultRow(title: title, harness: peer.harness, contexts: contexts, about: idleSearch ? about : "") {
+        let branchInPath = !path.isEmpty && detail == peer.branch.map(singleLineDisplayText)
+        let contexts = [branchInPath ? "" : detail ?? "", path, handle, device, hub]
+        return resultRow(title: title, harness: peer.harness, contexts: contexts) {
             if !peer.directoryCopyAddress.isEmpty {
                 SessionAddressCopyButton(style: .row, key: WorkspaceStore.addressCopyKey(peer.routeID), feedback: app.copyFeedback) {
                     if selectResult(peerID(peer)), !copyAddress(peer) { inspectSelection() }
@@ -681,17 +677,13 @@ private struct QuickSearchContent: View {
         }
     }
 
-    private func resultRow<Trailing: View>(title: String, harness: String, contexts: [String], about: String = "",
+    private func resultRow<Trailing: View>(title: String, harness: String, contexts: [String],
                                            @ViewBuilder trailing: () -> Trailing) -> some View {
         let context = contextParts(contexts, excluding: title).joined(separator: " · ")
         return HStack(spacing: CitoTokens.Spacing.small) {
             entityIcon(title: title, harness: harness, size: 20)
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: title).font(CitoTokens.sessionTitle).lineLimit(1).help(title)
-                if !about.trimmedWhitespace.isEmpty {
-                    Text(verbatim: about).font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
                 if !context.isEmpty {
                     Text(verbatim: context).lineLimit(1).font(CitoTokens.secondary)
                         .foregroundStyle(NativeSurfaceTokens.secondary).help(context)

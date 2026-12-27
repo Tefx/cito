@@ -17,7 +17,9 @@ assert.doesNotMatch(html,/Prompt Guard: Protected \(Fenced\)/);
 assert.match(markup,/<textarea\b[^>]*id="copyText"[^>]*\breadonly\b/);
 assert.match(markup,/<details[^>]*id="inboxDetails"[^>]*><summary>Details<\/summary>/);
 assert.match(markup,/summary::before\s*\{\s*content:'▸'/);
-assert.match(markup,/@media \(max-width:380px\)\s*\{\s*\.address-row \{ flex-basis:100%/);
+assert.match(markup,/@media \(max-width:440px\)\s*\{\s*\.address-row \{ flex-basis:100%/);
+assert.match(markup,/Copy manually \(⌘C \/ Ctrl\+C\).*Read-only.*id="copyText"/);
+assert.match(markup,/id="hint" hidden>Run cito_listen in chat</);
 assert.match(markup,/#addressHead[^\n]*text-overflow:ellipsis/);
 assert.equal([...markup.matchAll(/sender content is quoted/g)].length,1);
 const policies = [...html.matchAll(/<meta\s+http-equiv="Content-Security-Policy"\s+content="([^"]+)"\s*>/gi)];
@@ -55,10 +57,11 @@ class Option extends Element {
 }
 const child = (node,tag) => node.children.find(n => n.tag === tag);
 const drafts = node => node.children.find(n => n.className === 'signal-meta').children.find(n => n.role === 'status');
-const actions = node => node.children.find(n => n.className === 'actions').children;
+const actionRow = node => node.children.find(n => n.className === 'actions');
+const actions = node => actionRow(node).children.filter(n => n.tag === 'button');
 const draftButton = node => actions(node)[0];
 const message = node => child(node,'pre').textContent;
-const details = node => child(node,'details');
+const details = node => child(actionRow(node),'details');
 function visibleText(node) {
   if (node.hidden) return '';
   const children = node.tag === 'details' && !node.open ? [child(node,'summary')] : node.children;
@@ -124,9 +127,15 @@ for (const value of ['#fff; color: red','{color: red}','<red>','vAr (--x)','uRl 
   assert.equal(styles.has('--color-ring-primary'),false);
   assert.equal(styles.has('--font-mono'),false);
 }
-assert.equal(el('listener').textContent,'○ No active listener · Run cito_listen in chat');
+function checkUnbound() {
+  assert.equal(el('listener').textContent,'No active listener');
+  assert.equal(el('hint').hidden,false);
+  assert.equal(el('hub').hidden,true);
+  assert.equal(el('dot').className,'');
+  assert.equal(el('interrupted').hidden,true);
+}
+checkUnbound();
 for (const id of ['sessions','addressRow','inboxDetails']) assert.equal(el(id).hidden,true,id);
-assert.equal(el('empty').hidden,true);
 assert.equal(el('signals').hidden,true);
 const nodes = ['A','B'].map(session => ({session,listener_id:session,binding_generation:1,
   title:'Review '+session,hub:'work',scoped_id:'work:c_'+session,display_address:'work:alice/mcp#'+session}));
@@ -167,7 +176,9 @@ const emptyInbox = {structuredContent:{acked_signal_ids:[],expired_signal_ids:[]
 for (const [title,expected] of [[ordinaryTitle,ordinaryTitle],[guideTitle,guideTitle],[titleWithId,'Review ( )']]) {
   singleton({...nodes[0],title});
   assert.equal(el('listener').hidden,false);
-  assert.equal(el('listener').textContent,'● '+expected+' · work');
+  assert.equal(el('listener').textContent,expected);
+  assert.equal(el('hub').textContent,'· work');
+  assert.equal(el('hint').hidden,true);
   assert.equal(el('sessions').hidden,true);
   await reply(frames.shift(),emptyInbox);
 }
@@ -207,7 +218,7 @@ assert.deepEqual(el('sessions').children.map(option => option.textContent),
 assert.equal(el('sessions').children[1].value,conversations[0].session);
 assert.equal(el('sessions').hidden,false);
 assert.equal(el('listener').hidden,true);
-assert.equal(el('sessionCount').textContent,'5 sessions');
+assert.equal(el('sessionCount').textContent,'· 5 sessions');
 assert.equal(el('inboxDetails').open,false);
 assert.equal(el('selectedSession').hidden,true);
 assert.deepEqual(frames,[]);
@@ -217,7 +228,7 @@ assert.equal(el('selectedSession').hidden,false);
 const titlePoll = frames.shift();
 status('A');
 assert.equal(el('summary').textContent,'Checking inbox…');
-assert.equal(el('empty').hidden,true);
+assert.equal(el('dot').className,'checking');
 assert.equal(el('addressRow').hidden,true);
 const first = frames.shift();
 const choose = session => { el('sessions').value = session; el('sessions').onchange(); return frames.shift(); };
@@ -245,12 +256,16 @@ assert.equal(el('signals').children.length,1);
 assert.equal(card.children.find(c => c.textContent === 'current')?.textContent,'current');
 const deliver = draftButton(card);
 assert.equal(el('address').textContent,nodes[0].display_address);
-assert.equal(el('summary').textContent+el('unreadCount').textContent,'Connected · 1 unread');
+assert.equal(el('summary').textContent,'Connected');
+assert.equal(el('dot').className,'online');
+assert.equal(el('hub').textContent,'· work');
+assert.equal(el('unreadCount').textContent,'1 unread');
+assert.equal(el('unreadCount').className,'pill unread');
 assert.equal(el('protected').hidden,false);
 assert.equal(el('inboxDetails').open,false);
-assert.equal(el('sessionCount').textContent,'2 sessions');
+assert.equal(el('sessionCount').textContent,'· 2 sessions');
 assert.equal(el('unreadCount').hidden,false);
-assert.match(visibleText(card),/Alice.*Unread/);
+assert.match(visibleText(card),/← Alice.*Unread/);
 assert.doesNotMatch(visibleText(card),/Protected|sender_fixture|sig_|Received:|Copy Message/);
 assert.equal(child(details(card),'summary').textContent,'Info');
 assert.equal(child(details(card),'button').textContent,'Copy Message');
@@ -285,13 +300,19 @@ tick(); await reply(frames.shift(),trusted);
 assert.equal(el('protected').hidden,true);
 tick(); emit({id:frames.shift().id,error:{message:'Hub temporarily offline'}}); await new Promise(setImmediate);
 assert.equal(deliver.disabled,true);
-assert.match(el('summary').textContent,/Offline.*Retrying automatically/);
+assert.equal(el('summary').textContent,'△ Hub unavailable');
+assert.equal(el('dot').className,'offline');
+assert.equal(el('retry').hidden,false);
+assert.equal(el('interrupted').hidden,false);
 assert.equal(el('signals').children.length,0);
-for (const id of ['signals','addressRow','empty','protected','unreadCount','oversized']) assert.equal(el(id).hidden,true,id);
+for (const id of ['signals','addressRow','protected','unreadCount','oversized']) assert.equal(el(id).hidden,true,id);
 assert.equal(el('copyNode').disabled,true);
 assert.ok([...actions(card),child(details(card),'button')].every(b => b.disabled));
 tick(); await reply(frames.shift(),state('current'));
 assert.equal(deliver.disabled,false);
+assert.equal(el('interrupted').hidden,true);
+assert.equal(el('retry').hidden,true);
+assert.equal(el('dot').className,'online');
 assert.equal(deliver.textContent,'I checked chat — try again');
 const sendAgain = async (button, previous) => {
   assert.equal(button.textContent,'Prepare Draft Again');
@@ -312,8 +333,8 @@ const stagedAttempt = frames.shift();
 await reply(stagedAttempt,{}); await staged;
 assert.equal(drafts(card).textContent,'✓ Draft staged · Still unread');
 assert.match(visibleText(card),/✓ Draft staged · Still unread/);
-assert.equal(el('unreadCount').textContent,' · 1 unread'); // A draft receipt is not an acknowledgement.
-assert.equal(el('stagedCount').textContent,' · ✓ 1 staged');
+assert.equal(el('unreadCount').textContent,'1 unread'); // A draft receipt is not an acknowledgement.
+assert.equal(el('stagedCount').textContent,'✓ 1 staged');
 await sendAgain(deliver,stagedAttempt);
 tick(); await reply(frames.shift(),state('current'));
 assert.match(drafts(card).textContent,/Draft staged/);
@@ -324,8 +345,8 @@ assert.equal(el('sessions').children.length,1);
 assert.equal(el('sessions').value,'');
 assert.equal(el('copyNode').disabled,true);
 assert.equal(el('summary').textContent,'Inbox disconnected.');
-assert.equal(el('listener').textContent,'○ No active listener · Run cito_listen in chat');
-for (const id of ['sessions','addressRow','inboxDetails','empty','unreadCount','stagedCount','signals']) {
+checkUnbound();
+for (const id of ['sessions','addressRow','inboxDetails','unreadCount','stagedCount','signals']) {
   assert.equal(el(id).hidden,true,id);
 }
 tick(); assert.deepEqual(frames,[]);
@@ -333,7 +354,7 @@ status('A'); await reply(frames.shift(),state('current'));
 assert.match(drafts(el('signals').children[0]).textContent,/Draft staged/);
 bind(lost);
 assert.equal(el('summary').textContent,'Inbox disconnected.');
-assert.equal(el('listener').textContent,'○ No active listener · Run cito_listen in chat');
+checkUnbound();
 assert.equal(el('sessions').children.length,1);
 assert.equal(el('signals').children.length,0);
 status('A'); await reply(frames.shift(),state('current'));
@@ -341,7 +362,8 @@ status('A'); await reply(frames.shift(),state('current'));
 const longAddress = 'work:alice/mcp#'+('release-readiness-check-'.repeat(8))+'9abe';
 const only = {...conversations[3],display_address:longAddress};
 singleton(only);
-assert.equal(el('listener').textContent,'● '+cjk+' · work');
+assert.equal(el('listener').textContent,cjk);
+assert.equal(el('hub').textContent,'· work');
 assert.equal(el('listener').hidden,false);
 assert.equal(el('sessions').hidden,true);
 assert.equal(el('addressRow').hidden,true); // Wait for the binding to be verified.
@@ -349,7 +371,14 @@ await reply(frames.shift(),state('single'));
 assert.equal(el('addressRow').hidden,false);
 assert.equal(el('address').textContent,longAddress);
 assert.equal(el('addressTail').textContent,longAddress.slice(-9));
-assert.equal(el('sessionCount').textContent,'1 session');
+assert.equal(el('sessionCount').textContent,'');
+assert.equal(el('singleSession').hidden,false);
+const deniedAddress = el('copyNode').onclick();
+rejectCopy(Error('Clipboard unavailable')); await deniedAddress;
+assert.equal(el('copyLabel').textContent,'Copy listener address');
+assert.equal(el('copyText').selection,longAddress);
+assert.equal(activeElement,el('copyText'));
+el('copyNode').focus();
 assert.equal(el('copyNode').textContent,'Copy');
 const copyAddress = el('copyNode').onclick();
 assert.equal(copiedText,longAddress);
@@ -423,7 +452,7 @@ assert.equal(el('manual').hidden,false);
 assert.equal(el('copyText').value,'Wake: current');
 assert.equal(el('copyText').selection,el('copyText').value);
 assert.equal(el('copyLabel').textContent,'Copy prompt from Alice');
-assert.equal(el('notice').textContent,'Use your system copy command.');
+assert.equal(el('notice').hidden,true);
 assert.equal(activeElement,el('copyText'));
 copyMessage.focus();
 const copied = copyMessage.onclick();
@@ -446,7 +475,7 @@ for (const staleSucceeds of [false,true]) {
   copyMessage.focus();
   settleOlder(); await older;
   assert.equal(el('copyText').value,'current');
-  assert.equal(el('notice').textContent,'Use your system copy command.');
+  assert.equal(el('notice').hidden,true);
   assert.equal(activeElement,copyMessage);
 }
 
@@ -482,18 +511,17 @@ const withoutCards = (count,skipped) => ({structuredContent:{...state('unused').
   unread_signals:[],total_unread_count:count,oversized_skipped:skipped}});
 await reply(frames.shift(),withoutCards(0,0));
 assert.equal(el('summary').textContent+el('unreadCount').textContent,'Connected · 0 unread');
-assert.equal(el('empty').hidden,false);
+assert.equal(el('unreadCount').className,'');
 assert.equal(el('unreadCount').hidden,false);
 assert.equal(el('oversized').hidden,true);
 tick(); await reply(frames.shift(),withoutCards(1,1));
 assert.equal(el('signals').children.length,0);
-assert.equal(el('empty').hidden,true);
 assert.equal(el('oversized').hidden,false);
-assert.match(el('oversized').textContent,/1 signal is too large.*Ask your chat/);
-assert.equal(el('unreadCount').textContent,' · 1 unread');
+assert.match(el('oversized').textContent,/1 oversized signal omitted.*cito_inbox/);
+assert.equal(el('unreadCount').textContent,'1 unread');
 tick(); await reply(frames.shift(),withoutCards(0,0));
 assert.equal(el('oversized').hidden,true);
-assert.equal(el('empty').hidden,false);
+assert.equal(el('unreadCount').textContent,' · 0 unread');
 status('A'); await reply(frames.shift(),state('current'));
 if (url) {
   // Only the parent host contacts these fixture endpoints, never the resource VM.

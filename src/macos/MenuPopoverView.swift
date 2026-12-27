@@ -51,7 +51,7 @@ private struct MenuPopoverContent: View {
             header
             Divider()
             ForEach(Array(store.alertStrips.enumerated()), id: \.offset) { _, strip in
-                alertStrip(strip).padding(.horizontal, CitoTokens.Spacing.medium).padding(.top, CitoTokens.Spacing.small)
+                alertStrip(strip).padding(.horizontal, CitoTokens.Spacing.medium).padding(.top, CitoTokens.Spacing.tiny)
             }
             ScrollViewReader { proxy in
                 ScrollView {
@@ -110,7 +110,7 @@ private struct MenuPopoverContent: View {
                         }
                     }
                 }
-                .padding(.horizontal, CitoTokens.Spacing.medium).padding(.vertical, CitoTokens.Spacing.tiny)
+                .padding(.horizontal, CitoTokens.Spacing.medium)
                 .background(Color(nsColor: CitoPalette.card), in: shape)
                 .overlay { shape.strokeBorder(Color(nsColor: CitoPalette.hairline)).allowsHitTesting(false) }
             }
@@ -119,7 +119,7 @@ private struct MenuPopoverContent: View {
             } else if store.currentHub == nil {
                 Text("Waiting for an enabled Hub…").foregroundStyle(NativeSurfaceTokens.secondary)
             }
-        }.padding(.horizontal, CitoTokens.Spacing.medium).padding(.vertical, CitoTokens.Spacing.small)
+        }.padding(.horizontal, CitoTokens.Spacing.medium).padding(.vertical, CitoTokens.Spacing.tiny)
     }
 
     private var header: some View {
@@ -237,7 +237,7 @@ private struct MenuPopoverContent: View {
                         Text(verbatim: message).font(CitoTokens.secondary).foregroundStyle(CitoTokens.foreground(.warning))
                             .lineLimit(2).fixedSize(horizontal: false, vertical: true).help(message)
                     }
-                    CitoActionBar(leading: {
+                    CitoActionBar(verticalPadding: 0, leading: {
                         Button("Deny", role: .destructive) { if let approval { store.deny(approval) } }
                             .buttonStyle(CitoGhostActionStyle(tone: .danger)).disabled(!canDecide)
                     }, trailing: {
@@ -537,7 +537,7 @@ private struct MenuPopoverContent: View {
             Spacer(minLength: 0)
             if row.needs_reload == true, let command = store.reloadCommand(row) {
                 DirectoryReloadButton(command: command, hub: hub.name, harness: row.harness, session: row.session_id,
-                                      feedback: feedback, copy: workspace.copyText)
+                                      feedback: feedback, copy: workspace.copyText).fixedSize(horizontal: true, vertical: false)
             } else if row.needs_reload != true {
                 Button { listen(row, on: hub) } label: { Label("Listen", systemImage: "plus").foregroundStyle(CitoTokens.foreground(.accent)) }.disabled(!canListen(row, on: hub))
             }
