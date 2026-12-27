@@ -25,8 +25,14 @@ struct MenuPopoverView: View {
         }
         .background { if !reduceTransparency { Rectangle().fill(NativeSurfaceTokens.material) } }
         .background(NativeSurfaceTokens.opaqueSurface)
-        .padding(darkBacking ? 1 / scale : 0)
-        .background { if darkBacking { NativeSurfaceTokens.darkVibrancyOnWhite } }
+        // Keep the one-pixel backing out of layout: a detached host may measure
+        // at a different display scale before the popover joins its screen.
+        .overlay {
+            if darkBacking {
+                Rectangle().strokeBorder(NativeSurfaceTokens.darkVibrancyOnWhite, lineWidth: 1 / scale)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
         .frame(width: Self.width)
     }
 }

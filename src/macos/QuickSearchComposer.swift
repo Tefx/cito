@@ -206,15 +206,18 @@ struct WorkspaceFilterMenu<Value: Hashable>: View {
     }
 
     var body: some View {
-        CitoFilterMenu(title: title, accessibilityTitle: accessibilityTitle, isActive: isActive) {
-            choice(model.reset)
-            if model.showsResetDivider { Divider() }
-            ForEach(Array(model.sections.filter { !$0.choices.isEmpty }.enumerated()), id: \.offset) { index, section in
-                if index > 0 { Divider() }
-                if let title = section.title {
-                    Section { ForEach(section.choices, content: choice) } header: { Text(verbatim: title) }
-                } else {
-                    ForEach(section.choices, content: choice)
+        let sections = model.sections.filter { !$0.choices.isEmpty }
+        Group {
+            if sections.contains(where: { $0.title != nil }) {
+                CitoSectionedFilterMenu(title: title, accessibilityTitle: accessibilityTitle, isActive: isActive,
+                                        reset: model.reset, sections: sections, selected: selected, select: select)
+            } else {
+                CitoFilterMenu(title: title, accessibilityTitle: accessibilityTitle, isActive: isActive) {
+                    choice(model.reset)
+                    ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
+                        Divider()
+                        ForEach(section.choices, content: choice)
+                    }
                 }
             }
         }

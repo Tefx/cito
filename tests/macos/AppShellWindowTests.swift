@@ -144,7 +144,7 @@ private func verifyAppShellWindowServerActivation(_ app: NSApplication) async th
         }
         let visibleHeight = screen.visibleFrame.height
         try expect(initial.height < visibleHeight - 28 - 80 && initial == popover.contentSize,
-                   "The first frame must already use the sparse fitted height")
+                   "The first frame must already use the sparse fitted height (initial: \(initial), current: \(popover.contentSize), visible height: \(visibleHeight))")
         func checkImmediateHeight() throws -> CGFloat {
             // Flush the native layout in this turn; do not spin the run loop or wait on a timer.
             host.view.layoutSubtreeIfNeeded()

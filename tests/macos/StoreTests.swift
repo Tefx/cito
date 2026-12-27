@@ -1182,7 +1182,22 @@ private func structuredFilterMenus() throws {
     workspace.open()
     _ = try f.action(.openDirectory)
     for (type, harness, mode) in [(WorkspaceStore.DirectoryType.people, "human", "human"), (.harness("mcp"), "mcp", "plugin"), (.all, "all", "all")] {
-        workspace.selectDirectoryType(type)
+        let current = workspace.selectedDirectoryType
+        let coordinator = CitoSectionedFilterMenu<WorkspaceStore.DirectoryType>.Coordinator()
+        let menu = NSMenu()
+        let filter = CitoSectionedFilterMenu(title: types.reset.title, accessibilityTitle: "Type filter", isActive: current != .all,
+            reset: types.reset, sections: types.sections, selected: current, select: workspace.selectDirectoryType)
+        filter.addChoices(to: menu, target: coordinator)
+        let heading = try menu.item(withTitle: "Agent Apps").unwrap("Missing heading in the native menu")
+        try expect(!heading.isEnabled && heading.action == nil && heading.view != nil)
+        let choices = [types.reset] + types.sections.flatMap(\.choices)
+        let actions = menu.items.filter { $0.action != nil }
+        try expect(actions.map(\.title) == choices.map(\.title))
+        try expect(actions.filter { $0.state == .on }.map(\.title) == choices.filter { $0.id == current }.map(\.title))
+        let index = try choices.firstIndex { $0.id == type }.unwrap("Missing selectable type")
+        let item = actions[index]
+        let action = try item.action.unwrap("Missing native choice action")
+        try expect(NSApplication.shared.sendAction(action, to: item.target, from: item))
         let request = try f.action(.queryDirectory)
         try expect(workspace.selectedDirectoryType == type && request["harness"] as? String == harness && request["harness_mode"] as? String == mode)
         try expect(WorkspaceFilterMenu(model: workspace.directoryTypeMenu, selected: workspace.selectedDirectoryType,
@@ -4343,7 +4358,11 @@ private func renderedLocalCandidates() throws {
         host.allowLocalClicks()
         let (view, _, lines) = try host.backing()
         let labels = lines.map { $0.0.string }
-        try expect(labels.filter { $0 == "Fixture" }.count == 2 && labels.contains("Fixture session #2468"), "\(labels)")
+        let available = try lines.first { $0.0.string == "Available on This Mac" }.unwrap("Missing local candidates heading").1
+        let candidateLabels = lines.filter { $0.1.midX < 0.52 && $0.1.midY < available.midY }.map { $0.0.string }
+        let inspectorLabels = lines.filter { $0.1.midX > 0.52 }.map { $0.0.string }
+        try expect(candidateLabels.filter { $0 == "Fixture" }.count == 1 && candidateLabels.contains("Fixture session #2468") &&
+                   inspectorLabels.filter { $0 == "Fixture" }.count == 1, "\(labels)")
         if !online {
             try expect(labels.contains("Offline") && labels.contains { $0.contains("Offline") && $0.contains("workspace") }, "\(labels)")
         }

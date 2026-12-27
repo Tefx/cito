@@ -10,12 +10,12 @@ struct HowCitoWorksView: View {
             Text("How Cito Works").font(CitoTokens.question)
                 .accessibilityAddTraits(.isHeader)
             diagram
-            VStack(spacing: CitoTokens.Spacing.small) {
-                HStack(alignment: .top, spacing: CitoTokens.Spacing.small) {
+            Grid(alignment: .topLeading, horizontalSpacing: CitoTokens.Spacing.small, verticalSpacing: CitoTokens.Spacing.small) {
+                GridRow {
                     topic("Auto vs Pin", "Auto listens to new local sessions. Pin keeps a session listening when Auto is off.")
                     topic("Quick Search ⌘K", "Press ⌘K in Cito to find people and sessions, copy addresses, or send a message.")
                 }
-                HStack(alignment: .top, spacing: CitoTokens.Spacing.small) {
+                GridRow {
                     topic("Local vs Cloud MCP", "Set up apps on this Mac in Agent Apps. For apps elsewhere, use a Hub’s Remote MCP URL.")
                     topic("Prompt Guard vs Agent Management", "Prompt Guard checks messages. Agent Management sets who can change sessions.")
                 }
@@ -61,7 +61,7 @@ struct HowCitoWorksView: View {
     }
 
     private func topic(_ title: String, _ detail: String) -> some View {
-        CitoCard {
+        CitoCard(fillsRow: true) {
             Text(verbatim: title).font(CitoTokens.body.weight(.semibold)).accessibilityAddTraits(.isHeader)
             Text(verbatim: detail).font(CitoTokens.secondary).foregroundStyle(CitoTokens.foreground(.muted))
         }

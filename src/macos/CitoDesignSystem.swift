@@ -346,17 +346,20 @@ struct CitoSection<Trailing: View, Content: View>: View {
 struct CitoCard<Content: View>: View {
     var tone: CitoTone?
     private let header: AnyView?
+    private let fillsRow: Bool
     @ViewBuilder let content: () -> Content
 
-    init(tone: CitoTone? = nil, @ViewBuilder content: @escaping () -> Content) {
+    init(tone: CitoTone? = nil, fillsRow: Bool = false, @ViewBuilder content: @escaping () -> Content) {
         self.tone = tone
         self.header = nil
+        self.fillsRow = fillsRow
         self.content = content
     }
 
     init<Header: View>(tone: CitoTone? = nil, @ViewBuilder header: () -> Header, @ViewBuilder content: @escaping () -> Content) {
         self.tone = tone
         self.header = AnyView(header())
+        self.fillsRow = false
         self.content = content
     }
 
@@ -367,7 +370,7 @@ struct CitoCard<Content: View>: View {
             content()
         }
         .padding(CitoTokens.Spacing.medium)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: fillsRow ? .infinity : nil, alignment: .topLeading)
         .background(tone.map(CitoTokens.background) ?? Color(nsColor: CitoPalette.card), in: shape)
         .overlay { shape.strokeBorder(Color(nsColor: CitoPalette.hairline)).allowsHitTesting(false) }
     }
@@ -461,6 +464,89 @@ struct CitoFilterMenu<Content: View>: View {
         .menuStyle(.borderlessButton).menuIndicator(.hidden)
         .accessibilityLabel(Text(verbatim: accessibilityTitle))
         .accessibilityValue(Text(verbatim: title))
+    }
+}
+
+/// SwiftUI's Section headers use AppKit's faint disabled ink. Give headings
+/// their own static label while letting NSMenu track and dispatch every choice.
+struct CitoSectionedFilterMenu<Value: Hashable>: NSViewRepresentable {
+    let title: String
+    let accessibilityTitle: String
+    let isActive: Bool
+    let reset: CitoFilterMenuModel<Value>.Choice
+    let sections: [CitoFilterMenuModel<Value>.Section]
+    let selected: Value
+    let select: (Value) -> Void
+
+    final class Coordinator: NSObject, NSMenuDelegate {
+        var populate: ((NSMenu, Coordinator) -> Void)?
+
+        func menuNeedsUpdate(_ menu: NSMenu) {
+            // Leave the hidden pull-down title alone. Snapshot fresh choices at
+            // the start of tracking, not on each background SwiftUI update.
+            while menu.numberOfItems > 1 { menu.removeItem(at: menu.numberOfItems - 1) }
+            populate?(menu, self)
+        }
+
+        @objc func choose(_ sender: NSMenuItem) {
+            (sender.representedObject as? () -> Void)?()
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSPopUpButton {
+        let button = NSPopUpButton(frame: .zero, pullsDown: true)
+        button.isBordered = false
+        button.controlSize = .small
+        button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        menu.addItem(NSMenuItem()) // Pull-down's hidden title item.
+        menu.delegate = context.coordinator
+        button.menu = menu
+        return button
+    }
+
+    func updateNSView(_ button: NSPopUpButton, context: Context) {
+        button.font = .systemFont(ofSize: 12, weight: isActive ? .semibold : .regular)
+        button.setAccessibilityLabel(accessibilityTitle)
+        button.setAccessibilityValue(title)
+        context.coordinator.populate = addChoices
+        if let titleItem = button.menu?.item(at: 0), titleItem.title != title {
+            titleItem.title = title
+            button.synchronizeTitleAndSelectedItem()
+        }
+    }
+
+    func addChoices(to menu: NSMenu, target: Coordinator) {
+        func addChoice(_ choice: CitoFilterMenuModel<Value>.Choice) {
+            let item = menu.addItem(withTitle: choice.title, action: #selector(Coordinator.choose(_:)), keyEquivalent: "")
+            item.target = target
+            item.representedObject = { select(choice.id) }
+            item.state = choice.id == selected ? .on : .off
+        }
+        addChoice(reset)
+        for section in sections {
+            menu.addItem(.separator())
+            if let title = section.title { menu.addItem(Self.heading(title)) }
+            section.choices.forEach(addChoice)
+        }
+    }
+
+    private static func heading(_ title: String) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.isEnabled = false
+        let label = NSTextField(labelWithString: title)
+        label.font = .systemFont(ofSize: 11, weight: .semibold)
+        label.textColor = .labelColor
+        let size = label.fittingSize
+        let inset: CGFloat = 14
+        label.frame = .init(x: inset, y: 2, width: size.width, height: size.height)
+        let row = NSView(frame: .init(x: 0, y: 0, width: size.width + 2 * inset, height: size.height + 4))
+        row.addSubview(label)
+        item.view = row
+        return item
     }
 }
 
