@@ -112546,7 +112546,7 @@ phases:
   - id: v133.macos-foundation
     name: 'Swift foundation: single-pass layout & Option C primitives, unmanaged_reason
       wire decode, Cloud/Remote MCP store classification & All Types grouping'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -112640,6 +112640,17 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-27T10:07:50.728258Z'
+    done_at: '2026-12-27T10:24:16.689391+00:00'
+    evidence: 'Rebased onto main (7f6e8fe8) and fast-forwarded as 21a1725d21896e5fe7e969c6f2b51be8b3047d04
+      (worktree & branch removed; 6 files +497/-30). Added UpdateState.unmanagedReason,
+      single authoritative NodePlacement (.device | .hubHosted) helper used by WorkspaceStore
+      (DeviceScope, DirectoryType, deviceFilterMenu, directoryTypeMenu, hubFilterMenu,
+      senderLocation) and MenuStore (cloudRemoteMCP, DeviceID.cloudRemoteMCP, deviceFilterMenu),
+      plus shared Option C primitives in CitoDesignSystem.swift (CitoFittedHeightLayout,
+      CitoContentSizing.fittedSize, CitoCollapsibleCard, CitoFilterMenu, CitoHelpButton).
+      Verified tests/macos/run_swift_tests.sh: 449 core/Markdown/scaling/store cases
+      (1.857s), 19 rendered surface cases (27.715s), 1 WindowServer case (7.671s)
+      all PASS.'
   - id: v133.macos-menu-settings-guidance
     name: Menu Popover single-pass sizing & card rhythm, Settings Option C controls,
       UpdateSheet reasons & How Cito Works modal
