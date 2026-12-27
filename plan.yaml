@@ -111465,7 +111465,7 @@ phases:
   - id: v131.repair-legacy-rotation
     name: 'Repair Legacy v0.34.1 CLI Rotation Trigger, Exhausted Delivery Handling
       & DESIGN Sync [REQUIRES_SKILL: dse-closure]'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -111574,3 +111574,29 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-27T06:53:43.682117Z'
+    done_at: '2026-12-27T07:09:52.556752+00:00'
+    evidence: 'Implemented and integrated v131.repair-legacy-rotation as 75975c91681900b5265145d32ba37c4188512d52
+      (fast-forwarded onto main; worktree & branch removed; 4 allowlisted files changed,
+      +140/-32; zero blocked_paths edits; codegraph sync updated).
+
+      Closed V131-01 from v131.gate R1: replaced hub_event_credential_rotated trigger
+      in storage.rs (DROP TRIGGER IF EXISTS + CREATE TRIGGER) so ANY writer (including
+      shipped v0.34.1 CLI) resets consecutive_failures=0 on rotation, reactivation
+      from non-active, or active expiry renewal, increments credential_epoch on credential/mode/reactivation
+      transitions, and marks pre-rotation exhausted (attempts >= MAX_ATTEMPTS) pending/in_flight
+      deliveries failed without charging the renewed credential. Removed duplicate
+      reset/attempt logic in event_push.rs:subscribe so the trigger is the single
+      source of truth; aligned docs/DESIGN.md:308-310.
+
+      Regression tests cover exact v0.34.1 CLI upsert SQL (A->B->A after 4 failures,
+      same-credential renewal, reactivation from inactive, exhausted attempts=5 reclaim,
+      current-epoch 410 & 5 genuine failures, PRAGMA recursive_triggers=ON, old-trigger
+      upgrade).
+
+      Verification: fmt & diff --check clean; Clippy 0 warnings; hub:: 208 passed/1
+      ignored/0 failed; site-clipboard.mjs 37/37.
+
+      Fresh detached ad-hoc 0.34.1 candidate DMG: /Users/tefx/Projects/cito/target/v131-signoff/candidate/Cito-macos-arm64.dmg
+      (12,011,576 bytes, SHA-256 ae7be95117a096d30f7b088437d14e56745f10fd3c6f891a47848e6c32bfaad2;
+      shasum -c, hdiutil verify, 60/60 entries, 8/8 arm64, 0 forbidden items, strict
+      ad-hoc codesign, cito v0.34.1).'
