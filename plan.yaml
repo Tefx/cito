@@ -113522,3 +113522,631 @@ phases:
       arm64, 0 forbidden items, cito v0.34.1). Refreshed 6 WindowServer captures (folded
       Menu, Inbox, Directory Dark+Light) + MANIFEST.md (105/105 links verified). Light
       Menu remains Aqua-fixture launcher.'
+- id: v134
+  name: 'V134 Calm Architectural Modernism Public Website Redesign, Option C Asset
+    Refresh & 3-Column Docs Overhaul (Stage 1 at v0.34.1) [REQUIRES_SKILL: ui-craft]'
+  status: pending
+  gate: 'Stage 1 website redesign sign-off at v0.34.1 (no version bump, no git tag,
+    no Release/Homebrew/Pages dispatch): (1) docs/design/website/ archived verbatim
+    passing shasum -a 256 -c SHA256SUMS + docs/WEBSITE_UI_CONTRACT.md (<=150 lines)
+    with 3 ledgers; (2) all 6 site/assets/screenshots/*.png refreshed from Option
+    C captures (with README.md & guide.html aspect/alt/caption parity) + 1200x630
+    RGBA site/assets/og-card.png; (3) all 5 pure-static zero-build site/ HTML pages
+    + styles/scripts faithfully matching Calm Architectural Modernism (Warm Paper/Deep
+    Warm Charcoal, Pi-first, zero Claude illustrative examples, zero screenshots on
+    index.html, truthful amber Prompt Guard, 3-column Docs layout with desktop right
+    TOC rail + narrow sticky toc-compact, ZERO inline style=, all 12 DMG links & enduring
+    invariants intact); (4) node crates/cito-native/tests/support/site-clipboard.mjs
+    (with zero weakened security/download/version/a11y/link/source-sync assertions),
+    python3 packaging/release.py check, and packaging/test_release.py 100% green;
+    (5) Playwright 5-page x {light,dark} x {1440x900,1024x800,390x844} geometric/interactive
+    audit 0 defects + 13 dpr=2 screenshots in /tmp/cito-v134-signoff/final/; (6) independent
+    blind uiux-auditor PASS + independent FULL gate-reviewer PASS.'
+  depends_on:
+  - v133
+  steps:
+  - id: v134.archive-and-assets
+    name: Archive Design Plates, Author WEBSITE_UI_CONTRACT.md, Refresh Option C Screenshots
+      & OG Card
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: ui-craft]
+
+
+      Deliver:
+
+      - [D1-ARCHIVE] docs/design/website/{preview.html,SHA256SUMS,renders/*.png,baseline/*.png}:
+      archive /tmp/ui-design-cito-site-v3/{preview.html,renders/*.png,baseline/*.png}
+      (13 files) verbatim into docs/design/website/ and write docs/design/website/SHA256SUMS
+      keeping those exact 13 verbatim hashes (excluding audit.mjs so `(cd docs/design/website
+      && shasum -a 256 -c SHA256SUMS)` exits 0 with 13/13 OK).
+
+      - [D1-CONTRACT] docs/WEBSITE_UI_CONTRACT.md (<=150 lines): author concise English-only
+      UI contract citing the exact repo-tracked docs/design/website/ plate paths verbatim
+      with three explicit ledgers: Preserved Capabilities & Brand, Retired UI Debt,
+      and Verification Contract.
+
+      - [D2-SHOTS] site/assets/screenshots/{menu,directory,activity,settings-apps,settings-channels,settings-hubs}-dark.png:
+      refresh all 6 PNGs from current Option C captures (target/v133-polish/final/{menu-folded-dark,directory-dark,inbox-dark}.png
+      and target/v133-signoff/final/windowserver/settings-{agent-apps,human-channels,hubs-network}-dark.png),
+      verifying natural 2x dimensions.
+
+      - [D2-README] README.md (line 23): update the directory-dark.png <img> width/height
+      attributes to exact natural 2x logical ratio (760x542 for 1520x1084) while preserving
+      alt text, caption, DMG link, and `# -> cito v0.34.1`.
+
+      - [D2-OG] site/assets/og-card.png: regenerate as an exact 1200x630 RGBA PNG
+      (PNG color type 6) matching the Calm Architectural Modernism visual identity
+      (Warm Paper / Cito Blue / neutral English brand copy, zero Claude examples).
+
+
+      Implementation Notes (Non-Binding):
+
+      - Verify source hashes in /tmp/ui-design-cito-site-v3/ before copying; never
+      modify archived plate bytes.
+
+      - Never place preview.html inside site/ (packaging/test_release.py asserts exactly
+      5 HTML files under site/).
+
+      - Keep README.md directory-dark.png alt text and `*Directory on macOS: ...*`
+      caption intact so site/docs/guide.html can match them verbatim in Wave 2.
+
+
+      Boundary:
+
+      - Owner: frontend-engineer. Version stays 0.34.1; no tags, no live ~/.cito/
+      or daemon/Hub changes.
+
+      - scope.allowed_paths: docs/design/website/**, docs/WEBSITE_UI_CONTRACT.md,
+      site/assets/screenshots/*.png, site/assets/og-card.png, README.md
+
+      - scope.blocked_paths: Cargo.toml, Cargo.lock, crates/cito-native/Cargo.toml,
+      crates/cito-native/src/**, src/macos/**, plugins/**, packaging/**, .github/**,
+      bin/**, plan.yaml
+
+
+      Admit:
+
+      - `(cd docs/design/website && shasum -a 256 -c SHA256SUMS)` reports 13/13 OK;
+      `wc -l docs/WEBSITE_UI_CONTRACT.md` <= 150; Python header inspection confirms
+      exact Option C PNG dimensions and 1200x630 colortype=6 og-card.png; `python3
+      packaging/release.py check` passes.
+
+
+      Recovery:
+
+      - Re-copy verbatim from /tmp/ui-design-cito-site-v3/ or target/v133-* on checksum
+      mismatch; stop and escalate if any approved plate or Option C capture is missing.'
+    verification: (cd docs/design/website && shasum -a 256 -c SHA256SUMS) && test
+      "$(wc -l < docs/WEBSITE_UI_CONTRACT.md)" -le 150 && python3 -c "import struct,
+      glob; d=open('site/assets/og-card.png','rb').read(26); assert d[:8]==b'\x89PNG\r\n\x1a\n'
+      and struct.unpack('>II',d[16:24])==(1200,630) and d[25]==6; print('og-card OK');
+      [print(p, struct.unpack('>II',open(p,'rb').read(24)[16:24])) for p in sorted(glob.glob('site/assets/screenshots/*.png'))]"
+      && python3 packaging/release.py check
+    evidence_template: 'Commands + outputs: (1) `(cd docs/design/website && shasum
+      -a 256 -c SHA256SUMS)` (13/13 OK), (2) `wc -l docs/WEBSITE_UI_CONTRACT.md`,
+      (3) PNG dimension & colortype check for all 6 screenshots + og-card.png, (4)
+      `python3 packaging/release.py check`, (5) `git diff --stat`.'
+    refs:
+    - README.md
+    - docs/RELEASING.md
+    - site/assets/og-card.png
+    - site/assets/screenshots/directory-dark.png
+    agent: frontend-engineer
+  - id: v134.styles-and-homepage
+    name: Build Calm Architectural Modernism Design System, Vanilla UI Script & Pi-First
+      Homepage
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: ui-craft]
+
+
+      Deliver:
+
+      - [D3-CSS] site/styles/tokens.css & site/styles/main.css: implement Calm Architectural
+      Modernism design system faithfully matching /tmp/ui-design-cito-site-v3/preview.html
+      and renders/*.png — Warm Paper (#FAF9F6) light default + Deep Warm Charcoal
+      (#131211) dark via prefers-color-scheme and optional zero-inline-style [data-theme]
+      attribute, Cito Blue (#2563EB / #60A5FA), crisp 1px hairlines, 1140px 12-column
+      grid, complete shared 3-column Docs layout styles (sticky left nav, ~700px centered
+      prose, desktop >=1080px sticky right .docs-toc rail, narrow-width sticky .toc-compact
+      with `.toc-compact :focus-visible { outline-offset: -3px }`, and NO `overflow:
+      hidden`/`overflow-x: hidden` on html/body).
+
+      - [D3-JS] site/scripts/site-ui.js: add minimal zero-build vanilla JS for interactive
+      3-step hero workflow, HITL reply demo, and optional theme toggle using CSS classes/data-attributes
+      only (ZERO inline style=). Keep site/scripts/hero-preview.js untouched so its
+      strict Node VM clipboard harness passes unchanged.
+
+      - [D3-HOME] site/index.html: full homepage redesign matching renders/home-*.png
+      — Pi-first hero (`Pi · Mac Studio`), Differentiator 01 SVG diagram (`Pi (Built-in
+      · macOS & Linux)` #1), Differentiator 02 Inbox visual (`Pi · Mac Studio · Q4
+      Report` + truthful amber `Prompt Guard · Protected (Fenced)` / `[trust: untrusted]`
+      / `Protected` pill, NO fictional Approve buttons), Grok Bot (Remote MCP + Webhook)
+      + Codex + Pi across all examples, ZERO Claude illustrative examples (`Claude
+      Code` ONLY as objective factual row matching plugins/claude/plugin.json in Compatibility
+      matrix alongside Pi [Primary], Codex, Antigravity, Remote MCP/Webhook, Telegram),
+      ZERO screenshots on index.html (100% native HTML/CSS/SVG).
+
+      - [D4-HOME-INV] Preserve all enduring homepage invariants: `<meta name="application-version"
+      content="0.34.1">`, canonical `<footer class="site-footer"><strong>Cito v0.34.1</strong>...`
+      (strong as direct first child), ZERO inline `style=`, 3 DMG download anchors
+      (`Download` in header, `Download Cito for macOS` in hero & footer, `target="_blank"
+      rel="noopener noreferrer"`), `<a class="skip-link" href="#main-content">`, single
+      `<pre tabindex="0">` (`brew install --cask tefx/tap/cito`) inside `<div class="code-block">`
+      with hidden `data-copy-code` button, links to `./docs/hosting.html#remote-mcp`,
+      `./docs/guide.html#cloud-chat`, `./docs/guide.html#first-signal`, `&nbsp;→`/`&nbsp;↗`,
+      zero env var names, ordered single-H1 hierarchy, English-only neutral copy.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Inspect /tmp/ui-design-cito-site-v3/preview.html and /tmp/ui-design-cito-site-v3/renders/home-*.png
+      directly before authoring; do NOT alter site/scripts/hero-preview.js because
+      site-clipboard.mjs executes it in a mock DOM that asserts querySelectorAll(''[data-copy-code]'')
+      only.
+
+      - Ensure `<footer class="site-footer">` immediately begins with `<strong>Cito
+      v0.34.1</strong>` (no wrapper div before strong) so site-clipboard.mjs regex
+      passes; align inner content to 1140px via CSS padding/grid on `.site-footer`.
+
+      - Keep SVG `<text>` clearance >=10px horizontal and >=8px vertical inside enclosing
+      `<rect>` nodes.
+
+
+      Boundary:
+
+      - Owner: frontend-engineer. Version stays 0.34.1; pure static HTML/CSS/vanilla
+      JS (zero build step).
+
+      - scope.allowed_paths: site/styles/tokens.css, site/styles/main.css, site/scripts/site-ui.js,
+      site/index.html
+
+      - scope.blocked_paths: Cargo.toml, Cargo.lock, crates/cito-native/Cargo.toml,
+      crates/cito-native/src/**, src/macos/**, plugins/**, packaging/**, .github/**,
+      bin/**, plan.yaml
+
+
+      Admit:
+
+      - `python3 packaging/release.py check` and `python3 -m unittest discover -s
+      packaging -p ''test_*.py'' -v` pass; zero inline `style=` on site/index.html;
+      headless Playwright check on site/index.html across {1440x900,1024x800,390x844}
+      x {light,dark} reports 0 console errors, 0 horizontal overflow, SVG text clearance
+      >=10px/8px, and working 3-step hero + HITL reply interaction.
+
+
+      Recovery:
+
+      - Fix CSS/SVG geometry or markup regressions in-place; never weaken release/accessibility
+      invariants or add inline styles.'
+    verification: python3 packaging/release.py check && python3 -m unittest discover
+      -s packaging -p 'test_*.py' -v && python3 -c "import re; h=open('site/index.html').read();
+      assert not re.search(r'<[a-z][^>]*\sstyle\s*=', h, re.I); assert not re.search(r'\b(?:CLAUDE_CODE_MESSAGING_SOCKET|CODEX_THREAD_ID|CITO_[A-Z0-9_]+)\b',
+      h); print('index.html static checks OK')"
+    evidence_template: 'Commands + outputs: (1) `python3 packaging/release.py check`,
+      (2) `python3 -m unittest discover -s packaging -p ''test_*.py'' -v`, (3) inline-style
+      & env-var grep on site/index.html, (4) Playwright smoke summary on site/index.html
+      (6 viewport x theme cells + interactive 3-step & HITL check), (5) `git diff
+      --stat`.'
+    refs:
+    - site/styles/tokens.css
+    - site/styles/main.css
+    - site/scripts/hero-preview.js
+    - site/index.html
+    - plugins/pi/plugin.json
+    - plugins/codex/plugin.json
+    - plugins/antigravity/plugin.json
+    - plugins/claude/plugin.json
+    - plugins/telegram/plugin.json
+    agent: frontend-engineer
+  - id: v134.docs-user-operator
+    name: Redesign User Guide & Host a Hub Docs to 3-Column Layout with Option C Captures
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: ui-craft]
+
+
+      Deliver:
+
+      - [D3-DOCS-LAYOUT] site/docs/guide.html & site/docs/hosting.html: migrate both
+      pages to the Calm Architectural Modernism 3-column Docs layout matching docs/design/website/renders/docs-{light,dark}.png
+      and docs/WEBSITE_UI_CONTRACT.md — sticky left section nav (`For Users` / `For
+      Hub Operators` / `For Developers`), ~700px centered editorial prose column,
+      always-visible sticky right "On this page" rail on desktop (>=1080px) + responsive
+      sticky `<details class="toc-compact"><summary>On this page</summary>...</details>`
+      on narrow widths listing every h2/h3 id, `<a class="heading-anchor" href="#id">`,
+      `rel="prev"`/`rel="next"`, shared site-ui.js + hero-preview.js, ZERO inline
+      `style=`, `<meta name="application-version" content="0.34.1">`, canonical `<footer
+      class="site-footer"><strong>Cito v0.34.1</strong>...`.
+
+      - [D3-GUIDE] site/docs/guide.html: Pi-first onboarding (`Pi` #1; Grok Bot, Codex,
+      and Pi across illustrative examples; ZERO Claude illustrative examples while
+      keeping factual `#claude` anchor/reference for manifest compatibility links);
+      embed all 6 refreshed Option C screenshots (`site/assets/screenshots/*.png`)
+      once each with exact natural 2x `width`/`height` attributes, accurate alt text,
+      and exact `directory-dark.png` `{alt, caption}` parity with `README.md`; preserve
+      all 3 DMG download anchors (`Download` in header, `#option-2-download-cito-app-for-macos`
+      under `#installation`, `Download Cito for macOS` in footer), `#cloud-chat`,
+      `#first-signal`, `#telegram-pairing`, `#linux-cli`, `#updates`, `#uninstall`,
+      `#agent-apps`, `#local-mcp`, `#sharing-across-your-own-macs-lan-tailscale`,
+      Shared Bot & No Auth / Hub Trust terminology.
+
+      - [D3-HOSTING] site/docs/hosting.html: preserve 100% of operator technical reference
+      content verbatim-accurate — `#standalone`, `#docker`, `#systemd`, `#reverse-proxy`
+      (Nginx `client_max_body_size 8m;`), `#oidc` (2 UUID subjects, port 8400, exact
+      `sub` claim, restart note), `#telegram` (Shared Bot `Replies & Alerts (Primary)`,
+      `Alerts Only (Shared Bot)`, `Send Test`, `CITO_TELEGRAM_INBOUND_MODE=outbound_only`),
+      `#remote-mcp`, `#event-push` (stateless `io.modelcontextprotocol/clientCapabilities`,
+      `-32015`, JSON-RPC `events/subscribe` example), `#backup` (`test -s ... && sqlite3
+      ... .backup`), complete `#environment` tables matching all production `CITO_*`
+      reads, Linux kernel 5.3 / `pidfd_open` / `libsqlite3-dev` / `pkg-config` / `libsqlite3-0`,
+      No Auth / Hub Trust terminology, isolated destructive CLI copy blocks, 2 DMG
+      anchors (header/footer), all `<pre tabindex="0">` inside `<div class="code-block">`
+      with hidden `data-copy-code` controls, `&nbsp;→`/`&nbsp;↗`.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Inspect docs/design/website/renders/docs-{light,dark}.png, docs/WEBSITE_UI_CONTRACT.md,
+      and crates/cito-native/tests/support/site-clipboard.mjs assertions for guide.html
+      and hosting.html before editing so every anchor ID, table row, and code example
+      remains source-synced.
+
+      - Keep all existing `#id` fragments required by README.md, deploy/hub/README.md,
+      and docs/*.md intact.
+
+
+      Boundary:
+
+      - Owner: frontend-engineer. Version stays 0.34.1; zero build step; English-only
+      neutral copy.
+
+      - scope.allowed_paths: site/docs/guide.html, site/docs/hosting.html
+
+      - scope.blocked_paths: Cargo.toml, Cargo.lock, crates/cito-native/Cargo.toml,
+      crates/cito-native/src/**, src/macos/**, plugins/**, packaging/**, .github/**,
+      bin/**, plan.yaml
+
+
+      Admit:
+
+      - `python3 packaging/release.py check` passes; zero inline `style=` on guide.html
+      & hosting.html; all 6 Option C screenshots render with exact aspect ratios &
+      README.md parity; all guide/hosting/environment/OIDC/Event-Push/Shared-Bot/anchor
+      checks pass.
+
+
+      Recovery:
+
+      - Repair missing anchors, TOC entries, or source-synced tables in-place; do
+      not weaken site-clipboard.mjs assertions.'
+    verification: "python3 packaging/release.py check && python3 -c \"import re\n\
+      for p in ('site/docs/guide.html','site/docs/hosting.html'):\n  h=open(p).read()\n\
+      \  assert not re.search(r'<[a-z][^>]*\\sstyle\\s*=', h, re.I), p\n  assert '<details\
+      \ class=\\\"toc-compact\\\">' in h and 'rel=\\\"prev\\\"' in h and 'rel=\\\"\
+      next\\\"' in h, p\nprint('guide & hosting static checks OK')\""
+    evidence_template: 'Commands + outputs: (1) `python3 packaging/release.py check`,
+      (2) inline-style & heading/TOC/anchor check on guide.html & hosting.html, (3)
+      targeted docs/guide/hosting verification from site-clipboard.mjs, (4) `git diff
+      --stat`.'
+    refs:
+    - site/docs/guide.html
+    - site/docs/hosting.html
+    - site/styles/main.css
+    - crates/cito-native/tests/support/site-clipboard.mjs
+    - README.md
+    depends_on:
+    - v134.archive-and-assets
+    - v134.styles-and-homepage
+    agent: frontend-engineer
+  - id: v134.docs-dev-reference
+    name: Redesign Plugin Authoring & Architecture/Reference Docs to 3-Column Layout
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: ui-craft]
+
+
+      Deliver:
+
+      - [D3-DOCS-LAYOUT] site/docs/plugins.html & site/docs/architecture.html: migrate
+      both pages to the Calm Architectural Modernism 3-column Docs layout matching
+      docs/design/website/renders/docs-{light,dark}.png and docs/WEBSITE_UI_CONTRACT.md
+      — sticky left section nav (`For Users` / `For Hub Operators` / `For Developers`),
+      ~700px centered editorial prose column, always-visible sticky right "On this
+      page" rail on desktop (>=1080px) + responsive sticky `<details class="toc-compact"><summary>On
+      this page</summary>...</details>` on narrow widths listing every h2/h3 id, `<a
+      class="heading-anchor" href="#id">`, `rel="prev"`/`rel="next"`, shared site-ui.js
+      + hero-preview.js, ZERO inline `style=`, `<meta name="application-version" content="0.34.1">`,
+      canonical `<footer class="site-footer"><strong>Cito v0.34.1</strong>...`, 2
+      DMG download anchors each (`Download` in header, `Download Cito for macOS` in
+      footer, `target="_blank" rel="noopener noreferrer"`), `<a class="skip-link"
+      href="#main-content">`, `&nbsp;→`/`&nbsp;↗`, ordered single-H1 heading hierarchy.
+
+      - [D3-PLUGINS] site/docs/plugins.html: preserve 100% of NDJSON subprocess plugin
+      protocol reference, manifest schemas, capabilities, and copyable `<pre tabindex="0">`
+      `<div class="code-block">` examples (English-only neutral copy; zero Claude
+      illustrative examples).
+
+      - [D3-ARCH] site/docs/architecture.html: preserve 100% of CLI command synopses
+      (`#cli-commands`, exact match to Rust `cli.rs`/`hub/cli.rs`/`SETUP_USAGE`, isolated
+      copy controls for `cito setup --disconnect-all` and `cito setup --uninstall`,
+      `Auth mode <code>none</code> means <strong>No Auth</strong>`), ALL 9 MCP tool
+      reference cards (`#tool-reference` caller validation, `#mcp-tools`, exact `<h4
+      id="NAME"><code>NAME</code>...</h4><code class="reference-signature">{...}</code>`
+      + `<strong>Daemon stdio:</strong>` & `<strong>Hub /mcp:</strong>` semantics),
+      responsive `<picture>` topology SVGs (`architecture-topology-mobile.svg` at
+      `(max-width: 760px)` & `architecture-topology.svg` with exact width/height),
+      and No Auth / Hub Trust terminology.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Inspect docs/design/website/renders/docs-{light,dark}.png, docs/WEBSITE_UI_CONTRACT.md,
+      and crates/cito-native/tests/support/site-clipboard.mjs CLI/MCP/SVG checks before
+      editing so zero source-synced reference assertions drift.
+
+      - Keep `site/assets/art/architecture-topology*.svg` untouched unless aspect/accessibility
+      parity requires otherwise (they are outside allowed_paths and already verified).
+
+
+      Boundary:
+
+      - Owner: frontend-engineer. Version stays 0.34.1; zero build step; English-only
+      neutral copy.
+
+      - scope.allowed_paths: site/docs/plugins.html, site/docs/architecture.html
+
+      - scope.blocked_paths: Cargo.toml, Cargo.lock, crates/cito-native/Cargo.toml,
+      crates/cito-native/src/**, src/macos/**, plugins/**, packaging/**, .github/**,
+      bin/**, plan.yaml
+
+
+      Admit:
+
+      - `python3 packaging/release.py check` passes; zero inline `style=` on plugins.html
+      & architecture.html; all CLI synopsis, 9 MCP tool cards, responsive topology
+      `<picture>`, TOC, heading-anchor, and No Auth / Hub Trust checks pass.
+
+
+      Recovery:
+
+      - Repair any drifted CLI flag, MCP signature, or TOC anchor in-place; do not
+      weaken site-clipboard.mjs assertions.'
+    verification: "python3 packaging/release.py check && python3 -c \"import re\n\
+      for p in ('site/docs/plugins.html','site/docs/architecture.html'):\n  h=open(p).read()\n\
+      \  assert not re.search(r'<[a-z][^>]*\\sstyle\\s*=', h, re.I), p\n  assert '<details\
+      \ class=\\\"toc-compact\\\">' in h and 'rel=\\\"prev\\\"' in h and 'rel=\\\"\
+      next\\\"' in h, p\nprint('plugins & architecture static checks OK')\""
+    evidence_template: 'Commands + outputs: (1) `python3 packaging/release.py check`,
+      (2) inline-style & heading/TOC/anchor check on plugins.html & architecture.html,
+      (3) targeted CLI/MCP/SVG verification from site-clipboard.mjs, (4) `git diff
+      --stat`.'
+    refs:
+    - site/docs/plugins.html
+    - site/docs/architecture.html
+    - site/styles/main.css
+    - crates/cito-native/tests/support/site-clipboard.mjs
+    depends_on:
+    - v134.archive-and-assets
+    - v134.styles-and-homepage
+    agent: frontend-engineer
+  - id: v134.consolidate-and-verify
+    name: Consolidate Cross-Page Parity, Update Scoped Homepage Tests & Run Playwright
+      5-Page Matrix Audit + Signoff Captures
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: ui-craft]
+
+
+      Deliver:
+
+      - [D4-TESTS] crates/cito-native/tests/support/site-clipboard.mjs: update ONLY
+      the explicitly retired legacy homepage DOM assertions (replacing retired `#stage-send`
+      CSS-target stepper and `#directory-heading` shrunk-screenshot gallery checks
+      with strict assertions for the new Pi-first 3-step workflow, `./docs/hosting.html#remote-mcp`
+      + `./docs/guide.html#cloud-chat` + `./docs/guide.html#first-signal` links, and
+      manifest-backed Compatibility matrix including Pi primary + all bundled `plugins/*/plugin.json`
+      harnesses + Remote MCP/Webhook + Telegram). Do NOT weaken ANY security, download,
+      version, accessibility, link, or source-sync assertion!
+
+      - [D5-HARNESS] crates/cito-native/tests/support/site-visual-audit.mjs: adapt
+      `/tmp/ui-design-cito-site-v3/audit.mjs` into a clean reusable Playwright audit
+      & capture script exercising ALL 5 built `site/` pages (`index.html`, `docs/{guide,hosting,plugins,architecture}.html`)
+      x `{light, dark}` x `{1440x900, 1024x800, 390x844}` (checking 0 console errors,
+      0 horizontal overflow, 0 clipped text, 0 overlaps, 0 alignment drift <=1px,
+      SVG `<text>` clearance >=10px horiz / >=8px vert, interactive 3-step hero +
+      HITL reply) and saving all 13 required `dpr=2` screenshots into `/tmp/cito-v134-signoff/final/`.
+
+      - [D5-CONSOLIDATE] Resolve any cross-page visual, alignment, TOC, link, anchor,
+      or screenshot parity defects across `site/` so every automated check and all
+      30 Playwright viewport x theme cells pass with zero defects, and capture the
+      final 13 `dpr=2` signoff plates in `/tmp/cito-v134-signoff/final/`: `home-light-{hero,differentiators,scenarios-scale,tools-footer,full}.png`,
+      `home-dark-{hero,differentiators}.png`, `docs-guide-{light,dark}.png`, `docs-hosting-light.png`,
+      `docs-plugins-light.png`, `docs-architecture-light.png`, `home-light-mobile.png`.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Use the cached Playwright Chromium at `/Users/tefx/Library/Caches/ms-playwright/chromium-1255`
+      (and `chromium_headless_shell-1255`) / `/opt/homebrew/lib/node_modules/playwright`
+      via a local static HTTP server over `site/` (so relative assets, scripts, and
+      links resolve identically to GitHub Pages).
+
+      - Double-check zero inline `style=` across all 5 HTML pages AND zero `Claude`
+      illustrative examples outside the factual Compatibility table row and `#claude`
+      reference.
+
+
+      Boundary:
+
+      - Owner: frontend-engineer. Version stays 0.34.1; no tags, no Release/Homebrew/Pages
+      dispatch.
+
+      - scope.allowed_paths: site/index.html, site/docs/guide.html, site/docs/hosting.html,
+      site/docs/plugins.html, site/docs/architecture.html, site/styles/tokens.css,
+      site/styles/main.css, site/scripts/site-ui.js, crates/cito-native/tests/support/site-clipboard.mjs,
+      crates/cito-native/tests/support/site-visual-audit.mjs, README.md
+
+      - scope.blocked_paths: Cargo.toml, Cargo.lock, crates/cito-native/Cargo.toml,
+      crates/cito-native/src/**, src/macos/**, plugins/**, packaging/**, .github/**,
+      bin/**, plan.yaml
+
+
+      Admit:
+
+      - `node crates/cito-native/tests/support/site-clipboard.mjs`, `python3 packaging/release.py
+      check`, `python3 -m unittest discover -s packaging -p ''test_*.py'' -v`, `(cd
+      docs/design/website && shasum -a 256 -c SHA256SUMS)`, and `node crates/cito-native/tests/support/site-visual-audit.mjs`
+      all exit 0 with 0 defects and all 13 `dpr=2` PNGs present in `/tmp/cito-v134-signoff/final/`.
+
+
+      Recovery:
+
+      - Fix any failing assertion or visual geometry defect directly in `site/`; never
+      weaken checks or bypass Playwright geometry thresholds.'
+    verification: node crates/cito-native/tests/support/site-clipboard.mjs && python3
+      packaging/release.py check && python3 -m unittest discover -s packaging -p 'test_*.py'
+      -v && (cd docs/design/website && shasum -a 256 -c SHA256SUMS) && node crates/cito-native/tests/support/site-visual-audit.mjs
+    evidence_template: 'Commands + full pass summaries: (1) `node crates/cito-native/tests/support/site-clipboard.mjs`,
+      (2) `python3 packaging/release.py check`, (3) `python3 -m unittest discover
+      -s packaging -p ''test_*.py'' -v`, (4) `(cd docs/design/website && shasum -a
+      256 -c SHA256SUMS)`, (5) `node crates/cito-native/tests/support/site-visual-audit.mjs`
+      (30-cell matrix summary + interactive hero/HITL check), (6) `ls -lh /tmp/cito-v134-signoff/final/`
+      (all 13 PNGs).'
+    refs:
+    - crates/cito-native/tests/support/site-clipboard.mjs
+    - site/index.html
+    - site/docs/guide.html
+    - site/docs/hosting.html
+    - site/docs/plugins.html
+    - site/docs/architecture.html
+    - site/styles/main.css
+    depends_on:
+    - v134.docs-user-operator
+    - v134.docs-dev-reference
+    agent: frontend-engineer
+  - id: v134.uiux-audit
+    name: Independent Blind Side-by-Side Visual Audit vs Approved Design Plates
+    status: pending
+    description: "step_type: review\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
+      \ ui-craft]\n\nDeliver:\n- [D5-UIUX] Perform an independent, blind screenshot-first\
+      \ visual craft and redesign-conservation audit comparing the ACTUAL built `site/`\
+      \ captures in `/tmp/cito-v134-signoff/final/*.png` (all 13 `dpr=2` plates) side-by-side\
+      \ against the approved design plates in `docs/design/website/renders/*.png`\
+      \ and the pre-redesign baseline in `docs/design/website/baseline/*.png`, governed\
+      \ by `docs/WEBSITE_UI_CONTRACT.md` (Three Ledgers).\n- Inspect every required\
+      \ surface directly via `read` on the PNG images:\n  - Homepage light & dark\
+      \ (`home-light-{hero,differentiators,scenarios-scale,tools-footer,full}.png`,\
+      \ `home-dark-{hero,differentiators}.png`, `home-light-mobile.png`): Warm Paper\
+      \ (#FAF9F6) / Deep Warm Charcoal (#131211), Cito Blue, 1px hairlines, 1140px\
+      \ architectural grid rhythm, Pi-first hierarchy (`Pi · Mac Studio`, `Pi (Built-in\
+      \ · macOS & Linux)` #1, `Pi [Primary]`), zero Claude illustrative examples,\
+      \ zero screenshots on `index.html`, product-truthful amber `Prompt Guard · Protected\
+      \ (Fenced)` without Approve buttons, clean SVG legibility & clearance, clean\
+      \ mobile stacking without clipping or overflow.\n  - All 4 Docs pages (`docs-guide-{light,dark}.png`,\
+      \ `docs-hosting-light.png`, `docs-plugins-light.png`, `docs-architecture-light.png`):\
+      \ crisp 3-column editorial layout (sticky left nav, ~700px centered prose, always-visible\
+      \ sticky right \"On this page\" rail), Option C screenshots cleanly framed in\
+      \ `guide.html`, clear typography/code-block contrast, zero visual crowding or\
+      \ overlap.\n- Return a structured verdict (`PASS` or `FAIL`) with exact plate-cited\
+      \ findings (if any) distinguishing blocking fidelity/usability regressions from\
+      \ non-blocking polish notes.\n\nImplementation Notes (Non-Binding):\n- Inspect\
+      \ images first before reading CSS/HTML so visual judgment remains unanchored;\
+      \ verify `site/assets/og-card.png` visually as well.\n\nBoundary:\n- Owner:\
+      \ uiux-auditor (strictly read-only; no repository edits, no git writes).\n-\
+      \ scope.allowed_paths: []\n- scope.blocked_paths: [\"**\"]\n\nAdmit:\n- Every\
+      \ one of the 13 signoff PNGs + og-card.png inspected side-by-side against docs/design/website/renders/*.png\
+      \ and docs/WEBSITE_UI_CONTRACT.md with zero unresolved blocking visual/usability/fidelity\
+      \ defects.\n\nRecovery:\n- Report concrete plate-cited defects to the Orchestrator\
+      \ for targeted repair; do not edit files."
+    verification: ls -1 /tmp/cito-v134-signoff/final/*.png docs/design/website/renders/*.png
+      docs/design/website/baseline/*.png
+    evidence_template: 'Structured visual audit report: (1) side-by-side plate inventory
+      checked (13 signoff PNGs + og-card.png vs docs/design/website/renders/*.png
+      & baseline/*.png), (2) Three-Ledger conformance check against docs/WEBSITE_UI_CONTRACT.md,
+      (3) blocking defects (must be 0 for PASS) and non-blocking notes, (4) explicit
+      PASS/FAIL verdict.'
+    refs:
+    - site/index.html
+    - site/docs/guide.html
+    - site/assets/og-card.png
+    depends_on:
+    - v134.consolidate-and-verify
+    agent: uiux-auditor
+  - id: v134.gate
+    name: Independent FULL Stage 1 Acceptance Gate (v134)
+    status: pending
+    description: "step_type: gate\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
+      \ ui-craft]\n\nDeliver:\n- [D5-GATE] Perform an independent FULL acceptance\
+      \ gate over `8687965ffbf7f89e1685fcb4276c899d93599db0..HEAD` certifying all\
+      \ Stage 1 Hard Boundaries and all 5 Binding Deliverables for Phase v134:\n \
+      \ 1. Hard Boundaries: version strictly `0.34.1`, zero edits to blocked paths\
+      \ (`Cargo.toml`, `Cargo.lock`, `crates/cito-native/Cargo.toml`, `crates/cito-native/src/**`,\
+      \ `src/macos/**`, `plugins/**`, `packaging/**`, `.github/**`, `bin/**`), zero\
+      \ git tags created, no Release/Homebrew/Pages dispatch, pure static zero-build\
+      \ `site/`, ZERO inline `style=` on all 5 HTML pages, English-only neutral copy.\n\
+      \  2. Deliverables 1–3: verbatim `docs/design/website/` archive passing `shasum\
+      \ -a 256 -c SHA256SUMS`; `docs/WEBSITE_UI_CONTRACT.md` (<=150 lines) with 3\
+      \ ledgers & verbatim plate paths; all 6 Option C `site/assets/screenshots/*.png`\
+      \ + `README.md`/`guide.html` parity + `1200x630` RGBA `og-card.png`; faithful\
+      \ Calm Architectural Modernism redesign across all 5 pages (Pi-first, Grok Bot/Codex/Pi\
+      \ examples, zero Claude illustrative examples, zero screenshots on `index.html`,\
+      \ truthful amber Prompt Guard fenced inbox, 3-column Docs layout with desktop\
+      \ right TOC rail + narrow sticky `toc-compact`).\n  3. Deliverable 4 (Anti-Weakening\
+      \ Audit): inspect the complete `git diff` of `crates/cito-native/tests/support/site-clipboard.mjs`\
+      \ confirming ZERO weakened security, download, version, accessibility, link,\
+      \ or source-sync assertions — only the explicitly retired legacy `#stage-send`\
+      \ and `#directory-heading` homepage checks replaced with strict assertions for\
+      \ the new homepage.\n  4. Deliverable 5 (Executable Proof + Visual Signoff):\
+      \ re-verify `node crates/cito-native/tests/support/site-clipboard.mjs`, `python3\
+      \ packaging/release.py check`, `python3 -m unittest discover -s packaging -p\
+      \ 'test_*.py' -v`, `(cd docs/design/website && shasum -a 256 -c SHA256SUMS)`,\
+      \ `node crates/cito-native/tests/support/site-visual-audit.mjs`, presence of\
+      \ all 13 `dpr=2` plates in `/tmp/cito-v134-signoff/final/`, and peer `v134.uiux-audit`\
+      \ PASS.\n\nImplementation Notes (Non-Binding):\n- Inspect `git diff --name-only\
+      \ 8687965ffbf7f89e1685fcb4276c899d93599db0..HEAD` first to prove blocked-path\
+      \ invariance before auditing content diffs.\n- Emit a standard `gate.report.v2`\
+      \ verdict (`PASS` or `FAIL`) with full command evidence.\n\nBoundary:\n- Owner:\
+      \ gate-reviewer (strictly read-only; no repository edits, no git writes, no\
+      \ tags, no Pages dispatch).\n- scope.allowed_paths: []\n- scope.blocked_paths:\
+      \ [\"**\"]\n\nAdmit:\n- Independent FULL gate passes with zero blocking findings\
+      \ across all 5 Deliverables, Stage 1 Hard Boundaries, and peer `v134.uiux-audit`\
+      \ confirmation on the exact same `HEAD`.\n\nRecovery:\n- Emit structured blocking\
+      \ findings for Orchestrator-directed repair; do not edit files or waive invariants."
+    verification: node crates/cito-native/tests/support/site-clipboard.mjs && python3
+      packaging/release.py check && python3 -m unittest discover -s packaging -p 'test_*.py'
+      -v && (cd docs/design/website && shasum -a 256 -c SHA256SUMS) && node crates/cito-native/tests/support/site-visual-audit.mjs
+    evidence_template: 'gate.report.v2 with: (1) `git diff --name-only 8687965ffbf7f89e1685fcb4276c899d93599db0..HEAD`
+      blocked-path verification, (2) `site-clipboard.mjs` anti-weakening audit, (3)
+      outputs of `node crates/cito-native/tests/support/site-clipboard.mjs`, `python3
+      packaging/release.py check`, `python3 -m unittest discover -s packaging -p ''test_*.py''
+      -v`, `(cd docs/design/website && shasum -a 256 -c SHA256SUMS)`, and `node crates/cito-native/tests/support/site-visual-audit.mjs`,
+      (4) verification of 13 plates in `/tmp/cito-v134-signoff/final/` + `v134.uiux-audit`
+      alignment, (5) final PASS/FAIL verdict.'
+    refs:
+    - crates/cito-native/tests/support/site-clipboard.mjs
+    - site/index.html
+    - site/docs/guide.html
+    - site/docs/hosting.html
+    - site/docs/plugins.html
+    - site/docs/architecture.html
+    - README.md
+    depends_on:
+    - v134.consolidate-and-verify
+    agent: gate-reviewer
