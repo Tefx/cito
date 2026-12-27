@@ -112929,7 +112929,7 @@ phases:
   - id: v133.consolidate
     name: Consolidate, sync UI_CONTRACT.md, run full suite, build detached 0.34.1
       candidate DMG & capture real WindowServer Dark+Light screenshots
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [Integration & Docs Sync] Merge and verify all Wave 1 + Wave 2 deliverables\
       \ (including any `[DEFER_TO_CONSOLIDATE]` items and real daemon-to-companion\
@@ -112998,6 +112998,34 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-27T10:55:11.220666Z'
+    done_at: '2026-12-27T11:36:46.068588+00:00'
+    evidence: 'Fast-forwarded 566054286306f08e3c47be4deb72cda01e9af215 onto main (worktree
+      & branch removed; 7 files +95/-59; CodeGraph synced 5 files in 687ms). Recalibrated
+      Option C contrast audit (140/140 PASS, min text 4.9509:1, min UI 4.7751:1, 0
+      below threshold), added How Cito Works… & Directory help gallery captures, verified
+      0 .borderedProminent remaining in src/macos/*.swift, added native real daemon->companion
+      unmanaged_reason projection regression, synced docs/UI_CONTRACT.md, validated
+      tools/ (4 py modules, 11 NDJSON ops, 36 default + 46 Option C scenarios).
+
+      All 6 full checks PASS: cargo fmt --all -- --check (0), git diff --check (0),
+      cargo clippy --workspace --all-targets -- -D warnings (0), cargo test --locked
+      --lib (923 passed, 7 ignored, 0 failed), tests/macos/run_swift_tests.sh (451
+      + 20 rendered + 1 WindowServer PASS), cargo nextest run --locked --test native
+      --no-fail-fast (355 passed, 4 skipped, 0 failed).
+
+      Detached ad-hoc 0.34.1 DMG: /Users/tefx/Projects/cito/target/v133-signoff/candidate/Cito-macos-arm64.dmg
+      (10,535,156 bytes, SHA-256 b96ca6942c0a50c7a7f7e62b8ed5e4670d7a723b24baa34e70bf23e354f02a27;
+      shasum -c OK, hdiutil verify VALID, strict deep codesign PASS, 60 entries, 8/8
+      arm64, 0 forbidden items, cito v0.34.1).
+
+      Captures: /Users/tefx/Projects/cito/target/v133-signoff/final/MANIFEST.md (22
+      2x WindowServer PNGs: 11 Dark + 11 Light across all 5 required groups, both
+      stock Directory dropdowns visibly open, collapsed Menu cards incl. Available
+      on This Mac = 32 pt / 64 px) + 51 gallery PNGs + metrics.json. Unproven note
+      preserved: Light Menu capture uses production Swift sources with Aqua fixture
+      launcher (exact companion kept status popover Dark on this desktop); 10 other
+      Light captures use byte-identical candidate executable in Aqua bundle; all 11
+      Dark captures use executable directly from mounted DMG.'
   - id: v133.verify-runtime
     name: Independent runtime, detached 0.34.1 candidate DMG & WindowServer capture
       verification
