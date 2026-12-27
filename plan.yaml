@@ -112654,7 +112654,7 @@ phases:
   - id: v133.macos-menu-settings-guidance
     name: Menu Popover single-pass sizing & card rhythm, Settings Option C controls,
       UpdateSheet reasons & How Cito Works modal
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -112786,6 +112786,19 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-27T10:24:24.476952Z'
+    done_at: '2026-12-27T10:55:03.000518+00:00'
+    evidence: 'Rebased onto main (488808da) and fast-forwarded as 19783b917ef98841d61f95bdfae86dd93d90e7f2
+      (worktree & branch removed; 10 files +459/-144, new src/macos/HowCitoWorksView.swift).
+      Single-pass Menu Popover sizing with Frame-0 + synchronous collapse assertions;
+      32pt CitoCollapsibleCard for Available on This Mac; zero remaining .borderedProminent
+      in owned files; CitoFilterMenu on Menu All Devices; removed redundant Capsule()
+      around SettingsChannelsView Hub Picker; Cloud/Remote MCP separated without Rename
+      Device/Stop All; UpdateSheetView unmanaged_reason branches + tests; Settings/Menu
+      copy refined; 4 CitoHelpButton placements + empty-state micro-guidance; single-screen
+      non-scrolling How Cito Works… modal (520x394pt, Help ⌘?, Menu ⋯, Settings sidebar
+      ?). Verified tests/macos/run_swift_tests.sh: 451 core/store cases, 19 rendered
+      cases, 1 WindowServer case PASS. Deferred to consolidate: recalibrate gallery
+      contrast coordinates and add permanent overview/? popover captures.'
   - id: v133.macos-workspace-surfaces
     name: 'Workspace surfaces: QuickSearch/Approvals/Inbox single-pass layout, Cloud/Remote
       MCP & All Types filter layering, copy & contextual guidance'
