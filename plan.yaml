@@ -110281,6 +110281,7 @@ phases:
     - v130.fix-r1
     - v130.fix-r2
     - v130.fix-r3
+    - v130.fix-r4
     agent: integration-verifier
   - id: v130.verify-uiux
     name: 'V130 Independent UI/UX Visual Audit: Chromium Matrix (360-500px Dark/Light),
@@ -110350,6 +110351,7 @@ phases:
     - v130.fix-r1
     - v130.fix-r2
     - v130.fix-r3
+    - v130.fix-r4
     agent: uiux-auditor
   - id: v130.gate
     name: 'V130 Independent PHASE_GATE / FULL Audit (M1-M5, Boundaries, Structural
@@ -110423,6 +110425,7 @@ phases:
     - v130.fix-r1
     - v130.fix-r2
     - v130.fix-r3
+    - v130.fix-r4
     agent: gate-reviewer
   - id: v130.fix-r1
     name: 'V130 R1 Surgical Repair: Hub Markdown Availability Labels, BINDING_REQUIRED
@@ -110755,3 +110758,74 @@ phases:
       (12,004,543 bytes, SHA-256 0c979d4b70aa246404468c39df28797cdcf51803d21aaf8280e88e2d5410e399;
       shasum -c, hdiutil verify, strict codesign, 8 arm64 binaries, 0 forbidden items,
       cito v0.34.1).'
+  - id: v130.fix-r4
+    name: 'V130 R4 DELTA Repair: Preserve Ordinary Words Containing conv: in Picker
+      & 0.34.1 Candidate DMG'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [V130-PICKER-ORDINARY-TITLE-STRIPPING] crates/cito-native/src/core/hub/mcp_app.rs:titleOf
+      & crates/cito-native/tests/support/mcp-app.mjs: preserve ordinary words containing
+      `conv:` (such as `iconv: UTF-8 migration`) verbatim in the single-listener header,
+      multi-session picker options, and `Details`, while continuing to strip standalone
+      `conv:<32-hex>` conversation-ID tokens. Add regression assertions in `crates/cito-native/tests/support/mcp-app.mjs`
+      and verify via a real isolated Hub -> Chromium iframe covering BOTH `iconv:
+      UTF-8 migration` (single- and multi-listener) AND the 4/8/16/32-hex successor-collision
+      sequence (zero `conv:<32-hex>` disclosure, all unique labels, exact `cito_poll`
+      bindings).
+
+      - [R4-DMG] Rebuild the detached ad-hoc `0.34.1` candidate DMG and `.sha256`
+      sidecar at `/Users/tefx/Projects/cito/target/v130-signoff/candidate/Cito-macos-arm64.dmg`
+      (+ `.sha256`) on the new HEAD.
+
+
+      Implementation Notes (Non-Binding):
+
+      - At `crates/cito-native/src/core/hub/mcp_app.rs:262` inside `titleOf(node)`,
+      change `replace(/conv:(?:[\da-f]{32})?/gi,'' '')` to `replace(/\bconv:[\da-f]{32}\b/gi,''
+      '')` so only genuine word-bounded `conv:<32-hex>` tokens are stripped while
+      ordinary titles like `iconv: UTF-8 migration` pass through untouched.
+
+      - Source finding: `/tmp/cito-v130-gate.full.r3.report.json` (`V130-PICKER-ORDINARY-TITLE-STRIPPING`).
+
+
+      Boundary:
+
+      - allowed_paths: crates/cito-native/src/core/hub/mcp_app.rs, crates/cito-native/tests/support/mcp-app.mjs
+      (plus untracked candidate DMG/probe artifacts strictly under target/v130-signoff/).
+
+      - blocked_paths: plan.yaml, src/macos/**, Cargo.toml, Cargo.lock, crates/cito-native/Cargo.toml,
+      packaging/**, .github/**, bin/**, plugins/*/bin/**.
+
+      - Keep version 0.34.1, zero git tags, zero harness-specific branches in crates/cito-native/src/core/,
+      and leave live ~/.cito/, running daemon, and installed Cito.app untouched.
+
+
+      Admit:
+
+      - `V130-PICKER-ORDINARY-TITLE-STRIPPING` passes in Node tests and real isolated
+      Hub -> Chromium iframe verification covering both `iconv: UTF-8 migration` (single-
+      & multi-listener) and the 4/8/16/32-hex successor-collision sequence, all verification
+      commands exit 0 with zero warnings, and the detached `0.34.1` candidate DMG
+      (+ `.sha256`) at `/Users/tefx/Projects/cito/target/v130-signoff/candidate/Cito-macos-arm64.dmg`
+      is rebuilt and verified on the new HEAD.
+
+
+      Recovery:
+
+      - Revert partial edits in worktree if any check fails; do not edit blocked_paths
+      or touch live ~/.cito/.'
+    verification: 'cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      -- -D warnings && cargo test --locked --lib hub:: && cargo nextest run --locked
+      --test native -E ''test(/hub/)'' && node --test crates/cito-native/tests/support/mcp-app.mjs'
+    refs:
+    - crates/cito-native/src/core/hub/mcp_app.rs
+    - crates/cito-native/tests/support/mcp-app.mjs
+    depends_on:
+    - v130.fix-r3
+    agent: software-engineer
