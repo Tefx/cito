@@ -113071,6 +113071,7 @@ phases:
     depends_on:
     - v133.consolidate
     - v133.repair-r1
+    - v133.repair-r2
     agent: integration-verifier
   - id: v133.audit-uiux
     name: Independent blind UI/UX visual audit over target/v133-signoff/final/ vs
@@ -113121,6 +113122,7 @@ phases:
     depends_on:
     - v133.consolidate
     - v133.repair-r1
+    - v133.repair-r2
     agent: uiux-auditor
   - id: v133.gate
     name: Independent FULL phase gate for v133 before push to origin/main
@@ -113170,6 +113172,7 @@ phases:
     depends_on:
     - v133.consolidate
     - v133.repair-r1
+    - v133.repair-r2
     agent: gate-reviewer
   - id: v133.repair-r1
     name: 'Repair R1 Frame-0 popover sizing, How Cito Works bottom-card alignment,
@@ -113289,3 +113292,137 @@ phases:
       menu-all-devices-{dark,light}.png) + MANIFEST.md. Light MenuPopover captures
       remain Aqua-forcing fixture launcher (exact-candidate Light status-menu rendering
       unverified).'
+  - id: v133.repair-r2
+    name: 'Repair R2 shared collapsible shell, Activity from_host_id placement seam,
+      compact Inspector footer actions & UI_CONTRACT sync (v133) [REQUIRES_SKILL:
+      dse-closure]'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure]
+
+
+      Deliver:
+
+      1. [V133-R2-01] `src/macos/CitoDesignSystem.swift`, `src/macos/MenuPopoverView.swift`
+      — Render both device cards and `Available on This Mac` through one shared collapsible
+      shell authority (`CitoCollapsibleCard`), eliminating duplicated rounded material/stroke/padding/folded-height
+      markup while preserving 32 pt collapsed height, folded device controls, rename
+      focus, and immediate expand/collapse.
+
+      2. [V133-R2-02] `crates/cito-native/src/core/state.rs`, `crates/cito-native/src/core/state/activity.rs`,
+      `crates/cito-native/src/core/daemon/projection.rs`, `src/macos/WireModels.swift`,
+      `src/macos/WorkspaceStore.swift`, `src/macos/InboxReader.swift` — Carry optional
+      sender placement (`from_host_id` as an additive nullable SQLite column via `add_missing_columns`
+      / schema fast-path with NO `PRAGMA user_version` bump so existing `state.sqlite`
+      files open forward cleanly) from real signal ingress through `LocalState` and
+      Activity projection into Swift `ActivityItem`. Classify sender placement using
+      the single authoritative `NodePlacement` classifier at both `InboxReader` metadata
+      sites (never inferring a hosted route or physical device from display label
+      `from_harness == "mcp" && from_host_name == "Hub"` alone). Add real Producer→Consumer
+      tests covering: (a) hosted MCP send, (b) Hub-hosted human-channel reply (`publish_human_reply`
+      with `host_id: "hub"` and `host_name: <channel_id>`), (c) physical device sender,
+      and (d) legacy row without `from_host_id`.
+
+      3. [V133-R2-03] `src/macos/QuickSearchView.swift` — Decouple footer `showsHint`
+      from `showsActions` so after drilling into the compact Inspector (`width < 600
+      pt`, `height >= 330 pt`, composer closed), no no-op `Inspect…` button and only
+      one `Listen and Compose` button / `Shift-Return` shortcut remain alongside the
+      Inspector''s own action, while compact result-list actions and truthful `⌘K
+      Search` hint remain available in their intended states. Add tests covering both
+      peers and ready local candidates at a non-short, non-split compact window size.
+
+      4. [V133-R2-04] `docs/UI_CONTRACT.md` — Sync the 2 inaccurate lines to shipped
+      behavior: line 29 (Menu Cloud jump resets the Menu device filter, expands the
+      hosted group, and scrolls within the popover — not opening filtered Directory)
+      and line 35 (single-capsule Hub picker lives in `Settings → Human Channels`,
+      not the Menu Popover).
+
+      5. [CANDIDATE-DMG-CAPTURES] Rebuild detached ad-hoc `0.34.1` candidate DMG at
+      `target/v133-signoff/candidate/Cito-macos-arm64.dmg` (+ `.sha256`) and refresh
+      affected WindowServer captures (`menu-folded-{dark,light}.png`, `inbox-{dark,light}.png`,
+      `directory-{dark,light}.png` + `target/v133-signoff/final/MANIFEST.md`).
+
+
+      Implementation Notes (Non-Binding):
+
+      - In `crates/cito-native/src/core/state.rs`, update `LOCAL_SIGNALS_SCHEMA`,
+      `ADDED_SIGNAL_COLUMNS` (`add_missing_columns`), and `schema_is_current` fast-path
+      column checks so pre-existing v7 SQLite databases add nullable `from_host_id`
+      automatically without bumping `PRAGMA user_version`; verify `local_signals`
+      / `local_outbound_activity` UNION column parity in `crates/cito-native/src/core/state/activity.rs`
+      and projection field lists in `crates/cito-native/src/core/daemon/projection.rs`.
+
+      - In `src/macos/WireModels.swift`, `src/macos/WorkspaceStore.swift`, and `src/macos/InboxReader.swift`
+      (`126-140`, `193-216`), feed `from_host_id` through `NodePlacement` at both
+      reader metadata sites so Hub-hosted human-channel replies (`host_id == "hub"`,
+      `host_name == "<channel_id>"`) classify as Hub-hosted and legacy rows with `from_host_id
+      == nil` do not infer hosted/device status from display labels.
+
+      - Gate report witness: `/tmp/cito-v133-gate.full.r2.report.json` (`git:0ad989d0`).
+
+
+      Boundary:
+
+      - scope.allowed_paths: `src/macos/CitoDesignSystem.swift`, `src/macos/MenuPopoverView.swift`,
+      `src/macos/WireModels.swift`, `src/macos/WorkspaceStore.swift`, `src/macos/InboxReader.swift`,
+      `src/macos/QuickSearchView.swift`, `crates/cito-native/src/core/state.rs`, `crates/cito-native/src/core/state/activity.rs`,
+      `crates/cito-native/src/core/state_tests.rs`, `crates/cito-native/src/core/daemon/projection.rs`,
+      `crates/cito-native/src/core/daemon/tests.rs`, `crates/cito-native/tests/**`,
+      `tests/macos/CoreFoundationTests.swift`, `tests/macos/StoreTests.swift`, `tests/macos/AppShellWindowTests.swift`,
+      `docs/UI_CONTRACT.md` (runtime/build/capture artifacts strictly under `target/v133-signoff/`).
+
+      - scope.blocked_paths: `Cargo.toml`, `Cargo.lock`, `crates/cito-native/Cargo.toml`,
+      `packaging/**`, `.github/**`, `bin/**`, `plugins/*/bin/**`, `plan.yaml`.
+
+      - Hard boundaries: version stays `0.34.1`, zero tags/Release/Homebrew/Pages,
+      no `PRAGMA user_version` bump, keep live `~/.cito/`, running host daemon, installed
+      `Cito.app`, and prior `target/{route-b,v128,v130,v131,v132}-signoff/` untouched.
+
+
+      Admit:
+
+      - `cargo fmt --all -- --check`, `git diff --check`, `cargo clippy --workspace
+      --all-targets -- -D warnings`, `cargo test --locked --lib`, `tests/macos/run_swift_tests.sh`,
+      focused native `nextest` tests, and full `cargo nextest run --locked --test
+      native --no-fail-fast` all PASS.
+
+      - Rebuilt `target/v133-signoff/candidate/Cito-macos-arm64.dmg` passes `shasum
+      -a 256 -c`, `hdiutil verify`, and `codesign --verify --deep --strict`; refreshed
+      `menu-folded-{dark,light}.png`, `inbox-{dark,light}.png`, `directory-{dark,light}.png`,
+      and `target/v133-signoff/final/MANIFEST.md` verified.
+
+      - Zero edits outside `allowed_paths` and zero touches to `blocked_paths`.
+
+
+      Recovery:
+
+      - Never bump `PRAGMA user_version`, weaken existing Frame-0/collapse assertions,
+      or reintroduce display-label placement heuristics. Stop and report if an out-of-scope
+      file is required.'
+    verification: cargo fmt --all -- --check && git diff --check && cargo clippy --workspace
+      --all-targets -- -D warnings && cargo test --locked --lib && tests/macos/run_swift_tests.sh
+      && cargo nextest run --locked --test native --no-fail-fast && shasum -a 256
+      -c target/v133-signoff/candidate/Cito-macos-arm64.dmg.sha256 && hdiutil verify
+      target/v133-signoff/candidate/Cito-macos-arm64.dmg
+    refs:
+    - src/macos/CitoDesignSystem.swift
+    - src/macos/MenuPopoverView.swift
+    - src/macos/WireModels.swift
+    - src/macos/WorkspaceStore.swift
+    - src/macos/InboxReader.swift
+    - src/macos/QuickSearchView.swift
+    - crates/cito-native/src/core/state.rs
+    - crates/cito-native/src/core/state/activity.rs
+    - crates/cito-native/src/core/state_tests.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - tests/macos/CoreFoundationTests.swift
+    - tests/macos/StoreTests.swift
+    - tests/macos/AppShellWindowTests.swift
+    - docs/UI_CONTRACT.md
+    depends_on:
+    - v133.repair-r1
+    agent: senior-engineer
