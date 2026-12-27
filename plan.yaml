@@ -114442,7 +114442,7 @@ phases:
   - id: v134.gate-repair
     name: Fix Hosting Table Identifier Wrapping, Social Card Alt Metadata & Hosting
       UI Labels (v134)
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -114528,3 +114528,5 @@ phases:
     depends_on:
     - v134.visual-polish
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-27T16:15:13.967384Z'
