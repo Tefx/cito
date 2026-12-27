@@ -110761,7 +110761,7 @@ phases:
   - id: v130.fix-r4
     name: 'V130 R4 DELTA Repair: Preserve Ordinary Words Containing conv: in Picker
       & 0.34.1 Candidate DMG'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -110829,3 +110829,5 @@ phases:
     depends_on:
     - v130.fix-r3
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-27T05:04:38.339017Z'
