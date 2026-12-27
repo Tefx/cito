@@ -110761,7 +110761,7 @@ phases:
   - id: v130.fix-r4
     name: 'V130 R4 DELTA Repair: Preserve Ordinary Words Containing conv: in Picker
       & 0.34.1 Candidate DMG'
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -110831,3 +110831,24 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-27T05:04:38.339017Z'
+    done_at: '2026-12-27T05:22:27.127392+00:00'
+    evidence: 'Implemented and integrated v130.fix-r4 as c02006323f4556cfea3c3614c68529a5c8fcc0ce
+      (fast-forwarded onto main; worktree & branch removed; 2 allowlisted files changed,
+      +22/-8; zero blocked_paths edits).
+
+      - V130-PICKER-ORDINARY-TITLE-STRIPPING: restored word-boundary-anchored /\bconv:[\da-f]{32}\b/gi
+      at core/hub/mcp_app.rs:262 so ordinary words (iconv: UTF-8 migration, conv:guide)
+      stay verbatim while genuine conv:<32-hex> IDs are stripped.
+
+      - Real mounted-DMG Hub -> Chromium proof (target/v130-signoff/r4-picker-release.log):
+      iconv: UTF-8 migration preserved across single header, picker option, and Details;
+      4/8/16/32-hex collision sequence yields 13 unique labels incl. placeholder,
+      12/12 exact cito_poll bindings, 0 conv: disclosures.
+
+      Verification: fmt & diff --check clean; Clippy 0 warnings; hub:: 200/1 ignored;
+      native hub 109 passed; MCP App Node 1 passed.
+
+      Fresh detached ad-hoc 0.34.1 candidate DMG: /Users/tefx/Projects/cito/target/v130-signoff/candidate/Cito-macos-arm64.dmg
+      (12,004,529 bytes, SHA-256 dd36826ba9219e1564551e266081180872bc3bc939149b81e1308735cb02066c;
+      shasum -c, hdiutil verify, strict codesign, 8 arm64 binaries, 0 forbidden items,
+      cito v0.34.1).'
