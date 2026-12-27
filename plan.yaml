@@ -112123,7 +112123,7 @@ phases:
       ad-hoc codesign, cito v0.34.1).'
   - id: v132.verify-runtime
     name: Final Multi-State Capture, Live Runtime Smoke & Candidate DMG Verification
-    status: claimed
+    status: pending
     description: 'step_type: verification
 
       repo_change_policy: no_repo_change
@@ -112194,8 +112194,6 @@ phases:
     depends_on:
     - v132.remediate
     agent: integration-verifier
-    claimed_by: integration-verifier
-    claimed_at: '2026-12-27T09:06:59.716366Z'
   - id: v132.verify-uiux
     name: Independent 3-Way Blind Final Visual Verification
     status: pending
