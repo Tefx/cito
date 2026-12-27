@@ -7,7 +7,7 @@ pub(super) const ACK_RETENTION_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 pub(super) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS hub_meta(key TEXT PRIMARY KEY,int_val INTEGER NOT NULL DEFAULT 0,json_val TEXT);
 CREATE TABLE IF NOT EXISTS hub_kv(key TEXT PRIMARY KEY,revision INTEGER NOT NULL,created_ms INTEGER NOT NULL,value BLOB NOT NULL,principal_id TEXT,scope TEXT);
-CREATE TABLE IF NOT EXISTS hub_signals(seq INTEGER PRIMARY KEY AUTOINCREMENT,subject TEXT NOT NULL,msg_id TEXT UNIQUE,signal_id TEXT,created_ms INTEGER NOT NULL,sender_principal_id TEXT,data BLOB NOT NULL,claimed_by_channel TEXT,claim_until_ms INTEGER,acked_at_ms INTEGER,remote_ingress INTEGER DEFAULT NULL);
+CREATE TABLE IF NOT EXISTS hub_signals(seq INTEGER PRIMARY KEY AUTOINCREMENT,subject TEXT NOT NULL,msg_id TEXT UNIQUE,signal_id TEXT,created_ms INTEGER NOT NULL,sender_principal_id TEXT,data BLOB NOT NULL,claimed_by_channel TEXT,claim_until_ms INTEGER,acked_at_ms INTEGER,remote_ingress INTEGER DEFAULT NULL,delivery_hint TEXT);
 CREATE TABLE IF NOT EXISTS hub_ack_tombstones(seq INTEGER PRIMARY KEY,subject TEXT NOT NULL,signal_id TEXT NOT NULL,sender_principal_id TEXT,acked_at_ms INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_hub_ack_tombstones_expiry ON hub_ack_tombstones(acked_at_ms);
 CREATE TABLE IF NOT EXISTS hub_plugin_services(plugin_id TEXT PRIMARY KEY,config_json TEXT NOT NULL DEFAULT '{}',service_state_json TEXT NOT NULL DEFAULT '{}',updated_ms INTEGER NOT NULL DEFAULT 0);
@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS hub_pairing_codes(code TEXT PRIMARY KEY,plugin_id TEX
 CREATE TABLE IF NOT EXISTS hub_audit_log(id INTEGER PRIMARY KEY AUTOINCREMENT,ts_ms INTEGER NOT NULL,principal_id TEXT NOT NULL,action TEXT NOT NULL,target_id TEXT NOT NULL,detail_json TEXT);
 CREATE TABLE IF NOT EXISTS hub_processed_replies(plugin_id TEXT NOT NULL,update_id TEXT NOT NULL,processed_at_ms INTEGER NOT NULL,PRIMARY KEY(plugin_id,update_id));
 CREATE TABLE IF NOT EXISTS hub_consumers(name TEXT PRIMARY KEY,stream TEXT NOT NULL,filter_subject TEXT,start_seq INTEGER NOT NULL,cursor_seq INTEGER NOT NULL,principal_id TEXT);
-CREATE TABLE IF NOT EXISTS hub_event_subscriptions(subscription_id TEXT PRIMARY KEY,principal_id TEXT NOT NULL,node_id TEXT NOT NULL,binding_generation INTEGER NOT NULL,callback_url TEXT NOT NULL,event_name TEXT NOT NULL,arguments_json TEXT NOT NULL,secret_b64 TEXT NOT NULL,delivery_mode TEXT NOT NULL,status TEXT NOT NULL,expires_at_ms INTEGER NOT NULL,created_at_ms INTEGER NOT NULL,updated_at_ms INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS hub_event_subscriptions(subscription_id TEXT PRIMARY KEY,principal_id TEXT NOT NULL,node_id TEXT NOT NULL,binding_generation INTEGER NOT NULL,callback_url TEXT NOT NULL,event_name TEXT NOT NULL,arguments_json TEXT NOT NULL,secret_b64 TEXT NOT NULL,delivery_mode TEXT NOT NULL,status TEXT NOT NULL,expires_at_ms INTEGER NOT NULL,created_at_ms INTEGER NOT NULL,updated_at_ms INTEGER NOT NULL,consecutive_failures INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS idx_event_node ON hub_event_subscriptions(node_id,binding_generation);
 CREATE INDEX IF NOT EXISTS idx_event_principal ON hub_event_subscriptions(principal_id);
 CREATE TABLE IF NOT EXISTS hub_event_deliveries(subscription_id TEXT NOT NULL REFERENCES hub_event_subscriptions(subscription_id) ON DELETE CASCADE,signal_id TEXT NOT NULL,event_id TEXT NOT NULL UNIQUE,status TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,next_retry_ms INTEGER NOT NULL DEFAULT 0,last_status INTEGER,last_error TEXT,created_at_ms INTEGER NOT NULL,updated_at_ms INTEGER NOT NULL,PRIMARY KEY(subscription_id,signal_id));
@@ -89,14 +89,18 @@ impl HubEngine {
             let backfill_acks = one(c, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='hub_ack_tombstones'", &[])?.is_none();
             c.execute(SCHEMA, &[])?;
             if migrate_events {
-                c.execute("INSERT INTO hub_event_subscriptions SELECT subscription_id,principal_id,node_id,binding_generation,callback_url,event_name,arguments_json,secret_b64,delivery_mode,status,expires_at_ms,created_at_ms,updated_at_ms FROM old_subscriptions;
-                    INSERT INTO hub_event_deliveries SELECT * FROM old_deliveries;
-                    DROP TABLE old_deliveries; DROP TABLE old_subscriptions", &[])?;
+                let subscriptions = "subscription_id,principal_id,node_id,binding_generation,callback_url,event_name,arguments_json,secret_b64,delivery_mode,status,expires_at_ms,created_at_ms,updated_at_ms";
+                let deliveries = "subscription_id,signal_id,event_id,status,attempts,next_retry_ms,last_status,last_error,created_at_ms,updated_at_ms";
+                c.execute(&format!("INSERT INTO hub_event_subscriptions({subscriptions}) SELECT {subscriptions} FROM old_subscriptions;
+                    INSERT INTO hub_event_deliveries({deliveries}) SELECT {deliveries} FROM old_deliveries;
+                    DROP TABLE old_deliveries; DROP TABLE old_subscriptions"), &[])?;
             }
             // Keep the legacy initial_human_scope column for rollback writers. New
             // pairings use the active Hub's default at redemption, not a saved scope.
             for(table,column,ty)in [("hub_signals","remote_ingress","INTEGER DEFAULT NULL"),("hub_human_channels","remote_ingress","INTEGER DEFAULT NULL"),("hub_pairing_codes","remote_ingress","INTEGER DEFAULT NULL"),("hub_signals","signal_id","TEXT"),("hub_signals","claimed_by_channel","TEXT"),("hub_signals","claim_until_ms","INTEGER"),("hub_signals","acked_at_ms","INTEGER"),("hub_pairing_codes","initial_human_scope","TEXT NOT NULL DEFAULT 'self'"),("hub_pairing_codes","instruction","TEXT"),("hub_pairing_codes","pairing_command","TEXT"),("hub_pairing_codes","pairing_url","TEXT"),("hub_pairing_codes","bot_username","TEXT"),("hub_pairing_codes","redemption_json","TEXT"),("hub_human_channels","delivery_verified_ms","INTEGER"),("hub_human_channels","binding_generation","INTEGER NOT NULL DEFAULT 0"),("hub_channel_deliveries","reservation_id","TEXT"),("hub_channel_deliveries","attempts","INTEGER NOT NULL DEFAULT 0"),("hub_channel_deliveries","next_retry_ms","INTEGER NOT NULL DEFAULT 0"),("hub_channel_deliveries","last_error","TEXT")]{let columns=c.query(&format!("PRAGMA table_info({table})"),&[])?;if !columns.iter().any(|v|s(v,"name")==column){c.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {ty}"),&[])?;}}
             for (table, column, ty) in [
+                ("hub_event_subscriptions", "consecutive_failures", "INTEGER NOT NULL DEFAULT 0"),
+                ("hub_signals", "delivery_hint", "TEXT"),
                 ("hub_device_control", "capability_epoch", "INTEGER NOT NULL DEFAULT 0"),
                 ("hub_device_control", "custom_host_name", "TEXT"),
                 ("hub_approval_cards", "external_message_ref", "TEXT"),

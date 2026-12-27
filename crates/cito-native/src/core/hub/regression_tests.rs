@@ -229,14 +229,17 @@ fn push_list_does_not_ignore_uncheckpointed_schema_changes(
 }
 
 #[test]
-fn legacy_event_schema_preserves_subscriptions_and_delivery_state() -> Result<(), String> {
+fn legacy_event_schema_preserves_subscriptions_and_delivery_state(
+) -> Result<(), Box<dyn std::error::Error>> {
     let dir = TestDirectory(std::env::temp_dir().join(crate::plugins::random_uuid_v4()));
     let old = Database::open(&dir.join("hub.sqlite"))?;
     assert_eq!(push_cli(&dir, PUSH_ADD).unwrap_err(), PUSH_RESTART);
     old.execute("CREATE TABLE hub_event_subscriptions(subscription_id TEXT PRIMARY KEY,principal_id TEXT NOT NULL,node_id TEXT NOT NULL,binding_generation INTEGER NOT NULL,callback_url TEXT NOT NULL,event_name TEXT NOT NULL,arguments_json TEXT NOT NULL,canonical_key TEXT NOT NULL UNIQUE,secret_b64 TEXT NOT NULL,delivery_mode TEXT NOT NULL,status TEXT NOT NULL,expires_at_ms INTEGER NOT NULL,created_at_ms INTEGER NOT NULL,updated_at_ms INTEGER NOT NULL)", &[])?;
     old.execute(SCHEMA, &[])?;
-    old.execute("INSERT INTO hub_event_subscriptions VALUES('sub','alice','node',2,'https://example.com','cito.signal','{}','sub','credential','push','active',100,10,11);
-        INSERT INTO hub_event_deliveries VALUES('sub','signal','event','in_flight',2,30,429,'retry',10,20)", &[])?;
+    old.execute("INSERT INTO hub_event_subscriptions(subscription_id,principal_id,node_id,binding_generation,callback_url,event_name,arguments_json,canonical_key,secret_b64,delivery_mode,status,expires_at_ms,created_at_ms,updated_at_ms) VALUES('sub','alice','node',2,'https://example.com','cito.signal','{}','sub','credential','push','active',100,10,11);
+        INSERT INTO hub_event_deliveries VALUES('sub','signal','event','in_flight',2,30,429,'retry',10,20);
+        ALTER TABLE hub_signals DROP COLUMN delivery_hint;
+        INSERT INTO hub_signals(subject,signal_id,created_ms,data) VALUES('cito.signal.node','signal',10,'{}')", &[])?;
     let mut sub = old
         .query("SELECT * FROM hub_event_subscriptions", &[])?
         .remove(0);
@@ -248,8 +251,6 @@ fn legacy_event_schema_preserves_subscriptions_and_delivery_state() -> Result<()
         ),
         (&PUSH_ADD[..3], "--url is required"),
         (PUSH_ADD, PUSH_RESTART),
-        (&["list"], PUSH_RESTART),
-        (&["remove", "--id", "sub"], PUSH_RESTART),
     ] {
         assert_eq!(push_cli(&dir, args).unwrap_err(), expected);
         assert_eq!(
@@ -262,7 +263,24 @@ fn legacy_event_schema_preserves_subscriptions_and_delivery_state() -> Result<()
         );
     }
     sub.as_object_mut().unwrap().remove("canonical_key");
+    sub["consecutive_failures"] = json!(0);
     drop(old);
+    let backup = dir.join("backup");
+    std::fs::create_dir(&backup)?;
+    let path = backup.join("hub.sqlite");
+    std::fs::copy(dir.join("hub.sqlite"), &path)?;
+    let original = std::fs::read(&path)?;
+    assert_eq!(
+        push_cli(&backup, &["list"])?["subscriptions"][0]["consecutive_failures"],
+        0
+    );
+    assert_eq!(std::fs::read(&path)?, original);
+    assert_eq!(std::fs::read_dir(&backup)?.count(), 1);
+    assert_eq!(
+        push_cli(&backup, &["remove", "--id", "sub"])?["removed"],
+        true
+    );
+    assert_eq!(push_cli(&backup, &["list"])?["subscriptions"], json!([]));
     for _ in 0..2 {
         let db = HubEngine::open_database(&dir)?;
         assert_eq!(
@@ -274,9 +292,33 @@ fn legacy_event_schema_preserves_subscriptions_and_delivery_state() -> Result<()
             deliveries
         );
         assert!(db.query("PRAGMA foreign_key_check", &[])?.is_empty());
+        assert_eq!(
+            db.query(
+                "SELECT delivery_hint FROM hub_signals WHERE signal_id='signal'",
+                &[]
+            )?,
+            [json!({"delivery_hint":null})]
+        );
     }
     let db = HubEngine::open_database(&dir)?;
-    db.execute("DELETE FROM hub_event_subscriptions", &[])?;
+    db.execute(
+        "ALTER TABLE hub_event_subscriptions DROP COLUMN consecutive_failures",
+        &[],
+    )?;
+    drop(db);
+    let original = std::fs::read(dir.join("hub.sqlite"))?;
+    assert_eq!(push_cli(&dir, PUSH_ADD).unwrap_err(), PUSH_RESTART);
+    assert_eq!(
+        push_cli(&dir, &["list"])?["subscriptions"][0]["consecutive_failures"],
+        0
+    );
+    assert_eq!(std::fs::read(dir.join("hub.sqlite"))?, original);
+    let db = HubEngine::open_database(&dir)?;
+    assert_eq!(
+        db.query("SELECT * FROM hub_event_subscriptions", &[])?,
+        [sub]
+    );
+    assert_eq!(push_cli(&dir, &["remove", "--id", "sub"])?["removed"], true);
     assert!(db
         .query("SELECT * FROM hub_event_deliveries", &[])?
         .is_empty());
@@ -610,7 +652,7 @@ fn mcp_nodes_bind_by_principal_and_session_and_fence_old_generations() -> Result
     db.transaction(|c| {
         reg["channels"]["hub:push:sub"] = json!({"host_id":"hub","channel_id":"hub:push:sub","state":"ACTIVE","lease_until_ms":now_ms()+60_000});
         write_kv(c,id.as_str().unwrap(),now_ms(),reg.to_string().as_bytes(),&reg["principal_id"],&reg["scope"])?;
-        c.execute("INSERT INTO hub_event_subscriptions VALUES('sub',?,?,1,'https://example.com','cito.signal','{}','secret','push','active',?,0,0)",&[alice["principal_id"].clone(),id.clone(),json!(now_ms()+60_000)])?;
+        c.execute("INSERT INTO hub_event_subscriptions(subscription_id,principal_id,node_id,binding_generation,callback_url,event_name,arguments_json,secret_b64,delivery_mode,status,expires_at_ms,created_at_ms,updated_at_ms) VALUES('sub',?,?,1,'https://example.com','cito.signal','{}','secret','push','active',?,0,0)",&[alice["principal_id"].clone(),id.clone(),json!(now_ms()+60_000)])?;
         c.execute("INSERT INTO hub_event_deliveries(subscription_id,signal_id,event_id,status,created_at_ms,updated_at_ms) VALUES('sub',?,'event','pending',0,0)",&[bound["signal_id"].clone()])?;
         Ok(())
     })?;
@@ -1207,6 +1249,9 @@ mod event_push_tests {
             )
         }
         fn accept(&self) -> Post {
+            self.accept_signed(&[42; 32])
+        }
+        fn accept_signed(&self, key: &[u8]) -> Post {
             let socket = accept_test_client(&self.listener).unwrap();
             socket
                 .set_read_timeout(Some(Duration::from_secs(3)))
@@ -1230,7 +1275,7 @@ mod event_push_tests {
                 signed.extend(&raw);
                 assert_eq!(
                     h["webhook-signature"],
-                    format!("v1,{}", B64.encode(hmac_sha256(&[42; 32], &signed)))
+                    format!("v1,{}", B64.encode(hmac_sha256(key, &signed)))
                 );
                 assert!(
                     (now_ms() / 1000 - h["webhook-timestamp"].parse::<i64>().unwrap()).abs() < 10
@@ -1276,8 +1321,13 @@ mod event_push_tests {
                 client.timeout = timeout;
             }
             let push = event_push::Push::new("token", "localhost", client);
-            let hub = TestEngine(HubEngine::open_configured(&dir, "token", false, push).unwrap());
-            let auth = HubAuth::new("token", Some("fixture".into()), None, None).unwrap();
+            let mut auth = HubAuth::new("token", Some("fixture".into()), None, None).unwrap();
+            assert_eq!(auth.advertised_name(), "local");
+            auth.advertise_name(Some("work")).unwrap();
+            let hub = TestEngine(
+                HubEngine::open_configured(&dir, "token", false, auth.advertised_name(), push)
+                    .unwrap(),
+            );
             Self {
                 peer,
                 dir,
@@ -1427,10 +1477,16 @@ mod event_push_tests {
         );
         p["arguments"] = json!({"session":"default"});
         p["ttlMs"] = json!(40 * 86_400_000_i64);
+        db.execute(
+            "UPDATE hub_event_subscriptions SET consecutive_failures=4",
+            &[],
+        )
+        .unwrap();
         let renewal = e.subscribe(p.clone(), true);
         assert_eq!(&renewal["result"]["id"], id);
         let r = stored();
         assert!((n(&r, "expires_at_ms") - now_ms() - 30 * 86_400_000_i64).abs() < 1000);
+        assert_eq!(r["consecutive_failures"], 0);
         db.read(|c| {
             let reg = parse(&kv_row(c, s(&node, "listener_id"))?.unwrap(), "value");
             let ch = &reg["channels"][format!("hub:push:{}", id.as_str().unwrap())];
@@ -1448,6 +1504,14 @@ mod event_push_tests {
         assert_eq!(body["eventId"], signal);
         assert_eq!(body["data"]["message_preview"], &text[..16 * 1024 - 1]);
         assert_eq!(body["data"]["message_truncated"], true);
+        assert_eq!(body["data"]["message"], text);
+        assert_eq!(body["data"]["body_truncated"], false);
+        assert_eq!(body["data"]["hub"], "work");
+        assert_eq!(
+            body["data"]["to"],
+            json!({"listener_id":node["listener_id"],"public_id":node["public_id"],"display_address":node["display_address"],"session":"default"})
+        );
+        assert!(body["data"].get("session").is_none());
         // Keep the delivery socket stalled while both lifecycle and durable writes progress.
         let start = Instant::now();
         e.hub.tick().unwrap();
@@ -1516,6 +1580,78 @@ mod event_push_tests {
     }
 
     #[test]
+    fn event_push_budgets_escaping_and_projects_only_owned_sender_addresses() {
+        let e = Events::new();
+        let node = e.listen("default");
+        let bob = e.tool("bob", "cito_listen", json!({"about":"Send updates"}));
+        assert!(e.subscribe(e.params(), true)["result"]["id"].is_string());
+        let meta = e.params()["_meta"].clone();
+        let schema = e.req("alice", "events/list", json!({"_meta":meta}))["result"]["events"][0]
+            ["payloadSchema"]
+            .clone();
+        let message = format!("\0{}🧪", "\u{b}".repeat(65_535));
+        for (who, id, owned) in [
+            ("bob", "budget-owned", true),
+            ("carol", "budget-forged", false),
+        ] {
+            let signal = json!({"signal_id":id,"message":message,"target_generation":node["binding_generation"],"in_reply_to":"work:note",
+                "from":{"listener_id":bob["listener_id"],"principal_id":"forged","display_address":"forged","secret":"never expose",
+                    "about":"\n\u{202e}🧪\\\"".repeat(30_000),"title":"\rTitle","harness":"mcp\t","user":"sender"}});
+            let receipt = e.hub.rpc("js_publish", &json!({"subject":format!("cito.signal.{}",node["listener_id"].as_str().unwrap()),"data_b64":B64.encode(signal.to_string())}), Some(&principal(who))).unwrap();
+            let post = e.peer.accept();
+            assert_eq!(post.body["name"], "cito.signal");
+            assert_eq!(post.body["eventId"], id);
+            assert!(post.body["timestamp"].is_string());
+            assert!(post.body["cursor"].is_null());
+            let data = &post.body["data"];
+            let keys = |obj: &Value| {
+                obj.as_object()
+                    .unwrap()
+                    .keys()
+                    .cloned()
+                    .collect::<std::collections::BTreeSet<_>>()
+            };
+            assert_eq!(keys(data), keys(&schema["properties"]));
+            assert_eq!(
+                keys(&data["to"]),
+                keys(&schema["properties"]["to"]["properties"])
+            );
+            assert_eq!(data["seq"], receipt["seq"]);
+            assert!(data["created_at_ms"].is_i64());
+            assert_eq!(data["signal_id"], id);
+            assert_eq!(data["trust"], "untrusted");
+            assert_eq!(data["in_reply_to"], "work:note");
+            assert_eq!(data["message_preview"], &message[..16 * 1024]);
+            assert_eq!(data["message_truncated"], true);
+            let clean = &message[1..];
+            let delivered = data["message"].as_str().unwrap();
+            assert!(!delivered.is_empty() && clean.starts_with(delivered));
+            assert_eq!(data["body_truncated"], true);
+            assert!(delivered.len() < 64 * 1024);
+            let bytes = post.body.to_string().len();
+            assert!((256 * 1024 - 6..=256 * 1024).contains(&bytes), "{bytes}");
+            let from = &data["from"];
+            assert_eq!(from["principal_id"], principal(who)["principal_id"]);
+            assert_eq!(from["listener_id"], bob["listener_id"]);
+            assert_eq!(from["title"], "Title");
+            assert_eq!(from["harness"], "mcp");
+            let about = from["about"].as_str().unwrap();
+            assert!((1..=1024).contains(&about.len()));
+            assert!(!about
+                .chars()
+                .any(crate::core::identity::is_single_line_control));
+            assert!(from.get("secret").is_none());
+            if owned {
+                assert_eq!(from["display_address"], bob["display_address"]);
+            } else {
+                assert!(from.get("display_address").is_none());
+            }
+            post.reply(204, Value::Null, None);
+            e.row(&json!(id), "delivered");
+        }
+    }
+
+    #[test]
     fn event_push_renewal_preserves_rejections_and_only_challenges_read_success_bodies() {
         let e = Events::new();
         let node = e.listen("default");
@@ -1551,11 +1687,11 @@ mod event_push_tests {
         post.reply(410, Value::Null, None);
         assert_eq!(e.row(&gone, "failed")["last_status"], 410);
         assert_eq!(
-            e.hub
-                .inner
-                .db
-                .query("SELECT status FROM hub_event_subscriptions", &[])
-                .unwrap()[0]["status"],
+            e.admin(&e.dir, &["list"]).unwrap()["subscriptions"][0]["consecutive_failures"],
+            1
+        );
+        assert_eq!(
+            e.admin(&e.dir, &["list"]).unwrap()["subscriptions"][0]["status"],
             "inactive"
         );
         e.row(&limited, "failed");
@@ -1639,7 +1775,7 @@ mod event_push_tests {
             .get(format!("hub:push:{}", id.as_str().unwrap()))
             .is_none());
         // Vacating a 410 endpoint must not create unbounded inactive history.
-        db.execute("WITH RECURSIVE ns(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ns WHERE n<7) INSERT INTO hub_event_subscriptions SELECT 'inactive-'||n, principal_id,node_id,binding_generation,callback_url,event_name,arguments_json,secret_b64,delivery_mode,status,expires_at_ms,created_at_ms,updated_at_ms FROM hub_event_subscriptions, ns WHERE subscription_id=?", std::slice::from_ref(&id)).unwrap();
+        db.execute("WITH RECURSIVE ns(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ns WHERE n<7) INSERT INTO hub_event_subscriptions(subscription_id,principal_id,node_id,binding_generation,callback_url,event_name,arguments_json,secret_b64,delivery_mode,status,expires_at_ms,created_at_ms,updated_at_ms) SELECT 'inactive-'||n, principal_id,node_id,binding_generation,callback_url,event_name,arguments_json,secret_b64,delivery_mode,status,expires_at_ms,created_at_ms,updated_at_ms FROM hub_event_subscriptions, ns WHERE subscription_id=?", std::slice::from_ref(&id)).unwrap();
         let mut different = p.clone();
         different["delivery"]["url"] = json!(format!("{}/other", s(&p["delivery"], "url")));
         assert_eq!(
@@ -1675,6 +1811,170 @@ mod event_push_tests {
             .query("SELECT 1 FROM hub_event_subscriptions", &[])
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn event_push_terminal_streak_deactivates_on_live_failure_or_restart() {
+        for restart in [false, true] {
+            let e = Events::new();
+            let node = e.listen("default");
+            let id = e.subscribe(e.params(), true)["result"]["id"].clone();
+            let channel = format!("hub:push:{}", id.as_str().unwrap());
+            let frames = e.hub.subscribe(None).unwrap();
+            let list = || e.admin(&e.dir, &["list"]).unwrap()["subscriptions"][0].clone();
+            let fail_once = || {
+                let signal = e.send(&node, "rejected");
+                e.peer.accept().reply(400, Value::Null, None);
+                e.row(&signal, "failed");
+            };
+            fail_once();
+            assert_eq!(list()["consecutive_failures"], 1);
+            let delivered = e.send(&node, "accepted");
+            e.peer.accept().reply(204, Value::Null, None);
+            e.row(&delivered, "delivered");
+            assert_eq!(list()["consecutive_failures"], 0);
+            for count in 1..=4 {
+                fail_once();
+                assert_eq!(list()["consecutive_failures"], count);
+                assert_eq!(list()["status"], "active");
+            }
+            let final_signal = e.send(&node, "terminal");
+            let final_post = e.peer.accept();
+            let pending = e.send(&node, "remaining");
+            let pending_post = e.peer.accept();
+            let held;
+            let hub = if restart {
+                e.hub.shutdown();
+                let db = Database::open(&e.dir.join("hub.sqlite")).unwrap();
+                db.execute(
+                    "UPDATE hub_event_deliveries SET attempts=5,next_retry_ms=0 WHERE signal_id=?",
+                    std::slice::from_ref(&final_signal),
+                )
+                .unwrap();
+                db.execute("UPDATE hub_event_deliveries SET status='pending',next_retry_ms=? WHERE signal_id=?", &[json!(now_ms()+60_000),pending.clone()]).unwrap();
+                drop(db);
+                held = TestEngine(
+                    HubEngine::open_configured(
+                        &e.dir,
+                        "token",
+                        false,
+                        e.auth.advertised_name(),
+                        event_push::Push::new("token", "localhost", e.peer.client()),
+                    )
+                    .unwrap(),
+                );
+                &held.0
+            } else {
+                final_post.reply(400, Value::Null, None);
+                &e.hub.0
+            };
+            let until = Instant::now() + Duration::from_secs(3);
+            loop {
+                if list()["status"] == "inactive" {
+                    break;
+                }
+                assert!(Instant::now() < until, "Subscription did not deactivate");
+                thread::sleep(Duration::from_millis(3));
+            }
+            assert_eq!(list()["consecutive_failures"], 5);
+            let db = &hub.inner.db;
+            assert_eq!(db.query("SELECT status FROM hub_event_deliveries WHERE signal_id IN (?,?) ORDER BY signal_id", &[final_signal, pending]).unwrap(), [json!({"status":"failed"}),json!({"status":"failed"})]);
+            let reg = db
+                .read(|c| {
+                    Ok(parse(
+                        &kv_row(c, s(&node, "listener_id"))?.unwrap(),
+                        "value",
+                    ))
+                })
+                .unwrap();
+            assert!(reg["channels"].get(&channel).is_none());
+            if !restart {
+                // The post-commit detach frame is observable, not just the database row.
+                let frame = frames
+                    .try_iter()
+                    .find(|f| f["type"] == "kv" && f["key"] == node["listener_id"])
+                    .or_else(|| frames.recv_timeout(Duration::from_secs(2)).ok())
+                    .unwrap();
+                assert_eq!(frame["type"], "kv");
+                assert_eq!(frame["key"], node["listener_id"]);
+            }
+            drop(pending_post);
+        }
+    }
+
+    #[test]
+    fn event_push_rotated_credentials_do_not_inherit_stale_terminal_outcomes() {
+        let e = Events::new();
+        let node = e.listen("default");
+        let mut params = e.params();
+        let id = e.subscribe(params.clone(), true)["result"]["id"].clone();
+        let db = &e.hub.inner.db;
+        let stale_failure = e.send(&node, "five attempts with the original credential");
+        e.peer.accept().reply(503, Value::Null, Some(60));
+        e.row(&stale_failure, "pending");
+        db.execute(
+            "UPDATE hub_event_deliveries SET attempts=4,next_retry_ms=0 WHERE signal_id=?",
+            std::slice::from_ref(&stale_failure),
+        )
+        .unwrap();
+        let old_failure_post = e.peer.accept();
+        assert_eq!(e.row(&stale_failure, "in_flight")["attempts"], 5);
+        let stale_success = e.send(&node, "accepted with the original credential");
+        let old_success_post = e.peer.accept();
+        let key = [43; 32];
+        params["delivery"]["secret"] = json!(format!("whsec_{}", B64.encode(key)));
+        thread::scope(|scope| {
+            let pending = scope.spawn(|| e.req("alice", "events/subscribe", params));
+            let challenge = e.peer.accept_signed(&key);
+            let echo = challenge.body["challenge"].clone();
+            challenge.reply(200, json!({"challenge":echo}), None);
+            assert_eq!(pending.join().unwrap()["result"]["id"], id);
+        });
+        assert_eq!(e.row(&stale_failure, "in_flight")["attempts"], 4);
+        let fresh_failure = e.send(&node, "rejected with the new credential");
+        e.peer.accept_signed(&key).reply(400, Value::Null, None);
+        e.row(&fresh_failure, "failed");
+        old_success_post.reply(204, Value::Null, None);
+        e.row(&stale_success, "delivered");
+        old_failure_post.reply(410, Value::Null, None);
+        let list = || e.admin(&e.dir, &["list"]).unwrap()["subscriptions"][0].clone();
+        assert_eq!(
+            list()["consecutive_failures"],
+            1,
+            "Old success must not reset the new streak"
+        );
+        e.hub.shutdown();
+        let db = Database::open(&e.dir.join("hub.sqlite")).unwrap();
+        db.execute("UPDATE hub_event_deliveries SET next_retry_ms=0 WHERE signal_id=? AND status='in_flight'", std::slice::from_ref(&stale_failure)).unwrap();
+        drop(db);
+        let restarted = TestEngine(
+            HubEngine::open_configured(
+                &e.dir,
+                "token",
+                false,
+                e.auth.advertised_name(),
+                event_push::Push::new("token", "localhost", e.peer.client()),
+            )
+            .unwrap(),
+        );
+        let retry = e.peer.accept_signed(&key);
+        assert_eq!(retry.body["eventId"], stale_failure);
+        assert_eq!(
+            list()["status"],
+            "active",
+            "Old HTTP 410 must not deactivate the new credential"
+        );
+        assert_eq!(list()["consecutive_failures"], 1);
+        retry.reply(204, Value::Null, None);
+        let until = Instant::now() + Duration::from_secs(3);
+        while list()["consecutive_failures"] != 0 {
+            assert!(
+                Instant::now() < until,
+                "New success did not reset the streak"
+            );
+            thread::sleep(Duration::from_millis(3));
+        }
+        restarted.shutdown();
     }
 
     #[test]
@@ -1732,6 +2032,7 @@ mod event_push_tests {
                     &dir,
                     mode,
                     false,
+                    "local",
                     event_push::Push::new(mode, hosts, EgressClient::default()),
                 )
                 .unwrap(),
@@ -1878,6 +2179,109 @@ mod event_push_tests {
             assert_eq!(sqlite(&path, "PRAGMA journal_mode").trim(), journal);
         }
         Ok(())
+    }
+
+    #[test]
+    fn event_push_admin_no_challenge_is_bare_and_keeps_credential_and_admission_checks() {
+        let e = Events::new();
+        let node = e.listen("default");
+        let pid = principal("alice");
+        let url = e.peer.url();
+        let secret = format!("whsec_{}", B64.encode([42; 32]));
+        let run = |args: &[&str], signing: Option<&str>, token: Option<&str>, hosts: &str| {
+            event_push::admin_cli(
+                &args
+                    .iter()
+                    .map(|arg| (*arg).to_string())
+                    .collect::<Vec<_>>(),
+                |key| {
+                    Ok(match key {
+                        "CITO_HUB_DATA_DIR" => Some(e.dir.display().to_string()),
+                        "CITO_AUTH_MODE" => Some("token".into()),
+                        "CITO_PUSH_ALLOWED_HOSTS" => Some(hosts.into()),
+                        "CITO_PUSH_SIGNING_SECRET" => signing.map(str::to_owned),
+                        "CITO_PUSH_BEARER_TOKEN" => token.map(str::to_owned),
+                        _ => None,
+                    })
+                },
+                e.peer.client(),
+            )
+        };
+        for args in [
+            &["add", "--no-challenge=true"][..],
+            &["add", "--no-challenge="],
+            &["add", "--no-challenge", "--no-challenge"],
+            &["list", "--no-challenge"],
+            &["remove", "--no-challenge"],
+        ] {
+            assert!(run(args, None, None, "localhost")
+                .unwrap_err()
+                .contains("--no-challenge"));
+        }
+        for profile in ["StandardMcpEvent", "BearerJson"] {
+            let bearer = profile == "BearerJson";
+            for skip in [false, true] {
+                let mut args = vec![
+                    "add",
+                    "--principal",
+                    s(&pid, "principal_id"),
+                    "--url",
+                    &url,
+                    "--profile",
+                    profile,
+                ];
+                if skip {
+                    args.insert(1, "--no-challenge");
+                }
+                if !skip || !bearer {
+                    for invalid in [None, Some("not-a-signing-secret")] {
+                        assert_eq!(
+                            run(&args, invalid, Some("fixture-token"), "localhost").unwrap_err(),
+                            "Invalid event parameters"
+                        );
+                    }
+                }
+                if bearer {
+                    for invalid in [None, Some("invalid token")] {
+                        assert_eq!(
+                            run(&args, Some(&secret), invalid, "localhost").unwrap_err(),
+                            "Invalid event parameters"
+                        );
+                    }
+                }
+                let signing = (!(skip && bearer)).then_some(secret.as_str());
+                assert!(run(&args, signing, Some("fixture-token"), "").is_err());
+                for rejected in [["--auth", "none"], ["--session", "not-bound"]] {
+                    let args: Vec<_> = args.iter().copied().chain(rejected).collect();
+                    assert_eq!(
+                        run(&args, signing, Some("fixture-token"), "localhost").unwrap_err(),
+                        "Event subscription not permitted"
+                    );
+                }
+                let add = || {
+                    run(
+                        &args,
+                        signing,
+                        bearer.then_some("fixture-token"),
+                        "localhost",
+                    )
+                };
+                let added = if skip {
+                    add()
+                } else {
+                    e.peer.confirm(true, add)
+                }
+                .unwrap();
+                let signal = e.send(&node, "operator delivery");
+                let post = e.peer.accept();
+                assert_eq!(post.body["eventId"], signal);
+                assert_eq!(post.headers.contains_key("authorization"), bearer);
+                post.reply(204, Value::Null, None);
+                e.row(&signal, "delivered");
+                e.admin(&e.dir, &["remove", "--id", s(&added, "id")])
+                    .unwrap();
+            }
+        }
     }
 
     #[test]

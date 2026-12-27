@@ -330,6 +330,7 @@ type WorkerWaitHook = Box<dyn FnOnce() + Send>;
 struct Inner {
     db: Database,
     push: event_push::Push,
+    advertised_name: String,
     data_dir: PathBuf,
     closed: Arc<AtomicBool>,
     channels_active: AtomicBool,
@@ -393,10 +394,20 @@ impl HubEngine {
         auth_mode: &str,
         channels_active: bool,
     ) -> Result<Self, String> {
+        Self::open_named(data_dir, auth_mode, channels_active, "local")
+    }
+
+    fn open_named(
+        data_dir: &Path,
+        auth_mode: &str,
+        channels_active: bool,
+        advertised_name: &str,
+    ) -> Result<Self, String> {
         Self::open_configured(
             data_dir,
             auth_mode,
             channels_active,
+            advertised_name,
             event_push::Push::configured(auth_mode),
         )
     }
@@ -405,6 +416,7 @@ impl HubEngine {
         data_dir: &Path,
         auth_mode: &str,
         channels_active: bool,
+        advertised_name: &str,
         push: event_push::Push,
     ) -> Result<Self, String> {
         if !matches!(auth_mode, "none" | "token" | "oidc") {
@@ -418,6 +430,7 @@ impl HubEngine {
             inner: Arc::new(Inner {
                 db,
                 push,
+                advertised_name: advertised_name.into(),
                 data_dir: data_dir.to_owned(),
                 closed,
                 channels_active: AtomicBool::new(channels_active),

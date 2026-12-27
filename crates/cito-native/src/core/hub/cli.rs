@@ -138,8 +138,9 @@ fn hub_cli(args: &[String]) -> Result<(), String> {
     // Engine open starts supervision, so reserve both exclusive resources first.
     let _lock = crate::support::FileLock::try_acquire_exclusive(&data_dir.join("hub.lock"))?
         .ok_or("Hub data directory is already in use")?;
-    let listener = PreparedHubServer::prepare((bind, port).into(), Arc::new(auth), None)?;
-    let engine = HubEngine::open_with_auth_mode(&data_dir, &mode)?;
+    let auth = Arc::new(auth);
+    let listener = PreparedHubServer::prepare((bind, port).into(), auth.clone(), None)?;
+    let engine = HubEngine::open_named(&data_dir, &mode, true, auth.advertised_name())?;
     let server = listener.start(&engine);
     eprintln!("cito hub: ready on http://{} (auth={mode})", server.address);
     let url = if server.address.ip().is_unspecified() {

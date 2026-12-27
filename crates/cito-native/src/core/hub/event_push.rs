@@ -2,7 +2,7 @@
 use super::*;
 use crate::core::{
     http_client::{redacted_egress_url, EgressClient, EgressResponse},
-    mcp_protocol as protocol,
+    identity, mcp_protocol as protocol,
 };
 use std::{collections::HashSet, io, time::Instant};
 use url::Url;
@@ -12,7 +12,10 @@ pub(super) const EXT: &str = "io.modelcontextprotocol/events";
 const DAY: i64 = 86_400_000;
 const WORKERS: usize = 4;
 const PREVIEW: usize = 16 * 1024;
+const MESSAGE: usize = 64 * 1024;
 const BODY_LIMIT: usize = 256 * 1024;
+const MAX_ATTEMPTS: i64 = 5;
+const MAX_CONSECUTIVE_FAILURES: i64 = 5;
 const SIGNED: &str = "StandardMcpEvent";
 const ADMIN_SIGNED: &str = "OperatorStandardMcpEvent";
 const BEARER: &str = "BearerJson";
@@ -176,7 +179,7 @@ impl<'a> SubscriptionKey<'a> {
         {
             return Err(Error::Forbidden);
         }
-        let old = one(c, "SELECT delivery_mode,updated_at_ms,status,expires_at_ms FROM hub_event_subscriptions WHERE subscription_id=?", &[json!(self.id)])?;
+        let old = one(c, "SELECT delivery_mode,secret_b64,updated_at_ms,status,expires_at_ms FROM hub_event_subscriptions WHERE subscription_id=?", &[json!(self.id)])?;
         if old.as_ref().is_some_and(|r| r["delivery_mode"] != mode) {
             return Err(Error::Forbidden);
         }
@@ -238,7 +241,8 @@ fn detach(c: &Connection, row: &Value) -> Result<Option<Value>, String> {
 }
 struct Delivery<'a> {
     mode: &'a str,
-    signing: Vec<u8>,
+    signing: Option<Vec<u8>>,
+    no_challenge: bool,
     stored: String,
     ttl: i64,
     truncated: bool,
@@ -249,6 +253,7 @@ fn validate_delivery<'a>(
     p: &Value,
     mode: &'a str,
     bearer: Option<&str>,
+    no_challenge: bool,
 ) -> Result<Delivery<'a>, Error> {
     if !push.permits(&key.url) {
         return Err(Error::Forbidden);
@@ -261,15 +266,16 @@ fn validate_delivery<'a>(
     {
         return Err(Error::Invalid);
     }
-    let secret = p["delivery"]["secret"].as_str().ok_or(Error::Invalid)?;
-    let signing = signing_key(secret)?;
+    let signing = (!no_challenge || mode != BEARER)
+        .then(|| signing_key(p["delivery"]["secret"].as_str().ok_or(Error::Invalid)?))
+        .transpose()?;
     let stored = if mode == BEARER {
         let token = bearer
             .filter(|s| !s.is_empty() && s.len() <= 4096 && s.bytes().all(|b| b.is_ascii_graphic()))
             .ok_or(Error::Invalid)?;
         B64.encode(token)
     } else {
-        B64.encode(&signing)
+        B64.encode(signing.as_deref().ok_or(Error::Invalid)?)
     };
     let ttl = match p.get("ttlMs") {
         None => 7 * DAY,
@@ -285,6 +291,7 @@ fn validate_delivery<'a>(
     Ok(Delivery {
         mode,
         signing,
+        no_challenge,
         stored,
         ttl,
         truncated: !p["cursor"].is_null(),
@@ -301,6 +308,7 @@ fn subscribe(
     let Delivery {
         mode,
         signing,
+        no_challenge,
         stored,
         ttl,
         truncated,
@@ -325,40 +333,45 @@ fn subscribe(
     {
         return Err(Error::Limit);
     }
-    let challenge = random_id("")?;
-    let body = json!({"type":"verification","challenge":challenge}).to_string();
-    match signed_post(
-        &signing,
-        &key.id,
-        &random_id("msg_verification_")?,
-        body.as_bytes(),
-        |headers| {
-            push.client
-                .post_cancellable(&key.url, headers, body.as_bytes(), &|| {
-                    closed.load(Ordering::Acquire)
-                })
-        },
-    ) {
-        Ok(EgressResponse::Success(bytes))
-            if serde_json::from_slice::<Value>(&bytes)
-                .ok()
-                .is_some_and(|v| {
-                    protocol::constant_time_eq(s(&v, "challenge").as_bytes(), challenge.as_bytes())
-                }) => {}
-        Ok(EgressResponse::Success(_)) => return Err(Error::Callback("challenge_failed")),
-        Ok(EgressResponse::Rejected { status, .. }) => {
-            return Err(Error::Callback(if status >= 500 {
-                "http_5xx"
-            } else {
-                "http_4xx"
-            }))
-        }
-        Err(e) => {
-            return Err(Error::Callback(if e.kind() == io::ErrorKind::TimedOut {
-                "timeout"
-            } else {
-                "connection_refused"
-            }))
+    if !no_challenge {
+        let challenge = random_id("")?;
+        let body = json!({"type":"verification","challenge":challenge}).to_string();
+        match signed_post(
+            signing.as_deref().ok_or(Error::Invalid)?,
+            &key.id,
+            &random_id("msg_verification_")?,
+            body.as_bytes(),
+            |headers| {
+                push.client
+                    .post_cancellable(&key.url, headers, body.as_bytes(), &|| {
+                        closed.load(Ordering::Acquire)
+                    })
+            },
+        ) {
+            Ok(EgressResponse::Success(bytes))
+                if serde_json::from_slice::<Value>(&bytes)
+                    .ok()
+                    .is_some_and(|v| {
+                        protocol::constant_time_eq(
+                            s(&v, "challenge").as_bytes(),
+                            challenge.as_bytes(),
+                        )
+                    }) => {}
+            Ok(EgressResponse::Success(_)) => return Err(Error::Callback("challenge_failed")),
+            Ok(EgressResponse::Rejected { status, .. }) => {
+                return Err(Error::Callback(if status >= 500 {
+                    "http_5xx"
+                } else {
+                    "http_4xx"
+                }))
+            }
+            Err(e) => {
+                return Err(Error::Callback(if e.kind() == io::ErrorKind::TimedOut {
+                    "timeout"
+                } else {
+                    "connection_refused"
+                }))
+            }
         }
     }
     writer()?.transaction(|c| {
@@ -375,8 +388,12 @@ fn subscribe(
         if old.as_ref().is_some_and(|r| n(r, "expires_at_ms") <= now) {
             // With cursor:null, recreation after expiry starts now, even before periodic pruning.
             c.execute("DELETE FROM hub_event_deliveries WHERE subscription_id=?", &[json!(key.id)])?;
+        } else if old.as_ref().is_some_and(|r| r["secret_b64"] != stored) {
+            // A restart must not charge the new credential for an exhausted reservation
+            // made with the old one. Preserve the lease so a live success can still settle.
+            c.execute("UPDATE hub_event_deliveries SET attempts=? WHERE subscription_id=? AND attempts>=? AND status IN ('pending','in_flight')", &[json!(MAX_ATTEMPTS-1),json!(key.id),json!(MAX_ATTEMPTS)])?;
         }
-        c.execute("INSERT INTO hub_event_subscriptions(subscription_id,principal_id,node_id,binding_generation,callback_url,event_name,arguments_json,secret_b64,delivery_mode,status,expires_at_ms,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,?,?,?,?,'active',?,?,?) ON CONFLICT(subscription_id) DO UPDATE SET status='active',secret_b64=excluded.secret_b64,expires_at_ms=excluded.expires_at_ms,updated_at_ms=excluded.updated_at_ms", &[json!(key.id),json!(key.pid),json!(key.node),generation.clone(),json!(key.url.as_str()),json!(EVENT),json!(key.args.to_string()),json!(stored),json!(mode),json!(expires),json!(now),json!(version)])?;
+        c.execute("INSERT INTO hub_event_subscriptions(subscription_id,principal_id,node_id,binding_generation,callback_url,event_name,arguments_json,secret_b64,delivery_mode,status,expires_at_ms,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,?,?,?,?,'active',?,?,?) ON CONFLICT(subscription_id) DO UPDATE SET status='active',secret_b64=excluded.secret_b64,expires_at_ms=excluded.expires_at_ms,updated_at_ms=excluded.updated_at_ms,consecutive_failures=0", &[json!(key.id),json!(key.pid),json!(key.node),generation.clone(),json!(key.url.as_str()),json!(EVENT),json!(key.args.to_string()),json!(stored),json!(mode),json!(expires),json!(now),json!(version)])?;
         let channel=format!("hub:push:{}",key.id);
         reg["channels"][&channel]=json!({"channel_id":channel,"host_id":"hub","kind":"mcp","display_name":"Event push","state":"ACTIVE","remote_ingress":true,"delivery_mode":"push","lease_until_ms":expires,"updated_at_ms":now,"binding_generation":generation});
         let frame=save_registration(c,&key.node,&mut reg,now)?;
@@ -415,7 +432,7 @@ pub(super) fn dispatch_request(
         }
         if method == "events/list" {
             return Ok(
-                json!({"resultType":"complete","events":[{"name":EVENT,"delivery":["webhook"],"inputSchema":{"type":"object","properties":{"session":{"type":"string","default":"default"}},"additionalProperties":false},"payloadSchema":{"type":"object","properties":{"signal_id":{"type":"string"},"message_preview":{"type":"string"},"message_truncated":{"type":"boolean"}}}}],"cursor":null}),
+                json!({"resultType":"complete","events":[{"name":EVENT,"delivery":["webhook"],"inputSchema":{"type":"object","properties":{"session":{"type":"string","default":"default"}},"additionalProperties":false},"payloadSchema":payload_schema()}],"cursor":null}),
             );
         }
         let run = || -> Result<Value, Error> {
@@ -428,7 +445,8 @@ pub(super) fn dispatch_request(
             )?;
             match method {
                 "events/subscribe" => {
-                    let delivery = validate_delivery(&engine.inner.push, &key, p, SIGNED, None)?;
+                    let delivery =
+                        validate_delivery(&engine.inner.push, &key, p, SIGNED, None, false)?;
                     let db = &engine.inner.db;
                     let (res, frame) = subscribe(
                         || Ok(db.clone()),
@@ -455,6 +473,33 @@ pub(super) fn dispatch_request(
         Ok(result) => json!({"jsonrpc":"2.0","id":id,"result":result}),
         Err(error) => json!({"jsonrpc":"2.0","id":id,"error":error}),
     }
+}
+
+fn payload_schema() -> Value {
+    json!({
+        "type":"object", "additionalProperties":false,
+        "required":["hub","to","signal_id","seq","from","message_preview","message_truncated","message","body_truncated","in_reply_to","created_at_ms","trust"],
+        "properties":{
+            "hub":{"type":"string"}, "signal_id":{"type":"string"}, "seq":{"type":"integer"},
+            "to":{
+                "type":"object", "additionalProperties":false,
+                "required":["listener_id","public_id","display_address","session"],
+                "properties":{"listener_id":{"type":"string"},"public_id":{"type":"string"},"display_address":{"type":"string"},"session":{"type":"string"}}
+            },
+            "from":{
+                "type":"object", "additionalProperties":false, "required":["principal_id"],
+                "properties":{
+                    "principal_id":{"type":["string","null"]}, "user":{"type":"string"},
+                    "harness":{"type":"string"}, "listener_id":{"type":"string"}, "title":{"type":"string"},
+                    "about":{"type":"string"}, "display_address":{"type":"string"}
+                }
+            },
+            "message_preview":{"type":"string"}, "message_truncated":{"type":"boolean"},
+            "message":{"type":"string"}, "body_truncated":{"type":"boolean"},
+            "in_reply_to":{"type":["string","null"]}, "created_at_ms":{"type":"integer"},
+            "trust":{"const":"untrusted"}
+        }
+    })
 }
 
 // Both the reservation and its timer use precisely the same eligibility predicates.
@@ -487,20 +532,36 @@ impl Push {
         if slots == 0 {
             return Ok(());
         }
-        let rows=hub.inner.db.transaction(|c|{
-            let now=now_ms(); let cutoff=signal_cutoff(&stream_config(c,SIGNALS)?,now);
-            let rows=c.query(&format!("SELECT s.subscription_id,s.node_id,s.binding_generation,d.event_id,d.attempts {DUE} AND d.next_retry_ms<=? ORDER BY d.next_retry_ms LIMIT ?"), &[json!(now),json!(cutoff),json!(now),json!(slots)])?;
-            if !rows.is_empty() && pool.is_none() {
+        let (rows, frames) = hub.inner.db.transaction(|c| {
+            let now = now_ms();
+            let cutoff = signal_cutoff(&stream_config(c, SIGNALS)?, now);
+            let rows = c.query(&format!("SELECT s.subscription_id,s.node_id,s.binding_generation,s.principal_id,s.secret_b64,s.delivery_mode,d.event_id,d.attempts {DUE} AND d.next_retry_ms<=? ORDER BY d.next_retry_ms LIMIT ?"), &[json!(now),json!(cutoff),json!(now),json!(slots)])?;
+            let mut reserved = Vec::new();
+            let mut frames = Vec::new();
+            for mut row in rows {
+                // A previous row in this batch may have already failed this delivery.
+                if n(&row, "attempts") >= MAX_ATTEMPTS {
+                    let changed = c.execute("UPDATE hub_event_deliveries SET status='failed',updated_at_ms=? WHERE event_id=? AND status IN ('pending','in_flight')", &[json!(now), row["event_id"].clone()])?;
+                    if changed > 0 && current_node(c, &row)?.is_some() {
+                        frames.extend(settle_terminal_failure(c, &row, None, now)?);
+                    }
+                    continue;
+                }
+                row["attempts"] = json!(n(&row,"attempts") + 1);
+                row["next_retry_ms"] = json!(now + 15_000);
+                let changed = c.execute("UPDATE hub_event_deliveries SET status='in_flight',attempts=?,updated_at_ms=?,next_retry_ms=? WHERE event_id=? AND status IN ('pending','in_flight')", &[row["attempts"].clone(),json!(now),row["next_retry_ms"].clone(),row["event_id"].clone()])?;
+                if changed > 0 {
+                    reserved.push(row);
+                }
+            }
+            if !reserved.is_empty() && pool.is_none() {
                 *pool = Some(Pool::start(hub)?);
             }
-            let mut reserved=Vec::new();
-            for mut r in rows {
-                if n(&r,"attempts")>=5 {c.execute("UPDATE hub_event_deliveries SET status='failed' WHERE event_id=?", &[r["event_id"].clone()])?;continue;}
-                r["attempts"]=json!(n(&r,"attempts")+1);
-                c.execute("UPDATE hub_event_deliveries SET status='in_flight',attempts=?,updated_at_ms=?,next_retry_ms=? WHERE event_id=?", &[r["attempts"].clone(),json!(now),json!(now+15_000),r["event_id"].clone()])?;
-                reserved.push(r);
-            } Ok(reserved)
+            Ok((reserved, frames))
         })?;
+        for frame in frames {
+            hub.emit(frame);
+        }
         if rows.is_empty() {
             return Ok(());
         }
@@ -634,7 +695,7 @@ fn post_event(
     // connect or TLS handshake. Unlisten/removal cascades it away even when issued
     // by a different database connection. No DB guard survives the predicate.
     let reader = Connection::open_readonly(&hub.inner.data_dir.join("hub.sqlite"))?;
-    let check = format!("SELECT 1 {DUE} AND d.event_id=? AND d.status='in_flight' AND d.attempts=? AND s.node_id=? AND s.binding_generation=?");
+    let check = format!("SELECT 1 {DUE} AND d.event_id=? AND d.status='in_flight' AND d.next_retry_ms=? AND s.node_id=? AND s.binding_generation=?");
     let cancelled = || {
         if hub.inner.closed.load(Ordering::Acquire) {
             return true;
@@ -651,7 +712,7 @@ fn post_event(
                     json!(now),
                     json!(signal_cutoff(&config, now)),
                     json!(message_id),
-                    row["attempts"].clone(),
+                    row["next_retry_ms"].clone(),
                     row["node_id"].clone(),
                     row["binding_generation"].clone()
                 ]
@@ -684,32 +745,129 @@ fn post_event(
     };
     Ok(Outcome::from_http(response))
 }
+// Measure the encoded contents (excluding the quotes) exactly as serde_json writes them.
+fn fit_json_string(raw: &str, max_raw: usize, max_json: usize) -> &str {
+    let mut json_left = max_json;
+    let mut end = 0;
+    for ch in raw[..raw.floor_char_boundary(max_raw.min(raw.len()))].chars() {
+        let width = match ch {
+            '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+            '\0'..='\u{1f}' => 6,
+            _ => ch.len_utf8(),
+        };
+        let Some(left) = json_left.checked_sub(width) else {
+            break;
+        };
+        json_left = left;
+        end += ch.len_utf8();
+    }
+    &raw[..end]
+}
+
+fn sender_projection(
+    c: &Connection,
+    hub: &str,
+    row: &Value,
+    sender: &Value,
+) -> Result<Value, String> {
+    let bounded = |raw: &str, limit: usize| {
+        let clean: String = raw
+            .chars()
+            .filter(|c| !identity::is_single_line_control(*c))
+            .scan(limit, |left, ch| {
+                *left = left.checked_sub(ch.len_utf8())?;
+                Some(ch)
+            })
+            .collect();
+        json!(clean)
+    };
+    let principal = row["sender_principal_id"].as_str();
+    let mut from = json!({"principal_id": principal.map(|pid| bounded(pid, 2048))});
+    for (key, limit) in [
+        ("user", 256),
+        ("harness", 64),
+        ("listener_id", 128),
+        ("title", 256),
+        ("about", 1024),
+    ] {
+        if let Some(raw) = sender[key].as_str() {
+            from[key] = bounded(raw, limit);
+        }
+    }
+    if let (Some(pid), Some(id)) = (principal, sender["listener_id"].as_str()) {
+        if !id.is_empty() && from["listener_id"] == id && !pid.is_empty() {
+            if let Some(node) = kv_row(c, id)?.filter(|kv| kv["principal_id"] == pid) {
+                let reg = parse(&node, "value");
+                let public = identity::public_listener_id(s(&reg, "owner_user"), id);
+                from["display_address"] = bounded(&identity::qualify_address(hub, public), 256);
+            }
+        }
+    }
+    Ok(from)
+}
+
+fn event_body(hub: &str, row: &Value, node: &Value, from: Value, signal: &Value) -> String {
+    let reg = parse(node, "value");
+    let raw = s(signal, "message");
+    let preview = fit_json_string(raw, PREVIEW, usize::MAX);
+    // Keep the legacy preview byte-for-byte; strip non-whitespace controls only from the new field.
+    let clean: String = raw
+        .chars()
+        .filter(|c| !c.is_control() || c.is_whitespace())
+        // One extra character proves truncation even if all characters are one byte.
+        .take(MESSAGE + 1)
+        .collect();
+    let mut body = json!({
+        "name":EVENT,"eventId":row["signal_id"],"timestamp":row["timestamp"],"cursor":null,
+        "data":{
+            "hub":hub,"to":{"listener_id":node["key"],"public_id":reg["public_id"],
+                "display_address":identity::qualify_address(hub,s(&reg,"public_id").into()),"session":reg["session_id"]},
+            "signal_id":row["signal_id"],"seq":row["seq"],"created_at_ms":row["signal_created_ms"],"from":from,
+            "message_preview":preview,"message_truncated":preview.len()<raw.len(),"message":"","body_truncated":false,
+            "in_reply_to":signal["in_reply_to"].as_str(),"trust":"untrusted"
+        }
+    });
+    // The template includes the string's quotes and the longer spelling of the flag.
+    let message = fit_json_string(
+        &clean,
+        MESSAGE,
+        BODY_LIMIT.saturating_sub(body.to_string().len()),
+    );
+    body["data"]["message"] = json!(message);
+    body["data"]["body_truncated"] = json!(message.len() < clean.len());
+    body.to_string()
+}
+
 fn deliver(hub: &HubEngine, job: &Value) -> Result<(), String> {
     let db = &hub.inner.db;
-    let snap=db.read(|c|{
-        let now=now_ms();let cutoff=signal_cutoff(&stream_config(c,SIGNALS)?,now);
-        one(c,&format!("SELECT s.*,d.signal_id,d.attempts,g.created_ms AS signal_created_ms,CAST(g.data AS TEXT) AS data,strftime('%Y-%m-%dT%H:%M:%fZ',g.created_ms/1000.0,'unixepoch') AS timestamp {DUE} AND d.event_id=? AND d.status='in_flight' AND d.attempts=? AND s.node_id=? AND s.binding_generation=?"), &[json!(now),json!(cutoff),job["event_id"].clone(),job["attempts"].clone(),job["node_id"].clone(),job["binding_generation"].clone()]).and_then(|r|match r {
-            Some(r) if current_node(c,&r)? => Ok(Some(r)), _=>Ok(None)})
+    let snap = db.read(|c| {
+        let now = now_ms();
+        let cutoff = signal_cutoff(&stream_config(c, SIGNALS)?, now);
+        let Some(row) = one(c,&format!("SELECT s.*,d.signal_id,d.next_retry_ms,g.seq,g.sender_principal_id,g.created_ms AS signal_created_ms,CAST(g.data AS TEXT) AS data,strftime('%Y-%m-%dT%H:%M:%fZ',g.created_ms/1000.0,'unixepoch') AS timestamp {DUE} AND d.event_id=? AND d.status='in_flight' AND d.attempts=? AND d.next_retry_ms=? AND s.node_id=? AND s.binding_generation=?"), &[json!(now),json!(cutoff),job["event_id"].clone(),job["attempts"].clone(),job["next_retry_ms"].clone(),job["node_id"].clone(),job["binding_generation"].clone()])? else { return Ok(None) };
+        let Some(node) = current_node(c, &row)? else { return Ok(None) };
+        let signal = parse(&row, "data");
+        if !mcp_node::matches_generation(&signal, &row) {
+            return Ok(None);
+        }
+        let from = sender_projection(c, &hub.inner.advertised_name, &row, &signal["from"])?;
+        Ok(Some((row, node, from, signal)))
     })?;
-    let Some(row) = snap else { return Ok(()) };
-    let signal = parse(&row, "data");
-    if !mcp_node::matches_generation(&signal, &row) {
+    let Some((row, node, from, signal)) = snap else {
         return Ok(());
-    }
-    let message = s(&signal, "message");
-    let end = message.floor_char_boundary(PREVIEW.min(message.len()));
-    let body=json!({"name":EVENT,"eventId":row["signal_id"],"timestamp":row["timestamp"],"cursor":null,"data":{"signal_id":row["signal_id"],"message_preview":&message[..end],"message_truncated":end<message.len()}}).to_string();
+    };
+    let body = event_body(&hub.inner.advertised_name, &row, &node, from, &signal);
     let outcome = post_event(hub, &row, s(job, "event_id"), body.as_bytes())?;
     if hub.inner.closed.load(Ordering::Acquire) {
         return Ok(());
     }
     let frame = db.transaction(|c| {
-        if !current_node(c, &row)? { return Ok(None); }
+        if current_node(c, &row)?.is_none() { return Ok(None); }
         let now = now_ms();
         // A renewal changes the expiry, not the destination. A credential rotation
         // can inherit a successful receipt but not an old rejection.
         let Some(current) = one(c, "SELECT expires_at_ms,secret_b64,delivery_mode FROM hub_event_subscriptions WHERE subscription_id=? AND node_id=? AND binding_generation=? AND status='active'", &[row["subscription_id"].clone(),row["node_id"].clone(),row["binding_generation"].clone()])? else { return Ok(None); };
-        if !matches!(outcome, Outcome::Accepted) && (current["secret_b64"] != row["secret_b64"] || current["delivery_mode"] != row["delivery_mode"]) { return Ok(None); }
+        let same_credential = current["secret_b64"] == row["secret_b64"] && current["delivery_mode"] == row["delivery_mode"];
+        if !matches!(outcome, Outcome::Accepted) && !same_credential { return Ok(None); }
         let attempt = n(job,"attempts");
         let (mut status, http, attempts, next) = match outcome {
             Outcome::Accepted => ("delivered", None, attempt, 0),
@@ -719,39 +877,80 @@ fn deliver(hub: &HubEngine, job: &Value) -> Result<(), String> {
         };
         if status == "pending" {
             let cutoff = signal_cutoff(&stream_config(c,SIGNALS)?, next);
-            if attempts >= 5 || next >= n(&current,"expires_at_ms") || n(&row,"signal_created_ms") < cutoff { status="failed"; }
+            if attempts >= MAX_ATTEMPTS || next >= n(&current,"expires_at_ms") || n(&row,"signal_created_ms") < cutoff { status="failed"; }
         }
+        // The lease is the reservation fence even when rotating credentials grants
+        // another attempt. A new reservation is due only once this lease has elapsed.
         let changed = c.execute("UPDATE hub_event_deliveries SET status=?,last_status=?,attempts=?,next_retry_ms=?,updated_at_ms=?
-            WHERE event_id=? AND attempts=? AND status='in_flight'",
-            &[json!(status), json!(http), json!(attempts), json!(next), json!(now), job["event_id"].clone(), job["attempts"].clone()])?;
-        if changed>0 && http==Some(410){
-            c.execute("UPDATE hub_event_subscriptions SET status='inactive' WHERE subscription_id=?", &[row["subscription_id"].clone()])?;
-            c.execute("UPDATE hub_event_deliveries SET status='failed' WHERE subscription_id=? AND status IN ('pending','in_flight')", &[row["subscription_id"].clone()])?;
-            return detach(c,&row);
-        }Ok(None)
+            WHERE event_id=? AND next_retry_ms=? AND status='in_flight'",
+            &[json!(status), json!(http), json!(attempts), json!(next), json!(now), job["event_id"].clone(), job["next_retry_ms"].clone()])?;
+        if changed > 0 && same_credential {
+            if status == "failed" {
+                return settle_terminal_failure(c, &row, http, now);
+            }
+            if status == "delivered" {
+                c.execute("UPDATE hub_event_subscriptions SET consecutive_failures=0 WHERE subscription_id=?", std::slice::from_ref(&row["subscription_id"]))?;
+            }
+        }
+        Ok(None)
     })?;
     if let Some(f) = frame {
         hub.emit(f);
     }
     Ok(())
 }
-fn current_node(c: &Connection, row: &Value) -> Result<bool, String> {
-    Ok(kv_row(c, s(row, "node_id"))?.is_some_and(|kv| {
+// Call within the same transaction as a successful terminal delivery update and
+// credential check. A reclaim has no HTTP receipt for the exhausted reservation.
+fn settle_terminal_failure(
+    c: &Connection,
+    row: &Value,
+    http: Option<u16>,
+    now: i64,
+) -> Result<Option<Value>, String> {
+    let current = one(
+        c,
+        "UPDATE hub_event_subscriptions SET consecutive_failures=consecutive_failures+1
+        WHERE subscription_id=? AND secret_b64=? AND delivery_mode=? AND status='active'
+        RETURNING consecutive_failures",
+        &[
+            row["subscription_id"].clone(),
+            row["secret_b64"].clone(),
+            row["delivery_mode"].clone(),
+        ],
+    )?;
+    if current.is_some_and(|r| {
+        n(&r, "consecutive_failures") >= MAX_CONSECUTIVE_FAILURES || http == Some(410)
+    }) {
+        c.execute(
+            "UPDATE hub_event_subscriptions SET status='inactive' WHERE subscription_id=?",
+            std::slice::from_ref(&row["subscription_id"]),
+        )?;
+        c.execute("UPDATE hub_event_deliveries SET status='failed',updated_at_ms=? WHERE subscription_id=? AND status IN ('pending','in_flight')", &[json!(now), row["subscription_id"].clone()])?;
+        return detach(c, row);
+    }
+    Ok(None)
+}
+
+fn current_node(c: &Connection, row: &Value) -> Result<Option<Value>, String> {
+    Ok(kv_row(c, s(row, "node_id"))?.filter(|kv| {
         kv["principal_id"] == row["principal_id"]
-            && parse(&kv, "value")["binding_generation"] == row["binding_generation"]
+            && parse(kv, "value")["binding_generation"] == row["binding_generation"]
     }))
 }
 
 fn inspect_subscriptions<T>(
     path: &Path,
-    action: impl FnOnce(&Connection) -> Result<T, String>,
+    adding: bool,
+    action: impl FnOnce(&Connection, bool) -> Result<T, String>,
 ) -> Result<T, String> {
     Connection::inspect(path, |reader| {
         let columns = reader.query("PRAGMA table_info(hub_event_subscriptions)", &[])?;
-        if columns.is_empty() || columns.iter().any(|r| r["name"] == "canonical_key") {
+        let has = |name: &str| columns.iter().any(|r| r["name"] == name);
+        let has_failures = has("consecutive_failures");
+        if !has("subscription_id") || adding && (!has_failures || has("canonical_key")) {
             return Err("STATE_ERROR: Hub database schema requires restarting the Hub server before adding push subscriptions".into());
         }
-        action(reader)
+        action(reader, has_failures)
     })
 }
 
@@ -769,9 +968,18 @@ pub(super) fn admin_cli(
         return Err("Expected push add, list or remove".into());
     }
     let mut opts = HashMap::new();
+    let mut no_challenge = false;
     let mut i = 1;
     while i < args.len() {
         let key = args[i].split('=').next().unwrap();
+        if key == "--no-challenge" {
+            if action != "add" || args[i] != key || no_challenge {
+                return Err("Invalid or repeated push option: --no-challenge".into());
+            }
+            no_challenge = true;
+            i += 1;
+            continue;
+        }
         if !(matches!(key, "--data-dir" | "--auth")
             || action == "add"
                 && matches!(
@@ -815,8 +1023,13 @@ pub(super) fn admin_cli(
     let message = |e: Error| e.dto(true)["message"].as_str().unwrap().to_owned();
     match action {
         "list" => {
-            let mut rows = inspect_subscriptions(&path, |c| {
-                c.query("SELECT subscription_id,principal_id,node_id,callback_url,delivery_mode,status,expires_at_ms FROM hub_event_subscriptions ORDER BY principal_id,node_id,subscription_id",&[])
+            let mut rows = inspect_subscriptions(&path, false, |c, has_failures| {
+                let failures = if has_failures {
+                    "consecutive_failures"
+                } else {
+                    "0 AS consecutive_failures"
+                };
+                c.query(&format!("SELECT subscription_id,principal_id,node_id,callback_url,delivery_mode,status,expires_at_ms,{failures} FROM hub_event_subscriptions ORDER BY principal_id,node_id,subscription_id"), &[])
             })?;
             for r in &mut rows {
                 r["callback_url"] = json!(Url::parse(s(r, "callback_url"))
@@ -831,7 +1044,7 @@ pub(super) fn admin_cli(
         }
         "remove" => {
             let id = opts.get("--id").ok_or("--id is required")?;
-            if inspect_subscriptions(&path, |c| {
+            if inspect_subscriptions(&path, false, |c, _| {
                 one(
                     c,
                     "SELECT subscription_id FROM hub_event_subscriptions WHERE subscription_id=?",
@@ -858,7 +1071,13 @@ pub(super) fn admin_cli(
                 BEARER => BEARER,
                 _ => return Err("Unknown delivery profile".into()),
             };
-            let mut p = json!({"name":EVENT,"arguments":{"session":opts.get("--session").copied().unwrap_or("default")},"delivery":{"mode":"webhook","url":opts.get("--url").ok_or("--url is required")?,"secret":env("CITO_PUSH_SIGNING_SECRET")?}});
+            let url = opts.get("--url").ok_or("--url is required")?;
+            let signing = if no_challenge && profile == BEARER {
+                None
+            } else {
+                env("CITO_PUSH_SIGNING_SECRET")?
+            };
+            let mut p = json!({"name":EVENT,"arguments":{"session":opts.get("--session").copied().unwrap_or("default")},"delivery":{"mode":"webhook","url":url,"secret":signing}});
             if let Some(ttl) = opts.get("--ttl-ms") {
                 p["ttlMs"] = json!(ttl.parse::<u64>().map_err(|_| "Invalid --ttl-ms")?);
             }
@@ -869,9 +1088,10 @@ pub(super) fn admin_cli(
             };
             let key = SubscriptionKey::parse(pid, &p).map_err(message)?;
             let delivery =
-                validate_delivery(&push, &key, &p, profile, bearer.as_deref()).map_err(message)?;
+                validate_delivery(&push, &key, &p, profile, bearer.as_deref(), no_challenge)
+                    .map_err(message)?;
             let admitted =
-                inspect_subscriptions(&path, |c| key.admit(c, profile).map_err(message))?;
+                inspect_subscriptions(&path, true, |c, _| key.admit(c, profile).map_err(message))?;
             subscribe(
                 writer,
                 admitted,
@@ -889,6 +1109,30 @@ pub(super) fn admin_cli(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn json_string_budget_matches_serde_at_utf8_and_escape_boundaries() {
+        let raw = "aé\"\\\t\u{8}\u{b}🧪";
+        for raw_budget in 0..=raw.len() {
+            for json_budget in 0..=json!(raw).to_string().len() {
+                let fitted = fit_json_string(raw, raw_budget, json_budget);
+                assert!(fitted.len() <= raw_budget);
+                assert!(json!(fitted).to_string().len() - 2 <= json_budget);
+                if let Some(ch) = raw[fitted.len()..].chars().next() {
+                    let longer = &raw[..fitted.len() + ch.len_utf8()];
+                    assert!(
+                        longer.len() > raw_budget
+                            || json!(longer).to_string().len() - 2 > json_budget
+                    );
+                }
+            }
+        }
+        let text = format!("{}é", "a".repeat(MESSAGE - 1));
+        assert_eq!(
+            fit_json_string(&text, MESSAGE, BODY_LIMIT),
+            &text[..MESSAGE - 1]
+        );
+    }
 
     #[test]
     fn admin_list_distinguishes_an_empty_database_from_a_missing_one() {

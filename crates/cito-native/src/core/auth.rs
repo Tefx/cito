@@ -901,6 +901,10 @@ impl HubAuth {
         };
         Ok(())
     }
+    pub fn advertised_name(&self) -> &str {
+        self.name.as_deref().unwrap_or("local")
+    }
+
     pub fn health(&self) -> Value {
         let mut health = json!({"ok":true,"pid":std::process::id(),"version":CITO_VERSION,"auth_mode":self.mode});
         health["mcp_enabled"] = json!(self.mode != "oidc" || self.mcp_url.is_some());
