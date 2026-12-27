@@ -112198,7 +112198,7 @@ phases:
     claimed_at: '2026-12-27T09:06:59.716366Z'
   - id: v132.verify-uiux
     name: Independent 3-Way Blind Final Visual Verification
-    status: claimed
+    status: pending
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Peer Terminal Acceptance Wave (2/3): shares depends_on: [v132.remediate] with\
       \ v132.verify-runtime and v132.gate. Dispatched after v132.verify-runtime populates\
@@ -112235,8 +112235,6 @@ phases:
     depends_on:
     - v132.remediate
     agent: uiux-auditor
-    claimed_by: uiux-auditor
-    claimed_at: '2026-12-27T09:06:59.716882Z'
   - id: v132.gate
     name: Phase v132 FULL Acceptance Gate
     status: claimed
