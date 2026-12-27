@@ -113994,7 +113994,7 @@ phases:
   - id: v134.consolidate-and-verify
     name: Consolidate Cross-Page Parity, Update Scoped Homepage Tests & Run Playwright
       5-Page Matrix Audit + Signoff Captures
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -114091,6 +114091,17 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-27T15:28:57.169145Z'
+    done_at: '2026-12-27T15:43:22.517320+00:00'
+    evidence: Fast-forwarded ca9188a2fcb6a88fcf2465beb7799871a542e857 onto main (worktree
+      & branch removed; 5 files +427/-55). Updated site-clipboard.mjs (37/37 passed,
+      no weakened assertions), added reusable site-visual-audit.mjs (28/30 passed
+      — only 2 failures are pre-existing architecture-topology-mobile.svg Human Node
+      6.00px clearance vs 8.00px required on Architecture 390x844 Light+Dark, outside
+      allowed_paths; both topology SVGs also list Claude Code). Verified python3.12
+      packaging/release.py check (0.34.1), packaging tests (76 passed, 2 skips), docs/design/website
+      SHA256SUMS 13/13 OK, 5 HTML pages, 0 inline styles, 12 DMG links, 13 DPR 2 PNGs
+      saved to /tmp/cito-v134-signoff/final/. Follow-up v134.topology-svg-fix closes
+      the 2 SVG findings before uiux-audit & FULL gate.
   - id: v134.uiux-audit
     name: Independent Blind Side-by-Side Visual Audit vs Approved Design Plates
     status: pending
