@@ -113071,7 +113071,7 @@ phases:
   - id: v133.audit-uiux
     name: Independent blind UI/UX visual audit over target/v133-signoff/final/ vs
       approved Option C references
-    status: claimed
+    status: pending
     description: "step_type: review\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Perform an independent **BLIND** visual craft & Option C conformance critique\
       \ over all Dark + Light PNGs in `target/v133-signoff/final/` compared against\
@@ -113117,8 +113117,6 @@ phases:
     depends_on:
     - v133.consolidate
     agent: uiux-auditor
-    claimed_by: uiux-auditor
-    claimed_at: '2026-12-27T11:36:51.526942Z'
   - id: v133.gate
     name: Independent FULL phase gate for v133 before push to origin/main
     status: claimed
