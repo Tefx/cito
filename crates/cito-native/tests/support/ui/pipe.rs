@@ -413,7 +413,7 @@ fn legacy_hub_rename_refusal_is_correlated_on_the_companion_pipe() {
     // Only the missing legacy capability is doubled. The production daemon
     // processes the historical refusal; the production companion decodes it.
     let legacy = r#"
-import http.server, json, sys
+import http.server, json, socketserver, sys
 class Hub(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
@@ -426,12 +426,19 @@ class Hub(http.server.BaseHTTPRequestHandler):
         self.send_header('Content-Length', str(len(body)))
         self.end_headers()
         self.wfile.write(body)
-with http.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), Hub) as server:
+# Bind loopback without HTTPServer's reverse DNS lookup.
+class Server(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+with Server(('127.0.0.1', int(sys.argv[1])), Hub) as server:
     print(json.dumps(dict(op='ready')), flush=True)
     server.serve_forever()
 "#;
     let server = f.spawn("python3", &["-c", legacy, &p.to_string()], &[]);
-    wait(|| f.frames_for(server, "ready").next().is_some());
+    wait(|| {
+        assert!(!f.exited(server), "{}", f.output(server, true));
+        f.frames_for(server, "ready").next().is_some()
+    });
     let daemon = f.recording_daemon();
     let before = fs::read(&f.config).unwrap();
     let (status, receipt) = f.action(json!({"op":"set_device_host_name","hub":"work",
