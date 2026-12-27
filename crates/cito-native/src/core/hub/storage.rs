@@ -131,11 +131,25 @@ impl HubEngine {
                 c.execute("ALTER TABLE hub_plugin_services ADD COLUMN config_generation TEXT;
                     UPDATE hub_plugin_services SET config_generation=lower(hex(randomblob(16)))", &[])?;
             }
-            // A previous-version writer can share this WAL. Keep credential rotation
-            // atomic even when its statement knows nothing about the generation.
-            c.execute("CREATE TRIGGER IF NOT EXISTS hub_event_credential_rotated AFTER UPDATE OF secret_b64,delivery_mode ON hub_event_subscriptions
-                WHEN NEW.secret_b64!=OLD.secret_b64 OR NEW.delivery_mode!=OLD.delivery_mode BEGIN
-                UPDATE hub_event_subscriptions SET credential_epoch=OLD.credential_epoch+1 WHERE subscription_id=NEW.subscription_id; END", &[])?;
+            // The released local admin writer shares this WAL without writing
+            // either bookkeeping column. Replace the earlier epoch-only trigger.
+            let max_attempts = event_push::MAX_ATTEMPTS;
+            c.execute(&format!("DROP TRIGGER IF EXISTS hub_event_credential_rotated;
+                CREATE TRIGGER hub_event_credential_rotated
+                AFTER UPDATE OF secret_b64,delivery_mode,expires_at_ms,status ON hub_event_subscriptions
+                WHEN NEW.secret_b64!=OLD.secret_b64 OR NEW.delivery_mode!=OLD.delivery_mode
+                     OR (NEW.status='active' AND (OLD.status!='active' OR NEW.expires_at_ms!=OLD.expires_at_ms))
+                BEGIN
+                    UPDATE hub_event_subscriptions
+                    SET consecutive_failures=0,
+                        credential_epoch=OLD.credential_epoch + CASE
+                            WHEN NEW.secret_b64!=OLD.secret_b64 OR NEW.delivery_mode!=OLD.delivery_mode OR OLD.status!='active' THEN 1
+                            ELSE 0 END
+                    WHERE subscription_id=NEW.subscription_id;
+                    UPDATE hub_event_deliveries SET status='failed',updated_at_ms=NEW.updated_at_ms
+                    WHERE subscription_id=NEW.subscription_id AND status IN ('pending','in_flight') AND attempts>={max_attempts}
+                      AND (SELECT credential_epoch FROM hub_event_subscriptions WHERE subscription_id=NEW.subscription_id)!=OLD.credential_epoch;
+                END"), &[])?;
             c.execute("CREATE TRIGGER IF NOT EXISTS hub_service_installed AFTER INSERT ON hub_plugin_services WHEN NEW.config_generation IS NULL BEGIN
                 UPDATE hub_plugin_services SET config_generation=lower(hex(randomblob(16))) WHERE plugin_id=NEW.plugin_id; END;
                 CREATE TRIGGER IF NOT EXISTS hub_service_replaced AFTER UPDATE OF config_json ON hub_plugin_services WHEN NEW.config_json!=OLD.config_json BEGIN

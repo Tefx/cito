@@ -301,12 +301,13 @@ fn legacy_event_schema_preserves_subscriptions_and_delivery_state(
             [json!({"delivery_hint":null})]
         );
     }
-    for downgrade in [
-        "ALTER TABLE hub_event_subscriptions DROP COLUMN consecutive_failures",
-        "DROP TRIGGER hub_event_credential_rotated; ALTER TABLE hub_event_subscriptions DROP COLUMN credential_epoch",
-    ] {
+    for column in ["consecutive_failures", "credential_epoch"] {
         let db = HubEngine::open_database(&dir)?;
-        db.execute(downgrade, &[])?;
+        db.execute("DROP TRIGGER hub_event_credential_rotated", &[])?;
+        db.execute(
+            &format!("ALTER TABLE hub_event_subscriptions DROP COLUMN {column}"),
+            &[],
+        )?;
         drop(db);
         let original = std::fs::read(dir.join("hub.sqlite"))?;
         assert_eq!(push_cli(&dir, PUSH_ADD).unwrap_err(), PUSH_RESTART);
@@ -1992,6 +1993,110 @@ mod event_push_tests {
     }
 
     #[test]
+    fn event_push_legacy_cli_renewal_fences_exhausted_reservations_after_upgrade() {
+        let e = Events::new();
+        e.hub.pause_worker();
+        let node = e.listen("default");
+        let id = e.subscribe(e.params(), true)["result"]["id"].clone();
+        let db = &e.hub.inner.db;
+        db.execute("DROP TRIGGER hub_event_credential_rotated;
+            CREATE TRIGGER hub_event_credential_rotated AFTER UPDATE OF secret_b64,delivery_mode ON hub_event_subscriptions
+            WHEN NEW.secret_b64!=OLD.secret_b64 OR NEW.delivery_mode!=OLD.delivery_mode BEGIN
+            UPDATE hub_event_subscriptions SET credential_epoch=OLD.credential_epoch+1 WHERE subscription_id=NEW.subscription_id; END", &[]).unwrap();
+        drop(HubEngine::open_database(&e.dir).unwrap());
+        let path = e.dir.join("hub.sqlite");
+        let legacy = Database::open_existing(&path).unwrap();
+        legacy.execute("PRAGMA recursive_triggers=ON", &[]).unwrap();
+        db.execute("PRAGMA recursive_triggers=ON", &[]).unwrap();
+        let original = db
+            .query("SELECT * FROM hub_event_subscriptions", &[])
+            .unwrap()
+            .remove(0);
+        let expires = n(&original, "expires_at_ms");
+        let a = original["secret_b64"].clone();
+        let b = json!(B64.encode([43; 32]));
+        let renew = |secret: &Value, expiry: i64, updated: i64| {
+            // The exact v0.34.1 upsert omits both newer bookkeeping columns.
+            legacy.execute("INSERT INTO hub_event_subscriptions(subscription_id,principal_id,node_id,binding_generation,callback_url,event_name,arguments_json,secret_b64,delivery_mode,status,expires_at_ms,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,?,?,?,?,'active',?,?,?) ON CONFLICT(subscription_id) DO UPDATE SET status='active',secret_b64=excluded.secret_b64,expires_at_ms=excluded.expires_at_ms,updated_at_ms=excluded.updated_at_ms", &[
+                id.clone(), original["principal_id"].clone(), original["node_id"].clone(), original["binding_generation"].clone(), original["callback_url"].clone(), original["event_name"].clone(), original["arguments_json"].clone(), secret.clone(), original["delivery_mode"].clone(), json!(expiry), original["created_at_ms"].clone(), json!(updated),
+            ]).unwrap();
+        };
+        let state = |epoch, failures, status: &str| {
+            assert_eq!(db.query("SELECT credential_epoch,consecutive_failures,status FROM hub_event_subscriptions", &[]).unwrap(),
+                [json!({"credential_epoch":epoch,"consecutive_failures":failures,"status":status})]);
+        };
+        let dispatch = || e.hub.inner.push.dispatch_due(&e.hub).unwrap();
+        let reject = |http: u16| {
+            let signal = e.send(&node, "Reject this event");
+            dispatch();
+            let post = e.peer.accept();
+            assert_eq!(post.body["eventId"], signal);
+            post.reply(http, Value::Null, None);
+            assert_eq!(e.row(&signal, "failed")["last_status"], http);
+        };
+        let exhaust = |signal: &Value, status: &str| {
+            assert_eq!(db.execute("UPDATE hub_event_deliveries SET status=?,attempts=5,next_retry_ms=0 WHERE signal_id=?", &[json!(status), signal.clone()]).unwrap(), 1);
+        };
+        let fenced = |signal, updated| {
+            let row = e.row(signal, "failed");
+            assert_eq!(row["attempts"], 5);
+            assert_eq!(row["updated_at_ms"], updated);
+            assert!(row["last_status"].is_null());
+        };
+
+        for failures in 1..=4 {
+            reject(400);
+            state(0, failures, "active");
+        }
+        let pending = e.send(&node, "Exhausted pending delivery");
+        let in_flight = e.send(&node, "Exhausted in-flight delivery");
+        exhaust(&pending, "pending");
+        exhaust(&in_flight, "in_flight");
+        let updated = now_ms();
+        renew(&b, expires + 1, updated);
+        state(1, 0, "active");
+        renew(&a, expires + 2, updated + 1);
+        state(2, 0, "active");
+        dispatch();
+        state(2, 0, "active");
+        fenced(&pending, updated);
+        fenced(&in_flight, updated);
+        reject(400);
+        state(2, 1, "active");
+        renew(&a, expires + 3, updated + 2);
+        state(2, 0, "active");
+
+        let retained = e.send(&node, "Reservation retained by an inactive subscription");
+        db.execute(
+            "UPDATE hub_event_deliveries SET next_retry_ms=? WHERE signal_id=?",
+            &[json!(now_ms() + 60_000), retained.clone()],
+        )
+        .unwrap();
+        reject(410);
+        state(2, 1, "inactive");
+        // Model an exhausted reservation retained by the predecessor's inactive row.
+        exhaust(&retained, "in_flight");
+        renew(&a, expires + 3, updated + 3);
+        state(3, 0, "active");
+        dispatch();
+        fenced(&retained, updated + 3);
+        state(3, 0, "active");
+        for failures in 1..=5 {
+            reject(400);
+            state(
+                3,
+                failures,
+                if failures < 5 { "active" } else { "inactive" },
+            );
+        }
+        // The released CLI's original projection still works through its read-only seam.
+        let rows = Connection::inspect(&path, |c| c.query("SELECT subscription_id,principal_id,node_id,callback_url,delivery_mode,status,expires_at_ms FROM hub_event_subscriptions ORDER BY principal_id,node_id,subscription_id", &[])).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["subscription_id"], id);
+        assert_eq!(rows[0]["status"], "inactive");
+    }
+
+    #[test]
     fn event_push_rotated_credentials_do_not_inherit_stale_terminal_outcomes() {
         for rotate_back in [false, true] {
             check_rotated_credentials(rotate_back);
@@ -2003,17 +2108,9 @@ mod event_push_tests {
         let node = e.listen("default");
         let mut params = e.params();
         let id = e.subscribe(params.clone(), true)["result"]["id"].clone();
-        let db = &e.hub.inner.db;
-        let stale_failure = e.send(&node, "five attempts with the original credential");
-        e.peer.accept().reply(503, Value::Null, Some(60));
-        e.row(&stale_failure, "pending");
-        db.execute(
-            "UPDATE hub_event_deliveries SET attempts=4,next_retry_ms=0 WHERE signal_id=?",
-            std::slice::from_ref(&stale_failure),
-        )
-        .unwrap();
+        let stale_failure = e.send(&node, "rejected with the original credential");
         let old_failure_post = e.peer.accept();
-        assert_eq!(e.row(&stale_failure, "in_flight")["attempts"], 5);
+        assert_eq!(e.row(&stale_failure, "in_flight")["attempts"], 1);
         let stale_success = e.send(&node, "accepted with the original credential");
         let old_success_post = e.peer.accept();
         let key = [43; 32];
@@ -2031,7 +2128,7 @@ mod event_push_tests {
         } else {
             key
         };
-        assert_eq!(e.row(&stale_failure, "in_flight")["attempts"], 4);
+        assert_eq!(e.row(&stale_failure, "in_flight")["attempts"], 1);
         let fresh_failure = e.send(&node, "rejected with the new credential");
         e.peer.accept_signed(&key).reply(400, Value::Null, None);
         e.row(&fresh_failure, "failed");
@@ -2040,7 +2137,7 @@ mod event_push_tests {
         old_failure_post.reply(410, Value::Null, None);
         // Join both responses before shutting down the Hub could cancel settlement.
         e.hub.inner.push.shutdown();
-        assert_eq!(e.row(&stale_failure, "in_flight")["attempts"], 4);
+        assert_eq!(e.row(&stale_failure, "in_flight")["attempts"], 1);
         let list = || e.admin(&e.dir, &["list"]).unwrap()["subscriptions"][0].clone();
         assert_eq!(
             list()["consecutive_failures"],

@@ -14,7 +14,7 @@ const WORKERS: usize = 4;
 const PREVIEW: usize = 16 * 1024;
 const MESSAGE: usize = 64 * 1024;
 const BODY_LIMIT: usize = 256 * 1024;
-const MAX_ATTEMPTS: i64 = 5;
+pub(super) const MAX_ATTEMPTS: i64 = 5;
 const MAX_CONSECUTIVE_FAILURES: i64 = 5;
 const SIGNED: &str = "StandardMcpEvent";
 const ADMIN_SIGNED: &str = "OperatorStandardMcpEvent";
@@ -388,12 +388,9 @@ fn subscribe(
         if old.as_ref().is_some_and(|r| n(r, "expires_at_ms") <= now) {
             // With cursor:null, recreation after expiry starts now, even before periodic pruning.
             c.execute("DELETE FROM hub_event_deliveries WHERE subscription_id=?", &[json!(key.id)])?;
-        } else if old.as_ref().is_some_and(|r| r["secret_b64"] != stored) {
-            // A restart must not charge the new credential for an exhausted reservation
-            // made with the old one. Preserve the lease so a live success can still settle.
-            c.execute("UPDATE hub_event_deliveries SET attempts=? WHERE subscription_id=? AND attempts>=? AND status IN ('pending','in_flight')", &[json!(MAX_ATTEMPTS-1),json!(key.id),json!(MAX_ATTEMPTS)])?;
         }
-        c.execute("INSERT INTO hub_event_subscriptions(subscription_id,principal_id,node_id,binding_generation,callback_url,event_name,arguments_json,secret_b64,delivery_mode,status,expires_at_ms,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,?,?,?,?,'active',?,?,?) ON CONFLICT(subscription_id) DO UPDATE SET status='active',secret_b64=excluded.secret_b64,expires_at_ms=excluded.expires_at_ms,updated_at_ms=excluded.updated_at_ms,consecutive_failures=0", &[json!(key.id),json!(key.pid),json!(key.node),generation.clone(),json!(key.url.as_str()),json!(EVENT),json!(key.args.to_string()),json!(stored),json!(mode),json!(expires),json!(now),json!(version)])?;
+        // The database trigger owns epoch changes, streak resets and exhausted reservations.
+        c.execute("INSERT INTO hub_event_subscriptions(subscription_id,principal_id,node_id,binding_generation,callback_url,event_name,arguments_json,secret_b64,delivery_mode,status,expires_at_ms,created_at_ms,updated_at_ms) VALUES(?,?,?,?,?,?,?,?,?,'active',?,?,?) ON CONFLICT(subscription_id) DO UPDATE SET status='active',secret_b64=excluded.secret_b64,expires_at_ms=excluded.expires_at_ms,updated_at_ms=excluded.updated_at_ms", &[json!(key.id),json!(key.pid),json!(key.node),generation.clone(),json!(key.url.as_str()),json!(EVENT),json!(key.args.to_string()),json!(stored),json!(mode),json!(expires),json!(now),json!(version)])?;
         let channel=format!("hub:push:{}",key.id);
         reg["channels"][&channel]=json!({"channel_id":channel,"host_id":"hub","kind":"mcp","display_name":"Event push","state":"ACTIVE","remote_ingress":true,"delivery_mode":"push","lease_until_ms":expires,"updated_at_ms":now,"binding_generation":generation});
         let frame=save_registration(c,&key.node,&mut reg,now)?;
@@ -885,8 +882,8 @@ fn deliver(hub: &HubEngine, job: &Value) -> Result<(), String> {
             let cutoff = signal_cutoff(&stream_config(c,SIGNALS)?, next);
             if attempts >= MAX_ATTEMPTS || next >= n(&current,"expires_at_ms") || n(&row,"signal_created_ms") < cutoff { status="failed"; }
         }
-        // The lease is the reservation fence even when rotating credentials grants
-        // another attempt. A new reservation is due only once this lease has elapsed.
+        // Rotation retires exhausted reservations. Other reservations keep their
+        // lease, which fences settlement against a later retry.
         let changed = c.execute("UPDATE hub_event_deliveries SET status=?,last_status=?,attempts=?,next_retry_ms=?,updated_at_ms=?
             WHERE event_id=? AND next_retry_ms=? AND status='in_flight'",
             &[json!(status), json!(http), json!(attempts), json!(next), json!(now), job["event_id"].clone(), job["next_retry_ms"].clone()])?;
