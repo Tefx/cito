@@ -113525,7 +113525,7 @@ phases:
 - id: v134
   name: 'V134 Calm Architectural Modernism Public Website Redesign, Option C Asset
     Refresh & 3-Column Docs Overhaul (Stage 1 at v0.34.1) [REQUIRES_SKILL: ui-craft]'
-  status: in_progress
+  status: done
   gate: 'Stage 1 website redesign sign-off at v0.34.1 (no version bump, no git tag,
     no Release/Homebrew/Pages dispatch): (1) docs/design/website/ archived verbatim
     passing shasum -a 256 -c SHA256SUMS + docs/WEBSITE_UI_CONTRACT.md (<=150 lines)
@@ -114166,7 +114166,7 @@ phases:
       diagram labels matching approved plate.'
   - id: v134.gate
     name: Independent FULL Stage 1 Acceptance Gate (v134)
-    status: claimed
+    status: done
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
       \ ui-craft]\n\nDeliver:\n- [D5-GATE] Perform an independent FULL acceptance\
       \ gate over `8687965ffbf7f89e1685fcb4276c899d93599db0..HEAD` certifying all\
@@ -114230,6 +114230,23 @@ phases:
     agent: gate-reviewer
     claimed_by: gate-reviewer
     claimed_at: '2026-12-27T16:19:52.305128Z'
+    done_at: '2026-12-27T16:21:59.401452+00:00'
+    evidence: 'v134.gate R2 PHASE_GATE / DELTA PASS (5/5 PROVEN: G-ARCHIVE-CONTRACT,
+      G-HOMEPAGE-PI-FIRST, G-DOCS-3COL-SYNC, G-ASSETS-OG, G-BOUNDARIES-AUDIT; validator
+      valid=true, binding_checked=true, POSITIVE_GATE_EVIDENCE, 0 blocking findings,
+      0 errors) at git:1c188f03ec7c396fb89b438e12abf7c775a1a4e1. Report: /tmp/cito-v134-gate.delta.r2.report.json
+      (following R1 FULL FAIL /tmp/cito-v134-gate.full.r1.report.json at git:8428787a;
+      final PASS is R2 DELTA after R1 FULL).
+
+      Both R1 blockers + HOSTING_UI_LABEL_LAG closed in 0c314776: all 127 atomic Hosting
+      table identifiers stay on 1 line at 390, 1080, and 1440 CSS px in both themes
+      (zero page overflow, keyboard-scrollable); all 10 og:image:alt/twitter:image:alt
+      tags match 1200x630 RGBA og-card.png; hosting.html uses Share This Mac, Local
+      Network, Add by URL…. Browser audit 30/30 + both 1080px Hosting checks PASS,
+      site-clipboard.mjs 37/37 PASS, packaging tests 76 passed / 2 skips, docs/design/website
+      SHA256SUMS 13/13 OK, 0 inline styles, version 0.34.1 unchanged, zero blocked_paths
+      edits, zero tags, clean worktree. Sole non-blocking warning: small mobile diagram
+      labels matching approved plate.'
   - id: v134.topology-svg-fix
     name: Fix Topology SVG Vertical Clearance & Remote MCP Copy
     status: done
