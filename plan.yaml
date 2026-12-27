@@ -113650,7 +113650,7 @@ phases:
   - id: v134.styles-and-homepage
     name: Build Calm Architectural Modernism Design System, Vanilla UI Script & Pi-First
       Homepage
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -113759,6 +113759,19 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-27T15:01:34.802095Z'
+    done_at: '2026-12-27T15:18:25.527522+00:00'
+    evidence: Rebased onto main (d7fafb48) and fast-forwarded as a0e8e86a8f0bfe7c9328ec3822d01e356bfaf76d
+      (worktree & branch removed; 4 files +1008/-319, new site/scripts/site-ui.js;
+      hero-preview.js untouched). Built Calm Architectural Modernism design system
+      (tokens.css/main.css w/ shared 3-column docs layout, .docs-shell, .docs-sidebar,
+      .docs-content, .docs-toc, details.toc-compact, no overflow:hidden on html/body),
+      vanilla zero-inline-style site-ui.js, and Pi-first site/index.html (zero screenshots,
+      zero Claude examples except factual Compatibility matrix row, truthful Prompt
+      Guard fenced visual, 3 DMG links, 1 brew pre, zero env vars, zero inline style=).
+      Verified packaging/release.py check (0.34.1), packaging tests (76 passed, 2
+      Linux skips), 37 site contract tests, Playwright 6/6 viewport/theme matrix (0
+      console errors, 0 overflow, min SVG clearance 10.83px horiz / 8.90px vert, hero/reply/toggle/no-JS
+      verified).
   - id: v134.docs-user-operator
     name: Redesign User Guide & Host a Hub Docs to 3-Column Layout with Option C Captures
     status: pending
