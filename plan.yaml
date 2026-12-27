@@ -113029,7 +113029,7 @@ phases:
   - id: v133.verify-runtime
     name: Independent runtime, detached 0.34.1 candidate DMG & WindowServer capture
       verification
-    status: pending
+    status: claimed
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Independently verify live runtime seams, candidate DMG integrity,\
       \ and real WindowServer capture completeness on the merged `v133.consolidate`\
@@ -113068,10 +113068,12 @@ phases:
     depends_on:
     - v133.consolidate
     agent: integration-verifier
+    claimed_by: integration-verifier
+    claimed_at: '2026-12-27T11:36:51.526422Z'
   - id: v133.audit-uiux
     name: Independent blind UI/UX visual audit over target/v133-signoff/final/ vs
       approved Option C references
-    status: pending
+    status: claimed
     description: "step_type: review\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Perform an independent **BLIND** visual craft & Option C conformance critique\
       \ over all Dark + Light PNGs in `target/v133-signoff/final/` compared against\
@@ -113117,9 +113119,11 @@ phases:
     depends_on:
     - v133.consolidate
     agent: uiux-auditor
+    claimed_by: uiux-auditor
+    claimed_at: '2026-12-27T11:36:51.526942Z'
   - id: v133.gate
     name: Independent FULL phase gate for v133 before push to origin/main
-    status: pending
+    status: claimed
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Execute independent `PHASE_GATE / FULL` (`gate.report.v2`) for Phase `v133`\
       \ over `8ad61b7a6308d99c597820ddd8e1ad6399042bea..HEAD`, certifying before push\
@@ -113165,3 +113169,5 @@ phases:
     depends_on:
     - v133.consolidate
     agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-27T11:36:51.527407Z'
