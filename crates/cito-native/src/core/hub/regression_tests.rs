@@ -1020,6 +1020,8 @@ fn mcp_send_markdown_distinguishes_publication_from_rejection_and_unknown() -> R
         )
     };
     let receipt = send(s(&receiver, "scoped_id"));
+    assert_eq!(receipt["structuredContent"]["delivery_hint"], "inbox_only");
+    assert!(s(&receipt["content"][0], "text").contains(" · Inbox only"));
     assert!(s(&receipt["content"][0], "text")
         .contains("> ``` # Review https://example.com/ ``test`` ```"));
     let rejected = send("@missing");
@@ -1412,6 +1414,56 @@ mod event_push_tests {
                 thread::sleep(Duration::from_millis(3));
             }
         }
+    }
+
+    #[test]
+    fn event_push_hint_requires_an_insert_and_replays_after_unlisten() -> Result<(), String> {
+        let e = Events::new();
+        e.hub.pause_worker();
+        let node = e.listen("default");
+        assert!(e.subscribe(e.params(), true)["result"]["id"].is_string());
+        let send = |key| {
+            e.tool(
+                "bob",
+                "cito_send",
+                json!({"to":node["scoped_id"],"message":"Update","idempotency_key":key}),
+            )
+        };
+        let first = send("with-push");
+        assert_eq!(first["status"], "wake_accepted");
+        assert_eq!(first["delivery_hint"], "push_queued");
+        let db = &e.hub.inner.db;
+        assert_eq!(
+            db.query("SELECT signal_id FROM hub_event_deliveries", &[])?,
+            [json!({"signal_id":first["signal_id"]})]
+        );
+        // An apparently attached push channel cannot prove a delivery was queued.
+        db.execute("UPDATE hub_event_subscriptions SET expires_at_ms=0", &[])?;
+        let second = send("without-push");
+        assert_eq!(second["delivery_hint"], "inbox_only");
+        assert!(db
+            .query(
+                "SELECT 1 FROM hub_event_deliveries WHERE signal_id=?",
+                std::slice::from_ref(&second["signal_id"])
+            )?
+            .is_empty());
+        e.tool("alice", "cito_unlisten", json!({}));
+        assert_eq!(send("with-push"), first);
+        assert_eq!(
+            db.query("SELECT delivery_hint FROM hub_signals ORDER BY seq", &[])?,
+            [
+                json!({"delivery_hint":"push_queued"}),
+                json!({"delivery_hint":"inbox_only"})
+            ]
+        );
+        db.execute(
+            "UPDATE hub_signals SET delivery_hint=NULL WHERE seq=?",
+            std::slice::from_ref(&first["seq"]),
+        )?;
+        let mut legacy = first;
+        legacy.as_object_mut().unwrap().remove("delivery_hint");
+        assert_eq!(send("with-push"), legacy);
+        Ok(())
     }
 
     #[test]

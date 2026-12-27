@@ -154,7 +154,27 @@ fn bounded_receipts_and_key_pages_handle_legacy_rows_and_escaped_ids() {
             None,
         )
         .unwrap();
-    assert_eq!(replay, json!({"stream":SIGNALS,"seq":1,"duplicate":true}));
+    assert_eq!(
+        replay,
+        json!({"stream":SIGNALS,"seq":1,"duplicate":true,"delivery_hint":"inbox_only"})
+    );
+    e.inner
+        .db
+        .execute("UPDATE hub_signals SET delivery_hint=NULL WHERE seq=1", &[])
+        .unwrap();
+    assert!(publish("cito.signal.target", &id, "a")
+        .unwrap()
+        .get("delivery_hint")
+        .is_none());
+    assert!(e
+        .rpc(
+            "js_publish",
+            &json!({"subject":"cito.signal.target","data":{"signal_id":id,"message":"a"}}),
+            None
+        )
+        .unwrap()
+        .get("delivery_hint")
+        .is_none());
     for (subject, id, text) in [
         ("cito.signal.target", format!("{id}x"), "a"),
         ("cito.signal.target", id.clone(), "b"),
@@ -5110,6 +5130,66 @@ fn principal_alias_reregistration_preserves_replay_and_ack_message_ids() {
     }
 }
 #[test]
+fn publish_hint_uses_active_human_channels_and_device_or_legacy_leases() {
+    let dir = temp();
+    let e = test_engine(&dir);
+    e.pause_worker();
+    let owner = principal("alice");
+    let human = listener_id("none#alice", "human", "default");
+    let binding =
+        json!({"principal_id":"none#alice","owner_user":"alice","plugin_id":"fixture","enabled":1});
+    e.inner.db.execute("INSERT INTO hub_human_channels(principal_id,plugin_id,owner_user,enabled,user_config_json) VALUES('none#alice','fixture','alice',1,'{}')", &[]).unwrap();
+    let publish = |target: &str, id| {
+        e.rpc("js_publish", &json!({"subject":format!("cito.signal.{target}"),"data":{"signal_id":id,"message":"Update"},"msg_id":id}), None).unwrap()
+    };
+    for (active, id, expected) in [
+        (false, "enabled-only", "inbox_only"),
+        (true, "ready", "push_queued"),
+    ] {
+        e.inner
+            .db
+            .transaction(|c| attach(c, &binding, active, "workspace", None))
+            .unwrap();
+        assert_eq!(publish(&human, id)["delivery_hint"], expected);
+    }
+    e.inner
+        .db
+        .transaction(|c| attach(c, &binding, false, "workspace", None))
+        .unwrap();
+    assert_eq!(publish(&human, "ready")["delivery_hint"], "push_queued");
+    let device = json!({"host_id":"desk","channel_id":"desk:human","host_name":"Desk","owner_token":"owner","binding_generation":1});
+    e.rpc("human_device_attach", &device, Some(&owner)).unwrap();
+    assert_eq!(publish(&human, "device")["delivery_hint"], "live_stream");
+    e.inner
+        .db
+        .transaction(|c| {
+            let mut reg = parse(&kv_row(c, &human)?.unwrap(), "value");
+            reg["channels"]["desk:human"]["updated_at_ms"] = json!(now_ms() - 65_000);
+            save_registration(c, &human, &mut reg, now_ms())?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        publish(&human, "retained-device")["delivery_hint"],
+        "inbox_only"
+    );
+
+    let target = "legacy-node";
+    for (id, age, expected) in [
+        ("active-legacy", 0, "live_stream"),
+        ("retained-legacy", 65_000, "inbox_only"),
+    ] {
+        // Pre-attachment registrations store the host and lease at the top level.
+        e.inner.db.transaction(|c| {
+            let reg = json!({"host_id":"desk","listener_id":target,"state":"ACTIVE","updated_at_ms":now_ms()-age});
+            write_kv(c, target, now_ms(), reg.to_string().as_bytes(), &owner["principal_id"], &json!("workspace"))?;
+            Ok(())
+        }).unwrap();
+        assert_eq!(publish(target, id)["delivery_hint"], expected);
+    }
+}
+
+#[test]
 fn human_reply_rpc_notifies_bound_channels_with_source_message_ids() {
     let dir = temp();
     let root = fixture(&dir);
@@ -5142,14 +5222,16 @@ fn human_reply_rpc_notifies_bound_channels_with_source_message_ids() {
     wait_for(|| {
         !e.inner.db.query("SELECT 1 AS n FROM hub_channel_deliveries WHERE signal_id='source' AND status='delivered'", &[]).unwrap().is_empty()
     });
-    let reply = e
-        .rpc(
-            "send_reply_from_human",
-            &json!({"to":"target","message":"Approved","signal_id":"source"}),
-            Some(&owner),
-        )
-        .unwrap();
+    let request =
+        json!({"to":"target","message":"Approved","signal_id":"source","msg_id":"reply-key"});
+    let send_reply = || {
+        e.rpc("send_reply_from_human", &request, Some(&owner))
+            .unwrap()
+    };
+    let reply = send_reply();
     assert_eq!(reply["ok"], true);
+    assert_eq!(reply["delivery_hint"], "inbox_only");
+    assert_eq!(send_reply(), reply);
     wait_for(|| {
         std::fs::read_to_string(root.join("fixture/frames.jsonl"))
             .unwrap_or_default()

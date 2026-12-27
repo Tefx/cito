@@ -233,6 +233,9 @@ impl<'a> ToolOutput<'a> {
         if !to.is_empty() {
             let _ = write!(text, " · {}", excerpt(to, 128));
         }
+        if payload["delivery_hint"] == "inbox_only" {
+            text.push_str(" · Inbox only");
+        }
         if self.args["in_reply_to"].is_string() {
             text.push_str(" · ↩ reply");
         }
@@ -494,10 +497,9 @@ fn tool_call(
     } else {
         protocol::validate_tool_input(name, args)?;
     }
-    let health = auth.health();
-    let hub = health["name"].as_str().unwrap_or("local");
+    let hub = auth.advertised_name();
     // Accept the pre-upgrade spelling only on authenticated tool input. Never advertise it.
-    let legacy = if health.get("name").is_none() {
+    let legacy = if hub == "local" {
         identity::normalize_hub_name(&identity::os_host_name())
             .map(|name| name.to_ascii_lowercase())
             .filter(|name| name != "local" && super::super::config::valid_advertised_name(name))
@@ -541,7 +543,7 @@ fn tool_call(
                         })
                 });
                 let mut result = output.result(
-                    json!({"ok":true,"hub":hub,"health":health,"trust":"untrusted","session":selected,"nodes":nodes}),
+                    json!({"ok":true,"hub":hub,"health":auth.health(),"trust":"untrusted","session":selected,"nodes":nodes}),
                 )?;
                 if has_binding {
                     result["_meta"]["ui"]["resourceUri"] = json!(protocol::LISTENER_RESOURCE_URI);
@@ -1023,18 +1025,22 @@ fn send(
             hash(&json!([principal["principal_id"], reg["listener_id"], key]).to_string())
         )
     });
-    let receipt = |id: &Value, seq: &Value, target: &Value| json!({"ok":true,"status":"wake_accepted","signal_id":id,"seq":seq,"to":target["public_id"]});
-    use super::streams::IDEMPOTENCY_CONFLICT as CONFLICT;
+    use super::streams::{copy_delivery_hint, IDEMPOTENCY_CONFLICT as CONFLICT};
+    let receipt = |id: &Value, publication: &Value, public_id: &Value| {
+        let mut receipt = json!({"ok":true,"status":"wake_accepted","signal_id":id,"seq":publication["seq"],"to":public_id});
+        copy_delivery_hint(&mut receipt, publication);
+        receipt
+    };
     if let Some(mid) = &mid {
         let cutoff = duplicate_cutoff(&stream_config(c, SIGNALS)?, now);
-        if let Some(row) = one(c, "SELECT seq,signal_id,subject,CAST(data AS TEXT) AS data FROM hub_signals WHERE msg_id=? AND created_ms>=?", &[json!(mid),json!(cutoff)])? {
+        if let Some(row) = one(c, "SELECT seq,signal_id,subject,delivery_hint,CAST(data AS TEXT) AS data FROM hub_signals WHERE msg_id=? AND created_ms>=?", &[json!(mid),json!(cutoff)])? {
             let stored = parse(&row, "data");
             let id = subject_target(s(&row, "subject")).ok_or(CONFLICT)?;
             if stored["message"] != message || stored["in_reply_to"] != json!(reply) || stored["from"]["principal_id"] != principal["principal_id"] || stored["from"]["listener_id"] != reg["listener_id"] {
                 return Err(CONFLICT.into());
             }
             if stored["to_public_id"].is_string() && (stored["to_address"] == to || matches!(&address,protocol::NodeAddress::Canonical(key) if key==id)) {
-                return Ok(receipt(&row["signal_id"],&row["seq"],&json!({"public_id":stored["to_public_id"]})));
+                return Ok(receipt(&row["signal_id"], &row, &stored["to_public_id"]));
             }
             let target = if stored["to_address"] == to {
                 registration(id)?
@@ -1046,7 +1052,7 @@ fn send(
                     live => live.filter(|r| r["listener_id"] == id),
                 }
             }.ok_or(CONFLICT)?;
-            return Ok(receipt(&row["signal_id"], &row["seq"], &target));
+            return Ok(receipt(&row["signal_id"], &row, &target["public_id"]));
         }
     }
     let target = resolve("AMBIGUOUS_REPLY: Multiple nodes match the address")?
@@ -1068,7 +1074,7 @@ fn send(
     if result["duplicate"] == true {
         return Err(CONFLICT.into());
     }
-    Ok(receipt(&signal["signal_id"], &result["seq"], &target))
+    Ok(receipt(&signal["signal_id"], &result, &target["public_id"]))
 }
 
 // Keep the caller's spelling in the response while matching the Hub's opaque row key.

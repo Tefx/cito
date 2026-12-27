@@ -317,12 +317,13 @@ pub(super) fn publish_human_reply(
     let cutoff = signal_cutoff(&stream_config(c, SIGNALS)?, now_ms());
     // Receipt lookup must not depend on the current route or re-ack a reused parent ID.
     if let Some(mid) = &msg_id {
-        if let Some(row) = one(c,"SELECT seq,signal_id,subject,created_ms,sender_principal_id,CAST(data AS TEXT) AS data FROM hub_signals WHERE msg_id=? AND created_ms>=?",&[json!(mid), json!(duplicate_cutoff(&stream_config(c,SIGNALS)?,now_ms()))])? {
+        if let Some(row) = one(c,"SELECT seq,signal_id,subject,created_ms,sender_principal_id,delivery_hint,CAST(data AS TEXT) AS data FROM hub_signals WHERE msg_id=? AND created_ms>=?",&[json!(mid), json!(duplicate_cutoff(&stream_config(c,SIGNALS)?,now_ms()))])? {
             let stored = parse(&row,"data");
             if !principal_matches(s(&row,"sender_principal_id"),sender) || row["subject"] != format!("cito.signal.{key}") || stored["from"]["host_id"] != host_id || stored["from"]["harness"] != "human" || stored["message"] != text || stored["in_reply_to"] != json!(in_reply_to) || stored.get("parent_seq").is_some_and(|seq| seq.as_i64() != parent_seq) {
                 return Err("IDEMPOTENCY_CONFLICT: reply payload differs".into());
             }
             let mut receipt = json!({"ok":true,"seq":row["seq"],"signal_id":row["signal_id"],"acked_at_ms":null,"error":null});
+            super::streams::copy_delivery_hint(&mut receipt, &row);
             if let Some(parent) = in_reply_to {
                 let (human,_) = find_human(c,sender)?;
                 if let Some(source) = one(c,"SELECT seq,acked_at_ms FROM hub_signals WHERE signal_id=?1 AND subject=?2 AND seq<?3 AND created_ms>=?4 AND acked_at_ms IS NOT NULL AND (?5 IS NULL OR seq=?5)",&[json!(parent),json!(format!("cito.signal.{human}")),row["seq"].clone(),json!(cutoff),json!(parent_seq)])? {
@@ -413,6 +414,7 @@ pub(super) fn publish_human_reply(
         (None, Value::Null)
     };
     let mut receipt = json!({"ok":true,"seq":published["seq"],"signal_id":signal_id,"acked_at_ms":acked_at_ms,"error":null});
+    super::streams::copy_delivery_hint(&mut receipt, &published);
     if let Some(seq) = retained_seq {
         receipt["parent_seq"] = json!(seq);
     } else if in_reply_to.is_some() {

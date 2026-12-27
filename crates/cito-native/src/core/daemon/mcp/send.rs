@@ -171,13 +171,15 @@ fn store_sent_receipt(
     row: &Value,
     signal_id: &str,
     seq: u64,
+    delivery_hint: Option<&str>,
 ) -> Result<(), String> {
     if slot.closed.load(Ordering::Acquire) {
         return Err(STALE_HUB.into());
     }
+    // A concurrent sequence-only recovery must not overwrite a settled hint.
     let changed = c.execute(
-        "UPDATE local_sent_idempotency SET signal_id=?,seq=?,status='wake_accepted' WHERE hub=? AND dedup_id=? AND signal_id=?",
-        &[json!(signal_id),json!(seq),row["hub"].clone(),row["dedup_id"].clone(),row["signal_id"].clone()],
+        "UPDATE local_sent_idempotency SET signal_id=?,seq=?,status='wake_accepted',delivery_hint=CASE WHEN status='PENDING_PUBLISH' THEN ? ELSE delivery_hint END WHERE hub=? AND dedup_id=? AND signal_id=?",
+        &[json!(signal_id),json!(seq),json!(delivery_hint),row["hub"].clone(),row["dedup_id"].clone(),row["signal_id"].clone()],
     )?;
     if changed == 0 {
         return Err("Sent reservation was replaced".into());
@@ -894,7 +896,8 @@ impl HubAccess {
             let hub = string(reservation, "hub");
             let canonical = string(reservation, "to_listener_id");
             self.state.db.transaction(|c| {
-                store_sent_receipt(c, slot, reservation, signal_id, seq)?;
+                let delivery_hint = published.and_then(|result| result["delivery_hint"].as_str());
+                store_sent_receipt(c, slot, reservation, signal_id, seq, delivery_hint)?;
                 let Some(context) = context else { return Ok(()) };
                 // A stopped listener can still own the already persisted incoming echo.
                 let local = c.query("SELECT hub_url,principal_id FROM local_listeners WHERE hub=?1 AND listener_id=?2 AND status='ACTIVE' UNION ALL SELECT hub_url,principal_id FROM local_signals WHERE hub=?1 AND listener_id=?2 AND signal_id=?3 AND seq=?4", &[json!(hub),json!(canonical),json!(signal_id),json!(seq)])?;
@@ -929,7 +932,7 @@ impl HubAccess {
             let slot = self.slot(string(&reservation, "hub"))?;
             let signal_id = string(&reservation, "signal_id");
             if let Some(seq) = slot.sent_sequence(signal_id)? {
-                // sent_receipt proves publication but carries no read timestamp.
+                // sent_receipt proves publication but carries no read timestamp or delivery hint.
                 if human_context(slot, &reservation, None)
                     .and_then(|context| {
                         settle(slot, &reservation, signal_id, seq, context.as_ref(), None)
@@ -943,12 +946,19 @@ impl HubAccess {
             }
         }
         let hub = string(&reservation, "hub");
-        let receipt = |public_id: &str, signal_id: &str, seq: u64, warning: Option<&str>| {
+        let receipt = |public_id: &str,
+                       signal_id: &str,
+                       seq: u64,
+                       warning: Option<&str>,
+                       publication: &Value| {
             let mut value = json!({
                 "ok": true, "signal_id": self.scoped_signal(hub, signal_id), "seq": seq,
                 "to": self.scoped(hub, public_id), "status": "wake_accepted", "held_reason": null,
                 "expires_at": reservation["expires_at_iso"], "maintenance_warning": warning
             });
+            if let Some(hint) = publication["delivery_hint"].as_str() {
+                value["delivery_hint"] = json!(hint);
+            }
             if self.record_directory_reference(hub, public_id).is_err() {
                 add_warning(
                     &mut value,
@@ -1046,7 +1056,13 @@ impl HubAccess {
                     maintenance_warning = Some(HISTORY_WARNING);
                 }
             }
-            return Ok(receipt(public_id, &signal_id, seq, maintenance_warning));
+            return Ok(receipt(
+                public_id,
+                &signal_id,
+                seq,
+                maintenance_warning,
+                &reservation,
+            ));
         }
         let (target, from_id) = match prepared {
             Some(prepared) => prepared,
@@ -1130,6 +1146,7 @@ impl HubAccess {
             &signal_id,
             seq,
             maintenance_warning,
+            &published,
         ))
     }
 }

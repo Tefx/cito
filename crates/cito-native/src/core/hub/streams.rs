@@ -204,6 +204,43 @@ fn same_intent(row: &Value, data: &Value, bytes: &[u8]) -> Result<bool, String> 
     Ok(saved == *data)
 }
 
+pub(super) fn copy_delivery_hint(receipt: &mut Value, source: &Value) {
+    if let Some(hint) = source["delivery_hint"].as_str() {
+        receipt["delivery_hint"] = json!(hint);
+    }
+}
+
+fn attachment_delivery_hint(reg: &Value, now: u64) -> &'static str {
+    use crate::core::lease::{attachment_availability, is_hub_mcp_channel, legacy_registration};
+
+    let mut live_stream = false;
+    if let Some(channels) = reg["channels"].as_object() {
+        for (id, channel) in channels {
+            if attachment_availability(channel, now) != "ACTIVE" {
+                continue;
+            }
+            match channel["host_id"].as_str() {
+                Some("hub") if reg["harness"] == "human" && !is_hub_mcp_channel(id) => {
+                    return "push_queued";
+                }
+                Some(host) if host != "hub" && !host.is_empty() => live_stream = true,
+                _ => (),
+            }
+        }
+    } else if legacy_registration(reg)
+        && reg["host_id"]
+            .as_str()
+            .is_some_and(|host| host != "hub" && !host.is_empty())
+    {
+        live_stream = attachment_availability(reg, now) == "ACTIVE";
+    }
+    if live_stream {
+        "live_stream"
+    } else {
+        "inbox_only"
+    }
+}
+
 pub(super) fn publish_payload(
     c: &Connection,
     subject: &str,
@@ -260,7 +297,7 @@ pub(super) fn publish_payload(
             "UPDATE hub_signals SET msg_id=NULL WHERE msg_id=? AND created_ms<?",
             &[json!(mid), json!(duplicate_cutoff(&config, now))],
         )?;
-        if let Some(row) = one(c,"SELECT seq,subject,signal_id,sender_principal_id,hex(data) AS data_hex FROM hub_signals WHERE msg_id=?", &[json!(mid)])? {
+        if let Some(row) = one(c,"SELECT seq,subject,signal_id,sender_principal_id,delivery_hint,hex(data) AS data_hex FROM hub_signals WHERE msg_id=?", &[json!(mid)])? {
             if row["subject"] != subject || row["sender_principal_id"] != json!(sender) && !owns_principal(s(&row,"sender_principal_id"),caller) {
                 return Err(IDEMPOTENCY_CONFLICT.into());
             }
@@ -270,17 +307,20 @@ pub(super) fn publish_payload(
                 }
                 return Err(IDEMPOTENCY_CONFLICT.into());
             }
-            return Ok(json!({"stream":SIGNALS,"seq":row["seq"],"signal_id":row["signal_id"],"duplicate":true}));
+            let mut receipt = json!({"stream":SIGNALS,"seq":row["seq"],"signal_id":row["signal_id"],"duplicate":true});
+            copy_delivery_hint(&mut receipt, &row);
+            return Ok(receipt);
         }
     }
     // BEGIN IMMEDIATE serializes admission across all writers, including upgraded databases.
     if let Some(id) = signal_id {
-        if let Some(row) = one(c,"SELECT seq,subject,sender_principal_id,hex(data) AS data_hex FROM hub_signals WHERE signal_id=? ORDER BY seq LIMIT 1", &[json!(id)])? {
+        if let Some(row) = one(c,"SELECT seq,subject,sender_principal_id,delivery_hint,hex(data) AS data_hex FROM hub_signals WHERE signal_id=? ORDER BY seq LIMIT 1", &[json!(id)])? {
             if row["subject"] != subject || stored_bytes(&row,"data")? != bytes.as_ref() || oidc(caller) && !owns_principal(s(&row,"sender_principal_id"),caller) {
                 return Err("INVALID_INPUT: signal_id already belongs to a different publication".into());
             }
             let mut receipt = json!({"stream":SIGNALS,"seq":row["seq"],"duplicate":true});
             if msg_id.is_some() {receipt["signal_id"] = json!(id);}
+            copy_delivery_hint(&mut receipt, &row);
             return Ok(receipt);
         }
     }
@@ -329,21 +369,32 @@ pub(super) fn publish_payload(
             return Err("STALE_GENERATION: target registration was replaced".into());
         }
     }
+    let mut hint = registration.as_ref().map_or("inbox_only", |reg| {
+        attachment_delivery_hint(reg, now as u64)
+    });
     c.execute(
         &format!(
-            "INSERT INTO hub_signals(subject,msg_id,signal_id,created_ms,sender_principal_id,remote_ingress,data) VALUES(?,?,?,?,?,?,{})",
+            "INSERT INTO hub_signals(subject,msg_id,signal_id,created_ms,sender_principal_id,remote_ingress,delivery_hint,data) VALUES(?,?,?,?,?,?,?,{})",
             blob_literal(&bytes)
         ),
-        &[json!(subject), json!(msg_id), json!(signal_id), json!(now), json!(sender),json!(context.remote_ingress)],
+        &[json!(subject), json!(msg_id), json!(signal_id), json!(now), json!(sender),json!(context.remote_ingress),json!(hint)],
     )?;
     let seq =
         one(c, "SELECT last_insert_rowid() AS seq", &[])?.unwrap_or(Value::Null)["seq"].clone();
     if let Some(id) = signal_id.filter(|_| mcp_target) {
-        c.execute("INSERT INTO hub_event_deliveries(subscription_id,signal_id,event_id,status,next_retry_ms,created_at_ms,updated_at_ms) SELECT subscription_id,?,'msg_'||lower(hex(randomblob(16))),'pending',?,?,? FROM hub_event_subscriptions WHERE node_id=? AND binding_generation=? AND status='active' AND expires_at_ms>?", &[json!(id),json!(now),json!(now),json!(now),json!(target),data["target_generation"].clone(),json!(now)])?;
+        let queued = c.execute("INSERT INTO hub_event_deliveries(subscription_id,signal_id,event_id,status,next_retry_ms,created_at_ms,updated_at_ms) SELECT subscription_id,?,'msg_'||lower(hex(randomblob(16))),'pending',?,?,? FROM hub_event_subscriptions WHERE node_id=? AND binding_generation=? AND status='active' AND expires_at_ms>?", &[json!(id),json!(now),json!(now),json!(now),json!(target),data["target_generation"].clone(),json!(now)])?;
+        if queued > 0 {
+            // The queue insert and this receipt update commit together.
+            hint = "push_queued";
+            c.execute(
+                "UPDATE hub_signals SET delivery_hint=? WHERE seq=?",
+                &[json!(hint), seq.clone()],
+            )?;
+        }
     }
     audit(c, principal_id(caller), "send", target, &json!({"seq":seq}))?;
     events.push(json!({"type":"signal","seq":seq,"subject":subject,"created_ms":now,"data_b64":B64.encode(&bytes),"acked_at_ms":null,"remote_ingress":context.remote_ingress}));
-    let mut receipt = json!({"stream":SIGNALS,"seq":seq,"duplicate":false});
+    let mut receipt = json!({"stream":SIGNALS,"seq":seq,"duplicate":false,"delivery_hint":hint});
     if msg_id.is_some() {
         receipt["signal_id"] = json!(signal_id);
     }

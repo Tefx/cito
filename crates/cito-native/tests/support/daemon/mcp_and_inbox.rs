@@ -3348,7 +3348,7 @@ fn sqlite_pre_v4_and_additive_v7_upgrades_preserve_outbound_recovery_rows() {
     f.stop(daemon);
     // Reopen the V7 schema that predates route-origin metadata.
     db.execute("DROP INDEX sent_fallback_key; ALTER TABLE local_sent_idempotency DROP COLUMN fallback_key; ALTER TABLE local_sent_idempotency DROP COLUMN fallback_to; ALTER TABLE local_sent_idempotency DROP COLUMN fallback_public_id", &[]).unwrap();
-    f.daemon(&[]);
+    let daemon = f.daemon(&[]);
     assert_eq!(
         db.query(
             "SELECT signal_id,fallback_key FROM local_sent_idempotency WHERE hub='work' AND dedup_id='d'",
@@ -3356,6 +3356,22 @@ fn sqlite_pre_v4_and_additive_v7_upgrades_preserve_outbound_recovery_rows() {
         )
         .unwrap(),
         vec![json!({"signal_id":"s","fallback_key":null})]
+    );
+    // A complete V7 database can still be missing only the additive hint column.
+    f.stop(daemon);
+    db.execute(
+        "ALTER TABLE local_sent_idempotency DROP COLUMN delivery_hint",
+        &[],
+    )
+    .unwrap();
+    f.daemon(&[]);
+    assert_eq!(
+        db.query("PRAGMA user_version", &[]).unwrap(),
+        [json!({"user_version":7})]
+    );
+    assert_eq!(
+        f.rows("SELECT signal_id,delivery_hint FROM local_sent_idempotency"),
+        [json!({"signal_id":"s","delivery_hint":null})]
     );
 }
 
@@ -5662,7 +5678,8 @@ fn local_mcp_listen_find_send_inbox_ack_idempotency_and_channel_detach() {
     let args = json!({"to":target["listener_id"],"message":long,"idempotency_key":"stable"});
     let sent = send_human(&f, args.clone());
     assert_eq!(sent["status"], "wake_accepted");
-    let again = send_human(&f, args);
+    assert_eq!(sent["delivery_hint"], "live_stream");
+    let again = send_human(&f, args.clone());
     assert_eq!(sent["signal_id"], again["signal_id"]);
     wait(|| f.rows("SELECT * FROM local_signals").len() == 1);
     assert!(
@@ -5704,11 +5721,12 @@ fn local_mcp_listen_find_send_inbox_ack_idempotency_and_channel_detach() {
         f.tool("cito_inbox", json!({}), meta.clone())["signals"],
         json!([])
     );
-    let retained = send_human(
-        &f,
-        json!({"to":target["listener_id"],"message":"Keep this unread after unlisten"}),
-    );
+    let retained_args = json!({"to":target["listener_id"],"message":"Keep this unread after unlisten","idempotency_key":"retained"});
+    let send_retained = || f.tool("cito_send", retained_args.clone(), json!({}));
+    // Fixture::tool parses content[0].text as JSON (not structuredContent).
+    let retained = send_retained();
     assert_eq!(retained["status"], "wake_accepted");
+    assert_eq!(retained["delivery_hint"], "live_stream");
     wait(|| f.tool("cito_status", json!({}), meta.clone())["unread_count"] == 1);
     assert_eq!(
         f.tool("cito_unlisten", json!({}), meta.clone())["status"],
@@ -5725,6 +5743,8 @@ fn local_mcp_listen_find_send_inbox_ack_idempotency_and_channel_detach() {
     assert_eq!(inbox["signals"].as_array().unwrap().len(), 1);
     assert_eq!(inbox["signals"][0]["signal_id"], retained["signal_id"]);
     assert_eq!(inbox["acknowledged_count"], 0);
+    assert_eq!(send_human(&f, args), sent);
+    assert_eq!(send_retained(), retained);
     let (ok, out, err) = f.command(
         NATIVE,
         &[
@@ -5792,6 +5812,7 @@ fn mcp_inbox_fences_retained_authority_and_send_replays_after_revocation() {
     db.execute("CREATE TRIGGER lose_receipt BEFORE UPDATE ON local_sent_idempotency BEGIN SELECT RAISE(ABORT,'lost receipt'); END", &[]).unwrap();
     let mut sent = f.tool("cito_send", args.clone(), json!({}));
     assert!(sent["maintenance_warning"].is_string());
+    assert_eq!(sent["delivery_hint"], "live_stream");
     assert_eq!(
         f.rows("SELECT status FROM local_sent_idempotency"),
         vec![json!({"status":"PENDING_PUBLISH"})]
@@ -5839,6 +5860,8 @@ fn mcp_inbox_fences_retained_authority_and_send_replays_after_revocation() {
     assert_eq!(inbox["signals"][0]["signal_id"], id);
     assert_eq!(inbox["acknowledged_count"], 1);
     f.tool("cito_unlisten", json!({}), meta);
+    // This recovery sees only the Hub's sequence, not its original hint.
+    sent.as_object_mut().unwrap().remove("delivery_hint");
     assert_eq!(f.tool("cito_send", args.clone(), json!({})), sent);
     db.execute("DROP TRIGGER lose_receipt", &[]).unwrap();
     sent["maintenance_warning"] = Value::Null;

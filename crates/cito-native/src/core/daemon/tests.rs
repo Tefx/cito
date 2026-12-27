@@ -10149,6 +10149,8 @@ fn racing_human_retry_recovers_the_receipt_without_echoing_a_stopped_agent() -> 
     })?;
     assert_eq!(recovered["seq"], first["seq"]);
     assert_eq!(recovered["signal_id"], first["signal_id"]);
+    assert_eq!(first["delivery_hint"], "live_stream");
+    assert!(recovered.get("delivery_hint").is_none());
     assert!(recovered["maintenance_warning"].is_null());
     assert!(db
         .query("SELECT 1 FROM local_outbound_activity", &[])?
@@ -10813,7 +10815,16 @@ fn human_reply_converges_local_copies_with_both_pruned_parent_receipts() -> Resu
                     }
                 }
                 match engine.rpc(op, &params, Some(&principal)) {
-                    Ok(result) => {
+                    Ok(mut result) => {
+                        if op == "send_exact_reply_from_human"
+                            && params["in_reply_to"] == parents[1]
+                        {
+                            // Expose the older Hub's wire shape at the HTTP boundary.
+                            assert_eq!(
+                                result.as_object_mut().unwrap().remove("delivery_hint"),
+                                Some(json!("live_stream"))
+                            );
+                        }
                         respond(&mut stream, 200, &json!({"ok":true,"result":result}));
                         if op == "send_exact_reply_from_human" {
                             receipts.push(result);
@@ -10869,19 +10880,32 @@ fn human_reply_converges_local_copies_with_both_pruned_parent_receipts() -> Resu
             2
         );
         let events = engine.subscribe(None)?;
-        for parent in parents {
-            let reply = service.send_from(
-                "work",
-                &json!({"to":target["listener_id"],"message":"Approved","in_reply_to":parent}),
-                Some(json!({"harness":"human","session_id":"default"})),
-                SendMode::Publish,
-            )?;
+        for (parent, expected_hint) in parents.into_iter().zip([Some(json!("live_stream")), None]) {
+            let args = json!({"to":target["listener_id"],"message":"Approved","in_reply_to":parent,"idempotency_key":parent});
+            let send = || {
+                service.send_from(
+                    "work",
+                    &args,
+                    Some(json!({"harness":"human","session_id":"default"})),
+                    SendMode::Publish,
+                )
+            };
+            let reply = send()?;
             assert_eq!(reply["ok"], true);
+            assert_eq!(reply.get("delivery_hint"), expected_hint.as_ref());
             assert_eq!(events.try_recv().unwrap()["type"], "signal");
+            assert_eq!(send()?, reply);
             assert!(matches!(
                 events.try_recv(),
                 Err(std::sync::mpsc::TryRecvError::Empty)
             ));
+            assert_eq!(
+                service.state.db.query(
+                    "SELECT delivery_hint FROM local_sent_idempotency WHERE seq=?",
+                    std::slice::from_ref(&reply["seq"])
+                )?,
+                [json!({"delivery_hint":expected_hint})]
+            );
         }
         let receipts = peer.join().unwrap()?;
         assert_eq!(receipts[0].get("acked_at_ms"), Some(&Value::Null));

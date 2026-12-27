@@ -61,6 +61,8 @@ const ADDED_SIGNAL_COLUMNS: &[(&str, &str)] = &[
         "TEXT CHECK(hub_ack_source IN ('live','tombstone'))",
     ),
 ];
+const SENT_RECEIPT_COLUMNS: &[(&str, &str)] =
+    &[("human_context", "TEXT"), ("delivery_hint", "TEXT")];
 const HUB_ALIAS_COLUMNS: &[(&str, &str)] = &[
     ("route_url", "TEXT NOT NULL DEFAULT ''"),
     ("target_hub", "TEXT"),
@@ -322,10 +324,11 @@ impl LocalState {
                 )?
                 .is_empty())
         };
-        let has_human_context = |c: &Connection| -> Result<bool, String> {
-            Ok(c.query("PRAGMA table_info(local_sent_idempotency)", &[])?
-                .iter()
-                .any(|r| r["name"] == "human_context"))
+        let has_sent_receipt_columns = |c: &Connection| -> Result<bool, String> {
+            Ok(has_columns(
+                &c.query("PRAGMA table_info(local_sent_idempotency)", &[])?,
+                SENT_RECEIPT_COLUMNS,
+            ))
         };
         let has_control_columns = |c: &Connection| -> Result<bool, String> {
             Ok(has_columns(
@@ -337,12 +340,7 @@ impl LocalState {
             ))
         };
         let ensure_additions = |c: &Connection| -> Result<(), String> {
-            if !has_human_context(c)? {
-                c.execute(
-                    "ALTER TABLE local_sent_idempotency ADD COLUMN human_context TEXT",
-                    &[],
-                )?;
-            }
+            add_missing_columns(c, "local_sent_idempotency", SENT_RECEIPT_COLUMNS)?;
             c.execute("CREATE TABLE IF NOT EXISTS local_device_control (
                 endpoint TEXT NOT NULL, principal_id TEXT NOT NULL, host_id TEXT NOT NULL,
                 applied_revision INTEGER NOT NULL DEFAULT 0, desired_revision INTEGER NOT NULL DEFAULT 0,
@@ -355,7 +353,7 @@ impl LocalState {
         };
         if current != 7
             || !db.read(|c| {
-                Ok(schema_complete(c)? && has_human_context(c)? && has_control_columns(c)?)
+                Ok(schema_complete(c)? && has_sent_receipt_columns(c)? && has_control_columns(c)?)
             })?
         {
             db.transaction(|c| {
