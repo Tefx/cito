@@ -110209,7 +110209,7 @@ phases:
   - id: v130.verify-runtime
     name: V130 Independent Runtime, Producer-Consumer, Chromium Functional, Pi PTY
       & Candidate DMG Verification
-    status: pending
+    status: claimed
     description: 'step_type: verification
 
       repo_change_policy: no_repo_change
@@ -110283,10 +110283,12 @@ phases:
     - v130.fix-r3
     - v130.fix-r4
     agent: integration-verifier
+    claimed_by: integration-verifier
+    claimed_at: '2026-12-27T05:22:36.642260Z'
   - id: v130.verify-uiux
     name: 'V130 Independent UI/UX Visual Audit: Chromium Matrix (360-500px Dark/Light),
       WCAG Contrast & Pi PTY 80/110 Col [REQUIRES_SKILL: ui-craft]'
-    status: pending
+    status: claimed
     description: 'step_type: verification
 
       repo_change_policy: no_repo_change
@@ -110353,10 +110355,12 @@ phases:
     - v130.fix-r3
     - v130.fix-r4
     agent: uiux-auditor
+    claimed_by: uiux-auditor
+    claimed_at: '2026-12-27T05:22:36.642818Z'
   - id: v130.gate
     name: 'V130 Independent PHASE_GATE / FULL Audit (M1-M5, Boundaries, Structural
       Economy & Peer Verifier Alignment) [REQUIRES_SKILL: contract-and-simplicity]'
-    status: pending
+    status: claimed
     description: 'step_type: gate
 
       repo_change_policy: no_repo_change
@@ -110427,6 +110431,8 @@ phases:
     - v130.fix-r3
     - v130.fix-r4
     agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-27T05:22:36.643279Z'
   - id: v130.fix-r1
     name: 'V130 R1 Surgical Repair: Hub Markdown Availability Labels, BINDING_REQUIRED
       Polish, Capture Top-Up & 0.34.1 Candidate DMG'
