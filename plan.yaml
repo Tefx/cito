@@ -111846,7 +111846,7 @@ phases:
       diff --check clean).
   - id: v132.capture-before
     name: Capture Multi-State Pre-Remediation Screenshots & Manifest (3 Surface Families)
-    status: pending
+    status: claimed
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- [C1] target/v132-signoff/audit-before/ — Build/capture multi-state\
       \ pre-remediation screenshots of current origin/main (733b3a61 + docs/design/)\
@@ -111896,6 +111896,8 @@ phases:
     depends_on:
     - v132.archive
     agent: integration-verifier
+    claimed_by: integration-verifier
+    claimed_at: '2026-12-27T07:53:20.697834Z'
   - id: v132.audit-before
     name: Independent 3-Way Blind Visual Audit & Gap Ledger
     status: pending
