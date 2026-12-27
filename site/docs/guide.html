@@ -24,19 +24,20 @@
   <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
   <link rel="stylesheet" href="../styles/tokens.css" />
   <link rel="stylesheet" href="../styles/main.css" />
+  <script src="../scripts/hero-preview.js" defer></script>
+  <script src="../scripts/site-ui.js" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to content</a>
   <header class="site-header">
     <div class="nav-inner">
-      <a class="brand-link" href="../index.html" aria-label="Cito Home">
-        <img src="../assets/brand/cito-mark.svg" width="30" height="30" alt="" /> Cito
-      </a>
-      <nav class="nav-links" aria-label="Primary Navigation">
-        <a href="../index.html">Overview</a>
+      <a class="brand-link" href="../index.html" aria-label="Cito Home"><img src="../assets/brand/cito-mark.svg" width="28" height="28" alt="" /> Cito</a>
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a class="hide-mobile" href="../index.html#why-cito">How it works</a>
+        <a class="hide-mobile" href="../index.html#scenarios">Scenarios</a>
         <a href="./guide.html" aria-current="true">Docs</a>
-        <a href="https://github.com/Tefx/cito/releases/latest/download/Cito-macos-arm64.dmg" target="_blank" rel="noopener noreferrer">Download</a>
         <a href="https://github.com/Tefx/cito" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a class="header-cta" href="https://github.com/Tefx/cito/releases/latest/download/Cito-macos-arm64.dmg" target="_blank" rel="noopener noreferrer">Download</a>
       </nav>
     </div>
   </header>
@@ -98,14 +99,16 @@
 
     <main id="main-content" class="docs-content" tabindex="-1">
       <div>
-        <span class="eyebrow">Onboarding &amp; Daily Workflow</span>
+        <div class="docs-eyebrow">Onboarding &amp; daily workflow</div>
         <h1>Get your first reply</h1>
       </div>
-      <p>
-        Start on one Mac: install Cito, connect an agent app, then send a test signal to yourself and reply. You do not need an account, a shared Hub, or Node.js for the local exercise.
-      </p>
-      <nav class="task-strip" aria-label="Get started">
-        <a href="#installation">Install on this Mac</a><a href="#first-signal">Send a local test</a><a href="#activity">Read and reply</a>
+      <p class="docs-lead">Start on one Mac: install Cito, connect Pi, then send a test signal to yourself and reply from Inbox. You do not need an account, a shared Hub, or Node.js for the local exercise.</p>
+      <nav class="docs-jump-strip" aria-label="Get started">
+        <a href="#installation">Install</a>
+        <a href="#agent-apps">Connect Pi</a>
+        <a href="#first-signal">Send a local test</a>
+        <a href="#telegram-pairing">Pair Telegram</a>
+        <a href="#lan-and-team-hubs">Share or join a Hub</a>
       </nav>
 
       <h2 id="installation">1. Install &amp; First Launch<a class="heading-anchor" href="#installation" aria-label="Link to 1. Install &amp; First Launch">#</a></h2>
@@ -130,22 +133,24 @@
       </ol>
       <p>Launch Cito.app to start the built-in <code>local://</code> Hub and show the menu bar icon. It needs no account or network setup. On a fresh install, Cito can open <strong>Settings → Agent Apps</strong> automatically after checking for existing integrations, if you have not already opened a Cito surface. If it does not, choose <strong>Settings</strong> in the Cito menu. Run <code>cito --version</code> (or <code>~/.cito/bin/cito --version</code> for a direct install without that path configured) to check the executable, then <code>cito status</code> from the same installation to check the daemon and Hub.</p>
 
+      <p class="docs-callout"><strong>No shared Hub needed:</strong> The built-in Hub handles signals on this Mac. You can share it or join another Hub later.</p>
+
       <h3 id="agent-apps">Connect an agent app<a class="heading-anchor" href="#agent-apps" aria-label="Link to Connect an agent app">#</a></h3>
-      <p>In <strong>Agent Apps</strong>, choose <strong>Set Up</strong> for an installed app. Cito does not change its configuration until you choose Set Up. Run <code>/reload</code> in open Pi sessions; restart open Claude Code sessions. For a connected app, open its <strong>…</strong> menu for <strong>Check &amp; Repair</strong> or <strong>Disconnect</strong>. An amber <strong>Reload Needed</strong> status explains how to pick up setup changes.</p>
+      <p>Start with <strong>Pi</strong>. In <strong>Settings → Agent Apps</strong>, choose <strong>Set Up</strong> next to Pi, then open a Pi session. If it is already open, run <code>/reload</code> so it can receive wakes. You can also set up an installed app such as <strong>Codex</strong> from this screen. Cito does not change an app’s configuration until you choose Set Up. For a connected app, open its <strong>…</strong> menu for <strong>Check &amp; Repair</strong> or <strong>Disconnect</strong>. Follow any reload or repair hint shown for that app.</p>
       <p>See <a class="text-link" href="../index.html#harnesses-heading">supported terminal and desktop apps</a> and <a class="text-link" href="#generated-config">the files setup writes</a>. For a remote connector, see <a class="text-link" href="#cloud-chat">Connect a cloud chat</a>.</p>
       <figure class="docs-figure docs-figure--staged">
         <div class="docs-figure-stage">
           <img
             class="screenshot-img screenshot-settings"
             src="../assets/screenshots/settings-apps-dark.png"
-            alt="Agent Apps settings with Global Shortcut, app setup and maintenance actions, and Pi’s amber Reload Needed status"
-            width="520"
-            height="460"
+            alt="Agent Apps settings showing Pi connected, Codex needing repair, and the Remote MCP URL for the work Hub"
+            width="800"
+            height="632"
             loading="lazy"
           />
         </div>
         <figcaption class="docs-figcaption">
-          <strong><code>Settings… (⌘,) → Agent Apps</code>:</strong> Local app cards list supported CLI and desktop surfaces. Scroll to <strong>Remote MCP Connectors</strong> below the app cards to copy a Hub endpoint, not a local app registration.
+          In <strong>Agent Apps</strong>, set up or repair local integrations. Use <strong>Remote MCP</strong> below the app list to copy a Hub endpoint instead.
         </figcaption>
       </figure>
 
@@ -163,7 +168,7 @@
 
       <h3 id="linux-cli">Linux CLI (Phase 1 preview)<a class="heading-anchor" href="#linux-cli" aria-label="Link to Linux CLI (Phase 1 preview)">#</a></h3>
       <p>Linux is CLI-only on <code>x86_64</code> and <code>aarch64</code>. Tarballs bundle <code>bin/cito</code>, the <code>bin/cito-mcp</code> shim, the <code>pi</code> agent integration (<code>share/cito/plugins/pi</code>), and the <code>telegram</code> Hub channel (<code>share/cito/plugins/telegram</code>). The <code>claude</code>, <code>codex</code>, and <code>antigravity</code> integrations remain unbundled on Linux. Linux has no GUI, auto-updater, or Homebrew Cask.</p>
-      <ol>
+      <ol class="docs-steps">
         <li>Use Linux kernel <strong>5.3 or newer</strong> with <code>pidfd_open</code> available and <strong>glibc 2.35 or newer</strong> for the standard build (an artifact built against 2.36 may require <strong>glibc 2.36</strong>). Install the runtime library <code>libsqlite3.so.0</code>; SQLite development headers are not needed.</li>
         <li>Verify the checksum for the matching <code>cito-linux-x86_64.tar.gz</code> or <code>cito-linux-aarch64.tar.gz</code>. Extract it to a user-owned prefix and add its <code>bin</code> directory to <code>PATH</code>. The prefix can move before setup. After setup has written installed paths, rerun setup from the new location if you move it.</li>
         <li>Use the same <code>CITO_STATE_DIR</code> for setup, the daemon, and Pi. Keep it short: the full Unix-domain socket path, including <code>/sockets/pi-pid-&lt;pid&gt;.sock</code>, must fit in 107 bytes. Use one Cito profile per <code>CITO_PI_HOME</code> (default <code>~/.pi/agent</code>).</li>
@@ -178,9 +183,9 @@
       <p>Use the actual port configured for your Hub on both sides. If not forwarding the callback, paste it into the sign-in TTY when prompted, not into a shell or chat. If the Hub denies the account because it lacks a required OIDC role, run <code>cito login --hub work --headless --switch-account</code> and select an account with that role.</p>
 
       <h2 id="first-signal">2. Send &amp; Reply to Your First Local Signal<a class="heading-anchor" href="#first-signal" aria-label="Link to 2. Send &amp; Reply to Your First Local Signal">#</a></h2>
-      <ol>
-        <li>In the Cito menu, select the built-in Hub. Under <strong>Available on This Mac</strong>, click <strong>+ Listen</strong> beside an open session so it can receive a wake.</li>
-        <li>Ask that session to use <code>cito_send</code> with <code>to: "@self"</code>, <code>message: "Can you reply to this test?"</code>, and <code>hub</code> set to the built-in Hub's name in your setup. Select that same Hub in the Mac workspace to see the signal.</li>
+      <ol class="docs-steps">
+        <li>In the Cito menu, select the built-in Hub. Under <strong>Available on This Mac</strong>, click <strong>+ Listen</strong> beside your open Pi session so it can receive a wake.</li>
+        <li>Ask Pi to use <code>cito_send</code> with <code>to: "@self"</code>, <code>message: "Can you reply to this test?"</code>, and <code>hub</code> set to the built-in Hub's name in your setup. Select that same Hub in the Mac workspace to see the signal.</li>
         <li>Open <strong>Inbox</strong> from the menu bar and select the message. Use the inline <strong>Reply</strong> editor, then press <kbd>Return</kbd> to send your answer. Check the original session for the reply. An address alone is not enough: the return route must still be active and authorized.</li>
       </ol>
 
@@ -195,14 +200,14 @@
           <img
             class="screenshot-img screenshot-menu"
             src="../assets/screenshots/menu-dark.png"
-            alt="Cito menu with Inbox showing 2 unread, Quick Search, Settings, listening sessions, and Pi and Claude Code candidates"
-            width="340"
-            height="496"
+            alt="Cito menu on the personal Hub showing device Auto-Listen switches and one local candidate needing a reload"
+            width="386"
+            height="334"
             loading="lazy"
           />
         </div>
         <figcaption class="docs-figcaption">
-          <strong>Menu bar popover:</strong> <strong>Build checks</strong> says “Run <code>/reload</code> in Pi to enable 1-click listen.” <strong>Design review</strong> offers <strong>+ Listen</strong>, and Inbox shows <strong>2 unread</strong> Human messages.
+          Expand <strong>Available on This Mac</strong> to see which session needs a reload. The device rows above it show their Auto-Listen settings.
         </figcaption>
       </figure>
       <div class="docs-table-wrap" role="region" aria-label="Menu bar quick reference" tabindex="0">
@@ -232,8 +237,8 @@
             class="screenshot-img screenshot-window"
             src="../assets/screenshots/directory-dark.png"
             alt="Directory showing network peers and local sessions grouped by Hub"
-            width="736"
-            height="440"
+            width="760"
+            height="542"
             loading="lazy"
           />
         </div>
@@ -242,7 +247,7 @@
         </figcaption>
       </figure>
 
-      <p><strong>Settings → Agent Apps → Global Shortcut</strong> starts at <strong>Default</strong> (<kbd>⌃⌥K</kbd>). Use <strong>Record…</strong> or <strong>Change…</strong> to choose a shortcut with Command, Option, or Control; <kbd>Esc</kbd> cancels recording. <strong>Clear</strong> turns it <strong>Off</strong>; use <strong>Reset</strong> when shown to restore the default. If macOS reports a conflict, choose another shortcut. <kbd>⌘K</kbd> is reserved for Cito and focuses search in the open Directory window.</p>
+      <p>Under <strong>Settings → Agent Apps → Global Search Shortcut</strong>, the default is <kbd>⌃⌥K</kbd>. Use <strong>Record…</strong> to choose a shortcut with Command, Option, or Control; <kbd>Esc</kbd> cancels recording. Use <strong>Turn Off</strong> to disable it or <strong>Restore Default</strong> to reset it. If macOS reports a conflict, choose another shortcut. <kbd>⌘K</kbd> focuses search in the open Directory window.</p>
       <p>With a peer selected, <kbd>Return</kbd> copies its address. Only a newly opened Quick Search picker returns to the previous app after a successful copy; the existing workspace stays open. <kbd>⇧Return</kbd> opens a draft for a messageable peer. In the workspace, <kbd>⌘1</kbd> opens Directory, <kbd>⌘2</kbd> opens Inbox, and <kbd>⌘,</kbd> opens Settings.</p>
 
       <h3 id="activity">Read and reply in Activity<a class="heading-anchor" href="#activity" aria-label="Link to Read and reply in Activity">#</a></h3>
@@ -253,14 +258,14 @@
           <img
             class="screenshot-img screenshot-window"
             src="../assets/screenshots/activity-dark.png"
-            alt="Inbox with two unread messages and a reader showing the release question from @alice to @bob on the work Hub"
-            width="736"
-            height="440"
+            alt="Inbox showing two unread messages, a pending management approval, and a held release verification message from @alice"
+            width="840"
+            height="622"
             loading="lazy"
           />
         </div>
         <figcaption class="docs-figcaption">
-          All Activity lists incoming messages, agent history and sent replies. The reader shows the full question with Reply and Mark Read.
+          This <strong>For Me</strong> view shows a management approval above the reader. The selected message is held because the sender’s authority changed.
         </figcaption>
       </figure>
       <p>Open <strong>List Actions…</strong> for two separate confirmations. <strong>Mark All Read</strong> marks matching unread Human messages read without removing history. <strong>Clear History</strong> removes matching local history and marks its unread Human messages read, without deleting agent work. Check the Hub, account, filter, search and counts in the confirmation sheet; the scope can include rows beyond the visible list. If a bulk action is unavailable, use the reader’s <strong>Mark Read</strong> button or <strong>Message Actions… → Remove…</strong>. For an unread message, <strong>Remove…</strong> asks you to confirm both removal from local history and marking it read across devices on that Hub. A successful reply also marks the message read. Use <strong>Load Full Message</strong> when offered to read long text.</p>
@@ -269,10 +274,10 @@
 
       <h2 id="telegram-pairing">4. Optional Telegram Pairing<a class="heading-anchor" href="#telegram-pairing" aria-label="Link to 4. Optional Telegram Pairing">#</a></h2>
       <p>Telegram delivers Human inbox messages even while this Mac is offline, provided the Hub and Telegram service remain online. Use a Hub set to <strong>Replies &amp; Alerts (Primary)</strong> to pair and reply:</p>
-      <ol>
+      <ol class="docs-steps">
         <li>Open <strong>Settings → Human Channels</strong>. Select the target Hub in the pinned <strong>Hub</strong> bar if more than one Hub is enabled. Without leaving Human Channels, the <strong>Inbox</strong> bar offers <strong>Sign In…</strong> for OIDC Hubs, <strong>Edit Hub…</strong> when a Hub requires token or access configuration, and <strong>Hub Settings…</strong> when a Hub is offline or disabled.</li>
-        <li>On a managed Hub, the administrator provides the shared bot service. On your own Hub, save the Bot Token under <strong>Shared Hub Service</strong>. See <a class="text-link" href="./hosting.html#telegram">Telegram service setup</a>.</li>
-        <li>Under <strong>Your Personal Account</strong>, click <strong>Pair Account…</strong> and send the generated <code>/start</code> command in a private chat with the bot. The command is copied automatically and expires after ten minutes; <strong>Cancel</strong> invalidates it.</li>
+        <li>On a managed Hub, the administrator provides the shared bot service. On your own Hub, save the Bot Token under <strong>Hub Services</strong>. See <a class="text-link" href="./hosting.html#telegram">Telegram service setup</a>.</li>
+        <li>Under <strong>Personal Destinations</strong>, start pairing on the Telegram row and send the generated <code>/start</code> command in a private chat with the bot. The command is copied automatically and expires after ten minutes; <strong>Cancel Pairing</strong> invalidates it.</li>
         <li>Send a plain message to reply to the sender of your latest delivered alert (within 7 days), or reply to a specific delivered message to target an earlier sender; captions on media replies work too. Its sender must have an authorized active or retained return route (an unbound CLI sender is not replyable), and bare <code>/start</code> or <strong>Send Test</strong> verifies delivery.</li>
       </ol>
 
@@ -281,67 +286,68 @@
           <img
             class="screenshot-img screenshot-settings"
             src="../assets/screenshots/settings-channels-dark.png"
-            alt="Human Channels settings showing Telegram · Activity and separate shared service and personal account controls"
-            width="520"
-            height="460"
+            alt="Human Channels settings showing the shared inbox, a connected personal Telegram destination, and Hub Services"
+            width="800"
+            height="632"
             loading="lazy"
           />
         </div>
         <figcaption class="docs-figcaption">
-          <strong>Human Channels:</strong> <strong>Telegram · Activity</strong> lists the inbox's connected channels. <strong>Mark read when delivered to an external channel</strong> controls whether eligible deliveries mark new messages read after all settle and at least one succeeds. <strong>Pause Inbox</strong> and <strong>Resume Inbox</strong> control incoming delivery across the selected Hub's devices and external channels without removing pairings.
+          <strong>Personal Destinations</strong> is where you test your Telegram connection. <strong>Hub Services</strong> is where an administrator manages the shared bot. Pausing the <strong>Shared Inbox</strong> does not remove pairings.
         </figcaption>
       </figure>
-      <p><strong>Sharing a bot across Hubs:</strong> Keep exactly one Hub on <strong>Replies &amp; Alerts (Primary)</strong>. Before saving the same token on another Hub, select <strong>Alerts Only (Shared Bot)</strong> in <strong>Manage Service…</strong> or the new service editor. Select that Hub in Human Channels, link your account from the Primary Hub if offered, or enter the same Chat ID and save it. Choose <strong>Send Test</strong> to verify delivery. If you see <strong>Account Not Paired</strong>, the service is ready but you have no personal binding on this Hub. Alerts Only Hubs do not poll Telegram or support pairing or Telegram replies; use <strong>Inbox</strong> on the Mac to reply to their messages. Operators can set <code>CITO_TELEGRAM_INBOUND_MODE=outbound_only</code> at startup; see <a class="text-link" href="./hosting.html#telegram">shared-bot setup</a>.</p>
+      <p><strong>Sharing a bot across Hubs:</strong> Keep exactly one Hub on <strong>Replies &amp; Alerts (Primary)</strong>. Before saving the same token on another Hub, select <strong>Alerts Only (Shared Bot)</strong> in <strong>Manage Service…</strong> or the new service editor. Select that Hub in Human Channels, link your account from the Primary Hub if offered, or enter the same Chat ID and save it. Choose <strong>Send Test</strong> to verify delivery. If your personal destination says <strong>Not Paired</strong>, you have no personal binding on this Hub. Alerts Only Hubs do not poll Telegram or support pairing or Telegram replies; use <strong>Inbox</strong> on the Mac to reply to their messages. Operators can set <code>CITO_TELEGRAM_INBOUND_MODE=outbound_only</code> at startup; see <a class="text-link" href="./hosting.html#telegram">shared-bot setup</a>.</p>
       <p><strong>Formatting &amp; replies:</strong> Telegram supports Markdown, LaTeX math, media-caption replies, and unthreaded latest-sender routing, splitting long messages and falling back to plain text if Telegram rejects the formatting. On retry, the plugin skips parts already confirmed by the Hub. See the <a class="text-link" href="./plugins.html#human-plugins">channel delivery contract</a> for how it handles an unsettled send.</p>
-      <p><strong>Shared inbox policy:</strong> <strong>Mark read when delivered to an external channel</strong> is on by default. The Hub marks a message read once its eligible external deliveries have settled and at least one succeeded. Turn it off, or run <code>cito inbox --keep-unread --hub work</code>, to keep messages unread after delivery. Use <code>cito inbox --ack-on-delivery --hub work</code> to restore the default. <code>cito inbox pause</code> and <code>cito inbox resume</code> also act on the shared inbox; <code>cito listen --harness human</code> and <code>cito unlisten --harness human</code> affect only this Mac and reject <code>--session</code>.</p>
-      <p><strong>Manage Telegram:</strong> <strong>Pause Telegram</strong> keeps your binding; <strong>Unpair</strong> removes only your personal binding. Admins can clear the shared token for the selected service without deleting personal bindings. The confirmation names the Hub and the binding or service affected. See <a class="text-link" href="./architecture.html#read-sync">reply retention and routing</a> and the <a class="text-link" href="./architecture.html#cli-commands">CLI reference</a>.</p>
+      <p><strong>Shared inbox policy:</strong> <strong>Auto-mark read on external delivery</strong> is on by default. The Hub marks a message read once its eligible external deliveries have settled and at least one succeeded. Turn it off, or run <code>cito inbox --keep-unread --hub work</code>, to keep messages unread after delivery. Use <code>cito inbox --ack-on-delivery --hub work</code> to restore the default. <code>cito inbox pause</code> and <code>cito inbox resume</code> also act on the shared inbox; <code>cito listen --harness human</code> and <code>cito unlisten --harness human</code> affect only this Mac and reject <code>--session</code>.</p>
+      <p><strong>Manage Telegram:</strong> On the personal Telegram row, <strong>Pause</strong> keeps your binding; <strong>Unpair…</strong> removes only your personal binding. Admins can clear the shared token for the selected service without deleting personal bindings. The confirmation names the Hub and the binding or service affected. See <a class="text-link" href="./architecture.html#read-sync">reply retention and routing</a> and the <a class="text-link" href="./architecture.html#cli-commands">CLI reference</a>.</p>
 
       <h2 id="lan-and-team-hubs">5. Share or Join a Hub<a class="heading-anchor" href="#lan-and-team-hubs" aria-label="Link to 5. Share or Join a Hub">#</a></h2>
       <h3 id="sharing-across-your-own-macs-lan-tailscale">Sharing Across Your Own Macs (LAN / Tailscale)<a class="heading-anchor" href="#sharing-across-your-own-macs-lan-tailscale" aria-label="Link to Sharing Across Your Own Macs (LAN / Tailscale)">#</a></h3>
-      <ol>
-        <li>On your primary Mac, open <strong><code>Settings…</code> (<code>⌘,</code>)</strong> → <strong><code>Hubs &amp; Network</code></strong> and click <strong><code>Start Sharing</code></strong> under <strong><code>Share This Mac as a Hub</code></strong>.</li>
-        <li>Choose <strong>Tailscale</strong> or <strong>Local IP</strong> when both are available, then click <strong>Copy Invite Code</strong>. Expand <strong>Sharing Options</strong> to see <strong>Prompt Guard</strong>, access, port, and <strong>Copy MCP URL</strong>. The clipboard normally contains a <code>cito setup</code> command; when the token cannot be represented safely in that command, it contains a JSON invite instead. Treat token-bearing invites as credentials.</li>
-        <li>On the second Mac, use <strong>Settings → Hubs &amp; Network → Join from Clipboard</strong>. It accepts an HTTP(S) URL, a JSON invite, or a <code>cito setup</code> command as data. For a command invite, you can instead run the copied command in a terminal; do not run raw JSON as a shell command. Settings shows the parsed invite for review before joining. Check <strong>Set as default Hub</strong> if you want to switch; it defaults off when an enabled remote Hub is already the default, unless the invite explicitly requests a default change.</li>
+      <ol class="docs-steps">
+        <li>On your primary Mac, open <strong>Settings → Hubs &amp; Network</strong> and turn on <strong>Share This Mac</strong>.</li>
+        <li>Choose <strong>Tailscale</strong> or <strong>Local Network</strong> when available, then click <strong>Copy Invite</strong>. Expand <strong>Sharing Options</strong> to see <strong>Prompt Guard</strong>, access, and port. The clipboard normally contains a <code>cito setup</code> command; when the token cannot be represented safely in that command, it contains a JSON invite instead. Treat token-bearing invites as credentials.</li>
+        <li>On the second Mac, use <strong>Settings → Hubs &amp; Network → Join from Invite…</strong>. It accepts an HTTP(S) URL, a JSON invite, or a <code>cito setup</code> command as data. For a command invite, you can instead run the copied command in a terminal; do not run raw JSON as a shell command. Settings shows the parsed invite for review before joining. Check <strong>Set as default Hub</strong> if you want to switch; it defaults off when an enabled remote Hub is already the default, unless the invite explicitly requests a default change.</li>
         <li>To share one inbox across Macs, both must connect to the same shared or remote Hub as the same principal. On <code>none</code> and <code>token</code> Hubs, use the same configured <code>user</code> (for example, <code>alice</code>) on both Macs. Matching usernames on two separate built-in Hubs does not merge their inboxes.</li>
       </ol>
 
-      <p>For an MCP client that can reach the shared endpoint, choose <strong>Copy MCP URL</strong> under <strong>Sharing Options</strong> for the selected address in <strong>Settings → Hubs &amp; Network → Share This Mac as a Hub</strong>. For an already-connected remote Hub, use its <strong>Copy MCP URL</strong> in <strong>Connected Hubs</strong>. <strong>Settings → Agent Apps → Remote MCP Connectors</strong> also offers <strong>Copy MCP URL</strong> when a URL is available. For a Hub configured as <code>work</code>, the CLI alternative is <code>cito setup --print-mcp-url --hub work</code>. Use <strong>Copy Invite Code</strong> instead when joining another Mac to the Hub.</p>
+      <p>For an MCP client that can reach the shared endpoint, copy the <strong>MCP URL</strong> for the selected address under <strong>Share This Mac</strong>. For an already-connected remote Hub, use its <strong>Copy MCP URL</strong> in <strong>Connected Hubs</strong>. <strong>Settings → Agent Apps → Remote MCP</strong> also offers <strong>Copy URL</strong> when a URL is available. For a Hub configured as <code>work</code>, the CLI alternative is <code>cito setup --print-mcp-url --hub work</code>. Use <strong>Copy Invite</strong> instead when joining another Mac to the Hub.</p>
       <figure class="docs-figure docs-figure--staged">
         <div class="docs-figure-stage">
           <img
             class="screenshot-img screenshot-settings"
             src="../assets/screenshots/settings-hubs-dark.png"
-            alt="Hubs &amp; Network showing Connected Hubs above Share This Mac as a Hub, with Tailscale and Local IP choices"
-            width="520"
-            height="460"
+            alt="Hubs &amp; Network showing This Mac and work under Connected Hubs, with sharing turned off"
+            width="800"
+            height="632"
             loading="lazy"
           />
         </div>
         <figcaption class="docs-figcaption">
-          Hubs &amp; Network puts <strong>Connected Hubs</strong> above the sharing controls. Expand <strong>Sharing Options</strong> for Prompt Guard, access, port, and Copy MCP URL.
+          <strong>Copy MCP URL</strong> on the <strong>work</strong> row copies that Hub’s endpoint. <strong>Share This Mac</strong> controls sharing for the built-in Hub separately.
         </figcaption>
       </figure>
       <p>Change the sharing port with <strong>Apply Port</strong>; choose <strong>Access: Token</strong> or <strong>Access: No Auth</strong>, and set <strong>Prompt Guard</strong> to <strong>Protected (Fenced)</strong> (default) or <strong>Trusted (Unfenced)</strong> for incoming HTTP signals. No Auth sharing has no authentication and binds to <code>0.0.0.0</code> by default, exposing the Hub on reachable interfaces. Use it only on a trusted private network; never publish it to the internet. Invites never carry trust—each receiving Mac decides whether to fence signals from a remote Hub. In <strong>Settings → Hubs &amp; Network</strong>, use <strong>Enable</strong> for a disabled Hub, <strong>Sign In…</strong> when an OIDC Hub needs authentication, or <strong>Switch Account</strong> on a connected OIDC Hub. If the current account lacks a role required by the Hub, the next sign-in forces account selection. Editing a Hub URL clears its saved static token and inherited OIDC scopes unless you explicitly supply replacements. Saving or joining an enabled Hub verifies its <code>/health</code> access mode and shared access token when reachable (keeping the editor open on mismatch or rejected token) and saves with an automatic-retry warning when offline. The menu’s attention drawer offers <strong>Connect</strong> for a disconnected Hub.</p>
       <p>To name this device on the Hub, use the <strong>Host Name</strong> field in <strong>Settings → Hubs &amp; Network</strong> or run <code>cito setup --host-name "Alice’s Mac"</code>. Clear the saved name with <code>cito setup --host-name ''</code> or by blanking the field and clicking <strong>Save</strong>. By default, Cito uses the OS hostname without a trailing <code>.local</code>. If the field is read-only, see the <a class="text-link" href="./hosting.html#environment">environment reference</a> for the host name override.</p>
       <h3 id="joining-a-shared-team-hub-oidc-token">Joining a Shared Team Hub (OIDC / Token)<a class="heading-anchor" href="#joining-a-shared-team-hub-oidc-token" aria-label="Link to Joining a Shared Team Hub (OIDC / Token)">#</a></h3>
       <p>
-        For <strong>OIDC Team Sign-In Hubs</strong> (such as an engineering team running a self-hosted <code>cito hub</code> container), click <strong><code>Add Hub…</code></strong> in <code>Hubs &amp; Network</code> (choosing <strong>Auto</strong>, <strong>No Auth</strong>, <strong>Token</strong>, or <strong>Team Sign-In</strong> access, plus receiver-local <strong>Prompt Guard</strong>: <strong>Protected (Fenced)</strong> by default or <strong>Trusted (Unfenced)</strong>), or run <code>cito setup --hub work --url https://cito.example.com --auth oidc --issuer https://id.example.com --client-id cito --redirect-port 8400 --default</code>. Sign in via the browser. Hub operators grant shared-channel administration using exact verified OIDC <code>sub</code> values and restart the service after changing the allowlist; see <a class="text-link" href="./hosting.html#oidc">OIDC hosting</a>. Per-session and inbox <strong><code>Only Me</code></strong> (private to you) and <strong><code>Everyone</code></strong> (discoverable by teammates) visibility controls apply on OIDC Hubs.
+        For <strong>OIDC Team Sign-In Hubs</strong> (such as an engineering team running a self-hosted <code>cito hub</code> container), click <strong>Add by URL…</strong> in <strong>Hubs &amp; Network</strong> (choosing <strong>Auto</strong>, <strong>No Auth</strong>, <strong>Token</strong>, or <strong>Team Sign-In</strong> access, plus receiver-local <strong>Prompt Guard</strong>: <strong>Protected (Fenced)</strong> by default or <strong>Trusted (Unfenced)</strong>), or run <code>cito setup --hub work --url https://cito.example.com --auth oidc --issuer https://id.example.com --client-id cito --redirect-port 8400 --default</code>. Sign in via the browser. Hub operators grant shared-channel administration using exact verified OIDC <code>sub</code> values and restart the service after changing the allowlist; see <a class="text-link" href="./hosting.html#oidc">OIDC hosting</a>. Per-session and inbox <strong><code>Only Me</code></strong> (private to you) and <strong><code>Everyone</code></strong> (discoverable by teammates) visibility controls apply on OIDC Hubs.
       </p>
       <p>
-        For <strong>Shared Token Hubs</strong> (personal shared Mac or single-user token Hubs), connect via <strong><code>Join from Clipboard</code></strong>, <strong><code>Add Hub…</code></strong>, or <code>cito setup</code> with your Hub token—your Macs connect automatically without browser sign-in or visibility toggles. Prompt Guard presents the existing Hub Trust setting, does not change authentication, and defaults to <code>untrusted</code> for remote Hubs and <code>Share This Mac</code> HTTP ingress (the built-in <code>local://</code> Hub is intrinsically <code>trusted</code> only for verified in-process local signals); wake cards surface <code>[trust: trusted|untrusted]</code> and add a safety caution for <code>untrusted</code> routes. Use <code>--trust trusted|untrusted</code> or <code>--share-trust trusted|untrusted</code> in <code>cito setup</code> to configure trust from the CLI.
+        For <strong>Shared Token Hubs</strong> (personal shared Mac or single-user token Hubs), connect via <strong>Join from Invite…</strong>, <strong>Add by URL…</strong>, or <code>cito setup</code> with your Hub token—your Macs connect automatically without browser sign-in or visibility toggles. Prompt Guard presents the existing Hub Trust setting, does not change authentication, and defaults to <code>untrusted</code> for remote Hubs and <code>Share This Mac</code> HTTP ingress (the built-in <code>local://</code> Hub is intrinsically <code>trusted</code> only for verified in-process local signals); wake cards surface <code>[trust: trusted|untrusted]</code> and add a safety caution for <code>untrusted</code> routes. Use <code>--trust trusted|untrusted</code> or <code>--share-trust trusted|untrusted</code> in <code>cito setup</code> to configure trust from the CLI.
       </p>
       <p>Run <code>cito status --hub work</code> to check a single Hub. Human-readable status shows whether the signed-in account is a Hub administrator without showing the principal ID or provider subject. To inspect the exact identity, run <code>cito status --hub &lt;hub&gt; --json</code> or open <strong>Settings → Hubs &amp; Network → More</strong> for that Hub on macOS. Do not share raw <code>--json</code> or debug output. Use <code>cito --help</code>, <code>cito -h</code>, or <code>cito help</code> for usage, or <code>cito help status</code> for that command.</p>
       <h3 id="cloud-chat">Connect a cloud chat<a class="heading-anchor" href="#cloud-chat" aria-label="Link to Connect a cloud chat">#</a></h3>
+      <p>For example, connect a Grok Bot that supports remote MCP to the <code>work</code> Hub, then send it a test from an enrolled Pi or Codex session.</p>
       <ol>
-        <li>In <strong>Settings → Agent Apps → Remote MCP Connectors</strong>, click <strong>Copy MCP URL</strong>. To pick a particular remote Hub, use <strong>Copy MCP URL</strong> on its row under <strong>Settings → Hubs &amp; Network → Connected Hubs</strong>. The CLI alternative for a Hub configured as <code>work</code> is <code>cito setup --print-mcp-url --hub work</code>. If you don't have the Hub configured, ask its operator for the URL. Use an HTTPS endpoint reachable by the connector (for example, <code>https://cito.example.com/mcp</code> or <code>https://cito.example.com/work/mcp</code>), not the Hub base, a local stdio command, or a token-bearing invite.</li>
+        <li>In <strong>Settings → Agent Apps → Remote MCP</strong>, select the Hub and click <strong>Copy URL</strong>. You can also use <strong>Copy MCP URL</strong> on its row under <strong>Settings → Hubs &amp; Network → Connected Hubs</strong>. The CLI alternative for a Hub configured as <code>work</code> is <code>cito setup --print-mcp-url --hub work</code>. If you don't have the Hub configured, ask its operator for the URL. Use an HTTPS endpoint reachable by the connector (for example, <code>https://cito.example.com/mcp</code> or <code>https://cito.example.com/work/mcp</code>), not the Hub base, a local stdio command, or a token-bearing invite.</li>
         <li>In a chat service that supports custom remote MCP connectors, create a connector using the HTTPS URL and HTTP transport. For an OIDC Hub, select OAuth and follow the connector's sign-in flow; it must support protected-resource discovery and obtain an access token for the MCP resource, not reuse a desktop sign-in token. For a Token Hub, use the connector's secure bearer credential setting if supported. See <a class="text-link" href="./hosting.html#remote-mcp">operator setup</a> if discovery or sign-in fails.</li>
         <li>Enable the connector in a chat and call <code>cito_listen</code> (for example, with <code>about: "Build coordination"</code> and <code>session: "cloud"</code>). Use the address reported by Cito to send a test signal from another enrolled node, then use <code>cito_inbox</code> with the same session to check the message. If the client supports MCP Apps, <code>cito_listen</code> and <code>cito_status</code> can open <code>ui://cito/listener</code>, which shows the inbox with read-only <code>cito_poll</code> and uses <code>cito_listen</code> separately to renew the current listener lease near expiry. <strong>Prepare chat draft</strong> puts a prompt in the chat input for you to review and send on supported hosts. After successful preparation, the action becomes <strong>Prepare Draft Again</strong>. On other hosts, use <strong>Copy Prompt for Chat</strong>. Preparing or copying text does not acknowledge the signal.</li>
       </ol>
       <p>An MCP connector does not wake a cloud chat by itself. If the provider also supports event delivery, ask the operator about <a class="text-link" href="./hosting.html#event-push">MCP Events and Standard Webhooks</a>. Otherwise use the connector's inbox tool when you return to the chat. If a chat is quiet, check that you are using the same enrolled session, then peek with <code>cito_inbox</code> and <code>ack_all: false</code>; a default read acknowledges the returned page.</p>
 
       <h2 id="uninstall">6. Uninstall &amp; Data Reset<a class="heading-anchor" href="#uninstall" aria-label="Link to 6. Uninstall &amp; Data Reset">#</a></h2>
-      <p>Before running <code>brew uninstall --cask tefx/tap/cito</code> (or removing a DMG-installed app), use <strong>Settings → Agent Apps → Disconnect Agent Apps… → Disconnect Apps</strong>. This removes owned agent integrations and stops their local listeners without stopping Human delivery or changing <strong>Start Cito at Login</strong>.</p>
-      <p>To reset local state, choose <strong>Also delete local data and Hub settings</strong>, then confirm <strong>Disconnect &amp; Delete Data</strong>. This resets local history, sessions and the embedded Hub, removes remote Hub profiles and cached credentials, detaches local Human listeners, and disables sharing and login startup. It does not erase data on a standalone remote Hub.</p>
+      <p>Before running <code>brew uninstall --cask tefx/tap/cito</code> (or removing a DMG-installed app), use <strong>Settings → Agent Apps → Disconnect All Apps… → Disconnect Apps</strong>. This removes owned agent integrations and stops their local listeners without stopping Human delivery or changing <strong>Start at Login</strong>.</p>
+      <p>To reset local state, choose <strong>Disconnect &amp; Delete Data</strong> instead, then confirm. This resets local history, sessions and the embedded Hub, removes remote Hub profiles and cached credentials, detaches local Human listeners, and disables sharing and login startup. It does not erase data on a standalone remote Hub.</p>
       <p>From the CLI, use <code>cito setup --disconnect-all --purge-data</code> to disconnect integrations and reset data while keeping Cito installed. Use <code>cito setup --uninstall --purge-data</code> for Cito’s managed uninstall and reset. Homebrew still owns removal of its bundle and links; run it after disconnecting.</p>
 
       <h2 id="generated-config">Generated Agent App Configuration<a class="heading-anchor" href="#generated-config" aria-label="Link to Generated Agent App Configuration">#</a></h2>
@@ -386,39 +392,48 @@ enabled = true</code></pre>
       <details class="config-reference" id="claude">
         <summary>Claude Code (Experimental)</summary>
         <p>Cito supports the <code>claude</code> CLI and live sessions in the <strong>Code</strong> tab of <code>Claude.app</code>. <strong>Chat</strong> and <strong>Cowork</strong> do not support inbound wake.</p>
-        <p><strong>Set Up</strong> registers the MCP server under <code>mcpServers.cito</code> in <code>~/.claude.json</code>:</p>
-        <div class="code-block">
-          <button class="code-copy" type="button" data-copy-code hidden aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
-          <pre tabindex="0"><code>{
-  "mcpServers": {
-    "cito": {
-        "type": "stdio",
-        "command": "/Users/alice/.cito/bin/cito-mcp",
-        "args": [],
-        "env": { "CITO_CLAUDE_CHANNEL": "1" }
-    }
-  }
-}</code></pre>
-        </div>
-        <p>Turn-boundary hooks go under <code>hooks</code> in <code>~/.claude/settings.json</code>:</p>
-        <div class="code-block">
-          <button class="code-copy" type="button" data-copy-code hidden aria-label="Copy code block"><span data-copy-badge>Copy</span></button>
-          <pre tabindex="0"><code>{
-  "hooks": {
-    "Stop": [{ "hooks": [{ "type": "command", "command": "/Users/alice/.cito/runtime/plugins/claude/bin/cito-claude-hook" }] }],
-    "SessionStart": [{ "hooks": [{ "type": "command", "command": "/Users/alice/.cito/runtime/plugins/claude/bin/cito-claude-hook" }] }],
-    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "/Users/alice/.cito/runtime/plugins/claude/bin/cito-claude-hook" }] }]
-  }
-}</code></pre>
-        </div>
-
+        <p><strong>Set Up</strong> registers <code>mcpServers.cito</code> in <code>~/.claude.json</code> and writes the turn-boundary hooks in <code>~/.claude/settings.json</code>. Restart open Claude Code sessions after setup.</p>
         <p>If you customize the hook command, see the <a class="text-link" href="./plugins.html#agent-plugins">Claude Code hook requirements</a>.</p>
       </details>
-      <nav class="doc-pagination" aria-label="Documentation pagination">
-        <a rel="prev" href="../index.html"><small>Previous</small>Overview</a>
-        <a rel="next" href="./hosting.html"><small>Next</small>Host a Hub</a>
+      <nav class="docs-pager" aria-label="Documentation pagination">
+        <a rel="prev" href="../index.html"><small>Previous</small>←&nbsp;Overview</a>
+        <a rel="next" href="./hosting.html"><small>Next</small>Host a Hub&nbsp;→</a>
       </nav>
     </main>
+
+    <nav class="docs-toc" aria-label="On this page">
+      <div class="toc-heading">On this page</div>
+      <ul class="toc-list">
+        <li><a href="#installation">1. Install &amp; First Launch</a>
+          <ul>
+            <li><a href="#option-1-homebrew-recommended">Option 1: Homebrew (Recommended)</a></li>
+            <li><a href="#option-2-download-cito-app-for-macos">Option 2: Download Cito.app for macOS</a></li>
+            <li><a href="#agent-apps">Connect an agent app</a></li>
+            <li><a href="#local-mcp">Local MCP setup</a></li>
+            <li><a href="#updates">Keep Cito up to date on macOS</a></li>
+            <li><a href="#linux-cli">Linux CLI (Phase 1 preview)</a></li>
+          </ul>
+        </li>
+        <li><a href="#first-signal">2. Send &amp; Reply to Your First Local Signal</a></li>
+        <li><a href="#settings-walkthrough">3. Everyday Menu, Directory &amp; Activity</a>
+          <ul>
+            <li><a href="#enroll-from-the-menu-bar">Enroll from the menu bar</a></li>
+            <li><a href="#directory">Discover and message a peer in Directory</a></li>
+            <li><a href="#activity">Read and reply in Activity</a></li>
+          </ul>
+        </li>
+        <li><a href="#telegram-pairing">4. Optional Telegram Pairing</a></li>
+        <li><a href="#lan-and-team-hubs">5. Share or Join a Hub</a>
+          <ul>
+            <li><a href="#sharing-across-your-own-macs-lan-tailscale">Sharing Across Your Own Macs (LAN / Tailscale)</a></li>
+            <li><a href="#joining-a-shared-team-hub-oidc-token">Joining a Shared Team Hub (OIDC / Token)</a></li>
+            <li><a href="#cloud-chat">Connect a cloud chat</a></li>
+          </ul>
+        </li>
+        <li><a href="#uninstall">6. Uninstall &amp; Data Reset</a></li>
+        <li><a href="#generated-config">Generated Agent App Configuration</a></li>
+      </ul>
+    </nav>
   </div>
 
   <footer class="site-footer">
@@ -428,9 +443,8 @@ enabled = true</code></pre>
       <a href="./guide.html">Docs</a>
       <a href="https://github.com/Tefx/cito/releases/latest/download/Cito-macos-arm64.dmg" target="_blank" rel="noopener noreferrer">Download Cito for macOS</a>
       <a href="https://github.com/Tefx/cito" target="_blank" rel="noopener noreferrer">GitHub</a>
+      <button class="theme-toggle" type="button" data-theme-toggle hidden>Dark mode</button>
     </nav>
   </footer>
-
-  <script src="../scripts/hero-preview.js"></script>
 </body>
 </html>
