@@ -111244,7 +111244,7 @@ phases:
       37/37; native distribution 12 passed/0 failed/347 skipped.'
   - id: v131.consolidate
     name: 'Consolidation, Seam Audit & Full Suite Barrier [REQUIRES_SKILL: contract-and-simplicity]'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ contract-and-simplicity]\n\nDeliver:\n- [Consolidate-CS] Audit 2769ea2b9eb1b258b91d9930665f37d2eaa6f940..HEAD\
       \ across all merged Wave 1/2 tracks under contract-and-simplicity: verify D/S/E\
@@ -111303,6 +111303,34 @@ phases:
     agent: software-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-27T06:19:08.731992Z'
+    done_at: '2026-12-27T06:37:44.501737+00:00'
+    evidence: 'Completed and integrated v131.consolidate as d6b649d05e78ca55c4861f9c6a52d3adc1d9a876
+      (fast-forwarded onto main; worktree & branch removed; 6 allowlisted files changed,
+      +194/-59; zero blocked_paths edits; codegraph sync updated).
+
+      Note: executed by senior-engineer (affinity: suggested=software-engineer) to
+      close the 3 BLOCKING cross-seam findings from the parallel contract-and-simplicity
+      discovery pass (pathway-auditor + structural-auditor):
+
+      - P-B1/S-B1: sender_projection resolves canonical & public_id listener IDs with
+      principal_ids_equal (OIDC alias equivalence) and rejects forged slugs.
+
+      - P-B2: credential_epoch prevents delayed 200/410 responses across A->B->A credential
+      rotation from resetting or deactivating the renewed subscription; legacy migration
+      & read-only backup compatibility preserved.
+
+      - P-B3: COALESCE(delivery_hint, ?) under the same-publication fence preserves
+      the first known delivery_hint across both arrival orders of concurrent sent_sequence-only
+      recovery vs original publish receipt.
+
+      Verification: fmt & diff --check clean; Clippy 0 warnings; focused regressions
+      6/6; full lib 920 passed/7 ignored/0 failed; full native nextest 355 passed/4
+      skipped/0 failed; site-clipboard.mjs 37/37.
+
+      Fresh detached ad-hoc 0.34.1 candidate DMG: /Users/tefx/Projects/cito/target/v131-signoff/candidate/Cito-macos-arm64.dmg
+      (12,011,580 bytes, SHA-256 7d244f9519af14d4c6ad7409e085fa3ffd09ba1a437ae27bd2dfdc627f6a95f9;
+      shasum -c, hdiutil verify, 60/60 entries, 8/8 arm64, 0 forbidden items, strict
+      ad-hoc codesign, cito v0.34.1).'
   - id: v131.verify-runtime
     name: 'Peer Terminal Verification: Live Runtime Smoke & Detached 0.34.1 Candidate
       DMG'
