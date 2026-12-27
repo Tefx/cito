@@ -114149,6 +114149,7 @@ phases:
     - site/assets/og-card.png
     depends_on:
     - v134.consolidate-and-verify
+    - v134.topology-svg-fix
     agent: uiux-auditor
   - id: v134.gate
     name: Independent FULL Stage 1 Acceptance Gate (v134)
@@ -114210,4 +114211,83 @@ phases:
     - README.md
     depends_on:
     - v134.consolidate-and-verify
+    - v134.topology-svg-fix
     agent: gate-reviewer
+  - id: v134.topology-svg-fix
+    name: Fix Topology SVG Vertical Clearance & Remote MCP Copy
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: ui-craft]
+
+
+      Deliver:
+
+      - [SVG-CLEARANCE] `site/assets/art/architecture-topology-mobile.svg`: adjust
+      the `Human Node` panel geometry and/or text baselines so both top and bottom
+      vertical clearance for `Human Node` meet `>= 8.00` SVG units (aim `>= 10` for
+      clean breathing room) without shifting layout into overlap or clipping the footer
+      caption.
+
+      - [SVG-COPY] `site/assets/art/architecture-topology.svg` (line 24) and `site/assets/art/architecture-topology-mobile.svg`
+      (line 22): replace `Claude Code` with `Remote MCP` (keeping Pi #1, Codex, Antigravity,
+      Remote MCP — zero Claude mentions outside Compatibility table & factual `#claude`
+      reference).
+
+      - [SVG-VERIFY] Re-run `node crates/cito-native/tests/support/site-visual-audit.mjs`
+      (`30/30 PASS`, exit `0`, refreshing `/tmp/cito-v134-signoff/final/docs-architecture-light.png`
+      and all 13 `dpr=2` PNGs), `node crates/cito-native/tests/support/site-clipboard.mjs`
+      (`37/37 PASS`), and `python3.12 packaging/release.py check`.
+
+
+      Implementation Notes (Non-Binding):
+
+      - In `site/assets/art/architecture-topology-mobile.svg`, the `Human Node` box
+      (`y="414" height="86"`) with `.title` (`font-size: 23px; y="442"`) and bottom
+      `.muted` line (`y="486"`) is tight vertically; check rendered SVG text bounding
+      boxes via `site-visual-audit.mjs` while keeping the two-line footer caption
+      (`y="524"` / `y="546"`) cleanly clear of the bottom border.
+
+
+      Boundary:
+
+      - Owner: frontend-engineer.
+
+      - scope.allowed_paths: ["site/assets/art/architecture-topology.svg", "site/assets/art/architecture-topology-mobile.svg"]
+
+      - scope.blocked_paths: ["Cargo.toml", "Cargo.lock", "crates/cito-native/Cargo.toml",
+      "crates/cito-native/src/**", "src/macos/**", "plugins/**", "packaging/**", ".github/**",
+      "bin/**", "plan.yaml"]
+
+      - Protected state: all DONE steps, version 0.34.1, all other site/ pages and
+      assets.
+
+
+      Admit:
+
+      - Both topology SVGs updated within allowed_paths, zero `Claude` occurrences
+      in either SVG, `site-visual-audit.mjs` exits `0` (`30/30 PASS`) with refreshed
+      `/tmp/cito-v134-signoff/final/*.png`, `site-clipboard.mjs` exits `0` (`37/37
+      PASS`), and `python3.12 packaging/release.py check` exits `0`.
+
+
+      Recovery:
+
+      - Revert the two SVG files and re-run `site-visual-audit.mjs` if spacing or
+      alignment regresses.'
+    verification: node crates/cito-native/tests/support/site-visual-audit.mjs && node
+      crates/cito-native/tests/support/site-clipboard.mjs && python3.12 packaging/release.py
+      check
+    evidence_template: Summary of SVG geometry & copy updates + observed outputs/exit
+      codes for site-visual-audit.mjs (30/30 PASS), site-clipboard.mjs (37/37 PASS),
+      and python3.12 packaging/release.py check + confirmed /tmp/cito-v134-signoff/final/docs-architecture-light.png
+      refresh.
+    refs:
+    - site/assets/art/architecture-topology.svg
+    - site/assets/art/architecture-topology-mobile.svg
+    - crates/cito-native/tests/support/site-visual-audit.mjs
+    depends_on:
+    - v134.consolidate-and-verify
+    agent: frontend-engineer
