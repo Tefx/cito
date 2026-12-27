@@ -113525,7 +113525,7 @@ phases:
 - id: v134
   name: 'V134 Calm Architectural Modernism Public Website Redesign, Option C Asset
     Refresh & 3-Column Docs Overhaul (Stage 1 at v0.34.1) [REQUIRES_SKILL: ui-craft]'
-  status: pending
+  status: in_progress
   gate: 'Stage 1 website redesign sign-off at v0.34.1 (no version bump, no git tag,
     no Release/Homebrew/Pages dispatch): (1) docs/design/website/ archived verbatim
     passing shasum -a 256 -c SHA256SUMS + docs/WEBSITE_UI_CONTRACT.md (<=150 lines)
@@ -113548,7 +113548,7 @@ phases:
   - id: v134.archive-and-assets
     name: Archive Design Plates, Author WEBSITE_UI_CONTRACT.md, Refresh Option C Screenshots
       & OG Card
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -113636,10 +113636,12 @@ phases:
     - site/assets/og-card.png
     - site/assets/screenshots/directory-dark.png
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-27T15:01:34.801541Z'
   - id: v134.styles-and-homepage
     name: Build Calm Architectural Modernism Design System, Vanilla UI Script & Pi-First
       Homepage
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -113746,6 +113748,8 @@ phases:
     - plugins/claude/plugin.json
     - plugins/telegram/plugin.json
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-27T15:01:34.802095Z'
   - id: v134.docs-user-operator
     name: Redesign User Guide & Host a Hub Docs to 3-Column Layout with Option C Captures
     status: pending
