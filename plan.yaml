@@ -112237,24 +112237,41 @@ phases:
     name: Phase v132 FULL Acceptance Gate
     status: pending
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nPHASE_GATE\
-      \ / FULL for Phase v132 (733b3a61547364a4716d328ea78e18c37b13cbeb..HEAD).\n\
-      Peer Terminal Acceptance Wave (3/3): shares depends_on: [v132.remediate] with\
-      \ v132.verify-runtime and v132.verify-uiux. All 3 stay CLAIMED until this FULL\
-      \ gate PASSes on the same HEAD, or defer together to PENDING on failure.\n\n\
-      Deliver:\n- Independently verify and adjudicate all 5 Phase v132 acceptance\
-      \ gates:\n  (a) 27-file docs/design/ archival (27/27 SHA-256 OK vs /tmp/cito-ui-design-archive/SHA256SUMS,\
-      \ exact 27 files, no extra SHA256SUMS) and explicit repo-relative backlinks\
-      \ in docs/UI_CONTRACT.md & docs/HARNESS_UI_CONTRACT.md (zero /tmp/ refs, prior\
-      \ clauses preserved verbatim).\n  (b) Every BLOCKING finding in v132.audit-before\
-      \ Gap Ledger closed in v132.remediate and independently confirmed by v132.verify-uiux\
-      \ with zero churn/regressions to surfaces already faithful to Option C.\n  (c)\
-      \ Security & craft invariants intact (CSP default-src 'none', parent origin/source\
-      \ check, text >= 4.5:1 / control & focus >= 3:1, zero overflow, host theme allowlist,\
-      \ conflict disambiguation, draft staging never ACKs, clipboard-denied fallback,\
-      \ WindowServer z-order/focus/refresh stability).\n  (d) Full test/lint/Swift/plugin/Node/nextest\
-      \ verification barrier green on HEAD, detached 0.34.1 candidate DMG under target/v132-signoff/candidate/\
-      \ verified by v132.verify-runtime, and complete target/v132-signoff/final/ manifest\
-      \ + v132.verify-uiux PASS.\n  (e) Zero edits to blocked_paths (Cargo.toml, Cargo.lock,\
+      \ / DELTA (R2) for Phase v132 (733b3a61547364a4716d328ea78e18c37b13cbeb..HEAD).\n\
+      Peer Terminal Acceptance Wave (3/3): depends_on [v132.remediate, v132.sanitize-archive].\
+      \ v132.verify-runtime and v132.verify-uiux remain ready to complete once this\
+      \ gate R2 DELTA PASS lands (do NOT force unnecessary rebuild/recapture; only\
+      \ docs/design/macos/approved/option-c-complete.html changes after 442b9888).\n\
+      \nArchitect Authority Rulings (Personal:sig_c154c10ae6be467c8ac0c951175fe406):\n\
+      - G-ARCHIVE: Explicitly authorizes the 5 remediation-aligned contract-sync amendments\
+      \ in docs/HARNESS_UI_CONTRACT.md (Outgoing, Incoming, Two-line header, Signals,\
+      \ Lifecycle from 442b9888), while requiring exact 27-file archive integrity\
+      \ against updated /tmp/cito-ui-design-archive/SHA256SUMS and all 27 resolving\
+      \ repository-relative links.\n- G-INVARIANTS: Requires the sanitized docs/design/macos/approved/option-c-complete.html\
+      \ (SHA-256 1516ed85743e7dc0012b76ef24b372494169960593e171c68b130ec70f9b9e73)\
+      \ with zero personal/device/Chinese sample strings; ./assets/*.png absent refs\
+      \ remain a non-blocking warning (keeping exact 27 archive files).\n- G-CHECKS-DMG:\
+      \ Accepts the scoped BLOCKING-closure Slice B blind PASS receipt (/tmp/cito-v132-verify-uiux-macos-scoped.md,\
+      \ keeping N1 and N2 as non-blocking warnings) alongside Slice A and Slice C\
+      \ PASS receipts and reused full-suite/DMG/runtime evidence (product/test/DMG\
+      \ code unchanged since 442b9888).\n\nDeliver:\n- Independently verify and adjudicate\
+      \ all 5 Phase v132 acceptance gates under the above architect rulings:\n  (a)\
+      \ 27-file docs/design/ archival (27/27 SHA-256 OK vs updated /tmp/cito-ui-design-archive/SHA256SUMS,\
+      \ exact 27 files, no extra SHA256SUMS) and all 27 resolving repo-relative links\
+      \ in docs/UI_CONTRACT.md & docs/HARNESS_UI_CONTRACT.md (zero /tmp/ refs; authorized\
+      \ 5 amendments in docs/HARNESS_UI_CONTRACT.md per G-ARCHIVE).\n  (b) Every BLOCKING\
+      \ finding in v132.audit-before Gap Ledger closed in v132.remediate and independently\
+      \ confirmed via Slice A, scoped Slice B (/tmp/cito-v132-verify-uiux-macos-scoped.md),\
+      \ and Slice C PASS receipts with zero churn/regressions to surfaces already\
+      \ faithful to Option C.\n  (c) Security & craft invariants intact (CSP default-src\
+      \ 'none', parent origin/source check, text >= 4.5:1 / control & focus >= 3:1,\
+      \ zero overflow, host theme allowlist, conflict disambiguation, draft staging\
+      \ never ACKs, clipboard-denied fallback, WindowServer z-order/focus/refresh\
+      \ stability) plus sanitized option-c-complete.html per G-INVARIANTS.\n  (d)\
+      \ Reused full test/lint/Swift/plugin/Node/nextest verification barrier, detached\
+      \ 0.34.1 candidate DMG under target/v132-signoff/candidate/, and target/v132-signoff/final/\
+      \ manifest + blind UI/UX receipts per G-CHECKS-DMG (confirming zero product/test/DMG\
+      \ diff since 442b9888).\n  (e) Zero edits to blocked_paths (Cargo.toml, Cargo.lock,\
       \ crates/cito-native/Cargo.toml, packaging/**, .github/**, bin/**, plugins/*/bin/**)\
       \ across 733b3a61..HEAD, product version remains 0.34.1, no new Git tags / Release\
       \ / Homebrew / Pages, zero live ~/.cito/ / daemon / installed Cito.app / prior\
@@ -112262,10 +112279,11 @@ phases:
       \nBoundary:\n- Strictly read-only (no_repo_change).\n- scope.blocked_paths:\
       \ [\"plan.yaml\", \"Cargo.toml\", \"Cargo.lock\", \"crates/cito-native/Cargo.toml\"\
       , \"packaging/**\", \".github/**\", \"bin/**\", \"plugins/*/bin/**\"]\n\nAdmit:\n\
-      - gate.report.v2 PASS verdict directly verifying (a)-(e) on HEAD with git diff/status/checksum/evidence\
-      \ audit.\n\nRecovery:\n- Emit structured gate.report.v2 FAIL with exact blocking\
-      \ findings so Orchestrator defers v132.verify-runtime, v132.verify-uiux, and\
-      \ v132.gate together and routes targeted repair."
+      - gate.report.v2 PASS verdict directly verifying (a)-(e) on HEAD under G-ARCHIVE,\
+      \ G-INVARIANTS, and G-CHECKS-DMG with git diff/status/checksum/evidence audit.\n\
+      \nRecovery:\n- Emit structured gate.report.v2 FAIL with exact blocking findings\
+      \ so Orchestrator defers v132.verify-runtime, v132.verify-uiux, and v132.gate\
+      \ together and routes targeted repair."
     verification: git diff --name-only 733b3a61547364a4716d328ea78e18c37b13cbeb..HEAD
       && (cd docs/design && shasum -a 256 -c /tmp/cito-ui-design-archive/SHA256SUMS)
       && test "$(find docs/design -type f | wc -l | tr -d ' ')" = "27" && test -s
@@ -112277,6 +112295,67 @@ phases:
     refs:
     - docs/UI_CONTRACT.md
     - docs/HARNESS_UI_CONTRACT.md
+    - docs/design/macos/approved/option-c-complete.html
     depends_on:
     - v132.remediate
+    - v132.sanitize-archive
     agent: gate-reviewer
+  - id: v132.sanitize-archive
+    name: Sanitize Archived option-c-complete.html & Verify 27/27 Checksums
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Scoped archive-sanitization repair per upstream architect ruling Personal:sig_c154c10ae6be467c8ac0c951175fe406.
+
+
+      Deliver:
+
+      - [SA1] docs/design/macos/approved/option-c-complete.html — Copy the architect-sanitized
+      /tmp/cito-ui-design-archive/macos/approved/option-c-complete.html (SHA-256 1516ed85743e7dc0012b76ef24b372494169960593e171c68b130ec70f9b9e73)
+      into docs/design/macos/approved/option-c-complete.html without modifying any
+      of the other 26 archived PNG files.
+
+      - [SA2] docs/design/ — Verify 27/27 OK against /tmp/cito-ui-design-archive/SHA256SUMS,
+      exact 27 files under docs/design/, zero remaining personal/device/Chinese sample
+      strings in docs/design/macos/approved/option-c-complete.html, and clean `git
+      diff --check`.
+
+
+      Boundary:
+
+      - Owner: software-engineer; modifies only the single archived HTML file; zero
+      code, test, contract, or binary changes.
+
+      - scope.allowed_paths: ["docs/design/macos/approved/option-c-complete.html"]
+
+      - scope.blocked_paths: ["plan.yaml", "Cargo.toml", "Cargo.lock", "crates/cito-native/Cargo.toml",
+      "packaging/**", ".github/**", "bin/**", "plugins/*/bin/**"]
+
+
+      Admit:
+
+      - Exact SHA-256 1516ed85743e7dc0012b76ef24b372494169960593e171c68b130ec70f9b9e73
+      on docs/design/macos/approved/option-c-complete.html, 27/27 OK from `shasum
+      -a 256 -c /tmp/cito-ui-design-archive/SHA256SUMS`, zero non-neutral personal/device/Chinese
+      strings, and `git diff --check` exit 0.
+
+
+      Recovery:
+
+      - If source file hash or 27/27 SHA256SUMS check mismatches, abort without modifying
+      other archive files and report the exact mismatch.'
+    verification: (cd docs/design && shasum -a 256 -c /tmp/cito-ui-design-archive/SHA256SUMS)
+      && test "$(shasum -a 256 docs/design/macos/approved/option-c-complete.html |
+      awk '{print $1}')" = "1516ed85743e7dc0012b76ef24b372494169960593e171c68b130ec70f9b9e73"
+      && test "$(find docs/design -type f | wc -l | tr -d ' ')" = "27" && git diff
+      --check
+    refs:
+    - docs/design/macos/approved/option-c-complete.html
+    - docs/UI_CONTRACT.md
+    - docs/HARNESS_UI_CONTRACT.md
+    depends_on:
+    - v132.remediate
+    agent: software-engineer
