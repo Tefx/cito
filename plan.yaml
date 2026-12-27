@@ -112427,7 +112427,7 @@ phases:
 - id: v133
   name: 'V133 macOS Layout Single-Pass Closure, Card/Control Consistency, Cloud/Remote
     MCP Layering & 4-Layer Progressive Contextual Guidance [REQUIRES_SKILL: ui-craft]'
-  status: in_progress
+  status: done
   gate: All 4 root-cause clusters (15 concrete gaps) closed on origin/main baseline
     8ad61b7a6308d99c597820ddd8e1ad6399042bea at version 0.34.1 (no tags/Release/Homebrew/Pages;
     blocked_paths untouched; ~/.cito, running daemon, installed Cito.app, and prior
@@ -113160,7 +113160,7 @@ phases:
       Menu Aqua fixture provenance and equal emphasis of Add by URL / Join from Invite.'
   - id: v133.gate
     name: Independent FULL phase gate for v133 before push to origin/main
-    status: claimed
+    status: done
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Execute independent `PHASE_GATE / FULL` (`gate.report.v2`) for Phase `v133`\
       \ over `8ad61b7a6308d99c597820ddd8e1ad6399042bea..HEAD`, certifying before push\
@@ -113210,6 +113210,27 @@ phases:
     agent: gate-reviewer
     claimed_by: gate-reviewer
     claimed_at: '2026-12-27T13:20:49.756887Z'
+    done_at: '2026-12-27T13:30:56.192440+00:00'
+    evidence: 'v133.gate R3 PHASE_GATE / DELTA PASS (5/5 PROVEN: G-CLUSTER1-LAYOUT,
+      G-CLUSTER2-CARDS-CONTROLS, G-CLUSTER3-LAYERING, G-CLUSTER4-GUIDANCE, G-BOUNDARIES-CHECKS;
+      validator valid=true, binding_checked=true, POSITIVE_GATE_EVIDENCE, 0 blocking
+      findings, 0 errors) at git:ac9b59eba5de9b807ed59147a48a599050fc6323. Report:
+      /tmp/cito-v133-gate.delta.r3.report.json (following R2 FULL FAIL /tmp/cito-v133-gate.full.r2.report.json
+      at git:0ad989d0; final PASS is R3 DELTA after R2 FULL).
+
+      All 4 R2 findings closed: V133-R2-01 (single CitoCollapsibleCard shell for devices
+      + Cloud + Available on This Mac), V133-R2-02 (additive nullable from_host_id
+      TEXT through v7 migration, signal ingress, Activity projection, Swift ActivityItem,
+      NodePlacement at both InboxReader sites; user_version == 7), V133-R2-03 (compact
+      Inspector footer actions decoupled from hint visibility; 560x480pt test), V133-R2-04
+      (docs/UI_CONTRACT.md synced).
+
+      Peer receipts validated (verify-runtime R3 4/4 PROVEN, blind audit-uiux R3 5/5
+      PROVEN), rebuilt DMG 31645b21 verified, version 0.34.1 unchanged, zero product
+      blocked_paths edits, zero new tags, clean worktree. Non-blocking warnings preserved:
+      Light Menu Aqua fixture provenance, Add by URL / Join from Invite equal emphasis,
+      and 2 earlier parallel nextest transient failures prior to NEXTEST_TEST_THREADS=4
+      355/0 pass.'
   - id: v133.repair-r1
     name: 'Repair R1 Frame-0 popover sizing, How Cito Works bottom-card alignment,
       All Types header contrast & refresh candidate DMG/captures (v133) [REQUIRES_SKILL:
