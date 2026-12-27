@@ -111986,7 +111986,7 @@ phases:
   - id: v132.remediate
     name: Targeted Gap-Ledger Remediation, Full Verification Barrier & Detached 0.34.1
       Candidate DMG
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -112086,6 +112086,41 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-27T08:35:44.907802Z'
+    done_at: '2026-12-27T09:06:52.281510+00:00'
+    evidence: 'Implemented and integrated v132.remediate as 442b9888c5d5e81efea527546247abca43be612d
+      (fast-forwarded onto main; worktree & branch removed; 12 allowlisted files changed,
+      +208/-118; zero blocked_paths edits; codegraph sync updated).
+
+      Closed ALL 12 BLOCKING Gap Ledger items + N1/N2/N1-N3/C-02..C-04 polish without
+      churning faithful surfaces:
+
+      - MCP App (B1-B8, N1-N2): Sage-Emerald state dot + stronger title + quieter
+      Hub + compact address/Copy pill; wide 480/500px multi-session picker+address
+      sharing top row (360px stacked); quiet Connected + independent unread/staged
+      soft capsules + right-aligned Details; inbound sender/status same-row + warm
+      inset body bubble; compact 28px actions + inline right-aligned Info; multi-session
+      summary count; offline fault dot/chip/callout; amber grouped manual-copy fallback;
+      quiet empty/lost-binding rhythm.
+
+      - macOS (B1-B3, N1/N3): 32pt headers / 38pt listening rows / 10pt group spacing;
+      2-line Directory rows (About kept in Inspector); Shared Inbox Visibility shown
+      alongside Active/Pause (read-only fallback); tightened approval action spacing
+      & /reload width.
+
+      - Pi (C-01..C-04): plain-language verified rejection reasons (keeping ambiguous
+      INVALID_INPUT unconfirmed); right-aligned outcomes w/ narrow wrap; numbered
+      batch sender rows; clean expanded untrusted styling preserving amber rail/warning/fence/routing.
+
+      Verification: fmt & diff --check clean; Clippy 0 warnings; lib 921 passed/7
+      ignored; Swift 446+17 rendered+1 WindowServer; Claude 18+hook 18; Antigravity
+      17; MCP App Node 1; Pi bridge Node 7; native nextest 355 passed/4 skipped/0
+      failed; 40 Chromium checks (0 overflow, min contrast 5.16:1/4.36:1/5.97:1);
+      132 native contrast samples.
+
+      Fresh detached ad-hoc 0.34.1 DMG: /Users/tefx/Projects/cito/target/v132-signoff/candidate/Cito-macos-arm64.dmg
+      (12,012,189 bytes, SHA-256 39133cb45e26e2ba81200c30cbb442c53f6ff40799224404d42ef063cd9496e4;
+      shasum -c, hdiutil verify, 60/60 entries, 8/8 arm64, 0 forbidden items, strict
+      ad-hoc codesign, cito v0.34.1).'
   - id: v132.verify-runtime
     name: Final Multi-State Capture, Live Runtime Smoke & Candidate DMG Verification
     status: pending
