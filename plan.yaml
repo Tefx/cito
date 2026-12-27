@@ -111752,7 +111752,7 @@ phases:
 - id: v132
   name: 'V132 UI Ground-Truth Archival, 3-Way Blind Audit & Targeted Remediation [REQUIRES_SKILL:
     ui-craft]'
-  status: pending
+  status: in_progress
   gate: (a) Exact 27 SHA-256 verified ground-truth files archived under docs/design/{macos/baseline,macos/approved,harnesses/approved}/
     with repo-relative backlinks in docs/UI_CONTRACT.md and docs/HARNESS_UI_CONTRACT.md
     (zero /tmp/ dependency; prior clauses preserved verbatim); (b) Independent 3-way
@@ -111774,7 +111774,7 @@ phases:
   steps:
   - id: v132.archive
     name: Archive 27 SHA-Verified UI Ground-Truth Files & Contract Backlinks
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -111834,6 +111834,8 @@ phases:
     - docs/UI_CONTRACT.md
     - docs/HARNESS_UI_CONTRACT.md
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-27T07:51:29.411142Z'
   - id: v132.capture-before
     name: Capture Multi-State Pre-Remediation Screenshots & Manifest (3 Surface Families)
     status: pending
