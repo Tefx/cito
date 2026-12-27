@@ -74,7 +74,7 @@ struct UpdateSheetView: View {
                         releaseNotes
                         Link("Download Manually", destination: Self.releases.appendingPathComponent("latest/download/Cito-macos-arm64.dmg"))
                     }
-                } else if isUpToDate && store.updateOwnership != .homebrewManaged {
+                } else if app.update != nil && (store.updateOwnership == .unmanaged || (isUpToDate && store.updateOwnership != .homebrewManaged)) {
                     Link("GitHub Releases", destination: Self.releases)
                 } else { releaseNotes }
             }
@@ -127,11 +127,19 @@ struct UpdateSheetView: View {
         Text("v\(number)").monospacedDigit().foregroundStyle(NativeSurfaceTokens.secondary)
     }
 
-    private var ownershipDetail: String {
+    var ownershipDetail: String {
         switch store.updateOwnership {
         case .homebrewManaged: "This installation is managed by Homebrew. Install updates using Homebrew."
         case .standaloneManaged: "Cito can download and install updates for this installation."
-        case .unmanaged: "Automatic installation is unavailable for this copy of Cito."
+        case .unmanaged:
+            switch app.update?.unmanagedReason {
+            case "unsigned_or_dev_build":
+                "This development or test copy isn’t signed for automatic updates. Install an official release or use Homebrew to update automatically."
+            case "outside_applications":
+                "Move Cito.app to Applications to enable automatic updates."
+            default:
+                "This copy cannot install updates automatically. Download the latest release from GitHub Releases."
+            }
         }
     }
 
@@ -165,10 +173,12 @@ struct UpdateSheetView: View {
         case .idle:
             if isUpToDate {
                 Text("Cito is up to date.")
-                Text(store.updateOwnership == .homebrewManaged
-                     ? "To update manually, run brew upgrade --cask cito in Terminal."
-                     : "To update manually, download the latest release from GitHub Releases.")
-                    .font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
+                if store.updateOwnership != .unmanaged {
+                    Text(store.updateOwnership == .homebrewManaged
+                         ? "To update manually, run brew upgrade --cask cito in Terminal."
+                         : "To update manually, download the latest release from GitHub Releases.")
+                        .font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
+                }
             }
         }
         if let diagnostic { SettingsDiagnosticBanner(diagnostic: diagnostic) }

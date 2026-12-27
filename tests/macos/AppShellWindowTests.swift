@@ -25,6 +25,8 @@ func appShellWindowTests() -> [(String, @MainActor () throws -> Void)] {
             try expectSurfaceSize(window, width: 800, height: 600)
         }),
         ("Software Update fits the real hosted content in waiting and available states", updateSheetFit),
+        ("Software Update explains unmanaged installs from daemon state", unmanagedUpdateDetail),
+        ("How Cito Works fits a small screen without scrolling in Light and Dark", howCitoWorksFit),
         ("C-relay template, status button, and Dock badge stay in sync", statusItemBadge)
     ]
 }
@@ -69,6 +71,9 @@ private func verifyAppShellWindowServerActivation(_ app: NSApplication) async th
             if let window = note.object as? NSWindow { observed.keys.append(ObjectIdentifier(window)) }
         }
     }
+    let willShow = center.addObserver(forName: NSPopover.willShowNotification, object: nil, queue: .main) { note in
+        MainActor.assumeIsolated { observed.initialPopoverSize = (note.object as? NSPopover)?.contentSize }
+    }
     let shown = center.addObserver(forName: NSPopover.didShowNotification, object: nil, queue: .main) { note in
         MainActor.assumeIsolated { observed.popover = note.object as? NSPopover }
     }
@@ -76,7 +81,7 @@ private func verifyAppShellWindowServerActivation(_ app: NSApplication) async th
         MainActor.assumeIsolated { observed.closed += 1 }
     }
     defer {
-        [key, shown, closed].forEach(center.removeObserver)
+        [key, willShow, shown, closed].forEach(center.removeObserver)
         observed.popover?.close()
         for surface in [ConfirmationRequest.Surface.directory, .inbox, .settings] {
             shell.window(for: surface).close()
@@ -117,6 +122,48 @@ private func verifyAppShellWindowServerActivation(_ app: NSApplication) async th
     normal.orderFrontRegardless()
     let anchor = NSView(frame: .init(x: 20, y: 210, width: 24, height: 20))
     normal.contentView?.addSubview(anchor)
+    do {
+        let frame = try JSONDecoder().decode(IncomingFrame.Envelope.self, from: Data("""
+            {"op":"state","status":"ready","hubs":[{"name":"work","url":"https://hub.example.com","enabled":true,
+             "is_default":true,"status":"connected","auth_mode":"none"}],"listeners":[],"fleet":[{
+             "hub":"work","listener_id":"review","scoped_id":"work:review","host_id":"desktop","host_name":"Desktop","harness":"agent",
+             "session_id":"review","listen_mode":"manual","display_address":"@alice/review","availability":"ACTIVE",
+             "attachments":[],"is_local":true,"is_self_principal":true,"can_pin":false,"can_rename":false,"can_stop":false,
+             "can_set_scope":false,"can_message":true}]}
+            """.utf8))
+        shell.store.receive(frame)
+        let menu = shell.store.menu
+        try expect(menu.expandedDevices.contains(.thisMac), "A local row must be expanded before the resize test")
+        if !menu.availableExpanded { menu.toggleAvailable() }
+        shell.togglePopover(relativeTo: anchor)
+        guard let initial = observed.initialPopoverSize else { throw TestFailure(description: "No Frame-0 popover size") }
+        try await wait("The sized popover did not open") { observed.popover?.isShown == true }
+        guard let popover = observed.popover, let screen = normal.screen,
+              let host = popover.contentViewController as? NSHostingController<MenuPopoverView> else {
+            throw TestFailure(description: "No hosted popover or anchor screen")
+        }
+        let visibleHeight = screen.visibleFrame.height
+        try expect(initial.height < visibleHeight - 28 - 80 && initial == popover.contentSize,
+                   "The first frame must already use the sparse fitted height")
+        func checkImmediateHeight() throws -> CGFloat {
+            // Flush the native layout in this turn; do not spin the run loop or wait on a timer.
+            host.view.layoutSubtreeIfNeeded()
+            let fitted = AppShell.popoverContentSize(host, visibleHeight: visibleHeight)
+            try expect(popover.contentSize == fitted && abs(host.view.bounds.height - fitted.height) <= 1,
+                       "The popover and hosted content must settle in the same layout pass (\(popover.contentSize), \(host.view.bounds.size), \(fitted))")
+            return fitted.height
+        }
+        try expect(try checkImmediateHeight() == initial.height)
+        menu.toggleDevice(.thisMac)
+        let foldedHost = try checkImmediateHeight()
+        try expect(abs(initial.height - foldedHost - 38) <= 1, "Collapsing a one-row host removes one 38pt row")
+        menu.toggleAvailable()
+        try expect(try checkImmediateHeight() < foldedHost, "Available on This Mac collapses immediately")
+        menu.toggleDevice(.thisMac)
+        menu.toggleAvailable()
+        try expect(try checkImmediateHeight() == initial.height, "Re-expansion restores the original content height")
+        popover.close()
+    }
     for surface in [ConfirmationRequest.Surface.directory, .inbox, .settings] {
         let target = shell.window(for: surface)
         if app.activationPolicy() != .accessory { try expect(app.setActivationPolicy(.accessory)) }
@@ -133,6 +180,16 @@ private func verifyAppShellWindowServerActivation(_ app: NSApplication) async th
         await nextTurn()
         try await waitForKey(target, after: "popover dismissal")
         try expect(app.activationPolicy() == .regular)
+        if surface == .settings {
+            shell.openHowCitoWorks()
+            guard let guide = target.attachedSheet else { throw TestFailure(description: "Overview must be modal to Settings") }
+            defer { if guide.sheetParent === target { target.endSheet(guide) } }
+            try await waitForKey(guide)
+            try expect(!shell.windowShouldClose(target))
+            target.endSheet(guide)
+            await nextTurn()
+            try await waitForKey(target, after: "overview dismissal")
+        }
         target.close()
         await nextTurn()
     }
@@ -206,6 +263,7 @@ private func verifyAppShellWindowServerActivation(_ app: NSApplication) async th
 private final class ActivationEvents {
     var keys: [ObjectIdentifier] = []
     var popover: NSPopover?
+    var initialPopoverSize: NSSize?
     var closed = 0
 }
 
@@ -292,19 +350,11 @@ func verifyPopoverViewport(_ app: AppStore, dense: Bool) throws {
     host.sizingOptions = []
     let window = NSWindow(contentViewController: host)
     defer { window.contentViewController = nil }
-    window.setContentSize(AppShell.popoverContentSize(host, visibleHeight: 388))
-    host.view.layoutSubtreeIfNeeded()
-    // The persistent scroll view measures its fleet once mounted. Repeat the
-    // shell's post-layout sizing pass before asserting the sparse height.
-    _ = RunLoop.main.run(mode: .default, before: Date())
     let size = AppShell.popoverContentSize(host, visibleHeight: 388)
     try expect(size.width == 360 && size.height <= 360)
     window.setContentSize(size)
     host.view.layoutSubtreeIfNeeded()
-    func scrollViews(_ view: NSView) -> [NSScrollView] {
-        if let scroll = view as? NSScrollView { return [scroll] }
-        return view.subviews.flatMap(scrollViews)
-    }
+    try expect(AppShell.popoverContentSize(host, visibleHeight: 388) == size, "First measure must match the mounted content")
     let scrolls = scrollViews(host.view)
     try expect(scrolls.count == 1, "The fleet must keep exactly one scroll owner at every height")
     if dense {
@@ -325,11 +375,54 @@ func verifyPopoverViewport(_ app: AppStore, dense: Bool) throws {
             try expect(abs(clip.bounds.origin.y - target.y) <= 1 && scroll.convert(scroll.bounds, to: host.view) == viewport)
         }
     } else {
-        try expect(size.height < 360, "Sparse popovers must fit their intrinsic content")
+        try expect(size.height < 280, "Frame 0 must fit a sparse popover well below the screen cap, got \(size)")
         let scroll = scrolls[0]
         guard let document = scroll.documentView else { throw TestFailure(description: "Sparse fleet has no scroll document") }
         try expect(document.bounds.height <= scroll.contentView.bounds.height + 1, "Sparse fleet must not need to scroll")
     }
+}
+
+@MainActor
+private func unmanagedUpdateDetail() throws {
+    let shell = makeShell()
+    let update = UpdateSheetView(store: shell.store.settings, app: shell.store, close: {})
+    let fallback = "This copy cannot install updates automatically. Download the latest release from GitHub Releases."
+    let reasons: [(String?, String)] = [
+        ("unsigned_or_dev_build", "This development or test copy isn’t signed for automatic updates. Install an official release or use Homebrew to update automatically."),
+        ("outside_applications", "Move Cito.app to Applications to enable automatic updates."),
+        (nil, fallback), ("future_reason", fallback)
+    ]
+    for (reason, detail) in reasons {
+        var payload: [String: Any] = ["current_version": "0.34.1", "state": "unmanaged", "install_ownership": "unmanaged",
+                                      "progress": "idle", "major_jump": false]
+        payload["unmanaged_reason"] = reason
+        let data = try JSONSerialization.data(withJSONObject: ["op": "state", "status": "ready", "hubs": [], "listeners": [], "update": payload])
+        shell.store.receive(try JSONDecoder().decode(IncomingFrame.Envelope.self, from: data))
+        try expect(shell.store.update != nil && shell.store.update?.unmanagedReason == reason, "Unmanaged update fixture must reach the store")
+        try expect(update.ownershipDetail == detail && update.installCandidate == nil, "Unexpected unmanaged update action: \(update.ownershipDetail)")
+    }
+}
+
+@MainActor
+private func howCitoWorksFit() throws {
+    let shell = makeShell()
+    for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+        let sheet = shell.makeHowCitoWorksSheet()
+        sheet.appearance = NSAppearance(named: appearance)
+        guard let host = sheet.contentViewController as? NSHostingController<HowCitoWorksView> else {
+            throw TestFailure(description: "Missing overview host")
+        }
+        let fit = host.sizeThatFits(in: .init(width: 520, height: 400))
+        try expect((180...400).contains(fit.height), "The complete guide should fit a compact screen: \(fit)")
+        try expectContentSize(sheet, width: 520, height: ceil(fit.height))
+        try expect(scrollViews(host.view).isEmpty, "The overview is a single screen, not a scroll view")
+    }
+}
+
+@MainActor
+private func scrollViews(_ view: NSView) -> [NSScrollView] {
+    if let scroll = view as? NSScrollView { return [scroll] }
+    return view.subviews.flatMap(scrollViews)
 }
 
 @MainActor

@@ -149,7 +149,7 @@ struct SettingsHubEditor: View {
                         .disabled(!valid || (name.isEmpty && proposal == nil) || store.hubSavePending || app.draftEditFenceActive || !isCurrent)
                 } else if diagnostic?.kind == .error, !store.hubSavePending {
                     Button("Edit and Retry") { submitted = nil }
-                        .buttonStyle(.borderedProminent).disabled(app.draftEditFenceActive || !isCurrent)
+                        .buttonStyle(CitoPrimaryActionStyle()).disabled(app.draftEditFenceActive || !isCurrent)
                 }
             }.padding(CitoTokens.Spacing.medium)
         }.frame(width: 480).fixedSize(horizontal: false, vertical: true)
@@ -182,9 +182,17 @@ struct SettingsHubEditor: View {
            builtIn || HubFormProfile.sameDestination(original.formProfile.url, endpoint) {
             if live.management_policy != nil || live.active_grant_count != nil {
                 CitoCard {
+                    HStack(spacing: CitoTokens.Spacing.tiny) {
+                        if live.management_policy != nil {
+                            SettingsManagementPolicyControl(app: app, hub: live)
+                        } else {
+                            Text("Agent Management").font(CitoTokens.body.weight(.medium))
+                            Spacer(minLength: 0)
+                        }
+                        AgentManagementHelp()
+                    }
                     if live.management_policy != nil {
-                        SettingsManagementPolicyControl(app: app, hub: live)
-                        Text("\(Text("Applies immediately").bold()). Cancel doesn’t undo policy changes.")
+                        Text("Applies immediately; Cancel doesn’t undo policy changes.")
                             .font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
                     }
                     if live.active_grant_count.map({ $0 > 0 }) == true {
@@ -200,7 +208,10 @@ struct SettingsHubEditor: View {
                 }
             }
         } else if let policy = original?.management_policy {
-            LabeledContent("Agent Management", value: policy.rawValue.capitalized)
+            HStack(spacing: CitoTokens.Spacing.tiny) {
+                LabeledContent("Agent Management", value: policy.rawValue.capitalized)
+                AgentManagementHelp()
+            }
         }
     }
 
@@ -354,7 +365,7 @@ struct SettingsInviteReview: View {
                 if let review = reviewed {
                     Button(review.revisedName == nil ? "Join Hub" : "Confirm and Join Hub") {
                         joining = store.joinInvite(review)
-                    }.buttonStyle(.borderedProminent).keyboardShortcut(review.revisedName == nil ? .defaultAction : nil)
+                    }.buttonStyle(CitoPrimaryActionStyle()).keyboardShortcut(review.revisedName == nil ? .defaultAction : nil)
                         .disabled(!review.canJoin || joining || app.draftEditFenceActive)
                 }
             }.padding(CitoTokens.Spacing.medium)

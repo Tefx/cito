@@ -11,7 +11,7 @@ struct MenuPopoverView: View {
     let openInbox: () -> Void
     let openSettings: () -> Void
     let quit: () -> Void
-    var onFleetHeightChange: () -> Void = {}
+    var openHowCitoWorks: () -> Void = {}
 
     var body: some View {
         // Back the dark material at its perimeter so its edge survives a white desktop.
@@ -20,7 +20,7 @@ struct MenuPopoverView: View {
             if let app = store.app {
                 MenuPopoverContent(store: store, app: app, workspace: app.workspace, feedback: app.copyFeedback,
                                    openDirectory: openDirectory, openInbox: openInbox, openSettings: openSettings, quit: quit,
-                                   onFleetHeightChange: onFleetHeightChange)
+                                   openHowCitoWorks: openHowCitoWorks)
             } else { Text("Waiting for Cito…").frame(maxWidth: .infinity, minHeight: 40) }
         }
         .background { if !reduceTransparency { Rectangle().fill(NativeSurfaceTokens.material) } }
@@ -41,29 +41,32 @@ private struct MenuPopoverContent: View {
     let openInbox: () -> Void
     let openSettings: () -> Void
     let quit: () -> Void
-    let onFleetHeightChange: () -> Void
+    let openHowCitoWorks: () -> Void
     @FocusState private var renameFocused: Bool
     @FocusState private var deviceRenameFocused: Bool
-    @State private var fleetHeight: CGFloat?
+    @State private var revealCloud = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        CitoFittedHeightLayout {
             header
             Divider()
             ForEach(Array(store.alertStrips.enumerated()), id: \.offset) { _, strip in
-                alertStrip(strip).padding(.horizontal, CitoTokens.Spacing.medium).padding(.top, CitoTokens.Spacing.tiny)
+                alertStrip(strip).frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, CitoTokens.Spacing.medium).padding(.top, CitoTokens.Spacing.tiny)
             }
-            ScrollViewReader { proxy in
-                ScrollView {
-                    fleet.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                        fleetHeight = height
-                        onFleetHeightChange()
-                    }
-                }.frame(maxHeight: fleetHeight, alignment: .top)
-                .onChange(of: deviceRenameFocused) { focused in
-                    if focused, let key = store.deviceRename?.key { proxy.scrollTo(key) }
+            CitoFittedHeightLayout.flexible(
+                ScrollViewReader { proxy in
+                    ScrollView { fleet }
+                        .onChange(of: revealCloud) { requested in
+                            guard requested else { return }
+                            proxy.scrollTo(MenuStore.DeviceID.cloudRemoteMCP, anchor: .top)
+                            revealCloud = false
+                        }
+                        .onChange(of: deviceRenameFocused) { focused in
+                            if focused, let key = store.deviceRename?.key { proxy.scrollTo(key) }
+                        }
                 }
-            }
+            )
             Divider()
             footer
         }
@@ -85,14 +88,9 @@ private struct MenuPopoverContent: View {
                 CitoBanner(tone: .warning, message: edit.failure?.message ?? "The device with your rename draft is not in this view.",
                            secondary: store.canCancelDeviceRename ? .init(title: "Discard Draft", perform: store.cancelDeviceRename) : nil)
             }
-            if store.devices.count > 1 {
-                Picker("Devices", selection: Binding(get: { store.selectedDevice }, set: { store.selectDevice($0) })) {
-                    Text("All Devices").tag(nil as MenuStore.DeviceID?)
-                    ForEach(store.devices) { device in
-                        Text(verbatim: deviceTitle(device, nameCounts: nameCounts)).tag(Optional(device.id))
-                    }
-                }.labelsHidden().pickerStyle(.menu).controlSize(.small)
-                    .help("Filter devices · \(store.displayedActiveCount) online")
+            let filter = store.deviceFilterMenu
+            if store.devices.count > 1 || store.cloudRemoteMCP != nil {
+                deviceFilter(filter)
             }
             ForEach(devices) { device in
                 let shape = RoundedRectangle(cornerRadius: CitoTokens.Radius.card, style: .continuous)
@@ -113,6 +111,7 @@ private struct MenuPopoverContent: View {
                 .padding(.horizontal, CitoTokens.Spacing.medium)
                 .background(Color(nsColor: CitoPalette.card), in: shape)
                 .overlay { shape.strokeBorder(Color(nsColor: CitoPalette.hairline)).allowsHitTesting(false) }
+                .id(device.id)
             }
             if let hub = store.currentHub, store.includesSessions(on: .thisMac) {
                 available(on: hub)
@@ -120,6 +119,37 @@ private struct MenuPopoverContent: View {
                 Text("Waiting for an enabled Hub…").foregroundStyle(NativeSurfaceTokens.secondary)
             }
         }.padding(.horizontal, CitoTokens.Spacing.medium).padding(.vertical, CitoTokens.Spacing.tiny)
+    }
+
+    private func deviceFilter(_ filter: CitoFilterMenuModel<MenuStore.DeviceID?>) -> some View {
+        let selected = store.selectedDevice
+        let title = filter.sections.lazy.flatMap(\.choices).first { $0.id == selected }?.title ?? filter.reset.title
+        return CitoFilterMenu(title: title, accessibilityTitle: "Filter devices", isActive: selected != nil) {
+            deviceFilterChoice(filter.reset)
+            if filter.showsResetDivider { Divider() }
+            ForEach(Array(filter.sections.enumerated()), id: \.offset) { index, section in
+                if index > 0 { Divider() }
+                if let title = section.title { Text(verbatim: title) }
+                ForEach(section.choices) { deviceFilterChoice($0) }
+            }
+            if let cloud = store.cloudRemoteMCP {
+                Divider()
+                // The store's filter choices are physical devices. Reveal the hosted group
+                // in All Devices rather than presenting Cloud as a selectable computer.
+                Button("Show \(cloud.title)") {
+                    store.selectDevice(filter.reset.id)
+                    if !store.expandedDevices.contains(cloud.id) { store.toggleDevice(cloud.id) }
+                    revealCloud = true
+                }
+            }
+        }.help("Filter devices · \(store.displayedActiveCount) online")
+    }
+
+    private func deviceFilterChoice(_ choice: CitoFilterMenuModel<MenuStore.DeviceID?>.Choice) -> some View {
+        Button { store.selectDevice(choice.id) } label: {
+            if store.selectedDevice == choice.id { Label(choice.title, systemImage: "checkmark") }
+            else { Text(verbatim: choice.title) }
+        }
     }
 
     private var header: some View {
@@ -151,8 +181,8 @@ private struct MenuPopoverContent: View {
                 .help(current.map { "\($0.name) · \($0.readiness.label) · \(store.displayedActiveCount) online" }
                       ?? "Switch Hubs and check readiness")
             }
-            if let hub = current {
-                CitoOverflowMenu(label: "Hub Options") {
+            CitoOverflowMenu(label: "Cito Options") {
+                if let hub = current {
                     if hub.this_mac_human?.state == .attached { Text("This Mac Inbox: Attached ✓") }
                     if let paused = hub.human_paused, inboxRequest(hub, paused: !paused) != nil {
                         Button(paused ? "Resume Inbox" : "Pause Inbox") { setInbox(hub, paused: !paused) }
@@ -166,8 +196,10 @@ private struct MenuPopoverContent: View {
                         Button("Detach This Mac…", role: .destructive) { changeAttachment(hub, attach: false) }
                             .disabled(app.draftEditFenceActive)
                     }
-                }.help("Hub Options")
-            }
+                    Divider()
+                }
+                Button(HowCitoWorksView.menuTitle, action: openHowCitoWorks)
+            }.help("Cito Options")
             Spacer(minLength: 0)
             Button { openDirectory(nil) } label: { Label("Search", systemImage: "magnifyingglass") }
                 .buttonStyle(CitoGhostActionStyle()).fixedSize().keyboardShortcut("k").help("Quick Search · \(shortcut)")
@@ -280,8 +312,7 @@ private struct MenuPopoverContent: View {
         let hasRows = store.includesSessions(on: device.id) && !device.sessions.isEmpty
         let label = HStack(spacing: 6) {
             if hasRows {
-                Image(systemName: opened ? "chevron.down" : "chevron.right").font(.caption2.weight(.semibold)).frame(width: 10)
-                    .foregroundStyle(CitoTokens.foreground(.muted)).accessibilityHidden(true)
+                disclosureChevron(expanded: opened)
             }
             Text(verbatim: title).lineLimit(1).truncationMode(.middle).layoutPriority(1)
             Text("· \(device.sessions.count)").font(CitoTokens.tabular()).fixedSize()
@@ -295,6 +326,12 @@ private struct MenuPopoverContent: View {
                     .buttonStyle(.plain).accessibilityValue(opened ? "Expanded" : "Collapsed")
                     .help("Option-click to expand or collapse all")
             } else { label }
+            if device.id != .cloudRemoteMCP { deviceControls(device, title: title) }
+        }.frame(height: 32)
+    }
+
+    private func deviceControls(_ device: MenuStore.Device, title: String) -> some View {
+        Group {
             autoControl(device, title: title)
             CitoOverflowMenu(label: "Options for \(title)") {
                 Text(verbatim: title)
@@ -314,7 +351,13 @@ private struct MenuPopoverContent: View {
                     }
                 }
             }.help("Device Options")
-        }.frame(height: 32)
+        }
+    }
+
+    private func disclosureChevron(expanded: Bool) -> some View {
+        Image(systemName: expanded ? "chevron.down" : "chevron.right")
+            .font(.caption2.weight(.semibold)).frame(width: 10)
+            .foregroundStyle(CitoTokens.foreground(.muted)).accessibilityHidden(true)
     }
 
     private func deviceRenameEditor(_ edit: MenuStore.DeviceRename) -> some View {
@@ -353,7 +396,8 @@ private struct MenuPopoverContent: View {
             Toggle("Auto", isOn: Binding(get: { reported }, set: { store.setAutoListen(device, enabled: $0) }))
                 .toggleStyle(CitoToggleStyle(shape: .slider)).font(CitoTokens.meta.weight(.medium)).fixedSize()
                 .accessibilityLabel("Auto Listen on \(title)")
-                .help(canToggle ? "Auto Listen" : "Auto Listen cannot be changed on this device")
+                .help(canToggle ? "Automatically listen to new local sessions on this device. Turn off to choose sessions manually."
+                      : "Auto Listen cannot be changed on this device.")
                 .disabled(!canToggle)
         }
         switch device.autoApplication {
@@ -400,7 +444,8 @@ private struct MenuPopoverContent: View {
                     .help(([title] + context).joined(separator: " · "))
                 HStack(spacing: CitoTokens.Spacing.tiny) {
                     if device.autoListen == true && row.listen_mode == "manual" {
-                        Image(systemName: "pin.fill").accessibilityLabel("Pinned").help("Pinned")
+                        Image(systemName: "pin.fill").accessibilityLabel("Pinned")
+                            .help("This session keeps listening when Auto is off.")
                     }
                     if row.availability != "ACTIVE" {
                         Image(systemName: "pause.circle").accessibilityLabel("Paused or offline").help("Paused or offline")
@@ -435,7 +480,9 @@ private struct MenuPopoverContent: View {
             if row.can_rename { Button("Rename…") { store.beginRename(row) }.disabled(app.draftEditFenceActive) }
             if row.can_pin {
                 let pinned = row.listen_mode == "manual"
-                Button(pinned ? "Unpin" : "Pin") { store.perform(.attachment(pinned ? .unpin : .pin), on: row) }.disabled(app.draftEditFenceActive)
+                Button(pinned ? "Unpin" : "Pin") { store.perform(.attachment(pinned ? .unpin : .pin), on: row) }
+                    .disabled(app.draftEditFenceActive)
+                    .help(pinned ? "Return this session to automatic listening rules." : "Keep this session listening even when Auto is off.")
             }
             if canSee {
                 Menu("Visibility") {
@@ -479,45 +526,49 @@ private struct MenuPopoverContent: View {
         // Allocate the eight preview slots round-robin, then display by app.
         let slots = (0..<8).lazy.flatMap { index in groups.filter { $0.preview.indices.contains(index) }.map(\.id) }
         let shown = Dictionary(grouping: slots.prefix(8), by: { $0 })
-        return CitoCard {
-            CitoDisclosureRow(isExpanded: Binding(get: { store.availableExpanded }, set: {
-                if $0 != store.availableExpanded { store.toggleAvailable() }
-            })) {
-                VStack(alignment: .leading, spacing: CitoTokens.Spacing.small) {
-                    if reloads > 0 { reloadNotice(reloadTitle) }
-                    if total == 0 {
-                        Text("No sessions available to listen").font(CitoTokens.secondary).foregroundStyle(CitoTokens.foreground(.muted))
-                        HStack(spacing: CitoTokens.Spacing.small) {
-                            Button("Refresh", action: store.refreshAvailable)
-                            Button("Agent Apps…") { navigate(.apps) }
-                        }.controlSize(.small)
+        return CitoCollapsibleCard(isExpanded: store.availableExpanded) {
+            Button(action: store.toggleAvailable) {
+                HStack(spacing: 6) {
+                    let quiet = total == 0 && !store.availableExpanded
+                    disclosureChevron(expanded: store.availableExpanded)
+                    Text("Available on This Mac").font(CitoTokens.deviceHeader)
+                        .foregroundStyle(quiet ? CitoTokens.foreground(.muted) : Color.primary)
+                    Text("· \(total)").font(CitoTokens.tabular()).foregroundStyle(CitoTokens.foreground(.muted))
+                    Spacer(minLength: 0)
+                    if !store.availableExpanded, reloads > 0 {
+                        CitoStatusPill(tone: .warning, text: reloadTitle).fixedSize()
                     }
-                    ForEach(groups) { group in
-                        if let count = shown[group.id]?.count {
-                            let meta = store.harness(group.id)
-                            VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
-                                Text("\(meta?.display_name ?? "Session") · \(group.total)")
-                                    .font(CitoTokens.tabular().weight(.semibold)).lineLimit(1).accessibilityAddTraits(.isHeader)
-                                ForEach(group.preview.prefix(count), id: \.opaqueSessionID) { row in
-                                    candidateRow(row, meta: meta, hub: hub)
-                                }
+                }.frame(maxWidth: .infinity, minHeight: 32, alignment: .leading).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+                .accessibilityLabel("Available on This Mac, \(total) sessions")
+                .accessibilityValue(store.availableExpanded ? "Expanded" : "Collapsed")
+                .help("Show local sessions that aren’t listening on this Hub yet. Choose Listen to make a session reachable.")
+        } content: {
+            VStack(alignment: .leading, spacing: CitoTokens.Spacing.small) {
+                if reloads > 0 { reloadNotice(reloadTitle) }
+                if total == 0 {
+                    Text(reloads > 0 ? "Reload the app, then refresh to find its sessions." : "Open a session in a connected agent app, then refresh.")
+                        .font(CitoTokens.secondary).foregroundStyle(CitoTokens.foreground(.muted))
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: CitoTokens.Spacing.small) {
+                        Button("Refresh", action: store.refreshAvailable)
+                        Button("Agent Apps…") { navigate(.apps) }
+                    }.controlSize(.small)
+                }
+                ForEach(groups) { group in
+                    if let count = shown[group.id]?.count {
+                        let meta = store.harness(group.id)
+                        VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
+                            Text("\(meta?.display_name ?? "Session") · \(group.total)")
+                                .font(CitoTokens.tabular().weight(.semibold)).lineLimit(1).accessibilityAddTraits(.isHeader)
+                            ForEach(group.preview.prefix(count), id: \.opaqueSessionID) { row in
+                                candidateRow(row, meta: meta, hub: hub)
                             }
                         }
                     }
-                    if total > 8 {
-                        Button("More in Quick Search…") { openDirectory(nil) }.buttonStyle(.borderless)
-                    }
                 }
-            } label: {
-                HStack(spacing: CitoTokens.Spacing.tiny) {
-                    let quiet = total == 0 && !store.availableExpanded
-                    Text("Available on This Mac").font(quiet ? CitoTokens.sessionTitle : CitoTokens.deviceHeader)
-                        .foregroundStyle(quiet ? CitoTokens.foreground(.muted) : Color.primary)
-                    Text("· \(total)").font(CitoTokens.tabular()).foregroundStyle(CitoTokens.foreground(.muted))
-                    if !store.availableExpanded, reloads > 0 {
-                        Spacer(minLength: 0)
-                        CitoStatusPill(tone: .warning, text: reloadTitle).fixedSize()
-                    }
+                if total > 8 {
+                    Button("More in Quick Search…") { openDirectory(nil) }.buttonStyle(.borderless)
                 }
             }
         }

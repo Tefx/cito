@@ -17,11 +17,14 @@ struct SettingsChannelsView: View {
                 }, set: { if let name = $0 { store.selectChannelHub(name) } })) {
                     if selectedHub?.enabled != true { Text("Choose a Hub").tag(String?.none) }
                     ForEach(enabledHubs, id: \.name) { Text(verbatim: $0.name).tag(Optional($0.name)) }
-                }.pickerStyle(.menu).controlSize(.small).padding(.horizontal, CitoTokens.Spacing.small)
-                    .padding(.vertical, CitoTokens.Spacing.tiny).background(Color(nsColor: CitoPalette.inset), in: Capsule())
+                }.pickerStyle(.menu).controlSize(.small)
             }
             SettingsTabDiagnostic(store: store, tab: .channels)
-            CitoSection(title: "Inbox & This Mac") {
+            CitoSection(title: "Inbox & This Mac", trailing: {
+                CitoHelpButton(title: "Inbox & This Mac",
+                               explanation: "The Shared Inbox belongs to the selected Hub. This Mac can receive its messages alongside your personal destinations.",
+                               consequence: "Detaching this Mac stops delivery here without pausing the Shared Inbox or changing other destinations.")
+            }) {
                 CitoCard {
                     sharedInbox
                     Divider().padding(.horizontal, CitoTokens.Spacing.small)
@@ -113,7 +116,7 @@ struct SettingsChannelsView: View {
                     CitoBanner(tone: .warning, message: "Previous attachment cleanup is pending.")
                 }
             } else {
-                CitoInlineRow(title: "This Mac", subtitle: "The Hub has not reported this Mac’s attachment.", trailing: {
+                CitoInlineRow(title: "This Mac", subtitle: "Connect to this Hub to manage whether this Mac receives Inbox messages.", trailing: {
                     CitoStatusPill(tone: .muted, text: "Unavailable")
                 })
             }
@@ -288,13 +291,13 @@ private struct SettingsChannelView: View {
                 } else if !row.configured, row.can_pair == true {
                     Button(row.pairing_action_label ?? "Pair…") { act(.pair) }.buttonStyle(CitoPrimaryActionStyle())
                 } else if !row.configured, editable {
-                    Button("Edit Manually…", action: openEditor).buttonStyle(.borderedProminent)
+                    Button("Edit Manually…", action: openEditor).buttonStyle(CitoPrimaryActionStyle())
                 } else if row.configured, state == .paused, editable, !row.enabled {
                     Button("Resume") { act(.enable(true)) }
                 } else if row.can_test == true, row.configured {
                     Button("Send Test") { act(.test) }
                 } else if state == .attention, editable {
-                    Button("Edit…", action: openEditor).buttonStyle(.borderedProminent)
+                    Button("Edit…", action: openEditor).buttonStyle(CitoPrimaryActionStyle())
                 }
                 personalMenu
             }

@@ -40,13 +40,23 @@ private final class DirectoryPanel: NSPanel {
 }
 
 @MainActor
+private final class MenuPopoverHost: NSHostingController<MenuPopoverView> {
+    var onLayout: (() -> Void)?
+
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        onLayout?()
+    }
+}
+
+@MainActor
 final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopoverDelegate, NSMenuItemValidation {
     let store: AppStore
     private lazy var status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private var appliedStatus: StatusItemPresentation?
     private let popover = NSPopover()
     private var popoverHost: NSHostingController<MenuPopoverView>?
-    private var pendingPopoverResize = false
+    private weak var popoverAnchor: NSView?
     private var mouseOpenedPopover = false
     private var menuSubscriptionOpen = false
     private var windows: [ConfirmationRequest.Surface: NSWindow] = [:]
@@ -56,7 +66,7 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
     private var directoryVisit = DirectoryVisit<NSRunningApplication>()
     private var subscriptions = Set<AnyCancellable>()
     private var activeSheet: ActiveSheet?
-    private enum ActiveSheet { case confirmation, update(NSWindow), notice }
+    private enum ActiveSheet { case confirmation, update(NSWindow), guide(NSWindow), notice }
     private var confirmationKeyMonitor: Any?
     private var reopenPending = false
     private var activationRequest = UUID()
@@ -112,7 +122,6 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
             guard let self, let window = note.object as? NSWindow, window === popoverHost?.view.window else { return }
             updateApprovalTimer()
         }.store(in: &subscriptions)
-        store.menu.objectWillChange.sink { [weak self] in self?.schedulePopoverResize() }.store(in: &subscriptions)
         store.$approvals.sink { [weak self] _ in
             DispatchQueue.main.async { self?.updateApprovalTimer() }
         }.store(in: &subscriptions)
@@ -160,8 +169,14 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
         window.addItem(.separator())
         window.addItem(withTitle: "Last Sent Message…", action: #selector(showLastSent), keyEquivalent: "").target = self
         let windowItem = NSMenuItem(); windowItem.submenu = window; main.addItem(windowItem)
+        let help = NSMenu(title: "Help")
+        let guide = help.addItem(withTitle: HowCitoWorksView.menuTitle, action: #selector(openHowCitoWorks), keyEquivalent: "?")
+        guide.target = self
+        guide.keyEquivalentModifierMask = .command
+        let helpItem = NSMenuItem(); helpItem.submenu = help; main.addItem(helpItem)
         NSApp.mainMenu = main
         NSApp.windowsMenu = window
+        NSApp.helpMenu = help
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
@@ -173,17 +188,21 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
     }
 
     private func installPopover() {
-        let host = NSHostingController(rootView: MenuPopoverView(store: store.menu,
+        let host = MenuPopoverHost(rootView: MenuPopoverView(store: store.menu,
             openDirectory: { [weak self] device in self?.openDirectory(device: device) }, openInbox: { [weak self] in self?.openInbox() },
             openSettings: { [weak self] in self?.openSettings() }, quit: { NSApp.terminate(nil) },
-            onFleetHeightChange: { [weak self] in self?.schedulePopoverResize() }))
+            openHowCitoWorks: { [weak self] in self?.openHowCitoWorks() }))
         host.sizingOptions = []
+        host.onLayout = { [weak self] in
+            guard let self, popover.isShown else { return }
+            sizePopover()
+        }
         popoverHost = host
         popover.contentViewController = host
         popover.delegate = self
         popover.behavior = .transient
-        popover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        popover.contentSize = .init(width: MenuPopoverView.width, height: 180)
+        // AppKit and SwiftUI must resize together, not animate to separate heights.
+        popover.animates = false
     }
 
     @objc private func toggleStatusPopover() {
@@ -197,40 +216,30 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
         if popoverHost == nil { installPopover() }
         mouseOpenedPopover = NSApp.currentEvent?.type == .leftMouseUp || NSApp.currentEvent?.type == .leftMouseDown
         if !menuSubscriptionOpen { store.menu.open(); menuSubscriptionOpen = true }
+        popoverAnchor = anchor
+        popoverHost?.view.layoutSubtreeIfNeeded()
         sizePopover()
         popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
     }
 
-    private func schedulePopoverResize() {
-        guard popover.isShown, !pendingPopoverResize else { return }
-        pendingPopoverResize = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(16)) { [weak self] in
-            guard let self else { return }
-            pendingPopoverResize = false
-            if popover.isShown { sizePopover() }
-        }
-    }
-
     private func sizePopover() {
         guard let host = popoverHost else { return }
-        let availableHeight = status.button?.window?.screen?.visibleFrame.height ?? activeScreen()?.visibleFrame.height ?? 480
+        let availableHeight = popoverAnchor?.window?.screen?.visibleFrame.height ?? activeScreen()?.visibleFrame.height ?? 480
         let size = Self.popoverContentSize(host, visibleHeight: availableHeight)
         if popover.contentSize != size { popover.contentSize = size }
     }
 
     static func popoverContentSize(_ host: NSHostingController<MenuPopoverView>, visibleHeight: CGFloat) -> NSSize {
-        let limit = max(1, visibleHeight - 28)
-        let measured = host.sizeThatFits(in: .init(width: MenuPopoverView.width, height: limit))
-        return .init(width: MenuPopoverView.width, height: min(limit, max(120, ceil(measured.height))))
+        CitoContentSizing.fittedSize(of: host, width: MenuPopoverView.width, maxHeight: max(1, visibleHeight - 28))
     }
 
     func popoverDidShow(_ notification: Notification) {
-        schedulePopoverResize()
         if mouseOpenedPopover { popoverHost?.view.window?.makeFirstResponder(nil) }
         updateApprovalTimer()
     }
 
     func popoverDidClose(_ notification: Notification) {
+        popoverAnchor = nil
         if menuSubscriptionOpen { store.menu.close(); menuSubscriptionOpen = false }
         let activate = activateAfterPopover
         activateAfterPopover = nil
@@ -356,7 +365,8 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
         case .settings:
             window = makeWindow(title: "Cito Settings", width: 800, height: 600,
                                 root: SettingsAndUpdateView(store: store.settings, app: store,
-                                    openUpdates: { [weak self] in self?.openUpdateSheet() })
+                                    openUpdates: { [weak self] in self?.openUpdateSheet() },
+                                    openHowCitoWorks: { [weak self] in self?.openHowCitoWorks() })
                                     .environment(\.settingsScrollStore, store.settings))
         }
         // The window backing is opaque in both appearances, also under Reduce Transparency.
@@ -533,6 +543,41 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
                 self.finishSheetPresentation()
             }
         }
+    }
+
+    @objc func openHowCitoWorks() {
+        guard !terminating, activeSheet == nil, !dismissalPending, store.confirmation == nil else { return }
+        let parent: NSWindow
+        let ordered = [NSApp.keyWindow].compactMap { $0 } + NSApp.orderedWindows
+        if let current = ordered.first(where: { window in
+            window.isVisible && !window.isMiniaturized && windows.values.contains { $0 === window }
+        }) {
+            guard current.attachedSheet == nil else { return }
+            parent = current
+            activateSurface(parent)
+        } else {
+            show(.settings)
+            parent = window(for: .settings)
+        }
+        let sheet = makeHowCitoWorksSheet()
+        activeSheet = .guide(sheet)
+        parent.beginSheet(sheet) { [weak self] _ in
+            DispatchQueue.main.async {
+                self?.activeSheet = nil
+                self?.finishSheetPresentation()
+            }
+        }
+    }
+
+    func makeHowCitoWorksSheet() -> NSWindow {
+        let host = NSHostingController(rootView: HowCitoWorksView { [weak self] in
+            if case .guide(let sheet) = self?.activeSheet { sheet.sheetParent?.endSheet(sheet) }
+        })
+        host.sizingOptions = []
+        let sheet = NSWindow(contentViewController: host)
+        sheet.backgroundColor = CitoPalette.canvas
+        sheet.setContentSize(CitoContentSizing.fittedSize(of: host, width: HowCitoWorksView.width, maxHeight: .infinity))
+        return sheet
     }
 
     private func openUpdateSheet() {

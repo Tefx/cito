@@ -21,7 +21,7 @@ struct SettingsAppsView: View {
                     if store.payload == nil {
                         ProgressView("Loading agent apps…")
                     } else if store.apps.isEmpty {
-                        CitoEmptyState(icon: "square.grid.2x2", title: "No agent apps found", description: "Cito has not discovered an agent app on this Mac.")
+                        CitoEmptyState(icon: "square.grid.2x2", title: "No agent apps found", description: "Install and open a supported app on this Mac, or connect a cloud app using Remote MCP below.")
                     } else {
                         VStack(alignment: .leading, spacing: 0) {
                             ForEach(store.apps, id: \.id) { row in
@@ -129,7 +129,10 @@ struct SettingsAppsView: View {
     private func appMenu(_ row: AppSetupItem, state: AppPresentationState) -> some View {
         CitoOverflowMenu(label: "Actions for \(row.display_name)") {
             if state != .repairNeeded { Button("Check & Repair") { store.configureApp(row) } }
-            if row.isConfigured { Button("First Signal Guide…") { store.openFirstSignalGuide(for: row.id) } }
+            if row.isConfigured {
+                Button("First Signal Guide…") { store.openFirstSignalGuide(for: row.id) }
+                    .help("Find a listening session and send it a test message.")
+            }
             Divider()
             Button("Disconnect…", role: .destructive) {
                 app.enqueue(.init(surface: .settings, title: "Disconnect \(row.display_name)?",
@@ -161,8 +164,8 @@ struct SettingsAppsView: View {
                 switch step {
                 case .setup(let name): Text("Set up \(name) below to get started.")
                 case .listen(let name, let hub):
-                    Text(hub.map { "Open a session in \(name), then choose Listen under Available on This Mac on \($0)." }
-                         ?? "Enable the local Hub, then open a session in \(name) and choose Listen from Cito’s menu.")
+                    Text(hub.map { "Open a session in \(name), then select \($0) in Cito’s menu and choose Listen under Available on This Mac." }
+                         ?? "Enable the local Hub, then open a session in \(name) and choose Listen under Available on This Mac.")
                 case .test(let hub):
                     Text("A session is listening on \(hub). Open Quick Search and send it a message to test delivery.")
                 }
@@ -191,7 +194,11 @@ struct SettingsAppsView: View {
         let selected = choices.first { $0.id == remoteSelection }
             ?? choices.first { $0.id == app.defaultHub.map { .hub($0.name) } }
             ?? choices.first
-        return CitoSection(title: "Remote MCP") {
+        return CitoSection(title: NodePlacement.remoteMCPTitle, trailing: {
+            CitoHelpButton(title: NodePlacement.remoteMCPTitle,
+                           explanation: "Use a Hub’s Remote MCP URL to connect an agent app that runs in the cloud or on another device. Apps on this Mac can use the local setup above.",
+                           consequence: "The selected Hub and the account used to connect determine which sessions the app can reach.")
+        }) {
             CitoCard {
                 if let selected {
                     Picker("Hub", selection: Binding(get: { selected.id }, set: { remoteSelection = $0 })) {

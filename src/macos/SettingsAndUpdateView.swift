@@ -5,6 +5,7 @@ struct SettingsAndUpdateView: View {
     @ObservedObject var store: SettingsStore
     @ObservedObject var app: AppStore
     let openUpdates: () -> Void
+    var openHowCitoWorks: () -> Void = {}
     @State private var lastTab = SettingsStore.Tab.apps
     @State private var hubToEdit: Hub?
     @State private var disconnectRequest: String?
@@ -83,6 +84,12 @@ struct SettingsAndUpdateView: View {
         return layout {
             loginToggle
             HStack(spacing: CitoTokens.Spacing.tiny) {
+                Button(action: openHowCitoWorks) {
+                    Image(systemName: "questionmark.circle").font(.system(size: 13))
+                        .foregroundStyle(CitoTokens.foreground(.muted))
+                        .frame(width: 24, height: 24).contentShape(Rectangle())
+                }.buttonStyle(.borderless).fixedSize().accessibilityLabel(HowCitoWorksView.menuTitle)
+                    .help(HowCitoWorksView.menuTitle)
                 version
                 Spacer(minLength: 0)
                 updatesButton

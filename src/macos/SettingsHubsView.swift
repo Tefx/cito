@@ -72,7 +72,11 @@ struct SettingsHubsView: View {
     var body: some View {
         CitoSettingsPage {
             SettingsTabDiagnostic(store: store, tab: .hubs)
-            CitoSection(title: "Connected Hubs") {
+            CitoSection(title: "Connected Hubs", trailing: {
+                CitoHelpButton(title: "Connected Hubs",
+                               explanation: "A Hub connects agent sessions and delivers messages to people. Use the built-in Hub for this Mac, or join another Hub to reach sessions there.",
+                               consequence: "Your sessions and Inbox settings are scoped to the Hub you select.")
+            }) {
                 CitoCard(header: {
                     HStack(spacing: CitoTokens.Spacing.small) {
                         Button("Join from Invite…") { present(.join) }
@@ -81,7 +85,10 @@ struct SettingsHubsView: View {
                         .frame(maxWidth: .infinity, alignment: .trailing)
                 }) {
                     if store.hubs.isEmpty {
-                        CitoEmptyState(icon: "network", title: "No Hub profiles", description: "Add a Hub or review an invite to connect.")
+                        CitoEmptyState(icon: "network", title: "No Hubs added", description: "Copy an invite and choose Join from Invite, or add a Hub if you know its URL.")
+                    } else if !store.hubs.contains(where: { $0.readiness == .connected }) {
+                        Text("Connect an existing Hub below to reach its sessions and Inbox.")
+                            .font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
                     }
                     ForEach(Array(store.hubs.enumerated()), id: \.element.name) { index, hub in
                         Divider().padding(.horizontal, CitoTokens.Spacing.small)
@@ -176,26 +183,29 @@ struct SettingsHubsView: View {
     @ViewBuilder private var managementDisclosure: some View {
         let hubs = store.hubs.filter { $0.supports_remote_management == true || $0.management_policy != nil || $0.activeManagers != nil }
         if let selected = hubs.first(where: { $0.name == managementHub }) ?? hubs.first {
-            DisclosureGroup("Agent Management", isExpanded: $managementExpanded) {
-                VStack(alignment: .leading, spacing: CitoTokens.Spacing.small) {
-                    if hubs.count > 1 {
-                        Picker("Hub", selection: Binding(get: { selected.name }, set: { managementHub = $0 })) {
-                            ForEach(hubs, id: \.name) { Text(displayName($0)).tag($0.name) }
+            HStack(alignment: .top, spacing: CitoTokens.Spacing.tiny) {
+                CitoDisclosureRow(isExpanded: $managementExpanded) {
+                    VStack(alignment: .leading, spacing: CitoTokens.Spacing.small) {
+                        if hubs.count > 1 {
+                            Picker("Hub", selection: Binding(get: { selected.name }, set: { managementHub = $0 })) {
+                                ForEach(hubs, id: \.name) { Text(displayName($0)).tag($0.name) }
+                            }
                         }
-                    }
-                    let hub = app.hub(selected.name) ?? selected
-                    SettingsManagementPolicyControl(app: app, hub: hub).id(hub.action_authority)
-                    CitoInlineRow(title: "Active Trusted Managers", trailing: {
-                        Text(hub.activeManagers ?? "Unavailable").font(CitoTokens.tabular(CitoTokens.body))
-                    })
-                    if hub.active_grant_count.map({ $0 > 0 }) == true {
-                        CitoActionBar {
-                            Button("Revoke All…", role: .destructive) { store.reviewGrants(hub) }.disabled(!store.canReviewGrants(hub))
-                                .help("Load and review the active grants before revoking them.")
+                        let hub = app.hub(selected.name) ?? selected
+                        SettingsManagementPolicyControl(app: app, hub: hub).id(hub.action_authority)
+                        CitoInlineRow(title: "Active Trusted Managers", trailing: {
+                            Text(hub.activeManagers ?? "Unavailable").font(CitoTokens.tabular(CitoTokens.body))
+                        })
+                        if hub.active_grant_count.map({ $0 > 0 }) == true {
+                            CitoActionBar {
+                                Button("Revoke All…", role: .destructive) { store.reviewGrants(hub) }.disabled(!store.canReviewGrants(hub))
+                                    .help("Load and review the active grants before revoking them.")
+                            }
                         }
-                    }
-                }.padding(.top, CitoTokens.Spacing.small)
-            }.disclosureGroupStyle(LegibleDisclosureStyle())
+                    }.padding(.top, CitoTokens.Spacing.small)
+                } label: { Text("Agent Management") }
+                AgentManagementHelp()
+            }
         }
     }
 
@@ -294,6 +304,14 @@ struct SettingsHubsView: View {
                 Button("Apply Port", action: store.applyHostPort).disabled(!dirty)
             }
         }.disabled(app.draftEditFenceActive || store.sharingPending)
+    }
+}
+
+struct AgentManagementHelp: View {
+    var body: some View {
+        CitoHelpButton(title: "Agent Management",
+                       explanation: "Agent Management controls whether other agents can request changes to your sessions. Prompt Guard separately checks incoming messages.",
+                       consequence: "Revoking trusted managers removes saved permissions. Policy changes take effect immediately.")
     }
 }
 
