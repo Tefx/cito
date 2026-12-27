@@ -112424,3 +112424,658 @@ phases:
       main; worktree & branch removed; 1 file +47/-47; SHA-256 1516ed85743e7dc0012b76ef24b372494169960593e171c68b130ec70f9b9e73).
       Archive checksum manifest 27/27 OK (all other 26 PNGs untouched); 0 hits for
       Zhaomeng/MBP-16/Personal:tefx/CJK; git diff --check passed.
+- id: v133
+  name: 'V133 macOS Layout Single-Pass Closure, Card/Control Consistency, Cloud/Remote
+    MCP Layering & 4-Layer Progressive Contextual Guidance [REQUIRES_SKILL: ui-craft]'
+  status: pending
+  gate: All 4 root-cause clusters (15 concrete gaps) closed on origin/main baseline
+    8ad61b7a6308d99c597820ddd8e1ad6399042bea at version 0.34.1 (no tags/Release/Homebrew/Pages;
+    blocked_paths untouched; ~/.cito, running daemon, installed Cito.app, and prior
+    target/{route-b,v128,v130,v131,v132}-signoff/ untouched); cargo fmt --all -- --check,
+    git diff --check, cargo clippy --workspace --all-targets -- -D warnings, cargo
+    test --locked --lib, tests/macos/run_swift_tests.sh, and cargo nextest run --locked
+    --test native --no-fail-fast all PASS; docs/UI_CONTRACT.md synced concisely; detached
+    ad-hoc 0.34.1 candidate DMG verified under target/v133-signoff/candidate/Cito-macos-arm64.dmg;
+    real WindowServer Dark+Light captures under target/v133-signoff/final/ verified
+    by integration-verifier and blind uiux-auditor; independent FULL gate-reviewer
+    PASS before normal push to origin/main.
+  context: 'Authorized Tier 2 dispatch Personal:sig_97555a7fd3ee4585bed0e3afa1412668
+    from upstream Cito Architect Personal:tefx-52de705d4a410f75 on baseline origin/main
+    @ 8ad61b7a6308d99c597820ddd8e1ad6399042bea.
+
+    Hard Boundaries (all steps):
+
+    - Version stays 0.34.1. Do NOT create tags or publish Release / Homebrew / Pages.
+
+    - blocked_paths (all implementation steps): Cargo.toml, Cargo.lock, crates/cito-native/Cargo.toml,
+    packaging/**, .github/**, bin/**, plugins/*/bin/**, plan.yaml.
+
+    - Do NOT touch live ~/.cito/, running daemon, installed ~/Applications/Cito.app
+    or /Applications/Cito.app, or prior target/{route-b,v128,v130,v131,v132}-signoff/.
+
+    - Write all v133 build/capture/DMG artifacts strictly under target/v133-signoff/.
+
+    - English-only UI copy, comments, and docs with vendor-neutral examples; follow
+    Option C (Warm Charcoal-Espresso / Warm Paper, docs/UI_CONTRACT.md, docs/design/macos/approved/*)
+    with zero text walls on resting surfaces.
+
+    - Keep docs/UI_CONTRACT.md concise and synced to shipped behavior; push normally
+    to origin/main after independent FULL gate PASS (no git history rewrite).'
+  depends_on:
+  - v132
+  steps:
+  - id: v133.updater-reason
+    name: 'Gap #9 Rust updater unmanaged_reason classification, daemon projection
+      & tests'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [Gap #9] crates/cito-native/src/core/updater.rs (lines 429-480) & crates/cito-native/src/core/daemon/updates.rs:
+      expose an optional backward-compatible `unmanaged_reason` field on the daemon
+      `update` projection (`"unsigned_or_dev_build"` vs `"outside_applications"`)
+      whenever install ownership/state is `unmanaged`, omitting or returning `None`
+      when managed so older clients/daemons remain wire-compatible.
+
+      - [Gap #9 Tests] crates/cito-native/src/core/updater.rs & crates/cito-native/src/core/daemon/tests.rs:
+      add Rust unit and daemon projection serialization/behavior tests covering `"unsigned_or_dev_build"`,
+      `"outside_applications"`, and managed states (`unmanaged_reason` absent/null).
+
+
+      Implementation Notes (Non-Binding):
+
+      - Inspect ownership classification in `crates/cito-native/src/core/updater.rs:429-480`
+      to distinguish an app outside `/Applications` / `~/Applications` from an unsigned,
+      ad-hoc, or dev build; thread the reason into `DaemonUpdates::projection()` in
+      `crates/cito-native/src/core/daemon/updates.rs`.
+
+      - Keep all error/diagnostic copy English-only and vendor-neutral.
+
+
+      Boundary:
+
+      - allowed_paths: ["crates/cito-native/src/core/updater.rs", "crates/cito-native/src/core/daemon/updates.rs",
+      "crates/cito-native/src/core/daemon/tests.rs"]
+
+      - blocked_paths: ["Cargo.toml", "Cargo.lock", "crates/cito-native/Cargo.toml",
+      "packaging/**", ".github/**", "bin/**", "plugins/*/bin/**", "plan.yaml"]
+
+      - Version stays 0.34.1; no tags/Release/Homebrew/Pages; do not touch live ~/.cito/,
+      running daemon, installed Cito.app, or prior target/{route-b,v128,v130,v131,v132}-signoff/.
+
+
+      Admit:
+
+      - Targeted Rust unit tests and daemon update projection tests pass cleanly with
+      zero clippy warnings.
+
+
+      Recovery:
+
+      - Revert worktree changes on irreconcilable seam conflict; escalate without
+      touching blocked_paths or live host state.'
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      -- -D warnings && cargo test --locked --lib updater && cargo test --locked --lib
+      daemon::tests::update
+    evidence_template: Commands run, targeted cargo test/clippy pass counts, and verified
+      unmanaged_reason JSON serialization for unsigned_or_dev_build, outside_applications,
+      and managed states.
+    refs:
+    - crates/cito-native/src/core/updater.rs
+    - crates/cito-native/src/core/daemon/updates.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    agent: software-engineer
+  - id: v133.macos-foundation
+    name: 'Swift foundation: single-pass layout & Option C primitives, unmanaged_reason
+      wire decode, Cloud/Remote MCP store classification & All Types grouping'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: ui-craft]
+
+
+      Deliver:
+
+      - [Gap #9 Wire] src/macos/WireModels.swift: add backward-compatible optional
+      `unmanaged_reason` decoding on `UpdateStatus` (`"unsigned_or_dev_build"` / `"outside_applications"`,
+      nil/unknown fallback safe when omitted by older daemons); add Swift decoding
+      unit tests in `tests/macos/CoreFoundationTests.swift`.
+
+      - [Gap #7 Authoritative Helper & Stores] src/macos/WireModels.swift, src/macos/WorkspaceStore.swift
+      (lines 5-8, 242-292), src/macos/MenuStore.swift (lines 248-266): introduce ONE
+      single authoritative helper distinguishing physical devices vs Hub-hosted Cloud
+      / Remote MCP nodes (`host_id == "hub"` / `location == "hub"`). Use it in `WorkspaceStore`
+      so Directory separates physical devices from `Cloud / Remote MCP`, never produces
+      `Hub · Personal` or `From device: Hub` labels, and filters `Cloud / Remote MCP`
+      cleanly; use it in `MenuStore` so `host_id == "hub"` is never grouped or exposed
+      as a physical computer with `Rename Device` / `Stop All`. Add unit tests in
+      `tests/macos/StoreTests.swift` for `host_id == "hub"` classification and filtering.
+
+      - [Gap #8 Structured Grouping] src/macos/WorkspaceStore.swift: expose structured
+      `All Types` grouping data (`All Types`, `People`, grouped `Agent Apps` listing
+      concrete Agent Apps e.g. Pi, Codex, Claude Code, Antigravity, plus `Remote MCP`
+      if distinct harness) and add unit tests in `tests/macos/StoreTests.swift` asserting
+      `All Types` menu structure and reset-divider invariants.
+
+      - [Gaps #1, #2, #3, #4, #6, #11 Shared Primitives] src/macos/CitoDesignSystem.swift
+      (line 366): provide reusable Option C design-system primitives for Wave 2 surfaces:
+      (a) single-pass synchronous SwiftUI layout primitive(s) eliminating two-phase
+      `onGeometryChange` -> `@State` -> `asyncAfter` measurement jumps; (b) unified
+      collapsible card shell with `12pt` horizontal padding and `32pt` collapsed header
+      height (bottom padding only when expanded) shared between device cards and `Available
+      on This Mac`; (c) restrained borderless Option C filter-menu style; (d) restrained
+      `12–14pt` `CitoHelpButton` (`?` -> ~260pt Option C native `Popover`, 2–3 plain
+      sentences + 1 consequence sentence, zero resting text walls).
+
+
+      Implementation Notes (Non-Binding):
+
+      - Keep existing `CitoPrimaryActionStyle()` intact for Wave 2 `.borderedProminent`
+      replacements; keep all symbols compiled cleanly against unmodified Wave 2 view
+      files so `tests/macos/run_swift_tests.sh` passes at Wave 1 exit.
+
+      - Follow Option C (`Warm Charcoal-Espresso` / `Warm Paper`, `docs/UI_CONTRACT.md`,
+      `docs/design/macos/approved/*`), English-only neutral copy.
+
+
+      Boundary:
+
+      - allowed_paths: ["src/macos/WireModels.swift", "src/macos/WorkspaceStore.swift",
+      "src/macos/MenuStore.swift", "src/macos/CitoDesignSystem.swift", "tests/macos/CoreFoundationTests.swift",
+      "tests/macos/StoreTests.swift"]
+
+      - blocked_paths: ["Cargo.toml", "Cargo.lock", "crates/cito-native/Cargo.toml",
+      "packaging/**", ".github/**", "bin/**", "plugins/*/bin/**", "plan.yaml"]
+
+      - Version stays 0.34.1; do not touch live ~/.cito/, running daemon, installed
+      Cito.app, or prior target/{route-b,v128,v130,v131,v132}-signoff/.
+
+
+      Admit:
+
+      - `tests/macos/run_swift_tests.sh` passes completely including new `unmanaged_reason`
+      decoding, `host_id == "hub"` classification/filtering, and `All Types` grouping
+      unit tests.
+
+
+      Recovery:
+
+      - Keep Wave 1 backward-compatible with untouched Wave 2 views; escalate if a
+      shared signature conflicts with `tools/offscreen_gallery.swift`.'
+    verification: tests/macos/run_swift_tests.sh
+    evidence_template: tests/macos/run_swift_tests.sh output, list of new shared primitives/helpers,
+      and passing unit test names for unmanaged_reason, host_id == hub, and All Types
+      grouping.
+    refs:
+    - src/macos/WireModels.swift
+    - src/macos/WorkspaceStore.swift
+    - src/macos/MenuStore.swift
+    - src/macos/CitoDesignSystem.swift
+    - tests/macos/CoreFoundationTests.swift
+    - tests/macos/StoreTests.swift
+    - docs/UI_CONTRACT.md
+    - docs/design/macos/approved/menu-dark.png
+    - docs/design/macos/approved/overview-light.png
+    - docs/design/macos/approved/option-c-complete.html
+    agent: frontend-engineer
+  - id: v133.macos-menu-settings-guidance
+    name: Menu Popover single-pass sizing & card rhythm, Settings Option C controls,
+      UpdateSheet reasons & How Cito Works modal
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: ui-craft]
+
+
+      Deliver:
+
+      - [Gap #1] src/macos/AppShell.swift (lines 175-218) & src/macos/MenuPopoverView.swift
+      (lines 44-62): remove `@State fleetHeight: CGFloat? = nil` + `onGeometryChange`
+      -> `asyncAfter(+16ms)` -> `popover.animates = true` two-phase resize. Replace
+      with single-pass synchronous content height fitting so Frame 0 `popover.contentSize.height`
+      equals actual clamped content height (never `visibleHeight - 28` full screen
+      before retracting), and collapsing/expanding Host or `Available on This Mac`
+      converges content and popover height synchronously with zero two-phase jump/flash.
+      Add automated unit/harness assertion in `tests/macos/AppShellWindowTests.swift`
+      proving Frame-0 `popoverContentSize` (before any deferred callback) is well
+      below `visibleHeight - 28` and matches actual content, and collapse converges
+      immediately.
+
+      - [Gap #4] src/macos/MenuPopoverView.swift (lines 98-116, 333, 483-523): replace
+      padded `CitoCard` shell (`12pt` vertical padding) on `Available on This Mac`
+      with the exact same card shell, `12pt` horizontal padding, and `32pt` collapsed
+      header height as device cards (bottom padding only when expanded) so collapsed
+      height matches device cards pixel-for-pixel.
+
+      - [Gap #5] src/macos/SettingsChannelsView.swift (lines 294, 300) & src/macos/SettingsHubSheets.swift
+      (lines 158, 353): replace all remaining `.borderedProminent` buttons with Option
+      C `CitoPrimaryActionStyle()`.
+
+      - [Gap #6 & #8 Menu] src/macos/MenuPopoverView.swift (lines 89-95) & src/macos/SettingsChannelsView.swift
+      (lines 15-21): apply restrained borderless Option C menu style on Menu `All
+      Devices` with `Divider()` before concrete devices (remove stark native gray
+      popup box); remove redundant outer `Capsule()` wrapping native Hub `Picker`
+      in `SettingsChannelsView` (double-capsule defect).
+
+      - [Gap #7 Menu] src/macos/MenuPopoverView.swift: ensure `host_id == "hub"` is
+      never rendered as a physical computer with `Rename Device` / `Stop All`.
+
+      - [Gap #9 Presentation] src/macos/UpdateSheetView.swift (lines 131-136): display
+      plain-language reason + next action for `"unsigned_or_dev_build"`, `"outside_applications"`,
+      and generic fallback; add Swift presentation unit tests in `tests/macos/AppShellWindowTests.swift`.
+
+      - [Gap #10 Menu & Settings Copy] src/macos/SettingsChannelsView.swift (line
+      188): `"Connect to this Hub to manage whether this Mac receives Inbox messages."`;
+      src/macos/MenuPopoverView.swift (line 287): `Auto` tooltip `"Automatically listen
+      to new local sessions on this device. Turn off to choose sessions manually."`
+      plus refined `Pin` and `Available on This Mac` tooltips.
+
+      - [Gap #11 Layers 2, 3, 4] Add `CitoHelpButton` (`?` -> ~260pt Option C native
+      `Popover`, 2–3 plain sentences + 1 consequence sentence) at: (1) `Settings ->
+      Agent Apps -> Remote MCP` (`SettingsAppsView.swift`), (2) `Settings -> Human
+      Channels -> Inbox & This Mac` (`SettingsChannelsView.swift`), (3) `Settings
+      -> Hubs & Network -> Connected Hubs` (`SettingsHubsView.swift`), (4) `Settings
+      -> Hubs & Network -> Agent Management` (`SettingsHubsView.swift`) and `Manage
+      Hub` sheet (`SettingsHubSheets.swift`). Add Layer 3 disappearing empty-state
+      micro-guidance for `Available on This Mac` (`MenuPopoverView.swift`), `Connected
+      Hubs` (`SettingsHubsView.swift`), and natural post-setup discoverability in
+      `Settings -> Agent Apps` (`SettingsAppsView.swift`). Add Layer 4 single-screen
+      non-scrolling `How Cito Works…` overview modal (`src/macos/HowCitoWorksView.swift`,
+      ~520pt wide, Option C, top 3-node native SwiftUI diagram `Your Devices & Cloud
+      MCP` -> `Hub` -> `Your Inbox`, bottom 4 concise cards: `Auto vs Pin`, `Quick
+      Search ⌘K`, `Local vs Cloud MCP`, `Prompt Guard vs Agent Management`), reachable
+      from macOS menu bar `Help -> How Cito Works…` (`⌘?` in `AppShell.swift`), Menu
+      Popover `⋯` menu (`MenuPopoverView.swift`), and Settings sidebar bottom-left
+      subtle `?` icon (`SettingsAndUpdateView.swift`).
+
+
+      Implementation Notes (Non-Binding):
+
+      - Give any new closure parameter on `MenuPopoverView` or `SettingsAndUpdateView`
+      (e.g. `openHowCitoWorks: () -> Void = {}`) a default value so `tools/offscreen_gallery.swift`
+      continues compiling cleanly without editing `tools/` in this wave.
+
+      - Do not edit `CitoDesignSystem.swift` or `tests/macos/StoreTests.swift` (owned
+      by sibling steps); note any cross-branch polish as `[DEFER_TO_CONSOLIDATE]`.
+
+
+      Boundary:
+
+      - allowed_paths: ["src/macos/AppShell.swift", "src/macos/MenuPopoverView.swift",
+      "src/macos/HowCitoWorksView.swift", "src/macos/UpdateSheetView.swift", "src/macos/SettingsAndUpdateView.swift",
+      "src/macos/SettingsAppsView.swift", "src/macos/SettingsChannelsView.swift",
+      "src/macos/SettingsHubsView.swift", "src/macos/SettingsHubSheets.swift", "tests/macos/AppShellWindowTests.swift"]
+
+      - blocked_paths: ["Cargo.toml", "Cargo.lock", "crates/cito-native/Cargo.toml",
+      "packaging/**", ".github/**", "bin/**", "plugins/*/bin/**", "plan.yaml"]
+
+      - Version stays 0.34.1; English-only neutral copy; Option C zero resting text
+      walls; do not touch live ~/.cito/, running daemon, installed Cito.app, or prior
+      target/{route-b,v128,v130,v131,v132}-signoff/.
+
+
+      Admit:
+
+      - `tests/macos/run_swift_tests.sh` passes including new Frame-0 `popoverContentSize`
+      & collapse convergence assertions, `UpdateSheetView` unmanaged-reason presentation
+      tests, and `How Cito Works…` modal checks.
+
+
+      Recovery:
+
+      - Keep changes isolated to allowed_paths; mark any shared primitive gap `[DEFER_TO_CONSOLIDATE]`
+      rather than crossing file boundaries.'
+    verification: tests/macos/run_swift_tests.sh
+    evidence_template: tests/macos/run_swift_tests.sh output, verified Frame-0 popoverContentSize
+      & collapse metrics, UpdateSheetView reason branches tested, and confirmation
+      of all 4 Settings ? locations + 3 How Cito Works entry points.
+    refs:
+    - src/macos/AppShell.swift
+    - src/macos/MenuPopoverView.swift
+    - src/macos/UpdateSheetView.swift
+    - src/macos/SettingsAndUpdateView.swift
+    - src/macos/SettingsAppsView.swift
+    - src/macos/SettingsChannelsView.swift
+    - src/macos/SettingsHubsView.swift
+    - src/macos/SettingsHubSheets.swift
+    - src/macos/CitoDesignSystem.swift
+    - tests/macos/AppShellWindowTests.swift
+    - docs/UI_CONTRACT.md
+    - docs/design/macos/approved/menu-compact.png
+    - docs/design/macos/approved/menu-dark.png
+    - docs/design/macos/approved/overview-light.png
+    - docs/design/macos/approved/settings-all-tabs-dark.png
+    - docs/design/macos/approved/option-c-complete.html
+    depends_on:
+    - v133.macos-foundation
+    agent: frontend-engineer
+  - id: v133.macos-workspace-surfaces
+    name: 'Workspace surfaces: QuickSearch/Approvals/Inbox single-pass layout, Cloud/Remote
+      MCP & All Types filter layering, copy & contextual guidance'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: ui-craft]
+
+
+      Deliver:
+
+      - [Gap #2] src/macos/QuickSearchView.swift (lines 32, 57-62): eliminate frame-0
+      `chromeHeight = 0` initial top chrome jump using single-pass exact layout.
+
+      - [Gap #3] src/macos/ApprovalsView.swift (lines 12, 73-76) & src/macos/InboxReader.swift
+      (lines 31, 57-59): eliminate `contentHeight ?? heightLimit` (initial 55% full-height
+      flash) and `measuredChromeHeight ?? 0` (body invading header) two-phase jumps
+      via single-pass exact layout.
+
+      - [Gap #7 Workspace Views] src/macos/QuickSearchView.swift (lines 275-285, 517),
+      src/macos/QuickSearchInspector.swift (line 121), src/macos/InboxReader.swift
+      (lines 134, 208): render Directory `All Devices ▾` as `All Devices` -> `Divider()`
+      -> physical devices -> (if Hub-hosted nodes exist) `Divider()` -> `Cloud / Remote
+      MCP`; ensure Directory row subtitle, Inspector Device/Location field (`Location:
+      Remote MCP (via Hub)` or `Device: Remote MCP`), and Inbox metadata never display
+      confusing `Hub · Personal` or `From device: Hub`.
+
+      - [Gap #8] src/macos/QuickSearchView.swift (lines 175, 200-215, 254-285), src/macos/QuickSearchComposer.swift
+      (lines 200-212), src/macos/InboxView.swift (lines 139-150): render `All Types
+      ▾` menu as `All Types` -> `Divider()` -> `People` -> `Divider()` -> grouped
+      `Section("Agent Apps")` listing specific Agent Apps (Pi, Codex, Claude Code,
+      Antigravity, etc., plus `Remote MCP` if distinct harness); add `Divider()` after
+      `All ...` reset item in Directory `All Devices ▾`, Directory `All Hubs ▾`, and
+      Inbox `All Hubs ▾`; visually separate Directory filter bar into Scope (`All
+      | Mine`), Entity Type (`All Types ▾`), and Location/Network (`All Devices ▾`
+      · `All Hubs ▾`) with subtle hairline vertical dividers and clear active highlight
+      on non-`All` dropdown filters.
+
+      - [Gap #10 Workspace Copy] src/macos/QuickSearchInspector.swift (lines 138-169):
+      `"Trusted manager: No — asks before managing other devices."` / `"Approval required
+      unless this session is trusted on this Hub."`; src/macos/InboxView.swift (line
+      165): bulk menu disabled copy `"No unread messages or history to act on in this
+      view."`.
+
+      - [Gap #11 Layers 1, 2, 3 Workspace] src/macos/QuickSearchView.swift: add subtle
+      footer keyboard hint (`↵ Copy · ⇧↵ Message · ⌘K Toggle`, collapsing cleanly
+      on narrow widths) and place the 5th `CitoHelpButton` (`?` -> ~260pt Option C
+      native `Popover`) on the right side of the Quick Search / Directory filter bar;
+      src/macos/InboxView.swift: add Layer 3 disappearing empty-state micro-guidance
+      for Inbox.
+
+      - [Tests] tests/macos/StoreTests.swift: add/extend assertions verifying single-pass
+      layout state elimination, `host_id == "hub"` Directory/Inspector/Inbox label
+      rendering, `All Types` menu grouping structure, and `All ...` reset-divider
+      invariants.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Consume the authoritative Hub-hosted classification helper, `All Types` grouping
+      model, single-pass layout primitive, and `CitoHelpButton` landed in `v133.macos-foundation`.
+
+      - Do not touch `AppShell.swift`, `MenuPopoverView.swift`, `Settings*.swift`,
+      or `tests/macos/AppShellWindowTests.swift` (owned by parallel sibling `v133.macos-menu-settings-guidance`).
+
+
+      Boundary:
+
+      - allowed_paths: ["src/macos/QuickSearchView.swift", "src/macos/QuickSearchInspector.swift",
+      "src/macos/QuickSearchComposer.swift", "src/macos/ApprovalsView.swift", "src/macos/InboxReader.swift",
+      "src/macos/InboxView.swift", "tests/macos/StoreTests.swift"]
+
+      - blocked_paths: ["Cargo.toml", "Cargo.lock", "crates/cito-native/Cargo.toml",
+      "packaging/**", ".github/**", "bin/**", "plugins/*/bin/**", "plan.yaml"]
+
+      - Version stays 0.34.1; English-only neutral copy; Option C zero resting text
+      walls; do not touch live ~/.cito/, running daemon, installed Cito.app, or prior
+      target/{route-b,v128,v130,v131,v132}-signoff/.
+
+
+      Admit:
+
+      - `tests/macos/run_swift_tests.sh` passes completely including new Directory/Inbox/Approvals
+      layout, Cloud/Remote MCP label, `All Types` grouping, and reset-divider assertions.
+
+
+      Recovery:
+
+      - Keep changes strictly within allowed_paths; defer cross-slice adjustments
+      via `[DEFER_TO_CONSOLIDATE]`.'
+    verification: tests/macos/run_swift_tests.sh
+    evidence_template: tests/macos/run_swift_tests.sh output, verified single-pass
+      layout fixes for QuickSearchView/ApprovalsView/InboxReader, Cloud/Remote MCP
+      label assertions, and All Types / reset-divider test results.
+    refs:
+    - src/macos/QuickSearchView.swift
+    - src/macos/QuickSearchInspector.swift
+    - src/macos/QuickSearchComposer.swift
+    - src/macos/ApprovalsView.swift
+    - src/macos/InboxReader.swift
+    - src/macos/InboxView.swift
+    - src/macos/WorkspaceStore.swift
+    - src/macos/CitoDesignSystem.swift
+    - tests/macos/StoreTests.swift
+    - docs/UI_CONTRACT.md
+    - docs/design/macos/approved/workspace-inbox-dark.png
+    - docs/design/macos/approved/overview-light.png
+    - docs/design/macos/approved/option-c-complete.html
+    depends_on:
+    - v133.macos-foundation
+    agent: frontend-engineer
+  - id: v133.consolidate
+    name: Consolidate, sync UI_CONTRACT.md, run full suite, build detached 0.34.1
+      candidate DMG & capture real WindowServer Dark+Light screenshots
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [Integration & Docs Sync] Merge and verify all Wave 1 + Wave 2 deliverables\
+      \ (including any `[DEFER_TO_CONSOLIDATE]` items and real daemon-to-companion\
+      \ `unmanaged_reason` projection parity in `crates/cito-native/tests/` if needed).\
+      \ Update `docs/UI_CONTRACT.md` concisely to match shipped `v133` behavior (English-only,\
+      \ vendor-neutral examples, Option C zero resting text walls). Keep `tools/`\
+      \ compiling and validated (`python3 -m py_compile tools/*.py && python3 tools/capture_screenshots.py\
+      \ --validate-fixture && python3 tools/capture_screenshots.py --dry-run`).\n\
+      - [Full Automated Verification] Run and pass: `cargo fmt --all -- --check`,\
+      \ `git diff --check`, `cargo clippy --workspace --all-targets -- -D warnings`,\
+      \ `cargo test --locked --lib`, `tests/macos/run_swift_tests.sh`, and `cargo\
+      \ nextest run --locked --test native --no-fail-fast`.\n- [Detached Ad-Hoc Candidate\
+      \ DMG] Build and verify detached ad-hoc `0.34.1` candidate DMG strictly under\
+      \ `target/v133-signoff/candidate/Cito-macos-arm64.dmg` with `.sha256`, `hdiutil\
+      \ verify`, strict deep codesign (`codesign --verify --deep --strict`), verified\
+      \ bundle manifest (`60/60` or exact verified count), `arm64`, `0` forbidden\
+      \ items, and `cito --version` == `v0.34.1` — WITHOUT modifying `bin/`, `plugins/*/bin/`,\
+      \ `~/.cito/`, installed `Cito.app`, or prior signoff directories.\n- [Real WindowServer\
+      \ Dark + Light Captures] Capture real WindowServer 2x Retina Dark + Light PNGs\
+      \ strictly under `target/v133-signoff/final/` covering all 5 required groups:\n\
+      \  1. Menu Popover with collapsed `Available on This Mac` immediately below\
+      \ collapsed device cards (Dark & Light)\n  2. Directory filter bar + expanded\
+      \ `All Devices` (showing `Cloud / Remote MCP` separation) and expanded `All\
+      \ Types` (showing `People` / `Agent Apps` groups) (Dark & Light)\n  3. Software\
+      \ Update sheet showing explicit reason copy (unsigned/dev build branch, Dark\
+      \ & Light)\n  4. `How Cito Works…` single-screen modal (Dark & Light) and at\
+      \ least 1 expanded `?` concept popover (Dark & Light)\n  5. Settings all 3 tabs\
+      \ and Inbox regression captures (Dark & Light, zero visual regression).\n\n\
+      Implementation Notes (Non-Binding):\n- Use isolated temporary `CITO_STATE_DIR`\
+      \ and standalone staging paths under `target/v133-signoff/` when building the\
+      \ candidate bundle/DMG and running WindowServer captures so `bin/`, `plugins/*/bin/`,\
+      \ and live `~/.cito/` remain untouched.\n- Emit brief per-stage stdout markers\
+      \ during multi-minute `nextest` / DMG / capture steps.\n\nBoundary:\n- allowed_paths:\
+      \ [\"docs/UI_CONTRACT.md\", \"src/macos/**\", \"tests/macos/**\", \"tools/**\"\
+      , \"crates/cito-native/src/core/updater.rs\", \"crates/cito-native/src/core/daemon/updates.rs\"\
+      , \"crates/cito-native/src/core/daemon/tests.rs\", \"crates/cito-native/tests/**\"\
+      ]\n- blocked_paths: [\"Cargo.toml\", \"Cargo.lock\", \"crates/cito-native/Cargo.toml\"\
+      , \"packaging/**\", \".github/**\", \"bin/**\", \"plugins/*/bin/**\", \"plan.yaml\"\
+      ]\n- Version stays 0.34.1; no git tags/Release/Homebrew/Pages; do not touch\
+      \ live ~/.cito/, running daemon, installed Cito.app, or prior target/{route-b,v128,v130,v131,v132}-signoff/.\n\
+      \nAdmit:\n- All 6 full automated check commands pass with zero warnings/failures;\
+      \ `target/v133-signoff/candidate/Cito-macos-arm64.dmg` + `.sha256` pass all\
+      \ integrity checks; all 5 Dark+Light real WindowServer screenshot groups exist\
+      \ and are verified non-blank under `target/v133-signoff/final/`.\n\nRecovery:\n\
+      - Clean transient scratch inside `target/v133-signoff/tmp` on failure; never\
+      \ write to `bin/` or prior signoff directories; report blockers cleanly if WindowServer\
+      \ desktop authorization is absent."
+    verification: cargo fmt --all -- --check && git diff --check && cargo clippy --workspace
+      --all-targets -- -D warnings && cargo test --locked --lib && tests/macos/run_swift_tests.sh
+      && cargo nextest run --locked --test native --no-fail-fast
+    evidence_template: Full pass outputs for all 6 required commands, exact DMG verification
+      receipt (sha256, hdiutil verify, codesign --deep --strict, manifest count, arm64,
+      0 forbidden items, cito v0.34.1), and complete file list with dimensions for
+      target/v133-signoff/final/ Dark+Light captures.
+    refs:
+    - docs/UI_CONTRACT.md
+    - tools/README.md
+    - tools/capture_screenshots.py
+    - tools/offscreen_gallery.swift
+    - packaging/release.py
+    - tests/macos/run_swift_tests.sh
+    depends_on:
+    - v133.updater-reason
+    - v133.macos-menu-settings-guidance
+    - v133.macos-workspace-surfaces
+    agent: software-engineer
+  - id: v133.verify-runtime
+    name: Independent runtime, detached 0.34.1 candidate DMG & WindowServer capture
+      verification
+    status: pending
+    description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
+      Deliver:\n- Independently verify live runtime seams, candidate DMG integrity,\
+      \ and real WindowServer capture completeness on the merged `v133.consolidate`\
+      \ HEAD, reporting via `verifier.report.v2`:\n  1. Verify `target/v133-signoff/candidate/Cito-macos-arm64.dmg`\
+      \ and `.sha256`: checksum match, `hdiutil verify`, mounted bundle `codesign\
+      \ --verify --deep --strict`, exact bundle manifest count (`60/60` or verified\
+      \ exact manifest), `arm64` architecture, `0` forbidden items, and isolated `cito\
+      \ --version` == `v0.34.1`.\n  2. Verify `target/v133-signoff/final/` contains\
+      \ genuine 2x Retina Dark + Light real WindowServer PNGs covering all 5 required\
+      \ groups: (1) Menu Popover collapsed `Available on This Mac` directly below\
+      \ collapsed device cards; (2) Directory filter bar + expanded `All Devices`\
+      \ (`Cloud / Remote MCP`) + expanded `All Types` (`People` / `Agent Apps`); (3)\
+      \ Software Update sheet explicit unsigned/dev reason copy; (4) `How Cito Works…`\
+      \ single-screen modal + expanded `?` concept popover; (5) Settings all 3 tabs\
+      \ + Inbox regression captures.\n  3. Execute isolated live runtime / companion\
+      \ smoke checks (using disposable temp `CITO_STATE_DIR` only): confirm `tests/macos/run_swift_tests.sh`\
+      \ Frame-0 `popoverContentSize` & collapse convergence checks and daemon-to-companion\
+      \ `unmanaged_reason` projection round-trip; confirm zero mutations to `blocked_paths`,\
+      \ live `~/.cito/`, running daemon, installed `Cito.app`, or prior `target/{route-b,v128,v130,v131,v132}-signoff/`.\n\
+      \nBoundary:\n- Read-only verification (`no_repo_change`); never edit repo files,\
+      \ never touch live `~/.cito/`, running daemon, installed `Cito.app`, or prior\
+      \ signoff directories.\n\nAdmit:\n- Structured `verifier.report.v2` with exact\
+      \ command receipts, DMG audit metrics, and screenshot manifest verification.\n\
+      \nRecovery:\n- Report any missing artifact, failed check, or runtime regression\
+      \ as a `FAIL` finding with exact reproduction receipt; do not patch code."
+    verification: shasum -a 256 -c target/v133-signoff/candidate/Cito-macos-arm64.dmg.sha256
+      && hdiutil verify target/v133-signoff/candidate/Cito-macos-arm64.dmg && tests/macos/run_swift_tests.sh
+    evidence_template: verifier.report.v2 with DMG checksum/codesign/manifest/version
+      receipts, target/v133-signoff/final/ completeness audit, isolated runtime smoke
+      results, and clean host/boundary check.
+    refs:
+    - docs/UI_CONTRACT.md
+    - tools/README.md
+    - packaging/release.py
+    - tests/macos/run_swift_tests.sh
+    depends_on:
+    - v133.consolidate
+    agent: integration-verifier
+  - id: v133.audit-uiux
+    name: Independent blind UI/UX visual audit over target/v133-signoff/final/ vs
+      approved Option C references
+    status: pending
+    description: "step_type: review\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
+      - Perform an independent **BLIND** visual craft & Option C conformance critique\
+      \ over all Dark + Light PNGs in `target/v133-signoff/final/` compared against\
+      \ `docs/design/macos/approved/*` (`menu-compact.png`, `menu-dark.png`, `overview-light.png`,\
+      \ `settings-all-tabs-dark.png`, `workspace-inbox-dark.png`, `option-c-complete.html`)\
+      \ and `docs/UI_CONTRACT.md`, emitting `verifier.report.v2`.\n- STRICT BLIND\
+      \ RULE: read ZERO implementation source files (`src/**`, `crates/**`, `tests/**`)\
+      \ during this audit; inspect ONLY rendered PNGs in `target/v133-signoff/final/`,\
+      \ `docs/design/macos/approved/*`, and `docs/UI_CONTRACT.md`.\n- Explicitly evaluate\
+      \ all 5 capture groups in both Dark and Light appearances:\n  1. Menu Popover:\
+      \ collapsed `Available on This Mac` header height pixel-aligned (`32pt`) with\
+      \ collapsed device cards immediately above; restrained borderless `All Devices`\
+      \ menu with reset divider; zero resting text walls.\n  2. Directory filter bar\
+      \ + expanded `All Devices` (`Cloud / Remote MCP` separation, no `Hub · Personal`)\
+      \ + expanded `All Types` (`People` / `Agent Apps` sections, reset dividers,\
+      \ hairline vertical filter-bar dividers, active filter highlight, subtle footer\
+      \ keyboard hint, `?` icon).\n  3. Software Update sheet: clear plain-language\
+      \ reason + actionable next step for unsigned/dev build, Option C visual hierarchy.\n\
+      \  4. `How Cito Works…` single-screen non-scrolling ~520pt modal (clean 3-node\
+      \ diagram `Your Devices & Cloud MCP` -> `Hub` -> `Your Inbox` + 4 concise cards,\
+      \ zero clipping/overflow) and expanded `?` concept popover (~260pt Option C,\
+      \ 2–3 plain sentences + 1 consequence sentence).\n  5. Settings all 3 tabs (no\
+      \ `.borderedProminent` mismatch, no double-capsule Hub picker, clean `?` placement)\
+      \ and Inbox regression captures (zero visual regression, clean metadata).\n\n\
+      Boundary:\n- Read-only blind visual review (`no_repo_change`); do NOT open or\
+      \ grep `src/**` or `crates/**`.\n\nAdmit:\n- Structured `verifier.report.v2`\
+      \ citing exact inspected PNG paths, Dark/Light parity, approved-reference deltas,\
+      \ and pass/blocking visual defects.\n\nRecovery:\n- Return `FAIL` with exact\
+      \ PNG paths and visual defects if any required Dark/Light capture is missing,\
+      \ blank, or violates Option C / `docs/UI_CONTRACT.md`."
+    verification: ls -la target/v133-signoff/final/ docs/design/macos/approved/
+    evidence_template: verifier.report.v2 confirming zero src/crates reads, exact
+      list of inspected target/v133-signoff/final/ PNGs vs docs/design/macos/approved/*,
+      and per-group Dark+Light visual findings.
+    refs:
+    - docs/UI_CONTRACT.md
+    - docs/design/macos/approved/menu-compact.png
+    - docs/design/macos/approved/menu-dark.png
+    - docs/design/macos/approved/overview-light.png
+    - docs/design/macos/approved/settings-all-tabs-dark.png
+    - docs/design/macos/approved/workspace-inbox-dark.png
+    - docs/design/macos/approved/option-c-complete.html
+    depends_on:
+    - v133.consolidate
+    agent: uiux-auditor
+  - id: v133.gate
+    name: Independent FULL phase gate for v133 before push to origin/main
+    status: pending
+    description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
+      - Execute independent `PHASE_GATE / FULL` (`gate.report.v2`) for Phase `v133`\
+      \ over `8ad61b7a6308d99c597820ddd8e1ad6399042bea..HEAD`, certifying before push\
+      \ to `origin/main`:\n  1. Complete DSE closure across all 4 root-cause clusters\
+      \ / 15 concrete gaps (Cluster 1: single-pass Menu Popover Frame-0 & collapse\
+      \ + QuickSearchView + ApprovalsView/InboxReader; Cluster 2: `Available on This\
+      \ Mac` 32pt pixel alignment + `.borderedProminent` -> `CitoPrimaryActionStyle()`\
+      \ + borderless Menu `All Devices` & double-capsule removal; Cluster 3: single\
+      \ authoritative `host_id == \"hub\"` / `location == \"hub\"` Cloud/Remote MCP\
+      \ separation + `All Types` grouping + reset dividers + Directory filter-bar\
+      \ layering; Cluster 4: `unmanaged_reason` Rust+Swift backward-compatible seam\
+      \ + jargon cleanup + 4-layer progressive contextual guidance with exact 5 `?`\
+      \ popovers and `How Cito Works…` modal from 3 entry points).\n  2. Hard boundary\
+      \ compliance: version stays `0.34.1`, zero git tags/Release/Homebrew/Pages,\
+      \ zero diffs in `blocked_paths` (`Cargo.toml`, `Cargo.lock`, `crates/cito-native/Cargo.toml`,\
+      \ `packaging/**`, `.github/**`, `bin/**`, `plugins/*/bin/**`, `plan.yaml`),\
+      \ English-only vendor-neutral copy, concise synced `docs/UI_CONTRACT.md`, zero\
+      \ pollution of `~/.cito/`, installed `Cito.app`, or prior `target/{route-b,v128,v130,v131,v132}-signoff/`.\n\
+      \  3. Evidence closure: all 6 full automated checks pass (`cargo fmt`, `git\
+      \ diff --check`, `cargo clippy -D warnings`, `cargo test --locked --lib`, `tests/macos/run_swift_tests.sh`,\
+      \ `cargo nextest run --locked --test native --no-fail-fast`), detached `0.34.1`\
+      \ candidate DMG verified in `target/v133-signoff/candidate/Cito-macos-arm64.dmg`,\
+      \ and peer terminal verifiers (`v133.verify-runtime` + blind `v133.audit-uiux`)\
+      \ report `PASS` on the same `HEAD`.\n\nBoundary:\n- Read-only terminal acceptance\
+      \ gate (`no_repo_change`); do not mutate code, create tags, rewrite git history,\
+      \ or push.\n\nAdmit:\n- `gate.report.v2` with `PHASE_GATE / FULL` verdict (`PASS`\
+      \ or `FAIL` with exact file:line findings).\n\nRecovery:\n- On `FAIL`, emit\
+      \ concrete findings so the Orchestrator defers all peer terminal steps and schedules\
+      \ targeted repair steps before re-running the gate."
+    verification: git diff --stat 8ad61b7a6308d99c597820ddd8e1ad6399042bea..HEAD &&
+      git diff --check
+    evidence_template: gate.report.v2 (PHASE_GATE / FULL) with diff audit, hard-boundary
+      check, 4-cluster/15-gap closure matrix, DMG & WindowServer capture signoff,
+      and peer verifier reconciliation.
+    refs:
+    - docs/UI_CONTRACT.md
+    - AGENTS.md
+    - docs/design/macos/approved/menu-compact.png
+    - docs/design/macos/approved/menu-dark.png
+    - docs/design/macos/approved/overview-light.png
+    - docs/design/macos/approved/settings-all-tabs-dark.png
+    - docs/design/macos/approved/workspace-inbox-dark.png
+    depends_on:
+    - v133.consolidate
+    agent: gate-reviewer
