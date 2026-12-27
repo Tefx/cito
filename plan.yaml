@@ -111003,7 +111003,7 @@ phases:
   - id: v131.hub-push
     name: 'Wave 1: Shared Hub Schema, HubAuth::advertised_name & Event Push (P0a,
       P0b, P0c)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [P0a-Name] auth.rs:HubAuth::advertised_name(&self) -> &str; hub.rs\
       \ & hub/cli.rs pass resolved Hub name into push-capable HubEngine before worker\
@@ -111074,6 +111074,22 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-27T05:35:48.654194Z'
+    done_at: '2026-12-27T05:55:34.156496+00:00'
+    evidence: 'Implemented and integrated v131.hub-push as 01acc730db5a32049647c7887e9931a7017eeb27
+      (fast-forwarded onto main; worktree & branch removed; 6 allowlisted files changed,
+      +782/-112; zero blocked_paths edits; codegraph sync updated).
+
+      Delivered P0a (HubAuth::advertised_name, enriched cito.signal payload within
+      256 KiB via fit_json_string, authoritative current_node to, allowlisted bounded
+      from, legacy preview, events/list schema), P0b (admin CLI bare --no-challenge
+      only on push add; remote challenge always required), P0c (consecutive_failures
+      deactivation at 5 or HTTP 410, read-only legacy backup probe, unified settle_terminal_failure),
+      and nullable hub_signals.delivery_hint schema column. CLI USAGE unchanged pending
+      Wave 2 v131.docs.
+
+      Verification: fmt & diff --check clean; Clippy 0 warnings; hub:: 205 passed/1
+      ignored; native daemon suites 164 passed/195 skipped (note: hub::cases compiles
+      into lib suite, covered by hub::); site-clipboard.mjs 37/37.'
   - id: v131.delivery-hint
     name: 'Wave 2A: P2 delivery_hint Across Hub, Hosted MCP, Replies & Local Daemon'
     status: pending
