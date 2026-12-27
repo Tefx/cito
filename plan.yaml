@@ -111752,7 +111752,7 @@ phases:
 - id: v132
   name: 'V132 UI Ground-Truth Archival, 3-Way Blind Audit & Targeted Remediation [REQUIRES_SKILL:
     ui-craft]'
-  status: in_progress
+  status: done
   gate: (a) Exact 27 SHA-256 verified ground-truth files archived under docs/design/{macos/baseline,macos/approved,harnesses/approved}/
     with repo-relative backlinks in docs/UI_CONTRACT.md and docs/HARNESS_UI_CONTRACT.md
     (zero /tmp/ dependency; prior clauses preserved verbatim); (b) Independent 3-way
@@ -112272,7 +112272,7 @@ phases:
       (C-01..C-04 closed, F-01..F-07 zero regressions, 9/9 native wake cards byte-identical).'
   - id: v132.gate
     name: Phase v132 FULL Acceptance Gate
-    status: claimed
+    status: done
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nPHASE_GATE\
       \ / DELTA (R2) for Phase v132 (733b3a61547364a4716d328ea78e18c37b13cbeb..HEAD).\n\
       Peer Terminal Acceptance Wave (3/3): depends_on [v132.remediate, v132.sanitize-archive].\
@@ -112339,6 +112339,24 @@ phases:
     agent: gate-reviewer
     claimed_by: gate-reviewer
     claimed_at: '2026-12-27T09:39:20.442306Z'
+    done_at: '2026-12-27T09:41:13.965267+00:00'
+    evidence: 'v132.gate R2 PHASE_GATE / DELTA PASS (5/5 PROVEN: G-ARCHIVE, G-GAP-CLOSURE,
+      G-INVARIANTS, G-CHECKS-DMG, G-BOUNDARIES; validator valid=true, binding_checked=true,
+      POSITIVE_GATE_EVIDENCE, 0 errors, 0 findings) at git:354766e934cf92ab190cd8d37cd04091f59a44ff.
+      Report: /tmp/cito-v132-gate.delta.r2.report.json (following R1 FULL /tmp/cito-v132-gate.full.r1.report.json
+      at git:7ab90cfa and architect ruling Personal:sig_c154c10ae6be467c8ac0c951175fe406;
+      final PASS is R2 DELTA after R1 FULL).
+
+      Sanitized option-c-complete.html SHA-256 1516ed85743e7dc0012b76ef24b372494169960593e171c68b130ec70f9b9e73;
+      27/27 archive SHA256SUMS OK; all 27 relative links resolve; 5 HARNESS_UI_CONTRACT.md
+      sync amendments authorized; 12/12 BLOCKING gaps closed with 0 regressions across
+      20 faithful surfaces; DMG 39133cb4 verified; 100 final PNGs verified; 0 product
+      blocked_paths edits; version 0.34.1 unchanged; no tags; clean worktree.
+
+      Non-blocking warnings preserved: macOS N1 reader spacing/fenced-code styling,
+      N2 Directory styling, 5 missing ./assets/*.png refs in frozen HTML preview,
+      unverified Dark rendering of exact DMG companion (source-built Dark harness
+      used; Light used exact DMG companion).'
   - id: v132.sanitize-archive
     name: Sanitize Archived option-c-complete.html & Verify 27/27 Checksums
     status: done
