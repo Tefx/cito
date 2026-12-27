@@ -114104,7 +114104,7 @@ phases:
       the 2 SVG findings before uiux-audit & FULL gate.
   - id: v134.uiux-audit
     name: Independent Blind Side-by-Side Visual Audit vs Approved Design Plates
-    status: claimed
+    status: pending
     description: "step_type: review\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
       \ ui-craft]\n\nDeliver:\n- [D5-UIUX] Perform an independent, blind screenshot-first\
       \ visual craft and redesign-conservation audit comparing the ACTUAL built `site/`\
@@ -114151,8 +114151,6 @@ phases:
     - v134.consolidate-and-verify
     - v134.topology-svg-fix
     agent: uiux-auditor
-    claimed_by: uiux-auditor
-    claimed_at: '2026-12-27T15:47:09.351579Z'
   - id: v134.gate
     name: Independent FULL Stage 1 Acceptance Gate (v134)
     status: claimed
