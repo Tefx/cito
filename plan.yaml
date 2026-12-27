@@ -110209,7 +110209,7 @@ phases:
   - id: v130.verify-runtime
     name: V130 Independent Runtime, Producer-Consumer, Chromium Functional, Pi PTY
       & Candidate DMG Verification
-    status: claimed
+    status: done
     description: 'step_type: verification
 
       repo_change_policy: no_repo_change
@@ -110285,6 +110285,18 @@ phases:
     agent: integration-verifier
     claimed_by: integration-verifier
     claimed_at: '2026-12-27T05:22:36.642260Z'
+    done_at: '2026-12-27T05:29:25.878460+00:00'
+    evidence: 'Completed v130.verify-runtime (R5 DELTA, integration-verifier task
+      8a600173) on exact git:f2e6a7215b0f8de96513330c1c90496596ee730b (product commit
+      c02006323f4556cfea3c3614c68529a5c8fcc0ce).
+
+      Validator: /tmp/cito-v130-verify-runtime.r5.report.json -> valid:true, binding_checked:true,
+      schema_version:verifier.report.v2, evidence_disposition:POSITIVE_EVIDENCE, VR-SUITE/VR-PRODUCER-CONSUMER/VR-CHROMIUM-PTY/VR-DMG-BOUNDARY
+      all PROVEN, 0 findings, 0 warnings.
+
+      Fresh detached ad-hoc 0.34.1 candidate DMG verified: /Users/tefx/Projects/cito/target/v130-signoff/candidate/Cito-macos-arm64.dmg
+      (12,004,529 bytes, SHA-256 dd36826ba9219e1564551e266081180872bc3bc939149b81e1308735cb02066c;
+      shasum -c OK).'
   - id: v130.verify-uiux
     name: 'V130 Independent UI/UX Visual Audit: Chromium Matrix (360-500px Dark/Light),
       WCAG Contrast & Pi PTY 80/110 Col [REQUIRES_SKILL: ui-craft]'
