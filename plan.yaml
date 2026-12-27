@@ -113774,7 +113774,7 @@ phases:
       verified).
   - id: v134.docs-user-operator
     name: Redesign User Guide & Host a Hub Docs to 3-Column Layout with Option C Captures
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -113875,9 +113875,11 @@ phases:
     - v134.archive-and-assets
     - v134.styles-and-homepage
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-27T15:18:32.317486Z'
   - id: v134.docs-dev-reference
     name: Redesign Plugin Authoring & Architecture/Reference Docs to 3-Column Layout
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -113969,6 +113971,8 @@ phases:
     - v134.archive-and-assets
     - v134.styles-and-homepage
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-27T15:18:32.318012Z'
   - id: v134.consolidate-and-verify
     name: Consolidate Cross-Page Parity, Update Scoped Homepage Tests & Run Playwright
       5-Page Matrix Audit + Signoff Captures
