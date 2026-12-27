@@ -113,7 +113,11 @@ final class SettingsStore: ObservableObject {
         var defaultChoice: Bool?
         var trustChoice: HubTrust?
         var name: OpaqueString? {
-            (revisedName ?? config.resolved_name ?? config.name).flatMap { $0.isEmpty ? nil : .init(wrappedValue: $0) }
+            let candidate: String?
+            if let revisedName { candidate = revisedName }
+            else if let resolved = config.resolved_name { candidate = resolved }
+            else { candidate = config.name }
+            return candidate.flatMap { $0.isEmpty ? nil : .init(wrappedValue: $0) }
         }
         var canJoin: Bool { name != nil && config.review.map { !$0.revision.isEmpty } == true && config.endpoint?.isEmpty == false }
         var usesInviteToken: Bool { config.review?.has_invite_token == true }

@@ -109,9 +109,8 @@ fn assert_clients_ready(f: &Fixture, callers: [usize; 2]) {
 #[test]
 fn cold_start_client_waits_for_peer_after_its_daemon_loses_the_owner_lock() {
     use std::os::fd::AsRawFd;
-    let f = Fixture::new(json!({}));
+    let (f, endpoint) = Fixture::new_with_endpoint(json!({}));
     let lock = fs::File::create(f.state.join("daemon.lock")).unwrap();
-    let endpoint = std::net::TcpListener::bind(("127.0.0.1", f.port)).unwrap();
     let caller = f.spawn(NATIVE, &["mcp-stdio"], &[]);
     reply_health(health_probe(&endpoint), &Value::Null);
     // The client and its daemon now both have an outstanding probe. Observe
@@ -151,8 +150,7 @@ fn cold_start_client_waits_for_peer_after_its_daemon_loses_the_owner_lock() {
 
 #[test]
 fn concurrent_stale_handover_keeps_the_peers_current_daemon() {
-    let f = Fixture::new(json!({}));
-    let endpoint = std::net::TcpListener::bind(("127.0.0.1", f.port)).unwrap();
+    let (f, endpoint) = Fixture::new_with_endpoint(json!({}));
     // Advertise a stale version through the scripted health endpoint, but use a
     // real daemon of the same installation for the process provenance check.
     let stale_port = port();

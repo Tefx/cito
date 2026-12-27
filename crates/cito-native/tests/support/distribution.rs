@@ -1185,7 +1185,7 @@ fn website_diagram_is_accessible_and_png_assets_decode() {
         );
     }
     assert!(architecture
-        .contains("href=\"../assets/art/architecture-topology.svg\">Open full diagram</a>"));
+        .contains("href=\"../assets/art/architecture-topology.svg\">Open full diagram&nbsp;↗</a>"));
     for (path, width, height) in [
         ("apple-touch-icon.png", 180, 180),
         ("assets/og-card.png", 1200, 630),

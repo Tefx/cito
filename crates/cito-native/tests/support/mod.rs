@@ -354,6 +354,14 @@ pub struct Fixture {
 }
 impl Fixture {
     pub fn new(config: Value) -> Self {
+        Self::new_with_port(config, port())
+    }
+    pub fn new_with_endpoint(config: Value) -> (Self, TcpListener) {
+        let endpoint = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = endpoint.local_addr().unwrap().port();
+        (Self::new_with_port(config, port), endpoint)
+    }
+    fn new_with_port(config: Value, port: u16) -> Self {
         let scratch = ["CITO_TEST_SCRATCH_DIR", "TMPDIR"]
             .into_iter()
             .filter_map(std::env::var_os)
@@ -375,7 +383,6 @@ impl Fixture {
             &mock,
             "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$HOME/mock-calls\"\n",
         );
-        let port = port();
         let mut env = BTreeMap::new();
         for (k, v) in [
             ("HOME", home.display().to_string()),
