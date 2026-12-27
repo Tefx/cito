@@ -111334,7 +111334,7 @@ phases:
   - id: v131.verify-runtime
     name: 'Peer Terminal Verification: Live Runtime Smoke & Detached 0.34.1 Candidate
       DMG'
-    status: claimed
+    status: done
     description: 'step_type: verification
 
       repo_change_policy: no_repo_change
@@ -111410,6 +111410,22 @@ phases:
     agent: integration-verifier
     claimed_by: integration-verifier
     claimed_at: '2026-12-27T07:37:08.754131Z'
+    done_at: '2026-12-27T07:43:06.689213+00:00'
+    evidence: 'v131.verify-runtime R3 DELTA COMPLETED + PROVEN (3/3: VR-RUNTIME-LIVE,
+      VR-CANDIDATE-DMG, VR-DOCS-CLEAN; validator valid=true, binding_checked=true,
+      POSITIVE_EVIDENCE, 0 errors) at git:66681960359332bec0c8663d093a229e6f476fbc.
+      Report: /tmp/cito-v131-verify-runtime.r3.report.json (reusing unaffected R1/R2
+      receipts: /tmp/cito-v131-verify-runtime.r1.report.json, /tmp/cito-v131-verify-runtime.r2.report.json).
+
+      Detached ad-hoc 0.34.1 DMG: /Users/tefx/Projects/cito/target/v131-signoff/candidate/Cito-macos-arm64.dmg
+      (12,011,614 bytes, SHA-256 3d283997f1d05baccc5a7dfa6e942309cc31622c757ef60073e05823e57fed35;
+      shasum -c, hdiutil verify, strict deep codesign, 8/8 arm64, 0 forbidden items,
+      cito v0.34.1).
+
+      Live smoke: BearerJson --no-challenge add/list/remove without signing secret,
+      zero-TCP loopback egress denial, equal-expiry active renewal resetting 1->0
+      without advancing epoch, site-clipboard.mjs 37/37, clean shutdown/zero orphans,
+      clean git status, live ~/.cito/ & installed app untouched.'
   - id: v131.gate
     name: 'Peer Terminal Gate: Independent PHASE_GATE / FULL Acceptance'
     status: claimed
