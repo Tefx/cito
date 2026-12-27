@@ -112302,7 +112302,7 @@ phases:
     agent: gate-reviewer
   - id: v132.sanitize-archive
     name: Sanitize Archived option-c-complete.html & Verify 27/27 Checksums
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -112359,3 +112359,5 @@ phases:
     depends_on:
     - v132.remediate
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-27T09:38:15.812318Z'
