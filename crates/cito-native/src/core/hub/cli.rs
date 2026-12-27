@@ -61,10 +61,13 @@ pub(in crate::core) const USAGE: &str =
                 [--auth none|token|oidc] [--token <token>]
                 [--issuer <url>] [--client-id <id>] [--redirect-port <port>] [--required-role <role>]
                 [--public-url <https-url>]
-       cito hub push add --principal <id> --url <https-url> [--session <id>] [--profile StandardMcpEvent|BearerJson] [--ttl-ms <ms>] [--data-dir <path>] [--auth token|oidc]
+       cito hub push add --principal <id> --url <https-url> [--session <id>] [--profile StandardMcpEvent|BearerJson]
+                         [--no-challenge] [--ttl-ms <ms>] [--data-dir <path>] [--auth token|oidc]
        cito hub push list [--data-dir <path>]
        cito hub push remove --id <id> [--data-dir <path>]
-Set CITO_PUSH_ALLOWED_HOSTS to comma-separated exact destination hosts (default: disabled). Add reads CITO_PUSH_SIGNING_SECRET for verification and CITO_PUSH_BEARER_TOKEN for BearerJson delivery.
+Set CITO_PUSH_ALLOWED_HOSTS to comma-separated exact destination hosts (default: disabled).
+StandardMcpEvent (default) always requires CITO_PUSH_SIGNING_SECRET. BearerJson always requires CITO_PUSH_BEARER_TOKEN
+and requires CITO_PUSH_SIGNING_SECRET unless --no-challenge is set. This flag skips only the verification POST.
 Set CITO_HUB_PUBLIC_URL for remote MCP; CITO_OIDC_MCP_AUDIENCES optionally adds comma-separated access-token audiences.
 Run a standalone Hub. By default, use port 4291 and bind unauthenticated Hubs to loopback.";
 

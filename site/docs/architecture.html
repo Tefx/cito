@@ -447,9 +447,10 @@ cito setup --print-mcp-url [--hub &lt;name&gt;]</code></pre>
          [--issuer &lt;url&gt;] [--client-id &lt;id&gt;] [--redirect-port &lt;port&gt;] [--required-role &lt;role&gt;]
          [--public-url &lt;https-url&gt;]
 cito hub push add --principal &lt;id&gt; --url &lt;https-url&gt; [--session &lt;id&gt;] [--profile StandardMcpEvent|BearerJson]
-                  [--ttl-ms &lt;ms&gt;] [--data-dir &lt;path&gt;] [--auth token|oidc]
+                  [--no-challenge] [--ttl-ms &lt;ms&gt;] [--data-dir &lt;path&gt;] [--auth token|oidc]
 cito hub push list [--data-dir &lt;path&gt;]</code></pre>
         </div>
+        <p><code>StandardMcpEvent</code> (default) always requires <code>CITO_PUSH_SIGNING_SECRET</code>. <code>BearerJson</code> always requires <code>CITO_PUSH_BEARER_TOKEN</code> and requires <code>CITO_PUSH_SIGNING_SECRET</code> unless <code>--no-challenge</code> is set. This flag skips only the verification POST.</p>
         <p>Remove only the subscription matching the supplied ID:</p>
         <div class="code-block">
           <button class="code-copy" type="button" data-copy-code hidden aria-label="Copy code block"><span data-copy-badge>Copy</span></button>

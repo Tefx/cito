@@ -89,7 +89,10 @@ cito hub push list --data-dir /data
 Compare the returned `database` path with the running service's database. An
 empty list describes only that database. A missing database reports an error,
 not zero registrations. An unrelated or restored database at a valid path is
-not evidence about the running service.
+not evidence about the running service. The listing shows each subscription's
+status and `consecutive_failures`: a successful delivery resets the count, and
+the Hub deactivates the subscription after five consecutive terminal delivery
+failures or immediately on HTTP `410`.
 
 To add a registration, use a principal with an existing listener in the
 intended session. Configure the same `CITO_PUSH_ALLOWED_HOSTS` on the service
@@ -103,12 +106,16 @@ cito hub push add --data-dir /data --auth token --principal '<principal-id>' \
   --session '<session-id>' --url 'https://receiver.example.com/events'
 ```
 
-`add` verifies the callback with a signed challenge. `StandardMcpEvent` is the
-signed default; `BearerJson` also needs `CITO_PUSH_BEARER_TOKEN`. Keep signing
-and delivery secrets out of command lines and shared logs. The hosted Events
-API requires the client capability on each Events request. A successful push
-is receipt by the external service, not read or handled. Receivers of signed
-pushes should deduplicate retries by `webhook-id`.
+By default, `add` verifies the callback with a signed challenge. Use the bare
+`--no-challenge` flag only for an HTTPS receiver you have verified separately.
+It skips the verification POST, not the Hub's destination checks or delivery
+credentials: `StandardMcpEvent` still needs the signing secret and `BearerJson`
+needs its bearer token. See the [credential matrix and security checks](https://cito.tefx.one/docs/hosting.html#event-push).
+Keep secrets out of command lines and shared logs. Hosted `events/subscribe`
+always verifies the callback, and the hosted Events API requires a capability
+declaration on each Events request. A successful push is receipt by the
+external service, not read or handled. Receivers of signed pushes should
+deduplicate retries by `webhook-id`.
 
 To remove one registration, check the database and copy its exact
 `subscription_id` from `list`. Removal does not acknowledge signals:
