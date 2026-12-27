@@ -14,7 +14,7 @@
   "command": [
     "./bin/cito-plugin-pi"
   ],
-  "version": "0.34.1",
+  "version": "0.35.0",
   "processMatchers": [
     {"name": "pi"},
     {"programName": "pi-coding-agent"},
