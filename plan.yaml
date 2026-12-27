@@ -113879,7 +113879,7 @@ phases:
     claimed_at: '2026-12-27T15:18:32.317486Z'
   - id: v134.docs-dev-reference
     name: Redesign Plugin Authoring & Architecture/Reference Docs to 3-Column Layout
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -113973,6 +113973,15 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-27T15:18:32.318012Z'
+    done_at: '2026-12-27T15:25:32.976693+00:00'
+    evidence: Fast-forwarded a0b25343c9ac26eaebe7ec2079e9b0f598b35b89 onto main (worktree
+      & branch removed; 2 files +109/-56). Migrated site/docs/plugins.html and site/docs/architecture.html
+      to 3-column Calm Architectural Modernism layout with complete desktop/compact
+      outlines, zero inline styles, rel=prev/next, preserved plugin protocol, all
+      9 MCP tool cards, responsive topology diagrams, and updated listen/find synopses
+      to match Rust help. Verified python3.12 packaging/release.py check (0.34.1),
+      28/28 browser light/dark checks, site-clipboard.mjs 36/37 (sole failure is pre-existing
+      guide.html settings-apps-dark.png dimension owned by parallel sibling v134.docs-user-operator).
   - id: v134.consolidate-and-verify
     name: Consolidate Cross-Page Parity, Update Scoped Homepage Tests & Run Playwright
       5-Page Matrix Audit + Signoff Captures
