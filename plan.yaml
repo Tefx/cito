@@ -113124,7 +113124,7 @@ phases:
     agent: uiux-auditor
   - id: v133.gate
     name: Independent FULL phase gate for v133 before push to origin/main
-    status: claimed
+    status: pending
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Execute independent `PHASE_GATE / FULL` (`gate.report.v2`) for Phase `v133`\
       \ over `8ad61b7a6308d99c597820ddd8e1ad6399042bea..HEAD`, certifying before push\
@@ -113171,8 +113171,6 @@ phases:
     - v133.consolidate
     - v133.repair-r1
     agent: gate-reviewer
-    claimed_by: gate-reviewer
-    claimed_at: '2026-12-27T12:31:19.115106Z'
   - id: v133.repair-r1
     name: 'Repair R1 Frame-0 popover sizing, How Cito Works bottom-card alignment,
       All Types header contrast & refresh candidate DMG/captures (v133) [REQUIRES_SKILL:
