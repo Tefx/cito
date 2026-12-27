@@ -63,14 +63,20 @@ impl DaemonUpdates {
     }
 
     pub(super) fn projection(&self) -> Value {
-        let (availability, release) = match self.known.as_ref() {
-            Some(UpdateState::Unmanaged) => ("unmanaged", None),
-            Some(UpdateState::Current(r)) => ("current", Some(r)),
-            Some(UpdateState::Available(r)) => ("available", Some(r)),
-            Some(UpdateState::HomebrewAvailable(r)) => ("homebrew_available", Some(r)),
-            Some(UpdateState::ConfirmationRequired(r)) => ("confirmation_required", Some(r)),
-            None if self.ownership == Some(InstallOwnership::Unmanaged) => ("unmanaged", None),
-            None => ("unchecked", None),
+        let (owner, unmanaged_reason) = match self.ownership {
+            Some(InstallOwnership::Unmanaged(reason)) => (Some("unmanaged"), Some(reason)),
+            Some(InstallOwnership::HomebrewManaged) => (Some("homebrew_managed"), None),
+            Some(InstallOwnership::StandaloneManaged) => (Some("standalone_managed"), None),
+            None => (None, None),
+        };
+        // Unmanaged availability follows current ownership, not an older check.
+        let (availability, release) = match (unmanaged_reason, self.known.as_ref()) {
+            (Some(_), _) => ("unmanaged", None),
+            (_, Some(UpdateState::Current(r))) => ("current", Some(r)),
+            (_, Some(UpdateState::Available(r))) => ("available", Some(r)),
+            (_, Some(UpdateState::HomebrewAvailable(r))) => ("homebrew_available", Some(r)),
+            (_, Some(UpdateState::ConfirmationRequired(r))) => ("confirmation_required", Some(r)),
+            (_, Some(UpdateState::Unmanaged) | None) => ("unchecked", None),
         };
         let (progress, error) = match &self.phase {
             UpdatePhase::Idle => ("idle", None),
@@ -86,11 +92,6 @@ impl DaemonUpdates {
             UpdatePhase::Staged(..) => ("staged", None),
             UpdatePhase::Failed(error) => ("failed", Some(error)),
         };
-        let owner = self.ownership.map(|owner| match owner {
-            InstallOwnership::Unmanaged => "unmanaged",
-            InstallOwnership::HomebrewManaged => "homebrew_managed",
-            InstallOwnership::StandaloneManaged => "standalone_managed",
-        });
         fn major(s: &str) -> Option<(usize, &str)> {
             crate::core::primitives::parse_semver(s).map(|v| v[0])
         }
@@ -98,9 +99,17 @@ impl DaemonUpdates {
             UpdatePhase::Staged(_, Some(request)) => Some(&request.id),
             _ => None,
         };
-        json!({"restart_request":restart_request,"install_ownership":owner,"current_version":CITO_VERSION,"state":availability,"progress":progress,"error":error,
+        let mut update = json!({"restart_request":restart_request,"install_ownership":owner,"current_version":CITO_VERSION,"state":availability,"progress":progress,"error":error,
             "latest_version":release.map(|r| &r.latest_version), "release_url":release.map(|r| &r.release_url),
-            "major_jump":release.is_some_and(|r| major(&r.latest_version) > major(CITO_VERSION))})
+            "major_jump":release.is_some_and(|r| major(&r.latest_version) > major(CITO_VERSION))});
+        if let Some(reason) = unmanaged_reason {
+            update["unmanaged_reason"] = json!(match reason {
+                updater::UnmanagedReason::UnsignedOrDevBuild => "unsigned_or_dev_build",
+                #[cfg(any(target_os = "macos", test))]
+                updater::UnmanagedReason::OutsideApplications => "outside_applications",
+            });
+        }
+        update
     }
 
     fn start(

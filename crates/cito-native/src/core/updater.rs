@@ -15,9 +15,16 @@ const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InstallOwnership {
-    Unmanaged,
+    Unmanaged(UnmanagedReason),
     HomebrewManaged,
     StandaloneManaged,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnmanagedReason {
+    UnsignedOrDevBuild,
+    #[cfg(any(target_os = "macos", test))]
+    OutsideApplications,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -45,7 +52,7 @@ fn state(ownership: InstallOwnership, release: Release) -> Result<UpdateState, S
     let remote = stable(&release.latest_version)?;
     let local = parse_semver(CITO_VERSION).ok_or("Invalid installed version")?;
     Ok(match ownership {
-        InstallOwnership::Unmanaged => UpdateState::Unmanaged,
+        InstallOwnership::Unmanaged(_) => UpdateState::Unmanaged,
         _ if remote <= local => UpdateState::Current(release),
         InstallOwnership::HomebrewManaged => UpdateState::HomebrewAvailable(release),
         _ if remote[0] > local[0] => UpdateState::ConfirmationRequired(release),
@@ -173,13 +180,13 @@ pub fn install_ownership() -> InstallOwnership {
     if let Some((ownership, _, _)) = mac::running() {
         return ownership;
     }
-    InstallOwnership::Unmanaged
+    InstallOwnership::Unmanaged(UnmanagedReason::UnsignedOrDevBuild)
 }
 
 pub fn check_update(dir: &Path) -> (InstallOwnership, Result<(UpdateState, Duration), String>) {
     let owner = install_ownership();
     let checked = || {
-        if owner == InstallOwnership::Unmanaged {
+        if matches!(owner, InstallOwnership::Unmanaged(_)) {
             return Ok((UpdateState::Unmanaged, Duration::ZERO));
         }
         let _lock = try_lock(dir)?;
@@ -447,7 +454,7 @@ mod mac {
             return InstallOwnership::HomebrewManaged;
         }
         if app != Path::new("/Applications/Cito.app") && app != home.join("Applications/Cito.app") {
-            return InstallOwnership::Unmanaged;
+            return InstallOwnership::Unmanaged(UnmanagedReason::OutsideApplications);
         }
         if !writable {
             InstallOwnership::HomebrewManaged
@@ -462,6 +469,7 @@ mod mac {
         if exe != app.join("Contents/Helpers/cito-native") || app.file_name()? != "Cito.app" {
             return None;
         }
+        // Only a verified release bundle reaches location and ownership classification.
         let info = checked(
             Command::new("/usr/bin/codesign")
                 .args(["--display", "--verbose=4"])
@@ -854,7 +862,7 @@ mod mac {
             assert_eq!(classify(&app, false), InstallOwnership::HomebrewManaged);
             assert_eq!(
                 classify(&root.join("Downloads/Cito.app"), true),
-                InstallOwnership::Unmanaged
+                InstallOwnership::Unmanaged(UnmanagedReason::OutsideApplications)
             );
             fs::create_dir_all(cask.join(".metadata")).unwrap();
             let custom = home.join("Custom Apps/Cito.app");
@@ -890,7 +898,6 @@ mod mac {
             ] {
                 assert_eq!(team(&invalid), None);
             }
-            assert_eq!(install_ownership(), InstallOwnership::Unmanaged);
         }
 
         #[test]
@@ -1243,6 +1250,18 @@ pub(super) mod tests {
         assert!(tagged(&latest, "https://example.org/releases/tag/v1.2.3").is_err());
         assert!(tagged(&latest, "tag/v1.2.3-rc.1").is_err());
     }
+    #[test]
+    fn dev_executable_is_unmanaged_before_release_discovery() {
+        let dir = sandbox().join("absent");
+        let (owner, result) = check_update(&dir);
+        assert_eq!(
+            owner,
+            InstallOwnership::Unmanaged(UnmanagedReason::UnsignedOrDevBuild)
+        );
+        assert_eq!(result.unwrap(), (UpdateState::Unmanaged, Duration::ZERO));
+        assert!(!dir.exists());
+    }
+
     #[test]
     fn major_update_needs_confirmation_but_homebrew_never_self_installs() {
         let latest = Url::parse(LATEST).unwrap();

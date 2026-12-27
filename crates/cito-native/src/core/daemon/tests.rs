@@ -4020,6 +4020,57 @@ fn hub_order_actions_persist_and_rank_settings_directory_and_mcp() -> Result<(),
 }
 
 #[test]
+fn update_projection_explains_only_unmanaged_ownership() -> Result<(), String> {
+    use updater::{Release, UnmanagedReason};
+
+    let (_dir, mut service) = TestService::local()?;
+    let initial = service.settings();
+    assert_eq!(initial["update"]["state"], "unchecked");
+    assert!(initial["update"].get("unmanaged_reason").is_none());
+
+    let release = Release {
+        latest_version: "0.99.0".into(),
+        release_url: "https://example.com/releases/tag/v0.99.0".into(),
+    };
+    service.updates.known = Some(UpdateState::Available(release.clone()));
+    for (reason, wire) in [
+        (UnmanagedReason::UnsignedOrDevBuild, "unsigned_or_dev_build"),
+        (UnmanagedReason::OutsideApplications, "outside_applications"),
+    ] {
+        service.updates.ownership = Some(InstallOwnership::Unmanaged(reason));
+        let update = &service.settings()["update"];
+        assert_eq!(update["install_ownership"], "unmanaged");
+        assert_eq!(update["state"], "unmanaged");
+        assert_eq!(update["unmanaged_reason"], wire);
+        assert!(update["latest_version"].is_null());
+    }
+
+    for (owner, known, wire, state) in [
+        (
+            InstallOwnership::StandaloneManaged,
+            UpdateState::Available(release.clone()),
+            "standalone_managed",
+            "available",
+        ),
+        (
+            InstallOwnership::HomebrewManaged,
+            UpdateState::HomebrewAvailable(release),
+            "homebrew_managed",
+            "homebrew_available",
+        ),
+    ] {
+        service.updates.ownership = Some(owner);
+        service.updates.known = Some(known);
+        let update = &service.settings()["update"];
+        assert_eq!(update["install_ownership"], wire);
+        assert_eq!(update["state"], state);
+        assert_eq!(update["latest_version"], "0.99.0");
+        assert!(update.get("unmanaged_reason").is_none());
+    }
+    Ok(())
+}
+
+#[test]
 fn updater_admits_off_loop_and_settles_only_the_requesting_mailbox() -> Result<(), String> {
     let (_dir, mut s) = TestService::local()?;
     let mailbox = Arc::new(UiMailbox::default());
@@ -4052,6 +4103,10 @@ fn updater_admits_off_loop_and_settles_only_the_requesting_mailbox() -> Result<(
         assert_eq!(terminal["ok"], op == "check_for_updates");
         assert_eq!(terminal["update"]["install_ownership"], "unmanaged");
         assert_eq!(
+            terminal["update"]["unmanaged_reason"],
+            "unsigned_or_dev_build"
+        );
+        assert_eq!(
             terminal["update"]["error"].is_string(),
             op == "install_update"
         );
@@ -4070,6 +4125,8 @@ fn updater_admits_off_loop_and_settles_only_the_requesting_mailbox() -> Result<(
     }));
     let reset = &s.settings()["update"];
     assert_eq!(reset["progress"], "idle");
+    assert_eq!(reset["state"], "unmanaged");
+    assert_eq!(reset["unmanaged_reason"], "unsigned_or_dev_build");
     assert!(reset["error"].is_null() && reset["latest_version"].is_null());
     Ok(())
 }
