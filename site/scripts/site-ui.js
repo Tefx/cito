@@ -95,12 +95,25 @@
 
   const outlineLinks = [...document.querySelectorAll('.docs-toc a[href^="#"], .toc-compact a[href^="#"]')];
   if (outlineLinks.length) {
-    const updateOutline = () => outlineLinks.forEach(link => {
-      if (link.hash === location.hash) link.setAttribute('aria-current', 'location');
-      else link.removeAttribute('aria-current');
-    });
-    // Use the browser's normal history, scrolling and keyboard navigation.
-    window.addEventListener('hashchange', updateOutline);
+    const headings = [...new Set(outlineLinks.map(link => document.getElementById(link.hash.slice(1))))];
+    let current;
+    function updateOutline() {
+      // Use the same reading line as native fragment navigation, below the sticky chrome.
+      const readingLine = parseFloat(getComputedStyle(root).scrollPaddingTop) + 1;
+      const last = headings.at(-1);
+      const atEnd = scrollY + root.clientHeight >= root.scrollHeight - 1;
+      const heading = atEnd && last.getBoundingClientRect().top < root.clientHeight ? last :
+        headings.findLast(item => item.getBoundingClientRect().top <= readingLine) ?? headings[0];
+      if (heading === current) return;
+      current = heading;
+      for (const link of outlineLinks) {
+        if (link.hash === `#${heading.id}`) link.setAttribute('aria-current', 'location');
+        else link.removeAttribute('aria-current');
+      }
+    }
+    // Observe scrolling without rewriting fragments or stealing focus from the reader.
+    window.addEventListener('scroll', updateOutline, {passive: true});
+    for (const event of ['resize', 'hashchange', 'pageshow']) window.addEventListener(event, updateOutline);
     for (const link of outlineLinks) link.addEventListener('click', event => {
       if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
       // Let fragment navigation place focus on the target even after the disclosure closes.

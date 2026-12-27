@@ -157,7 +157,7 @@
                 <text class="svg-accent" x="344" y="19" text-anchor="middle">Thin Cito bridge</text>
                 <text x="448" y="19">Direct wake</text>
               </g>
-              <g class="svg-wire">
+              <g class="svg-routes">
                 <path class="wire-blue" d="M242 58C261 58 261 106 280 106" />
                 <path d="M242 113C261 113 261 138 280 138 M242 168C261 168 261 170 280 170 M242 223C261 223 261 202 280 202 M242 278C261 278 261 234 280 234 M242 333C261 333 261 266 280 266" />
                 <path class="wire-blue" d="M408 124C427 124 427 86 446 86 M408 186H446" />
@@ -178,7 +178,7 @@
                   <rect class="svg-hub" x="280" y="64" width="128" height="244" rx="14" />
                   <text class="svg-hub-title" x="344" y="122">Cito</text>
                   <text class="svg-secondary" x="344" y="148">Local-first Hub</text>
-                  <path class="svg-wire" d="M298 176H390" />
+                  <path class="svg-divider" d="M298 176H390" />
                   <text x="344" y="206">Address book</text>
                   <text class="svg-accent" x="344" y="236">Direct wake</text>
                   <text class="svg-secondary" x="344" y="266">Open protocol</text>
@@ -310,21 +310,23 @@
         <div class="grid-12 tools-split">
           <article class="col-6 panel-card">
             <div>
-              <h3>Connected Apps &amp; Channels</h3>
+              <h3 id="apps-heading">Connected Apps &amp; Channels</h3>
               <p>Set up locally in Settings → Agent Apps, or connect remotely via HTTPS.</p>
-              <table class="apps-table" aria-labelledby="harnesses-heading">
-                <thead><tr><th scope="col">App or channel</th><th scope="col">Terminal</th><th scope="col">Desktop</th></tr></thead>
-                <tbody>
-                  <tr><th scope="row"><a href="./docs/guide.html#pi" aria-label="Pi (Primary)">Pi</a><span class="pill tone-blue" data-label="Primary" aria-hidden="true"></span></th><td>pi CLI</td><td>—</td></tr>
-                  <tr><th scope="row"><a href="./docs/guide.html#codex">Codex</a></th><td>codex CLI</td><td>Codex.app · ChatGPT.app (local threads)</td></tr>
-                  <tr><th scope="row"><a href="./docs/guide.html#antigravity">Antigravity</a></th><td>agy CLI</td><td>Antigravity.app</td></tr>
-                  <tr><th scope="row"><a href="./docs/guide.html#claude">Claude Code</a> <span class="experimental">Experimental</span></th><td>claude CLI</td><td>Claude.app (Code tab only)</td></tr>
-                </tbody>
-                <tfoot>
-                  <tr><th scope="row"><a href="./docs/guide.html#cloud-chat">Remote MCP / Webhook</a></th><td colspan="2">HTTPS connector · Optional webhook for Events-capable clients</td></tr>
-                  <tr><th scope="row"><a href="./docs/guide.html#telegram-pairing">Telegram</a></th><td colspan="2">Alerts · Two-way replies when paired on a Primary Hub</td></tr>
-                </tfoot>
-              </table>
+              <div class="apps-table-wrap" role="region" aria-labelledby="apps-heading" tabindex="0">
+                <table class="apps-table" aria-labelledby="harnesses-heading">
+                  <thead><tr><th scope="col">App or channel</th><th scope="col">Terminal</th><th scope="col">Desktop</th></tr></thead>
+                  <tbody>
+                    <tr><th scope="row"><a href="./docs/guide.html#pi" aria-label="Pi (Primary)">Pi</a><span class="pill tone-blue" data-label="Primary" aria-hidden="true"></span></th><td>pi CLI</td><td>—</td></tr>
+                    <tr><th scope="row"><a href="./docs/guide.html#codex">Codex</a></th><td>codex CLI</td><td>Codex.app · ChatGPT.app (local threads)</td></tr>
+                    <tr><th scope="row"><a href="./docs/guide.html#antigravity">Antigravity</a></th><td>agy CLI</td><td>Antigravity.app</td></tr>
+                    <tr><th scope="row"><a href="./docs/guide.html#claude">Claude Code</a> <span class="experimental">Experimental</span></th><td>claude CLI</td><td>Claude.app (Code tab only)</td></tr>
+                  </tbody>
+                  <tfoot>
+                    <tr><th scope="row"><a href="./docs/guide.html#cloud-chat">Remote MCP / Webhook</a></th><td colspan="2">HTTPS connector · Optional webhook for Events-capable clients</td></tr>
+                    <tr><th scope="row"><a href="./docs/guide.html#telegram-pairing">Telegram</a></th><td colspan="2">Alerts · Two-way replies when paired on a Primary Hub</td></tr>
+                  </tfoot>
+                </table>
+              </div>
             </div>
             <div class="doc-links-bar"><a class="inline-link" href="./docs/guide.html#agent-apps">Set up your apps&nbsp;→</a></div>
           </article>

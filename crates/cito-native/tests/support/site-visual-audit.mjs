@@ -87,6 +87,7 @@ function measureLayout() {
   const all = (selector, el = document) => [...el.querySelectorAll(selector)].filter(visible);
   if (root.scrollWidth > root.clientWidth) issues.push(`horizontal overflow: ${root.scrollWidth - root.clientWidth}px`);
   if (devicePixelRatio !== 2) issues.push(`unexpected DPR: ${devicePixelRatio}`);
+  if (document.querySelector('[style]')) issues.push('Unexpected inline style');
   for (const image of all('img')) if (!image.complete || !image.naturalWidth) issues.push(`broken image: ${image.currentSrc || image.src}`);
 
   // Range fragments catch inline and vertical clipping that element scrollWidth misses.
@@ -157,6 +158,70 @@ function measureLayout() {
   return issues;
 }
 
+function measureTables() {
+  const issues = [];
+  const range = document.createRange();
+  const fragments = () => [...range.getClientRects()].filter(rect => rect.width && rect.height);
+  let envNames = 0;
+  for (const code of document.querySelectorAll('.docs-table :is(th, td):first-child code')) {
+    if (code.closest('.env-table') && code.textContent.startsWith('CITO_')) envNames++;
+    range.selectNodeContents(code);
+    if (fragments().length !== 1) issues.push(`split table token: ${code.textContent}`);
+  }
+  const headers = [...document.querySelectorAll('.apps-table thead th')];
+  for (const th of headers) {
+    range.selectNodeContents(th);
+    if (fragments().length !== 1) issues.push(`split matrix header: ${th.textContent}`);
+  }
+  for (const th of document.querySelectorAll('.apps-table :is(tbody, tfoot) th')) {
+    const texts = document.createTreeWalker(th, NodeFilter.SHOW_TEXT);
+    for (let node; (node = texts.nextNode());) for (const {0: word, index} of node.data.matchAll(/\S+/g)) {
+      range.setStart(node, index);
+      range.setEnd(node, index + word.length);
+      if (fragments().length > 1) issues.push(`split matrix row header: ${word}`);
+    }
+  }
+  for (const wrap of document.querySelectorAll('.docs-table-wrap, .apps-table-wrap')) {
+    const {overflowX} = getComputedStyle(wrap);
+    if (!/^(auto|scroll)$/.test(overflowX) || wrap.tabIndex !== 0) issues.push('Table has no keyboard-accessible scroll container');
+    if (wrap.scrollWidth <= wrap.clientWidth) continue;
+    wrap.scrollLeft = wrap.scrollWidth;
+    if (wrap.scrollLeft < wrap.scrollWidth - wrap.clientWidth - 1) issues.push('Last table column is unreachable');
+    wrap.scrollLeft = 0;
+  }
+  return {issues, envNames, headers: headers.map(th => th.textContent)};
+}
+
+function measureRouteContrast() {
+  const context = document.createElement('canvas').getContext('2d', {willReadFrequently: true});
+  const luminance = () => [...context.getImageData(0, 0, 1, 1).data].slice(0, 3).reduce((sum, channel, index) => {
+    const s = channel / 255;
+    return sum + (s <= .04045 ? s / 12.92 : ((s + .055) / 1.055) ** 2.4) * [.2126, .7152, .0722][index];
+  }, 0);
+  const groups = {
+    arrows: ['.stage-connector path', '.hero-stage'],
+    connectors: ['.svg-routes path', '.visual-frame'],
+    ports: ['.svg-ports circle', '.visual-frame'],
+  };
+  return Object.fromEntries(Object.entries(groups).map(([name, [selector, surface]]) => [name,
+    [...document.querySelectorAll(selector)].map(shape => {
+      const style = getComputedStyle(shape);
+      context.clearRect(0, 0, 1, 1);
+      context.fillStyle = getComputedStyle(shape.closest(surface)).backgroundColor;
+      context.fillRect(0, 0, 1, 1);
+      const background = luminance();
+      if (style.stroke === 'none' || !parseFloat(style.strokeWidth) || !shape.checkVisibility()) return 1;
+      context.save();
+      context.globalAlpha = Number(style.strokeOpacity) * Number(style.opacity);
+      context.fillStyle = style.stroke;
+      context.fillRect(0, 0, 1, 1);
+      context.restore();
+      const foreground = luminance();
+      return (Math.max(background, foreground) + .05) / (Math.min(background, foreground) + .05);
+    }),
+  ]));
+}
+
 async function ready(page, path) {
   const res = await page.goto(`${origin}/${path}`, {waitUntil: 'load'});
   assert.ok(res?.ok(), `${path}: navigation failed`);
@@ -185,6 +250,7 @@ async function exerciseHome(page, issues) {
       return [top + scrollY, height];
     }));
   const initialLayout = await layout();
+  const contrast = [];
   async function check(index) {
     const current = page.locator('.signal-nav [aria-current="step"]');
     assert.equal(await current.count(), 1);
@@ -194,6 +260,16 @@ async function exerciseHome(page, issues) {
     assert.equal(await trace.innerText(), routes[index]);
     const drift = Math.max(...(await layout()).map((edge, i) => Math.abs(edge - initialLayout[i])));
     assert.ok(drift <= 1, `Workflow step ${index + 1} shifts the layout by ${drift.toFixed(2)}px`);
+    if (!contrast[index]) {
+      contrast[index] = await page.evaluate(measureRouteContrast);
+      // Keep a margin over the 3:1 non-text threshold for all meaningful route strokes.
+      for (const [group, ratios] of Object.entries(contrast[index])) {
+        assert.ok(ratios.length, `No ${group} measured`);
+        for (const [i, ratio] of ratios.entries()) {
+          if (ratio < 3.2) issues.push(`Step ${index + 1} ${group} ${i + 1}: ${ratio.toFixed(2)}:1 < 3.2:1`);
+        }
+      }
+    }
     issues.push(...await page.evaluate(measureLayout));
   }
   await check(0);
@@ -227,6 +303,7 @@ async function exerciseHome(page, issues) {
   assert.equal(await reply.isVisible(), true);
   assert.equal(await demo.locator('.reply-waiting').isVisible(), true);
   assert.equal(await demo.getByRole('status').innerText(), 'Example reply · No messages are sent.');
+  return contrast;
 }
 
 async function exerciseOutline(page, issues) {
@@ -240,8 +317,19 @@ async function exerciseOutline(page, issues) {
   assert.deepEqual(await hrefs(compact), headings);
   assert.deepEqual(await hrefs(desktop), headings);
   const outline = inCompact ? compact : desktop;
+  const markers = page.locator(':is(.docs-toc, .toc-compact) a[aria-current="location"]');
+  const activeDestinations = () => markers.evaluateAll(links => links.map(link => link.hash));
+  assert.equal(await page.evaluate(() => scrollY), 0);
+  assert.deepEqual(await activeDestinations(), [headings[0], headings[0]], 'Both outlines mark the first section at y = 0');
   if (inCompact) await compact.locator('summary').click();
   issues.push(...await page.evaluate(measureLayout));
+  const marked = outline.locator('a[aria-current="location"]');
+  assert.ok(await marked.evaluate(el => {
+    const active = getComputedStyle(el);
+    const inactive = getComputedStyle(el.closest('nav').querySelector('a:not([aria-current])'));
+    return parseFloat(active.borderInlineStartWidth) > 0 && active.borderInlineStartColor !== inactive.borderInlineStartColor &&
+      active.color !== inactive.color;
+  }), 'Current section has a visible accent bar and highlighted text');
   const link = outline.getByRole('link').nth(1);
   const hash = await link.getAttribute('href');
   await link.focus();
@@ -255,6 +343,15 @@ async function exerciseOutline(page, issues) {
     focused: document.activeElement === el}));
   assert.ok(target.top >= target.chromeBottom - 1 && target.top < target.height, `TOC target ${hash} obscured: ${JSON.stringify(target)}`);
   assert.ok(target.focused, `TOC target ${hash} did not receive keyboard focus`);
+
+  const middle = headings[Math.floor(headings.length / 2)];
+  for (const section of [middle, headings.at(-1), middle, headings[0]]) {
+    await page.locator(section).evaluate(el => el.scrollIntoView());
+    await page.waitForFunction(section => [...document.querySelectorAll(':is(.docs-toc, .toc-compact) a[aria-current="location"]')]
+      .filter(link => link.hash === section).length === 2, section);
+    assert.deepEqual(await activeDestinations(), [section, section]);
+    assert.equal(await page.evaluate(() => location.hash), hash, 'Scrolling must not rewrite the fragment');
+  }
 }
 
 async function capture(page, path, theme, viewport, files) {
@@ -304,6 +401,10 @@ try {
         try {
           await ready(page, path);
           issues.push(...await page.evaluate(measureLayout));
+          const tables = await page.evaluate(measureTables);
+          issues.push(...tables.issues);
+          if (path === 'docs/hosting.html') assert.ok(tables.envNames > 0, 'No environment variables measured');
+          if (path === 'index.html') assert.deepEqual(tables.headers, ['App or channel', 'Terminal', 'Desktop']);
           diagrams.push(await page.evaluate(measureSvg));
           if (path === 'docs/architecture.html') {
             const src = await page.locator('img.topology-svg').evaluate(img => img.currentSrc);
@@ -321,7 +422,11 @@ try {
           await capture(page, path, theme, viewport, files);
           if (path === 'index.html') {
             await ready(page, path);
-            await exerciseHome(page, issues);
+            const contrast = await exerciseHome(page, issues);
+            if (viewport.width === 1440) {
+              const minimum = Math.min(...contrast.flatMap(step => Object.values(step).flat()));
+              console.log(`Route contrast (${theme}): Grok → Pi ${contrast[2].arrows[0].toFixed(2)}:1, Codex → Hub ${contrast[2].connectors[1].toFixed(2)}:1, minimum across all routes and steps ${minimum.toFixed(2)}:1`);
+            }
           } else await exerciseOutline(page, issues);
         } catch (error) {
           issues.push(error.stack ?? String(error));

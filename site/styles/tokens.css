@@ -11,6 +11,9 @@
   --line: light-dark(rgb(22 21 20 / 10%), rgb(255 255 255 / 10%));
   --line-strong: light-dark(rgb(22 21 20 / 18%), rgb(255 255 255 / 20%));
   --control-border: light-dark(#8e867d, #79736c);
+  --route-stroke: light-dark(#858078, #78736c);
+  --route-sage: light-dark(#16813e, #22c55e);
+  --route-amber: light-dark(#b86204, #f59e0b);
   --accent: light-dark(#2563eb, #60a5fa);
   --accent-hover: light-dark(#1d4ed8, #93c5fd);
   --accent-ink: light-dark(#1d4ed8, #60a5fa);
