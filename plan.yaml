@@ -114214,6 +114214,7 @@ phases:
     - v134.consolidate-and-verify
     - v134.topology-svg-fix
     - v134.visual-polish
+    - v134.gate-repair
     agent: gate-reviewer
   - id: v134.topology-svg-fix
     name: Fix Topology SVG Vertical Clearance & Remote MCP Copy
@@ -114438,3 +114439,92 @@ phases:
       0, 13 refreshed DPR-2 PNGs in /tmp/cito-v134-signoff/final/), site-clipboard.mjs
       37/37 PASS, python3.12 packaging/release.py check (0.34.1), git diff --check
       clean.'
+  - id: v134.gate-repair
+    name: Fix Hosting Table Identifier Wrapping, Social Card Alt Metadata & Hosting
+      UI Labels (v134)
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: ui-craft]
+
+
+      Deliver:
+
+      - [HOSTING_TABLE_IDENTIFIERS_WRAP] site/styles/main.css & crates/cito-native/tests/support/site-visual-audit.mjs
+      — Prevent ALL atomic identifiers inside ALL `.docs-table` cells (not just `:first-child
+      code`, including description/credential columns such as `CITO_PUSH_SIGNING_SECRET`,
+      `CITO_PUSH_BEARER_TOKEN`, `CITO_PLUGIN_TELEGRAM_BOT_TOKEN`, `APPLE_SIGNING_IDENTITY`)
+      from wrapping mid-token at `390`, `1080`, and `1440` CSS px in both light and
+      dark themes, while preserving page width (zero page overflow) and keyboard-accessible
+      horizontal scrolling through the last column via `.docs-table-wrap`. Extend
+      `crates/cito-native/tests/support/site-visual-audit.mjs` to assert single-fragment
+      atomic identifiers across every column of Hosting tables at `390`, `1080`, and
+      `1440` CSS px in both themes.
+
+      - [SOCIAL_CARD_ALT_DESCRIBES_REPLACED_IMAGE] site/index.html, site/docs/guide.html,
+      site/docs/hosting.html, site/docs/plugins.html, site/docs/architecture.html
+      — Visually inspect `site/assets/og-card.png` (leaving the 1200x630 RGBA image
+      intact) and update both `og:image:alt` and `twitter:image:alt` (identical per
+      page) across all 5 HTML pages so they accurately describe the actual shared
+      card (Cito wordmark, "Built for Pi" tagline, and route illustration) instead
+      of the retired macOS menu bar / Inbox screenshot.
+
+      - [HOSTING_UI_LABEL_LAG] site/docs/hosting.html — Update the 3 stale macOS control
+      labels ("Share This Mac as a Hub" -> "Share This Mac", "Local IP" -> "Local
+      Network", "Add Hub…" -> "Add by URL…") to match `site/docs/guide.html` and `src/macos/SettingsHubsView.swift`.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Grounded in `/tmp/cito-v134-gate.full.r1.report.json` (`git:8428787a`).
+
+      - Inspect `site/styles/main.css` around lines 8-9 and 460-465, `site/docs/hosting.html`
+      lines 93, 125, 277-284, 343, 361, lines 17-18 of all 5 HTML pages, and `crates/cito-native/tests/support/site-visual-audit.mjs`
+      lines 176-208.
+
+      - Preserve zero inline `style=` on all 5 HTML pages, English-only neutral copy,
+      and exact `og:image:alt == twitter:image:alt` parity checked by `site-clipboard.mjs`.
+
+
+      Boundary:
+
+      - Owner: frontend-engineer
+
+      - scope.allowed_paths: ["site/styles/main.css", "site/index.html", "site/docs/guide.html",
+      "site/docs/hosting.html", "site/docs/plugins.html", "site/docs/architecture.html",
+      "crates/cito-native/tests/support/site-visual-audit.mjs"]
+
+      - scope.blocked_paths: ["Cargo.toml", "Cargo.lock", "crates/cito-native/Cargo.toml",
+      "crates/cito-native/src/**", "src/macos/**", "plugins/**", "packaging/**", ".github/**",
+      "bin/**", "plan.yaml"]
+
+
+      Admit:
+
+      - `node crates/cito-native/tests/support/site-visual-audit.mjs`, `node crates/cito-native/tests/support/site-clipboard.mjs`,
+      `python3.12 packaging/release.py check`, and `git diff --check` all exit 0 with
+      all 3 items verified.
+
+
+      Recovery:
+
+      - Revert partial edits within `allowed_paths` on check failure; escalate only
+      if a fix requires touching a blocked path.'
+    verification: node crates/cito-native/tests/support/site-visual-audit.mjs && node
+      crates/cito-native/tests/support/site-clipboard.mjs && python3.12 packaging/release.py
+      check && git diff --check
+    refs:
+    - site/styles/main.css
+    - site/index.html
+    - site/docs/guide.html
+    - site/docs/hosting.html
+    - site/docs/plugins.html
+    - site/docs/architecture.html
+    - site/assets/og-card.png
+    - crates/cito-native/tests/support/site-visual-audit.mjs
+    - src/macos/SettingsHubsView.swift
+    depends_on:
+    - v134.visual-polish
+    agent: frontend-engineer
