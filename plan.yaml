@@ -111846,7 +111846,7 @@ phases:
       diff --check clean).
   - id: v132.capture-before
     name: Capture Multi-State Pre-Remediation Screenshots & Manifest (3 Surface Families)
-    status: claimed
+    status: done
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- [C1] target/v132-signoff/audit-before/ — Build/capture multi-state\
       \ pre-remediation screenshots of current origin/main (733b3a61 + docs/design/)\
@@ -111898,6 +111898,20 @@ phases:
     agent: integration-verifier
     claimed_by: integration-verifier
     claimed_at: '2026-12-27T07:53:20.697834Z'
+    done_at: '2026-12-27T08:29:07.350862+00:00'
+    evidence: 'Captured 158 PNGs + 9 plaintext wake cards across all 3 surface families
+      into target/v132-signoff/audit-before/ (indexed in target/v132-signoff/audit-before/MANIFEST.md):
+      24 macOS WindowServer captures, 47 labeled offscreen captures, 32 headless Chromium
+      MCP App captures (360px Dark/Light, 480px Light, 500px Dark + metrics.json:
+      0 overflow, 0 sampled contrast failures), 55 real Pi PTY captures (80/110 col
+      Dark+Light), and 9 Claude/Codex/Antigravity plaintext wake cards.
+
+      WindowServer z-order/focus/refresh probes passed in both themes (Directory stacked
+      above Inbox/Settings, discard sheet stacked above Directory, Escape dismissed
+      sheet without losing draft, background refresh preserved draft text & focus).
+      Gaps recorded in MANIFEST.md: Codex/Antigravity lack native badges; supplemental
+      Pi /cito off confirmation omitted at 110-col Dark (unread clearing captured).
+      Clean git status, DMG detached, zero orphans.'
   - id: v132.audit-before
     name: Independent 3-Way Blind Visual Audit & Gap Ledger
     status: pending
