@@ -113032,7 +113032,7 @@ phases:
     status: pending
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Independently verify live runtime seams, candidate DMG integrity,\
-      \ and real WindowServer capture completeness on the merged `v133.consolidate`\
+      \ and real WindowServer capture completeness on the merged `v133.repair-r1`\
       \ HEAD, reporting via `verifier.report.v2`:\n  1. Verify `target/v133-signoff/candidate/Cito-macos-arm64.dmg`\
       \ and `.sha256`: checksum match, `hdiutil verify`, mounted bundle `codesign\
       \ --verify --deep --strict`, exact bundle manifest count (`60/60` or verified\
@@ -113048,11 +113048,14 @@ phases:
       \ smoke checks (using disposable temp `CITO_STATE_DIR` only): confirm `tests/macos/run_swift_tests.sh`\
       \ Frame-0 `popoverContentSize` & collapse convergence checks and daemon-to-companion\
       \ `unmanaged_reason` projection round-trip; confirm zero mutations to `blocked_paths`,\
-      \ live `~/.cito/`, running daemon, installed `Cito.app`, or prior `target/{route-b,v128,v130,v131,v132}-signoff/`.\n\
-      \nBoundary:\n- Read-only verification (`no_repo_change`); never edit repo files,\
-      \ never touch live `~/.cito/`, running daemon, installed `Cito.app`, or prior\
-      \ signoff directories.\n\nAdmit:\n- Structured `verifier.report.v2` with exact\
-      \ command receipts, DMG audit metrics, and screenshot manifest verification.\n\
+      \ running daemon, installed `Cito.app`, or prior `target/{route-b,v128,v130,v131,v132}-signoff/`.\
+      \ Note: live `~/.cito/` WAL/cache drift during verification is attributed to\
+      \ the concurrently running host Cito daemon — verify non-interference via strict\
+      \ `CITO_STATE_DIR` isolation and read-only checks without stopping the live\
+      \ daemon.\n\nBoundary:\n- Read-only verification (`no_repo_change`); never edit\
+      \ repo files, never stop or mutate the live host daemon, live `~/.cito/`, installed\
+      \ `Cito.app`, or prior signoff directories.\n\nAdmit:\n- Structured `verifier.report.v2`\
+      \ with exact command receipts, DMG audit metrics, and screenshot manifest verification.\n\
       \nRecovery:\n- Report any missing artifact, failed check, or runtime regression\
       \ as a `FAIL` finding with exact reproduction receipt; do not patch code."
     verification: shasum -a 256 -c target/v133-signoff/candidate/Cito-macos-arm64.dmg.sha256
@@ -113067,6 +113070,7 @@ phases:
     - tests/macos/run_swift_tests.sh
     depends_on:
     - v133.consolidate
+    - v133.repair-r1
     agent: integration-verifier
   - id: v133.audit-uiux
     name: Independent blind UI/UX visual audit over target/v133-signoff/final/ vs
@@ -113116,6 +113120,7 @@ phases:
     - docs/design/macos/approved/option-c-complete.html
     depends_on:
     - v133.consolidate
+    - v133.repair-r1
     agent: uiux-auditor
   - id: v133.gate
     name: Independent FULL phase gate for v133 before push to origin/main
@@ -113164,4 +113169,97 @@ phases:
     - docs/design/macos/approved/workspace-inbox-dark.png
     depends_on:
     - v133.consolidate
+    - v133.repair-r1
     agent: gate-reviewer
+  - id: v133.repair-r1
+    name: 'Repair R1 Frame-0 popover sizing, How Cito Works bottom-card alignment,
+      All Types header contrast & refresh candidate DMG/captures (v133) [REQUIRES_SKILL:
+      dse-closure]'
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure]
+
+
+      Deliver:
+
+      1. [VR-RUNTIME-SMOKE] `tests/macos/AppShellWindowTests.swift:146`, `src/macos/AppShell.swift`,
+      `src/macos/MenuPopoverView.swift`, `src/macos/CitoDesignSystem.swift` — Reproduce
+      the real WindowServer Frame-0 failure (`FAIL line 146: The first frame must
+      already use the sparse fitted height`), print exact `initial`, `popover.contentSize`,
+      and `visibleHeight` on diagnostic failure, fix the real root cause so Frame-0
+      fitted height equals shown `popover.contentSize` and stays well below `visibleHeight
+      - 28 - 80`, and ensure collapse + re-expansion assertions execute and PASS in
+      unmodified `tests/macos/run_swift_tests.sh`.
+
+      2. [UX-HOW-IT-WORKS] `src/macos/HowCitoWorksView.swift` — Align lower edges
+      of the paired bottom cards (`Local vs Cloud MCP` and `Prompt Guard vs Agent
+      Management`, previously stepped by 32 px / 16 pt at 2x) cleanly without clipping
+      copy or introducing scrolling in both Dark and Light (`1040x788 px` / `520x394
+      pt`).
+
+      3. [UX-DIRECTORY-FILTERS] `src/macos/QuickSearchComposer.swift`, `src/macos/CitoDesignSystem.swift`
+      — Improve `Agent Apps` section header readability in the expanded `All Types`
+      menu (previously ~2.12:1 Dark / ~1.88:1 Light) so sampled Display P3 foreground/background
+      contrast reaches >= 4.5:1 while remaining visually distinct from selectable
+      items (or, only if OS-locked after testing native SwiftUI/AppKit options, document
+      the stock macOS `NSMenuItem.sectionHeader` platform constraint clearly with
+      tested options and contrast readings).
+
+      4. [EVIDENCE-PROVENANCE] Rebuild detached 0.34.1 candidate DMG and refresh changed
+      WindowServer captures strictly under `target/v133-signoff/`: `candidate/Cito-macos-arm64.dmg`
+      + `.sha256`, `final/windowserver/how-cito-works-{dark,light}.png`, `final/windowserver/directory-all-types-{dark,light}.png`,
+      `final/windowserver/menu-folded-{dark,light}.png`, plus `final/MANIFEST.md`
+      clearly recording exact product SHA vs Vectl claim SHA and honest Light-menu
+      binary provenance.
+
+
+      Boundary:
+
+      - scope.allowed_paths: `src/macos/AppShell.swift`, `src/macos/MenuPopoverView.swift`,
+      `src/macos/HowCitoWorksView.swift`, `src/macos/QuickSearchComposer.swift`, `src/macos/CitoDesignSystem.swift`,
+      `tests/macos/AppShellWindowTests.swift`, `tests/macos/StoreTests.swift`, `tools/capture_screenshots.py`
+      (artifact outputs strictly under `target/v133-signoff/`).
+
+      - scope.blocked_paths: `Cargo.toml`, `Cargo.lock`, `crates/cito-native/Cargo.toml`,
+      `packaging/**`, `.github/**`, `bin/**`, `plugins/*/bin/**`, `plan.yaml`.
+
+      - Hard boundaries: version stays `0.34.1`; zero tags/Release/Homebrew/Pages;
+      keep `bin/`, `plugins/*/bin/`, live `~/.cito/`, running host daemon, installed
+      `Cito.app`, and prior `target/{route-b,v128,v130,v131,v132}-signoff/` untouched.
+
+
+      Admit:
+
+      - Unmodified `tests/macos/run_swift_tests.sh` passes all stages (including WindowServer
+      Frame-0, collapse, and re-expansion assertions); refreshed Dark + Light captures
+      confirm bottom-card lower-edge alignment and `Agent Apps` contrast (or documented
+      OS-locked `NSMenuItem.sectionHeader` receipt); rebuilt DMG passes `shasum -a
+      256 -c`, `hdiutil verify`, and `codesign --verify --deep --strict`; `git diff
+      --check` clean with zero edits outside `allowed_paths`.
+
+
+      Recovery:
+
+      - Do not weaken Frame-0 or collapse assertions; if native macOS `NSMenuItem.sectionHeader`
+      contrast is OS-locked after testing native SwiftUI/AppKit options, record exact
+      options tried and pixel-contrast evidence in `target/v133-signoff/final/MANIFEST.md`
+      and completion evidence rather than building a brittle non-native menu reimplementation.'
+    verification: tests/macos/run_swift_tests.sh && shasum -a 256 -c target/v133-signoff/candidate/Cito-macos-arm64.dmg.sha256
+      && hdiutil verify target/v133-signoff/candidate/Cito-macos-arm64.dmg && git
+      diff --check
+    refs:
+    - src/macos/AppShell.swift
+    - src/macos/MenuPopoverView.swift
+    - src/macos/HowCitoWorksView.swift
+    - src/macos/QuickSearchComposer.swift
+    - src/macos/CitoDesignSystem.swift
+    - tests/macos/AppShellWindowTests.swift
+    - tests/macos/StoreTests.swift
+    - tools/capture_screenshots.py
+    - docs/UI_CONTRACT.md
+    depends_on:
+    - v133.consolidate
+    agent: frontend-engineer
