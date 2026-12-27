@@ -113029,7 +113029,7 @@ phases:
   - id: v133.verify-runtime
     name: Independent runtime, detached 0.34.1 candidate DMG & WindowServer capture
       verification
-    status: claimed
+    status: done
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Independently verify live runtime seams, candidate DMG integrity,\
       \ and real WindowServer capture completeness on the merged `v133.repair-r1`\
@@ -113075,6 +113075,22 @@ phases:
     agent: integration-verifier
     claimed_by: integration-verifier
     claimed_at: '2026-12-27T13:20:49.755915Z'
+    done_at: '2026-12-27T13:30:36.669152+00:00'
+    evidence: 'v133.verify-runtime R3 POSITIVE_EVIDENCE (4/4 PROVEN: VR-DMG, VR-CAPTURES,
+      VR-RUNTIME-SMOKE, VR-BOUNDARIES; validator valid=true, binding_checked=true,
+      0 errors) at git:ac9b59eba5de9b807ed59147a48a599050fc6323 (d453534c..ac9b59eb
+      is plan.yaml-only). Report: /tmp/cito-v133-verify-runtime.r3.report.json.
+
+      Rebuilt detached ad-hoc 0.34.1 DMG: /Users/tefx/Projects/cito/target/v133-signoff/candidate/Cito-macos-arm64.dmg
+      (10,502,697 bytes, SHA-256 31645b21874f90ab7ee809191f9040fca2b40c47cdf105662a285ec2a061d454;
+      shasum -c OK, hdiutil verify PASS, strict deep codesign PASS, 60 entries, 8/8
+      arm64, 0 forbidden items, cito v0.34.1, cleanly detached).
+
+      105/105 manifest links resolved, 6 refreshed Retina PNGs validated, Swift 451+21
+      rendered+1 WindowServer PASS, 7 focused Rust tests confirming SQLite user_version
+      == 7 PASS, clean checkout, zero live ~/.cito/ access. Non-blocking warning preserved:
+      Light Menu Popover capture used Aqua fixture launcher rather than exact candidate
+      binary.'
   - id: v133.audit-uiux
     name: Independent blind UI/UX visual audit over target/v133-signoff/final/ vs
       approved Option C references
