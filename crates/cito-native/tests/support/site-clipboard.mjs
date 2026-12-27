@@ -623,25 +623,31 @@ test('responsive topology reserves each SVG aspect ratio and exposes accessible 
 });
 const css = readFileSync(new URL('styles/main.css', site), 'utf8');
 
-test('first-signal uses ordinary links for all three stages and keeps legacy control fragments', () => {
-  const stepper = homepage.match(/<nav class="signal-nav"[^>]*>([\s\S]+?)<\/nav>/)?.[1];
-  assert.ok(stepper);
-  assert.deepEqual(scanPage(stepper).links.map(({attrs}) => [attrs.id, attrs.href]), [
-    ['signal-send', '#stage-send'], ['signal-arrive', '#stage-arrive'], ['signal-reply', '#stage-reply'],
+test('Pi-first workflow keeps all three routes, keyboard destinations, and a real onboarding link', () => {
+  assert.match(homepage, /<section\b[^>]*\bdata-workflow\s+aria-labelledby="hero-heading"/);
+  assert.match(homepage, /<p class="hero-lead">Built first for Pi on macOS and Linux\b/);
+  const nav = homepage.match(/<nav class="signal-nav" aria-label="Workflow steps">([\s\S]+?)<\/nav>/)?.[1];
+  assert.ok(nav);
+  assert.deepEqual(scanPage(nav).links.map(({attrs, text}) => [attrs.id, attrs.href, text.trim()]), [
+    ['signal-send', '#stage-send', '01 Hand off between AIs'],
+    ['signal-arrive', '#stage-arrive', '02 Ask you on Mac or Telegram'],
+    ['signal-reply', '#stage-reply', '03 Your reply wakes the exact session'],
   ]);
-  const panels = [...homepage.matchAll(/<section class="signal-panel for-(\w+)" id="stage-\1" tabindex="-1">([\s\S]*?)<\/section>/g)];
-  assert.deepEqual(panels.map(([, stage]) => stage), ['send', 'arrive', 'reply']);
+  const panels = [...homepage.matchAll(/<section class="signal-panel" data-workflow-step="(\w+)" id="stage-\1" tabindex="-1">([\s\S]*?)<\/section>/g)];
+  assert.deepEqual(panels.map(([, stage, body]) => [stage, body.match(/<code class="trace-route">([^<]+)<\/code>/)?.[1]]), [
+    ['send', 'work:alice/mcp#a4bf → work:alice/pi#4219'],
+    ['arrive', 'work:alice/pi#4219 → work:@alice'],
+    ['reply', 'work:@alice → work:alice/pi#4219'],
+  ]);
   const selection = panels[0][2].replace(/<[^>]*>/g, '');
   assert.match(selection, /personal[^.]*unavailable/i);
   assert.match(selection, /reachable[^.]*work/i);
-  // After history traversal, Tab can resume from any previously targeted panel.
-  const last = panels.at(-1);
-  const actions = scanPage(homepage.slice(last.index + last[0].length)).links.filter(({attrs}) => attrs.class?.includes('step-next'));
-  assert.deepEqual(actions.map(({attrs}) => [attrs.class, attrs.href]), [
-    ['step-next for-send', '#stage-arrive'], ['step-next for-arrive', '#stage-reply'], ['step-next for-reply', '#stage-send'],
+  const caption = homepage.match(/<div class="walkthrough-caption" id="walkthrough-caption">([\s\S]+?)<\/section>/)?.[1];
+  assert.ok(caption);
+  assert.deepEqual(scanPage(caption).links.map(({attrs}) => attrs.href), [
+    '#stage-arrive', '#stage-reply', '#stage-send', './docs/guide.html#first-signal',
   ]);
-  assert.match(homepage, /No messages are sent\./);
-  assert.match(homepage, /href="\.\/docs\/guide\.html#first-signal"/);
+  assert.match(caption, /No messages are sent\./);
   assert.doesNotMatch(css, /(?:html|body)\s*\{[^}]*overflow(?:-x)?:\s*(?:hidden|clip)/, 'Do not hide page overflow');
 });
 
@@ -730,9 +736,9 @@ test('homepage links its remote connector guides and shows both Directory shortc
   for (const [id, href] of [['topology-heading', './docs/hosting.html#remote-mcp'], ['harnesses-heading', './docs/guide.html#cloud-chat']]) {
     assert.ok(scanPage(overview.get(id)).links.some(link => link.attrs.href === href), `#${id}: missing ${href}`);
   }
-  const directory = overview.get('directory-heading');
-  assert.ok(directory.includes('<kbd>⌃⌥K</kbd>'));
-  assert.ok(directory.includes('<kbd>⌘K</kbd>'));
+  const differentiators = homepage.match(/<section\b[^>]*id="why-cito"[^>]*>([\s\S]*?)<\/section>/)?.[1];
+  assert.ok(differentiators, 'Missing homepage differentiators');
+  assert.match(differentiators, /<li><strong>Find the right session<\/strong>[^<]*<kbd>⌃⌥K<\/kbd>[^<]*<kbd>⌘K<\/kbd>/);
 });
 
 test('guide links from local setup to UI-first remote MCP onboarding', () => {
@@ -984,12 +990,12 @@ test('MCP caller validation distinguishes daemon and hosted authority', () => {
   assert.match(intro, /Hosted \/mcp:.*principal.*session.*_meta\.expected_harness.*INVALID_INPUT/);
 });
 
-test('homepage compatibility rows match bundled agent manifests', () => {
+test('homepage compatibility is Pi-first and covers bundled harnesses, Remote MCP, and Telegram', () => {
   const harnesses = manifests.filter(manifest => manifest.kind === 'agent-harness').sort((a, b) => a.order - b.order);
   const matrix = homepage.match(/<table[^>]*aria-labelledby="harnesses-heading"[^>]*>([\s\S]+?)<\/table>/)?.[1];
   assert.ok(matrix, 'Missing compatibility matrix');
   const rows = tableRows(matrix);
-  assert.ok(harnesses.length > 0);
+  assert.equal(harnesses[0]?.id, 'pi', 'Native Pi integration must lead the matrix');
   assert.equal(rows.length, harnesses.length);
   const surfaces = value => value.split(/ · |, /).filter(part => part !== '—');
   for (const [i, manifest] of harnesses.entries()) {
@@ -999,6 +1005,25 @@ test('homepage compatibility rows match bundled agent manifests', () => {
     assert.deepEqual([...surfaces(terminal), ...surfaces(desktop)], surfaces(manifest.surfaces));
     assert.ok(matrix.includes(`./docs/guide.html#${manifest.id}"`));
   }
+  const harnessRows = matrix.match(/<tbody>([\s\S]*?)<\/tbody>/)?.[1];
+  const piRow = harnessRows?.match(/<tr>([\s\S]*?)<\/tr>/)?.[1];
+  assert.ok(piRow);
+  const [pi] = scanPage(piRow).links;
+  assert.equal(pi.attrs.href, './docs/guide.html#pi');
+  assert.equal(pi.attrs['aria-label'], 'Pi (Primary)');
+  assert.match(piRow, /data-label="Primary"/);
+  assert.equal([...matrix.matchAll(/data-label="Primary"/g)].length, 1);
+  const telegram = manifests.find(({id, kind}) => id === 'telegram' && kind === 'human-channel');
+  assert.ok(telegram?.pairing.supported && telegram.supportsOutboundOnly);
+  const channels = matrix.match(/<tfoot>([\s\S]*?)<\/tfoot>/)?.[1];
+  assert.ok(channels, 'Missing connector and channel rows');
+  const channelRows = [...channels.matchAll(/<tr>([\s\S]*?)<\/tr>/g)].map(([, row]) => row);
+  assert.deepEqual(channelRows.map(row => scanPage(row).links.map(({attrs, text}) => [attrs.href, text.trim()])), [
+    [['./docs/guide.html#cloud-chat', 'Remote MCP / Webhook']],
+    [['./docs/guide.html#telegram-pairing', telegram.displayName]],
+  ]);
+  assert.match(channelRows[0], /HTTPS connector · Optional webhook for Events-capable clients/);
+  assert.match(channelRows[1], /Alerts · Two-way replies when paired on a Primary Hub/);
 });
 
 // This repo uses inline Markdown links, ATX headings, and occasional HTML asset links.

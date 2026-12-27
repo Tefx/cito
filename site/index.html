@@ -43,7 +43,7 @@
   </header>
 
   <main id="main-content" tabindex="-1">
-    <section class="hero container stepper" aria-labelledby="hero-heading">
+    <section class="hero container stepper" data-workflow aria-labelledby="hero-heading">
       <div class="hero-head">
         <p class="eyebrow-pill"><span class="dot dot-sage" aria-hidden="true"></span> Built for Pi · Open to Codex, Grok bots &amp; more · macOS &amp; Linux</p>
         <h1 id="hero-heading" class="hero-title">Let your AI tools talk to<br class="br-desktop" /> each other — and to you.</h1>
@@ -106,16 +106,16 @@
             <div class="node-foot"><code>work:@alice</code><span>Mac + Phone</span></div>
           </article>
         </div>
-        <div class="stage-trace">
-          <section class="signal-panel for-send" id="stage-send" tabindex="-1">
+        <div class="stage-trace" aria-live="polite">
+          <section class="signal-panel" data-workflow-step="send" id="stage-send" tabindex="-1">
             <p><strong>Step 01 · Direct handoff:</strong> The personal route is unavailable. Grok Bot finds the reachable Pi session on work and hands off the local analysis.</p>
             <code class="trace-route">work:alice/mcp#a4bf → work:alice/pi#4219</code>
           </section>
-          <section class="signal-panel for-arrive" id="stage-arrive" tabindex="-1">
+          <section class="signal-panel" data-workflow-step="arrive" id="stage-arrive" tabindex="-1">
             <p><strong>Step 02 · Human decision:</strong> Pi asks you to choose a pricing tier. The question reaches Mac Inbox and your paired Telegram chat.</p>
             <code class="trace-route">work:alice/pi#4219 → work:@alice</code>
           </section>
-          <section class="signal-panel for-reply" id="stage-reply" tabindex="-1">
+          <section class="signal-panel" data-workflow-step="reply" id="stage-reply" tabindex="-1">
             <p><strong>Step 03 · Exact return wake:</strong> Your reply routes back to the original Pi session, which can finish the charts.</p>
             <code class="trace-route">work:@alice → work:alice/pi#4219</code>
           </section>
@@ -123,9 +123,9 @@
       </div>
       <div class="walkthrough-caption" id="walkthrough-caption">
         <div class="step-actions">
-          <a class="step-next for-send" href="#stage-arrive">Next: Ask you&nbsp;→</a>
-          <a class="step-next for-arrive" href="#stage-reply">Next: Return the answer&nbsp;→</a>
-          <a class="step-next for-reply" href="#stage-send">Start again&nbsp;→</a>
+          <a class="step-next" href="#stage-arrive">Next: Ask you&nbsp;→</a>
+          <a class="step-next" href="#stage-reply">Next: Return the answer&nbsp;→</a>
+          <a class="step-next" href="#stage-send">Start again&nbsp;→</a>
         </div>
         <p>No messages are sent. <a class="inline-link" href="./docs/guide.html#first-signal">Try your first signal&nbsp;→</a></p>
       </div>

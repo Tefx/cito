@@ -21,7 +21,7 @@
     });
   }
 
-  const stepper = document.querySelector('.stepper');
+  const stepper = document.querySelector('[data-workflow]');
   if (stepper) {
     const steps = [
       // Each pair describes a node's badge and the next event for that node.
@@ -49,11 +49,12 @@
     function showStep() {
       const index = Math.max(0, links.findIndex(link =>
         location.hash === link.hash || location.hash === `#${link.id}`));
-      stepper.dataset.step = panels[index].id.replace('stage-', '');
+      stepper.dataset.step = panels[index].dataset.workflowStep;
       links.forEach((link, i) => {
         if (i === index) link.setAttribute('aria-current', 'step');
         else link.removeAttribute('aria-current');
-        panels[i].hidden = i !== index;
+        if (i === index) panels[i].removeAttribute('aria-hidden');
+        else panels[i].setAttribute('aria-hidden', 'true');
         actions[i].hidden = i !== index;
       });
       nodes.forEach((node, i) => {
@@ -63,17 +64,17 @@
       });
     }
 
-    links.forEach(link => link.addEventListener('click', event => {
-      if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-      event.preventDefault();
-      if (location.hash !== link.hash) history.pushState(null, '', link.hash);
-      showStep();
-    }));
-    // The continuation links keep normal fragment navigation and move focus to the new trace.
-    window.addEventListener('hashchange', () => {
-      showStep();
-      panels.find(panel => `#${panel.id}` === location.hash)?.focus({ preventScroll: true });
-    });
+    for (const link of [...links, ...actions]) {
+      link.addEventListener('click', event => {
+        if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+        event.preventDefault();
+        if (location.hash !== link.hash) history.pushState(null, '', link.hash);
+        showStep();
+        // Continuation hides the activated link; put focus on the new trace instead.
+        if (actions.includes(link)) document.getElementById(link.hash.slice(1)).focus();
+      });
+    }
+    window.addEventListener('hashchange', showStep);
     window.addEventListener('popstate', showStep);
     showStep();
   }
@@ -100,9 +101,12 @@
     });
     // Use the browser's normal history, scrolling and keyboard navigation.
     window.addEventListener('hashchange', updateOutline);
-    const compact = document.querySelector('.toc-compact');
-    compact?.addEventListener('click', event => {
-      if (event.target.closest('a[href^="#"]') && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) compact.open = false;
+    for (const link of outlineLinks) link.addEventListener('click', event => {
+      if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      // Let fragment navigation place focus on the target even after the disclosure closes.
+      document.getElementById(link.hash.slice(1)).tabIndex = -1;
+      const compact = link.closest('.toc-compact');
+      if (compact) compact.open = false;
     });
     updateOutline();
   }
