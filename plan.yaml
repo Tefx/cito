@@ -113296,7 +113296,7 @@ phases:
     name: 'Repair R2 shared collapsible shell, Activity from_host_id placement seam,
       compact Inspector footer actions & UI_CONTRACT sync (v133) [REQUIRES_SKILL:
       dse-closure]'
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -113426,3 +113426,5 @@ phases:
     depends_on:
     - v133.repair-r1
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-27T12:44:13.781342Z'
