@@ -115031,7 +115031,7 @@ phases:
       src/macos/.'
   - id: v135.verify-runtime
     name: Dynamic Runtime, Daemon+UI Stdio & Key-State Screenshot Verification
-    status: claimed
+    status: pending
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Dynamic real-seam runtime verification over 582556b36da69cc7a8c61bbad53cec9bf765aed4..HEAD\
       \ reported via verifier.report.v2:\n  1. Execute real daemon+UI stdio round-trip\
@@ -115068,8 +115068,6 @@ phases:
     - v135.consolidate-ui-seam
     - v135.repair-r1
     agent: integration-verifier
-    claimed_by: integration-verifier
-    claimed_at: '2026-12-28T14:30:58.451480Z'
   - id: v135.audit-uiux
     name: Blind Screenshot-First Option C Visual & UX Craft Audit (840/720/719/320pt
       Light & Dark)
