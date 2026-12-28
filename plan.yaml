@@ -114938,7 +114938,7 @@ phases:
   - id: v135.consolidate-ui-seam
     name: Real Daemon+UI Stdio Round-Trip Seam Tests & Full Workspace Consolidation
       Barrier
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [P3.1] crates/cito-native/tests/support/ui/pipe.rs (+ tests/macos/DaemonProjections.json\
       \ if recording real daemon frames): Add real daemon-owned companion stdio round-trip\
@@ -114991,6 +114991,8 @@ phases:
     - v135.core-outbound
     - v135.macos-ui
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-28T13:37:37.707509Z'
   - id: v135.verify-runtime
     name: Dynamic Runtime, Daemon+UI Stdio & Key-State Screenshot Verification
     status: pending
