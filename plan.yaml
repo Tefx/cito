@@ -114784,7 +114784,7 @@ phases:
   - id: v135.macos-ui
     name: Part 2 macOS Option C Surface, Exhaustive Pin.Origin, Follow Up Flow, Swift
       Tests, Key-State Screenshots & UI Docs
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ ui-craft]\n\nDeliver:\n- [P2.1] Four-Segment Bar & Width Resilience (WireModels.swift,\
       \ WorkspaceStore.swift, InboxView.swift): Segments \"For Me | Unread | Sent\
@@ -114909,6 +114909,8 @@ phases:
     depends_on:
     - v135.core-outbound
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-28T12:57:16.100090Z'
   - id: v135.consolidate-ui-seam
     name: Real Daemon+UI Stdio Round-Trip Seam Tests & Full Workspace Consolidation
       Barrier
