@@ -114576,7 +114576,7 @@ phases:
 - id: v135
   name: 'V135 Local Outbound Activity History (Sent View, Schema v8 Ledger, Option
     C Surface & Follow Up) [REQUIRES_SKILL: ui-craft]'
-  status: in_progress
+  status: done
   gate: All reviewed Local Outbound Activity History requirements (Part 1 Rust schema
     v8 single-authority local_outbound_activity ledger, decoupled OutboundSendContext
     & always-write settle, unforgeable Sent attribution, exact seq echo dedup, bilateral
@@ -115224,7 +115224,7 @@ phases:
       target_scoped_id), UIUX-2, and W1 (docs/DESIGN.md).'
   - id: v135.gate
     name: Independent FULL Milestone Gate Certification (Local Outbound Activity History)
-    status: claimed
+    status: done
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent FULL milestone gate certification emitting gate.report.v2 over\
       \ 582556b36da69cc7a8c61bbad53cec9bf765aed4..HEAD on the same HEAD as peer terminal\
@@ -115274,6 +115274,14 @@ phases:
     agent: gate-reviewer
     claimed_by: gate-reviewer
     claimed_at: '2026-12-28T15:08:20.820076Z'
+    done_at: '2026-12-28T15:23:51.053992+00:00'
+    evidence: 'Independent FULL MILESTONE_GATE PASS at /tmp/cito-v135-gate.full.r1.report.json
+      (binding /tmp/cito-v135-gate.full.r1.binding.json, target git:16fe88b6e6e3d2245f8d0b95baa21dd0e4ac0aec,
+      valid=true, binding_checked=true, POSITIVE_GATE_EVIDENCE). All 15/15 bound requirements
+      PROVEN within verification scope, 0 blocking findings, version=0.36.1. Residual
+      unverified headless boundaries noted honestly: live VoiceOver speech, native
+      OS menu tracking, keyboard dismissal of attached Clear History sheet, and Swift
+      companion originating/settling both actions on the same live daemon stdio connection.'
   - id: v135.repair-r1
     name: 'Cross-Stack r1 Repair: OIDC Established Gate, Local target_scoped_id, Companion
       Stdio Round-Trip, Disambiguation & Clear Copy (v135)'
