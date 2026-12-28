@@ -7139,35 +7139,42 @@ fn two_remote_hubs_isolate_identifiers_and_offline_inbox_remains_readable() {
         json!({"hub":"local","about":"Multi hub","scope":"workspace"}),
         meta.clone(),
     );
-    let binding = f.rows("SELECT endpoint_pid,binding_generation,owner_token FROM local_listeners WHERE hub=\'work\' AND harness=\'fixture\'")[0].clone();
-    f.db("state.sqlite")
-        .execute(
-            "UPDATE local_listeners SET endpoint_pid=? WHERE hub=\'work\' AND harness=\'fixture\'",
-            &[json!(i32::MAX)],
-        )
+    let work_binding = || {
+        f.rows("SELECT endpoint_pid,process_identity,binding_generation,owner_token FROM local_listeners WHERE hub='work' AND harness='fixture'").remove(0)
+    };
+    let binding = work_binding();
+    // A dead PID or a stale process identity would allow discovery to take over work.
+    let sentinel_pid = std::process::id();
+    assert_ne!(binding["endpoint_pid"], sentinel_pid);
+    assert!(cito_native::support::alive(sentinel_pid));
+    let db = f.db("state.sqlite");
+    let update_work = "UPDATE local_listeners SET endpoint_pid=?,process_identity=? WHERE hub='work' AND harness='fixture'";
+    db.execute(update_work, &[json!(sentinel_pid), Value::Null])
         .unwrap();
     f.tool(
         "cito_listen",
         json!({"hub":"personal","about":"Multi hub"}),
         meta.clone(),
     );
-    let retained = f.rows("SELECT endpoint_pid,binding_generation,owner_token FROM local_listeners WHERE hub=\'work\' AND harness=\'fixture\'")[0].clone();
+    let retained = work_binding();
+    db.execute(
+        update_work,
+        &[
+            binding["endpoint_pid"].clone(),
+            binding["process_identity"].clone(),
+        ],
+    )
+    .unwrap();
     assert_eq!(
-        retained["endpoint_pid"],
-        i32::MAX,
+        retained["endpoint_pid"], sentinel_pid,
         "Registering on personal must not rewrite work endpoint metadata"
     );
+    assert!(retained["process_identity"].is_null(), "{retained}");
     assert_eq!(
         retained["binding_generation"],
         binding["binding_generation"]
     );
     assert_eq!(retained["owner_token"], binding["owner_token"]);
-    f.db("state.sqlite")
-        .execute(
-            "UPDATE local_listeners SET endpoint_pid=? WHERE hub=\'work\' AND harness=\'fixture\'",
-            &[binding["endpoint_pid"].clone()],
-        )
-        .unwrap();
     let all = f.tool("cito_find", json!({"harness":"fixture"}), json!({}));
     assert_eq!(all["listeners"].as_array().unwrap().len(), 1);
     assert_eq!(all["matched_count"], all["online_count"]);

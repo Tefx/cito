@@ -481,12 +481,6 @@ pub fn cached_caller(
         .ok_or_else(|| error("INVALID_INPUT", "Cached session identity is missing"))?;
     let pid = pid(req)
         .ok_or_else(|| error("BINDING_REQUIRED", "Cached caller requires an endpoint PID"))?;
-    if cached["endpoint_pid"].as_u64() != Some(u64::from(pid)) {
-        return Err(error(
-            "INVALID_INPUT",
-            "Cached caller endpoint PID does not match",
-        ));
-    }
     let current = process_identity(pid).map_err(|e| error("BINDING_REQUIRED", e))?;
     if !matches_command(
         str_at(&current, "command")
@@ -495,6 +489,12 @@ pub fn cached_caller(
         return Err(error(
             "BINDING_REQUIRED",
             "Cached endpoint process command does not match the plugin",
+        ));
+    }
+    if cached["endpoint_pid"].as_u64() != Some(u64::from(pid)) {
+        return Err(error(
+            "INVALID_INPUT",
+            "Cached caller endpoint PID does not match",
         ));
     }
     let previous = &cached["process_identity"];
