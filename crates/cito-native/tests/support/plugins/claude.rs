@@ -655,6 +655,461 @@ fn claude_desktop_native_files_require_setup_and_interactive_provenance() {
     assert_eq!(rows.len(), expected.len(), "{result}");
 }
 
+#[test]
+fn claude_claimed_bg_spares_use_their_own_sessions_and_require_the_exact_wrapper() {
+    let _discovery = discovery_serial();
+    for (ancestor, leaf, claim, tty, reason) in [
+        ("claude", "bg-spare", "valid", true, None),
+        ("host", "bg-spare", "valid", true, None),
+        (
+            "claude",
+            "bg-spare",
+            "missing",
+            true,
+            Some("unclaimed Claude bg-spare process"),
+        ),
+        (
+            "claude",
+            "bg-spare",
+            "spare",
+            true,
+            Some("unclaimed spare Claude process"),
+        ),
+        (
+            "claude",
+            "bg-spare",
+            "no-job",
+            true,
+            Some("unclaimed Claude bg-spare process"),
+        ),
+        (
+            "claude",
+            "bg-spare",
+            "valid",
+            false,
+            Some("no TTY and no claude-desktop provenance"),
+        ),
+        (
+            "pi",
+            "bg-spare",
+            "valid",
+            true,
+            Some("descendant of an active agent harness"),
+        ),
+        (
+            "claude",
+            "ordinary",
+            "missing",
+            true,
+            Some("descendant of an active agent harness"),
+        ),
+    ] {
+        let f = Fixture::new(json!({}));
+        let prepared = spawn_hook_parent(&f, &[]);
+        f.stop(prepared);
+        let cwd = fs::canonicalize(&f.dir).unwrap();
+        let wrappers = f.dir.join("wrappers");
+        fs::create_dir_all(&wrappers).unwrap();
+        let script = r#"import {spawn} from 'node:child_process';
+const [next, ...rest] = JSON.parse(process.env.TEST_STAGES);
+const child = spawn(process.execPath, [next.file, ...next.args], {
+  env: {...process.env, TEST_STAGES: JSON.stringify(rest)},
+  stdio: [next.tty === false ? 'ignore' : 'inherit', 'inherit', 'inherit']
+});
+console.log(JSON.stringify({role:next.role,pid:child.pid}));
+child.on('exit', code => process.exit(code ?? 1));
+"#;
+        let wrapper = wrappers.join("claude.mjs");
+        fs::write(&wrapper, script).unwrap();
+        let root = wrappers.join(format!("{ancestor}.mjs"));
+        fs::write(&root, script).unwrap();
+        let args = match (ancestor, leaf) {
+            ("host", "bg-spare") => json!(["--bg-spare=fixture.claim.sock"]),
+            (_, "bg-spare") => json!(["bg-spare", "--bg-spare", "fixture.claim.sock"]),
+            _ => json!([]),
+        };
+        let endpoint =
+            json!({"file":f.dir.join("claude.mjs"),"args":args,"role":"endpoint","tty":tty});
+        let mut stages = vec![
+            json!({"file":wrapper,"args":["daemon","run"],"role":"daemon"}),
+            json!({"file":wrapper,"args":["bg-pty-host"],"role":"host"}),
+            endpoint.clone(),
+        ];
+        if ancestor == "pi" {
+            stages.insert(0, json!({"file":wrapper,"args":[],"role":"origin"}));
+        }
+        if leaf == "ordinary" {
+            stages = vec![endpoint];
+        }
+        let tree = spawn_interactive(
+            &f,
+            "node",
+            &[root.to_str().unwrap()],
+            &[
+                ("TEST_STAGES", &json!(stages).to_string()),
+                ("TEST_HOOK", HOOK),
+                ("CITO_DEBUG", "1"),
+                ("CLAUDE_CODE_ENTRYPOINT", "cli"),
+            ],
+        );
+        wait(|| f.output(tree, false).contains("ready"));
+        let role_pid = |role| {
+            f.frames(tree)
+                .into_iter()
+                .find(|frame| frame["role"] == role)
+                .unwrap()["pid"]
+                .as_u64()
+                .unwrap() as u32
+        };
+        let pid = role_pid("endpoint");
+        assert_eq!(cito_native::support::process_has_tty(pid), tty);
+        if ancestor == "pi" {
+            assert_eq!(
+                cito_native::support::agent_harness(
+                    &cito_native::support::process_command(f.pid(tree)).unwrap()
+                ),
+                Some("pi")
+            );
+        }
+        if leaf == "bg-spare" {
+            assert_eq!(
+                cito_native::support::process_parent(pid),
+                Some(role_pid("host"))
+            );
+            assert_eq!(
+                cito_native::support::process_parent(role_pid("host")),
+                Some(role_pid("daemon"))
+            );
+            assert_eq!(
+                cito_native::support::process_parent(role_pid("daemon")),
+                Some(if ancestor == "pi" {
+                    role_pid("origin")
+                } else {
+                    f.pid(tree)
+                })
+            );
+        }
+        let sid = "a0617c97-1111-4111-8111-111111111111";
+        if claim != "missing" {
+            let dir = f.home.join(".claude/sessions");
+            fs::create_dir_all(&dir).unwrap();
+            let mut row = json!({"pid":pid,"sessionId":sid,"cwd":cwd,"entrypoint":"cli","kind":"bg","spare":claim=="spare"});
+            if claim != "no-job" {
+                row["jobId"] = json!("a0617c97");
+            }
+            fs::write(dir.join(format!("{pid}.json")), row.to_string()).unwrap();
+        }
+        let sidecar_request = |p| {
+            let mut env = f.env.clone();
+            env.insert("CITO_DEBUG".into(), "1".into());
+            env.insert("CLAUDE_CODE_ENTRYPOINT".into(), "cli".into());
+            env.insert(
+                "CLAUDE_SESSION_ID".into(),
+                "11111111-1111-4111-8111-111111111111".into(),
+            );
+            json!({"op":"stdio_sidecar","state_dir":f.state,"env":env,"endpoint_pid":p,"cwd":cwd})
+        };
+        let rejected = |p, reason| {
+            let (ok, out, err) = f.command(CLAUDE, &[], &format!("{}\n", sidecar_request(p)));
+            assert!(ok, "{err}");
+            assert!(out.is_empty(), "{out}");
+            assert_eq!(
+                err,
+                format!("cito-plugin-claude: skipped sidecar pid={p}: {reason}\n")
+            );
+            assert!(!f
+                .state
+                .join(format!("sockets/claude-pid-{p}.sock"))
+                .exists());
+        };
+        if leaf == "bg-spare" {
+            for internal in ["daemon", "host"] {
+                rejected(role_pid(internal), "internal Claude daemon/host process");
+            }
+        }
+        if let Some(reason) = reason {
+            rejected(pid, reason);
+            continue;
+        }
+        let discover = || f.plugin(CLAUDE, json!({"op":"discover_sessions"}));
+        let unconfigured = discover();
+        assert_eq!(unconfigured["sessions"], json!([]), "{unconfigured}");
+        assert_eq!(f.plugin(CLAUDE, json!({"op":"setup_apply"}))["ok"], true);
+        let assert_discovered = || {
+            let found = discover();
+            assert_eq!(found["sessions"].as_array().unwrap().len(), 1, "{found}");
+            assert_eq!(found["sessions"][0]["session_id"], sid, "{found}");
+            assert_eq!(found["sessions"][0]["endpoint_pid"], pid, "{found}");
+        };
+        assert_discovered();
+        let sidecar = f.spawn(CLAUDE, &[], &[]);
+        f.send(sidecar, sidecar_request(pid));
+        wait(|| {
+            assert!(!f.exited(sidecar), "{}", f.output(sidecar, true));
+            f.frames_for(sidecar, "ready").next().is_some()
+        });
+        let bridge = f.state.join(format!("sockets/claude-pid-{pid}.sock"));
+        assert_eq!(socket(&bridge, json!({"op":"identify"}))["session_id"], sid);
+        let hook = |event| {
+            let result = f.state.join(format!("hook-result-{pid}"));
+            let _ = fs::remove_file(&result);
+            cito_native::support::atomic_write(&f.state.join(format!("hook-request-{pid}")), json!({"mode":"direct","input":{"hook_event_name":event,"session_id":sid,"cwd":cwd}}).to_string().as_bytes()).unwrap();
+            wait(|| result.exists());
+            let result = read_json(result);
+            assert_eq!(result["err"], "", "{result}");
+            result["out"].as_str().unwrap().to_owned()
+        };
+        assert_eq!(hook("SessionStart"), "{}\n");
+        assert_discovered();
+        let caller = f.plugin(
+            CLAUDE,
+            json!({"op":"resolve_caller","require_open":true,"endpoint_pid":pid,"cwd":cwd}),
+        );
+        assert_eq!(caller["caller"]["session_id"], sid, "{caller}");
+        let probe = f.plugin(
+            CLAUDE,
+            json!({"op":"probe","endpoint_pid":pid,"session_id":sid,"cwd":cwd}),
+        );
+        assert_eq!(probe["status"], "alive", "{probe}");
+        let wake = f.plugin(CLAUDE, json!({"op":"wake","endpoint_pid":pid,"session_id":sid,"batch_id":"bg","text":"Wake the claimed job","wake":false}));
+        assert_eq!(wake["outcome"], "delivered_unconfirmed", "{wake}");
+        assert!(hook("UserPromptSubmit").contains("Wake the claimed job"));
+    }
+}
+
+#[test]
+fn claude_desktop_fresh_session_kind_vetoes_environment_provenance() {
+    let mut f = Fixture::new(json!({}));
+    f.env
+        .insert("CLAUDE_CODE_ENTRYPOINT".into(), "claude-desktop".into());
+    f.env.insert("CITO_DEBUG".into(), "1".into());
+    let prepared = spawn_hook_parent(&f, &[]);
+    f.stop(prepared);
+    let app = f.dir.join("claude.mjs");
+    let owner = f.spawn(
+        "node",
+        &[app.to_str().unwrap(), "--args-from-env"],
+        &[("TEST_HOOK", HOOK)],
+    );
+    wait(|| f.output(owner, false).contains("ready"));
+    let pid = f.pid(owner);
+    let cwd = fs::canonicalize(&f.dir).unwrap();
+    let sid = "desktop-session";
+    let sessions = f.home.join(".claude/sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    let row = json!({"pid":pid,"sessionId":sid,"cwd":cwd,"entrypoint":"claude-desktop"});
+    let hook = || {
+        hook_from_parent(
+            &f,
+            owner,
+            json!({"hook_event_name":"SessionStart","session_id":sid,"cwd":cwd}),
+            "direct",
+        )
+    };
+    for (field, value, rejection) in [
+        ("kind", json!("interactive"), None),
+        ("unused", Value::Null, None),
+        (
+            "kind",
+            json!("subagent"),
+            Some("hosted argv without claude-desktop provenance"),
+        ),
+        (
+            "kind",
+            json!("bg"),
+            Some("hosted argv without claude-desktop provenance"),
+        ),
+        (
+            "kind",
+            json!("print"),
+            Some("hosted argv without claude-desktop provenance"),
+        ),
+        (
+            "entrypoint",
+            json!("cli"),
+            Some("hosted argv without claude-desktop provenance"),
+        ),
+        ("spare", json!(true), Some("unclaimed spare Claude process")),
+        (
+            "parkedJobId",
+            json!("a0617c97"),
+            Some("session is parked (parkedJobId)"),
+        ),
+    ] {
+        let mut row = row.clone();
+        row[field] = value;
+        fs::write(sessions.join(format!("{pid}.json")), row.to_string()).unwrap();
+        let result = hook();
+        let expected = rejection.map_or_else(String::new, |reason| {
+            format!("cito-claude-hook: skipped pid={pid} event=SessionStart: {reason}\n")
+        });
+        assert_eq!(result["err"], expected, "{row}: {result}");
+        assert_eq!(result["out"], "{}\n", "{result}");
+        let discovered = f.plugin(CLAUDE, json!({"op":"discover_sessions"}));
+        assert_eq!(
+            discovered["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|session| session["endpoint_pid"] == pid),
+            rejection.is_none(),
+            "{row}: {discovered}"
+        );
+    }
+}
+
+#[test]
+fn claude_parked_live_endpoint_does_not_deliver_and_restores_after_unpark() {
+    use std::io::Read;
+
+    let _discovery = discovery_serial();
+    let f = Fixture::new(json!({"hubs":{"local":{"url":"local://","autoListen":true}}}));
+    configure_claude(&f);
+    let cwd = fs::canonicalize(&f.dir).unwrap();
+    let native_socket = f.dir.join("claude.sock");
+    let native = UnixListener::bind(&native_socket).unwrap();
+    native.set_nonblocking(true).unwrap();
+    let owner = spawn_hook_parent(
+        &f,
+        &[
+            ("CITO_DEBUG", "1"),
+            ("CLAUDE_CODE_ENTRYPOINT", "cli"),
+            (
+                "CLAUDE_CODE_MESSAGING_SOCKET",
+                native_socket.to_str().unwrap(),
+            ),
+            ("CLAUDE_CODE_MESSAGING_TOKEN", "fixture-token"),
+        ],
+    );
+    let pid = f.pid(owner);
+    let sid = "11111111-1111-4111-8111-111111111111";
+    let sessions = f.home.join(".claude/sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    let path = sessions.join(format!("{pid}.json"));
+    let row = json!({"pid":pid,"sessionId":sid,"cwd":cwd,"kind":"interactive","entrypoint":"cli","messagingSocketPath":native_socket});
+    let publish = |row: &Value| {
+        cito_native::support::atomic_write(&path, row.to_string().as_bytes()).unwrap()
+    };
+    publish(&row);
+    let hook = |event| {
+        hook_from_parent(
+            &f,
+            owner,
+            json!({"hook_event_name":event,"session_id":sid,"cwd":cwd}),
+            "direct",
+        )
+    };
+    assert_eq!(hook("SessionStart")["err"], "");
+    let (_, bridge) = cli_sidecar(&f, owner, &cwd);
+    f.daemon(&[]);
+    let meta = json!({"expected_harness":"claude","endpoint_pid":pid,"cwd":cwd});
+    let registered = f.tool(
+        "cito_listen",
+        json!({"about":"Parking lifecycle"}),
+        meta.clone(),
+    );
+    let discover = || f.plugin(CLAUDE, json!({"op":"discover_sessions"}));
+    let probe = || {
+        f.plugin(
+            CLAUDE,
+            json!({"op":"probe","endpoint_pid":pid,"session_id":sid,"cwd":cwd}),
+        )
+    };
+    assert_eq!(discover()["sessions"][0]["session_id"], sid);
+    assert_eq!(probe()["status"], "alive");
+
+    let mut parked = row.clone();
+    parked["parkedJobId"] = json!("a0617c97");
+    publish(&parked);
+    assert!(!f.exited(owner));
+    assert!(cito_native::support::process_has_tty(pid));
+    assert_eq!(discover()["sessions"], json!([]));
+    assert_eq!(probe()["status"], "closed_definitive");
+    assert_eq!(
+        socket(&bridge, json!({"op":"identify"}))["error"],
+        "SESSION_NOT_OPEN"
+    );
+    assert_eq!(
+        socket(
+            &bridge,
+            json!({"op":"deliver_uds","session_id":sid,"batch_id":"racing-wake","content":"Do not deliver","deadline_ms":cito_native::support::now_ms()+5000})
+        )["error"],
+        "SESSION_NOT_OPEN"
+    );
+    let caller = f.plugin(
+        CLAUDE,
+        json!({"op":"resolve_caller","require_open":true,"endpoint_pid":pid,"cwd":cwd}),
+    );
+    assert_eq!(caller["error_code"], "SESSION_NOT_OPEN", "{caller}");
+    let skipped = hook("UserPromptSubmit");
+    assert_eq!(skipped["out"], "{}\n");
+    assert_eq!(skipped["err"], format!("cito-claude-hook: skipped pid={pid} event=UserPromptSubmit: session is parked (parkedJobId)\n"));
+    let wake = f.plugin(CLAUDE, json!({"op":"wake","endpoint_pid":pid,"session_id":sid,"batch_id":"parked","text":"Do not deliver"}));
+    assert_eq!(wake["outcome"], "session_switched", "{wake}");
+    assert_eq!(
+        native.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    assert!(!f
+        .state
+        .join(format!("claude/uds-receipts/{sid}.json"))
+        .exists());
+    assert!(!f.state.join(format!("claude/wakes/{sid}.jsonl")).exists());
+    let local = || {
+        f.rows("SELECT status,retirement_reason,listen_mode FROM local_listeners WHERE harness='claude'")
+    };
+    wait(|| {
+        local()
+            == [
+                json!({"status":"UNLISTENED","retirement_reason":"hard_exit","listen_mode":"manual"}),
+            ]
+    });
+
+    drop(native);
+    fs::remove_file(&native_socket).unwrap();
+    publish(&row);
+    assert_eq!(discover()["sessions"][0]["session_id"], sid);
+    assert_eq!(probe()["status"], "alive");
+    wait(|| {
+        f.action_ok(json!({"op":"refresh_available"}));
+        local() == [json!({"status":"ACTIVE","retirement_reason":null,"listen_mode":"manual"})]
+    });
+    assert_eq!(f.tool("cito_status", json!({}), meta)["registered"], true);
+    let sent = f.tool(
+        "cito_send",
+        json!({"to":registered["listener_id"],"message":"After unpark"}),
+        json!({}),
+    );
+    assert!(sent["signal_id"].is_string(), "{sent}");
+    let queue = f.state.join(format!("claude/wakes/{sid}.jsonl"));
+    wait(|| fs::read_to_string(&queue).is_ok_and(|text| text.contains("After unpark")));
+    assert!(hook("UserPromptSubmit")["out"]
+        .as_str()
+        .unwrap()
+        .contains("After unpark"));
+
+    // Race a second park against an already submitted UDS write. An EOF
+    // from the parked provider must not upgrade the in-flight receipt.
+    let native = UnixListener::bind(&native_socket).unwrap();
+    let worker = f.spawn(CLAUDE, &[], &[]);
+    f.send(worker, json!({"op":"wake","state_dir":f.state,"env":f.env,"endpoint_pid":pid,"session_id":sid,"batch_id":"in-flight","text":"Park before EOF"}));
+    wait_for_connection(&native);
+    let (mut stream, _) = native.accept().unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let mut payload = String::new();
+    stream.read_to_string(&mut payload).unwrap();
+    assert!(payload.contains("Park before EOF"), "{payload}");
+    publish(&parked);
+    drop(stream);
+    assert!(f.wait_for_exit(worker, Duration::from_secs(6)).success());
+    let reply = f.frames(worker).remove(0);
+    assert_eq!(reply["outcome"], "delivered_unconfirmed", "{reply}");
+    assert_eq!(reply["queue_written"], true, "{reply}");
+    assert_eq!(reply["queue_confirmed"], false, "{reply}");
+}
+
 // Run hooks from their actual endpoint parent, including intermediary regressions.
 
 #[test]

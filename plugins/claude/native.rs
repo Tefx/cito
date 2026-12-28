@@ -32,14 +32,52 @@ impl InteractiveCommand {
     }
 }
 
-fn desktop_provenance(req: &Value, p: u32) -> bool {
+fn desktop_provenance(req: &Value, p: u32, row: Option<&Value>) -> bool {
+    if let Some(row) = row {
+        return desktop_session_row_allowed(row);
+    }
     env_value(req, "CLAUDE_CODE_ENTRYPOINT").as_deref() == Some("claude-desktop")
         || read_json(&binding_path(req, p)).is_ok_and(|binding| {
             binding["entrypoint"] == "claude-desktop"
                 && str_at(&binding, "start")
                     .is_some_and(|start| process_start(p).as_deref() == Some(start))
         })
-        || desktop_session(req, p).is_some()
+}
+
+fn claude_arguments(command: &str) -> impl Iterator<Item = &str> {
+    let mut args = process_arguments(command);
+    args.next(); // argv[0] is the executable, not a Claude subcommand.
+    if let Some((_, Some(script))) = process_entrypoint(command) {
+        // A script invocation has a runtime prefix; the entrypoint finder
+        // already handles runtime flags and identifies the exact argv entry.
+        args.find(|arg| std::ptr::eq(arg.trim_matches(['\'', '"']), script));
+    }
+    args
+}
+
+fn is_bg_spare(args: &[&str]) -> bool {
+    args.first() == Some(&"bg-spare")
+        || args
+            .iter()
+            .any(|arg| *arg == "--bg-spare" || arg.starts_with("--bg-spare="))
+}
+
+fn claimed_bg_session_id(row: &Value) -> Option<String> {
+    if row["kind"] != "bg"
+        || row["spare"] == true
+        || session_row_is_parked(row)
+        || raw_str_at(row, "jobId").is_none_or(|id| id.trim().is_empty())
+    {
+        return None;
+    }
+    validate_session(raw_str_at(row, "sessionId")?).ok()
+}
+
+fn claude_parent(p: u32, subcommand: &str) -> Option<u32> {
+    let parent = process_parent(p).filter(|&pid| same_user_process(pid))?;
+    let command = process_command(parent).ok()?;
+    (matches_process(&command) && claude_arguments(&command).next() == Some(subcommand))
+        .then_some(parent)
 }
 
 fn classify_interactive_command(
@@ -47,16 +85,52 @@ fn classify_interactive_command(
     p: u32,
     command: &str,
 ) -> std::result::Result<InteractiveCommand, &'static str> {
-    let args: Vec<_> = process_arguments(command).collect();
+    let args: Vec<_> = claude_arguments(command).collect();
     if args
         .iter()
         .any(|arg| matches!(*arg, "-p" | "--print" | "--bare"))
     {
         return Err("non-interactive flag (-p/--print/--bare)");
     }
-    if has_harness_ancestor(p, |ancestor, command| {
-        is_agent_harness(command) || live_bridge(req, "claude", ancestor)
-    }) {
+    if args
+        .first()
+        .is_some_and(|arg| matches!(*arg, "daemon" | "bg-pty-host"))
+    {
+        return Err("internal Claude daemon/host process");
+    }
+    let row = claude_session_raw(req, p);
+    if let Some(row) = &row {
+        if row["spare"] == true {
+            return Err("unclaimed spare Claude process");
+        }
+        if session_row_is_parked(row) {
+            return Err("session is parked (parkedJobId)");
+        }
+    }
+    let harness_ancestor =
+        |ancestor, command: &str| is_agent_harness(command) || live_bridge(req, "claude", ancestor);
+    if is_bg_spare(&args) {
+        if row.as_ref().and_then(claimed_bg_session_id).is_none() {
+            return Err("unclaimed Claude bg-spare process");
+        }
+        let host =
+            claude_parent(p, "bg-pty-host").ok_or("bg-spare without claude bg-pty-host parent")?;
+        let daemon =
+            claude_parent(host, "daemon").ok_or("bg-spare without claude daemon ancestor")?;
+        // Skip only the verified wrappers and their optional Claude origin.
+        let origin = process_parent(daemon).filter(|&parent| {
+            same_user_process(parent)
+                && process_command(parent).is_ok_and(|command| matches_process(&command))
+        });
+        if has_harness_ancestor(origin.unwrap_or(daemon), harness_ancestor) {
+            return Err("descendant of an active agent harness");
+        }
+        if !process_has_tty(p) {
+            return Err("no TTY and no claude-desktop provenance");
+        }
+        return Ok(InteractiveCommand::Terminal);
+    }
+    if has_harness_ancestor(p, harness_ancestor) {
         return Err("descendant of an active agent harness");
     }
     let hosted_argv = args.iter().any(|arg| {
@@ -66,11 +140,11 @@ fn classify_interactive_command(
         .windows(2)
         .any(|w| w == ["--output-format", "stream-json"]);
     if hosted_argv {
-        return desktop_provenance(req, p)
+        return desktop_provenance(req, p, row.as_ref())
             .then_some(InteractiveCommand::Desktop)
             .ok_or("hosted argv without claude-desktop provenance");
     }
-    if !process_has_tty(p) && desktop_provenance(req, p) {
+    if !process_has_tty(p) && desktop_provenance(req, p, row.as_ref()) {
         return Ok(InteractiveCommand::Desktop);
     }
     Ok(InteractiveCommand::Terminal)
@@ -398,7 +472,7 @@ fn binding_path(req: &Value, p: u32) -> PathBuf {
 fn desktop_sessions_dir(req: &Value) -> PathBuf {
     config_home(req, "CITO_CLAUDE_HOME", "~/.claude").join("sessions")
 }
-fn desktop_session(req: &Value, p: u32) -> Option<Value> {
+fn claude_session_raw(req: &Value, p: u32) -> Option<Value> {
     let path = desktop_sessions_dir(req).join(format!("{p}.json"));
     #[cfg(target_os = "macos")]
     {
@@ -408,20 +482,48 @@ fn desktop_session(req: &Value, p: u32) -> Option<Value> {
         }
     }
     let row = read_json(&path).ok()?;
-    (row["pid"] == p && row["entrypoint"] == "claude-desktop" && row["spare"] != true)
-        .then_some(row)
+    (row["pid"] == p).then_some(row)
 }
-fn desktop_binding(req: &Value, p: u32, identity: &Value) -> Option<Value> {
-    let row = desktop_session(req, p)?;
+fn session_row_is_parked(row: &Value) -> bool {
+    raw_str_at(row, "parkedJobId").is_some_and(|id| !id.trim().is_empty())
+}
+fn session_is_parked(req: &Value, p: u32) -> bool {
+    claude_session_raw(req, p).is_some_and(|row| session_row_is_parked(&row))
+}
+fn desktop_session_row_allowed(row: &Value) -> bool {
+    row["entrypoint"] == "claude-desktop"
+        && row["spare"] != true
+        && !session_row_is_parked(row)
+        && (row["kind"].is_null() || row["kind"] == "interactive")
+}
+fn desktop_session(req: &Value, p: u32) -> Option<Value> {
+    claude_session_raw(req, p).filter(desktop_session_row_allowed)
+}
+fn native_binding(req: &Value, p: u32, identity: &Value) -> Option<Value> {
+    let args: Vec<_> = claude_arguments(str_at(identity, "command")?).collect();
+    let bg_spare = is_bg_spare(&args);
     let mut inspect = req.clone();
     inspect["op"] = json!("setup_inspect");
     if setup(&inspect).ok()?["configured"] != true {
         return None;
     }
-    let sid =
-        validate_session(raw_str_at(&row, "sessionId").or_else(|| raw_str_at(&row, "session_id"))?)
-            .ok()?;
-    let cwd = raw_str_at(&row, "cwd")?;
+    let (row, sid) = if bg_spare {
+        let row = claude_session_raw(req, p)?;
+        let sid = claimed_bg_session_id(&row)?;
+        (row, sid)
+    } else {
+        let row = desktop_session(req, p)?;
+        let sid = validate_session(
+            raw_str_at(&row, "sessionId").or_else(|| raw_str_at(&row, "session_id"))?,
+        )
+        .ok()?;
+        (row, sid)
+    };
+    let cwd = match raw_str_at(&row, "cwd") {
+        Some(path) => std::borrow::Cow::Borrowed(path),
+        None if bg_spare => std::borrow::Cow::Owned(process_cwd(p).ok()?),
+        None => return None,
+    };
     if binding_identity_changed(req, &Value::Null, identity)
         || !interactive_candidate(req, p)
         || process_identity(p).ok()?.ne(identity)
@@ -429,7 +531,7 @@ fn desktop_binding(req: &Value, p: u32, identity: &Value) -> Option<Value> {
         return None;
     }
     Some(
-        json!({"session_id":sid,"cwd":cwd,"entrypoint":"claude-desktop",
+        json!({"session_id":sid,"cwd":cwd,"entrypoint":row["entrypoint"],
         "start":identity["started_at"],"process_identity":identity}),
     )
 }
@@ -696,7 +798,7 @@ fn endpoint_binding(req: &Value, pid: u32, cwd: Option<&str>) -> Result<Option<(
     if raw_str_at(&record, "session_id").is_none() {
         let Some(native) = process_identity(pid)
             .ok()
-            .and_then(|identity| desktop_binding(req, pid, &identity))
+            .and_then(|identity| native_binding(req, pid, &identity))
         else {
             return Ok(None);
         };
@@ -1083,6 +1185,10 @@ fn deliver_uds(
     if !immediate_wake_allowed(req, sid, wake) {
         return Ok(WakeRoute::Unavailable);
     }
+    // Parking may have happened while this delivery waited for the queue lock.
+    if pid(req).is_some_and(|p| session_is_parked(req, p)) {
+        return Ok(WakeRoute::Unavailable);
+    }
     let metadata = match fs::symlink_metadata(socket) {
         Ok(metadata) => metadata,
         Err(error) if unavailable(&error) => return Ok(WakeRoute::Unavailable),
@@ -1159,6 +1265,11 @@ fn deliver_uds(
             _ => return Ok(WakeRoute::Unknown),
         }
     }
+    if pid(req).is_some_and(|p| session_is_parked(req, p)) {
+        // A parked peer can return EOF without accepting the message. Keep the
+        // in-flight receipt: bytes were sent, but delivery is not confirmed.
+        return Ok(WakeRoute::Unknown);
+    }
     ledger.confirm(batch);
     // If settlement fails, the persisted reservation still prevents replay.
     let _ = persist(&ledger);
@@ -1223,6 +1334,13 @@ fn rejected_delivery(reason: impl AsRef<str>) -> Value {
 fn wake(req: &Value) -> Result<Value> {
     let sid = validate_session(raw_str_at(req, "session_id").ok_or("Session ID is required")?)?;
     let batch = str_at(req, "batch_id").ok_or("Batch ID is required")?;
+    let endpoint = pid(req);
+    let parked = || endpoint.is_some_and(|p| session_is_parked(req, p));
+    let parked_wake =
+        || json!({"ok":true,"outcome":"session_switched","reason":"Endpoint session is parked"});
+    if parked() {
+        return Ok(parked_wake());
+    }
     {
         let _lock = queue_lock(req, &sid)?;
         // A confirmed UDS receipt is stronger than the daemon's insertion
@@ -1244,14 +1362,19 @@ fn wake(req: &Value) -> Result<Value> {
             });
         }
     }
-    let endpoint = pid(req);
     if endpoint.is_some_and(|p| !interactive_candidate(req, p)) {
+        if parked() {
+            return Ok(parked_wake());
+        }
         return Ok(
             json!({"ok":true,"outcome":"driver_unavailable","reason":"Endpoint is not an interactive Claude process"}),
         );
     }
     let content = req["text"].as_str().ok_or("Wake text is required")?;
     let fallback = || {
+        if parked() {
+            return Ok(parked_wake());
+        }
         Ok(append_wake(req, &sid, req, None)
             .map(WakeRoute::response)
             .unwrap_or_else(rejected_delivery))
@@ -1267,6 +1390,9 @@ fn wake(req: &Value) -> Result<Value> {
     };
     let switched = || json!({"ok":true,"outcome":"session_switched","reason":null});
     let dead_socket_fallback = || {
+        if parked() {
+            return Ok(parked_wake());
+        }
         if let Some((record, published)) = binding()? {
             if published != sid {
                 return Ok(switched());
@@ -1300,6 +1426,9 @@ fn wake(req: &Value) -> Result<Value> {
         Err(BridgeFailure::DeadSocket) => return dead_socket_fallback(),
     };
     if endpoint["ok"] != true {
+        if parked() {
+            return Ok(parked_wake());
+        }
         return Ok(
             json!({"ok":true,"outcome":"driver_unavailable","reason":response_diagnostic(&endpoint,"Claude bridge rejected the request")}),
         );
@@ -1322,6 +1451,9 @@ fn wake(req: &Value) -> Result<Value> {
         let timeout = Duration::from_secs(5);
         request["deadline_ms"] = json!(now_ms() + timeout.as_millis() as u64);
         match bridge_call_with_timeout(&path, &request, timeout) {
+            Ok(reply) if reply["error"] == "SESSION_NOT_OPEN" && parked() => {
+                return Ok(parked_wake())
+            }
             Ok(reply) if reply["error"] == "SESSION_MISMATCH" => return Ok(switched()),
             Ok(reply)
                 if reply["ok"] == true && reply["via"] == "uds" && reply["delivered"] == true =>
@@ -1357,6 +1489,7 @@ fn wake(req: &Value) -> Result<Value> {
     request["op"] = json!("deliver");
     request["deadline_ms"] = json!(now_ms() + 750);
     match bridge_call(&path, &request) {
+        Ok(reply) if reply["error"] == "SESSION_NOT_OPEN" && parked() => Ok(parked_wake()),
         Ok(reply) if reply["error"] == "SESSION_MISMATCH" => Ok(switched()),
         Ok(reply) if reply["via"] == "uds" && reply["ok"] == true => {
             Ok(WakeRoute::Delivered.response())
@@ -1434,7 +1567,7 @@ fn augment_discovery(req: &Value, sessions: &mut std::collections::BTreeMap<u32,
                     .ok()
                     .filter(|v| v["source"] == "hook")
             } else {
-                desktop_binding(req, p, &identity)
+                native_binding(req, p, &identity)
             };
             if let Some(binding) = binding.filter(|v| !binding_identity_changed(req, v, &identity))
             {
@@ -1512,6 +1645,16 @@ pub fn handle(req: &Value) -> Result<Value> {
             Ok(json!({"ok":true,"sessions":sessions}))
         }
         "resolve_caller" | "verify" => {
+            if pid(req).is_some_and(|p| session_is_parked(req, p)) {
+                return Ok(error(
+                    if req["require_open"] == true {
+                        "SESSION_NOT_OPEN"
+                    } else {
+                        "BINDING_REQUIRED"
+                    },
+                    "Endpoint session is parked",
+                ));
+            }
             let response = bridge(req).ok();
             let endpoint_responded = response.is_some();
             let rejection = response
@@ -2257,7 +2400,15 @@ fn sidecar(req: Value) -> Result<()> {
         return Ok(());
     }
     let cwd = raw_str_at(&req, "cwd").unwrap_or("");
-    let explicit = metadata_session(&req, None)?;
+    // A claimed background job has its own native session ID. Do not adopt
+    // caller environment inherited from the Claude process that parked it.
+    let bg_spare = process_command(p)
+        .is_ok_and(|command| is_bg_spare(&claude_arguments(&command).collect::<Vec<_>>()));
+    let explicit = if bg_spare {
+        None
+    } else {
+        metadata_session(&req, None)?
+    };
     let env_socket = env_value(&req, "CLAUDE_CODE_MESSAGING_SOCKET").filter(|s| !s.is_empty());
     let env_token = env_value(&req, "CLAUDE_CODE_MESSAGING_TOKEN").filter(|s| !s.is_empty());
     let mut channel_req = req.clone();
@@ -2279,7 +2430,7 @@ fn sidecar(req: Value) -> Result<()> {
     let mut alias_active = explicit.is_none();
     let mut first_transcript: Option<String> = None;
     let mut current = explicit.clone().unwrap_or_else(|| fallback.clone());
-    if env_value(&req, "CLAUDE_CODE_ENTRYPOINT").is_some() || env_socket.is_some() {
+    if !bg_spare && (env_value(&req, "CLAUDE_CODE_ENTRYPOINT").is_some() || env_socket.is_some()) {
         record_binding(&channel_req, p, &current, cwd)?;
     }
     let mut last_active = now_ms();
@@ -2352,7 +2503,7 @@ fn sidecar(req: Value) -> Result<()> {
             if next.is_none() {
                 native = process_identity(p)
                     .ok()
-                    .and_then(|identity| desktop_binding(&req, p, &identity));
+                    .and_then(|identity| native_binding(&req, p, &identity));
                 if let Some(record) = &native {
                     next = raw_str_at(record, "session_id").map(str::to_owned);
                     cwd = raw_str_at(record, "cwd").unwrap_or(cwd);
@@ -2361,6 +2512,9 @@ fn sidecar(req: Value) -> Result<()> {
                 }
             }
             if next.is_none() {
+                if bg_spare {
+                    return Ok(json!({"ok":false,"error":"SESSION_NOT_OPEN"}));
+                }
                 if alias_active && first_transcript.is_none() {
                     first_transcript = alias_for_fallback(&req, &fallback);
                 }
