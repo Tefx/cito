@@ -2602,8 +2602,8 @@ private func sentCapabilityAndFilters() throws {
     try expect(store.hasActivityFilters && store.bulkReview(.markRead) == nil)
     store.confirmBulk(try store.bulkReview(.clearHistory).unwrap("Missing Sent Clear History proof"))
     let confirmation = try f.app.confirmation.unwrap("Missing Sent Clear History confirmation")
-    try expect(confirmation.defaultAction == .cancel && confirmation.detail == """
-        Remove 1 sent messages from history on this Mac? This won't recall them.
+    try expect(confirmation.title == "Clear local history?" && confirmation.defaultAction == .cancel && confirmation.detail == """
+        Remove 1 sent message from history on this Mac? This won't recall it.
         Scope: work, Sent.
         Search: rollback
         Accounts: alice (work).
@@ -2637,10 +2637,17 @@ private func sentCapabilityAndFilters() throws {
 @MainActor
 private func readHistoryDisclosure() throws {
     let read = storeRow("read").merging(["unread": false]) { _, new in new }
+    let anotherRead = read.merging(["signal_id": "another-read", "seq": 8]) { _, new in new }
     let rows = try outboundProjection()
-    for (filter, messages, description): (ActivityFilter, [[String: Any]], String) in [
-        (.me, [read], "1 message"), (.all, [rows[2], rows[4]], "2 messages"),
-        (.all, [read, rows[0], rows[2], rows[4]], "4 messages"), (.sent, [rows[0], rows[1]], "2 sent messages")
+    for (filter, messages, consequence): (ActivityFilter, [[String: Any]], String) in [
+        (.sent, [rows[0]], "Remove 1 sent message from history on this Mac? This won't recall it."),
+        (.sent, [rows[0], rows[1]], "Remove 2 sent messages from history on this Mac? This won't recall them."),
+        (.all, [read], "Remove 1 message from history on this Mac? Any sent messages won't be recalled."),
+        (.all, [read, rows[0]], "Remove 2 messages from history on this Mac? Any sent messages won't be recalled."),
+        (.me, [read], "Remove 1 message from history on this Mac? This only removes local history."),
+        (.me, [read, anotherRead], "Remove 2 messages from history on this Mac? This only removes local history."),
+        (.unread, [read], "Remove 1 message from history on this Mac? This only removes local history."),
+        (.unread, [read, anotherRead], "Remove 2 messages from history on this Mac? This only removes local history.")
     ] {
         let f = StoreFixture(), store = f.app.inbox
         try f.snapshot(fields: ["activity_supports_sent": true])
@@ -2655,8 +2662,9 @@ private func readHistoryDisclosure() throws {
         try expect(store.bulkReview(.markRead) == nil)
         store.confirmBulk(try store.bulkReview(.clearHistory).unwrap("Missing local Clear review"))
         let request = try f.app.confirmation.unwrap("Missing Clear confirmation")
-        try expect(request.defaultAction == .cancel && request.detail == """
-            Remove \(description) from history on this Mac? This won't recall them.
+        try expect(request.title == "Clear local history?" && request.defaultAction == .cancel && request.destructive)
+        try expect(request.detail == """
+            \(consequence)
             Scope: All Hubs, \(filter.title).
             Accounts: alice (work).
             """)
@@ -2680,7 +2688,7 @@ private func clearHistoryDisclosure() throws {
     try expect(review.effect == .clearHistory(hidden: 3, acknowledged: 2))
     workspace.confirmBulk(review)
     let first = try f.app.confirmation.unwrap("Clear review not presented")
-    try expect(first.defaultAction == .cancel && first.destructive)
+    try expect(first.title == "Clear reviewed history?" && first.defaultAction == .cancel && first.destructive)
     try expect(first.detail == """
         Hide the reviewed records from local history. Acknowledgements sync across devices.
         History records to hide: 3.
@@ -4269,8 +4277,8 @@ func renderedSurfaceTests() -> [(String, @MainActor () throws -> Void)] {
      ("Compact Directory routes actions from results to the Inspector", renderedCompactDirectory),
      ("Local titles and reload controls survive Hub outages", renderedLocalCandidates),
      ("Dedicated approval Review retains bounded Activity and distinguishes Superseded", renderedApprovalReview),
-     ("Selected Activity filters in Light", { try renderedActivityFilters(.aqua) }),
-     ("Selected Activity filters in Dark", { try renderedActivityFilters(.darkAqua) }),
+     ("Activity filter contrast and native row navigation in Light", { try renderedActivityFilters(.aqua) }),
+     ("Activity filter contrast and native row navigation in Dark", { try renderedActivityFilters(.darkAqua) }),
      ("Channel tabs and save settlement; Pair Account and Save Gateway Token contrast in Light", { try renderedChannelEditor(.aqua) }),
      ("Channel tabs and save settlement; Pair Account and Save Gateway Token contrast in Dark", { try renderedChannelEditor(.darkAqua) }),
      ("Manual OIDC draft; Save Hub and selected Ask contrast in Light", { try renderedOIDCOverride(.aqua) }),
@@ -4788,8 +4796,26 @@ private func renderedSentFollowUp() throws {
     try host.press("Follow Up")
     let editor = try host.views(ComposerField.TextView.self).first.unwrap("Follow Up editor not mounted")
     try expect(host.window.firstResponder === editor && store.draft?.pin.origin == .followUp(.init(first)) && f.written.isEmpty)
-    try host.expectLabel("Follow up to Release Review")
-    try host.expectLabel("Cancel")
+    try host.expectLabel("Follow up to Release Review", contrast: true)
+    func expectShortcutBar(compact: Bool) throws {
+        let lines = try host.backing().2
+        func bounds(_ text: String) throws -> CGRect {
+            try lines.first { $0.0.string.localizedCaseInsensitiveContains(text) }
+                .unwrap("Missing \(text) in \(lines.map { $0.0.string })").1
+        }
+        let hint = try lines.first { $0.0.string.localizedCaseInsensitiveContains("sends") }
+            .unwrap("Missing shortcut hint in \(lines.map { $0.0.string })")
+        try expect(hint.0.string.hasSuffix(compact ? " line" : " newline"), "Unexpected shortcut hint: \(hint.0.string)")
+        let cancel = try bounds("Cancel")
+        let send = try lines.last { $0.0.string.hasPrefix("Send") }.unwrap("Missing Send button").1
+        try expect(hint.1.maxX < cancel.minX && cancel.maxX < send.minX && send.maxX < 1 &&
+                   hint.1.maxY > cancel.minY && hint.1.minY < cancel.maxY && send.maxY > cancel.minY && send.minY < cancel.maxY,
+                   "The composer hint and buttons must fit on one line without overlapping")
+        try host.expectLabel("sends", contrast: true)
+    }
+    try expectShortcutBar(compact: true)
+    host.resize(840)
+    try expectShortcutBar(compact: false)
     let event = try NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .shift, timestamp: 0,
         windowNumber: host.window.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
         isARepeat: false, keyCode: 36).unwrap("Could not create editor newline event")
@@ -4802,11 +4828,21 @@ private func renderedSentFollowUp() throws {
     store.selectActivity(.init(unavailable))
     host.layout()
     try host.expectLabel("The recipient is unavailable for follow-up.", contrast: true)
-    let details = SurfaceHost(InboxReader(store: store, app: f.app, copyFeedback: f.app.copyFeedback, item: unavailable,
-                                        compose: { _ in }, details: .constant(true)), width: 320, height: 450)
-    defer { details.window.contentViewController = nil }
-    // Vision often reads a centered dot as a bullet; the exact copy is checked on the projection above.
-    try details.expectLabel("wake queued", contrast: true)
+    for item in [first, unavailable] {
+        store.selectActivity(.init(item))
+        let details = SurfaceHost(InboxReader(store: store, app: f.app, copyFeedback: f.app.copyFeedback, item: item,
+                                            compose: { _ in }, details: .constant(true)), width: 840, height: 450)
+        defer { details.window.contentViewController = nil }
+        let lines = try details.backing().2.sorted { $0.1.midY > $1.1.midY }.map { $0.0.string }
+        let hub = try lines.firstIndex { $0.hasPrefix("Hub:") }.unwrap("Missing Hub name")
+        let receipt = try lines.firstIndex { $0.hasPrefix("Hub receipt:") }.unwrap("Missing Hub receipt: \(lines)")
+        let signal = try lines.firstIndex { $0.hasPrefix("Signal ID:") }.unwrap("Missing Signal ID")
+        let sequence = try lines.firstIndex { $0.hasPrefix("Sequence:") }.unwrap("Missing Sequence")
+        let target = try lines.firstIndex { $0.hasPrefix("Target ID:") }.unwrap("Missing Target ID")
+        try expect(receipt == hub + 1 && receipt < signal && receipt < sequence && receipt < target)
+        // Vision may substitute a bullet for the centered dot. Exact values are checked in outboundActivityFlow.
+        try expect(lines[receipt].contains(item.signal_id == first.signal_id ? "live stream" : "wake queued"))
+    }
 }
 
 @MainActor
@@ -4881,8 +4917,11 @@ private func renderedActivityFilters(_ appearance: NSAppearance.Name) throws {
     let f = StoreFixture(), store = f.app.inbox
     let capability = ["activity_supports_sent": true]
     try f.snapshot(fields: capability)
+    let projection = try outboundProjection()
+    let incoming = projection[3]
+    let incomingRows = [incoming, incoming.merging(["signal_id": "second-incoming", "seq": 71]) { _, new in new }]
     store.open(mode: .activity)
-    try f.activity(f.action(.openDirectory), rows: [storeRow()], fields: capability)
+    try f.activity(f.action(.openDirectory), rows: incomingRows, fields: capability)
     let host = SurfaceHost(InboxView(store: store, app: f.app), width: 840, appearance: appearance)
     defer { host.window.orderOut(nil); host.window.contentViewController = nil }
     host.allowLocalClicks()
@@ -4892,11 +4931,32 @@ private func renderedActivityFilters(_ appearance: NSAppearance.Name) throws {
             try expect(store.query.filter == filter, "Clicking \(filter) left \(store.query.filter) selected")
             let query = try f.action(.queryDirectory)
             try expect(query["filter"] as? String == filter.rawValue)
-            try f.activity(query, rows: [storeRow()], fields: capability)
+            let rows = switch filter {
+            case .sent: Array(projection.prefix(2))
+            case .all: [projection[0], incoming]
+            case .me, .unread: incomingRows
+            }
+            try f.activity(query, rows: rows, fields: capability)
             host.layout()
         }
         try expect(store.query.filter == filter)
         try host.expectLabel(filter.title, contrast: true)
+        let table = try host.views(NSTableView.self).first.unwrap("Missing native Activity list")
+        try expect(host.window.makeFirstResponder(table), "Activity list refused keyboard focus")
+        let first = store.activityRows[0], second = store.activityRows[1]
+        store.selectActivity(.init(first))
+        host.layout()
+        for (character, key, row) in [(NSDownArrowFunctionKey, UInt16(125), second), (NSUpArrowFunctionKey, UInt16(126), first)] {
+            let arrow = String(UnicodeScalar(character)!)
+            let event = try NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: host.window.windowNumber, context: nil, characters: arrow, charactersIgnoringModifiers: arrow,
+                isARepeat: false, keyCode: key).unwrap("Could not create Activity navigation event")
+            table.keyDown(with: event)
+            host.layout()
+            try expect(store.selectedActivity == ActivityRowID(row), "Arrow navigation did not select the expected \(filter) message")
+        }
+        let label = first.sent_by_me == true ? "To \(first.inboxDestination)" : "Build Verification"
+        try host.expectLabel(label, contrast: true)
     }
 }
 

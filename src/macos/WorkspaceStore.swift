@@ -112,15 +112,27 @@ final class WorkspaceStore: ObservableObject {
             case .clearHistory: .clearHistory
             }
         }
+        var title: String {
+            switch effect {
+            case .markRead: "Mark all reviewed messages read?"
+            case .clearHistory(_, 0): "Clear local history?"
+            case .clearHistory: "Clear reviewed history?"
+            }
+        }
         var consequence: String {
             switch effect {
             case .markRead(let acknowledged, let skipped):
                 "Mark the reviewed unread messages read across devices. This does not remove history.\n" +
                     "Unread messages to mark read: \(acknowledged)." + (skipped > 0 ? "\nUnread messages skipped: \(skipped)." : "")
-            case .clearHistory(let hidden, 0) where scope.filter == .sent:
-                "Remove \(hidden) sent messages from history on this Mac? This won't recall them."
             case .clearHistory(let hidden, 0):
-                "Remove \(hidden) message\(hidden == 1 ? "" : "s") from history on this Mac? This won't recall them."
+                switch scope.filter {
+                case .sent:
+                    "Remove \(hidden) sent message\(hidden == 1 ? "" : "s") from history on this Mac? This won't recall \(hidden == 1 ? "it" : "them")."
+                case .all:
+                    "Remove \(hidden) message\(hidden == 1 ? "" : "s") from history on this Mac? Any sent messages won't be recalled."
+                case .me, .unread:
+                    "Remove \(hidden) message\(hidden == 1 ? "" : "s") from history on this Mac? This only removes local history."
+                }
             case .clearHistory(let hidden, let acknowledged):
                 "Hide the reviewed records from local history. Acknowledgements sync across devices.\n" +
                     "History records to hide: \(hidden).\nUnread messages to acknowledge (mark read): \(acknowledged)."
@@ -1289,7 +1301,7 @@ final class WorkspaceStore: ObservableObject {
         let search = singleLineDisplayText(review.scope.text.wrappedValue)
         let detail = [review.consequence, "Scope: \(scope), \(review.scope.filter.title).", search.isEmpty ? "" : "Search: \(search)",
                       "Accounts: \(accounts)."].filter { !$0.isEmpty }.joined(separator: "\n")
-        app.enqueue(.init(surface: .inbox, title: mark ? "Mark all reviewed messages read?" : "Clear reviewed history?",
+        app.enqueue(.init(surface: .inbox, title: review.title,
                           detail: detail, acceptTitle: mark ? "Mark All Read" : "Clear History",
                           defaultAction: mark ? .accept : .cancel, destructive: !mark,
                           isCurrent: { [weak self] in self?.bulkReview(review.action) == review }, complete: { [weak self] accept in

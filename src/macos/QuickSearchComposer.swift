@@ -62,8 +62,27 @@ struct QuickSearchComposer: View {
             .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(CitoTokens.border(.muted)).allowsHitTesting(false) }
             .background { ComposerFocus(editor: draft.pin.editor, request: focusRequest) }
             status
+            actionBar
+        }
+        .controlSize(draft.pin.origin.mode == .activity || lineLimit == 1 ? .small : .regular)
+        .padding(lineLimit == 1 ? CitoTokens.Spacing.tiny : CitoTokens.Spacing.small)
+        .background(Color(nsColor: draft.pin.origin.mode == .activity ? CitoPalette.inset : CitoPalette.card))
+        .layoutPriority(1)
+    }
+
+    private var actionBar: some View {
+        HStack(spacing: CitoTokens.Spacing.small) {
+            if editable, connected, store.composerStatus == .ready, !checking {
+                ViewThatFits(in: .horizontal) {
+                    Text("Return sends · ⇧↵ newline").fixedSize()
+                    Text("↵ sends · ⇧↵ line").fixedSize()
+                    EmptyView()
+                }
+                .font(CitoTokens.secondary).foregroundStyle(CitoTokens.foreground(.muted))
+                .accessibilityLabel("Return sends. Shift-Return inserts a newline.")
+            }
+            Spacer(minLength: 0)
             HStack(spacing: CitoTokens.Spacing.small) {
-                Spacer(minLength: 0)
                 Button(cancelTitle, action: store.requestComposerDismissal)
                     .buttonStyle(CitoGhostActionStyle()).disabled(app.draftEditFenceActive || sending)
                 Button(action: submit) {
@@ -73,12 +92,8 @@ struct QuickSearchComposer: View {
                     }
                 }.keyboardShortcut(.return, modifiers: .command)
                     .buttonStyle(CitoPrimaryActionStyle()).disabled(!canSubmit)
-            }
+            }.layoutPriority(1)
         }
-        .controlSize(draft.pin.origin.mode == .activity || lineLimit == 1 ? .small : .regular)
-        .padding(lineLimit == 1 ? CitoTokens.Spacing.tiny : CitoTokens.Spacing.small)
-        .background(Color(nsColor: draft.pin.origin.mode == .activity ? CitoPalette.inset : CitoPalette.card))
-        .layoutPriority(1)
     }
 
     private var submitTitle: String {
@@ -114,8 +129,14 @@ struct QuickSearchComposer: View {
 
     private var destinationBar: some View {
         HStack(spacing: CitoTokens.Spacing.small) {
-            let recipient = Text(verbatim: "\(destinationPrefix) \(address)").font(CitoTokens.opaqueValue)
-                .textSelection(.enabled).help(address)
+            let destinationFont: Font = switch draft.pin.origin {
+            case .followUp: CitoTokens.secondary.weight(.medium)
+            case .directory, .reply: CitoTokens.opaqueValue
+            }
+            let prefix = Text(verbatim: destinationPrefix).font(CitoTokens.secondary)
+                .foregroundColor(CitoTokens.foreground(.muted))
+            let target = Text(verbatim: address).font(destinationFont)
+            let recipient = Text("\(prefix) \(target)").textSelection(.enabled).help(address)
             ViewThatFits(in: .horizontal) {
                 recipient.fixedSize()
                 ScrollView(.horizontal) { recipient }.frame(height: 20)

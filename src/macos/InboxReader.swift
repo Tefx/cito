@@ -201,6 +201,7 @@ struct InboxReader: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 4) {
                 metadata("Hub", item.hub)
+                if let receipt = item.deliveryReceiptLabel { metadata("Hub receipt", receipt) }
                 metadata("Signal ID", item.signal_id)
                 if let seq = item.seq { metadata("Sequence", String(seq)) }
                 if let address = item.senderAddress { metadata("Sender address", address) }
@@ -214,7 +215,6 @@ struct InboxReader: View {
                 metadata("Time", item.created_at)
                 if let parent = item.in_reply_to { metadata("Parent", parent.wrappedValue) }
                 if let reason = item.activityHeldReason { metadata("Held", reason) }
-                if let receipt = item.deliveryReceiptLabel { metadata("Delivery", receipt) }
                 Divider()
                 Text(preview ? "Message preview" : "Original").font(.headline)
                 Text(verbatim: source).font(.system(.body, design: .monospaced))

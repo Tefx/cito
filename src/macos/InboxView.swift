@@ -210,18 +210,22 @@ struct InboxView: View {
                         let id = item.inboxRowID
                         let meta = item.activitySenderIconID.flatMap { harnesses[$0] }
                         let showHub = item.sent_by_me == true || (store.query.hub.isEmpty && (showAllHubs || !hubNames.contains(item.hub)))
+                        let selected = selectedID == id
                         activityRow(item, meta: meta, showHub: showHub, discriminator: discriminators[id],
-                                    recipientCollisions: recipientCollisions)
+                                    recipientCollisions: recipientCollisions, selected: selected)
                             .background {
-                                if listFocused && selectedID == id {
-                                    KeyboardRowMenu(onShiftReturn: compact ? { beginRowCompose(item) } : nil) {
-                                        store.activityMenu(for: item).map(keyboardCommands) ?? []
+                                if selected {
+                                    InboxListAppearance()
+                                    if listFocused {
+                                        KeyboardRowMenu(onShiftReturn: compact ? { beginRowCompose(item) } : nil) {
+                                            store.activityMenu(for: item).map(keyboardCommands) ?? []
+                                        }
                                     }
                                 }
                             }
                             .tag(id)
                             .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
+                            .listRowBackground(Group { if selected { selectionBackground } })
                     }
                 }.listStyle(.plain).scrollContentBackground(.hidden).focused($listFocused)
                     .onAppear {
@@ -277,8 +281,15 @@ struct InboxView: View {
         }.background(Color(nsColor: CitoPalette.inset))
     }
 
+    private var selectionBackground: some View {
+        let shape = RoundedRectangle(cornerRadius: 8)
+        return shape.fill(CitoTokens.background(.muted))
+            .overlay { shape.strokeBorder(listFocused ? CitoTokens.border(.accent) : Color(nsColor: CitoPalette.hairline)) }
+            .padding(CitoTokens.Spacing.tiny)
+    }
+
     private func activityRow(_ item: ActivityItem, meta: HarnessMeta?, showHub: Bool, discriminator: String?,
-                             recipientCollisions: Set<String>) -> some View {
+                             recipientCollisions: Set<String>, selected: Bool) -> some View {
         let sent = item.sent_by_me == true
         let sender = item.inboxSender
         let title = sent ? "To \(item.inboxDestination)" : sender
@@ -311,8 +322,9 @@ struct InboxView: View {
                     CitoStatusPill(tone: .warning, text: "Held").help(reason).accessibilityLabel("Held: \(reason)")
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
-        }.padding(.vertical, CitoTokens.Spacing.small)
-            .overlay(alignment: .bottom) { hairline.allowsHitTesting(false) }
+        }.foregroundStyle(Color(nsColor: .labelColor))
+            .padding(.vertical, CitoTokens.Spacing.small)
+            .overlay(alignment: .bottom) { if !selected { hairline.allowsHitTesting(false) } }
     }
 
     private func beginRowCompose(_ item: ActivityItem) -> Bool {
@@ -350,6 +362,22 @@ struct InboxView: View {
         store.changeQuery(query)
     }
 
+}
+
+/// Use custom row ink without replacing AppKit's selection, focus or scrolling.
+private struct InboxListAppearance: NSViewRepresentable {
+    final class Anchor: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard window != nil, let scroll = enclosingScrollView, let table = scroll.documentView as? NSTableView else { return }
+            table.selectionHighlightStyle = .none
+            // An overlay scroller doesn't reserve an asymmetric gutter beside the row.
+            scroll.scrollerStyle = .overlay
+        }
+    }
+
+    func makeNSView(context: Context) -> Anchor { Anchor() }
+    func updateNSView(_ view: Anchor, context: Context) {}
 }
 
 private extension ActivityItem {
