@@ -114573,3 +114573,546 @@ phases:
       + 1080px Hosting checks PASS (13 refreshed PNGs in /tmp/cito-v134-signoff/final/),
       site-clipboard.mjs 37/37 PASS, python3.12 packaging/release.py check (0.34.1),
       0 inline styles, git diff --check clean.'
+- id: v135
+  name: 'V135 Local Outbound Activity History (Sent View, Schema v8 Ledger, Option
+    C Surface & Follow Up) [REQUIRES_SKILL: ui-craft]'
+  status: pending
+  gate: All reviewed Local Outbound Activity History requirements (Part 1 Rust schema
+    v8 single-authority local_outbound_activity ledger, decoupled OutboundSendContext
+    & always-write settle, unforgeable Sent attribution, exact seq echo dedup, bilateral
+    soft-hide & admit anti-resurrection, ingress ActivityFilter validation, activity_supports_sent
+    capability negotiation, can_follow_up & delivery_hint projection; Part 2 macOS
+    Option C 4-segment bar & 840/720/719/320pt width resilience, To <recipient> hierarchy
+    & real Agent sender icons, unified Reader/menu/keyboard action rule, exhaustive
+    ComposerAttempts.Pin.Origin & Follow Up flow, View-vs-Filter empty states, honest
+    Sent Clear History & Details copy; docs sync in docs/DESIGN.md, docs/UI_CONTRACT.md,
+    AGENTS.md, README.md) verified with version strictly at 0.36.1 (no tag/release/live
+    ~/.cito or /Applications/Cito.app mutation), passing Rust unit & full native integration
+    suite (cargo nextest run --locked --test native), Swift tests (tests/macos/run_swift_tests.sh),
+    real daemon+UI stdio round-trips, rendered light/dark macOS screenshots across
+    840/720/719/320pt, and independent FULL gate-reviewer certification.
+  depends_on:
+  - v134
+  steps:
+  - id: v135.core-outbound
+    name: 'Part 1 Rust Core Shared Mechanism: Schema v8 Outbound Ledger, Send Settlement,
+      Dedup/Soft-Hide, Projection & Core Tests/Docs'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [P1.1] crates/cito-native/src/core/state.rs + docs/DESIGN.md + AGENTS.md:\
+      \ Bump PRAGMA user_version 7->8 with transactional migration from v4..v7->v8,\
+      \ fast-path v8 schema marker verification, and forward-rejection guard (>8).\
+      \ Add to local_outbound_activity (sharing one canonical column list between\
+      \ has_additions and ensure_additions): seq INTEGER (positive Hub seq for new\
+      \ sends; NULL only for migrated pre-v0.37.0 rows), from_harness TEXT DEFAULT\
+      \ 'human' (nullable: migrated legacy rows keep 'human'; Agent sends store harness\
+      \ ID; unbound CLI stores NULL matching local_signals.from_harness), from_listener_id\
+      \ TEXT (public sender listener ID for Agent sends; NULL for Human/unbound CLI),\
+      \ from_title TEXT NOT NULL DEFAULT '', delivery_hint TEXT (genuine Hub receipt\
+      \ hint else NULL), activity_hidden INTEGER NOT NULL DEFAULT 0. Do NOT add from_host_id\
+      \ to local_outbound_activity (populate self.host_id in projection) and do NOT\
+      \ add columns to local_signals. Replace UNIQUE(hub,signal_id) with partial unique\
+      \ indexes outbound_by_pub(hub,signal_id,seq) WHERE seq IS NOT NULL and outbound_legacy(hub,signal_id)\
+      \ WHERE seq IS NULL. Update docs/DESIGN.md#61-local-sqlite-schema-admission\
+      \ and AGENTS.md schema version text to 8.\n- [P1.2] crates/cito-native/src/core/daemon/mcp/send.rs\
+      \ + state.rs: Gate Human-specific RPC routing (send_reply_from_human / send_exact_reply_from_human),\
+      \ local_reply_parent lookup/auto-ACK, and publication_receipt ID fallback strictly\
+      \ on human.is_some() (never context.is_some()). Capture one unified OutboundSendContext\
+      \ before the reservation tx for ALL sends (Human, Agent, unbound CLI), reusing\
+      \ local_sent_idempotency.human_context with #[serde(default)] backward-compatible\
+      \ deserialization (from_id: Option<String>, from_harness: Option<String> defaulting\
+      \ missing field to Some(\"human\") while preserving explicit null for unbound\
+      \ CLI, from_listener_id: Option<String>, from_title: String, parent_seq, host_name,\
+      \ target_harness, target_title, target_user). Legacy human_context IS NULL in-flight\
+      \ reservations recover using authenticated retry caller's real sender identity\
+      \ without fabricating Human authorship. settle() MUST always persist into local_outbound_activity\
+      \ (even when a local ACTIVE listener exists for target), merging delivery_hint\
+      \ = COALESCE(local_outbound_activity.delivery_hint, excluded.delivery_hint)\
+      \ and never resetting activity_hidden from 1 to 0. Record only settled sends\
+      \ and sends reconciled via idempotent retry / Check Send Status within the 30-min\
+      \ window (never fabricate unverified Sent rows or auto-republish replacements).\n\
+      - [P1.3] crates/cito-native/src/core/state/activity.rs + state.rs + daemon/http_actions/{directory.rs,prepare.rs}:\
+      \ Keep outbound: bool, sent_by_me: bool (exclusively proven by daemon-written\
+      \ local_outbound_activity with from_harness='human' under ActivityProfile::Established;\
+      \ NEVER inferred from spoofable wire local_signals.from_host_id/from_principal_id),\
+      \ and for_me/unread (local Agent->local Human stays for_me=true, unread=true,\
+      \ sent_by_me=false, never enters Sent) strictly orthogonal. Validate one shared\
+      \ ActivityFilter parser (me|unread|sent|all) at ingress BEFORE mutating self.activity_filter\
+      \ across activity_filter, ActivityMutation::protected, and set_activity_selector.\
+      \ Views: me/unread unchanged; sent = local_outbound_activity WHERE activity_hidden=0\
+      \ AND from_harness='human' admitted ONLY under ActivityProfile::Established\
+      \ (excluding signed-out/unauthenticated Retained OIDC rows; may join exact-key\
+      \ visible local_signals only for live receiver held_reason); all = admitted\
+      \ visible local_signals (inheriting sent_by_me and delivery_hint from exact-key\
+      \ Established local_outbound_activity match) UNION ALL admitted visible Established\
+      \ local_outbound_activity lacking a visible exact-key local_signals echo. Exact\
+      \ echo key: o.seq IS NOT NULL AND s.hub=o.hub AND s.signal_id=o.signal_id AND\
+      \ s.seq=o.seq AND s.listener_id=o.listener_id AND same_canonical_hub_endpoint(s.hub_url,o.hub_url)\
+      \ AND principal_ids_equal(s.principal_id,o.principal_id); legacy seq IS NULL\
+      \ never merges with sequenced rows. Apply identical echo dedup to scoped_activity_counts\
+      \ (unread strictly incoming Human). Bilateral soft-hide: single Remove or protected\
+      \ Clear History sets activity_hidden=1 on target row AND exact-key counterpart\
+      \ in paired table in one tx without touching Agent wake/delivery state or triggering\
+      \ ACK in Sent. LocalState::admit() checks exact-key local_outbound_activity\
+      \ with activity_hidden=1 and inserts local_signals with activity_hidden=1 (wake/delivery\
+      \ normal, no history resurrection). ActivityPublication::parse accepts (Some(seq),Some(true))=>OutboundAt(seq)\
+      \ alongside Outbound and Received(seq). activity_message and reply_preview match\
+      \ seq against local_outbound_activity too. ProtectedBulk::MarkRead yields mark_read_snapshot=None\
+      \ on Sent; legacy ack_signals explicitly rejects filter==\"sent\" with INVALID_INPUT.\
+      \ visit_activity outbound search uses real from_title/from_host_name/from_listener_id/from_harness;\
+      \ matches_activity appends \" you\" iff for_me||sent_by_me.\n- [P1.4] crates/cito-native/src/core/daemon/projection.rs:\
+      \ Project activity_supports_sent: true in daemon state/activity frames. Add\
+      \ sent_by_me, can_follow_up, follow_up_unavailable_reason, delivery_hint to\
+      \ ACTIVITY_FIELDS and row projection. Stop unconditionally overwriting outbound\
+      \ from_harness/from_title to \"human\"/\"You\" (fallback \"You\" only when sent_by_me\
+      \ && from_title.is_empty()). Extract shared is_node_routable helper (scope+lease+local-stop);\
+      \ compute can_follow_up WITHOUT stale-observation optimistic shortcut; check\
+      \ self-send against viewer's current Human node on that Hub; populate structured\
+      \ follow_up_unavailable_reason when sent_by_me && !can_follow_up; format target_scoped_id\
+      \ using the same Activity-stable Hub-prefixed spelling as from_scoped_id (falling\
+      \ back to public_listener_id if target_public_id is empty). admit_send stays\
+      \ authoritative at send time.\n- [P1.5] Rust tests: Add/update unit & daemon\
+      \ integration tests covering v7->v8 migration & >8 forward rejection, anti-spoof\
+      \ wire from.host_id rejection for Sent, OIDC signed-out Retained exclusion for\
+      \ Sent, all 5 send flows (Human->Local Agent, Human->Remote, Local Agent->Remote,\
+      \ Local Agent->Local Human, Unbound CLI->Remote), exact seq echo dedup + reused\
+      \ signal_id + exact reply_preview, fenced/stopped local receiver durability,\
+      \ bilateral soft-hide anti-resurrection across late admit & late settle + delivery_hint\
+      \ COALESCE, ack_signals rejecting sent + mark_read_snapshot=None on Sent, activity_supports_sent\
+      \ projection, can_follow_up routability/self-send/reason, and update existing\
+      \ user_version=7 assertions across state_tests.rs, receiver_tests.rs, daemon/tests.rs,\
+      \ daemon/event_tests.rs, and tests/support/daemon/*.rs. Preserve read-zero-ACK,\
+      \ ProtectedActivityBulk, PendingComposerSend.ReplyAck, legacy ack_signals(ack_all:true)\
+      \ on non-sent, clear_activity_history(bulk:true), and v131 delivery_hint.\n\n\
+      Implementation Notes (Non-Binding):\n- ActivityProfile lives in crates/cito-native/src/core/state/activity.rs;\
+      \ activity selector/mutation handlers live in crates/cito-native/src/core/daemon/http_actions/{directory.rs,prepare.rs}.\n\
+      - Keep zero Hub wire protocol changes and zero hardcoded concrete harness/channel\
+      \ names in core/. Keep English-only copy and vendor-neutral examples.\n\nBoundary:\n\
+      - owner: software-engineer; authority: modifies_repo within crates/cito-native/\
+      \ + docs/DESIGN.md + AGENTS.md.\n- scope.allowed_paths:\n  - crates/cito-native/src/core/state.rs\n\
+      \  - crates/cito-native/src/core/state/activity.rs\n  - crates/cito-native/src/core/daemon/mcp/send.rs\n\
+      \  - crates/cito-native/src/core/daemon/http_actions/directory.rs\n  - crates/cito-native/src/core/daemon/http_actions/prepare.rs\n\
+      \  - crates/cito-native/src/core/daemon/projection.rs\n  - crates/cito-native/src/core/state_tests.rs\n\
+      \  - crates/cito-native/src/core/receiver_tests.rs\n  - crates/cito-native/src/core/daemon/tests.rs\n\
+      \  - crates/cito-native/src/core/daemon/event_tests.rs\n  - crates/cito-native/tests/support/daemon/config_and_hubs.rs\n\
+      \  - crates/cito-native/tests/support/daemon/human_and_channels.rs\n  - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs\n\
+      \  - docs/DESIGN.md\n  - AGENTS.md\n- scope.blocked_paths:\n  - plan.yaml\n\
+      \  - crates/cito-native/Cargo.toml\n  - Cargo.lock\n  - packaging/**\n  - site/**\n\
+      \  - bin/**\n  - plugins/*/bin/**\n- protected_state: Never touch live ~/.cito/,\
+      \ running daemon, or /Applications/Cito.app. Keep Cargo.toml version at 0.36.1.\
+      \ Rollback: git revert.\n\nAdmit:\n- Targeted Rust unit tests, daemon integration\
+      \ tests for all required scenarios, and Clippy pass with zero warnings; version\
+      \ remains 0.36.1.\n\nRecovery:\n- If an existing test reveals an undocumented\
+      \ cross-module invariant conflict, halt and report counterexample instead of\
+      \ weakening assertions."
+    verification: cargo test --locked --lib core::state core::receiver core::daemon
+      && cargo nextest run --locked --test native -E 'test(activity|user_version|outbound|delivery_hint|can_reply|follow_up|ack_signals)'
+      && cargo clippy --all-targets -- -D warnings
+    evidence_template: Commands run + pass/fail counts for lib tests, targeted native
+      daemon tests, clippy; explicit matrix of all 10+ required Rust test cases with
+      test names; git diff --stat confirming version 0.36.1 untouched.
+    refs:
+    - crates/cito-native/src/core/state.rs
+    - crates/cito-native/src/core/state/activity.rs
+    - crates/cito-native/src/core/daemon/mcp/send.rs
+    - crates/cito-native/src/core/daemon/http_actions/directory.rs
+    - crates/cito-native/src/core/daemon/http_actions/prepare.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/src/core/state_tests.rs
+    - crates/cito-native/src/core/receiver_tests.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - crates/cito-native/src/core/daemon/event_tests.rs
+    - crates/cito-native/tests/support/daemon/config_and_hubs.rs
+    - crates/cito-native/tests/support/daemon/human_and_channels.rs
+    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
+    - docs/DESIGN.md
+    - AGENTS.md
+    agent: software-engineer
+  - id: v135.macos-ui
+    name: Part 2 macOS Option C Surface, Exhaustive Pin.Origin, Follow Up Flow, Swift
+      Tests, Key-State Screenshots & UI Docs
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ ui-craft]\n\nDeliver:\n- [P2.1] Four-Segment Bar & Width Resilience (WireModels.swift,\
+      \ WorkspaceStore.swift, InboxView.swift): Segments \"For Me | Unread | Sent\
+      \ | All\" (shortening \"All Activity\" -> \"All\"), showing Sent only when activity_supports_sent\
+      \ == true; on reconnect/downgrade to an older daemon without it, fall back cleanly\
+      \ to For Me (never presenting All as Sent). Layout at 840 / 720 / 719 / 320\
+      \ pt (light & dark): single-row at >=720pt, two-row compact bar below 720pt;\
+      \ Hub filter label yields width first at narrow widths (320pt) with full Hub\
+      \ name in tooltip & VoiceOver; never remount CitoSearchField across the 720pt\
+      \ breakpoint.\n- [P2.2] Row Hierarchy & True Sender Icons (InboxView.swift,\
+      \ MarkdownCore.swift): For sent_by_me == true rows (in both Sent and All), Line\
+      \ 1 displays \"To <recipient>\" (with short owner/app/address discriminator\
+      \ when colliding session titles appear, full recipient in VoiceOver), keeping\
+      \ clean Line 2 (\"Hub · Time\") and 2-line preview. For all other rows (incoming\
+      \ & Agent/CLI outbound in All), keep sender-first Line 1; remove `item.outbound\
+      \ == true ? nil :` suppression in InboxView.swift so real Agent outbound rows\
+      \ display their sender harness icon while Human & unbound CLI stay neutral (never\
+      \ substituting recipient icons). MarkdownCore.swift: readerSender returns \"\
+      You\" iff sent_by_me == true (with safe fallback on older daemons), else real\
+      \ sender title / @user / \"CLI\"; readerDestination returns \"You\" only when\
+      \ for_me == true.\n- [P2.3] Reader Actions, Unified Decision & Honest Receipt\
+      \ Metadata (WorkspaceStore.swift, InboxView.swift, InboxReader.swift): Reader\
+      \ header preserves full route (\"Sender → Destination\"). Drive Reader primary\
+      \ button, right-click context menu, and Shift-F10 keyboard menu from ONE shared\
+      \ WorkspaceStore rule: for_me -> \"Reply\", sent_by_me -> \"Follow Up…\", other\
+      \ rows (Agent<->Agent in All) -> neither (overflow \"⋯\" actions only). When\
+      \ sent_by_me && !can_follow_up, render a concise VoiceOver-readable secondary\
+      \ explanation near the action bar (not tooltip-only) mapped from follow_up_unavailable_reason.\
+      \ In Details…, render known delivery_hint values with exact channel-neutral\
+      \ copy: live_stream -> \"Accepted · live stream\", push_queued -> \"Accepted\
+      \ · wake queued\", inbox_only -> \"Accepted · stored in inbox\"; omit when null/unknown.\n\
+      - [P2.4] Exhaustive ComposerAttempts.Pin.Origin & Follow Up… Flow (WireModels.swift,\
+      \ ComposerAttempts.swift, WorkspaceStore.swift, InboxView.swift, InboxReader.swift,\
+      \ QuickSearchView.swift, QuickSearchComposer.swift): Hoist ActivityRowID to\
+      \ top-level in WireModels.swift so ComposerAttempts stays a pure non-@MainActor\
+      \ value type. Replace Pin.reply: ActivityIdentity? with exhaustive Origin: .directory,\
+      \ .reply(ActivityIdentity, rowGeneration: OpaqueString?), .followUp(ActivityRowID).\
+      \ Update all pin.reply call sites across Swift sources and tests. .followUp\
+      \ MUST NOT send in_reply_to or parent_seq and MUST NOT create replyReviews;\
+      \ preserves idempotency keys and reconcile_only status checks independent of\
+      \ live peer availability once submitted. Triggering Follow Up… (click, menu,\
+      \ or Shift-Return) drills into reader in compact mode and focuses editor (\"\
+      Follow up to <recipient>\", \"Cancel\", \"Send\"), keeps Shift-Return inert\
+      \ on row actions while editing, and keeps composer submit-key behavior and displayed\
+      \ shortcut label consistent across Inbox and QuickSearch (and aligned with README.md).\n\
+      - [P2.5] View vs. Filter Empty States & Sent Clear History Confirmation (WorkspaceStore.swift,\
+      \ InboxView.swift): Segment is the View; Hub + Search are Filters. \"Reset Filters\"\
+      \ clears only Hub and Search in place without jumping back to For Me. Exact\
+      \ unfiltered empty states: For Me (existing \"Inbox is empty\" guidance), Unread\
+      \ (\"All caught up\" / \"No unread messages.\"), Sent (\"No sent messages\"\
+      \ / \"Messages you send from this Mac appear here. Sent history is kept locally\
+      \ on this Mac.\"), All (\"No activity\" / \"Local incoming and outgoing messages\
+      \ on this Mac appear here.\"). Filtered zero-hit state: \"No matching messages\"\
+      \ + in-place \"Reset Filters\". Clear History confirmation sheet when acknowledged\
+      \ == 0 (including all Sent clears): exact copy \"Remove N sent messages from\
+      \ history on this Mac? This won't recall them.\" (Cancel default, preserves\
+      \ Hub/search/account scope lines, omits misleading zero-unread cross-device\
+      \ ACK copy); keep cross-device Mark Read wording only when acknowledged > 0.\n\
+      - [P2.6] Swift Tests, Key-State Screenshot Captures & Docs Sync: Extend tests/macos/{CoreFoundationTests.swift,StoreTests.swift,DaemonProjections.json}\
+      \ covering capability fallback, exhaustive Pin.Origin & .followUp wire/idempotency/no-replyReviews,\
+      \ unified action rule, readerSender/readerDestination, To <recipient> & colliding-title\
+      \ discriminator, real Agent sender icon, delivery_hint Details copy, View-vs-Filter\
+      \ Reset Filters & empty states, and Sent Clear History wording. Extend tools/{offscreen_gallery.swift,screenshot_fixture.py,capture_screenshots.py}\
+      \ and render light & dark macOS screenshots across 840 / 720 / 719 / 320 pt\
+      \ (into a clean primary-checkout output dir under target/v135-signoff/screenshots/,\
+      \ never into active worktree scratch) covering: Sent with To <recipient>, Follow\
+      \ Up… composer, disabled follow-up reason, Details… delivery hint, All with\
+      \ Agent outbound real icon, empty states, and Sent Clear History sheet. Update\
+      \ docs/UI_CONTRACT.md, README.md, docs/EXPERIENCE.md, and docs/MACOS_DESIGN_SYSTEM.md.\n\
+      \nImplementation Notes (Non-Binding):\n- Preserve Option C visual tokens (docs/UI_CONTRACT.md,\
+      \ docs/design/macos/approved/option-c-complete.html, docs/design/macos/approved/workspace-inbox-dark.png,\
+      \ docs/design/macos/approved/overview-light.png, docs/design/macos/baseline/inbox-current.png),\
+      \ C5 Markdown semantics, read-zero-ACK, ProtectedActivityBulk, PendingComposerSend.ReplyAck.\n\
+      - Zero hardcoded concrete harness/channel names in src/macos/. English-only\
+      \ UI copy and vendor-neutral examples.\n\nBoundary:\n- owner: frontend-engineer;\
+      \ authority: modifies_repo within src/macos/, tests/macos/, tools/, and UI docs.\n\
+      - scope.allowed_paths:\n  - src/macos/WireModels.swift\n  - src/macos/ComposerAttempts.swift\n\
+      \  - src/macos/WorkspaceStore.swift\n  - src/macos/MarkdownCore.swift\n  - src/macos/InboxView.swift\n\
+      \  - src/macos/InboxReader.swift\n  - src/macos/QuickSearchView.swift\n  - src/macos/QuickSearchComposer.swift\n\
+      \  - tests/macos/CoreFoundationTests.swift\n  - tests/macos/StoreTests.swift\n\
+      \  - tests/macos/DaemonProjections.json\n  - tools/offscreen_gallery.swift\n\
+      \  - tools/screenshot_fixture.py\n  - tools/capture_screenshots.py\n  - docs/UI_CONTRACT.md\n\
+      \  - docs/EXPERIENCE.md\n  - docs/MACOS_DESIGN_SYSTEM.md\n  - README.md\n- scope.blocked_paths:\n\
+      \  - plan.yaml\n  - crates/cito-native/Cargo.toml\n  - Cargo.lock\n  - packaging/**\n\
+      \  - site/**\n  - bin/**\n  - plugins/*/bin/**\n- protected_state: Never touch\
+      \ live ~/.cito/, running daemon, or /Applications/Cito.app. Keep Cargo.toml\
+      \ version at 0.36.1. Rollback: git revert.\n\nAdmit:\n- tests/macos/run_swift_tests.sh\
+      \ passes 100%; tools fixture validation & light/dark offscreen renders at 840/720/719/320pt\
+      \ succeed and are visually self-inspected with zero layout clipping, remount\
+      \ defects, or contrast regressions.\n\nRecovery:\n- If a screenshot reveals\
+      \ width clipping or contrast failure, fix in-place and re-render before completing."
+    verification: tests/macos/run_swift_tests.sh && python3 -m py_compile tools/*.py
+      && python3 tools/capture_screenshots.py --validate-fixture
+    evidence_template: Output of tests/macos/run_swift_tests.sh, py_compile + --validate-fixture,
+      exact absolute paths of all rendered light/dark 840/720/719/320pt PNGs under
+      primary-checkout target/v135-signoff/screenshots/ with visual self-inspection
+      summary, and docs diff summary.
+    refs:
+    - src/macos/WireModels.swift
+    - src/macos/ComposerAttempts.swift
+    - src/macos/WorkspaceStore.swift
+    - src/macos/MarkdownCore.swift
+    - src/macos/InboxView.swift
+    - src/macos/InboxReader.swift
+    - src/macos/QuickSearchView.swift
+    - src/macos/QuickSearchComposer.swift
+    - tests/macos/CoreFoundationTests.swift
+    - tests/macos/StoreTests.swift
+    - tests/macos/DaemonProjections.json
+    - tests/macos/run_swift_tests.sh
+    - tools/offscreen_gallery.swift
+    - tools/screenshot_fixture.py
+    - tools/capture_screenshots.py
+    - docs/UI_CONTRACT.md
+    - docs/EXPERIENCE.md
+    - docs/MACOS_DESIGN_SYSTEM.md
+    - README.md
+    - docs/design/macos/approved/option-c-complete.html
+    - docs/design/macos/approved/workspace-inbox-dark.png
+    - docs/design/macos/approved/overview-light.png
+    - docs/design/macos/baseline/inbox-current.png
+    depends_on:
+    - v135.core-outbound
+    agent: frontend-engineer
+  - id: v135.consolidate-ui-seam
+    name: Real Daemon+UI Stdio Round-Trip Seam Tests & Full Workspace Consolidation
+      Barrier
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [P3.1] crates/cito-native/tests/support/ui/pipe.rs (+ tests/macos/DaemonProjections.json\
+      \ if recording real daemon frames): Add real daemon-owned companion stdio round-trip\
+      \ tests (rebuilt cito-ui --daemon-stdio fed real daemon projections and actions)\
+      \ covering: activity_supports_sent=true capability advertisement, Sent filter\
+      \ query & All filter exact-seq echo dedup (Human->Local Agent, Local Agent->Remote,\
+      \ Local Agent->Local Human), sent_by_me/can_follow_up/follow_up_unavailable_reason/delivery_hint\
+      \ decoding without error, Follow Up send without in_reply_to/parent_seq, bilateral\
+      \ soft-hide & Sent Clear History protected bulk action with mark_read_snapshot=null,\
+      \ and legacy ack_signals filter=sent rejection.\n- [P3.2] Cross-stack seam &\
+      \ hygiene consolidation: Verify real Producer(daemon) -> Consumer(Swift companion)\
+      \ wire parity, confirm Cargo.toml version remains strictly 0.36.1, confirm zero\
+      \ Hub wire protocol changes, zero hardcoded concrete harness/channel names in\
+      \ crates/cito-native/src/core/ or src/macos/, English-only copy and vendor-neutral\
+      \ examples across all touched files, and run the full workspace verification\
+      \ barrier once (cargo test --locked --lib, cargo nextest run --locked --test\
+      \ native, cargo clippy --workspace --all-targets -- -D warnings, tests/macos/run_swift_tests.sh,\
+      \ python3 tools/capture_screenshots.py --validate-fixture).\n\nImplementation\
+      \ Notes (Non-Binding):\n- Follow existing pipe.rs pattern (companion_decodes_recorded_daemon_projections_and_exits_on_eof\
+      \ and real daemon stdio helpers); use fixture command API and never serialize\
+      \ sandboxed tests unnecessarily.\n- Fix any cross-stack wire/projection seam\
+      \ discrepancy exposed by the real daemon+UI round-trip directly if it falls\
+      \ within allowed_paths.\n\nBoundary:\n- owner: software-engineer; authority:\
+      \ modifies_repo within crates/cito-native/tests/support/ui/ and cross-stack\
+      \ seam test fixtures.\n- scope.allowed_paths:\n  - crates/cito-native/tests/support/ui/pipe.rs\n\
+      \  - crates/cito-native/tests/support/ui/mod.rs\n  - tests/macos/DaemonProjections.json\n\
+      - scope.blocked_paths:\n  - plan.yaml\n  - crates/cito-native/Cargo.toml\n \
+      \ - Cargo.lock\n  - packaging/**\n  - site/**\n  - bin/**\n  - plugins/*/bin/**\n\
+      - protected_state: Never touch live ~/.cito/, running daemon, or /Applications/Cito.app.\
+      \ Keep Cargo.toml version at 0.36.1. Rollback: git revert.\n\nAdmit:\n- Full\
+      \ workspace Rust lib + cargo nextest run --locked --test native (including new\
+      \ pipe.rs daemon+UI round-trips) + Clippy + tests/macos/run_swift_tests.sh +\
+      \ screenshot fixture validation all pass green on HEAD.\n\nRecovery:\n- If pipe.rs\
+      \ exposes a production defect in core/ or src/macos/, document the exact counterexample\
+      \ and escalate cleanly rather than weakening pipe.rs assertions."
+    verification: cargo test --locked --lib && cargo nextest run --locked --test native
+      && cargo clippy --workspace --all-targets -- -D warnings && tests/macos/run_swift_tests.sh
+      && python3 tools/capture_screenshots.py --validate-fixture
+    evidence_template: Exact commands and pass counts for cargo test --locked --lib,
+      cargo nextest run --locked --test native, cargo clippy --workspace --all-targets
+      -- -D warnings, tests/macos/run_swift_tests.sh, and --validate-fixture; list
+      of new pipe.rs test names; version=0.36.1 & hygiene grep confirmation.
+    refs:
+    - crates/cito-native/tests/support/ui/pipe.rs
+    - crates/cito-native/tests/support/ui/mod.rs
+    - tests/macos/DaemonProjections.json
+    - tests/macos/run_swift_tests.sh
+    - tools/capture_screenshots.py
+    depends_on:
+    - v135.core-outbound
+    - v135.macos-ui
+    agent: software-engineer
+  - id: v135.verify-runtime
+    name: Dynamic Runtime, Daemon+UI Stdio & Key-State Screenshot Verification
+    status: pending
+    description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
+      Deliver:\n- Dynamic real-seam runtime verification over 582556b36da69cc7a8c61bbad53cec9bf765aed4..HEAD\
+      \ reported via verifier.report.v2:\n  1. Execute real daemon+UI stdio round-trip\
+      \ tests (cargo nextest run --locked --test native -E 'test(ui::pipe)') and Swift\
+      \ test suite (tests/macos/run_swift_tests.sh).\n  2. Run offscreen key-state\
+      \ screenshot capture into a clean primary-checkout output directory (e.g. target/v135-signoff/verify-screenshots/)\
+      \ confirming every required light & dark state across 840 / 720 / 719 / 320\
+      \ pt renders cleanly with zero runtime errors (Sent with To <recipient>, Follow\
+      \ Up… composer, disabled follow-up reason, Details… delivery_hint, All with\
+      \ Agent outbound real icon, empty states, and Sent Clear History sheet).\n \
+      \ 3. Verify hygiene & protection invariants: crates/cito-native/Cargo.toml version\
+      \ is strictly 0.36.1, no Git tags added, no live ~/.cito/ or /Applications/Cito.app\
+      \ mutation, zero Hub wire protocol changes, zero hardcoded harness/channel names\
+      \ in crates/cito-native/src/core/ or src/macos/.\n\nBoundary:\n- owner: integration-verifier;\
+      \ authority: no_repo_change (read-only verification, reporting verifier.report.v2).\n\
+      - scope.allowed_paths: []\n- scope.blocked_paths:\n  - plan.yaml\n  - crates/**\n\
+      \  - src/**\n  - tests/**\n  - tools/**\n  - docs/**\n  - packaging/**\n\nAdmit:\n\
+      - All dynamic checks execute against real compiled Rust daemon and Swift cito-ui\
+      \ binaries with zero mocks of the claimed seam; report exact commands, pass\
+      \ counts, and rendered PNG paths.\n\nRecovery:\n- Report any failure as structured\
+      \ findings in verifier.report.v2 without modifying repo files."
+    verification: cargo nextest run --locked --test native -E 'test(ui::pipe)' &&
+      tests/macos/run_swift_tests.sh && python3 tools/capture_screenshots.py --validate-fixture
+    evidence_template: verifier.report.v2 with exact executed commands, pass counts,
+      rendered PNG paths across 840/720/719/320pt light & dark, and version/hygiene/live-state
+      checks.
+    refs:
+    - crates/cito-native/tests/support/ui/pipe.rs
+    - tests/macos/run_swift_tests.sh
+    - tools/capture_screenshots.py
+    - tools/offscreen_gallery.swift
+    - tools/screenshot_fixture.py
+    depends_on:
+    - v135.consolidate-ui-seam
+    agent: integration-verifier
+  - id: v135.audit-uiux
+    name: Blind Screenshot-First Option C Visual & UX Craft Audit (840/720/719/320pt
+      Light & Dark)
+    status: pending
+    description: "step_type: review\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
+      \ ui-craft]\n\nDeliver:\n- Blind screenshot-first visual craft, resting-surface\
+      \ restraint, and 3-way comparison audit (baseline docs/design/macos/baseline/inbox-current.png\
+      \ + approved Option C targets docs/design/macos/approved/{option-c-complete.html,workspace-inbox-dark.png,overview-light.png}\
+      \ + newly rendered light & dark screenshots at 840 / 720 / 719 / 320 pt) reported\
+      \ via verifier.report.v2:\n  1. Four-segment bar (\"For Me | Unread | Sent |\
+      \ All\") width resilience at 840/720/719/320pt light & dark: single-row >=720pt,\
+      \ two-row compact <720pt, Hub filter yields width first at 320pt, no clipping/overlap/truncation\
+      \ defects, Option C visual tokens preserved.\n  2. Row hierarchy & icons: Sent\
+      \ and All sent_by_me rows show \"To <recipient>\" (with colliding-title discriminator),\
+      \ clean Line 2 (\"Hub · Time\") and 2-line preview; Agent outbound rows in All\
+      \ display real sender harness icon while Human/unbound CLI stay neutral.\n \
+      \ 3. Reader & composer surfaces: full \"Sender → Destination\" header, \"Follow\
+      \ Up…\" primary action & \"Follow up to <recipient>\" composer, VoiceOver-readable\
+      \ secondary explanation near action bar when !can_follow_up, Details… honest\
+      \ delivery_hint copy (\"Accepted · live stream\" / \"Accepted · wake queued\"\
+      \ / \"Accepted · stored in inbox\").\n  4. Empty states & confirmation sheets:\
+      \ exact copy for Unread/Sent/All unfiltered empty states, filtered \"No matching\
+      \ messages\" + \"Reset Filters\", and Sent Clear History sheet (\"Remove N sent\
+      \ messages from history on this Mac? This won't recall them.\", Cancel default,\
+      \ zero cross-device ACK copy).\n  5. English-only, vendor-neutral copy across\
+      \ all visible UI surfaces and docs/UI_CONTRACT.md parity.\n\nBoundary:\n- owner:\
+      \ uiux-auditor; authority: no_repo_change (read-only visual & UI contract audit).\n\
+      - scope.allowed_paths: []\n- scope.blocked_paths:\n  - plan.yaml\n  - crates/**\n\
+      \  - src/**\n  - tests/**\n  - tools/**\n  - docs/**\n\nAdmit:\n- Inspect every\
+      \ rendered light & dark screenshot directly with read tool before judging; report\
+      \ concrete pixel/layout/copy findings with file paths.\n\nRecovery:\n- Report\
+      \ any visual or contract defect in verifier.report.v2 without editing files."
+    verification: Inspect rendered light & dark PNGs across 840/720/719/320pt against
+      docs/UI_CONTRACT.md and docs/design/macos/approved/ targets.
+    evidence_template: verifier.report.v2 listing every inspected PNG path across
+      840/720/719/320pt light & dark, 3-way Option C comparison findings, and exact
+      copy/hierarchy audit results.
+    refs:
+    - docs/UI_CONTRACT.md
+    - docs/MACOS_DESIGN_SYSTEM.md
+    - docs/EXPERIENCE.md
+    - docs/design/macos/approved/option-c-complete.html
+    - docs/design/macos/approved/workspace-inbox-dark.png
+    - docs/design/macos/approved/overview-light.png
+    - docs/design/macos/baseline/inbox-current.png
+    - src/macos/InboxView.swift
+    - src/macos/InboxReader.swift
+    - src/macos/WorkspaceStore.swift
+    depends_on:
+    - v135.consolidate-ui-seam
+    agent: uiux-auditor
+  - id: v135.audit-pathway
+    name: Spec-to-Code Pathway & DSE Invariant Conformance Audit
+    status: pending
+    description: "step_type: review\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
+      - Static spec-to-code pathway & U x {D, S, E} invariant conformance audit over\
+      \ 582556b36da69cc7a8c61bbad53cec9bf765aed4..HEAD reported via verifier.report.v2\
+      \ covering every clause of the reviewed specification:\n  1. Schema v8 migration\
+      \ (v4..v7->v8, v8 fast-path markers, >8 forward rejection, shared has_additions/ensure_additions\
+      \ column list, partial unique indexes outbound_by_pub & outbound_legacy, no\
+      \ from_host_id on local_outbound_activity, no new columns on local_signals).\n\
+      \  2. Send context & settlement (strict human.is_some() gating, unified OutboundSendContext\
+      \ with backward-compatible #[serde(default)] explicit-null preservation, legacy\
+      \ human_context IS NULL recovery without fabricating Human authorship, always-write\
+      \ settle() with delivery_hint COALESCE and never resetting activity_hidden 1->0,\
+      \ honest 30-min window recovery boundary).\n  3. Unforgeable Sent attribution\
+      \ & echo dedup (orthogonal outbound/sent_by_me/for_me, anti-spoof wire from_host_id/from_principal_id\
+      \ rejection, Established-only Sent excluding Retained OIDC rows, exact seq echo\
+      \ key & legacy seq IS NULL non-merge across visit_activity and scoped_activity_counts,\
+      \ bilateral soft-hide tx & LocalState::admit() anti-resurrection, ActivityPublication::OutboundAt(seq),\
+      \ activity_message/reply_preview on outbound, ProtectedBulk::MarkRead None on\
+      \ Sent & ack_signals rejecting sent, ingress ActivityFilter validation before\
+      \ mutating self.activity_filter).\n  4. Projection & Swift model closure (activity_supports_sent\
+      \ & clean fallback to For Me, shared is_node_routable & can_follow_up without\
+      \ stale-observation shortcut, self-send check & follow_up_unavailable_reason,\
+      \ target_scoped_id Hub-prefixed spelling, hoisted top-level ActivityRowID, exhaustive\
+      \ ComposerAttempts.Pin.Origin, .followUp omitting in_reply_to/parent_seq & replyReviews\
+      \ while preserving idempotency/reconcile_only, unified WorkspaceStore action\
+      \ rule, CitoSearchField non-remount across 720pt, Shift-Return inert while editing,\
+      \ composer submit-key consistency).\n  5. Preserved contracts & hygiene: read-zero-ACK\
+      \ (docs/EXPERIENCE.md), ProtectedActivityBulk, PendingComposerSend.ReplyAck,\
+      \ legacy ack_signals(ack_all:true), clear_activity_history(bulk:true), C5 Markdown,\
+      \ v131 delivery_hint, zero Hub wire changes, zero hardcoded harness/channel\
+      \ names in core/ or src/macos/, docs sync (docs/DESIGN.md, docs/UI_CONTRACT.md,\
+      \ AGENTS.md, README.md), and version strictly 0.36.1.\n\nBoundary:\n- owner:\
+      \ pathway-auditor; authority: no_repo_change (read-only code & test oracle conformance\
+      \ audit).\n- scope.allowed_paths: []\n- scope.blocked_paths:\n  - plan.yaml\n\
+      \  - crates/**\n  - src/**\n  - tests/**\n  - docs/**\n\nAdmit:\n- Audit every\
+      \ modified file in git diff 582556b36da69cc7a8c61bbad53cec9bf765aed4..HEAD entry..exit\
+      \ and check test assertions for non-vacuity.\n\nRecovery:\n- Report concrete\
+      \ path:line findings in verifier.report.v2 without editing files."
+    verification: Read git diff 582556b36da69cc7a8c61bbad53cec9bf765aed4..HEAD and
+      verify every spec invariant, negative test, preserved contract, and doc update.
+    evidence_template: verifier.report.v2 with clause-by-clause spec-to-code conformance
+      matrix, U x {D,S,E} findings (or explicit zero-defect proof with path:line citations),
+      and test-oracle audit.
+    refs:
+    - crates/cito-native/src/core/state.rs
+    - crates/cito-native/src/core/state/activity.rs
+    - crates/cito-native/src/core/daemon/mcp/send.rs
+    - crates/cito-native/src/core/daemon/http_actions/directory.rs
+    - crates/cito-native/src/core/daemon/http_actions/prepare.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - src/macos/WireModels.swift
+    - src/macos/ComposerAttempts.swift
+    - src/macos/WorkspaceStore.swift
+    - src/macos/MarkdownCore.swift
+    - src/macos/InboxView.swift
+    - src/macos/InboxReader.swift
+    - src/macos/QuickSearchView.swift
+    - src/macos/QuickSearchComposer.swift
+    - docs/DESIGN.md
+    - docs/UI_CONTRACT.md
+    - AGENTS.md
+    - README.md
+    depends_on:
+    - v135.consolidate-ui-seam
+    agent: pathway-auditor
+  - id: v135.gate
+    name: Independent FULL Milestone Gate Certification (Local Outbound Activity History)
+    status: pending
+    description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
+      - Independent FULL milestone gate certification emitting gate.report.v2 over\
+      \ 582556b36da69cc7a8c61bbad53cec9bf765aed4..HEAD on the same HEAD as peer terminal\
+      \ acceptance steps (v135.verify-runtime, v135.audit-uiux, v135.audit-pathway):\n\
+      \  1. Verify zero unresolved blocking defects across Part 1 (Rust schema v8\
+      \ outbound ledger, send context/settlement, unforgeable Sent attribution, exact\
+      \ seq echo dedup, bilateral soft-hide & anti-resurrection, ingress filter validation,\
+      \ projection/capability/can_follow_up) and Part 2 (macOS Option C 4-segment\
+      \ bar & 840/720/719/320pt layout, To <recipient> hierarchy & Agent sender icons,\
+      \ unified action rule, exhaustive Pin.Origin & Follow Up flow, View-vs-Filter\
+      \ empty states, Sent Clear History & Details copy, docs sync).\n  2. Verify\
+      \ preserved protected contracts (docs/EXPERIENCE.md read-zero-ACK, ProtectedActivityBulk,\
+      \ PendingComposerSend.ReplyAck, legacy ack_signals(ack_all:true), clear_activity_history(bulk:true),\
+      \ C5 Markdown, Option C tokens, v131 delivery_hint).\n  3. Verify all hard constraints:\
+      \ version strictly 0.36.1 in crates/cito-native/Cargo.toml (no 0.37.0 bump,\
+      \ no Git tag, no release/publish), no live ~/.cito/ or /Applications/Cito.app\
+      \ touch, no Hub wire protocol changes, zero hardcoded harness/channel names\
+      \ in core/ or src/macos/, English-only UI/code/comments/errors/docs and vendor-neutral\
+      \ examples only.\n  4. Confirm complete verification receipts: Rust lib + full\
+      \ cargo nextest run --locked --test native + Clippy, Swift tests/macos/run_swift_tests.sh,\
+      \ real daemon+UI stdio pipe.rs round-trips, and rendered light/dark 840/720/719/320pt\
+      \ screenshots reviewed by uiux-auditor.\n\nBoundary:\n- owner: gate-reviewer;\
+      \ authority: no_repo_change (independent FULL gate certification emitting gate.report.v2).\n\
+      - scope.allowed_paths: []\n- scope.blocked_paths:\n  - plan.yaml\n  - crates/**\n\
+      \  - src/**\n  - tests/**\n  - tools/**\n  - docs/**\n  - packaging/**\n\nAdmit:\n\
+      - Independent PASS/FAIL ruling in gate.report.v2 backed by verified commit SHA,\
+      \ test receipts, peer verifier reports, and rendered screenshot paths.\n\nRecovery:\n\
+      - If any blocking defect remains, emit FAIL with exact path:line findings and\
+      \ minimal repair scope so the Orchestrator can defer all peer terminal steps\
+      \ and schedule bounded repair."
+    verification: Independent FULL gate review of 582556b36da69cc7a8c61bbad53cec9bf765aed4..HEAD
+      synthesizing v135.verify-runtime, v135.audit-uiux, and v135.audit-pathway into
+      gate.report.v2.
+    evidence_template: gate.report.v2 with HEAD SHA, commit range 582556b36da69cc7a8c61bbad53cec9bf765aed4..HEAD,
+      peer verifier synthesis, full test & screenshot receipts, and PASS/FAIL ruling.
+    refs:
+    - docs/DESIGN.md
+    - docs/UI_CONTRACT.md
+    - docs/EXPERIENCE.md
+    - AGENTS.md
+    - README.md
+    - crates/cito-native/Cargo.toml
+    depends_on:
+    - v135.consolidate-ui-seam
+    agent: gate-reviewer
