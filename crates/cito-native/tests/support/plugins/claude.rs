@@ -459,13 +459,49 @@ fn noninteractive_claude_children_neither_publish_nor_consume_sessions() {
         );
         assert_eq!(queued["outcome"], "delivered_unconfirmed", "{queued}");
         let before = fs::read(&queue).unwrap();
-        let hook = parent_hook(
-            &f,
-            owner,
-            json!({"hook_event_name":"UserPromptSubmit","session_id":sid,"cwd":"/repo"}),
-        );
-        assert_eq!(hook, json!({}), "{args:?}");
+        let input = json!({"hook_event_name":"UserPromptSubmit","session_id":sid,"cwd":"/repo"});
+        let hook = hook_from_parent(&f, owner, input.clone(), "direct");
+        assert_eq!(hook["err"], "", "{args:?}");
+        assert_eq!(hook["out"], "{}\n", "{args:?}");
         assert!(!binding.exists(), "{args:?}");
+        if args == ["--args-from-env"] {
+            let debug_owner = spawn_interactive(
+                &f,
+                "node",
+                &command,
+                &[("TEST_HOOK", HOOK), ("CITO_DEBUG", "1")],
+            );
+            wait(|| f.output(debug_owner, false).contains("ready"));
+            let debug_pid = f.pid(debug_owner);
+            let hook = hook_from_parent(&f, debug_owner, input, "direct");
+            let reason = "hosted argv without claude-desktop provenance";
+            assert_eq!(hook["out"], "{}\n");
+            assert_eq!(
+                hook["err"],
+                format!(
+                    "cito-claude-hook: skipped pid={debug_pid} event=UserPromptSubmit: {reason}\n"
+                )
+            );
+            assert!(!f
+                .state
+                .join(format!("claude/endpoints/{debug_pid}.json"))
+                .exists());
+            f.stop(debug_owner);
+
+            let request = json!({"op":"stdio_sidecar","state_dir":f.state,"endpoint_pid":pid,"env":{"CITO_DEBUG":"1"}});
+            let (ok, out, err) = f.command(CLAUDE, &[], &format!("{request}\n"));
+            assert!(ok, "{err}");
+            assert!(out.is_empty(), "{out}");
+            assert_eq!(
+                err,
+                format!("cito-plugin-claude: skipped sidecar pid={pid}: {reason}\n")
+            );
+            assert!(!binding.exists());
+            assert!(!f
+                .state
+                .join(format!("sockets/claude-pid-{pid}.sock"))
+                .exists());
+        }
         assert!(!f.state.join("claude/aliases").exists());
         assert_eq!(fs::read(&queue).unwrap(), before);
         assert_eq!(fs::read_to_string(&badge).unwrap(), "Working (2)\n");

@@ -42,20 +42,22 @@ fn desktop_provenance(req: &Value, p: u32) -> bool {
         || desktop_session(req, p).is_some()
 }
 
-fn interactive_command_or_desktop(
+fn classify_interactive_command(
     req: &Value,
     p: u32,
     command: &str,
-) -> Option<InteractiveCommand> {
+) -> std::result::Result<InteractiveCommand, &'static str> {
     let args: Vec<_> = process_arguments(command).collect();
     if args
         .iter()
         .any(|arg| matches!(*arg, "-p" | "--print" | "--bare"))
-        || has_harness_ancestor(p, |ancestor, command| {
-            is_agent_harness(command) || live_bridge(req, "claude", ancestor)
-        })
     {
-        return None;
+        return Err("non-interactive flag (-p/--print/--bare)");
+    }
+    if has_harness_ancestor(p, |ancestor, command| {
+        is_agent_harness(command) || live_bridge(req, "claude", ancestor)
+    }) {
+        return Err("descendant of an active agent harness");
     }
     let hosted_argv = args.iter().any(|arg| {
         matches!(*arg, "--output-format=stream-json" | "--args-from-env")
@@ -64,19 +66,47 @@ fn interactive_command_or_desktop(
         .windows(2)
         .any(|w| w == ["--output-format", "stream-json"]);
     if hosted_argv {
-        return desktop_provenance(req, p).then_some(InteractiveCommand::Desktop);
+        return desktop_provenance(req, p)
+            .then_some(InteractiveCommand::Desktop)
+            .ok_or("hosted argv without claude-desktop provenance");
     }
     if !process_has_tty(p) && desktop_provenance(req, p) {
-        return Some(InteractiveCommand::Desktop);
+        return Ok(InteractiveCommand::Desktop);
     }
-    Some(InteractiveCommand::Terminal)
+    Ok(InteractiveCommand::Terminal)
+}
+
+fn interactive_command_or_desktop(
+    req: &Value,
+    p: u32,
+    command: &str,
+) -> Option<InteractiveCommand> {
+    classify_interactive_command(req, p, command).ok()
+}
+
+fn interactive_rejection(req: &Value, p: u32) -> Option<&'static str> {
+    let Ok(command) = process_command(p) else {
+        return Some("process command unavailable");
+    };
+    if !matches_process(&command) {
+        return Some("parent process is not Claude Code");
+    }
+    match classify_interactive_command(req, p, &command) {
+        Err(reason) => Some(reason),
+        Ok(kind) => (!kind.is_attached(p)).then_some("no TTY and no claude-desktop provenance"),
+    }
 }
 
 fn interactive_candidate(req: &Value, p: u32) -> bool {
-    process_command(p).is_ok_and(|command| {
-        matches_process(&command)
-            && interactive_command_or_desktop(req, p, &command)
-                .is_some_and(|kind| kind.is_attached(p))
+    interactive_rejection(req, p).is_none()
+}
+
+fn debug_enabled(req: &Value) -> bool {
+    env_value(req, "CITO_DEBUG").is_some_and(|value| {
+        let value = value.trim();
+        ["1", "true", "yes"]
+            .iter()
+            .any(|enabled| value.eq_ignore_ascii_case(enabled))
     })
 }
 fn queue(req: &Value, sid: &str) -> Result<PathBuf> {
@@ -1861,7 +1891,10 @@ pub fn hook_main() {
                 "SESSION_MISMATCH: A descendant hook cannot claim a parent endpoint".into(),
             );
         }
-        if !interactive_candidate(&req, p) {
+        if let Some(reason) = interactive_rejection(&req, p) {
+            if debug_enabled(&req) {
+                eprintln!("cito-claude-hook: skipped pid={p} event={event}: {reason}");
+            }
             return Ok(json!({}));
         }
         let sid = match raw_str_at(&req, "explicit_session_id") {
@@ -2163,7 +2196,10 @@ fn sidecar(req: Value) -> Result<()> {
     use std::os::unix::fs::MetadataExt;
     use std::sync::{Arc, Mutex};
     let p = pid(&req).ok_or("Endpoint PID is required")?;
-    if !interactive_candidate(&req, p) {
+    if let Some(reason) = interactive_rejection(&req, p) {
+        if debug_enabled(&req) {
+            eprintln!("cito-plugin-claude: skipped sidecar pid={p}: {reason}");
+        }
         return Ok(());
     }
     let cwd = raw_str_at(&req, "cwd").unwrap_or("");
