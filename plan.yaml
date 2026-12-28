@@ -115031,7 +115031,7 @@ phases:
       src/macos/.'
   - id: v135.verify-runtime
     name: Dynamic Runtime, Daemon+UI Stdio & Key-State Screenshot Verification
-    status: pending
+    status: claimed
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Dynamic real-seam runtime verification over 582556b36da69cc7a8c61bbad53cec9bf765aed4..HEAD\
       \ reported via verifier.report.v2:\n  1. Execute real daemon+UI stdio round-trip\
@@ -115068,10 +115068,12 @@ phases:
     - v135.consolidate-ui-seam
     - v135.repair-r1
     agent: integration-verifier
+    claimed_by: integration-verifier
+    claimed_at: '2026-12-28T14:30:58.451480Z'
   - id: v135.audit-uiux
     name: Blind Screenshot-First Option C Visual & UX Craft Audit (840/720/719/320pt
       Light & Dark)
-    status: pending
+    status: claimed
     description: "step_type: review\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
       \ ui-craft]\n\nDeliver:\n- Blind screenshot-first visual craft, resting-surface\
       \ restraint, and 3-way comparison audit (baseline docs/design/macos/baseline/inbox-current.png\
@@ -115120,9 +115122,11 @@ phases:
     - v135.consolidate-ui-seam
     - v135.repair-r1
     agent: uiux-auditor
+    claimed_by: uiux-auditor
+    claimed_at: '2026-12-28T14:30:58.452050Z'
   - id: v135.audit-pathway
     name: Spec-to-Code Pathway & DSE Invariant Conformance Audit
-    status: pending
+    status: claimed
     description: "step_type: review\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Static spec-to-code pathway & U x {D, S, E} invariant conformance audit over\
       \ 582556b36da69cc7a8c61bbad53cec9bf765aed4..HEAD reported via verifier.report.v2\
@@ -115188,9 +115192,11 @@ phases:
     - v135.consolidate-ui-seam
     - v135.repair-r1
     agent: pathway-auditor
+    claimed_by: pathway-auditor
+    claimed_at: '2026-12-28T14:30:58.452525Z'
   - id: v135.gate
     name: Independent FULL Milestone Gate Certification (Local Outbound Activity History)
-    status: pending
+    status: claimed
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent FULL milestone gate certification emitting gate.report.v2 over\
       \ 582556b36da69cc7a8c61bbad53cec9bf765aed4..HEAD on the same HEAD as peer terminal\
@@ -115237,6 +115243,8 @@ phases:
     - v135.consolidate-ui-seam
     - v135.repair-r1
     agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-28T14:30:58.452994Z'
   - id: v135.repair-r1
     name: 'Cross-Stack r1 Repair: OIDC Established Gate, Local target_scoped_id, Companion
       Stdio Round-Trip, Disambiguation & Clear Copy (v135)'
