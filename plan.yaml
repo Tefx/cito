@@ -115146,7 +115146,7 @@ phases:
       840/720/719/320pt audit.'
   - id: v135.audit-pathway
     name: Spec-to-Code Pathway & DSE Invariant Conformance Audit
-    status: claimed
+    status: done
     description: "step_type: review\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Static spec-to-code pathway & U x {D, S, E} invariant conformance audit over\
       \ 582556b36da69cc7a8c61bbad53cec9bf765aed4..HEAD reported via verifier.report.v2\
@@ -115215,6 +115215,13 @@ phases:
     agent: pathway-auditor
     claimed_by: pathway-auditor
     claimed_at: '2026-12-28T15:08:20.819612Z'
+    done_at: '2026-12-28T15:23:43.152466+00:00'
+    evidence: 'Validated verifier.report.v2 at /tmp/cito-v135-audit-pathway.r3.report.json
+      (binding /tmp/cito-v135-audit-pathway.r3.binding.json, target git:16fe88b6e6e3d2245f8d0b95baa21dd0e4ac0aec,
+      valid=true, binding_checked=true, 9 proven, 4 unproven scope boundaries, 0 disproven).
+      Verified no regressions in P2.2/P2.3/P2.4 and recipient collision closure with
+      no missed callers; prior r2 verified F1 (OIDC live-auth gate), F2 (local:/<hub>:
+      target_scoped_id), UIUX-2, and W1 (docs/DESIGN.md).'
   - id: v135.gate
     name: Independent FULL Milestone Gate Certification (Local Outbound Activity History)
     status: claimed
