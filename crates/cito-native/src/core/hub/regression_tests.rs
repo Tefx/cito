@@ -1258,6 +1258,9 @@ mod event_push_tests {
             self.accept_signed(&[42; 32])
         }
         fn accept_signed(&self, key: &[u8]) -> Post {
+            self.accept_post(key, "fixture-token")
+        }
+        fn accept_post(&self, key: &[u8], expected_token: &str) -> Post {
             let socket = accept_test_client(&self.listener).unwrap();
             socket
                 .set_read_timeout(Some(Duration::from_secs(3)))
@@ -1273,7 +1276,7 @@ mod event_push_tests {
             let mut raw = vec![0; head.length];
             reader.read_exact(&mut raw).unwrap();
             if let Some(token) = head.headers.get("authorization") {
-                assert_eq!(token, "Bearer fixture-token");
+                assert_eq!(token, &format!("Bearer {expected_token}"));
             } else {
                 let h = &head.headers;
                 let mut signed =
@@ -1293,10 +1296,17 @@ mod event_push_tests {
                 body: serde_json::from_slice(&raw).unwrap(),
             }
         }
+        fn assert_no_post(&self) {
+            self.listener.set_nonblocking(true).unwrap();
+            let pending = self.listener.accept();
+            self.listener.set_nonblocking(false).unwrap();
+            assert_eq!(pending.unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        }
         fn confirm<T>(&self, good: bool, run: impl FnOnce() -> T) -> T {
             thread::scope(|scope| {
                 scope.spawn(|| {
                     let post = self.accept();
+                    assert!(!post.headers.contains_key("authorization"));
                     assert_eq!(post.body["type"], "verification");
                     let nonce = if good {
                         post.body["challenge"].clone()
@@ -1320,13 +1330,19 @@ mod event_push_tests {
             Self::with_timeout(None)
         }
         fn with_timeout(timeout: Option<Duration>) -> Self {
+            Self::with_hosts("localhost", "", timeout)
+        }
+        fn self_service() -> Self {
+            Self::with_hosts("localhost", " other.example.com, LOCALHOST ,", None)
+        }
+        fn with_hosts(allowed: &str, self_service: &str, timeout: Option<Duration>) -> Self {
             let peer = Peer::new();
             let dir = TestDirectory(std::env::temp_dir().join(crate::plugins::random_uuid_v4()));
             let mut client = peer.client();
             if let Some(timeout) = timeout {
                 client.timeout = timeout;
             }
-            let push = event_push::Push::new("token", "localhost", client);
+            let push = event_push::Push::with_self_service("token", allowed, self_service, client);
             let mut auth = HubAuth::new("token", Some("fixture".into()), None, None).unwrap();
             assert_eq!(auth.advertised_name(), "local");
             auth.advertise_name(Some("work")).unwrap();
@@ -2335,6 +2351,257 @@ mod event_push_tests {
     }
 
     #[test]
+    fn event_push_remote_self_service_requires_both_allowlists() {
+        for (allowed, self_service) in [
+            ("localhost", ""),
+            ("events.example.com", "localhost"),
+            ("localhost", "other.localhost"),
+        ] {
+            let e = Events::with_hosts(allowed, self_service, None);
+            e.listen("default");
+            for (field, value) in [("profile", json!("BearerJson")), ("verify", json!(false))] {
+                let mut p = e.params();
+                p["delivery"][field] = value;
+                // Deny before validating the missing bearer token or signing secret.
+                p["delivery"].as_object_mut().unwrap().remove("secret");
+                assert_eq!(
+                    e.req("alice", "events/subscribe", p)["error"]["code"],
+                    -32024
+                );
+            }
+            e.peer.assert_no_post();
+        }
+    }
+
+    #[test]
+    fn event_push_remote_delivery_fields_validate_before_challenge() {
+        let e = Events::self_service();
+        e.listen("default");
+        for extra in [
+            json!({"bearerToken":"fixture-token"}),
+            json!({"bearerToken":null}),
+            json!({"profile":"SelfBearerJson"}),
+            json!({"profile":"OperatorStandardMcpEvent"}),
+            json!({"profile":"unknown"}),
+            json!({"profile":null}),
+            json!({"profile":123}),
+            json!({"verify":null}),
+            json!({"verify":"false"}),
+            json!({"unexpected":true}),
+            json!({"verify":false,"secret":null}),
+            json!({"profile":"BearerJson","verify":false,"bearerToken":"fixture-token"}),
+        ] {
+            let mut p = e.params();
+            p["delivery"]
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            assert_eq!(
+                e.req("alice", "events/subscribe", p)["error"]["code"],
+                -32602,
+                "{extra}"
+            );
+        }
+        for token in [
+            json!(null),
+            json!(123),
+            json!(""),
+            json!("é"),
+            json!("has space"),
+            json!("line\nfeed"),
+            json!("x".repeat(4097)),
+        ] {
+            let mut p = e.params();
+            p["delivery"] = json!({"mode":"webhook","url":e.peer.url(),"profile":"BearerJson","verify":false,"bearerToken":token});
+            assert_eq!(
+                e.req("alice", "events/subscribe", p)["error"]["code"],
+                -32602
+            );
+        }
+        e.peer.assert_no_post();
+        assert_eq!(
+            e.admin(&e.dir, &["list"]).unwrap()["subscriptions"],
+            json!([])
+        );
+    }
+
+    #[test]
+    fn event_push_remote_profiles_preserve_signed_challenge_and_delivery() {
+        let e = Events::self_service();
+        let node = e.listen("default");
+        let mut signed = e.params();
+        signed["delivery"]["profile"] = json!("StandardMcpEvent");
+        signed["delivery"]["verify"] = json!(false);
+        let added = e.req("alice", "events/subscribe", signed.clone());
+        assert!(added["result"]["id"].is_string(), "{added}");
+        e.peer.assert_no_post();
+
+        let mut bearer = e.params();
+        bearer["delivery"]["profile"] = json!("BearerJson");
+        bearer["delivery"]["bearerToken"] = json!("fixture-token");
+        assert_eq!(
+            e.req("alice", "events/subscribe", bearer.clone())["error"]["code"],
+            -32024
+        );
+        let signal = e.send(&node, "signed without a challenge");
+        let post = e.peer.accept();
+        assert!(!post.headers.contains_key("authorization"));
+        assert_eq!(post.headers["x-mcp-subscription-id"], added["result"]["id"]);
+        assert_eq!(post.body["eventId"], signal);
+        post.reply(204, Value::Null, None);
+        e.row(&signal, "delivered");
+        assert_eq!(
+            e.req("alice", "events/unsubscribe", signed)["result"]["resultType"],
+            "complete"
+        );
+
+        let mut first = None;
+        for verify in [None, Some(true)] {
+            if let Some(verify) = verify {
+                bearer["delivery"]["verify"] = json!(verify);
+            }
+            let mut missing = bearer.clone();
+            missing["delivery"]
+                .as_object_mut()
+                .unwrap()
+                .remove("secret");
+            assert_eq!(
+                e.req("alice", "events/subscribe", missing)["error"]["code"],
+                -32602
+            );
+            e.peer.assert_no_post();
+            assert_eq!(e.subscribe(bearer.clone(), false)["error"]["code"], -32027);
+            let res = e.subscribe(bearer.clone(), true);
+            let id = res["result"]["id"].as_str().expect("verified subscription");
+            assert_eq!(first.get_or_insert_with(|| id.to_owned()), id);
+        }
+    }
+
+    #[test]
+    fn event_push_remote_bearer_renews_recovers_and_detaches() -> Result<(), String> {
+        let e = Events::self_service();
+        let node = e.listen("default");
+        let mut p = e.params();
+        p["ttlMs"] = json!(2_592_000_000_i64);
+        p["delivery"] = json!({"mode":"webhook","url":e.peer.url(),"profile":"BearerJson","bearerToken":"fixture-token","verify":false});
+        let subscribe = |p| e.req("alice", "events/subscribe", p);
+        let added = subscribe(p.clone());
+        let id = &added["result"]["id"];
+        assert!(id.is_string(), "{added}");
+        e.peer.assert_no_post();
+
+        let channel = format!("hub:push:{}", id.as_str().unwrap());
+        let node_id = s(&node, "listener_id");
+        let db = &e.hub.inner.db;
+        let registration = |c: &Connection| Ok(parse(&kv_row(c, node_id)?.unwrap(), "value"));
+        let stored = || {
+            db.query(
+                "SELECT * FROM hub_event_subscriptions WHERE subscription_id=?",
+                std::slice::from_ref(id),
+            )
+            .unwrap()
+            .remove(0)
+        };
+        let first = stored();
+        assert_eq!(
+            n(&first, "expires_at_ms") - n(&first, "created_at_ms"),
+            2_592_000_000
+        );
+        let reg = db.read(registration)?;
+        assert_eq!(
+            reg["channels"][&channel]["lease_until_ms"],
+            first["expires_at_ms"]
+        );
+        assert_eq!(
+            reg["channels"][&channel]["binding_generation"],
+            node["binding_generation"]
+        );
+        let list = e.admin(&e.dir, &["list"])?;
+        assert_eq!(&list["subscriptions"][0]["subscription_id"], id);
+        assert_eq!(list["subscriptions"][0]["delivery_mode"], "BearerJson");
+        for sensitive in [
+            "fixture-token",
+            "secret_b64",
+            "?access",
+            "hidden",
+            "SelfBearerJson",
+        ] {
+            assert!(!list.to_string().contains(sensitive));
+        }
+        assert_eq!(subscribe(e.params())["error"]["code"], -32024);
+
+        let deliver = |token, message, status, settled| {
+            let receipt = e.tool(
+                "bob",
+                "cito_send",
+                json!({"to":node["scoped_id"],"message":message}),
+            );
+            assert_eq!(receipt["delivery_hint"], "push_queued");
+            let post = e.peer.accept_post(&[42; 32], token);
+            assert_eq!(post.headers["authorization"], format!("Bearer {token}"));
+            assert_eq!(post.headers["content-type"], "application/json");
+            assert!(!post.headers.contains_key("webhook-signature"));
+            assert_eq!(post.body["name"], "cito.signal");
+            assert_eq!(post.body["eventId"], receipt["signal_id"]);
+            assert_eq!(post.body["data"]["message"], message);
+            post.reply(status, Value::Null, None);
+            e.row(&receipt["signal_id"], settled);
+        };
+        deliver("fixture-token", "first", 204, "delivered");
+        deliver("fixture-token", "gone", 410, "failed");
+        assert_eq!(stored()["status"], "inactive");
+        assert!(db.read(registration)?["channels"].get(&channel).is_none());
+        p["delivery"]["secret"] = Value::Null;
+        assert_eq!(&subscribe(p.clone())["result"]["id"], id);
+        e.peer.assert_no_post();
+        assert_eq!(stored()["status"], "active");
+        assert_eq!(stored()["consecutive_failures"], 0);
+        deliver("fixture-token", "rejected", 400, "failed");
+        let prior = stored();
+        assert_eq!(prior["consecutive_failures"], 1);
+        assert_eq!(
+            n(&prior, "credential_epoch"),
+            n(&first, "credential_epoch") + 1
+        );
+
+        db.transaction(|c| {
+            let mut reg = registration(c)?;
+            reg["channels"]["hub:mcp:pull"]["lease_until_ms"] = json!(now_ms() - 1_900_000);
+            save_registration(c, node_id, &mut reg, now_ms())?;
+            Ok(())
+        })?;
+        let mut reg = db.read(registration)?;
+        assert_eq!(reg["channels"].as_object().unwrap().len(), 1);
+        assert_eq!(authoritative_lease(&mut reg, now_ms() as u64), "ACTIVE");
+        p["delivery"]["bearerToken"] = json!("rotated-token");
+        assert_eq!(&subscribe(p.clone())["result"]["id"], id);
+        e.peer.assert_no_post();
+        let renewed = stored();
+        assert_eq!(
+            n(&renewed, "credential_epoch"),
+            n(&prior, "credential_epoch") + 1
+        );
+        assert_eq!(renewed["consecutive_failures"], 0);
+        assert_eq!(renewed["binding_generation"], prior["binding_generation"]);
+        deliver("rotated-token", "after renewal", 204, "delivered");
+
+        p["delivery"] = json!({"mode":"webhook","url":e.peer.url()});
+        e.tool("bob", "cito_listen", json!({"about":"Receive updates"}));
+        assert_eq!(
+            e.req("bob", "events/unsubscribe", p.clone())["error"]["code"],
+            -32024
+        );
+        assert!(db.read(registration)?["channels"].get(&channel).is_some());
+        assert_eq!(
+            e.req("alice", "events/unsubscribe", p)["result"]["resultType"],
+            "complete"
+        );
+        assert!(db.read(registration)?["channels"].get(&channel).is_none());
+        assert_eq!(e.admin(&e.dir, &["list"])?["subscriptions"], json!([]));
+        Ok(())
+    }
+
+    #[test]
     fn event_push_rejected_admin_preserves_compatible_backups(
     ) -> Result<(), Box<dyn std::error::Error>> {
         use sha2::{Digest, Sha256};
@@ -2536,7 +2803,7 @@ mod event_push_tests {
 
     #[test]
     fn event_push_local_admin_profiles_and_redaction() {
-        let e = Events::new();
+        let e = Events::self_service();
         let node = e.listen("default");
         let pid = principal("alice");
         let url = e.peer.url();
@@ -2583,7 +2850,16 @@ mod event_push_tests {
             }
             for method in ["events/unsubscribe", "events/subscribe"] {
                 assert_eq!(e.req("alice", method, p.clone())["error"]["code"], -32024);
+                let mut remote = p.clone();
+                remote["delivery"]["profile"] = json!(profile);
+                remote["delivery"]["verify"] = json!(false);
+                if profile == "BearerJson" {
+                    remote["delivery"]["bearerToken"] = json!("fixture-token");
+                    remote["delivery"]["secret"] = Value::Null;
+                }
+                assert_eq!(e.req("alice", method, remote)["error"]["code"], -32024);
             }
+            e.peer.assert_no_post();
             let signal = e.send(&node, "operator delivery");
             let post = e.peer.accept();
             assert_eq!(

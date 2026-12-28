@@ -66,6 +66,7 @@ pub(in crate::core) const USAGE: &str =
        cito hub push list [--data-dir <path>]
        cito hub push remove --id <id> [--data-dir <path>]
 Set CITO_PUSH_ALLOWED_HOSTS to comma-separated exact destination hosts (default: disabled).
+CITO_PUSH_SELF_SERVICE_HOSTS opts in exact hosts from that list for authenticated remote events/subscribe with BearerJson or verify: false.
 StandardMcpEvent (default) always requires CITO_PUSH_SIGNING_SECRET. BearerJson always requires CITO_PUSH_BEARER_TOKEN
 and requires CITO_PUSH_SIGNING_SECRET unless --no-challenge is set. This flag skips only the verification POST.
 Set CITO_HUB_PUBLIC_URL for remote MCP; CITO_OIDC_MCP_AUDIENCES optionally adds comma-separated access-token audiences.

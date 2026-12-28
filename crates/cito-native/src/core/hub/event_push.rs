@@ -19,6 +19,7 @@ const MAX_CONSECUTIVE_FAILURES: i64 = 5;
 const SIGNED: &str = "StandardMcpEvent";
 const ADMIN_SIGNED: &str = "OperatorStandardMcpEvent";
 const BEARER: &str = "BearerJson";
+const SELF_BEARER: &str = "SelfBearerJson";
 
 #[derive(Debug)]
 enum Error {
@@ -57,6 +58,7 @@ impl Error {
 
 pub(super) struct Push {
     hosts: HashSet<String>,
+    self_service_hosts: HashSet<String>,
     client: EgressClient,
     rates: Mutex<HashMap<(String, String), (Instant, u32)>>,
     challenges: AtomicUsize,
@@ -67,22 +69,39 @@ struct Pool {
     send: mpsc::SyncSender<Value>,
     threads: Vec<JoinHandle<()>>,
 }
+fn parse_hosts(mode: &str, hosts: &str) -> HashSet<String> {
+    if !matches!(mode, "token" | "oidc") {
+        return HashSet::new();
+    }
+    hosts
+        .split(',')
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect()
+}
+
 impl Push {
     pub(super) fn configured(mode: &str) -> Self {
-        Self::new(
+        Self::with_self_service(
             mode,
             &env_value("CITO_PUSH_ALLOWED_HOSTS").unwrap_or_default(),
+            &env_value("CITO_PUSH_SELF_SERVICE_HOSTS").unwrap_or_default(),
             EgressClient::default(),
         )
     }
     pub(super) fn new(mode: &str, allowed: &str, client: EgressClient) -> Self {
+        Self::with_self_service(mode, allowed, "", client)
+    }
+    pub(super) fn with_self_service(
+        mode: &str,
+        allowed: &str,
+        self_service: &str,
+        client: EgressClient,
+    ) -> Self {
         Self {
-            hosts: allowed
-                .split(',')
-                .map(str::trim)
-                .filter(|h| !h.is_empty() && matches!(mode, "token" | "oidc"))
-                .map(str::to_ascii_lowercase)
-                .collect(),
+            hosts: parse_hosts(mode, allowed),
+            self_service_hosts: parse_hosts(mode, self_service),
             client,
             rates: Mutex::default(),
             challenges: AtomicUsize::new(0),
@@ -92,6 +111,12 @@ impl Push {
     }
     fn permits(&self, url: &Url) -> bool {
         url.host_str().is_some_and(|h| self.hosts.contains(h))
+    }
+    fn permits_self_service(&self, url: &Url) -> bool {
+        self.permits(url)
+            && url
+                .host_str()
+                .is_some_and(|h| self.self_service_hosts.contains(h))
     }
     fn rate_delay(&self, pid: &str, host: &str) -> Result<Option<i64>, Error> {
         let mut map = self.rates.lock().map_err(|_| Error::Internal)?;
@@ -239,37 +264,78 @@ fn detach(c: &Connection, row: &Value) -> Result<Option<Value>, String> {
     }
     save_registration(c, s(row, "node_id"), &mut reg, now_ms()).map(Some)
 }
-struct Delivery<'a> {
-    mode: &'a str,
+enum DeliverySource<'a> {
+    Hosted,
+    Operator {
+        mode: &'static str,
+        bearer: Option<&'a str>,
+        no_challenge: bool,
+    },
+}
+
+struct Delivery {
+    mode: &'static str,
     signing: Option<Vec<u8>>,
     no_challenge: bool,
     stored: String,
     ttl: i64,
     truncated: bool,
 }
-fn validate_delivery<'a>(
+fn validate_delivery(
     push: &Push,
     key: &SubscriptionKey,
     p: &Value,
-    mode: &'a str,
-    bearer: Option<&str>,
-    no_challenge: bool,
-) -> Result<Delivery<'a>, Error> {
+    source: DeliverySource<'_>,
+) -> Result<Delivery, Error> {
     if !push.permits(&key.url) {
         return Err(Error::Forbidden);
     }
+    let delivery = p["delivery"].as_object().ok_or(Error::Invalid)?;
+    let hosted = matches!(source, DeliverySource::Hosted);
+    let (mode, bearer, no_challenge) = match source {
+        DeliverySource::Hosted => {
+            let mode = match delivery.get("profile") {
+                None => SIGNED,
+                Some(v) if v == SIGNED => SIGNED,
+                Some(v) if v == BEARER => SELF_BEARER,
+                _ => return Err(Error::Invalid),
+            };
+            let no_challenge = match delivery.get("verify") {
+                None | Some(Value::Bool(true)) => false,
+                Some(Value::Bool(false)) => true,
+                _ => return Err(Error::Invalid),
+            };
+            if (mode == SELF_BEARER || no_challenge) && !push.permits_self_service(&key.url) {
+                return Err(Error::Forbidden);
+            }
+            let bearer = delivery.get("bearerToken");
+            if (mode == SIGNED && bearer.is_some())
+                || (mode == SELF_BEARER && no_challenge && !p["delivery"]["secret"].is_null())
+            {
+                return Err(Error::Invalid);
+            }
+            (mode, bearer.and_then(Value::as_str), no_challenge)
+        }
+        DeliverySource::Operator {
+            mode,
+            bearer,
+            no_challenge,
+        } => (mode, bearer, no_challenge),
+    };
     if p["delivery"]["mode"] != "webhook"
-        || p["delivery"].as_object().is_none_or(|m| {
-            m.keys()
-                .any(|k| !matches!(k.as_str(), "mode" | "url" | "secret"))
+        || delivery.keys().any(|k| match k.as_str() {
+            "mode" | "url" | "secret" => false,
+            "profile" | "bearerToken" | "verify" => !hosted,
+            _ => true,
         })
     {
         return Err(Error::Invalid);
     }
-    let signing = (!no_challenge || mode != BEARER)
+    let bearer_mode = matches!(mode, BEARER | SELF_BEARER);
+    let signing = (!no_challenge || !bearer_mode)
         .then(|| signing_key(p["delivery"]["secret"].as_str().ok_or(Error::Invalid)?))
         .transpose()?;
-    let stored = if mode == BEARER {
+    let stored = if bearer_mode {
         let token = bearer
             .filter(|s| !s.is_empty() && s.len() <= 4096 && s.bytes().all(|b| b.is_ascii_graphic()))
             .ok_or(Error::Invalid)?;
@@ -400,8 +466,12 @@ fn subscribe(
 }
 fn remove(db: &Database, id: &str, owner: Option<&str>) -> Result<Option<Value>, Error> {
     db.transaction(|c|{
-        let Some(row)=one(c,"SELECT subscription_id,node_id,principal_id,binding_generation,delivery_mode FROM hub_event_subscriptions WHERE subscription_id=?", &[json!(id)])? else{return Ok(Err(Error::Unknown))};
-        if owner.is_some_and(|pid|row["principal_id"]!=pid || row["delivery_mode"]!=SIGNED){return Ok(Err(Error::Forbidden));}
+        let Some(row)=one(c,"SELECT subscription_id,node_id,principal_id,binding_generation,delivery_mode FROM hub_event_subscriptions WHERE subscription_id=?", &[json!(id)])? else {
+            // Remote IDs are derived from the caller's principal. Do not distinguish
+            // another principal's subscription from an absent row.
+            return Ok(Err(if owner.is_some() { Error::Forbidden } else { Error::Unknown }));
+        };
+        if owner.is_some_and(|pid|row["principal_id"]!=pid || !matches!(s(&row, "delivery_mode"), SIGNED | SELF_BEARER)){return Ok(Err(Error::Forbidden));}
         let frame=detach(c,&row)?;
         c.execute("DELETE FROM hub_event_subscriptions WHERE subscription_id=?", &[json!(id)])?; Ok(Ok(frame))
     })?
@@ -443,11 +513,11 @@ pub(super) fn dispatch_request(
             match method {
                 "events/subscribe" => {
                     let delivery =
-                        validate_delivery(&engine.inner.push, &key, p, SIGNED, None, false)?;
+                        validate_delivery(&engine.inner.push, &key, p, DeliverySource::Hosted)?;
                     let db = &engine.inner.db;
                     let (res, frame) = subscribe(
                         || Ok(db.clone()),
-                        db.read(|c| Ok(key.admit(c, SIGNED)))??,
+                        db.read(|c| Ok(key.admit(c, delivery.mode)))??,
                         &engine.inner.push,
                         &key,
                         delivery,
@@ -725,7 +795,7 @@ fn post_event(
             body,
             |headers| push.client.post_status(&url, headers, body, &cancelled),
         ),
-        BEARER => {
+        BEARER | SELF_BEARER => {
             let token =
                 std::str::from_utf8(&secret).map_err(|_| "Invalid stored event credential")?;
             push.client.post_status(
@@ -1039,8 +1109,10 @@ pub(super) fn admin_cli(
                 r["callback_url"] = json!(Url::parse(s(r, "callback_url"))
                     .ok()
                     .map(|u| redacted_egress_url(&u)));
-                if r["delivery_mode"] == ADMIN_SIGNED {
-                    r["delivery_mode"] = json!(SIGNED);
+                match s(r, "delivery_mode") {
+                    ADMIN_SIGNED => r["delivery_mode"] = json!(SIGNED),
+                    SELF_BEARER => r["delivery_mode"] = json!(BEARER),
+                    _ => {}
                 }
             }
             // Scope even an empty successful result to the database actually queried.
@@ -1091,9 +1163,17 @@ pub(super) fn admin_cli(
                 None
             };
             let key = SubscriptionKey::parse(pid, &p).map_err(message)?;
-            let delivery =
-                validate_delivery(&push, &key, &p, profile, bearer.as_deref(), no_challenge)
-                    .map_err(message)?;
+            let delivery = validate_delivery(
+                &push,
+                &key,
+                &p,
+                DeliverySource::Operator {
+                    mode: profile,
+                    bearer: bearer.as_deref(),
+                    no_challenge,
+                },
+            )
+            .map_err(message)?;
             let admitted =
                 inspect_subscriptions(&path, true, |c, _| key.admit(c, profile).map_err(message))?;
             subscribe(
