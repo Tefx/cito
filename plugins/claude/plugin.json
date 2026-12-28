@@ -16,6 +16,7 @@
   "callerEnv": ["CLAUDE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT"],
   "processMatchers": [
     {"name": "claude"},
+    {"programDirSuffix": "/claude/versions"},
     {"scriptName": "claude.js"},
     {"scriptName": "claude.mjs"},
     {"scriptName": "cli.js", "pathContains": "/claude-code/"},

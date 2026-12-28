@@ -126,6 +126,11 @@ fn stdio_transport_provenance_allows_real_thread_provider_but_fences_bridge_clai
     let source =
         cito_native::database::Database::open(&f.home.join(".codex/state_5.sqlite")).unwrap();
     source.execute("CREATE TABLE threads(id TEXT,cwd TEXT,archived INTEGER,recency_at_ms INTEGER); INSERT INTO threads VALUES('thread-a','/repo',0,1)", &[]).unwrap();
+    fs::write(
+        f.home.join(".codex/config.toml"),
+        "[mcp_servers.cito]\ncommand = 'cito-mcp'\n",
+    )
+    .unwrap();
     for (id, bin) in [("codex", CODEX), ("pi", PI), ("claude", CLAUDE)] {
         install_provider_command(&f, id, json!([bin]));
     }
@@ -205,7 +210,7 @@ fn stdio_transport_provenance_allows_real_thread_provider_but_fences_bridge_clai
         f.rows("SELECT * FROM local_listeners WHERE harness='claude'")[0]["session_id"],
         "claude-session"
     );
-    // Explicit thread metadata seeds a Codex cache entry for this same transport.
+    // Explicit Codex routing may use Claude's transport but must not adopt its PID.
     let seeded = f.tool("cito_status", json!({}),
         json!({"expected_harness":"codex","threadId":"thread-a","_stdio":{"endpoint_pid":claude_pid},"cwd":"/repo"}));
     assert_eq!(seeded["ok"], true, "{seeded}");
@@ -273,7 +278,7 @@ fn stdio_transport_provenance_allows_real_thread_provider_but_fences_bridge_clai
     let rows = f.rows("SELECT * FROM local_listeners WHERE harness='claude'");
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["session_id"], "claude-session");
-    start_live_codex(&f, "thread-a");
+    let codex_pid = start_live_codex(&f, "thread-a");
     let stdio = f.spawn(NATIVE, &["mcp-stdio"], &[]);
     for thread in [false, true] {
         let mut meta = json!({"cwd":"/repo"});
@@ -284,15 +289,43 @@ fn stdio_transport_provenance_allows_real_thread_provider_but_fences_bridge_clai
         f.send(stdio, json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"cito_listen","arguments":{"about":"Transport identity regression"},"_meta":meta}}));
         wait(|| f.frames(stdio).iter().any(|r| r["id"] == id));
         let reply = f.frames(stdio).into_iter().find(|r| r["id"] == id).unwrap();
-        assert!(
-            reply["result"]["content"].is_array() && reply["result"]["isError"] != true,
-            "{reply}"
-        );
+        assert!(reply["result"]["content"].is_array(), "{reply}");
         let rows = f.rows("SELECT * FROM local_listeners WHERE harness='codex'");
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0]["session_id"], "thread-a");
-        assert_eq!(rows[0]["endpoint_pid"], std::process::id());
+        if thread {
+            assert_ne!(reply["result"]["isError"], true, "{reply}");
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0]["session_id"], "thread-a");
+            assert!(rows[0]["endpoint_pid"].is_null(), "{rows:?}");
+        } else {
+            assert_eq!(reply["result"]["isError"], true, "{reply}");
+            assert!(
+                reply["result"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("BINDING_REQUIRED"),
+                "{reply}"
+            );
+            assert!(rows.is_empty(), "{rows:?}");
+        }
     }
+    let inherited = f.tool("cito_status", json!({}), json!({"_stdio":{"endpoint_pid":std::process::id(),"caller_env":{"CODEX_THREAD_ID":"thread-a"}},"cwd":"/repo"}));
+    assert_eq!(inherited["registered"], true, "{inherited}");
+    let codex_meta = json!({"_stdio":{"endpoint_pid":codex_pid},"cwd":"/repo"});
+    f.tool(
+        "cito_listen",
+        json!({"about":"Owned transport"}),
+        codex_meta.clone(),
+    );
+    assert_eq!(
+        f.rows("SELECT endpoint_pid FROM local_listeners WHERE harness='codex'")[0]["endpoint_pid"],
+        codex_pid
+    );
+    let status = f.tool("cito_status", json!({}), json!({"expected_harness":"codex","threadId":"thread-a","_stdio":{"endpoint_pid":claude_pid},"cwd":"/repo"}));
+    assert_eq!(status["registered"], true, "{status}");
+    assert_eq!(
+        f.rows("SELECT endpoint_pid FROM local_listeners WHERE harness='codex'")[0]["endpoint_pid"],
+        codex_pid
+    );
     let explicit = f.tool_result("cito_listen", json!({"about":"Thread absent from the live index"}),
         json!({"_stdio":{"endpoint_pid":std::process::id()},"threadId":"not-yet-indexed","cwd":"/repo"}));
     assert_eq!(explicit["isError"], true, "{explicit}");
@@ -1017,6 +1050,160 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
 }
 
 #[test]
+fn claude_transport_cannot_claim_a_live_codex_listener() {
+    const ANTIGRAVITY: &str = env!("CARGO_BIN_EXE_cito-plugin-antigravity");
+    let _discovery = discovery_serial();
+    let f = Fixture::new(json!({}));
+    let source = f.home.join(".codex/state_5.sqlite");
+    let db = cito_native::database::Database::open(&source).unwrap();
+    db.execute("CREATE TABLE threads(id TEXT,cwd TEXT,archived INTEGER,recency_at_ms INTEGER); INSERT INTO threads VALUES('thread-a','/repo',0,1)", &[]).unwrap();
+    fs::write(
+        f.home.join(".codex/config.toml"),
+        "[mcp_servers.cito]\ncommand = 'cito-mcp'\n",
+    )
+    .unwrap();
+    for (id, bin) in [
+        ("codex", CODEX),
+        ("claude", CLAUDE),
+        ("antigravity", ANTIGRAVITY),
+        ("pi", PI),
+    ] {
+        install_provider_command(&f, id, json!([bin]));
+    }
+    let daemon = f.daemon(&[]);
+    let codex = start_live_codex(&f, "thread-a");
+    let codex_meta = json!({"_stdio":{"endpoint_pid":codex},"cwd":"/repo"});
+    let binding = f.tool(
+        "cito_listen",
+        json!({"about":"Original binding","title":"Original title","scope":"workspace"}),
+        codex_meta.clone(),
+    );
+    let row = || {
+        f.rows("SELECT status,title,scope,about,binding_generation,owner_token,listen_mode,endpoint_pid,process_identity FROM local_listeners WHERE harness='codex'").remove(0)
+    };
+    let original = row();
+    assert_eq!(original["endpoint_pid"], codex);
+
+    let cli = f.dir.join("claude.mjs");
+    fs::write(
+        &cli,
+        r#"import {spawn} from 'node:child_process';
+const child = process.argv.includes('wrapper') ? spawn('/bin/cat') : null;
+console.log(JSON.stringify({op:'ready', child:child?.pid}));
+setInterval(()=>{},1000);"#,
+    )
+    .unwrap();
+    let launch = |args: &[&str]| {
+        let mut command = vec![cli.to_str().unwrap()];
+        command.extend_from_slice(args);
+        let p = spawn_interactive(&f, "node", &command, &[]);
+        wait(|| f.frames_for(p, "ready").next().is_some());
+        p
+    };
+    let parked = f.pid(launch(&[]));
+    let sessions = f.home.join(".claude/sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    fs::write(
+        sessions.join(format!("{parked}.json")),
+        json!({"pid":parked,"kind":"interactive","parkedJobId":"parked"}).to_string(),
+    )
+    .unwrap();
+    let noninteractive = f.pid(launch(&["-p"]));
+    let spare = f.pid(launch(&["bg-spare", "--bg-spare", "missing.sock"]));
+    let parent = launch(&["wrapper"]);
+    let wrapper = f.frames_for(parent, "ready").next().unwrap()["child"]
+        .as_u64()
+        .unwrap();
+    let version = f.dir.join("claude/versions/2.1.358");
+    let versioned = f.spawn(
+        "python3",
+        &[
+            "-c",
+            "import os,sys; os.execv('/bin/cat', [sys.argv[1], '-u'])",
+            version.to_str().unwrap(),
+        ],
+        &[],
+    );
+    f.send_raw(versioned, b"ready\n");
+    wait(|| f.output(versioned, false).contains("ready"));
+
+    let target = &binding["canonical_listener_id"];
+    let rejected = |tool, args, meta| {
+        let reply = f.tool_result(tool, args, meta);
+        assert_eq!(reply["isError"], true, "{tool}: {reply}");
+        let text = reply["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.contains("SESSION_NOT_OPEN") || text.contains("BINDING_REQUIRED"),
+            "{tool}: {reply}"
+        );
+    };
+    for pid in [
+        u64::from(parked),
+        noninteractive.into(),
+        spare.into(),
+        f.pid(versioned).into(),
+        wrapper,
+    ] {
+        // An inherited Codex hint is not an explicit daemon harness selection.
+        let meta = json!({"_stdio":{"endpoint_pid":pid,"caller_env":{"CODEX_THREAD_ID":"thread-a"}},"cwd":"/repo"});
+        rejected(
+            "cito_listen",
+            json!({"about":"Wrong endpoint","title":"Wrong title","scope":"self"}),
+            meta.clone(),
+        );
+        rejected("cito_status", json!({}), meta.clone());
+        rejected("cito_send", json!({"to":target,"message":"Not sent"}), meta);
+        assert_eq!(row(), original);
+    }
+    assert!(f
+        .rows("SELECT * FROM local_outbound_activity WHERE message='Not sent'")
+        .is_empty());
+    for (bin, explicit) in [
+        (CODEX, json!({})),
+        (
+            ANTIGRAVITY,
+            json!({"antigravity.google/conversation_id":"another-session"}),
+        ),
+    ] {
+        let reply = f.plugin(bin, json!({"op":"verify","require_open":false,"cli_cmd":"send","http_client_pid":wrapper,"meta":explicit,"cwd":"/repo"}));
+        assert_eq!(reply["error_code"], "BINDING_REQUIRED", "{reply}");
+        assert_eq!(
+            reply["message"], "Transport belongs to another harness",
+            "{reply}"
+        );
+    }
+    let explicit = f.tool("cito_status", json!({}), json!({"_stdio":{"endpoint_pid":f.pid(versioned)},"expected_harness":"codex","threadId":"thread-a","cwd":"/repo"}));
+    assert_eq!(explicit["registered"], true, "{explicit}");
+    rejected(
+        "cito_status",
+        json!({}),
+        json!({"_stdio":{"endpoint_pid":f.pid(versioned)},"cwd":"/repo"}),
+    );
+
+    let store = f.db("state.sqlite");
+    let identity = cito_native::support::process_identity(parked)
+        .unwrap()
+        .to_string();
+    store
+        .execute(
+            "UPDATE local_listeners SET endpoint_pid=?,process_identity=? WHERE harness='codex'",
+            &[json!(parked), json!(identity)],
+        )
+        .unwrap();
+    let status = f.tool("cito_status", json!({}), codex_meta.clone());
+    assert_eq!(status["registered"], true, "{status}");
+    assert_eq!(row()["endpoint_pid"], parked);
+    f.stop(daemon);
+    f.daemon(&[]);
+    let mut expected = original;
+    expected["endpoint_pid"] = Value::Null;
+    expected["process_identity"] = Value::Null;
+    assert_eq!(row(), expected);
+    let status = f.tool("cito_status", json!({}), codex_meta);
+    assert_eq!(status["registered"], true, "{status}");
+}
+
+#[test]
 fn uncached_generic_session_fences_allow_disk_providers_to_continue() {
     let f = Fixture::new(json!({}));
     let source =
@@ -1077,7 +1264,7 @@ fn uncached_generic_session_fences_allow_disk_providers_to_continue() {
 }
 
 #[test]
-fn daemon_attaches_rejected_caches_and_routes_to_the_next_real_provider() {
+fn daemon_rejects_stale_caches_and_does_not_cache_unowned_codex_transports() {
     let f = Fixture::new(json!({}));
     let source =
         cito_native::database::Database::open(&f.home.join(".codex/state_5.sqlite")).unwrap();
@@ -1114,9 +1301,16 @@ sys.stdout.write(result.stdout);sys.stderr.write(result.stderr);sys.exit(result.
         .join(format!("claude/endpoints/{pid}.json"))
         .exists());
     fs::write(&trace, "").unwrap();
-    let routed = f.tool("cito_status", json!({}),
+    let rejected = f.tool_result("cito_status", json!({}),
         json!({"_stdio":{"endpoint_pid":pid},"threadId":"thread-a","expected_session_id":"thread-a","cwd":"/repo"}));
-    assert_eq!(routed["ok"], true, "{routed}");
+    assert_eq!(rejected["isError"], true, "{rejected}");
+    assert!(
+        rejected["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("BINDING_REQUIRED"),
+        "{rejected}"
+    );
     let calls: Vec<Value> = fs::read_to_string(&trace)
         .unwrap()
         .lines()
@@ -1131,19 +1325,25 @@ sys.stdout.write(result.stdout);sys.stderr.write(result.stderr);sys.exit(result.
         "claude-session"
     );
     assert_eq!(calls[rejected]["reply"]["error_code"], "BINDING_REQUIRED");
-    assert!(calls[rejected + 1..]
-        .iter()
-        .any(|call| call["reply"]["caller"]["harness"] == "codex"
-            && call["reply"]["caller"]["session_id"] == "thread-a"));
+    assert_eq!(calls.len(), rejected + 1, "{calls:?}");
 
-    // An HTTP forwarder has no explicit/stdio PID priority. Seed its Codex cache,
-    // remove the DB projection, then require cache rejection before Claude wins.
+    // An HTTP forwarder may select a Codex thread, but a neutral PID must
+    // never become its endpoint or seed a Codex cache entry.
+    fs::write(&trace, "").unwrap();
     let seeded = f.tool(
         "cito_status",
         json!({}),
         json!({"expected_harness":"codex","threadId":"thread-a","cwd":"/repo"}),
     );
     assert_eq!(seeded["ok"], true, "{seeded}");
+    let codex_has_no_endpoint = fs::read_to_string(&trace).unwrap().lines().any(|line| {
+        let call: Value = serde_json::from_str(line).unwrap();
+        let caller = &call["reply"]["caller"];
+        caller["harness"] == "codex"
+            && caller["endpoint_pid"].is_null()
+            && caller["process_identity"].is_null()
+    });
+    assert!(codex_has_no_endpoint);
     source.execute("DELETE FROM threads", &[]).unwrap();
     fs::write(&trace, "").unwrap();
     let routed = f.tool("cito_status", json!({}),
@@ -1154,17 +1354,10 @@ sys.stdout.write(result.stdout);sys.stderr.write(result.stderr);sys.exit(result.
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    let rejected = calls
+    assert!(calls
         .iter()
-        .position(|call| call["request"]["cached_caller"]["harness"] == "codex")
-        .unwrap();
-    assert_eq!(
-        calls[rejected]["request"]["cached_caller"]["session_id"],
-        "thread-a"
-    );
-    assert!(calls[rejected]["request"]["meta"]["_stdio"].is_null());
-    assert_eq!(calls[rejected]["reply"]["error_code"], "BINDING_REQUIRED");
-    assert!(calls[rejected + 1..]
+        .all(|call| call["request"]["cached_caller"]["harness"] != "codex"));
+    assert!(calls
         .iter()
         .any(|call| call["reply"]["caller"]["harness"] == "claude"
             && call["reply"]["caller"]["session_id"] == "claude-session"));

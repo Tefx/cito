@@ -1015,15 +1015,16 @@ fn row_caller(req: &Value, r: &Value) -> Value {
         .unwrap_or("");
     let sid = raw_str_at(r, "id").unwrap_or("");
     let title = str_at(r, "name").or_else(|| str_at(r, "title"));
+    let endpoint = pid(req).filter(|p| process_command(*p).is_ok_and(|cmd| matches_process(&cmd)));
     if r.get("git_branch").is_some() || r.get("git_origin_url").is_some() {
         // SQLite metadata is authoritative, including absent values. Do not
         // launch git once per historical thread during discovery.
         return remember_process(json!({"harness":"codex","session_id":sid,"cwd":cwd,
-            "endpoint_pid":pid(req),"branch":r["git_branch"],
+            "endpoint_pid":endpoint,"branch":r["git_branch"],
             "repo":str_at(r,"git_origin_url").and_then(normalize_repo),
             "title":title.unwrap_or_else(||Path::new(cwd).file_name().and_then(|s|s.to_str()).unwrap_or("session"))}));
     }
-    caller(req, "codex", sid, cwd, pid(req), title)
+    caller(req, "codex", sid, cwd, endpoint, title)
 }
 // Queue children inherit the cancelable plugin's process group. Local
 // cleanup only reaps the child; the host owns group-wide cancellation.
@@ -1256,13 +1257,12 @@ pub fn handle(req: &Value) -> Result<Value> {
                 ));
             }
             let transport_pid = explicit_pid(req)?.is_some();
-            if explicit.is_none()
-                && transport_pid
-                && pid(req).is_some_and(|p| {
-                    process_command(p)
-                        .is_ok_and(|cmd| is_agent_harness(&cmd) && !matches_process(&cmd))
-                })
-            {
+            let owner = if explicit.is_none() {
+                pid(req).and_then(transport_owner_harness)
+            } else {
+                None
+            };
+            if owner.is_some_and(|harness| harness != "codex") {
                 return Ok(error(
                     "BINDING_REQUIRED",
                     "Transport belongs to another harness",
@@ -1314,7 +1314,7 @@ pub fn handle(req: &Value) -> Result<Value> {
                     }
                 }
             } else if str_at(req, "cli_cmd").is_some()
-                || transport_pid
+                || (transport_pid && owner == Some("codex"))
                 || (pid(req).is_none()
                     && ([&req["meta"], &req["_meta"]]
                         .iter()

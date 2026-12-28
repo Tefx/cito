@@ -4815,6 +4815,96 @@ fn profile_config(dir: &TestDirectory, profile: Value) -> NativeConfig {
 }
 
 #[test]
+fn startup_heals_only_active_non_pid_bound_endpoint_corruption() -> Result<(), String> {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let dir =
+        TestDirectory(std::env::temp_dir().join(format!("cito-listener-{}", random_uuid_v4())));
+    let config = profile_config(&dir, json!({}));
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+    let mut plugins =
+        crate::plugins::load_plugins_from_roots(&[(root, true)], None, false, |_, _| true);
+    plugins
+        .plugins
+        .retain(|plugin| matches!(plugin.id.as_str(), "claude" | "codex"));
+    let state = LocalState::open(&config.state_dir)?;
+    let mut transport = Command::new("/bin/cat")
+        .arg0("claude")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let result = (|| -> Result<(), String> {
+        transport
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(b"!")
+            .map_err(|e| e.to_string())?;
+        transport
+            .stdout
+            .as_mut()
+            .unwrap()
+            .read_exact(&mut [0])
+            .map_err(|e| e.to_string())?;
+        let pid = transport.id();
+        let identity = crate::support::process_identity(pid)?;
+        assert_eq!(
+            crate::support::process_match_in(&plugins, string(&identity, "command"))
+                .map(|(id, _)| id),
+            Some("claude")
+        );
+        let valid_codex_identity = json!({"command":"codex", "started_at":identity["started_at"]});
+        for (id, harness, status, pid, identity) in [
+            ("foreign", "codex", "ACTIVE", pid, identity.to_string()),
+            (
+                "reused",
+                "codex",
+                "ACTIVE",
+                pid,
+                valid_codex_identity.to_string(),
+            ),
+            (
+                "dead",
+                "codex",
+                "ACTIVE",
+                i32::MAX as u32,
+                valid_codex_identity.to_string(),
+            ),
+            ("invalid", "codex", "ACTIVE", pid, "invalid json".into()),
+            ("pid-bound", "claude", "ACTIVE", pid, identity.to_string()),
+            ("unknown", "sample", "ACTIVE", pid, identity.to_string()),
+            ("retired", "codex", "UNLISTENED", pid, identity.to_string()),
+        ] {
+            state.db.execute("INSERT INTO local_listeners(hub,listener_id,principal_id,owner_user,host_id,host_name,harness,session_id,endpoint_pid,process_identity,cwd,title,about,scope,status,binding_generation,owner_token,listen_mode,hub_url) VALUES('local',?1,'none#alice','alice','host','Desk',?2,?1,?3,?4,'/repo','Original','About','workspace',?5,7,'owner','manual','local://')", &[json!(id),json!(harness),json!(pid),json!(identity),json!(status)])?;
+        }
+        state.db.execute("INSERT INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_title,message,created_at,expires_at_ms,state,hub_url,principal_id) VALUES('local','pending','foreign',1,7,'bob','Desk','','Pending','now',?,'STORED_PASSIVE','local://','none#alice')", &[json!(now_ms()+60_000)])?;
+        let rows = |sql| state.db.query(sql, &[]);
+        let listeners = "SELECT * FROM local_listeners WHERE harness!='human' ORDER BY listener_id";
+        let mut expected = rows(listeners)?;
+        for row in &mut expected {
+            if matches!(
+                string(row, "listener_id"),
+                "dead" | "foreign" | "invalid" | "reused"
+            ) {
+                row["endpoint_pid"] = Value::Null;
+                row["process_identity"] = Value::Null;
+            }
+        }
+        let signals = "SELECT * FROM local_signals WHERE acknowledged_at_ms IS NULL";
+        let pending = rows(signals)?;
+        let _service = TestService::open(&config, &plugins)?;
+        assert_eq!(rows(listeners)?, expected);
+        assert_eq!(rows(signals)?, pending);
+        Ok(())
+    })();
+    drop(transport.stdin.take());
+    transport.wait().map_err(|e| e.to_string())?;
+    result
+}
+
+#[test]
 fn set_host_name_commits_and_replies_while_a_hub_cannot_answer() -> Result<(), String> {
     let dir =
         TestDirectory(std::env::temp_dir().join(format!("cito-host-name-{}", random_uuid_v4())));
@@ -5681,6 +5771,7 @@ print(json.dumps(v))
 "#).map_err(|e| e.to_string())?;
         let plugin = crate::plugins::PluginDescriptor {
             kind: "agent-harness".into(),
+            pid_bound: true,
             auto_listen: crate::plugins::AutoListen {
                 mode: crate::plugins::AutoListenMode::Endpoint,
                 ..Default::default()

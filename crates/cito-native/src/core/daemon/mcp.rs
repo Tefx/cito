@@ -771,8 +771,13 @@ impl DaemonService {
                     string(&caller, "harness"),
                     string(&caller, "session_id"),
                 )?;
+                let pid_bound = self
+                    .plugins
+                    .find_by_id(string(&caller, "harness"))
+                    .is_none_or(|plugin| plugin.pid_bound);
                 let row = retained.as_ref().filter(|row| {
-                    row["status"] == "ACTIVE" && listener_matches_caller_endpoint(row, &caller)
+                    row["status"] == "ACTIVE"
+                        && (!pid_bound || listener_matches_caller_endpoint(row, &caller))
                 });
                 let unread = if let Some(row) = &retained {
                     json!(self

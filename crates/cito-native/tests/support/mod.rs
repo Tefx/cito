@@ -239,7 +239,7 @@ pub fn spawn_interactive(f: &Fixture, bin: &str, args: &[&str], extra: &[(&str, 
     f.spawn("python3", &command, extra)
 }
 
-pub fn start_live_codex(f: &Fixture, session: &str) {
+pub fn start_live_codex(f: &Fixture, session: &str) -> u32 {
     let cli = f.dir.join("codex.js");
     fs::write(
         &cli,
@@ -248,6 +248,7 @@ pub fn start_live_codex(f: &Fixture, session: &str) {
     .unwrap();
     let process = spawn_interactive(f, "node", &[cli.to_str().unwrap(), "resume", session], &[]);
     wait(|| f.frames_for(process, "ready").next().is_some());
+    f.pid(process)
 }
 
 pub fn ui_frames(f: &Fixture) -> Vec<Value> {

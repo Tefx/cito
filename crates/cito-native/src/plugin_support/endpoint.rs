@@ -209,26 +209,48 @@ pub fn verify(caller: &Value, req: &Value, alias: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-/// Same-user ancestry is bounded and stops when process inspection is unavailable.
-pub fn has_harness_ancestor(pid: u32, matches: impl Fn(u32, &str) -> bool) -> bool {
+fn same_user_ancestors(pid: u32) -> impl Iterator<Item = u32> {
     let root = discovery_root();
     let mut current = pid;
-    for _ in 0..16 {
+    std::iter::from_fn(move || {
         if Some(current) == root {
-            break;
+            return None;
         }
-        let Some(parent) = process_parent(current).filter(|p| *p > 1 && Some(*p) != root) else {
-            break;
-        };
-        if !same_user_process(parent) {
-            break;
-        }
-        if process_command(parent).is_ok_and(|command| matches(parent, &command)) {
-            return true;
-        }
+        let parent = process_parent(current)
+            .filter(|p| *p > 1 && Some(*p) != root && same_user_process(*p))?;
         current = parent;
+        Some(parent)
+    })
+    .take(16)
+}
+
+/// Same-user ancestry is bounded and stops when process inspection is unavailable.
+pub fn has_harness_ancestor(pid: u32, matches: impl Fn(u32, &str) -> bool) -> bool {
+    same_user_ancestors(pid)
+        .any(|parent| process_command(parent).is_ok_and(|command| matches(parent, &command)))
+}
+
+/// Identify the nearest harness on the transport's own process lineage.
+pub fn transport_owner_harness_for(
+    plugins: &crate::plugins::LoadedPlugins,
+    pid: u32,
+) -> Option<&str> {
+    if !same_user_process(pid) {
+        return None;
     }
-    false
+    std::iter::once(pid)
+        .chain(same_user_ancestors(pid))
+        .find_map(|pid| {
+            let command = process_command(pid).ok()?;
+            process_match_in(plugins, &command).map(|(harness, _)| harness)
+        })
+}
+
+pub fn transport_owner_harness(pid: u32) -> Option<&'static str> {
+    transport_owner_harness_for(
+        PROCESS_PLUGINS.get_or_init(transport_plugins).as_ref()?,
+        pid,
+    )
 }
 
 pub fn endpoint_identity_changed(
@@ -269,6 +291,13 @@ pub fn process_match_in<'a>(
             ScriptName(n) => script.is_some() && name == n,
             NamePrefix(n) => name.starts_with(n),
             PathSuffix(path) => script.is_none() && entry.ends_with(path),
+            ProgramDirSuffix(suffix) => {
+                script.is_none()
+                    && Path::new(entry)
+                        .parent()
+                        .and_then(Path::to_str)
+                        .is_some_and(|dir| dir.ends_with(suffix))
+            }
         };
         matches
             && m.path_contains.as_ref().is_none_or(|s| entry.contains(s))

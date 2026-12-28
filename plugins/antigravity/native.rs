@@ -1601,13 +1601,17 @@ fn resolve(req: &Value) -> Result<Value> {
         };
     }
     let transport = pid(req);
-    if let Some(cmd) = transport.and_then(|p| process_command(p).ok()) {
-        if is_agent_harness(&cmd) && !matches_process(&cmd) {
-            return binding("Transport belongs to another harness");
-        }
-        if matches_process(&cmd) && headless(&cmd) {
-            return binding("Transport is not an interactive Antigravity session");
-        }
+    if transport
+        .and_then(transport_owner_harness)
+        .is_some_and(|harness| harness != ID)
+    {
+        return binding("Transport belongs to another harness");
+    }
+    if transport
+        .and_then(|p| process_command(p).ok())
+        .is_some_and(|cmd| matches_process(&cmd) && headless(&cmd))
+    {
+        return binding("Transport is not an interactive Antigravity session");
     }
     let deadline = Instant::now() + QUERY_BUDGET;
     let endpoints = find_endpoints(req);

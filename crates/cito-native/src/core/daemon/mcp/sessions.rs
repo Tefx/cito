@@ -55,6 +55,14 @@ impl HubAccess {
         {
             return Err("UNSUPPORTED_HARNESS: Unknown harness".into());
         }
+        let owner = if expected.is_empty() {
+            requested_pid
+                .and_then(|pid| u32::try_from(pid).ok())
+                .filter(|pid| *pid <= i32::MAX as u32)
+                .and_then(|pid| crate::support::transport_owner_harness_for(&self.plugins, pid))
+        } else {
+            None
+        };
         let caller_env = self
             .plugins
             .filter_caller_env(&meta["_stdio"]["caller_env"]);
@@ -68,7 +76,9 @@ impl HubAccess {
             plugins.sort_by_key(|plugin| !plugin.pid_bound);
         }
         for plugin in plugins {
-            if !expected.is_empty() && plugin.id != expected {
+            if (!expected.is_empty() && plugin.id != expected)
+                || owner.is_some_and(|owner| plugin.id != owner)
+            {
                 continue;
             }
             if Instant::now() >= deadline {
@@ -150,7 +160,11 @@ impl HubAccess {
         if Instant::now() >= deadline {
             return Err("TOOL_TIMEOUT: Caller resolution exceeded 1500ms budget".into());
         }
-        if !expected.is_empty() || explicit_pid || !string(meta, "expected_session_id").is_empty() {
+        if !expected.is_empty()
+            || explicit_pid
+            || owner.is_some()
+            || !string(meta, "expected_session_id").is_empty()
+        {
             return Err(failures
                 .first()
                 .map(|reply| {

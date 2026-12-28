@@ -66,6 +66,7 @@ pub struct ProcessMatcher {
 pub enum EntryPredicate {
     Name(String),
     ProgramName(String),
+    ProgramDirSuffix(String),
     ScriptName(String),
     NamePrefix(String),
     PathSuffix(String),
@@ -87,6 +88,7 @@ impl ProcessMatcher {
             let predicate = match key.as_str() {
                 "name" => Name(text),
                 "programName" => ProgramName(text),
+                "programDirSuffix" => ProgramDirSuffix(text),
                 "scriptName" => ScriptName(text),
                 "namePrefix" => NamePrefix(text),
                 "pathSuffix" => PathSuffix(text),
@@ -2140,6 +2142,33 @@ mod tests {
             entries[1].1.entry,
             EntryPredicate::PathSuffix("/Sample.app/Contents/MacOS/Sample".into())
         );
+    }
+
+    #[test]
+    fn versioned_native_program_matcher_excludes_scripts_and_nested_tools() {
+        let manifest =
+            serde_json::from_str(include_str!("../../../../plugins/claude/plugin.json")).unwrap();
+        let plugin = parse_manifest(Path::new("claude"), true, &manifest).unwrap();
+        let plugins = LoadedPlugins {
+            plugins: vec![plugin],
+            rejected_ids: Default::default(),
+        };
+        let binary = "/Users/alice/.local/share/claude/versions/2.1.358";
+        let (owner, matcher) = crate::support::process_match_in(&plugins, binary).unwrap();
+        assert_eq!(owner, "claude");
+        assert_eq!(
+            matcher.entry,
+            EntryPredicate::ProgramDirSuffix("/claude/versions".into())
+        );
+        for command in [format!("{binary}/sub/tool"), format!("node {binary}")] {
+            assert!(
+                crate::support::process_match_in(&plugins, &command).is_none(),
+                "{command}"
+            );
+        }
+        for invalid in ["", " ", "/versions\n"] {
+            assert!(ProcessMatcher::parse(&json!({"programDirSuffix":invalid})).is_err());
+        }
     }
 
     #[test]

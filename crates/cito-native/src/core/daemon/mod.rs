@@ -331,6 +331,50 @@ impl DaemonService {
         Ok((state, Arc::new(local)))
     }
 
+    fn heal_non_pid_bound_listeners(
+        state: &LocalState,
+        plugins: &LoadedPlugins,
+    ) -> Result<(), String> {
+        use crate::support::{alive, process_command, process_match_in};
+
+        // Read raw identities: a malformed legacy identity must not block its own repair.
+        for row in state.db.query(
+            "SELECT hub,listener_id,harness,endpoint_pid,process_identity FROM local_listeners
+             WHERE status='ACTIVE' AND endpoint_pid IS NOT NULL",
+            &[],
+        )? {
+            let Some(plugin) = plugins
+                .find_by_id(string(&row, "harness"))
+                .filter(|plugin| !plugin.pid_bound)
+            else {
+                continue;
+            };
+            let matches = |command: &str| {
+                process_match_in(plugins, command).is_some_and(|(id, _)| id == plugin.id)
+            };
+            let stored_matches = row["process_identity"]
+                .as_str()
+                .and_then(|encoded| serde_json::from_str::<Value>(encoded).ok())
+                .is_some_and(|identity| identity["command"].as_str().is_some_and(matches));
+            if !stored_matches
+                || registration::endpoint_pid(&row).is_none_or(|pid| {
+                    !alive(pid) || process_command(pid).is_ok_and(|cmd| !matches(&cmd))
+                })
+            {
+                state.db.execute(
+                    "UPDATE local_listeners SET endpoint_pid=NULL, process_identity=NULL
+                     WHERE hub=? AND listener_id=? AND status='ACTIVE' AND endpoint_pid IS ?",
+                    &[
+                        row["hub"].clone(),
+                        row["listener_id"].clone(),
+                        row["endpoint_pid"].clone(),
+                    ],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     fn record_owner(&self) -> Result<(), String> {
         self.state.db.execute(
             "INSERT OR REPLACE INTO daemon_owner VALUES(1,?,?)",
@@ -352,6 +396,7 @@ impl DaemonService {
         }
         let plugins = &active_plugins;
         let (state, local) = Self::open_databases(config)?;
+        Self::heal_non_pid_bound_listeners(&state, plugins)?;
         let host_id = crate::plugins::ensure_host_id(&config.state_dir)?;
         let mut service = Self {
             updates: DaemonUpdates::new(),
