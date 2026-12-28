@@ -115071,7 +115071,7 @@ phases:
   - id: v135.audit-uiux
     name: Blind Screenshot-First Option C Visual & UX Craft Audit (840/720/719/320pt
       Light & Dark)
-    status: claimed
+    status: pending
     description: "step_type: review\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
       \ ui-craft]\n\nDeliver:\n- Blind screenshot-first visual craft, resting-surface\
       \ restraint, and 3-way comparison audit (baseline docs/design/macos/baseline/inbox-current.png\
@@ -115120,8 +115120,6 @@ phases:
     - v135.consolidate-ui-seam
     - v135.repair-r1
     agent: uiux-auditor
-    claimed_by: uiux-auditor
-    claimed_at: '2026-12-28T14:30:58.452050Z'
   - id: v135.audit-pathway
     name: Spec-to-Code Pathway & DSE Invariant Conformance Audit
     status: claimed
