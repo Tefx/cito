@@ -114784,7 +114784,7 @@ phases:
   - id: v135.macos-ui
     name: Part 2 macOS Option C Surface, Exhaustive Pin.Origin, Follow Up Flow, Swift
       Tests, Key-State Screenshots & UI Docs
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ ui-craft]\n\nDeliver:\n- [P2.1] Four-Segment Bar & Width Resilience (WireModels.swift,\
       \ WorkspaceStore.swift, InboxView.swift): Segments \"For Me | Unread | Sent\
@@ -114911,6 +114911,30 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-28T12:57:16.100090Z'
+    done_at: '2026-12-28T13:37:28.731217+00:00'
+    evidence: 'Implemented & fast-forwarded commit 6df3cb4f4e04adcfda26f74cce8d5e8fe98f6e3e
+      (20 files changed, +788/-186; zero Rust or blocked paths touched, version remains
+      0.36.1; extra minimal seam edits IncomingFrame.swift +1 line for activity_supports_sent
+      and NativeBridges.swift +19/-? for Shift-Return in KeyboardRowMenu; worktree/branch
+      removed; CodeGraph synced 15 files / 2,025 nodes).
+
+
+      Verification:
+
+      - tests/macos/run_swift_tests.sh: 453 Swift cases, 22 rendered surface cases,
+      1 WindowServer case passed
+
+      - python3 -m py_compile tools/*.py && python3 tools/capture_screenshots.py --validate-fixture:
+      passed (11 NDJSON ops, 36 standard + 96 outbound gallery scenarios)
+
+      - git diff --check: passed
+
+      - Visual self-inspection of 96 light/dark PNGs across 840/720/719/320 pt under
+      /Users/tefx/Projects/cito/target/v135-signoff/screenshots-final/ (list at /Users/tefx/Projects/cito/target/v135-signoff/screenshot-paths.txt,
+      manifest at capture-manifest.json) caught and fixed two issues before commit:
+      offline Hub disabled Follow Up without explanation, and wide Reader prompted
+      selection when list was empty. Note: Clear History image is an offscreen composite
+      (native sheet attachment & menu tracking remain for runtime verification).'
   - id: v135.consolidate-ui-seam
     name: Real Daemon+UI Stdio Round-Trip Seam Tests & Full Workspace Consolidation
       Barrier
