@@ -115240,7 +115240,7 @@ phases:
   - id: v135.repair-r1
     name: 'Cross-Stack r1 Repair: OIDC Established Gate, Local target_scoped_id, Companion
       Stdio Round-Trip, Disambiguation & Clear Copy (v135)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [F1] daemon/slots.rs, state/activity.rs (if needed),\
       \ daemon/tests.rs — Require live valid OIDC auth (never bare `offline_identity`)\
@@ -115338,3 +115338,56 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-28T14:08:54.787018Z'
+    done_at: '2026-12-28T14:30:45.046304+00:00'
+    evidence: 'Implemented & fast-forwarded commit 285051c7514bc2bbc90d19b7f21e7f99c6c22237
+      (14 files, +331/-108; zero blocked paths touched, version=0.36.1; worktree/branch
+      removed; CodeGraph synced 14 files / 1,247 nodes).
+
+
+      Closed all 6 items:
+
+      - F1: Live valid OIDC auth gate required for ActivityProfile::Established outbound
+      Sent/All & ProtectedMembership; cached offline identity retains scoped incoming
+      mail; tests cover credential loss, account change, and reauthentication.
+
+      - F2: target_scoped_id consistently includes Hub prefix including local:; pipe.rs
+      asserts projected DTO directly.
+
+      - F3: Live daemon-owned stdio protocol client submits Follow Up and protected
+      Sent Clear History, receives correlated committed receipts, and verifies post-commit
+      readbacks (no reply parent, null Mark Read token, exact removal, preserved incoming
+      unread state).
+
+      - UIUX-1: Compact minimal distinguishing cues for colliding same-title recipients
+      sharing short suffixes in lists, reader header, and composer; missing sender
+      addresses omitted; repeated-#a31f fixture added.
+
+      - UIUX-2: Sent keeps prescribed wording; zero-unread For Me/All use neutral
+      singular/plural wording; cross-device ACK disclosure stays conditional on actual
+      unread messages.
+
+      - W1: docs/DESIGN.md summary updated for Sent and (hub, signal_id, seq, outbound)
+      row identity.
+
+
+      Verification:
+
+      - cargo fmt --check & git diff --check: passed
+
+      - cargo clippy --workspace --all-targets --locked -- -D warnings: passed (0
+      warnings)
+
+      - cargo test --locked -p cito-native --lib: 937 passed, 0 failed, 7 ignored
+
+      - cargo nextest run --locked --test native -E ''test(ui::pipe)'': 9 passed,
+      0 failed, 357 skipped
+
+      - tests/macos/run_swift_tests.sh: 455 cases + 22 rendered surface cases + 1
+      WindowServer case passed
+
+      - python3 tools/capture_screenshots.py --validate-fixture: 11 NDJSON ops + 36
+      gallery scenarios
+
+      - uv run --offline --no-project --with pillow python3 tools/capture_screenshots.py
+      --offscreen --outbound --output-dir /Users/tefx/Projects/cito/target/v135-signoff/screenshots-final:
+      112 2x PNGs captured and key states inspected.'
