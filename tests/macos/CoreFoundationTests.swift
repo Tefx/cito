@@ -34,10 +34,10 @@ private let receiptSettings: [String: Any] = [
 ]
 
 private func recipientDisambiguation() throws {
-    func row(_ signal: String, _ app: String, _ node: String) throws -> ActivityItem {
+    func row(_ signal: String, _ app: String, _ node: String, title: String = "Release Review", alias: String? = nil) throws -> ActivityItem {
         try decode(ActivityItem.self, ["hub": "personal", "listener_id": "c_\(node)", "signal_id": signal,
-            "from_user": "alice", "from_host_name": "desktop", "target_harness": app, "target_title": "Release Review",
-            "target_display_address": "release-engineering/\(app)#a31f", "target_scoped_id": "personal:release-engineering-\(node)",
+            "from_user": "alice", "from_host_name": "desktop", "target_harness": app, "target_title": title,
+            "target_display_address": alias ?? "release-engineering/\(app)#a31f", "target_scoped_id": "c_\(node)",
             "message": "Ready", "sent_by_me": true, "created_at": "2030-01-01T00:00:00Z", "unread": false])
     }
     let review = try row("one", "reviewer", "a31f12345678dcba")
@@ -56,7 +56,21 @@ private func recipientDisambiguation() throws {
     for cue in Array(labels.values) + fragments.values + cluster.values {
         try expect(("· " + cue as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12)]).width <= 96)
     }
-    try expect(review.senderAddress == nil && review.fullRecipient == "Release Review · release-engineering/reviewer#a31f")
+    let alias = "release-engineering/reviewer#a31f"
+    let description = "Release Review · \(alias)"
+    let collisions = ActivityItem.recipientAliasCollisions(in: [review, other, repeatReview, build])
+    try expect(review.senderAddress == nil && collisions == [alias])
+    try expect(review.fullRecipient(disambiguating: collisions) == description + " · c_a31f12345678dcba")
+    try expect(other.fullRecipient(disambiguating: collisions) == description + " · c_a31f34567890dcba")
+    try expect(repeatReview.fullRecipient(disambiguating: collisions) == review.fullRecipient(disambiguating: collisions))
+    try expect(build.fullRecipient(disambiguating: collisions) == "Release Review · release-engineering/builder#a31f")
+    let distinct = ActivityItem.recipientAliasCollisions(in: [review, repeatReview, build])
+    try expect(distinct.isEmpty && review.fullRecipient(disambiguating: distinct) == description)
+    let renamed = try row("six", "reviewer", "a31f34567890dcba", title: "Build Review")
+    try expect(ActivityItem.recipientAliasCollisions(in: [review, renamed]) == [alias])
+    let exact = try row("seven", "reviewer", "a31f34567890dcba", alias: "c_a31f34567890dcba")
+    let legacy = try row("eight", "reviewer", "a31f34567890dcba", alias: "")
+    try expect(exact.fullRecipient() == "Release Review · c_a31f34567890dcba" && legacy.fullRecipient() == exact.fullRecipient())
 }
 
 private func inboundFrames() throws {

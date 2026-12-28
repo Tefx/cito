@@ -1041,11 +1041,30 @@ extension ActivityItem {
         return !title.isEmpty && title != "You" && title != address && title != scoped ? title : "Human"
     }
 
-    var fullRecipient: String {
+    private var recipientAlias: String { target_display_address?.singleLineActivityText ?? "" }
+    private var projectedRecipientID: String? {
+        guard let id = target_scoped_id?.singleLineActivityText, !id.isEmpty else { return nil }
+        return id
+    }
+
+    func fullRecipient(disambiguating collisions: Set<String> = []) -> String {
         let title = readerDestination
-        let address = [target_display_address, target_scoped_id].compactMap { $0?.singleLineActivityText }.first { !$0.isEmpty }
-        guard let address, address != title else { return title }
-        return "\(title) · \(address)"
+        let alias = recipientAlias
+        let id = projectedRecipientID
+        let address = alias.isEmpty ? id : alias
+        let description = address.flatMap { $0 == title ? nil : "\(title) · \($0)" } ?? title
+        if collisions.contains(alias), let id, id != title, id != address {
+            return "\(description) · \(id)"
+        }
+        return description
+    }
+
+    // Only a shared alias for distinct IDs needs disambiguation, not repeated messages.
+    static func recipientAliasCollisions(in rows: [ActivityItem]) -> Set<String> {
+        let aliases = Dictionary(grouping: rows, by: \.recipientAlias)
+        return Set(aliases.compactMap { alias, group in
+            !alias.isEmpty && Set(group.compactMap(\.projectedRecipientID)).count > 1 ? alias : nil
+        })
     }
 
     var senderAddress: String? {

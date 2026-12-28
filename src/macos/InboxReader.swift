@@ -128,14 +128,15 @@ struct InboxReader: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
             let route = "\(item.inboxSender) → \(item.inboxDestination)"
-            let fullRoute = "\(item.inboxSender) → \(item.fullRecipient)"
+            let collisions = ActivityItem.recipientAliasCollisions(in: store.activityRows)
+            let fullRoute = "\(item.inboxSender) → \(item.fullRecipient(disambiguating: collisions))"
             HStack(alignment: .firstTextBaseline, spacing: CitoTokens.Spacing.tiny) {
                 Text(verbatim: route).font(CitoTokens.title).lineLimit(2)
                 if let cue = store.recipientDiscriminators[.init(item)] {
                     Text(verbatim: "· \(cue)").font(CitoTokens.body).fixedSize()
                 }
-            }.help(fullRoute).accessibilityElement(children: .ignore)
-                .accessibilityLabel(fullRoute).accessibilityAddTraits(.isHeader)
+            }.accessibilityElement(children: .ignore)
+                .accessibilityLabel(fullRoute).accessibilityAddTraits(.isHeader).help(fullRoute)
             let context = [item.hub, senderLocation?.value ?? "", activityDateLabel(item.created_at)]
                 .map(singleLineDisplayText).filter { !$0.isEmpty }.joined(separator: " · ")
             metadataLine(context)

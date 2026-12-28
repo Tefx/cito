@@ -1,3 +1,4 @@
+import ApplicationServices
 import CoreFoundation
 import Foundation
 import SwiftUI
@@ -2519,7 +2520,7 @@ private func outboundActivityFlow() throws {
     let incoming = store.activityRows[3], cli = store.activityRows[4]
     let labels = ActivityItem.recipientDiscriminators(in: store.activityRows)
     try expect(labels[.init(sent)] == "#a31f" && labels[.init(echo)] == "#b72c" && labels.count == 2)
-    try expect(sent.fullRecipient == "Release Review · alice/reviewer#a31f" && sent.readerSender == "You" &&
+    try expect(sent.fullRecipient() == "Release Review · alice/reviewer#a31f" && sent.readerSender == "You" &&
                sent.readerDestination == "Release Review" && sent.activitySenderIconID == nil)
     try expect(echo.outbound == false && echo.readerSender == "You" && echo.unreadAcknowledgement == nil)
     try expect(agent.readerSender == "Build Verification · @bob" && agent.activitySenderIconID == "builder" &&
@@ -4257,6 +4258,7 @@ func renderedSurfaceTests() -> [(String, @MainActor () throws -> Void)] {
      ("Directory resize and same-query refresh preserve the focused editor and results anchor", directoryResizeRefresh),
      ("Inbox search and Reply keep their native owners across breakpoints", inboxEditorOwnership),
      ("Compact Sent opens and focuses Follow Up without submitting", renderedSentFollowUp),
+     ("Sent and All expose distinct recipient tooltips and accessibility labels", renderedRecipientCollisions),
      ("Menu and Directory expose a discriminated fallback; approval summaries hide identifiers", renderedMenuFallback),
      ("Device card rename editor in Light", { try renderedDeviceRename(.aqua) }),
      ("Device card rename editor in Dark", { try renderedDeviceRename(.darkAqua) }),
@@ -4805,6 +4807,73 @@ private func renderedSentFollowUp() throws {
     defer { details.window.contentViewController = nil }
     // Vision often reads a centered dot as a bullet; the exact copy is checked on the projection above.
     try details.expectLabel("wake queued", contrast: true)
+}
+
+@MainActor
+private func renderedRecipientCollisions() throws {
+    let f = StoreFixture(), store = f.app.inbox
+    let capability = ["activity_supports_sent": true]
+    try f.snapshot(fields: capability)
+    let source = try outboundProjection()[0]
+    let alias = "release-engineering/reviewer#a31f"
+    let recipients = [("c_a31f12345678dcba", alias, "Release Review"),
+                      ("c_a31f34567890dcba", alias, "Release Review"),
+                      ("c_b72c12345678dcba", "release-engineering/reviewer#b72c", "Build Review")]
+    let rows = recipients.map { id, alias, title in
+        source.merging(["listener_id": id, "signal_id": "message-\(id)", "target_scoped_id": id, "target_title": title,
+                        "target_display_address": alias, "message": "Ready", "can_follow_up": false]) { _, value in value }
+    }
+    let app = NSApplication.shared
+    let policy = app.activationPolicy()
+    let canReadAX = AXIsProcessTrusted()
+    if canReadAX {
+        try expect(app.setActivationPolicy(.accessory), "Could not publish the test window to accessibility")
+        app.finishLaunching()
+    } else {
+        print("SKIP Inbox AX attributes: test process is not trusted for Accessibility")
+    }
+    defer { if canReadAX { app.setActivationPolicy(policy) } }
+    func attribute(_ node: AXUIElement, _ key: String) -> CFTypeRef? {
+        var value: CFTypeRef?
+        return AXUIElementCopyAttributeValue(node, key as CFString, &value) == .success ? value : nil
+    }
+    func accessibility(_ node: AXUIElement) -> [(label: String, help: String?)] {
+        let label = (attribute(node, kAXDescriptionAttribute) ?? attribute(node, kAXTitleAttribute)) as? String
+        let own = label.map { [($0, attribute(node, kAXHelpAttribute) as? String)] } ?? []
+        let children = attribute(node, kAXChildrenAttribute) as? [AXUIElement] ?? []
+        return own + children.flatMap(accessibility)
+    }
+    for filter: ActivityFilter in [.sent, .all] {
+        var query = store.query
+        query.filter = filter
+        store.changeQuery(query)
+        let op: OutboundOp = store.isOpen ? .queryDirectory : .openDirectory
+        if !store.isOpen { store.open(mode: .activity) }
+        try f.activity(f.action(op), rows: rows, fields: capability)
+        let host = SurfaceHost(InboxView(store: store, app: f.app), width: 320)
+        defer { host.window.orderOut(nil); host.window.contentViewController = nil }
+        host.window.title = "Activity recipient test"
+        host.allowLocalClicks()
+        let visible = try host.backing().2.map { $0.0.string }.joined(separator: " ")
+        try expect(visible.contains("123456") && visible.contains("345678") && !visible.contains("c_a31f"), visible)
+        func expectLabelAndHelp(_ text: String) throws {
+            guard canReadAX else { return }
+            let windows = attribute(AXUIElementCreateApplication(getpid()), kAXWindowsAttribute) as? [AXUIElement] ?? []
+            let window = try windows.first { attribute($0, kAXTitleAttribute) as? String == host.window.title }
+                .unwrap("Missing Inbox test window in accessibility tree")
+            let nodes = accessibility(window)
+            try expect(nodes.contains { $0.label == text && $0.help == text }, "\(filter): expected label and help \(text), found \(nodes)")
+        }
+        for (index, (id, address, title)) in recipients.enumerated() {
+            let description = "\(title) · \(address)" + (address == alias ? " · \(id)" : "")
+            try expectLabelAndHelp("To \(description)")
+            store.selectActivity(.init(store.activityRows[index]))
+            host.layout()
+            try host.press("Open Message")
+            try expectLabelAndHelp("You → \(description)")
+            try host.press("Back to Activity")
+        }
+    }
 }
 
 @MainActor

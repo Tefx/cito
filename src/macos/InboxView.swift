@@ -197,6 +197,7 @@ struct InboxView: View {
         let rows = store.activityRows
         let selectedID = store.selectedActivity
         let discriminators = store.recipientDiscriminators
+        let recipientCollisions = ActivityItem.recipientAliasCollisions(in: rows)
         let harnesses = Dictionary(app.menu.harnesses.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let hubNames = Set(app.hubs.lazy.filter(\.enabled).map(\.name))
         let showAllHubs = hubNames.count > 1
@@ -209,7 +210,8 @@ struct InboxView: View {
                         let id = item.inboxRowID
                         let meta = item.activitySenderIconID.flatMap { harnesses[$0] }
                         let showHub = item.sent_by_me == true || (store.query.hub.isEmpty && (showAllHubs || !hubNames.contains(item.hub)))
-                        activityRow(item, meta: meta, showHub: showHub, discriminator: discriminators[id])
+                        activityRow(item, meta: meta, showHub: showHub, discriminator: discriminators[id],
+                                    recipientCollisions: recipientCollisions)
                             .background {
                                 if listFocused && selectedID == id {
                                     KeyboardRowMenu(onShiftReturn: compact ? { beginRowCompose(item) } : nil) {
@@ -275,11 +277,12 @@ struct InboxView: View {
         }.background(Color(nsColor: CitoPalette.inset))
     }
 
-    private func activityRow(_ item: ActivityItem, meta: HarnessMeta?, showHub: Bool, discriminator: String?) -> some View {
+    private func activityRow(_ item: ActivityItem, meta: HarnessMeta?, showHub: Bool, discriminator: String?,
+                             recipientCollisions: Set<String>) -> some View {
         let sent = item.sent_by_me == true
         let sender = item.inboxSender
         let title = sent ? "To \(item.inboxDestination)" : sender
-        let fullTitle = sent ? "To \(item.fullRecipient)" : sender
+        let fullTitle = sent ? "To \(item.fullRecipient(disambiguating: recipientCollisions))" : sender
         let subtitle = [sent ? "" : item.inboxDestination, showHub ? item.hub : "", activityDateLabel(item.created_at)]
             .map(singleLineDisplayText).filter { !$0.isEmpty }.joined(separator: " · ")
         return HStack(alignment: .top, spacing: CitoTokens.Spacing.small) {
@@ -298,8 +301,9 @@ struct InboxView: View {
                                 .minimumScaleFactor(0.8).frame(maxWidth: 96, alignment: .leading)
                                 .fixedSize(horizontal: true, vertical: false)
                         }
-                    }.help(fullTitle).accessibilityElement(children: .ignore)
+                    }.accessibilityElement(children: .ignore)
                         .accessibilityLabel(item.unread ? "Unread, \(fullTitle)" : fullTitle)
+                        .help(fullTitle)
                 }
                 Text(verbatim: subtitle).font(CitoTokens.tabular()).foregroundStyle(NativeSurfaceTokens.secondary).lineLimit(1).help(subtitle)
                 InboxActivityExcerpt(source: .init(wrappedValue: item.message)).font(CitoTokens.body)
