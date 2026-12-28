@@ -115122,7 +115122,7 @@ phases:
     agent: uiux-auditor
   - id: v135.audit-pathway
     name: Spec-to-Code Pathway & DSE Invariant Conformance Audit
-    status: claimed
+    status: pending
     description: "step_type: review\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Static spec-to-code pathway & U x {D, S, E} invariant conformance audit over\
       \ 582556b36da69cc7a8c61bbad53cec9bf765aed4..HEAD reported via verifier.report.v2\
@@ -115188,8 +115188,6 @@ phases:
     - v135.consolidate-ui-seam
     - v135.repair-r1
     agent: pathway-auditor
-    claimed_by: pathway-auditor
-    claimed_at: '2026-12-28T14:30:58.452525Z'
   - id: v135.gate
     name: Independent FULL Milestone Gate Certification (Local Outbound Activity History)
     status: claimed
