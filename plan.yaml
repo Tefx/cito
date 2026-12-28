@@ -115067,6 +115067,7 @@ phases:
     depends_on:
     - v135.consolidate-ui-seam
     - v135.repair-r1
+    - v135.repair-r2
     agent: integration-verifier
   - id: v135.audit-uiux
     name: Blind Screenshot-First Option C Visual & UX Craft Audit (840/720/719/320pt
@@ -115119,6 +115120,7 @@ phases:
     depends_on:
     - v135.consolidate-ui-seam
     - v135.repair-r1
+    - v135.repair-r2
     agent: uiux-auditor
   - id: v135.audit-pathway
     name: Spec-to-Code Pathway & DSE Invariant Conformance Audit
@@ -115187,6 +115189,7 @@ phases:
     depends_on:
     - v135.consolidate-ui-seam
     - v135.repair-r1
+    - v135.repair-r2
     agent: pathway-auditor
   - id: v135.gate
     name: Independent FULL Milestone Gate Certification (Local Outbound Activity History)
@@ -115236,6 +115239,7 @@ phases:
     depends_on:
     - v135.consolidate-ui-seam
     - v135.repair-r1
+    - v135.repair-r2
     agent: gate-reviewer
   - id: v135.repair-r1
     name: 'Cross-Stack r1 Repair: OIDC Established Gate, Local target_scoped_id, Companion
@@ -115391,3 +115395,62 @@ phases:
       - uv run --offline --no-project --with pillow python3 tools/capture_screenshots.py
       --offscreen --outbound --output-dir /Users/tefx/Projects/cito/target/v135-signoff/screenshots-final:
       112 2x PNGs captured and key states inspected.'
+  - id: v135.repair-r2
+    name: 'Swift r2 Repair: Distinct Recipient Accessibility & Tooltip Labels for
+      Colliding Display Aliases (v135)'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver:\n- [UIUX-1] src/macos/{MarkdownCore,InboxView,InboxReader}.swift,\
+      \ tests/macos/{CoreFoundationTests,StoreTests}.swift — Fix recipient_accessibility_collision:\
+      \ when two historical destinations from the same Hub/owner/app share the same\
+      \ title and display alias (e.g. `release-engineering/reviewer#a31f`) with distinct\
+      \ `target_scoped_id` values (`c_a31f12345678dcba` vs `c_a31f34567890dcba`),\
+      \ preserve the readable display alias while appending the distinguishing `target_scoped_id`\
+      \ (or equivalent unambiguous identifier whenever the display alias collides\
+      \ or differs from `target_scoped_id`) in `ActivityItem.fullRecipient`, `Sent`/`All`\
+      \ row `To` help and accessibility labels, and `InboxReader` heading (`You →\
+      \ ...`) help and accessibility labels, keeping short visible cues clean.\n-\
+      \ Add Swift unit test coverage proving the exact same-app pair (`c_a31f12345678dcba`\
+      \ vs `c_a31f34567890dcba` under `release-engineering/reviewer#a31f`) yields\
+      \ distinct visible discriminator fragments, distinct row `To`/tooltip/accessibility\
+      \ labels, and distinct reader header accessibility/tooltip strings.\n- If downstream\
+      \ verification requires screenshot timestamps newer than the repair commit,\
+      \ refresh `target/v135-signoff/screenshots-final/` on the committed SHA with:\
+      \ `uv run --offline --no-project --with pillow python3 tools/capture_screenshots.py\
+      \ --offscreen --outbound --output-dir /Users/tefx/Projects/cito/target/v135-signoff/screenshots-final`.\n\
+      \nImplementation Notes (Non-Binding):\n- Source report: `/tmp/cito-v135-audit-uiux.r2.report.json`\
+      \ (`UIUX-1`, `recipient_accessibility_collision`).\n- `src/macos/MarkdownCore.swift:1044-1049`:\
+      \ `fullRecipient` currently selects the first nonempty value of `[target_display_address,\
+      \ target_scoped_id]`, dropping `target_scoped_id` whenever `target_display_address`\
+      \ is present. Preserve clean output when `target_scoped_id` is absent or equal\
+      \ to `target_display_address`/`readerDestination`.\n- `src/macos/InboxView.swift:281-300`\
+      \ and `src/macos/InboxReader.swift:128-137`: both wire `.help(...)` and `.accessibilityElement(children:\
+      \ .ignore).accessibilityLabel(...)` from `item.fullRecipient`.\n- Existing `fullRecipient`\
+      \ test callers to audit/update alongside the new same-app collision test: `tests/macos/CoreFoundationTests.swift:59`\
+      \ and `tests/macos/StoreTests.swift:2522` (same-app pair fixture in `StoreTests.swift:2500-2666`).\n\
+      \nBoundary:\n- owner: frontend-engineer; authority: modifies_repo (tiny surgical\
+      \ Swift r2 repair for v135).\n- Hard invariants: keep `crates/cito-native/Cargo.toml`\
+      \ strictly at `0.36.1`, zero Git tags, zero live `~/.cito/` or `/Applications/Cito.app`\
+      \ touch, zero Hub wire changes, zero hardcoded integration names in `core/`\
+      \ or `src/macos/`, English-only & vendor-neutral copy.\n- scope.allowed_paths:\n\
+      \  - src/macos/MarkdownCore.swift\n  - src/macos/InboxView.swift\n  - src/macos/InboxReader.swift\n\
+      \  - tests/macos/CoreFoundationTests.swift\n  - tests/macos/StoreTests.swift\n\
+      - scope.blocked_paths:\n  - plan.yaml\n  - crates/cito-native/Cargo.toml\n \
+      \ - Cargo.lock\n  - packaging/**\n  - site/**\n  - bin/**\n  - plugins/*/bin/**\n\
+      \nAdmit:\n- `tests/macos/run_swift_tests.sh && git diff --check` pass cleanly,\
+      \ asserting distinct visible fragments, distinct row `To`/tooltip/accessibility\
+      \ labels, and distinct reader header accessibility/tooltip strings for the same-app\
+      \ pair (`c_a31f12345678dcba` vs `c_a31f34567890dcba`), with `target/v135-signoff/screenshots-final/`\
+      \ freshly timestamped on the committed SHA if required by verification.\n\n\
+      Recovery:\n- Report any blocker honestly without touching blocked paths or weakening\
+      \ assertions."
+    verification: tests/macos/run_swift_tests.sh && git diff --check
+    refs:
+    - src/macos/MarkdownCore.swift
+    - src/macos/InboxView.swift
+    - src/macos/InboxReader.swift
+    - tests/macos/CoreFoundationTests.swift
+    - tests/macos/StoreTests.swift
+    depends_on:
+    - v135.repair-r1
+    agent: frontend-engineer
