@@ -679,6 +679,26 @@ pub(super) fn run_captured<S: std::borrow::BorrowMut<DaemonService>>(
     }
 }
 
+fn listener_matches_caller_endpoint(row: &Value, caller: &Value) -> bool {
+    if let (Some(bound), Some(endpoint)) = (
+        crate::core::registration::endpoint_pid(row),
+        crate::core::registration::endpoint_pid(caller),
+    ) {
+        if bound != endpoint {
+            return false;
+        }
+    }
+    let bound = &row["process_identity"];
+    let endpoint = &caller["process_identity"];
+    bound.is_null()
+        || endpoint.is_null()
+        || if let Some(encoded) = bound.as_str() {
+            serde_json::from_str::<Value>(encoded).is_ok_and(|identity| identity == *endpoint)
+        } else {
+            bound == endpoint
+        }
+}
+
 impl DaemonService {
     pub fn tool(&mut self, name: &str, args: &Value, meta: &Value) -> Result<Value, String> {
         if (name != "cito_find" && args["harness"] == "human")
@@ -751,7 +771,9 @@ impl DaemonService {
                     string(&caller, "harness"),
                     string(&caller, "session_id"),
                 )?;
-                let row = retained.as_ref().filter(|row| row["status"] == "ACTIVE");
+                let row = retained.as_ref().filter(|row| {
+                    row["status"] == "ACTIVE" && listener_matches_caller_endpoint(row, &caller)
+                });
                 let unread = if let Some(row) = &retained {
                     json!(self
                         .state

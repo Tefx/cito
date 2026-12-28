@@ -1,6 +1,12 @@
 //! Discovery demand, available sessions and automatic enrollment policy.
 use super::*;
 
+fn dead_active_endpoint(prior: &Value, candidate: &Value) -> bool {
+    prior["status"] == "ACTIVE"
+        && prior["user_stopped"] != 1
+        && crate::core::registration::dead_previous_endpoint(prior, candidate)
+}
+
 fn control_ready(slot: &HubClient) -> bool {
     slot.management.lock().is_ok_and(|cache| {
         cache
@@ -268,9 +274,13 @@ impl DaemonService {
                     harness,
                     string(&candidate, "session_id"),
                 )?;
-                if prior
+                let takeover = prior
                     .as_ref()
-                    .is_some_and(|r| r["status"] == "ACTIVE" || r["user_stopped"] == 1)
+                    .filter(|r| dead_active_endpoint(r, &candidate));
+                if takeover.is_none()
+                    && prior
+                        .as_ref()
+                        .is_some_and(|r| r["status"] == "ACTIVE" || r["user_stopped"] == 1)
                 {
                     continue;
                 }
@@ -283,12 +293,13 @@ impl DaemonService {
                 }) {
                     continue;
                 }
-                let restoring = prior.as_ref().is_some_and(|r| {
-                    matches!(
-                        r["retirement_reason"].as_str(),
-                        Some("hard_exit" | "disconnected")
-                    )
-                });
+                let restoring = takeover.is_some()
+                    || prior.as_ref().is_some_and(|r| {
+                        matches!(
+                            r["retirement_reason"].as_str(),
+                            Some("hard_exit" | "disconnected")
+                        )
+                    });
                 let manual =
                     restoring && prior.as_ref().is_some_and(|r| r["listen_mode"] == "manual");
                 if !manual && slot.config["autoListen"] != true {
@@ -341,7 +352,9 @@ impl DaemonService {
                 let title = string(&candidate, "title");
                 let about = prior
                     .as_ref()
-                    .filter(|row| restoring && (manual || row["about"] != row["title"]))
+                    .filter(|row| {
+                        restoring && (takeover.is_some() || manual || row["about"] != row["title"])
+                    })
                     .map(|row| string(row, "about"))
                     .filter(|about| !about.trim().is_empty())
                     .or_else(|| {
@@ -359,7 +372,10 @@ impl DaemonService {
                             fallback
                         }
                     });
-                let args = json!({"about":about,"discovered_at":candidate["discovered_at"],"_auto":true,"_restore":restoring,"_expected_revision":candidate["discovery_revision"]});
+                let mut args = json!({"about":about,"discovered_at":candidate["discovered_at"],"_auto":true,"_restore":restoring,"_expected_revision":candidate["discovery_revision"]});
+                if let Some(row) = takeover {
+                    args["_takeover_dead_pid"] = row["endpoint_pid"].clone();
+                }
                 {
                     // Pass the resolved about to the same registration path as MCP Listen.
                     let caller = candidate.clone();

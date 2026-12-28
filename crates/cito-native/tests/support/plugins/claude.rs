@@ -1226,11 +1226,7 @@ fn claude_rejection_preserves_a_hook_committed_during_bridge_io() {
     }
 }
 
-#[test]
-fn claude_hook_only_http_ack_and_shell_cli_keep_transport_pids_out_of_identity() {
-    let _discovery = discovery_serial();
-    let mut f = Fixture::new(json!({}));
-    f.env.insert("TEST_CITO".into(), NATIVE.into());
+fn configure_claude(f: &Fixture) {
     let plugin = f.state.join("plugins/claude");
     fs::create_dir_all(&plugin).unwrap();
     let mut manifest: Value =
@@ -1238,7 +1234,203 @@ fn claude_hook_only_http_ack_and_shell_cli_keep_transport_pids_out_of_identity()
             .unwrap();
     manifest["command"] = json!([CLAUDE]);
     fs::write(plugin.join("plugin.json"), manifest.to_string()).unwrap();
-    assert_eq!(f.plugin(CLAUDE, json!({"op":"setup_apply"}))["ok"], true);
+    assert_eq!(
+        f.plugin(CLAUDE, json!({"op":"setup_apply","plugin_dir":plugin}))["ok"],
+        true
+    );
+}
+
+fn cli_sidecar(f: &Fixture, owner: usize, cwd: &std::path::Path) -> (usize, PathBuf) {
+    let pid = f.pid(owner);
+    let sidecar = f.spawn(CLAUDE, &[], &[]);
+    let mut env = f.env.clone();
+    env.insert("CLAUDE_CODE_ENTRYPOINT".into(), "cli".into());
+    f.send(
+        sidecar,
+        json!({"op":"stdio_sidecar","state_dir":f.state,"env":env,"endpoint_pid":pid,"cwd":cwd}),
+    );
+    wait(|| {
+        assert!(!f.exited(sidecar), "{}", f.output(sidecar, true));
+        f.frames_for(sidecar, "ready").next().is_some()
+    });
+    (
+        sidecar,
+        f.state.join(format!("sockets/claude-pid-{pid}.sock")),
+    )
+}
+
+#[test]
+fn claude_cli_resume_publishes_the_same_uuid_and_receives_queued_wakes() {
+    let _discovery = discovery_serial();
+    let f = Fixture::new(json!({"hubs":{"local":{"url":"local://","autoListen":true}}}));
+    configure_claude(&f);
+    let cwd = fs::canonicalize(&f.dir).unwrap();
+    let sid = "11111111-1111-4111-8111-111111111111";
+    let alias = f.state.join("claude/aliases").join(sid);
+    let binding = |pid| f.state.join(format!("claude/endpoints/{pid}.json"));
+    let hook = |owner, event| {
+        parent_hook(
+            &f,
+            owner,
+            json!({"hook_event_name":event,"session_id":sid,"cwd":cwd}),
+        )
+    };
+    let first = spawn_hook_parent(&f, &[("CLAUDE_CODE_ENTRYPOINT", "cli")]);
+    let (first_sidecar, socket1) = cli_sidecar(&f, first, &cwd);
+    let p1 = f.pid(first);
+    assert_eq!(read_json(binding(p1))["session_id"], format!("claude-{p1}"));
+    assert_eq!(hook(first, "SessionStart"), json!({}));
+    assert_eq!(
+        socket(&socket1, json!({"op":"identify"}))["session_id"],
+        sid
+    );
+    assert!(!alias.exists());
+    f.daemon(&[]);
+    let meta = |pid| json!({"expected_harness":"claude","endpoint_pid":pid,"cwd":cwd});
+    let listened = f.tool("cito_listen", json!({"about":"Review"}), meta(p1));
+    assert_eq!(listened["session_id"], sid, "{listened}");
+    f.eof(first_sidecar);
+    wait(|| f.exited(first_sidecar));
+    assert_eq!(hook(first, "SessionEnd"), json!({}));
+    assert!(!binding(p1).exists());
+    f.stop(first);
+    let queued = f.plugin(CLAUDE, json!({"op":"wake","session_id":sid,"batch_id":"while-closed","text":"Queued while closed","wake":false}));
+    assert_eq!(queued["outcome"], "delivered_unconfirmed", "{queued}");
+
+    let app = f.dir.join("claude.mjs");
+    let resumed = spawn_ready_harness(
+        &f,
+        "node",
+        &[app.to_str().unwrap(), "--resume", sid],
+        &[("TEST_HOOK", HOOK), ("CLAUDE_CODE_ENTRYPOINT", "cli")],
+    );
+    let p2 = f.pid(resumed);
+    assert_ne!(p1, p2);
+    let (_, socket2) = cli_sidecar(&f, resumed, &cwd);
+    // Even committed fallback work cannot take priority over a retained UUID.
+    let delivered = socket(
+        &socket2,
+        json!({"op":"deliver","session_id":format!("claude-{p2}"),"batch_id":"fallback","content":"Fallback only","deadline_ms":cito_native::support::now_ms()+10_000}),
+    );
+    assert_eq!(delivered["ok"], true, "{delivered}");
+    assert_eq!(
+        hook(resumed, "SessionStart"),
+        json!({"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"Queued while closed"}})
+    );
+    assert_eq!(
+        socket(&socket2, json!({"op":"identify"}))["session_id"],
+        sid
+    );
+    assert_eq!(read_json(binding(p2))["session_id"], sid);
+    assert!(!alias.exists());
+    wait(|| {
+        f.action_ok(json!({"op":"refresh_available"}));
+        f.rows("SELECT endpoint_pid,listen_mode FROM local_listeners WHERE harness='claude' AND status='ACTIVE'")
+            == [json!({"endpoint_pid":p2,"listen_mode":"manual"})]
+    });
+    assert_eq!(
+        f.tool("cito_status", json!({}), meta(p2))["registered"],
+        true
+    );
+    let sent = f.tool(
+        "cito_send",
+        json!({"to":listened["listener_id"],"message":"Wake the resumed session"}),
+        json!({}),
+    );
+    let queue = f.state.join(format!("claude/wakes/{sid}.jsonl"));
+    wait(|| fs::read_to_string(&queue).is_ok_and(|text| text.contains("Wake the resumed session")));
+    let output = hook(resumed, "UserPromptSubmit");
+    assert!(
+        output.to_string().contains("Wake the resumed session"),
+        "{output}"
+    );
+    assert!(f
+        .rows("SELECT signal_id FROM local_signals WHERE acknowledged_at_ms IS NOT NULL")
+        .iter()
+        .any(|row| row["signal_id"] == sent["signal_id"]));
+    assert!(!alias.exists());
+}
+
+#[test]
+fn claude_cli_auto_listen_retires_an_empty_fallback_but_keeps_a_manual_one() {
+    let _discovery = discovery_serial();
+    let f = Fixture::new(json!({"hubs":{"local":{"url":"local://","autoListen":true}}}));
+    configure_claude(&f);
+    f.daemon(&[]);
+    let cwd = fs::canonicalize(&f.dir).unwrap();
+    for (sid, manual) in [
+        ("11111111-1111-4111-8111-111111111111", false),
+        ("22222222-2222-4222-8222-222222222222", true),
+    ] {
+        let owner = spawn_hook_parent(&f, &[("CLAUDE_CODE_ENTRYPOINT", "cli")]);
+        let p = f.pid(owner);
+        let (sidecar, bridge) = cli_sidecar(&f, owner, &cwd);
+        let fallback = format!("claude-{p}");
+        let alias = f.state.join("claude/aliases").join(sid);
+        let rows = || {
+            f.rows(&format!("SELECT session_id,listen_mode,status FROM local_listeners WHERE harness='claude' AND endpoint_pid={p} ORDER BY session_id"))
+        };
+        wait(|| {
+            f.action_ok(json!({"op":"refresh_available"}));
+            rows() == [json!({"session_id":fallback,"status":"ACTIVE","listen_mode":"auto"})]
+        });
+        assert!(!f
+            .state
+            .join(format!("claude/wakes/{fallback}.jsonl"))
+            .exists());
+        assert!(f.rows("SELECT signal_id FROM local_signals").is_empty());
+        if manual {
+            let pinned = f.tool(
+                "cito_listen",
+                json!({"about":"Pinned fallback"}),
+                json!({"expected_harness":"claude","endpoint_pid":p,"cwd":cwd}),
+            );
+            assert_eq!(pinned["listen_mode"], "manual", "{pinned}");
+        }
+        let hook = |event| {
+            parent_hook(
+                &f,
+                owner,
+                json!({"hook_event_name":event,"session_id":sid,"cwd":cwd}),
+            )
+        };
+        assert_eq!(hook("SessionStart"), json!({}));
+        assert_eq!(alias.exists(), manual);
+        assert_eq!(
+            socket(&bridge, json!({"op":"identify"}))["session_id"],
+            if manual { fallback.as_str() } else { sid }
+        );
+        if manual {
+            assert_eq!(
+                rows(),
+                [json!({"session_id":fallback,"status":"ACTIVE","listen_mode":"manual"})]
+            );
+        } else {
+            wait(|| {
+                f.action_ok(json!({"op":"refresh_available"}));
+                rows()
+                    == [
+                        json!({"session_id":sid,"status":"ACTIVE","listen_mode":"auto"}),
+                        json!({"session_id":fallback,"status":"UNLISTENED","listen_mode":"auto"}),
+                    ]
+            });
+        }
+        // Stop the bridge so no later discovery request can republish its fallback.
+        f.eof(sidecar);
+        wait(|| f.exited(sidecar));
+        assert_eq!(hook("SessionEnd"), json!({}));
+        assert!(!f.state.join(format!("claude/endpoints/{p}.json")).exists());
+        assert!(!alias.exists());
+        f.stop(owner);
+    }
+}
+
+#[test]
+fn claude_hook_only_http_ack_and_shell_cli_keep_transport_pids_out_of_identity() {
+    let _discovery = discovery_serial();
+    let mut f = Fixture::new(json!({}));
+    f.env.insert("TEST_CITO".into(), NATIVE.into());
+    configure_claude(&f);
     let cwd = fs::canonicalize(&f.dir).unwrap();
     let slug: String = cwd
         .to_str()

@@ -5645,6 +5645,235 @@ print(json.dumps(result))
 }
 
 #[test]
+fn discovery_rebinds_dead_endpoints_but_mcp_listen_must_replace_live_ones() -> Result<(), String> {
+    use crate::core::config::HubTrust;
+    use std::process::{Child, Command, Stdio};
+
+    struct Endpoint(Child);
+    impl Drop for Endpoint {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    for (dead, manual, reused_pid) in [
+        (true, false, false),
+        (true, true, false),
+        (true, true, true),
+        (false, true, false),
+    ] {
+        let dir =
+            TestDirectory(std::env::temp_dir().join(format!("cito-handover-{}", random_uuid_v4())));
+        let config = profile_config(
+            &dir,
+            json!({"hubs":{"local":{"url":"local://","autoListen":true}}}),
+        );
+        let script = dir.join("provider.py");
+        fs::write(&script, r#"import json, pathlib, sys
+root = pathlib.Path(__file__).parent
+r = json.loads(sys.stdin.readline())
+v = dict(ok=True)
+if r['op'] == 'setup_inspect': v.update(installed=True, configured=True, paths=[])
+elif r['op'] == 'discover_sessions': v['sessions'] = json.loads((root/'sessions.json').read_text())
+elif r['op'] == 'resolve_caller': v['caller'] = json.loads((root/f"caller-{r['http_client_pid']}.json").read_text())
+print(json.dumps(v))
+"#).map_err(|e| e.to_string())?;
+        let plugin = crate::plugins::PluginDescriptor {
+            kind: "agent-harness".into(),
+            auto_listen: crate::plugins::AutoListen {
+                mode: crate::plugins::AutoListenMode::Endpoint,
+                ..Default::default()
+            },
+            ..script_plugin(&dir, &script)
+        };
+        let mut prior_process = Endpoint(
+            Command::new("/bin/sh")
+                .args(["-c", "read -r unused"])
+                .stdin(Stdio::piped())
+                .spawn()
+                .map_err(|e| e.to_string())?,
+        );
+        let (p1, p2) = (prior_process.0.id(), std::process::id());
+        let caller = |pid, title| -> Result<Value, String> {
+            Ok(
+                json!({"harness":"fixture","session_id":"session","title":title,"cwd":*dir,
+                "endpoint_pid":pid,"process_identity":crate::support::process_identity(pid)?}),
+            )
+        };
+        let mut first = caller(p1, "Original title")?;
+        if reused_pid {
+            // The PID now belongs to a different incarnation than the enrolled one.
+            first["process_identity"]["started_at"] = json!("previous-invocation");
+        }
+        let second = caller(p2, "Replacement title")?;
+        let write = |file: &str, value: &Value| {
+            fs::write(dir.join(file), value.to_string()).map_err(|e| e.to_string())
+        };
+        write(&format!("caller-{p1}.json"), &first)?;
+        write(&format!("caller-{p2}.json"), &second)?;
+        write("sessions.json", &json!([first]))?;
+        let mut service = TestService::open(&config, &test_plugins(vec![plugin]))?;
+        settle_setup_inspections(&mut service);
+        let meta = |pid| json!({"expected_harness":"fixture","endpoint_pid":pid});
+        if manual {
+            service.tool(
+                "cito_listen",
+                &json!({"about":"Original about","scope":"self"}),
+                &meta(p1),
+            )?;
+        } else {
+            service.refresh_available()?;
+        }
+        let id = listener_id("none#alice", "fixture", "session");
+        let state = service.state.clone();
+        let listener = || {
+            state
+                .listener("local", &id)?
+                .ok_or_else(|| "No session listener".to_owned())
+        };
+        let original = listener()?;
+        let admit = |name, seq| {
+            state.admit("local", &original, &json!({"signal_id":name,"target_generation":original["binding_generation"],
+                "from":{"user":"alice","principal_id":"none#alice","host_name":"Desktop","about":"Sender"},"message":name}),
+                seq, "now", now_ms() + 60_000, &Value::Null)
+        };
+        assert!(admit("passive", 1)?);
+        let claim = |row| state.claim_wake_batch_for("local", row, false, HubTrust::Trusted);
+        let passive = claim(&original)?.remove(0);
+        assert!(state.finish_wake_batch(
+            &original,
+            &passive,
+            "STORED_PASSIVE",
+            Some("driver_unavailable"),
+            false,
+            false,
+            false,
+            false
+        )?);
+        assert!(admit("interrupted", 2)?);
+        let interrupted = claim(&original)?.remove(0);
+        // Model an interrupted writer after insertion, but before queue confirmation.
+        state.db.execute("UPDATE local_signals SET batch_submitted=1,queue_written=1 WHERE signal_id='interrupted'", &[])?;
+        assert_eq!(interrupted["signal_id"], "interrupted");
+        assert!(admit("received", 3)?);
+        let status =
+            |service: &mut DaemonService, pid| service.tool("cito_status", &json!({}), &meta(pid));
+        assert_eq!(status(&mut service, p1)?["registered"], true);
+        let mut reused = first.clone();
+        reused["process_identity"]["started_at"] = json!("different-invocation");
+        write(&format!("caller-{p1}.json"), &reused)?;
+        assert_eq!(status(&mut service, p1)?["registered"], false);
+        write(&format!("caller-{p1}.json"), &first)?;
+        assert_eq!(status(&mut service, p2)?["registered"], false);
+        if dead && !reused_pid {
+            prior_process.0.kill().map_err(|e| e.to_string())?;
+            prior_process.0.wait().map_err(|e| e.to_string())?;
+        }
+        assert_eq!(crate::support::alive(p1), !dead || reused_pid);
+        // Deliberately put the old ACTIVE cutoff after the discovery stamp.
+        // Only the matching, definitely dead endpoint may bypass that cutoff.
+        state.db.execute(
+            "UPDATE local_listeners SET updated_at=? WHERE listener_id=?",
+            &[json!(now_ms() + 60_000), json!(id)],
+        )?;
+        write("sessions.json", &json!([second]))?;
+        service.refresh_available()?;
+        if !dead {
+            assert_eq!(listener()?["endpoint_pid"], p1);
+            assert_eq!(status(&mut service, p2)?["registered"], false);
+            service.tool(
+                "cito_listen",
+                &json!({"about":"Explicit takeover"}),
+                &meta(p2),
+            )?;
+            assert_eq!(status(&mut service, p1)?["registered"], false);
+        }
+        let rebound = listener()?;
+        assert_eq!(rebound["endpoint_pid"], p2);
+        assert_eq!(rebound["status"], "ACTIVE");
+        assert_ne!(
+            rebound["binding_generation"],
+            original["binding_generation"]
+        );
+        assert_eq!(
+            rebound["listen_mode"],
+            if manual { "manual" } else { "auto" }
+        );
+        assert_eq!(status(&mut service, p2)?["registered"], true);
+        if dead {
+            for key in ["about", "title", "scope"] {
+                assert_eq!(rebound[key], original[key], "{key}");
+            }
+            assert!(rebound["dispatcher_token"].is_null());
+            assert_eq!(rebound["lease_until_ms"], 0);
+        } else {
+            assert_eq!(rebound["dispatcher_token"], interrupted["dispatcher_token"]);
+        }
+        let signals = state
+            .db
+            .query("SELECT * FROM local_signals ORDER BY seq", &[])?;
+        for row in &signals {
+            if row["signal_id"] == "interrupted" && !dead {
+                assert_eq!(row["state"], "DISPATCHING");
+                assert_eq!(row["binding_generation"], original["binding_generation"]);
+            } else {
+                assert_eq!(row["state"], "RECEIVED");
+                assert_eq!(row["binding_generation"], rebound["binding_generation"]);
+                assert!(row["dispatcher_token"].is_null());
+                assert!(row["held_reason"].is_null());
+            }
+        }
+        assert_eq!(signals[0]["batch_id"], passive["batch_id"]);
+        assert_eq!(signals[1]["batch_id"], interrupted["batch_id"]);
+        assert_eq!(signals[1]["queue_written"], 1);
+        assert!(!state
+            .db
+            .query(
+                "SELECT 1 FROM wake_retries WHERE listener_id=?",
+                &[json!(id)]
+            )?
+            .is_empty());
+        if !dead {
+            assert!(claim(&rebound)?.is_empty());
+            // Let the previous dispatcher's lease expire without waiting on wall time.
+            state.db.execute(
+                "UPDATE local_listeners SET lease_until_ms=0 WHERE listener_id=?",
+                &[json!(id)],
+            )?;
+        }
+        let mut claimed = Vec::new();
+        loop {
+            let batch = claim(&rebound)?;
+            if batch.is_empty() {
+                break;
+            }
+            claimed.extend(batch.iter().map(|row| string(row, "signal_id").to_owned()));
+            assert!(state.finish_wake_batch(
+                &rebound,
+                &batch[0],
+                "DISPATCHED",
+                None,
+                true,
+                true,
+                true,
+                false
+            )?);
+        }
+        claimed.sort();
+        assert_eq!(
+            claimed,
+            if dead {
+                vec!["interrupted", "passive", "received"]
+            } else {
+                vec!["passive", "received"]
+            }
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn activity_auto_listen_pin_stop_idle_and_reopen_follow_orthogonal_intent() -> Result<(), String> {
     let dir =
         TestDirectory(std::env::temp_dir().join(format!("cito-lifecycle-{}", random_uuid_v4())));

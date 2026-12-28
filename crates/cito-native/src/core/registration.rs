@@ -602,8 +602,35 @@ pub(super) fn register_human_device(
     )
 }
 
-pub(super) const DISCOVERY_CUTOFF_SQL: &str =
-    "SELECT COALESCE(MAX(updated_at),0) AS revoked_at FROM local_listeners WHERE harness=?1 AND session_id=?2 AND hub=?4 AND (status='UNLISTENED' OR (status='ACTIVE' AND endpoint_pid>0 AND ?3>0 AND endpoint_pid!=?3))";
+pub(super) fn endpoint_pid(row: &Value) -> Option<u32> {
+    row["endpoint_pid"]
+        .as_u64()
+        .and_then(|pid| u32::try_from(pid).ok())
+        .filter(|pid| *pid > 0 && *pid <= i32::MAX as u32)
+}
+
+pub(super) fn dead_previous_endpoint(prior: &Value, candidate: &Value) -> bool {
+    let (Some(old), Some(new)) = (endpoint_pid(prior), endpoint_pid(candidate)) else {
+        return false;
+    };
+    if old == new {
+        return false;
+    }
+    // `alive` treats EPERM as evidence the process exists. An unavailable start
+    // time is not evidence of PID reuse, either.
+    !crate::support::alive(old)
+        || prior["process_identity"]
+            .as_str()
+            .and_then(|encoded| serde_json::from_str::<Value>(encoded).ok())
+            .is_some_and(|identity| {
+                identity["started_at"].as_str().is_some_and(|bound| {
+                    crate::support::process_start(old).is_some_and(|current| bound != current)
+                })
+            })
+}
+
+const DISCOVERY_CUTOFF_SQL: &str =
+    "SELECT status,user_stopped,endpoint_pid,process_identity,updated_at FROM local_listeners WHERE harness=?1 AND session_id=?2 AND hub=?4 AND (status='UNLISTENED' OR (status='ACTIVE' AND endpoint_pid>0 AND ?3>0 AND endpoint_pid!=?3))";
 
 enum RegistrationCommit {
     Committed { concurrent_title: Option<String> },
@@ -636,6 +663,33 @@ fn register_locked(
     }
     let harness = string(caller, "harness");
     let session = string(caller, "session_id");
+    let takeover_pid = args["_takeover_dead_pid"].as_u64();
+    let is_dead_takeover = |row: &Value| {
+        row["status"] == "ACTIVE"
+            && row["user_stopped"] != 1
+            && takeover_pid.is_some_and(|pid| row["endpoint_pid"] == pid)
+            && dead_previous_endpoint(row, caller)
+    };
+    let discovery_cutoff = |connection: &super::database::Connection| -> Result<u64, String> {
+        if discovered_at == 0 {
+            return Ok(0);
+        }
+        Ok(connection
+            .query(
+                DISCOVERY_CUTOFF_SQL,
+                &[
+                    json!(harness),
+                    json!(session),
+                    json!(candidate_pid),
+                    json!(hub),
+                ],
+            )?
+            .iter()
+            .filter(|row| !is_dead_takeover(row))
+            .filter_map(|row| row["updated_at"].as_u64())
+            .max()
+            .unwrap_or(0))
+    };
     if !crate::core::primitives::validate_harness_id(harness)
         || session.trim().is_empty()
         || (harness == "human" && session != "default")
@@ -686,6 +740,15 @@ fn register_locked(
             .is_some_and(|r| r["user_stopped"] == 1)
     {
         return Err("STALE_DISCOVERY: Session was stopped".into());
+    }
+    if takeover_pid.is_some()
+        && initial_local.as_ref().is_some_and(|row| {
+            row["status"] == "ACTIVE"
+                && row["endpoint_pid"] != caller["endpoint_pid"]
+                && !is_dead_takeover(row)
+        })
+    {
+        return Err("STALE_DISCOVERY: Endpoint changed before takeover".into());
     }
     let listen_mode = if automatic {
         if restoring {
@@ -752,6 +815,7 @@ fn register_locked(
             return Err("STALE_GENERATION: Listener collision".into());
         }
         let local = local_node(state, client, harness, session)?;
+        let takeover = local.as_ref().filter(|row| is_dead_takeover(row));
         let explicit_scope = args["scope"].as_str().or_else(|| {
             (previous["scope_explicit"] == true)
                 .then(|| previous["scope"].as_str())
@@ -766,6 +830,7 @@ fn register_locked(
         };
         // Old non-OIDC defaults (including local-only state) are not an explicit choice.
         let scope = explicit_scope
+            .or_else(|| takeover.and_then(|row| row["scope"].as_str()))
             .or(retained_scope.filter(|scope| *scope != "self" || default_scope == "self"))
             .unwrap_or(default_scope);
         if !matches!(scope, "self" | "workspace") {
@@ -824,7 +889,9 @@ fn register_locked(
             .then(|| previous["title"].as_str())
             .flatten();
         let custom_title = requested_custom_title.or(retained_title);
-        let title = custom_title.unwrap_or(default_title);
+        let title = custom_title
+            .or_else(|| takeover.and_then(|row| row["title"].as_str()))
+            .unwrap_or(default_title);
         let mut value = json!({"listener_id":id,"public_id":public,"tag":tag,"principal_id":client.identity["principal_id"],"owner_user":client.identity["owner_user"],"host_id":host_id,"host_name":host_name,"harness":harness,"session_id":session,"cwd":string(caller,"cwd"),"repo":caller["repo"],"branch":caller["branch"],"title":title,"about":about,"scope":scope,"state":"ACTIVE","binding_generation":generation,"owner_token":node_owner,"channels":channels});
         if explicit_scope.is_some() {
             value["scope_explicit"] = json!(true);
@@ -836,23 +903,7 @@ fn register_locked(
         if fence.is_none() {
             reconcile_registration_state(&mut value, hub_now);
         }
-        if revoked()
-            || discovered_at > 0
-                && state
-                    .db
-                    .query(
-                        DISCOVERY_CUTOFF_SQL,
-                        &[
-                            json!(harness),
-                            json!(session),
-                            json!(candidate_pid),
-                            json!(hub),
-                        ],
-                    )?
-                    .first()
-                    .and_then(|row| row["revoked_at"].as_u64())
-                    .is_some_and(|revoked| revoked > 0 && discovered_at <= revoked)
-        {
+        if revoked() || (discovered_at > 0 && discovered_at <= state.db.read(discovery_cutoff)?) {
             return Err("STALE_DISCOVERY: Candidate was revoked before registration".into());
         }
         let saved = match client.save_registration(&id, &value, remote.map(|r| r.1), fence.as_ref())
@@ -876,9 +927,7 @@ fn register_locked(
                 return Err("HUB_UNAVAILABLE: Hub disconnected during registration".into());
             }
             // Admission and cross-Hub revocation share the same SQLite write lock.
-            let cutoff = if discovered_at > 0 { connection.query(
-                DISCOVERY_CUTOFF_SQL, &[json!(harness),json!(session),json!(candidate_pid),json!(hub)],
-            )?.first().and_then(|row|row["revoked_at"].as_u64()).unwrap_or(0) } else { 0 };
+            let cutoff = discovery_cutoff(connection)?;
             let stale = revoked() || cutoff > 0 && discovered_at <= cutoff;
             // The remote CAS cannot authorize reuse after a concurrent local revocation.
             if !stale && same_binding.is_some() && connection.query(
@@ -900,15 +949,27 @@ fn register_locked(
                 return Ok(RegistrationCommit::StaleDiscovery);
             }
             if let Some(previous) = local.as_ref().filter(|row| {
-                row["status"] == "UNLISTENED" && row["user_stopped"] == 0
-                    && row["retirement_reason"] == "hard_exit"
+                (row["status"] == "ACTIVE" && same_binding.is_none()
+                    || row["status"] == "UNLISTENED" && row["retirement_reason"] == "hard_exit")
+                    && row["user_stopped"] == 0
                     && client.matches_endpoint(string(row,"hub_url"))
                     && principal_ids_equal(string(row, "principal_id"), string(&client.identity, "principal_id"))
             }) {
-                let unread = connection.query("SELECT signal_id,seq,hub_url,principal_id FROM local_signals WHERE hub=? AND listener_id=? AND binding_generation<=? AND state='STORED_PASSIVE' AND acknowledged_at_ms IS NULL AND expires_at_ms>? AND (batch_expires_at_ms IS NULL OR batch_expires_at_ms>?) AND COALESCE(held_reason,'') IN ('','driver_unavailable','unlistened','session_switched')", &[json!(hub),json!(id),previous["binding_generation"].clone(),json!(now_ms()),json!(now_ms())])?;
+                let handover = previous["status"] == "ACTIVE";
+                let recover_dispatch = handover && dead_previous_endpoint(previous, caller);
+                let unread = connection.query("SELECT signal_id,seq,hub_url,principal_id FROM local_signals WHERE hub=?1 AND listener_id=?2 AND binding_generation<=?3 AND acknowledged_at_ms IS NULL AND expires_at_ms>?4 AND (batch_expires_at_ms IS NULL OR batch_expires_at_ms>?4) AND ((state='STORED_PASSIVE' AND COALESCE(held_reason,'') IN ('','driver_unavailable','unlistened','session_switched')) OR (?5 AND state='RECEIVED') OR (?6 AND state='DISPATCHING' AND COALESCE(queue_confirmed,0)=0))", &[json!(hub),json!(id),previous["binding_generation"].clone(),json!(now_ms()),json!(handover),json!(recover_dispatch)])?;
+                if recover_dispatch {
+                    // The schema represents an absent lease as zero, not NULL.
+                    connection.execute("UPDATE local_listeners SET dispatcher_token=NULL,lease_until_ms=0 WHERE hub=? AND listener_id=?", &[json!(hub),json!(id)])?;
+                }
                 for signal in unread.iter().filter(|signal| super::state::signal_matches_listener(signal, previous)) {
                     // Retain batch identity and insertion checkpoints; only dispatch authority changes.
                     connection.execute("UPDATE local_signals SET binding_generation=?,state='RECEIVED',held_reason=NULL,dispatcher_token=NULL WHERE hub=? AND signal_id=? AND seq=?", &[json!(generation),json!(hub),signal["signal_id"].clone(),signal["seq"].clone()])?;
+                }
+                if handover && previous["binding_generation"] == generation {
+                    // A live sibling can retain the Hub generation. Fence the old
+                    // endpoint's remaining in-flight work even in that case.
+                    connection.execute("UPDATE local_signals SET state='STORED_PASSIVE',held_reason='stale_generation',dispatcher_token=NULL WHERE hub=? AND listener_id=? AND binding_generation=? AND state='DISPATCHING'", &[json!(hub),json!(id),json!(generation)])?;
                 }
             }
             let source = super::state::qualifying_activity(caller);

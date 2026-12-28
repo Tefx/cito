@@ -547,10 +547,7 @@ fn record_binding(req: &Value, p: u32, sid: &str, cwd: &str) -> Result<Option<Va
         .and_then(|old| raw_str_at(old, "session_id"))
     {
         // Retire only this endpoint's fallback on session switch.
-        if session_alias(req, old_sid)?.as_deref() == Some(&format!("claude-{p}")) {
-            fs::remove_file(state(req).join("claude/aliases").join(old_sid))
-                .map_err(|e| e.to_string())?;
-        }
+        remove_endpoint_alias(req, old_sid, p)?;
     }
     Ok(previous)
 }
@@ -617,10 +614,54 @@ fn session_alias(req: &Value, sid: &str) -> Result<Option<String>> {
         .and_then(|s| validate_session(s.strip_suffix('\n').unwrap_or(&s)).ok())
         .filter(|s| s.starts_with("claude-") && s != sid))
 }
+// Called under the endpoint lock by both session switch and SessionEnd.
+fn remove_endpoint_alias(req: &Value, sid: &str, pid: u32) -> Result<()> {
+    if session_alias(req, sid)?.as_deref() == Some(&format!("claude-{pid}")) {
+        fs::remove_file(state(req).join("claude/aliases").join(sid)).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn fallback_listener_state(req: &Value, sid: &str, fallback: &str) -> Option<Value> {
+    let path = state(req).join("state.sqlite");
+    ReadOnlySqlite::open(&path, Duration::from_millis(500))
+        .ok()?
+        .rows_params(
+            "SELECT EXISTS(SELECT 1 FROM local_listeners WHERE harness='claude' AND session_id=?1 AND status!='FENCED_INACTIVE') AS durable,
+                    EXISTS(SELECT 1 FROM local_listeners l WHERE l.harness='claude' AND l.session_id=?2 AND l.status='ACTIVE'
+                        AND (l.listen_mode='manual' OR EXISTS(SELECT 1 FROM local_signals s WHERE s.hub=l.hub AND s.listener_id=l.listener_id AND s.acknowledged_at_ms IS NULL))) AS committed",
+            &[sid, fallback],
+        )
+        .ok()?
+        .into_iter()
+        .next()
+}
+
+fn fallback_should_alias(req: &Value, p: u32, sid: &str) -> Result<bool> {
+    let fallback = format!("claude-{p}");
+    if let Some(rows) = fallback_listener_state(req, sid, &fallback) {
+        if rows["durable"] == "1" {
+            return Ok(false);
+        }
+        if rows["committed"] == "1" {
+            return Ok(true);
+        }
+    }
+    Ok(fs::metadata(queue(req, &fallback)?).is_ok_and(|meta| meta.is_file() && meta.len() > 0))
+}
+
+fn approved_session_alias(req: &Value, sid: &str) -> Result<Option<String>> {
+    // A committed alias can survive draining its wake queue, but must not
+    // shadow a durable registration (including a session that can be resumed).
+    Ok(session_alias(req, sid)?.filter(|alias| {
+        !fallback_listener_state(req, sid, alias).is_some_and(|rows| rows["durable"] == "1")
+    }))
+}
+
 // Endpoint files retain the hook's transcript ID. Publish the identity used by the live bridge.
 fn published_session(req: &Value, sid: &str, pid: u32) -> Result<String> {
     let fallback = format!("claude-{pid}");
-    Ok(session_alias(req, sid)?
+    Ok(approved_session_alias(req, sid)?
         .filter(|alias| alias == &fallback)
         .unwrap_or_else(|| sid.to_owned()))
 }
@@ -1835,8 +1876,7 @@ fn local_hook_acks(req: &Value, wakes: Vec<Value>) -> Vec<Value> {
 
 fn clear_session_badges(req: &Value, sid: &str, p: u32) -> Result<()> {
     badge(req, sid, None)?;
-    let alias = published_session(req, sid, p)?;
-    if alias != sid {
+    if let Some(alias) = session_alias(req, sid)?.filter(|alias| alias == &format!("claude-{p}")) {
         badge(req, &alias, None)?;
     }
     Ok(())
@@ -1907,29 +1947,43 @@ pub fn hook_main() {
         };
         if event == "SessionEnd" {
             clear_session_badges(&req, &sid, p)?;
+            let path = binding_path(&req, p);
+            let _lock = FileLock::acquire(&path.with_extension("lock"))?;
+            if read_json(&path).is_ok_and(|binding| {
+                binding["session_id"] == sid
+                    && str_at(&binding, "start")
+                        .is_some_and(|start| process_start(p).as_deref() == Some(start))
+            }) {
+                fs::remove_file(path).map_err(|e| e.to_string())?;
+            }
+            remove_endpoint_alias(&req, &sid, p)?;
             return Ok(json!({}));
         }
         req["endpoint_pid"] = json!(p);
         let previous = record_binding(&req, p, &sid, raw_str_at(&req, "cwd").unwrap_or(""))?;
         let fallback = format!("claude-{p}");
-        if sid != fallback {
-            if let Some(previous) = previous {
-                if previous["session_id"] == fallback
-                    && str_at(&previous, "start").map(str::to_string) == process_start(p)
-                    && UnixStream::connect(state(&req).join(format!("sockets/claude-pid-{p}.sock")))
-                        .is_ok()
-                {
-                    let known = alias_for_fallback(&req, &fallback);
-                    if known.as_deref().map(|first| first == sid).unwrap_or(true) {
-                        atomic_write(
-                            &state(&req).join("claude/aliases").join(&sid),
-                            format!("{fallback}\n").as_bytes(),
-                        )?;
-                    }
-                }
+        if sid != fallback
+            && previous.as_ref().is_some_and(|row| {
+                row["session_id"] == fallback
+                    && str_at(row, "start")
+                        .is_some_and(|start| process_start(p).as_deref() == Some(start))
+            })
+            && UnixStream::connect(state(&req).join(format!("sockets/claude-pid-{p}.sock"))).is_ok()
+        {
+            let path = binding_path(&req, p);
+            let _lock = FileLock::acquire(&path.with_extension("lock"))?;
+            let binding = read_json(&path)?;
+            if canonical_hook_identity(&binding, p).is_some_and(|(bound, _)| bound == sid)
+                && alias_for_fallback(&req, &fallback).is_none_or(|first| first == sid)
+                && fallback_should_alias(&req, p, &sid)?
+            {
+                atomic_write(
+                    &state(&req).join("claude/aliases").join(&sid),
+                    format!("{fallback}\n").as_bytes(),
+                )?;
             }
         }
-        let alias = session_alias(&req, &sid)?;
+        let alias = approved_session_alias(&req, &sid)?;
         let sessions: Vec<_> = alias
             .as_deref()
             .into_iter()
@@ -2281,9 +2335,6 @@ fn sidecar(req: Value) -> Result<()> {
             if !interactive_candidate(&req, p) {
                 return Ok(json!({"ok":false,"error":"SESSION_NOT_OPEN"}));
             }
-            if alias_active && first_transcript.is_none() {
-                first_transcript = alias_for_fallback(&req, &fallback);
-            }
             let mut next = explicit.clone();
             let mut cwd = cwd;
             let initial;
@@ -2310,32 +2361,42 @@ fn sidecar(req: Value) -> Result<()> {
                 }
             }
             if next.is_none() {
+                if alias_active && first_transcript.is_none() {
+                    first_transcript = alias_for_fallback(&req, &fallback);
+                }
                 let latest = latest_transcript(&req, cwd);
                 if latest.is_some() && workspace_ambiguous(cwd, Some(p))? {
                     next = Some(fallback.clone());
                     alias_active = false;
                     first_transcript = None;
                 } else if let Some((sid, _)) = &latest {
-                    if alias_active {
-                        if first_transcript
-                            .as_ref()
-                            .map(|first| first == sid)
-                            .unwrap_or(true)
-                        {
-                            first_transcript = Some(sid.clone());
-                            if session_alias(&req, sid)?.as_ref() != Some(&fallback) {
+                    if alias_active && first_transcript.as_ref().is_none_or(|first| first == sid) {
+                        let path = binding_path(&req, p);
+                        let _lock = FileLock::acquire(&path.with_extension("lock"))?;
+                        // If a hook has arrived, use its identity below instead of
+                        // writing an alias from a workspace transcript.
+                        if canonical_hook_identity(&read_json(&path)?, p).is_none() {
+                            if session_alias(&req, sid)?.as_ref() == Some(&fallback) {
+                                if published_session(&req, sid, p)? == fallback {
+                                    next = Some(fallback.clone());
+                                }
+                            } else if fallback_should_alias(&req, p, sid)? {
                                 atomic_write(
                                     &state(&req).join("claude/aliases").join(sid),
                                     format!("{fallback}\n").as_bytes(),
                                 )?;
+                                next = Some(fallback.clone());
                             }
-                            next = Some(fallback.clone());
-                        } else {
-                            alias_active = false;
-                            next = Some(sid.clone());
                         }
-                    } else {
+                    }
+                    alias_active = next.is_some();
+                    first_transcript = alias_active.then(|| sid.clone());
+                    if !alias_active {
                         next = Some(sid.clone());
+                    }
+                } else if let Some(sid) = &first_transcript {
+                    if published_session(&req, sid, p)? != fallback {
+                        first_transcript = None;
                     }
                 }
             }
