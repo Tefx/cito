@@ -27,14 +27,14 @@ struct InboxReader: View {
     @ObservedObject var app: AppStore
     @ObservedObject var copyFeedback: CopyFeedback
     let item: ActivityItem
-    let reply: () -> Void
+    let compose: (WorkspaceStore.ActivityMenuAction) -> Void
     @Binding var details: Bool
 
     private var source: String { store.selectedMessageBody ?? item.message }
     private var senderLocation: (label: String, value: String)? { store.senderLocation(for: item) }
     private var preview: Bool { item.message_truncated == true && store.selectedMessageBody == nil }
     private var hasSnapshot: Bool { store.hasActivitySnapshot }
-    private var canAct: Bool { !store.queryPending && store.selectedActivity == WorkspaceStore.ActivityRowID(item) }
+    private var canAct: Bool { !store.queryPending && store.selectedActivity == ActivityRowID(item) }
     private var canCopy: Bool { store.canCopyMessage(item) }
     private var copyResult: CopyFeedback.Result? {
         guard store.readerFailure == nil, !store.copyingOriginal else { return nil }
@@ -42,10 +42,7 @@ struct InboxReader: View {
         return copyFeedback.result(for: key)
     }
     private func copyRaw() { store.copyMessage(item) }
-    private var replyDraft: ComposerAttempts.Draft? {
-        guard let draft = store.draft, draft.pin.reply == item.activityIdentity else { return nil }
-        return draft
-    }
+    private var editingMessage: Bool { store.draft?.pin.origin.belongs(to: ActivityRowID(item)) == true }
 
     var body: some View {
         let eagerTarget = store.eagerBodyTarget(for: item)
@@ -68,6 +65,10 @@ struct InboxReader: View {
         VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
             header
             actions.controlSize(.small)
+            if let explanation = store.followUpExplanation(for: item) {
+                Text(verbatim: explanation).font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if let failure = store.readerFailure {
                 let retry = failure.action == .loadOriginal
                     ? CitoBanner.Action(title: "Retry Load Original") { store.loadMessageBody(item) }
@@ -179,11 +180,11 @@ struct InboxReader: View {
                     Divider()
                     Button("Remove…", role: .destructive) { store.removeMessage(item) }.disabled(!store.canRemove(item))
                 }.help("Message actions")
-                if item.isIncomingHuman && replyDraft == nil {
-                    Button("Reply", action: reply).buttonStyle(CitoPrimaryActionStyle())
-                        .keyboardShortcut(.return, modifiers: .shift)
-                        .disabled(!canAct || !store.canReply(item))
-                        .help(item.replyUnavailable ? "The sender is not available for replies." : "Reply to this message")
+                if !editingMessage, let command = store.activityPrimaryAction(for: item) {
+                    Button(command.action.title) { compose(command.action) }.buttonStyle(CitoPrimaryActionStyle())
+                        .keyboardShortcut(store.draft == nil ? .init(.return, modifiers: .shift) : nil)
+                        .disabled(!command.enabled)
+                        .help(command.action == .reply && item.replyTarget == nil ? "The sender is not available for replies." : command.action.title)
                 }
             }
         })
@@ -207,6 +208,7 @@ struct InboxReader: View {
                 metadata("Time", item.created_at)
                 if let parent = item.in_reply_to { metadata("Parent", parent.wrappedValue) }
                 if let reason = item.activityHeldReason { metadata("Held", reason) }
+                if let receipt = item.deliveryReceiptLabel { metadata("Delivery", receipt) }
                 Divider()
                 Text(preview ? "Message preview" : "Original").font(.headline)
                 Text(verbatim: source).font(.system(.body, design: .monospaced))

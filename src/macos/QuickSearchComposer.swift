@@ -13,7 +13,19 @@ struct QuickSearchComposer: View {
     @State private var editorWidth: CGFloat = 280
 
     private var lineLimit: Int { windowHeight < 270 ? 1 : (windowHeight < 330 ? 2 : 4) }
-    private var isReply: Bool { draft.pin.reply != nil }
+    private var cancelTitle: String {
+        switch draft.pin.origin {
+        case .directory: "Close Draft"
+        case .reply: "Cancel Reply"
+        case .followUp: "Cancel"
+        }
+    }
+    private var destinationPrefix: String {
+        switch draft.pin.origin {
+        case .directory, .reply: "To:"
+        case .followUp: "Follow up to"
+        }
+    }
     private var address: String { store.composerDisplayTarget ?? draft.pin.target }
     private var sending: Bool { store.composerStatus == .sending }
     private var checking: Bool {
@@ -52,20 +64,20 @@ struct QuickSearchComposer: View {
             status
             HStack(spacing: CitoTokens.Spacing.small) {
                 Spacer(minLength: 0)
-                Button(isReply ? "Cancel Reply" : "Close Draft", action: store.requestComposerDismissal)
+                Button(cancelTitle, action: store.requestComposerDismissal)
                     .buttonStyle(CitoGhostActionStyle()).disabled(app.draftEditFenceActive || sending)
                 Button(action: submit) {
                     HStack(spacing: CitoTokens.Spacing.tiny) {
                         Text(submitTitle)
-                        if !checking { Text("⌘↵").font(CitoTokens.tabular()).accessibilityHidden(true) }
+                        Text("⌘↵").font(CitoTokens.tabular()).accessibilityHidden(true)
                     }
                 }.keyboardShortcut(.return, modifiers: .command)
                     .buttonStyle(CitoPrimaryActionStyle()).disabled(!canSubmit)
             }
         }
-        .controlSize(isReply || lineLimit == 1 ? .small : .regular)
+        .controlSize(draft.pin.origin.mode == .activity || lineLimit == 1 ? .small : .regular)
         .padding(lineLimit == 1 ? CitoTokens.Spacing.tiny : CitoTokens.Spacing.small)
-        .background(Color(nsColor: isReply ? CitoPalette.inset : CitoPalette.card))
+        .background(Color(nsColor: draft.pin.origin.mode == .activity ? CitoPalette.inset : CitoPalette.card))
         .layoutPriority(1)
     }
 
@@ -102,7 +114,7 @@ struct QuickSearchComposer: View {
 
     private var destinationBar: some View {
         HStack(spacing: CitoTokens.Spacing.small) {
-            let recipient = Text(verbatim: "To: \(address)").font(CitoTokens.opaqueValue)
+            let recipient = Text(verbatim: "\(destinationPrefix) \(address)").font(CitoTokens.opaqueValue)
                 .textSelection(.enabled).help(address)
             ViewThatFits(in: .horizontal) {
                 recipient.fixedSize()
@@ -195,6 +207,7 @@ struct WorkspaceFilterMenu<Value: Hashable>: View {
     let selected: Value
     let accessibilityTitle: String
     var unlistedTitle: String? = nil
+    var compressTitle = false
     let select: (Value) -> Void
 
     var isActive: Bool { selected != model.reset.id }
@@ -221,7 +234,7 @@ struct WorkspaceFilterMenu<Value: Hashable>: View {
                 }
             }
         }
-        .fixedSize(horizontal: !isActive, vertical: true)
+        .fixedSize(horizontal: !isActive && !compressTitle, vertical: true)
         .frame(maxWidth: isActive ? 124 : nil)
         // Native Menu may draw its title outside the SwiftUI label's background.
         .background(isActive ? CitoTokens.background(.accent) : .clear, in: RoundedRectangle(cornerRadius: 6))

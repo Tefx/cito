@@ -359,7 +359,7 @@ private func directoryRecovery() throws {
 @MainActor
 private func composerProtection() throws {
     let fence = ControlFence(try hub())
-    let pin = ComposerAttempts.Pin(editor: UUID(), authority: fence, target: "work:bob", reply: nil, replyRowGeneration: nil)
+    let pin = ComposerAttempts.Pin(editor: UUID(), authority: fence, target: "work:bob", origin: .directory)
     var draft: ComposerAttempts.Draft? = .init(pin: pin)
     var attempts = ComposerAttempts()
     let start = Date(timeIntervalSince1970: 1_000)
@@ -392,6 +392,24 @@ private func composerProtection() throws {
     try expect(next["reconcile_only"] == nil && next["idempotency_key"] as? String != publish["idempotency_key"] as? String)
     let passive = try frame("state", ["request_id": "new", "ok": true, "committed": true]).receipt
     try expect(attempts.receive(passive, current: fence, draft: &draft) == nil && attempts.pending == "new")
+
+    let row = try decode(ActivityItem.self, ["hub": "work", "listener_id": "recipient", "signal_id": "original", "seq": 17,
+        "from_user": "alice", "from_host_name": "desktop", "target_harness": "agent", "target_title": "Review",
+        "message": "Original", "created_at": "2030-01-01T00:00:00Z", "unread": false, "outbound": true])
+    let origins: [ComposerAttempts.Pin.Origin] = [.directory, .reply(row.activityIdentity, rowGeneration: nil), .followUp(.init(row))]
+    for origin in origins {
+        var machine = ComposerAttempts()
+        var intent = ComposerAttempts.Draft(pin: .init(editor: UUID(), authority: fence, target: "work:bob", origin: origin))
+        machine.edit(&intent, text: "New message")
+        let wire = try writeAndRead(machine.prepare(&intent, current: fence, supportsLookup: true, now: start))
+        switch origin {
+        case .reply:
+            try expect(wire["in_reply_to"] as? String == "work:original" && wire["parent_seq"] as? Int == 17)
+        case .directory, .followUp:
+            try expect(wire["in_reply_to"] == nil && wire["parent_seq"] == nil)
+        }
+        try expect(origin.belongs(to: .init(row)) == (origin == .followUp(.init(row))))
+    }
 }
 
 @MainActor

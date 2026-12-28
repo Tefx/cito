@@ -8,6 +8,7 @@ struct ActivityPage: Decodable, Equatable {
     @OptionalProjection var activity_offset: UInt64?
     @OptionalProjection var activity_next_offset: UInt64?
     @OptionalProjection var activity_bulk: ProtectedActivityBulk?
+    @OptionalProjection var activity_supports_sent: Bool?
 }
 
 struct StateFrame: Decodable {

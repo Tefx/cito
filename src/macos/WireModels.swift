@@ -22,9 +22,18 @@ extension KeyedDecodingContainer {
 enum DirectoryMode: String { case directory, activity }
 enum DirectoryScopeFilter: String { case all, mine }
 enum ActivityFilter: String, CaseIterable {
-    case me, unread, all
+    case me, unread, sent, all
     var title: String {
-        switch self { case .me: "For Me"; case .unread: "Unread"; case .all: "All Activity" }
+        switch self { case .me: "For Me"; case .unread: "Unread"; case .sent: "Sent"; case .all: "All" }
+    }
+
+    var emptyState: (title: String, guidance: String) {
+        switch self {
+        case .me: ("Inbox is empty", "Messages appear here as they arrive. To send one, choose a person or session in Directory and select Message.")
+        case .unread: ("All caught up", "No unread messages.")
+        case .sent: ("No sent messages", "Messages you send from this Mac appear here. Sent history is kept locally on this Mac.")
+        case .all: ("No activity", "Local incoming and outgoing messages on this Mac appear here.")
+        }
     }
 }
 enum HubFormAuthMode: String { case auto, none, token, oidc }
@@ -567,6 +576,12 @@ struct ActivityIdentity: Hashable {
     }
 }
 
+struct ActivityRowID: Hashable {
+    let signal: ActivityIdentity
+    let outbound: Bool
+    init(_ item: ActivityItem) { signal = item.activityIdentity; outbound = item.outbound == true }
+}
+
 struct ActivityItem: Decodable, Equatable {
     let hub: String
     @OpaqueSignalID var signal_id: String
@@ -598,18 +613,25 @@ struct ActivityItem: Decodable, Equatable {
     @OptionalOpaqueString var body_generation: String?
     var can_reply: Bool? = nil
     var display_from_title: String? = nil
+    @OptionalProjection var from_title: String?
     @OptionalProjection var in_reply_to: OpaqueSignalID?
     @OptionalProjection var reply_preview: String?
     @OptionalProjection var target_display_address: String?
     @OptionalProjection var target_scoped_id: String?
     @OptionalProjection var outbound: Bool?
+    @OptionalProjection var for_me: Bool?
+    @OptionalProjection var sent_by_me: Bool?
+    @OptionalProjection var can_follow_up: Bool?
+    @OptionalProjection var follow_up_unavailable_reason: String?
+    @OptionalProjection var delivery_hint: String?
 
     private enum CodingKeys: String, CodingKey {
         case hub, signal_id, seq, listener_id, from_user, from_host_name, from_harness, from_scoped_id, from_display_address
         case fromHostId = "from_host_id"
         case message_truncated, target_harness, target_title, message, held_reason, created_at, unread
         case row_generation, body_generation, can_reply, display_from_title, in_reply_to, reply_preview
-        case target_display_address, target_scoped_id, outbound
+        case target_display_address, target_scoped_id, outbound, from_title
+        case for_me, sent_by_me, can_follow_up, follow_up_unavailable_reason, delivery_hint
     }
 
     var unreadAcknowledgement: OutboundRequest? {
@@ -1486,7 +1508,15 @@ extension String {
 }
 
 extension ActivityItem {
-    var isIncomingHuman: Bool { outbound != true && target_harness == "human" }
+    var isIncomingHuman: Bool {
+        for_me ?? (outbound != true && target_harness == "human")
+    }
+
+    var followUpTarget: String? {
+        guard sent_by_me == true, can_follow_up == true,
+              let target_scoped_id, !target_scoped_id.trimmedWhitespace.isEmpty else { return nil }
+        return target_scoped_id
+    }
     var isUnreadHuman: Bool { unread && isIncomingHuman }
 
     var replyTarget: String? {

@@ -587,5 +587,18 @@
     "target":{"hub":"work","host_id":"fleet-host-01"},
     "receipt_authority":{"hub":"work","endpoint":"https://work.example.com","auth_mode":"oidc","epoch":7,"principal_id":"alice","instance":"slot"},
     "device_name":{"host_id":"fleet-host-01","host_name":"Build Station","custom_host_name":"Build Station","reported_host_name":"fleet-node-01.local","reported_display_host_name":"Fleet Node 01","supports_device_rename":true}
+  },
+  {
+    "op": "directory",
+    "activity_supports_sent": true,
+    "activity_hub": "", "activity_filter": "all", "activity_query": "", "activity_snapshot": "all-activity",
+    "activity_total": 5, "activity_unread_count": 1, "unread_count": 1,
+    "activity": [
+      {"hub":"work","seq":45,"signal_id":"sent-one","listener_id":"c_a31f12345678dcba","outbound":true,"for_me":false,"sent_by_me":true,"unread":false,"can_follow_up":true,"follow_up_unavailable_reason":null,"delivery_hint":"live_stream","from_user":"alice","from_harness":"human","from_title":"Alice","from_host_name":"Build Mac","target_harness":"reviewer","target_title":"Release Review","target_scoped_id":"work:alice-a31f12345678dcba","target_display_address":"alice/reviewer#a31f","message":"Please verify the rollback.","created_at":"2030-01-01T00:00:00Z"},
+      {"hub":"work","seq":44,"signal_id":"sent-two","listener_id":"c_b72c34567890dcba","outbound":false,"for_me":false,"sent_by_me":true,"unread":false,"can_follow_up":false,"follow_up_unavailable_reason":"recipient_unavailable","delivery_hint":"push_queued","from_user":"alice","from_harness":"human","from_host_name":"Build Mac","target_harness":"reviewer","target_title":"Release Review","target_scoped_id":"work:bob-b72c34567890dcba","target_display_address":"bob/reviewer#b72c","message":"Check the release notes.","created_at":"2030-01-01T00:00:00Z"},
+      {"hub":"work","seq":43,"signal_id":"agent-outbound","listener_id":"c_a31f12345678dcba","outbound":true,"for_me":false,"sent_by_me":false,"unread":false,"can_follow_up":false,"delivery_hint":"inbox_only","from_user":"bob","from_harness":"builder","from_title":"Build Verification","from_host_name":"Build Mac","target_harness":"reviewer","target_title":"Release Review","target_scoped_id":"work:alice-a31f12345678dcba","message":"The builds are ready.","created_at":"2030-01-01T00:00:00Z"},
+      {"hub":"work","seq":42,"signal_id":"incoming","listener_id":"local-inbox","outbound":false,"for_me":true,"sent_by_me":false,"unread":true,"can_reply":true,"from_user":"bob","from_harness":"builder","from_title":"Build Verification","from_host_name":"Build Mac","from_scoped_id":"work:bob-91bc23456789dcba","target_harness":"human","target_title":"Alice","row_generation":"r42","message":"Can you check the test output?","created_at":"2030-01-01T00:00:00Z"},
+      {"hub":"work","seq":41,"signal_id":"cli-outbound","listener_id":"c_a31f12345678dcba","outbound":true,"for_me":false,"sent_by_me":false,"unread":false,"can_follow_up":false,"delivery_hint":"unknown","from_user":"","from_harness":null,"from_title":"","from_host_name":"Build Mac","target_harness":"reviewer","target_title":"Release Review","message":"Published the checklist.","created_at":"2030-01-01T00:00:00Z"}
+    ]
   }
 ]

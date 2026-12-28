@@ -608,7 +608,7 @@ private func deviceStopStore() throws {
 // paths and host network details are omitted.
 private func daemonFrames() throws -> [[String: Any]] {
     let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("DaemonProjections.json")
-    guard let frames = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]], frames.count == 4 else {
+    guard let frames = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]], frames.count == 5 else {
         throw TestFailure(description: "Missing captured daemon frames")
     }
     return frames
@@ -1162,7 +1162,7 @@ private func cloudPlacementAndFilters(verifyBackings: Bool = false) throws {
         let (label, value) = expected[sender.signal_id]!
         for showDetails in [false, true] {
             let reader = SurfaceHost(InboxReader(store: inbox, app: f.app, copyFeedback: f.app.copyFeedback,
-                                                item: sender, reply: {}, details: .constant(showDetails)), width: 560, height: 390)
+                                                item: sender, compose: { _ in }, details: .constant(showDetails)), width: 560, height: 390)
             defer { reader.window.contentViewController = nil }
             let (_, _, lines) = try reader.backing()
             let labels = lines.map { $0.0.string }.joined(separator: " ")
@@ -1691,7 +1691,7 @@ private func activityStore() throws {
                                  "mark_read_count": 3, "skipped_unread_count": 2]
     try f.activity(initial, rows: rows, fields: ["activity_bulk": review, "activity_next_offset": 80,
                                                "activity_total": 90, "activity_unread_count": 5])
-    try expect(Set(workspace.activityRows.map(WorkspaceStore.ActivityRowID.init)).count == 4 && workspace.unreadCount == 8)
+    try expect(Set(workspace.activityRows.map(ActivityRowID.init)).count == 4 && workspace.unreadCount == 8)
     let row = workspace.activityRows[2]
     workspace.selectActivity(.init(row))
     var copied = ""
@@ -1830,19 +1830,20 @@ private func inboxActivityMenu() throws {
     try expect(menu.commands.map(\.action) == [.reply, .markRead, .copy, .details, .remove] && menu.commands.allSatisfy(\.enabled))
     var copied = false
     store.copyText = { _ in copied = true; return true }
-    var replyReader: ActivityIdentity?
-    store.performActivityMenu(menu.target, action: .reply, onReply: { replyReader = store.draft?.pin.reply }) { _ in }
-    try expect(store.selectedActivity == .init(second) && replyReader == second.activityIdentity &&
+    let secondOrigin = ComposerAttempts.Pin.Origin.reply(second.activityIdentity, rowGeneration: second.row_generation.map(OpaqueString.init(wrappedValue:)))
+    var replyReader: ComposerAttempts.Pin.Origin?
+    store.performActivityMenu(menu.target, action: .reply, onCompose: { replyReader = store.draft?.pin.origin }) { _ in }
+    try expect(store.selectedActivity == .init(second) && replyReader == secondOrigin &&
                store.draft?.pin.target == "work:sender" && !copied && f.written.isEmpty)
     store.editComposer("Keep this reply")
     let conflicting = try store.activityMenu(for: first).unwrap("Expected menu on the other row")
     replyReader = nil
-    store.performActivityMenu(conflicting.target, action: .reply, onReply: { replyReader = store.draft?.pin.reply }) { _ in }
-    try expect(replyReader == nil && store.draft?.pin.reply == second.activityIdentity &&
+    store.performActivityMenu(conflicting.target, action: .reply, onCompose: { replyReader = store.draft?.pin.origin }) { _ in }
+    try expect(replyReader == nil && store.draft?.pin.origin == secondOrigin &&
                store.draft?.text == "Keep this reply" && app.alert?.title == "Draft in progress" && f.written.isEmpty)
     store.closeComposer()
     store.selectActivity(.init(first))
-    var details: WorkspaceStore.ActivityRowID?
+    var details: ActivityRowID?
     store.performActivityMenu(menu.target, action: .details) { details = $0 }
     try expect(details == .init(second) && store.selectedActivity == details && f.written.isEmpty)
     store.performActivityMenu(menu.target, action: .remove) { _ in }
@@ -1861,7 +1862,7 @@ private func inboxActivityMenu() throws {
     try f.snapshot(hubs: [storeHub("work", ["action_authority": replacement])])
     try expect(!store.queryPending, "Slot rotation alone should not clear the page")
     var staleReplyOpened = false
-    store.performActivityMenu(beforeRotation.target, action: .reply, onReply: { staleReplyOpened = true }) { _ in }
+    store.performActivityMenu(beforeRotation.target, action: .reply, onCompose: { staleReplyOpened = true }) { _ in }
     try expect(store.draft == nil && !staleReplyOpened)
     store.performActivityMenu(beforeRotation.target, action: .markRead) { _ in }
     try expect(store.selectedActivity == .init(second) && f.written.isEmpty)
@@ -1881,13 +1882,13 @@ private func disabledHubActivityMenu() throws {
     store.open(mode: .activity)
     try f.activity(f.action(.openDirectory), rows: retained, fields: ["activity_total": 2, "activity_unread_count": 2,
                    "activity_bulk": ["version": 1, "skipped_unread_count": 2]])
-    let first = store.activityRows[0], firstID = WorkspaceStore.ActivityRowID(first)
+    let first = store.activityRows[0], firstID = ActivityRowID(first)
     let menu = try store.activityMenu(for: first).unwrap("Disabled Hub history must have a row menu")
     try expect(menu.target.authority == nil && menu.commands.filter(\.enabled).map(\.action) == [.markRead, .copy, .details, .remove])
     try expect(store.bulkReview(.clearHistory) == nil, "Retained rows cannot be included in protected bulk Clear")
 
     var copies: [String] = []
-    var details: WorkspaceStore.ActivityRowID?
+    var details: ActivityRowID?
     var replyOpened = false
     store.copyText = { copies.append($0); return true }
     store.performActivityMenu(menu.target, action: .copy) { _ in }
@@ -1922,7 +1923,7 @@ private func disabledHubActivityMenu() throws {
         store.selectActivity(firstID)
         details = nil
         for action in WorkspaceStore.ActivityMenuAction.allCases {
-            store.performActivityMenu(target, action: action, onReply: { replyOpened = true }) { details = $0 }
+            store.performActivityMenu(target, action: action, onCompose: { replyOpened = true }) { details = $0 }
         }
         try expect(store.selectedActivity == firstID && details == nil && !replyOpened && copies == [first.message] &&
                    store.draft == nil && app.confirmation == nil && f.written.isEmpty)
@@ -1996,7 +1997,7 @@ private func passiveActivityRefreshesLaterPage(refreshInFlight: Bool) throws {
     let next = try f.action(.queryDirectory)
     try expect(next["activity_offset"] as? Int == 80 && next["activity_snapshot"] as? String == "page-token")
     try f.activity(next, rows: [rows[80]], fields: ["activity_total": 81, "activity_unread_count": 81, "unread_count": 81])
-    let row = store.activityRows[0], id = WorkspaceStore.ActivityRowID(row)
+    let row = store.activityRows[0], id = ActivityRowID(row)
     let menu = try store.activityMenu(for: row).unwrap("Expected a retained row menu on page 2")
     try expect(menu.target.authority == nil && menu.commands.filter(\.enabled).map(\.action) == [.markRead, .copy, .details, .remove])
 
@@ -2006,7 +2007,7 @@ private func passiveActivityRefreshesLaterPage(refreshInFlight: Bool) throws {
     try expect(!store.queryPending && f.written.isEmpty && store.activity?.activity_offset == 80 &&
                store.activityMenu(for: row)?.target == menu.target)
     var copies: [String] = []
-    var details: WorkspaceStore.ActivityRowID?
+    var details: ActivityRowID?
     store.copyText = { copies.append($0); return true }
     store.performActivityMenu(menu.target, action: .copy) { _ in }
     store.performActivityMenu(menu.target, action: .details) { details = $0 }
@@ -2145,7 +2146,7 @@ private final class MountedInbox {
 private func passiveInboxReader(_ f: StoreFixture, inbox: MountedInbox, width: CGFloat,
                                 open: [String: Any], rows: [[String: Any]]) async throws {
     let app = f.app, store = app.workspace
-    let row = store.activityRows[0], id = WorkspaceStore.ActivityRowID(row)
+    let row = store.activityRows[0], id = ActivityRowID(row)
     let reader = try inbox.reader.unwrap("Expected mounted Reader")
     let menu = try store.activityMenu(for: row).unwrap("Missing menu before passive delivery")
     try expect(inbox.window.contentView?.bounds.size == CGSize(width: width, height: 590))
@@ -2236,7 +2237,7 @@ private func independentDirectoryAndInbox() throws {
     inbox.moveActivityPage(forward: true)
     try f.activity(f.action(.queryDirectory), rows: [raw], fields: ["activity_total": 81])
     let parent = try inbox.activityRows.first.unwrap("Missing selected original")
-    let selection = WorkspaceStore.ActivityRowID(parent)
+    let selection = ActivityRowID(parent)
     inbox.selectActivity(selection)
     inbox.loadVisibleMessageBody(inbox.eagerBodyTarget(for: parent))
     let read = try f.action(.readActivityMessage)
@@ -2497,6 +2498,140 @@ private func removeActivityMessage() throws {
                f.app.confirmation == nil && f.written.isEmpty)
 }
 
+private func outboundProjection() throws -> [[String: Any]] {
+    try (daemonFrames().last?["activity"] as? [[String: Any]]).unwrap("Missing outbound projection fixture")
+}
+
+@MainActor
+private func outboundActivityFlow() throws {
+    let f = StoreFixture(), store = f.app.inbox
+    let projection = try outboundProjection()
+    let capability = ["activity_supports_sent": true]
+    try f.snapshot(fields: capability)
+    var query = store.query
+    query.filter = .all
+    store.changeQuery(query)
+    store.open(mode: .activity)
+    var frame = try daemonFrames()[4]
+    frame["request_id"] = try f.action(.openDirectory)["request_id"]
+    try f.receive(.directory, frame)
+    let sent = store.activityRows[0], echo = store.activityRows[1], agent = store.activityRows[2]
+    let incoming = store.activityRows[3], cli = store.activityRows[4]
+    let labels = ActivityItem.recipientDiscriminators(in: store.activityRows)
+    try expect(labels[.init(sent)] == "#a31f" && labels[.init(echo)] == "#b72c" && labels.count == 2)
+    try expect(sent.fullRecipient == "Release Review · alice/reviewer#a31f" && sent.readerSender == "You" &&
+               sent.readerDestination == "Release Review" && sent.activitySenderIconID == nil)
+    try expect(echo.outbound == false && echo.readerSender == "You" && echo.unreadAcknowledgement == nil)
+    try expect(agent.readerSender == "Build Verification · @bob" && agent.activitySenderIconID == "builder" &&
+               agent.activitySenderIconID != agent.target_harness && cli.readerSender == "CLI" && cli.activitySenderIconID == nil)
+    try expect(incoming.readerDestination == "You" && !agent.isIncomingHuman && !agent.isUnreadHuman)
+    try expect(store.activityRows.map(\.deliveryReceiptLabel) == ["Accepted · live stream", "Accepted · wake queued",
+                "Accepted · stored in inbox", nil, nil])
+    try expect(store.followUpExplanation(for: echo) == "The recipient is unavailable for follow-up.")
+    for (item, action, enabled): (ActivityItem, WorkspaceStore.ActivityMenuAction?, Bool) in [
+        (sent, .followUp, true), (echo, .followUp, false), (agent, nil, false), (incoming, .reply, true), (cli, nil, false)
+    ] {
+        store.selectActivity(.init(item))
+        let button = store.activityPrimaryAction(for: item)
+        let menu = try store.activityMenu(for: item).unwrap("Missing row actions")
+        let menuPrimary = menu.commands.first { $0.action == .reply || $0.action == .followUp }
+        try expect(button?.action == action && menuPrimary?.action == action && (button?.enabled ?? false) == enabled &&
+                   (menuPrimary?.enabled ?? false) == enabled && f.written.isEmpty)
+    }
+    let menu = try store.activityMenu(for: sent).unwrap("Missing Sent menu")
+    var opened = false
+    store.performActivityMenu(menu.target, action: .followUp, onCompose: { opened = true }) { _ in }
+    try expect(opened && store.selectedActivity == .init(sent) && store.draft?.pin.origin == .followUp(.init(sent)))
+    store.editComposer("A new message to the pinned recipient")
+    store.selectActivity(.init(incoming))
+    store.sendComposer()
+    let publish = try f.action(.sendSignal)
+    try expect(publish["to"] as? String == sent.target_scoped_id && publish["parent_seq"] == nil &&
+               publish["in_reply_to"] == nil && publish["reconcile_only"] == nil)
+    f.now += ReceiptTracker.timeout
+    store.expireComposer()
+    store.refresh()
+    var gone = projection
+    gone[0]["can_follow_up"] = false
+    gone[0]["follow_up_unavailable_reason"] = "recipient_unavailable"
+    try f.activity(f.action(.queryDirectory), rows: gone, fields: capability)
+    try expect(store.followUpExplanation(for: store.activityRows[0]) != nil && store.composerStatus == .checkSendStatus)
+    store.sendComposer()
+    let lookup = try f.action(.sendSignal)
+    try expect(lookup["idempotency_key"] as? String == publish["idempotency_key"] as? String &&
+               lookup["reconcile_only"] as? Bool == true && lookup["in_reply_to"] == nil && lookup["parent_seq"] == nil)
+    try f.receive(.composerResult, ["request_id": lookup["request_id"]!, "source_op": "send_signal", "hub": "work",
+                                   "committed": true, "ok": true, "signal_id": "work:follow-up"])
+    try expect(store.draft == nil && store.lastSent?.scopedID == "work:follow-up" && f.written.isEmpty,
+               "A follow-up must not queue a reply acknowledgement")
+
+    try expect(store.followUpExplanation(for: sent) == nil)
+    try f.snapshot(hubs: [storeHub("work", ["status": "offline"])], fields: capability)
+    if !store.queryPending { store.refresh() }
+    try f.activity(f.action(.queryDirectory), rows: projection, fields: capability)
+    let offlineSent = try store.activityRows.first.unwrap("Missing sent row while Hub is offline")
+    try expect(offlineSent.followUpTarget == sent.followUpTarget && store.activityPrimaryAction(for: offlineSent)?.enabled == false)
+    try expect(store.followUpExplanation(for: offlineSent) == "Hub unavailable. Check the connection in Settings." &&
+               store.followUpExplanation(for: echo) == "The recipient is unavailable for follow-up.")
+}
+
+@MainActor
+private func sentCapabilityAndFilters() throws {
+    let f = StoreFixture(), store = f.app.inbox
+    var query = store.query
+    query.filter = .sent
+    store.changeQuery(query)
+    try expect(store.query.filter == .me && !store.activityViews.contains(.sent))
+    let capability = ["activity_supports_sent": true]
+    try f.snapshot(fields: capability)
+    store.open(mode: .activity)
+    try f.activity(f.action(.openDirectory), rows: [], fields: capability)
+    query = store.query
+    query.filter = .sent
+    query.hub = "work"
+    query.text = .init(wrappedValue: "rollback")
+    store.changeQuery(query)
+    let scope = try f.action(.queryDirectory)
+    let row = try outboundProjection()[0]
+    let bulk: [String: Any] = ["version": 1, "clear_history_snapshot": "sent-cas",
+        "clear_history_accounts": [["hub": "work", "user": "alice", "principal_id": "alice"]]]
+    try f.activity(scope, rows: [row], fields: ["activity_supports_sent": true, "activity_bulk": bulk,
+                                               "activity_total": 1, "activity_unread_count": 0])
+    try expect(store.hasActivityFilters && store.bulkReview(.markRead) == nil)
+    store.confirmBulk(try store.bulkReview(.clearHistory).unwrap("Missing Sent Clear History proof"))
+    let confirmation = try f.app.confirmation.unwrap("Missing Sent Clear History confirmation")
+    try expect(confirmation.defaultAction == .cancel && confirmation.detail == """
+        Remove 1 sent messages from history on this Mac? This won't recall them.
+        Scope: work, Sent.
+        Search: rollback
+        Accounts: alice (work).
+        """)
+    f.app.resolveConfirmation(confirmation.id, accepted: true)
+    let clear = try f.action(.clearActivityHistoryProtected)
+    try expect(clear["filter"] as? String == "sent" && clear["activity_snapshot"] as? String == "sent-cas" && f.written.isEmpty)
+    try f.receive(.state, ["request_id": clear["request_id"]!, "source_op": OutboundOp.clearActivityHistoryProtected.rawValue, "committed": true, "ok": true])
+    try f.activity(f.action(.queryDirectory), rows: [], fields: capability)
+    store.resetActivityFilters()
+    let reset = try f.action(.queryDirectory)
+    try expect(reset["filter"] as? String == "sent" && reset["hub"] as? String == "" && reset["query"] as? String == "")
+    try f.activity(reset, rows: [], fields: capability)
+    try expect(!store.hasActivityFilters && store.query.filter.emptyState.title == "No sent messages")
+    try expect(ActivityFilter.allCases.map { $0.emptyState.title } == ["Inbox is empty", "All caught up", "No sent messages", "No activity"])
+    try f.snapshot()
+    let fallback = try f.action(.queryDirectory)
+    try expect(fallback["filter"] as? String == "me" && store.query.filter == .me && !store.activityViews.contains(.sent) && store.activity == nil)
+    try f.activity(fallback, rows: [storeRow()])
+    try expect(store.activityRows.first?.sent_by_me == nil && store.activityRows.first?.readerSender == "@bob")
+    // A correlated page from an older daemon can arrive before its next state frame.
+    try f.snapshot(fields: capability)
+    query = store.query
+    query.filter = .sent
+    store.changeQuery(query)
+    try f.activity(f.action(.queryDirectory), rows: [row], fields: ["activity_filter": "all"])
+    try expect(store.query.filter == .me && store.activityRows.isEmpty && !store.activityViews.contains(.sent))
+    try expect(f.action(.queryDirectory)["filter"] as? String == "me")
+}
+
 @MainActor
 private func clearHistoryDisclosure() throws {
     let f = StoreFixture(), workspace = f.app.workspace
@@ -2597,7 +2732,7 @@ private func activitySettlement(in view: ActivitySettlementView) throws {
                 }
             }
             let previousPage = workspace.activity?.activity_snapshot
-            let previousRows = workspace.activityRows.map(WorkspaceStore.ActivityRowID.init)
+            let previousRows = workspace.activityRows.map(ActivityRowID.init)
             let previousCount = workspace.scopedUnreadCount
             let previousError = workspace.error
             let previousPeers = workspace.peers
@@ -2631,7 +2766,7 @@ private func activitySettlement(in view: ActivitySettlementView) throws {
                 try expect(workspace.activityRows.first?.signal_id == "fresh" && workspace.scopedUnreadCount == 3 && !workspace.queryPending, context)
                 try expect(workspace.error == expectedError, context)
             } else {
-                try expect(workspace.activity?.activity_snapshot == previousPage && workspace.activityRows.map(WorkspaceStore.ActivityRowID.init) == previousRows &&
+                try expect(workspace.activity?.activity_snapshot == previousPage && workspace.activityRows.map(ActivityRowID.init) == previousRows &&
                            workspace.scopedUnreadCount == previousCount && workspace.error == previousError &&
                            workspace.peers == previousPeers && workspace.queryPending == previousPending, context)
             }
@@ -3154,7 +3289,7 @@ private func composerAuthority() throws {
     }
     let legacy = try decode(Hub.self, storeHub("local", ["action_authority": NSNull(), "principal_id": NSNull(), "auth_mode": "none"]))
     let replaced = try decode(Hub.self, storeHub("local", ["action_authority": NSNull(), "principal_id": NSNull(), "auth_mode": "none", "user": "bob"]))
-    let pin = ComposerAttempts.Pin(editor: UUID(), authority: .init(legacy), target: "local:target", reply: nil, replyRowGeneration: nil)
+    let pin = ComposerAttempts.Pin(editor: UUID(), authority: .init(legacy), target: "local:target", origin: .directory)
     var draft = ComposerAttempts.Draft(pin: pin), attempts = ComposerAttempts()
     attempts.edit(&draft, text: "Preserve this draft")
     for current in [ControlFence(replaced), ControlFence(legacy, target: .init(listener: .init(wrappedValue: "replacement")))] {
@@ -4091,6 +4226,7 @@ func renderedSurfaceTests() -> [(String, @MainActor () throws -> Void)] {
      ("Settings resting surfaces", { try steadySettingsPresentation(verifyBackings: true) }),
      ("Directory resize and same-query refresh preserve the focused editor and results anchor", directoryResizeRefresh),
      ("Inbox search and Reply keep their native owners across breakpoints", inboxEditorOwnership),
+     ("Compact Sent opens and focuses Follow Up without submitting", renderedSentFollowUp),
      ("Menu and Directory expose a discriminated fallback; approval summaries hide identifiers", renderedMenuFallback),
      ("Device card rename editor in Light", { try renderedDeviceRename(.aqua) }),
      ("Device card rename editor in Dark", { try renderedDeviceRename(.darkAqua) }),
@@ -4343,8 +4479,11 @@ private func inboxEditorOwnership() throws {
     try expect(host.window.makeFirstResponder(search))
     let fieldEditor = try search.currentEditor().unwrap("Activity search did not acquire its field editor")
     fieldEditor.selectedRange = NSRange(location: 2, length: 3)
-    host.resize(580)
-    try expect(search.currentEditor() === fieldEditor && fieldEditor.selectedRange == NSRange(location: 2, length: 3))
+    for width: CGFloat in [720, 719, 320, 840] {
+        host.resize(width)
+        try expect(host.views(NSTextField.self).contains { $0 === search } && search.currentEditor() === fieldEditor &&
+                   fieldEditor.selectedRange == NSRange(location: 2, length: 3))
+    }
     try expect(host.window.makeFirstResponder(editor))
     editor.setSelectedRange(NSRange(location: 5, length: 4))
     host.resize(840)
@@ -4594,31 +4733,70 @@ private func renderedDirectoryDeviceRename() throws {
 }
 
 @MainActor
+private func renderedSentFollowUp() throws {
+    let f = StoreFixture(), store = f.app.inbox
+    let capability = ["activity_supports_sent": true]
+    try f.snapshot(fields: capability)
+    var query = store.query
+    query.filter = .sent
+    store.changeQuery(query)
+    store.open(mode: .activity)
+    let rows = Array(try outboundProjection().prefix(2))
+    try f.activity(f.action(.openDirectory), rows: rows, fields: capability)
+    let first = store.activityRows[0], unavailable = store.activityRows[1]
+    store.selectActivity(.init(first))
+    let host = SurfaceHost(InboxView(store: store, app: f.app), width: 320, height: 450)
+    defer { host.window.orderOut(nil); host.window.contentViewController = nil }
+    host.allowLocalClicks()
+    try host.expectLabel("To Release Review", contrast: true)
+    try host.expectLabel("#a31f")
+    try host.expectLabel("#b72c")
+    try host.press("Open Message")
+    try host.press("Follow Up")
+    let editor = try host.views(ComposerField.TextView.self).first.unwrap("Follow Up editor not mounted")
+    try expect(host.window.firstResponder === editor && store.draft?.pin.origin == .followUp(.init(first)) && f.written.isEmpty)
+    try host.expectLabel("Follow up to Release Review")
+    try host.expectLabel("Cancel")
+    let event = try NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .shift, timestamp: 0,
+        windowNumber: host.window.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+        isARepeat: false, keyCode: 36).unwrap("Could not create editor newline event")
+    editor.keyDown(with: event)
+    try expect(editor.string == "\n" && store.draft?.text == "\n" && f.written.isEmpty)
+    host.resize(720)
+    host.resize(719)
+    try expect(host.views(ComposerField.TextView.self).first === editor && host.window.firstResponder === editor)
+    store.closeComposer()
+    store.selectActivity(.init(unavailable))
+    host.layout()
+    try host.expectLabel("The recipient is unavailable for follow-up.", contrast: true)
+    let details = SurfaceHost(InboxReader(store: store, app: f.app, copyFeedback: f.app.copyFeedback, item: unavailable,
+                                        compose: { _ in }, details: .constant(true)), width: 320, height: 450)
+    defer { details.window.contentViewController = nil }
+    // Vision often reads a centered dot as a bullet; the exact copy is checked on the projection above.
+    try details.expectLabel("wake queued", contrast: true)
+}
+
+@MainActor
 private func renderedActivityFilters(_ appearance: NSAppearance.Name) throws {
     let f = StoreFixture(), store = f.app.inbox
-    try f.snapshot()
+    let capability = ["activity_supports_sent": true]
+    try f.snapshot(fields: capability)
     store.open(mode: .activity)
-    try f.activity(f.action(.openDirectory), rows: [storeRow()])
+    try f.activity(f.action(.openDirectory), rows: [storeRow()], fields: capability)
     let host = SurfaceHost(InboxView(store: store, app: f.app), width: 840, appearance: appearance)
     defer { host.window.orderOut(nil); host.window.contentViewController = nil }
     host.allowLocalClicks()
-    func renderedTitle(_ filter: ActivityFilter) throws -> String {
-        guard filter == .all else { return filter.title }
-        // Vision can merge the adjacent lowercase l glyphs in the small native control.
-        let text = try host.backing().2.map { $0.0.string }
-        return text.contains("Al Activity") ? "Al Activity" : filter.title
-    }
     for filter in ActivityFilter.allCases {
         if filter != .me {
-            try host.press(renderedTitle(filter))
+            try host.press(filter.title)
             try expect(store.query.filter == filter, "Clicking \(filter) left \(store.query.filter) selected")
             let query = try f.action(.queryDirectory)
             try expect(query["filter"] as? String == filter.rawValue)
-            try f.activity(query, rows: [storeRow()])
+            try f.activity(query, rows: [storeRow()], fields: capability)
             host.layout()
         }
         try expect(store.query.filter == filter)
-        try host.expectLabel(renderedTitle(filter), contrast: true)
+        try host.expectLabel(filter.title, contrast: true)
     }
 }
 
@@ -4867,6 +5045,8 @@ func storeTests() -> [(String, @MainActor () throws -> Void)] {
      ("Passive Activity snapshots invalidate revoked retained menus on page 2", passiveActivityRefreshesLaterPage),
      ("Revoked retained Activity rows clear on removal, mismatch or failed replacement", passiveActivityReplacementFailures),
      ("Store Clear History hides and acknowledges the reviewed counts", clearHistoryDisclosure),
+     ("Sent author, route, menu and follow-up settlement agree on the real projection", outboundActivityFlow),
+     ("Sent capability downgrade, filter reset and zero-ACK Clear History", sentCapabilityAndFilters),
      ("Store Activity settlement in its originating scope", { try activitySettlement(in: .origin) }),
      ("Store Activity settlement after navigating to Personal Directory", { try activitySettlement(in: .personalDirectory) }),
      ("Store Activity settlement after navigating to Personal Unread", { try activitySettlement(in: .personalUnread) }),

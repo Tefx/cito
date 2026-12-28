@@ -59,7 +59,7 @@ private struct QuickSearchContent: View {
             VStack(spacing: 0) {
                 let compact = geometry.size.width < 500
                 let short = geometry.size.height < 330
-                let messageDraft = store.draft.flatMap { $0.pin.reply == nil ? $0 : nil }
+                let messageDraft = store.draft.flatMap { $0.pin.origin.mode == .directory ? $0 : nil }
                 // One field and one scroll owner, even when the window has very little height.
                 let chromeLimit = geometry.size.height * (short ? (compact ? 0.40 : 1 / 3) : 0.45)
                 CitoFittedHeightLayout(maxHeight: chromeLimit) {
@@ -115,7 +115,7 @@ private struct QuickSearchContent: View {
         .onAppear { searches = true }
         .onChange(of: store.searchFocusRevision) { _ in inspecting = false; searches = true }
         .onChange(of: store.draft?.pin.editor) { editor in
-            if editor != nil, store.draft?.pin.reply == nil { composerFocusRequest = UUID() }
+            if editor != nil, store.draft?.pin.origin.mode == .directory { composerFocusRequest = UUID() }
             else { composerFocusRequest = nil }
         }
         .onChange(of: store.directorySelection) { id in

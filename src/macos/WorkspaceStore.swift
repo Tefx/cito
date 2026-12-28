@@ -28,12 +28,6 @@ struct CitoFilterMenuModel<Value: Hashable> {
 
 @MainActor
 final class WorkspaceStore: ObservableObject {
-    struct ActivityRowID: Hashable {
-        let signal: ActivityIdentity
-        let outbound: Bool
-        init(_ item: ActivityItem) { signal = item.activityIdentity; outbound = item.outbound == true }
-    }
-
     struct ActivityBodyTarget: Equatable {
         let row: ActivityRowID
         let generation: OpaqueString?
@@ -45,11 +39,12 @@ final class WorkspaceStore: ObservableObject {
     }
 
     enum ActivityMenuAction: CaseIterable {
-        case reply, markRead, copy, details, remove
+        case reply, followUp, markRead, copy, details, remove
 
         var title: String {
             switch self {
             case .reply: "Reply"
+            case .followUp: "Follow Up…"
             case .markRead: "Mark Read"
             case .copy: "Copy"
             case .details: "Details…"
@@ -122,6 +117,8 @@ final class WorkspaceStore: ObservableObject {
             case .markRead(let acknowledged, let skipped):
                 "Mark the reviewed unread messages read across devices. This does not remove history.\n" +
                     "Unread messages to mark read: \(acknowledged)." + (skipped > 0 ? "\nUnread messages skipped: \(skipped)." : "")
+            case .clearHistory(let hidden, 0):
+                "Remove \(hidden) sent messages from history on this Mac? This won't recall them."
             case .clearHistory(let hidden, let acknowledged):
                 "Hide the reviewed records from local history. Acknowledgements sync across devices.\n" +
                     "History records to hide: \(hidden).\nUnread messages to acknowledge (mark read): \(acknowledged)."
@@ -199,6 +196,17 @@ final class WorkspaceStore: ObservableObject {
     @Published private(set) var directorySelection: DirectorySelection?
     @Published private(set) var selectedActivity: ActivityRowID?
     @Published private(set) var activity: ActivityPage?
+    @Published private var supportsSent = false
+    var activityViews: [ActivityFilter] { ActivityFilter.allCases.filter { $0 != .sent || supportsSent } }
+    var hasActivityFilters: Bool { !query.hub.isEmpty || !query.text.wrappedValue.trimmedWhitespace.isEmpty }
+
+    func resetActivityFilters() {
+        guard isOpen, query.mode == .activity else { return }
+        var next = query
+        next.hub = ""
+        next.text = .init(wrappedValue: "")
+        changeQuery(next)
+    }
     @Published private var activityValidity = ActivityValidity.current
     var unreadCount: Int? { app?.unreadCount }
     var scopedUnreadCount: Int? { activity?.activity_unread_count }
@@ -454,7 +462,9 @@ final class WorkspaceStore: ObservableObject {
         app?.closeWorkspaceSubscriptionIfIdle()
     }
 
-    func changeQuery(_ next: Query) {
+    func changeQuery(_ requested: Query) {
+        var next = requested
+        if next.filter == .sent && !supportsSent { next.filter = .me }
         guard query != next else { return }
         if next.hub != query.hub || next.mode != query.mode { selectDevice(.all) }
         revisionScopeHubs = nil
@@ -563,6 +573,17 @@ final class WorkspaceStore: ObservableObject {
         selectActivity(nil)
     }
 
+    /// A fresh frame is authoritative even when it omits the capability.
+    private func acceptActivityCapability(_ page: ActivityPage) -> Bool {
+        let available = page.activity_supports_sent == true
+        if supportsSent != available { supportsSent = available }
+        guard query.filter == .sent, !available else { return true }
+        var next = query
+        next.filter = .me
+        changeQuery(next)
+        return false
+    }
+
     func applySnapshot(_ snapshot: StateFrame.Snapshot, activity page: ActivityPage) {
         supportsLookup = snapshot.composer_reconcile_only == true
         let next = Dictionary(snapshot.hubs.filter(\.enabled).map { ($0.name, ControlFence($0)) }, uniquingKeysWith: { _, last in last })
@@ -596,6 +617,7 @@ final class WorkspaceStore: ObservableObject {
                 changedRevision = old != new
             }
         }
+        guard acceptActivityCapability(page) else { return }
         if isOpen && scopeAuthorityChanged {
             revision += 1
             invalidatePage()
@@ -622,6 +644,7 @@ final class WorkspaceStore: ObservableObject {
 
     func applyDirectory(_ page: DirectoryFrame, request id: String) {
         guard let request, request.id == id, request.scope == queryScope, request.selector == query else { return }
+        guard acceptActivityCapability(page.activity) else { return }
         if query.mode == .activity {
             guard activityMatches(page.activity), (page.activity.activity_offset ?? 0) == (request.offset ?? 0) else {
                 publicationHubs.removeAll()
@@ -676,7 +699,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func applyPassiveActivity(_ page: ActivityPage) {
-        guard let activity, activityMatches(page) else { return }
+        guard page.activity != nil, acceptActivityCapability(page), let activity, activityMatches(page) else { return }
         // State carries only page one, but its token covers every page. Keep the
         // Reader mounted without authorizing actions until a correlated reply.
         let incoming = page.activity_snapshot.map(OpaqueString.init(wrappedValue:))
@@ -912,7 +935,7 @@ final class WorkspaceStore: ObservableObject {
         let hasSearch = !query.text.wrappedValue.isEmpty
         if !(searchFocused && hasSearch) {
             if cancelRename() { return true }
-            if let draft, draft.pin.reply == nil {
+            if let draft, draft.pin.origin.mode == .directory {
                 requestComposerDismissal()
                 return true
             }
@@ -931,7 +954,7 @@ final class WorkspaceStore: ObservableObject {
             self?.draft?.pin == draft.pin && self?.draft?.text.utf8.elementsEqual(draft.text.utf8) == true &&
                 self?.composerStatus != .sending && app?.draftEditFenceActive == false
         }
-        app.enqueue(.init(surface: draft.pin.reply == nil ? .directory : .inbox,
+        app.enqueue(.init(surface: draft.pin.origin.mode == .directory ? .directory : .inbox,
                           title: "Discard this message draft?", detail: "Your unsent text will be lost.",
                           acceptTitle: "Discard Draft", defaultAction: .cancel, destructive: true,
                           isCurrent: current, complete: { [weak self] in if $0 { self?.closeComposer() } }))
@@ -1016,13 +1039,44 @@ final class WorkspaceStore: ObservableObject {
         return activityRow(matching: .init(row))
     }
 
+    private func primaryActivityCommand(for row: ActivityItem) -> (action: ActivityMenuAction, enabled: Bool)? {
+        if row.isIncomingHuman { return (.reply, canReply(row)) }
+        guard row.sent_by_me == true else { return nil }
+        return (.followUp, row.followUpTarget != nil && canStartActivityDraft(row) && app?.hub(row.hub)?.readiness == .connected)
+    }
+
+    func activityPrimaryAction(for item: ActivityItem) -> (action: ActivityMenuAction, enabled: Bool)? {
+        guard let command = primaryActivityCommand(for: item) else { return nil }
+        let enabled = currentActivity(item).flatMap(primaryActivityCommand)?.enabled == true && app?.confirmation?.surface != .inbox
+        return (command.action, enabled)
+    }
+
+    func followUpExplanation(for row: ActivityItem) -> String? {
+        guard row.sent_by_me == true else { return nil }
+        if row.followUpTarget != nil {
+            switch app?.hub(row.hub)?.readiness {
+            case .connected: return nil
+            case .connecting: return "The Hub is connecting. Try again once it connects."
+            case .oidcSignIn: return "Sign in to this Hub to follow up."
+            case .none: return "The Hub is unavailable. Check the connection in Settings."
+            case .some(let readiness): return "\(readiness.availabilityLabel). Check the connection in Settings."
+            }
+        }
+        switch row.follow_up_unavailable_reason {
+        case "self_send": return "You can’t follow up to yourself."
+        case "auth_required": return "Sign in to this Hub to follow up."
+        default: return "The recipient is unavailable for follow-up."
+        }
+    }
+
     func activityMenu(for item: ActivityItem) -> ActivityMenu? {
         let target = ActivityBodyTarget(item)
         guard let scope = queryScope, app?.confirmation?.surface != .inbox,
               let row = activityRow(matching: target) else { return nil }
+        let primary = primaryActivityCommand(for: row)
         let commands = ActivityMenuAction.allCases.compactMap { action -> (ActivityMenuAction, Bool)? in
             switch action {
-            case .reply: return row.replyTarget == nil ? nil : (action, canReply(row))
+            case .reply, .followUp: return primary?.action == action ? primary : nil
             case .markRead: return row.isUnreadHuman ? (action, markReadAction(for: row) != nil) : nil
             case .copy: return (action, canCopyActivity(row))
             case .details: return (action, true)
@@ -1035,14 +1089,13 @@ final class WorkspaceStore: ObservableObject {
 
     /// Revalidate the tracked menu before selecting the clicked row or running its command.
     func performActivityMenu(_ target: ActivityMenu.Target, action: ActivityMenuAction,
-                             onReply: () -> Void = {}, showDetails: (ActivityRowID) -> Void) {
+                             onCompose: () -> Void = {}, showDetails: (ActivityRowID) -> Void) {
         guard let row = activityRow(matching: target.row), let current = activityMenu(for: row), current.target == target,
               current.commands.contains(where: { $0.action == action && $0.enabled }) else { return }
         selectActivity(target.row.row)
         switch action {
-        case .reply:
-            reply(to: row)
-            if draft?.pin.reply == row.activityIdentity { onReply() }
+        case .reply, .followUp:
+            if composeFromActivity(row, action: action) { onCompose() }
         case .markRead: markRead(row)
         case .copy: copyMessage(row)
         case .details: showDetails(target.row.row)
@@ -1207,7 +1260,7 @@ final class WorkspaceStore: ObservableObject {
         let accounts: [ProtectedActivityBulk.Account]?
         switch action {
         case .markRead:
-            guard acknowledged > 0, skipped >= 0 else { return nil }
+            guard query.filter != .sent, acknowledged > 0, skipped >= 0 else { return nil }
             effect = .markRead(acknowledged: acknowledged, skipped: skipped)
             token = proof.markReadToken
             accounts = proof.mark_read_accounts
@@ -1215,7 +1268,8 @@ final class WorkspaceStore: ObservableObject {
             // A Clear token proves there are no retained rows. All unread rows
             // in that membership are acknowledged before their history is hidden.
             guard let hidden = activity.activity_total, hidden > 0, skipped == 0,
-                  acknowledged >= 0, acknowledged <= hidden, activity.activity_unread_count == acknowledged else { return nil }
+                  acknowledged >= 0, acknowledged <= hidden, activity.activity_unread_count == acknowledged,
+                  query.filter != .sent || acknowledged == 0 else { return nil }
             effect = .clearHistory(hidden: hidden, acknowledged: acknowledged)
             token = proof.clearHistoryToken
             accounts = proof.clear_history_accounts
@@ -1244,35 +1298,59 @@ final class WorkspaceStore: ObservableObject {
     }
 
     @discardableResult
-    func openComposer(hub: String, target: String, display: String, replyingTo row: ActivityItem? = nil) -> Bool {
+    func openComposer(hub: String, target: String, display: String) -> Bool {
+        pinComposer(hub: hub, target: target, display: display, origin: .directory)
+    }
+
+    private func pinComposer(hub: String, target: String, display: String, origin: ComposerAttempts.Pin.Origin,
+                             replySource source: (row: ActivityItem, scope: DirectoryQueryAttempt.Scope)? = nil) -> Bool {
         guard let app, !app.draftEditFenceActive, !target.isEmpty, let authority = app.hub(hub) else { return false }
         if let draft {
-            if draft.pin.authority.hub == hub && draft.pin.target.utf8.elementsEqual(target.utf8) && draft.pin.reply == row?.activityIdentity { return true }
+            if draft.pin.authority.hub == hub && draft.pin.target.utf8.elementsEqual(target.utf8) && draft.pin.origin == origin { return true }
             guard draft.text.isEmpty, attempts.pending == nil else { return false }
-            app.discard(draft.pin.reply == nil ? .composer : .reply)
+            app.discard(draft.pin.origin.mode == .directory ? .composer : .reply)
         }
-        draft = .init(pin: .init(editor: UUID(), authority: .init(authority), target: target, reply: row?.activityIdentity,
-                                 replyRowGeneration: row?.row_generation.map(OpaqueString.init(wrappedValue:))))
-        replySource = row.flatMap { row in queryScope.map { (row, $0) } }
+        draft = .init(pin: .init(editor: UUID(), authority: .init(authority), target: target, origin: origin))
+        replySource = source
         composerDisplayTarget = display
         composerStatus = .ready
         return true
     }
 
-    func canReply(_ row: ActivityItem) -> Bool {
-        activityValidity == .current && authorityByHub[row.hub] != nil && row.replyTarget != nil && !queryPending && !isRemoving(row) &&
+    func canReply(_ row: ActivityItem) -> Bool { row.replyTarget != nil && canStartActivityDraft(row) }
+
+    private func canStartActivityDraft(_ row: ActivityItem) -> Bool {
+        activityValidity == .current && authorityByHub[row.hub] != nil && !queryPending && !isRemoving(row) &&
             app?.draftEditFenceActive == false
     }
 
-    func reply(to item: ActivityItem) {
-        guard let row = currentActivity(item), canReply(row), let target = row.replyTarget else { return }
-        if !openComposer(hub: row.hub, target: target, display: row.from_display_address ?? target, replyingTo: row) {
-            app?.notice("Draft in progress", "Finish or cancel the pinned draft before replying.")
+    func reply(to item: ActivityItem) { _ = composeFromActivity(item, action: .reply) }
+
+    @discardableResult
+    func composeFromActivity(_ item: ActivityItem, action: ActivityMenuAction) -> Bool {
+        guard let row = currentActivity(item), let command = activityPrimaryAction(for: row),
+              command.action == action, command.enabled, let scope = queryScope else { return false }
+        let opened: Bool
+        switch action {
+        case .reply:
+            guard let target = row.replyTarget else { return false }
+            let origin = ComposerAttempts.Pin.Origin.reply(row.activityIdentity, rowGeneration: row.row_generation.map(OpaqueString.init(wrappedValue:)))
+            opened = pinComposer(hub: row.hub, target: target, display: row.from_display_address ?? target,
+                                 origin: origin, replySource: (row, scope))
+        case .followUp:
+            guard let target = row.followUpTarget else { return false }
+            let rowID = ActivityRowID(row)
+            let discriminator = ActivityItem.recipientDiscriminators(in: activityRows)[rowID]
+            let display = discriminator.map { "\(row.readerDestination) · \($0)" } ?? row.readerDestination
+            opened = pinComposer(hub: row.hub, target: target, display: display, origin: .followUp(rowID))
+        case .markRead, .copy, .details, .remove: return false
         }
+        if !opened { app?.notice("Draft in progress", "Finish or cancel the pinned draft before starting another message.") }
+        return opened
     }
 
     func editComposer(_ text: String) {
-        guard let app, var draft, app.edit(draft.pin.reply == nil ? .composer : .reply, text: text) else { return }
+        guard let app, var draft, app.edit(draft.pin.origin.mode == .directory ? .composer : .reply, text: text) else { return }
         let payloadChanged = !draft.text.trimmedWhitespace.utf8.elementsEqual(text.trimmedWhitespace.utf8)
         attempts.edit(&draft, text: text)
         self.draft = draft
@@ -1281,7 +1359,7 @@ final class WorkspaceStore: ObservableObject {
 
     func closeComposer() {
         guard let app, !app.draftEditFenceActive, let draft else { return }
-        app.discard(draft.pin.reply == nil ? .composer : .reply)
+        app.discard(draft.pin.origin.mode == .directory ? .composer : .reply)
         self.draft = nil
         replySource = nil
         composerDisplayTarget = nil
@@ -1302,7 +1380,7 @@ final class WorkspaceStore: ObservableObject {
             let prepared = try attempts.prepare(&draft, current: .init(hub), supportsLookup: supportsLookup, requestID: id, now: now)
             self.draft = draft
             replyReviews = replyReviews.filter { $0.value.deadline > now }
-            if let reply = draft.pin.reply, let generation = draft.pin.replyRowGeneration,
+            if case .reply(let reply, let generation?) = draft.pin.origin,
                let source = replySource, source.row.activityIdentity == reply {
                 let row = activityRows.first(where: { ActivityRowID($0) == ActivityRowID(source.row) }) ?? source.row
                 if row.isUnreadHuman, row.row_generation.map(OpaqueString.init(wrappedValue:)) == generation,

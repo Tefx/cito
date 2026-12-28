@@ -5,12 +5,13 @@ struct InboxView: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var app: AppStore
     @State private var reading = false
-    @State private var detailsRow: WorkspaceStore.ActivityRowID?
+    @State private var detailsRow: ActivityRowID?
+    @State private var composerFocusRequest: UUID?
     @State private var dismissedReview: UUID?
     @FocusState private var listFocused: Bool
 
     private var active: Bool { store.isOpen && store.query.mode == .activity }
-    private var selection: Binding<WorkspaceStore.ActivityRowID?> {
+    private var selection: Binding<ActivityRowID?> {
         Binding(get: { store.selectedActivity }, set: { id in
             if id != store.selectedActivity { detailsRow = nil }
             store.selectActivity(id)
@@ -30,6 +31,11 @@ struct InboxView: View {
                 }
         }
         .background(Color(nsColor: CitoPalette.canvas))
+        .onAppear {
+            if let id = store.selectedActivity, store.draft?.pin.origin.belongs(to: id) == true {
+                reading = true
+            }
+        }
         .onChange(of: store.query) { _ in reading = false; detailsRow = nil }
         .onChange(of: active) { if !$0 { reading = false; detailsRow = nil } }
         .onChange(of: store.selectedActivity) { if $0 == nil { reading = false; detailsRow = nil } }
@@ -70,14 +76,13 @@ struct InboxView: View {
                                 }
                                 if split || drilledIn {
                                     if let selected { reader(selected) }
-                                    else { CitoPlaceholder("Select a message to read it.") }
+                                    else if !store.activityRows.isEmpty { CitoPlaceholder("Select a message to read it.") }
                                 } else {
                                     activityList(compact: true, selected: selected)
                                 }
                             }
                         }
-                        replyComposer(away: !(split || drilledIn) || store.draft?.pin.reply != selected?.activityIdentity,
-                                      height: size.height)
+                        activityComposer(viewing: split || drilledIn ? selected : nil, height: size.height)
                     }
                 }
             } else {
@@ -96,12 +101,22 @@ struct InboxView: View {
         listFocused = true
     }
 
-    @ViewBuilder private func replyComposer(away: Bool, height: CGFloat) -> some View {
-        if let draft = store.draft, draft.pin.reply != nil {
+    @ViewBuilder private func activityComposer(viewing item: ActivityItem?, height: CGFloat) -> some View {
+        if let draft = store.draft, draft.pin.origin.mode == .activity {
             hairline
-            QuickSearchComposer(store: store, app: app, draft: draft, browsingAway: away,
-                                windowHeight: height, onEscape: store.requestComposerDismissal)
+            QuickSearchComposer(store: store, app: app, draft: draft,
+                browsingAway: item.map { draft.pin.origin.belongs(to: $0.inboxRowID) } != true,
+                windowHeight: height, focusRequest: composerFocusRequest, onEscape: store.requestComposerDismissal)
         }
+    }
+
+    private func beginCompose(_ item: ActivityItem, action: WorkspaceStore.ActivityMenuAction) {
+        if store.composeFromActivity(item, action: action) { focusActivityComposer() }
+    }
+
+    private func focusActivityComposer() {
+        reading = true
+        composerFocusRequest = UUID()
     }
 
     private var hairline: some View {
@@ -114,7 +129,7 @@ struct InboxView: View {
         return layout {
             HStack(spacing: spacing) {
                 activityFilter.fixedSize(horizontal: true, vertical: false)
-                hubFilter
+                hubFilter.layoutPriority(-1)
                 if !wide { Spacer(minLength: 0) }
             }
             HStack(spacing: spacing) {
@@ -128,14 +143,14 @@ struct InboxView: View {
     }
 
     private var activityFilter: some View {
-        CitoSegmentedPicker(label: "Activity filter", options: ActivityFilter.allCases,
+        CitoSegmentedPicker(label: "Activity view", options: store.activityViews,
                             selection: Binding(get: { store.query.filter }, set: { filter in change { $0.filter = filter } }),
                             title: \.title).disabled(!active)
     }
 
     private var hubFilter: some View {
         WorkspaceFilterMenu(model: store.hubFilterMenu, selected: store.query.hub, accessibilityTitle: "Hub filter",
-                            unlistedTitle: singleLineDisplayText(store.query.hub)) { hub in
+                            unlistedTitle: singleLineDisplayText(store.query.hub), compressTitle: true) { hub in
             change { $0.hub = hub }
         }.disabled(!active)
     }
@@ -161,10 +176,6 @@ struct InboxView: View {
             .fixedSize().accessibilityLabel(store.unreadSummary).help(store.unreadSummary)
     }
 
-    private var hasFilters: Bool {
-        !store.query.hub.isEmpty || !store.query.text.wrappedValue.trimmedWhitespace.isEmpty || store.query.filter == .unread
-    }
-
     private var emptyActivity: some View {
         ScrollView {
             if store.queryPending {
@@ -172,14 +183,12 @@ struct InboxView: View {
             } else if store.activity == nil || store.error != nil {
                 CitoEmptyState(icon: "tray", title: "Activity unavailable", description: "Refresh to check for messages.",
                                action: store.error == nil ? .init(title: "Refresh", perform: store.refresh) : nil)
-            } else if hasFilters {
+            } else if store.hasActivityFilters {
                 CitoEmptyState(icon: "magnifyingglass", title: "No matching messages", description: "Change the search or reset the filters.",
-                               action: .init(title: "Reset Filters", perform: {
-                                   change { $0.hub = ""; $0.text = .init(wrappedValue: ""); $0.filter = .me }
-                               }))
+                               action: .init(title: "Reset Filters", perform: store.resetActivityFilters))
             } else {
-                CitoEmptyState(icon: "tray", title: "Inbox is empty",
-                               description: "Messages appear here as they arrive. To send one, choose a person or session in Directory and select Message.")
+                let empty = store.query.filter.emptyState
+                CitoEmptyState(icon: "tray", title: empty.title, description: empty.guidance)
             }
         }
     }
@@ -187,6 +196,7 @@ struct InboxView: View {
     private func activityList(compact: Bool, selected: ActivityItem?) -> some View {
         let rows = store.activityRows
         let selectedID = store.selectedActivity
+        let discriminators = ActivityItem.recipientDiscriminators(in: rows)
         let harnesses = Dictionary(app.menu.harnesses.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let hubNames = Set(app.hubs.lazy.filter(\.enabled).map(\.name))
         let showAllHubs = hubNames.count > 1
@@ -197,12 +207,14 @@ struct InboxView: View {
                 List(selection: selection) {
                     ForEach(rows, id: \.inboxRowID) { item in
                         let id = item.inboxRowID
-                        let meta = item.outbound == true ? nil : item.from_harness.flatMap { harnesses[$0] }
-                        let showHub = store.query.hub.isEmpty && (showAllHubs || !hubNames.contains(item.hub))
-                        activityRow(item, meta: meta, showHub: showHub)
+                        let meta = item.activitySenderIconID.flatMap { harnesses[$0] }
+                        let showHub = item.sent_by_me == true || (store.query.hub.isEmpty && (showAllHubs || !hubNames.contains(item.hub)))
+                        activityRow(item, meta: meta, showHub: showHub, discriminator: discriminators[id])
                             .background {
                                 if listFocused && selectedID == id {
-                                    KeyboardRowMenu { store.activityMenu(for: item).map { keyboardCommands($0, compact: compact) } ?? [] }
+                                    KeyboardRowMenu(onShiftReturn: compact ? { beginRowCompose(item) } : nil) {
+                                        store.activityMenu(for: item).map(keyboardCommands) ?? []
+                                    }
                                 }
                             }
                             .tag(id)
@@ -216,13 +228,13 @@ struct InboxView: View {
                             selection.wrappedValue = first.inboxRowID
                         }
                     }
-                    .contextMenu(forSelectionType: WorkspaceStore.ActivityRowID.self) { items in
+                    .contextMenu(forSelectionType: ActivityRowID.self) { items in
                         if items.count == 1, let id = items.first, let item = store.activityRows.first(where: { $0.inboxRowID == id }),
                            let menu = store.activityMenu(for: item) {
                             ForEach(menu.commands, id: \.action) { command in
                                 if command.action == .remove { Divider() }
                                 Button(command.action.title, role: command.action == .remove ? .destructive : nil) {
-                                    perform(menu, command.action, compact: compact)
+                                    perform(menu, command.action)
                                 }.disabled(!command.enabled)
                             }
                         }
@@ -263,9 +275,12 @@ struct InboxView: View {
         }.background(Color(nsColor: CitoPalette.inset))
     }
 
-    private func activityRow(_ item: ActivityItem, meta: HarnessMeta?, showHub: Bool) -> some View {
+    private func activityRow(_ item: ActivityItem, meta: HarnessMeta?, showHub: Bool, discriminator: String?) -> some View {
+        let sent = item.sent_by_me == true
         let sender = item.inboxSender
-        let subtitle = [item.inboxDestination, showHub ? item.hub : "", activityDateLabel(item.created_at)]
+        let title = sent ? "To \(item.inboxDestination)" : sender
+        let fullTitle = sent ? "To \(item.fullRecipient)" : sender
+        let subtitle = [sent ? "" : item.inboxDestination, showHub ? item.hub : "", activityDateLabel(item.created_at)]
             .map(singleLineDisplayText).filter { !$0.isEmpty }.joined(separator: " · ")
         return HStack(alignment: .top, spacing: CitoTokens.Spacing.small) {
             CitoEntityIcon(iconPath: meta?.icon_path, title: sender, tint: meta?.tint, systemImage: meta?.sf_symbol, size: 20)
@@ -275,8 +290,15 @@ struct InboxView: View {
                         Circle().fill(CitoTokens.foreground(.accent))
                             .frame(width: 7, height: 7).accessibilityHidden(true)
                     }
-                    Text(verbatim: sender).font(CitoTokens.body.weight(item.unread ? .bold : .medium)).lineLimit(1).help(sender)
-                        .accessibilityLabel(item.unread ? "Unread, \(sender)" : sender)
+                    HStack(spacing: CitoTokens.Spacing.tiny) {
+                        Text(verbatim: title).font(CitoTokens.body.weight(item.unread ? .bold : .medium)).lineLimit(1)
+                        if let discriminator {
+                            Text(verbatim: "· \(discriminator)").font(CitoTokens.secondary)
+                                .foregroundStyle(NativeSurfaceTokens.secondary).lineLimit(1)
+                                .frame(maxWidth: 96, alignment: .leading).fixedSize(horizontal: true, vertical: false)
+                        }
+                    }.help(fullTitle).accessibilityElement(children: .ignore)
+                        .accessibilityLabel(item.unread ? "Unread, \(fullTitle)" : fullTitle)
                 }
                 Text(verbatim: subtitle).font(CitoTokens.tabular()).foregroundStyle(NativeSurfaceTokens.secondary).lineLimit(1).help(subtitle)
                 InboxActivityExcerpt(source: .init(wrappedValue: item.message)).font(CitoTokens.body)
@@ -288,26 +310,30 @@ struct InboxView: View {
             .overlay(alignment: .bottom) { hairline.allowsHitTesting(false) }
     }
 
-    private func perform(_ menu: WorkspaceStore.ActivityMenu, _ action: WorkspaceStore.ActivityMenuAction, compact: Bool) {
-        store.performActivityMenu(menu.target, action: action, onReply: {
-            if compact { reading = true }
-        }) { id in
+    private func beginRowCompose(_ item: ActivityItem) -> Bool {
+        guard store.draft == nil, let command = store.activityPrimaryAction(for: item), command.enabled else { return false }
+        beginCompose(item, action: command.action)
+        return true
+    }
+
+    private func perform(_ menu: WorkspaceStore.ActivityMenu, _ action: WorkspaceStore.ActivityMenuAction) {
+        store.performActivityMenu(menu.target, action: action, onCompose: focusActivityComposer) { id in
             detailsRow = id
             reading = true
         }
     }
 
-    private func keyboardCommands(_ menu: WorkspaceStore.ActivityMenu, compact: Bool) -> [KeyboardRowMenu.Command] {
+    private func keyboardCommands(_ menu: WorkspaceStore.ActivityMenu) -> [KeyboardRowMenu.Command] {
         menu.commands.map { command in
             .init(title: command.action.title, enabled: command.enabled, separates: command.action == .remove) {
-                perform(menu, command.action, compact: compact)
+                perform(menu, command.action)
             }
         }
     }
 
     private func reader(_ item: ActivityItem) -> some View {
-        InboxReader(store: store, app: app, copyFeedback: app.copyFeedback, item: item, reply: {
-            store.reply(to: item)
+        InboxReader(store: store, app: app, copyFeedback: app.copyFeedback, item: item, compose: { action in
+            beginCompose(item, action: action)
         }, details: Binding(get: { detailsRow == item.inboxRowID }, set: { detailsRow = $0 ? item.inboxRowID : nil }))
             .id(item.inboxRowID)
     }
@@ -322,5 +348,5 @@ struct InboxView: View {
 }
 
 private extension ActivityItem {
-    var inboxRowID: WorkspaceStore.ActivityRowID { .init(self) }
+    var inboxRowID: ActivityRowID { .init(self) }
 }

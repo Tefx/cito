@@ -73,6 +73,7 @@ struct OffscreenGallery {
         var actions: [() -> Void] = []
         let capture = CaptureButtonStyle { actions.append($0) }
         var showedSettings = false
+        var outboundAlert: NSAlert?
         switch key.first {
         case "g":
             content = AnyView(HowCitoWorksView(close: {}))
@@ -214,14 +215,23 @@ struct OffscreenGallery {
                 workspace.showSettings = { showedSettings = true }
                 content = AnyView(directory.buttonStyle(capture))
             } else { content = AnyView(directory) }
-        case "c":
+        case "c", "o":
             if let raw = response["activity_filter"] as? String, let filter = ActivityFilter(rawValue: raw) {
                 var query = workspace.query
                 query.filter = filter
+                query.hub = response["activity_hub"] as? String ?? ""
+                query.text = .init(wrappedValue: response["activity_query"] as? String ?? "")
                 workspace.changeQuery(query)
             }
             workspace.open(mode: .activity)
             try receiveReadback()
+            if key.hasPrefix("outbound-empty-") {
+                guard workspace.activity != nil, workspace.activityRows.isEmpty, !workspace.queryPending else {
+                    throw RenderError.fixture("Expected a confirmed empty Activity view")
+                }
+                content = AnyView(InboxView(store: workspace, app: app))
+                break
+            }
             guard let row = workspace.activityRows.first else { throw RenderError.fixture(key) }
             workspace.selectActivity(.init(row))
             if ["c03", "c07"].contains(key) {
@@ -252,8 +262,34 @@ struct OffscreenGallery {
                 workspace.reviewApproval(approval)
                 guard workspace.selectedActivity == .init(row) else { throw RenderError.fixture("Review dropped Activity context") }
             }
-            if key == "c05" {
-                content = AnyView(InboxReader(store: workspace, app: app, copyFeedback: app.copyFeedback, item: row, reply: {}, details: .constant(true)))
+            switch key {
+            case "outbound-follow-up":
+                guard workspace.composeFromActivity(row, action: .followUp) else { throw RenderError.fixture(key) }
+                workspace.editComposer("Thanks for checking the rollback. Can you also verify the migration on a fresh install?")
+            case "outbound-unavailable", "outbound-hub-offline":
+                guard (row.followUpTarget != nil) == (key == "outbound-hub-offline"),
+                      workspace.activityPrimaryAction(for: row)?.enabled == false,
+                      workspace.followUpExplanation(for: row) != nil else { throw RenderError.fixture(key) }
+            case "outbound-details":
+                guard row.deliveryReceiptLabel == "Accepted · live stream" else { throw RenderError.fixture(key) }
+            case "outbound-all":
+                guard row.outbound == true, row.activitySenderIconID.flatMap(app.menu.harness) != nil,
+                      workspace.activityPrimaryAction(for: row) == nil else { throw RenderError.fixture(key) }
+            case "outbound-clear-sent":
+                guard workspace.bulkReview(.markRead) == nil, let review = workspace.bulkReview(.clearHistory) else {
+                    throw RenderError.fixture(key)
+                }
+                workspace.confirmBulk(review)
+                guard let request = app.confirmation else { throw RenderError.fixture(key) }
+                let (alert, primary, cancel) = AppShell.makeConfirmationAlert(request)
+                guard primary === cancel else { throw RenderError.fixture(key) }
+                outboundAlert = alert
+            default: break
+            }
+            let showDetails = ["c05", "outbound-details"].contains(key)
+            if showDetails || (width < 720 && ["outbound-unavailable", "outbound-hub-offline"].contains(key)) {
+                content = AnyView(InboxReader(store: workspace, app: app, copyFeedback: app.copyFeedback, item: row,
+                                              compose: { _ in }, details: .constant(showDetails)))
             } else { content = AnyView(InboxView(store: workspace, app: app)) }
         default:
             let tab: SettingsStore.Tab = switch key {
@@ -371,6 +407,24 @@ struct OffscreenGallery {
         }
         if key == "a17" {
             try captureLegacyMenu(in: window, output: output.appendingPathComponent(filename + ".png"))
+        } else if let alert = outboundAlert {
+            // Native sheets can be wider than a compact parent. Preserve both
+            // the requested Inbox geometry and the alert's natural point size.
+            alert.window.appearance = NSAppearance(named: appearance)
+            alert.icon = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: "Warning")
+            alert.layout()
+            let parent = try bitmap(window.contentView!, key: filename, appearance: appearance)
+            let dialog = try bitmap(alert.window.contentView!, key: filename, appearance: appearance)
+            let backdrop = NSHostingView(rootView: ZStack(alignment: .top) {
+                Image(nsImage: image(parent)).overlay(.black.opacity(0.24))
+                Image(nsImage: image(dialog))
+                    .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+                    .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color(nsColor: CitoPalette.hairline)) }
+                    .padding(.top, 6)
+            }.frame(width: max(parent.size.width, dialog.size.width), height: parent.size.height)
+              .background(Color(nsColor: CitoPalette.canvas)))
+            backdrop.frame.size = .init(width: max(parent.size.width, dialog.size.width), height: parent.size.height)
+            try snapshot(backdrop, key: filename, output: output, appearance: appearance)
         } else { try snapshot(window.contentView!, key: filename, output: output, appearance: appearance) }
         if key == "b10" || key == "b11" {
             guard actions.count == 1, let recover = actions.first else {
@@ -497,7 +551,13 @@ struct OffscreenGallery {
         (view as? NSScrollView) ?? view.subviews.lazy.compactMap(fleetScroll(in:)).first
     }
 
-    private static func snapshot(_ view: NSView, key: String, output: URL, appearance: NSAppearance.Name) throws {
+    private static func image(_ bitmap: NSBitmapImageRep) -> NSImage {
+        let result = NSImage(size: bitmap.size)
+        result.addRepresentation(bitmap)
+        return result
+    }
+
+    private static func bitmap(_ view: NSView, key: String, appearance: NSAppearance.Name) throws -> NSBitmapImageRep {
         let bounds = view.bounds
         guard bounds.width > 0, bounds.height > 0,
               let image = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(bounds.width * 2), pixelsHigh: Int(bounds.height * 2),
@@ -508,7 +568,12 @@ struct OffscreenGallery {
         view.layoutSubtreeIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.06))
         view.cacheDisplay(in: bounds, to: image)
-        guard let png = image.representation(using: .png, properties: [:]) else { throw RenderError.bitmap(key) }
+        return image
+    }
+
+    private static func snapshot(_ view: NSView, key: String, output: URL, appearance: NSAppearance.Name) throws {
+        let data = try bitmap(view, key: key, appearance: appearance)
+        guard let png = data.representation(using: .png, properties: [:]) else { throw RenderError.bitmap(key) }
         try png.write(to: output.appendingPathComponent(key + ".png"), options: .withoutOverwriting)
     }
 }

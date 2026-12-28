@@ -11,8 +11,28 @@ struct ComposerAttempts {
         let editor: UUID
         let authority: ControlFence
         @OpaqueString var target: String
-        let reply: ActivityIdentity?
-        let replyRowGeneration: OpaqueString?
+        let origin: Origin
+
+        enum Origin: Equatable {
+            case directory
+            case reply(ActivityIdentity, rowGeneration: OpaqueString?)
+            case followUp(ActivityRowID)
+
+            var mode: DirectoryMode {
+                switch self {
+                case .directory: .directory
+                case .reply, .followUp: .activity
+                }
+            }
+
+            func belongs(to row: ActivityRowID) -> Bool {
+                switch self {
+                case .directory: false
+                case .reply(let signal, _): signal == row.signal && !row.outbound
+                case .followUp(let source): source == row
+                }
+            }
+        }
     }
 
     struct Draft {
@@ -115,9 +135,11 @@ struct ComposerAttempts {
                                             "auth_mode": current.authMode, "principal_id": principal] as [String: Any]
             if reconcile { fields["reconcile_only"] = true }
         }
-        if let reply = draft.pin.reply {
+        switch draft.pin.origin {
+        case .reply(let reply, _):
             fields["in_reply_to"] = reply.hub.isEmpty ? reply.signalID : "\(reply.hub):\(reply.signalID)"
             fields["parent_seq"] = reply.seq
+        case .directory, .followUp: break
         }
         let prepared = try OutboundRequest(.sendSignal, fields: fields).prepare()
         if !reconcile { draft.intent.publication = .unresolved(since: now) }
@@ -166,7 +188,7 @@ struct ComposerAttempts {
         let ownsDraft = owns(draft, submission)
         func result(_ outcome: Outcome, _ reference: ComposerReference? = nil) -> Settlement {
             let publication = reference.map {
-                Publication(requestID: request, authority: authority, mode: submission.pin.reply == nil ? .directory : .activity, reference: $0)
+                Publication(requestID: request, authority: authority, mode: submission.pin.origin.mode, reference: $0)
             }
             return .init(outcome: outcome, ownsDraft: ownsDraft, publication: publication, receipt: receipt)
         }

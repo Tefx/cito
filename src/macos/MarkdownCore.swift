@@ -1021,25 +1021,72 @@ struct ActivityExcerpt {
 
 extension ActivityItem {
     var readerSender: String {
-        if outbound == true { return "You" }
-        let user = from_user.isEmpty ? "" : "@\(from_user)"
-        let name = [display_from_title ?? "", user].filter { !$0.isEmpty }.joined(separator: " · ")
-        return name.isEmpty ? "Unknown sender" : name
+        if sent_by_me == true { return "You" }
+        let user = from_user.singleLineActivityText
+        let title = [display_from_title, from_title].compactMap { $0?.singleLineActivityText }
+            .first { !$0.isEmpty && $0 != "You" }
+        let name = [title ?? "", user.isEmpty ? "" : "@\(user)"].filter { !$0.isEmpty }.joined(separator: " · ")
+        return name.isEmpty ? (from_harness == nil ? "CLI" : "Unknown sender") : name
     }
 
     var readerDestination: String {
+        if for_me == true { return "You" }
         let title = target_title.singleLineActivityText
-        guard target_harness == "human" else { return title.isEmpty ? "Agent" : title }
+        guard target_harness == "human" else { return title.isEmpty || title == "You" ? "Agent" : title }
         let address = target_display_address?.singleLineActivityText ?? ""
         let scoped = target_scoped_id?.trimmedWhitespace ?? ""
         if !address.isEmpty, address != scoped, address.hasPrefix("@") || address.contains(":@") {
             return address
         }
-        guard outbound == true else { return "You" }
-        return !title.isEmpty && title != address && title != scoped ? title : "Human"
+        return !title.isEmpty && title != "You" && title != address && title != scoped ? title : "Human"
     }
 
-    var replyUnavailable: Bool { isIncomingHuman && replyTarget == nil }
+    var fullRecipient: String {
+        let title = readerDestination
+        let address = [target_display_address, target_scoped_id].compactMap { $0?.singleLineActivityText }.first { !$0.isEmpty }
+        guard let address, address != title else { return title }
+        return "\(title) · \(address)"
+    }
+
+    var activitySenderIconID: String? { from_harness == "human" ? nil : from_harness }
+
+    static func recipientDiscriminators(in rows: [ActivityItem]) -> [ActivityRowID: String] {
+        let sent = rows.filter { $0.sent_by_me == true }
+        var result: [ActivityRowID: String] = [:]
+        for group in Dictionary(grouping: sent, by: \.readerDestination).values {
+            let destinations = Dictionary(grouping: group, by: \.recipientIdentity)
+            guard destinations.count > 1 else { continue }
+            let labels = Dictionary(grouping: destinations.values.compactMap(\.first), by: \.shortRecipientAddress)
+            for row in group {
+                // A projected short address can repeat across owners, apps or Hubs.
+                let short = row.shortRecipientAddress
+                result[.init(row)] = labels[short]?.count == 1 ? short : row.recipientIdentity.wrappedValue
+            }
+        }
+        return result
+    }
+
+    private var recipientIdentity: OpaqueString {
+        .init(wrappedValue: target_scoped_id ?? "\(hub):\(listener_id)")
+    }
+
+    private var shortRecipientAddress: String {
+        let display = target_display_address?.singleLineActivityText ?? ""
+        if display.hasPrefix("@") { return display }
+        if let index = display.lastIndex(of: "#"), display.distance(from: index, to: display.endIndex) > 1 {
+            return String(display[index...])
+        }
+        return "#\(recipientIdentity.wrappedValue.singleLineActivityText.suffix(8))"
+    }
+
+    var deliveryReceiptLabel: String? {
+        switch delivery_hint {
+        case "live_stream": "Accepted · live stream"
+        case "push_queued": "Accepted · wake queued"
+        case "inbox_only": "Accepted · stored in inbox"
+        default: nil
+        }
+    }
 
     var activityHeldReason: String? {
         guard let reason = held_reason, !reason.isEmpty else { return nil }

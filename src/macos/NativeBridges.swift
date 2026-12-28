@@ -14,6 +14,7 @@ struct KeyboardRowMenu: NSViewRepresentable {
 
     final class Anchor: NSView {
         var commands: () -> [Command] = { [] }
+        var onShiftReturn: (() -> Bool)?
         private var monitor: Any?
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -23,11 +24,13 @@ struct KeyboardRowMenu: NSViewRepresentable {
             stopMonitoring()
             guard window != nil else { return }
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                guard let self, let window, event.window === window, window.isKeyWindow,
-                      event.keyCode == kVK_F10, !event.isARepeat,
-                      event.modifierFlags.intersection([.command, .control, .option, .shift]) == .shift,
-                      showMenu() else { return event }
-                return nil
+                guard let self, let window, event.window === window, window.isKeyWindow, !event.isARepeat,
+                      event.modifierFlags.intersection([.command, .control, .option, .shift]) == .shift else { return event }
+                switch Int(event.keyCode) {
+                case kVK_F10: return showMenu() ? nil : event
+                case kVK_Return, kVK_ANSI_KeypadEnter: return onShiftReturn?() == true ? nil : event
+                default: return event
+                }
             }
         }
 
@@ -58,10 +61,14 @@ struct KeyboardRowMenu: NSViewRepresentable {
         }
     }
 
+    var onShiftReturn: (() -> Bool)? = nil
     let commands: () -> [Command]
 
     func makeNSView(context: Context) -> Anchor { Anchor() }
-    func updateNSView(_ view: Anchor, context: Context) { view.commands = commands }
+    func updateNSView(_ view: Anchor, context: Context) {
+        view.commands = commands
+        view.onShiftReturn = onShiftReturn
+    }
     static func dismantleNSView(_ view: Anchor, coordinator: ()) { view.stopMonitoring() }
 }
 

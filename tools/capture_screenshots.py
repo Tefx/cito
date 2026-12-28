@@ -23,7 +23,7 @@ import tempfile
 import threading
 import time
 
-from screenshot_fixture import INVITE_URL, UPDATE_FAILURES, ndjson, response, state, validate
+from screenshot_fixture import INVITE_URL, LONG_ACTIVITY_HUB, OUTBOUND_VIEWS, UPDATE_FAILURES, ndjson, response, state, validate
 from wcag_contrast import audit, digest, png_srgb, ratio
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -729,7 +729,14 @@ def audit_controls(directory):
     audit(directory, CONTROLS, annotations)
 
 
-def capture_offscreen(output, shots, *, single_shot=False, option_c=False, device_naming=False):
+OUTBOUND_SHOTS = tuple(
+    Shot(f"{name}-{appearance.lower()}-{width}", name.replace("-", " ").title(), "Inbox", appearance,
+         "", "Activity text", "Activity control", size=(width, 590), scenario=f"outbound-{name}")
+    for name in OUTBOUND_VIEWS for appearance in ("Light", "Dark") for width in (840, 720, 719, 320)
+)
+
+
+def capture_offscreen(output, shots, *, single_shot=False, option_c=False, device_naming=False, outbound=False):
     if sys.platform != "darwin":
         raise ValueError("Offscreen capture requires macOS AppKit and SwiftUI")
     if single_shot:
@@ -765,8 +772,15 @@ def capture_offscreen(output, shots, *, single_shot=False, option_c=False, devic
                            query={"b01": "Release Review", "b10": "No matches"}.get(key, ""))
         if key in {"c09", "c10"}:
             request["filter"] = "unread" if key == "c09" else "all"
+        if outbound:
+            name = key.removeprefix("outbound-")
+            request.update(mode="activity", filter=OUTBOUND_VIEWS[name])
+            if name == "empty-filtered":
+                request.update(hub=LONG_ACTIVITY_HUB, query="No matching release")
+            elif name == "clear-sent":
+                request.update(hub="personal", query="rollback")
         shot_data = dict(key=key, filename=shot.key, width=w, height=h, dark=shot.appearance == "Dark",
-                         opaque=shot.reduce_transparency or (option_c and shot.surface != "Popover"),
+                         opaque=outbound or shot.reduce_transparency or (option_c and shot.surface != "Popover"),
                          state=snapshot_frame, response=response(request, now, shot=key))
         if shot.surface == "Artwork":
             shot_data["app_icon"] = str(ROOT / "bin/AppIcon.icns")
@@ -790,7 +804,7 @@ def capture_offscreen(output, shots, *, single_shot=False, option_c=False, devic
                         ROOT / "tools/offscreen_gallery.swift", "-o", binary], check=True, timeout=180)
         subprocess.run([binary, output, *(["--single-shot"] if single_shot else [])],
                        input=json.dumps(shot_input), text=True, cwd=scratch,
-                       env={"HOME": tmp, "CITO_STATE_DIR": str(scratch / "state")}, check=True, timeout=30)
+                       env={"HOME": tmp, "CITO_STATE_DIR": str(scratch / "state")}, check=True, timeout=120 if outbound else 30)
     exceptions = {"a01": "Flat white surround; desktop compositing unproven.",
                   "a02": "Flat black surround; desktop compositing unproven.",
                   "a03": "Flat black surround; desktop compositing unproven.",
@@ -832,6 +846,10 @@ def capture_offscreen(output, shots, *, single_shot=False, option_c=False, devic
         w, h = image.size
         if not w or not h or w % 2 or h % 2:
             raise ValueError(f"Invalid 2x bitmap dimensions for {shot.key}")
+        if outbound and shot.size:
+            width, height = shot.size
+            if h != height * 2 or (w != width * 2 and not (shot.scenario == "outbound-clear-sent" and w > width * 2)):
+                raise ValueError(f"Unexpected Activity viewport for {shot.key}: {w // 2}×{h // 2} pt")
         if (option_c or device_naming) and shot.size and shot != LEGACY_DEVICE_MENU:
             width, height = shot.size
             min_height = 100 if shot.scenario == "help" else 140
@@ -843,14 +861,21 @@ def capture_offscreen(output, shots, *, single_shot=False, option_c=False, devic
                                          "Fixture state only; window attachment, input and tracking are not exercised."
                                          if option_c or device_naming else exceptions.get(shot.key)),
                                   size_points=[w // 2, h // 2], size_pixels=[w, h], sha256=digest(path))
+        if outbound:
+            evidence[shot.key].update(viewport_points=list(shot.size), notes=(
+                "Native alert backing store composited with the Inbox; sheet attachment untested."
+                if shot.scenario == "outbound-clear-sent" else
+                "Reader disclosure rendered directly; native menu tracking untested."
+                if shot.scenario == "outbound-details" else "Isolated fixture state; no desktop interaction."))
         if shot == LEGACY_DEVICE_MENU:
             evidence[shot.key].update(source="WindowServer native tracking menu (isolated fixture)",
                                       notes="Production device options menu on a flat surround; no Rename Device action on the older Hub.")
     if single_shot:
         print(f"Rendered {output / (shots[0].key + '.png')} ({w}×{h}); no gallery reports changed.")
         return
-    if device_naming:
-        contact_sheet(output, shots, offscreen=True)
+    if device_naming or outbound:
+        if not outbound:
+            contact_sheet(output, shots, offscreen=True)
         (output / "capture-manifest.json").write_text(json.dumps(evidence, indent=2) + "\n")
         print(f"Captured {len(shots)} 2x images in {output}; see the manifest for each capture source.")
         return
@@ -918,14 +943,15 @@ def main():
     gallery = parser.add_mutually_exclusive_group()
     gallery.add_argument("--option-c", action="store_true", help="use the paired Option C backing-store suite")
     gallery.add_argument("--device-naming", action="store_true", help="use the paired device naming and artwork backing-store suite")
+    gallery.add_argument("--outbound", action="store_true", help="use the local outbound Activity key-state suite")
     parser.add_argument("--include-native-menu", action="store_true",
                         help="include the older-Hub tracking menu; requires a 2× desktop and existing Screen Recording permission")
-    parser.add_argument("--shot", choices=[shot.key for shot in (*SHOTS, *OPTION_C, *DEVICE_NAMING_SHOTS, LEGACY_DEVICE_MENU)],
+    parser.add_argument("--shot", choices=[shot.key for shot in (*SHOTS, *OPTION_C, *DEVICE_NAMING_SHOTS, *OUTBOUND_SHOTS, LEGACY_DEVICE_MENU)],
                         help="with --offscreen, add only this PNG without changing gallery reports")
     parser.add_argument("--contrast-samples", type=Path, help="reviewed --audit-only annotations beside the source PNGs")
     parser.add_argument("--delay", type=float, default=8, help="seconds to prepare after triggering a capture (1–30)")
     args = parser.parse_args()
-    shots = DEVICE_NAMING_SHOTS if args.device_naming else OPTION_C if args.option_c else SHOTS
+    shots = OUTBOUND_SHOTS if args.outbound else DEVICE_NAMING_SHOTS if args.device_naming else OPTION_C if args.option_c else SHOTS
     if args.include_native_menu:
         if not args.device_naming or not (args.offscreen or args.dry_run):
             parser.error("--include-native-menu requires --device-naming with --offscreen or --dry-run")
@@ -934,7 +960,9 @@ def main():
         parser.error("--device-naming requires --offscreen, --dry-run or --validate-fixture")
     if args.option_c and not (args.offscreen or args.audit_only or args.dry_run or args.validate_fixture):
         parser.error("--option-c requires --offscreen, --audit-only or fixture validation")
-    if (args.option_c or args.device_naming) and args.output_dir == DEFAULT_OUTPUT and not (args.dry_run or args.validate_fixture):
+    if args.outbound and not (args.offscreen or args.dry_run or args.validate_fixture):
+        parser.error("--outbound requires --offscreen, --dry-run or --validate-fixture")
+    if (args.option_c or args.device_naming or args.outbound) and args.output_dir == DEFAULT_OUTPUT and not (args.dry_run or args.validate_fixture):
         parser.error("This gallery requires an explicit --output-dir to preserve the baseline")
     if args.shot and args.shot not in {shot.key for shot in shots}:
         parser.error("--shot does not belong to the selected suite")
@@ -970,7 +998,8 @@ def main():
         return 0 if passed else 1
     if args.offscreen:
         selected = tuple(shot for shot in shots if not args.shot or shot.key == args.shot)
-        capture_offscreen(output, selected, single_shot=bool(args.shot), option_c=args.option_c, device_naming=args.device_naming)
+        capture_offscreen(output, selected, single_shot=bool(args.shot), option_c=args.option_c,
+                          device_naming=args.device_naming, outbound=args.outbound)
         return 0
     if not args.ui_binary:
         parser.error("live capture requires --ui-binary")

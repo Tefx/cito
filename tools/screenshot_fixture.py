@@ -83,6 +83,45 @@ MESSAGES = [
          message="The review is ready. Which test should we run first?", unread=True, can_reply=True,
          row_generation="gallery-row-110", created_at="2026-05-28T11:55:00Z"),
 ]
+OUTBOUND_VIEWS = {"sent": "sent", "follow-up": "sent", "unavailable": "sent", "details": "sent", "all": "all",
+                  "empty-for-me": "me", "empty-unread": "unread", "empty-sent": "sent", "empty-all": "all",
+                  "empty-filtered": "sent", "clear-sent": "sent", "hub-offline": "sent"}
+LONG_ACTIVITY_HUB = "Release Engineering West Conference Room"
+
+
+def outbound_global_unread(shot):
+    return 0 if shot in {"outbound-empty-for-me", "outbound-empty-unread", "outbound-empty-all"} else len(MESSAGES)
+
+
+def outbound_activity(shot):
+    if shot.startswith("outbound-empty-"):
+        return []
+    messages = []
+    recipients = [("Release Review", "alice", "a31f"), ("Release Review", "bob", "b72c"),
+                  ("Prepare the rollback checklist for the next maintenance window", "alice", "f56d"),
+                  ("Client compatibility", "bob", "d93a"), ("Deployment readiness", "alice", "e82a")]
+    for index in range(28):
+        title, owner, suffix = recipients[index % len(recipients)]
+        current = dict(hub="personal", signal_id=f"sent-{index}", seq=270 - index, listener_id=f"review-{suffix}",
+                       for_me=False, outbound=True, sent_by_me=True, unread=False, can_reply=False, can_follow_up=True,
+                       from_user="alice", from_harness="human", from_host_name="Studio Desk", from_title="You",
+                       target_harness="reviewer", target_title=title, target_display_address=f"{owner}/reviewer#{suffix}",
+                       target_scoped_id=f"personal:{owner}/reviewer#{suffix}", created_at="2026-05-28T12:00:00Z",
+                       message="Please confirm the rollback test before the release. If it fails, add the result to the checklist.",
+                       delivery_hint=("live_stream", "push_queued", "inbox_only")[index % 3])
+        messages.append(current)
+    if shot == "outbound-unavailable":
+        messages[0].update(can_follow_up=False, follow_up_unavailable_reason="recipient_unavailable")
+    elif shot == "outbound-all":
+        messages.insert(0, dict(messages[0], signal_id="agent-release", seq=290, sent_by_me=False, can_follow_up=False,
+                                from_harness="builder", from_title="Build Verification", from_user="bob",
+                                message="The compatibility matrix is ready. Review the supported deployment targets before merging."))
+        messages.insert(2, dict(messages[1], signal_id="cli-release", seq=289, sent_by_me=False, can_follow_up=False,
+                                from_harness=None, from_title="", from_user="", message="Published the release checklist."))
+        messages[3:3] = [dict(row, for_me=True, from_title=row["display_from_title"]) for row in MESSAGES]
+    return messages
+
+
 UPDATE = dict(install_ownership="standalone_managed", current_version="0.34.1", latest_version="0.35.0",
               release_url="https://releases.example.com/cito", state="available", major_jump=False, progress="idle")
 INVITE_URL = "https://studio.example.com"
@@ -121,6 +160,8 @@ OPTION_MESSAGES = [*MESSAGES, *(dict(READ_HISTORY, signal_id=f"signal:history-{i
 
 
 def hubs_for(shot):
+    if shot == "outbound-hub-offline":
+        return [dict(HUBS[0], status="offline"), *HUBS[1:]]
     if shot == "a07":
         return HUBS[:1]
     if shot == "d10":
@@ -240,6 +281,15 @@ def state(now_ms, *, shot=None):
     if dense:
         available.extend(dict(available[0], title=f"Candidate {i:02}", session_id=f"ready-{i}") for i in range(3, 13))
     hubs = hubs_for(shot)
+    outbound_gallery = bool(shot and shot.startswith("outbound-"))
+    if outbound_gallery:
+        hubs = [*hubs, dict(HUBS[1], name=LONG_ACTIVITY_HUB, url="https://id.example.com", endpoint="https://id.example.com")]
+        return dict(op="state", status="ready", hubs=hubs, listeners=[], activity_supports_sent=True,
+                    composer_reconcile_only=True, unread_count=outbound_global_unread(shot), harnesses=[
+                        dict(id="builder", display_name="Builder", sf_symbol="hammer.fill", tint="purple", tier="stable",
+                             order=10, kind="agent-harness"),
+                        dict(id="reviewer", display_name="Reviewer", sf_symbol="checkmark.seal", tint="green", tier="stable",
+                             order=20, kind="agent-harness")])
     if dense:
         hubs = [dict(hubs[0], fleet_active_count=len(fleet) - 1), *hubs[1:]]
     if shot == "b11":
@@ -302,9 +352,15 @@ def directory(request, *, include_history=False, retained_ids=(), shot=None):
                     harness_mode=request.get("harness_mode", ""))
     if request.get("mode") == "activity":
         filter_name = request.get("filter", "me")
-        messages = OPTION_MESSAGES if shot in OPTION_INBOX else [*MESSAGES, READ_HISTORY] if include_history else MESSAGES
+        outbound_gallery = bool(shot and shot.startswith("outbound-"))
+        if outbound_gallery:
+            messages = outbound_activity(shot)
+        else:
+            messages = OPTION_MESSAGES if shot in OPTION_INBOX else [*MESSAGES, READ_HISTORY] if include_history else MESSAGES
         scoped = [row for row in messages if hub in ("", row["hub"])]
         rows = [row for row in scoped if (filter_name != "unread" or row["unread"])
+                and (filter_name != "sent" or row.get("sent_by_me"))
+                and (filter_name != "me" or row.get("for_me", True))
                 and query.strip().casefold() in row["message"].casefold()]
         unread = sum(row["unread"] for row in rows)
         offset = request.get("activity_offset", 0)
@@ -328,6 +384,8 @@ def directory(request, *, include_history=False, retained_ids=(), shot=None):
         if rows and len(current) == len(rows):
             bulk.update(clear_history_accounts=accounts, clear_history_snapshot="gallery-clear-cas")
         page["activity_bulk"] = bulk
+        if outbound_gallery:
+            page.update(activity_supports_sent=True, unread_count=outbound_global_unread(shot))
         return dict(op="directory", **selector, **page)
     inventory = ([dict(row, copy_address=f'{row["hub"]}/{row["display_address"]}') for row in OPTION_FLEET if row["can_message"]]
                  if shot in OPTION_DIRECTORY else PEERS)
@@ -430,6 +488,16 @@ def require(condition, message):
 
 
 def validate():
+    for name, view in OUTBOUND_VIEWS.items():
+        shot = f"outbound-{name}"
+        request = dict(mode="activity", filter=view, query="no match" if name == "empty-filtered" else "")
+        page = directory(request, shot=shot)
+        require(state(FIXED_TIME_MS, shot=shot)["activity_supports_sent"] and page["activity_supports_sent"],
+                "Sent capability must be projected on state and Activity frames")
+        require(bool(page["activity"]) != name.startswith("empty-"), "Outbound fixture state mismatch")
+        if view == "sent":
+            require(page["activity_unread_count"] == 0 and page["activity_bulk"]["mark_read_snapshot"] is None
+                    and all(row["sent_by_me"] for row in page["activity"]), "Sent must be authored by the viewer and never ACK")
     now = FIXED_TIME_MS
     frames = validation_frames()
     require(tuple(frame["op"] for frame in frames) == OPS, "Incoming frame operation coverage drift")
