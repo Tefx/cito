@@ -1145,6 +1145,7 @@ fn remote_approval_hints_project_without_changing_activity_or_unread() -> Result
             }) {
                 assert_eq!(snapshot["unread_count"], baseline["unread_count"]);
                 assert_eq!(snapshot["activity"], baseline["activity"]);
+                assert_eq!(snapshot["activity_supports_sent"], true);
                 assert_eq!(snapshot["activity_bulk"], baseline["activity_bulk"]);
                 return Ok(snapshot);
             }

@@ -3528,7 +3528,7 @@ fn sqlite_pre_v4_and_additive_v7_upgrades_preserve_outbound_recovery_rows() {
     let daemon = f.daemon(&[]);
     assert_eq!(
         db.query("PRAGMA user_version", &[]).unwrap()[0]["user_version"],
-        7
+        8
     );
     assert!(db
         .query(
@@ -3560,7 +3560,7 @@ fn sqlite_pre_v4_and_additive_v7_upgrades_preserve_outbound_recovery_rows() {
     f.daemon(&[]);
     assert_eq!(
         db.query("PRAGMA user_version", &[]).unwrap(),
-        [json!({"user_version":7})]
+        [json!({"user_version":8})]
     );
     assert_eq!(
         f.rows("SELECT signal_id,delivery_hint FROM local_sent_idempotency"),
@@ -3652,7 +3652,7 @@ fn snapshot_unread_count_precedes_activity_limit_and_utf8_frame_bounding() {
         .all(|v| v["message"].as_str().unwrap().len() <= 512));
     assert_eq!(
         db.query("PRAGMA user_version", &[]).unwrap()[0]["user_version"],
-        7
+        8
     );
     assert_eq!(
         db.query("SELECT COUNT(*) AS n FROM local_signals", &[])
@@ -7546,7 +7546,7 @@ fn implicit_send_reuses_local_reservations_after_default_hub_recovers() {
     db.execute("DROP TABLE local_hub_aliases", &[]).unwrap();
     assert_eq!(
         db.query("PRAGMA user_version", &[]).unwrap(),
-        vec![json!({"user_version":7})]
+        vec![json!({"user_version":8})]
     );
     f.daemon(&[]);
     assert_eq!(send(alias_args.clone()), alias_receipt);
@@ -7719,9 +7719,9 @@ fn assert_legacy_alias_migration_replays_v76_fallback(r2_schema: bool) {
         json!({"hub_url":url,"alias":"previous","route_url":"","target_hub":null,"source_config":null})
     };
     assert_eq!(f.rows("SELECT * FROM local_hub_aliases"), [prior_alias]);
-    assert_eq!(f.rows("PRAGMA user_version"), [json!({"user_version":7})]);
+    assert_eq!(f.rows("PRAGMA user_version"), [json!({"user_version":8})]);
     f.daemon(&[]);
-    assert_eq!(f.rows("PRAGMA user_version"), [json!({"user_version":7})]);
+    assert_eq!(f.rows("PRAGMA user_version"), [json!({"user_version":8})]);
     assert_eq!(
         f.rows("SELECT * FROM local_hub_aliases"),
         [json!({

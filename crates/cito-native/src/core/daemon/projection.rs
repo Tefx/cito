@@ -95,6 +95,10 @@ const ACTIVITY_FIELDS: &[&str] = &[
     "message_truncated",
     "for_me",
     "can_reply",
+    "sent_by_me",
+    "can_follow_up",
+    "follow_up_unavailable_reason",
+    "delivery_hint",
 ];
 fn message_preview(message: &str) -> Option<String> {
     const LIMIT: usize = 512;
@@ -162,6 +166,79 @@ pub(super) fn include_local_peers(
 
 pub(super) fn directory_identity(row: &Value) -> (String, String) {
     (string(row, "hub").into(), string(row, "listener_id").into())
+}
+
+fn is_node_routable(
+    state: &LocalState,
+    slot: &HubClient,
+    peers: &[Value],
+    node: &str,
+    now: u64,
+    allow_unobserved: bool,
+) -> bool {
+    let local_stopped = state
+        .listener(&slot.name, node)
+        .ok()
+        .flatten()
+        .filter(|local| {
+            local["status"] != "ACTIVE"
+                && local["status"] != "FENCED_INACTIVE"
+                && local["binding_generation"].as_u64().unwrap_or(0) > 0
+                && (string(local, "hub_url").is_empty()
+                    || slot.matches_endpoint(string(local, "hub_url")))
+                && principal_ids_equal(
+                    string(local, "principal_id"),
+                    string(&slot.identity, "principal_id"),
+                )
+        });
+    if local_stopped.is_none() && allow_unobserved {
+        return true;
+    }
+    peers.iter().any(|peer| {
+        if !same_node_id(string(peer, "listener_id"), node)
+            || !(peer["scope"] == "workspace"
+                || principal_ids_equal(
+                    string(peer, "principal_id"),
+                    string(&slot.identity, "principal_id"),
+                ))
+        {
+            return false;
+        }
+        let Some(local) = &local_stopped else {
+            return is_live_peer(peer, now);
+        };
+        if peer["human_paused"] == true {
+            return false;
+        }
+        // A stop only covers this attachment and generation, not a new
+        // incarnation or an attachment on another host.
+        let host = string(local, "host_id");
+        let stopped_channel = format!("{host}:{}", string(local, "harness"));
+        let stopped_gen = local["binding_generation"].as_u64().unwrap_or(0);
+        let node_gen = peer["binding_generation"].as_u64().unwrap_or(0);
+        if let Some(channels) = peer["channels"].as_object() {
+            let observed_now = registration_now(peer, now);
+            channels.iter().any(|(id, channel)| {
+                let generation = if peer["harness"] == "human" {
+                    channel["binding_generation"].as_u64().unwrap_or(0)
+                } else {
+                    node_gen
+                };
+                (id != &stopped_channel || generation > stopped_gen)
+                    && matches!(
+                        attachment_availability(channel, observed_now),
+                        "ACTIVE" | "DISCONNECTED_RETAINED"
+                    )
+            })
+        } else {
+            let peer_host = string(peer, "host_id");
+            ((!peer_host.is_empty() && peer_host != host) || node_gen > stopped_gen)
+                && matches!(
+                    evaluate_node_lease(peer, now),
+                    "ACTIVE" | "DISCONNECTED_RETAINED"
+                )
+        }
+    })
 }
 
 fn same_hub_sender<'a>(hub: &str, source: &'a str) -> Option<&'a str> {
@@ -1211,6 +1288,7 @@ impl DaemonService {
         samples: &HashMap<&str, HubSample>,
     ) -> Vec<Value> {
         let now = now_ms();
+        let mut human_nodes = HashMap::new();
         rows.into_iter()
             .map(|mut row| {
                 let hub = string(&row, "hub").to_owned();
@@ -1218,9 +1296,12 @@ impl DaemonService {
                 let peers = addresses.get(hub).map(Vec::as_slice).unwrap_or_default();
                 let viewer = self.slots.get(hub).map_or(&Value::Null, |slot| &slot.identity);
                 let outbound = row["outbound"] == 1;
-                let target = if outbound {
-                    row["from_harness"] = json!("human");
+                let sent_by_me = row["sent_by_me"] == true;
+                if sent_by_me && string(&row, "from_title").is_empty() {
                     row["from_title"] = json!("You");
+                }
+                let target = if outbound {
+                    row["from_host_id"] = json!(self.host_id);
                     json!({"owner_user":row["target_user"],"harness":row["target_harness"],"title":row["target_title"],"listener_id":row["listener_id"],"public_id":row["target_public_id"]})
                 } else { self
                     .state
@@ -1229,11 +1310,13 @@ impl DaemonService {
                     .flatten()
                     .unwrap_or(Value::Null) };
                 row["outbound"] = json!(outbound);
-                let for_me = !outbound && target["harness"] == "human";
+                let for_me = row["for_me"] == true;
                 row["unread"] = json!(for_me && row["acknowledged_at_ms"].is_null());
                 row["target_harness"] = json!(string(&target, "harness"));
                 row["target_title"] = json!(string(&target, "title"));
-                row["target_scoped_id"] = json!(self.scoped(hub, string(&target, "public_id")));
+                let target_id = string(&target, "listener_id");
+                let target_public = string(&target, "public_id");
+                let fallback_public = || crate::core::identity::public_listener_id(string(&target, "owner_user"), target_id);
                 row["target_display_address"] = if target.is_null() {
                     Value::Null
                 } else {
@@ -1248,18 +1331,25 @@ impl DaemonService {
                 // Activity replies carry the row's Hub separately. Keep the legacy
                 // local spelling stable instead of changing a draft's target when
                 // an unrelated Hub is added, removed, or made the default.
-                let activity_sender = |id: &str| {
+                let activity_address = |id: &str| {
                     if hub == "local" && !id.contains(':') {
                         json!(id)
                     } else {
                         json!(format!("{hub}:{id}"))
                     }
                 };
+                row["target_scoped_id"] = if !target_public.is_empty() {
+                    activity_address(target_public)
+                } else if !target_id.is_empty() {
+                    activity_address(&fallback_public())
+                } else {
+                    Value::Null
+                };
                 row["from_scoped_id"] = match source.as_deref() {
                     // Preserve foreign references for display, never as a reply route.
-                    Some(id) => same_hub_sender(hub, id).map_or_else(|| json!(id), activity_sender),
+                    Some(id) => same_hub_sender(hub, id).map_or_else(|| json!(id), activity_address),
                     None if row["from_harness"] == "human" && !string(&row, "from_user").is_empty() => {
-                        activity_sender(&format!("@{}", string(&row, "from_user")))
+                        activity_address(&format!("@{}", string(&row, "from_user")))
                     }
                     None => Value::Null,
                 };
@@ -1288,90 +1378,35 @@ impl DaemonService {
                 if let Some(preview) = preview {
                     row["message"] = json!(preview);
                 }
-                let sender_id = sender_route(hub, source.as_deref());
-                let can_reply = for_me
-                    && self.slots.get(hub).is_some_and(|slot| {
-                        // A reply must target the retained signal's sender Node, not a handle.
-                        let Some(sender_id) = sender_id else {
-                            return false;
-                        };
-                        let same_human = same_node_id(&sender_id, string(&target, "listener_id"));
-                        let capabilities = &samples[hub].capabilities;
-                        if same_human || !capabilities.auth_valid() {
-                            return false;
-                        }
-                        let local_stopped = self
-                            .state
-                            .listener(hub, &sender_id)
-                            .ok()
-                            .flatten()
-                            .filter(|local| {
-                                local["status"] != "ACTIVE"
-                                    && local["status"] != "FENCED_INACTIVE"
-                                    && local["binding_generation"].as_u64().unwrap_or(0) > 0
-                                    && (string(local, "hub_url").is_empty()
-                                        || slot.matches_endpoint(string(local, "hub_url")))
-                                    && principal_ids_equal(
-                                        string(local, "principal_id"),
-                                        string(&slot.identity, "principal_id"),
-                                    )
-                            });
-                        let is_sender =
-                            |peer: &Value| same_node_id(string(peer, "listener_id"), &sender_id);
-                        let scope_routable = |peer: &Value| {
-                            principal_ids_equal(
-                                string(peer, "principal_id"),
-                                string(&slot.identity, "principal_id"),
-                            ) || peer["scope"] == "workspace"
-                        };
-                        let Some(local) = local_stopped else {
-                            return !capabilities.observation_current
-                                || peers.iter().any(|peer| {
-                                    is_sender(peer)
-                                        && scope_routable(peer)
-                                        && is_live_peer(peer, now)
-                                });
-                        };
-                        // Suppress only routes covered by this stop, not a fresh
-                        // incarnation or another host's still-routable attachment.
-                        let host = string(&local, "host_id");
-                        let stopped_channel = format!("{host}:{}", string(&local, "harness"));
-                        let stopped_gen = local["binding_generation"].as_u64().unwrap_or(0);
-                        peers.iter().any(|peer| {
-                            if !is_sender(peer)
-                                || !scope_routable(peer)
-                                || peer["human_paused"] == true
-                            {
-                                return false;
-                            }
-                            let node_gen = peer["binding_generation"].as_u64().unwrap_or(0);
-                            if let Some(channels) = peer["channels"].as_object() {
-                                let observed_now = registration_now(peer, now);
-                                channels.iter().any(|(id, channel)| {
-                                    let generation = if peer["harness"] == "human" {
-                                        channel["binding_generation"].as_u64().unwrap_or(0)
-                                    } else {
-                                        node_gen
-                                    };
-                                    (id != &stopped_channel || generation > stopped_gen)
-                                        && matches!(
-                                            attachment_availability(channel, observed_now),
-                                            "ACTIVE" | "DISCONNECTED_RETAINED"
-                                        )
-                                })
-                            } else {
-                                let peer_host = string(peer, "host_id");
-                                ((!peer_host.is_empty() && peer_host != host)
-                                    || node_gen > stopped_gen)
-                                    && matches!(
-                                        evaluate_node_lease(peer, now),
-                                        "ACTIVE" | "DISCONNECTED_RETAINED"
-                                    )
-                            }
-                        })
+                let authority = self.slots.get(hub).zip(samples.get(hub))
+                    .filter(|(_, sample)| sample.capabilities.auth_valid());
+                let can_reply = for_me && authority.is_some_and(|(slot, sample)| {
+                    // A reply must target the retained sender Node, not a handle.
+                    sender_route(hub, source.as_deref()).is_some_and(|sender_id| {
+                        !same_node_id(&sender_id, target_id) && is_node_routable(
+                            &self.state, slot, peers, &sender_id, now, !sample.capabilities.observation_current,
+                        )
+                    })
+                });
+                let follow_up_reason = if !sent_by_me {
+                    None
+                } else if let Some((slot, _)) = authority {
+                    let human = human_nodes.entry(hub.to_owned()).or_insert_with(|| {
+                        crate::core::registration::local_node_id(&self.state, slot, "human", "default").ok()
                     });
+                    match human.as_deref() {
+                        Some(node) if same_node_id(node, target_id) => Some("self_send"),
+                        Some(_) if is_node_routable(&self.state, slot, peers, target_id, now, false) => None,
+                        _ => Some("recipient_unavailable"),
+                    }
+                } else {
+                    Some("auth_required")
+                };
                 row["for_me"] = json!(for_me);
+                row["sent_by_me"] = json!(sent_by_me);
                 row["can_reply"] = json!(can_reply);
+                row["can_follow_up"] = json!(sent_by_me && follow_up_reason.is_none());
+                row["follow_up_unavailable_reason"] = json!(follow_up_reason);
                 project_fields(&row, ACTIVITY_FIELDS)
             })
             .collect()
@@ -1429,6 +1464,7 @@ impl DaemonService {
             continuation,
         )?;
         let next = offset.saturating_add(page.rows.len() as u64);
+        frame["activity_supports_sent"] = json!(true);
         frame["activity_offset"] = json!(offset);
         frame["activity_next_offset"] = json!((next < page.total).then_some(next));
         let (total, unread) = if continuation.is_none()

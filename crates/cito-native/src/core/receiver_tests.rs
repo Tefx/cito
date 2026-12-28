@@ -2034,7 +2034,7 @@ fn ack_page_uses_a_partial_range_index_even_after_v7_upgrade() -> Result<(), Str
     let state = LocalState::open(&f.dir)?;
     assert_eq!(
         state.db.query("PRAGMA user_version", &[])?[0]["user_version"],
-        7
+        8
     );
     let plan = state.db.query(
         &format!("EXPLAIN QUERY PLAN {ACK_PAGE}"),

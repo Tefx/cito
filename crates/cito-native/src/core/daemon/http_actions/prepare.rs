@@ -214,9 +214,9 @@ impl DaemonService {
             }
             "open_directory" | "query_directory" if action["mode"] == "activity" => {
                 let hub = Self::directory_hub(action)?;
+                self.set_activity_selector(action, hub)?;
                 // Supersede queued/in-flight Directory work before publishing local Activity.
                 self.begin_directory_request(action);
-                self.set_activity_selector(action, hub);
                 return self
                     .directory_result(
                         action,

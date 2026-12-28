@@ -1967,7 +1967,7 @@ fn telegram_approval_cards_follow_hub_settlement_without_creating_reply_routes()
     let device = || call("device_control_get", json!({"host_id":host}));
     wait(|| device()["supports_remote_management"] == true);
     assert_eq!(device()["applied_revision"], 0);
-    assert_eq!(f.rows("PRAGMA user_version"), [json!({"user_version":7})]);
+    assert_eq!(f.rows("PRAGMA user_version"), [json!({"user_version":8})]);
     let activity = || {
         f.action_ok(json!({"op":"query_directory","mode":"activity","hub":"work","filter":"all"}))
     };
@@ -2170,7 +2170,7 @@ fn telegram_approval_cards_follow_hub_settlement_without_creating_reply_routes()
     );
     assert!(projected("pending_approvals").is_none());
     assert_not_activity();
-    assert_eq!(f.rows("PRAGMA user_version"), [json!({"user_version":7})]);
+    assert_eq!(f.rows("PRAGMA user_version"), [json!({"user_version":8})]);
 
     let (denied, denied_card) = card("Denied change");
     queue(json!([callback(5, "deny-query", &denied_card, 2), click]));

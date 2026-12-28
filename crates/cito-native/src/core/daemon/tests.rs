@@ -1815,7 +1815,7 @@ fn legacy_hub_bindings_reopen_without_rebinding_distinct_mounts() -> Result<(), 
     let mut service = TestService::open(&config, &test_plugins(vec![]))?;
     assert_eq!(
         service.state.db.query("PRAGMA user_version", &[])?,
-        [json!({"user_version":7})]
+        [json!({"user_version":8})]
     );
     for (table, key) in tables {
         assert_eq!(
@@ -10365,7 +10365,7 @@ fn human_activity_tracks_remote_targets_without_duplicate_local_echoes() -> Resu
     let send = |service: &mut DaemonService, target: &Value, body: &str| {
         service.action(&json!({"op":"send_signal","to":target["listener_id"],"message":body}))
     };
-    send(&mut sender, &local, "Local delivery")?;
+    let local_send = send(&mut sender, &local, "Local delivery")?;
     let parent = remote.send_from(
         "local",
         &json!({"to":"@self","message":"Please review"}),
@@ -10403,11 +10403,14 @@ fn human_activity_tracks_remote_targets_without_duplicate_local_echoes() -> Resu
     assert_eq!(read["op"], "activity_message_body");
     assert_eq!(read["message"], body);
     assert_eq!(
-        sender
-            .state
-            .db
-            .query("SELECT signal_id FROM local_outbound_activity", &[])?,
-        [json!({"signal_id":row["signal_id"]})]
+        sender.state.db.query(
+            "SELECT seq,signal_id FROM local_outbound_activity ORDER BY seq",
+            &[]
+        )?,
+        [
+            json!({"seq":local_send["seq"],"signal_id":local_send["signal_id"]}),
+            json!({"seq":sent["seq"],"signal_id":row["signal_id"]})
+        ]
     );
     sender.action(&json!({"op":"clear_activity_history","bulk":true,"query":"remote body","activity_snapshot":page["activity_snapshot"]}))?;
     assert_eq!(
@@ -10418,6 +10421,209 @@ fn human_activity_tracks_remote_targets_without_duplicate_local_echoes() -> Resu
         .state
         .activity_message("local", &json!({"signal_id":row["signal_id"]}))
         .is_err());
+    Ok(())
+}
+
+#[test]
+fn outbound_activity_attributes_agent_cli_and_human_inbox_independently() -> Result<(), String> {
+    let (_dir, mut sender) = TestService::local()?;
+    let (_peer_dir, mut peer) = TestService::local()?;
+    peer.replace_slot(HubClient::new(
+        "local".into(),
+        json!({"url":"local://"}),
+        "alice",
+        Some(sender.local.clone()),
+    ));
+    let agent = json!({"harness":"fixture","session_id":"reviewer","title":"Review sender"});
+    let local_agent = sender.listen("local", &json!({"about":"Review"}), &agent)?;
+    let remote = peer.listen(
+        "local",
+        &json!({"about":"Receive"}),
+        &json!({"harness":"fixture","session_id":"remote"}),
+    )?;
+    let send = |caller, to: &Value, message| {
+        sender.send_from(
+            "local",
+            &json!({"to":to,"message":message}),
+            caller,
+            SendMode::Publish,
+        )
+    };
+    let agent_remote = send(
+        Some(agent.clone()),
+        &remote["listener_id"],
+        "Agent to remote",
+    )?;
+    let agent_human = send(Some(agent), &json!("@self"), "Agent to Human")?;
+    let cli = send(None, &remote["listener_id"], "CLI to remote")?;
+    let slot = sender.slot("local")?;
+    let human = registration::local_node(&sender.state, slot, "human", "default")?
+        .ok_or("Missing Human receiver")?;
+    let human_id = string(&human, "listener_id");
+    // A real Hub publication can claim this host and principal. The local
+    // ledger must not treat either assertion as proof of Human authorship.
+    slot.rpc("js_publish", &json!({"subject":format!("cito.signal.{human_id}"),"data":{
+        "to":human_id,"signal_id":"spoof","message":"Spoofed reply","from":{
+            "principal_id":slot.identity["principal_id"],"host_name":"desk","host_id":sender.host_id,"harness":"human","user":"alice"
+        },"in_reply_to":agent_remote["signal_id"],"parent_seq":agent_remote["seq"],
+    }}))?;
+    poll_listener(
+        &sender.state,
+        slot,
+        &human,
+        None,
+        &sender.config.state_dir,
+        |_| {},
+    )?;
+    let sent = sender.action(&json!({"op":"query_directory","mode":"activity","filter":"sent"}))?;
+    assert_eq!(sent["activity_supports_sent"], true);
+    assert_eq!(sent["activity_total"], 0);
+    assert!(sent["activity_bulk"]["mark_read_snapshot"].is_null());
+    assert_eq!(sender.snapshot()?["activity_supports_sent"], true);
+    let error = sender
+        .action(&json!({"op":"ack_signals","filter":"sent","ack_all":true}))
+        .unwrap_err();
+    assert!(error.starts_with("INVALID_INPUT:"), "{error}");
+    let error = sender
+        .action(&json!({"op":"query_directory","mode":"activity","filter":"invalid"}))
+        .unwrap_err();
+    assert!(error.starts_with("INVALID_INPUT:"), "{error}");
+    assert_eq!(sender.activity_filter, "sent");
+    let all = sender.action(&json!({"op":"query_directory","mode":"activity","filter":"all"}))?;
+    assert_eq!(
+        (
+            all["activity_total"].as_u64(),
+            all["activity_unread_count"].as_u64()
+        ),
+        (Some(4), Some(2))
+    );
+    let rows = all["activity"].as_array().unwrap();
+    let agent_out = rows
+        .iter()
+        .find(|row| row["seq"] == agent_remote["seq"])
+        .unwrap();
+    assert_eq!(agent_out["outbound"], true);
+    assert_eq!(agent_out["from_harness"], "fixture");
+    assert_eq!(agent_out["from_listener_id"], local_agent["listener_id"]);
+    assert_eq!(agent_out["from_title"], "Review sender");
+    assert_eq!(agent_out["delivery_hint"], agent_remote["delivery_hint"]);
+    assert_eq!(
+        sender
+            .state
+            .query_activity("all", "local", "review sender")?
+            .total,
+        2
+    );
+    let cli_out = rows.iter().find(|row| row["seq"] == cli["seq"]).unwrap();
+    assert_eq!(cli_out["outbound"], true);
+    assert!(cli_out["from_harness"].is_null());
+    assert!(cli_out["from_listener_id"].is_null());
+    assert_eq!(cli_out["from_title"], "");
+    let agent_in = rows
+        .iter()
+        .find(|row| row["seq"] == agent_human["seq"])
+        .unwrap();
+    for incoming in [
+        agent_in,
+        rows.iter().find(|row| row["signal_id"] == "spoof").unwrap(),
+    ] {
+        assert_eq!(incoming["for_me"], true);
+        assert_eq!(incoming["unread"], true);
+        assert_eq!(incoming["sent_by_me"], false);
+        assert_eq!(incoming["outbound"], false);
+    }
+    let spoof = rows.iter().find(|row| row["signal_id"] == "spoof").unwrap();
+    assert_eq!(spoof["from_host_id"], sender.host_id);
+    assert_eq!(spoof["reply_preview"], "Agent to remote");
+    assert_eq!(sender.state.activity_counts()?, (4, 2));
+
+    // Once the Hub has pruned the first publication, the raw ID can be
+    // reused. The exact preview must still find the original Agent ledger row.
+    let hub = crate::core::database::Database::open(&sender.config.state_dir.join("hub.sqlite"))?;
+    assert_eq!(
+        hub.execute(
+            "DELETE FROM hub_signals WHERE seq=?",
+            &[agent_remote["seq"].clone()]
+        )?,
+        1
+    );
+    let slot = sender.slot("local")?;
+    slot.rpc(
+        "js_publish",
+        &json!({"subject":format!("cito.signal.{human_id}"),"data":{
+            "to":human_id,"signal_id":agent_remote["signal_id"],"message":"Reused ID","from":{
+                "principal_id":slot.identity["principal_id"],"host_name":"desk","user":"alice"
+            }
+        }}),
+    )?;
+    poll_listener(
+        &sender.state,
+        slot,
+        &human,
+        None,
+        &sender.config.state_dir,
+        |_| {},
+    )?;
+    assert!(sender
+        .state
+        .activity_message("local", &json!({"signal_id":agent_remote["signal_id"]}))
+        .unwrap_err()
+        .contains("Ambiguous"));
+    let reply = sender.action(&json!({"op":"query_directory","hub":"local","mode":"activity","filter":"me","query":"Spoofed reply"}))?;
+    assert_eq!(reply["activity_total"], 1);
+    assert_eq!(reply["activity"][0]["reply_preview"], "Agent to remote");
+    Ok(())
+}
+
+#[test]
+fn activity_follow_up_requires_routable_nonself_recipient() -> Result<(), String> {
+    let (_dir, mut service) = TestService::local()?;
+    let target = service.listen(
+        "local",
+        &json!({"about":"Review"}),
+        &json!({"harness":"fixture","session_id":"review"}),
+    )?;
+    let target_id = string(&target, "canonical_listener_id");
+    service.action(&json!({"op":"send_signal","to":target["listener_id"],"message":"Review"}))?;
+    let get = || {
+        service
+            .state
+            .query_activity("sent", "local", "")
+            .map(|page| page.rows)
+    };
+    let slot = service.slot("local")?;
+    let peers = HashMap::from([("local", slot.directory()?)]);
+    let routable = &service.activity_dto(get()?, &peers)[0];
+    assert_eq!(routable["can_follow_up"], true);
+    assert!(routable["follow_up_unavailable_reason"].is_null());
+    assert_eq!(routable["target_scoped_id"], target["listener_id"]);
+    let unobserved = &service.activity_dto(get()?, &HashMap::new())[0];
+    assert_eq!(unobserved["can_follow_up"], false);
+    assert_eq!(
+        unobserved["follow_up_unavailable_reason"],
+        "recipient_unavailable"
+    );
+    let mut self_row = get()?.pop().unwrap();
+    self_row["listener_id"] = json!(registration::local_node_id(
+        &service.state,
+        slot,
+        "human",
+        "default"
+    )?);
+    self_row["target_public_id"] = json!("");
+    let self_send = &service.activity_dto(vec![self_row], &peers)[0];
+    assert_eq!(self_send["can_follow_up"], false);
+    assert_eq!(self_send["follow_up_unavailable_reason"], "self_send");
+    assert!(self_send["target_scoped_id"]
+        .as_str()
+        .is_some_and(|id| !id.is_empty()));
+    assert!(service.retire_id("local", target_id, "user")?);
+    let stopped = &service.activity_dto(get()?, &peers)[0];
+    assert_eq!(stopped["can_follow_up"], false);
+    assert_eq!(
+        stopped["follow_up_unavailable_reason"],
+        "recipient_unavailable"
+    );
     Ok(())
 }
 
@@ -10495,12 +10701,69 @@ fn racing_send_recovery_retains_the_publish_hint_in_either_order() -> Result<(),
             )?,
             [json!({"delivery_hint":"live_stream"})]
         );
+        assert_eq!(
+            service.state.db.query(
+                "SELECT delivery_hint,from_harness FROM local_outbound_activity WHERE seq=?",
+                &[published["seq"].clone()]
+            )?,
+            [json!({"delivery_hint":"live_stream","from_harness":null})]
+        );
     }
     Ok(())
 }
 
 #[test]
-fn racing_human_retry_recovers_the_receipt_without_echoing_a_stopped_agent() -> Result<(), String> {
+fn legacy_pending_outbound_activity_uses_retry_caller_for_nonhuman_sends() -> Result<(), String> {
+    let (_dir, service) = TestService::local()?;
+    let agent = json!({"harness":"fixture","session_id":"reviewer","title":"Reviewer"});
+    let sender = service.listen("local", &json!({"about":"Review"}), &agent)?;
+    let target = service.listen(
+        "local",
+        &json!({"about":"Receive"}),
+        &json!({"harness":"fixture","session_id":"receiver"}),
+    )?;
+    let db = &service.state.db;
+    for (caller, expected_harness, sender_id, message) in [
+        (
+            Some(agent),
+            json!("fixture"),
+            sender["listener_id"].clone(),
+            "Agent recovery",
+        ),
+        (None, Value::Null, Value::Null, "CLI recovery"),
+    ] {
+        let args = json!({"hub":"local","to":target["listener_id"],"message":message,"idempotency_key":message});
+        db.execute("CREATE TRIGGER lose_receipt BEFORE INSERT ON local_outbound_activity BEGIN SELECT RAISE(ABORT,'lost local commit'); END", &[])?;
+        let sent = service.send_from("local", &args, caller.clone(), SendMode::Publish)?;
+        assert!(sent["maintenance_warning"].is_string());
+        assert_eq!(
+            service.state.query_activity("all", "local", message)?.total,
+            0
+        );
+        db.execute("DROP TRIGGER lose_receipt; UPDATE local_sent_idempotency SET human_context=NULL WHERE status='PENDING_PUBLISH'", &[])?;
+        let recovered = service.send_from("local", &args, caller, SendMode::ReconcileOnly)?;
+        assert_eq!(recovered["seq"], sent["seq"]);
+        assert_eq!(recovered["signal_id"], sent["signal_id"]);
+        assert!(recovered["maintenance_warning"].is_null());
+        let page = service.state.query_activity("all", "local", message)?;
+        assert_eq!(page.total, 1);
+        assert_eq!(page.rows[0]["from_harness"], expected_harness);
+        assert_eq!(page.rows[0]["from_listener_id"], sender_id);
+        assert!(page.rows[0]["delivery_hint"].is_null());
+        assert_eq!(page.rows[0]["sent_by_me"], false);
+    }
+    assert_eq!(service.state.query_activity("sent", "local", "")?.total, 0);
+    let hub = crate::core::database::Database::open(&service.config.state_dir.join("hub.sqlite"))?;
+    assert_eq!(
+        hub.query("SELECT count(*) AS n FROM hub_signals", &[])?,
+        [json!({"n":2})]
+    );
+    Ok(())
+}
+
+#[test]
+fn outbound_activity_recovery_keeps_ledger_for_stopped_and_fenced_receivers() -> Result<(), String>
+{
     let (_dir, mut service) = TestService::local()?;
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let config = json!({"url":format!("http://{}", listener.local_addr().unwrap())});
@@ -10593,16 +10856,31 @@ fn racing_human_retry_recovers_the_receipt_without_echoing_a_stopped_agent() -> 
     assert_eq!(first["delivery_hint"], "live_stream");
     assert!(recovered.get("delivery_hint").is_none());
     assert!(recovered["maintenance_warning"].is_null());
-    assert!(db
-        .query("SELECT 1 FROM local_outbound_activity", &[])?
-        .is_empty());
     assert_eq!(
-        service
-            .state
-            .query_activity("all", "work", "Ready to review")?
-            .total,
-        1
+        db.query(
+            "SELECT seq,from_harness,delivery_hint FROM local_outbound_activity",
+            &[]
+        )?,
+        [json!({"seq":first["seq"],"from_harness":"human","delivery_hint":null})]
     );
+    for status in ["UNLISTENED", "FENCED_INACTIVE"] {
+        db.execute(
+            "UPDATE local_listeners SET status=? WHERE hub='work' AND listener_id=?",
+            &[json!(status), json!(canonical)],
+        )?;
+        let all = service
+            .state
+            .query_activity("all", "work", "Ready to review")?;
+        assert_eq!(all.total, 1);
+        assert_eq!(all.rows[0]["outbound"] == 1, status == "FENCED_INACTIVE");
+        assert_eq!(
+            service
+                .state
+                .query_activity("sent", "work", "Ready to review")?
+                .total,
+            1
+        );
+    }
     assert_eq!(
         db.query("SELECT seq,status FROM local_sent_idempotency", &[])?,
         [json!({"seq":first["seq"],"status":"wake_accepted"})]
@@ -10865,6 +11143,10 @@ fn outbound_activity_survives_profile_replacement_without_crossing_authority() -
     assert_ne!(&restored["activity"][0]["body_generation"], legacy_body);
     assert!(service.action(&json!({"op":"read_activity_message","hub":"work","signal_id":id,"outbound":true,"expected_body_generation":legacy_body})).unwrap_err().starts_with("STALE_GENERATION:"));
     expected[0]["body_generation"] = restored["activity"][0]["body_generation"].clone();
+    // A restored profile has no fresh directory observation yet. The stored
+    // publication survives independently of its current recipient route.
+    expected[0]["can_follow_up"] = json!(false);
+    expected[0]["follow_up_unavailable_reason"] = json!("recipient_unavailable");
     assert_eq!(restored["activity"], expected);
     assert_eq!(restored["activity_has_any"], true);
     assert_ne!(restored["activity_snapshot"], old["activity_snapshot"]);
@@ -10945,6 +11227,12 @@ fn oidc_activity_requires_an_established_subject_and_scopes_reply_previews() -> 
         assert_eq!(frame["activity_total"], expected);
         assert_eq!(frame["activity_has_any"], expected != 0);
         assert_eq!(frame["activity"].as_array().unwrap().len(), expected);
+        let sent = service.action(
+            &json!({"op":"query_directory","hub":"work","mode":"activity","filter":"sent"}),
+        )?;
+        assert_eq!(sent["activity_total"], expected);
+        assert_eq!(sent["activity_supports_sent"], true);
+        assert!(sent["activity_bulk"]["mark_read_snapshot"].is_null());
         let read = service
             .action(&json!({"op":"read_activity_message","hub":"work","signal_id":"parent"}));
         if account == Some(&alice) {
@@ -11792,7 +12080,7 @@ fn config_publication_follows_dangling_and_relative_symlinks() -> Result<(), Str
 }
 
 #[test]
-fn activity_sender_placement_survives_version_seven_upgrade() -> Result<(), String> {
+fn activity_sender_placement_survives_upgrade_from_version_seven() -> Result<(), String> {
     let (_dir, mut service) = TestService::local()?;
     let target = service.listen(
         "local",
@@ -11822,12 +12110,15 @@ fn activity_sender_placement_survives_version_seven_upgrade() -> Result<(), Stri
     receive()?;
     // An otherwise complete v7 store must not skip the additive migration.
     let db = &service.state.db;
-    db.execute("ALTER TABLE local_signals DROP COLUMN from_host_id", &[])?;
+    db.execute(
+        "ALTER TABLE local_signals DROP COLUMN from_host_id; PRAGMA user_version=7",
+        &[],
+    )?;
     for _ in 0..2 {
         let reopened = LocalState::open(&service.config.state_dir)?;
         assert_eq!(
             reopened.db.query("PRAGMA user_version", &[])?[0]["user_version"],
-            7
+            8
         );
     }
     let server =
@@ -12684,7 +12975,7 @@ fn offline_device_policy_replays_only_at_its_observed_revision() -> Result<(), S
     assert_eq!(service.raw_config()?["hubs"]["local"]["autoListen"], true);
     assert_eq!(
         service.state.db.query("PRAGMA user_version", &[])?[0]["user_version"],
-        7
+        8
     );
     Ok(())
 }

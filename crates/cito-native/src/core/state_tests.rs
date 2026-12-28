@@ -385,9 +385,11 @@ fn outbound_activity_scopes_membership_counts_and_clear_by_normalized_authority(
 }
 
 #[test]
-fn later_agent_admission_replaces_only_the_matching_sent_activity() -> Result<(), String> {
+fn activity_deduplicates_only_exact_echoes_and_preserves_reused_ids() -> Result<(), String> {
     let f = Fixture::new()?;
-    f.state.db.execute("INSERT INTO local_outbound_activity(hub,signal_id,hub_url,principal_id,listener_id,target_public_id,target_user,target_harness,target_title,from_user,from_host_name,message,created_at) VALUES('local','echo','local://','none#alice','c_1','agent','alice','agent','Review','alice','host','hello','now')", &[])?;
+    for seq in [None, Some(42), Some(43)] {
+        f.state.db.execute("INSERT INTO local_outbound_activity(hub,signal_id,hub_url,principal_id,listener_id,target_public_id,target_user,target_harness,target_title,from_user,from_host_name,message,created_at,seq,delivery_hint) VALUES('local','echo','local://','none#alice','c_1','agent','alice','agent','Review','alice','host','hello','now',?,'live_stream')", &[json!(seq)])?;
+    }
     assert_eq!(
         f.state.query_activity("all", "", "")?.rows[0]["outbound"],
         1
@@ -396,10 +398,96 @@ fn later_agent_admission_replaces_only_the_matching_sent_activity() -> Result<()
     echo["from"]["harness"] = json!("human");
     assert!(admit(&f, &echo, 42)?);
     let page = f.state.query_activity("all", "", "")?;
-    assert_eq!(page.total, 1);
-    assert_eq!(page.rows[0]["state"], "RECEIVED");
-    assert_eq!(f.state.activity_counts()?, (1, 0));
+    assert_eq!(page.total, 3);
+    let received = page.rows.iter().find(|row| row["seq"] == 42).unwrap();
+    assert_eq!(received["state"], "RECEIVED");
+    assert_eq!(received["sent_by_me"], true);
+    assert_eq!(received["delivery_hint"], "live_stream");
+    assert_eq!(f.state.activity_counts()?, (3, 0));
     assert_eq!(f.state.unread_count("local", "c_1", false)?, 1);
+    assert_eq!(
+        f.state.activity_message(
+            "local",
+            &json!({"signal_id":"echo","seq":42,"outbound":true})
+        )?["message"],
+        "hello"
+    );
+    let sent = f.state.query_activity("sent", "local", "")?;
+    assert_eq!(
+        (sent.total, sent.unread, sent.mark_read_snapshot),
+        (3, 0, None)
+    );
+    Ok(())
+}
+
+#[test]
+fn outbound_activity_soft_hide_survives_late_admission_and_settlement() -> Result<(), String> {
+    let f = Fixture::new()?;
+    let settle = |id, seq, hint: Option<&str>| {
+        f.state.db.transaction(|c| record_outbound_activity(c, &json!({
+        "hub":"local","hub_url":"local://","principal_id":"none#alice","signal_id":id,"seq":seq,
+        "listener_id":"c_1","target_public_id":"c_1","target_user":"alice","target_harness":"agent",
+        "target_title":"Review","from_user":"alice","from_host_name":"desk","from_harness":"human",
+        "from_title":"Alice","message":"Outgoing","created_at":"now","delivery_hint":hint,
+    })))
+    };
+    settle("late-echo", 1, None)?;
+    let sent = f.state.query_activity("sent", "local", "")?;
+    assert_eq!(
+        f.state.clear_activity_history(
+            &json!({"hub":"local","signal_id":"late-echo","seq":1,
+        "outbound":true,"activity_snapshot":sent.snapshot}),
+            "sent",
+            "host"
+        )?,
+        0
+    );
+    assert!(admit(&f, &signal("late-echo", "none#alice", 1), 1)?);
+    settle("late-echo", 1, Some("live_stream"))?;
+    settle("late-echo", 1, Some("push_queued"))?;
+    settle("late-echo", 1, None)?;
+    assert!(admit(&f, &signal("late-settle", "none#alice", 1), 2)?);
+    let all = f.state.query_activity("all", "local", "")?;
+    assert_eq!(all.total, 1);
+    f.state.apply_protected_activity(
+        &json!({"filter":"all","hub":"local","query":"",
+        "activity_snapshot":all.clear_history_snapshot}),
+        "host",
+        ActivityBulk::ClearHistory,
+    )?;
+    settle("late-settle", 2, None)?;
+    assert!(admit(&f, &signal("paired", "none#alice", 1), 3)?);
+    settle("paired", 3, Some("inbox_only"))?;
+    let sent = f.state.query_activity("sent", "local", "")?;
+    assert_eq!(sent.total, 1);
+    f.state.apply_protected_activity(
+        &json!({"filter":"sent","hub":"local","query":"",
+        "activity_snapshot":sent.clear_history_snapshot}),
+        "host",
+        ActivityBulk::ClearHistory,
+    )?;
+    assert_eq!(f.state.activity_counts()?, (0, 0));
+    assert_eq!(f.state.query_activity("sent", "local", "")?.total, 0);
+    assert_eq!(
+        f.state.db.query(
+            "SELECT activity_hidden,delivery_hint FROM local_outbound_activity ORDER BY seq",
+            &[]
+        )?,
+        [
+            json!({"activity_hidden":1,"delivery_hint":"live_stream"}),
+            json!({"activity_hidden":1,"delivery_hint":null}),
+            json!({"activity_hidden":1,"delivery_hint":"inbox_only"}),
+        ]
+    );
+    assert!(f.rows()?.iter().all(|row| row["activity_hidden"] == 1
+        && row["state"] == "RECEIVED"
+        && row["acknowledged_at_ms"].is_null()));
+    assert_eq!(f.state.unread_count("local", "c_1", false)?, 3);
+    assert!(f
+        .state
+        .db
+        .query("SELECT 1 FROM pending_hub_acks", &[])?
+        .is_empty());
     Ok(())
 }
 
@@ -733,11 +821,13 @@ fn protected_bulk_clear_distinguishes_hubs_with_the_same_opaque_id() -> Result<(
     assert_eq!((survivor.total, survivor.unread), (1, 1));
     assert_eq!(survivor.rows[0]["hub"], "local");
     assert_eq!(survivor.rows[0]["signal_id"], "thread:shared");
-    assert!(f
-        .state
-        .db
-        .query("SELECT 1 FROM local_outbound_activity", &[])?
-        .is_empty());
+    assert_eq!(
+        f.state.db.query(
+            "SELECT hub,signal_id,activity_hidden FROM local_outbound_activity",
+            &[]
+        )?,
+        [json!({"hub":"work","signal_id":"outbound","activity_hidden":1})]
+    );
     assert_eq!(
         f.state.db.query(
             "SELECT hub,signal_id,hub_url,principal_id FROM pending_hub_acks",
@@ -939,8 +1029,8 @@ fn active_listeners_order_by_hub_and_listener_id() -> Result<(), String> {
 }
 
 #[test]
-fn existing_v7_gains_missing_history_tables_without_rewriting_existing_state() -> Result<(), String>
-{
+fn current_schema_repairs_missing_history_markers_without_rewriting_existing_state(
+) -> Result<(), String> {
     let f = Fixture::new()?;
     f.seed("retained", 1)?;
     let before = (f.listener()?, f.rows()?);
@@ -1002,13 +1092,70 @@ fn existing_v7_gains_missing_history_tables_without_rewriting_existing_state() -
     assert_eq!((f.listener()?, f.rows()?), before);
     assert_eq!(
         state.db.query("PRAGMA user_version", &[])?[0]["user_version"],
-        7
+        8
     );
     assert!(state.directory_mru()?.is_empty());
     state.record_directory_reference("work:alice-example", 42)?;
     assert_eq!(
         LocalState::open(&f.dir)?.directory_mru()?,
         [json!({"scoped_id":"work:alice-example", "last_referenced_at_ms":42}),]
+    );
+    Ok(())
+}
+
+#[test]
+fn outbound_activity_migrates_v7_keys_and_rejects_future_schema() -> Result<(), String> {
+    let f = Fixture::new()?;
+    let db = &f.state.db;
+    db.execute("DROP TABLE local_outbound_activity;
+        CREATE TABLE local_outbound_activity(id INTEGER PRIMARY KEY AUTOINCREMENT, hub TEXT NOT NULL,
+            hub_url TEXT NOT NULL, principal_id TEXT NOT NULL, signal_id TEXT NOT NULL, listener_id TEXT NOT NULL,
+            target_public_id TEXT NOT NULL, target_user TEXT NOT NULL, target_harness TEXT NOT NULL,
+            target_title TEXT NOT NULL, from_user TEXT NOT NULL, from_host_name TEXT NOT NULL,
+            message TEXT NOT NULL, in_reply_to TEXT, created_at TEXT NOT NULL, parent_seq INTEGER, UNIQUE(hub,signal_id));
+        INSERT INTO local_outbound_activity VALUES(11,'local','local://','none#alice','same','c_1','c_1',
+            'alice','agent','Review','alice','desk','Legacy message','parent','now',4);
+        PRAGMA user_version=7", &[])?;
+    let upgraded = LocalState::open(&f.dir)?;
+    assert_eq!(
+        db.query("PRAGMA user_version", &[])?,
+        [json!({"user_version":8})]
+    );
+    let sent = upgraded.query_activity("sent", "local", "")?;
+    assert_eq!(sent.total, 1);
+    let legacy = &sent.rows[0];
+    assert_eq!(legacy["seq"], Value::Null);
+    assert_eq!(legacy["from_harness"], "human");
+    assert_eq!(legacy["message"], "Legacy message");
+    assert_eq!(legacy["parent_seq"], 4);
+    assert_eq!(
+        db.query("SELECT id FROM local_outbound_activity", &[])?,
+        [json!({"id":11})]
+    );
+    for (seq, accepted) in [
+        (Some(2), true),
+        (Some(3), true),
+        (Some(2), false),
+        (None, false),
+    ] {
+        let inserted = db.execute("INSERT INTO local_outbound_activity(hub,hub_url,principal_id,signal_id,listener_id,target_public_id,target_user,target_harness,target_title,from_user,from_host_name,message,created_at,seq)
+            VALUES('local','local://','none#alice','same','c_1','c_1','alice','agent','Review','alice','desk','message','now',?)", &[json!(seq)]);
+        assert_eq!(inserted.is_ok(), accepted);
+    }
+    db.execute("DROP INDEX outbound_by_pub; PRAGMA user_version=9", &[])?;
+    assert_eq!(
+        LocalState::open(&f.dir).err().as_deref(),
+        Some("Unsupported state schema version 9")
+    );
+    assert!(db
+        .query(
+            "SELECT 1 FROM sqlite_master WHERE name='outbound_by_pub'",
+            &[]
+        )?
+        .is_empty());
+    assert_eq!(
+        db.query("PRAGMA user_version", &[])?,
+        [json!({"user_version":9})]
     );
     Ok(())
 }
@@ -1063,7 +1210,7 @@ fn directory_mru_updates_and_prunes_with_deterministic_ties() -> Result<(), Stri
 }
 
 #[test]
-fn existing_v7_listener_gains_nullable_process_identity() -> Result<(), String> {
+fn current_listener_schema_gains_nullable_process_identity() -> Result<(), String> {
     let f = Fixture::new()?;
     f.state.db.execute(
         "ALTER TABLE local_listeners DROP COLUMN process_identity",
@@ -1075,7 +1222,7 @@ fn existing_v7_listener_gains_nullable_process_identity() -> Result<(), String> 
     assert_eq!(row["owner_token"], "owner");
     assert_eq!(
         reopened.db.query("PRAGMA user_version", &[])?[0]["user_version"],
-        7
+        8
     );
     Ok(())
 }
@@ -1129,7 +1276,7 @@ fn listener_lifecycle_upgrade_backfills_versions_four_five_and_six_without_losin
             );
             assert_eq!(
                 state.db.query("PRAGMA user_version", &[])?[0]["user_version"],
-                7
+                8
             );
         }
     }
@@ -1177,7 +1324,7 @@ fn v024_v7_reopens_and_repairs_additively_without_rebinding_legacy_data() -> Res
         assert_eq!(reopened.instance_id, instance);
         assert_eq!(
             reopened.db.query("PRAGMA user_version", &[])?[0]["user_version"],
-            7
+            8
         );
         if partial {
             before.1[1]["batch_submitted"] = json!(1);
@@ -1247,7 +1394,7 @@ fn v4_pending_ack_migration_never_guesses_original_hub_identity() -> Result<(), 
     assert!(rows[0]["seq"].is_null());
     assert_eq!(
         upgraded.db.query("PRAGMA user_version", &[])?[0]["user_version"],
-        7
+        8
     );
     Ok(())
 }
@@ -1380,7 +1527,7 @@ fn v7_outbox_upgrade_recovers_only_the_original_local_commit() -> Result<(), Str
     );
     assert_eq!(
         reopened.db.query("PRAGMA user_version", &[])?[0]["user_version"],
-        7
+        8
     );
     Ok(())
 }
@@ -1791,7 +1938,7 @@ fn agent_inbox_survives_non_destructive_reopen() -> Result<(), String> {
     assert_eq!(second.unread_count("local", "c_1", false)?, 100);
     assert_eq!(
         second.db.query("PRAGMA user_version", &[])?[0]["user_version"],
-        7
+        8
     );
     assert_eq!(
         second.listener("local", "c_1")?.ok_or("Missing listener")?["dispatcher_token"],
@@ -2853,7 +3000,7 @@ fn additive_queue_confirmation_upgrade_keeps_v4_data_and_indexes() -> Result<(),
     assert_eq!(reopened.db.query("SELECT name FROM sqlite_master WHERE type='index' AND name IN ('signals_listener','signals_batch')", &[])?.len(), 2);
     assert_eq!(
         reopened.db.query("PRAGMA user_version", &[])?[0]["user_version"],
-        7
+        8
     );
     Ok(())
 }

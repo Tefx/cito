@@ -82,14 +82,20 @@ impl DaemonService {
         })
     }
 
-    pub(super) fn set_activity_selector(&mut self, action: &Value, hub: &str) {
+    pub(super) fn set_activity_selector(
+        &mut self,
+        action: &Value,
+        hub: &str,
+    ) -> Result<(), String> {
+        let filter = crate::core::state::ActivityFilter::from_action(action, "all")?;
         self.activity_hub = hub.into();
-        self.activity_filter = action["filter"].as_str().unwrap_or("all").into();
+        self.activity_filter = filter.as_str().into();
         self.activity_query = if action["mode"] == "activity" {
             string(action, "query").into()
         } else {
             String::new()
         };
+        Ok(())
     }
 
     pub(super) fn prepare_directory_call(
@@ -124,7 +130,7 @@ impl DaemonService {
             _ => return Err("INVALID_INPUT: Unknown harness mode".into()),
         }
         .map(str::to_owned);
-        self.set_activity_selector(action, hub);
+        self.set_activity_selector(action, hub)?;
         Ok((
             ToolCall::Find {
                 args,

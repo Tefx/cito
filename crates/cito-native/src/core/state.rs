@@ -22,7 +22,9 @@ use std::{
 };
 
 mod activity;
-pub(super) use activity::{ActivityBulk, ActivityMutation, ActivityProfile};
+pub(super) use activity::{
+    record_outbound_activity, ActivityBulk, ActivityFilter, ActivityMutation, ActivityProfile,
+};
 
 pub(super) const SINGLE_ROW_RESERVE: usize = 1024;
 pub(super) const INBOX_SIGNAL_BYTES: usize = 7 * 1024 * 1024 - SINGLE_ROW_RESERVE;
@@ -41,6 +43,25 @@ const PENDING_ACK_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS pending_hub_acks(
     hub TEXT NOT NULL,node_id TEXT NOT NULL,signal_id TEXT NOT NULL,seq INTEGER,channel_id TEXT NOT NULL,
     acked_at_ms INTEGER NOT NULL,hub_url TEXT,principal_id TEXT,PRIMARY KEY(hub,node_id,signal_id,seq));";
 const PARENT_SEQ_COLUMN: (&str, &str) = ("parent_seq", "INTEGER");
+const OUTBOUND_TABLE: &str = "CREATE TABLE IF NOT EXISTS local_outbound_activity (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, hub TEXT NOT NULL, hub_url TEXT NOT NULL, principal_id TEXT NOT NULL,
+    signal_id TEXT NOT NULL, listener_id TEXT NOT NULL, target_public_id TEXT NOT NULL, target_user TEXT NOT NULL,
+    target_harness TEXT NOT NULL, target_title TEXT NOT NULL, from_user TEXT NOT NULL, from_host_name TEXT NOT NULL,
+    message TEXT NOT NULL, in_reply_to TEXT, created_at TEXT NOT NULL)";
+const OUTBOUND_COLUMNS: &[(&str, &str)] = &[
+    PARENT_SEQ_COLUMN,
+    ("seq", "INTEGER CHECK(seq IS NULL OR seq > 0)"),
+    ("from_harness", "TEXT DEFAULT 'human'"),
+    ("from_listener_id", "TEXT"),
+    ("from_title", "TEXT NOT NULL DEFAULT ''"),
+    ("delivery_hint", "TEXT"),
+    ("activity_hidden", "INTEGER NOT NULL DEFAULT 0"),
+];
+const OUTBOUND_INDEXES: [&str; 2] = [
+    "CREATE UNIQUE INDEX outbound_by_pub ON local_outbound_activity(hub, signal_id, seq) WHERE seq IS NOT NULL",
+    "CREATE UNIQUE INDEX outbound_legacy ON local_outbound_activity(hub, signal_id) WHERE seq IS NULL",
+];
+const STATE_SCHEMA_VERSION: i64 = 8;
 const FROM_HOST_ID: (&str, &str) = ("from_host_id", "TEXT");
 const PREVIOUS_POLICY_KEY: (&str, &str) = ("previous_key", "TEXT");
 const EXPLICIT_HUB_TITLE: (&str, &str) = ("hub_title_explicit", "INTEGER NOT NULL DEFAULT 0");
@@ -88,6 +109,44 @@ fn add_missing_columns(
                 &format!("ALTER TABLE {table} ADD COLUMN {name} {definition}"),
                 &[],
             )?;
+        }
+    }
+    Ok(())
+}
+
+fn migrate_outbound_activity(c: &Connection) -> Result<(), String> {
+    c.execute(OUTBOUND_TABLE, &[])?;
+    add_missing_columns(c, "local_outbound_activity", OUTBOUND_COLUMNS)?;
+    if c.query("PRAGMA index_list(local_outbound_activity)", &[])?
+        .iter()
+        .any(|row| row["origin"] == "u")
+    {
+        // SQLite cannot drop the autoindex backing the v7 table constraint.
+        let columns = c.query("PRAGMA table_info(local_outbound_activity)", &[])?;
+        let fields = columns
+            .iter()
+            .map(|row| format!("\"{}\"", string(row, "name").replace('"', "\"\"")))
+            .collect::<Vec<_>>()
+            .join(",");
+        c.execute(
+            "ALTER TABLE local_outbound_activity RENAME TO old_local_outbound_activity",
+            &[],
+        )?;
+        c.execute(OUTBOUND_TABLE, &[])?;
+        add_missing_columns(c, "local_outbound_activity", OUTBOUND_COLUMNS)?;
+        c.execute(&format!("INSERT INTO local_outbound_activity({fields}) SELECT {fields} FROM old_local_outbound_activity; DROP TABLE old_local_outbound_activity"), &[])?;
+    }
+    for (name, definition) in ["outbound_by_pub", "outbound_legacy"]
+        .into_iter()
+        .zip(OUTBOUND_INDEXES)
+    {
+        if c.query(
+            "SELECT 1 FROM sqlite_master WHERE name=? AND sql=?",
+            &[json!(name), json!(definition)],
+        )?
+        .is_empty()
+        {
+            c.execute(&format!("DROP INDEX IF EXISTS {name}; {definition}"), &[])?;
         }
     }
     Ok(())
@@ -317,7 +376,6 @@ impl LocalState {
                     .iter()
                     .any(|r| r["name"] == "fallback_key")
                 && c.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name IN ('local_instance','directory_mru','local_outbound_activity')", &[])?.len() == 3
-                && has_columns(&c.query("PRAGMA table_info(local_outbound_activity)", &[])?, &[PARENT_SEQ_COLUMN])
                 && has_columns(&c.query("PRAGMA table_info(local_hub_aliases)", &[])?, HUB_ALIAS_COLUMNS)
                 && c.query(
                     "SELECT 1 FROM local_hub_aliases WHERE route_url='' AND source_config IS NULL LIMIT 1",
@@ -338,7 +396,20 @@ impl LocalState {
             ) && has_columns(
                 &c.query("PRAGMA table_info(local_listeners)", &[])?,
                 &[EXPLICIT_HUB_TITLE],
-            ))
+            ) && has_columns(
+                &c.query("PRAGMA table_info(local_outbound_activity)", &[])?,
+                OUTBOUND_COLUMNS,
+            ) && c
+                .query(
+                    "SELECT 1 FROM sqlite_master WHERE sql IN (?,?)",
+                    &OUTBOUND_INDEXES.map(|sql| json!(sql)),
+                )?
+                .len()
+                == OUTBOUND_INDEXES.len()
+                && !c
+                    .query("PRAGMA index_list(local_outbound_activity)", &[])?
+                    .iter()
+                    .any(|row| row["origin"] == "u"))
         };
         let ensure_additions = |c: &Connection| -> Result<(), String> {
             add_missing_columns(c, "local_signals", &[FROM_HOST_ID])?;
@@ -351,13 +422,21 @@ impl LocalState {
                 PRIMARY KEY(endpoint,principal_id,host_id)
             )", &[])?;
             add_missing_columns(c, "local_device_control", &[PREVIOUS_POLICY_KEY])?;
-            add_missing_columns(c, "local_listeners", &[EXPLICIT_HUB_TITLE])
+            add_missing_columns(c, "local_listeners", &[EXPLICIT_HUB_TITLE])?;
+            migrate_outbound_activity(c)?;
+            c.execute(&format!("PRAGMA user_version={STATE_SCHEMA_VERSION}"), &[])?;
+            Ok(())
         };
-        if current != 7 || !db.read(|c| Ok(schema_complete(c)? && has_additions(c)?))? {
+        if current > STATE_SCHEMA_VERSION {
+            return Err(format!("Unsupported state schema version {current}"));
+        }
+        if current != STATE_SCHEMA_VERSION
+            || !db.read(|c| Ok(schema_complete(c)? && has_additions(c)?))?
+        {
             db.transaction(|c| {
             let version=c.query("PRAGMA user_version",&[])?.first().and_then(|v|v["user_version"].as_i64()).unwrap_or(0);
-            if version == 7 && schema_complete(c)? { return ensure_additions(c); }
-            if version>7 { return Err(format!("Unsupported state schema version {version}")); }
+            if version > STATE_SCHEMA_VERSION { return Err(format!("Unsupported state schema version {version}")); }
+            if schema_complete(c)? { return ensure_additions(c); }
             if version < 4 {
                 c.execute("DROP TABLE IF EXISTS local_pairwise_wakes; DROP TABLE IF EXISTS local_signals; DROP TABLE IF EXISTS local_listeners; DROP TABLE IF EXISTS local_sent_idempotency; DROP TABLE IF EXISTS pending_hub_acks; DROP TABLE IF EXISTS pending_hub_detaches; DROP TABLE IF EXISTS wake_retries; DROP TABLE IF EXISTS daemon_owner;", &[])?;
             }
@@ -380,18 +459,11 @@ impl LocalState {
                 hub TEXT NOT NULL DEFAULT 'default', dedup_id TEXT NOT NULL, request_hash TEXT NOT NULL,
                 signal_id TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0, to_listener_id TEXT NOT NULL, status TEXT NOT NULL,
                 held_reason TEXT, expires_at_iso TEXT NOT NULL, expires_at_ms INTEGER NOT NULL, PRIMARY KEY(hub,dedup_id));
-                CREATE TABLE IF NOT EXISTS local_outbound_activity (
-                id INTEGER PRIMARY KEY AUTOINCREMENT, hub TEXT NOT NULL, hub_url TEXT NOT NULL, principal_id TEXT NOT NULL,
-                signal_id TEXT NOT NULL, listener_id TEXT NOT NULL, target_public_id TEXT NOT NULL, target_user TEXT NOT NULL,
-                target_harness TEXT NOT NULL, target_title TEXT NOT NULL, from_user TEXT NOT NULL, from_host_name TEXT NOT NULL, message TEXT NOT NULL,
-                in_reply_to TEXT, created_at TEXT NOT NULL, UNIQUE(hub,signal_id));
                 CREATE TABLE IF NOT EXISTS local_hub_aliases(hub_url TEXT NOT NULL, alias TEXT NOT NULL, route_url TEXT NOT NULL DEFAULT '', target_hub TEXT, source_config TEXT, PRIMARY KEY(hub_url, alias));
                 CREATE TABLE IF NOT EXISTS daemon_owner(singleton INTEGER PRIMARY KEY CHECK(singleton=1),pid INTEGER NOT NULL,port INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS pending_hub_detaches(hub TEXT NOT NULL,listener_id TEXT NOT NULL,hub_url TEXT,PRIMARY KEY(hub,listener_id));
                 CREATE TABLE IF NOT EXISTS wake_retries(hub TEXT NOT NULL,listener_id TEXT NOT NULL,retry_at_ms INTEGER NOT NULL,PRIMARY KEY(hub,listener_id));
-                CREATE TABLE IF NOT EXISTS directory_mru(scoped_id TEXT PRIMARY KEY, last_referenced_at_ms INTEGER NOT NULL);
-                PRAGMA user_version=7;",&[])?;
-            add_missing_columns(c, "local_outbound_activity", &[PARENT_SEQ_COLUMN])?;
+                CREATE TABLE IF NOT EXISTS directory_mru(scoped_id TEXT PRIMARY KEY, last_referenced_at_ms INTEGER NOT NULL)",&[])?;
             add_missing_columns(c, "local_hub_aliases", HUB_ALIAS_COLUMNS)?;
             // Legacy aliases can still lack route identity after the column was added.
             c.execute("UPDATE local_hub_aliases SET route_url = hub_url WHERE route_url = '' AND source_config IS NULL", &[])?;
@@ -694,22 +766,18 @@ impl LocalState {
                 seq if signal["in_reply_to"].is_string() && seq.as_i64().is_some_and(|n| n > 0) => seq.clone(),
                 _ => json!(0),
             };
-            let changed = c.execute("INSERT OR IGNORE INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_host_id,from_harness,from_listener_id,from_title,from_about,message,held_reason,in_reply_to,parent_seq,created_at,expires_at_ms,state,acknowledged_at_ms,hub_url,principal_id,remote_ingress,hub_ack_source) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", &[
+            let publication = json!({"hub":hub,"signal_id":signal["signal_id"],"seq":seq,
+                "listener_id":current["listener_id"],"hub_url":current["hub_url"],"principal_id":current["principal_id"]});
+            let hidden = activity::outbound_echo(c, &publication)?.is_some_and(|row| row["activity_hidden"] == 1);
+            let changed = c.execute("INSERT OR IGNORE INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_host_id,from_harness,from_listener_id,from_title,from_about,message,held_reason,in_reply_to,parent_seq,created_at,expires_at_ms,state,acknowledged_at_ms,hub_url,principal_id,remote_ingress,hub_ack_source,activity_hidden) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", &[
                 json!(hub), signal["signal_id"].clone(), listener["listener_id"].clone(), json!(seq), current["binding_generation"].clone(),
                 signal["from"]["user"].clone(), signal["from"]["host_name"].clone(), json!(signal["from"]["host_id"].as_str()), signal["from"]["harness"].clone(), signal["from"]["listener_id"].clone(),
                 json!(string(&signal["from"], "title")), signal["from"]["about"].clone(), signal["message"].clone(),
                 if stale { json!("stale_generation") } else { Value::Null },
                 signal["in_reply_to"].clone(), parent_seq, json!(created), json!(expires), json!(if stale || already_acked { "STORED_PASSIVE" } else { "RECEIVED" }),
                 if already_acked { acked.clone() } else { Value::Null },
-                current["hub_url"].clone(), current["principal_id"].clone(), json!(signal["remote_ingress"].as_bool()), json!(already_acked.then_some("live"))
+                current["hub_url"].clone(), current["principal_id"].clone(), json!(signal["remote_ingress"].as_bool()), json!(already_acked.then_some("live")), json!(i64::from(hidden))
             ])?;
-            // The recipient can enroll here after the sender recorded remote history.
-            // The incoming copy now owns Activity as well as delivery and ACK state.
-            if changed > 0 && signal["from"]["harness"] == "human" {
-                if let Some(sent) = c.query("SELECT id,hub_url,principal_id FROM local_outbound_activity WHERE hub=? AND signal_id=? AND listener_id=?", &[json!(hub), signal["signal_id"].clone(), current["listener_id"].clone()])?.first().filter(|sent| signal_matches_listener(sent, &current)) {
-                    c.execute("DELETE FROM local_outbound_activity WHERE id=?", std::slice::from_ref(&sent["id"]))?;
-                }
-            }
             if changed > 0 && !stale && !already_acked && current["harness"] != "human" {
                 c.execute("UPDATE local_listeners SET last_activity_at_ms=MAX(COALESCE(last_activity_at_ms,0),?) WHERE hub=? AND listener_id=?", &[json!(now_ms()),json!(hub),listener["listener_id"].clone()])?;
             }
@@ -1169,12 +1237,11 @@ impl LocalState {
                     sum(?1='' OR s.hub=?1) AS total,sum(l.harness='human' AND s.acknowledged_at_ms IS NULL) AS unread
                  FROM local_signals s JOIN local_listeners l ON l.hub=s.hub AND l.listener_id=s.listener_id
                  WHERE s.activity_hidden=0
-                 GROUP BY s.hub,s.hub_url,s.principal_id,l.hub_url,l.principal_id,l.status
-                 UNION ALL SELECT hub,hub_url,principal_id,NULL,NULL,NULL,1,count(*),0 FROM local_outbound_activity
-                 WHERE ?1='' OR hub=?1 GROUP BY hub,hub_url,principal_id"), &[json!(hub)])?;
-            Ok(rows.iter().filter(|row| scope.admits(row)).fold((0, 0), |(total, unread), row| {
+                 GROUP BY s.hub,s.hub_url,s.principal_id,l.hub_url,l.principal_id,l.status"), &[json!(hub)])?;
+            let (received, unread) = rows.iter().filter(|row| scope.admits(row)).fold((0, 0), |(total, unread), row| {
                 (total + row["total"].as_u64().unwrap_or(0), unread + row["unread"].as_u64().unwrap_or(0))
-            }))
+            });
+            Ok((received + scope.count_outbound_without_echo(db, hub)?, unread))
         })
     }
 }
@@ -1354,7 +1421,7 @@ fn matches_activity(row: &Value, normalized_query: &str) -> bool {
         searchable.push(' ');
         searchable.push_str(string(row, field));
     }
-    if row["target_harness"] == "human" {
+    if row["for_me"] == true || row["sent_by_me"] == true {
         searchable.push_str(" you");
     }
     searchable.to_lowercase().contains(normalized_query)

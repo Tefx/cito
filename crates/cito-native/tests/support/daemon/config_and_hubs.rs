@@ -2097,7 +2097,7 @@ fn release_v024_persisted_history_survives_daemon_upgrade() {
     let db = f.db("state.sqlite");
     assert_eq!(
         db.query("PRAGMA user_version", &[]).unwrap()[0]["user_version"],
-        7
+        8
     );
     // Partial v7 layouts and NULL origin history must not be promoted to a current binding.
     db.execute(
@@ -3269,7 +3269,7 @@ fn rolling_hub_replays_offline_this_mac_policy_only_with_cas() {
     assert_eq!(device()["desired_auto_listen"], true);
     assert_eq!(checkpoint()["applied_revision"], desired);
     assert!(config_on());
-    assert_eq!(f.rows("PRAGMA user_version"), [json!({"user_version":7})]);
+    assert_eq!(f.rows("PRAGMA user_version"), [json!({"user_version":8})]);
 
     mode("current");
     let listen = || {
