@@ -115240,7 +115240,7 @@ phases:
   - id: v135.repair-r1
     name: 'Cross-Stack r1 Repair: OIDC Established Gate, Local target_scoped_id, Companion
       Stdio Round-Trip, Disambiguation & Clear Copy (v135)'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [F1] daemon/slots.rs, state/activity.rs (if needed),\
       \ daemon/tests.rs — Require live valid OIDC auth (never bare `offline_identity`)\
@@ -115336,3 +115336,5 @@ phases:
     depends_on:
     - v135.consolidate-ui-seam
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-28T14:08:54.787018Z'
