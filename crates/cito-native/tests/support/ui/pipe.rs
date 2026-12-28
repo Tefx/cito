@@ -403,6 +403,209 @@ fn companion_decodes_real_hub_device_rename_and_clear_readbacks() {
 }
 
 #[test]
+fn companion_decodes_sent_activity_and_publication_settlements() {
+    let remote = Fixture::new(json!({}));
+    let (_, port) = remote.hub();
+    let hubs =
+        json!({"hubs":{"work":{"url":format!("http://127.0.0.1:{port}"),"autoListen":false}}});
+    let f = Fixture::new(hubs.clone());
+    let peer = Fixture::new(hubs);
+    let agent = f.provider("delivered_unconfirmed");
+    let mut peer_agent = peer.provider("delivered_unconfirmed");
+    let options = peer.state.join("plugins/fixture/options.json");
+    let mut config = read_json(&options);
+    config["session_id"] = json!("remote-review");
+    fs::write(options, config.to_string()).unwrap();
+    peer_agent["expected_session_id"] = config["session_id"].clone();
+    let daemon = f.recording_daemon();
+    peer.daemon(&[]);
+    let listen = |device: &Fixture, hub, meta| {
+        device.tool("cito_listen", json!({"hub":hub,"about":"Review"}), meta)
+    };
+    let local = listen(&f, "local", agent.clone());
+    listen(&f, "work", agent.clone());
+    let target = listen(&peer, "work", peer_agent);
+    let frame = |id: &str| {
+        let mut result = None;
+        wait(|| {
+            result = ui_frames(&f).into_iter().find(|v| v["request_id"] == id);
+            result.is_some()
+        });
+        result.unwrap()
+    };
+    let query = |id, filter| {
+        f.action_ok(
+            json!({"op":"query_directory","mode":"activity","request_id":id,"filter":filter}),
+        );
+        let result = frame(id);
+        assert_eq!(result["op"], "directory", "{result}");
+        assert_eq!(result["activity_filter"], filter);
+        assert_eq!(result["activity_supports_sent"], true);
+        result
+    };
+    assert!(ui_frames(&f)
+        .iter()
+        .any(|v| v["op"] == "state" && v["activity_supports_sent"] == true));
+    let original = f.action_ok(json!({"op":"send_signal","hub":"local",
+        "to":local["listener_id"],"message":"Human to local agent"}));
+    let send_as_agent = |hub, to: &Value, message| {
+        f.tool(
+            "cito_send",
+            json!({"hub":hub,"to":to,"message":message}),
+            agent.clone(),
+        )
+    };
+    let outgoing = send_as_agent("work", &target["listener_id"], "Agent to remote agent");
+    let incoming = send_as_agent("local", &json!("@self"), "Agent to local Human");
+    let raw_id = |receipt: &Value, expected_hub| {
+        let (hub, id) = cito_native::core::identity::ReferenceClass::Signal
+            .split_qualified(receipt["signal_id"].as_str().unwrap())
+            .unwrap_or_else(|| panic!("Missing Hub-qualified receipt ID: {receipt}"));
+        assert_eq!(hub, expected_hub);
+        json!(id)
+    };
+    let state = f.db("state.sqlite");
+    let stored = |table, hub, receipt: &Value| {
+        state.query(
+            match table {
+                "received" => "SELECT activity_hidden,acknowledged_at_ms FROM local_signals WHERE hub=? AND signal_id=? AND seq=?",
+                "outbound" => "SELECT activity_hidden FROM local_outbound_activity WHERE hub=? AND signal_id=? AND seq=?",
+                _ => unreachable!(),
+            },
+            &[json!(hub), raw_id(receipt, hub), receipt["seq"].clone()],
+        ).unwrap()
+    };
+    wait(|| {
+        // A dedup check before polling has retained the echo would pass even
+        // if Activity simply returned every stored row.
+        stored("received", "local", &original).len() == 1
+            && stored("received", "local", &incoming).len() == 1
+            && stored("outbound", "local", &original).len() == 1
+            && stored("outbound", "local", &incoming).len() == 1
+            && stored("outbound", "work", &outgoing).len() == 1
+    });
+    let sent = query("sent-before-follow-up", "sent");
+    assert_eq!(sent["activity_total"], 1);
+    let selected = &sent["activity"][0];
+    assert_eq!(selected["signal_id"], raw_id(&original, "local"));
+    assert_eq!(selected["seq"], original["seq"]);
+    assert_eq!(selected["outbound"], true);
+    assert_eq!(selected["sent_by_me"], true);
+    assert_eq!(selected["can_follow_up"], true, "{selected}");
+    assert_eq!(selected["follow_up_unavailable_reason"], Value::Null);
+    assert_eq!(
+        format!("local:{}", selected["target_scoped_id"].as_str().unwrap()),
+        local["listener_id"].as_str().unwrap()
+    );
+    assert_eq!(selected["delivery_hint"], "live_stream");
+
+    let all = query("all-before-follow-up", "all");
+    let all_rows = all["activity"].as_array().unwrap();
+    assert_eq!(all["activity_total"], 3);
+    assert_eq!(all_rows.len(), 3);
+    for (hub, receipt, outbound, sent_by_me, for_me) in [
+        ("local", &original, false, true, false),
+        ("work", &outgoing, true, false, false),
+        ("local", &incoming, false, false, true),
+    ] {
+        let matches: Vec<_> = all_rows
+            .iter()
+            .filter(|row| row["hub"] == hub && row["seq"] == receipt["seq"])
+            .collect();
+        assert_eq!(matches.len(), 1, "{all}");
+        let row = matches[0];
+        assert_eq!(row["signal_id"], raw_id(receipt, hub));
+        assert_eq!(row["outbound"], outbound);
+        assert_eq!(row["sent_by_me"], sent_by_me);
+        assert_eq!(row["for_me"], for_me);
+        assert_eq!(row["unread"], for_me);
+        assert_eq!(row["delivery_hint"], "live_stream");
+    }
+
+    // StoreTests checks that the Follow Up interaction encodes no reply
+    // fields. Submit that action shape to the daemon using the actual route.
+    let follow_up = f.action_ok(json!({"op":"send_signal","request_id":"follow-up",
+        "hub":selected["hub"],"to":selected["target_scoped_id"],"message":"Follow-up review"}));
+    let receipt = frame("follow-up");
+    assert_eq!(receipt["op"], "composer_result", "{receipt}");
+    assert_eq!(receipt["committed"], true);
+    assert_eq!(receipt["signal_id"], follow_up["scoped_signal_id"]);
+    assert_ne!(follow_up["seq"], original["seq"]);
+    let published = f
+        .db("hub.sqlite")
+        .query(
+            "SELECT CAST(data AS TEXT) AS data FROM hub_signals WHERE seq=? AND signal_id=?",
+            &[follow_up["seq"].clone(), raw_id(&follow_up, "local")],
+        )
+        .unwrap();
+    let payload: Value = serde_json::from_str(published[0]["data"].as_str().unwrap()).unwrap();
+    assert_eq!(payload["message"], "Follow-up review");
+    assert_eq!(payload["to"], local["canonical_listener_id"]);
+    for key in ["in_reply_to", "parent_seq"] {
+        assert!(payload[key].is_null(), "{payload}");
+    }
+    wait(|| stored("received", "local", &follow_up).len() == 1);
+    f.action_ok(
+        json!({"op":"unlisten_session","hub":"local","harness":"fixture","session_id":"session-1"}),
+    );
+
+    let sent = query("sent-before-clear", "sent");
+    assert_eq!(sent["activity_total"], 2);
+    for row in sent["activity"].as_array().unwrap() {
+        assert_eq!(row["can_follow_up"], false, "{row}");
+        assert_eq!(row["follow_up_unavailable_reason"], "recipient_unavailable");
+    }
+    let bulk = &sent["activity_bulk"];
+    assert_eq!(bulk.get("mark_read_snapshot"), Some(&Value::Null));
+    assert!(bulk["clear_history_snapshot"].is_string(), "{bulk}");
+    let (status, rejected) = f.action(json!({"op":"ack_signals","request_id":"sent-ack",
+        "hub":"local","filter":"sent","ack_all":true}));
+    assert_eq!(status, 400, "{rejected}");
+    assert_eq!(
+        rejected["error"],
+        "INVALID_INPUT: Sent Activity cannot be marked read"
+    );
+    let refusal = frame("sent-ack");
+    assert_eq!(refusal["op"], "error");
+    assert_eq!(refusal["source_op"], "ack_signals");
+    assert_eq!(refusal["ok"], false);
+    assert_eq!(refusal["error"], "Sent Activity cannot be marked read");
+    f.action_ok(
+        json!({"op":"clear_activity_history_protected","request_id":"sent-clear",
+        "hub":sent["activity_hub"],"filter":sent["activity_filter"],"query":sent["activity_query"],
+        "activity_snapshot":bulk["clear_history_snapshot"]}),
+    );
+    let cleared = frame("sent-clear");
+    assert_eq!(cleared["op"], "state", "{cleared}");
+    assert_eq!(cleared["source_op"], "clear_activity_history_protected");
+    assert_eq!(cleared["committed"], true);
+    assert_eq!(query("sent-after-clear", "sent")["activity"], json!([]));
+    let all = query("all-after-clear", "all");
+    let remaining = all["activity"].as_array().unwrap();
+    assert_eq!(remaining.len(), 2, "{all}");
+    assert!(remaining
+        .iter()
+        .any(|row| row["signal_id"] == raw_id(&outgoing, "work") && row["outbound"] == true));
+    assert!(remaining
+        .iter()
+        .any(|row| row["signal_id"] == raw_id(&incoming, "local") && row["unread"] == true));
+    for receipt in [&original, &follow_up] {
+        for side in ["received", "outbound"] {
+            assert_eq!(
+                stored(side, "local", receipt)[0]["activity_hidden"],
+                1,
+                "{side}"
+            );
+        }
+    }
+    assert!(stored("received", "local", &incoming)[0]["acknowledged_at_ms"].is_null());
+
+    f.signal(daemon, libc::SIGTERM);
+    assert!(f.wait_for_exit(daemon, REOPEN_TIMEOUT).success());
+    replay_daemon_frames(&f, "after-sent-clear");
+}
+
+#[test]
 fn legacy_hub_rename_refusal_is_correlated_on_the_companion_pipe() {
     let p = port();
     let f = Fixture::new(
