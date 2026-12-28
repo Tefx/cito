@@ -114597,7 +114597,7 @@ phases:
   - id: v135.core-outbound
     name: 'Part 1 Rust Core Shared Mechanism: Schema v8 Outbound Ledger, Send Settlement,
       Dedup/Soft-Hide, Projection & Core Tests/Docs'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [P1.1] crates/cito-native/src/core/state.rs + docs/DESIGN.md + AGENTS.md:\
       \ Bump PRAGMA user_version 7->8 with transactional migration from v4..v7->v8,\
@@ -114730,6 +114730,57 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-28T12:29:43.937267Z'
+    done_at: '2026-12-28T12:57:09.811476+00:00'
+    evidence: 'Implemented & fast-forwarded commit d75da07f6601f50705b8cd95d85eacb75b3ee9cc
+      (15 files changed, +1220/-387; zero blocked paths touched, version remains 0.36.1;
+      worktree/branch removed; CodeGraph synced 13 files / 966 nodes).
+
+
+      Verification:
+
+      - cargo fmt --check: passed
+
+      - git diff --check: passed
+
+      - cargo clippy --all-targets --locked -- -D warnings: passed (0 warnings)
+
+      - cargo test --locked --lib -- core::state core::receiver core::daemon: 352
+      passed, 0 failed
+
+      - cargo nextest run --locked --test native -E ''test(/activity|user_version|outbound|delivery_hint|can_reply|follow_up|ack_signals/)'':
+      16 passed, 0 failed (349 skipped by filter)
+
+
+      P1.5 test matrix:
+
+      - v7->v8 migration & >8 rejection: outbound_activity_migrates_v7_keys_and_rejects_future_schema
+
+      - Wire spoof rejection for Sent: outbound_activity_attributes_agent_cli_and_human_inbox_independently
+
+      - OIDC signed-out Retained exclusion: oidc_activity_requires_an_established_subject_and_scopes_reply_previews
+
+      - Human->Local Agent & Human->Remote: human_activity_tracks_remote_targets_without_duplicate_local_echoes
+
+      - Local Agent->Remote, Local Agent->Local Human, Unbound CLI->Remote: outbound_activity_attributes_agent_cli_and_human_inbox_independently
+
+      - Exact seq echo dedup & reused signal_id: activity_deduplicates_only_exact_echoes_and_preserves_reused_ids
+
+      - Exact reply preview for Agent outbound: outbound_activity_attributes_agent_cli_and_human_inbox_independently
+
+      - Stopped/fenced local receiver durability: outbound_activity_recovery_keeps_ledger_for_stopped_and_fenced_receivers
+
+      - Bilateral soft-hide late admit/settle + delivery_hint COALESCE: outbound_activity_soft_hide_survives_late_admission_and_settlement;
+      racing_send_recovery_retains_the_publish_hint_in_either_order
+
+      - ack_signals rejecting sent & mark_read_snapshot=None: outbound_activity_attributes_agent_cli_and_human_inbox_independently
+
+      - activity_supports_sent projection: outbound_activity_attributes_agent_cli_and_human_inbox_independently
+
+      - can_follow_up routability/self-send/reason: activity_follow_up_requires_routable_nonself_recipient
+
+      - Legacy pending Agent/CLI recovery: legacy_pending_outbound_activity_uses_retry_caller_for_nonhuman_sends
+
+      - Missing legacy harness default vs explicit null: outbound_context_preserves_legacy_human_default_and_explicit_unbound_null'
   - id: v135.macos-ui
     name: Part 2 macOS Option C Surface, Exhaustive Pin.Origin, Follow Up Flow, Swift
       Tests, Key-State Screenshots & UI Docs
