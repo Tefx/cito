@@ -115066,6 +115066,7 @@ phases:
     - tools/screenshot_fixture.py
     depends_on:
     - v135.consolidate-ui-seam
+    - v135.repair-r1
     agent: integration-verifier
   - id: v135.audit-uiux
     name: Blind Screenshot-First Option C Visual & UX Craft Audit (840/720/719/320pt
@@ -115117,6 +115118,7 @@ phases:
     - src/macos/WorkspaceStore.swift
     depends_on:
     - v135.consolidate-ui-seam
+    - v135.repair-r1
     agent: uiux-auditor
   - id: v135.audit-pathway
     name: Spec-to-Code Pathway & DSE Invariant Conformance Audit
@@ -115184,6 +115186,7 @@ phases:
     - README.md
     depends_on:
     - v135.consolidate-ui-seam
+    - v135.repair-r1
     agent: pathway-auditor
   - id: v135.gate
     name: Independent FULL Milestone Gate Certification (Local Outbound Activity History)
@@ -115232,4 +115235,104 @@ phases:
     - crates/cito-native/Cargo.toml
     depends_on:
     - v135.consolidate-ui-seam
+    - v135.repair-r1
     agent: gate-reviewer
+  - id: v135.repair-r1
+    name: 'Cross-Stack r1 Repair: OIDC Established Gate, Local target_scoped_id, Companion
+      Stdio Round-Trip, Disambiguation & Clear Copy (v135)'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver:\n- [F1] daemon/slots.rs, state/activity.rs (if needed),\
+      \ daemon/tests.rs — Require live valid OIDC auth (never bare `offline_identity`)\
+      \ for `ActivityProfile::Established` (`Sent`/`All` outbound & `ProtectedMembership`);\
+      \ preserve retained `For Me`/`Unread` incoming reads; fix `tests.rs:11210-11236`\
+      \ (expired cache -> 0 Sent/All outbound, no Clear token) + reauth test.\n- [F2]\
+      \ daemon/projection.rs (`target_scoped_id`), daemon/tests.rs, tests/support/ui/pipe.rs\
+      \ — Emit Hub-qualified `local:<id>`/`<hub>:<id>` in `target_scoped_id` (incl.\
+      \ fallback ID) while keeping Follow Up routable; assert projected DTO directly\
+      \ in `pipe.rs`.\n- [F3] tests/support/ui/{pipe.rs,mod.rs} — Run Sent `Follow\
+      \ Up` & protected `Clear History` end-to-end on live daemon-owned companion\
+      \ stdio with correlated receipts (no fake production hooks; prove real Swift\
+      \ `WorkspaceStore` NDJSON <-> live daemon <-> Swift decode round-trip if headless\
+      \ click input is absent; report native-menu/sheet limits).\n- [UIUX-1] src/macos/{MarkdownCore,InboxView,InboxReader}.swift,\
+      \ tests/macos/{StoreTests,CoreFoundationTests}.swift, tools/{screenshot_fixture.py,offscreen_gallery.swift}\
+      \ — Show a compact distinguishing discriminator for colliding same-title rows\
+      \ sharing a short suffix (`#a31f`) at 840/720/719/320pt; keep short cue in compact\
+      \ reader header; omit unprojected `\"Sender address: You\"`; add Swift tests,\
+      \ repeated-`#a31f` fixture & re-render `target/v135-signoff/screenshots-final/`.\n\
+      - [UIUX-2] src/macos/WorkspaceStore.swift, tests/macos/StoreTests.swift, tools/{screenshot_fixture.py,offscreen_gallery.swift}\
+      \ — Restrict `\"Remove N sent messages from history on this Mac? This won't\
+      \ recall them.\"` to `Sent`; use neutral `\"Remove N messages...\"` (clean singular/plural,\
+      \ exact `Sent` plural preserved) for zero-unread `For Me`/`All`; test `For Me`,\
+      \ `All`, `Sent` & re-render PNG.\n- [W1] docs/DESIGN.md:275-279,457-458 — Document\
+      \ `Sent` and row identity (`seq`, `outbound` direction).\n\nImplementation Notes\
+      \ (Non-Binding):\n- Cumulative r1 counterexample ledger: `/tmp/cito-v135-audit-pathway.r1.report.json`,\
+      \ `/tmp/cito-v135-audit-uiux.r1.report.json`, `/tmp/cito-v135-verify-runtime.r1.report.json`.\n\
+      - [F1] `slots.rs:246-296,748-757`: credential-recovery clears bearer tokens\
+      \ and sets `offline_identity`; `ActivityProfile::Established` must require active\
+      \ accepted OIDC auth, not merely `oidc: true && !principal.is_empty()`. Preserve\
+      \ retained incoming `For Me`/`Unread` behavior for the cached verified subject.\n\
+      - [F2] `projection.rs:1329-1353`: `from_scoped_id` on `local` Hub has legacy\
+      \ complement callers expecting bare public ID (`tests/support/daemon/config_and_hubs.rs:3961`,\
+      \ `mcp_and_inbox.rs:4589`)—preserve `from_scoped_id` complement behavior while\
+      \ qualifying `target_scoped_id` as `<hub>:<id>` (e.g. `local:<id>`). Check unit\
+      \ assertions in `daemon/tests.rs:10398,10599,10617` and remove manual `format!(\"\
+      local:{}\")` in `pipe.rs:488-501`.\n- [F3] `pipe.rs:525-605`, `ui/mod.rs:135-151`:\
+      \ keep genuine stored-pair, exact-seq, no-parent, refusal, post-clear, and replay\
+      \ decode assertions while closing the live daemon-owned companion stdio request->receipt\
+      \ round-trip honestly without adding production test hooks.\n- [UIUX-1] `MarkdownCore.swift:1053`,\
+      \ `InboxView.swift:298`, `InboxReader.swift`: 96pt row budget truncates long\
+      \ scoped-ID prefixes (e.g. `personal:release-engineering-a31f` measured 202.1pt\
+      \ at 12pt); derive a short distinguishing fragment (e.g. distinct owner/app/middle\
+      \ token + suffix) that fits all tested widths while keeping full recipient in\
+      \ accessibility/help.\n- [UIUX-2] `WorkspaceStore.swift:120`: exact `Sent` plural\
+      \ copy is `\"Remove N sent messages from history on this Mac? This won't recall\
+      \ them.\"`; for non-Sent (`For Me`/`All`) with `acknowledged == 0`, use neutral\
+      \ `\"Remove N messages from history on this Mac? This won't recall them.\"`\
+      \ (singular `\"Remove 1 message...\"` if appropriate), retaining Scope/Search/Accounts\
+      \ and Cancel default. Re-render PNGs into `/Users/tefx/Projects/cito/target/v135-signoff/screenshots-final/`.\n\
+      \nBoundary:\n- owner: senior-engineer; authority: modifies_repo (bounded cross-stack\
+      \ r1 repair for v135).\n- Hard invariants: keep `crates/cito-native/Cargo.toml`\
+      \ strictly at `0.36.1`, zero Git tags, zero live `~/.cito/` or `/Applications/Cito.app`\
+      \ touch, zero Hub wire changes, zero hardcoded integration names in `core/`\
+      \ or `src/macos/`, English-only & vendor-neutral copy.\n- scope.allowed_paths:\n\
+      \  - crates/cito-native/src/core/daemon/slots.rs\n  - crates/cito-native/src/core/daemon/projection.rs\n\
+      \  - crates/cito-native/src/core/daemon/tests.rs\n  - crates/cito-native/src/core/state/activity.rs\n\
+      \  - crates/cito-native/tests/support/ui/pipe.rs\n  - crates/cito-native/tests/support/ui/mod.rs\n\
+      \  - src/macos/MarkdownCore.swift\n  - src/macos/InboxView.swift\n  - src/macos/InboxReader.swift\n\
+      \  - src/macos/WorkspaceStore.swift\n  - tests/macos/StoreTests.swift\n  - tests/macos/CoreFoundationTests.swift\n\
+      \  - tools/screenshot_fixture.py\n  - tools/offscreen_gallery.swift\n  - docs/DESIGN.md\n\
+      - scope.blocked_paths:\n  - plan.yaml\n  - crates/cito-native/Cargo.toml\n \
+      \ - Cargo.lock\n  - packaging/**\n  - site/**\n  - bin/**\n  - plugins/*/bin/**\n\
+      \nAdmit:\n- Passing Rust daemon/activity unit tests, `cargo nextest run --locked\
+      \ --test native -E 'test(ui::pipe) | test(daemon::config_and_hubs) | test(daemon::mcp_and_inbox)'`,\
+      \ `cargo clippy --locked --all-targets -- -D warnings`, `tests/macos/run_swift_tests.sh`,\
+      \ `python3 tools/capture_screenshots.py --validate-fixture`, and refreshed offscreen\
+      \ screenshots in `/Users/tefx/Projects/cito/target/v135-signoff/screenshots-final/`\
+      \ visually inspected via `read`.\n\nRecovery:\n- Report any blocker or remaining\
+      \ native-menu/sheet limitation honestly without touching blocked paths or weakening\
+      \ assertions."
+    verification: cargo test --locked -p cito-native --lib -- --nocapture && cargo
+      nextest run --locked --test native -E 'test(ui::pipe)' && cargo clippy --locked
+      --all-targets -- -D warnings && tests/macos/run_swift_tests.sh && python3 tools/capture_screenshots.py
+      --validate-fixture && uv run --offline --no-project --with pillow python3 tools/capture_screenshots.py
+      --offscreen --outbound --output-dir /Users/tefx/Projects/cito/target/v135-signoff/screenshots-final
+    refs:
+    - crates/cito-native/src/core/daemon/slots.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - crates/cito-native/src/core/state/activity.rs
+    - crates/cito-native/tests/support/ui/pipe.rs
+    - crates/cito-native/tests/support/ui/mod.rs
+    - src/macos/MarkdownCore.swift
+    - src/macos/InboxView.swift
+    - src/macos/InboxReader.swift
+    - src/macos/WorkspaceStore.swift
+    - tests/macos/StoreTests.swift
+    - tests/macos/CoreFoundationTests.swift
+    - tools/screenshot_fixture.py
+    - tools/offscreen_gallery.swift
+    - docs/DESIGN.md
+    depends_on:
+    - v135.consolidate-ui-seam
+    agent: senior-engineer
