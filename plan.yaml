@@ -115398,7 +115398,7 @@ phases:
   - id: v135.repair-r2
     name: 'Swift r2 Repair: Distinct Recipient Accessibility & Tooltip Labels for
       Colliding Display Aliases (v135)'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [UIUX-1] src/macos/{MarkdownCore,InboxView,InboxReader}.swift,\
       \ tests/macos/{CoreFoundationTests,StoreTests}.swift — Fix recipient_accessibility_collision:\
@@ -115454,3 +115454,5 @@ phases:
     depends_on:
     - v135.repair-r1
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-28T14:43:13.917447Z'
