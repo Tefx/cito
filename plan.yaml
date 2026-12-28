@@ -115031,7 +115031,7 @@ phases:
       src/macos/.'
   - id: v135.verify-runtime
     name: Dynamic Runtime, Daemon+UI Stdio & Key-State Screenshot Verification
-    status: claimed
+    status: done
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Dynamic real-seam runtime verification over 582556b36da69cc7a8c61bbad53cec9bf765aed4..HEAD\
       \ reported via verifier.report.v2:\n  1. Execute real daemon+UI stdio round-trip\
@@ -115071,6 +115071,15 @@ phases:
     agent: integration-verifier
     claimed_by: integration-verifier
     claimed_at: '2026-12-28T15:08:20.818607Z'
+    done_at: '2026-12-28T15:23:24.949169+00:00'
+    evidence: Validated verifier.report.v2 at /tmp/cito-v135-verify-runtime.r3.report.json
+      (binding /tmp/cito-v135-verify-runtime.r3.binding.json, target git:16fe88b6e6e3d2245f8d0b95baa21dd0e4ac0aec,
+      valid=true, binding_checked=true, POSITIVE_EVIDENCE). Swift 455+23+1=479/479
+      passed (incl. native AX collision test); ui::pipe 9/9 reused from r2; 112/112
+      2x PNGs in target/v135-signoff/screenshots-r3/ verified SHA-256 and mtime >
+      f9e609e2; version=0.36.1, no newer tags, clean tree. Residual unproven boundaries
+      noted honestly (live VoiceOver speech, native OS menu tracking, attached sheet
+      keyboard dismissal, Swift driving live daemon actions).
   - id: v135.audit-uiux
     name: Blind Screenshot-First Option C Visual & UX Craft Audit (840/720/719/320pt
       Light & Dark)
