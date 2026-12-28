@@ -108,10 +108,19 @@ fn claude_uds_wake_reads_fragmented_reply_when_sidecar_closes() {
 
 #[test]
 fn claude_desktop_wakes_over_uds_without_hook_replay() {
+    let _discovery = discovery_serial();
+    for args in [
+        &["--output-format", "stream-json"][..],
+        &["--args-from-env"],
+    ] {
+        assert_desktop_wakes_over_uds_without_hook_replay(args);
+    }
+}
+
+fn assert_desktop_wakes_over_uds_without_hook_replay(args: &[&str]) {
     use std::io::Read;
     use std::os::unix::fs::PermissionsExt;
 
-    let _discovery = discovery_serial();
     let f = Fixture::new(json!({}));
     let app = f.dir.join("claude.mjs");
     fs::write(
@@ -131,9 +140,12 @@ for await (const input of createInterface({input:process.stdin})) {
     let token = "test-only-messaging-secret";
     let sid = "desktop-session";
     let cwd = f.dir.to_str().unwrap();
+    let command: Vec<_> = std::iter::once(app.to_str().unwrap())
+        .chain(args.iter().copied())
+        .collect();
     let owner = f.spawn(
         "node",
-        &[app.to_str().unwrap(), "--output-format", "stream-json"],
+        &command,
         &[
             ("TEST_HOOK", HOOK),
             ("CLAUDE_CODE_ENTRYPOINT", "claude-desktop"),
@@ -158,7 +170,11 @@ for await (const input of createInterface({input:process.stdin})) {
     assert_eq!(hook("SessionStart"), json!({}));
     let binding = f.state.join(format!("claude/endpoints/{pid}.json"));
     assert_eq!(
-        fs::metadata(&binding).unwrap().permissions().mode() & 0o777,
+        fs::metadata(&binding)
+            .unwrap_or_else(|err| panic!("SessionStart did not register {args:?}: {err}"))
+            .permissions()
+            .mode()
+            & 0o777,
         0o600
     );
     assert!(read_json(&binding)["messaging_token"] == token);
@@ -416,6 +432,9 @@ fn noninteractive_claude_children_neither_publish_nor_consume_sessions() {
         &["-p", "--output-format", "stream-json"][..],
         &["--bare"][..],
         &["--output-format", "stream-json"][..],
+        &["--output-format=stream-json"][..],
+        &["--args-from-env"][..],
+        &["--args-from-env=CLAUDE_ARGS"][..],
     ] {
         let f = Fixture::new(json!({}));
         let prepared = spawn_hook_parent(&f, &[]);
@@ -423,7 +442,7 @@ fn noninteractive_claude_children_neither_publish_nor_consume_sessions() {
         let app = f.dir.join("claude.mjs");
         let mut command = vec![app.to_str().unwrap()];
         command.extend_from_slice(args);
-        // Give all three processes a TTY so only the flags/provenance exclude them.
+        // Give every process a TTY so only the flags/provenance exclude it.
         let owner = spawn_interactive(&f, "node", &command, &[("TEST_HOOK", HOOK)]);
         wait(|| f.output(owner, false).contains("ready"));
         let pid = f.pid(owner);
@@ -497,56 +516,88 @@ fn claude_desktop_native_files_require_setup_and_interactive_provenance() {
     let f = Fixture::new(json!({}));
     let app = f.dir.join("claude.mjs");
     fs::write(&app, "console.log('ready');process.stdin.resume();").unwrap();
-    let app = app.to_str().unwrap();
     let sessions = f.home.join(".claude/sessions");
     fs::create_dir_all(&sessions).unwrap();
     let processes = [
         (
-            &[app, "--output-format", "stream-json"][..],
+            &["--output-format", "stream-json"][..],
             "claude-desktop",
             false,
-            true,
-        ),
-        (
-            &[app, "--output-format=stream-json"][..],
-            "claude-desktop",
             true,
             true,
         ),
         (
-            &[app, "--output-format=stream-json"][..],
+            &["--output-format=stream-json"][..],
             "claude-desktop",
+            false,
+            true,
+            true,
+        ),
+        (
+            &["--args-from-env"][..],
+            "claude-desktop",
+            false,
+            true,
+            true,
+        ),
+        (
+            &["--args-from-env=CLAUDE_ARGS"][..],
+            "claude-desktop",
+            false,
+            true,
+            true,
+        ),
+        (&[][..], "claude-desktop", false, true, true),
+        (
+            &["--args-from-env"][..],
+            "claude-desktop",
+            true,
+            true,
+            false,
+        ),
+        (
+            &["--args-from-env"][..],
+            "claude-desktop",
+            false,
             false,
             false,
         ),
         (
-            &[app, "--output-format=stream-json"][..],
+            &["--args-from-env=CLAUDE_ARGS"][..],
             "cli",
             false,
             true,
+            false,
         ),
         (
-            &[app, "-p", "--output-format=stream-json"][..],
+            &["-p", "--args-from-env"][..],
             "claude-desktop",
             false,
             true,
+            false,
         ),
         (
-            &[app, "--bare", "--output-format=stream-json"][..],
+            &["--bare", "--args-from-env"][..],
             "claude-desktop",
             false,
             true,
+            false,
         ),
     ];
-    let mut desktop = 0;
-    for (i, (args, entrypoint, spare, pid_matches)) in processes.into_iter().enumerate() {
-        let owner = f.spawn("node", args, &[]);
+    let mut expected = Vec::new();
+    for (i, (args, entrypoint, spare, pid_matches, admitted)) in processes.into_iter().enumerate() {
+        let command: Vec<_> = std::iter::once(app.to_str().unwrap())
+            .chain(args.iter().copied())
+            .collect();
+        let owner = f.spawn("node", &command, &[]);
         wait(|| f.output(owner, false).contains("ready"));
         let pid = f.pid(owner);
-        if i == 0 {
-            desktop = pid;
+        assert!(!cito_native::support::process_has_tty(pid));
+        let sid = format!("session-{i}");
+        fs::write(sessions.join(format!("{pid}.json")), json!({"pid":if pid_matches {pid} else {1},"sessionId":sid,"cwd":f.dir,"entrypoint":entrypoint,"spare":spare}).to_string()).unwrap();
+        if admitted {
+            expected.push((pid, sid, args));
         }
-        fs::write(sessions.join(format!("{pid}.json")), json!({"pid":if pid_matches {pid} else {1},"sessionId":format!("session-{i}"),"cwd":f.dir,"entrypoint":entrypoint,"spare":spare}).to_string()).unwrap();
     }
     let discover = || f.plugin(CLAUDE, json!({"op":"discover_sessions"}));
     assert_eq!(discover()["sessions"], json!([]));
@@ -557,10 +608,15 @@ fn claude_desktop_native_files_require_setup_and_interactive_provenance() {
     );
     let result = discover();
     let rows = result["sessions"].as_array().unwrap();
-    assert_eq!(rows.len(), 1, "{result}");
-    assert_eq!(rows[0]["endpoint_pid"], desktop);
-    assert_eq!(rows[0]["session_id"], "session-0");
-    assert!(rows[0]["process_identity"].is_object());
+    for (pid, sid, args) in &expected {
+        let row = rows
+            .iter()
+            .find(|row| row["endpoint_pid"] == *pid)
+            .unwrap_or_else(|| panic!("Missing desktop session for {args:?}: {result}"));
+        assert_eq!(row["session_id"], *sid);
+        assert!(row["process_identity"].is_object());
+    }
+    assert_eq!(rows.len(), expected.len(), "{result}");
 }
 
 // Run hooks from their actual endpoint parent, including intermediary regressions.

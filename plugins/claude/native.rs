@@ -32,6 +32,16 @@ impl InteractiveCommand {
     }
 }
 
+fn desktop_provenance(req: &Value, p: u32) -> bool {
+    env_value(req, "CLAUDE_CODE_ENTRYPOINT").as_deref() == Some("claude-desktop")
+        || read_json(&binding_path(req, p)).is_ok_and(|binding| {
+            binding["entrypoint"] == "claude-desktop"
+                && str_at(&binding, "start")
+                    .is_some_and(|start| process_start(p).as_deref() == Some(start))
+        })
+        || desktop_session(req, p).is_some()
+}
+
 fn interactive_command_or_desktop(
     req: &Value,
     p: u32,
@@ -47,21 +57,19 @@ fn interactive_command_or_desktop(
     {
         return None;
     }
-    let streaming = args.contains(&"--output-format=stream-json")
-        || args
-            .windows(2)
-            .any(|w| w == ["--output-format", "stream-json"]);
-    if !streaming {
-        return Some(InteractiveCommand::Terminal);
+    let hosted_argv = args.iter().any(|arg| {
+        matches!(*arg, "--output-format=stream-json" | "--args-from-env")
+            || arg.starts_with("--args-from-env=")
+    }) || args
+        .windows(2)
+        .any(|w| w == ["--output-format", "stream-json"]);
+    if hosted_argv {
+        return desktop_provenance(req, p).then_some(InteractiveCommand::Desktop);
     }
-    (env_value(req, "CLAUDE_CODE_ENTRYPOINT").as_deref() == Some("claude-desktop")
-        || read_json(&binding_path(req, p)).is_ok_and(|binding| {
-            binding["entrypoint"] == "claude-desktop"
-                && str_at(&binding, "start")
-                    .is_some_and(|start| process_start(p).as_deref() == Some(start))
-        })
-        || desktop_session(req, p).is_some())
-    .then_some(InteractiveCommand::Desktop)
+    if !process_has_tty(p) && desktop_provenance(req, p) {
+        return Some(InteractiveCommand::Desktop);
+    }
+    Some(InteractiveCommand::Terminal)
 }
 
 fn interactive_candidate(req: &Value, p: u32) -> bool {
