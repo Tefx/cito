@@ -114938,7 +114938,7 @@ phases:
   - id: v135.consolidate-ui-seam
     name: Real Daemon+UI Stdio Round-Trip Seam Tests & Full Workspace Consolidation
       Barrier
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [P3.1] crates/cito-native/tests/support/ui/pipe.rs (+ tests/macos/DaemonProjections.json\
       \ if recording real daemon frames): Add real daemon-owned companion stdio round-trip\
@@ -114993,6 +114993,42 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-28T13:37:37.707509Z'
+    done_at: '2026-12-28T13:53:30.386091+00:00'
+    evidence: 'Implemented & fast-forwarded commit ac66342b3919a9044df238ccf9178c84a1be2b05
+      (crates/cito-native/tests/support/ui/pipe.rs +203 lines; zero production/blocked
+      paths touched, version=0.36.1; worktree/branch removed; CodeGraph synced 1 file
+      / 14 nodes).
+
+
+      New test: ui::pipe::companion_decodes_sent_activity_and_publication_settlements
+      (real daemon projections through rebuilt cito-ui --daemon-stdio covering activity_supports_sent=true,
+      Sent filter, All exact-seq dedup across 3 routes, follow-up eligibility & delivery
+      hints, Follow Up send without in_reply_to/parent_seq, bilateral soft-hide, Sent
+      Clear History with mark_read_snapshot=null, and legacy ack_signals filter=sent
+      rejection).
+
+
+      Full consolidation barrier (all green):
+
+      - cargo fmt --check & git diff --check: passed
+
+      - cargo clippy --workspace --all-targets --locked -- -D warnings: passed (0
+      warnings)
+
+      - cargo test --locked --lib: 937 passed, 0 failed, 7 ignored
+
+      - cargo nextest run --locked --test native --no-fail-fast: 362 passed, 0 failed,
+      4 skipped
+
+      - tests/macos/run_swift_tests.sh: 476 passed, 0 failed
+
+      - python3 tools/capture_screenshots.py --validate-fixture: passed (11 NDJSON
+      ops, 36 gallery scenarios)
+
+
+      Hygiene confirmed: version=0.36.1, zero Hub wire changes vs 582556b3, English-only
+      & vendor-neutral copy, zero new hardcoded harness/channel names in core/ or
+      src/macos/.'
   - id: v135.verify-runtime
     name: Dynamic Runtime, Daemon+UI Stdio & Key-State Screenshot Verification
     status: pending
