@@ -115083,7 +115083,7 @@ phases:
   - id: v135.audit-uiux
     name: Blind Screenshot-First Option C Visual & UX Craft Audit (840/720/719/320pt
       Light & Dark)
-    status: claimed
+    status: done
     description: "step_type: review\nrepo_change_policy: no_repo_change\n[REQUIRES_SKILL:\
       \ ui-craft]\n\nDeliver:\n- Blind screenshot-first visual craft, resting-surface\
       \ restraint, and 3-way comparison audit (baseline docs/design/macos/baseline/inbox-current.png\
@@ -115135,6 +115135,15 @@ phases:
     agent: uiux-auditor
     claimed_by: uiux-auditor
     claimed_at: '2026-12-28T15:08:20.819141Z'
+    done_at: '2026-12-28T15:23:34.446376+00:00'
+    evidence: 'Validated verifier.report.v2 at /tmp/cito-v135-audit-uiux.r3.report.json
+      (binding /tmp/cito-v135-audit-uiux.r3.binding.json, target git:16fe88b6e6e3d2245f8d0b95baa21dd0e4ac0aec,
+      valid=true, binding_checked=true, 0 disproven). UIUX-1 CLOSED (PROVEN) across
+      Sent/All row tooltips, row AX labels, and reader heading (readable alias + exact
+      target_scoped_id on collision, no clutter when non-colliding); zero visual regression;
+      112/112 PNGs byte-identical to r2. Prior r2 closed UIUX-2, compact reader cue,
+      Details omission of unprojected "Sender address: You", and full 112-PNG light/dark
+      840/720/719/320pt audit.'
   - id: v135.audit-pathway
     name: Spec-to-Code Pathway & DSE Invariant Conformance Audit
     status: claimed
