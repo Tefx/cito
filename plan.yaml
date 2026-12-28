@@ -115398,7 +115398,7 @@ phases:
   - id: v135.repair-r2
     name: 'Swift r2 Repair: Distinct Recipient Accessibility & Tooltip Labels for
       Colliding Display Aliases (v135)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ dse-closure]\n\nDeliver:\n- [UIUX-1] src/macos/{MarkdownCore,InboxView,InboxReader}.swift,\
       \ tests/macos/{CoreFoundationTests,StoreTests}.swift — Fix recipient_accessibility_collision:\
@@ -115456,3 +115456,29 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-28T14:43:13.917447Z'
+    done_at: '2026-12-28T15:08:11.174509+00:00'
+    evidence: 'Implemented & fast-forwarded commit f9e609e27da9db29bb44fa2fad4a42ef834c7bad
+      (5 Swift/test files, +123/-16; zero Rust/blocked paths touched, version=0.36.1;
+      worktree/branch removed; CodeGraph synced 5 files / 447 nodes).
+
+
+      Closed UIUX-1 (recipient_accessibility_collision):
+
+      - Sent and All row tooltips/accessibility labels and InboxReader heading now
+      retain the readable alias and append the exact target_scoped_id when two recipients
+      on the current page share that alias; short visible cues remain concise and
+      noncolliding aliases gain no extra ID.
+
+      - Regression reproduced the duplicate label on base commit and verified distinct
+      labels and AXHelp values in the native macOS accessibility tree after the fix.
+
+
+      Verification:
+
+      - git diff --check: passed
+
+      - tests/macos/run_swift_tests.sh: 455 base + 23 rendered surface (incl. native
+      AX test) + 1 WindowServer = 479 passed, 0 failed (/tmp/cito-v135-repair-r2-swift.log)
+
+      - Fresh post-commit offscreen render: 112 2x PNGs captured in /Users/tefx/Projects/cito/target/v135-signoff/screenshots-r3
+      (timestamps strictly after f9e609e2).'
