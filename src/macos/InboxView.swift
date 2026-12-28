@@ -196,7 +196,7 @@ struct InboxView: View {
     private func activityList(compact: Bool, selected: ActivityItem?) -> some View {
         let rows = store.activityRows
         let selectedID = store.selectedActivity
-        let discriminators = ActivityItem.recipientDiscriminators(in: rows)
+        let discriminators = store.recipientDiscriminators
         let harnesses = Dictionary(app.menu.harnesses.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let hubNames = Set(app.hubs.lazy.filter(\.enabled).map(\.name))
         let showAllHubs = hubNames.count > 1
@@ -295,7 +295,8 @@ struct InboxView: View {
                         if let discriminator {
                             Text(verbatim: "· \(discriminator)").font(CitoTokens.secondary)
                                 .foregroundStyle(NativeSurfaceTokens.secondary).lineLimit(1)
-                                .frame(maxWidth: 96, alignment: .leading).fixedSize(horizontal: true, vertical: false)
+                                .minimumScaleFactor(0.8).frame(maxWidth: 96, alignment: .leading)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
                     }.help(fullTitle).accessibilityElement(children: .ignore)
                         .accessibilityLabel(item.unread ? "Unread, \(fullTitle)" : fullTitle)

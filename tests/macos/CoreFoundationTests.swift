@@ -33,6 +33,32 @@ private let receiptSettings: [String: Any] = [
     "host_hub": ["enabled": false, "running": false, "port": 1234, "endpoint_url": "", "token": "", "invite_command": ""]
 ]
 
+private func recipientDisambiguation() throws {
+    func row(_ signal: String, _ app: String, _ node: String) throws -> ActivityItem {
+        try decode(ActivityItem.self, ["hub": "personal", "listener_id": "c_\(node)", "signal_id": signal,
+            "from_user": "alice", "from_host_name": "desktop", "target_harness": app, "target_title": "Release Review",
+            "target_display_address": "release-engineering/\(app)#a31f", "target_scoped_id": "personal:release-engineering-\(node)",
+            "message": "Ready", "sent_by_me": true, "created_at": "2030-01-01T00:00:00Z", "unread": false])
+    }
+    let review = try row("one", "reviewer", "a31f12345678dcba")
+    let repeatReview = try row("two", "reviewer", "a31f12345678dcba")
+    let build = try row("three", "builder", "a31f34567890dcba")
+    try expect(ActivityItem.recipientDiscriminators(in: [review, repeatReview]).isEmpty)
+    let labels = ActivityItem.recipientDiscriminators(in: [review, repeatReview, build])
+    try expect(labels[.init(review)] == "reviewer" && labels[.init(build)] == "builder" &&
+               labels[.init(repeatReview)] == labels[.init(review)])
+    let other = try row("four", "reviewer", "a31f34567890dcba")
+    let fragments = ActivityItem.recipientDiscriminators(in: [review, other])
+    try expect(fragments[.init(review)] == "…123456" && fragments[.init(other)] == "…345678")
+    let third = try row("five", "reviewer", "a31f12345678dcbb")
+    let cluster = ActivityItem.recipientDiscriminators(in: [review, other, third])
+    try expect(Set(cluster.values).count == 3 && cluster == ActivityItem.recipientDiscriminators(in: [third, other, review]))
+    for cue in Array(labels.values) + fragments.values + cluster.values {
+        try expect(("· " + cue as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12)]).width <= 96)
+    }
+    try expect(review.senderAddress == nil && review.fullRecipient == "Release Review · release-engineering/reviewer#a31f")
+}
+
 private func inboundFrames() throws {
     let state = try frame("state", ["hubs": [], "listeners": [], "settings": receiptSettings, "composer_reconcile_only": true])
     guard case .state(let value) = state.frame else { throw TestFailure(description: "state variant") }
@@ -749,6 +775,7 @@ struct CoreFoundationTests {
         let tests: [(String, @MainActor () throws -> Void)] = [
             ("Inbound wire variants and aliases", inboundFrames), ("Unmanaged update reason decodes across daemon versions", unmanagedUpdateReason),
             ("Outbound operations and preflight", outboundFrames),
+            ("Repeated recipient cues stay distinct in the compact row", recipientDisambiguation),
             ("Real pipe framing and EOF", transportStream), ("Receipt settlement and expiry", receiptSettlement),
             ("Receipt authority and object fences", authorityFences), ("Bounded Directory projection-loss retry", directoryRecovery),
             ("Composer draft pin and protection", composerProtection), ("Device CAS and approval identities", managementModels),

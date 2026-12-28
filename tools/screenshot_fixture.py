@@ -85,40 +85,46 @@ MESSAGES = [
 ]
 OUTBOUND_VIEWS = {"sent": "sent", "follow-up": "sent", "unavailable": "sent", "details": "sent", "all": "all",
                   "empty-for-me": "me", "empty-unread": "unread", "empty-sent": "sent", "empty-all": "all",
-                  "empty-filtered": "sent", "clear-sent": "sent", "hub-offline": "sent"}
+                  "empty-filtered": "sent", "clear-sent": "sent", "clear-for-me": "me", "clear-all": "all",
+                  "hub-offline": "sent"}
 LONG_ACTIVITY_HUB = "Release Engineering West Conference Room"
 
 
 def outbound_global_unread(shot):
-    return 0 if shot in {"outbound-empty-for-me", "outbound-empty-unread", "outbound-empty-all"} else len(MESSAGES)
+    return 0 if shot in {"outbound-empty-for-me", "outbound-empty-unread", "outbound-empty-all",
+                         "outbound-clear-for-me", "outbound-clear-all"} else len(MESSAGES)
 
 
 def outbound_activity(shot):
     if shot.startswith("outbound-empty-"):
         return []
     messages = []
-    recipients = [("Release Review", "alice", "a31f"), ("Release Review", "bob", "b72c"),
-                  ("Prepare the rollback checklist for the next maintenance window", "alice", "f56d"),
-                  ("Client compatibility", "bob", "d93a"), ("Deployment readiness", "alice", "e82a")]
+    recipients = [("Release Review", "release-engineering", "reviewer", "a31f12345678dcba"),
+                  ("Release Review", "release-engineering", "builder", "a31f34567890dcba"),
+                  ("Prepare the rollback checklist for the next maintenance window", "alice", "reviewer", "f56d123456789abc"),
+                  ("Client compatibility", "bob", "reviewer", "d93a123456789abc"),
+                  ("Deployment readiness", "alice", "reviewer", "e82a123456789abc")]
     for index in range(28):
-        title, owner, suffix = recipients[index % len(recipients)]
-        current = dict(hub="personal", signal_id=f"sent-{index}", seq=270 - index, listener_id=f"review-{suffix}",
+        title, owner, app, node = recipients[index % len(recipients)]
+        current = dict(hub="personal", signal_id=f"sent-{index}", seq=270 - index, listener_id=f"c_{node}",
                        for_me=False, outbound=True, sent_by_me=True, unread=False, can_reply=False, can_follow_up=True,
                        from_user="alice", from_harness="human", from_host_name="Studio Desk", from_title="You",
-                       target_harness="reviewer", target_title=title, target_display_address=f"{owner}/reviewer#{suffix}",
-                       target_scoped_id=f"personal:{owner}/reviewer#{suffix}", created_at="2026-05-28T12:00:00Z",
+                       target_harness=app, target_title=title, target_display_address=f"{owner}/{app}#{node[:4]}",
+                       target_scoped_id=f"personal:{owner}-{node}", created_at="2026-05-28T12:00:00Z",
                        message="Please confirm the rollback test before the release. If it fails, add the result to the checklist.",
                        delivery_hint=("live_stream", "push_queued", "inbox_only")[index % 3])
         messages.append(current)
     if shot == "outbound-unavailable":
         messages[0].update(can_follow_up=False, follow_up_unavailable_reason="recipient_unavailable")
-    elif shot == "outbound-all":
+    elif shot == "outbound-clear-for-me":
+        return [dict(MESSAGES[1], for_me=True, unread=False)]
+    elif shot in {"outbound-all", "outbound-clear-all"}:
         messages.insert(0, dict(messages[0], signal_id="agent-release", seq=290, sent_by_me=False, can_follow_up=False,
                                 from_harness="builder", from_title="Build Verification", from_user="bob",
                                 message="The compatibility matrix is ready. Review the supported deployment targets before merging."))
         messages.insert(2, dict(messages[1], signal_id="cli-release", seq=289, sent_by_me=False, can_follow_up=False,
                                 from_harness=None, from_title="", from_user="", message="Published the release checklist."))
-        messages[3:3] = [dict(row, for_me=True, from_title=row["display_from_title"]) for row in MESSAGES]
+        messages[4:4] = [dict(row, for_me=True, unread=shot == "outbound-all", from_title=row["display_from_title"]) for row in MESSAGES]
     return messages
 
 

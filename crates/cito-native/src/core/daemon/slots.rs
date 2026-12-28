@@ -249,18 +249,23 @@ impl DaemonService {
     }
 
     fn activity_profile(slot: &HubClient, saved: Option<&ProfileRevision>) -> ActivityProfile {
+        // An offline OIDC identity still scopes retained listeners and incoming mail.
+        // It does not grant access to the outgoing ledger or protected bulk actions.
         let principal = string(&slot.identity, "principal_id");
-        if Self::established(slot) && !principal.is_empty() {
-            ActivityProfile::Established {
-                endpoint: slot.endpoint().to_owned(),
-                principal: principal.to_owned(),
+        let owner = (Self::established(slot) && !principal.is_empty()).then_some(principal);
+        let endpoint = slot.endpoint().to_owned();
+        match owner {
+            Some(owner) if slot.config["authMode"] != "oidc" || slot.auth_valid() => {
+                ActivityProfile::Established {
+                    endpoint,
+                    principal: owner.to_owned(),
+                }
             }
-        } else {
-            ActivityProfile::Retained {
-                endpoint: slot.endpoint().to_owned(),
-                principal: None,
+            _ => ActivityProfile::Retained {
+                endpoint,
+                principal: owner.map(str::to_owned),
                 revision: saved.map_or_else(String::new, |profile| profile.generation.clone()),
-            }
+            },
         }
     }
 

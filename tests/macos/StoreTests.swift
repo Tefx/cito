@@ -2525,6 +2525,7 @@ private func outboundActivityFlow() throws {
     try expect(agent.readerSender == "Build Verification · @bob" && agent.activitySenderIconID == "builder" &&
                agent.activitySenderIconID != agent.target_harness && cli.readerSender == "CLI" && cli.activitySenderIconID == nil)
     try expect(incoming.readerDestination == "You" && !agent.isIncomingHuman && !agent.isUnreadHuman)
+    try expect(incoming.senderAddress == incoming.from_scoped_id && sent.senderAddress == nil && cli.senderAddress == nil)
     try expect(store.activityRows.map(\.deliveryReceiptLabel) == ["Accepted · live stream", "Accepted · wake queued",
                 "Accepted · stored in inbox", nil, nil])
     try expect(store.followUpExplanation(for: echo) == "The recipient is unavailable for follow-up.")
@@ -2630,6 +2631,35 @@ private func sentCapabilityAndFilters() throws {
     try f.activity(f.action(.queryDirectory), rows: [row], fields: ["activity_filter": "all"])
     try expect(store.query.filter == .me && store.activityRows.isEmpty && !store.activityViews.contains(.sent))
     try expect(f.action(.queryDirectory)["filter"] as? String == "me")
+}
+
+@MainActor
+private func readHistoryDisclosure() throws {
+    let read = storeRow("read").merging(["unread": false]) { _, new in new }
+    let rows = try outboundProjection()
+    for (filter, messages, description): (ActivityFilter, [[String: Any]], String) in [
+        (.me, [read], "1 message"), (.all, [rows[2], rows[4]], "2 messages"),
+        (.all, [read, rows[0], rows[2], rows[4]], "4 messages"), (.sent, [rows[0], rows[1]], "2 sent messages")
+    ] {
+        let f = StoreFixture(), store = f.app.inbox
+        try f.snapshot(fields: ["activity_supports_sent": true])
+        var query = store.query
+        query.filter = filter
+        store.changeQuery(query)
+        store.open(mode: .activity)
+        try f.activity(f.action(.openDirectory), rows: messages, fields: ["activity_supports_sent": true,
+            "activity_total": messages.count, "activity_unread_count": 0, "activity_bulk": [
+                "version": 1, "clear_history_snapshot": "proof", "mark_read_snapshot": NSNull(),
+                "clear_history_accounts": [["hub": "work", "user": "alice", "principal_id": "alice"]]]])
+        try expect(store.bulkReview(.markRead) == nil)
+        store.confirmBulk(try store.bulkReview(.clearHistory).unwrap("Missing local Clear review"))
+        let request = try f.app.confirmation.unwrap("Missing Clear confirmation")
+        try expect(request.defaultAction == .cancel && request.detail == """
+            Remove \(description) from history on this Mac? This won't recall them.
+            Scope: All Hubs, \(filter.title).
+            Accounts: alice (work).
+            """)
+    }
 }
 
 @MainActor
@@ -4752,6 +4782,7 @@ private func renderedSentFollowUp() throws {
     try host.expectLabel("#a31f")
     try host.expectLabel("#b72c")
     try host.press("Open Message")
+    try host.expectLabel("#a31f")
     try host.press("Follow Up")
     let editor = try host.views(ComposerField.TextView.self).first.unwrap("Follow Up editor not mounted")
     try expect(host.window.firstResponder === editor && store.draft?.pin.origin == .followUp(.init(first)) && f.written.isEmpty)
@@ -5044,6 +5075,7 @@ func storeTests() -> [(String, @MainActor () throws -> Void)] {
      ("Activity row menu keeps retained history actions and rejects stale Hub authority", disabledHubActivityMenu),
      ("Passive Activity snapshots invalidate revoked retained menus on page 2", passiveActivityRefreshesLaterPage),
      ("Revoked retained Activity rows clear on removal, mismatch or failed replacement", passiveActivityReplacementFailures),
+     ("Store zero-unread Clear History distinguishes Sent from read and mixed history", readHistoryDisclosure),
      ("Store Clear History hides and acknowledges the reviewed counts", clearHistoryDisclosure),
      ("Sent author, route, menu and follow-up settlement agree on the real projection", outboundActivityFlow),
      ("Sent capability downgrade, filter reset and zero-ACK Clear History", sentCapabilityAndFilters),

@@ -417,7 +417,48 @@ fn companion_decodes_sent_activity_and_publication_settlements() {
     config["session_id"] = json!("remote-review");
     fs::write(options, config.to_string()).unwrap();
     peer_agent["expected_session_id"] = config["session_id"].clone();
-    let daemon = f.recording_daemon();
+    // A headless protocol client owns the companion side of this live pipe.
+    // The fixture drives setup and review pages; only the attached client can
+    // submit the two mutations and request their post-commit readbacks.
+    let client = f.dir.join("activity-client");
+    script(
+        &client,
+        r#"#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+home = Path(os.environ['HOME'])
+# A replacement process cannot continue a previous connection's transcript.
+with (home / 'ui-frames').open('x') as log:
+    for line in sys.stdin:
+        log.write(line)
+        log.flush()
+        frame = json.loads(line)
+        request = frame.get('request_id')
+        if frame['op'] == 'state' and 'hubs' in frame:
+            authorities = {h['name']: h['action_authority'] for h in frame['hubs']}
+        if request == 'sent-before-follow-up':
+            row = frame['activity'][0]
+            action = dict(op='send_signal', request_id='follow-up', hub=row['hub'],
+                          to=row['target_scoped_id'], message='Follow-up review',
+                          expected_authority=authorities[row['hub']], idempotency_key='follow-up')
+            (home / 'follow-up.json').write_text(json.dumps(action))
+            print(json.dumps(action), flush=True)
+        elif request == 'sent-before-clear':
+            action = dict(op='clear_activity_history_protected', request_id='sent-clear',
+                          hub=frame['activity_hub'], filter=frame['activity_filter'], query=frame['activity_query'],
+                          activity_snapshot=frame['activity_bulk']['clear_history_snapshot'])
+            (home / 'sent-clear.json').write_text(json.dumps(action))
+            print(json.dumps(action), flush=True)
+        elif request in ('follow-up', 'sent-clear') and frame.get('committed'):
+            print(json.dumps(dict(op='query_directory', mode='activity', filter='sent',
+                                  request_id='after-' + request)), flush=True)
+"#,
+    );
+    let daemon = f.daemon(&[
+        ("CITO_DISABLE_UI", "0"),
+        ("CITO_UI_BINARY", client.to_str().unwrap()),
+    ]);
+    wait(|| !ui_frames(&f).is_empty());
     peer.daemon(&[]);
     let listen = |device: &Fixture, hub, meta| {
         device.tool("cito_listen", json!({"hub":hub,"about":"Review"}), meta)
@@ -484,6 +525,7 @@ fn companion_decodes_sent_activity_and_publication_settlements() {
             && stored("outbound", "local", &incoming).len() == 1
             && stored("outbound", "work", &outgoing).len() == 1
     });
+    let all = query("all-before-follow-up", "all");
     let sent = query("sent-before-follow-up", "sent");
     assert_eq!(sent["activity_total"], 1);
     let selected = &sent["activity"][0];
@@ -493,13 +535,9 @@ fn companion_decodes_sent_activity_and_publication_settlements() {
     assert_eq!(selected["sent_by_me"], true);
     assert_eq!(selected["can_follow_up"], true, "{selected}");
     assert_eq!(selected["follow_up_unavailable_reason"], Value::Null);
-    assert_eq!(
-        format!("local:{}", selected["target_scoped_id"].as_str().unwrap()),
-        local["listener_id"].as_str().unwrap()
-    );
+    assert_eq!(selected["target_scoped_id"], local["listener_id"]);
     assert_eq!(selected["delivery_hint"], "live_stream");
 
-    let all = query("all-before-follow-up", "all");
     let all_rows = all["activity"].as_array().unwrap();
     assert_eq!(all["activity_total"], 3);
     assert_eq!(all_rows.len(), 3);
@@ -520,16 +558,35 @@ fn companion_decodes_sent_activity_and_publication_settlements() {
         assert_eq!(row["for_me"], for_me);
         assert_eq!(row["unread"], for_me);
         assert_eq!(row["delivery_hint"], "live_stream");
+        if hub == "work" {
+            assert_eq!(row["target_scoped_id"], target["listener_id"]);
+        } else if sent_by_me {
+            assert_eq!(row["target_scoped_id"], selected["target_scoped_id"]);
+        }
     }
 
-    // StoreTests checks that the Follow Up interaction encodes no reply
-    // fields. Submit that action shape to the daemon using the actual route.
-    let follow_up = f.action_ok(json!({"op":"send_signal","request_id":"follow-up",
-        "hub":selected["hub"],"to":selected["target_scoped_id"],"message":"Follow-up review"}));
     let receipt = frame("follow-up");
     assert_eq!(receipt["op"], "composer_result", "{receipt}");
-    assert_eq!(receipt["committed"], true);
-    assert_eq!(receipt["signal_id"], follow_up["scoped_signal_id"]);
+    assert_eq!(receipt["source_op"], "send_signal");
+    assert_eq!(receipt["committed"], true, "{receipt}");
+    let request = read_json(f.home.join("follow-up.json"));
+    assert_eq!(request["to"], selected["target_scoped_id"]);
+    assert_eq!(receipt["receipt_authority"], request["expected_authority"]);
+    assert_eq!(receipt["target"]["to"], request["to"]);
+    let refreshed = frame("after-follow-up");
+    assert_eq!(refreshed["activity_filter"], "sent");
+    assert_eq!(refreshed["activity_total"], 2, "{refreshed}");
+    let published_row = refreshed["activity"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["signal_id"] == raw_id(&receipt, "local"))
+        .unwrap();
+    assert_eq!(
+        published_row["target_scoped_id"],
+        selected["target_scoped_id"]
+    );
+    let follow_up = json!({"signal_id":receipt["signal_id"],"seq":published_row["seq"]});
     assert_ne!(follow_up["seq"], original["seq"]);
     let published = f
         .db("hub.sqlite")
@@ -542,6 +599,7 @@ fn companion_decodes_sent_activity_and_publication_settlements() {
     assert_eq!(payload["message"], "Follow-up review");
     assert_eq!(payload["to"], local["canonical_listener_id"]);
     for key in ["in_reply_to", "parent_seq"] {
+        assert!(request.get(key).is_none(), "{request}");
         assert!(payload[key].is_null(), "{payload}");
     }
     wait(|| stored("received", "local", &follow_up).len() == 1);
@@ -549,15 +607,6 @@ fn companion_decodes_sent_activity_and_publication_settlements() {
         json!({"op":"unlisten_session","hub":"local","harness":"fixture","session_id":"session-1"}),
     );
 
-    let sent = query("sent-before-clear", "sent");
-    assert_eq!(sent["activity_total"], 2);
-    for row in sent["activity"].as_array().unwrap() {
-        assert_eq!(row["can_follow_up"], false, "{row}");
-        assert_eq!(row["follow_up_unavailable_reason"], "recipient_unavailable");
-    }
-    let bulk = &sent["activity_bulk"];
-    assert_eq!(bulk.get("mark_read_snapshot"), Some(&Value::Null));
-    assert!(bulk["clear_history_snapshot"].is_string(), "{bulk}");
     let (status, rejected) = f.action(json!({"op":"ack_signals","request_id":"sent-ack",
         "hub":"local","filter":"sent","ack_all":true}));
     assert_eq!(status, 400, "{rejected}");
@@ -570,16 +619,29 @@ fn companion_decodes_sent_activity_and_publication_settlements() {
     assert_eq!(refusal["source_op"], "ack_signals");
     assert_eq!(refusal["ok"], false);
     assert_eq!(refusal["error"], "Sent Activity cannot be marked read");
-    f.action_ok(
-        json!({"op":"clear_activity_history_protected","request_id":"sent-clear",
-        "hub":sent["activity_hub"],"filter":sent["activity_filter"],"query":sent["activity_query"],
-        "activity_snapshot":bulk["clear_history_snapshot"]}),
-    );
+
+    let sent = query("sent-before-clear", "sent");
+    assert_eq!(sent["activity_total"], 2);
+    for row in sent["activity"].as_array().unwrap() {
+        assert_eq!(row["can_follow_up"], false, "{row}");
+        assert_eq!(row["follow_up_unavailable_reason"], "recipient_unavailable");
+    }
+    let bulk = &sent["activity_bulk"];
+    assert_eq!(bulk.get("mark_read_snapshot"), Some(&Value::Null));
+    assert!(bulk["clear_history_snapshot"].is_string(), "{bulk}");
     let cleared = frame("sent-clear");
+    assert_eq!(
+        read_json(f.home.join("sent-clear.json")),
+        json!({"op":"clear_activity_history_protected","request_id":"sent-clear",
+        "hub":sent["activity_hub"],"filter":"sent","query":sent["activity_query"],
+        "activity_snapshot":bulk["clear_history_snapshot"]})
+    );
     assert_eq!(cleared["op"], "state", "{cleared}");
     assert_eq!(cleared["source_op"], "clear_activity_history_protected");
     assert_eq!(cleared["committed"], true);
-    assert_eq!(query("sent-after-clear", "sent")["activity"], json!([]));
+    let refreshed = frame("after-sent-clear");
+    assert_eq!(refreshed["activity_filter"], "sent");
+    assert_eq!(refreshed["activity"], json!([]));
     let all = query("all-after-clear", "all");
     let remaining = all["activity"].as_array().unwrap();
     assert_eq!(remaining.len(), 2, "{all}");

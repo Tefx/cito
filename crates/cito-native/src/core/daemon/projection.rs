@@ -1316,7 +1316,14 @@ impl DaemonService {
                 row["target_title"] = json!(string(&target, "title"));
                 let target_id = string(&target, "listener_id");
                 let target_public = string(&target, "public_id");
-                let fallback_public = || crate::core::identity::public_listener_id(string(&target, "owner_user"), target_id);
+                let destination = if !target_public.is_empty() {
+                    Some(target_public.to_owned())
+                } else if !target_id.is_empty() {
+                    Some(crate::core::identity::public_listener_id(string(&target, "owner_user"), target_id))
+                } else {
+                    None
+                };
+                row["target_scoped_id"] = json!(destination.map(|id| crate::core::identity::qualify_address(hub, id)));
                 row["target_display_address"] = if target.is_null() {
                     Value::Null
                 } else {
@@ -1331,25 +1338,18 @@ impl DaemonService {
                 // Activity replies carry the row's Hub separately. Keep the legacy
                 // local spelling stable instead of changing a draft's target when
                 // an unrelated Hub is added, removed, or made the default.
-                let activity_address = |id: &str| {
+                let reply_address = |id: &str| {
                     if hub == "local" && !id.contains(':') {
                         json!(id)
                     } else {
                         json!(format!("{hub}:{id}"))
                     }
                 };
-                row["target_scoped_id"] = if !target_public.is_empty() {
-                    activity_address(target_public)
-                } else if !target_id.is_empty() {
-                    activity_address(&fallback_public())
-                } else {
-                    Value::Null
-                };
                 row["from_scoped_id"] = match source.as_deref() {
                     // Preserve foreign references for display, never as a reply route.
-                    Some(id) => same_hub_sender(hub, id).map_or_else(|| json!(id), activity_address),
+                    Some(id) => same_hub_sender(hub, id).map_or_else(|| json!(id), reply_address),
                     None if row["from_harness"] == "human" && !string(&row, "from_user").is_empty() => {
-                        activity_address(&format!("@{}", string(&row, "from_user")))
+                        reply_address(&format!("@{}", string(&row, "from_user")))
                     }
                     None => Value::Null,
                 };
@@ -1456,6 +1456,9 @@ impl DaemonService {
         samples: &HashMap<&str, HubSample>,
         continuation: Option<(u64, &str)>,
     ) -> Result<(), String> {
+        // Local queries and read-only snapshots bypass slot reload. Credentials
+        // can expire or be rejected between polls without replacing the slot.
+        self.sync_activity_authorities()?;
         let offset = continuation.map_or(0, |(offset, _)| offset);
         let page = self.state.query_activity_page(
             &self.activity_filter,
@@ -2729,6 +2732,7 @@ impl DaemonService {
         } else {
             None
         };
+        self.sync_activity_authorities()?;
         let (total, unread) = self.state.scoped_activity_counts(&self.activity_hub)?;
         frame["unread_count"] = json!(unread);
         frame["activity_has_any"] = json!(total > 0);

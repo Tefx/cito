@@ -8973,10 +8973,12 @@ fn activity_authority_requires_an_established_oidc_principal() -> Result<(), Str
         "UPDATE local_signals SET hub='work',hub_url=? WHERE listener_id='node';",
         &[json!(endpoint)],
     )?;
-    for (oidc, principal, count) in [
-        (false, "none#alice", 0),
-        (true, "", 0),
-        (true, "none#alice", 2),
+    for (oidc, principal, signed_in, visible, eligible) in [
+        (false, "none#alice", true, 2, 0),
+        (true, "", true, 2, 0),
+        (true, "none#bob", false, 0, 0),
+        (true, "none#alice", false, 2, 0),
+        (true, "none#alice", true, 2, 2),
     ] {
         let mut slot = HubClient::new(
             "work".into(),
@@ -8986,20 +8988,28 @@ fn activity_authority_requires_an_established_oidc_principal() -> Result<(), Str
         );
         slot.identity["oidc"] = json!(oidc);
         slot.identity["principal_id"] = json!(principal);
-        assert_eq!(DaemonService::established(&slot), count > 0);
-        service.replace_slot(slot);
-        let page = service.state.query_activity("all", "", "")?;
         assert_eq!(
-            (page.total, page.unread, page.eligible_unread),
-            (2, 2, count)
+            DaemonService::established(&slot),
+            oidc && !principal.is_empty()
         );
-        assert_eq!(page.mark_read_snapshot.is_some(), count > 0);
-        assert_eq!(page.clear_history_snapshot.is_some(), count > 0);
-        assert!(page
-            .rows
-            .iter()
-            .all(|row| row["row_generation"].is_string()));
-        assert_eq!(service.state.activity_counts()?, (2, 2));
+        if signed_in {
+            slot.set_credentials(Some("sample-token".into()), u64::MAX);
+        }
+        service.replace_slot(slot);
+        for filter in ["me", "unread", "all"] {
+            let page = service.state.query_activity(filter, "", "")?;
+            assert_eq!(
+                (page.total, page.unread, page.eligible_unread),
+                (visible, visible, eligible)
+            );
+            assert_eq!(page.mark_read_snapshot.is_some(), eligible > 0);
+            assert_eq!(page.clear_history_snapshot.is_some(), eligible > 0);
+            assert!(page
+                .rows
+                .iter()
+                .all(|row| row["row_generation"].is_string()));
+        }
+        assert_eq!(service.state.activity_counts()?, (visible, visible));
     }
     Ok(())
 }
@@ -10395,7 +10405,10 @@ fn human_activity_tracks_remote_targets_without_duplicate_local_echoes() -> Resu
     assert!(row["from_host_name"].is_string());
     assert_eq!(row["unread"], false);
     assert_eq!(row["can_reply"], false);
-    assert_eq!(row["target_scoped_id"], sent["to"]);
+    assert_eq!(
+        row["target_scoped_id"],
+        format!("local:{}", string(&sent, "to"))
+    );
     assert_eq!(row["message_truncated"], true);
     let read = sender.action(
         &json!({"op":"read_activity_message","hub":"local","signal_id":row["signal_id"]}),
@@ -10596,7 +10609,10 @@ fn activity_follow_up_requires_routable_nonself_recipient() -> Result<(), String
     let routable = &service.activity_dto(get()?, &peers)[0];
     assert_eq!(routable["can_follow_up"], true);
     assert!(routable["follow_up_unavailable_reason"].is_null());
-    assert_eq!(routable["target_scoped_id"], target["listener_id"]);
+    assert_eq!(
+        routable["target_scoped_id"],
+        format!("local:{}", string(&target, "listener_id"))
+    );
     let unobserved = &service.activity_dto(get()?, &HashMap::new())[0];
     assert_eq!(unobserved["can_follow_up"], false);
     assert_eq!(
@@ -10614,9 +10630,13 @@ fn activity_follow_up_requires_routable_nonself_recipient() -> Result<(), String
     let self_send = &service.activity_dto(vec![self_row], &peers)[0];
     assert_eq!(self_send["can_follow_up"], false);
     assert_eq!(self_send["follow_up_unavailable_reason"], "self_send");
-    assert!(self_send["target_scoped_id"]
-        .as_str()
-        .is_some_and(|id| !id.is_empty()));
+    assert_eq!(
+        self_send["target_scoped_id"],
+        format!(
+            "local:{}",
+            crate::core::identity::public_listener_id("alice", string(self_send, "listener_id"))
+        )
+    );
     assert!(service.retire_id("local", target_id, "user")?);
     let stopped = &service.activity_dto(get()?, &peers)[0];
     assert_eq!(stopped["can_follow_up"], false);
@@ -11222,15 +11242,41 @@ fn oidc_activity_requires_an_established_subject_and_scopes_reply_previews() -> 
         );
         assert_eq!(work["established"], account.is_some());
         assert_eq!(settings_hub(&service, "local")["established"], true);
-        let frame =
-            service.action(&json!({"op":"query_directory","hub":"work","mode":"activity"}))?;
+        let query = |filter: &str| json!({"op":"query_directory","hub":"work","mode":"activity","filter":filter});
+        assert!(!service.slot("work")?.auth_valid());
+        for filter in ["sent", "all"] {
+            let offline = service.action(&query(filter))?;
+            assert_eq!(offline["activity"], json!([]));
+            assert_eq!(offline["activity_total"], 0);
+            assert_eq!(offline["activity_has_any"], false);
+            assert!(offline["activity_bulk"]["clear_history_snapshot"].is_null());
+        }
+        assert!(service
+            .action(&json!({"op":"read_activity_message","hub":"work","signal_id":"parent"}))
+            .unwrap_err()
+            .starts_with("LISTENER_NOT_FOUND:"));
+        if let Some(owner) = account {
+            let slot = service.slot("work")?;
+            let config = slot.config.clone();
+            let identity = slot.identity.clone();
+            let token = sign_oidc_token(
+                issuer,
+                owner.split_once('|').unwrap().1,
+                now_ms() / 1000 + 600,
+            );
+            service.reload_slots_with_login(Some(("work", &config, (token, identity))))?;
+            assert!(service.slot("work")?.auth_valid());
+        }
+        let frame = service.action(&query("all"))?;
         assert_eq!(frame["activity_total"], expected);
         assert_eq!(frame["activity_has_any"], expected != 0);
         assert_eq!(frame["activity"].as_array().unwrap().len(), expected);
-        let sent = service.action(
-            &json!({"op":"query_directory","hub":"work","mode":"activity","filter":"sent"}),
-        )?;
+        let sent = service.action(&query("sent"))?;
         assert_eq!(sent["activity_total"], expected);
+        assert_eq!(
+            sent["activity_bulk"]["clear_history_snapshot"].is_string(),
+            expected > 0
+        );
         assert_eq!(sent["activity_supports_sent"], true);
         assert!(sent["activity_bulk"]["mark_read_snapshot"].is_null());
         let read = service
@@ -11256,6 +11302,18 @@ fn oidc_activity_requires_an_established_subject_and_scopes_reply_previews() -> 
             assert!(service.action(&json!({"op":"clear_activity_history","bulk":true,"hub":"work","activity_snapshot":snapshot})).unwrap_err().starts_with("STALE_GENERATION:"));
         }
         previous = Some(frame["activity_snapshot"].clone());
+        if account.is_some() {
+            // Credential loss can precede the next maintenance reload.
+            service.slot("work")?.clear_credentials(None)?;
+            assert_eq!(service.action(&query("sent"))?["activity_total"], 0);
+            assert_eq!(service.snapshot()?["activity_has_any"], false);
+            let clear = json!({"op":"clear_activity_history_protected","hub":"work","filter":"sent","query":"",
+                "activity_snapshot":sent["activity_bulk"]["clear_history_snapshot"]});
+            assert!(service
+                .action(&clear)
+                .unwrap_err()
+                .starts_with("STALE_GENERATION:"));
+        }
     }
     Ok(())
 }

@@ -1048,20 +1048,35 @@ extension ActivityItem {
         return "\(title) · \(address)"
     }
 
+    var senderAddress: String? {
+        [from_scoped_id, from_display_address].compactMap { $0 }.first { !$0.trimmedWhitespace.isEmpty }
+    }
+
     var activitySenderIconID: String? { from_harness == "human" ? nil : from_harness }
 
     static func recipientDiscriminators(in rows: [ActivityItem]) -> [ActivityRowID: String] {
         let sent = rows.filter { $0.sent_by_me == true }
         var result: [ActivityRowID: String] = [:]
         for group in Dictionary(grouping: sent, by: \.readerDestination).values {
-            let destinations = Dictionary(grouping: group, by: \.recipientIdentity)
+            let destinations = Dictionary(grouping: group, by: \.recipientIdentity).compactMapValues(\.first)
             guard destinations.count > 1 else { continue }
-            let labels = Dictionary(grouping: destinations.values.compactMap(\.first), by: \.shortRecipientAddress)
-            for row in group {
-                // A projected short address can repeat across owners, apps or Hubs.
-                let short = row.shortRecipientAddress
-                result[.init(row)] = labels[short]?.count == 1 ? short : row.recipientIdentity.wrappedValue
+            func distinct(_ labels: [OpaqueString: String]) -> Bool {
+                labels.values.allSatisfy { !$0.isEmpty && $0.count <= 8 } && Set(labels.values).count == labels.count
             }
+            var labels = destinations.mapValues(\.shortRecipientAddress)
+            if !distinct(labels) { labels = destinations.mapValues { $0.target_harness.singleLineActivityText } }
+            if !distinct(labels) {
+                // Start at the first differing character, not the shared Hub/owner prefix.
+                let ids = destinations.keys.sorted { $0.wrappedValue.utf8.lexicographicallyPrecedes($1.wrappedValue.utf8) }
+                let shared = ids[0].wrappedValue.commonPrefix(with: ids[ids.count - 1].wrappedValue).count
+                labels = destinations.mapValues { "…" + $0.recipientIdentity.wrappedValue.dropFirst(shared).prefix(6) }
+                // Multiple clusters may differ at widely separated positions. Keep
+                // the short cues distinct and independent of message order.
+                if !distinct(labels) {
+                    for (index, id) in ids.enumerated() { labels[id] = "#\(index + 1)" }
+                }
+            }
+            for row in group { result[.init(row)] = labels[row.recipientIdentity] }
         }
         return result
     }

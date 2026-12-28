@@ -117,8 +117,10 @@ final class WorkspaceStore: ObservableObject {
             case .markRead(let acknowledged, let skipped):
                 "Mark the reviewed unread messages read across devices. This does not remove history.\n" +
                     "Unread messages to mark read: \(acknowledged)." + (skipped > 0 ? "\nUnread messages skipped: \(skipped)." : "")
-            case .clearHistory(let hidden, 0):
+            case .clearHistory(let hidden, 0) where scope.filter == .sent:
                 "Remove \(hidden) sent messages from history on this Mac? This won't recall them."
+            case .clearHistory(let hidden, 0):
+                "Remove \(hidden) message\(hidden == 1 ? "" : "s") from history on this Mac? This won't recall them."
             case .clearHistory(let hidden, let acknowledged):
                 "Hide the reviewed records from local history. Acknowledgements sync across devices.\n" +
                     "History records to hide: \(hidden).\nUnread messages to acknowledge (mark read): \(acknowledged)."
@@ -260,6 +262,7 @@ final class WorkspaceStore: ObservableObject {
     var queryScope: DirectoryQueryAttempt.Scope? { isOpen ? .init(visit: visit, revision: revision) : nil }
     var peers: [RemotePeer] { directory?.peers ?? [] }
     var activityRows: [ActivityItem] { activity?.activity ?? [] }
+    var recipientDiscriminators: [ActivityRowID: String] { ActivityItem.recipientDiscriminators(in: activityRows) }
     var unreadSummary: String {
         let global = unreadCount.map { "\($0) unread" } ?? "Global unread count unavailable"
         return scopedUnreadCount.map { "\(global) · \($0) in this view" } ?? global
@@ -1340,7 +1343,7 @@ final class WorkspaceStore: ObservableObject {
         case .followUp:
             guard let target = row.followUpTarget else { return false }
             let rowID = ActivityRowID(row)
-            let discriminator = ActivityItem.recipientDiscriminators(in: activityRows)[rowID]
+            let discriminator = recipientDiscriminators[rowID]
             let display = discriminator.map { "\(row.readerDestination) · \($0)" } ?? row.readerDestination
             opened = pinComposer(hub: row.hub, target: target, display: display, origin: .followUp(rowID))
         case .markRead, .copy, .details, .remove: return false

@@ -848,7 +848,7 @@ def capture_offscreen(output, shots, *, single_shot=False, option_c=False, devic
             raise ValueError(f"Invalid 2x bitmap dimensions for {shot.key}")
         if outbound and shot.size:
             width, height = shot.size
-            if h != height * 2 or (w != width * 2 and not (shot.scenario == "outbound-clear-sent" and w > width * 2)):
+            if h != height * 2 or (w != width * 2 and not (shot.scenario.startswith("outbound-clear-") and w > width * 2)):
                 raise ValueError(f"Unexpected Activity viewport for {shot.key}: {w // 2}×{h // 2} pt")
         if (option_c or device_naming) and shot.size and shot != LEGACY_DEVICE_MENU:
             width, height = shot.size
@@ -864,7 +864,7 @@ def capture_offscreen(output, shots, *, single_shot=False, option_c=False, devic
         if outbound:
             evidence[shot.key].update(viewport_points=list(shot.size), notes=(
                 "Native alert backing store composited with the Inbox; sheet attachment untested."
-                if shot.scenario == "outbound-clear-sent" else
+                if shot.scenario.startswith("outbound-clear-") else
                 "Reader disclosure rendered directly; native menu tracking untested."
                 if shot.scenario == "outbound-details" else "Isolated fixture state; no desktop interaction."))
         if shot == LEGACY_DEVICE_MENU:

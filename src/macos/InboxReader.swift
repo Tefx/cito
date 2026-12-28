@@ -128,8 +128,14 @@ struct InboxReader: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
             let route = "\(item.inboxSender) → \(item.inboxDestination)"
-            Text(verbatim: route).font(CitoTokens.title).lineLimit(2).help(route)
-                .accessibilityAddTraits(.isHeader)
+            let fullRoute = "\(item.inboxSender) → \(item.fullRecipient)"
+            HStack(alignment: .firstTextBaseline, spacing: CitoTokens.Spacing.tiny) {
+                Text(verbatim: route).font(CitoTokens.title).lineLimit(2)
+                if let cue = store.recipientDiscriminators[.init(item)] {
+                    Text(verbatim: "· \(cue)").font(CitoTokens.body).fixedSize()
+                }
+            }.help(fullRoute).accessibilityElement(children: .ignore)
+                .accessibilityLabel(fullRoute).accessibilityAddTraits(.isHeader)
             let context = [item.hub, senderLocation?.value ?? "", activityDateLabel(item.created_at)]
                 .map(singleLineDisplayText).filter { !$0.isEmpty }.joined(separator: " · ")
             metadataLine(context)
@@ -196,8 +202,7 @@ struct InboxReader: View {
                 metadata("Hub", item.hub)
                 metadata("Signal ID", item.signal_id)
                 if let seq = item.seq { metadata("Sequence", String(seq)) }
-                let senderAddress = preferredCopyAddress(copy: item.from_scoped_id, display: item.from_display_address ?? item.inboxSender)
-                metadata("Sender address", senderAddress)
+                if let address = item.senderAddress { metadata("Sender address", address) }
                 let destination = item.target_display_address.flatMap { $0.isEmpty ? nil : $0 }
                     ?? item.target_scoped_id ?? item.inboxDestination
                 metadata("To", destination)

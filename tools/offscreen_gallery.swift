@@ -263,6 +263,11 @@ struct OffscreenGallery {
                 guard workspace.selectedActivity == .init(row) else { throw RenderError.fixture("Review dropped Activity context") }
             }
             switch key {
+            case "outbound-sent":
+                let cues = workspace.recipientDiscriminators
+                guard workspace.activityRows.prefix(2).compactMap({ cues[.init($0)] }) == ["reviewer", "builder"] else {
+                    throw RenderError.fixture("Expected distinct recipient cues for a shared short address")
+                }
             case "outbound-follow-up":
                 guard workspace.composeFromActivity(row, action: .followUp) else { throw RenderError.fixture(key) }
                 workspace.editComposer("Thanks for checking the rollback. Can you also verify the migration on a fresh install?")
@@ -275,7 +280,7 @@ struct OffscreenGallery {
             case "outbound-all":
                 guard row.outbound == true, row.activitySenderIconID.flatMap(app.menu.harness) != nil,
                       workspace.activityPrimaryAction(for: row) == nil else { throw RenderError.fixture(key) }
-            case "outbound-clear-sent":
+            case "outbound-clear-sent", "outbound-clear-for-me", "outbound-clear-all":
                 guard workspace.bulkReview(.markRead) == nil, let review = workspace.bulkReview(.clearHistory) else {
                     throw RenderError.fixture(key)
                 }
