@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="application-version" content="0.35.0" />
+  <meta name="application-version" content="0.36.0" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Host a Hub — Cito Documentation</title>
   <meta name="description" content="Deploy and operate a Cito Hub: standalone Linux server, Docker, systemd, reverse proxies, OIDC PKCE, Telegram, backups, and environment variables." />
@@ -335,7 +335,7 @@ journalctl -u cito-hub -n 50 --no-pager</code></pre>
 <tr><th scope="row"><code>CITO_HUB_PUBLIC_URL</code></th><td>Public HTTPS Hub base for advertised MCP URLs and OAuth discovery; required for OIDC MCP. Standalone <code>--public-url</code> overrides it.</td></tr>
 <tr><th scope="row"><code>CITO_OIDC_MCP_AUDIENCES</code></th><td>Optional, OIDC only. Comma-separated accepted access-token audiences in addition to the canonical MCP resource URL. Must not include the desktop client ID.</td></tr>
 <tr><th scope="row"><code>CITO_PUSH_ALLOWED_HOSTS</code></th><td>Comma-separated exact HTTPS callback hosts for an authenticated Hub and local <code class="code-wrap">cito hub push add</code>. Unset or empty disables push.</td></tr>
-<tr><th scope="row"><code>CITO_PUSH_SELF_SERVICE_HOSTS</code></th><td>Empty by default. Comma-separated exact hosts that also appear in <code>CITO_PUSH_ALLOWED_HOSTS</code>; enables authenticated remote <code>BearerJson</code> and <code>verify: false</code> subscriptions for those hosts.</td></tr>
+<tr><th scope="row"><code>CITO_PUSH_SELF_SERVICE_HOSTS</code></th><td>Empty by default. Comma-separated exact hosts that also appear in <code>CITO_PUSH_ALLOWED_HOSTS</code>; enables authenticated remote <code>BearerJson</code> and <code class="code-wrap">verify: false</code> subscriptions for those hosts.</td></tr>
 <tr><th scope="row"><code>CITO_PUSH_SIGNING_SECRET</code></th><td>Required for signed callback verification and always required for <code>StandardMcpEvent</code> delivery; Standard Webhooks <code>whsec_</code> followed by a Base64-encoded 24–64 byte key. Not read for <code>BearerJson</code> with <code>--no-challenge</code>.</td></tr>
 <tr><th scope="row"><code>CITO_PUSH_BEARER_TOKEN</code></th><td>Required by <code class="code-wrap">cito hub push add --profile BearerJson</code> for event delivery. Separate from the Hub's inbound token.</td></tr>
 <tr><th scope="row"><code>CITO_OIDC_ISSUER</code></th><td>Required HTTPS issuer in OIDC mode; standalone <code>--issuer</code>.</td></tr>
@@ -362,7 +362,8 @@ journalctl -u cito-hub -n 50 --no-pager</code></pre>
 <tr><th scope="row"><code>CITO_UPDATE_URL</code></th><td>Overrides the official latest-release redirect for updater testing. Use an HTTP loopback URL ending in <code>/releases/latest</code>; signature and checksum checks still apply.</td></tr>
 <tr><th scope="row"><code>CITO_UI_BINARY</code></th><td>Overrides the discovered macOS companion executable path.</td></tr>
 <tr><th scope="row"><code>CITO_UI_HEADLESS</code></th><td>Test only. Set <code>1</code> to skip Tailscale probing in debug daemon builds. It does not switch the macOS companion to a different renderer or pasteboard. Leave unset for everyday use.</td></tr>
-<tr><th scope="row"><code>CITO_CODESIGN_IDENTITY</code></th><td>Signing identity for <code class="code-wrap">cito setup --build-app</code>; falls back to <code>APPLE_SIGNING_IDENTITY</code>, then ad-hoc signing for local development.</td></tr></tbody></table></div>
+<tr><th scope="row"><code>CITO_CODESIGN_IDENTITY</code></th><td>Signing identity for <code class="code-wrap">cito setup --build-app</code>; falls back to <code>APPLE_SIGNING_IDENTITY</code>, then ad-hoc signing for local development.</td></tr>
+<tr><th scope="row"><code>CITO_DEBUG</code></th><td>Unset by default. Set to <code>1</code> (or <code>true</code> / <code>yes</code>) to log Claude hook and sidecar endpoint skip reasons to stderr.</td></tr></tbody></table></div>
       <h3 id="agent-and-channel-plugins">Agent &amp; Channel Plugins<a class="heading-anchor" href="#agent-and-channel-plugins" aria-label="Link to Agent &amp; Channel Plugins">#</a></h3>
       <div class="docs-table-wrap" role="region" aria-label="Agent and channel plugin environment variables" tabindex="0"><table class="docs-table env-table"><thead><tr><th>Variable</th><th>Default / behavior</th></tr></thead><tbody><tr><th scope="row"><code>CITO_PLUGIN_PATH</code></th><td>Colon-separated plugin-root search directories, highest priority, left-to-right.</td></tr>
 <tr><th scope="row"><code>CITO_PLUGIN_DIR</code></th><td>Legacy user plugin-root override, below <code>CITO_PLUGIN_PATH</code>.</td></tr>
@@ -410,7 +411,7 @@ journalctl -u cito-hub -n 50 --no-pager</code></pre>
   </div>
 
   <footer class="site-footer">
-    <strong>Cito v0.35.0</strong>
+    <strong>Cito v0.36.0</strong>
     <nav class="footer-links" aria-label="Footer">
       <a href="../index.html">Overview</a>
       <a href="./guide.html">Docs</a>
