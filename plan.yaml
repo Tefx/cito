@@ -114576,7 +114576,7 @@ phases:
 - id: v135
   name: 'V135 Local Outbound Activity History (Sent View, Schema v8 Ledger, Option
     C Surface & Follow Up) [REQUIRES_SKILL: ui-craft]'
-  status: pending
+  status: in_progress
   gate: All reviewed Local Outbound Activity History requirements (Part 1 Rust schema
     v8 single-authority local_outbound_activity ledger, decoupled OutboundSendContext
     & always-write settle, unforgeable Sent attribution, exact seq echo dedup, bilateral
@@ -114597,7 +114597,7 @@ phases:
   - id: v135.core-outbound
     name: 'Part 1 Rust Core Shared Mechanism: Schema v8 Outbound Ledger, Send Settlement,
       Dedup/Soft-Hide, Projection & Core Tests/Docs'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [P1.1] crates/cito-native/src/core/state.rs + docs/DESIGN.md + AGENTS.md:\
       \ Bump PRAGMA user_version 7->8 with transactional migration from v4..v7->v8,\
@@ -114728,6 +114728,8 @@ phases:
     - docs/DESIGN.md
     - AGENTS.md
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-28T12:29:43.937267Z'
   - id: v135.macos-ui
     name: Part 2 macOS Option C Surface, Exhaustive Pin.Origin, Follow Up Flow, Swift
       Tests, Key-State Screenshots & UI Docs
