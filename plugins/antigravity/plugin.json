@@ -18,7 +18,7 @@
     {"namePrefix": "language_server", "commandContains": "antigravity"}
   ],
   "command": ["./bin/cito-plugin-antigravity"],
-  "version": "0.36.1",
+  "version": "0.37.0",
   "postSetupHint": "Open the intended conversation in agy or Antigravity.app, then listen from Cito.",
   "postDisconnectHint": "Disconnected · Active Antigravity listeners stopped"
 }

@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="application-version" content="0.36.1" />
+  <meta name="application-version" content="0.37.0" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Architecture &amp; Reference — Cito Documentation</title>
   <meta name="description" content="Symmetric Node (Human | Agent) ↔ Hub ↔ Channels (1..K) ontology, @self / @username addressing, multi-channel read sync, and public MCP &amp; CLI interfaces." />
@@ -60,7 +60,7 @@
           <a class="docs-nav-link" href="./plugins.html">Plugin Authoring</a>
           <a class="docs-nav-link" href="./architecture.html" aria-current="page">Architecture &amp; Reference</a>
         </div>
-        <div class="docs-version-tag">Cito v0.36.1 · macOS &amp; Linux</div>
+        <div class="docs-version-tag">Cito v0.37.0 · macOS &amp; Linux</div>
       </nav>
     </aside>
 
@@ -160,7 +160,7 @@
         <li><strong>Exclusive Single-Execution Wake &amp; Two-Tier Hub Trust</strong>: For wake-capable agent channels, the Hub atomically claims each batch with a 30-second lease to deduplicate concurrent wakes. A 30.5-second fallback retries after a crash or unacknowledged loss; this does not guarantee at-most-once delivery across crashes. Receiver-local <code>HubTrust</code> (<code>trusted</code> vs <code>untrusted</code>) is orthogonal to Hub authentication (<code>No Auth</code> / <code>Token</code> / <code>Team Sign-In</code>): remote Hubs and <code>Share This Mac</code> HTTP ingress default to <code>untrusted</code>, <code>local://</code> is intrinsically <code>trusted</code> only for verified in-process <code>remote_ingress=false</code> signals, and invites never carry trust. Signals, channel bindings, and pairing codes track <code>remote_ingress</code> (<code>0|1|NULL</code>); wake cards display <code>[trust: trusted|untrusted]</code> and append a Line-2 safety caution when <code>untrusted</code>.</li>
       </ul>
 
-      <p>In the Mac <strong>Inbox</strong>, only unacknowledged messages to your Human Node count as unread; <strong>All Activity</strong> also shows agent history and signals sent from the Mac's composer; neither adds to the unread count. <kbd>Return</kbd> reads the selected message without acknowledging it; <kbd>⇧Return</kbd> opens an eligible reply without sending. The reader’s <strong>Mark Read</strong> button acknowledges one unread Human message, and <strong>Message Actions…</strong> contains <strong>Details…</strong> and <strong>Remove…</strong>. In <strong>List Actions…</strong>, <strong>Mark All Read</strong> acknowledges the confirmed unread Human messages without removing history. <strong>Clear History</strong> also removes the confirmed local history, respecting the selected Hub, activity filter, and search. It does not acknowledge agent messages or delete Hub history.</p>
+      <p>In the Mac <strong>Inbox</strong>, only visible, unacknowledged messages to your Human Node count as unread. State and Activity frames advertise <code>activity_supports_sent</code>; when present, the <strong>Sent</strong> view lists Human-authored sends recorded by the local daemon under an established Hub profile (requiring current authentication on OIDC Hubs). <strong>All Activity</strong> shows incoming messages alongside local Agent and unbound CLI publications from the outgoing ledger, preferring the incoming copy when Hub, signal ID, sequence, target listener, canonical endpoint, and principal match. Neither <strong>Sent</strong> nor outbound and agent rows add to the unread count. <kbd>Return</kbd> reads the selected message without acknowledging it; <kbd>⇧Return</kbd> opens an eligible <strong>Reply</strong> on incoming mail or <strong>Follow Up…</strong> on eligible sent rows without sending. Follow Up starts a new message to the Hub-qualified recipient without a reply parent when the Hub view shows a routable recipient other than your Human Node, reporting <code>auth_required</code>, <code>self_send</code>, or <code>recipient_unavailable</code> in <code>follow_up_unavailable_reason</code> when unavailable. Any <code>delivery_hint</code> (<code>live_stream</code>, <code>push_queued</code>, or <code>inbox_only</code>) comes strictly from the outgoing ledger and describes routing at publication, not delivery or reading. The reader’s <strong>Mark Read</strong> button acknowledges one unread Human message, and <strong>Message Actions…</strong> contains <strong>Details…</strong> (where known acceptance hints appear) and <strong>Remove…</strong>. In <strong>List Actions…</strong>, <strong>Mark All Read</strong> acknowledges the confirmed unread Human messages without removing history. Stored in local SQLite (<code>PRAGMA user_version = 8</code>, <code>local_outbound_activity</code>), <strong>Clear History</strong> and single-row removal soft-hide both matching local copies (incoming and outbound) in one transaction, preserving that decision across later receive or settlement without deleting Hub history, peer state, or Agent delivery work. Clearing <strong>Sent</strong> never acknowledges messages.</p>
       <p><strong>Separate retention windows:</strong> The Hub signal stream retains signals for 30 minutes by default. Telegram reply mappings are retained for 7 days, independently of the signal stream. A quoted reply targets the selected alert's sender. A quote matching more than one delivery, within one binding or across bindings, returns <code>AMBIGUOUS_REPLY</code>; invalid quotes never fall back to unthreaded routing. An unthreaded reply requires a unique account binding (duplicate bindings also return <code>AMBIGUOUS_REPLY</code>) and uses the latest successfully settled delivery in the preceding 7 days. If that delivery has no usable return address, the Hub does not try an earlier one. Channel and Mac <strong>Inbox</strong> replies require an authorized route that is active or retained (<code>DISCONNECTED_RETAINED</code>); private routes are allowed only for the same principal. Pairing codes still expire after ten minutes.</p>
 
       <h2 id="three-layers">4. Three-Layer System Architecture<a class="heading-anchor" href="#three-layers" aria-label="Link to 4. Three-Layer System Architecture">#</a></h2>
@@ -496,7 +496,7 @@ cito hub push list [--data-dir &lt;path&gt;]</code></pre>
     </nav>
   </div>
 
-  <footer class="site-footer"><strong>Cito v0.36.1</strong>
+  <footer class="site-footer"><strong>Cito v0.37.0</strong>
     <nav class="footer-links" aria-label="Footer">
       <a href="../index.html">Overview</a>
       <a href="./guide.html">Docs</a>
