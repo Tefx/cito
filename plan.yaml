@@ -115193,7 +115193,7 @@ phases:
     claimed_at: '2026-12-28T13:53:38.550390Z'
   - id: v135.gate
     name: Independent FULL Milestone Gate Certification (Local Outbound Activity History)
-    status: claimed
+    status: pending
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent FULL milestone gate certification emitting gate.report.v2 over\
       \ 582556b36da69cc7a8c61bbad53cec9bf765aed4..HEAD on the same HEAD as peer terminal\
@@ -115239,5 +115239,3 @@ phases:
     depends_on:
     - v135.consolidate-ui-seam
     agent: gate-reviewer
-    claimed_by: gate-reviewer
-    claimed_at: '2026-12-28T13:53:38.550837Z'
