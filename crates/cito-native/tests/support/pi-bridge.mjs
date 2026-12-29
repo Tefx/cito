@@ -603,8 +603,16 @@ try {
   const {status:actual,replyable,legacy}=JSON.parse(fs.readFileSync(daemonReceiptsPath,'utf8'));
   const work=actual.hubs.find(row=>row.name==='work');
   const tool=toolRenderer('mcp__cito__cito_status',()=>undefined);
-  const output=tool.renderResult({content:JSON.stringify(actual)},{expanded:false},plain,{state:{},outputPad:0}).render(160);
-  assert(output.some(line=>line.includes(`△ work: ${work.error}`)));
+  const receipt={content:JSON.stringify(actual)};
+  const descriptor=Object.getOwnPropertyDescriptor(process,'platform');
+  try {
+   for(const platform of ['darwin','linux']) {
+    Object.defineProperty(process,'platform',{...descriptor,value:platform});
+    const guidance=platform==='darwin' ? work.error : 'Check or replace the shared access token. Run cito setup --status to review your setup.';
+    const output=tool.renderResult(receipt,{expanded:false},plain,{state:{},outputPad:0}).render(160);
+    assert(output.some(line=>line.includes(`△ work: ${guidance}`)),`${platform}: ${output.join('\n')}`);
+   }
+  } finally { Object.defineProperty(process,'platform',descriptor); }
   const inbox=toolRenderer('mcp__cito__cito_inbox',()=>undefined);
   for(const receipt of [replyable,legacy]) {
    const {signals}=JSON.parse(receipt.content[0].text);
