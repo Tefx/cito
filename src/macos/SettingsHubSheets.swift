@@ -460,14 +460,3 @@ struct SettingsHubEditor: View {
         dismiss()
     }
 }
-
-@MainActor
-struct SettingsInviteReview: View {
-    @ObservedObject var store: SettingsStore
-    @ObservedObject var app: AppStore
-    var reviewRequested = false
-
-    var body: some View {
-        SettingsHubEditor(store: store, app: app, original: nil, reviewRequested: reviewRequested)
-    }
-}

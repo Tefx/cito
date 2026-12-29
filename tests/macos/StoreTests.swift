@@ -210,27 +210,118 @@ private func sharedComposerSubmission() throws {
     }
 }
 
+private let listenerNotFound = "LISTENER_NOT_FOUND: Session is no longer listening"
+
+private func composerNonCommit(request: String) -> [String: Any] {
+    ["request_id": request, "source_op": "send_signal", "operation": "send_signal",
+     "target": ["hub": "work", "to": "work:target"], "receipt_authority": storeAuthority(),
+     "authority_changed": false, "ok": false, "committed": false, "outcome_unknown": false, "error": listenerNotFound]
+}
+
 @MainActor
 private func composerRetriesDefiniteNonCommit() throws {
-    let f = StoreFixture(), workspace = f.app.workspace
-    try f.snapshot()
-    try expect(workspace.openComposer(hub: "work", target: "work:target", display: "Target"))
-    workspace.editComposer("Unchanged draft")
-    workspace.sendComposer()
-    let first = try f.action(.sendSignal)
-    try f.receive(.composerResult, ["request_id": first["request_id"]!, "source_op": "send_signal", "hub": "work",
-                                    "ok": false, "committed": false, "outcome_unknown": false, "error": "Rejected."])
-    try expect(workspace.composerStatus == .retryable("Rejected.") && workspace.sendProtectionDeadline == nil)
-    workspace.sendComposer()
-    let retry = try f.action(.sendSignal)
-    try expect(retry["message"] as? String == first["message"] as? String && retry["reconcile_only"] == nil &&
-               retry["idempotency_key"] as? String != first["idempotency_key"] as? String)
-    try f.receive(.composerResult, ["request_id": retry["request_id"]!, "source_op": "send_signal", "hub": "work",
-                                    "ok": false, "committed": false, "outcome_unknown": true])
-    try expect(workspace.composerStatus == .checkSendStatus)
-    workspace.sendComposer()
-    let lookup = try f.action(.sendSignal)
-    try expect(lookup["reconcile_only"] as? Bool == true && lookup["idempotency_key"] as? String == retry["idempotency_key"] as? String)
+    for (startLookup, newerEdit) in [(false, false), (true, false), (true, true)] {
+        let f = StoreFixture(), workspace = f.app.workspace
+        try f.snapshot()
+        try expect(workspace.openComposer(hub: "work", target: "work:target", display: "Target"))
+        workspace.editComposer("Original draft")
+        workspace.sendComposer()
+        let first = try f.action(.sendSignal)
+        var lateLookup: [String: Any]?
+        if startLookup {
+            f.now += ReceiptTracker.timeout
+            try f.snapshot()
+            let lookup = try f.action(.sendSignal)
+            try expect(lookup["reconcile_only"] as? Bool == true && lookup["idempotency_key"] as? String == first["idempotency_key"] as? String)
+            lateLookup = lookup
+            f.now += 1 // Separate the old lookup and new publish deadlines.
+        }
+        let text = newerEdit ? "Newer draft" : "Original draft"
+        if newerEdit { workspace.editComposer(text) }
+        let firstID = try (first["request_id"] as? String).unwrap("Missing publish request ID")
+        try f.receive(.composerResult, composerNonCommit(request: firstID))
+        try expect(workspace.composerStatus == (newerEdit ? .ready : .retryable(listenerNotFound)) &&
+                   workspace.sendProtectionDeadline == nil && workspace.draft?.text == text,
+                   "Definitive rejection did not settle the original publish (lookup started: \(startLookup), newer edit: \(newerEdit))")
+        try f.snapshot()
+        try expect(f.written.isEmpty, "A rejected intent must not be looked up again")
+        workspace.sendComposer()
+        let retry = try f.action(.sendSignal)
+        try expect(retry["message"] as? String == text && retry["reconcile_only"] == nil &&
+                   retry["idempotency_key"] as? String != first["idempotency_key"] as? String)
+        let deadline = workspace.sendProtectionDeadline
+        if let lateLookup {
+            let late: [String: Any] = ["request_id": lateLookup["request_id"]!, "source_op": "send_signal", "hub": "work",
+                                       "ok": true, "committed": true, "signal_id": "work:old", "receipt_authority": storeAuthority()]
+            if !newerEdit { try f.receive(.composerResult, late) }
+            f.now += ReceiptTracker.timeout - 1
+            workspace.expireComposer()
+            if newerEdit { try f.receive(.composerResult, late) }
+            try expect(workspace.composerStatus == .sending && workspace.draft?.text == text &&
+                       workspace.sendProtectionDeadline == deadline && f.written.isEmpty,
+                       "The old lookup receipt or deadline disturbed the new publish")
+        }
+        let retryID = try (retry["request_id"] as? String).unwrap("Missing retry request ID")
+        var uncertain = composerNonCommit(request: retryID)
+        uncertain["outcome_unknown"] = true
+        try f.receive(.composerResult, uncertain)
+        try expect(workspace.composerStatus == .checkSendStatus && workspace.sendProtectionDeadline == deadline)
+        workspace.sendComposer()
+        let lookup = try f.action(.sendSignal)
+        try expect(lookup["reconcile_only"] as? Bool == true && lookup["idempotency_key"] as? String == retry["idempotency_key"] as? String)
+    }
+}
+
+@MainActor
+private func composerNonCommitAuthorityAndEvidence() throws {
+    let authority = ControlFence(try decode(Hub.self, storeHub()))
+    let replacement = ControlFence(try decode(Hub.self, storeHub("work", ["authority_epoch": 8,
+        "action_authority": storeAuthority().merging(["epoch": 8]) { _, new in new }])))
+    let now = Date(timeIntervalSince1970: 10_000)
+    let pin = ComposerAttempts.Pin(editor: UUID(), authority: authority, target: "work:target", origin: .directory)
+    let publish = "publish"
+    func receipt(_ request: String, _ fields: [String: Any] = [:]) throws -> ReceiptEnvelope {
+        try decode(ReceiptEnvelope.self, composerNonCommit(request: request).merging(["op": "composer_result"]) { _, new in new }
+            .merging(fields) { _, new in new })
+    }
+    func start() throws -> (ComposerAttempts, ComposerAttempts.Draft?) {
+        var attempts = ComposerAttempts(), draft = ComposerAttempts.Draft(pin: pin)
+        attempts.edit(&draft, text: "Keep the draft")
+        _ = try attempts.prepare(&draft, current: authority, supportsLookup: true, requestID: publish, now: now)
+        return (attempts, draft)
+    }
+
+    for fields: [String: Any] in [["outcome_unknown": true], ["committed": NSNull()], ["op": "error"]] {
+        var (attempts, draft) = try start()
+        let result = attempts.receive(try receipt(publish, fields), current: authority, draft: &draft)
+        try expect(result?.outcome == .unknown && draft?.protectionDeadline != nil && attempts.hub(for: publish) == "work")
+    }
+
+    var (attempts, draft) = try start()
+    let next = now + ReceiptTracker.timeout
+    _ = attempts.expire(draft: draft, now: next)
+    let request = try (attempts.reconcile(current: { _ in authority }, now: next)?.request.requestID).unwrap("Missing background lookup")
+    let stale = ["authority_changed": true, "origin_authority": storeAuthority(), "receipt_authority": NSNull()] as [String: Any]
+    try expect(attempts.receive(try receipt(publish, stale), current: authority, draft: &draft) == nil &&
+               attempts.receive(try receipt(publish), current: replacement, draft: &draft) == nil &&
+               attempts.awaitingAuthority.isEmpty && attempts.nextDeadline == next + ReceiptTracker.timeout,
+               "An older stale receipt disturbed the latest lookup")
+    try expect(attempts.receive(try receipt(request), current: authority, draft: &draft)?.outcome == .unknown &&
+               draft?.protectionDeadline != nil && attempts.hub(for: publish) == "work",
+               "A read-only lookup cannot prove that publishing failed")
+    let later = next + ReceiptTracker.timeout
+    let latest = try (attempts.reconcile(current: { _ in authority }, now: later)?.request.requestID).unwrap("Missing subsequent lookup")
+    try expect(attempts.receive(try receipt(request, stale), current: replacement, draft: &draft) == nil &&
+               attempts.awaitingAuthority.isEmpty && attempts.nextDeadline == later + ReceiptTracker.timeout,
+               "An older lookup failure must not revoke the newer request")
+    try expect(attempts.receive(try receipt(publish), current: authority, draft: &draft)?.outcome == .rejected &&
+               attempts.hub(for: request) == nil && attempts.hub(for: latest) == nil &&
+               attempts.nextDeadline == nil && draft?.protectionDeadline == nil)
+
+    (attempts, draft) = try start()
+    try expect(attempts.receive(try receipt(publish, stale), current: replacement, draft: &draft)?.outcome == .authorityChanged &&
+               attempts.awaitingAuthority.contains("work") && attempts.hub(for: publish) == nil && draft?.protectionDeadline != nil,
+               "The current attempt must still fence a stale-authority settlement")
 }
 
 @MainActor
@@ -556,9 +647,8 @@ private func menuPresentation() throws {
     let groups = menu.localDiscoveryGroups
     try expect(groups.map(\.id) == ["agent", "editor"] && groups.map(\.total) == [10, 1] && groups.map { $0.preview.count } == [8, 1])
     try expect(groups.first?.preview.map(\.session_id) == (0..<8).map { "s\($0)" })
-    try expect(menu.reloadCount == 4 && menu.reloadCommands == ["/reload"])
+    try expect(menu.reloadCount == 4)
     candidates[8]["needs_reload"] = true
-    candidates[9]["reload_command"] = nil
     candidates[11]["needs_reload"] = true
     let harnesses = ["agent", "editor"].enumerated().map { order, id -> [String: Any] in
         var row: [String: Any] = ["id": id, "display_name": id.capitalized, "order": order, "sf_symbol": "terminal", "tint": "blue", "tier": "stable"]
@@ -566,8 +656,12 @@ private func menuPresentation() throws {
         return row
     }
     try f.snapshot(hubs: [active, broken], fields: ["available": candidates, "harnesses": harnesses])
+    let override = try menu.available.first { $0.session_id == "s9" }.unwrap("Missing override candidate")
+    let fallback = try menu.available.first { $0.session_id == "s8" }.unwrap("Missing fallback candidate")
     let editor = try menu.available.first(where: { $0.harness == "editor" }).unwrap("Missing fixture editor")
-    try expect(menu.reloadCommands == ["/refresh-agents"] && menu.reloadCommand(editor) == nil)
+    try expect(menu.reloadCommand(override) == "/reload" && menu.reloadCommand(fallback) == "/refresh-agents" &&
+               menu.reloadCommand(editor) == nil)
+    try expect(menu.reloadCommand(harness: override.harness, reloadCommand: " \t") == "/refresh-agents")
     try f.snapshot(hubs: [storeHub(), broken.merging(["enabled": false]) { _, new in new }], fields: ["unread_count": 1])
     try expect(f.app.statusItemPresentation.visualState == .active && f.app.statusItemPresentation.badgeText == "1")
     try f.snapshot(fields: ["unread_count": 0])
@@ -5328,7 +5422,8 @@ private extension Optional {
 @MainActor
 func storeTests() -> [(String, @MainActor () throws -> Void)] {
     [("Store Composer intent and 1800-second boundary", composerStore),
-     ("Store unchanged draft retries only after definite non-commit", composerRetriesDefiniteNonCommit),
+     ("Store retries a definite publish rejection before or during lookup without disturbing newer drafts", composerRetriesDefiniteNonCommit),
+     ("Composer non-commit requires definitive publish evidence from the matching authority", composerNonCommitAuthorityAndEvidence),
      ("Snapshot reconciliation isolates newer drafts and preserves committed reply acknowledgement", backgroundComposerSettlement),
      ("Shared composer honors marked text and protected sends for both draft types", sharedComposerSubmission),
      ("Optional app and connecting Hub diagnostics remain neutral until a failure", optionalProjectionHealth),

@@ -101,7 +101,7 @@ struct SettingsHubsView: View {
         }
         .sheet(item: $sheet) { destination in
             switch destination {
-            case .add: SettingsInviteReview(store: store, app: app)
+            case .add: SettingsHubEditor(store: store, app: app, original: nil)
             case .edit(let hub): SettingsHubEditor(store: store, app: app, original: hub)
             }
         }

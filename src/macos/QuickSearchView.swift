@@ -624,7 +624,8 @@ private struct QuickSearchContent: View {
                          contexts: [detail ?? "", reason ?? ""] + candidateContext(candidate)) {
             if store.isEnrolling(candidateID(candidate)) {
                 ProgressView().controlSize(.small).accessibilityLabel("Listening request pending")
-            } else if candidate.needs_reload, let command = reloadCommand(candidate) {
+            } else if candidate.needs_reload,
+                      let command = app.menu.reloadCommand(harness: candidate.harness, reloadCommand: candidate.reload_command) {
                 DirectoryReloadButton(command: command, hub: candidate.hub, harness: candidate.harness,
                                       session: candidate.session_id, feedback: app.copyFeedback, copy: { text in
                     guard actionsAvailable, store.visibleCandidates.contains(candidate) else { return false }
@@ -664,7 +665,7 @@ private struct QuickSearchContent: View {
                     }
                     CitoSection(title: "Reload Needed") {
                         Text("Reload this session before listening.").font(CitoTokens.secondary)
-                        if let command = reloadCommand(candidate) {
+                        if let command = app.menu.reloadCommand(harness: candidate.harness, reloadCommand: candidate.reload_command) {
                             CitoCopyableValue(value: command,
                                 key: DirectoryReloadButton.key(hub: candidate.hub, harness: candidate.harness, session: candidate.session_id),
                                 feedback: app.copyFeedback, copy: {
@@ -739,14 +740,6 @@ private struct QuickSearchContent: View {
         case .needsReload: return "Reload needed"
         case .endpointUnavailable: return "Open this session in its Agent App to listen."
         }
-    }
-
-    private func reloadCommand(_ candidate: DirectoryCandidate) -> String? {
-        // Directory and menu candidates carry the same manifest projection.
-        app.menu.reloadCommand(Candidate(harness: candidate.harness, title: candidate.title, cwd: candidate.cwd,
-            session_id: candidate.session_id, branch: candidate.branch, endpoint_pid: candidate.endpoint_pid.flatMap(Int.init(exactly:)),
-            listening_hubs: nil, custom_title: candidate.custom_title, needs_reload: candidate.needs_reload,
-            reload_hint: nil, reload_command: candidate.reload_command))
     }
 
     private func contextParts(_ values: [String], excluding title: String) -> [String] {

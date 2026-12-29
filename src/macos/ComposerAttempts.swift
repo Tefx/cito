@@ -239,9 +239,13 @@ struct ComposerAttempts {
         guard stamp.map({ authority.matches($0) }) != false else { return nil }
         let sameAuthority = current.map { authority.sharesDraftAuthority(with: $0) } == true &&
             receipt.authority_changed != true && (receipt.hub == nil || receipt.hub == authority.hub)
-        // A verified older publication can settle a newer lookup, but cannot
-        // revoke it or mistake an old failure for a definitive rejection.
-        if submission.latest != request {
+        // `failed` includes ok=false. Only the publish's explicit composer
+        // result can prove non-commit; a generic error or a lookup cannot.
+        let definiteRejection = request == submission.firstRequest && receipt.op == "composer_result" &&
+            receipt.ok == false && receipt.committed == false && receipt.outcome_unknown == false
+        // An older receipt needs same-authority proof about the publication
+        // itself to settle a newer lookup.
+        if submission.latest != request && !(sameAuthority && definiteRejection) {
             guard sameAuthority, receipt.committed == true, !receipt.failed, receipt.outcome_unknown != true,
                   reference != nil else { return nil }
         }
@@ -258,13 +262,13 @@ struct ComposerAttempts {
             awaitingAuthority.insert(authority.hub)
             return result(.authorityChanged)
         }
+        if definiteRejection {
+            unresolved[submission.intent.key] = nil
+            if ownsDraft { draft?.intent = Intent() }
+            _ = retire(request)
+            return result(.rejected)
+        }
         guard receipt.outcome_unknown != true, !receipt.failed, receipt.committed ?? (receipt.ok == true) else {
-            if submission.requests.count == 1, receipt.op == "composer_result",
-               receipt.ok == false, receipt.committed == false, receipt.outcome_unknown == false {
-                unresolved[submission.intent.key] = nil
-                if ownsDraft { draft?.intent = Intent() }
-                return result(.rejected)
-            }
             return result(.unknown)
         }
         if receipt.signal_id != nil && reference == nil { return result(.unknown) }

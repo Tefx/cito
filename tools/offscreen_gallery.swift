@@ -93,8 +93,9 @@ struct OffscreenGallery {
             if key == "a18" {
                 app.menu.setAllDevicesExpanded(false)
                 if !app.menu.availableExpanded { app.menu.toggleAvailable() }
-                guard app.menu.availableExpanded, app.menu.reloadCount == 2, app.menu.reloadCommands.count == 1,
-                      app.menu.available.contains(where: { $0.needs_reload == true && app.menu.reloadCommand($0) == nil }) else {
+                let pending = app.menu.available.filter { $0.needs_reload == true }
+                guard app.menu.availableExpanded, app.menu.reloadCount == 2, pending.count == 2,
+                      pending.compactMap(app.menu.reloadCommand) == ["/reload"] else {
                     throw RenderError.fixture("Expected both a declared reload command and restart-only guidance")
                 }
             }
