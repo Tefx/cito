@@ -116409,7 +116409,7 @@ phases:
       deleted, codegraph synced.
   - id: v136.verify-runtime
     name: Full-Stack Runtime & Executable Matrix Verification (Peer Terminal)
-    status: claimed
+    status: pending
     description: "```yaml\nstep_type: verification\nrepo_change_policy: no_repo_change\n\
       scope:\n  allowed_paths: []\n  blocked_paths:\n    - plan.yaml\n```\n\n- **Deliver:**\n\
       \  - Execute the executable verification gradient on clean `HEAD` (zero repo\
@@ -116468,8 +116468,6 @@ phases:
     - v136.consolidate-gallery
     - v136.repair-uiux
     agent: integration-verifier
-    claimed_by: integration-verifier
-    claimed_at: '2026-12-29T10:35:38.613180Z'
   - id: v136.verify-mcp-blackbox
     name: Black-Box Hosted MCP Public Wire Contract Verification (Peer Terminal)
     status: pending
