@@ -117974,7 +117974,7 @@ phases:
   - id: v137.gate
     name: Independent MILESTONE_GATE / FULL Acceptance Gate (v0.39.0 Unified Feature
       & UX Milestone)
-    status: claimed
+    status: pending
     description: "step_type: gate\nrepo_change_policy: no_repo_change\nscope:\n  blocked_paths:\n\
       \    - plan.yaml\n\nGate Scope: MILESTONE_GATE / FULL for Phase v137 (`33a686433694a112ff5f2f39f49bc706cec6c2af..HEAD`)\
       \ against `/tmp/cito-v039-spec/SPEC.md`, `/tmp/cito-v039-spec/UI_CONTRACT_DELTA.md`,\
@@ -118009,8 +118009,6 @@ phases:
     - v137.r1-repair
     - v137.r2-repair
     agent: gate-reviewer
-    claimed_by: gate-reviewer
-    claimed_at: '2026-12-29T23:13:12.679028Z'
   - id: v137.r1-repair
     name: Post-Verification Repair Round 1 (Inbox Button Treatment, WCAG Harness +
       Visum v4, 9 Doc Parity Fixes, Whoami is_admin Race)
