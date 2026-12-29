@@ -128,9 +128,10 @@ def outbound_activity(shot):
     return messages
 
 
-UPDATE = dict(install_ownership="standalone_managed", current_version="0.34.1", latest_version="0.35.0",
+UPDATE = dict(install_ownership="standalone_managed", current_version="0.37.0", latest_version="0.38.0",
               release_url="https://releases.example.com/cito", state="available", major_jump=False, progress="idle")
 INVITE_URL = "https://studio.example.com"
+REVIEWED_INVITE = json.dumps({"url": INVITE_URL, "token": "sample-invite", "authMode": "oidc"})
 UPDATE_FAILURES = {"d13": "check_for_updates", "d14": "install_update"}
 DEVICE_NAMING = {"a13", "a14", "a15", "a16", "a17", "b12", "b13"}
 LONG_DEVICE_NAME = "Release Review Laptop — West Conference Room"
@@ -138,7 +139,7 @@ RENAMED_DEVICES = {"this-mac": "Studio Desk", "device-west": "Review Laptop", "d
 OPTION_MENU = {"a09", "a10"}
 OPTION_DIRECTORY = {"b08", "b09", "b10", "b11"}
 OPTION_INBOX = {"c06", "c07", "c08", "c09", "c10"}
-OPTION_HEALTHY = OPTION_MENU | OPTION_DIRECTORY | OPTION_INBOX | {"a11", "a12", "d17", "d18", "d19", "d20", "d22", "d23", "d24"}
+OPTION_HEALTHY = OPTION_MENU | OPTION_DIRECTORY | OPTION_INBOX | {"a11", "a12", "d17", "d18", "d19", "d20", "d22", "d23", "d24", "d25"}
 HEALTHY_SCENARIOS = OPTION_HEALTHY | DEVICE_NAMING
 REQUESTER_ID = "0194c1c7-cf28-7e51-9f39-b8acfe407303"
 UNRESOLVED_ID = "cf203450-dad1-47b8-8c5a-bc0551801d47"
@@ -444,8 +445,8 @@ def response(request, now_ms, *, shot=None):
         url = json.loads(raw).get("url") if raw.startswith("{") else raw
         if url == INVITE_URL:
             config = dict(url=url, resolved_name="studio")
-            if shot == "d11":
-                config.update(name="studio", endpoint=url, auth_mode="token", review=dict(
+            if shot in {"d11", "d25"}:
+                config.update(name="studio", endpoint=url, auth_mode="oidc" if shot == "d25" else "token", review=dict(
                     revision="gallery-invite", enabled=True, rejoin=False, has_saved_token=False, has_invite_token=True))
             return dict(op="hub_invite", config=config, **receipt)
     if shot == "a16" and op == "set_device_host_name":
@@ -547,9 +548,11 @@ def validate():
     require(all(row["status"] == "connected" for row in hubs_for("d06")) and
             not settings("personal", "d06")["host_hub"]["running"] and settings("personal", "d07")["host_hub"]["running"],
             "Missing healthy Hub profiles and both sharing states")
-    invite = response(dict(request_id="invite", op="paste_hub_invite", parse_only=True,
-                           invite=json.dumps({"url": INVITE_URL})), now, shot="d11")
-    require(invite["config"]["review"]["has_invite_token"] and "token" not in invite["config"], "Missing masked invite review")
+    for shot, raw, mode in (("d11", INVITE_URL, "token"), ("d25", REVIEWED_INVITE, "oidc")):
+        invite = response(dict(request_id="invite", op="paste_hub_invite", parse_only=True, invite=raw), now, shot=shot)
+        config = invite["config"]
+        require(invite["request_id"] == "invite" and config["endpoint"] == INVITE_URL and config["auth_mode"] == mode
+                and config["review"]["has_invite_token"] and "token" not in config, "Missing matched, masked invite review")
     require(state(now, shot="d12")["update"]["progress"] == "failed", "Missing passive update failure")
     for shot, op in UPDATE_FAILURES.items():
         failure = response(dict(request_id="update", op=op), now, shot=shot)

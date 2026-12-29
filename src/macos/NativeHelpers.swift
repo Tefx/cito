@@ -26,12 +26,6 @@ extension NSColor {
     }
 }
 
-enum CitoMetrics {
-    static let readerText = CitoTokens.readerSize
-    static let questionText = CitoTokens.questionSize
-    static let primaryText = CitoTokens.primaryTextSize
-}
-
 /// Present untrusted text as a single line without preserving bidi formatting
 /// or allowing control characters to inject new UI rows.
 func singleLineDisplayText(_ raw: String) -> String {
@@ -166,26 +160,6 @@ func upperThirdWindowFrame(size: CGSize, visibleFrame: CGRect) -> CGRect {
                   y: min(max(y, visibleFrame.minY), visibleFrame.maxY - height), width: width, height: height)
 }
 
-// Compatibility for views migrating to CitoTokens.
-typealias CitoHairline = CitoTokens.Hairline
-
-enum NativeSurfaceTokens {
-    static let material = CitoTokens.surfaceMaterial
-    static let opaqueSurface = CitoTokens.surfaceBackground
-    static let primary = CitoTokens.primary
-    static let secondary = CitoTokens.foreground(.muted)
-
-    // Managed workspaces use the same opaque canvas with or without Reduce Transparency.
-    static func background(reduceTransparency _: Bool) -> AnyShapeStyle { AnyShapeStyle(opaqueSurface) }
-
-    static var urgentForeground: Color { CitoTokens.urgentApprovalBadge.foreground }
-    static var urgentBackground: Color { CitoTokens.urgentApprovalBadge.background }
-
-    static func isUrgent(expiresAt: Date, now: Date) -> Bool {
-        CitoTokens.isUrgent(expiresAt: expiresAt, now: now)
-    }
-}
-
 struct LegibleDisclosureStyle: DisclosureGroupStyle {
     func makeBody(configuration: Configuration) -> some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -195,7 +169,7 @@ struct LegibleDisclosureStyle: DisclosureGroupStyle {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(CitoTokens.foreground(.muted))
                         .frame(width: 12).accessibilityHidden(true)
-                    configuration.label.foregroundStyle(NativeSurfaceTokens.primary)
+                    configuration.label.foregroundStyle(CitoTokens.primary)
                 }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
@@ -237,7 +211,7 @@ struct CitoPlaceholder: View {
     init(_ title: String) { self.title = title }
 
     var body: some View {
-        Text(title).foregroundStyle(NativeSurfaceTokens.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+        Text(title).foregroundStyle(CitoTokens.foreground(.muted)).frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

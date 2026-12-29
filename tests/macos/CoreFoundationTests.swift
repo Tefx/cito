@@ -560,9 +560,9 @@ private func nativeHelpers() throws {
     ]
     try expect(SessionPresentation.disambiguations(labels) == ["Current review", "release", "#34561234", "#4e5f", nil])
     let now = Date(timeIntervalSince1970: 10)
-    try expect(!NativeSurfaceTokens.isUrgent(expiresAt: now, now: now))
-    try expect(NativeSurfaceTokens.isUrgent(expiresAt: now + 59.999, now: now))
-    try expect(!NativeSurfaceTokens.isUrgent(expiresAt: now + 60, now: now))
+    try expect(!CitoTokens.isUrgent(expiresAt: now, now: now))
+    try expect(CitoTokens.isUrgent(expiresAt: now + 59.999, now: now))
+    try expect(!CitoTokens.isUrgent(expiresAt: now + 60, now: now))
     try expect(HubTrust.untrusted.rawValue == "untrusted" && HubTrust.untrusted.title == "Warn Agents (Default)")
     try expect(HubTrust.trusted.rawValue == "trusted" && HubTrust.trusted.title == "Trust All")
 }

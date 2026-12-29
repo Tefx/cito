@@ -287,7 +287,7 @@ private struct CitoSegmentStyle: ButtonStyle {
             .fixedSize()
             .padding(.horizontal, CitoTokens.Spacing.small)
             .frame(minWidth: 42, minHeight: size == .small ? 18 : 24)
-            .foregroundStyle(highlighted ? palette.foreground : NativeSurfaceTokens.secondary)
+            .foregroundStyle(highlighted ? palette.foreground : CitoTokens.foreground(.muted))
             .background(highlighted ? palette.background : .clear, in: shape)
             .overlay { if highlighted { shape.strokeBorder(palette.border).allowsHitTesting(false) } }
             .contentShape(shape)
@@ -363,7 +363,7 @@ struct CitoSection<Trailing: View, Content: View>: View {
             HStack(alignment: .firstTextBaseline, spacing: CitoTokens.Spacing.small) {
                 VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
                     Text(verbatim: title).font(CitoTokens.title).accessibilityAddTraits(.isHeader)
-                    if let subtitle { Text(verbatim: subtitle).font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary) }
+                    if let subtitle { Text(verbatim: subtitle).font(CitoTokens.secondary).foregroundStyle(CitoTokens.foreground(.muted)) }
                 }
                 Spacer(minLength: 0)
                 trailing()
@@ -640,7 +640,7 @@ struct CitoInlineRow<Leading: View, Trailing: View>: View {
             leading()
             VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
                 Text(verbatim: title).font(CitoTokens.body.weight(.medium))
-                if let subtitle { Text(verbatim: subtitle).font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary) }
+                if let subtitle { Text(verbatim: subtitle).font(CitoTokens.secondary).foregroundStyle(CitoTokens.foreground(.muted)) }
             }
             Spacer(minLength: 0)
             trailing()
@@ -704,7 +704,7 @@ struct CitoCopyableValue: View {
             }
             if feedback.result(for: key) == .failed {
                 Text("Could not copy automatically. Select and copy the value above.")
-                    .font(CitoTokens.meta).foregroundStyle(NativeSurfaceTokens.secondary)
+                    .font(CitoTokens.meta).foregroundStyle(CitoTokens.foreground(.muted))
             }
         }
     }
@@ -895,9 +895,9 @@ struct CitoEmptyState: View {
 
     var body: some View {
         VStack(spacing: CitoTokens.Spacing.small) {
-            Image(systemName: icon).font(.title2).foregroundStyle(NativeSurfaceTokens.secondary).accessibilityHidden(true)
+            Image(systemName: icon).font(.title2).foregroundStyle(CitoTokens.foreground(.muted)).accessibilityHidden(true)
             Text(verbatim: title).font(CitoTokens.title).accessibilityAddTraits(.isHeader)
-            Text(verbatim: description).font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
+            Text(verbatim: description).font(CitoTokens.secondary).foregroundStyle(CitoTokens.foreground(.muted))
             if let action { Button(action.title, action: action.perform) }
         }
         .multilineTextAlignment(.center)

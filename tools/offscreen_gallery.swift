@@ -101,24 +101,28 @@ struct OffscreenGallery {
             }
             if key == "a09" || key == "a10" {
                 app.menu.setAllDevicesExpanded(false)
-                app.menu.toggleDevice(.thisMac)
+                let foldFleet = shot["fold_fleet"] as? Bool == true
+                if !foldFleet { app.menu.toggleDevice(.thisMac) }
                 if app.menu.availableExpanded { app.menu.toggleAvailable() }
                 let attention = key == "a10"
                 let status = app.statusItemPresentation
-                guard app.menu.devices.flatMap(\.sessions).count == 9, app.menu.expandedDevices == [.thisMac],
+                guard app.menu.devices.flatMap(\.sessions).count == 9,
+                      app.menu.expandedDevices == (foldFleet ? [] : [.thisMac]),
                       app.menu.devices.contains(where: { $0.id != .thisMac && $0.canManage && $0.autoListen == true }),
                       app.pendingApprovals.count == (attention ? 1 : 0),
                       status.visualState == (attention ? .warning : .active), status.badgeText == "2" else {
                     throw RenderError.fixture(key)
                 }
-                let badge = NSHostingView(rootView: HStack(spacing: 4) {
-                    Image(nsImage: CitoStatusIcon.image(status.visualState))
-                    Text(status.badgeText ?? "").font(.system(size: 12, weight: .semibold).monospacedDigit())
-                }.padding(6).background(Color(nsColor: CitoPalette.canvas)))
-                badge.appearance = NSAppearance(named: appearance)
-                let size = badge.fittingSize
-                badge.frame.size = CGSize(width: ceil(size.width), height: ceil(size.height))
-                try snapshot(badge, key: filename + "-status", output: output, appearance: appearance)
+                if !foldFleet {
+                    let badge = NSHostingView(rootView: HStack(spacing: 4) {
+                        Image(nsImage: CitoStatusIcon.image(status.visualState))
+                        Text(status.badgeText ?? "").font(.system(size: 12, weight: .semibold).monospacedDigit())
+                    }.padding(6).background(Color(nsColor: CitoPalette.canvas)))
+                    badge.appearance = NSAppearance(named: appearance)
+                    let size = badge.fittingSize
+                    badge.frame.size = CGSize(width: ceil(size.width), height: ceil(size.height))
+                    try snapshot(badge, key: filename + "-status", output: output, appearance: appearance)
+                }
             }
             if key == "a12" {
                 guard let row = app.menu.devices.flatMap(\.sessions).first(where: { $0.use_app_title == true }),
@@ -299,7 +303,7 @@ struct OffscreenGallery {
         default:
             let tab: SettingsStore.Tab = switch key {
             case "d02", "d10", "d16", "d18", "d22", "d23": .channels
-            case "d03", "d06", "d07", "d08", "d09", "d11", "d15", "d19", "d20", "sharing": .hubs
+            case "d03", "d06", "d07", "d08", "d09", "d11", "d15", "d19", "d20", "d25", "sharing": .hubs
             default: .apps
             }
             app.settings.open(tab: tab, hub: key == "d18" ? "work" : "personal")
@@ -319,9 +323,9 @@ struct OffscreenGallery {
                 try receive(["op": "hub_invite", "source_op": "paste_hub_invite", "request_id": request,
                              "config": ["url": endpoint, "resolved_name": "studio"]])
             }
-            if key == "d11" {
-                guard let url = shot["invite_url"] as? String, let frame = shot["interaction"] as? JSON else { throw RenderError.fixture(key) }
-                app.settings.reviewInvite(url)
+            if key == "d11" || key == "d25" {
+                guard let invite = shot["invite_url"] as? String, let frame = shot["interaction"] as? JSON else { throw RenderError.fixture(key) }
+                app.settings.reviewInvite(invite)
                 try receiveReadback(frame)
                 guard app.settings.invite?.canJoin == true, app.settings.invite?.usesInviteToken == true else { throw RenderError.fixture(key) }
             }
@@ -362,7 +366,7 @@ struct OffscreenGallery {
             case "d15": AnyView(SettingsHubsView(store: app.settings, app: app, managementExpanded: true))
             case "d03": AnyView(SettingsHubEditor(store: app.settings, app: app, original: nil))
             case "d08", "d20": AnyView(SettingsHubEditor(store: app.settings, app: app, original: app.hub("work")))
-            case "d09", "d11": AnyView(SettingsInviteReview(store: app.settings, app: app, reviewRequested: key == "d11"))
+            case "d09", "d11", "d25": AnyView(SettingsHubEditor(store: app.settings, app: app, original: nil, reviewRequested: key != "d09"))
             case "d04", "d12", "d13", "d14", "d21": AnyView(updateSheet)
             default: AnyView(SettingsAndUpdateView(store: app.settings, app: app, openUpdates: {}))
             }

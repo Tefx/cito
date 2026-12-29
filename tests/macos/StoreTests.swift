@@ -199,6 +199,8 @@ private func sharedComposerSubmission() throws {
         f.now += 120
         store.expireComposer()
         composer.submit(responder: field)
+        try expect(f.written.isEmpty && store.composerStatus == .checkSendStatus && store.draft?.text == "Draft")
+        try f.snapshot()
         let lookup = try f.action(.sendSignal)
         try expect(lookup["reconcile_only"] as? Bool == true && lookup["idempotency_key"] as? String == send["idempotency_key"] as? String)
         f.now += 1680
@@ -4417,8 +4419,8 @@ func renderedSurfaceTests() -> [(String, @MainActor () throws -> Void)] {
      ("Activity filter contrast and native row navigation in Dark", { try renderedActivityFilters(.darkAqua) }),
      ("Channel tabs and save settlement; Pair Account and Save Gateway Token contrast in Light", { try renderedChannelEditor(.aqua) }),
      ("Channel tabs and save settlement; Pair Account and Save Gateway Token contrast in Dark", { try renderedChannelEditor(.darkAqua) }),
-     ("Manual OIDC draft; Save Hub and selected Ask contrast in Light", { try renderedOIDCOverride(.aqua) }),
-     ("Manual OIDC draft; Save Hub and selected Ask contrast in Dark", { try renderedOIDCOverride(.darkAqua) })]
+     ("Manual OIDC draft; Manage Hub safety controls in Light", { try renderedOIDCOverride(.aqua) }),
+     ("Manual OIDC draft; Manage Hub safety controls in Dark", { try renderedOIDCOverride(.darkAqua) })]
 }
 
 @MainActor
@@ -5211,7 +5213,13 @@ private func renderedOIDCOverride(_ appearance: NSAppearance.Name) throws {
     let key = SettingsStore.HubField(name: "work", key: "issuer")
     let before = host.views(NSTextField.self).count
     try host.expectLabel("Save Hub", contrast: true)
-    try host.expectLabel("Ask", contrast: true)
+    try host.expectLabel("Incoming Message Safety", contrast: true)
+    try host.expectLabel("Warn Agents (Default)", contrast: true)
+    let (_, _, lines) = try host.backing()
+    for retired in ["Agent Management", "Management Policy", "Ask", "Revoke All", "Active Trusted Managers"] {
+        try expect(!lines.contains { $0.0.string.localizedCaseInsensitiveContains(retired) },
+                   "Manage Hub must not duplicate the \(retired) control")
+    }
     try host.press("Manual OIDC Override")
     try expect(host.views(NSTextField.self).count > before, "The override fields must mount on disclosure")
     settings.editHub(key, text: "https://id.example.com/custom", original: "")

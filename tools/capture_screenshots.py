@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import os
 from pathlib import Path
@@ -23,7 +23,8 @@ import tempfile
 import threading
 import time
 
-from screenshot_fixture import INVITE_URL, LONG_ACTIVITY_HUB, OUTBOUND_VIEWS, UPDATE_FAILURES, ndjson, response, state, validate
+from screenshot_fixture import (INVITE_URL, LONG_ACTIVITY_HUB, OUTBOUND_VIEWS, REVIEWED_INVITE, UPDATE_FAILURES,
+                                ndjson, response, state, validate)
 from wcag_contrast import audit, digest, png_srgb, ratio
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -280,8 +281,8 @@ OPTION_C = tuple(
         ("a10", "Fleet needs you", "Popover", (360, 560), "Needs You", "Approve Once label", "normal_text"),
         ("a11", "Duplicate titles, icon-only Copy and zero-session device", "Popover", (360, 620), "Spare Laptop", "Copy icon", "ui_component"),
         ("a12", "Session fallback and unresolved approval", "Popover", (360, 560), "Session fallback", "Review label", "normal_text"),
-        ("b08", "Directory + Inspector", "Directory", (760, 510), "Management label", "Copy Address label", "normal_text"),
-        ("b09", "Pinned while browsing", "Directory", (760, 510), "Pinned label", "Send label", "normal_text"),
+        ("b08", "Directory + Inspector", "Directory", (760, 510), "Listen Mode label", "Copy Address label", "normal_text"),
+        ("b09", "Pinned while browsing", "Directory", (760, 510), "Draft target label", "Send label", "normal_text"),
         ("b10", "Filtered zero results", "Directory", (760, 510), "No Results in This View", "Reset Filters label", "normal_text"),
         ("b11", "Empty inventory", "Directory", (760, 510), "No Sessions or People", "Set Up Agent Apps label", "normal_text"),
         ("c06", "Approval + Markdown", "Inbox", (840, 590), "Untrusted note", "Approve Once label", "normal_text"),
@@ -289,6 +290,8 @@ OPTION_C = tuple(
         ("c08", "Single approval Review with Activity context", "Inbox", (840, 590), "Back to Activity", "In Review label", "normal_text"),
         ("c09", "Superseded approval", "Inbox", (840, 590), "Superseded outcome", "Back to Activity", "normal_text"),
         ("c10", "Approved decision", "Inbox", (840, 590), "Approved outcome", "Back to Activity", "normal_text"),
+        ("outbound-sent", "Sent", "Inbox", (840, 590), "Selected Sent", "Follow Up label", "normal_text"),
+        ("outbound-follow-up", "Follow Up draft", "Inbox", (840, 590), "Follow Up draft text", "Send label", "normal_text"),
         ("d17", "Agent Apps, shortcut and neutral uninstalled app", "Settings", (800, 600), "Selected sidebar tab", "Repair label", "normal_text"),
         ("d18", "Human Channels", "Settings", (800, 600), "Destination handle", "Connected label", "normal_text"),
         ("d19", "Hubs & Network", "Settings", (800, 600), "Sharing Options label", "Stopped pill label", "normal_text"),
@@ -297,6 +300,7 @@ OPTION_C = tuple(
         ("d22", "Unpaired account", "Settings", (800, 660), "Not Paired label", "Pair Account…", "normal_text"),
         ("d23", "Gateway credentials", "Settings", (680, 680), "Editing label", "Save Gateway Token", "normal_text"),
         ("d24", "Agent app artwork and availability", "Settings", (800, 720), "Claude Code", "Experimental", "normal_text"),
+        ("d25", "Add Hub with reviewed invite", "Settings", (480, 0), "Invite or Hub URL", "Add Hub label", "normal_text"),
         ("guide", "How Cito Works…", "Settings", (520, 0), "Guide title", "Done label", "normal_text"),
         ("help", "Search Directory help", "Directory", (260, 0), "Help title", "Keyboard guidance", "normal_text"),
     ) for appearance in ("Dark", "Light")
@@ -324,73 +328,91 @@ LEGACY_DEVICE_MENU = Shot("older-hub-device-menu-light", "Older Hub device optio
 
 OPTION_C_CHECKS = {
     "a09": dict.fromkeys(("Folded Auto track", "Folded Auto thumb"), "ui_component"),
-    "b08": {"Selected All scope": "normal_text"},
+    "b08": {"All Hubs label": "normal_text"},
     "c08": {"Selected For Me": "normal_text"},
     "c09": {"Selected Unread": "normal_text"},
-    "c10": {"Selected All Activity": "normal_text"},
-    "c06": {"Deny label": "normal_text", "Approve & Trust label": "normal_text", "Selected unread dot": "ui_component"},
+    "c10": {"Selected All": "normal_text"},
+    "c06": {"Deny label": "normal_text", "Approve & Trust label": "normal_text", "Selected unread dot": "ui_component",
+            "Urgent badge text": "normal_text", "Urgent badge border": "ui_component",
+            "Held reason": "normal_text", "View Details border": "ui_component"},
+    "outbound-sent": {"Search border": "ui_component"},
     "d17": {**dict.fromkeys(("Login checkbox outline", "Sidebar attention mark"), "ui_component"),
             "Global Search Shortcut": "normal_text", "Optional Agent": "normal_text"},
-    "d18": {**dict.fromkeys(("Login checkbox fill", "Login checkmark", "Sidebar healthy mark", "Auto-mark track",
-                             "Auto-mark thumb"), "ui_component"), "Visibility label": "normal_text"},
-    "d19": dict.fromkeys(("Sharing switch track", "Sharing switch thumb"), "ui_component"),
-    "d20": dict.fromkeys(("Save Hub", "Selected Ask segment"), "normal_text"),
+    "d18": {**dict.fromkeys(("Login checkbox fill", "Login checkmark", "Sidebar healthy mark", "Auto-mark checkbox outline"), "ui_component"), "Visibility label": "normal_text"},
+    "d19": dict.fromkeys(("Sharing switch track", "Sharing switch thumb", "This Mac Host Name border"), "ui_component"),
+    "d20": {"Save Hub": "normal_text", "Warn Agents (Default)": "normal_text", "Hub URL border": "ui_component"},
+    "d25": {"Invite field border": "ui_component"},
     "d21": {"Release Notes link": "normal_text"},
 }
 
 # Reviewed 2× pixel pairs for the Option C backing stores, in the named check order.
 # Each pair is sampled on the indicated control or glyph, not on the contact sheet.
 OPTION_C_PAIRS = {
-    "a09-dark": [((83, 403), (71, 407)), ((640, 410), (625, 407)), ((560, 413), (545, 413)), ((599, 413), (560, 413))],
-    "a09-light": [((83, 403), (71, 407)), ((641, 410), (625, 407)), ((560, 413), (545, 413)), ((599, 413), (560, 413))],
-    "a10-dark": [((92, 222), (78, 223)), ((493, 370), (459, 367))],
-    "a10-light": [((92, 224), (78, 223)), ((489, 359), (459, 367))],
-    "a11-dark": [((83, 615), (74, 612)), ((531, 361), (515, 356))],
-    "a11-light": [((83, 614), (74, 612)), ((532, 361), (515, 356))],
-    "a12-dark": [((231, 586), (306, 589)), ((591, 375), (550, 379))],
-    "a12-light": [((231, 586), (306, 589)), ((591, 375), (550, 379))],
-    "b08-dark": [((876, 712), (860, 718)), ((1285, 344), (1263, 338)), ((57, 137), (45, 132))],
-    "b08-light": [((877, 712), (860, 718)), ((1285, 332), (1263, 338)), ((57, 137), (45, 132))],
-    "b09-dark": [((1429, 808), (1399, 800)), ((1372, 967), (1366, 960))],
-    "b09-light": [((1429, 808), (1399, 800)), ((1371, 967), (1366, 960))],
+    "a09-dark": [((129, 408), (76, 418)), ((641, 416), (625, 418)), ((560, 413), (545, 413)), ((599, 413), (560, 413))],
+    "a09-light": [((129, 408), (76, 418)), ((641, 416), (625, 418)), ((560, 413), (545, 413)), ((599, 413), (560, 413))],
+    "a10-dark": [((86, 213), (77, 219)), ((489, 353), (459, 367))],
+    "a10-light": [((87, 213), (77, 219)), ((489, 353), (459, 367))],
+    "a11-dark": [((130, 610), (74, 615)), ((586, 359), (575, 360))],
+    "a11-light": [((131, 610), (74, 615)), ((586, 359), (575, 360))],
+    "a12-dark": [((118, 586), (91, 590)), ((591, 375), (550, 379))],
+    "a12-light": [((118, 586), (91, 590)), ((591, 375), (550, 379))],
+    "b08-dark": [((855, 656), (832, 656)), ((1285, 344), (1263, 338)), ((382, 125), (364, 132))],
+    "b08-light": [((855, 657), (832, 656)), ((1285, 332), (1263, 338)), ((382, 125), (364, 132))],
+    "b09-dark": [((1361, 775), (1355, 782)), ((1372, 967), (1366, 960))],
+    "b09-light": [((1361, 775), (1355, 782)), ((1371, 967), (1366, 960))],
     "b10-dark": [((287, 323), (189, 327)), ((367, 435), (310, 439))],
     "b10-light": [((287, 324), (189, 327)), ((367, 435), (310, 439))],
     "b11-dark": [((290, 328), (189, 334)), ((370, 467), (310, 471))],
     "b11-light": [((290, 328), (189, 334)), ((370, 468), (310, 471))],
-    "c06-dark": [((815, 320), (698, 312)), ((1460, 530), (1418, 534)), ((657, 526), (647, 534)), ((1190, 526), (1160, 534)), ((79, 118), (88, 118))],
-    "c06-light": [((708, 321), (698, 312)), ((1486, 528), (1418, 534)), ((657, 526), (647, 534)), ((1190, 526), (1160, 534)), ((79, 118), (88, 118))],
+    "c06-dark": [((815, 320), (698, 312)), ((1460, 530), (1418, 534)), ((657, 526), (647, 534)),
+                 ((1190, 526), (1160, 534)), ((79, 118), (88, 118)), ((1064, 244), (1012, 251)),
+                 ((1110, 230), (1110, 227)), ((706, 832), (668, 842)), ((1510, 851), (1510, 855))],
+    "c06-light": [((708, 321), (698, 312)), ((1486, 528), (1418, 534)), ((657, 526), (647, 534)),
+                  ((1190, 526), (1160, 534)), ((79, 118), (88, 118)), ((1064, 244), (1012, 251)),
+                  ((1110, 230), (1110, 227)), ((706, 832), (668, 842)), ((1510, 851), (1510, 855))],
     "c07-dark": [((15, 1144), (0, 1130)), ((140, 232), (86, 226))],
     "c07-light": [((55, 1144), (0, 1130)), ((140, 232), (86, 226))],
     "c08-dark": [((671, 110), (623, 115)), ((796, 304), (783, 307)), ((38, 32), (30, 38))],
     "c08-light": [((671, 110), (623, 115)), ((796, 305), (783, 307)), ((38, 32), (30, 38))],
     "c09-dark": [((1022, 249), (998, 253)), ((671, 110), (623, 115)), ((157, 44), (145, 38))],
     "c09-light": [((1022, 250), (998, 253)), ((671, 110), (623, 115)), ((157, 44), (145, 38))],
-    "c10-dark": [((1001, 264), (1107, 260)), ((671, 110), (623, 115)), ((291, 32), (266, 38))],
-    "c10-light": [((1001, 264), (1107, 260)), ((671, 110), (623, 115)), ((296, 32), (266, 38))],
-    "d17-dark": [((47, 52), (33, 41)), ((1443, 384), (1358, 376)), ((26, 1098), (16, 1098)), ((316, 53), (302, 56)),
-                 ((442, 75), (430, 84)), ((492, 586), (485, 593))],
-    "d17-light": [((47, 52), (33, 41)), ((1442, 384), (1358, 376)), ((26, 1098), (16, 1098)), ((316, 53), (302, 56)),
-                  ((442, 76), (430, 84)), ((492, 587), (485, 593))],
+    "c10-dark": [((1001, 264), (1107, 260)), ((671, 110), (623, 115)), ((300, 29), (273, 38))],
+    "c10-light": [((1001, 264), (1107, 260)), ((671, 110), (623, 115)), ((300, 29), (273, 38))],
+    "outbound-sent-dark": [((275, 30), (265, 39)), ((1518, 225), (1475, 233)), ((1000, 17), (1000, 14))],
+    "outbound-sent-light": [((275, 30), (265, 39)), ((1518, 225), (1475, 233)), ((1000, 17), (1000, 14))],
+    "outbound-follow-up-dark": [((648, 1029), (623, 1040)), ((1529, 1128), (1513, 1137))],
+    "outbound-follow-up-light": [((637, 1030), (623, 1040)), ((1531, 1127), (1513, 1137))],
+    "d17-dark": [((47, 52), (33, 41)), ((1380, 267), (1364, 276)), ((24, 1096), (18, 1096)), ((316, 53), (302, 56)),
+                 ((441, 916), (425, 927)), ((497, 461), (483, 472))],
+    "d17-light": [((47, 52), (33, 41)), ((1380, 267), (1364, 276)), ((24, 1096), (18, 1096)), ((316, 53), (302, 56)),
+                  ((455, 916), (425, 927)), ((538, 461), (483, 472))],
     "d18-dark": [((492, 680), (483, 684)), ((1192, 667), (1182, 669)), ((33, 1093), (16, 1098)), ((43, 1093), (29, 1093)),
-                 ((319, 137), (301, 137)), ((927, 322), (947, 322)), ((891, 323), (927, 322)), ((1123, 215), (1120, 209))],
+                 ((319, 128), (301, 128)), ((449, 308), (449, 306)), ((1124, 216), (1117, 225))],
     "d18-light": [((492, 681), (483, 684)), ((1192, 668), (1182, 669)), ((33, 1093), (16, 1098)), ((43, 1093), (29, 1093)),
-                  ((319, 137), (301, 137)), ((927, 322), (947, 322)), ((891, 323), (927, 322)), ((1124, 215), (1120, 209))],
-    "d19-dark": [((477, 716), (468, 708)), ((1353, 663), (1343, 661)), ((1530, 670), (1541, 670)), ((1489, 670), (1530, 670))],
-    "d19-light": [((478, 716), (468, 708)), ((1354, 663), (1343, 661)), ((1530, 670), (1541, 670)), ((1489, 670), (1530, 670))],
-    "d20-dark": [((43, 344), (20, 340)), ((143, 421), (55, 416)), ((795, 761), (774, 764)), ((412, 531), (402, 522))],
-    "d20-light": [((206, 344), (20, 340)), ((144, 421), (55, 416)), ((794, 756), (774, 764)), ((412, 531), (402, 522))],
+                  ((319, 128), (301, 128)), ((449, 308), (449, 306)), ((1124, 216), (1117, 225))],
+    "d19-dark": [((474, 644), (462, 653)), ((1353, 590), (1342, 598)), ((1530, 598), (1541, 598)), ((1489, 598), (1530, 598)),
+                 ((1200, 448), (1200, 446))],
+    "d19-light": [((475, 644), (462, 653)), ((1351, 591), (1342, 598)), ((1530, 598), (1541, 598)), ((1489, 598), (1530, 598)),
+                  ((1200, 448), (1200, 446))],
+    "d20-dark": [((30, 353), (19, 360)), ((63, 430), (53, 438)), ((796, 525), (780, 533)), ((385, 298), (370, 306)),
+                 ((500, 152), (500, 149))],
+    "d20-light": [((30, 353), (19, 360)), ((63, 430), (53, 438)), ((795, 525), (780, 533)), ((395, 298), (370, 306)),
+                  ((500, 152), (500, 149))],
     "d21-dark": [((187, 149), (141, 145)), ((710, 427), (647, 424)), ((81, 293), (51, 289))],
     "d21-light": [((188, 149), (141, 145)), ((710, 427), (647, 424)), ((81, 293), (51, 289))],
     "d22-dark": [((1105, 462), (1098, 471)), ((1286, 468), (1259, 471))],
     "d22-light": [((1105, 462), (1098, 471)), ((1276, 461), (1259, 471))],
     "d23-dark": [((1192, 770), (1181, 770)), ((1016, 998), (998, 1000))],
     "d23-light": [((1192, 770), (1181, 770)), ((1015, 993), (998, 1000))],
-    "d24-dark": [((493, 771), (481, 777)), ((681, 775), (659, 777))],
-    "d24-light": [((493, 771), (481, 777)), ((681, 775), (659, 777))],
+    "d24-dark": [((493, 650), (481, 654)), ((691, 654), (651, 655))],
+    "d24-light": [((493, 650), (481, 654)), ((692, 655), (651, 655))],
+    "d25-dark": [((64, 97), (18, 106)), ((809, 830), (792, 837)), ((500, 138), (500, 135))],
+    "d25-light": [((64, 97), (18, 106)), ((809, 830), (792, 837)), ((500, 138), (500, 135))],
     "guide-dark": [((75, 71), (30, 64)), ((926, 721), (901, 721))],
     "guide-light": [((75, 71), (30, 64)), ((926, 721), (901, 721))],
-    "help-dark": [((46, 42), (21, 42)), ((41, 230), (21, 220))],
-    "help-light": [((46, 42), (21, 42)), ((41, 230), (21, 220))],}
+    "help-dark": [((46, 42), (21, 42)), ((44, 257), (21, 260))],
+    "help-light": [((46, 42), (21, 42)), ((44, 258), (21, 260))],
+}
 
 
 @contextmanager
@@ -525,7 +547,7 @@ def check_active(binary, output):
                 press(review)
                 inbox = wait(lambda: value(app, "FocusedWindow"), "No focused Inbox")
                 require(value(inbox, "Title") == "Inbox", "Wrong focused window")
-                for key, label in (("c08", "For Me"), ("c09", "Unread"), ("c10", "All Activity")):
+                for key, label in (("c08", "For Me"), ("c09", "Unread"), ("c10", "All")):
                     if key != "c08":
                         press(find(inbox, "AXRadioButton", label))
                     wait(lambda: value(find(inbox, "AXRadioButton", label), "Selected"), f"No selected {label} radio button")
@@ -692,17 +714,19 @@ def write_reports(output, evidence, shots=SHOTS, *, offscreen=False):
 
 
 def audit_gallery(directory, shots, annotations, *, output=None):
-    if not audit(directory, shots, annotations, output=output):
-        return False
+    passed = audit(directory, shots, annotations, output=output)
     if shots != OPTION_C:
-        return True
+        return passed
     path = (directory if output is None else output) / "contrast-report.json"
     report = json.loads(path.read_text())
     for entry in report["shots"]:
         if not entry["shot"].startswith("c06-"):
             continue
         measurements = {check["label"]: check for check in entry["measurements"]}
-        deny, trust, once = (measurements[f"{action} label"] for action in ("Deny", "Approve & Trust", "Approve Once"))
+        labels = ("Deny label", "Approve & Trust label", "Approve Once label")
+        if not all(label in measurements for label in labels):
+            continue  # The base audit already rejects missing or invalid pairs.
+        deny, trust, once = (measurements[label] for label in labels)
         dx, dy = deny["foreground"]
         tx, ty = trust["foreground"]
         ox, oy = once["foreground"]
@@ -744,12 +768,25 @@ def capture_offscreen(output, shots, *, single_shot=False, option_c=False, devic
         path = output / f"{shots[0].key}.png"
         if path.exists() or path.is_symlink():
             raise ValueError(f"Refusing to overwrite {path}")
-    else:
-        prepare_output(output, shots)
     dimensions = {"Popover": (360, 0), "Directory": (700, 510), "Inbox": (790, 590), "Settings": (680, 560)}
+    site_shots = ()
+    if option_c and not single_shot:
+        site_shots = tuple(
+            replace(next(shot for shot in shots if shot.scenario == scenario and shot.appearance == "Dark"),
+                    key=f"site-assets/{name}-dark", size=size)
+            for scenario, name, size in (
+                ("a09", "menu", (360, 334)), ("b09", "directory", (760, 542)), ("c06", "activity", (840, 622)),
+                ("d17", "settings-apps", (800, 632)), ("d18", "settings-channels", (800, 632)),
+                ("d19", "settings-hubs", (800, 632)),
+            )
+        )
+    if not single_shot:
+        prepare_output(output, (*shots, *site_shots))
+    if site_shots:
+        (output / "site-assets").mkdir(exist_ok=True)
     shot_input = []
     from screenshot_fixture import FIXED_TIME_MS, LONG_DEVICE_NAME, RENAMED_DEVICES
-    for shot in shots:
+    for shot in (*shots, *site_shots):
         key = shot.scenario or shot.key
         w, h = shot.size or dimensions[shot.surface]
         if key in {"d03", "d08", "d09", "d11"}:
@@ -772,7 +809,7 @@ def capture_offscreen(output, shots, *, single_shot=False, option_c=False, devic
                            query={"b01": "Release Review", "b10": "No matches"}.get(key, ""))
         if key in {"c09", "c10"}:
             request["filter"] = "unread" if key == "c09" else "all"
-        if outbound:
+        if key.startswith("outbound-"):
             name = key.removeprefix("outbound-")
             request.update(mode="activity", filter=OUTBOUND_VIEWS[name])
             if name == "empty-filtered":
@@ -782,6 +819,8 @@ def capture_offscreen(output, shots, *, single_shot=False, option_c=False, devic
         shot_data = dict(key=key, filename=shot.key, width=w, height=h, dark=shot.appearance == "Dark",
                          opaque=outbound or shot.reduce_transparency or (option_c and shot.surface != "Popover"),
                          state=snapshot_frame, response=response(request, now, shot=key))
+        if shot.key == "site-assets/menu-dark":
+            shot_data["fold_fleet"] = True
         if shot.surface == "Artwork":
             shot_data["app_icon"] = str(ROOT / "bin/AppIcon.icns")
         if key in {"b12", "b13"}:
@@ -790,9 +829,10 @@ def capture_offscreen(output, shots, *, single_shot=False, option_c=False, devic
             shot_data["interaction"] = response(dict(op="set_device_host_name", request_id="offscreen"), now, shot=key)
         if key == "b10":
             shot_data["interaction"] = response(dict(request, op="query_directory", query=""), now, shot=key)
-        elif key == "d11":
-            shot_data["invite_url"] = INVITE_URL
-            shot_data["interaction"] = response(dict(op="paste_hub_invite", parse_only=True, invite=INVITE_URL), now, shot=key)
+        elif key in {"d11", "d25"}:
+            invite = REVIEWED_INVITE if key == "d25" else INVITE_URL
+            shot_data["invite_url"] = invite
+            shot_data["interaction"] = response(dict(op="paste_hub_invite", parse_only=True, invite=invite), now, shot=key)
         elif key in UPDATE_FAILURES:
             shot_data["interaction"] = response(dict(op=UPDATE_FAILURES[key], request_id="offscreen"), now, shot=key)
         shot_input.append(shot_data)
@@ -825,7 +865,7 @@ def capture_offscreen(output, shots, *, single_shot=False, option_c=False, devic
                   "d16": "Opened the production credentials editor in-process; Save and live environment configuration not exercised."}
     evidence = {}
     from PIL import Image
-    for shot in shots:
+    for shot in (*shots, *site_shots):
         path = output / f"{shot.key}.png"
         image = png_srgb(path)
         if shot.backdrop is not None or shot.key == "c04":
@@ -853,8 +893,15 @@ def capture_offscreen(output, shots, *, single_shot=False, option_c=False, devic
         if (option_c or device_naming) and shot.size and shot != LEGACY_DEVICE_MENU:
             width, height = shot.size
             min_height = 100 if shot.scenario == "help" else 140
-            if w != 2 * width or (height and h != 2 * height) or (not height and not min_height <= h // 2 < 410):
+            max_fitted_height = 560 if shot.scenario == "d25" else 410
+            if w != 2 * width or (height and h != 2 * height) or (not height and not min_height <= h // 2 < max_fitted_height):
                 raise ValueError(f"Unexpected Option C viewport for {shot.key}: {w // 2}×{h // 2} pt")
+        if shot.key == "site-assets/menu-dark":
+            # Preserve the website's existing transparent surround without resizing native content.
+            canvas = Image.new("RGBA", (w + 52, h))
+            canvas.alpha_composite(image, (26, 0))
+            canvas.save(path)
+            w, h = canvas.size
         evidence[shot.key] = dict(label=shot.label, appearance=shot.appearance, source="AppKit backing store (not live capture)",
                                   notes=("Production recovery action triggered in-process after capture; no desktop input."
                                          if shot.scenario in {"b10", "b11"} else
@@ -881,7 +928,16 @@ def capture_offscreen(output, shots, *, single_shot=False, option_c=False, devic
         return
     passed = write_reports(output, evidence, shots, offscreen=True)
     if option_c and not passed:
-        raise ValueError(f"Option C contrast failed: {output / 'contrast-report.json'}")
+        report_path = output / "contrast-report.json"
+        report = json.loads(report_path.read_text())
+        for entry in report["shots"]:
+            for check in entry["measurements"]:
+                if not check["passed"]:
+                    print(f"{entry['shot']}: {check['label']} at {check['foreground']}: "
+                          f"{check['ratio']:.4f}:1 (minimum {check['required']:.1f}:1)", file=sys.stderr)
+            for error in entry["errors"]:
+                print(f"{entry['shot']}: {error}", file=sys.stderr)
+        raise ValueError(f"Option C contrast failed: {report_path}")
     if not option_c:
         audit_controls(output / "controls")
     print(f"Rendered {len(shots)} 2x backing-store images in {output}. See the manifest for live-only gaps.")
@@ -962,7 +1018,7 @@ def main():
         parser.error("--option-c requires --offscreen, --audit-only or fixture validation")
     if args.outbound and not (args.offscreen or args.dry_run or args.validate_fixture):
         parser.error("--outbound requires --offscreen, --dry-run or --validate-fixture")
-    if (args.option_c or args.device_naming or args.outbound) and args.output_dir == DEFAULT_OUTPUT and not (args.dry_run or args.validate_fixture):
+    if (args.device_naming or args.outbound or (args.option_c and args.audit_only)) and args.output_dir == DEFAULT_OUTPUT and not (args.dry_run or args.validate_fixture):
         parser.error("This gallery requires an explicit --output-dir to preserve the baseline")
     if args.shot and args.shot not in {shot.key for shot in shots}:
         parser.error("--shot does not belong to the selected suite")
@@ -980,7 +1036,8 @@ def main():
             for shot in shots:
                 print(f"{shot.key.upper()} {shot.label}: {shot.instructions or shot.appearance}")
         return 0
-    output = args.output_dir.resolve()
+    output = (Path(tempfile.mkdtemp(prefix="cito-option-c-")) if args.option_c and args.offscreen
+              and args.output_dir == DEFAULT_OUTPUT else args.output_dir).resolve()
     site_assets = ROOT / "site/assets/screenshots"
     if args.output_dir == DEFAULT_OUTPUT and output.is_relative_to(site_assets.resolve()):
         parser.error("Default output must not resolve into the published screenshot directory")
