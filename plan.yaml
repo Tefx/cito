@@ -116767,7 +116767,7 @@ phases:
   - id: v136.repair-gate
     name: Repair Late Definite Rejection Settlement, Delete Unused Reload/Invite Aliases
       & Sync Docs (v136)
-    status: pending
+    status: claimed
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - src/macos/ComposerAttempts.swift\n    - src/macos/MenuStore.swift\n\
       \    - src/macos/QuickSearchView.swift\n    - src/macos/SettingsHubSheets.swift\n\
@@ -116841,3 +116841,5 @@ phases:
     depends_on:
     - v136.repair-uiux
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-29T11:01:17.865108Z'
