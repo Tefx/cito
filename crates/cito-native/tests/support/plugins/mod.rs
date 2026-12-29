@@ -41,6 +41,26 @@ pub(super) fn spawn_named_cat(f: &Fixture, argv0: &str) -> usize {
     process
 }
 
+/// Exercise plugin ancestry lookup with a shell PID, not the harness PID.
+fn resolve_from_shell(f: &Fixture, bin: &str, harness: &[&str], cwd: &std::path::Path) -> Value {
+    let child = r#"/bin/sh -c 'echo $$; read line'; exit $?"#;
+    let launch = r#"exec -a "$2" /bin/bash -c "$1" shell "${@:3}""#;
+    let args = [&["-c", launch, "launch", child][..], harness].concat();
+    let parent = f.spawn("/bin/bash", &args, &[]);
+    wait(|| !f.output(parent, false).is_empty());
+    let pid = f.output(parent, false).trim().parse().unwrap();
+    assert_eq!(
+        cito_native::support::process_parent(pid),
+        Some(f.pid(parent))
+    );
+    let reply = f.plugin(
+        bin,
+        json!({"op":"resolve_caller","cli_cmd":"send","http_client_pid":pid,"cwd":cwd}),
+    );
+    f.stop(parent);
+    reply
+}
+
 pub(super) fn wait_for_connection(listener: &impl std::os::fd::AsRawFd) {
     assert!(
         cito_native::support::poll_until(

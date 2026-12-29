@@ -1145,7 +1145,26 @@ fn codex_terminal_discovery_resolution_and_desktop_coexistence() {
         f.plugin(CODEX, resolve.clone())["caller"]["session_id"],
         "desktop"
     );
+    let neutral = spawn_named_cat(&f, "terminal");
+    let owned = resolve_from_shell(&f, CODEX, &["codex"], "/repo".as_ref());
+    assert_eq!(owned["caller"]["session_id"], "desktop", "{owned}");
+    let mut send = json!({"op":"resolve_caller","cli_cmd":"send","http_client_pid":f.pid(neutral)});
+    for cwd in ["/repo", "/other"] {
+        send["cwd"] = json!(cwd);
+        let reply = f.plugin(CODEX, send.clone());
+        assert_eq!(reply["error_code"], "BINDING_REQUIRED", "{reply}");
+        assert!(reply["caller"].is_null());
+        let mut selected = send.clone();
+        selected["_meta"]["expected_harness"] = json!("codex");
+        let reply = f.plugin(CODEX, selected);
+        if cwd == "/repo" {
+            assert_eq!(reply["caller"]["session_id"], "desktop", "{reply}");
+        } else {
+            assert_eq!(reply["error_code"], "BINDING_REQUIRED", "{reply}");
+        }
+    }
     f.env.insert("CODEX_THREAD_ID".into(), "terminal".into());
+    assert_eq!(f.plugin(CODEX, send)["caller"]["session_id"], "terminal");
     assert_eq!(f.plugin(CODEX, resolve)["caller"]["session_id"], "terminal");
     f.env.remove("CODEX_THREAD_ID");
 

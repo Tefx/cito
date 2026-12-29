@@ -1601,6 +1601,27 @@ fn antigravity_real_driver_discovers_binds_probes_and_replays_wakes() {
     let bound = f.plugin(ANTIGRAVITY, cli.clone());
     assert_eq!(bound["caller"]["session_id"], "open", "{bound}");
     assert!(bound["caller"]["endpoint_pid"].is_null());
+    let neutral = spawn_named_cat(&f, "terminal");
+    let inherited = resolve_from_shell(&f, ANTIGRAVITY, &["agy"], &workspace);
+    assert_eq!(inherited["caller"]["session_id"], "open", "{inherited}");
+    let headless = resolve_from_shell(&f, ANTIGRAVITY, &["agy", "--print"], &workspace);
+    assert_eq!(headless["error_code"], "BINDING_REQUIRED", "{headless}");
+    let mut send = json!({"op":"resolve_caller","cli_cmd":"send","http_client_pid":f.pid(neutral),"cwd":workspace});
+    let rejected = f.plugin(ANTIGRAVITY, send.clone());
+    assert_eq!(rejected["error_code"], "BINDING_REQUIRED", "{rejected}");
+    assert!(rejected["caller"].is_null());
+    let mut explicit = send.clone();
+    explicit["cwd"] = json!(f.home);
+    explicit["env"]["ANTIGRAVITY_CONVERSATION_ID"] = json!("open");
+    let (ok, out, err) = f.command(ANTIGRAVITY, &[], &format!("{explicit}\n"));
+    assert!(ok, "{err}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&out).unwrap()["caller"]["session_id"],
+        "open"
+    );
+    send["_meta"]["expected_harness"] = json!("antigravity");
+    let selected = f.plugin(ANTIGRAVITY, send.clone());
+    assert_eq!(selected["caller"]["session_id"], "open", "{selected}");
     let mut ambiguous = cli.clone();
     ambiguous["cwd"] = json!(f.home);
     assert_eq!(
@@ -1609,6 +1630,9 @@ fn antigravity_real_driver_discovers_binds_probes_and_replays_wakes() {
     );
     let foreign = spawn_named_cat(&f, "codex");
     let foreign_pid = f.pid(foreign);
+    send["http_client_pid"] = json!(foreign_pid);
+    let rejected = f.plugin(ANTIGRAVITY, send);
+    assert_eq!(rejected["error_code"], "BINDING_REQUIRED", "{rejected}");
     let provider_key = "antigravity.google/conversation_id";
     let request = |value: Value| f.plugin(ANTIGRAVITY, value);
     for (metadata, code) in [

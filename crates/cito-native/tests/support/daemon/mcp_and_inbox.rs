@@ -1050,6 +1050,97 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
 }
 
 #[test]
+fn neutral_cli_send_requires_a_sender_before_enrollment() {
+    use crate::plugins::{antigravity_db, antigravity_insert, spawn_named_cat, ANTIGRAVITY};
+    let _discovery = discovery_serial();
+    let f = Fixture::new(json!({}));
+    for (id, bin) in [
+        ("codex", CODEX),
+        ("claude", CLAUDE),
+        ("antigravity", ANTIGRAVITY),
+        ("pi", PI),
+    ] {
+        install_provider_command(&f, id, json!([bin]));
+    }
+    let cwd = f.dir.canonicalize().unwrap();
+    let db = cito_native::database::Database::open(&f.home.join(".codex/state_5.sqlite")).unwrap();
+    db.execute("CREATE TABLE threads(id TEXT,cwd TEXT,archived INTEGER,recency_at_ms INTEGER); INSERT INTO threads VALUES('thread','/other',0,1)", &[]).unwrap();
+    start_live_codex(&f, "thread");
+    f.daemon(&[]);
+    // Keep a real shell between the fixture's discovery boundary and the CLI.
+    let send = |flags: &[&str], message: &str| {
+        let args = [
+            &[
+                "-c",
+                r#""$@"; exit $?"#,
+                "shell",
+                NATIVE,
+                "send",
+                "--hub",
+                "local",
+                "--to",
+                "@self",
+                "-m",
+                message,
+                "--json",
+            ][..],
+            flags,
+        ]
+        .concat();
+        f.command("/bin/sh", &args, "")
+    };
+    let rejected = |flags: &[&str]| {
+        let (ok, out, err) = send(flags, "Not sent");
+        assert!(
+            !ok && out.is_empty() && err.starts_with("BINDING_REQUIRED:"),
+            "{flags:?}: {out} {err}"
+        );
+        assert!(f
+            .rows("SELECT * FROM local_listeners WHERE harness!='human'")
+            .is_empty());
+        assert!(f.rows("SELECT * FROM local_outbound_activity").is_empty());
+    };
+    rejected(&[]);
+    rejected(&["--codex"]);
+    db.execute("UPDATE threads SET cwd=?", &[json!(cwd)])
+        .unwrap();
+    rejected(&[]);
+    let slug: String = cwd
+        .to_str()
+        .unwrap()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let project = f.home.join(".claude/projects").join(slug);
+    fs::create_dir_all(&project).unwrap();
+    let session = "11111111-1111-4111-8111-111111111111";
+    fs::write(project.join(format!("{session}.jsonl")), "").unwrap();
+    rejected(&[]);
+    spawn_named_cat(&f, "agy");
+    let uri = url::Url::from_file_path(&cwd).unwrap();
+    antigravity_insert(
+        &antigravity_db(&f),
+        "conversation",
+        json!([uri.as_str()]),
+        1_600_000_000_000,
+    );
+    rejected(&[]);
+    for (harness, sid) in [
+        ("codex", "thread"),
+        ("claude", session),
+        ("antigravity", "conversation"),
+    ] {
+        let (ok, out, err) = send(&[&format!("--{harness}")], harness);
+        assert!(ok, "{harness}: {out} {err}");
+        let rows = f.rows("SELECT a.message, a.from_harness, l.session_id FROM local_outbound_activity a JOIN local_listeners l ON l.public_id=a.from_listener_id AND l.hub=a.hub");
+        assert!(
+            rows.contains(&json!({"message":harness,"from_harness":harness,"session_id":sid})),
+            "{rows:?}"
+        );
+    }
+}
+
+#[test]
 fn claude_transport_cannot_claim_a_live_codex_listener() {
     const ANTIGRAVITY: &str = env!("CARGO_BIN_EXE_cito-plugin-antigravity");
     let _discovery = discovery_serial();

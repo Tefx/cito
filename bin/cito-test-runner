@@ -26,6 +26,6 @@ env -i PATH="$PATH" TMPDIR="$scratch" CITO_TEST_SCRATCH_DIR="$scratch" HOME="$ro
   RUST_TEST_THREADS="${RUST_TEST_THREADS:-6}" \
   CITO_STATE_DIR="$root/state" CITO_CONFIG_PATH="$root/state/config.json" \
   CITO_DAEMON_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')" \
-  CITO_DISABLE_UI=1 CITO_UI_HEADLESS=1 \
+  CITO_PROCESS_DISCOVERY_ROOT_PID="$$" CITO_DISABLE_UI=1 CITO_UI_HEADLESS=1 \
   CITO_BROWSER_BIN="$root/mock" CITO_OPEN_BIN="$root/mock" \
   "$@"

@@ -40,6 +40,7 @@ None pending triage.
 
 | **FB-24** | 0.34.1 candidate | Opening a surface from the menu could leave it without keyboard focus; the menu icon did not match the app mark. | Bring the selected surface forward before dismissing the popover and retry focus only while that surface is still current. Use the app mark for the menu icon, with distinct idle, active, and warning artwork. | `RESOLVED (v129)` |
 | **FB-25** | 0.34.1 candidate | A device's reported name was the only label, so an operator could not distinguish work and personal devices without changing the device itself. | Rename known devices on the selected Hub from the menu or CLI, including offline and zero-session devices. Directory uses the resulting label without changing the device's configuration or identity. Clearing restores the reported name. | `RESOLVED (v129)` |
+| **FB-26** | 2026-12-29 | Field testing confirmed Claude Desktop sessions launched with `--args-from-env` work. In a separate terminal, `cito send` could borrow an unrelated Codex thread, even in another directory, or a sole Claude transcript in the current directory. | Require harness ancestry or explicit selection for CLI workspace inference, including Antigravity’s single-conversation fallback. Codex now matches only the current directory. Without a binding, return `BINDING_REQUIRED` before registering a sender or sending a message. | `RESOLVED` |
 
 ### Earlier resolutions
 

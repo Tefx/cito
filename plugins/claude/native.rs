@@ -855,15 +855,19 @@ fn resolve_session(
         }
         return Ok(s.to_owned());
     }
-    let transport = pid(req);
-    let cli = req["cli_cmd"].is_string();
-    let command = transport
-        .filter(|_| cli)
-        .and_then(|p| process_command(p).ok());
-    let own_transport = command.as_deref().is_some_and(matches_process);
-    if !own_transport && command.as_deref().is_some_and(is_agent_harness) {
-        return Err("Transport belongs to another harness".into());
-    }
+    let owner_pid = if let Some(p) = pid(req) {
+        if !req["cli_cmd"].is_string() {
+            return Err("A session bound to this endpoint is required".into());
+        }
+        match transport_owner(p) {
+            Some(("claude", pid)) => Some(pid),
+            Some(_) => return Err("Transport belongs to another harness".into()),
+            None if expects_harness(req, "claude") => None,
+            None => return Err("A Claude session or harness selection is required".into()),
+        }
+    } else {
+        None
+    };
     let mut transcripts = vec![];
     if let Ok(entries) = fs::read_dir(transcript_dir(req, cwd)) {
         for e in entries.flatten() {
@@ -875,10 +879,7 @@ fn resolve_session(
             }
         }
     }
-    if transcripts.len() == 1
-        && (transport.is_none() || cli)
-        && !workspace_ambiguous(cwd, transport.filter(|_| own_transport))?
-    {
+    if transcripts.len() == 1 && !workspace_ambiguous(cwd, owner_pid)? {
         Ok(transcripts.remove(0))
     } else {
         Err("A session bound to this endpoint is required; workspace transcripts are missing or ambiguous".into())
@@ -958,7 +959,9 @@ fn cli_transcript_fallback_rejects_another_harness_transport() {
     drop(transport.stdin.take());
     assert!(transport.wait().unwrap().success());
     req["http_client_pid"] = json!(std::process::id());
-    let neutral = handle(&req);
+    let neutral = handle(&req).unwrap();
+    req["meta"]["expected_harness"] = json!("claude");
+    let selected = handle(&req).unwrap();
     fs::remove_dir_all(root).unwrap();
 
     assert_eq!(&echo, b"!");
@@ -966,7 +969,8 @@ fn cli_transcript_fallback_rejects_another_harness_transport() {
     let foreign = foreign.unwrap();
     assert_eq!(foreign["error_code"], "BINDING_REQUIRED", "{foreign}");
     assert_eq!(foreign["message"], "Transport belongs to another harness");
-    assert_eq!(neutral.unwrap()["caller"]["session_id"], session);
+    assert_eq!(neutral["error_code"], "BINDING_REQUIRED", "{neutral}");
+    assert_eq!(selected["caller"]["session_id"], session, "{selected}");
 }
 
 #[cfg(test)]

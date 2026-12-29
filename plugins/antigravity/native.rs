@@ -1601,17 +1601,20 @@ fn resolve(req: &Value) -> Result<Value> {
         };
     }
     let transport = pid(req);
-    if transport
-        .and_then(transport_owner_harness)
-        .is_some_and(|harness| harness != ID)
-    {
+    let owner = transport.and_then(transport_owner);
+    if owner.is_some_and(|(harness, _)| harness != ID) {
         return binding("Transport belongs to another harness");
     }
-    if transport
-        .and_then(|p| process_command(p).ok())
-        .is_some_and(|cmd| matches_process(&cmd) && headless(&cmd))
-    {
+    if owner.is_some_and(|(_, p)| !own_process(p)) {
         return binding("Transport is not an interactive Antigravity session");
+    }
+    if explicit.is_none()
+        && (!req["cli_cmd"].is_string()
+            || (owner.is_none() && !expects_harness(req, ID))
+            || !transport
+                .is_some_and(|p| alive(p) && user_processes().is_ok_and(|pids| pids.contains(&p))))
+    {
+        return binding("Antigravity conversation metadata is required");
     }
     let deadline = Instant::now() + QUERY_BUDGET;
     let endpoints = find_endpoints(req);
@@ -1641,13 +1644,6 @@ fn resolve(req: &Value) -> Result<Value> {
         let workspace = cli_workspace().filter(|cwd| lookup.conversation.in_workspace(cwd));
         (sid, lookup.conversation, workspace)
     } else {
-        if !req["cli_cmd"].is_string()
-            || !transport.is_some_and(|p| {
-                own_process(p) && user_processes().is_ok_and(|pids| pids.contains(&p))
-            })
-        {
-            return binding("Antigravity conversation metadata is required");
-        }
         let Some(cwd) = cli_workspace() else {
             return binding("Antigravity CLI workspace is unavailable");
         };

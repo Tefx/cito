@@ -129,6 +129,25 @@ fn inferred_and_explicit_threads_share_open_requirement() {
 }
 
 #[test]
+fn implicit_threads_never_cross_workspaces() {
+    let f = Fixture::new();
+    let _db = f.database("CREATE TABLE threads(id TEXT, cwd TEXT, archived INTEGER, git_branch TEXT); INSERT INTO threads VALUES('thread','/repo',0,'main')");
+    for op in ["resolve_caller", "verify"] {
+        let mut req = f.request(op);
+        req["require_open"] = json!(false);
+        req["cwd"] = json!("/other");
+        for cmd in [Value::Null, json!("send")] {
+            req["cli_cmd"] = cmd;
+            let reply = handle(&req).unwrap();
+            assert_eq!(reply["error_code"], "BINDING_REQUIRED", "{reply}");
+            assert!(reply["caller"].is_null());
+        }
+        req["meta"]["threadId"] = json!("thread");
+        assert_eq!(handle(&req).unwrap()["caller"]["session_id"], "thread");
+    }
+}
+
+#[test]
 fn timestamps_order_before_menu_limit_and_use_one_revision_clock() {
     let f = Fixture::new();
     let db = f.database("CREATE TABLE threads(id TEXT, cwd TEXT, recency_at_ms INTEGER, updated_at TEXT); INSERT INTO threads VALUES('seconds','/repo',NULL,'1770000002'),('milliseconds','/repo',1770000001000,NULL)");

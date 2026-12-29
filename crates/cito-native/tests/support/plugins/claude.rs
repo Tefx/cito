@@ -2141,6 +2141,31 @@ fn claude_transcript_fallback_requires_uuid_separator_positions() {
 }
 
 #[test]
+fn claude_cli_transcript_requires_a_selected_or_enclosing_harness() {
+    let _discovery = discovery_serial();
+    let mut f = Fixture::new(json!({}));
+    let project = f.home.join(".claude/projects/-repo");
+    fs::create_dir_all(&project).unwrap();
+    let sid = "11111111-1111-4111-8111-111111111111";
+    fs::write(project.join(format!("{sid}.jsonl")), "").unwrap();
+    let neutral = spawn_named_cat(&f, "terminal");
+    let req = json!({"op":"resolve_caller","cli_cmd":"send","cwd":"/repo",
+        "meta":{"_stdio":{"endpoint_pid":f.pid(neutral)}}});
+    let rejected = f.plugin(CLAUDE, req.clone());
+    assert_eq!(rejected["error_code"], "BINDING_REQUIRED", "{rejected}");
+    assert!(rejected["caller"].is_null());
+    let mut selected = req.clone();
+    selected["_meta"]["expected_harness"] = json!("claude");
+    assert_eq!(f.plugin(CLAUDE, selected)["caller"]["session_id"], sid);
+    f.env.insert("CLAUDE_SESSION_ID".into(), "explicit".into());
+    assert_eq!(f.plugin(CLAUDE, req)["caller"]["session_id"], "explicit");
+    f.env.remove("CLAUDE_SESSION_ID");
+    let reply = resolve_from_shell(&f, CLAUDE, &["claude"], "/repo".as_ref());
+    assert_eq!(reply["caller"]["session_id"], sid, "{reply}");
+    assert!(reply["caller"]["endpoint_pid"].is_null());
+}
+
+#[test]
 fn claude_hook_special_path_runs_as_one_shell_word_and_is_removed() {
     let f = Fixture::new(json!({}));
     let dir = f.dir.join("Alice's $(echo example) plugin");

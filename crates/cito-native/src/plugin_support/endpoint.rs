@@ -230,11 +230,8 @@ pub fn has_harness_ancestor(pid: u32, matches: impl Fn(u32, &str) -> bool) -> bo
         .any(|parent| process_command(parent).is_ok_and(|command| matches(parent, &command)))
 }
 
-/// Identify the nearest harness on the transport's own process lineage.
-pub fn transport_owner_harness_for(
-    plugins: &crate::plugins::LoadedPlugins,
-    pid: u32,
-) -> Option<&str> {
+/// Identify the nearest harness and its PID on the transport's own process lineage.
+fn transport_owner_for(plugins: &crate::plugins::LoadedPlugins, pid: u32) -> Option<(&str, u32)> {
     if !same_user_process(pid) {
         return None;
     }
@@ -242,15 +239,32 @@ pub fn transport_owner_harness_for(
         .chain(same_user_ancestors(pid))
         .find_map(|pid| {
             let command = process_command(pid).ok()?;
-            process_match_in(plugins, &command).map(|(harness, _)| harness)
+            process_match_in(plugins, &command).map(|(harness, _)| (harness, pid))
         })
 }
 
-pub fn transport_owner_harness(pid: u32) -> Option<&'static str> {
-    transport_owner_harness_for(
+pub fn transport_owner_harness_for(
+    plugins: &crate::plugins::LoadedPlugins,
+    pid: u32,
+) -> Option<&str> {
+    transport_owner_for(plugins, pid).map(|(harness, _)| harness)
+}
+
+pub fn transport_owner(pid: u32) -> Option<(&'static str, u32)> {
+    transport_owner_for(
         PROCESS_PLUGINS.get_or_init(transport_plugins).as_ref()?,
         pid,
     )
+}
+
+pub fn transport_owner_harness(pid: u32) -> Option<&'static str> {
+    transport_owner(pid).map(|(harness, _)| harness)
+}
+
+pub fn expects_harness(req: &Value, harness: &str) -> bool {
+    [&req["meta"], &req["_meta"]]
+        .iter()
+        .any(|source| str_at(source, "expected_harness") == Some(harness))
 }
 
 pub fn endpoint_identity_changed(

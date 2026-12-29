@@ -981,13 +981,14 @@ fn metadata_id(req: &Value) -> Result<Option<String>> {
         }
     }
     if caller_supplied_pid(req)?.is_none() {
-        if [&req["meta"], &req["_meta"]]
-            .iter()
-            .all(|source| str_at(source, "expected_harness").is_none_or(|id| id == "codex"))
-        {
-            if let Some(s) = raw_str_at(req, "explicit_session_id") {
-                ids.push(s.into())
+        if let Some(s) = raw_str_at(req, "explicit_session_id") {
+            if [&req["meta"], &req["_meta"]]
+                .iter()
+                .any(|source| str_at(source, "expected_harness").is_some_and(|id| id != "codex"))
+            {
+                return Err("Conflicting caller metadata".into());
             }
+            ids.push(s.into());
         }
         for source in [&req["meta"], &req["_meta"]] {
             if str_at(source, "expected_harness") == Some("codex") {
@@ -1256,19 +1257,29 @@ pub fn handle(req: &Value) -> Result<Value> {
                     "Conflicting caller metadata: explicit bridge PID cannot claim a Codex thread",
                 ));
             }
-            let transport_pid = explicit_pid(req)?.is_some();
-            let owner = if explicit.is_none() {
-                pid(req).and_then(transport_owner_harness)
-            } else {
-                None
-            };
+            let stdio = explicit_pid(req)?.is_some();
+            let cli = str_at(req, "cli_cmd").is_some();
+            let transport = pid(req);
+            let owner = transport
+                .filter(|_| explicit.is_none())
+                .and_then(transport_owner_harness);
             if owner.is_some_and(|harness| harness != "codex") {
                 return Ok(error(
                     "BINDING_REQUIRED",
                     "Transport belongs to another harness",
                 ));
             }
-            let all = if explicit.is_none() {
+            let allow_workspace = match transport {
+                Some(_) if cli => owner == Some("codex") || expects_harness(req, "codex"),
+                Some(_) => stdio && owner == Some("codex"),
+                None => {
+                    cli || expects_harness(req, "codex")
+                        || [req, &req["meta"], &req["_meta"]]
+                            .iter()
+                            .all(|source| source["http_transport"] != true)
+                }
+            };
+            let rows = if explicit.is_none() && allow_workspace {
                 try_rows(req)?
             } else {
                 Vec::new()
@@ -1278,9 +1289,8 @@ pub fn handle(req: &Value) -> Result<Value> {
                 .map(|id| row_for_id(req, id))
                 .transpose()?;
             let needs_cached_pid = matches!(known_thread, Some(ThreadLookup::Unindexed))
-                || (explicit.is_none()
-                    && ((!transport_pid && str_at(req, "cli_cmd").is_none()) || all.is_empty()));
-            if needs_cached_pid && (!transport_pid || req["cached_caller"].is_object()) {
+                || (explicit.is_none() && !cli && (!stdio || rows.is_empty()));
+            if needs_cached_pid && (!stdio || req["cached_caller"].is_object()) {
                 match cached_caller(
                     req,
                     "codex",
@@ -1313,30 +1323,8 @@ pub fn handle(req: &Value) -> Result<Value> {
                         ));
                     }
                 }
-            } else if str_at(req, "cli_cmd").is_some()
-                || (transport_pid && owner == Some("codex"))
-                || (pid(req).is_none()
-                    && ([&req["meta"], &req["_meta"]]
-                        .iter()
-                        .any(|source| str_at(source, "expected_harness") == Some("codex"))
-                        || (req["http_transport"] != true
-                            && [&req["meta"], &req["_meta"]]
-                                .iter()
-                                .all(|source| source["http_transport"] != true))))
-            {
-                match all
-                    .iter()
-                    .find(|r| r["cwd"] == req["cwd"])
-                    .or_else(|| all.first())
-                {
-                    Some(r) => r.clone(),
-                    None => {
-                        return Ok(error(
-                            "BINDING_REQUIRED",
-                            "Codex thread metadata is required",
-                        ))
-                    }
-                }
+            } else if let Some(row) = rows.into_iter().find(|r| r["cwd"] == req["cwd"]) {
+                row
             } else {
                 return Ok(error(
                     "BINDING_REQUIRED",
