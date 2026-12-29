@@ -8864,6 +8864,46 @@ fn activity_pair() -> Result<(TestDirectory, TestService), String> {
 }
 
 #[test]
+fn activity_sender_principal_requires_authoritative_identity() -> Result<(), String> {
+    let (_dir, service) = activity_pair()?;
+    let row = service
+        .state
+        .query_activity("all", "", "review ready")?
+        .rows
+        .remove(0);
+    assert_eq!(row["principal_id"], "none#alice"); // Recipient, not sender.
+    assert_eq!(service.snapshot()?["has_sent_signal"], false);
+    let peers = HashMap::from([(
+        "local",
+        vec![
+            json!({"listener_id":"c_abcdefghijkl","public_id":"alice-abcdefghijkl",
+                "principal_id":"none#alice","owner_user":"alice","display_address":"@alice"}),
+            json!({"listener_id":"c_bcdefghijklm","public_id":"bob-bcdefghijklm",
+                "principal_id":"none#bob","owner_user":"bob"}),
+        ],
+    )]);
+    for (source, authoritative, expected) in [
+        ("c_abcdefghijkl", Value::Null, json!(true)),
+        ("local:bob-bcdefghijklm", Value::Null, json!(false)),
+        ("c_abcdefghijkl", json!("none#bob"), json!(false)),
+        ("work:c_abcdefghijkl", Value::Null, Value::Null),
+        ("@alice", Value::Null, Value::Null),
+        ("", Value::Null, Value::Null),
+    ] {
+        let mut row = row.clone();
+        row["from_listener_id"] = json!(source);
+        row["from_principal_id"] = authoritative;
+        let projected = service.activity_dto(vec![row], &peers);
+        assert_eq!(
+            projected[0].get("from_is_self_principal"),
+            Some(&expected),
+            "{source}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn protected_mark_read_projects_only_eligible_unread_across_hubs() -> Result<(), String> {
     let (_dir, mut service) = activity_pair()?;
     service.action(&json!({"op":"setup_save_hub","name":"work","name_explicit":true,"url":"https://work.example.com","enabled":false}))?;
@@ -10356,6 +10396,7 @@ fn composer_receipt_names_the_committed_reply_even_when_the_activity_refresh_fai
 #[test]
 fn human_activity_tracks_remote_targets_without_duplicate_local_echoes() -> Result<(), String> {
     let (_dir, mut sender) = TestService::local()?;
+    assert_eq!(sender.snapshot()?["has_sent_signal"], false);
     let (_peer_dir, mut remote) = TestService::local()?;
     remote.replace_slot(HubClient::new(
         "local".into(),
@@ -10434,6 +10475,13 @@ fn human_activity_tracks_remote_targets_without_duplicate_local_echoes() -> Resu
         .state
         .activity_message("local", &json!({"signal_id":row["signal_id"]}))
         .is_err());
+    let filtered = sender.snapshot()?;
+    assert_eq!(filtered["activity_total"], 0);
+    assert_eq!(filtered["has_sent_signal"], true);
+    let config = sender.config.clone();
+    drop(sender);
+    let restarted = TestService::open(&config, &test_plugins(vec![]))?;
+    assert_eq!(restarted.snapshot()?["has_sent_signal"], true);
     Ok(())
 }
 
@@ -10532,6 +10580,7 @@ fn outbound_activity_attributes_agent_cli_and_human_inbox_independently() -> Res
     assert!(cli_out["from_harness"].is_null());
     assert!(cli_out["from_listener_id"].is_null());
     assert_eq!(cli_out["from_title"], "");
+    assert_eq!(cli_out["from_is_self_principal"], true);
     let agent_in = rows
         .iter()
         .find(|row| row["seq"] == agent_human["seq"])

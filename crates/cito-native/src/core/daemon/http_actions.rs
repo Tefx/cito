@@ -644,10 +644,14 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             let (invite, trust_choice) = if let Some(intent) = review {
                 let mut invite = admit_invite_review(intent, &before)?;
                 invite.check_review(intent, &before, &state_dir)?;
-                // Default and Prompt Guard are local choices, never clipboard authority.
+                // Default, Auto Listen, and Prompt Guard are local choices, never clipboard authority.
                 invite.patch["set_default"] = json!(action["set_default"]
                     .as_bool()
                     .ok_or("INVALID_INPUT: Missing default Hub choice")?);
+                if let Some(enabled) = action.get("auto_listen").and_then(Value::as_bool) {
+                    invite.patch["autoListen"] = json!(enabled);
+                    invite.draft["autoListen"] = invite.patch["autoListen"].clone();
+                }
                 let choice = action
                     .get("trust")
                     .filter(|_| {

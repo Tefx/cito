@@ -75,6 +75,7 @@ const ACTIVITY_FIELDS: &[&str] = &[
     "from_host_id",
     "from_harness",
     "from_listener_id",
+    "from_is_self_principal",
     "from_title",
     "from_about",
     "message",
@@ -1356,6 +1357,28 @@ impl DaemonService {
                     .as_str()
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned);
+                let own_principal = string(viewer, "principal_id");
+                row["from_is_self_principal"] = json!(if own_principal.is_empty() {
+                    None
+                } else {
+                    // The ledger principal is the sender only for outbound rows;
+                    // on received rows, principal_id belongs to the recipient.
+                    ["sender_principal_id", "from_principal_id"]
+                        .into_iter()
+                        .chain(outbound.then_some("principal_id"))
+                        .map(|key| string(&row, key))
+                        .find(|id| !id.is_empty())
+                        .or_else(|| {
+                            let id = same_hub_sender(hub, source.as_deref()?)?;
+                            peers.iter().find_map(|peer| {
+                                let principal = string(peer, "principal_id");
+                                (!principal.is_empty()
+                                    && (peer["listener_id"] == id || peer["public_id"] == id))
+                                    .then_some(principal)
+                            })
+                        })
+                        .map(|sender| principal_ids_equal(sender, own_principal))
+                });
                 // Activity replies carry the row's Hub separately. Keep the legacy
                 // local spelling stable instead of changing a draft's target when
                 // an unrelated Hub is added, removed, or made the default.
@@ -1589,6 +1612,7 @@ impl DaemonService {
         frame["directory_revision"] = self.directory_invalidation(&order)?;
         self.project_approvals(&mut frame, &order, samples);
         self.project_activity_from(&mut frame, &addresses, samples, None)?;
+        frame["has_sent_signal"] = json!(self.has_sent_signal()?);
         Ok(frame)
     }
 
@@ -2724,6 +2748,15 @@ impl DaemonService {
         Ok(revision)
     }
 
+    fn has_sent_signal(&self) -> Result<bool, String> {
+        // A recorded publication counts even after it is hidden from Activity.
+        Ok(!self
+            .state
+            .db
+            .query("SELECT 1 FROM local_outbound_activity LIMIT 1", &[])?
+            .is_empty())
+    }
+
     /// Keep the existing state wire shape while omitting histories and inventories.
     /// Closed surfaces retain their last full model until an explicit open refresh.
     fn status_frame(&self, mut frame: Value, inspections_changed: bool) -> Result<Value, String> {
@@ -2763,6 +2796,7 @@ impl DaemonService {
         let (total, unread) = self.state.scoped_activity_counts(&self.activity_hub)?;
         frame["unread_count"] = json!(unread);
         frame["activity_has_any"] = json!(total > 0);
+        frame["has_sent_signal"] = json!(self.has_sent_signal()?);
         frame["status"] = json!(if sessions.is_empty() {
             "idle"
         } else {

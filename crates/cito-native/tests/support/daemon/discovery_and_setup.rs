@@ -1854,6 +1854,33 @@ fn setup_save_hub_rejects_preview_replay_before_discovery() {
 }
 
 #[test]
+fn reviewed_invite_auto_listen_is_a_local_choice() {
+    let f = Fixture::new(json!({}));
+    f.daemon(&[]);
+    let save = |clipboard: bool, local: Option<bool>| {
+        // A disabled profile exercises review and persistence without discovery.
+        let invite = json!({"name":"work","url":"https://hub.example.com","enabled":false,
+            "authMode":"none","autoListen":clipboard,"auto_listen":clipboard})
+        .to_string();
+        let preview =
+            f.action_ok(json!({"op":"paste_hub_invite","parse_only":true,"invite":invite}));
+        let mut action = json!({"op":"setup_save_hub","set_default":false,
+            "reviewed_invite":{"invite":invite,"revision":preview["config"]["review"]["revision"]}});
+        if let Some(enabled) = local {
+            action["auto_listen"] = json!(enabled);
+        }
+        assert_eq!(f.action_ok(action)["committed"], true);
+        read_json(&f.config)["hubs"]["work"].clone()
+    };
+
+    assert!(save(true, None).get("autoListen").is_none());
+    assert_eq!(save(false, Some(true))["autoListen"], true);
+    assert_eq!(save(false, None)["autoListen"], true);
+    assert_eq!(save(true, Some(false))["autoListen"], false);
+    assert_eq!(save(true, None)["autoListen"], false);
+}
+
+#[test]
 fn setup_print_invite_requires_running_shared_hub() {
     let blocked = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = blocked.local_addr().unwrap().port();
