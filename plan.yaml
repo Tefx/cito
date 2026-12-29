@@ -115710,7 +115710,7 @@ phases:
   - id: v136.hub-mcp
     name: Hosted MCP Simplification (Retire ui://cito/listener & cito_poll) & Inbox
       Anti-Silent-ACK Closure
-    status: claimed
+    status: done
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - crates/cito-native/src/core/hub.rs\n    - crates/cito-native/src/core/hub/mcp.rs\n\
       \    - crates/cito-native/src/core/hub/mcp_node.rs\n    - crates/cito-native/src/core/hub/mcp_app.rs\n\
@@ -115786,6 +115786,23 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-29T08:08:07.922227Z'
+    done_at: '2026-12-29T08:29:07.951014+00:00'
+    evidence: 'Rebased onto main as 2ee81888d56159c504add82f81ef6ec28d623b02 (source
+      c054f560266d07d04eba3fcf172ac51697d1e4b9; 10 files changed, 397 insertions,
+      2004 deletions — net -1607 LOC). [MCP-1] deleted mcp_app.rs and mcp-app.mjs;
+      retired ui://cito/listener, _meta.ui.resourceUri, and cito_poll; resources/list
+      returns {"resources": []}, resources/read returns JSON-RPC -32002; 9 standard
+      remote MCP tools & Outbound Webhooks preserved. [MCP-2] mcp_node.rs::admit_signal
+      uses mcp::inbox_signal_fits matching both Markdown & JSON cito_inbox projections
+      within RESULT_BUDGET. [MCP-3] hosted cito_inbox (2025-06-18 & 2025-11-25) budgets
+      both content[0].text (full message, sender, signal_id, in_reply_to, literal
+      untrusted marker) and structuredContent.signals strictly before applying page
+      or explicit ACKs. [MCP-4] concise tool descriptions; git grep finds only "cito_poll"
+      rejection assertion at tests/hub/cases.rs:7052. Verified: clippy --workspace
+      --all-targets -- -D warnings 0 warnings, lib core::mcp_protocol 13/13, lib core::hub::
+      208/208 (plus ignored v0.32.0 upgrade test passed separately), native nextest
+      filtered 109/109 (258 skipped; 1 transient local HTTP 400 retry noted). Worktree
+      removed and branch deleted.'
   - id: v136.harnesses
     name: Pi Non-macOS Auth/Wake Cue, Telegram Command Interception & Harness Badge
       Truthfulness
