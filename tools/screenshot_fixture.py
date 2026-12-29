@@ -139,7 +139,7 @@ RENAMED_DEVICES = {"this-mac": "Studio Desk", "device-west": "Review Laptop", "d
 OPTION_MENU = {"a09", "a10"}
 OPTION_DIRECTORY = {"b08", "b09", "b10", "b11"}
 OPTION_INBOX = {"c06", "c07", "c08", "c09", "c10"}
-OPTION_HEALTHY = OPTION_MENU | OPTION_DIRECTORY | OPTION_INBOX | {"a11", "a12", "d17", "d18", "d19", "d20", "d22", "d23", "d24", "d25"}
+OPTION_HEALTHY = OPTION_MENU | OPTION_DIRECTORY | OPTION_INBOX | {"a11", "a12", "a18", "c11", "d17", "d18", "d19", "d20", "d22", "d23", "d24", "d25", "d26", "d27"}
 HEALTHY_SCENARIOS = OPTION_HEALTHY | DEVICE_NAMING
 REQUESTER_ID = "0194c1c7-cf28-7e51-9f39-b8acfe407303"
 UNRESOLVED_ID = "cf203450-dad1-47b8-8c5a-bc0551801d47"
@@ -204,6 +204,8 @@ def settings_update(shot):
 def host_name(shot):
     if shot == "d15":
         return dict(effective="Managed Studio", os_default="This Mac", environment="Managed Studio")
+    if shot == "d27":
+        return dict(effective="Studio Desk", os_default="This Mac", configured="Studio Desk")
     return dict(effective="This Mac", os_default="This Mac")
 
 
@@ -285,6 +287,13 @@ def state(now_ms, *, shot=None):
     fleet = [*FLEET, *(session(f"review-{i}", f"Review session {i}", "device-west", FLEET[1]["host_name"],
                              "acme/client", "review") for i in range(1, 13))] if dense else FLEET
     available = [dict(row, reload_command="/reload") if row["needs_reload"] else row for row in CANDIDATES]
+    harnesses = HARNESSES
+    if shot == "a18":
+        manifest = json.loads((Path(__file__).resolve().parents[1] / "plugins/pi/plugin.json").read_text())
+        reload = dict(CANDIDATES[0], session_id="reload-1", title="Review release notes", ready_to_listen=False, needs_reload=True)
+        restart = dict(CANDIDATES[1], reload_command=None)
+        available = [CANDIDATES[0], reload, restart]
+        harnesses = [dict(HARNESSES[0], reload_command=manifest["reloadCommand"]), HARNESSES[1]]
     if dense:
         available.extend(dict(available[0], title=f"Candidate {i:02}", session_id=f"ready-{i}") for i in range(3, 13))
     hubs = hubs_for(shot)
@@ -341,7 +350,7 @@ def state(now_ms, *, shot=None):
     recent = [dict(approval, settlement=dict(approval["settlement"], decision_status="approved",
                                              execution_status="superseded" if shot == "c09" else "committed"))] if shot in {"c09", "c10"} else []
     return dict(op="state", status="ready" if shot in HEALTHY_SCENARIOS else "degraded", hubs=hubs, listeners=[], fleet=fleet,
-                devices=devices, available=available, harnesses=[*HARNESSES, *gallery_apps()] if shot == "d24" else HARNESSES,
+                devices=devices, available=available, harnesses=[*harnesses, *gallery_apps()] if shot == "d24" else harnesses,
                 directory_online_count=0 if shot == "b11" else len(PEERS),
                 directory_revision=dict(order=[h["name"] for h in hubs], by_hub={h["name"]: "gallery-1" for h in hubs}),
                 composer_reconcile_only=True, approvals_observed_authorities=[AUTHORITY],
@@ -364,6 +373,8 @@ def directory(request, *, include_history=False, retained_ids=(), shot=None):
             messages = outbound_activity(shot)
         else:
             messages = OPTION_MESSAGES if shot in OPTION_INBOX else [*MESSAGES, READ_HISTORY] if include_history else MESSAGES
+        if shot == "c11":
+            messages = [*OPTION_MESSAGES, dict(MESSAGES[0], hub="work", signal_id="signal:work")]
         scoped = [row for row in messages if hub in ("", row["hub"])]
         rows = [row for row in scoped if (filter_name != "unread" or row["unread"])
                 and (filter_name != "sent" or row.get("sent_by_me"))
@@ -445,8 +456,8 @@ def response(request, now_ms, *, shot=None):
         url = json.loads(raw).get("url") if raw.startswith("{") else raw
         if url == INVITE_URL:
             config = dict(url=url, resolved_name="studio")
-            if shot in {"d11", "d25"}:
-                config.update(name="studio", endpoint=url, auth_mode="oidc" if shot == "d25" else "token", review=dict(
+            if shot in {"d11", "d25", "d26"}:
+                config.update(name="studio", endpoint=url, auth_mode="token" if shot == "d11" else "oidc", review=dict(
                     revision="gallery-invite", enabled=True, rejoin=False, has_saved_token=False, has_invite_token=True))
             return dict(op="hub_invite", config=config, **receipt)
     if shot == "a16" and op == "set_device_host_name":
@@ -548,7 +559,7 @@ def validate():
     require(all(row["status"] == "connected" for row in hubs_for("d06")) and
             not settings("personal", "d06")["host_hub"]["running"] and settings("personal", "d07")["host_hub"]["running"],
             "Missing healthy Hub profiles and both sharing states")
-    for shot, raw, mode in (("d11", INVITE_URL, "token"), ("d25", REVIEWED_INVITE, "oidc")):
+    for shot, raw, mode in (("d11", INVITE_URL, "token"), ("d25", REVIEWED_INVITE, "oidc"), ("d26", REVIEWED_INVITE, "oidc")):
         invite = response(dict(request_id="invite", op="paste_hub_invite", parse_only=True, invite=raw), now, shot=shot)
         config = invite["config"]
         require(invite["request_id"] == "invite" and config["endpoint"] == INVITE_URL and config["auth_mode"] == mode
@@ -611,4 +622,14 @@ def validate():
     require(len(page["activity"]) == page["activity_next_offset"] == 80 and
             len(tail["activity"]) + 80 == page["activity_total"] and tail["activity_next_offset"] is None,
             "Option C must include a first page and a distinct final page")
+    reload_state = state(now, shot="a18")
+    pending = [row for row in reload_state["available"] if row["needs_reload"]]
+    commands = {app["id"]: app.get("reload_command") for app in reload_state["harnesses"]}
+    require(len(pending) == 2 and sum(bool(row.get("reload_command") or commands[row["harness"]]) for row in pending) == 1,
+            "Expected both a manifest-declared reload and restart-only guidance")
+    query = dict(mode="activity", query="rollback")
+    all_hubs = directory(query, shot="c11")["activity"]
+    scoped = directory(dict(query, hub="personal"), shot="c11")["activity"]
+    require(any(row["hub"] == "work" for row in all_hubs) and scoped and all(row["hub"] == "personal" for row in scoped),
+            "Selecting a Hub must narrow the matching Inbox rows")
     return len(frames)

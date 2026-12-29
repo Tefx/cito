@@ -90,6 +90,14 @@ struct OffscreenGallery {
                 }
                 if !app.menu.availableExpanded { app.menu.toggleAvailable() }
             }
+            if key == "a18" {
+                app.menu.setAllDevicesExpanded(false)
+                if !app.menu.availableExpanded { app.menu.toggleAvailable() }
+                guard app.menu.availableExpanded, app.menu.reloadCount == 2, app.menu.reloadCommands.count == 1,
+                      app.menu.available.contains(where: { $0.needs_reload == true && app.menu.reloadCommand($0) == nil }) else {
+                    throw RenderError.fixture("Expected both a declared reload command and restart-only guidance")
+                }
+            }
             if key == "a07", app.statusItemPresentation.visualState != .warning || app.approvalAttentionCount != 1 {
                 throw RenderError.fixture("Expected approval-only ambient warning")
             }
@@ -229,6 +237,12 @@ struct OffscreenGallery {
             }
             workspace.open(mode: .activity)
             try receiveReadback()
+            if key == "c11" {
+                guard workspace.query.hub == "personal", !workspace.queryPending,
+                      !workspace.activityRows.isEmpty, workspace.activityRows.allSatisfy({ $0.hub == workspace.query.hub }) else {
+                    throw RenderError.fixture("Expected settled Activity scoped to the selected Hub")
+                }
+            }
             if key.hasPrefix("outbound-empty-") {
                 guard workspace.activity != nil, workspace.activityRows.isEmpty, !workspace.queryPending else {
                     throw RenderError.fixture("Expected a confirmed empty Activity view")
@@ -303,7 +317,7 @@ struct OffscreenGallery {
         default:
             let tab: SettingsStore.Tab = switch key {
             case "d02", "d10", "d16", "d18", "d22", "d23": .channels
-            case "d03", "d06", "d07", "d08", "d09", "d11", "d15", "d19", "d20", "d25", "sharing": .hubs
+            case "d03", "d06", "d07", "d08", "d09", "d11", "d15", "d19", "d20", "d25", "d26", "d27", "sharing": .hubs
             default: .apps
             }
             app.settings.open(tab: tab, hub: key == "d18" ? "work" : "personal")
@@ -323,11 +337,16 @@ struct OffscreenGallery {
                 try receive(["op": "hub_invite", "source_op": "paste_hub_invite", "request_id": request,
                              "config": ["url": endpoint, "resolved_name": "studio"]])
             }
-            if key == "d11" || key == "d25" {
+            if ["d11", "d25", "d26"].contains(key) {
                 guard let invite = shot["invite_url"] as? String, let frame = shot["interaction"] as? JSON else { throw RenderError.fixture(key) }
                 app.settings.reviewInvite(invite)
                 try receiveReadback(frame)
-                guard app.settings.invite?.canJoin == true, app.settings.invite?.usesInviteToken == true else { throw RenderError.fixture(key) }
+                guard app.settings.invite?.canJoin == true, app.settings.invite?.usesInviteToken == true,
+                      app.settings.joinTrust == .untrusted else { throw RenderError.fixture(key) }
+                if key == "d26" {
+                    app.settings.joinTrust = .trusted
+                    guard app.settings.joinTrust == .trusted else { throw RenderError.fixture(key) }
+                }
             }
             let updateSheet = UpdateSheetView(store: app.settings, app: app, close: {})
             if ["d12", "d13", "d14"].contains(key) {
@@ -366,7 +385,7 @@ struct OffscreenGallery {
             case "d15": AnyView(SettingsHubsView(store: app.settings, app: app, managementExpanded: true))
             case "d03": AnyView(SettingsHubEditor(store: app.settings, app: app, original: nil))
             case "d08", "d20": AnyView(SettingsHubEditor(store: app.settings, app: app, original: app.hub("work")))
-            case "d09", "d11", "d25": AnyView(SettingsHubEditor(store: app.settings, app: app, original: nil, reviewRequested: key != "d09"))
+            case "d09", "d11", "d25", "d26": AnyView(SettingsHubEditor(store: app.settings, app: app, original: nil, reviewRequested: key != "d09"))
             case "d04", "d12", "d13", "d14", "d21": AnyView(updateSheet)
             default: AnyView(SettingsAndUpdateView(store: app.settings, app: app, openUpdates: {}))
             }
@@ -392,6 +411,11 @@ struct OffscreenGallery {
         window.setContentSize(.init(width: width, height: Int(h)))
         host.frame = window.contentView!.bounds
         host.layoutSubtreeIfNeeded()
+        if key == "c11" || key == "d27" {
+            let value = key == "c11" ? workspace.query.text.wrappedValue : app.settings.hostName?.configured
+            guard let value, !value.isEmpty else { throw RenderError.fixture("Missing focus field value for \(key)") }
+            try focusField(value, in: host, window: window)
+        }
         if key == "a06" {
             guard let scroll = fleetScroll(in: host), let document = scroll.documentView,
                   document.bounds.height > scroll.contentView.bounds.height else {
@@ -554,6 +578,20 @@ struct OffscreenGallery {
         }.frame(width: CGFloat(width), height: CGFloat(height)).background(Color(nsColor: .windowBackgroundColor)))
         host.frame.size = CGSize(width: width, height: height)
         try snapshot(host, key: filename, output: output, appearance: appearance)
+    }
+
+    private static func focusField(_ value: String, in view: NSView, window: NSWindow) throws {
+        func fields(in view: NSView) -> [NSTextField] {
+            if let field = view as? NSTextField, field.isEditable, field.stringValue == value { return [field] }
+            return view.subviews.flatMap(fields(in:))
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.06))
+        let matches = fields(in: view)
+        guard matches.count == 1, let field = matches.first,
+              window.makeFirstResponder(field), let editor = field.currentEditor(), window.firstResponder === editor else {
+            throw RenderError.fixture("Could not focus the mounted field with value \(value)")
+        }
+        editor.selectedRange = NSRange(location: value.utf16.count, length: 0)
     }
 
     private static func fleetScroll(in view: NSView) -> NSScrollView? {

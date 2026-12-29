@@ -4420,7 +4420,8 @@ func renderedSurfaceTests() -> [(String, @MainActor () throws -> Void)] {
      ("Channel tabs and save settlement; Pair Account and Save Gateway Token contrast in Light", { try renderedChannelEditor(.aqua) }),
      ("Channel tabs and save settlement; Pair Account and Save Gateway Token contrast in Dark", { try renderedChannelEditor(.darkAqua) }),
      ("Manual OIDC draft; Manage Hub safety controls in Light", { try renderedOIDCOverride(.aqua) }),
-     ("Manual OIDC draft; Manage Hub safety controls in Dark", { try renderedOIDCOverride(.darkAqua) })]
+     ("Manual OIDC draft; Manage Hub safety controls in Dark", { try renderedOIDCOverride(.darkAqua) }),
+     ("Add Hub updates the safety helper when Trust All is selected", renderedAddHubSafety)]
 }
 
 @MainActor
@@ -5229,6 +5230,36 @@ private func renderedOIDCOverride(_ appearance: NSAppearance.Name) throws {
     try host.press("Manual OIDC Override")
     try expect(host.views(NSTextField.self).contains { $0.stringValue == "https://id.example.com/custom" } &&
                app.drafts[.settingsHubField(key)]?.dirty == true)
+}
+
+@MainActor
+private func renderedAddHubSafety() throws {
+    let f = StoreFixture(), app = f.app, settings = app.settings
+    try f.snapshot()
+    let host = SurfaceHost(SettingsHubEditor(store: settings, app: app, original: nil, reviewRequested: true), width: 480)
+    defer { host.window.contentViewController = nil }
+    let url = "https://studio.example.com"
+    settings.reviewInvite(url)
+    let request = try f.action(.pasteHubInvite)
+    try f.receive(.hubInvite, ["request_id": request["request_id"]!, "config": ["url": url, "endpoint": url, "name": "studio",
+        "review": ["revision": "review", "rejoin": false, "enabled": true, "has_saved_token": false, "has_invite_token": false]]])
+    try expect(settings.invite?.canJoin == true && settings.joinTrust == .untrusted)
+    let cases: [(HubTrust, String, String)] = [
+        (.untrusted, "Warn Agents (Default)", "Warns agents about messages from unverified senders."),
+        (.trusted, "Trust All", "Omits warnings on incoming messages from unverified senders."),
+    ]
+    for (trust, label, copy) in cases + [cases[0]] {
+        settings.joinTrust = trust
+        host.layout()
+        try expect(SettingsHubEditor.messageSafetyDescription(for: trust) == copy)
+        try host.expectLabel(label)
+        try host.expectLabel(copy, contrast: true)
+        let (_, _, lines) = try host.backing()
+        for (_, _, other) in cases where other != copy {
+            try expect(!lines.contains { $0.0.string.contains(other) }, "Add Hub retained the other safety helper")
+        }
+    }
+    try expect(f.written.isEmpty, "Changing the safety choice must not submit the Add Hub sheet")
 }
 
 @MainActor

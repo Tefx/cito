@@ -221,12 +221,19 @@ struct SettingsHubEditor: View {
             }
             VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
                 MessageSafetyPicker(selection: $store.joinTrust)
-                Text("Warns agents about messages from unverified senders.")
+                Text(Self.messageSafetyDescription(for: store.joinTrust))
                     .font(CitoTokens.secondary).foregroundStyle(CitoTokens.foreground(.muted))
             }.disabled(!review.canJoin || !canReview)
             Toggle("Set as default Hub on this Mac", isOn: $store.joinDefault)
                 .toggleStyle(CitoToggleStyle(shape: .checkbox))
                 .disabled(config.review?.enabled != true || !review.canJoin || !canReview)
+        }
+    }
+
+    static func messageSafetyDescription(for trust: HubTrust) -> String {
+        switch trust {
+        case .untrusted: "Warns agents about messages from unverified senders."
+        case .trusted: "Omits warnings on incoming messages from unverified senders."
         }
     }
 

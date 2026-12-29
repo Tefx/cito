@@ -301,6 +301,10 @@ OPTION_C = tuple(
         ("d23", "Gateway credentials", "Settings", (680, 680), "Editing label", "Save Gateway Token", "normal_text"),
         ("d24", "Agent app artwork and availability", "Settings", (800, 720), "Claude Code", "Experimental", "normal_text"),
         ("d25", "Add Hub with reviewed invite", "Settings", (480, 0), "Invite or Hub URL", "Add Hub label", "normal_text"),
+        ("d26", "Add Hub with Trust All", "Settings", (480, 0), "Trust All helper", "Trust All label", "normal_text"),
+        ("a18", "Available on This Mac expanded", "Popover", (360, 0), "Reload instruction", "Copy reload command icon", "ui_component"),
+        ("c11", "Inbox with selected Hub and focused search", "Inbox", (840, 590), "Selected Hub label", "Inbox search focus ring", "ui_component"),
+        ("d27", "Settings with focused This Mac Host Name", "Settings", (800, 600), "This Mac Host Name label", "Host Name focus ring", "ui_component"),
         ("guide", "How Cito Works…", "Settings", (520, 0), "Guide title", "Done label", "normal_text"),
         ("help", "Search Directory help", "Directory", (260, 0), "Help title", "Keyboard guidance", "normal_text"),
     ) for appearance in ("Dark", "Light")
@@ -341,7 +345,10 @@ OPTION_C_CHECKS = {
     "d18": {**dict.fromkeys(("Login checkbox fill", "Login checkmark", "Sidebar healthy mark", "Auto-mark checkbox outline"), "ui_component"), "Visibility label": "normal_text"},
     "d19": dict.fromkeys(("Sharing switch track", "Sharing switch thumb", "This Mac Host Name border"), "ui_component"),
     "d20": {"Save Hub": "normal_text", "Warn Agents (Default)": "normal_text", "Hub URL border": "ui_component"},
-    "d25": {"Invite field border": "ui_component"},
+    "d25": {"Invite field border": "ui_component", "Warn Agents helper": "normal_text"},
+    "a18": {"Restart instruction": "normal_text"},
+    "c11": {"Inbox search text": "normal_text"},
+    "d27": {"Host Name value": "normal_text"},
     "d21": {"Release Notes link": "normal_text"},
 }
 
@@ -406,8 +413,16 @@ OPTION_C_PAIRS = {
     "d23-light": [((1192, 770), (1181, 770)), ((1015, 993), (998, 1000))],
     "d24-dark": [((493, 650), (481, 654)), ((691, 654), (651, 655))],
     "d24-light": [((493, 650), (481, 654)), ((692, 655), (651, 655))],
-    "d25-dark": [((64, 97), (18, 106)), ((809, 830), (792, 837)), ((500, 138), (500, 135))],
-    "d25-light": [((64, 97), (18, 106)), ((809, 830), (792, 837)), ((500, 138), (500, 135))],
+    "d25-dark": [((64, 97), (18, 106)), ((809, 830), (792, 837)), ((500, 138), (500, 135)), ((35, 625), (48, 620))],
+    "d25-light": [((64, 97), (18, 106)), ((809, 830), (792, 837)), ((500, 138), (500, 135)), ((35, 625), (48, 620))],
+    "d26-dark": [((65, 624), (48, 620)), ((463, 577), (480, 580))],
+    "d26-light": [((32, 625), (48, 620)), ((464, 577), (480, 580))],
+    "a18-dark": [((309, 634), (450, 663)), ((619, 628), (639, 631)), ((239, 577), (550, 585))],
+    "a18-light": [((309, 635), (450, 663)), ((619, 628), (639, 631)), ((112, 578), (550, 585))],
+    "c11-dark": [((520, 30), (523, 29)), ((800, 17), (800, 12)), ((679, 30), (749, 27))],
+    "c11-light": [((520, 30), (523, 29)), ((800, 17), (800, 12)), ((679, 30), (749, 27))],
+    "d27-dark": [((469, 462), (700, 465)), ((1200, 448), (1200, 443)), ((1065, 463), (1230, 460))],
+    "d27-light": [((453, 463), (700, 465)), ((1200, 448), (1200, 443)), ((1110, 463), (1230, 460))],
     "guide-dark": [((75, 71), (30, 64)), ((926, 721), (901, 721))],
     "guide-light": [((75, 71), (30, 64)), ((926, 721), (901, 721))],
     "help-dark": [((46, 42), (21, 42)), ((44, 257), (21, 260))],
@@ -720,9 +735,15 @@ def audit_gallery(directory, shots, annotations, *, output=None):
     path = (directory if output is None else output) / "contrast-report.json"
     report = json.loads(path.read_text())
     for entry in report["shots"]:
+        measurements = {check["label"]: check for check in entry["measurements"]}
+        for label in ("Inbox search focus ring", "Host Name focus ring"):
+            if label in measurements:
+                red, green, blue = measurements[label]["foreground_srgb"]
+                if not red < green < blue:
+                    entry["passed"] = report["passed"] = False
+                    entry["errors"].append(f"{label} must be cobalt, not the resting field outline")
         if not entry["shot"].startswith("c06-"):
             continue
-        measurements = {check["label"]: check for check in entry["measurements"]}
         labels = ("Deny label", "Approve & Trust label", "Approve Once label")
         if not all(label in measurements for label in labels):
             continue  # The base audit already rejects missing or invalid pairs.
@@ -809,6 +830,8 @@ def capture_offscreen(output, shots, *, single_shot=False, option_c=False, devic
                            query={"b01": "Release Review", "b10": "No matches"}.get(key, ""))
         if key in {"c09", "c10"}:
             request["filter"] = "unread" if key == "c09" else "all"
+        if key == "c11":
+            request.update(hub="personal", query="rollback")
         if key.startswith("outbound-"):
             name = key.removeprefix("outbound-")
             request.update(mode="activity", filter=OUTBOUND_VIEWS[name])
@@ -829,8 +852,8 @@ def capture_offscreen(output, shots, *, single_shot=False, option_c=False, devic
             shot_data["interaction"] = response(dict(op="set_device_host_name", request_id="offscreen"), now, shot=key)
         if key == "b10":
             shot_data["interaction"] = response(dict(request, op="query_directory", query=""), now, shot=key)
-        elif key in {"d11", "d25"}:
-            invite = REVIEWED_INVITE if key == "d25" else INVITE_URL
+        elif key in {"d11", "d25", "d26"}:
+            invite = INVITE_URL if key == "d11" else REVIEWED_INVITE
             shot_data["invite_url"] = invite
             shot_data["interaction"] = response(dict(op="paste_hub_invite", parse_only=True, invite=invite), now, shot=key)
         elif key in UPDATE_FAILURES:
@@ -893,7 +916,7 @@ def capture_offscreen(output, shots, *, single_shot=False, option_c=False, devic
         if (option_c or device_naming) and shot.size and shot != LEGACY_DEVICE_MENU:
             width, height = shot.size
             min_height = 100 if shot.scenario == "help" else 140
-            max_fitted_height = 560 if shot.scenario == "d25" else 410
+            max_fitted_height = 640 if shot.scenario == "a18" else 560 if shot.scenario in {"d25", "d26"} else 410
             if w != 2 * width or (height and h != 2 * height) or (not height and not min_height <= h // 2 < max_fitted_height):
                 raise ValueError(f"Unexpected Option C viewport for {shot.key}: {w // 2}×{h // 2} pt")
         if shot.key == "site-assets/menu-dark":
@@ -908,6 +931,8 @@ def capture_offscreen(output, shots, *, single_shot=False, option_c=False, devic
                                          "Fixture state only; window attachment, input and tracking are not exercised."
                                          if option_c or device_naming else exceptions.get(shot.key)),
                                   size_points=[w // 2, h // 2], size_pixels=[w, h], sha256=digest(path))
+        if shot.scenario in {"c11", "d27"}:
+            evidence[shot.key]["notes"] = "Focused the production AppKit field editor in the backing window; no global input."
         if outbound:
             evidence[shot.key].update(viewport_points=list(shot.size), notes=(
                 "Native alert backing store composited with the Inbox; sheet attachment untested."
