@@ -1,9 +1,9 @@
 //! Stateless MCP requests operate on durable Hub nodes, not transport sessions.
-use super::mcp_node::{
-    available, matches_generation, read_node, signal_data, POLL_PAGE_BUDGET, RESULT_BUDGET,
-};
+use super::mcp_node::{available, matches_generation, read_node, signal_data, RESULT_BUDGET};
 use super::*;
-use crate::core::{http_boundary::coded_error, identity, mcp_protocol as protocol};
+use crate::core::{
+    config::HubTrust, http_boundary::coded_error, identity, mcp_protocol as protocol,
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
@@ -37,10 +37,7 @@ pub(super) fn dispatch(
         }
         "ping" => json!({}),
         "tools/list" => protocol::hub_tools_list(),
-        "resources/list" => json!({"resources":[mcp_app::resource(false)]}),
-        "resources/read" if params["uri"] == protocol::LISTENER_RESOURCE_URI => {
-            json!({"contents":[mcp_app::resource(true)]})
-        }
+        "resources/list" => json!({"resources":[]}),
         "resources/read" => {
             return Some(
                 json!({"jsonrpc":"2.0","id":id,"error":{"code":-32002,"message":"Resource not found"}}),
@@ -112,27 +109,6 @@ impl<'a> ToolOutput<'a> {
             "cito_unlisten" => format!("**Stopped listening** · {}", address()),
             "cito_status" => node_list("Bindings", rows(payload, "nodes")),
             "cito_find" => node_list("Listeners", rows(payload, "listeners")),
-            "cito_inbox" => {
-                let signals = rows(payload, "signals");
-                let mut text = format!(
-                    "**Inbox** · {} returned · {} acknowledged",
-                    signals.len(),
-                    n(payload, "acked_count")
-                );
-                append_preview(&mut text, signals, |signal| {
-                    let from = &signal["from"];
-                    let sender = [s(from, "title"), s(from, "user")]
-                        .into_iter()
-                        .find(|s| !s.is_empty())
-                        .unwrap_or("Unknown sender");
-                    format!(
-                        "△ Untrusted · **{}** · {}",
-                        literal_excerpt(sender, 60),
-                        literal_excerpt(s(signal, "message"), 160)
-                    )
-                });
-                text
-            }
             "cito_devices" => {
                 let hubs = rows(payload, "hubs");
                 let label = self.args["approval_id"].as_str().and_then(|id| {
@@ -483,20 +459,7 @@ fn tool_call(
     let name = required(params, "name")?;
     let empty = json!({});
     let args = params.get("arguments").unwrap_or(&empty);
-    let poll = name == "cito_poll";
-    if poll {
-        if !args.as_object().is_some_and(|map| {
-            map.keys()
-                .all(|k| matches!(k.as_str(), "session" | "watched_signal_ids"))
-        }) || args
-            .get("session")
-            .is_some_and(|v| !v.as_str().is_some_and(protocol::valid_session_id))
-        {
-            return Err("INVALID_INPUT: Invalid poll arguments".into());
-        }
-    } else {
-        protocol::validate_tool_input(name, args)?;
-    }
+    protocol::validate_tool_input(name, args)?;
     let hub = auth.advertised_name();
     // Accept the pre-upgrade spelling only on authenticated tool input. Never advertise it.
     let legacy = if hub == "local" {
@@ -512,8 +475,7 @@ fn tool_call(
     };
     names.require(args["hub"].as_str())?;
     let mut events = Vec::new();
-    let watched = watched_signals(args, &names)?;
-    let run = |c: &Connection| {
+    let mut run = |c: &Connection| {
         if protocol::is_management_tool(name) {
             let payload = management_tool(
                 c,
@@ -534,21 +496,9 @@ fn tool_call(
         if selected.is_none() || name == "cito_status" {
             let nodes = own_nodes(c, principal, hub, now)?;
             if name == "cito_status" {
-                let has_binding = nodes.iter().any(|node| {
-                    node["binding_generation"].as_u64().is_some_and(|g| g > 0)
-                        && node["session"].as_str().is_some_and(|session| {
-                            protocol::valid_session_id(session)
-                                && node["listener_id"]
-                                    == listener_id(s(principal, "principal_id"), "mcp", session)
-                        })
-                });
-                let mut result = output.result(
+                return output.result(
                     json!({"ok":true,"hub":hub,"health":auth.health(),"trust":"untrusted","session":selected,"nodes":nodes}),
-                )?;
-                if has_binding {
-                    result["_meta"]["ui"]["resourceUri"] = json!(protocol::LISTENER_RESOURCE_URI);
-                }
-                return Ok(result);
+                );
             }
             match nodes.as_slice() {
                 [node] => selected = node["session"].as_str().map(str::to_owned),
@@ -559,21 +509,6 @@ fn tool_call(
                     )
                 }
             }
-        }
-        if poll {
-            let session = selected
-                .as_deref()
-                .ok_or("BINDING_REQUIRED: Select a session")?;
-            let (_, mut reg) = read_node(c, required(principal, "principal_id")?, session)?;
-            if !available(authoritative_lease(&mut reg, now as u64)) {
-                return Err("BINDING_REQUIRED: Call cito_listen for this session first".into());
-            }
-            let meta = &params["_meta"];
-            if meta.get("cito/listenerId").is_some() || meta.get("cito/bindingGeneration").is_some()
-            {
-                require_binding(&reg, meta)?;
-            }
-            return output.result(poll_inbox(c, hub, &reg, watched, now)?);
         }
         let (reg, binding_proof) = match selected {
             Some(session) => {
@@ -592,15 +527,12 @@ fn tool_call(
             _ => return Err("INVALID_INPUT: Unknown tool".into()),
         };
         let mut result = output.result(payload)?;
-        if name == "cito_listen" {
-            result["_meta"]["ui"]["resourceUri"] = json!(protocol::LISTENER_RESOURCE_URI);
-        }
         if let Some(proof) = binding_proof {
             result["_meta"]["cito/cloudBindingProof"] = json!(proof);
         }
         Ok(result)
     };
-    let result = if poll || matches!(name, "cito_status" | "cito_find" | "cito_devices") {
+    let result = if matches!(name, "cito_status" | "cito_find" | "cito_devices") {
         engine.inner.db.read(run)
     } else {
         engine.inner.db.transaction(|c| {
@@ -718,7 +650,7 @@ fn update_node(
         // Already stopped. Leave the fence and the explicit-restart proof intact.
         return Ok((reg, None));
     }
-    // The App renews only the lease. An intervening description edit must win even after its last poll.
+    // A lease-only renewal must not overwrite an intervening description edit.
     let explicit = params["name"] == "cito_listen" && params["_meta"]["cito/renewLease"] != true;
     if explicit {
         if reg.is_null() {
@@ -1077,81 +1009,114 @@ fn send(
     Ok(receipt(&signal["signal_id"], &result, &target["public_id"]))
 }
 
-// Keep the caller's spelling in the response while matching the Hub's opaque row key.
-fn watched_signals<'a>(
-    args: &'a Value,
-    names: &HubNames<'_>,
-) -> Result<BTreeMap<&'a str, Vec<&'a str>>, String> {
-    let mut watched = BTreeMap::<_, Vec<_>>::new();
-    if let Some(values) = args.get("watched_signal_ids") {
-        for value in values
-            .as_array()
-            .filter(|v| v.len() <= 1000)
-            .ok_or("INVALID_INPUT: Expected at most 1000 watched signal IDs")?
-        {
-            let spelling = value
-                .as_str()
-                .ok_or("INVALID_INPUT: Invalid watched signal ID")?;
-            let (prefix, id) = identity::signal_reference(spelling, |h| names.accepts(h))
-                .ok_or("INVALID_INPUT: Invalid watched signal ID")?;
-            names.require(prefix)?;
-            watched.entry(id).or_default().push(spelling);
-        }
-    }
-    Ok(watched)
+fn inbox_signal(hub: &str, row: &Value, data: &Value) -> Value {
+    let reference = identity::format_signal_reference(hub, s(row, "signal_id"), false);
+    json!({"hub":hub,"trust":"untrusted","signal_id":reference,"seq":row["seq"],"created_at_ms":row["created_ms"],"from":data["from"],"message":data["message"],"in_reply_to":data["in_reply_to"]})
 }
 
-fn poll_inbox(
-    c: &Connection,
-    hub: &str,
-    reg: &Value,
-    mut watched: BTreeMap<&str, Vec<&str>>,
-    now: i64,
-) -> Result<Value, String> {
-    let mut unread = Vec::new();
-    let mut count = 0;
-    let mut acked = Vec::new();
-    let mut remaining = POLL_PAGE_BUDGET;
-    // Reserve both wire representations of watched IDs before building the unread page.
-    for names in watched.values() {
-        remaining = remaining.saturating_sub(json!(names).to_string().len() * 3);
+fn inbox_signal_markdown(signal: &Value) -> String {
+    let from = &signal["from"];
+    let sender = ["title", "user", "principal_id"]
+        .into_iter()
+        .map(|key| s(from, key))
+        .find(|value| !value.is_empty())
+        .unwrap_or("Unknown sender");
+    let mut body = format!("From: {sender}\nSignal ID: {}", s(signal, "signal_id"));
+    if let Some(route) = from["listener_id"].as_str() {
+        let _ = write!(body, "\nSender ID: {route}");
     }
-    let mut full = false;
-    let mut skipped = 0_u64;
-    let cutoff = signal_cutoff(&stream_config(c, SIGNALS)?, now);
-    let subject = format!("cito.signal.{}", s(reg, "listener_id"));
-    let ids = json!(watched.keys().collect::<Vec<_>>()).to_string();
-    let sql = "SELECT seq, signal_id, sender_principal_id, acked_at_ms, created_ms, CAST(data AS TEXT) AS data
-               FROM hub_signals WHERE subject=? AND created_ms>=? AND signal_id IS NOT NULL
-               AND (acked_at_ms IS NULL OR signal_id IN (SELECT value FROM json_each(?))) ORDER BY seq";
-    c.query_while(sql, &[json!(subject), json!(cutoff), json!(ids)], |row| {
-        let data = signal_data(parse(&row, "data"), row["sender_principal_id"].as_str());
-        if !matches_generation(&data, reg) {
-            return Ok(true);
-        }
-        let names = watched.remove(s(&row, "signal_id"));
-        if !row["acked_at_ms"].is_null() {
-            acked.extend(names.into_iter().flatten());
-            return Ok(true);
-        }
-        count += 1_u64;
-        if !full {
-            let signal = mcp_app::signal(hub, s(reg, "session_id"), &row, &data);
-            if let Some(mut result) = protocol::budgeted_tool_result(signal, None, remaining) {
-                remaining = remaining.saturating_sub(result.to_string().len());
-                unread.push(result["structuredContent"].take());
-                full = unread.len() == 50;
-            } else if unread.is_empty() {
-                skipped += 1;
-            } else {
-                full = true;
-            }
-        }
-        Ok(true)
-    })?;
-    Ok(
-        json!({"unread_signals":unread,"total_unread_count":count,"oversized_skipped":skipped,"about":reg["about"],"acked_signal_ids":acked,"expired_signal_ids":watched.into_values().flatten().collect::<Vec<_>>(),"lease_until_ms":reg["channels"][PULL]["lease_until_ms"],"server_time_ms":now,"route_trust":"untrusted"}),
+    if let Some(reply) = signal["in_reply_to"].as_str() {
+        let _ = write!(body, "\nIn reply to: {reply}");
+    }
+    let _ = write!(body, "\n\n{}", s(signal, "message"));
+    // The sender fields and message are both untrusted. Keep all of them literal.
+    format!(
+        "\n\n{}",
+        protocol::format_wake_payload(HubTrust::Untrusted, &body)
     )
+}
+
+fn inbox_header(returned: usize, acked: usize) -> String {
+    format!("**Inbox** · {returned} returned · {acked} acknowledged")
+}
+
+const INBOX_SIGNAL_TOO_LARGE: &str = "RESOURCE_LIMIT: Signal exceeds MCP result budget";
+
+struct InboxPage {
+    signals: Vec<Value>,
+    markdown: Option<String>,
+    remaining: usize,
+}
+
+impl InboxPage {
+    fn new(markdown: bool, max_acks: usize) -> Result<Self, String> {
+        // Explicit ACKs can be found off-page. Reserve the maximum count width
+        // before selecting rows, so no subsequent ACK can invalidate the page.
+        let mut page = Self {
+            signals: Vec::new(),
+            markdown: markdown.then(String::new),
+            remaining: RESULT_BUDGET,
+        };
+        let empty = Self::new_result(Vec::new(), page.markdown.as_deref(), max_acks)?;
+        page.remaining -=
+            empty["structuredContent"].to_string().len() + empty["content"].to_string().len();
+        Ok(page)
+    }
+
+    fn try_push(&mut self, signal: Value) -> bool {
+        let encoded = signal.to_string();
+        let comma = usize::from(!self.signals.is_empty());
+        let markdown = self
+            .markdown
+            .as_ref()
+            .map(|_| inbox_signal_markdown(&signal));
+        // Adding a row to the array and extending the text are additive after
+        // JSON escaping. Only the Markdown count can widen as the page grows.
+        let escaped_len = |text: &str| json!(text).to_string().len() - 2;
+        let text_bytes = match &markdown {
+            Some(text) => {
+                escaped_len(text) + (self.signals.len() + 1).to_string().len()
+                    - self.signals.len().to_string().len()
+            }
+            None => escaped_len(&encoded) + comma,
+        };
+        let cost = encoded.len() + comma + text_bytes;
+        if cost > self.remaining {
+            return false;
+        }
+        self.remaining -= cost;
+        if let (Some(body), Some(text)) = (&mut self.markdown, markdown) {
+            body.push_str(&text);
+        }
+        self.signals.push(signal);
+        true
+    }
+
+    fn new_result(
+        signals: Vec<Value>,
+        markdown: Option<&str>,
+        acked: usize,
+    ) -> Result<Value, String> {
+        let text = markdown.map(|body| inbox_header(signals.len(), acked) + body);
+        protocol::budgeted_tool_result(
+            json!({"ok":true,"signals":signals,"acked_count":acked}),
+            text,
+            RESULT_BUDGET,
+        )
+        .ok_or_else(|| INBOX_SIGNAL_TOO_LARGE.into())
+    }
+
+    fn result(self, acked: usize) -> Result<Value, String> {
+        Self::new_result(self.signals, self.markdown.as_deref(), acked)
+    }
+}
+
+pub(super) fn inbox_signal_fits(hub: &str, row: &Value, data: &Value) -> bool {
+    // The first row can be auto-ACKed along with all explicitly selected IDs.
+    [true, false].into_iter().all(|markdown| {
+        InboxPage::new(markdown, protocol::MAX_INBOX_ACK_IDS + 1)
+            .is_ok_and(|mut page| page.try_push(inbox_signal(hub, row, data)))
+    })
 }
 
 fn inbox(
@@ -1165,7 +1130,6 @@ fn inbox(
 ) -> Result<Value, String> {
     let hub = names.canonical;
     let args = output.args;
-    let mut signals = Vec::new();
     let mut requested = BTreeSet::new();
     for raw in args["ack_ids"]
         .as_array()
@@ -1189,38 +1153,40 @@ fn inbox(
         .as_bool()
         .unwrap_or(args["ack_ids"].is_null());
     let mut ack_ids = BTreeSet::new();
-    // Leave space for the envelope and at most three bounded Markdown excerpts.
-    let mut remaining = RESULT_BUDGET - 4096;
+    let mut page = InboxPage::new(
+        output.markdown,
+        requested.len() + if ack_page { limit } else { 0 },
+    )?;
     let mut page_full = false;
     c.query_while("SELECT seq,signal_id,created_ms,sender_principal_id,CAST(data AS TEXT) AS data FROM hub_signals WHERE subject=? AND created_ms>=? AND acked_at_ms IS NULL AND signal_id IS NOT NULL ORDER BY seq", &[json!(format!("cito.signal.{}",s(reg,"listener_id"))), json!(signal_cutoff(&stream_config(c,SIGNALS)?,now))], |row| {
-        let data=signal_data(parse(&row,"data"),row["sender_principal_id"].as_str());
-        if !matches_generation(&data,reg) {return Ok(true);}
-        let id=s(&row,"signal_id");
-        if requested.remove(id) {ack_ids.insert(id.to_owned());}
+        let id = s(&row, "signal_id");
+        if page_full && !requested.contains(id) {
+            return Ok(true);
+        }
+        let data = parse(&row, "data");
+        if !matches_generation(&data, reg) {
+            return Ok(true);
+        }
+        if requested.remove(id) {
+            ack_ids.insert(id.to_owned());
+        }
         if !page_full {
-            let reference=identity::format_signal_reference(hub,id,false);
-            let signal=json!({"hub":hub,"trust":"untrusted","signal_id":reference,"seq":row["seq"],"created_at_ms":row["created_ms"],"from":data["from"],"message":data["message"],"in_reply_to":data["in_reply_to"]});
-            let bounded = if output.markdown {
-                let cost = signal.to_string().len() + 1; // JSON array separator
-                Some((signal, cost))
+            let data = signal_data(data, row["sender_principal_id"].as_str());
+            if page.try_push(inbox_signal(hub, &row, &data)) {
+                if ack_page {
+                    ack_ids.insert(id.to_owned());
+                }
+                page_full = page.signals.len() == limit;
+            } else if page.signals.is_empty() {
+                return Err(INBOX_SIGNAL_TOO_LARGE.into());
             } else {
-                protocol::budgeted_tool_result(signal, None, remaining).map(|mut result| {
-                    let cost = result.to_string().len();
-                    (result["structuredContent"].take(), cost)
-                })
-            };
-            if let Some((signal, cost)) = bounded.filter(|(_, size)| *size <= remaining) {
-                remaining -= cost;
-                signals.push(signal);
-                if ack_page {ack_ids.insert(id.to_owned());}
-                page_full=signals.len()==limit;
-            } else if signals.is_empty() {return Err("RESOURCE_LIMIT: Signal exceeds MCP result budget".into());}
-            else {page_full=true;}
+                page_full = true;
+            }
         }
         Ok(!page_full || !requested.is_empty())
     })?;
     // Build and check the exact reply before applying either page or explicit ACKs.
-    let result = output.result(json!({"ok":true,"signals":signals,"acked_count":ack_ids.len()}))?;
+    let result = page.result(ack_ids.len())?;
     let ack_ids = ack_ids.into_iter().collect::<Vec<_>>();
     for ids in ack_ids.chunks(1024) {
         // Selection and settlement share the same retention instant, even across chunks.

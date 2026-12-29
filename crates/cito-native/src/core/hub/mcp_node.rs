@@ -1,11 +1,9 @@
 //! Shared node identity, generation and signal admission for pull and push delivery.
-use super::{kv_row, listener_id, mcp_app, parse, s, Connection, MAX_RPC_BYTES};
-use crate::core::{identity, mcp_protocol as protocol};
+use super::{kv_row, listener_id, mcp, parse, Connection, MAX_RPC_BYTES};
+use crate::core::identity;
 use serde_json::{json, Value};
 
 pub(super) const RESULT_BUDGET: usize = MAX_RPC_BYTES - 1_048_576;
-// Leave space for session metadata (including the escaped description) and the result envelope.
-pub(super) const POLL_PAGE_BUDGET: usize = RESULT_BUDGET - 16384;
 
 pub(super) fn available(state: &str) -> bool {
     matches!(state, "ACTIVE" | "DISCONNECTED_RETAINED")
@@ -69,8 +67,8 @@ pub(super) fn admit_signal(reg: &Value, data: &Value, sender: Option<&str>) -> R
     // The Hub's advertised name is at most 32 ASCII bytes. Reserve that scope and the largest row coordinates.
     let row = json!({"signal_id":data["signal_id"],"created_ms":i64::MAX,"seq":i64::MAX});
     let data = signal_data(data.clone(), sender);
-    let item = mcp_app::signal(&"h".repeat(32), s(reg, "session_id"), &row, &data);
-    protocol::budgeted_tool_result(item, None, POLL_PAGE_BUDGET)
-        .map(|_| ())
-        .ok_or_else(|| "INVALID_INPUT: Signal exceeds MCP result budget".into())
+    if !mcp::inbox_signal_fits(&"h".repeat(32), &row, &data) {
+        return Err("INVALID_INPUT: Signal exceeds MCP result budget".into());
+    }
+    Ok(())
 }

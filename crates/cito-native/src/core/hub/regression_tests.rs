@@ -335,7 +335,7 @@ fn legacy_receipt(db: &Database, receipt: &Value) -> Result<(), String> {
 }
 
 #[test]
-fn hosted_opaque_signal_spelling_survives_reply_poll_and_ack() -> Result<(), String> {
+fn hosted_opaque_signal_spelling_survives_reply_and_ack() -> Result<(), String> {
     let f = Fixture::new();
     let mut auth = HubAuth::new("token", Some("test".into()), None, None)?;
     auth.advertise_name(Some("work"))?;
@@ -379,13 +379,9 @@ fn hosted_opaque_signal_spelling_survives_reply_poll_and_ack() -> Result<(), Str
         json!({"ack_ids":[signal["signal_id"]]}),
     );
     assert_eq!(read["acked_count"], 1);
-    let poll = call(
-        "bob",
-        "cito_poll",
-        json!({"watched_signal_ids":[signal["signal_id"]]}),
-    );
-    assert_eq!(poll["acked_signal_ids"], json!(["work:work:note"]));
-    assert_eq!(poll["unread_signals"][0]["signal_id"], "note");
+    let remaining = call("bob", "cito_inbox", json!({"ack_all":false}));
+    assert_eq!(remaining["signals"].as_array().unwrap().len(), 1);
+    assert_eq!(remaining["signals"][0]["signal_id"], "note");
     Ok(())
 }
 
@@ -712,296 +708,6 @@ fn mcp_nodes_bind_by_principal_and_session_and_fence_old_generations() -> Result
 }
 
 #[test]
-fn mcp_app_text_and_controls_have_aa_contrast_in_both_palettes() {
-    let resource = mcp_app::resource(true);
-    let html = s(&resource, "text");
-    let luminance = |color: &str| {
-        let rgb = usize::from_str_radix(color.trim().strip_prefix('#').unwrap(), 16).unwrap();
-        [0.2126, 0.7152, 0.0722]
-            .into_iter()
-            .enumerate()
-            .map(|(i, weight)| {
-                let x = ((rgb >> (16 - i * 8)) & 255) as f64 / 255.0;
-                weight
-                    * if x <= 0.04045 {
-                        x / 12.92
-                    } else {
-                        ((x + 0.055) / 1.055).powf(2.4)
-                    }
-            })
-            .sum::<f64>()
-    };
-    // Measure the native palette. The browser matrix additionally exercises
-    // computed color-mix values with host tints and live theme changes.
-    let palette = |token| {
-        let (_, values) = html
-            .split_once(&format!("--{token}:"))
-            .unwrap_or_else(|| panic!("Missing palette token --{token}"));
-        let value = values.split_once(';').unwrap().0.trim();
-        if let Some(pair) = value
-            .strip_prefix("light-dark(")
-            .and_then(|v| v.strip_suffix(')'))
-        {
-            let (light, dark) = pair.split_once(',').unwrap();
-            [luminance(light), luminance(dark)]
-        } else {
-            [luminance(value); 2]
-        }
-    };
-    let contrast = |ink, surface, minimum| {
-        for ((a, b), theme) in palette(ink)
-            .into_iter()
-            .zip(palette(surface))
-            .zip(["light", "dark"])
-        {
-            let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
-            assert!(
-                ratio >= minimum,
-                "{theme}: {ink} on {surface} is {ratio:.2}:1, needs {minimum}:1"
-            );
-        }
-    };
-    for surface in ["paper", "well"] {
-        for ink in ["ink", "subtle-ink", "green", "warn", "unread"] {
-            contrast(ink, surface, 4.5);
-        }
-        for edge in ["edge", "ring"] {
-            contrast(edge, surface, 3.0);
-        }
-    }
-    // Signals sit on the page; the primary button has a separate visible border.
-    contrast("primary-edge", "paper", 3.0);
-    for (ink, surface) in [
-        ("on-primary", "primary"),
-        ("unread", "unread-bg"),
-        ("green", "staged-bg"),
-    ] {
-        contrast(ink, surface, 4.5);
-    }
-}
-
-#[test]
-fn mcp_app_poll_is_read_only_and_only_reports_acks_for_the_selected_inbox() -> Result<(), String> {
-    let f = Fixture::new();
-    let mut auth = HubAuth::new("token", Some("test".into()), None, None)?;
-    auth.advertise_name(Some("work"))?;
-    let alice = principal("alice");
-    let bob = principal("bob");
-    let call = |who, name, args| f.mcp(&auth, who, name, args, Value::Null);
-    let poll = |who, args| call(who, "cito_poll", args);
-    let meta = json!({"gen_ai.conversation.id":"chat"});
-    let listen = json!({"about":"Inbox"});
-    let node = f.mcp(&auth, &alice, "cito_listen", listen.clone(), meta.clone());
-    assert_eq!(
-        poll(&bob, json!({"session":node["session"]}))["error_code"],
-        "BINDING_REQUIRED"
-    );
-    assert_eq!(
-        call(&bob, "cito_unlisten", json!({"session":"missing"}))["error_code"],
-        "BINDING_REQUIRED"
-    );
-    let message = "hello\n````\n<em>untrusted</em>";
-    let send = |body| {
-        call(
-            &bob,
-            "cito_send",
-            json!({"to":node["scoped_id"],"message":body}),
-        )["signal_id"]
-            .clone()
-    };
-    let id = send(message);
-    let expired = send("second");
-    // Even the very same session ID selects a different principal's node.
-    call(
-        &bob,
-        "cito_listen",
-        json!({"about":"Other inbox","session":node["session"]}),
-    );
-    let db = &f.hub.inner.db;
-    let observer = Database::open(&f.dir.join("hub.sqlite"))?;
-    let version = || observer.query("PRAGMA data_version", &[]);
-    let node_row = || {
-        db.query(
-            "SELECT value, revision FROM hub_kv WHERE key=?",
-            std::slice::from_ref(&node["listener_id"]),
-        )
-    };
-    let original = node_row()?;
-    let lease = parse(&original[0], "value")["channels"]["hub:mcp:pull"]["lease_until_ms"].clone();
-    assert!(lease.as_i64().unwrap() > now_ms());
-    db.execute(
-        "UPDATE hub_meta SET int_val=0 WHERE key='last_maintenance_ms'",
-        &[],
-    )?;
-    db.execute("PRAGMA query_only=ON", &[])?;
-    let before = version()?;
-    let status = call(&alice, "cito_status", json!({}));
-    assert_eq!(status["nodes"][0]["listener_id"], node["listener_id"]);
-    let found = call(&alice, "cito_find", json!({"harness":"mcp"}));
-    assert_eq!(found["listeners"].as_array().unwrap().len(), 2);
-    let state = poll(&alice, json!({"watched_signal_ids":[id,expired]}));
-    assert_eq!(state["total_unread_count"], 2, "{state}");
-    assert_eq!(state["lease_until_ms"], lease);
-    assert_eq!(state["route_trust"], "untrusted");
-    assert_eq!(state["acked_signal_ids"], json!([]));
-    assert_eq!(state["expired_signal_ids"], json!([]));
-    let first = &state["unread_signals"][0];
-    assert_eq!(first["signal_id"], id);
-    assert_eq!(first["message"], message);
-    let prompt = s(first, "wake_prompt");
-    for text in [
-        "[trust: untrusted]",
-        crate::core::mcp_protocol::UNTRUSTED_SAFETY_WARNING,
-        "\n`````\nHub: work",
-        "From: ",
-        first["signal_ref"].as_str().unwrap(),
-        message,
-        "cito_inbox(ack_all: false)",
-        "cito_inbox(ack_ids: [...])",
-    ] {
-        assert!(prompt.contains(text), "missing {text}");
-    }
-    assert_eq!(
-        poll(&bob, json!({"watched_signal_ids":[id]}))["expired_signal_ids"],
-        json!([id])
-    );
-    assert_eq!(node_row()?, original);
-    assert_eq!(version()?, before);
-    db.execute("PRAGMA query_only=OFF", &[])?;
-    call(&alice, "cito_listen", listen);
-    assert_eq!(poll(&alice, json!({}))["error_code"], "BINDING_REQUIRED");
-    let ack = f.mcp(
-        &auth,
-        &alice,
-        "cito_inbox",
-        json!({"ack_ids":[first["signal_ref"]]}),
-        meta.clone(),
-    );
-    assert_eq!(ack["acked_count"], 1);
-    db.execute(
-        "UPDATE hub_signals SET created_ms=0 WHERE signal_id=?",
-        std::slice::from_ref(&expired),
-    )?;
-    let mut renamed = HubAuth::new("token", Some("test".into()), None, None)?;
-    renamed.advertise_name(Some("personal"))?;
-    let watched_after_rename = f.mcp(&renamed, &alice, "cito_poll", json!({"watched_signal_ids":[first["watch_id"]]}), json!({"gen_ai.conversation.id":"chat","cito/listenerId":node["listener_id"],"cito/bindingGeneration":node["binding_generation"]}));
-    assert_eq!(
-        watched_after_rename["acked_signal_ids"],
-        json!([first["watch_id"]]),
-        "{watched_after_rename}"
-    );
-    let watched = json!({"watched_signal_ids":[first["signal_ref"],expired]});
-    let handled = f.mcp(&auth, &alice, "cito_poll", watched.clone(), meta);
-    assert_eq!(handled["total_unread_count"], 0);
-    assert_eq!(handled["unread_signals"], json!([]));
-    assert_eq!(handled["acked_signal_ids"], json!([first["signal_ref"]]));
-    assert_eq!(handled["expired_signal_ids"], json!([expired]));
-    let other = poll(&bob, watched);
-    assert_eq!(other["acked_signal_ids"], json!([]));
-    assert_eq!(other["expired_signal_ids"].as_array().unwrap().len(), 2);
-    // A publication with no generation is rejected; an ambiguous retained row is invisible, not deleted.
-    let legacy = send("retained legacy");
-    assert!(f.hub.rpc("js_publish", &json!({"subject":format!("cito.signal.{}",s(&node,"listener_id")),"data_b64":encoded(&json!({"signal_id":"unversioned","message":"hello"}))}), None).unwrap_err().starts_with("STALE_GENERATION:"));
-    db.execute("UPDATE hub_signals SET data=json_remove(CAST(data AS TEXT),'$.target_generation') WHERE signal_id=?", std::slice::from_ref(&legacy))?;
-    let selected = json!({"session":node["session"]});
-    call(&alice, "cito_unlisten", selected.clone());
-    assert_eq!(poll(&alice, selected)["error_code"], "BINDING_REQUIRED");
-    call(
-        &alice,
-        "cito_listen",
-        json!({"about":"Reopened","session":node["session"]}),
-    );
-    let reopened = poll(
-        &alice,
-        json!({"session":node["session"],"watched_signal_ids":[id,legacy]}),
-    );
-    assert_eq!(reopened["total_unread_count"], 0);
-    let expired = reopened["expired_signal_ids"].as_array().unwrap();
-    assert!(expired.contains(&id) && expired.contains(&legacy));
-    let inbox = call(
-        &alice,
-        "cito_inbox",
-        json!({"session":node["session"],"ack_ids":[legacy]}),
-    );
-    assert_eq!(inbox["signals"], json!([]));
-    assert_eq!(inbox["acked_count"], 0);
-    assert_eq!(
-        db.query(
-            "SELECT acked_at_ms FROM hub_signals WHERE signal_id=?",
-            &[legacy]
-        )?,
-        [json!({"acked_at_ms":null})]
-    );
-    Ok(())
-}
-
-#[test]
-fn mcp_app_poll_pages_both_representations_without_truncating_the_wake_prompt() -> Result<(), String>
-{
-    let f = Fixture::new();
-    let auth = HubAuth::new("token", Some("test".into()), None, None)?;
-    let owner = principal("alice");
-    let call = |name, args| f.mcp(&auth, &owner, name, args, Value::Null);
-    let node = call("cito_listen", json!({"about":"Receiver"}));
-    let body = "\\".repeat(65_536);
-    let mut ids = Vec::new();
-    let sender = principal("bob");
-    for _ in 0..12 {
-        let sent = f.mcp(
-            &auth,
-            &sender,
-            "cito_send",
-            json!({"to":node["scoped_id"],"message":body}),
-            Value::Null,
-        );
-        assert_eq!(sent["ok"], true, "{sent}");
-        ids.push(sent["signal_id"].clone());
-    }
-    let result = call("cito_poll", json!({"watched_signal_ids":ids}));
-    assert_eq!(result["total_unread_count"], 12);
-    let page = result["unread_signals"].as_array().unwrap();
-    assert!((1..ids.len()).contains(&page.len()));
-    assert_eq!(result["acked_signal_ids"], json!([]));
-    assert_eq!(result["expired_signal_ids"], json!([]));
-    for (row, id) in page.iter().zip(&ids) {
-        assert_eq!(&row["signal_id"], id);
-        assert_eq!(row["message"], body);
-        assert!(s(row, "wake_prompt").contains(&body));
-    }
-    let large = "`".repeat(1_000_000);
-    let subject = format!("cito.signal.{}", s(&node, "listener_id"));
-    let raw = json!({"signal_id":"oversized","message":large,"target_generation":node["binding_generation"]});
-    assert!(f
-        .hub
-        .rpc(
-            "js_publish",
-            &json!({"subject":subject,"data_b64":encoded(&raw)}),
-            None
-        )
-        .unwrap_err()
-        .contains("MCP result budget"));
-    let db = &f.hub.inner.db;
-    db.execute(
-        "UPDATE hub_signals SET data=json_set(CAST(data AS TEXT),'$.message',?) WHERE signal_id=?",
-        &[json!(large), ids[0].clone()],
-    )?;
-    let result = call("cito_poll", json!({"watched_signal_ids":[ids[0],"absent"]}));
-    assert_eq!(result["oversized_skipped"], 1);
-    assert_eq!(result["unread_signals"][0]["signal_id"], ids[1]);
-    assert_eq!(result["expired_signal_ids"], json!(["absent"]));
-    assert_eq!(result["total_unread_count"], 12);
-    let handled = call("cito_inbox", json!({"ack_ids":&ids[1..]}));
-    assert_eq!(handled["acked_count"], 11);
-    let only_oversized = call("cito_poll", json!({"watched_signal_ids":[ids[0]]}));
-    assert_eq!(only_oversized["total_unread_count"], 1);
-    assert_eq!(only_oversized["oversized_skipped"], 1);
-    assert_eq!(only_oversized["unread_signals"], json!([]));
-    assert_eq!(only_oversized["acked_signal_ids"], json!([]));
-    assert_eq!(only_oversized["expired_signal_ids"], json!([]));
-    Ok(())
-}
-
-#[test]
 fn mcp_send_markdown_distinguishes_publication_from_rejection_and_unknown() -> Result<(), String> {
     let f = Fixture::new();
     let auth = HubAuth::new("token", Some("test".into()), None, None)?;
@@ -1071,86 +777,184 @@ fn mcp_send_markdown_distinguishes_publication_from_rejection_and_unknown() -> R
     Ok(())
 }
 
+const HOSTED_MCP_VERSIONS: [&str; 2] = ["2025-06-18", "2025-11-25"];
+
 #[test]
-fn mcp_inbox_bounds_markdown_before_acknowledging_the_returned_prefix() -> Result<(), String> {
+fn mcp_inbox_acknowledges_only_signals_rendered_in_both_representations() -> Result<(), String> {
     let f = Fixture::new();
     let auth = HubAuth::new("token", Some("test".into()), None, None)?;
     let owner = principal("alice");
     let sender = principal("bob");
-    let node = f.mcp(
-        &auth,
-        &owner,
+    let call = |who, name, args| f.mcp(&auth, who, name, args, Value::Null);
+    let node = call(&owner, "cito_listen", json!({"about":"Receiver"}));
+    let source = call(
+        &sender,
         "cito_listen",
-        json!({"about":"Receiver"}),
-        Value::Null,
+        json!({"about":"Source","title":"Reviewer"}),
     );
     let target = s(&node, "listener_id");
-    let body = "🦀".repeat(65_536);
-    let mut ids = Vec::new();
-    for _ in 0..29 {
-        let sent = f.mcp(
-            &auth,
-            &sender,
-            "cito_send",
-            json!({"to":node["scoped_id"],"message":body}),
-            Value::Null,
-        );
-        assert_eq!(sent["ok"], true, "{sent}");
-        ids.push(sent["signal_id"].clone());
+    let body = "🦀".repeat(65_500);
+    let budget = mcp_node::RESULT_BUDGET;
+    for version in HOSTED_MCP_VERSIONS {
+        let sent: Vec<_> = (0..29)
+            .map(|index| {
+                let reply = format!("parent-{index}");
+                let message = format!("Start {index}\n````\n{body}\nEnd {index}");
+                let receipt = call(
+                    &sender,
+                    "cito_send",
+                    json!({"to":node["scoped_id"],"message":message,"in_reply_to":reply}),
+                );
+                assert_eq!(receipt["ok"], true, "{receipt}");
+                assert_eq!(receipt["delivery_hint"], "inbox_only");
+                (
+                    receipt["signal_id"].as_str().unwrap().to_owned(),
+                    message,
+                    reply,
+                )
+            })
+            .collect();
+        let read = || {
+            f.mcp_result(
+                &auth,
+                &owner,
+                "cito_inbox",
+                json!({}),
+                Value::Null,
+                Some(version),
+            )
+        };
+        let mut read_count = 0;
+        while read_count < sent.len() {
+            let result = read();
+            assert_eq!(result["isError"], false, "{version}");
+            let page = &result["structuredContent"];
+            let returned = page["signals"].as_array().unwrap();
+            let used = page.to_string().len() + result["content"].to_string().len();
+            assert!(used <= budget, "{version}: {used} / {budget}");
+            assert!(
+                (1..=sent.len() - read_count).contains(&returned.len()),
+                "{version}"
+            );
+            if read_count == 0 {
+                assert!((4..sent.len()).contains(&returned.len()), "{version}");
+                assert!(
+                    used >= budget - 2 * body.len() - 2048,
+                    "{version}: {used} / {budget}"
+                );
+            }
+            assert_eq!(page["acked_count"], returned.len());
+            let text = s(&result["content"][0], "text");
+            let mut blocks = text.split("\n\n[trust: untrusted]\n").skip(1);
+            for (row, (id, message, reply)) in returned.iter().zip(&sent[read_count..]) {
+                assert_eq!(row["signal_id"], id.as_str());
+                assert_eq!(row["from"]["listener_id"], source["listener_id"]);
+                assert_eq!(row["in_reply_to"], reply.as_str());
+                assert_eq!(row["trust"], "untrusted");
+                assert_eq!(row["message"], message.as_str());
+                let block = blocks
+                    .next()
+                    .expect("Each signal needs its own trust marker");
+                assert!(block.contains(&format!("\n`````\nFrom: Reviewer\nSignal ID: {id}\nSender ID: {}\nIn reply to: {reply}\n\n{message}\n`````", s(&source,"listener_id"))), "Missing or truncated signal {id} ({version})");
+            }
+            assert!(blocks.next().is_none(), "{version}");
+            read_count += returned.len();
+            for (i, (id, _, _)) in sent.iter().enumerate() {
+                assert_eq!(
+                    f.acked_at(target, id)?.is_null(),
+                    i >= read_count,
+                    "{id} ({version})"
+                );
+            }
+        }
+        assert_eq!(read_count, sent.len());
+        assert_eq!(read()["structuredContent"]["signals"], json!([]));
     }
-    let legacy = f.mcp(
-        &auth,
-        &owner,
-        "cito_inbox",
-        json!({"ack_all":false}),
-        Value::Null,
-    );
-    let result = f.mcp_result(
-        &auth,
-        &owner,
-        "cito_inbox",
-        json!({}),
-        Value::Null,
-        Some("2025-11-25"),
-    );
-    assert_eq!(result["isError"], false);
-    let page = &result["structuredContent"];
-    let returned = page["signals"].as_array().unwrap();
-    let budget = super::mcp_node::RESULT_BUDGET;
-    let used = page.to_string().len() + result["content"].to_string().len();
-    assert!(
-        (budget - body.len()..=budget).contains(&used),
-        "{used} / {budget}"
-    );
-    assert!(returned.len() > legacy["signals"].as_array().unwrap().len());
-    assert!(returned.len() < ids.len());
-    assert_eq!(page["acked_count"], returned.len());
-    let text = s(&result["content"][0], "text");
-    assert!(text.contains("Untrusted") && text.contains("more in structured data"));
-    assert!(text.len() < 4096);
-    for (id, row) in ids.iter().zip(returned) {
-        assert_eq!(&row["signal_id"], id);
-        assert_eq!(row["message"], body);
-    }
-    for (i, id) in ids.iter().enumerate() {
-        assert_eq!(
-            f.acked_at(target, id.as_str().unwrap())?.is_null(),
-            i >= returned.len()
-        );
-    }
-    let tail = f.mcp(
-        &auth,
-        &owner,
-        "cito_inbox",
-        json!({"ack_all":false}),
-        Value::Null,
-    );
-    assert_eq!(tail["signals"][0]["signal_id"], ids[returned.len()]);
     Ok(())
 }
 
 #[test]
-fn mcp_app_lease_renewal_preserves_concurrent_description() -> Result<(), String> {
+fn mcp_signal_admission_checks_markdown_and_legacy_inbox_budgets() -> Result<(), String> {
+    let f = Fixture::new();
+    let mut auth = HubAuth::new("token", Some("test".into()), None, None)?;
+    auth.advertise_name(Some(&"h".repeat(32)))?;
+    let owner = principal("alice");
+    let call =
+        |args, version| f.mcp_result(&auth, &owner, "cito_inbox", args, Value::Null, version);
+    let node = f.mcp(
+        &auth,
+        &owner,
+        "cito_listen",
+        json!({"about":"Inbox"}),
+        Value::Null,
+    );
+    let target = s(&node, "listener_id");
+    let subject = format!("cito.signal.{target}");
+    let payload = |id: &str, message: &str| json!({"signal_id":id,"message":message,"target_generation":node["binding_generation"]});
+    let publish = |id: &str, message: &str| {
+        f.hub.rpc(
+            "js_publish",
+            &json!({"subject":subject,"data_b64":encoded(&payload(id, message))}),
+            None,
+        )
+    };
+    let budget = mcp_node::RESULT_BUDGET;
+    // Backticks enlarge the Markdown fence; backslashes enlarge the legacy
+    // JSON-as-text representation. Both are below the publication frame cap.
+    for (ch, bytes_per_char, tight_version) in [("`", 4, Some("2025-11-25")), ("\\", 6, None)] {
+        let boundary = budget / bytes_per_char;
+        let id = format!("batch_{}", "a".repeat(122));
+        let message = ch.repeat(boundary - 512);
+        publish(&id, &message)?;
+        let reference = format!("signal/{}:{id}", auth.advertised_name());
+        for version in [
+            None,
+            Some(HOSTED_MCP_VERSIONS[0]),
+            Some(HOSTED_MCP_VERSIONS[1]),
+        ] {
+            let result = call(json!({"ack_all":false}), version);
+            assert_eq!(result["isError"], false, "{version:?}");
+            let page = &result["structuredContent"];
+            let used = page.to_string().len() + result["content"].to_string().len();
+            assert!(used <= budget, "{used} / {budget}");
+            if version == tight_version {
+                assert!(used >= budget - 4096, "{used} / {budget}");
+            }
+            assert_eq!(page["signals"][0]["signal_id"], reference);
+            assert!(page["signals"][0]["message"] == message.as_str());
+            assert!(s(&result["content"][0], "text").contains(&reference));
+        }
+        assert_eq!(
+            call(json!({"ack_ids":[reference]}), None)["structuredContent"]["acked_count"],
+            1
+        );
+        let oversized = ch.repeat(boundary + 1);
+        let rejected = publish("oversized", &oversized).unwrap_err();
+        assert_eq!(rejected, "INVALID_INPUT: Signal exceeds MCP result budget");
+        f.hub
+            .inner
+            .db
+            .execute("DELETE FROM hub_signals WHERE signal_id=?", &[json!(id)])?;
+    }
+    // A stored row that cannot be represented must not settle even an explicit
+    // ACK; emulate that state after publication without weakening new admission.
+    publish("stored", "Small")?;
+    f.hub.inner.db.execute(
+        "UPDATE hub_signals SET data=? WHERE signal_id='stored'",
+        &[json!(
+            payload("stored", &"`".repeat(budget / 4 + 1)).to_string()
+        )],
+    )?;
+    for version in HOSTED_MCP_VERSIONS {
+        let result = call(json!({"ack_all":true,"ack_ids":["stored"]}), Some(version));
+        assert_eq!(result["structuredContent"]["error_code"], "RESOURCE_LIMIT");
+        assert!(f.acked_at(target, "stored")?.is_null());
+    }
+    Ok(())
+}
+
+#[test]
+fn hosted_lease_only_renewal_preserves_description_and_binding_fence() -> Result<(), String> {
     let f = Fixture::new();
     let auth = HubAuth::new("token", Some("test".into()), None, None)?;
     let owner = principal("alice");
@@ -1163,21 +967,25 @@ fn mcp_app_lease_renewal_preserves_concurrent_description() -> Result<(), String
         )
     };
     let node = listen("Original");
-    let stale = call("cito_poll", json!({}), Value::Null);
-    listen("Revised");
-    let revised = call("cito_poll", json!({}), Value::Null);
-    assert_eq!(revised["about"], "Revised");
-    std::thread::sleep(Duration::from_millis(2));
-    let renewed = call(
-        "cito_listen",
-        json!({"session":"default","about":stale["about"]}),
-        json!({"cito/renewLease":true,"cito/listenerId":node["listener_id"],"cito/bindingGeneration":node["binding_generation"]}),
-    );
+    let revised = listen("Revised");
+    f.hub.inner.db.execute("UPDATE hub_kv SET value=json_set(CAST(value AS TEXT),'$.channels.\"hub:mcp:pull\".lease_until_ms',?) WHERE key=?", &[json!(n(&revised, "lease_until_ms") - 60_000), node["listener_id"].clone()])?;
+    let status = call("cito_status", json!({}), Value::Null);
+    let renew = || {
+        call(
+            "cito_listen",
+            json!({"session":"default","about":node["about"]}),
+            json!({"cito/renewLease":true,"cito/listenerId":node["listener_id"],"cito/bindingGeneration":node["binding_generation"]}),
+        )
+    };
+    let renewed = renew();
     assert_eq!(renewed["about"], "Revised");
-    assert!(
-        n(&call("cito_poll", json!({}), Value::Null), "lease_until_ms")
-            > n(&revised, "lease_until_ms")
-    );
+    assert!(n(&renewed, "lease_until_ms") > n(&status["nodes"][0], "lease_until_ms"));
+    assert_eq!(call("cito_unlisten", json!({}), Value::Null)["ok"], true);
+    let rebound = listen("Rebound");
+    assert!(n(&rebound, "binding_generation") > n(&node, "binding_generation"));
+    let stale = renew();
+    assert_eq!(stale["error_code"], "BINDING_REQUIRED");
+    assert_eq!(stale["message"], "Listener binding was replaced");
     Ok(())
 }
 
@@ -5810,12 +5618,10 @@ fn mcp_handles_prefer_exact_users_and_inbox_uses_authenticated_sender() -> Resul
         assert!(publish(bad).unwrap_err().starts_with("INVALID_INPUT:"));
     }
     publish(json!({"signal_id":"ok","message":"hello"}))?;
-    for (tool, field) in [("cito_poll", "unread_signals"), ("cito_inbox", "signals")] {
-        assert_eq!(
-            call(tool, json!({}))[field][0]["from"]["principal_id"],
-            who["principal_id"]
-        );
-    }
+    assert_eq!(
+        call("cito_inbox", json!({}))["signals"][0]["from"]["principal_id"],
+        who["principal_id"]
+    );
     Ok(())
 }
 

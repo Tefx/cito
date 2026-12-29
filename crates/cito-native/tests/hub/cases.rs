@@ -6194,13 +6194,10 @@ fn hosted_mcp_unnamed_hub_accepts_issued_selectors_after_upgrade() {
             "cito_send",
             send("sender", &receiver["display_address"], "Before upgrade"),
         );
-        let old_poll = tool("cito_poll", json!({"session":"receiver"}));
-        let original = &old_poll["unread_signals"][0];
-        let reference = s(original, "signal_ref");
-        assert_eq!(
-            reference,
-            format!("signal/{legacy}:{}", s(&sent, "signal_id"))
-        );
+        let old_inbox = success("cito_inbox", json!({"session":"receiver","ack_all":false}));
+        let original = &old_inbox["signals"][0];
+        assert_eq!(original["signal_id"], sent["signal_id"]);
+        let reference = format!("signal/{legacy}:{}", s(original, "signal_id"));
 
         // Stop the old binary cleanly and reopen the same SQLite store and endpoint.
         // SAFETY: the live Child owns this PID until it is reaped below.
@@ -6251,13 +6248,8 @@ fn hosted_mcp_unnamed_hub_accepts_issued_selectors_after_upgrade() {
             receiver["binding_generation"]
         );
 
-        let watch = |ids| json!({"session":"receiver","watched_signal_ids":ids});
-        let poll = tool("cito_poll", watch(json!([reference])));
-        assert_eq!(poll["expired_signal_ids"], json!([]), "{poll}");
-        assert_eq!(
-            poll["unread_signals"][0]["signal_ref"],
-            format!("signal/local:{}", s(&sent, "signal_id"))
-        );
+        let pending = || success("cito_inbox", json!({"session":"receiver","ack_all":false}));
+        assert_eq!(pending()["signals"][0]["signal_id"], sent["signal_id"]);
         let mut reply = send("receiver", &sender["display_address"], "After upgrade");
         reply["in_reply_to"] = json!(reference);
         let reply_id = success("cito_send", reply)["signal_id"].clone();
@@ -6269,14 +6261,7 @@ fn hosted_mcp_unnamed_hub_accepts_issued_selectors_after_upgrade() {
             json!({"session":"receiver","ack_ids":[reference]}),
         );
         assert_eq!(ack["acked_count"], 1);
-        let unmarked = reference.strip_prefix("signal/").unwrap();
-        let poll = tool("cito_poll", watch(json!([reference, unmarked])));
-        assert_eq!(
-            poll["acked_signal_ids"],
-            json!([reference, unmarked]),
-            "{poll}"
-        );
-        assert_eq!(poll["total_unread_count"], 0);
+        assert_eq!(pending()["signals"], json!([]));
 
         let unrelated = if legacy == "unrelated" {
             "another-hub"
@@ -6295,7 +6280,6 @@ fn hosted_mcp_unnamed_hub_accepts_issued_selectors_after_upgrade() {
                 send("sender", &json!(wrong_address), "Not sent"),
             ),
             ("cito_send", wrong_reply),
-            ("cito_poll", watch(json!([wrong_ref]))),
             (
                 "cito_inbox",
                 json!({"session":"receiver","ack_ids":[wrong_ref]}),
@@ -6327,7 +6311,7 @@ fn hosted_mcp_unnamed_hub_accepts_issued_selectors_after_upgrade() {
 const MARKDOWN_VERSIONS: [&str; 2] = ["2025-06-18", "2025-11-25"];
 
 #[test]
-fn hosted_mcp_request_version_selects_text_and_only_live_bindings_open_ui() -> Result<(), String> {
+fn hosted_mcp_request_version_selects_text_without_ui_metadata() -> Result<(), String> {
     for version in MARKDOWN_VERSIONS {
         check_hosted_mcp_version(Some(version))?;
     }
@@ -6353,17 +6337,11 @@ fn check_hosted_mcp_version(current: Option<&str>) -> Result<(), String> {
         assert_eq!(reply["id"], 1);
         reply["result"].take()
     };
-    let ui = |result: &Value, expected: bool| {
-        assert_eq!(
-            result["_meta"]["ui"]["resourceUri"].as_str(),
-            expected.then_some("ui://cito/listener"),
-            "{result}"
-        );
-    };
+    let no_ui = |result: &Value| assert!(result["_meta"].get("ui").is_none());
     let text = |result: &Value| s(&result["content"][0], "text").to_owned();
     let empty = call(current, "cito_status", json!({}));
     assert_eq!(empty["structuredContent"]["nodes"], json!([]));
-    ui(&empty, false);
+    no_ui(&empty);
     for (tool, args) in [
         ("cito_status", json!({"session":"invalid session"})),
         ("cito_listen", json!({})),
@@ -6371,14 +6349,14 @@ fn check_hosted_mcp_version(current: Option<&str>) -> Result<(), String> {
         let error = call(current, tool, args);
         assert_eq!(error["isError"], true);
         assert_eq!(error["structuredContent"]["error_code"], "INVALID_INPUT");
-        ui(&error, false);
+        no_ui(&error);
     }
     let listen = call(
         current,
         "cito_listen",
         json!({"about":"Receiver","session":"reader"}),
     );
-    ui(&listen, true);
+    no_ui(&listen);
     assert!(text(&listen).starts_with("**Listening**"));
     let node = &listen["structuredContent"];
     let args = json!({"query":node["display_address"]});
@@ -6397,7 +6375,7 @@ fn check_hosted_mcp_version(current: Option<&str>) -> Result<(), String> {
             status_text.ends_with(&format!(" · {label}")),
             "{status_text}"
         );
-        ui(&status, true);
+        no_ui(&status);
 
         let markdown = call(current, "cito_find", args.clone());
         assert_eq!(
@@ -6418,7 +6396,7 @@ fn check_hosted_mcp_version(current: Option<&str>) -> Result<(), String> {
             "{find_text}"
         );
         assert!(find_text.ends_with(&format!(" · {label}")), "{find_text}");
-        ui(&markdown, false);
+        no_ui(&markdown);
     };
     check_availability("ACTIVE", "Available");
     engine.inner.db.execute("UPDATE hub_kv SET value=json_set(CAST(value AS TEXT),'$.channels.\"hub:mcp:pull\".lease_until_ms',?) WHERE key=?", &[json!(now_ms()-10_000),node["listener_id"].clone()])?;
@@ -6430,25 +6408,27 @@ fn check_hosted_mcp_version(current: Option<&str>) -> Result<(), String> {
         &json!({"subject":format!("cito.signal.{}",s(node,"listener_id")),"data":payload}),
         None,
     )?;
-    for version in [None, current] {
-        let poll = call(version, "cito_poll", json!({"session":"reader"}));
-        let encoded: Value = serde_json::from_str(&text(&poll)).unwrap();
-        assert_eq!(encoded, poll["structuredContent"]);
-        assert_eq!(encoded["unread_signals"][0]["message"], payload["message"]);
-        ui(&poll, false);
-    }
+    let legacy = call(
+        None,
+        "cito_inbox",
+        json!({"session":"reader","ack_all":false}),
+    );
+    let encoded: Value = serde_json::from_str(&text(&legacy)).unwrap();
+    assert_eq!(encoded, legacy["structuredContent"]);
+    assert_eq!(encoded["signals"][0]["message"], payload["message"]);
+    no_ui(&legacy);
     let inbox = call(current, "cito_inbox", json!({"session":"reader"}));
     assert_eq!(inbox["structuredContent"]["acked_count"], 1);
     assert_eq!(
         inbox["structuredContent"]["signals"][0]["message"],
         payload["message"]
     );
-    assert!(text(&inbox).contains("` # Review https://example.com/ </details> `"));
-    ui(&inbox, false);
+    assert!(text(&inbox).contains("```\nFrom: bob\nSignal ID: sample-signal\n\n# Review https://example.com/\n</details>\n```"));
+    no_ui(&inbox);
     let detached = call(current, "cito_unlisten", json!({"session":"reader"}));
     assert!(text(&detached).starts_with("**Stopped listening**"));
-    ui(&detached, false);
-    ui(&call(current, "cito_status", json!({})), false);
+    no_ui(&detached);
+    no_ui(&call(current, "cito_status", json!({})));
     Ok(())
 }
 
@@ -6495,19 +6475,18 @@ fn check_hosted_mcp_management(version: &str) -> Result<(), String> {
     let tool = |name, args, proof| tool_version(None, name, args, proof);
     let markdown = |name, args, proof| {
         let result = tool_version(Some(version), name, args, proof);
-        assert!(result["_meta"]["ui"].get("resourceUri").is_none());
+        assert!(result["_meta"].get("ui").is_none());
         result
     };
     let list = post(None, "tools/list", json!({}));
     let tools = list["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 10);
+    assert_eq!(tools.len(), 9);
     assert_eq!(tools[6]["name"], "cito_devices");
     assert_eq!(tools[6]["annotations"]["readOnlyHint"], true);
     assert_eq!(
         tools[8]["inputSchema"]["properties"]["enabled"]["type"],
         "boolean"
     );
-    assert_eq!(tools[9]["name"], "cito_poll");
 
     let no_proof = Value::Null;
     let cloud = |session| {
@@ -7024,66 +7003,32 @@ fn http_mcp_stateless_mount_and_protected_resource_admission() -> Result<(), Str
         assert_eq!(list.get("cursor"), Some(&Value::Null));
     }
     let inventory = event_rpc("tools/list", json!({}));
-    assert!(inventory["result"]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|t| !s(t, "name").contains("push")));
     let tools = inventory["result"]["tools"].as_array().unwrap();
-    let tool = |name| tools.iter().find(|t| t["name"] == name).unwrap();
-    let uri = "ui://cito/listener";
-    for schema in tools {
-        assert_eq!(
-            schema["_meta"]["ui"]["resourceUri"].as_str(),
-            (schema["name"] == "cito_listen").then_some(uri),
-            "{schema}"
-        );
-    }
-    assert_eq!(tool("cito_poll")["annotations"]["readOnlyHint"], true);
     assert_eq!(
-        tool("cito_poll")["_meta"]["ui"]["visibility"],
-        json!(["app"])
+        tools.iter().map(|t| s(t, "name")).collect::<Vec<_>>(),
+        [
+            "cito_status",
+            "cito_listen",
+            "cito_unlisten",
+            "cito_find",
+            "cito_send",
+            "cito_inbox",
+            "cito_devices",
+            "cito_manage_node",
+            "cito_manage_device"
+        ]
     );
-    let resource = &event_rpc("resources/list", json!({}))["result"]["resources"][0];
-    assert_eq!(resource["uri"], uri);
-    assert_eq!(resource["mimeType"], "text/html;profile=mcp-app");
-    let page =
-        &event_rpc("resources/read", json!({"uri":resource["uri"]}))["result"]["contents"][0];
-    assert_eq!(page["uri"], uri);
-    assert_eq!(page["mimeType"], resource["mimeType"]);
+    assert!(tools.iter().all(|tool| tool["_meta"].get("ui").is_none()));
     assert_eq!(
-        event_rpc("resources/read", json!({"uri":"ui://cito/missing"}))["error"]["code"],
-        -32002
+        event_rpc("resources/list", json!({}))["result"],
+        json!({"resources":[]})
     );
-    let html = page["text"].as_str().unwrap();
-    for expected in [
-        "default-src 'none'",
-        "ui/message",
-        "button('Copy Prompt',",
-        "<button id=\"copyNode\" disabled>Copy</button>",
-        "button('Copy Message',",
-        ":focus-visible",
-        "omitted — Ask your chat to run cito_inbox.",
-        "Ask your chat to acknowledge it after handling it.",
-    ] {
-        assert!(html.contains(expected), "missing {expected}");
-    }
-    for forbidden in [
-        "https://",
-        "http://",
-        "<script src",
-        "<link",
-        "<img",
-        "@import",
-        "innerhtml",
-        "#ffb340",
-        "#34d399",
-    ] {
-        assert!(
-            !html.to_ascii_lowercase().contains(forbidden),
-            "unexpected {forbidden}"
-        );
-    }
+    assert_eq!(
+        event_rpc("resources/read", json!({"uri":"urn:cito:missing"})),
+        json!({
+            "jsonrpc":"2.0","id":1,"error":{"code":-32002,"message":"Resource not found"}
+        })
+    );
     assert_eq!(event_rpc("push/add", json!({}))["error"]["code"], -32601);
     let mut listen = json!({"jsonrpc":"2.0","method":"tools/call","params":{"name":"cito_listen","arguments":{"about":"Receiver"}}});
     let (status, _, body) = post(&listen.to_string());
@@ -7097,17 +7042,20 @@ fn http_mcp_stateless_mount_and_protected_resource_admission() -> Result<(), Str
     let enrolled = rpc(&listen.to_string());
     let nodes = rpc(&status);
     for result in [&nodes["result"], &enrolled["result"]] {
-        assert_eq!(result["_meta"]["ui"]["resourceUri"], uri);
+        assert!(result["_meta"].get("ui").is_none());
         assert_eq!(
             serde_json::from_str::<Value>(s(&result["content"][0], "text")).unwrap(),
             result["structuredContent"]
         );
         assert!(result["structuredContent"].get("_meta").is_none());
     }
+    let retired = event_rpc("tools/call", json!({"name":"cito_poll"}));
+    assert_eq!(retired["result"]["isError"], true);
     assert_eq!(
-        event_rpc("tools/call", json!({"name":"cito_poll"}))["result"]["structuredContent"]
-            ["total_unread_count"],
-        0
+        retired["result"]["structuredContent"],
+        json!({
+            "ok":false,"error_code":"INVALID_INPUT","message":"Unknown tool"
+        })
     );
     assert_eq!(
         nodes["result"]["structuredContent"]["nodes"][0]["listener_id"],

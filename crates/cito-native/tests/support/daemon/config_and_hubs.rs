@@ -3708,17 +3708,13 @@ fn daemon_sets_scope_on_own_cloud_mcp_listener() {
         .get("instructions")
         .is_none());
     let hosted_tools = inventory["tools"].as_array().unwrap();
-    assert_eq!(hosted_tools.len(), 10);
+    assert_eq!(hosted_tools.len(), 9);
     let named_tool = |name: &str| {
         hosted_tools
             .iter()
             .find(|tool| tool["name"] == name)
             .unwrap()
     };
-    assert_eq!(
-        named_tool("cito_poll")["_meta"]["ui"]["visibility"],
-        json!(["app"])
-    );
     assert!(named_tool("cito_inbox")["description"]
         .as_str()
         .unwrap()
@@ -3745,14 +3741,6 @@ fn daemon_sets_scope_on_own_cloud_mcp_listener() {
     let receipt =
         f.action_ok(json!({"op":"set_scope","hub":"work","listener_id":listener,"scope":"self"}));
     assert_eq!(receipt["committed"], true, "{receipt}");
-    let (status, local_poll) = f.mcp_response("tools/call", json!({"name":"cito_poll"}));
-    assert_eq!(status, 200);
-    assert_eq!(local_poll["error"]["code"], -32602);
-    assert_eq!(
-        local_poll["error"]["message"],
-        "INVALID_INPUT: Unknown tool"
-    );
-    assert!(local_poll.get("result").is_none());
     let session = &expected["session"];
     // An identically spelled session assertion cannot turn into a native caller.
     for meta in [json!({}), json!({"expected_harness":"human"})] {
@@ -3795,7 +3783,7 @@ fn daemon_sets_scope_on_own_cloud_mcp_listener() {
     assert!(rebound["binding_generation"].as_u64() > detached["binding_generation"].as_u64());
     let stale = hosted(
         "tools/call",
-        json!({"name":"cito_poll","arguments":{"session":session},"_meta":{"cito/listenerId":expected["listener_id"],"cito/bindingGeneration":expected["binding_generation"]}}),
+        json!({"name":"cito_listen","arguments":{"session":session,"about":"Stale description"},"_meta":{"cito/renewLease":true,"cito/listenerId":expected["listener_id"],"cito/bindingGeneration":expected["binding_generation"]}}),
     );
     assert_eq!(stale["isError"], true);
     assert_eq!(stale["structuredContent"]["error_code"], "BINDING_REQUIRED");
