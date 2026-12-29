@@ -116928,7 +116928,7 @@ phases:
   - id: v137.hub-core
     name: 'Hub Engine: Healthcheck CLI, Public Join Hint, Remote MCP Visibility &
       7-Day Scoped Reply Grants (M1.1, M1.4, M2.2, M3-hub)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - crates/cito-native/src/core/hub.rs\n    - crates/cito-native/src/core/hub/cli.rs\n\
       \    - crates/cito-native/src/core/hub/http.rs\n    - crates/cito-native/src/core/hub/storage.rs\n\
@@ -117021,6 +117021,22 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-29T19:04:57.599992Z'
+    done_at: '2026-12-29T19:36:22.354595+00:00'
+    evidence: 'Rebased and fast-forwarded onto main as f885560e3bcaa92b7a3131624efd15c88c621b73
+      (14 files changed, 1,375 insertions, 148 deletions; codegraph synced). Note:
+      authorized minimal 2-arm compile-closure in core/cli.rs (+2 lines for ErrorCode::{AmbiguousCaller,
+      ListenerExpired}) and authorized sibling delivery closure in hub/delivery.rs
+      + nullable scoped_reply_recipient column on hub_signals (preventing silent Telegram/channel
+      drops of authorized scoped replies to private Human Inbox). Delivered: cito
+      hub healthcheck, safe CITO_HUB_PUBLIC_URL startup join hint (no tokens), Remote
+      MCP cito_listen scope+warnings, supports_scoped_reply_grant:true on /health
+      and account_info, additive hub_reply_grants (4096 cap, TTL prune, reset_data),
+      single admit_scoped_reply gate before lease/human_paused with FORBIDDEN_TARGET_SCOPE
+      precedence, js_publish scoped_reply:true + atomic effective_target_generation
+      + retry idempotency, Remote MCP & replies.rs closure, shared ErrorCode::{AmbiguousCaller,
+      ListenerExpired} & mcp_protocol helpers. Verified: hub:: 213 passed (1 ignored
+      requiring v0.32.0 bin), mcp_protocol:: 15 passed, test hub 4 passed, clippy
+      -D warnings passed. state.sqlite untouched; version 0.38.0.'
   - id: v137.codex-pi
     name: 'Plugins: Codex Multi-Thread Same-CWD AMBIGUOUS_CALLER & Pi Footer Auth
       Recovery (M5.1-plugin, M5.3-pi)'
