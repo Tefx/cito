@@ -115863,7 +115863,7 @@ phases:
   - id: v136.macos-foundation
     name: 'macOS Companion Shared Foundation: Tokens, Controls, Plain-English Models
       & Store Seams'
-    status: pending
+    status: claimed
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - src/macos/CitoDesignSystem.swift\n    - src/macos/NativeHelpers.swift\n\
       \    - src/macos/WireModels.swift\n    - src/macos/MarkdownCore.swift\n    -\
@@ -115939,6 +115939,8 @@ phases:
     depends_on:
     - v136.archive-refs
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-29T08:10:13.554277Z'
   - id: v136.site-docs
     name: Website Mobile Hero Fix, Retired MCP App Doc Removal & Contract/Docs Synchronization
     status: pending
