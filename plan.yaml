@@ -117843,6 +117843,7 @@ phases:
     - tests/macos/run_swift_tests.sh
     depends_on:
     - v137.consolidate
+    - v137.r1-repair
     agent: integration-verifier
   - id: v137.blind-verify
     name: Black-Box Public Surface Verification (Mode A CLI, MCP tools/list & Error
@@ -117878,6 +117879,7 @@ phases:
     - crates/cito-native/src/core/daemon/tools.json
     depends_on:
     - v137.consolidate
+    - v137.r1-repair
     agent: blind-tester
   - id: v137.uiux-audit
     name: Blind Multimodal UI/UX Audit (Dark & Light Actuals on Visum vs v2 Approved
@@ -117922,6 +117924,7 @@ phases:
     - docs/MACOS_DESIGN_SYSTEM.md
     depends_on:
     - v137.consolidate
+    - v137.r1-repair
     agent: uiux-auditor
   - id: v137.doc-parity
     name: Documentation & Website Parity Review (S1 Windows L1+L2 & S2 Baseline Docs
@@ -117962,6 +117965,7 @@ phases:
     - README.md
     depends_on:
     - v137.consolidate
+    - v137.r1-repair
     agent: doc-reviewer
   - id: v137.gate
     name: Independent MILESTONE_GATE / FULL Acceptance Gate (v0.39.0 Unified Feature
@@ -117998,4 +118002,78 @@ phases:
     - docs/RELEASING.md
     depends_on:
     - v137.consolidate
+    - v137.r1-repair
     agent: gate-reviewer
+  - id: v137.r1-repair
+    name: Post-Verification Repair Round 1 (Inbox Button Treatment, WCAG Harness +
+      Visum v4, 9 Doc Parity Fixes, Whoami is_admin Race)
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - src/macos/QuickSearchComposer.swift\n    - tools/capture_screenshots.py\n\
+      \    - README.md\n    - deploy/hub/README.md\n    - docs/DESIGN.md\n    - docs/MACOS_DESIGN_SYSTEM.md\n\
+      \    - docs/RELEASING.md\n    - docs/UI_CONTRACT.md\n    - site/docs/architecture.html\n\
+      \    - site/docs/hosting.html\n    - crates/cito-native/tests/support/distribution.rs\n\
+      \    - crates/cito-native/src/core/daemon/http_actions/login.rs\n    - crates/cito-native/src/core/daemon/http_actions.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - crates/cito-native/Cargo.toml\n  \
+      \  - Cargo.lock\n    - bin/**\n    - plugins/*/bin/**\n\n[REQUIRES_SKILL: dse-closure]\n\
+      \nDeliver:\n- [UI-1] `src/macos/QuickSearchComposer.swift:228-267`: give `Sign\
+      \ In…` and `Set Everyone` distinct outlined/tinted resting button treatment\
+      \ matching `docs/design/v039-approved/inbox-auth-and-reply-guard.png` and `docs/UI_CONTRACT.md:60`;\
+      \ keep notices compact and cobalt `Send` visually primary.\n- [UI-2] `tools/capture_screenshots.py`:\
+      \ fix all 10 UI-component WCAG checks to sample actual control-boundary/selection-state\
+      \ pixels (not label text) and fix `Team Visibility` caption coordinates (was\
+      \ hitting heading at Dark `(523, 740)` / Light `(568, 740)`); re-render affected\
+      \ Dark & Light PNGs (`--offscreen` to untracked output dir), pass `--audit-only`,\
+      \ and publish to Visum `cito-onboarding-ux` as `actual` `v4` (record URL + local\
+      \ paths in evidence).\n- [DOC-1..8] Fix exact doc-to-code parity mismatches:\n\
+      \  - `README.md:39` (`Disconnect Agent Apps…` -> `Disconnect All Apps…`), `:112`\
+      \ (Pages also requires both Linux tarballs + checksums), `:124` (Paste uses\
+      \ `NSPasteboard.general`, not a private pasteboard).\n  - `deploy/hub/README.md:8-11`\
+      \ (`Join from Clipboard` -> `Add Hub… → Invite or Hub URL → Paste`).\n  - `docs/DESIGN.md:95`\
+      \ (hosted OIDC `self` is default for a **new** registration; re-listening without\
+      \ a scope preserves existing scope).\n  - `docs/MACOS_DESIGN_SYSTEM.md:330`\
+      \ (`PromptGuardPicker` -> `MessageSafetyPicker`).\n  - `docs/RELEASING.md:18-20`\
+      \ (Pages requires DMG + both Linux tarballs + checksums) & `:184-189` (`v0.32.0`\
+      \ -> `0.38.0`).\n  - `docs/UI_CONTRACT.md:120-125` (both companion composers\
+      \ send as Human Inbox; `Set Everyone` updates only that Inbox).\n  - `site/docs/architecture.html:246`\
+      \ (full public ID normalizes to the same canonical ID and requires a valid grant;\
+      \ handles/aliases do not qualify).\n  - `site/docs/hosting.html:157` (**Manual\
+      \ setup…** access choices) & `:386-388` (GHCR sets `CITO_PLUGIN_DIR=/app/plugins`;\
+      \ only source-build image sets `CITO_BUILTIN_PLUGINS_DIR=/app/plugins`).\n-\
+      \ [RT-1] `crates/cito-native/tests/support/distribution.rs:107` / `crates/cito-native/src/core/daemon/http_actions/login.rs:108-142`\
+      \ (and `http_actions.rs` only if reload fence needed): diagnose why `distribution::cli_diagnostics_round_trip_daemon_identity_and_invite_exports`\
+      \ returned `is_admin: null` instead of `true` right after `cito setup --hub\
+      \ work --default-session-scope everyone` (slot reload / `account_info` RPC race\
+      \ vs projection) and fix cleanly without sleep hacks so `cargo nextest run --locked\
+      \ --test native` passes 374/374 reliably.\n\nImplementation Notes (Non-Binding):\n\
+      - Inspect `whoami --json` vs `f.action_ok({\"op\":\"whoami\",\"hub\":\"work\"\
+      })` parity around `distribution.rs:106-107` and daemon slot reload / `account_info`\
+      \ fetch in `http_actions/login.rs:108-142` and `http_actions.rs`; touch production\
+      \ code only if root cause requires a daemon/reload fix rather than a test/reload\
+      \ helper fix.\n\nBoundary:\n- Owner: software-engineer. Strict `allowed_paths`\
+      \ & `blocked_paths`; keep `Cargo.toml` at `0.38.0`, `state.sqlite` at `user_version\
+      \ = 8`, zero git tags/releases/GHCR pushes, zero `bin/**` or live `~/.cito/`\
+      \ edits, and clean git status without tracked scratch PNGs.\n\nAdmit:\n- Targeted\
+      \ & full native tests pass (374/374, 0 flakes), Swift tests pass, `--audit-only`\
+      \ WCAG checks pass on real control-boundary & caption pixels, Visum `cito-onboarding-ux`\
+      \ `actual` `v4` URL + local paths recorded, and all 9 doc parity items verified.\n\
+      \nRecovery:\n- If `is_admin: null` reveals a defect outside `allowed_paths`,\
+      \ pause and report a minimal counterexample to the Orchestrator instead of bypassing\
+      \ boundaries."
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && cargo nextest run --locked --test native distribution::cli_diagnostics_round_trip_daemon_identity_and_invite_exports
+      && cargo nextest run --locked --test native && tests/macos/run_swift_tests.sh
+      && python3 tools/capture_screenshots.py --offscreen --output-dir target/v137-captures
+      && python3 tools/capture_screenshots.py --audit-only --output-dir target/v137-captures
+      (plus Visum cito-onboarding-ux actual v4 upload) && python3 packaging/release.py
+      check
+    refs:
+    - src/macos/QuickSearchComposer.swift
+    - docs/design/v039-approved/inbox-auth-and-reply-guard.png
+    - docs/UI_CONTRACT.md
+    - tools/capture_screenshots.py
+    - crates/cito-native/tests/support/distribution.rs
+    - crates/cito-native/src/core/daemon/http_actions/login.rs
+    depends_on:
+    - v137.consolidate
+    agent: software-engineer
