@@ -118007,7 +118007,7 @@ phases:
   - id: v137.r1-repair
     name: Post-Verification Repair Round 1 (Inbox Button Treatment, WCAG Harness +
       Visum v4, 9 Doc Parity Fixes, Whoami is_admin Race)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - src/macos/QuickSearchComposer.swift\n    - tools/capture_screenshots.py\n\
       \    - README.md\n    - deploy/hub/README.md\n    - docs/DESIGN.md\n    - docs/MACOS_DESIGN_SYSTEM.md\n\
@@ -118079,3 +118079,22 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-29T22:31:16.307215Z'
+    done_at: '2026-12-29T22:50:52.477007+00:00'
+    evidence: 'Fast-forwarded onto main as a03a0df5aad9d5fae140a27b14b25c4a6d0661d2
+      (11 files changed, 117 insertions, 35 deletions; zero production Rust source
+      changes; worktree removed). Closed all 4 verifier findings: (1) QuickSearchComposer.swift
+      distinct outlined/tinted resting buttons for Sign In… and Set Everyone while
+      keeping notices compact and cobalt Send primary; (2) tools/capture_screenshots.py
+      fixed Team Visibility caption coordinate and non-text UI-component sampling
+      (44/44 contrast checks passed: 24 text min 4.9705:1, 20 non-text min 4.049:1;
+      rejects reused text pixels), re-rendered all 10 2x PNGs to target/v137-captures-r2/,
+      and published Visum actual v4: https://visum.platy-atlas.ts.net/?review=cito-onboarding-ux&v=4;
+      (3) all 9 doc-to-code parity fixes across README.md, deploy/hub/README.md, docs/DESIGN.md,
+      docs/MACOS_DESIGN_SYSTEM.md, docs/RELEASING.md, docs/UI_CONTRACT.md, site/docs/architecture.html,
+      site/docs/hosting.html; (4) root-caused distribution.rs:107 is_admin:null race
+      (saving defaultSessionScope replaced the work OIDC slot asynchronously; test
+      now waits deterministically for workspace scope, connected, and current Human
+      state without sleep or weakening is_admin==true). Verified: full native nextest
+      374 passed/0 failed/4 skipped; diagnostics stress 8/8; site-clipboard 38/38;
+      clippy -D warnings, Swift macOS 13 typecheck, py_compile passed; Swift 465 core/store/corpus
+      + 24 rendered passed (same baseline WindowServer focus failure).'
