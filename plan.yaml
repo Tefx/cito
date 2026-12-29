@@ -117474,7 +117474,7 @@ phases:
   - id: v137.macos-stores
     name: macOS WireModels, Stores, AppShell First-Run & Swift Unit Tests (M2–M5 State
       Seam)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - src/macos/WireModels.swift\n    - src/macos/Transport.swift\n\
       \    - src/macos/AppShell.swift\n    - src/macos/AppStore.swift\n    - src/macos/MenuStore.swift\n\
@@ -117539,6 +117539,20 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-29T20:32:26.740156Z'
+    done_at: '2026-12-29T21:06:48.254548+00:00'
+    evidence: 'Rebased cleanly and fast-forwarded onto main as 534e37d0cd12b3737b2d711e6b48b0038cf1f254
+      (source commit 3899f2465ecc4d3e4baad3d6821296419c74eaa9; 15 files changed, 739
+      insertions, 52 deletions; worktree removed). Authorized minimal scope additions:
+      IncomingFrame.swift + ReceiptTracker.swift (typed export_hub_invite op/settlement)
+      and CoreFoundationTests.swift (OutboundOp 57->58 + IncomingFrame.Op assertion).
+      Delivered all M2-M5 macOS WireModels, Transport, AppShell first-run, MenuStore,
+      SettingsStore, WorkspaceStore, ComposerAttempts APIs & unit tests. Verified:
+      swiftc -O -warnings-as-errors -typecheck macOS 13 passed, git diff --check clean,
+      465 core/corpus/scaling/store tests (103 store) + 24 rendered tests passed.
+      1 WindowServer test failed (Directory focus after popover dismissal), reproduced
+      identically on clean pre-change HEAD via git archive (baseline/host focus gap).
+      Remaining wire limits noted: URL-only invite preview can still report auth_mode=auto
+      before health resolution; UI composer sends as Human Inbox only.'
   - id: v137.macos-views
     name: macOS SwiftUI Views, Stdio Tests & Offscreen Gallery Scenarios (UI_CONTRACT_DELTA
       §§1–5)
