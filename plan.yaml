@@ -118007,7 +118007,7 @@ phases:
   - id: v137.r1-repair
     name: Post-Verification Repair Round 1 (Inbox Button Treatment, WCAG Harness +
       Visum v4, 9 Doc Parity Fixes, Whoami is_admin Race)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - src/macos/QuickSearchComposer.swift\n    - tools/capture_screenshots.py\n\
       \    - README.md\n    - deploy/hub/README.md\n    - docs/DESIGN.md\n    - docs/MACOS_DESIGN_SYSTEM.md\n\
@@ -118077,3 +118077,5 @@ phases:
     depends_on:
     - v137.consolidate
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-29T22:31:16.307215Z'
