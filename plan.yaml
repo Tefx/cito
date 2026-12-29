@@ -115526,7 +115526,7 @@ phases:
 - id: v136
   name: 'V136 cito-uiux-v038 v7 UI/UX Optimization & Simplification Cycle [REQUIRES_SKILL:
     ui-craft]'
-  status: pending
+  status: in_progress
   gate: 'Independent FULL acceptance gate (`gate.report.v2`) plus peer terminal verifiers
     (`v136.verify-runtime`, `v136.verify-mcp-blackbox`, `v136.audit-uiux`) all PASS
     on the same clean HEAD: (1) all 9 approved `cito-uiux-v038/v7` `@2x` plates archived
@@ -115652,7 +115652,7 @@ phases:
   steps:
   - id: v136.archive-refs
     name: Archive Approved cito-uiux-v038/v7 Reference Plates & SHA256SUMS
-    status: pending
+    status: claimed
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - docs/design/v038-approved/**\n  blocked_paths:\n\
       \    - plan.yaml\n    - Cargo.toml\n    - Cargo.lock\n    - bin/**\n    - plugins/*/bin/**\n\
@@ -115698,10 +115698,12 @@ phases:
     refs:
     - docs/design/website/SHA256SUMS
     agent: executor
+    claimed_by: executor
+    claimed_at: '2026-12-29T08:08:07.921635Z'
   - id: v136.hub-mcp
     name: Hosted MCP Simplification (Retire ui://cito/listener & cito_poll) & Inbox
       Anti-Silent-ACK Closure
-    status: pending
+    status: claimed
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - crates/cito-native/src/core/hub.rs\n    - crates/cito-native/src/core/hub/mcp.rs\n\
       \    - crates/cito-native/src/core/hub/mcp_node.rs\n    - crates/cito-native/src/core/hub/mcp_app.rs\n\
@@ -115775,10 +115777,12 @@ phases:
     - crates/cito-native/src/core/mcp_protocol.rs
     - crates/cito-native/tests/support/distribution.rs
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-29T08:08:07.922227Z'
   - id: v136.harnesses
     name: Pi Non-macOS Auth/Wake Cue, Telegram Command Interception & Harness Badge
       Truthfulness
-    status: pending
+    status: claimed
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - plugins/pi/cito-bridge.ts\n    - plugins/telegram/native.rs\n\
       \    - plugins/claude/plugin.json\n    - plugins/claude/native.rs\n    - plugins/claude/tests.rs\n\
@@ -115847,6 +115851,8 @@ phases:
     - plugins/antigravity/plugin.json
     - crates/cito-native/tests/support/pi-bridge.mjs
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-29T08:08:07.922693Z'
   - id: v136.macos-foundation
     name: 'macOS Companion Shared Foundation: Tokens, Controls, Plain-English Models
       & Store Seams'
