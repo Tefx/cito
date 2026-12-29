@@ -29,7 +29,7 @@ extension NSColor {
 enum CitoMetrics {
     static let readerText = CitoTokens.readerSize
     static let questionText = CitoTokens.questionSize
-    static let primaryText: CGFloat = 17
+    static let primaryText = CitoTokens.primaryTextSize
 }
 
 /// Present untrusted text as a single line without preserving bidi formatting
@@ -166,22 +166,23 @@ func upperThirdWindowFrame(size: CGSize, visibleFrame: CGRect) -> CGRect {
                   y: min(max(y, visibleFrame.minY), visibleFrame.maxY - height), width: width, height: height)
 }
 
+// Compatibility for views migrating to CitoTokens.
+typealias CitoHairline = CitoTokens.Hairline
+
 enum NativeSurfaceTokens {
-    static let material: Material = .regularMaterial
-    static let opaqueSurface = Color(nsColor: CitoPalette.canvas)
-    static let primary = Color.primary
-    static let secondary = Color(nsColor: CitoTokens.secondaryInk)
+    static let material = CitoTokens.surfaceMaterial
+    static let opaqueSurface = CitoTokens.surfaceBackground
+    static let primary = CitoTokens.primary
+    static let secondary = CitoTokens.foreground(.muted)
 
     // Managed workspaces use the same opaque canvas with or without Reduce Transparency.
     static func background(reduceTransparency _: Bool) -> AnyShapeStyle { AnyShapeStyle(opaqueSurface) }
 
-    // Opaque pairs, independent of the material behind the badge.
-    static let urgentForeground = Color.white
-    static let urgentBackground = Color(red: 0.48, green: 0.10, blue: 0.13)
+    static var urgentForeground: Color { CitoTokens.urgentApprovalBadge.foreground }
+    static var urgentBackground: Color { CitoTokens.urgentApprovalBadge.background }
 
     static func isUrgent(expiresAt: Date, now: Date) -> Bool {
-        let remaining = expiresAt.timeIntervalSince(now)
-        return remaining > 0 && remaining < 60
+        CitoTokens.isUrgent(expiresAt: expiresAt, now: now)
     }
 }
 
@@ -207,12 +208,26 @@ struct LegibleDisclosureStyle: DisclosureGroupStyle {
 struct CitoSearchField: View {
     let title: String
     @Binding var text: String
+    @FocusState private var focused: Bool
 
     var body: some View {
-        TextField(title, text: $text, prompt: Text(title).foregroundColor(.primary))
-            .textFieldStyle(.roundedBorder)
+        TextField(title, text: $text, prompt: CitoTokens.fieldPrompt(title))
+            .textFieldStyle(.plain)
+            .focused($focused)
+            .padding(.horizontal, CitoTokens.Spacing.small)
+            .padding(.vertical, CitoTokens.Spacing.tiny)
+            .citoSearchFieldChrome(focused: focused)
+    }
+}
+
+extension View {
+    /// Use with a plain text field; only this chrome draws the input border.
+    func citoSearchFieldChrome(focused: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: CitoTokens.Radius.field)
+        return background(CitoTokens.fieldSurface, in: shape)
             .overlay {
-                RoundedRectangle(cornerRadius: 5).strokeBorder(NativeSurfaceTokens.secondary).allowsHitTesting(false)
+                shape.strokeBorder(Color(nsColor: focused ? CitoTokens.fieldFocusOutline : CitoTokens.fieldOutline),
+                                   lineWidth: CitoTokens.strokeWidth).allowsHitTesting(false)
             }
     }
 }

@@ -281,6 +281,18 @@ final class WorkspaceStore: ObservableObject {
     }
     var hasActivitySnapshot: Bool { !queryPending && activityValidity == .current && activity?.activity_snapshot?.isEmpty == false }
     var directoryActionsAvailable: Bool { isOpen && query.mode == .directory && !queryPending && directory != nil }
+
+    /// Only a complete, unfiltered All result can prove Mine is redundant.
+    /// A filtered or partial page may conceal another account; keep the reset
+    /// reachable when Mine is already selected.
+    var showsDirectoryScopeFilter: Bool {
+        guard query.mode == .directory else { return false }
+        guard query.scope == .all, query.text.wrappedValue.trimmedWhitespace.isEmpty,
+              selectedDirectoryType == .all, let directory, directoryCoverage?.status == .ok,
+              directory.matched_count == directory.peers.count else { return true }
+        return directory.peers.contains { $0.is_self_principal != true }
+    }
+
     var localDiscoveryReason: DirectoryFrame.Page.LocalDiscoveryReason? { directory?.local_discovery_reason }
     var activityPageSize: Int { 80 }
     private static let remoteMCPHarness = "mcp"
@@ -608,7 +620,9 @@ final class WorkspaceStore: ObservableObject {
         }
         for key in changed { attempts.invalidate(hub: key) }
         if !changed.isEmpty {
+            replyReviews = replyReviews.filter { !changed.contains($0.value.authority.hub) }
             deferredReplyReads = deferredReplyReads.filter { !changed.contains($0.key.signal.hub) }
+            scheduleComposerExpiry()
         }
         if let publication, changed.contains(publication.authority.hub) { self.publication = nil }
         if let draft, changed.contains(draft.pin.authority.hub) {
@@ -1387,15 +1401,22 @@ final class WorkspaceStore: ObservableObject {
         return app.now() >= deadline
     }
 
+    /// A notice, not a request to send again. Both Directory and Inbox use it.
+    var composerVerificationNotice: String? {
+        guard composerStatus == .checkSendStatus || (composerStatus == .ready && sendProtectionDeadline != nil) else { return nil }
+        return sendProtectionExpired ? "Send verification expired. Editing and sending may duplicate the message." : "Delivery is unconfirmed."
+    }
+
     func sendComposer() {
         guard let app, !app.draftEditFenceActive, var draft, let hub = app.hub(draft.pin.authority.hub), hub.readiness == .connected else { return }
         let now = app.now()
         let id = UUID().uuidString
+        let isNewPublication = draft.protectionDeadline == nil
         do {
             let prepared = try attempts.prepare(&draft, current: .init(hub), supportsLookup: supportsLookup, requestID: id, now: now)
             self.draft = draft
             replyReviews = replyReviews.filter { $0.value.deadline > now }
-            if case .reply(let reply, let generation?) = draft.pin.origin,
+            if isNewPublication, case .reply(let reply, let generation?) = draft.pin.origin,
                let source = replySource, source.row.activityIdentity == reply {
                 let row = activityRows.first(where: { ActivityRowID($0) == ActivityRowID(source.row) }) ?? source.row
                 if row.isUnreadHuman, row.row_generation.map(OpaqueString.init(wrappedValue:)) == generation,
@@ -1419,11 +1440,44 @@ final class WorkspaceStore: ObservableObject {
         } catch { composerStatus = .blocked("The message could not be encoded. Check its length and try again.") }
     }
 
+    func reconcileComposerAfterSnapshot() {
+        guard let app else { return }
+        expireComposer()
+        defer { scheduleComposerExpiry() }
+        let now = app.now()
+        guard let lookup = attempts.reconcile(current: reconciliationAuthority, now: now) else { return }
+        let deadline = DispatchTime.now() + lookup.protectedUntil.timeIntervalSince(now)
+        if !app.publishComposer(lookup.request, before: deadline), let request = lookup.request.requestID {
+            composerTransportLost(request)
+        }
+    }
+
+    private func reconciliationAuthority(_ name: String) -> ControlFence? {
+        guard supportsLookup, let app, !app.draftEditFenceActive,
+              let hub = app.hub(name), hub.readiness == .connected else { return nil }
+        return ControlFence(hub)
+    }
+
+    func stopComposerReconciliation() {
+        composerTimer?.invalidate()
+        composerTimer = nil
+        attempts = .init()
+        replyReviews.removeAll()
+    }
+
     private func scheduleComposerExpiry() {
         composerTimer?.invalidate()
-        guard let deadline = attempts.nextDeadline, let app else { return }
-        let timer = Timer(timeInterval: max(0, deadline.timeIntervalSince(app.now())), repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated { self?.expireComposer() }
+        composerTimer = nil
+        guard let app else { return }
+        let now = app.now()
+        // Snapshots trigger a lookup immediately when eligible. The daemon
+        // suppresses unchanged snapshots, so keep a wakeup only while a send
+        // still needs verification and the last snapshot allows the lookup.
+        let lookup = attempts.nextReconciliation(current: reconciliationAuthority, now: now)
+            .map { max($0, now.addingTimeInterval(2)) }
+        guard let deadline = [attempts.nextDeadline, lookup].compactMap({ $0 }).min() else { return }
+        let timer = Timer(timeInterval: max(0, deadline.timeIntervalSince(now)), repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.reconcileComposerAfterSnapshot() }
         }
         composerTimer = timer
         RunLoop.main.add(timer, forMode: .common)
@@ -1431,8 +1485,9 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func expireComposer() {
-        guard let app, let result = attempts.expire(draft: draft, now: app.now()) else { return }
-        settleComposer(result)
+        guard let app else { return }
+        let now = app.now()
+        while let result = attempts.expire(draft: draft, now: now) { settleComposer(result) }
     }
 
     func composerTransportLost(_ request: String) {
@@ -1441,15 +1496,12 @@ final class WorkspaceStore: ObservableObject {
 
     func receiveComposer(_ receipt: ReceiptEnvelope) {
         var draft = draft
-        let hub: String?
-        if let targetHub = receipt.target?.hub { hub = targetHub }
-        else if let receiptHub = receipt.hub { hub = receiptHub }
-        else { hub = draft?.pin.authority.hub }
+        let hub = receipt.request_id.flatMap(attempts.hub(for:))
         let fence = hub.flatMap { app?.hub($0) }.map { ControlFence($0) }
         guard let result = attempts.receive(receipt, current: fence, draft: &draft) else { return }
         self.draft = draft
-        if receipt.committed == true, result.outcome == .accepted, let id = receipt.request_id,
-           let review = replyReviews.removeValue(forKey: id) {
+        if receipt.committed == true, result.outcome == .accepted,
+           let review = replyReviews.removeValue(forKey: result.firstRequest) {
             // Repeated committed replies to one parent need at most one queued ACK.
             if deferredReplyReads[review.row] != nil || deferredReplyReads.count < Self.activityMutationLimit {
                 deferredReplyReads[review.row] = review
@@ -1531,7 +1583,8 @@ final class WorkspaceStore: ObservableObject {
     }
 
     private func settleComposer(_ result: ComposerAttempts.Settlement) {
-        if attempts.pending == nil { composerTimer?.invalidate() }
+        scheduleComposerExpiry()
+        if result.outcome == .rejected || result.outcome == .authorityChanged { replyReviews[result.firstRequest] = nil }
         if let sent = result.publication { publication = sent }
         if let publication, attempts.awaitingAuthority.contains(publication.authority.hub) { self.publication = nil }
         guard result.ownsDraft else {
@@ -1543,7 +1596,8 @@ final class WorkspaceStore: ObservableObject {
             composerStatus = .accepted
             closeComposer()
         case .rejected: composerStatus = .retryable(result.receipt?.error ?? "The message was rejected.")
-        case .unknown: composerStatus = .checkSendStatus
+        case .unknown:
+            if composerStatus != .checkSendStatus { composerStatus = .checkSendStatus }
         case .authorityChanged: composerStatus = .blocked("The Hub or account changed. Your draft is preserved.")
         }
     }

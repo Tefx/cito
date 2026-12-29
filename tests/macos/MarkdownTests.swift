@@ -105,6 +105,24 @@ func markdownPreviews() throws {
     try expect(inline.contains { $0.link?.scheme == "http" && $0.text == "http" })
 }
 
+func activityHeldReasons() throws {
+    let fixture: [String: Any] = ["hub": "work", "signal_id": "signal", "listener_id": "inbox", "from_user": "alice",
+                                  "from_host_name": "Desktop", "target_harness": "human", "target_title": "Inbox",
+                                  "message": "Review", "created_at": "2030-01-01T00:00:00Z", "unread": true]
+    let cases: [(String?, String?)] = [
+        ("stale_generation", "App reloaded"), ("driver_unavailable", "App unavailable"),
+        ("session_switched", "Conversation changed"), ("unlistened", "Listening paused"),
+        ("unlistened_before_dispatch", "Listening paused"), ("fenced_before_dispatch", "Connection changed"),
+        ("sender_ack_timeout", "Awaiting acknowledgment"), ("card_oversize", "Message too large"),
+        ("authority_mismatch", "Sender account changed"), ("future_reason", "Delivery delayed"), ("", nil), (nil, nil)
+    ]
+    for (reason, expected) in cases {
+        var fields = fixture
+        fields["held_reason"] = reason
+        try expect(try decode(ActivityItem.self, fields).activityHeldReason == expected, "Held reason: \(reason ?? "none")")
+    }
+}
+
 private struct ScalingFamily {
     let name: String, before: String, prefix: String, displayPrefix: String, separator: String, displaySeparator: String, after: String
     let c5Position: Int?

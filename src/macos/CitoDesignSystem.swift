@@ -8,7 +8,7 @@ enum CitoPalette {
     static let canvas = adaptive(0xFAF9F6, 0x171615)
     static let card = adaptive(0xFFFFFF, 0x201F1D)
     static let inset = adaptive(0xF2EFEA, 0x292724)
-    static let hairline = adaptive(0x000000, 0xFFFFFF, alpha: 0.08)
+    static var hairline: NSColor { CitoTokens.hairlineInk }
     static let primaryFill = adaptive(0x2563EB, 0x3B82F6)
     static let primaryInk = adaptive(0xFFFFFF, 0x171615)
 
@@ -61,6 +61,13 @@ enum CitoTokens {
     }()
 
     static func palette(_ tone: CitoTone) -> Palette { palettes[tone]! }
+    static var danger: Palette { palette(.danger) }
+    static var urgentApprovalBadge: Palette { danger }
+    static let approvalUrgencyInterval: TimeInterval = 60
+
+    static func isUrgent(expiresAt: Date, now: Date) -> Bool {
+        expiresAt > now && expiresAt.timeIntervalSince(now) < approvalUrgencyInterval
+    }
     static func foreground(_ tone: CitoTone) -> Color { palette(tone).foreground }
     static func background(_ tone: CitoTone) -> Color { palette(tone).background }
     static func border(_ tone: CitoTone) -> Color { palette(tone).border }
@@ -87,10 +94,34 @@ enum CitoTokens {
         static let page: CGFloat = 20
     }
     enum Radius {
+        static let checkbox: CGFloat = 3
+        static let field: CGFloat = 6
         static let card: CGFloat = 10
         static let editorial: CGFloat = 12
     }
+    static let hairlineInk = CitoPalette.adaptive(0x000000, 0xFFFFFF, alpha: 0.08)
+    static let hairline = Color(nsColor: hairlineInk)
+    static let strokeWidth: CGFloat = 1
+    struct Hairline: View {
+        var axis: Axis = .horizontal
+
+        var body: some View {
+            Rectangle().fill(hairline)
+                .frame(width: axis == .vertical ? strokeWidth : nil, height: axis == .horizontal ? strokeWidth : nil)
+                .accessibilityHidden(true)
+        }
+    }
+    static let surfaceMaterial: Material = .regularMaterial
+    static let surfaceBackground = Color(nsColor: CitoPalette.canvas)
+    static let primary = Color.primary
+    static let fieldSurface = Color(nsColor: CitoPalette.adaptive(0xFFFFFF, 0x1A1917))
+    static var fieldOutline: NSColor { palette(.muted).outline }
+    static var fieldFocusOutline: NSColor { CitoPalette.primaryFill }
+    static var checkboxFill: NSColor { palette(.success).ink }
+    static var checkboxCheckmark: NSColor { CitoPalette.primaryInk }
     static let uiSize: CGFloat = 13
+    static let primaryTextSize: CGFloat = 17
+    static let readerHeadingSize: CGFloat = 21
     static let title: Font = .system(size: 18, weight: .semibold)
     static let questionSize: CGFloat = 20
     static let question: Font = .system(size: questionSize, weight: .semibold)
@@ -447,16 +478,25 @@ struct CitoFilterMenu<Content: View>: View {
     let title: String
     let accessibilityTitle: String
     let isActive: Bool
+    // The legacy Workspace wrapper already owns a fill. Once that fill is
+    // removed, opt in here; do not apply a second background at the call site.
+    var showsActiveBackground = false
     @ViewBuilder let content: () -> Content
 
     var body: some View {
+        let pill = RoundedRectangle(cornerRadius: CitoTokens.Radius.field)
         Menu(content: content) {
             Text(verbatim: title).lineLimit(1)
                 .font(CitoTokens.secondary.weight(isActive ? .semibold : .regular))
                 .foregroundStyle(CitoTokens.foreground(isActive ? .accent : .muted))
         }
         .menuStyle(.borderlessButton).controlSize(.small)
-        .background(isActive ? CitoTokens.background(.accent) : .clear, in: RoundedRectangle(cornerRadius: 6))
+        .padding(.horizontal, showsActiveBackground ? CitoTokens.Spacing.tiny : 0)
+        .padding(.vertical, CitoTokens.Spacing.tiny)
+        .background(isActive && showsActiveBackground ? CitoTokens.background(.accent) : .clear, in: pill)
+        .overlay {
+            if isActive { pill.strokeBorder(CitoTokens.border(.accent), lineWidth: CitoTokens.strokeWidth).allowsHitTesting(false) }
+        }
         .accessibilityLabel(Text(verbatim: accessibilityTitle))
         .accessibilityValue(Text(verbatim: title))
     }
@@ -765,14 +805,18 @@ struct CitoToggleStyle: ToggleStyle {
         return Button { configuration.isOn.toggle() } label: {
             HStack(spacing: CitoTokens.Spacing.tiny) {
                 if shape == .checkbox {
-                    RoundedRectangle(cornerRadius: 3)
-                        .strokeBorder(ink, lineWidth: 1.5)
-                        .background(configuration.isOn ? ink : .clear, in: RoundedRectangle(cornerRadius: 3))
-                        .overlay {
-                            if configuration.isOn {
-                                Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(inverse)
-                            }
-                        }.frame(width: 14, height: 14)
+                    let box = RoundedRectangle(cornerRadius: CitoTokens.Radius.checkbox)
+                    if configuration.isOn {
+                        box.fill(Color(nsColor: CitoTokens.checkboxFill))
+                            .overlay {
+                                Image(systemName: "checkmark").font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(Color(nsColor: CitoTokens.checkboxCheckmark))
+                            }.frame(width: 15, height: 15).accessibilityHidden(true)
+                    } else {
+                        box.fill(CitoTokens.surfaceBackground)
+                            .overlay { box.strokeBorder(Color(nsColor: CitoTokens.fieldOutline), lineWidth: CitoTokens.strokeWidth) }
+                            .frame(width: 15, height: 15).accessibilityHidden(true)
+                    }
                 }
                 if showsLabel { configuration.label }
                 if shape == .slider {

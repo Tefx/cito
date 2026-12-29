@@ -27,7 +27,7 @@ enum MarkdownCore {
     }
 
     static func render(_ document: Document) -> Rendered {
-        let base = NSFont.systemFont(ofSize: CitoMetrics.readerText)
+        let base = NSFont.systemFont(ofSize: CitoTokens.readerSize)
         let text = NSMutableAttributedString(string: "")
         for segment in document.segments {
             let attributes: [NSAttributedString.Key: Any]
@@ -906,12 +906,12 @@ enum MarkdownCore {
                 }
             }
             guard run.imageURL == nil || literalRun != nil, let intent, let block = intent.components.first else { continue }
-            var size = CitoMetrics.readerText
+            var size = CitoTokens.readerSize
             var bold = inline.contains(.stronglyEmphasized)
             var code = inline.contains(.code)
             switch block.kind {
             case .header(let level):
-                size = level == 1 ? 21 : level == 2 ? CitoMetrics.questionText : CitoMetrics.primaryText
+                size = level == 1 ? CitoTokens.readerHeadingSize : level == 2 ? CitoTokens.questionSize : CitoTokens.primaryTextSize
                 bold = true
             case .codeBlock:
                 code = true
@@ -1128,6 +1128,6 @@ extension ActivityItem {
                 "session_switched":"Conversation changed", "unlistened":"Listening paused",
                 "unlistened_before_dispatch":"Listening paused", "fenced_before_dispatch":"Connection changed",
                 "sender_ack_timeout":"Awaiting acknowledgment", "card_oversize":"Message too large",
-                "authority_mismatch":"Sender authority changed"][reason] ?? "Delivery delayed"
+                "authority_mismatch":"Sender account changed"][reason] ?? "Delivery delayed"
     }
 }

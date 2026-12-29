@@ -145,8 +145,10 @@ final class MenuStore: ObservableObject {
         return available.filter { $0.needs_reload == true }.compactMap(reloadCommand).filter { seen.insert($0).inserted }
     }
     func reloadCommand(_ candidate: Candidate) -> String? {
+        // Both fields are manifest projections; a reload-needed status alone
+        // does not define a command for this app.
         [candidate.reload_command, harness(candidate.harness)?.reload_command]
-            .compactMap { $0 }.first { !$0.isEmpty }
+            .compactMap { $0 }.first { !$0.trimmedWhitespace.isEmpty }
     }
     static let appShortcutDisplay = "⌘K in Cito"
     var globalShortcutDisplay: String { registeredGlobalShortcut.map { "\($0.title) Global" } ?? "Off" }

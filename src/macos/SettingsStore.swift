@@ -108,6 +108,7 @@ final class SettingsStore: ObservableObject {
         let failure: ChannelInventoryFailure?
     }
     struct InviteReview: Equatable {
+        fileprivate let requestID: String
         let config: HubInviteConfig
         var revisedName: String?
         var defaultChoice: Bool?
@@ -121,6 +122,7 @@ final class SettingsStore: ObservableObject {
         }
         var canJoin: Bool { name != nil && config.review.map { !$0.revision.isEmpty } == true && config.endpoint?.isEmpty == false }
         var usesInviteToken: Bool { config.review?.has_invite_token == true }
+        var isRejoin: Bool { config.review?.rejoin == true }
     }
     struct HubField: Hashable { let name: String; let key: String }
     struct ChannelField: Hashable {
@@ -206,7 +208,8 @@ final class SettingsStore: ObservableObject {
     }
     private var observedUnconfiguredApps = Set<String>()
 
-    private var inviteInput: OpeningInvite?
+    @Published private var inviteInput: OpeningInvite?
+    var inviteReviewPending: Bool { inviteInput != nil && invite == nil }
     private var submittedInvite: InviteReview?
     @Published private var hubNamePreview: HubNamePreview?
     private var submittedFields: [String: [AppStore.Editor: AppStore.Draft]] = [:]
@@ -351,6 +354,7 @@ final class SettingsStore: ObservableObject {
 
     func dismissDiagnosticSheet(_ owner: DiagnosticOwner) {
         guard diagnosticOwner == owner, owner.sheet != nil else { return }
+        if owner.sheet == .hubInvite { clearInviteReview() }
         resetDiagnostics(tab: tab)
     }
 
@@ -386,6 +390,7 @@ final class SettingsStore: ObservableObject {
         guard isOpen else { return }
         if case .waiting(_, let request) = subscription { app?.retire(request) }
         clearHubNamePreview()
+        clearInviteReview()
         isOpen = false
         subscription = .closed
         channelAuthority = nil
@@ -583,9 +588,9 @@ final class SettingsStore: ObservableObject {
         if hub.human_paused == true { summary = "Delivery is paused for this Inbox and its linked destinations." }
         else if channelInventory?.status == .current, let channels = channelInventory?.channels {
             let count = channels.filter { $0.configured && $0.enabled }.count
-            summary = count == 0 ? "Receives signals on this Hub. No external destinations are enabled."
-                : "Receives signals on this Hub and delivers to \(count) external \(count == 1 ? "destination" : "destinations")."
-        } else { summary = "Receives signals on this Hub. External delivery status is not confirmed." }
+            summary = count == 0 ? "Receives messages on this Hub. No external destinations are enabled."
+                : "Receives messages on this Hub and delivers to \(count) external \(count == 1 ? "destination" : "destinations")."
+        } else { summary = "Receives messages on this Hub. External delivery status is not confirmed." }
         return .init(hub: name, authority: authority, node: .init(wrappedValue: node), revision: revision,
                      paused: hub.human_paused, scope: hub.human_scope, acknowledgeOnDelivery: hub.human_ack_on_delivery,
                      canSetScope: hub.human_can_set_scope == true, deliverySummary: summary)
@@ -1100,27 +1105,46 @@ final class SettingsStore: ObservableObject {
         return false
     }
 
-    func reviewInvite(_ pasted: String) {
-        guard let app, !app.draftEditFenceActive, !app.drafts.contains(where: { editor, draft in
-            if case .settingsHubField = editor { return draft.dirty }
-            return false
-        }) else { return }
-        if let inviteInput { app.retire(inviteInput.request) }
-        inviteInput = nil
-        invite = nil
-        let input = pasted.trimmedWhitespace
+    /// Call on input changes (typed or pasted). The daemon parses the invite and
+    /// returns the revision bound to these exact bytes; preview never saves a Hub.
+    func reviewInvite(_ input: String) {
+        guard let app, !app.draftEditFenceActive, !app.hasHubProfileDraft, !hubSavePending else { return }
+        let text = input.trimmedWhitespace
         let raw: String
-        if Self.validInviteURL(input), let data = try? JSONEncoder().encode(["url": input]) {
-            raw = String(decoding: data, as: UTF8.self)
-        } else if input.hasPrefix("cito setup ") || input.hasPrefix("{") { raw = input }
-        else {
-            reportDiagnostic("The clipboard does not contain a Hub invite or HTTP(S) URL.", operation: .pasteHubInvite, owner: diagnosticOwner)
+        if text.hasPrefix("{") || Self.isSetupInvite(text) { raw = text }
+        else if Self.validInviteURL(text) {
+            // The daemon accepts lowercase HTTP(S) URL prefixes directly.
+            // Keep other accepted URL spellings byte-exact in the JSON form.
+            if text.hasPrefix("https://") || text.hasPrefix("http://") { raw = text }
+            else if let data = try? JSONEncoder().encode(["url": text]) { raw = String(decoding: data, as: UTF8.self) }
+            else { return }
+        } else {
+            clearInviteReview()
+            if !text.isEmpty {
+                reportDiagnostic("Enter a Cito setup invite, JSON invite, or Hub URL.", operation: .pasteHubInvite, owner: diagnosticOwner)
+            }
             return
         }
+        if inviteInput?.raw.utf8.elementsEqual(raw.utf8) == true { return }
+        clearInviteReview()
         if let id = app.submit(.init(.pasteHubInvite, fields: ["invite": raw, "parse_only": true])) {
             inviteInput = .init(raw: raw, request: id, diagnosticOwner: diagnosticOwner)
-            reportDiagnostic(nil, operation: .pasteHubInvite, owner: diagnosticOwner)
+        } else {
+            reportDiagnostic("Could not start the Hub review.", operation: .pasteHubInvite, owner: diagnosticOwner)
         }
+    }
+
+    private static func isSetupInvite(_ text: String) -> Bool {
+        let words = text.split(maxSplits: 2, whereSeparator: \.isWhitespace)
+        return words.count == 3 && words[0] == "cito" && words[1] == "setup"
+    }
+
+    func clearInviteReview() {
+        let previous = inviteInput
+        inviteInput = nil
+        invite = nil
+        if let previous { app?.retire(previous.request) }
+        reportDiagnostic(nil, operation: .pasteHubInvite, owner: diagnosticOwner)
     }
 
     static func validInviteURL(_ raw: String) -> Bool {
@@ -1137,7 +1161,7 @@ final class SettingsStore: ObservableObject {
                 hubNamePreview = .resolved(target, proposal: .init(name: .init(wrappedValue: name), revised: false))
             } else { hubNamePreview = .unavailable(target) }
         } else if inviteInput?.request == request {
-            invite = .init(config: config)
+            invite = .init(requestID: request, config: config)
         }
     }
 
@@ -1146,7 +1170,7 @@ final class SettingsStore: ObservableObject {
             guard let invite else { return .untrusted }
             if let choice = invite.trustChoice { return choice }
             // Only a locally configured profile can supply an inherited guard.
-            guard invite.config.review?.rejoin == true, let url = invite.config.url,
+            guard invite.isRejoin, let url = invite.config.url,
                   let profile = hubs.first(where: { $0.name == invite.config.name })?.formProfile,
                   profile.matches(url: url, endpoint: invite.config.endpoint) else { return .untrusted }
             return profile.trust
@@ -1171,7 +1195,8 @@ final class SettingsStore: ObservableObject {
 
     @discardableResult
     func joinInvite(_ displayed: InviteReview, editedURL: String? = nil) -> Bool {
-        guard displayed == invite, displayed.canJoin, let raw = inviteInput?.raw,
+        guard let app, !app.draftEditFenceActive, !app.hasHubProfileDraft, !hubSavePending,
+              displayed == invite, displayed.canJoin, let input = inviteInput, input.request == displayed.requestID,
               let review = displayed.config.review, let name = displayed.name else { return false }
         if let editedURL, displayed.config.url?.utf8.elementsEqual(editedURL.utf8) != true {
             guard Self.validInviteURL(editedURL) else {
@@ -1183,7 +1208,7 @@ final class SettingsStore: ObservableObject {
             reviewInvite(editedURL)
             return false
         }
-        let intent: [String: Any] = ["invite": raw, "revision": review.revision, "changes": [String: String]()]
+        let intent: [String: Any] = ["invite": input.raw, "revision": review.revision, "changes": [String: String]()]
         let choice = joinDefault
         var fields: [String: Any] = ["reviewed_invite": intent, "expected_name": name.wrappedValue, "set_default": choice]
         if let trust = displayed.trustChoice, let url = displayed.config.url ?? displayed.config.endpoint {

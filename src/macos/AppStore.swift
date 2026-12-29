@@ -133,7 +133,7 @@ final class AppStore: ObservableObject {
     }
     var pendingApprovals: [ManagementApproval] { approvals.pending(at: approvalClock) }
     var approvalCards: [ApprovalCard] {
-        pendingApprovals.map { .init(approval: $0, urgent: NativeSurfaceTokens.isUrgent(expiresAt: $0.settlement.expiresAt, now: approvalClock)) }
+        pendingApprovals.map { .init(approval: $0, urgent: CitoTokens.isUrgent(expiresAt: $0.settlement.expiresAt, now: approvalClock)) }
     }
     var restartIsOffered: Bool {
         guard let restart, case .offered = restart.phase else { return false }
@@ -178,6 +178,8 @@ final class AppStore: ObservableObject {
         restartTimer?.invalidate()
         workspace.resetActivityMutations()
         inbox.resetActivityMutations()
+        workspace.stopComposerReconciliation()
+        inbox.stopComposerReconciliation()
         onExit(nativeQuit)
     }
 
@@ -293,9 +295,9 @@ final class AppStore: ObservableObject {
         receipts.loseTransport(for: request)
     }
 
-    func publishComposer(_ prepared: OutboundRequest.Prepared) -> Bool {
+    func publishComposer(_ prepared: OutboundRequest.Prepared, before deadline: DispatchTime? = nil) -> Bool {
         guard lifecycle == .running, !draftEditFenceActive else { return false }
-        write(prepared, nil) { [weak self] id in
+        write(prepared, deadline) { [weak self] id in
             if let id {
                 self?.workspace.composerTransportLost(id)
                 self?.inbox.composerTransportLost(id)
@@ -336,6 +338,10 @@ final class AppStore: ObservableObject {
                 if settlement?.op != .clearActivityHistory {
                     workspace.applyPassiveActivity(state.activity)
                     inbox.applyPassiveActivity(state.activity)
+                }
+                if state.snapshot != nil {
+                    workspace.reconcileComposerAfterSnapshot()
+                    inbox.reconcileComposerAfterSnapshot()
                 }
             }
         case .directory(let page):
@@ -486,7 +492,8 @@ final class AppStore: ObservableObject {
                 let end = offer.settlement.expiresAt
                 let before = max(0, end.timeIntervalSince(approvalClock))
                 let after = max(0, end.timeIntervalSince(instant))
-                return ceil(before) != ceil(after) || (before < 60) != (after < 60)
+                return ceil(before) != ceil(after) ||
+                    (before < CitoTokens.approvalUrgencyInterval) != (after < CitoTokens.approvalUrgencyInterval)
             }
             if displayChanged { approvalClock = instant }
         }

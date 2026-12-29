@@ -106,19 +106,67 @@ private func composerStore() throws {
     workspace.expireComposer()
     try expect(workspace.composerStatus == .checkSendStatus && workspace.sendProtectionDeadline == start + 1800)
     f.now = start + 1680
-    try expect(!workspace.sendProtectionExpired)
-    workspace.sendComposer()
+    try expect(!workspace.sendProtectionExpired && workspace.composerVerificationNotice == "Delivery is unconfirmed.")
+    try f.snapshot(hubs: [storeHub(), storeHub("personal")], fields: ["composer_reconcile_only": false])
+    try expect(f.written.isEmpty)
+    try f.snapshot(hubs: [storeHub(), storeHub("personal")])
     let lookup = try f.action(.sendSignal)
+    try expect(workspace.composerStatus == .checkSendStatus && workspace.composerVerificationNotice == "Delivery is unconfirmed.")
+    try f.snapshot(hubs: [storeHub(), storeHub("personal")])
+    try expect(f.written.isEmpty, "Snapshot burst duplicated a pending lookup")
     try expect(lookup["reconcile_only"] as? Bool == true && lookup["idempotency_key"] as? String == first["idempotency_key"] as? String)
     f.now = start + 1800
     try expect(workspace.sendProtectionExpired && workspace.sendProtectionDeadline == start + 1800)
-    workspace.expireComposer()
-    workspace.sendComposer()
+    try f.snapshot(hubs: [storeHub(), storeHub("personal")])
     try expect(f.written.isEmpty, "Lookup extended the original protection window")
     workspace.editComposer("Explicitly revised")
     workspace.sendComposer()
     let revised = try f.action(.sendSignal)
     try expect(revised["reconcile_only"] == nil && revised["idempotency_key"] as? String != first["idempotency_key"] as? String)
+}
+
+@MainActor
+private func backgroundComposerSettlement() throws {
+    for isReply in [false, true] {
+        let f = StoreFixture(), store = isReply ? f.app.inbox : f.app.workspace
+        try f.snapshot()
+        if isReply {
+            store.open(mode: .activity)
+            try f.activity(f.action(.openDirectory), rows: [storeRow()])
+            let parent = try store.activityRows.first.unwrap("Missing reply parent")
+            store.selectActivity(.init(parent))
+            store.reply(to: parent)
+        } else {
+            try expect(store.openComposer(hub: "work", target: "work:sender", display: "Editor"))
+        }
+        store.editComposer("Original draft")
+        store.sendComposer()
+        let send = try f.action(.sendSignal)
+        try f.receive(.composerResult, ["request_id": send["request_id"]!, "hub": "work",
+                                       "ok": false, "committed": false, "outcome_unknown": true])
+        try f.snapshot()
+        let first = try f.action(.sendSignal)
+        try expect(first["reconcile_only"] as? Bool == true && first["idempotency_key"] as? String == send["idempotency_key"] as? String)
+        try f.receive(.composerResult, ["request_id": first["request_id"]!, "hub": "work",
+                                       "ok": false, "committed": false, "outcome_unknown": true])
+        try f.snapshot()
+        try expect(f.written.isEmpty && store.composerVerificationNotice == "Delivery is unconfirmed.")
+        store.editComposer("New draft")
+        f.now += 30
+        try f.snapshot()
+        let lookup = try f.action(.sendSignal)
+        try expect(lookup["reconcile_only"] as? Bool == true && lookup["message"] as? String == "Original draft" &&
+                   lookup["in_reply_to"] as? String == (isReply ? "work:signal" : nil))
+        try f.receive(.composerResult, ["request_id": lookup["request_id"]!, "hub": "work",
+                                       "signal_id": "work:sent", "ok": true, "committed": true, "receipt_authority": storeAuthority()])
+        if isReply {
+            let ack = try f.action(.ackSignals)
+            try expect(ack["signal_id"] as? String == "signal" && ack["expected_row_generation"] as? String == "generation-7")
+        }
+        try expect(store.composerStatus == .ready && store.draft?.text == "New draft" && store.composerVerificationNotice == nil)
+        try f.snapshot()
+        try expect(f.written.isEmpty)
+    }
 }
 
 @MainActor
@@ -507,6 +555,17 @@ private func menuPresentation() throws {
     try expect(groups.map(\.id) == ["agent", "editor"] && groups.map(\.total) == [10, 1] && groups.map { $0.preview.count } == [8, 1])
     try expect(groups.first?.preview.map(\.session_id) == (0..<8).map { "s\($0)" })
     try expect(menu.reloadCount == 4 && menu.reloadCommands == ["/reload"])
+    candidates[8]["needs_reload"] = true
+    candidates[9]["reload_command"] = nil
+    candidates[11]["needs_reload"] = true
+    let harnesses = ["agent", "editor"].enumerated().map { order, id -> [String: Any] in
+        var row: [String: Any] = ["id": id, "display_name": id.capitalized, "order": order, "sf_symbol": "terminal", "tint": "blue", "tier": "stable"]
+        if id == "agent" { row["reload_command"] = "/refresh-agents" }
+        return row
+    }
+    try f.snapshot(hubs: [active, broken], fields: ["available": candidates, "harnesses": harnesses])
+    let editor = try menu.available.first(where: { $0.harness == "editor" }).unwrap("Missing fixture editor")
+    try expect(menu.reloadCommands == ["/refresh-agents"] && menu.reloadCommand(editor) == nil)
     try f.snapshot(hubs: [storeHub(), broken.merging(["enabled": false]) { _, new in new }], fields: ["unread_count": 1])
     try expect(f.app.statusItemPresentation.visualState == .active && f.app.statusItemPresentation.badgeText == "1")
     try f.snapshot(fields: ["unread_count": 0])
@@ -3658,7 +3717,7 @@ private func aliasedPromptGuardDestination() throws {
             try f.snapshot(hubs: [storeHub("work", ["url": before, "trust": "trusted"])])
             let original = try f.app.hub("work").unwrap("Missing trusted profile")
             settings.editHub(.init(name: "work", key: "url"), text: after, original: before)
-            let title = long == "http://127.0.0.2" ? "Protected (Fenced)" : "Trusted (Unfenced)"
+            let title = long == "http://127.0.0.2" ? "Warn Agents (Default)" : "Trust All"
             try expect(settings.promptGuard(original: original, url: after).title == title)
             try expect(settings.saveHub(original: original, name: "work", url: after, auth: .oidc))
             let save = try f.action(.setupSaveHub)
@@ -3678,9 +3737,9 @@ private func upgradePromptGuard() throws {
     try f.snapshot(hubs: [storeHub("work", ["trust": "untrusted"])])
     let original = try f.app.hub("work").unwrap("Missing protected profile")
     let url = original.formProfile.url
-    try expect(settings.promptGuard(original: original, url: url).title == "Protected (Fenced)")
+    try expect(settings.promptGuard(original: original, url: url).title == "Warn Agents (Default)")
     settings.editHub(.init(name: original.name, key: "trust"), text: "trusted", original: "untrusted")
-    try expect(settings.promptGuard(original: original, url: url).title == "Trusted (Unfenced)")
+    try expect(settings.promptGuard(original: original, url: url).title == "Trust All")
     try expect(settings.saveHub(original: original, name: original.name, url: url, auth: .oidc))
     let save = try f.action(.setupSaveHub)
     try expect(save["url"] == nil && save["trust"] as? String == "trusted" && save["trust_url"] as? String == url)
@@ -3860,7 +3919,7 @@ private func joinDefaultChoice() throws {
 private func inviteStore() throws {
     let f = StoreFixture(), settings = f.app.settings
     try f.snapshot()
-    settings.reviewInvite("{\"url\":\"https://work.example.com\",\"token\":\"invite-secret\",\"trust\":\"trusted\"}")
+    settings.reviewInvite("{\"url\":\"https://work.example.com\",\"token\":\"invite-secret\"}")
     let preview = try f.action(.pasteHubInvite)
     try expect(preview["parse_only"] as? Bool == true)
     let invite: [String: Any] = ["url": "https://work.example.com", "endpoint": "https://work.example.com", "name": "work",
@@ -3885,6 +3944,81 @@ private func inviteStore() throws {
     try expect(replacement["parse_only"] as? Bool == true && (replacement["invite"] as? String)?.contains("secret") == false)
     settings.joinInvite(reviewed)
     try expect(f.written.isEmpty, "Old review was usable after URL changed")
+}
+
+@MainActor
+private func addHubInputReview() throws {
+    let f = StoreFixture(), settings = f.app.settings
+    try f.snapshot(hubs: [storeHub("work", ["trust": "trusted"])])
+    let owner = settings.openDiagnosticSheet(.hubInvite)
+    let url = "https://work.example.com"
+    settings.reviewInvite("cito join \(url)")
+    try expect(f.written.isEmpty && !settings.inviteReviewPending && settings.sheetDiagnostic(for: owner) != nil)
+    let command = "cito setup --hub work --url \(url) --auth token --token fixture-token"
+    settings.reviewInvite(command)
+    settings.reviewInvite(" \(command) ")
+    let first = try f.action(.pasteHubInvite)
+    try expect(first["invite"] as? String == command && first["parse_only"] as? Bool == true && settings.inviteReviewPending && f.written.isEmpty)
+    let json = "{\"url\":\"\(url)\"}"
+    settings.reviewInvite(json)
+    let second = try f.action(.pasteHubInvite)
+    try expect(second["invite"] as? String == json)
+    let config: [String: Any] = ["url": url, "endpoint": url, "name": "work", "review": ["revision": "review",
+        "rejoin": true, "enabled": true, "has_saved_token": false, "has_invite_token": false]]
+    try f.receive(.hubInvite, ["request_id": first["request_id"]!, "config": config])
+    try expect(settings.invite == nil && settings.inviteReviewPending)
+    try f.receive(.hubInvite, ["request_id": second["request_id"]!, "config": config])
+    let stale = try settings.invite.unwrap("Missing JSON review")
+    try expect(stale.isRejoin && settings.joinTrust == .trusted && !settings.inviteReviewPending)
+    settings.reviewInvite(url)
+    let third = try f.action(.pasteHubInvite)
+    try expect(third["invite"] as? String == url && settings.invite == nil)
+    try f.receive(.hubInvite, ["request_id": third["request_id"]!, "config": config])
+    let current = try settings.invite.unwrap("Missing URL review")
+    try expect(!settings.joinInvite(stale) && f.written.isEmpty)
+    let field = SettingsStore.HubField(name: "work", key: "token")
+    settings.editHub(field, text: "draft-token", original: "")
+    settings.reviewInvite("https://personal.example.com")
+    try expect(settings.invite == current && !settings.joinInvite(current) && f.written.isEmpty)
+    f.app.discard(.settingsHubField(field))
+    settings.reviewInvite("https://personal.example.com")
+    let closing = try f.action(.pasteHubInvite)
+    settings.dismissDiagnosticSheet(owner)
+    try f.receive(.hubInvite, ["request_id": closing["request_id"]!, "config": config])
+    try expect(settings.invite == nil && !settings.inviteReviewPending && f.written.isEmpty)
+}
+
+@MainActor
+private func directoryScopeVisibility() throws {
+    let f = StoreFixture(), directory = f.app.workspace
+    try f.snapshot(hubs: [storeHub(), storeHub("personal")])
+    directory.open()
+    let own = [storePeer("alice-desktop"), storePeer("alice-laptop", host: "laptop")]
+    let other = storePeer("bob", own: false).merging(["user": "bob"]) { _, new in new }
+    func apply(_ action: [String: Any], peers: [[String: Any]], count: Int? = nil, status: String = "ok") throws {
+        let hub = action["hub"] as? String ?? ""
+        let hubs = hub.isEmpty ? ["work", "personal"] : [hub]
+        try f.directory(action, fields: ["peers": peers, "matched_count": count ?? peers.count,
+            "effective_scope": ["constraint": "resolved", "hubs": hubs, "searched_hubs": hubs],
+            "query_outcome": ["status": status], "hub_outcomes": hubs.map { ["hub": $0, "status": status] }])
+    }
+    try apply(f.action(.openDirectory), peers: own + [other])
+    try expect(directory.showsDirectoryScopeFilter)
+    var query = directory.query
+    query.hub = "work"
+    directory.changeQuery(query)
+    try apply(f.action(.queryDirectory), peers: own)
+    try expect(!directory.showsDirectoryScopeFilter)
+    directory.refresh()
+    try apply(f.action(.queryDirectory), peers: own, count: 3)
+    try expect(directory.showsDirectoryScopeFilter, "Truncation cannot prove a single principal")
+    directory.refresh()
+    try apply(f.action(.queryDirectory), peers: own, status: "partial")
+    try expect(directory.showsDirectoryScopeFilter, "Partial coverage cannot prove a single principal")
+    query.scope = .mine
+    directory.changeQuery(query)
+    try apply(f.action(.queryDirectory), peers: own)
+    try expect(directory.showsDirectoryScopeFilter, "All must stay reachable from Mine")
 }
 
 @MainActor
@@ -3937,7 +4071,7 @@ private func channelStore() throws {
     f.app.resolveConfirmation(try f.app.confirmation.unwrap("No detach review").id, accepted: true)
     let attach = try f.action(.setHumanDevice)
     try expect(attach["paused"] == nil && attach["attach"] as? Bool == false && attach["expected_binding"] != nil)
-    try expect(settings.sharedInbox?.deliverySummary.contains("No external destinations are enabled") == true)
+    try expect(settings.sharedInbox?.deliverySummary == "Receives messages on this Hub. No external destinations are enabled.")
     let paused = hub.merging(["human_paused": true, "human_control_revision": 4]) { _, next in next }
     try f.snapshot(hubs: [paused])
     try expect(settings.sharedInbox?.paused == true && settings.sharedInbox?.deliverySummary.contains("Delivery is paused") == true)
@@ -4234,7 +4368,9 @@ private func renderedFoundationPrimitives(_ appearance: NSAppearance.Name) throw
     let surface = SurfaceHost(CitoFittedHeightLayout {
         HStack {
             CitoFilterMenu(title: "All Types", accessibilityTitle: "Type filter", isActive: false) { Button("People") {} }
-            CitoFilterMenu(title: "Remote MCP", accessibilityTitle: "Device filter", isActive: true) { Button("All Devices") {} }
+            CitoFilterMenu(title: "Remote MCP", accessibilityTitle: "Device filter", isActive: true, showsActiveBackground: true) {
+                Button("All Devices") {}
+            }
             Spacer()
             CitoHelpButton(title: "About delivery", explanation: "Signals arrive through your Hub. Active sessions receive them immediately.",
                            consequence: "Offline sessions receive them when they reconnect.")
@@ -5154,6 +5290,7 @@ private extension Optional {
 func storeTests() -> [(String, @MainActor () throws -> Void)] {
     [("Store Composer intent and 1800-second boundary", composerStore),
      ("Store unchanged draft retries only after definite non-commit", composerRetriesDefiniteNonCommit),
+     ("Snapshot reconciliation isolates newer drafts and preserves committed reply acknowledgement", backgroundComposerSettlement),
      ("Shared composer honors marked text and protected sends for both draft types", sharedComposerSubmission),
      ("Optional app and connecting Hub diagnostics remain neutral until a failure", optionalProjectionHealth),
      ("Captured daemon session targets require positive approval identification", daemonApprovalTargets),
@@ -5221,6 +5358,8 @@ func storeTests() -> [(String, @MainActor () throws -> Void)] {
      ("Store Edit Hub reviewed name reset and built-in guard", editHubNameReset),
      ("Store Join Hub local default choice across revised names", joinDefaultChoice),
      ("Store non-mutating invite review", inviteStore),
+     ("Store Add Hub entry reviews only the latest input and honors draft fences", addHubInputReview),
+     ("Directory hides All and Mine only when full results are all yours", directoryScopeVisibility),
      ("Store personal destination, service, Inbox, and attachment independence", channelStore),
      ("Store app presentation and one-time First Signal Guide", settingsAppPresentation),
      ("Store Settings visit and operation diagnostic ownership", settingsDiagnosticOwnership),

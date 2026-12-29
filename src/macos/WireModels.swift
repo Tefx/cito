@@ -776,7 +776,7 @@ enum HubTrust: String, CaseIterable {
     case untrusted, trusted
 
     init(projected: String?) { self = projected == "trusted" ? .trusted : .untrusted }
-    var title: String { self == .trusted ? "Trusted (Unfenced)" : "Protected (Fenced)" }
+    var title: String { self == .trusted ? "Trust All" : "Warn Agents (Default)" }
 }
 struct HubFormProfile: Equatable {
     var name: String

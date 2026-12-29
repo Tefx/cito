@@ -563,7 +563,8 @@ private func nativeHelpers() throws {
     try expect(!NativeSurfaceTokens.isUrgent(expiresAt: now, now: now))
     try expect(NativeSurfaceTokens.isUrgent(expiresAt: now + 59.999, now: now))
     try expect(!NativeSurfaceTokens.isUrgent(expiresAt: now + 60, now: now))
-    try expect(try contrast(NSColor(NativeSurfaceTokens.urgentForeground), NSColor(NativeSurfaceTokens.urgentBackground)) >= 4.5)
+    try expect(HubTrust.untrusted.rawValue == "untrusted" && HubTrust.untrusted.title == "Warn Agents (Default)")
+    try expect(HubTrust.trusted.rawValue == "trusted" && HubTrust.trusted.title == "Trust All")
 }
 
 private func contrast(_ a: NSColor, _ b: NSColor) throws -> Double {
@@ -594,7 +595,7 @@ private func designTokens() throws {
                     let channels = [rgb.redComponent, rgb.greenComponent, rgb.blueComponent].map { UInt32(($0 * 255).rounded()) }
                     try expect(channels == [hex >> 16, (hex >> 8) & 255, hex & 255] && rgb.alphaComponent == 1)
                 }
-                let hairline = CitoPalette.hairline.usingColorSpace(.sRGB)
+                let hairline = CitoTokens.hairlineInk.usingColorSpace(.sRGB)
                 try expect(hairline?.redComponent == (dark ? 1 : 0) && abs((hairline?.alphaComponent ?? 0) - 0.08) < 0.001)
                 try expect(try contrast(CitoPalette.primaryInk, CitoPalette.primaryFill) >= 4.5, "Primary action in \(name)")
                 try expect(try contrast(CitoTokens.selectedSegment.ink, CitoTokens.selectedSegment.surface) >= 4.5, "Selected segment in \(name)")
@@ -605,6 +606,16 @@ private func designTokens() throws {
                     }
                     try expect(try contrast(colors.outline, colors.surface) >= 3, "\(tone) outline in \(name)")
                 }
+                let urgent = CitoTokens.urgentApprovalBadge
+                let amberCard = NSColor(srgbRed: dark ? 66.0 / 255 : 1, green: dark ? 48.0 / 255 : 240.0 / 255,
+                                        blue: (dark ? 26.0 : 218.0) / 255, alpha: 1)
+                try expect(try contrast(urgent.ink, urgent.surface) >= 4.5 && contrast(urgent.ink, amberCard) >= 4.5,
+                           "Urgent badge text in \(name)")
+                try expect(try contrast(urgent.outline, amberCard) >= 3 && contrast(urgent.outline, urgent.surface) >= 3,
+                           "Urgent badge outline in \(name)")
+                try expect(try contrast(CitoTokens.fieldOutline, CitoPalette.card) >= 3 &&
+                           contrast(CitoTokens.checkboxFill, CitoPalette.card) >= 3 &&
+                           contrast(CitoTokens.checkboxCheckmark, CitoTokens.checkboxFill) >= 4.5, "Checkbox in \(name)")
                 for tint in [nil, "blue", "teal", "red", "pink", "purple", "amber", "success", "unknown"] {
                     try expect(try contrast(.white, NSColor(CitoTokens.badgeFill(tint: tint))) >= 4.5, "Badge \(tint ?? "neutral") in \(name)")
                 }
@@ -794,6 +805,7 @@ struct CoreFoundationTests {
             ("Receipt authority and object fences", authorityFences), ("Bounded Directory projection-loss retry", directoryRecovery),
             ("Composer draft pin and protection", composerProtection), ("Device CAS and approval identities", managementModels),
             ("Native geometry, URLs and shortcuts", nativeHelpers), ("Markdown previews and raw copy", markdownPreviews),
+            ("Activity held reasons remain distinct and readable", activityHeldReasons),
             ("Design-system token contrast in light, dark, and high contrast", designTokens),
             ("Editorial primitives fit compact content with header, disclosure, and actions", editorialPrimitives),
             ("Status icon preserves the three-part AppIcon mark and isolates warning clearance at 1× and 2×", statusIconCutoutPixels)

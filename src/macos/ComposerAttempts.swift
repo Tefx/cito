@@ -6,6 +6,7 @@ struct ComposerAttempts {
     static let protectionWindow: TimeInterval = 1_800
     private static let receiptLimit = 32
     private static let requestsPerIntent = 64
+    private static let lookupInterval: TimeInterval = 30
 
     struct Pin: Equatable {
         let editor: UUID
@@ -65,8 +66,10 @@ struct ComposerAttempts {
         let intent: Intent
         let pin: Pin
         let payload: String
+        let firstRequest: String
         var requests: [String: ControlFence]
         var latest: String
+        var nextLookup: Date
     }
     private struct Pending {
         let request: String
@@ -74,8 +77,10 @@ struct ComposerAttempts {
     }
     private var unresolved: [String: Reservation] = [:]
     private var active: Pending?
+    // A lookup must never tie up a newer, explicitly authored send.
+    private var background: Pending?
     var pending: String? { active?.request }
-    var nextDeadline: Date? { active?.deadline }
+    var nextDeadline: Date? { [active?.deadline, background?.deadline].compactMap { $0 }.min() }
     private(set) var awaitingAuthority = Set<String>()
 
     enum AdmissionError: Error, Equatable {
@@ -93,6 +98,7 @@ struct ComposerAttempts {
         let ownsDraft: Bool
         let publication: Publication?
         let receipt: ReceiptEnvelope?
+        let firstRequest: String
     }
 
     mutating func edit(_ draft: inout Draft, text: String) {
@@ -122,46 +128,101 @@ struct ComposerAttempts {
             guard canLookup else { throw AdmissionError.lookupUnavailable }
             reconcile = true
         }
-        let key = draft.intent.key
-        let live = unresolved.filter { $0.key == key || $0.value.intent.protectionDeadline.map { now < $0 } == true }
+        var intent = draft.intent
+        if !reconcile { intent.publication = .unresolved(since: now) }
+        if let reservation = unresolved[intent.key], background?.request == reservation.latest { throw AdmissionError.pending }
+        let prepared = try register(intent: intent, pin: draft.pin, payload: payload, current: current, supportsLookup: canLookup,
+                                    reconcile: reconcile, requestID: requestID, now: now)
+        active = .init(request: requestID, deadline: now.addingTimeInterval(ReceiptTracker.timeout))
+        draft.intent = intent
+        return prepared
+    }
+
+    /// Use a live authority snapshot only to look up a reserved intent. No
+    /// current editor contents, new idempotency key, or publish path can enter.
+    mutating func reconcile(current: (String) -> ControlFence?, now: Date) -> (request: OutboundRequest.Prepared, protectedUntil: Date)? {
+        guard let lookup = nextLookup(current: current, now: now), lookup.reservation.nextLookup <= now else { return nil }
+        let reservation = lookup.reservation
+        let id = UUID().uuidString
+        guard let prepared = try? register(intent: reservation.intent, pin: reservation.pin, payload: reservation.payload,
+                                           current: lookup.authority, supportsLookup: true, reconcile: true, requestID: id, now: now) else { return nil }
+        background = .init(request: id, deadline: now.addingTimeInterval(ReceiptTracker.timeout))
+        return (prepared, lookup.protectedUntil)
+    }
+
+    func nextReconciliation(current: (String) -> ControlFence?, now: Date) -> Date? {
+        nextLookup(current: current, now: now)?.reservation.nextLookup
+    }
+
+    private func nextLookup(current: (String) -> ControlFence?, now: Date)
+        -> (reservation: Reservation, authority: ControlFence, protectedUntil: Date)? {
+        guard background == nil else { return nil }
+        for reservation in unresolved.values.sorted(by: { ($0.nextLookup, $0.intent.key) < ($1.nextLookup, $1.intent.key) }) {
+            guard reservation.latest != pending, let deadline = reservation.intent.protectionDeadline,
+                  deadline - Self.protectionWindow <= now, max(now, reservation.nextLookup) < deadline,
+                  reservation.requests.count < Self.requestsPerIntent,
+                  let authority = current(reservation.pin.authority.hub), authority.epoch != nil, authority.principal != nil,
+                  authority.sharesDraftAuthority(with: reservation.pin.authority), !awaitingAuthority.contains(authority.hub) else { continue }
+            return (reservation, authority, deadline)
+        }
+        return nil
+    }
+
+    private mutating func register(intent: Intent, pin: Pin, payload: String, current: ControlFence, supportsLookup: Bool,
+                                   reconcile: Bool, requestID: String, now: Date) throws -> OutboundRequest.Prepared {
+        let key = intent.key
+        let live = unresolved.filter { keyInRegistry, reservation in
+            keyInRegistry == key || reservation.latest == active?.request || reservation.latest == background?.request ||
+                reservation.intent.protectionDeadline.map { now < $0 } == true
+        }
         guard !requestID.isEmpty, !live.values.contains(where: { $0.requests[requestID] != nil }),
               (live[key] != nil || live.count < Self.receiptLimit),
               (live[key]?.requests.count ?? 0) < Self.requestsPerIntent else { throw AdmissionError.tooManyAttempts }
 
-        var fields: [String: Any] = ["hub": current.hub, "to": draft.pin.target, "message": payload,
+        var fields: [String: Any] = ["hub": current.hub, "to": pin.target, "message": payload,
                                      "idempotency_key": key, "request_id": requestID]
-        if canLookup, let epoch = current.epoch, let principal = current.principal {
+        if supportsLookup, let epoch = current.epoch, let principal = current.principal {
             fields["expected_authority"] = ["epoch": epoch, "endpoint": current.endpoint,
                                             "auth_mode": current.authMode, "principal_id": principal] as [String: Any]
-            if reconcile { fields["reconcile_only"] = true }
         }
-        switch draft.pin.origin {
+        if reconcile { fields["reconcile_only"] = true }
+        switch pin.origin {
         case .reply(let reply, _):
             fields["in_reply_to"] = reply.hub.isEmpty ? reply.signalID : "\(reply.hub):\(reply.signalID)"
             fields["parent_seq"] = reply.seq
         case .directory, .followUp: break
         }
         let prepared = try OutboundRequest(.sendSignal, fields: fields).prepare()
-        if !reconcile { draft.intent.publication = .unresolved(since: now) }
-        var reservation = live[key] ?? Reservation(intent: draft.intent, pin: draft.pin, payload: payload,
-                                                    requests: [:], latest: requestID)
+        var reservation = live[key] ?? Reservation(intent: intent, pin: pin, payload: payload, firstRequest: requestID,
+                                                     requests: [:], latest: requestID, nextLookup: now)
         reservation.requests[requestID] = current
         reservation.latest = requestID
+        // First unknown can be checked on the next snapshot. Subsequent checks
+        // are rate-limited, including immediate failures during an outage.
+        if reconcile { reservation.nextLookup = now.addingTimeInterval(Self.lookupInterval) }
         unresolved = live
         unresolved[key] = reservation
-        active = .init(request: requestID, deadline: now.addingTimeInterval(ReceiptTracker.timeout))
         return prepared
     }
 
     mutating func expire(draft: Draft?, now: Date) -> Settlement? {
-        guard let active, now >= active.deadline else { return nil }
-        return loseTransport(for: active.request, draft: draft)
+        guard let expired = [active, background].compactMap({ $0 }).first(where: { now >= $0.deadline }) else { return nil }
+        return loseTransport(for: expired.request, draft: draft)
     }
 
     mutating func loseTransport(for request: String, draft: Draft?) -> Settlement? {
-        guard pending == request, let submission = unresolved.values.first(where: { $0.latest == request }) else { return nil }
-        active = nil
-        return .init(outcome: .unknown, ownsDraft: owns(draft, submission), publication: nil, receipt: nil)
+        guard retire(request), let submission = unresolved.values.first(where: { $0.latest == request }) else { return nil }
+        return .init(outcome: .unknown, ownsDraft: owns(draft, submission), publication: nil, receipt: nil, firstRequest: submission.firstRequest)
+    }
+
+    private mutating func retire(_ request: String) -> Bool {
+        if active?.request == request { active = nil; return true }
+        if background?.request == request { background = nil; return true }
+        return false
+    }
+
+    func hub(for request: String) -> String? {
+        unresolved.values.lazy.compactMap { $0.requests[request]?.hub }.first
     }
 
     mutating func receive(_ receipt: ReceiptEnvelope, current: ControlFence?, draft: inout Draft?) -> Settlement? {
@@ -184,13 +245,13 @@ struct ComposerAttempts {
             guard sameAuthority, receipt.committed == true, !receipt.failed, receipt.outcome_unknown != true,
                   reference != nil else { return nil }
         }
-        if pending == submission.latest { active = nil }
+        _ = retire(submission.latest)
         let ownsDraft = owns(draft, submission)
         func result(_ outcome: Outcome, _ reference: ComposerReference? = nil) -> Settlement {
             let publication = reference.map {
                 Publication(requestID: request, authority: authority, mode: submission.pin.origin.mode, reference: $0)
             }
-            return .init(outcome: outcome, ownsDraft: ownsDraft, publication: publication, receipt: receipt)
+            return .init(outcome: outcome, ownsDraft: ownsDraft, publication: publication, receipt: receipt, firstRequest: submission.firstRequest)
         }
         guard sameAuthority else {
             invalidate(hub: authority.hub)
@@ -213,9 +274,8 @@ struct ComposerAttempts {
     }
 
     mutating func invalidate(hub: String) {
-        if unresolved.values.contains(where: { $0.pin.authority.hub == hub && $0.latest == pending }) {
-            active = nil
-        }
+        let retired = unresolved.values.filter { $0.pin.authority.hub == hub }
+        for reservation in retired { _ = retire(reservation.latest) }
         unresolved = unresolved.filter { $0.value.pin.authority.hub != hub }
     }
 
