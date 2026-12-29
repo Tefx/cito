@@ -115523,3 +115523,943 @@ phases:
 
       - Fresh post-commit offscreen render: 112 2x PNGs captured in /Users/tefx/Projects/cito/target/v135-signoff/screenshots-r3
       (timestamps strictly after f9e609e2).'
+- id: v136
+  name: 'V136 cito-uiux-v038 v7 UI/UX Optimization & Simplification Cycle [REQUIRES_SKILL:
+    ui-craft]'
+  status: pending
+  gate: 'Independent FULL acceptance gate (`gate.report.v2`) plus peer terminal verifiers
+    (`v136.verify-runtime`, `v136.verify-mcp-blackbox`, `v136.audit-uiux`) all PASS
+    on the same clean HEAD: (1) all 9 approved `cito-uiux-v038/v7` `@2x` plates archived
+    under `docs/design/v038-approved/` with verified `SHA256SUMS` and linked from
+    `docs/UI_CONTRACT.md`, `docs/HARNESS_UI_CONTRACT.md`, and `docs/WEBSITE_UI_CONTRACT.md`;
+    (2) `ui://cito/listener` (`mcp_app.rs`, `mcp-app.mjs`) and `cito_poll` retired,
+    `resources/list` -> `{"resources":[]}`, `resources/read` -> clean JSON-RPC error,
+    hosted `cito_inbox` enforces write-read duality and zero silent auto-ACK across
+    `content[0].text` and `structuredContent.signals`; (3) macOS companion implements
+    unified `+ Add Hub…` sheet (accepting `cito setup ...`, JSON invite, `https://...`
+    URL, never fictional `cito join`), `Incoming Message Safety` (`Warn Agents (Default)`
+    / `Trust All` keeping `untrusted`/`trusted` wire values), honest manifest-driven
+    `/reload` strip, Settings IA & single-confirm `Disconnect All Apps…`, Directory
+    single-principal auto-hide `All | Mine`, `Draft target` locked composer (no `pin.fill`,
+    automatic background reconciliation without manual `Check Send Status` loop),
+    Inbox `Search Inbox…` / tokenized `Expiring soon` (`CitoTokens.danger`) / held
+    delivery clarity (`authority_mismatch` -> `Sender account changed`), and deletion
+    of parallel `NativeSurfaceTokens`/`CitoMetrics`/`CitoHairline` shims; (4) Pi non-macOS
+    `auth_required` CLI guidance + expanded untrusted wake card cue, Telegram unrecognized
+    `/command` interception + friendly reply error copy, and truthful harness badge
+    declarations across `claude`/`codex`/`antigravity`; (5) mobile `402px`/`390px`
+    hero eyebrow single-line (`<= 36px`), retired MCP App/cito_poll docs removed,
+    unified Inbox/Add Hub/Incoming Message Safety/Linux Pi docs & refreshed `site/assets/screenshots/activity-dark.png`;
+    (6) `tools/capture_screenshots.py --offscreen --option-c` exits 0 with 11 stale
+    contrast coordinates fixed and `Sent`/`Follow Up`/`Add Hub` covered; (7) full
+    executable suite passes (`cargo fmt --check`, `git diff --check`, `clippy -D warnings`,
+    `tests/macos/run_swift_tests.sh`, Swift typechecks, `cargo test --locked --lib`,
+    `cargo nextest run --locked --test native --no-fail-fast`, `pi-bridge.mjs`, `site-clipboard.mjs`,
+    Pi PTY 80/110 cols, Playwright desktop + `390px`/`402px`, macOS stdio/daemon round-trips);
+    (8) REAL `kind: "actual"` v8 captures published to Visum `cito-uiux-v038` with
+    all 8 `v3` fix pins (`p_01MB04E9TNEW71EPPZQG4YERED`..`p_01MB04E9TX06FX3Q467B036SG2`)
+    replied to and resolved with concrete proof; (9) product version remains strictly
+    `0.37.0` with zero tags/releases/live-state mutations, English-only vendor-neutral
+    copy, zero integration-specific logic in `core/` or `src/macos/`, and all `v110`–`v135`
+    invariants preserved.'
+  context: 'Baseline & Hard Boundaries (Tier 2 dispatch `Personal:sig_e81f0f053501440f860bbd7beb523d7a`
+    from upstream Cito Architect `Personal:tefx-52de705d4a410f75`):
+
+    - Target repo: `/Users/tefx/Projects/cito` (`Tefx/cito`), baseline `origin/main
+    @ 256a454af78f36a3c9bfe78386f453eef05c5ffd`.
+
+    - Product version stays strictly at `0.37.0`. Do NOT bump version, modify `Cargo.toml`
+    / `Cargo.lock` versions, create git tags, publish releases, update Homebrew Tap,
+    dispatch Pages, or mutate live `~/.cito/`, running daemon, `/Applications/Cito.app`,
+    or `~/Applications/Cito.app`.
+
+    - English-only UI/code/comments/docs; strictly vendor-neutral examples (`personal`,
+    `work`, `alice`, `bob`, `acme/service`, `https://id.example.com`).
+
+    - Single-writer Vectl ownership; each implementation step executes in its own
+    isolated `.vectl/worktrees/<step>` worktree.
+
+    - Do NOT reintroduce integration-specific logic in `crates/cito-native/src/core/`
+    or `src/macos/*.swift`; preserve the symmetric `Node ↔ Hub ↔ Channels` ontology
+    and unified `HubEngine`.
+
+    - Preserve all prior contracted guarantees (`v110`–`v135` invariants, including
+    `MessageReaderView` C5/batching, reading zero ACK, `Mark All Read?`, destructive
+    confirms, `activity_bulk.version == 1`, `local_outbound_activity` schema v8, `delivery_hint`,
+    `256a454a` fail-closed neutral-terminal `cli_cmd` caller attribution, token-to-URL
+    binding, rejoin detection, draft-edit fences, and exact `untrusted`/`trusted`
+    wire values).
+
+    - Never put credentials or credential file contents in prompts/plans/reports/evidence.
+    (Visum uploads/downloads use host-provisioned `~/.config/visum/keys.env` at runtime.)
+
+    - Final delivery pushes accepted commits normally to `origin/main` (no history
+    rewrite) and reports back solely to upstream Architect `Personal:tefx-52de705d4a410f75`
+    (never double-ping human).
+
+
+    Approved Reference Archive (`cito-uiux-v038/v7`, `https://visum.platy-atlas.ts.net/?review=cito-uiux-v038&v=7`,
+    archived under `docs/design/v038-approved/` with `SHA256SUMS`):
+
+    - `menu-popover-dark` (`cf29c2bfab3d86616f44e3013dca21d4be9ae359e2ca59391ca421d8d6a3614f`,
+    720x1080)
+
+    - `directory-pinned-composer-dark` (`7db6759e43faef5ae7b34ed79a7d00d8a678f82a1e8aa93071475fe8df195501`,
+    1920x1280)
+
+    - `inbox-held-dark` (`711db2bbf15f0fa525bc4f8e8995644b71b11e39b21448995fc92a529376c253`,
+    2080x1360)
+
+    - `inbox-held-light` (`bf803e20e022ed8e64a38224f1abd591a885144426bde503620730710cc54ccc`,
+    2080x1360)
+
+    - `settings-apps-dark` (`3aeaf6de2fd0a49fcef12072abdebbc167f4501cf9333dbe750cce8f4adf6c06`,
+    1600x1280)
+
+    - `settings-hubs-dark` (`1aba374835578576ba0849e11e2dfc2eecdfbc31dc2fafd314eaf4e0e63726f4`,
+    1600x1280)
+
+    - `settings-add-hub-sheet-dark` (`5eb21ead56304c533171c5c4b37405285a380c05661fee8580e807e1d03535c3`,
+    1600x1280)
+
+    - `settings-channels-dark` (`c02d015a1effa3e6fa17767717c78fa3c9ea9fec134b9cd94fef12cc9221717b`,
+    1600x1280)
+
+    - `site-home-mobile-402` (`82e470681f06ee4a643ec137d9aa9a2b1089792bf6e6007841b4a0c581bca6ef`,
+    804x1748)
+
+
+    Source-grounded refinements relative to static v7 mockups:
+
+    1. In `Add Hub` sheet, accept Cito''s real CLI invite formats (`cito setup ...`,
+    JSON invite, `https://...` URL) — NOT a fictional `cito join` command.
+
+    2. In `Settings -> Human Channels`, update `"Receives signals on this Hub..."`
+    to `"Receives messages on this Hub..."`, and in `Settings -> Agent Apps` / Menu
+    Popover only render `/reload` when the plugin manifest provides `reloadCommand`
+    (never hardcode `/reload` for harnesses without one).
+
+
+    Open v3 Visum fix pins to resolve on `cito-uiux-v038` after publishing real `v8`
+    `actual` captures:
+
+    `p_01MB04E9TNEW71EPPZQG4YERED` (P1), `p_01MB04E9T7N39SXEH36MQBCTK3` (P2), `p_01MB04E9TR9H4TPAEPYZGFYYT0`
+    (P3), `p_01MB04E9TTKRWQV9J8WFJW47QJ` (P4), `p_01MB04E9TZSK2HDGDSCKMW39CG` (P5),
+    `p_01MB04E9V2H6SJZSHZJ44WRNE5` (P6), `p_01MB04E9TJRJH63S5CCVTHNA50` (P7), `p_01MB04E9TX06FX3Q467B036SG2`
+    (P8).'
+  depends_on:
+  - v135
+  steps:
+  - id: v136.archive-refs
+    name: Archive Approved cito-uiux-v038/v7 Reference Plates & SHA256SUMS
+    status: pending
+    description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
+      scope:\n  allowed_paths:\n    - docs/design/v038-approved/**\n  blocked_paths:\n\
+      \    - plan.yaml\n    - Cargo.toml\n    - Cargo.lock\n    - bin/**\n    - plugins/*/bin/**\n\
+      ```\n\n- **Deliver:**\n  - `[REF-1]` `docs/design/v038-approved/` — Fetch all\
+      \ 9 lossless `@2x` full-window approved plates from Visum review `cito-uiux-v038/v7`\
+      \ (`https://visum.platy-atlas.ts.net/?review=cito-uiux-v038&v=7`) using host-provisioned\
+      \ `~/.config/visum/keys.env` at runtime (never printing or recording credentials).\
+      \ Verify exact SHA-256 checksums and pixel dimensions for every plate:\n   \
+      \ - `menu-popover-dark.png` (`cf29c2bfab3d86616f44e3013dca21d4be9ae359e2ca59391ca421d8d6a3614f`,\
+      \ `720x1080`)\n    - `directory-pinned-composer-dark.png` (`7db6759e43faef5ae7b34ed79a7d00d8a678f82a1e8aa93071475fe8df195501`,\
+      \ `1920x1280`)\n    - `inbox-held-dark.png` (`711db2bbf15f0fa525bc4f8e8995644b71b11e39b21448995fc92a529376c253`,\
+      \ `2080x1360`)\n    - `inbox-held-light.png` (`bf803e20e022ed8e64a38224f1abd591a885144426bde503620730710cc54ccc`,\
+      \ `2080x1360`)\n    - `settings-apps-dark.png` (`3aeaf6de2fd0a49fcef12072abdebbc167f4501cf9333dbe750cce8f4adf6c06`,\
+      \ `1600x1280`)\n    - `settings-hubs-dark.png` (`1aba374835578576ba0849e11e2dfc2eecdfbc31dc2fafd314eaf4e0e63726f4`,\
+      \ `1600x1280`)\n    - `settings-add-hub-sheet-dark.png` (`5eb21ead56304c533171c5c4b37405285a380c05661fee8580e807e1d03535c3`,\
+      \ `1600x1280`)\n    - `settings-channels-dark.png` (`c02d015a1effa3e6fa17767717c78fa3c9ea9fec134b9cd94fef12cc9221717b`,\
+      \ `1600x1280`)\n    - `site-home-mobile-402.png` (`82e470681f06ee4a643ec137d9aa9a2b1089792bf6e6007841b4a0c581bca6ef`,\
+      \ `804x1748`)\n  - `[REF-2]` `docs/design/v038-approved/SHA256SUMS` — Write\
+      \ canonical `shasum -a 256` manifest matching all 9 files in sorted order so\
+      \ `shasum -a 256 -c SHA256SUMS` exits `0` from `docs/design/v038-approved/`.\n\
+      \n- **Implementation Notes (Non-Binding):**\n  - Discover Visum item download\
+      \ URLs via Visum MCP (`tool_search(\"visum\")`) or authenticated HTTPS fetch\
+      \ against `https://visum.platy-atlas.ts.net` reading `~/.config/visum/keys.env`\
+      \ in a subshell without echoing env vars. Verify pixel dimensions via `sips\
+      \ -g pixelWidth -g pixelHeight` or Python PNG header inspection.\n\n- **Boundary:**\
+      \ Owner `executor`, isolated worktree, writes strictly under `docs/design/v038-approved/**`.\
+      \ No code, contract doc, live daemon, or version edits. Rollback: clean git\
+      \ revert of `docs/design/v038-approved/`.\n- **Admit:** All 9 PNGs exist under\
+      \ `docs/design/v038-approved/`, `shasum -a 256 -c SHA256SUMS` reports 9 `OK`,\
+      \ every SHA-256 and `@2x` dimension matches the approved table verbatim, and\
+      \ `git diff --check` exits `0`.\n- **Recovery:** If Visum returns a digest mismatch\
+      \ or auth error, stop and report `BLOCKED` without substituting approximate\
+      \ or re-encoded PNGs."
+    verification: (cd docs/design/v038-approved && shasum -a 256 -c SHA256SUMS) &&
+      git diff --check
+    evidence_template: '- `shasum -a 256 -c SHA256SUMS` (in `docs/design/v038-approved/`):
+      9/9 OK matching all approved v7 hashes
+
+      - Pixel dimensions verified for all 9 PNGs (`720x1080`, `1920x1280`, `2080x1360`,
+      `1600x1280`, `804x1748`)
+
+      - `git status --short` & `git diff --check`: clean, only `docs/design/v038-approved/**`'
+    refs:
+    - docs/design/website/SHA256SUMS
+    agent: executor
+  - id: v136.hub-mcp
+    name: Hosted MCP Simplification (Retire ui://cito/listener & cito_poll) & Inbox
+      Anti-Silent-ACK Closure
+    status: pending
+    description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
+      scope:\n  allowed_paths:\n    - crates/cito-native/src/core/hub.rs\n    - crates/cito-native/src/core/hub/mcp.rs\n\
+      \    - crates/cito-native/src/core/hub/mcp_node.rs\n    - crates/cito-native/src/core/hub/mcp_app.rs\n\
+      \    - crates/cito-native/src/core/mcp_protocol.rs\n    - crates/cito-native/src/core/daemon/tools.json\n\
+      \    - crates/cito-native/src/core/hub/regression_tests.rs\n    - crates/cito-native/tests/hub/cases.rs\n\
+      \    - crates/cito-native/tests/support/daemon/config_and_hubs.rs\n    - crates/cito-native/tests/support/mcp-app.mjs\n\
+      \    - crates/cito-native/tests/support/distribution.rs\n  blocked_paths:\n\
+      \    - plan.yaml\n    - Cargo.toml\n    - Cargo.lock\n    - bin/**\n    - plugins/*/bin/**\n\
+      ```\n\n- **Deliver:**\n  - `[MCP-1]` Explicit Deletion (`core/hub/mcp_app.rs`,\
+      \ `tests/support/mcp-app.mjs`, `core/hub.rs`, `core/mcp_protocol.rs`, `core/hub/mcp.rs`)\
+      \ — Delete `crates/cito-native/src/core/hub/mcp_app.rs` and `crates/cito-native/tests/support/mcp-app.mjs`\
+      \ (`git rm`), remove `mod mcp_app;`, `LISTENER_RESOURCE_URI`, `_meta.ui.resourceUri`\
+      \ on `cito_listen`/`cito_status`, and `cito_poll` from tool schemas and dispatch.\
+      \ `resources/list` MUST return `{\"resources\": []}`; `resources/read` MUST\
+      \ return a clean JSON-RPC error. Preserve all 9 standard remote MCP tools, Outbound\
+      \ Webhooks (`events/subscribe`), lease/generation fences, and management proofs\
+      \ intact.\n  - `[MCP-2]` Write-Read Duality (`core/hub/mcp_node.rs::admit_signal`)\
+      \ — Replace the `mcp_app::signal` budget check with an exact `cito_inbox` projection\
+      \ + Markdown budget check so `cito_send` write admission matches hosted `cito_inbox`\
+      \ read budget (`RESULT_BUDGET`) on every accepted signal.\n  - `[MCP-3]` Hosted\
+      \ `cito_inbox` Anti-Silent-ACK (`core/hub/mcp.rs`, for `2025-06-18` and `2025-11-25`)\
+      \ — NEVER truncate `content[0].text` to 3 previews while auto-ACKing up to 50\
+      \ signals in `structuredContent`. Every signal returned on the page (and therefore\
+      \ eligible for `ack_page`) MUST be represented in BOTH `content[0].text` (sender,\
+      \ `signal_id`, `in_reply_to` if any, trust marker, message content) AND `structuredContent.signals`,\
+      \ budgeted together within `RESULT_BUDGET` strictly BEFORE applying page or\
+      \ explicit ACKs.\n  - `[MCP-4]` Tool Descriptions & Tests (`core/mcp_protocol.rs`,\
+      \ `core/daemon/tools.json`, `core/hub/regression_tests.rs`, `tests/hub/cases.rs`,\
+      \ `tests/support/daemon/config_and_hubs.rs`, `tests/support/distribution.rs`)\
+      \ — Update tool descriptions concisely for agent-driven `cito_inbox` checking\
+      \ without referencing `ui://cito/listener` or `cito_poll`; remove obsolete `mcp_app`/`cito_poll`\
+      \ tests (including `distribution.rs` `mcp-app.mjs` harness); add discriminating\
+      \ tests proving `resources/list == []`, `resources/read` JSON-RPC error, `cito_poll`\
+      \ rejection, write-read budget duality, and zero silent auto-ACK when many/long\
+      \ signals exceed one page.\n\n- **Implementation Notes (Non-Binding):**\n  -\
+      \ Check all references to `mcp_app`, `LISTENER_RESOURCE_URI`, `cito_poll`, and\
+      \ `mcp-app.mjs` across `crates/cito-native/` before final compile; keep `core/daemon/tools.json`\
+      \ untouched unless a description references retired listener App/poll semantics.\n\
+      \  - Preserve `v110`–`v135` Hub invariants including `delivery_hint`, `256a454a`\
+      \ fail-closed neutral-terminal `cli_cmd` caller attribution, and exact `untrusted`/`trusted`\
+      \ wire values.\n\n- **Boundary:** Owner `software-engineer`, isolated worktree,\
+      \ strictly `crates/cito-native/` Hub MCP & affected Rust/JS tests. No version\
+      \ bump (`0.37.0`), no `src/macos/`, `plugins/`, `site/`, or `docs/` edits. Rollback:\
+      \ git revert.\n- **Admit:** `cargo clippy --workspace --all-targets -- -D warnings`,\
+      \ `cargo test --locked --lib core::mcp_protocol`, `cargo test --locked --lib\
+      \ core::hub::`, and targeted native tests (`hub::cases`, `config_and_hubs`,\
+      \ `distribution`) pass with 0 failures and 0 warnings; zero remaining `mcp_app`/`cito_poll`/`ui://cito/listener`\
+      \ code references in `crates/cito-native/`.\n- **Recovery:** If an out-of-scope\
+      \ Rust caller breaks on `git rm mcp_app.rs`, report exact caller path/symbol\
+      \ cleanly rather than editing outside `allowed_paths`."
+    verification: 'cargo clippy --workspace --all-targets -- -D warnings && cargo
+      test --locked --lib core::mcp_protocol && cargo test --locked --lib core::hub::
+      && cargo nextest run --locked --test native -E ''test(/mcp|cito_inbox|cito_poll|listener|distribution/)''
+      --fail-fast'
+    evidence_template: '- Deleted files confirmed (`mcp_app.rs`, `mcp-app.mjs`) and
+      zero remaining code refs in `crates/cito-native/`
+
+      - `cargo clippy --workspace --all-targets -- -D warnings`: 0 warnings
+
+      - `cargo test --locked --lib core::mcp_protocol` & `core::hub::`: <counts>
+
+      - Targeted `--test native` (`hub::cases`, `config_and_hubs`, `distribution`):
+      <counts>
+
+      - Specific anti-silent-ACK & write-read duality test names and results'
+    refs:
+    - crates/cito-native/src/core/hub.rs
+    - crates/cito-native/src/core/hub/mcp.rs
+    - crates/cito-native/src/core/hub/mcp_node.rs
+    - crates/cito-native/src/core/hub/mcp_app.rs
+    - crates/cito-native/src/core/mcp_protocol.rs
+    - crates/cito-native/tests/support/distribution.rs
+    agent: software-engineer
+  - id: v136.harnesses
+    name: Pi Non-macOS Auth/Wake Cue, Telegram Command Interception & Harness Badge
+      Truthfulness
+    status: pending
+    description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
+      scope:\n  allowed_paths:\n    - plugins/pi/cito-bridge.ts\n    - plugins/telegram/native.rs\n\
+      \    - plugins/claude/plugin.json\n    - plugins/claude/native.rs\n    - plugins/claude/tests.rs\n\
+      \    - plugins/codex/plugin.json\n    - plugins/codex/native.rs\n    - plugins/codex/tests.rs\n\
+      \    - plugins/antigravity/plugin.json\n    - plugins/antigravity/native.rs\n\
+      \    - crates/cito-native/tests/support/pi-bridge.mjs\n    - crates/cito-native/tests/support/plugins/claude.rs\n\
+      \    - crates/cito-native/tests/support/plugins/codex.rs\n    - crates/cito-native/tests/support/plugins/antigravity.rs\n\
+      \    - crates/cito-native/tests/support/plugins/mod.rs\n  blocked_paths:\n \
+      \   - plan.yaml\n    - Cargo.toml\n    - Cargo.lock\n    - bin/**\n    - plugins/*/bin/**\n\
+      ```\n\n- **Deliver:**\n  - `[PI-1]` `plugins/pi/cito-bridge.ts` + `crates/cito-native/tests/support/pi-bridge.mjs`\
+      \ — On non-macOS (`process.platform !== \"darwin\"`), `auth_required` guidance\
+      \ directs users to CLI (`cito login <hub>` / `cito hubs`) instead of macOS Settings\
+      \ (keeping macOS guidance intact on `darwin`). Expanded untrusted wake cards\
+      \ preserve the visible `△ Untrusted · Verify before acting` cue. Add unit assertions\
+      \ in `pi-bridge.mjs` covering both `darwin` and non-`darwin` `auth_required`\
+      \ guidance and expanded untrusted wake card rendering.\n  - `[TG-1]` `plugins/telegram/native.rs`\
+      \ + `crates/cito-native/tests/support/plugins/mod.rs` — Intercept unrecognized\
+      \ `/command` messages (other than `/start`, including `/cmd@botname` forms)\
+      \ with a concise helpful English reply instead of forwarding them as normal\
+      \ agent replies; refine unquoted/failed-reply error copy to plain friendly English.\
+      \ Add test coverage verifying unrecognized commands are intercepted with zero\
+      \ agent forwarding while `/start` and normal quoted replies keep working.\n\
+      \  - `[BADGE-1]` `plugins/{claude,codex,antigravity}/{plugin.json,native.rs,tests.rs}`\
+      \ + `crates/cito-native/tests/support/plugins/{claude,codex,antigravity,mod}.rs`\
+      \ — Audit harness badge declarations (`supportsBadges`) and `update_badge` handlers\
+      \ across `claude`, `codex`, and `antigravity` against actual real UI consumers\
+      \ so no plugin advertises unimplemented badge support or silently fakes badge\
+      \ state inconsistently with its manifest (keep `version` strictly `\"0.37.0\"\
+      ` in all `plugin.json` manifests). Update tests to assert the truthful badge\
+      \ contract.\n\n- **Implementation Notes (Non-Binding):**\n  - Inspect `plugins/pi/cito-bridge.ts:461-467`\
+      \ for `auth_required` and wake-card expansion; inspect `plugins/claude/plugin.json`\
+      \ (`supportsBadges: true` + `claude/badges` file writer in `plugins/claude/native.rs`),\
+      \ `plugins/codex/native.rs:1376`, and `plugins/antigravity/native.rs:1892` (`supportsBadges:\
+      \ false` yet silent `Ok(json!({\"ok\":true}))` on `update_badge`).\n  - Keep\
+      \ all user-facing copy English-only and vendor-neutral; preserve `256a454a`\
+      \ fail-closed neutral-terminal caller attribution.\n\n- **Boundary:** Owner\
+      \ `software-engineer`, isolated worktree, strictly `plugins/{pi,telegram,claude,codex,antigravity}/`\
+      \ and plugin test suites. Do NOT modify `version: \"0.37.0\"` in `plugin.json`,\
+      \ `crates/cito-native/src/core/`, `src/macos/`, `site/`, or `docs/`. Rollback:\
+      \ git revert.\n- **Admit:** `cargo clippy --workspace --all-targets -- -D warnings`,\
+      \ `node --experimental-strip-types crates/cito-native/tests/support/pi-bridge.mjs`,\
+      \ and targeted plugin unit/integration tests pass with 0 failures and 0 warnings;\
+      \ audit rationale for `claude`/`codex`/`antigravity` badge declarations recorded\
+      \ in evidence.\n- **Recovery:** If badge audit reveals a core daemon contract\
+      \ assumption outside `allowed_paths`, report the exact symbol and stop without\
+      \ editing `crates/cito-native/src/core/`."
+    verification: node --experimental-strip-types crates/cito-native/tests/support/pi-bridge.mjs
+      && cargo clippy --workspace --all-targets -- -D warnings && cargo test --locked
+      --workspace --bins && cargo nextest run --locked --test native -E 'test(/plugins::|telegram/)'
+      --fail-fast
+    evidence_template: '- `node --experimental-strip-types crates/cito-native/tests/support/pi-bridge.mjs`:
+      <passed/failed>
+
+      - `cargo clippy --workspace --all-targets -- -D warnings`: 0 warnings
+
+      - Targeted plugin tests (`claude`, `codex`, `antigravity`, `telegram` unit +
+      `--test native` plugin suite): <counts>
+
+      - Badge audit decision & manifest/handler alignment summary for `claude`, `codex`,
+      `antigravity`'
+    refs:
+    - plugins/pi/cito-bridge.ts
+    - plugins/telegram/native.rs
+    - plugins/claude/plugin.json
+    - plugins/codex/plugin.json
+    - plugins/antigravity/plugin.json
+    - crates/cito-native/tests/support/pi-bridge.mjs
+    agent: software-engineer
+  - id: v136.macos-foundation
+    name: 'macOS Companion Shared Foundation: Tokens, Controls, Plain-English Models
+      & Store Seams'
+    status: pending
+    description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
+      scope:\n  allowed_paths:\n    - src/macos/CitoDesignSystem.swift\n    - src/macos/NativeHelpers.swift\n\
+      \    - src/macos/WireModels.swift\n    - src/macos/MarkdownCore.swift\n    -\
+      \ src/macos/SettingsStore.swift\n    - src/macos/WorkspaceStore.swift\n    -\
+      \ src/macos/ComposerAttempts.swift\n    - src/macos/MenuStore.swift\n    - src/macos/AppStore.swift\n\
+      \    - tests/macos/CoreFoundationTests.swift\n    - tests/macos/MarkdownTests.swift\n\
+      \    - tests/macos/StoreTests.swift\n  blocked_paths:\n    - plan.yaml\n   \
+      \ - Cargo.toml\n    - Cargo.lock\n    - bin/**\n    - plugins/*/bin/**\n```\n\
+      [REQUIRES_SKILL: ui-craft]\n\n- **Deliver:**\n  - Inspect archived v7 plates\
+      \ in `docs/design/v038-approved/` before editing.\n  - `[MAC-F1]` Canonical\
+      \ Tokens & Controls (`CitoDesignSystem.swift`, `NativeHelpers.swift`) — Establish\
+      \ `CitoTokens` as the single token authority for typography, spacing, hairlines,\
+      \ and `CitoTokens.danger`-backed urgent approval badge tokens (`>= 4.5:1` text\
+      \ and `>= 3:1` border on both Light `#FFF0DA` and Dark amber cards; zero hardcoded\
+      \ `#C0392B`/white stroke). Keep only minimal forwarding shims for `NativeSurfaceTokens`/`CitoMetrics`/`CitoHairline`\
+      \ in `NativeHelpers.swift` so Wave 3 parallel view steps compile cleanly before\
+      \ shim deletion in `v136.consolidate-gallery`. Fix `CitoToggleStyle(shape: .checkbox)`\
+      \ to be clearly legible on warm dark and light cards. Fix `CitoSearchField`\
+      \ to render a single crisp border (zero static double border, Cobalt accent\
+      \ on focus, legible placeholder).\n  - `[MAC-F2]` Plain-English Vocabulary &\
+      \ Held Reasons (`WireModels.swift`, `MarkdownCore.swift`, `SettingsStore.swift`)\
+      \ — Update `HubTrust.title` to `\"Warn Agents (Default)\"` (`untrusted`) and\
+      \ `\"Trust All\"` (`trusted`) while keeping exact wire values `untrusted`/`trusted`\
+      \ unchanged. Preserve all 9 truthful `activityHeldReason` mappings in `MarkdownCore.swift`\
+      \ while updating `\"authority_mismatch\"` to `\"Sender account changed\"`. Update\
+      \ `SettingsStore.swift` delivery summary from `\"Receives signals on this Hub...\"\
+      ` to `\"Receives messages on this Hub...\"`.\n  - `[MAC-F3]` Store & Model Seams\
+      \ (`SettingsStore.swift`, `WorkspaceStore.swift`, `ComposerAttempts.swift`,\
+      \ `MenuStore.swift`, `AppStore.swift`) — Support unified `+ Add Hub…` invite/URL\
+      \ parsing (`cito setup ...`, JSON invite, `https://...` URL — never fictional\
+      \ `cito join`) with auto-review on paste/entry while preserving 100% of token-to-URL\
+      \ binding, rejoin detection, and draft-edit fences. Automatically reconcile\
+      \ uncertain/pending composer sends in the background via daemon snapshot refreshes\
+      \ without forcing manual `\"Check Send Status\"` button loops (preserving honest\
+      \ uncertainty notice until settled). Expose single-principal Directory scope\
+      \ visibility helper so `All | Mine` auto-hides when only one user principal\
+      \ exists. Keep `MenuStore` reload commands strictly manifest-driven (`reloadCommand`\
+      \ only; zero hardcoded `/reload`).\n  - `[MAC-F4]` Unit Tests (`tests/macos/CoreFoundationTests.swift`,\
+      \ `MarkdownTests.swift`, `StoreTests.swift`) — Update and extend Swift unit\
+      \ tests for canonical tokens/contrast, `Warn Agents (Default)`/`Trust All`,\
+      \ `authority_mismatch`, `\"Receives messages\"`, invite parsing, automatic background\
+      \ send reconciliation, and single-principal scope visibility.\n\n- **Implementation\
+      \ Notes (Non-Binding):**\n  - Keep `src/macos/` free of integration-specific\
+      \ branches; preserve all `v110`–`v135` store invariants (`MessageReaderView`\
+      \ C5/batching, reading zero ACK, `activity_bulk.version == 1`, `local_outbound_activity`\
+      \ schema v8, draft-edit fences).\n  - Leave view-file edits (`Settings*View.swift`,\
+      \ `MenuPopoverView.swift`, `QuickSearch*.swift`, `Inbox*.swift`, `ApprovalsView.swift`)\
+      \ to Wave 3 parallel view steps (`v136.macos-settings-menu`, `v136.macos-workspace`).\n\
+      \n- **Boundary:** Owner `frontend-engineer`, isolated worktree, macOS shared\
+      \ design system, models, stores, and Swift unit tests only. No version bump\
+      \ (`0.37.0`), no Rust/site/docs edits. Rollback: git revert.\n- **Admit:** `tests/macos/run_swift_tests.sh`\
+      \ passes 100% and Swift companion build/typecheck compiles cleanly with 0 warnings.\n\
+      - **Recovery:** If a store API change breaks an untouched Wave 3 view file's\
+      \ compilation, keep a minimal backward-compatible signature until Wave 3 migrates\
+      \ the view and `v136.consolidate-gallery` deletes the shim."
+    verification: tests/macos/run_swift_tests.sh && git diff --check
+    evidence_template: '- `tests/macos/run_swift_tests.sh`: <passed/failed>
+
+      - Swift companion build/typecheck: 0 warnings, 0 errors
+
+      - Summary of canonical `CitoTokens` additions, `HubTrust`/`activityHeldReason`/SettingsStore
+      copy updates, and background send reconciliation + single-principal scope helpers'
+    refs:
+    - src/macos/CitoDesignSystem.swift
+    - src/macos/NativeHelpers.swift
+    - src/macos/WireModels.swift
+    - src/macos/MarkdownCore.swift
+    - src/macos/SettingsStore.swift
+    - src/macos/WorkspaceStore.swift
+    - src/macos/ComposerAttempts.swift
+    - src/macos/MenuStore.swift
+    - tests/macos/StoreTests.swift
+    depends_on:
+    - v136.archive-refs
+    agent: frontend-engineer
+  - id: v136.site-docs
+    name: Website Mobile Hero Fix, Retired MCP App Doc Removal & Contract/Docs Synchronization
+    status: pending
+    description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
+      scope:\n  allowed_paths:\n    - site/index.html\n    - site/styles/main.css\n\
+      \    - site/styles/tokens.css\n    - site/scripts/hero-preview.js\n    - site/scripts/site-ui.js\n\
+      \    - site/docs/guide.html\n    - site/docs/architecture.html\n    - site/docs/hosting.html\n\
+      \    - site/docs/plugins.html\n    - docs/UI_CONTRACT.md\n    - docs/HARNESS_UI_CONTRACT.md\n\
+      \    - docs/WEBSITE_UI_CONTRACT.md\n    - docs/DESIGN.md\n    - docs/EXPERIENCE.md\n\
+      \    - docs/MACOS_DESIGN_SYSTEM.md\n    - docs/IMAGEGEN_PROMPTS.md\n    - README.md\n\
+      \    - crates/cito-native/tests/support/site-clipboard.mjs\n    - crates/cito-native/tests/support/site-visual-audit.mjs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - Cargo.toml\n    - Cargo.lock\n   \
+      \ - bin/**\n    - plugins/*/bin/**\n```\n[REQUIRES_SKILL: ui-craft]\n\n- **Deliver:**\n\
+      \  - Inspect archived `docs/design/v038-approved/site-home-mobile-402.png` and\
+      \ all 8 macOS plates in `docs/design/v038-approved/` before editing.\n  - `[SITE-1]`\
+      \ Mobile Hero Eyebrow (`site/index.html`, `site/styles/main.css`, `tests/support/site-visual-audit.mjs`)\
+      \ — Fix the mobile `402px` / `390px` hero eyebrow pill so `Built for Pi · Open\
+      \ to Codex, Grok & more` stays cleanly on a single line (`<= 36px` height) with\
+      \ zero horizontal overflow. Extend `site-visual-audit.mjs` to check `402x874`\
+      \ alongside `1440x900`, `1024x800`, and `390x844` and assert the eyebrow pill\
+      \ stays single-line (`<= 36px` height).\n  - `[SITE-2]` Retire Obsolete MCP\
+      \ App & `cito_poll` References (`site/**`, `docs/**`, `README.md`) — Remove\
+      \ all references to retired `ui://cito/listener`, `cito_poll`, `mcp-app.mjs`,\
+      \ and Remote MCP App manual-copy guidance; document agent-driven `cito_inbox`\
+      \ checking (dual Markdown + `structuredContent` budgeting, zero silent auto-ACK)\
+      \ cleanly instead.\n  - `[SITE-3]` Unified Vocabulary, Quickstart & Reference\
+      \ Links (`site/index.html`, `site/docs/{guide,architecture,hosting,plugins}.html`,\
+      \ `docs/{UI_CONTRACT,HARNESS_UI_CONTRACT,WEBSITE_UI_CONTRACT,DESIGN,EXPERIENCE,MACOS_DESIGN_SYSTEM,IMAGEGEN_PROMPTS}.md`,\
+      \ `README.md`) — Sync all pages and contracts with unified Inbox labels (`For\
+      \ Me / Unread / Sent / All` replacing `\"All Activity\"` -> `\"All\"`, `\"Search\
+      \ Inbox…\"` replacing `\"Search Activity…\"`), unified `+ Add Hub…` (real `cito\
+      \ setup ...`, JSON invite, `https://...` URLs — never fictional `cito join`),\
+      \ `Incoming Message Safety` (`Warn Agents (Default)` / `Trust All` with unchanged\
+      \ `untrusted`/`trusted` wire values), honest manifest-driven `/reload` guidance,\
+      \ Linux Pi-to-Pi quickstart path, truthful harness badge declarations, and explicit\
+      \ links to the 9 archived plates in `docs/design/v038-approved/` from `docs/UI_CONTRACT.md`,\
+      \ `docs/HARNESS_UI_CONTRACT.md`, and `docs/WEBSITE_UI_CONTRACT.md`.\n  - `[SITE-4]`\
+      \ Website Verification (`site-clipboard.mjs`, `site-visual-audit.mjs`) — Keep\
+      \ `site-clipboard.mjs` synchronized with live 9-tool MCP schema and updated\
+      \ docs; verify both `site-clipboard.mjs` and Playwright `site-visual-audit.mjs`\
+      \ pass cleanly.\n\n- **Implementation Notes (Non-Binding):**\n  - Do NOT edit\
+      \ `site/assets/screenshots/*.png` or `crates/cito-native/tests/support/distribution.rs`\
+      \ here (`v136.consolidate-gallery` refreshes the PNGs from the completed macOS\
+      \ build and validates dimensions).\n  - Strictly English-only and vendor-neutral\
+      \ examples (`personal`, `work`, `alice`, `bob`, `acme/service`, `https://id.example.com`);\
+      \ keep version strictly `0.37.0`.\n\n- **Boundary:** Owner `frontend-engineer`,\
+      \ isolated worktree, website markup/styles/scripts, docs/contracts, and site\
+      \ Node test harnesses only. Rollback: git revert.\n- **Admit:** Zero references\
+      \ to `ui://cito/listener`, `cito_poll`, `mcp-app.mjs`, `\"Prompt Guard\"`, `\"\
+      All Activity\"`, or `\"Join from Invite\"` in `site/**` and active contracts\
+      \ in `docs/**` (excluding historical `docs/FEEDBACK.md` log entries); `node\
+      \ --test crates/cito-native/tests/support/site-clipboard.mjs` and `node crates/cito-native/tests/support/site-visual-audit.mjs`\
+      \ pass with `<= 36px` eyebrow height at `402px` and `390px` and 0 console/page/HTTP\
+      \ errors.\n- **Recovery:** If Playwright/Chromium is absent on the host, check\
+      \ `~/.pi/agent/cache/ui-verify-deps` and `~/Library/Caches/ms-playwright` as\
+      \ configured in `site-visual-audit.mjs`; if still unavailable, report `BLOCKED`\
+      \ rather than skipping mobile verification."
+    verification: node --test crates/cito-native/tests/support/site-clipboard.mjs
+      && node crates/cito-native/tests/support/site-visual-audit.mjs && git diff --check
+    evidence_template: '- `node --test crates/cito-native/tests/support/site-clipboard.mjs`:
+      <passed/failed>
+
+      - `node crates/cito-native/tests/support/site-visual-audit.mjs`: desktop + `390px`
+      + `402px` PASS, eyebrow pill measured height (`<= 36px`)
+
+      - Grep confirmation of zero retired `ui://cito/listener`, `cito_poll`, `Prompt
+      Guard`, `All Activity` in `site/**` and updated contracts
+
+      - Links to `docs/design/v038-approved/` verified in `UI_CONTRACT.md`, `HARNESS_UI_CONTRACT.md`,
+      `WEBSITE_UI_CONTRACT.md`'
+    refs:
+    - site/index.html
+    - site/styles/main.css
+    - site/docs/guide.html
+    - site/docs/architecture.html
+    - docs/UI_CONTRACT.md
+    - docs/HARNESS_UI_CONTRACT.md
+    - docs/WEBSITE_UI_CONTRACT.md
+    - crates/cito-native/tests/support/site-clipboard.mjs
+    - crates/cito-native/tests/support/site-visual-audit.mjs
+    depends_on:
+    - v136.archive-refs
+    - v136.hub-mcp
+    - v136.harnesses
+    agent: frontend-engineer
+  - id: v136.macos-settings-menu
+    name: 'macOS Settings & Menu Popover Views: Unified Add Hub Sheet, Honest Reload
+      & IA Simplification'
+    status: pending
+    description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
+      scope:\n  allowed_paths:\n    - src/macos/SettingsHubsView.swift\n    - src/macos/SettingsHubSheets.swift\n\
+      \    - src/macos/SettingsAppsView.swift\n    - src/macos/SettingsChannelsView.swift\n\
+      \    - src/macos/SettingsAndUpdateView.swift\n    - src/macos/UpdateSheetView.swift\n\
+      \    - src/macos/HowCitoWorksView.swift\n    - src/macos/MenuPopoverView.swift\n\
+      \  blocked_paths:\n    - plan.yaml\n    - Cargo.toml\n    - Cargo.lock\n   \
+      \ - bin/**\n    - plugins/*/bin/**\n```\n[REQUIRES_SKILL: ui-craft]\n\n- **Deliver:**\n\
+      \  - Match archived v7 reference plates: `docs/design/v038-approved/{menu-popover-dark,settings-apps-dark,settings-hubs-dark,settings-add-hub-sheet-dark,settings-channels-dark}.png`\
+      \ plus the two source-grounded refinements below.\n  - `[MAC-SM1]` Unified `+\
+      \ Add Hub…` Sheet & Manage Hub Cleanup (`SettingsHubsView.swift`, `SettingsHubSheets.swift`,\
+      \ `HowCitoWorksView.swift`) — Collapse `Join from Invite…` + `+ Add by URL…`\
+      \ into a single `+ Add Hub…` button. Inside the unified sheet: direct `Invite\
+      \ or Hub URL` input + inline `Paste` button (reads clipboard and triggers `store.reviewInvite(raw)`\
+      \ automatically on paste/entry; accepts `cito setup ...`, JSON invite, `https://...`\
+      \ URL — NEVER fictional `cito join`), live parsed preview (`✓ Invite detected`,\
+      \ Hub, Endpoint, Access, Issuer/Account, token notice — preserving token-to-URL\
+      \ binding, rejoin detection, and draft-edit fences), expandable `Manual setup…`\
+      \ disclosure (manual URL + Shared Access Token / Manual OIDC Override), plain-English\
+      \ `Incoming Message Safety` (`Warn Agents (Default)` / `Trust All`, replacing\
+      \ `\"Prompt Guard\"` / `\"Fenced\"` everywhere including `Manage Hub`, `PromptGuardPicker`,\
+      \ and `HowCitoWorksView.swift`), unified `CitoToggleStyle(shape: .checkbox)`\
+      \ checkbox, and clean `Cancel` / `Add Hub` footer. Remove the duplicated `Agent\
+      \ Management` card and `\"Applies immediately; Cancel doesn't undo...\"` / `\"\
+      Save Hub saves only the profile fields.\"` disclaimers from `Manage Hub` (`Settings\
+      \ -> Hubs & Network -> ▸ Agent Management` remains sole authority).\n  - `[MAC-SM2]`\
+      \ Honest `/reload` Status (`MenuPopoverView.swift`, `SettingsAppsView.swift`)\
+      \ — Replace deceptive `\"Reload\"` / `[Copy /reload]` buttons in `Available\
+      \ on This Mac` with an honest amber status strip (`⚠ N session(s) need <cmd>\
+      \ in <App>` + subtle inline copy-icon button ONLY when plugin manifest provides\
+      \ `reloadCommand`, or plain restart hint otherwise). In `Settings -> Agent Apps`,\
+      \ render concise inline `Run <cmd> in <App> to finish` + copy icon only when\
+      \ `reloadCommand` is present, or concise fallback hint. **HOLD** inline `Copy`\
+      \ icon as the #1 primary action on Menu Popover session rows.\n  - `[MAC-SM3]`\
+      \ Settings IA & De-Duplication (`SettingsAppsView.swift`, `SettingsHubsView.swift`,\
+      \ `SettingsChannelsView.swift`) — `Agent Apps`: open directly on `Agent Apps`\
+      \ (#1), `Remote MCP` (#2, single authoritative card), compact `Global Search\
+      \ Shortcut` (#3), bottom `Disconnect All Apps…` with a SINGLE confirmation dialog\
+      \ (eliminate two-step double confirmation). `Hubs & Network`: remove inline\
+      \ `Copy MCP URL` clutter from individual Hub rows; editable `This Mac Host Name`\
+      \ resting border `>= 3:1` contrast against card while `CITO_HOST_NAME` override\
+      \ stays visibly read-only. `Human Channels`: unify all `.checkbox` toggles onto\
+      \ `CitoToggleStyle(shape: .checkbox)` legible on warm dark & light cards; drop\
+      \ redundant `\" · Personal\"` suffix under `Personal Destinations`; use `Replies\
+      \ & Alerts · @bot` under `Hub Services`; use `\"Receives messages\"`.\n  - `[MAC-SM4]`\
+      \ Token Migration — Migrate all 8 owned view files off `NativeSurfaceTokens`/`CitoMetrics`/`CitoHairline`\
+      \ onto canonical `CitoTokens`.\n\n- **Implementation Notes (Non-Binding):**\n\
+      \  - Keep `src/macos/` completely free of harness-specific hardcoding (use manifest\
+      \ `reloadCommand`, never hardcode `\"/reload\"`).\n  - Do not edit `NativeHelpers.swift`\
+      \ or `tests/macos/` here (`v136.consolidate-gallery` removes the empty shims\
+      \ and updates window tests after both Wave 3 view steps merge).\n\n- **Boundary:**\
+      \ Owner `frontend-engineer`, isolated worktree, strictly the 8 Settings & Menu\
+      \ Swift views. Rollback: git revert.\n- **Admit:** `tests/macos/run_swift_tests.sh`\
+      \ passes, Swift companion builds cleanly with 0 warnings, and zero references\
+      \ to `NativeSurfaceTokens`, `CitoMetrics`, `CitoHairline`, `.toggleStyle(.checkbox)`,\
+      \ `\"Prompt Guard\"`, `\"Join from Invite\"`, or `\"Add by URL\"` remain in\
+      \ the 8 owned files.\n- **Recovery:** If a required store primitive is missing\
+      \ from `v136.macos-foundation`, report the exact missing signature rather than\
+      \ editing out-of-scope store files."
+    verification: tests/macos/run_swift_tests.sh && git diff --check
+    evidence_template: '- `tests/macos/run_swift_tests.sh`: <passed/failed>
+
+      - Swift build/typecheck: 0 warnings, 0 errors
+
+      - Grep confirmation in the 8 owned views: zero `NativeSurfaceTokens`/`CitoMetrics`/`CitoHairline`/raw
+      `.checkbox`/`Prompt Guard`/`Join from Invite`/`Add by URL`/`cito join`
+
+      - Single-confirmation `Disconnect All Apps…`, honest manifest-driven `/reload`
+      strip, and Host Name resting border contrast verified'
+    refs:
+    - src/macos/SettingsHubsView.swift
+    - src/macos/SettingsHubSheets.swift
+    - src/macos/SettingsAppsView.swift
+    - src/macos/SettingsChannelsView.swift
+    - src/macos/MenuPopoverView.swift
+    - src/macos/HowCitoWorksView.swift
+    depends_on:
+    - v136.macos-foundation
+    agent: frontend-engineer
+  - id: v136.macos-workspace
+    name: 'macOS Directory & Inbox Views: Locked Draft Composer, Held Clarity & Approvals
+      Polish'
+    status: pending
+    description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
+      scope:\n  allowed_paths:\n    - src/macos/QuickSearchView.swift\n    - src/macos/QuickSearchComposer.swift\n\
+      \    - src/macos/QuickSearchInspector.swift\n    - src/macos/InboxView.swift\n\
+      \    - src/macos/InboxReader.swift\n    - src/macos/ApprovalsView.swift\n  blocked_paths:\n\
+      \    - plan.yaml\n    - Cargo.toml\n    - Cargo.lock\n    - bin/**\n    - plugins/*/bin/**\n\
+      ```\n[REQUIRES_SKILL: ui-craft]\n\n- **Deliver:**\n  - Match archived v7 reference\
+      \ plates: `docs/design/v038-approved/{directory-pinned-composer-dark,inbox-held-dark,inbox-held-light}.png`.\n\
+      \  - `[MAC-WS1]` Directory & Locked Draft Composer (`QuickSearchView.swift`,\
+      \ `QuickSearchComposer.swift`, `QuickSearchInspector.swift`) — Auto-hide `All\
+      \ | Mine` scope control when the active Hub / directory has only a single user\
+      \ principal; keep `All Types ▾`, `All Devices ▾`, and single-layer padded active\
+      \ Hub pill. **HOLD** `Copy Address` as the primary blue CTA in Directory Inspector;\
+      \ remove Hub-level `▸ Management` disclosure boilerplate from individual session\
+      \ Inspector cards. Replace deceptive reload actions on Directory candidate rows\
+      \ with honest manifest-driven status (rendering `<cmd>` copy icon ONLY when\
+      \ `reloadCommand` is present). Locked draft composer: render human-readable\
+      \ recipient (`To: <Title> · <Harness> (<Device>)`), neutral `Draft target` capsule\
+      \ (NO `pin.fill` icon!), and secondary mono address below; browsing other rows\
+      \ never mutates the locked recipient. Remove forced manual `\"Check Send Status\"\
+      ` button loops while preserving honest uncertainty status notice until automatic\
+      \ background reconciliation settles.\n  - `[MAC-WS2]` Inbox Vocabulary, Approvals\
+      \ & Held Clarity (`InboxView.swift`, `InboxReader.swift`, `ApprovalsView.swift`)\
+      \ — Unified `Search Inbox…` placeholder, single crisp border via `CitoSearchField`,\
+      \ single-layer padded active Hub filter pill. Tokenize `Expiring soon` badge\
+      \ in `ApprovalsView.swift` using `CitoTokens.danger` (remove any hardcoded `#C0392B`\
+      \ and white stroke; `>= 4.5:1` text and `>= 3:1` border on both Light `#FFF0DA`\
+      \ and Dark amber cards). Render `Original delivery held: <reason>` + inline\
+      \ sub-copy `\"Check the destination before asking to resend. Replying sends\
+      \ a new message.\"` + framed `View Details` button clearly separated from primary\
+      \ `Reply`. Preserve `MessageReaderView` C5/batching, reading zero ACK, `Mark\
+      \ All Read?`, and `Sent`/`Follow Up` flows intact.\n  - `[MAC-WS3]` Token Migration\
+      \ — Migrate all 6 owned view files off `NativeSurfaceTokens`/`CitoMetrics`/`CitoHairline`\
+      \ onto canonical `CitoTokens`.\n\n- **Implementation Notes (Non-Binding):**\n\
+      \  - Keep `src/macos/` free of integration-specific branches; preserve all `v110`–`v135`\
+      \ reader/composer/approval guarantees.\n  - Do not edit `NativeHelpers.swift`\
+      \ or `tests/macos/` here (`v136.consolidate-gallery` deletes the empty shims\
+      \ and updates window tests after both Wave 3 view steps merge).\n\n- **Boundary:**\
+      \ Owner `frontend-engineer`, isolated worktree, strictly the 6 Directory & Inbox\
+      \ Swift views. Rollback: git revert.\n- **Admit:** `tests/macos/run_swift_tests.sh`\
+      \ passes, Swift companion builds cleanly with 0 warnings, and zero references\
+      \ to `NativeSurfaceTokens`, `CitoMetrics`, `CitoHairline`, `\"Search Activity…\"\
+      `, `\"Check Send Status\"`, or composer `pin.fill` remain in the 6 owned files.\n\
+      - **Recovery:** If a required store primitive is missing from `v136.macos-foundation`,\
+      \ report the exact missing signature rather than editing out-of-scope store\
+      \ files."
+    verification: tests/macos/run_swift_tests.sh && git diff --check
+    evidence_template: '- `tests/macos/run_swift_tests.sh`: <passed/failed>
+
+      - Swift build/typecheck: 0 warnings, 0 errors
+
+      - Grep confirmation in the 6 owned views: zero `NativeSurfaceTokens`/`CitoMetrics`/`CitoHairline`/`Search
+      Activity…`/`Check Send Status`/composer `pin.fill`/hardcoded `#C0392B`
+
+      - Single-principal `All | Mine` auto-hide, `Draft target` locked composer, tokenized
+      `Expiring soon`, and held delivery clarity verified'
+    refs:
+    - src/macos/QuickSearchView.swift
+    - src/macos/QuickSearchComposer.swift
+    - src/macos/QuickSearchInspector.swift
+    - src/macos/InboxView.swift
+    - src/macos/InboxReader.swift
+    - src/macos/ApprovalsView.swift
+    depends_on:
+    - v136.macos-foundation
+    agent: frontend-engineer
+  - id: v136.consolidate-gallery
+    name: Consolidation, Offscreen Gallery & Contrast Repair, Site Assets Refresh
+      & Visum v8 Publication
+    status: pending
+    description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
+      scope:\n  allowed_paths:\n    - src/macos/NativeHelpers.swift\n    - src/macos/CitoDesignSystem.swift\n\
+      \    - tests/macos/AppShellWindowTests.swift\n    - tests/macos/CoreFoundationTests.swift\n\
+      \    - tests/macos/StoreTests.swift\n    - crates/cito-native/tests/support/ui/pipe.rs\n\
+      \    - crates/cito-native/tests/support/distribution.rs\n    - tools/offscreen_gallery.swift\n\
+      \    - tools/capture_screenshots.py\n    - tools/screenshot_fixture.py\n   \
+      \ - site/assets/screenshots/**\n  blocked_paths:\n    - plan.yaml\n    - Cargo.toml\n\
+      \    - Cargo.lock\n    - bin/**\n    - plugins/*/bin/**\n```\n[REQUIRES_SKILL:\
+      \ ui-craft]\n\n- **Deliver:**\n  - `[CON-1]` Token Shim Deletion & UI Test Sync\
+      \ (`NativeHelpers.swift`, `CitoDesignSystem.swift`, `tests/macos/{AppShellWindowTests,CoreFoundationTests,StoreTests}.swift`,\
+      \ `tests/support/ui/pipe.rs`) — Delete the parallel `NativeSurfaceTokens`, `CitoMetrics`,\
+      \ and `CitoHairline` definitions/shims from `NativeHelpers.swift` (and verify\
+      \ zero references remain across `src/macos/`, `tests/macos/`, and `tools/` —\
+      \ closing `P7` pin `p_01MB04E9TJRJH63S5CCVTHNA50`). Update window/pipe tests\
+      \ for any changed v7 labels/flows while preserving full real companion stdio/daemon\
+      \ round-trip coverage.\n  - `[CON-2]` Offscreen Gallery & Contrast Coordinate\
+      \ Repair (`tools/offscreen_gallery.swift`, `tools/capture_screenshots.py`, `tools/screenshot_fixture.py`)\
+      \ — Verify and fix all 11 stale single-pixel contrast coordinates in `tools/capture_screenshots.py`\
+      \ against actual rendered glyphs/borders and sRGB values (NEVER mask low-contrast\
+      \ defects with unconstrained area-peak sampling). Extend `offscreen_gallery.swift`\
+      \ and `capture_screenshots.py` to cover `Sent`, `Follow Up`, unified `Add Hub`\
+      \ sheet, and updated `v7` surfaces so `python3 tools/capture_screenshots.py\
+      \ --offscreen --option-c` exits `0`.\n  - `[CON-3]` Site Screenshot Refresh\
+      \ (`site/assets/screenshots/**`, `crates/cito-native/tests/support/distribution.rs`)\
+      \ — Refresh `site/assets/screenshots/activity-dark.png` (and any other updated\
+      \ macOS site screenshots) from the real updated `v7` offscreen renders; keep\
+      \ PNG dimensions valid and verified by `distribution.rs` (`website_contracts_match_runtime_and_published_references`\
+      \ and PNG decode checks).\n  - `[CON-4]` Visum `v8` `actual` Publication & 8-Pin\
+      \ Closure — Only AFTER all automated checks pass (`run_swift_tests.sh`, `capture_screenshots.py\
+      \ --offscreen --option-c`, `site-visual-audit.mjs` desktop + `390px`/`402px`,\
+      \ `pi-bridge.mjs` + real Pi PTY 80/110 col renders), publish REAL implementation\
+      \ captures (`kind: \"actual\"`) to Visum review `cito-uiux-v038` (`v8`, reusing\
+      \ matching item IDs + adding real `Sent`, `Follow Up`, and Pi PTY renders) via\
+      \ host `~/.config/visum/keys.env` (never logging secrets), run Visum same-kind\
+      \ `visum_diff` & lossless `visum_crop(scale=2)` checks, and reply to & close\
+      \ all 8 open `v3` fix pins (`p_01MB04E9TNEW71EPPZQG4YERED` P1, `p_01MB04E9T7N39SXEH36MQBCTK3`\
+      \ P2, `p_01MB04E9TR9H4TPAEPYZGFYYT0` P3, `p_01MB04E9TTKRWQV9J8WFJW47QJ` P4,\
+      \ `p_01MB04E9TZSK2HDGDSCKMW39CG` P5, `p_01MB04E9V2H6SJZSHZJ44WRNE5` P6, `p_01MB04E9TJRJH63S5CCVTHNA50`\
+      \ P7, `p_01MB04E9TX06FX3Q467B036SG2` P8) with concrete proof.\n\n- **Implementation\
+      \ Notes (Non-Binding):**\n  - Clean up any temporary screenshot output directories\
+      \ under `/tmp/` or `target/` scratch before committing; never copy repo trees\
+      \ into worktree subdirectories.\n  - Keep product version strictly `0.37.0`\
+      \ and leave live `~/.cito/`, running daemon, and `/Applications/Cito.app` untouched.\n\
+      \n- **Boundary:** Owner `frontend-engineer`, isolated worktree, consolidation\
+      \ of `NativeHelpers.swift` shims, `tools/` gallery/contrast scripts, `site/assets/screenshots/**`,\
+      \ UI/distribution tests, and Visum `cito-uiux-v038` `v8` publication + pin closure.\
+      \ Rollback: git revert for repo changes; Visum notes/versions remain auditable.\n\
+      - **Admit:** Zero remaining `NativeSurfaceTokens`/`CitoMetrics`/`CitoHairline`\
+      \ references across `src/macos/`, `tests/macos/`, `tools/`; `python3 tools/capture_screenshots.py\
+      \ --offscreen --option-c` exits `0`; `tests/macos/run_swift_tests.sh`, `distribution`\
+      \ tests, and `ui::pipe` tests pass; Visum `cito-uiux-v038/v8` (`kind: \"actual\"\
+      `) published and all 8 `v3` pins replied to and resolved.\n- **Recovery:** If\
+      \ contrast verification exposes a real low-contrast pixel defect (`< 4.5:1`\
+      \ text or `< 3:1` control border) in a Wave 3 view file outside `allowed_paths`,\
+      \ stop before publishing `v8` and report exact surface/coordinate/ratio for\
+      \ targeted repair."
+    verification: tests/macos/run_swift_tests.sh && python3 tools/capture_screenshots.py
+      --offscreen --option-c && cargo nextest run --locked --test native -E 'test(/distribution|ui::pipe/)'
+      --fail-fast && git diff --check
+    evidence_template: '- `NativeSurfaceTokens`/`CitoMetrics`/`CitoHairline` deletion
+      grep: 0 matches
+
+      - `tests/macos/run_swift_tests.sh`: <passed/failed>
+
+      - `python3 tools/capture_screenshots.py --offscreen --option-c`: exit 0 (11
+      repaired coordinates + Sent/Follow Up/Add Hub contrast ratios)
+
+      - `distribution` & `ui::pipe` tests: <passed/failed>
+
+      - Visum `cito-uiux-v038` `v8` (`kind: "actual"`) URL, uploaded item IDs, `visum_diff`/`visum_crop`
+      checks, and all 8 `v3` pin resolution receipts (`p_01MB04E9...`)'
+    refs:
+    - src/macos/NativeHelpers.swift
+    - tools/capture_screenshots.py
+    - tools/offscreen_gallery.swift
+    - crates/cito-native/tests/support/distribution.rs
+    - crates/cito-native/tests/support/ui/pipe.rs
+    - site/assets/screenshots/activity-dark.png
+    depends_on:
+    - v136.macos-settings-menu
+    - v136.macos-workspace
+    - v136.site-docs
+    agent: frontend-engineer
+  - id: v136.verify-runtime
+    name: Full-Stack Runtime & Executable Matrix Verification (Peer Terminal)
+    status: pending
+    description: "```yaml\nstep_type: verification\nrepo_change_policy: no_repo_change\n\
+      scope:\n  allowed_paths: []\n  blocked_paths:\n    - plan.yaml\n```\n\n- **Deliver:**\n\
+      \  - Execute the full executable verification gradient on clean `HEAD` (zero\
+      \ repo mutations; emit `verifier.report.v2`):\n    1. `cargo fmt --all -- --check`\
+      \ and `git diff --check`\n    2. `cargo clippy --workspace --all-targets --\
+      \ -D warnings`\n    3. `tests/macos/run_swift_tests.sh` + Swift typechecks across\
+      \ affected profiles\n    4. `cargo test --locked --lib`\n    5. `cargo nextest\
+      \ run --locked --test native --no-fail-fast`\n    6. `node --experimental-strip-types\
+      \ crates/cito-native/tests/support/pi-bridge.mjs`\n    7. `node --test crates/cito-native/tests/support/site-clipboard.mjs`\n\
+      \    8. Real Pi PTY 80 & 110 col checks (badge lifecycle, wake folding/expansion\
+      \ with visible `△ Untrusted · Verify before acting`, non-macOS `auth_required`\
+      \ CLI guidance)\n    9. Real Playwright `node crates/cito-native/tests/support/site-visual-audit.mjs`\
+      \ across desktop + `390px` + `402px` mobile (`<= 36px` single-line hero eyebrow,\
+      \ zero overflow/console/HTTP errors)\n    10. `python3 tools/capture_screenshots.py\
+      \ --offscreen --option-c` (exit `0`)\n    11. Real macOS companion stdio/daemon\
+      \ round-trips (`crates/cito-native/tests/support/ui/`)\n    12. Verify product\
+      \ version remains strictly `0.37.0` (`Cargo.toml`, `Cargo.lock`, `plugins/*/plugin.json`),\
+      \ `docs/design/v038-approved/SHA256SUMS` verifies 9/9 `OK`, and live `~/.cito/`,\
+      \ running daemon, and `/Applications/Cito.app` were untouched.\n\n- **Boundary:**\
+      \ Owner `integration-verifier`, read-only peer terminal observer (`no_repo_change`).\
+      \ Must run all commands against sandboxed temp state dirs, never mutating repo\
+      \ files or live `~/.cito/`.\n- **Admit:** Every listed check exits `0` with\
+      \ verbatim command counts/receipts in `verifier.report.v2`. Held `CLAIMED` alongside\
+      \ peer terminal steps until `v136.gate` passes on the same `HEAD`.\n- **Recovery:**\
+      \ On any failure, return `FAIL` in `verifier.report.v2` with exact failing command,\
+      \ test name, and diagnostic excerpt; do not edit files."
+    verification: Read-only verifier.report.v2 PASS covering all 12 executable checks
+      on clean HEAD
+    evidence_template: '- `verifier.report.v2` verdict (PASS/FAIL) on exact HEAD SHA
+
+      - Verbatim results for all 12 checks (`cargo fmt`, `git diff --check`, `clippy`,
+      Swift tests/typechecks, `cargo test --lib`, `nextest --test native --no-fail-fast`,
+      `pi-bridge.mjs`, `site-clipboard.mjs`, Pi PTY 80/110 cols, Playwright desktop/`390px`/`402px`,
+      `capture_screenshots.py --offscreen --option-c`, macOS stdio/daemon round-trips,
+      `0.37.0` & `SHA256SUMS` check)'
+    refs:
+    - tests/macos/run_swift_tests.sh
+    - tools/capture_screenshots.py
+    - crates/cito-native/tests/support/pi-bridge.mjs
+    - crates/cito-native/tests/support/site-clipboard.mjs
+    - crates/cito-native/tests/support/site-visual-audit.mjs
+    depends_on:
+    - v136.consolidate-gallery
+    agent: integration-verifier
+  - id: v136.verify-mcp-blackbox
+    name: Black-Box Hosted MCP Public Wire Contract Verification (Peer Terminal)
+    status: pending
+    description: "```yaml\nstep_type: verification\nrepo_change_policy: no_repo_change\n\
+      scope:\n  allowed_paths: []\n  blocked_paths:\n    - plan.yaml\n```\n\n- **Deliver:**\n\
+      \  - Clean-room black-box verification (Mode A — DO NOT read `crates/cito-native/src/**`)\
+      \ against a live sandboxed `cito hub` over HTTP `/mcp`, emitting `verifier.report.v2`:\n\
+      \    1. `tools/list` returns exactly the 9 standard remote MCP tools (`cito_status`,\
+      \ `cito_find`, `cito_send`, `cito_inbox`, `cito_listen`, `cito_unlisten`, `cito_devices`,\
+      \ `cito_manage_node`, `cito_manage_device`); zero `cito_poll` tool; zero `_meta.ui.resourceUri`\
+      \ on `cito_listen` or `cito_status`; tool descriptions reference agent-driven\
+      \ `cito_inbox` without mentioning `ui://cito/listener` or `cito_poll`.\n   \
+      \ 2. `resources/list` returns `{\"resources\": []}`; `resources/read` for `ui://cito/listener`\
+      \ and an arbitrary URI both return a clean JSON-RPC error. Calling `tools/call`\
+      \ with `name: \"cito_poll\"` fails cleanly.\n    3. Hosted `cito_inbox` under\
+      \ `MCP-Protocol-Version: 2025-06-18` and `2025-11-25` with a burst of >5 multi-paragraph\
+      \ signals (including replies with `in_reply_to` and untrusted Hub signals) NEVER\
+      \ silently auto-ACKs any signal omitted from `content[0].text`: every signal\
+      \ ACKed on the page appears in BOTH `content[0].text` (sender, `signal_id`,\
+      \ `in_reply_to`, trust marker, message content) AND `structuredContent.signals`,\
+      \ and remaining signals stay unread for subsequent pages.\n    4. Write-read\
+      \ duality: an oversized signal exceeding the inbox response budget is rejected\
+      \ cleanly at `cito_send` admission rather than poisoning or wedging `cito_inbox`.\n\
+      \    5. Outbound Webhooks (`events/subscribe`) and lease/generation fences remain\
+      \ functional on `/mcp`.\n\n- **Boundary:** Owner `blind-tester`, read-only peer\
+      \ terminal observer (`no_repo_change`), ephemeral sandboxed Hub only, zero reads\
+      \ of `crates/cito-native/src/**`.\n- **Admit:** All 5 black-box public-contract\
+      \ probes PASS on exact HEAD with verbatim JSON-RPC request/response evidence\
+      \ in `verifier.report.v2`. Held `CLAIMED` alongside peer terminal steps until\
+      \ `v136.gate` passes on the same `HEAD`.\n- **Recovery:** On any contract mismatch,\
+      \ return `FAIL` with exact minimal black-box reproduction payload and response."
+    verification: Read-only clean-room verifier.report.v2 PASS over live ephemeral
+      cito hub /mcp
+    evidence_template: '- `verifier.report.v2` verdict (PASS/FAIL) on exact HEAD SHA
+
+      - Black-box probe receipts for (1) 9-tool `tools/list`, (2) `resources/list`
+      & `resources/read` & `cito_poll` rejection, (3) `2025-06-18` / `2025-11-25`
+      `cito_inbox` anti-silent-ACK multi-page proof, (4) `cito_send` write-read duality
+      rejection, (5) `events/subscribe` & lease fence continuity'
+    refs:
+    - docs/DESIGN.md
+    - docs/HARNESS_UI_CONTRACT.md
+    depends_on:
+    - v136.consolidate-gallery
+    agent: blind-tester
+  - id: v136.audit-uiux
+    name: Blind Multimodal UI/UX Audit (v8 Actual vs v7 Approved Plates & v3 Baseline)
+      (Peer Terminal)
+    status: pending
+    description: "```yaml\nstep_type: review\nrepo_change_policy: no_repo_change\n\
+      scope:\n  allowed_paths: []\n  blocked_paths:\n    - plan.yaml\n```\n[REQUIRES_SKILL:\
+      \ ui-craft]\n\n- **Deliver:**\n  - Blind screenshot-first multimodal UI/UX audit\
+      \ emitting `verifier.report.v2`, comparing REAL `cito-uiux-v038/v8` (`kind:\
+      \ \"actual\"`) renders on Visum against ALL 9 archived reference plates in `docs/design/v038-approved/`\
+      \ AND the `v3` baseline (using `visum_get`, lossless `visum_crop(scale=2)`,\
+      \ `visum_diff`, and contract files `docs/UI_CONTRACT.md`, `docs/HARNESS_UI_CONTRACT.md`,\
+      \ `docs/WEBSITE_UI_CONTRACT.md`):\n    1. **Menu Popover Dark** vs `docs/design/v038-approved/menu-popover-dark.png`:\
+      \ honest amber `/reload` status strip (only when `reloadCommand` present), inline\
+      \ `Copy` icon preserved as #1 primary action, clean hierarchy.\n    2. **Directory\
+      \ + Locked Draft Composer** vs `directory-pinned-composer-dark.png`: `All |\
+      \ Mine` auto-hidden for single principal, `Copy Address` primary blue CTA held,\
+      \ no Hub `▸ Management` boilerplate on session Inspector, human-readable `To:\
+      \ <Title> · <Harness> (<Device>)`, neutral `Draft target` capsule (NO `pin.fill`),\
+      \ secondary mono address, no forced `\"Check Send Status\"` loop.\n    3. **Inbox\
+      \ Held Dark & Light + Sent + Follow Up** vs `inbox-held-dark.png` & `inbox-held-light.png`:\
+      \ `Search Inbox…` single crisp border, single-layer padded active Hub pill,\
+      \ `Original delivery held: <reason>` (`Sender account changed` for `authority_mismatch`)\
+      \ + inline sub-copy + framed `View Details` separated from primary `Reply`,\
+      \ tokenized `Expiring soon` (`CitoTokens.danger`, `>= 4.5:1` text & `>= 3:1`\
+      \ border on both Light `#FFF0DA` and Dark amber cards), `Sent` & `Follow Up`\
+      \ renders crisp.\n    4. **Settings (Agent Apps, Hubs & Network, Add Hub Sheet,\
+      \ Human Channels)** vs `settings-{apps,hubs,add-hub-sheet,channels}-dark.png`:\
+      \ IA ordering (`Agent Apps` -> `Remote MCP` -> `Global Search Shortcut` -> single-confirm\
+      \ `Disconnect All Apps…`), unified `+ Add Hub…` sheet (accepting real `cito\
+      \ setup ...`, JSON invite, `https://...` URL, NOT fictional `cito join`, `Incoming\
+      \ Message Safety` `Warn Agents (Default)` / `Trust All`), Host Name resting\
+      \ border `>= 3:1`, no inline `Copy MCP URL` clutter on Hub rows, legible `CitoToggleStyle(shape:\
+      \ .checkbox)` on dark/light cards, dropped `\" · Personal\"`, `Replies & Alerts\
+      \ · @bot`, `\"Receives messages\"`.\n    5. **Website Mobile `402px`/`390px`\
+      \ + Desktop & Pi PTY 80/110 cols** vs `site-home-mobile-402.png`: single-line\
+      \ hero eyebrow (`<= 36px`), zero overflow, refreshed `activity-dark.png`, Pi\
+      \ expanded untrusted wake card `△ Untrusted · Verify before acting`.\n    6.\
+      \ **8-Pin Closure Audit**: inspect all 8 `v3` Visum fix pins (`p_01MB04E9TNEW71EPPZQG4YERED`..`p_01MB04E9TX06FX3Q467B036SG2`)\
+      \ to confirm every pin is genuinely resolved on `v8` with truthful evidence-backed\
+      \ replies, English-only vendor-neutral copy, and zero visual regressions.\n\n\
+      - **Boundary:** Owner `uiux-auditor`, strictly read-only peer terminal observer\
+      \ (`no_repo_change`). Must inspect actual rendered images (`visum_get` + `visum_crop(scale=2)`\
+      \ + `docs/design/v038-approved/*.png`), never grading from code/text alone.\n\
+      - **Admit:** `verifier.report.v2` PASS citing inspected `v8` item IDs, `visum_crop`\
+      \ checks, `docs/design/v038-approved/` parity, and all 8 pin verifications.\
+      \ Held `CLAIMED` alongside peer terminal steps until `v136.gate` passes on the\
+      \ same `HEAD`.\n- **Recovery:** Report any visual/contrast/copy/pin defect as\
+      \ a blocking finding in `verifier.report.v2` with exact `v8` item ID and crop\
+      \ coordinates."
+    verification: Read-only screenshot-first verifier.report.v2 PASS comparing Visum
+      cito-uiux-v038/v8 against docs/design/v038-approved/ and v3 baseline
+    evidence_template: '- `verifier.report.v2` verdict (PASS/FAIL) on exact HEAD SHA
+      & Visum `cito-uiux-v038/v8`
+
+      - Surface-by-surface comparison vs all 9 `docs/design/v038-approved/*.png` plates
+      + `Sent`, `Follow Up`, and Pi PTY 80/110 cols (`visum_crop(scale=2)` receipts)
+
+      - Independent audit verdict for all 8 `v3` fix pins (`P1`..`P8`)'
+    refs:
+    - docs/UI_CONTRACT.md
+    - docs/HARNESS_UI_CONTRACT.md
+    - docs/WEBSITE_UI_CONTRACT.md
+    depends_on:
+    - v136.consolidate-gallery
+    agent: uiux-auditor
+  - id: v136.gate
+    name: Independent FULL Acceptance Gate (v136)
+    status: pending
+    description: "```yaml\nstep_type: gate\nrepo_change_policy: no_repo_change\nscope:\n\
+      \  allowed_paths: []\n  blocked_paths:\n    - plan.yaml\n```\n\n- **Deliver:**\n\
+      \  - Independent FULL acceptance gate (`gate.report.v2`) auditing the full diff\
+      \ `256a454af78f36a3c9bfe78386f453eef05c5ffd..HEAD` together with peer terminal\
+      \ reports (`v136.verify-runtime`, `v136.verify-mcp-blackbox`, `v136.audit-uiux`):\n\
+      \    1. **Obligation Closure (All 6 Domains)**: verify every MUST item in `v136`\
+      \ phase context/gate is implemented, wired, tested, and proven without gaps\
+      \ or regressions.\n    2. **Architectural & Hard-Boundary Conservation**:\n\
+      \       - Product version strictly `0.37.0` (`Cargo.toml`, `Cargo.lock`, `plugins/*/plugin.json`);\
+      \ zero tags, releases, Homebrew Tap, Pages, or live `~/.cito/` / `/Applications/Cito.app`\
+      \ mutations.\n       - Zero integration-specific branches in `crates/cito-native/src/core/`\
+      \ or `src/macos/*.swift`; symmetric `Node ↔ Hub ↔ Channels` ontology and unified\
+      \ `HubEngine` preserved.\n       - English-only UI/code/comments/docs and strictly\
+      \ vendor-neutral examples (`personal`, `work`, `alice`, `bob`, `acme/service`,\
+      \ `https://id.example.com`).\n       - All prior contracted guarantees (`v110`–`v135`,\
+      \ including `MessageReaderView` C5/batching, reading zero ACK, `Mark All Read?`,\
+      \ destructive confirms, `activity_bulk.version == 1`, `local_outbound_activity`\
+      \ schema v8, `delivery_hint`, `256a454a` fail-closed neutral-terminal `cli_cmd`\
+      \ caller attribution, token-to-URL binding, rejoin detection, draft-edit fences,\
+      \ exact `untrusted`/`trusted` wire values) remain intact.\n       - Zero credentials\
+      \ or credential file contents leaked in repo diffs, plans, or evidence.\n  \
+      \  3. **Simplicity & Deletion Integrity**: confirm `mcp_app.rs`, `mcp-app.mjs`,\
+      \ `cito_poll`, and `NativeSurfaceTokens`/`CitoMetrics`/`CitoHairline` are completely\
+      \ deleted with zero dead leftovers or shadow helpers.\n    4. **Visual & Pin\
+      \ Closure**: verify `docs/design/v038-approved/SHA256SUMS` (9/9), Visum `cito-uiux-v038/v8`\
+      \ `actual` publication, all 8 `v3` pin closures, and peer terminal PASS on identical\
+      \ `HEAD`.\n\n- **Boundary:** Owner `gate-reviewer`, strictly read-only FULL\
+      \ gate (`no_repo_change`).\n- **Admit:** Emits `gate.report.v2` `PASS` on the\
+      \ exact same clean `HEAD` as `v136.verify-runtime`, `v136.verify-mcp-blackbox`,\
+      \ and `v136.audit-uiux`. Only upon `PASS` does the Orchestrator complete all\
+      \ 4 peer terminal steps and push accepted commits normally to `origin/main`\
+      \ (reporting back solely to `Personal:tefx-52de705d4a410f75`).\n- **Recovery:**\
+      \ On any blocking defect, emit `gate.report.v2` `FAIL` with exact `path:line`\
+      \ / counterexample ledger so the Orchestrator defers all 4 peer terminal steps\
+      \ together and schedules bounded repair step(s)."
+    verification: Read-only FULL gate.report.v2 PASS on 256a454af78f36a3c9bfe78386f453eef05c5ffd..HEAD
+      alongside all peer terminal verifiers
+    evidence_template: '- `gate.report.v2` FULL verdict (PASS/FAIL) on exact HEAD
+      SHA (`256a454af78f36a3c9bfe78386f453eef05c5ffd..HEAD`)
+
+      - Cross-check of peer terminal PASS receipts (`v136.verify-runtime`, `v136.verify-mcp-blackbox`,
+      `v136.audit-uiux`) on identical HEAD
+
+      - Hard-boundary checklist (`0.37.0` freeze, English/vendor-neutral, zero core/macos
+      plugin hardcoding, `v110`–`v135` invariants, zero secret leaks, 9 archived plates
+      + Visum v8 + 8 closed pins)'
+    refs:
+    - docs/UI_CONTRACT.md
+    - docs/HARNESS_UI_CONTRACT.md
+    - docs/WEBSITE_UI_CONTRACT.md
+    - docs/DESIGN.md
+    depends_on:
+    - v136.consolidate-gallery
+    agent: gate-reviewer
