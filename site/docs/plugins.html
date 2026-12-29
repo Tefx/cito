@@ -120,7 +120,7 @@
         <li><code>pidBound</code>: optional boolean, default <code>true</code>. Set <code>false</code> for desktop-backed sessions without a per-session OS PID. PID binding is independent of idle retirement; a missing PID alone does not close a non-PID-bound session.</li>
         <li><code>autoListen</code>: optional <code>{ mode: "endpoint" | "activity", recentWindowMs?, idleTimeoutMs? }</code>; defaults are <code>mode: "endpoint"</code> and <code>idleTimeoutMs: null</code>. Activity mode can enroll recently active sessions and retire unpinned idle sessions.</li>
         <li><code>serviceIdentity</code>: optional human-channel descriptor naming a Hub configuration <code>field</code> and optional <code>separator</code>. Telegram uses the bot ID before the colon in <code>botToken</code>: rotating credentials for the same bot preserves its polling cursor, while switching bots resets it.</li>
-        <li><code>reloadCommand</code>: optional command the user can copy when a session needs reloading. A reload hint alone does not create a copy button.</li>
+        <li><code>reloadCommand</code>: optional command the user can copy when a session needs reloading. Pi declares <code>/reload</code>; do not offer that command for plugins that omit it. A reload or restart hint alone does not create a copy button.</li>
         <li><code>callerEnv</code>: environment variable names the transport may pass as session hints. Only nonblank string values are forwarded.</li>
         <li><code>processMatchers</code>: process rules. Each uses one of <code>name</code>, <code>programName</code>, <code>scriptName</code>, <code>namePrefix</code>, or <code>pathSuffix</code>, optionally narrowed by <code>pathContains</code> and <code>commandContains</code>.</li>
         <li><code>pairing.privateIdentityField</code>: user field identifying the private account. Set <code>pairing.privateIdentityFormat</code> to <code>positiveInteger</code> for numeric IDs, or omit it for text. <code>pairing.privateIdentityLabelPrefix</code> adds display text before the ID.</li>
@@ -182,7 +182,7 @@
       </article>
       <article class="reference-card">
         <h4 id="op-update-badge"><code>update_badge</code><a class="heading-anchor" href="#op-update-badge" aria-label="Link to update_badge">#</a></h4>
-        <p>Set or clear <code>badge</code> for the session and endpoint. Return <code>{"ok":true}</code>.</p>
+        <p>When the manifest declares <code>supportsBadges: true</code>, set or clear <code>badge</code> for the session and endpoint, and return <code>{"ok":true}</code> on success. Pi supports this operation. Claude Code, Codex, and Antigravity declare <code>supportsBadges: false</code> and return <code>UNSUPPORTED</code> for <code>update_badge</code>.</p>
       </article>
       <article class="reference-card">
         <h4 id="op-wake"><code>wake</code><a class="heading-anchor" href="#op-wake" aria-label="Link to wake">#</a></h4>

@@ -5,6 +5,8 @@
 Calm Architectural Modernism is the approved direction. Open the preview locally;
 these byte-exact references are not production HTML or a source for product claims.
 
+The `cito-uiux-v038/v7` plates add the [402 px mobile home](design/v038-approved/site-home-mobile-402.png) and eight macOS references: [Menu](design/v038-approved/menu-popover-dark.png), [Directory](design/v038-approved/directory-pinned-composer-dark.png), [Inbox dark](design/v038-approved/inbox-held-dark.png), [Inbox light](design/v038-approved/inbox-held-light.png), [Add Hub](design/v038-approved/settings-add-hub-sheet-dark.png), [Agent Apps](design/v038-approved/settings-apps-dark.png), [Human Channels](design/v038-approved/settings-channels-dark.png), and [Hubs & Network](design/v038-approved/settings-hubs-dark.png).
+
 | Scope | Repository path |
 | --- | --- |
 | Interactive preview | `docs/design/website/preview.html` |
@@ -64,8 +66,11 @@ these byte-exact references are not production HTML or a source for product clai
 
 ## Verification Contract
 
-- Run Playwright on home and guide in light and dark at `1440×900`, `1024×800`,
-  and `390×844` (12 cases, DPR 2). Require no horizontal overflow, clipped text,
+- Run Playwright on home and all four docs pages in light and dark at `1440×900`,
+  `1024×800`, `402×874`, and `390×844` (40 cases, DPR 2), plus Hosting at
+  `1080×800` in both themes. At 402 and 390 CSS px, require the complete
+  “Built for Pi · Open to Codex, Grok & more” eyebrow on one line, at most 36 CSS px tall.
+  Require no horizontal overflow, clipped text,
   overlapping sibling controls/cards, broken assets, or console errors. In
   desktop rows, aligned tops and CTA centerlines differ by at most 1 CSS px;
   equal-height cards differ by at most 2 CSS px and CTA heights by at most 1.
@@ -79,16 +84,21 @@ these byte-exact references are not production HTML or a source for product clai
   Keep preview HTML and baseline plates outside `site/`. Check the 13 archived
   files with `shasum -a 256 -c SHA256SUMS` from `docs/design/website/`.
 - Sync application-version metadata, visible site footers, and the README CLI
-  example to the native release version (`0.34.1` here). Run
+  example to the native release version (`0.37.0` here). Run
   `python3 packaging/release.py check`. Use exact half-size HTML dimensions for
   the Option C 2× PNGs. Keep the social card 1200×630 RGBA.
 - Check visible copy, metadata, and diagrams for Pi-first positioning and neutral
   English examples (`work`, `personal`, `alice`, `bob`, `acme/service`,
-  `https://id.example.com`); no Claude examples in production. Prompt Guard is
-  receiver-local trust presentation, separate from authentication and Agent
-  Management. Remote and shared-Mac HTTP ingress default to Protected (Fenced);
-  verified in-process `local://` signals are trusted. Untrusted wake cards carry
+  `https://id.example.com`). Incoming Message Safety is receiver-local and separate
+  from authentication and Agent Management. Remote and shared-Mac HTTP ingress
+  default to **Warn Agents (Default)** (`untrusted`); **Trust All** maps to `trusted`.
+  Verified in-process `local://` signals are trusted. Untrusted wake cards carry
   a trust marker and caution, not a sandbox or a guarantee of confirmation.
+- Describe Inbox as **For Me / Unread / Sent / All** with **Search Inbox…**, and
+  **+ Add Hub…** as one entry point for a setup command, JSON invite, or Hub URL.
+  Follow manifest-driven reload guidance and keep the Linux Pi-to-Pi quickstart
+  CLI-first. For hosted MCP, document nine tools, empty resource discovery, and
+  checks with `cito_inbox` and `ack_all: false` rather than implicit page ACKs.
 - Check docs against the shipped CLI help and MCP tool schemas, the macOS labels
   and workflows in the current captures, and the Hub and plugin semantics in
   `docs/DESIGN.md` and the implementation. Validate internal links, anchors,

@@ -45,7 +45,7 @@
   <main id="main-content" tabindex="-1">
     <section class="hero container stepper" data-workflow aria-labelledby="hero-heading">
       <div class="hero-head">
-        <p class="eyebrow-pill"><span class="dot dot-sage" aria-hidden="true"></span> Built for Pi · Open to Codex, Grok bots &amp; more · macOS &amp; Linux</p>
+        <p class="eyebrow-pill"><span class="dot dot-sage" aria-hidden="true"></span> Built for Pi · Open to Codex, Grok &amp; more</p>
         <h1 id="hero-heading" class="hero-title">Let your AI tools talk to<br class="br-desktop" /> each other — and to you.</h1>
         <p class="hero-lead">Built first for Pi on macOS and Linux, and open to other tools you already run. Hand off work across sessions and devices, or reply from your Mac or Telegram to wake the exact session that asked.</p>
         <div class="hero-cta-row">
@@ -217,10 +217,10 @@
             <ul class="truth-list">
               <li><strong>Mac Inbox and Telegram</strong> — answer from the Mac or pair Telegram on a Primary Hub for two-way replies.</li>
               <li><strong>Reply to the original session</strong> — the reply addresses the session that asked, not a similarly named tab.</li>
-              <li><strong>Prompt Guard by default</strong> — remote signals are fenced as untrusted when the Hub is protected. The fence tells the receiving session to check before acting on untrusted instructions.</li>
+              <li><strong>Warn Agents by default</strong> — incoming remote messages are marked untrusted so the receiving session knows to verify before acting.</li>
             </ul>
           </div>
-          <div class="col-7 hitl-stage" data-reply-demo role="group" aria-label="Simulated Inbox and Prompt Guard">
+          <div class="col-7 hitl-stage" data-reply-demo role="group" aria-label="Simulated Inbox and Incoming Message Safety">
             <div class="hitl-topbar">
               <strong>Inbox · work</strong>
               <span class="pill tone-green"><span class="dot dot-sage" aria-hidden="true"></span> Paired with Telegram</span>
@@ -238,10 +238,10 @@
             </div>
             <div class="hitl-guard">
               <div>
-                <p class="guard-title"><span class="dot dot-amber" aria-hidden="true"></span> Prompt Guard · Protected (Fenced)</p>
+                <p class="guard-title"><span class="dot dot-amber" aria-hidden="true"></span> Incoming Message Safety · Warn Agents (Default)</p>
                 <p>A remote signal arrives with <code>[trust: untrusted]</code> and guidance to confirm before running commands or editing files.</p>
               </div>
-              <span class="pill tone-amber">Protected</span>
+              <span class="pill tone-amber">Untrusted</span>
             </div>
           </div>
         </div>
@@ -336,7 +336,7 @@
               <p>Local-first architecture for people who want to see how it works.</p>
               <ul class="control-list">
                 <li><strong>Local-first SQLite engine</strong> — the embedded Mac Hub and standalone Hub share the same engine, without an external message broker.</li>
-                <li><strong>Two-tier Prompt Guard</strong> — keep untrusted remote signal content fenced and choose which Hubs to trust.</li>
+                <li><strong>Incoming Message Safety</strong> — warn agents about incoming remote messages by default; choose Trust All only for Hubs you trust.</li>
                 <li><strong>MCP tools &amp; native CLI</strong> — discover sessions, send messages, listen, and inspect status on macOS and Linux.</li>
                 <li><strong>Open NDJSON plugin protocol</strong> — add an agent app or human channel with a manifest and a stdin/stdout adapter.</li>
               </ul>

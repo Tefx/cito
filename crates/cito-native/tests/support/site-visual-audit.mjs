@@ -20,7 +20,7 @@ const executablePath = process.env.CHROMIUM_EXECUTABLE ?? (existsSync(cachedChro
 const output = process.env.CITO_SITE_CAPTURES ?? '/tmp/cito-v134-signoff/final';
 const site = await realpath(new URL('../../../../site/', import.meta.url));
 const pages = ['index.html', ...['guide', 'hosting', 'plugins', 'architecture'].map(name => `docs/${name}.html`)];
-const viewports = [{width: 1440, height: 900}, {width: 1024, height: 800}, {width: 390, height: 844}];
+const viewports = [{width: 1440, height: 900}, {width: 1024, height: 800}, {width: 402, height: 874}, {width: 390, height: 844}];
 const hostingBreakpoint = {width: 1080, height: 800};
 const mime = {'.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.png': 'image/png', '.svg': 'image/svg+xml', '.woff2': 'font/woff2'};
 
@@ -212,7 +212,8 @@ async function exerciseTableScroll(page) {
     assert.equal(await wrap.evaluate(el => el.scrollLeft), 0, `${name}: table did not start at the first column`);
     for (let step = 0; step < 30; step++) {
       const left = await wrap.evaluate(el => el.scrollLeft);
-      if (left >= max - 1) break;
+      // Wait for the keyboard scroll to reach the endpoint before checking cell bounds.
+      if (left >= max) break;
       await page.keyboard.press('ArrowRight');
       await page.waitForFunction(left => document.activeElement.scrollLeft > left, left);
     }
@@ -333,7 +334,7 @@ async function exerciseHome(page, issues) {
   assert.equal(await demo.locator('.hitl-route code').innerText(), '→ work:alice/pi#4219');
   assert.equal(await demo.locator('.reply-delivered').isVisible(), true);
   assert.equal(await demo.locator('.reply-waiting').isVisible(), false);
-  assert.equal(await demo.locator('.hitl-guard .pill').innerText(), 'Protected');
+  assert.equal(await demo.locator('.hitl-guard .pill').innerText(), 'Untrusted');
   issues.push(...await page.evaluate(measureLayout));
   const replay = demo.getByRole('button', {name: 'Replay demo'});
   assert.equal(await replay.evaluate(el => document.activeElement === el ? 'reply button' : document.activeElement?.outerHTML.slice(0, 180)), 'reply button', 'Reply keeps keyboard focus');
@@ -393,19 +394,19 @@ async function exerciseOutline(page, issues) {
 }
 
 async function capture(page, path, theme, viewport, files) {
-  async function save(name, clip) {
-    await page.screenshot({path: join(output, `${name}.png`), fullPage: true, clip, animations: 'disabled'});
+  async function save(name, clip, fullPage = true) {
+    await page.screenshot({path: join(output, `${name}.png`), fullPage, clip, animations: 'disabled'});
     files.push(`${name}.png`);
   }
   if (path !== 'index.html') {
     if (viewport.width === 1440 && (theme === 'light' || path === 'docs/guide.html')) await save(`${path.replace('/', '-').replace('.html', '')}-${theme}`);
     return;
   }
-  if (viewport.width !== 1440 && !(viewport.width === 390 && theme === 'light')) return;
+  if (viewport.width === 402 || viewport.width === 390) return save(`home-${theme}-${viewport.width}`, undefined, false);
+  if (viewport.width !== 1440) return;
   await page.getByRole('navigation', {name: 'Workflow steps'}).getByRole('link').nth(2).click();
   await page.mouse.move(0, 0);
   await page.evaluate(() => scrollTo(0, 0));
-  if (viewport.width === 390) return save('home-light-mobile');
   const crop = async (name, start, end) => {
     const top = start ? Math.floor((await page.locator(start).boundingBox()).y) : 0;
     const bottom = end ? Math.ceil((await page.locator(end).boundingBox()).y) : await page.evaluate(() => document.documentElement.scrollHeight);
@@ -447,7 +448,22 @@ try {
           if (path === 'docs/hosting.html') {
             assert.ok(tables.identifiersByColumn.every(count => count > 0), 'Expected identifiers in all three Hosting table columns');
           }
-          if (path === 'index.html') assert.deepEqual(tables.headers, ['App or channel', 'Terminal', 'Desktop']);
+          if (path === 'index.html') {
+            assert.deepEqual(tables.headers, ['App or channel', 'Terminal', 'Desktop']);
+            if (viewport.width === 402 || viewport.width === 390) {
+              const eyebrow = page.locator('.eyebrow-pill');
+              assert.equal(await eyebrow.innerText(), 'Built for Pi · Open to Codex, Grok & more');
+              const {height, lines} = await eyebrow.evaluate(el => {
+                const range = document.createRange();
+                const text = [...el.childNodes].find(node => node.nodeType === Node.TEXT_NODE && node.textContent.trim());
+                range.selectNodeContents(text);
+                return {height: el.getBoundingClientRect().height, lines: range.getClientRects().length};
+              });
+              assert.equal(lines, 1, 'Mobile hero eyebrow must stay on one line');
+              assert.ok(height > 0 && height <= 36, `Mobile hero eyebrow is ${height}px tall`);
+              console.log(`Hero eyebrow (${theme}, ${viewport.width}×${viewport.height}): ${lines} line, ${height}px`);
+            }
+          }
           diagrams.push(await page.evaluate(measureSvg));
           if (path === 'docs/architecture.html') {
             const src = await page.locator('img.topology-svg').evaluate(img => img.currentSrc);
@@ -491,7 +507,7 @@ try {
       }
     } finally { await context.close(); }
   }
-  assert.equal(new Set(files).size, 13, 'Expected 13 distinct saved screenshots');
+  assert.equal(new Set(files).size, 16, 'Expected 16 distinct saved screenshots');
   console.log(`Saved ${files.length} PNGs in ${output}:\n${files.sort().join('\n')}`);
   console.log(`${matrixPassed}/${pages.length * viewports.length * 2} cells passed (including workflow/reply on home and outline navigation on docs)`);
   assert.equal(failures.length, 0, 'Visual audit defects');

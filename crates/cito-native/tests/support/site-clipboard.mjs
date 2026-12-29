@@ -953,7 +953,8 @@ test('architecture MCP reference cards match published tool schemas', () => {
   // Pages runs on Linux; use the same bundled document the native handler serves.
   // The native distribution test supplies the live MCP response instead.
   const {tools} = JSON.parse(process.env.CITO_MCP_TOOLS_JSON ?? coreSource('daemon/tools.json'));
-  assert.ok(Array.isArray(tools) && tools.length, 'Missing MCP schemas');
+  assert.ok(Array.isArray(tools), 'Missing MCP schemas');
+  assert.equal(tools.length, 9, 'Expected exactly nine standard MCP tools');
   assert.equal(new Set(tools.map(tool => tool.name)).size, tools.length, 'Duplicate MCP tool');
   const documented = new Map();
   const reference = sectionFrom(architecture, 'mcp-tools');
@@ -965,6 +966,10 @@ test('architecture MCP reference cards match published tool schemas', () => {
       assert.match(daemon, /Daemon stdio:.*matched_count.*online_count/);
       assert.match(hosted, /\{ ok, listeners \}/);
       assert.doesNotMatch(hosted, /matched_count|online_count/);
+    }
+    if (name === 'cito_inbox') {
+      assert.match(description, /ack_all: false/);
+      assert.match(description, /content\[0\]\.text[\s\S]*structuredContent\.signals[\s\S]*before applying any acknowledgment/);
     }
     const parameters = decodeHtml(signature);
     assert.ok(name && !documented.has(name), `architecture.html MCP: missing or duplicate tool name ${name}`);
@@ -982,6 +987,15 @@ test('architecture MCP reference cards match published tool schemas', () => {
     errors.push(...inventoryDrift(`architecture.html MCP ${name} parameters`, documented.get(name), params));
   }
   assert.ok(!errors.length, errors.join('\n'));
+});
+
+test('hosted connector docs describe resource discovery and a read-only inbox check', () => {
+  const hosted = sectionFrom(architecture, 'hub-mcp');
+  assert.match(hosted, /<code>resources\/list<\/code> returns <code>\{"resources":\[\]\}<\/code>/);
+  assert.match(hosted, /<code>resources\/read<\/code> returns <code>-32002<\/code>/);
+  const cloudGuide = sectionFrom(documents.get(guidePage), 'cloud-chat');
+  assert.match(cloudGuide, /<code>cito_inbox<\/code> using <code>\{"session":"cloud","ack_all":false\}<\/code>/);
+  assert.match(cloudGuide, /omitting both acknowledgment options acknowledges the returned page/);
 });
 
 test('MCP caller validation distinguishes daemon and hosted authority', () => {
