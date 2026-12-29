@@ -117845,6 +117845,7 @@ phases:
     - v137.consolidate
     - v137.r1-repair
     - v137.r2-repair
+    - v137.r3-repair
     agent: integration-verifier
   - id: v137.blind-verify
     name: Black-Box Public Surface Verification (Mode A CLI, MCP tools/list & Error
@@ -117882,6 +117883,7 @@ phases:
     - v137.consolidate
     - v137.r1-repair
     - v137.r2-repair
+    - v137.r3-repair
     agent: blind-tester
   - id: v137.uiux-audit
     name: Blind Multimodal UI/UX Audit (Dark & Light Actuals on Visum vs v2 Approved
@@ -117928,6 +117930,7 @@ phases:
     - v137.consolidate
     - v137.r1-repair
     - v137.r2-repair
+    - v137.r3-repair
     agent: uiux-auditor
   - id: v137.doc-parity
     name: Documentation & Website Parity Review (S1 Windows L1+L2 & S2 Baseline Docs
@@ -117970,6 +117973,7 @@ phases:
     - v137.consolidate
     - v137.r1-repair
     - v137.r2-repair
+    - v137.r3-repair
     agent: doc-reviewer
   - id: v137.gate
     name: Independent MILESTONE_GATE / FULL Acceptance Gate (v0.39.0 Unified Feature
@@ -118008,6 +118012,7 @@ phases:
     - v137.consolidate
     - v137.r1-repair
     - v137.r2-repair
+    - v137.r3-repair
     agent: gate-reviewer
   - id: v137.r1-repair
     name: Post-Verification Repair Round 1 (Inbox Button Treatment, WCAG Harness +
@@ -118166,3 +118171,86 @@ phases:
       on early exit. Verified: 20/20 stress iterations on both affected tests passed;
       full cargo nextest run --locked --test native --no-fail-fast 374 passed/0 failed/4
       skipped; targeted Clippy & fmt passed.'
+  - id: v137.r3-repair
+    name: Post-Gate Repair Round 3 (M3 Bare Scoped-Reply Retry, M4/S2 Manual Automatic
+      Auto-Listen, M5 Telegram Shared Guidance)
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - crates/cito-native/src/core/hub/mcp.rs\n    - crates/cito-native/src/core/hub/streams.rs\n\
+      \    - crates/cito-native/src/core/hub/worker.rs\n    - crates/cito-native/src/core/hub/regression_tests.rs\n\
+      \    - crates/cito-native/tests/hub/main.rs\n    - crates/cito-native/src/core/mcp_protocol.rs\n\
+      \    - plugins/telegram/native.rs\n    - crates/cito-native/tests/support/plugins/mod.rs\n\
+      \    - crates/cito-native/src/core/daemon/http_actions.rs\n    - crates/cito-native/src/core/daemon/http_actions/prepare.rs\n\
+      \    - crates/cito-native/src/core/daemon/http_actions/profiles.rs\n    - crates/cito-native/src/core/host_hub.rs\n\
+      \    - crates/cito-native/src/core/config.rs\n    - src/macos/SettingsHubSheets.swift\n\
+      \    - src/macos/SettingsStore.swift\n    - tests/macos/StoreTests.swift\n \
+      \   - docs/DESIGN.md\n    - docs/UI_CONTRACT.md\n  blocked_paths:\n    - plan.yaml\n\
+      \    - crates/cito-native/Cargo.toml\n    - Cargo.lock\n    - bin/**\n    -\
+      \ plugins/*/bin/**\n\n[REQUIRES_SKILL: dse-closure]\n\nDeliver:\n- [M3] `crates/cito-native/src/core/hub/mcp.rs`,\
+      \ `crates/cito-native/src/core/hub/streams.rs`: retrying an identical bare scoped\
+      \ reply (omitted `args[\"parent_seq\"]`) with the same `msg_id` returns the\
+      \ idempotent receipt rather than false `IDEMPOTENCY_CONFLICT`; compare caller\
+      \ idempotency against persisted `scoped_reply_intent` when non-null (falling\
+      \ back to `data` when NULL) while preserving conflict rejection on mismatched\
+      \ `parent_seq` or payload. Add regression tests for bare reply retry, explicit-seq\
+      \ retry, and conflicting-seq rejection.\n- [M4/S2] `src/macos/SettingsHubSheets.swift`,\
+      \ `src/macos/SettingsStore.swift`, `docs/DESIGN.md`, `docs/UI_CONTRACT.md` (and\
+      \ daemon prepare/profile/config/host_hub seam if required): Manual Add Hub with\
+      \ Access=`Automatic` exposes the real Auto-Listen default and user choice once\
+      \ auth resolves (checked on resolved Token/No Auth, unchecked on resolved OIDC,\
+      \ never silently coerced to `false` on resolved Token/No Auth), consistent with\
+      \ Invite preview (`docs/DESIGN.md:61`). Add Swift tests (`tests/macos/StoreTests.swift`)\
+      \ and any needed daemon round-trip tests proving resolved Automatic auth behavior\
+      \ and explicit user overrides.\n- [M5] `crates/cito-native/src/core/hub/worker.rs`,\
+      \ `crates/cito-native/src/core/mcp_protocol.rs`, `plugins/telegram/native.rs`:\
+      \ route Telegram `reply_ack` errors for `FORBIDDEN_TARGET_SCOPE`, `LISTENER_EXPIRED`,\
+      \ and `LISTENER_NOT_FOUND` cleanly through `mcp_protocol::send_error_message`\
+      \ with zero integration-specific hardcoding in `core/` while preserving `retryable:\
+      \ true` and 500 storage masking. Add regression tests proving Telegram `reply_ack`\
+      \ emits the exact shared guidance.\n\nImplementation Notes (Non-Binding):\n\
+      - `streams.rs:571-607` writes resolved `granted_parent_seq` into `data[\"parent_seq\"\
+      ]` and stores caller intent in `hub_signals.scoped_reply_intent`; `mcp.rs:992-997`\
+      \ currently reads only `data`.\n- `SettingsHubSheets.swift:348-382,534` and\
+      \ `SettingsStore.swift:1352-1357`: `addHubAutoListenDefault(for: .auto)` returns\
+      \ `nil`, hiding the checkbox and leaving `autoListen: false` when Access remains\
+      \ `Automatic`; verify consistency with Invite preview and daemon health/setup\
+      \ probe (`prepare.rs`, `http_actions.rs`, `profiles.rs`, `host_hub.rs`, `config.rs`).\n\
+      - `worker.rs:439-449` and `plugins/telegram/native.rs:2838-2859`: preserve HTTP\
+      \ >= 500 `retryable: true` + `\"Channel storage temporarily unavailable\"` masking;\
+      \ keep `core/` integration-agnostic.\n\nBoundary:\n- Owner: senior-engineer.\
+      \ Strict `allowed_paths` & `blocked_paths`; keep `Cargo.toml` at `0.38.0`, `state.sqlite`\
+      \ at `PRAGMA user_version = 8`, zero git tags/releases/GHCR pushes, zero `bin/**`\
+      \ or live `~/.cito/` edits, zero core integration hardcoding, and clean git\
+      \ status.\n\nAdmit:\n- All 3 contract mismatches (M3, M4/S2, M5) closed with\
+      \ discriminating regression tests; targeted Rust & Swift suites, `cargo fmt\
+      \ --all -- --check`, and `cargo clippy --workspace --all-targets --locked --\
+      \ -D warnings` pass.\n\nRecovery:\n- If root-cause investigation requires edits\
+      \ outside `allowed_paths` or contradicts `docs/DESIGN.md` / `docs/UI_CONTRACT.md`,\
+      \ pause and report a minimal counterexample to the Orchestrator."
+    verification: 'cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && cargo test --locked --lib hub:: && cargo test --locked
+      --lib mcp_protocol:: && cargo nextest run --locked --test native -E ''test(scoped_reply)
+      | test(telegram) | test(reply_ack) | test(auto_listen) | test(hub_name)'' &&
+      tests/macos/run_swift_tests.sh'
+    refs:
+    - crates/cito-native/src/core/hub/mcp.rs
+    - crates/cito-native/src/core/hub/streams.rs
+    - crates/cito-native/src/core/hub/worker.rs
+    - crates/cito-native/src/core/hub/regression_tests.rs
+    - crates/cito-native/tests/hub/main.rs
+    - crates/cito-native/src/core/mcp_protocol.rs
+    - plugins/telegram/native.rs
+    - crates/cito-native/tests/support/plugins/mod.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/http_actions/prepare.rs
+    - crates/cito-native/src/core/daemon/http_actions/profiles.rs
+    - crates/cito-native/src/core/host_hub.rs
+    - crates/cito-native/src/core/config.rs
+    - src/macos/SettingsHubSheets.swift
+    - src/macos/SettingsStore.swift
+    - tests/macos/StoreTests.swift
+    - docs/DESIGN.md
+    - docs/UI_CONTRACT.md
+    depends_on:
+    - v137.r2-repair
+    agent: senior-engineer
