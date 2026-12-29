@@ -221,3 +221,40 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           HOMEBREW_TAP_SSH_KEY: ${{ secrets.HOMEBREW_TAP_SSH_KEY }}
         run: python3 packaging/release.py tap "$RELEASE_TAG" build/cito.rb
+
+  container:
+    name: Publish and verify the multi-arch Hub image
+    if: github.repository == 'Tefx/cito'
+    needs: [macos, release]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.macos.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-linux-*
+          path: dist
+          merge-multiple: true
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Publish immutable version, verify anonymous pulls, and advance eligible aliases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ needs.macos.outputs.sha }}
+        run: python3 packaging/release.py publish-hub-image "$RELEASE_TAG" "$SOURCE_SHA" dist

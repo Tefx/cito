@@ -1369,6 +1369,217 @@ class ReleaseAssetTests(unittest.TestCase):
                 self.assert_no_mutations()
 
 
+class HubImageTests(unittest.TestCase):
+    sha = "a" * 40
+    digest = "sha256:" + "1" * 64
+    children = {"amd64": "sha256:" + "2" * 64, "arm64": "sha256:" + "3" * 64}
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.version = release.version()
+        self.tag = f"v{self.version}"
+        self.minor = ".".join(self.version.split(".")[:2])
+        self.labels = {"org.opencontainers.image.source": release.HUB_SOURCE,
+                       "org.opencontainers.image.version": self.version, "org.opencontainers.image.revision": self.sha}
+        self.annotations = dict(self.labels)
+        for arch, machine in (("amd64", 62), ("arm64", 183)):
+            self.annotations[f"io.cito.archive.{arch}.sha256"] = linux_fixture(
+                self.root / release.HUB_PLATFORMS[arch], machine=machine)
+        self.indexes = {self.digest: {
+            "schemaVersion": 2, "mediaType": release.OCI_INDEX, "annotations": self.annotations,
+            "manifests": [{"mediaType": release.OCI_MANIFEST, "digest": child,
+                           "platform": {"os": "linux", "architecture": arch}}
+                          for arch, child in self.children.items()],
+        }}
+        self.tags = {self.tag: self.digest}
+        self.published = [{"tag_name": self.tag, "draft": False, "prerelease": False}]
+        self.mutations = []
+        self.pulls = []
+        self.containers = {}
+        self.corrupt = None
+        self.deny_tag = None
+        self.deny_pull = None
+        for patcher in (
+            patch.dict(os.environ, {"GITHUB_REPOSITORY": release.HUB_SOURCE.removeprefix("https://github.com/")}),
+            patch.object(release, "run", side_effect=self.command),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.enterContext(patcher)
+
+    def command(self, argv, **kwargs):
+        def ok(stdout=""):
+            return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+        if argv == ["git", "rev-parse", "HEAD"]:
+            return ok(self.sha)
+        if argv[:4] == ["gh", "api", "--paginate", "--slurp"]:
+            self.assertTrue(argv[-1].endswith("/releases?per_page=100"))
+            return ok(json.dumps([self.published[:1], self.published[1:]]))
+        self.assertEqual(argv[0], "docker")
+        anonymous = argv[1] == "--config"
+        args = argv[3:] if anonymous else argv[1:]
+        if anonymous:
+            config = json.loads((argv[2] / "config.json").read_text())
+            self.assertEqual(config["auths"], {"ghcr.io": {}})
+            self.assertNotIn("credsStore", config)
+        if args[:3] == ["buildx", "imagetools", "inspect"]:
+            if args[3] == "--raw":
+                ref = args[4]
+                self.assertEqual(ref, f"{release.HUB_IMAGE}@{ref.split('@')[-1]}")
+                return ok(json.dumps(self.indexes[ref.split("@")[-1]]))
+            self.assertEqual(args[3:5], ["--format", "{{.Manifest.Digest}}"])
+            ref = args[5]
+            image, tag = ref.rsplit(":", 1)
+            self.assertEqual(image, release.HUB_IMAGE)
+            if tag == self.deny_tag:
+                return subprocess.CompletedProcess(argv, 1, "", "ERROR: registry access denied")
+            if tag not in self.tags:
+                return subprocess.CompletedProcess(argv, 1, "", f"ERROR: {ref}: not found\n")
+            return ok(self.tags[tag])
+        if args[:2] == ["buildx", "build"]:
+            self.assertFalse(anonymous)
+            self.assertEqual(args[args.index("--platform") + 1], "linux/amd64,linux/arm64")
+            self.assertIn("push-by-digest=true", args[args.index("--output") + 1])
+            self.assertNotIn("--tag", args)
+            self.assertEqual(args[-1], self.root)
+            expected = [f"index:{k}={v}" for k, v in self.annotations.items()]
+            self.assertEqual([args[i + 1] for i, arg in enumerate(args) if arg == "--annotation"], expected)
+            args[args.index("--metadata-file") + 1].write_text(json.dumps({"containerimage.digest": self.digest}))
+            self.mutations.append(("build", self.digest))
+        elif args[:3] == ["buildx", "imagetools", "create"]:
+            self.assertFalse(anonymous)
+            _, tag = args[4].rsplit(":", 1)
+            self.assertEqual(args[5], f"{release.HUB_IMAGE}@{self.digest}")
+            self.assertFalse(tag == self.tag and tag in self.tags, "Immutable tag must never be written twice")
+            self.mutations.append(("tag", tag))
+            self.tags[tag] = self.digest
+        elif args[0] in ("pull", "create"):
+            self.assertTrue(anonymous)
+            platform, ref = args[2:]
+            arch = platform.split("/")[1]
+            self.assertEqual(ref, f"{release.HUB_IMAGE}@{self.children[arch]}")
+            if args[0] == "pull":
+                if arch == self.deny_pull:
+                    raise release.ReleaseError("Anonymous pull denied.")
+                self.pulls.append(arch)
+            else:
+                self.assertIn(arch, self.pulls)
+                container = f"container-{arch}"
+                self.containers[container] = arch
+                return ok(container + "\n")
+        elif args[:2] == ["image", "inspect"]:
+            self.assertTrue(anonymous)
+            arch, = (arch for arch, digest in self.children.items() if args[2] == f"{release.HUB_IMAGE}@{digest}")
+            return ok(json.dumps([{"Os": "linux", "Architecture": arch, "Config": {"Labels": self.labels}}]))
+        elif args[0] == "cp":
+            self.assertTrue(anonymous)
+            container, remote = args[1].split(":", 1)
+            arch = self.containers[container]
+            name = remote.removeprefix("/usr/local/")
+            with tarfile.open(self.root / release.HUB_PLATFORMS[arch], "r:gz") as archive:
+                with archive.extractfile(name) as stream:
+                    args[2].write_bytes(b"different bytes" if (arch, name) == self.corrupt else stream.read())
+                args[2].chmod(archive.getmember(name).mode)
+        elif args[:2] == ["rm", "-v"]:
+            self.assertTrue(anonymous)
+            del self.containers[args[2]]
+        else:
+            self.fail(f"Unexpected Docker command: {argv}")
+        return ok()
+
+    def publish(self):
+        release.publish_hub_image(self.tag, self.sha, self.root)
+        self.assertFalse(self.containers)
+
+    def add_release(self, version, **fields):
+        self.published.append({"tag_name": f"v{version}", "draft": False, "prerelease": False, **fields})
+
+    def test_immutable_matching_image_is_reused_and_first_publish_tags_by_digest(self):
+        self.publish()
+        self.assertEqual(self.mutations, [("tag", self.minor), ("tag", "latest")])
+        self.assertCountEqual(self.pulls, self.children)
+        self.mutations.clear()
+        self.pulls.clear()
+        self.publish()
+        self.assertEqual(self.mutations, [])
+        self.assertCountEqual(self.pulls, self.children)
+        self.mutations.clear()
+        self.tags.clear()
+        self.publish()
+        self.assertEqual(self.mutations, [("build", self.digest), ("tag", self.tag),
+                                          ("tag", self.minor), ("tag", "latest")])
+
+    def test_immutable_mismatch_or_denied_pull_prevents_version_and_alias_writes(self):
+        index = self.indexes[self.digest]
+        for annotations, manifests, error in (
+            ({**self.annotations, "org.opencontainers.image.revision": "b" * 40}, index["manifests"], "provenance"),
+            ({**self.annotations, "io.cito.archive.arm64.sha256": "b" * 64}, index["manifests"], "provenance"),
+            (self.annotations, index["manifests"][:1], "amd64 and arm64"),
+            (self.annotations, index["manifests"] * 2, "amd64 and arm64"),
+            (self.annotations, [{**entry, "digest": self.children["amd64"]} for entry in index["manifests"]], "distinct"),
+        ):
+            with self.subTest(error=error), patch.dict(index, annotations=annotations, manifests=manifests):
+                with self.assertRaisesRegex(release.ReleaseError, error):
+                    self.publish()
+                self.assertEqual(self.pulls, [])
+                self.assertEqual(self.mutations, [])
+        self.corrupt = ("arm64", "bin/cito")
+        with self.assertRaisesRegex(release.ReleaseError, "payload differs"):
+            self.publish()
+        self.assertFalse(self.containers)
+        self.corrupt = None
+        self.deny_pull = "arm64"
+        with self.assertRaisesRegex(release.ReleaseError, "Anonymous pull denied"):
+            self.publish()
+        self.assertFalse(self.containers)
+        self.assertEqual(self.mutations, [])
+
+    def test_registry_errors_are_not_tag_absence_and_bad_archives_never_build(self):
+        self.deny_tag = self.tag
+        with self.assertRaisesRegex(release.ReleaseError, "Cannot resolve"):
+            self.publish()
+        self.deny_tag = None
+        self.tags.clear()
+        (self.root / (release.HUB_PLATFORMS["arm64"] + ".sha256")).write_text("bad checksum\n")
+        with self.assertRaisesRegex(release.ReleaseError, "checksum"):
+            self.publish()
+        self.assertEqual(self.mutations, [])
+
+    def test_aliases_follow_only_the_highest_published_stable_semver(self):
+        major, minor, patch_version = release.version_tuple(self.version)
+        self.add_release(f"{major}.{minor}.{patch_version + 10}", draft=True)
+        self.add_release(f"{major}.{minor}.{patch_version + 11}", prerelease=True)
+        self.add_release(f"{major}.{minor}.{patch_version + 12}-rc.1")
+        self.add_release(f"{major}.{minor + 1}.0")
+        self.publish()
+        self.assertEqual(self.mutations, [("tag", self.minor)])
+        self.mutations.clear()
+        self.tags.pop(self.minor)
+        self.add_release(f"{major}.{minor}.{patch_version + 2}")
+        self.publish()
+        self.assertEqual(self.mutations, [])
+        self.published.pop(0)
+        with self.assertRaisesRegex(release.ReleaseError, "published stable GitHub release"):
+            self.publish()
+        self.assertEqual(self.mutations, [])
+
+    def test_existing_aliases_never_move_backward_even_if_github_release_was_removed(self):
+        major, minor, patch_version = release.version_tuple(self.version)
+        newer = "sha256:" + "4" * 64
+        self.tags.update({self.minor: newer, "latest": newer})
+        self.indexes[newer] = {**self.indexes[self.digest], "annotations": {
+            **self.annotations, "org.opencontainers.image.version": f"{major}.{minor}.{patch_version + 1}",
+        }}
+        self.publish()
+        self.assertEqual(self.mutations, [])
+        self.indexes[newer]["annotations"]["org.opencontainers.image.version"] = self.version
+        with self.assertRaisesRegex(release.ReleaseError, "different digest for the same version"):
+            self.publish()
+        self.assertEqual(self.mutations, [])
+
+
 class ArtifactTests(unittest.TestCase):
     def test_renderer_binds_version_checksum_url_and_both_appdir_links(self):
         source = release.ROOT / "packaging/homebrew/cito.rb"
@@ -1708,12 +1919,63 @@ class WorkflowAndComposeTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 1)
                     self.assertIn(setting, result.stdout + result.stderr)
 
-    def test_compose_preserves_unset_optional_oidc_fields_and_explicit_auth_mode(self):
-        env = yaml_data("deploy/hub/docker-compose.yml")["services"]["cito-hub"]["environment"]
-        for name in ("CITO_OIDC_REQUIRED_ROLE", "CITO_OIDC_REDIRECT_PORT"):
-            self.assertIsNone(env[name])
-        self.assertEqual(env["CITO_AUTH_MODE"], "${CITO_AUTH_MODE-none}")
-        self.assertEqual(env["CITO_HUB_BIND"], "0.0.0.0")
+    def test_container_release_uses_only_linux_artifacts_after_github_publication(self):
+        jobs = yaml_data(".github/workflows/release.yml")["jobs"]
+        job = jobs["container"]
+        self.assertIn("release", job["needs"])
+        self.assertEqual(job["permissions"], {"contents": "read", "packages": "write"})
+        checkout, = (step for step in job["steps"] if step.get("uses", "").startswith("actions/checkout@"))
+        download, = (step for step in job["steps"] if step.get("uses", "").startswith("actions/download-artifact@"))
+        login, = (step for step in job["steps"] if step.get("uses", "").startswith("docker/login-action@"))
+        publish, = (step for step in job["steps"] if "publish-hub-image" in step.get("run", ""))
+        self.assertEqual(checkout["with"]["ref"], "${{ needs.macos.outputs.sha }}")
+        self.assertEqual(download["with"], {"pattern": "release-linux-*", "path": "dist", "merge-multiple": True})
+        self.assertEqual(login["with"]["password"], "${{ github.token }}")
+        self.assertEqual(publish["env"]["SOURCE_SHA"], checkout["with"]["ref"])
+        self.assertLess(job["steps"].index(download), job["steps"].index(publish))
+
+    def test_compose_preserves_unset_optional_fields_and_supports_explicit_values(self):
+        compose = release.ROOT / "deploy/hub/docker-compose.yml"
+        service = yaml_data(compose.relative_to(release.ROOT))["services"]["cito-hub"]
+        optional = {
+            "CITO_HUB_PUBLIC_URL": "https://hub.example.com", "CITO_OIDC_REQUIRED_ROLE": "member",
+            "CITO_OIDC_REDIRECT_PORT": "8765", "CITO_OIDC_MCP_AUDIENCES": "hub-client",
+            "CITO_TELEGRAM_INBOUND_MODE": "outbound_only", "CITO_PUSH_ALLOWED_HOSTS": "receiver.example.com",
+            "CITO_PUSH_SELF_SERVICE_HOSTS": "receiver.example.com",
+        }
+        self.assertNotIn("build", service)
+        for name in optional:
+            self.assertIsNone(service["environment"][name])
+        self.assertEqual(service["environment"]["CITO_AUTH_MODE"], "${CITO_AUTH_MODE-none}")
+        self.assertEqual(service["volumes"], ["cito-hub-data:/data"])
+        docker = shutil.which("docker")
+        if not docker or subprocess.run([docker, "compose", "version"], capture_output=True, timeout=10).returncode:
+            self.skipTest("Docker Compose is not available for testing interpolation.")
+        env = {name: os.environ[name] for name in ("PATH", "HOME") if name in os.environ}
+
+        def configure(env_file):
+            result = subprocess.run([docker, "compose", "--env-file", env_file, "-f", compose, "config", "--format", "json"],
+                                    env=env, text=True, capture_output=True, check=True, timeout=10)
+            return json.loads(result.stdout)["services"]["cito-hub"]
+
+        resolved = configure(compose.with_name(".env.example"))
+        self.assertTrue(resolved["image"].startswith(release.HUB_IMAGE + ":v"))
+        self.assertEqual(resolved["ports"][0]["published"], "4291")
+        for name, value in resolved["environment"].items():
+            if name.startswith(("CITO_OIDC_", "CITO_PUSH_", "CITO_TELEGRAM_")) or name in optional:
+                self.assertIsNone(value, name)
+        with tempfile.TemporaryDirectory() as scratch:
+            env_file = Path(scratch) / ".env"
+            env_file.write_text("\n".join(f"{name}={value}" for name, value in {
+                **optional, "CITO_AUTH_MODE": "oidc", "CITO_HUB_PORT": "14291", "CITO_HUB_IMAGE": "acme/hub:custom",
+            }.items()) + "\n")
+            resolved = configure(env_file)
+        self.assertEqual(resolved["image"], "acme/hub:custom")
+        port, = resolved["ports"]
+        self.assertEqual((port["host_ip"], port["published"], port["target"]), ("127.0.0.1", "14291", 4291))
+        self.assertEqual(resolved["environment"]["CITO_HUB_PORT"], "4291")
+        self.assertEqual(resolved["environment"]["CITO_AUTH_MODE"], "oidc")
+        self.assertEqual({name: resolved["environment"][name] for name in optional}, optional)
 
 
 class CandidateTests(unittest.TestCase):

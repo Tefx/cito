@@ -128,3 +128,69 @@ jobs:
           python3 packaging/release.py verify-linux "dist/cito-linux-$RELEASE_ARCH.tar.gz" --extract-to "$scratch/original"
           mv "$scratch/original" "$scratch/relocated prefix"
           CITO_LINUX_TEST_PREFIX="$scratch/relocated prefix" python3 packaging/test_release.py -v LinuxInstalledTests
+      - name: Smoke-test the release Hub container with persistent data
+        shell: bash
+        run: |
+          case "$RELEASE_ARCH" in
+            x86_64) platform=linux/amd64 ;;
+            aarch64) platform=linux/arm64 ;;
+            *) exit 1 ;;
+          esac
+          name="cito-hub-smoke-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$RELEASE_ARCH"
+          image="$name:local"
+          cleanup() {
+            docker rm -f "$name" >/dev/null 2>&1 || true
+            docker volume rm "$name" >/dev/null 2>&1 || true
+            docker image rm "$image" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          version=$(python3 packaging/release.py check)
+          docker buildx build --platform "$platform" --load --provenance=false \
+            --build-arg "VERSION=$version" --build-arg "REVISION=$GITHUB_SHA" \
+            -f deploy/hub/Dockerfile.release -t "$image" dist
+          docker volume create "$name"
+          CITO_HUB_TOKEN=$(openssl rand -hex 24)
+          export CITO_HUB_TOKEN CITO_HUB_PUBLIC_URL=https://hub.example.com
+          check_join_hint() {
+            local logs
+            logs=$(docker logs "$name" 2>&1)
+            if [[ $logs == *"$CITO_HUB_TOKEN"* ]]; then
+              echo 'Hub startup logs included the static token.' >&2
+              return 1
+            fi
+            if [[ $logs != *"join with: cito setup --url $CITO_HUB_PUBLIC_URL --auth token --token <token>"* ]]; then
+              echo 'Hub startup did not advertise the public base URL with a token placeholder.' >&2
+              return 1
+            fi
+          }
+          start_hub() {
+            docker run --detach --name "$name" --mount "type=volume,src=$name,dst=/data" \
+              --publish 127.0.0.1::4291 --env CITO_AUTH_MODE=token --env CITO_HUB_TOKEN \
+              --env CITO_HUB_PUBLIC_URL "$image"
+            for ((attempt=0; attempt < 40; attempt++)); do
+              if [[ $(docker inspect -f '{{.State.Health.Status}}' "$name") == healthy ]]; then
+                docker exec "$name" cito hub healthcheck
+                check_join_hint
+                return
+              fi
+              sleep 1
+            done
+            echo 'Cito Hub did not become healthy.' >&2
+            return 1
+          }
+          rpc() {
+            local address
+            address=$(docker port "$name" 4291/tcp)
+            curl --noproxy '*' --silent --show-error --fail --max-time 5 --config - \
+              -H 'Content-Type: application/json' --data "$1" "http://$address/v1/rpc" \
+              <<< "header = \"Authorization: Bearer $CITO_HUB_TOKEN\"" |
+              python3 -c 'import json, sys; r = json.load(sys.stdin); assert r["ok"] and r["result"]["config"]["description"] == "container smoke"'
+          }
+          start_hub
+          test "$(docker exec "$name" id -u):$(docker exec "$name" id -g)" = 10001:10001
+          rpc '{"op":"stream_add","params":{"config":{"name":"CITO_SMOKE","description":"container smoke"}}}'
+          docker stop "$name"
+          docker rm "$name"
+          start_hub
+          rpc '{"op":"stream_info","params":{"stream":"CITO_SMOKE"}}'
+          echo 'Hub healthcheck, non-root startup, database persistence, and redacted public join hint verified.'

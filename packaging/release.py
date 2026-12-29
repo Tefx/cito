@@ -24,6 +24,11 @@ ARCHIVE = "Cito-macos-arm64.dmg"
 LINUX_ARCHIVES = {f"cito-linux-{arch}.tar.gz": (arch, machine)
                   for arch, machine in (("x86_64", 62), ("aarch64", 183))}
 RELEASE_ARCHIVES = (ARCHIVE, *LINUX_ARCHIVES)
+HUB_IMAGE = "ghcr.io/tefx/cito-hub"
+HUB_SOURCE = "https://github.com/tefx/cito"
+HUB_PLATFORMS = {"amd64": "cito-linux-x86_64.tar.gz", "arm64": "cito-linux-aarch64.tar.gz"}
+OCI_INDEX = "application/vnd.oci.image.index.v1+json"
+OCI_MANIFEST = "application/vnd.oci.image.manifest.v1+json"
 PI_PREFIX = "share/cito/plugins/pi"
 TELEGRAM_PREFIX = "share/cito/plugins/telegram"
 LINUX_FILES = {
@@ -878,6 +883,19 @@ def verify_remote_assets(tag, digests, names):
                 raise ReleaseError(f"Existing release payload differs for {name}; immutable assets will not be replaced.")
 
 
+def stable_release_versions():
+    pages = gh(["api", "--paginate", "--slurp", f"repos/{repository()}/releases?per_page=100"])
+    versions = set()
+    for item in (item for page in pages for item in page):
+        if item["draft"] or item["prerelease"] or not item["tag_name"].startswith("v"):
+            continue
+        try:
+            versions.add(version_tuple(item["tag_name"][1:]))
+        except ReleaseError:
+            continue
+    return versions
+
+
 def publish(tag, directory):
     # Native Linux producers have already run the CLI on their own architecture.
     digests = {name: verify_release_asset(directory / name, run_linux_cli=False) for name in RELEASE_ARCHIVES}
@@ -898,20 +916,173 @@ def publish(tag, directory):
     # Read back all payloads and checksums before the single promotion.
     verify_remote_assets(tag, digests, set(expected))
     if info["isDraft"]:
-        pages = gh(["api", "--paginate", "--slurp", f"repos/{repository()}/releases?per_page=100"])
-        newer = False
-        for release in (item for page in pages for item in page):
-            if release["draft"] or release["prerelease"]:
-                continue
-            try:
-                newer |= version_tuple(release["tag_name"].removeprefix("v")) > version_tuple(version())
-            except ReleaseError:
-                continue
+        selected = version_tuple(tag[1:])
+        newer = any(published > selected for published in stable_release_versions())
         run(["gh", "release", "edit", tag, "--repo", repository(), "--draft=false", f"--latest={str(not newer).lower()}"])
     final = release_info(tag)
     if final is None or final["isDraft"] or not set(expected).issubset({asset["name"] for asset in final["assets"]}):
         raise ReleaseError("Published release could not be verified. Reconcile it before retrying.")
     print(f"Release {tag} is published; existing assets were not overwritten.")
+
+
+def hub_aliases(selected, published):
+    if selected not in published:
+        raise ReleaseError("The Hub image requires a published stable GitHub release.")
+    aliases = []
+    if not any(other[:2] == selected[:2] and other > selected for other in published):
+        aliases.append(f"{selected[0]}.{selected[1]}")
+    if selected == max(published):
+        aliases.append("latest")
+    return aliases
+
+
+def oci_digest(value):
+    if not isinstance(value, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", value):
+        raise ReleaseError("Expected an OCI SHA-256 digest.")
+    return value
+
+
+def hub_image_digest(docker, tag, *, missing_ok=False):
+    ref = f"{HUB_IMAGE}:{tag}"
+    result = run([*docker, "buildx", "imagetools", "inspect", "--format", "{{.Manifest.Digest}}", ref],
+                 check=False, timeout=60)
+    if result.returncode:
+        if missing_ok and result.stderr.strip() == f"ERROR: {ref}: not found":
+            return None
+        raise ReleaseError(f"Cannot resolve the Hub image tag {tag}; check registry access before retrying.")
+    return oci_digest(result.stdout.strip())
+
+
+def hub_image_index(docker, digest):
+    raw = run([*docker, "buildx", "imagetools", "inspect", "--raw", f"{HUB_IMAGE}@{digest}"], timeout=60).stdout
+    index = json.loads(raw)
+    if (not isinstance(index, dict) or index.get("mediaType") != OCI_INDEX or index.get("schemaVersion") != 2
+            or not isinstance(index.get("manifests"), list) or not isinstance(index.get("annotations"), dict)):
+        raise ReleaseError("Expected a release OCI image index with provenance annotations.")
+    return index
+
+
+def verify_hub_index(index, annotations):
+    if any(index["annotations"].get(key) != value for key, value in annotations.items()):
+        raise ReleaseError("Hub image provenance does not match the selected commit and verified tarballs.")
+    manifests = {}
+    for entry in index["manifests"]:
+        platform = entry.get("platform") if isinstance(entry, dict) else None
+        arch = platform.get("architecture") if isinstance(platform, dict) else None
+        if (not isinstance(arch, str) or arch not in HUB_PLATFORMS or arch in manifests or platform.get("os") != "linux"
+                or platform.get("variant", "") not in (("", "v8") if arch == "arm64" else ("",))
+                or entry.get("mediaType") != OCI_MANIFEST):
+            raise ReleaseError("Hub image index must contain only Linux amd64 and arm64 release manifests.")
+        manifests[arch] = oci_digest(entry.get("digest"))
+    if manifests.keys() != HUB_PLATFORMS.keys() or len(set(manifests.values())) != len(HUB_PLATFORMS):
+        raise ReleaseError("Hub image index must contain distinct Linux amd64 and arm64 manifests.")
+    return manifests
+
+
+def build_hub_index(docker, directory, labels, annotations):
+    with tempfile.TemporaryDirectory() as scratch:
+        metadata = Path(scratch) / "build.json"
+        run([*docker, "buildx", "build", "--platform", ",".join(f"linux/{arch}" for arch in HUB_PLATFORMS),
+             "--provenance=false", "--sbom=false", "--metadata-file", metadata,
+             "--output", f"type=image,name={HUB_IMAGE},push-by-digest=true,name-canonical=true,push=true,oci-mediatypes=true",
+             "--build-arg", f"VERSION={labels['org.opencontainers.image.version']}",
+             "--build-arg", f"REVISION={labels['org.opencontainers.image.revision']}",
+             *(arg for key, value in annotations.items() for arg in ("--annotation", f"index:{key}={value}")),
+             "--file", ROOT / "deploy/hub/Dockerfile.release", directory], timeout=900)
+        return oci_digest(json.loads(metadata.read_text()).get("containerimage.digest"))
+
+
+def tag_hub_image(docker, tag, digest):
+    run([*docker, "buildx", "imagetools", "create", "--tag", f"{HUB_IMAGE}:{tag}", f"{HUB_IMAGE}@{digest}"], timeout=60)
+
+
+def verify_public_hub_image(tag, digest, labels, annotations, directory):
+    # An explicit empty registry entry prevents Docker's automatic credential-store fallback.
+    # Keep CLI plugin discovery available without importing any credentials or config from it.
+    docker_home = Path(os.environ.get("DOCKER_CONFIG") or Path.home() / ".docker")
+    with tempfile.TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        (root / "config.json").write_text(json.dumps({
+            "auths": {"ghcr.io": {}}, "cliPluginsExtraDirs": [str(docker_home / "cli-plugins")],
+        }))
+        docker = ("docker", "--config", root)
+        if hub_image_digest(docker, tag) != digest:
+            raise ReleaseError("Public Hub image tag does not point to the verified OCI index.")
+        manifests = verify_hub_index(hub_image_index(docker, digest), annotations)
+        for arch, child in manifests.items():
+            platform = f"linux/{arch}"
+            ref = f"{HUB_IMAGE}@{child}"
+            run([*docker, "pull", "--platform", platform, ref], timeout=180)
+            image, = json.loads(run([*docker, "image", "inspect", ref], timeout=30).stdout)
+            config_labels = image["Config"].get("Labels") or {}
+            if (image["Os"] != "linux" or image["Architecture"] != arch
+                    or any(config_labels.get(key) != value for key, value in labels.items())):
+                raise ReleaseError(f"Hub image configuration does not match the selected release for {platform}.")
+            # Read the installed files from the digest-pinned filesystem without executing it.
+            container = run([*docker, "create", "--platform", platform, ref], timeout=30).stdout.strip()
+            try:
+                with tarfile.open(directory / HUB_PLATFORMS[arch], "r:gz") as archive:
+                    for name in ("bin/cito", *(name for name in LINUX_FILES if name.startswith(TELEGRAM_PREFIX + "/"))):
+                        path = root / Path(name).name
+                        run([*docker, "cp", f"{container}:/usr/local/{name}", path], timeout=30)
+                        try:
+                            with archive.extractfile(name) as stream:
+                                expected = hashlib.file_digest(stream, "sha256").hexdigest()
+                            if (path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o777 != LINUX_FILES[name]
+                                    or archive_digest(path) != expected):
+                                raise ReleaseError(f"Hub image payload differs from the verified release tarball for {platform}: {name}.")
+                        finally:
+                            path.unlink(missing_ok=True)
+            finally:
+                cleanup_steps(lambda: run([*docker, "rm", "-v", container], timeout=30))
+    print(f"Verified anonymous Hub image pulls and release payloads for linux/amd64 and linux/arm64: {digest}.")
+
+
+def advance_hub_alias(docker, alias, digest, selected):
+    current = hub_image_digest(docker, alias, missing_ok=True)
+    if current == digest:
+        return
+    if current:
+        prior = hub_image_index(docker, current)["annotations"].get("org.opencontainers.image.version")
+        if not isinstance(prior, str):
+            raise ReleaseError(f"Cannot determine the version of the existing Hub alias {alias}.")
+        prior = version_tuple(prior)
+        if prior > selected:
+            return
+        if prior == selected:
+            raise ReleaseError(f"Hub alias {alias} points to a different digest for the same version.")
+    tag_hub_image(docker, alias, digest)
+    if hub_image_digest(docker, alias) != digest:
+        raise ReleaseError(f"Hub alias {alias} does not point to the verified OCI index after publication.")
+
+
+def publish_hub_image(tag, sha, directory):
+    if (f"https://github.com/{repository().lower()}" != HUB_SOURCE or tag != f"v{version()}"
+            or not re.fullmatch(r"[0-9a-f]{40}", sha)
+            or run(["git", "rev-parse", "HEAD"], cwd=ROOT).stdout.strip() != sha):
+        raise ReleaseError("Hub image publication requires the selected source commit and canonical release target.")
+    selected = version_tuple(tag[1:])
+    if selected not in stable_release_versions():
+        raise ReleaseError("The Hub image requires a published stable GitHub release.")
+    labels = {"org.opencontainers.image.source": HUB_SOURCE, "org.opencontainers.image.version": tag[1:],
+              "org.opencontainers.image.revision": sha}
+    annotations = {**labels, **{f"io.cito.archive.{arch}.sha256": verify_linux_tarball(directory / name, run_cli=False)
+                                for arch, name in HUB_PLATFORMS.items()}}
+    docker = ("docker",)
+    digest = hub_image_digest(docker, tag, missing_ok=True)
+    if digest is None:
+        # Build and push by digest only. The immutable tag is assigned after validating the index.
+        digest = build_hub_index(docker, directory, labels, annotations)
+        verify_hub_index(hub_image_index(docker, digest), annotations)
+        observed = hub_image_digest(docker, tag, missing_ok=True)
+        if observed is None:
+            tag_hub_image(docker, tag, digest)
+        elif observed != digest:
+            raise ReleaseError("The immutable Hub image tag appeared with a different digest; refusing to overwrite it.")
+    verify_public_hub_image(tag, digest, labels, annotations, directory)
+    # Sample GitHub's release list again after the potentially long build and pull.
+    for alias in hub_aliases(selected, stable_release_versions()):
+        advance_hub_alias(docker, alias, digest, selected)
 
 
 def brew_failure_details(result):
@@ -1103,6 +1274,10 @@ def main():
     command = commands.add_parser("publish")
     command.add_argument("tag")
     command.add_argument("directory", type=Path)
+    command = commands.add_parser("publish-hub-image")
+    command.add_argument("tag")
+    command.add_argument("sha")
+    command.add_argument("directory", type=Path)
     command = commands.add_parser("tap")
     command.add_argument("tag")
     command.add_argument("cask", type=Path)
@@ -1134,6 +1309,8 @@ def main():
             notarize(args.app.resolve(), args.archive.absolute())
         elif args.command == "publish":
             publish(args.tag, args.directory.resolve())
+        elif args.command == "publish-hub-image":
+            publish_hub_image(args.tag, args.sha, args.directory.resolve())
         elif args.command == "tap":
             update_tap(args.tag, args.cask.resolve())
     except (ReleaseError, OSError, ValueError, KeyError, tarfile.TarError, EOFError, subprocess.SubprocessError) as error:
