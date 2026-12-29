@@ -118174,7 +118174,7 @@ phases:
   - id: v137.r3-repair
     name: Post-Gate Repair Round 3 (M3 Bare Scoped-Reply Retry, M4/S2 Manual Automatic
       Auto-Listen, M5 Telegram Shared Guidance)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - crates/cito-native/src/core/hub/mcp.rs\n    - crates/cito-native/src/core/hub/streams.rs\n\
       \    - crates/cito-native/src/core/hub/worker.rs\n    - crates/cito-native/src/core/hub/regression_tests.rs\n\
@@ -118256,3 +118256,20 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-29T23:33:00.265648Z'
+    done_at: '2026-12-29T23:58:04.145128+00:00'
+    evidence: 'Fast-forwarded onto main as c92f717a0aaf69b387028a7ab10e1d6e7ba861c9
+      (12 files changed, 273 insertions, 60 deletions; worktree removed; codegraph
+      synced). All 3 MILESTONE_GATE/FULL bugs reproduced before fix and closed with
+      regression tests: (1) M3 — Remote MCP retries compare original scoped_reply_intent
+      (fallback to data for legacy rows), preserving receipt/hint/grant expiry on
+      bare & explicit retries while failing closed with IDEMPOTENCY_CONFLICT on changed
+      requests; (2) M4/S2 — Manual and invite setup offer explicit Auto-listen override
+      under Automatic access, save-time discovery defaults new No Auth/Token Hubs
+      to on and OIDC to off, existing edits preserve saved preference (18 daemon combinations
+      tested); (3) M5 — Telegram decodes legacy ACKs via shared protocol helper and
+      uses send_error_message for listener/scope failures while preserving 500/retryable
+      masking and quote-specific recovery instructions. Verified: Clippy -D warnings
+      PASS, Hub 214/1 ignored, Daemon 236, full native nextest 374 passed/0 failed/4
+      skipped, Telegram binary 41 passed, Swift macOS 13 typecheck PASS, Swift 465
+      core/store/corpus + 24 rendered passed (same SecurityAgent foreground WindowServer
+      focus failure).'
