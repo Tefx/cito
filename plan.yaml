@@ -115789,7 +115789,7 @@ phases:
   - id: v136.harnesses
     name: Pi Non-macOS Auth/Wake Cue, Telegram Command Interception & Harness Badge
       Truthfulness
-    status: claimed
+    status: done
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - plugins/pi/cito-bridge.ts\n    - plugins/telegram/native.rs\n\
       \    - plugins/claude/plugin.json\n    - plugins/claude/native.rs\n    - plugins/claude/tests.rs\n\
@@ -115860,6 +115860,21 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-29T08:08:07.922693Z'
+    done_at: '2026-12-29T08:24:29.901782+00:00'
+    evidence: 'Rebased onto main as 36750272c689fb0aa9237d157a09816d21e64a43 (source
+      642c92538359fc5a2bc50905bd892ade31cb8e5e; 10 files changed, 234 insertions,
+      311 deletions). [PI-1] non-macOS auth_required uses real CLI commands (`cito
+      login --hub <hub>` / `cito setup --status`) while macOS guidance is unchanged;
+      expanded untrusted wake cards preserve `△ Untrusted · Verify before acting`.
+      [TG-1] unrecognized `/command` (incl. `@botname`, excluding `/start`) intercepted
+      locally with zero agent forwarding; reply failure copy simplified while preserving
+      `Message reference expired` detail. [BADGE-1] Claude badge file writer removed
+      & manifest set `supportsBadges: false` (no shipped UI read those files); Claude/Codex/Antigravity
+      return `UNSUPPORTED` on `update_badge` instead of silent fake success; all 7
+      `plugin.json` remain `0.37.0`. Verified: `pi-bridge.mjs` 8/8, `cargo clippy
+      --workspace --all-targets -- -D warnings` 0 warnings, `cargo test --locked --workspace
+      --bins` 119/119, `cargo nextest run --locked --test native -E ''test(/plugins::|telegram/)''
+      --fail-fast` 128/128 (241 skipped by filter). Worktree removed and branch deleted.'
   - id: v136.macos-foundation
     name: 'macOS Companion Shared Foundation: Tokens, Controls, Plain-English Models
       & Store Seams'
