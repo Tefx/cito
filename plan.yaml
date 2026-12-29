@@ -115975,7 +115975,7 @@ phases:
     claimed_at: '2026-12-29T08:10:13.554277Z'
   - id: v136.site-docs
     name: Website Mobile Hero Fix, Retired MCP App Doc Removal & Contract/Docs Synchronization
-    status: pending
+    status: claimed
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - site/index.html\n    - site/styles/main.css\n\
       \    - site/styles/tokens.css\n    - site/scripts/hero-preview.js\n    - site/scripts/site-ui.js\n\
@@ -116058,6 +116058,8 @@ phases:
     - v136.hub-mcp
     - v136.harnesses
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-29T08:29:19.244349Z'
   - id: v136.macos-settings-menu
     name: 'macOS Settings & Menu Popover Views: Unified Add Hub Sheet, Honest Reload
       & IA Simplification'
