@@ -119,12 +119,58 @@ fn inferred_and_explicit_threads_share_open_requirement() {
             for require in [Value::Null, json!(true)] {
                 req["require_open"] = require;
                 let closed = handle(&req).unwrap();
-                assert_eq!(closed["error_code"], "SESSION_NOT_OPEN", "{closed}");
+                assert_eq!(
+                    closed["error_code"],
+                    if explicit {
+                        "SESSION_NOT_OPEN"
+                    } else {
+                        "BINDING_REQUIRED"
+                    },
+                    "{closed}"
+                );
                 assert!(closed["caller"].is_null());
             }
             req["require_open"] = json!(false);
             assert_eq!(handle(&req).unwrap()["caller"]["session_id"], "thread");
         }
+    }
+}
+
+#[test]
+fn implicit_threads_report_all_eligible_candidates_before_binding() {
+    let f = Fixture::new();
+    let _db = f.database("CREATE TABLE threads(id TEXT, cwd TEXT, archived INTEGER, name TEXT, title TEXT, updated_at INTEGER, source TEXT); INSERT INTO threads VALUES ('first','/repo',0,NULL,'First thread',1,'cli'),('second','/repo',0,'Second thread',NULL,2,'cli'),('third','/repo',0,NULL,NULL,NULL,'cli'),('batch','/repo',0,NULL,NULL,3,'exec'),('other','/other',0,NULL,NULL,4,'cli')");
+    for op in ["resolve_caller", "verify"] {
+        let mut req = f.request(op);
+        req["cli_cmd"] = json!("listen");
+        req["cwd"] = json!("/repo");
+        req["require_open"] = json!(false);
+        assert_eq!(
+            handle(&req).unwrap(),
+            json!({
+                "ok":false,
+                "error_code":"AMBIGUOUS_CALLER",
+                "message":"Multiple active Codex threads share this directory; specify --session <session_id> or call from inside the target thread.",
+                "candidates":[
+                    {"session_id":"second","title":"Second thread","updated_at":2000},
+                    {"session_id":"first","title":"First thread","updated_at":1000},
+                    {"session_id":"third","title":null,"updated_at":null}
+                ]
+            })
+        );
+        req["meta"]["expected_session_id"] = json!("first");
+        assert_eq!(handle(&req).unwrap()["caller"]["session_id"], "first");
+        req["meta"]["expected_session_id"] = json!("missing");
+        assert_eq!(handle(&req).unwrap()["error_code"], "BINDING_REQUIRED");
+        req["meta"] = json!({"expected_harness":"pi"});
+        let rejected = handle(&req).unwrap();
+        assert_eq!(rejected["error_code"], "INVALID_INPUT");
+        assert!(rejected.get("candidates").is_none());
+        req["meta"] = json!({"threadId":"second"});
+        assert_eq!(handle(&req).unwrap()["caller"]["session_id"], "second");
+        req["meta"] = Value::Null;
+        req["explicit_session_id"] = json!("first");
+        assert_eq!(handle(&req).unwrap()["caller"]["session_id"], "first");
     }
 }
 

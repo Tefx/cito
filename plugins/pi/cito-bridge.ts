@@ -9,6 +9,7 @@ import { stripVTControlCharacters } from "node:util";
 /** Structural subset of Pi's public API: no host package is needed to load this file. */
 export interface BridgeContext {
   cwd: string;
+  mode?: "tui" | "rpc" | "json" | "print";
   isIdle?(): boolean;
   sessionManager: {
     getSessionId(): string | undefined;
@@ -448,6 +449,42 @@ const countLabel = (count: number, noun: string) => `${count} ${noun}${count ===
 function object(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
+type HubRecovery = "sign-in" | "switch-account" | "token" | "check";
+
+function hubRecovery(hub: Record<string, unknown>): HubRecovery | undefined {
+  if (hub.enabled === false || hub.status !== "auth_required") return;
+  switch (hub.auth_reason) {
+    case "oidc_sign_in": return "sign-in";
+    case "oidc_role_denied": return "switch-account";
+    case "token_missing": case "token_rejected": return "token";
+    case null: case undefined: // Older daemons may only report the mode.
+      return hub.auth_mode === "oidc" ? "sign-in" : hub.auth_mode === "token" ? "token" : "check";
+    default: return "check";
+  }
+}
+function validHubName(name: string): boolean {
+  return HUB_PATTERN.test(name) && (name === "local" || name.toLowerCase() !== "local");
+}
+function recoveryWarning(name: string, recovery: HubRecovery): string {
+  if (recovery === "sign-in" || recovery === "switch-account") {
+    const switching = recovery === "switch-account";
+    const reason = switching ? "Account lacks the required Hub role." : "Sign in required.";
+    if (!validHubName(name)) return reason;
+    const command = `cito login --hub ${name}${switching ? " --switch-account" : ""}`;
+    return `${reason} Run ${command}.${process.platform === "darwin" ? "" : " If no browser is available, add --headless."}`;
+  }
+  const reason = recovery === "token" ? "Check or replace the shared access token." : "Authentication required. Check the Hub access configuration.";
+  return `${reason} ${process.platform === "darwin" ? "Review Cito Settings → Hubs & Network." : "Run cito setup --status to review your setup."}`;
+}
+function recoveryStatus(hubs: Record<string, unknown>[]): string | undefined {
+  const attention = hubs.flatMap(hub => {
+    const name = str(hub.name);
+    const recovery = hubRecovery(hub);
+    if (!name || !validHubName(name) || !recovery) return [];
+    return [recovery === "sign-in" ? `Sign in (${name})` : recovery === "switch-account" ? `Switch account (${name})` : `Check ${name}`];
+  });
+  if (attention.length) return `△ Cito · ${attention.length === 1 ? attention[0] : `${attention.length} Hubs need attention`}`;
+}
 function receiptWarnings(receipt: Record<string, unknown>): Set<string> {
   const warnings = new Set<string>();
   for (const warning of Array.isArray(receipt.warnings) ? receipt.warnings : []) {
@@ -460,27 +497,9 @@ function receiptWarnings(receipt: Record<string, unknown>): Set<string> {
   for (const hub of records(receipt.hubs)) {
     const name = str(hub.name ?? hub.hub);
     if (!name || hub.enabled === false) continue;
-    if (hub.status === "auth_required") {
-      if (process.platform !== "darwin") {
-        const reason = hub.auth_reason;
-        const hubFlag = /^[a-z0-9][a-z0-9_-]{0,31}$/i.test(name) ? ` --hub ${name}` : undefined;
-        const guidance = hubFlag && reason === "oidc_role_denied"
-          ? `Account lacks the required Hub role. Run cito login${hubFlag} --switch-account.`
-          : hubFlag && (reason === "oidc_sign_in" || hub.auth_mode === "oidc")
-            ? `Sign in required. Run cito login${hubFlag}.`
-            : reason === "token_missing" || reason === "token_rejected" || hub.auth_mode === "token"
-              ? "Check or replace the shared access token. Run cito setup --status to review your setup."
-              : "Authentication required. Run cito setup --status to review your Hub configuration.";
-        warnings.add(`${name}: ${guidance}`);
-        continue;
-      }
-      // New daemons pair the reason with safe copy rather than a remote diagnostic.
-      const guidance = str(hub.auth_reason) && str(hub.error) || (hub.auth_mode === "token"
-        ? "Check or replace the shared access token in Cito Settings → Hubs & Network."
-        : hub.auth_mode === "oidc" ? "Sign in required. Choose Sign In… or Switch Account in Cito."
-          : "Authentication required. Check Cito Settings → Hubs & Network.");
-      warnings.add(`${name}: ${guidance}`);
-    } else if (hub.status === "disconnected") warnings.add(`${name}: Disconnected`);
+    const recovery = hubRecovery(hub);
+    if (recovery) warnings.add(`${name}: ${recoveryWarning(name, recovery)}`);
+    else if (hub.status === "disconnected") warnings.add(`${name}: Disconnected`);
   }
   return warnings;
 }
@@ -798,7 +817,8 @@ export default function citoBridge(pi: BridgeAPI): void {
   const commands = session.commands;
   const usage = "Usage: /cito [(on | private | only-me | team | everyone) [--hub <hub>] [about...] | off [--hub <hub>]]. Bare /cito toggles listening on the default Hub.";
 
-  async function callMcpTool(name: "cito_listen" | "cito_unlisten" | "cito_status", args: Record<string, unknown>, expectedSessionId: string): Promise<Record<string, unknown>> {
+  async function callMcpTool(name: "cito_listen" | "cito_unlisten" | "cito_status", args: Record<string, unknown>,
+    expectedSessionId: string, cancel?: AbortSignal): Promise<Record<string, unknown>> {
     let config: unknown = {};
     const override = process.env.CITO_CONFIG_PATH;
     const configPath = override === undefined ? join(resolvedStateDir, "config.json") : expandHome(override);
@@ -825,10 +845,11 @@ export default function citoBridge(pi: BridgeAPI): void {
     }
     // Read for each request: the daemon rotates the credential when it restarts.
     const secret = await readDaemonSecret(resolvedStateDir);
+    const timeout = AbortSignal.timeout(15_000);
     const res = await fetch(`http://127.0.0.1:${port}/mcp`, {
       method: "POST",
       redirect: "error",
-      signal: AbortSignal.timeout(15_000),
+      signal: cancel ? AbortSignal.any([timeout, cancel]) : timeout,
       headers: {
         "content-type": "application/json",
         accept: "application/json, text/event-stream",
@@ -898,6 +919,7 @@ export default function citoBridge(pi: BridgeAPI): void {
     session.renderBadge = renderBadge;
     renderBadge();
   }
+  let authStatus: string | undefined;
   let renderedStatus: string | undefined;
   let renderedContext: BridgeContext | undefined;
   function renderBadge(): void {
@@ -905,7 +927,9 @@ export default function citoBridge(pi: BridgeAPI): void {
     if (!ctx) return;
     let status: string | undefined;
     const badge = session.activeBadge;
-    if (badge) {
+    if (authStatus) {
+      status = paintFg(ctx.ui.theme, "warning", authStatus);
+    } else if (badge) {
       // Normalize only a matching predecessor badge; identify still echoes the original.
       const raw = typeof badge === "string" ? badge : badge.text;
       const legacyCount = typeof badge === "string" ? / \((\d+)\)\s*$/.exec(raw)
@@ -1039,6 +1063,30 @@ export default function citoBridge(pi: BridgeAPI): void {
   const registeredAtLoad = discoveryAllowed && packageRegistered();
   const inheritedLease = discoveryAllowed && existsSync(watchFile);
   let shuttingDown = false;
+  let statusRefresh: AbortController | undefined;
+  let statusTimer: ReturnType<typeof setTimeout> | undefined;
+  function startStatusRefresh(ctx: BridgeContext): void {
+    if (shuttingDown || statusRefresh || !(ctx.mode === "tui" || ctx.mode === undefined && !headless && process.stdin.isTTY)) return;
+    const { signal } = statusRefresh = new AbortController();
+    async function refresh(): Promise<void> {
+      const id = session.sessionId;
+      const epoch = session.commandGen;
+      try {
+        if (!id) return;
+        const status = await callMcpTool("cito_status", {}, id, signal);
+        if (signal.aborted || epoch !== session.commandGen || session.context?.sessionManager.getSessionId() !== id) return;
+        const hubs = records(status.hubs);
+        if (status.ok !== true || !Array.isArray(status.hubs) || hubs.length !== status.hubs.length
+          || !hubs.every(hub => typeof hub.name === "string" && typeof hub.status === "string")) return;
+        authStatus = recoveryStatus(hubs);
+        renderBadge();
+      } catch { /* A failed probe is not evidence that a Hub recovered. */ }
+      finally {
+        if (!signal.aborted) statusTimer = setTimeout(() => { void refresh(); }, 10_000).unref();
+      }
+    }
+    void refresh();
+  }
   function ensureServer(): Promise<void> {
     return serverReady ??= startServer().then(() => {
       if (!server) serverReady = undefined;
@@ -1221,6 +1269,7 @@ export default function citoBridge(pi: BridgeAPI): void {
       if (server && existsSync(socketPath)) watchForRepair();
       repairMissingSocket();
     }
+    startStatusRefresh(ctx);
   });
   pi.on("agent_settled", (_event, ctx) => {
     if (ctx.sessionManager.getSessionId() === session.sessionId) pending.clear();
@@ -1329,6 +1378,8 @@ export default function citoBridge(pi: BridgeAPI): void {
   pi.on("session_tree", (_event, ctx) => { lastActiveMs = Date.now(); refreshedAbout = false; update(ctx); });
   pi.on("session_shutdown", async event => {
     shuttingDown = true;
+    statusRefresh?.abort();
+    clearTimeout(statusTimer);
     session.context = undefined;
     session.renderBadge = undefined;
     if ((event as { reason?: string })?.reason !== "reload") {

@@ -1010,12 +1010,16 @@ fn metadata_id(req: &Value) -> Result<Option<String>> {
     }
     Ok(ids.pop())
 }
+fn thread_title(row: &Value) -> Option<&str> {
+    str_at(row, "name").or_else(|| str_at(row, "title"))
+}
+
 fn row_caller(req: &Value, r: &Value) -> Value {
     let cwd = raw_str_at(r, "cwd")
         .or_else(|| raw_str_at(req, "cwd"))
         .unwrap_or("");
     let sid = raw_str_at(r, "id").unwrap_or("");
-    let title = str_at(r, "name").or_else(|| str_at(r, "title"));
+    let title = thread_title(r);
     let endpoint = pid(req).filter(|p| process_command(*p).is_ok_and(|cmd| matches_process(&cmd)));
     if r.get("git_branch").is_some() || r.get("git_origin_url").is_some() {
         // SQLite metadata is authoritative, including absent values. Do not
@@ -1305,7 +1309,7 @@ pub fn handle(req: &Value) -> Result<Value> {
                 }
             }
             let row = if let Some((id, thread)) = explicit.as_deref().zip(known_thread) {
-                match thread {
+                let row = match thread {
                     ThreadLookup::Found(row) => row,
                     ThreadLookup::Unindexed if req["require_open"] == false => {
                         json!({"id":id,"cwd":req["cwd"]})
@@ -1322,25 +1326,52 @@ pub fn handle(req: &Value) -> Result<Value> {
                             "Codex thread is missing or ineligible",
                         ));
                     }
+                };
+                if req["require_open"] != false && !thread_open(&row)? {
+                    return Ok(error("SESSION_NOT_OPEN", "Codex thread is not open"));
                 }
-            } else if let Some(row) = rows.into_iter().find(|r| r["cwd"] == req["cwd"]) {
                 row
             } else {
-                return Ok(error(
-                    "BINDING_REQUIRED",
-                    "Codex thread metadata is required",
-                ));
+                let require_open = req["require_open"] != false;
+                // Generic session mismatches are not authoritative cross-provider
+                // conflicts. Filter them out before counting eligible threads.
+                let mut eligible = rows.into_iter().filter(|row| {
+                    row["cwd"] == req["cwd"]
+                        && !has_generic_session_mismatch(
+                            req,
+                            raw_str_at(row, "id").unwrap_or(""),
+                            None,
+                        )
+                        && (!require_open || !thread_archived(row))
+                });
+                let binding_required =
+                    || error("BINDING_REQUIRED", "Codex thread metadata is required");
+                let Some(first) = eligible.next() else {
+                    return Ok(binding_required());
+                };
+                // For non-archived rows thread_open checks the same live process
+                // set, so sample it once for this resolution.
+                if require_open && !thread_open(&first)? {
+                    return Ok(binding_required());
+                }
+                if let Some(second) = eligible.next() {
+                    // With no explicit thread, the remaining metadata fences
+                    // are common to all candidates.
+                    let identity = json!({"harness":"codex","session_id":first["id"]});
+                    if let Err(e) = verify(&identity, req, None) {
+                        return Ok(error("INVALID_INPUT", e));
+                    }
+                    let candidates: Vec<_> = [first, second]
+                        .into_iter()
+                        .chain(eligible)
+                        .map(|row| json!({"session_id":row["id"],"title":thread_title(&row),"updated_at":activity_at(&row)}))
+                        .collect();
+                    let mut response = error("AMBIGUOUS_CALLER", "Multiple active Codex threads share this directory; specify --session <session_id> or call from inside the target thread.");
+                    response["candidates"] = json!(candidates);
+                    return Ok(response);
+                }
+                first
             };
-            // A generic session fence cannot turn an inferred thread into an
-            // authoritative cross-provider conflict. Let other providers resolve it.
-            if explicit.is_none()
-                && has_generic_session_mismatch(req, raw_str_at(&row, "id").unwrap_or(""), None)
-            {
-                return Ok(error("BINDING_REQUIRED", "Caller session mismatch"));
-            }
-            if req["require_open"] != false && !thread_open(&row)? {
-                return Ok(error("SESSION_NOT_OPEN", "Codex thread is not open"));
-            }
             let c = row_caller(req, &row);
             if let Err(e) = verify(&c, req, None) {
                 return Ok(error("INVALID_INPUT", e));

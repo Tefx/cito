@@ -857,7 +857,7 @@ fn codex_metadata_validation_and_sqlite_thread_projection() {
     db.execute("CREATE TABLE threads(id TEXT, cwd TEXT, archived INTEGER, recency_at_ms INTEGER, title TEXT, git_branch TEXT, git_origin_url TEXT); INSERT INTO threads VALUES('active','/repo',0,200,'Active work','main','git@example.com:acme/service.git'),('archived','/repo',1,300,'Archived','old','https://example.com/acme/service.git')",&[]).unwrap();
     let mut inferred = json!({"op":"resolve_caller","cli_cmd":"listen","cwd":"/repo"});
     let closed = f.plugin(CODEX, inferred.clone());
-    assert_eq!(closed["error_code"], "SESSION_NOT_OPEN", "{closed}");
+    assert_eq!(closed["error_code"], "BINDING_REQUIRED", "{closed}");
     inferred["require_open"] = json!(false);
     let result = f.plugin(CODEX, inferred.clone());
     assert_eq!(result["caller"]["session_id"], "active");
@@ -1141,13 +1141,22 @@ fn codex_terminal_discovery_resolution_and_desktop_coexistence() {
         "{discovered}"
     );
     let resolve = json!({"op":"resolve_caller","cli_cmd":"listen","cwd":"/repo"});
+    let ambiguous = f.plugin(CODEX, resolve.clone());
     assert_eq!(
-        f.plugin(CODEX, resolve.clone())["caller"]["session_id"],
-        "desktop"
+        ambiguous,
+        json!({
+            "ok":false,
+            "error_code":"AMBIGUOUS_CALLER",
+            "message":"Multiple active Codex threads share this directory; specify --session <session_id> or call from inside the target thread.",
+            "candidates":[
+                {"session_id":"desktop","title":null,"updated_at":2000},
+                {"session_id":"terminal","title":null,"updated_at":1000}
+            ]
+        })
     );
     let neutral = spawn_named_cat(&f, "terminal");
     let owned = resolve_from_shell(&f, CODEX, &["codex"], "/repo".as_ref());
-    assert_eq!(owned["caller"]["session_id"], "desktop", "{owned}");
+    assert_eq!(owned, ambiguous);
     let mut send = json!({"op":"resolve_caller","cli_cmd":"send","http_client_pid":f.pid(neutral)});
     for cwd in ["/repo", "/other"] {
         send["cwd"] = json!(cwd);
@@ -1158,7 +1167,7 @@ fn codex_terminal_discovery_resolution_and_desktop_coexistence() {
         selected["_meta"]["expected_harness"] = json!("codex");
         let reply = f.plugin(CODEX, selected);
         if cwd == "/repo" {
-            assert_eq!(reply["caller"]["session_id"], "desktop", "{reply}");
+            assert_eq!(reply, ambiguous);
         } else {
             assert_eq!(reply["error_code"], "BINDING_REQUIRED", "{reply}");
         }

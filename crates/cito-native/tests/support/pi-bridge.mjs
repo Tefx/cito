@@ -275,8 +275,9 @@ async function checkRendering(t, renderer, tools) {
   const receipt={registered:true,hubs:[
    {name:'work',status:'auth_required',auth_mode:'oidc'},
    {name:'studio',status:'auth_required',auth_reason:'oidc_role_denied',error:'Account lacks the required Hub role.'},
-   {name:'shared',status:'auth_required',auth_mode:'token',error:'bearer token required'},
-   {name:'legacy',status:'auth_required'},{name:'cloud',status:'disconnected'},{name:'hidden',status:'auth_required',enabled:false},
+   {name:'shared',status:'auth_required',auth_mode:'token',auth_reason:'token_rejected',error:'bearer token required'},
+   {name:'legacy',status:'auth_required',auth_reason:'anonymous_rejected',auth_mode:'oidc'},
+   {name:'cloud',status:'disconnected'},{name:'hidden',status:'auth_required',enabled:false},
   ]};
   const descriptor=Object.getOwnPropertyDescriptor(process,'platform');
   try {
@@ -287,18 +288,17 @@ async function checkRendering(t, renderer, tools) {
     assert(status.every(line=>line.includes('\x1b[33m│')));
     assert.doesNotMatch(text,/bearer token required|hidden:/);
     assert.match(text,/cloud: Disconnected/);
+    assert.match(text,/work: Sign in required\. Run cito login --hub work\./);
+    assert.match(text,/studio: Account lacks the required Hub role\. Run cito login --hub studio --switch-account\./);
+    assert.match(text,/legacy: Authentication required\. Check the Hub access configuration\./);
+    assert.doesNotMatch(text,/cito login --hub (shared|legacy)/);
     if(platform==='darwin') {
-     assert.match(text,/work: Sign in required\. Choose Sign In… or Switch Account in Cito\./);
-     assert.match(text,/studio: Account lacks the required Hub role\./);
-     assert.match(text,/shared: Check or replace the shared access token in Cito Settings → Hubs & Network\./);
-     assert.match(text,/legacy: Authentication required\. Check Cito Settings → Hubs & Network\./);
-     assert.doesNotMatch(text,/cito login|cito setup/);
+     assert.match(text,/shared: Check or replace the shared access token\. Review Cito Settings → Hubs & Network\./);
+     assert.doesNotMatch(text,/--headless/);
     } else {
-     assert.match(text,/work: Sign in required\. Run cito login --hub work\./);
-     assert.match(text,/studio: Account lacks the required Hub role\. Run cito login --hub studio --switch-account\./);
+     assert.match(text,/cito login --hub work\. If no browser is available, add --headless\./);
+     assert.match(text,/cito login --hub studio --switch-account\. If no browser is available, add --headless\./);
      assert.match(text,/shared: Check or replace the shared access token\. Run cito setup --status/);
-     assert.match(text,/legacy: Authentication required\. Run cito setup --status/);
-     assert.doesNotMatch(text,/Settings|Choose Sign In/);
     }
    }
   } finally { Object.defineProperty(process,'platform',descriptor); }
@@ -387,7 +387,8 @@ async function waitForSocket() {
  }
 }
 const legacyAddress='alice-very-long-project-abcdefgh1234';
-const statusReceipt=registered=>({ok:true,registered,hubs:[{name:'personal',is_default:false},{name:'work',is_default:true}]});
+let hubReadiness=[];
+const statusReceipt=registered=>({ok:true,registered,hubs:[{name:'personal',is_default:false,status:'connected'},{name:'work',is_default:true,status:'connected'},...hubReadiness]});
 const rpcReply=payload=>JSON.stringify({jsonrpc:'2.0',id:1,result:{content:[{type:'text',text:JSON.stringify(payload)}]}});
 let defaultRegistered=false, commandWarnings=false, removed=1;
 const secretPath=join(state,'daemon.secret');
@@ -601,14 +602,14 @@ try {
  await checkRendering(t,renderer,toolRenderer);
  if(daemonReceiptsPath) {
   const {status:actual,replyable,legacy}=JSON.parse(fs.readFileSync(daemonReceiptsPath,'utf8'));
-  const work=actual.hubs.find(row=>row.name==='work');
+  assert.equal(actual.hubs.find(row=>row.name==='work').auth_reason,'token_missing');
   const tool=toolRenderer('mcp__cito__cito_status',()=>undefined);
   const receipt={content:JSON.stringify(actual)};
   const descriptor=Object.getOwnPropertyDescriptor(process,'platform');
   try {
    for(const platform of ['darwin','linux']) {
     Object.defineProperty(process,'platform',{...descriptor,value:platform});
-    const guidance=platform==='darwin' ? work.error : 'Check or replace the shared access token. Run cito setup --status to review your setup.';
+    const guidance='Check or replace the shared access token. '+(platform==='darwin' ? 'Review Cito Settings → Hubs & Network.' : 'Run cito setup --status to review your setup.');
     const output=tool.renderResult(receipt,{expanded:false},plain,{state:{},outputPad:0}).render(160);
     assert(output.some(line=>line.includes(`△ work: ${guidance}`)),`${platform}: ${output.join('\n')}`);
    }
@@ -706,14 +707,18 @@ try {
  }
  removed=1;
  commandWarnings=true;
+ hubReadiness=[{name:'studio',status:'auth_required',auth_reason:'oidc_role_denied'}];
  for(const arg of ['', 'on', 'off']) {
   const before=notices.length;
   await command.handler(arg,context);
   assert.deepEqual(notices.slice(before).filter(n=>n.t==='warning').map(n=>n.s),[
-   ...(arg ? [] : ['personal: Hub unavailable','cloud: Disconnected']), 'Some changes need attention','Session history unavailable',
+   ...(arg ? [] : ['personal: Hub unavailable',
+    'studio: Account lacks the required Hub role. Run cito login --hub studio --switch-account.' + (process.platform==='darwin' ? '' : ' If no browser is available, add --headless.'),
+    'cloud: Disconnected']), 'Some changes need attention','Session history unavailable',
   ]);
  }
  commandWarnings=false;
+ hubReadiness=[];
  process.env.CITO_CONFIG_PATH='~/bridge-config.json';
  writeFileSync(join(process.env.HOME,'bridge-config.json'),JSON.stringify({daemonPort:port}));
  const beforePortChecks=calls.length;
@@ -955,6 +960,64 @@ try {
  await headless.get('session_shutdown')?.({},context);fs.watch=originalWatch;syncBuiltinESMExports();process.argv.splice(0,process.argv.length,...savedArgs);
  if(savedHeadless===undefined)delete process.env.CITO_PI_ALLOW_HEADLESS_DISCOVERY;else process.env.CITO_PI_ALLOW_HEADLESS_DISCOVERY=savedHeadless;
 }
+await t.test('live TUI auth status refreshes without listening, and restores the unread badge', {timeout:5000}, async t => {
+ const events=new Map(), footer=[];
+ let changed;
+ const tui={...context,mode:'tui',ui:{...context.ui,setStatus(k,v){assert.equal(k,'cito');footer.push(v);changed?.(v);}}};
+ const nextStatus=()=>new Promise(resolve=>{changed=resolve;});
+ const blocked=(auth_reason, auth_mode='oidc')=>({name:'studio',status:'auth_required',auth_reason,auth_mode});
+ const disabled={name:'hidden',status:'auth_required',auth_reason:'oidc_sign_in',enabled:false};
+ const savedPort=process.env.CITO_DAEMON_PORT;
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));
+ process.env.CITO_DAEMON_PORT=String(server.address().port);
+ t.mock.timers.enable({apis:['setTimeout']});
+ try {
+  bridge({...api,on:(n,f)=>events.set(n,f)});
+  defaultRegistered=false;
+  hubReadiness=[blocked('oidc_sign_in'),disabled];
+  await events.get('session_start')({},tui);
+  assert.equal(await nextStatus(),'△ Cito · Sign in (studio)');
+  assert.equal((await request({op:'identify'})).badge,null);
+  await request({op:'status',session_id:session,badge:'Cito · Studio (3)',unread_count:3});
+  assert.equal(footer.at(-1),'△ Cito · Sign in (studio)');
+  assert.equal((await request({op:'identify'})).unread_count,3);
+  for (const [hubs,expected] of [
+   [[blocked('oidc_role_denied')],'△ Cito · Switch account (studio)'],
+   [[blocked('token_rejected','token')],'△ Cito · Check studio'],
+   [[blocked('anonymous_rejected','none'),{...blocked('oidc_sign_in'),name:'cloud'}],'△ Cito · 2 Hubs need attention'],
+   [[blocked('anonymous_rejected','none')],'△ Cito · Check studio'],
+   [[], '◉ Cito · 3'],
+   [[blocked('oidc_sign_in')],'△ Cito · Sign in (studio)'],
+  ]) {
+   hubReadiness=[...hubs,disabled];
+   const rendered=nextStatus();
+   t.mock.timers.tick(10_000);
+   assert.equal(await rendered,expected);
+  }
+  await request({op:'status',session_id:session,badge:null});
+  assert.equal(footer.at(-1),'△ Cito · Sign in (studio)');
+  hubReadiness=[];
+  const recovered=nextStatus();
+  t.mock.timers.tick(10_000);
+  assert.equal(await recovered,undefined);
+  holdHttp=true;
+  const arriving=new Promise(resolve=>{heldArrival=resolve;});
+  t.mock.timers.tick(10_000);
+  await arriving;
+  const closed=new Promise(resolve=>held.at(-1).once('close',resolve));
+  await events.get('session_shutdown')({},tui); events.clear();
+  await closed;
+  const count=httpRequests;
+  t.mock.timers.tick(30_000);
+  assert.equal(httpRequests,count,'Shutdown must stop background status requests');
+ } finally {
+  await events.get('session_shutdown')?.({},tui);
+  t.mock.timers.reset();
+  hubReadiness=[]; holdHttp=false;
+  if(savedPort===undefined)delete process.env.CITO_DAEMON_PORT;else process.env.CITO_DAEMON_PORT=savedPort;
+  server.closeAllConnections();if(server.listening)await new Promise(r=>server.close(r));
+ }
+});
 // A successful connect is enough, even if the peer never answers a ping.
 // Also race a replacement against a refusal already in flight and against close.
 for(const phase of ['slow','recover','shutdown','disconnect']) {
