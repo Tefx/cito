@@ -117844,6 +117844,7 @@ phases:
     depends_on:
     - v137.consolidate
     - v137.r1-repair
+    - v137.r2-repair
     agent: integration-verifier
   - id: v137.blind-verify
     name: Black-Box Public Surface Verification (Mode A CLI, MCP tools/list & Error
@@ -117880,6 +117881,7 @@ phases:
     depends_on:
     - v137.consolidate
     - v137.r1-repair
+    - v137.r2-repair
     agent: blind-tester
   - id: v137.uiux-audit
     name: Blind Multimodal UI/UX Audit (Dark & Light Actuals on Visum vs v2 Approved
@@ -117925,6 +117927,7 @@ phases:
     depends_on:
     - v137.consolidate
     - v137.r1-repair
+    - v137.r2-repair
     agent: uiux-auditor
   - id: v137.doc-parity
     name: Documentation & Website Parity Review (S1 Windows L1+L2 & S2 Baseline Docs
@@ -117966,6 +117969,7 @@ phases:
     depends_on:
     - v137.consolidate
     - v137.r1-repair
+    - v137.r2-repair
     agent: doc-reviewer
   - id: v137.gate
     name: Independent MILESTONE_GATE / FULL Acceptance Gate (v0.39.0 Unified Feature
@@ -118003,6 +118007,7 @@ phases:
     depends_on:
     - v137.consolidate
     - v137.r1-repair
+    - v137.r2-repair
     agent: gate-reviewer
   - id: v137.r1-repair
     name: Post-Verification Repair Round 1 (Inbox Button Treatment, WCAG Harness +
@@ -118098,3 +118103,51 @@ phases:
       374 passed/0 failed/4 skipped; diagnostics stress 8/8; site-clipboard 38/38;
       clippy -D warnings, Swift macOS 13 typecheck, py_compile passed; Swift 465 core/store/corpus
       + 24 rendered passed (same baseline WindowServer focus failure).'
+  - id: v137.r2-repair
+    name: Post-Verification Repair Round 2 (README CITO_UI_HEADLESS Qualifier & Staging-Lock
+      Purge Test Closure)
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - README.md\n    - crates/cito-native/tests/support/plugins/mod.rs\n\
+      \    - crates/cito-native/src/core/setup/removal.rs\n    - crates/cito-native/src/plugin_support/files.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - crates/cito-native/Cargo.toml\n  \
+      \  - Cargo.lock\n    - bin/**\n    - plugins/*/bin/**\n\n[REQUIRES_SKILL: dse-closure]\n\
+      \nDeliver:\n- [DOC-9] `README.md:124`: qualify the `CITO_UI_HEADLESS=1` Tailscale-probing\
+      \ suppression note so it accurately reflects that the suppression branch is\
+      \ compiled only in test/debug daemon builds (`crates/cito-native/src/core/host_hub.rs:97-112`),\
+      \ not release builds.\n- [RT-2] `crates/cito-native/tests/support/plugins/mod.rs:2837-2873`\
+      \ (`plugins::purge_waits_for_config_and_staging_writers_and_preserves_lock_inodes`)\
+      \ and, only if root cause requires a production fix, `crates/cito-native/src/core/setup/removal.rs:333-366`\
+      \ and `crates/cito-native/src/plugin_support/files.rs:213-294`: diagnose the\
+      \ full-suite failure at line 2849 (`\"Uninstall bypassed runtime/staging.lock\"\
+      `), fix any real lock/uninstall/readiness race without sleep hacks or weakened\
+      \ assertions, add honest exit diagnostics (child exit status, stdout/stderr,\
+      \ and marker state on unexpected early exit), and achieve a clean 374/374 `cargo\
+      \ nextest run --locked --test native --no-fail-fast` run.\n\nImplementation\
+      \ Notes (Non-Binding):\n- Inspect `crates/cito-native/src/core/host_hub.rs:97-112`\
+      \ for exact cfg gating of `CITO_UI_HEADLESS=1`.\n- Inspect `removal.rs:333-366`\
+      \ and `files.rs:213-294` alongside the test harness around `plugins/mod.rs:2837-2873`;\
+      \ touch `removal.rs` / `files.rs` only if root cause requires a production fix\
+      \ rather than a test-only synchronization/diagnostic fix.\n\nBoundary:\n- Owner:\
+      \ software-engineer. Strict `allowed_paths` & `blocked_paths`; keep `Cargo.toml`\
+      \ at `0.38.0`, `state.sqlite` at `user_version = 8`, zero git tags/releases/GHCR\
+      \ pushes, zero `bin/**` or live `~/.cito/` edits, and clean git status.\n\n\
+      Admit:\n- `README.md:124` matches `crates/cito-native/src/core/host_hub.rs:97-112`\
+      \ cfg gating; targeted `plugins::purge_waits_for_config_and_staging_writers_and_preserves_lock_inodes`\
+      \ and full `cargo nextest run --locked --test native --no-fail-fast` pass 374/374\
+      \ with zero failures; `cargo fmt --all -- --check` and `cargo clippy --workspace\
+      \ --all-targets --locked -- -D warnings` pass.\n\nRecovery:\n- If root-cause\
+      \ investigation reveals a defect outside `allowed_paths`, pause and report a\
+      \ minimal counterexample to the Orchestrator instead of bypassing boundaries."
+    verification: cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && cargo nextest run --locked --test native plugins::purge_waits_for_config_and_staging_writers_and_preserves_lock_inodes
+      && cargo nextest run --locked --test native --no-fail-fast
+    refs:
+    - README.md
+    - crates/cito-native/src/core/host_hub.rs
+    - crates/cito-native/tests/support/plugins/mod.rs
+    - crates/cito-native/src/core/setup/removal.rs
+    - crates/cito-native/src/plugin_support/files.rs
+    depends_on:
+    - v137.r1-repair
+    agent: software-engineer
