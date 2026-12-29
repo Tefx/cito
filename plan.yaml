@@ -115529,36 +115529,43 @@ phases:
   status: in_progress
   gate: 'Independent FULL acceptance gate (`gate.report.v2`) plus peer terminal verifiers
     (`v136.verify-runtime`, `v136.verify-mcp-blackbox`, `v136.audit-uiux`) all PASS
-    on the same clean HEAD: (1) all 9 approved `cito-uiux-v038/v7` `@2x` plates archived
-    under `docs/design/v038-approved/` with verified `SHA256SUMS` and linked from
-    `docs/UI_CONTRACT.md`, `docs/HARNESS_UI_CONTRACT.md`, and `docs/WEBSITE_UI_CONTRACT.md`;
-    (2) `ui://cito/listener` (`mcp_app.rs`, `mcp-app.mjs`) and `cito_poll` retired,
-    `resources/list` -> `{"resources":[]}`, `resources/read` -> clean JSON-RPC error,
-    hosted `cito_inbox` enforces write-read duality and zero silent auto-ACK across
+    on clean HEAD (with `v136.verify-mcp-blackbox` anchored to `v136.consolidate-gallery`
+    over the identical Rust/MCP tree): (1) all 9 approved `cito-uiux-v038/v7` `@2x`
+    plates archived under `docs/design/v038-approved/` with verified `SHA256SUMS`
+    and linked from `docs/UI_CONTRACT.md`, `docs/HARNESS_UI_CONTRACT.md`, and `docs/WEBSITE_UI_CONTRACT.md`;
+    (2) `ui://cito/listener` (`mcp_app.rs`, `mcp-app.mjs`) and `cito_poll` retired
+    (evaluated strictly on source and freshly built artifacts; untouched tracked `bin/cito-native-darwin-arm64`
+    excluded per `RT-12`), `resources/list` -> `{"resources":[]}`, `resources/read`
+    -> clean JSON-RPC error, hosted `cito_inbox` enforces write-read duality (per
+    `MCP-BB-4`: HTTP `413` > `1 MiB` pre-dispatch, `INVALID_INPUT` for `65,537`/`250,000`-code-point
+    inputs, full delivery for `65,536`-code-point signals across `2025-06-18`/`2025-11-25`,
+    plus internal `admit_signal` regression test) and zero silent auto-ACK across
     `content[0].text` and `structuredContent.signals`; (3) macOS companion implements
     unified `+ Add Hub…` sheet (accepting `cito setup ...`, JSON invite, `https://...`
     URL, never fictional `cito join`), `Incoming Message Safety` (`Warn Agents (Default)`
-    / `Trust All` keeping `untrusted`/`trusted` wire values), honest manifest-driven
-    `/reload` strip, Settings IA & single-confirm `Disconnect All Apps…`, Directory
-    single-principal auto-hide `All | Mine`, `Draft target` locked composer (no `pin.fill`,
-    automatic background reconciliation without manual `Check Send Status` loop),
-    Inbox `Search Inbox…` / tokenized `Expiring soon` (`CitoTokens.danger`) / held
-    delivery clarity (`authority_mismatch` -> `Sender account changed`), and deletion
-    of parallel `NativeSurfaceTokens`/`CitoMetrics`/`CitoHairline` shims; (4) Pi non-macOS
-    `auth_required` CLI guidance + expanded untrusted wake card cue, Telegram unrecognized
-    `/command` interception + friendly reply error copy, and truthful harness badge
-    declarations across `claude`/`codex`/`antigravity`; (5) mobile `402px`/`390px`
-    hero eyebrow single-line (`<= 36px`), retired MCP App/cito_poll docs removed,
-    unified Inbox/Add Hub/Incoming Message Safety/Linux Pi docs & refreshed `site/assets/screenshots/activity-dark.png`;
-    (6) `tools/capture_screenshots.py --offscreen --option-c` exits 0 with 11 stale
-    contrast coordinates fixed and `Sent`/`Follow Up`/`Add Hub` covered; (7) full
-    executable suite passes (`cargo fmt --check`, `git diff --check`, `clippy -D warnings`,
-    `tests/macos/run_swift_tests.sh`, Swift typechecks, `cargo test --locked --lib`,
-    `cargo nextest run --locked --test native --no-fail-fast`, `pi-bridge.mjs`, `site-clipboard.mjs`,
-    Pi PTY 80/110 cols, Playwright desktop + `390px`/`402px`, macOS stdio/daemon round-trips);
-    (8) REAL `kind: "actual"` v8 captures published to Visum `cito-uiux-v038` with
+    / `Trust All` keeping `untrusted`/`trusted` wire values and dynamic helper copy
+    matching selection), honest manifest-driven `/reload` strip, Settings IA & single-confirm
+    `Disconnect All Apps…`, Directory single-principal auto-hide `All | Mine`, `Draft
+    target` locked composer (no `pin.fill`, automatic background reconciliation without
+    manual `Check Send Status` loop), Inbox `Search Inbox…` / tokenized `Expiring
+    soon` (`CitoTokens.danger`) / held delivery clarity (`authority_mismatch` -> `Sender
+    account changed`), and deletion of parallel `NativeSurfaceTokens`/`CitoMetrics`/`CitoHairline`
+    shims; (4) Pi non-macOS `auth_required` CLI guidance + expanded untrusted wake
+    card cue, Telegram unrecognized `/command` interception + friendly reply error
+    copy, and truthful harness badge declarations across `claude`/`codex`/`antigravity`;
+    (5) mobile `402px`/`390px` hero eyebrow single-line (`<= 36px`), retired MCP App/cito_poll
+    docs removed, unified Inbox/Add Hub/Incoming Message Safety/Linux Pi docs & refreshed
+    `site/assets/screenshots/activity-dark.png`; (6) `tools/capture_screenshots.py
+    --offscreen --option-c` exits 0 (`>= 166/166`) with 11 stale contrast coordinates
+    fixed and `Sent`/`Follow Up`/`Add Hub` + dynamic UI states covered; (7) full executable
+    suite passes (`cargo fmt --check`, `git diff --check`, `clippy -D warnings`, `tests/macos/run_swift_tests.sh`,
+    Swift typechecks, `cargo test --locked --lib`, `cargo nextest run --locked --test
+    native --no-fail-fast`, `pi-bridge.mjs`, `site-clipboard.mjs`, Pi PTY 80/110 cols,
+    Playwright desktop + `390px`/`402px`, macOS stdio/daemon round-trips); (8) REAL
+    `kind: "actual"` `v9` captures published to Visum `cito-uiux-v038` (preserving
+    unchanged `v8` surfaces + Trust All Dark/Light and 4 dynamic UI state sets) with
     all 8 `v3` fix pins (`p_01MB04E9TNEW71EPPZQG4YERED`..`p_01MB04E9TX06FX3Q467B036SG2`)
-    replied to and resolved with concrete proof; (9) product version remains strictly
+    verified resolved (`open_fix_count == 0`); (9) product version remains strictly
     `0.37.0` with zero tags/releases/live-state mutations, English-only vendor-neutral
     copy, zero integration-specific logic in `core/` or `src/macos/`, and all `v110`–`v135`
     invariants preserved.'
@@ -116405,30 +116412,43 @@ phases:
     status: pending
     description: "```yaml\nstep_type: verification\nrepo_change_policy: no_repo_change\n\
       scope:\n  allowed_paths: []\n  blocked_paths:\n    - plan.yaml\n```\n\n- **Deliver:**\n\
-      \  - Execute the full executable verification gradient on clean `HEAD` (zero\
-      \ repo mutations; emit `verifier.report.v2`):\n    1. `cargo fmt --all -- --check`\
-      \ and `git diff --check`\n    2. `cargo clippy --workspace --all-targets --\
-      \ -D warnings`\n    3. `tests/macos/run_swift_tests.sh` + Swift typechecks across\
-      \ affected profiles\n    4. `cargo test --locked --lib`\n    5. `cargo nextest\
-      \ run --locked --test native --no-fail-fast`\n    6. `node --experimental-strip-types\
-      \ crates/cito-native/tests/support/pi-bridge.mjs`\n    7. `node --test crates/cito-native/tests/support/site-clipboard.mjs`\n\
+      \  - Execute the executable verification gradient on clean `HEAD` (zero repo\
+      \ mutations; emit `verifier.report.v2`; in DELTA mode after `v136.repair-uiux`,\
+      \ untouched Rust/website suites with valid `cf3cd2f4aad37c52f1092537148062ec1d0927d3`\
+      \ receipts may be reused when `git diff` confirms zero Rust/site/plugin changes,\
+      \ while all Swift/gallery/Pi-PTY/version/hygiene checks MUST execute fresh on\
+      \ current `HEAD`):\n    1. `cargo fmt --all -- --check` and `git diff --check`\n\
+      \    2. `cargo clippy --workspace --all-targets -- -D warnings`\n    3. `tests/macos/run_swift_tests.sh`\
+      \ + Swift typechecks across affected profiles\n    4. `cargo test --locked --lib`\n\
+      \    5. `cargo nextest run --locked --test native --no-fail-fast`\n    6. `node\
+      \ --experimental-strip-types crates/cito-native/tests/support/pi-bridge.mjs`\n\
+      \    7. `node --test crates/cito-native/tests/support/site-clipboard.mjs`\n\
       \    8. Real Pi PTY 80 & 110 col checks (badge lifecycle, wake folding/expansion\
-      \ with visible `△ Untrusted · Verify before acting`, non-macOS `auth_required`\
-      \ CLI guidance)\n    9. Real Playwright `node crates/cito-native/tests/support/site-visual-audit.mjs`\
+      \ with visible `△ Untrusted · Verify before acting` and 0 over-width lines,\
+      \ non-macOS `auth_required` CLI guidance)\n    9. Real Playwright `node crates/cito-native/tests/support/site-visual-audit.mjs`\
       \ across desktop + `390px` + `402px` mobile (`<= 36px` single-line hero eyebrow,\
       \ zero overflow/console/HTTP errors)\n    10. `python3 tools/capture_screenshots.py\
-      \ --offscreen --option-c` (exit `0`)\n    11. Real macOS companion stdio/daemon\
-      \ round-trips (`crates/cito-native/tests/support/ui/`)\n    12. Verify product\
-      \ version remains strictly `0.37.0` (`Cargo.toml`, `Cargo.lock`, `plugins/*/plugin.json`),\
-      \ `docs/design/v038-approved/SHA256SUMS` verifies 9/9 `OK`, and live `~/.cito/`,\
-      \ running daemon, and `/Applications/Cito.app` were untouched.\n\n- **Boundary:**\
-      \ Owner `integration-verifier`, read-only peer terminal observer (`no_repo_change`).\
-      \ Must run all commands against sandboxed temp state dirs, never mutating repo\
-      \ files or live `~/.cito/`.\n- **Admit:** Every listed check exits `0` with\
-      \ verbatim command counts/receipts in `verifier.report.v2`. Held `CLAIMED` alongside\
-      \ peer terminal steps until `v136.gate` passes on the same `HEAD`.\n- **Recovery:**\
-      \ On any failure, return `FAIL` in `verifier.report.v2` with exact failing command,\
-      \ test name, and diagnostic excerpt; do not edit files."
+      \ --offscreen --option-c` (exit `0`, `>= 166/166`)\n    11. Real macOS companion\
+      \ stdio/daemon round-trips (`crates/cito-native/tests/support/ui/`)\n    12.\
+      \ **RT-12 (Version, Checksums, Retired Symbols & Untouched Tracked Binary Exclusion)**:\
+      \ verify product version remains strictly `0.37.0` (`Cargo.toml`, `Cargo.lock`,\
+      \ `plugins/*/plugin.json`), `docs/design/v038-approved/SHA256SUMS` verifies\
+      \ 9/9 `OK`, live `~/.cito/`, running daemon, and `/Applications/Cito.app` were\
+      \ untouched, and source tree plus freshly built `cito` binary contain zero `cito_poll`,\
+      \ `ui://cito/listener`, or `mcp_app.rs` symbols. **Explicit Exclusion (`RT-12`)**:\
+      \ tracked pre-release `bin/cito-native-darwin-arm64` is explicitly protected\
+      \ by `blocked_paths: [\"bin/**\"]` because `v136` keeps version `0.37.0` and\
+      \ performs no release packaging; evaluate retired symbols strictly on source\
+      \ and freshly built artifacts, NOT the untouched tracked `bin/cito-native-darwin-arm64`.\n\
+      \n- **Boundary:** Owner `integration-verifier`, read-only peer terminal observer\
+      \ (`no_repo_change`). Must run all commands against sandboxed temp state dirs,\
+      \ never mutating repo files or live `~/.cito/`.\n- **Admit:** Every listed check\
+      \ PASS (fresh on `HEAD` for touched cones / validly cited DELTA receipt for\
+      \ provably untouched Rust/site cones) with verbatim command counts/receipts\
+      \ in `verifier.report.v2`. Held `CLAIMED` alongside peer terminal steps until\
+      \ `v136.gate` passes on the same `HEAD`.\n- **Recovery:** On any failure, return\
+      \ `FAIL` in `verifier.report.v2` with exact failing command, test name, and\
+      \ diagnostic excerpt; do not edit files."
     verification: Read-only verifier.report.v2 PASS covering all 12 executable checks
       on clean HEAD
     evidence_template: '- `verifier.report.v2` verdict (PASS/FAIL) on exact HEAD SHA
@@ -116446,6 +116466,7 @@ phases:
     - crates/cito-native/tests/support/site-visual-audit.mjs
     depends_on:
     - v136.consolidate-gallery
+    - v136.repair-uiux
     agent: integration-verifier
   - id: v136.verify-mcp-blackbox
     name: Black-Box Hosted MCP Public Wire Contract Verification (Peer Terminal)
@@ -116453,9 +116474,12 @@ phases:
     description: "```yaml\nstep_type: verification\nrepo_change_policy: no_repo_change\n\
       scope:\n  allowed_paths: []\n  blocked_paths:\n    - plan.yaml\n```\n\n- **Deliver:**\n\
       \  - Clean-room black-box verification (Mode A — DO NOT read `crates/cito-native/src/**`)\
-      \ against a live sandboxed `cito hub` over HTTP `/mcp`, emitting `verifier.report.v2`:\n\
-      \    1. `tools/list` returns exactly the 9 standard remote MCP tools (`cito_status`,\
-      \ `cito_find`, `cito_send`, `cito_inbox`, `cito_listen`, `cito_unlisten`, `cito_devices`,\
+      \ against a live sandboxed `cito hub` over HTTP `/mcp`, emitting `verifier.report.v2`\
+      \ (note: because `v136.repair-uiux` modifies zero Rust/MCP files, the verified\
+      \ receipt at `cf3cd2f4aad37c52f1092537148062ec1d0927d3` over the identical Rust/MCP\
+      \ tree is directly reusable under DELTA verification):\n    1. `tools/list`\
+      \ returns exactly the 9 standard remote MCP tools (`cito_status`, `cito_find`,\
+      \ `cito_send`, `cito_inbox`, `cito_listen`, `cito_unlisten`, `cito_devices`,\
       \ `cito_manage_node`, `cito_manage_device`); zero `cito_poll` tool; zero `_meta.ui.resourceUri`\
       \ on `cito_listen` or `cito_status`; tool descriptions reference agent-driven\
       \ `cito_inbox` without mentioning `ui://cito/listener` or `cito_poll`.\n   \
@@ -116467,14 +116491,21 @@ phases:
       \ silently auto-ACKs any signal omitted from `content[0].text`: every signal\
       \ ACKed on the page appears in BOTH `content[0].text` (sender, `signal_id`,\
       \ `in_reply_to`, trust marker, message content) AND `structuredContent.signals`,\
-      \ and remaining signals stay unread for subsequent pages.\n    4. Write-read\
-      \ duality: an oversized signal exceeding the inbox response budget is rejected\
-      \ cleanly at `cito_send` admission rather than poisoning or wedging `cito_inbox`.\n\
-      \    5. Outbound Webhooks (`events/subscribe`) and lease/generation fences remain\
-      \ functional on `/mcp`.\n\n- **Boundary:** Owner `blind-tester`, read-only peer\
-      \ terminal observer (`no_repo_change`), ephemeral sandboxed Hub only, zero reads\
-      \ of `crates/cito-native/src/**`.\n- **Admit:** All 5 black-box public-contract\
-      \ probes PASS on exact HEAD with verbatim JSON-RPC request/response evidence\
+      \ and remaining signals stay unread for subsequent pages.\n    4. **`MCP-BB-4`\
+      \ (Pre-Dispatch Boundary & Write-Read Duality Exclusion)**: on `/mcp`, payloads\
+      \ exceeding the `1 MiB` HTTP body cap return HTTP `413` before `cito_send` runs,\
+      \ and `65,537`/`250,000`-code-point messages return `INVALID_INPUT` inside `cito_send`\
+      \ without leaving unread signals; max-valid `65,536`-code-point signals deliver\
+      \ in full in both representations (`content[0].text` and `structuredContent.signals`)\
+      \ on both `2025-06-18` and `2025-11-25`. Internal `admit_signal` budget duality\
+      \ is proven in `crates/cito-native/src/core/hub/regression_tests.rs` (excluded\
+      \ from black-box HTTP `/mcp` probing because HTTP `1 MiB` / `65,536`-code-point\
+      \ ingress caps fire pre-dispatch).\n    5. Outbound Webhooks (`events/subscribe`)\
+      \ and lease/generation fences remain functional on `/mcp`.\n\n- **Boundary:**\
+      \ Owner `blind-tester`, read-only peer terminal observer (`no_repo_change`),\
+      \ ephemeral sandboxed Hub only, zero reads of `crates/cito-native/src/**`.\n\
+      - **Admit:** All 5 black-box public-contract probes PASS under the recorded\
+      \ `MCP-BB-4` pre-dispatch boundary with verbatim JSON-RPC request/response evidence\
       \ in `verifier.report.v2`. Held `CLAIMED` alongside peer terminal steps until\
       \ `v136.gate` passes on the same `HEAD`.\n- **Recovery:** On any contract mismatch,\
       \ return `FAIL` with exact minimal black-box reproduction payload and response."
@@ -116493,18 +116524,20 @@ phases:
     - v136.consolidate-gallery
     agent: blind-tester
   - id: v136.audit-uiux
-    name: Blind Multimodal UI/UX Audit (v8 Actual vs v7 Approved Plates & v3 Baseline)
+    name: Blind Multimodal UI/UX Audit (v9 Actual vs v7 Approved Plates & v3 Baseline)
       (Peer Terminal)
     status: pending
     description: "```yaml\nstep_type: review\nrepo_change_policy: no_repo_change\n\
       scope:\n  allowed_paths: []\n  blocked_paths:\n    - plan.yaml\n```\n[REQUIRES_SKILL:\
       \ ui-craft]\n\n- **Deliver:**\n  - Blind screenshot-first multimodal UI/UX audit\
-      \ emitting `verifier.report.v2`, comparing REAL `cito-uiux-v038/v8` (`kind:\
+      \ emitting `verifier.report.v2`, comparing REAL `cito-uiux-v038/v9` (`kind:\
       \ \"actual\"`) renders on Visum against ALL 9 archived reference plates in `docs/design/v038-approved/`\
       \ AND the `v3` baseline (using `visum_get`, lossless `visum_crop(scale=2)`,\
-      \ `visum_diff`, and contract files `docs/UI_CONTRACT.md`, `docs/HARNESS_UI_CONTRACT.md`,\
-      \ `docs/WEBSITE_UI_CONTRACT.md`):\n    1. **Menu Popover Dark** vs `docs/design/v038-approved/menu-popover-dark.png`:\
-      \ honest amber `/reload` status strip (only when `reloadCommand` present), inline\
+      \ `visum_diff` against `v8`/`v3`, and contract files `docs/UI_CONTRACT.md`,\
+      \ `docs/HARNESS_UI_CONTRACT.md`, `docs/WEBSITE_UI_CONTRACT.md`):\n    1. **Menu\
+      \ Popover Dark** vs `docs/design/v038-approved/menu-popover-dark.png`: verify\
+      \ **expanded** `Available on This Mac` amber reload/restart strip (declared\
+      \ `reloadCommand` copy affordance and restart-only hint if captured), inline\
       \ `Copy` icon preserved as #1 primary action, clean hierarchy.\n    2. **Directory\
       \ + Locked Draft Composer** vs `directory-pinned-composer-dark.png`: `All |\
       \ Mine` auto-hidden for single principal, `Copy Address` primary blue CTA held,\
@@ -116512,37 +116545,43 @@ phases:
       \ <Title> · <Harness> (<Device>)`, neutral `Draft target` capsule (NO `pin.fill`),\
       \ secondary mono address, no forced `\"Check Send Status\"` loop.\n    3. **Inbox\
       \ Held Dark & Light + Sent + Follow Up** vs `inbox-held-dark.png` & `inbox-held-light.png`:\
-      \ `Search Inbox…` single crisp border, single-layer padded active Hub pill,\
-      \ `Original delivery held: <reason>` (`Sender account changed` for `authority_mismatch`)\
-      \ + inline sub-copy + framed `View Details` separated from primary `Reply`,\
-      \ tokenized `Expiring soon` (`CitoTokens.danger`, `>= 4.5:1` text & `>= 3:1`\
-      \ border on both Light `#FFF0DA` and Dark amber cards), `Sent` & `Follow Up`\
-      \ renders crisp.\n    4. **Settings (Agent Apps, Hubs & Network, Add Hub Sheet,\
-      \ Human Channels)** vs `settings-{apps,hubs,add-hub-sheet,channels}-dark.png`:\
-      \ IA ordering (`Agent Apps` -> `Remote MCP` -> `Global Search Shortcut` -> single-confirm\
-      \ `Disconnect All Apps…`), unified `+ Add Hub…` sheet (accepting real `cito\
-      \ setup ...`, JSON invite, `https://...` URL, NOT fictional `cito join`, `Incoming\
-      \ Message Safety` `Warn Agents (Default)` / `Trust All`), Host Name resting\
-      \ border `>= 3:1`, no inline `Copy MCP URL` clutter on Hub rows, legible `CitoToggleStyle(shape:\
-      \ .checkbox)` on dark/light cards, dropped `\" · Personal\"`, `Replies & Alerts\
-      \ · @bot`, `\"Receives messages\"`.\n    5. **Website Mobile `402px`/`390px`\
-      \ + Desktop & Pi PTY 80/110 cols** vs `site-home-mobile-402.png`: single-line\
-      \ hero eyebrow (`<= 36px`), zero overflow, refreshed `activity-dark.png`, Pi\
-      \ expanded untrusted wake card `△ Untrusted · Verify before acting`.\n    6.\
-      \ **8-Pin Closure Audit**: inspect all 8 `v3` Visum fix pins (`p_01MB04E9TNEW71EPPZQG4YERED`..`p_01MB04E9TX06FX3Q467B036SG2`)\
-      \ to confirm every pin is genuinely resolved on `v8` with truthful evidence-backed\
-      \ replies, English-only vendor-neutral copy, and zero visual regressions.\n\n\
-      - **Boundary:** Owner `uiux-auditor`, strictly read-only peer terminal observer\
-      \ (`no_repo_change`). Must inspect actual rendered images (`visum_get` + `visum_crop(scale=2)`\
-      \ + `docs/design/v038-approved/*.png`), never grading from code/text alone.\n\
-      - **Admit:** `verifier.report.v2` PASS citing inspected `v8` item IDs, `visum_crop`\
-      \ checks, `docs/design/v038-approved/` parity, and all 8 pin verifications.\
-      \ Held `CLAIMED` alongside peer terminal steps until `v136.gate` passes on the\
-      \ same `HEAD`.\n- **Recovery:** Report any visual/contrast/copy/pin defect as\
-      \ a blocking finding in `verifier.report.v2` with exact `v8` item ID and crop\
-      \ coordinates."
+      \ verify **selected Hub pill** + **focused Inbox search** (`P5`), `Search Inbox…`\
+      \ single crisp border, single-layer padded active Hub pill, `Original delivery\
+      \ held: <reason>` (`Sender account changed` for `authority_mismatch`) + inline\
+      \ sub-copy + framed `View Details` separated from primary `Reply`, tokenized\
+      \ `Expiring soon` (`CitoTokens.danger`, `>= 4.5:1` text & `>= 3:1` border on\
+      \ both Light `#FFF0DA` and Dark amber cards), `Sent` & `Follow Up` renders crisp.\n\
+      \    4. **Settings (Agent Apps, Hubs & Network, Add Hub Sheet, Human Channels)**\
+      \ vs `settings-{apps,hubs,add-hub-sheet,channels}-dark.png`: IA ordering (`Agent\
+      \ Apps` -> `Remote MCP` -> `Global Search Shortcut` -> single-confirm `Disconnect\
+      \ All Apps…`), unified `+ Add Hub…` sheet (accepting real `cito setup ...`,\
+      \ JSON invite, `https://...` URL, NOT fictional `cito join`, `Incoming Message\
+      \ Safety` `Warn Agents (Default)` / `Trust All` with **dynamic helper copy verified\
+      \ on Add Hub Trust All Dark & Light renders**), **focused `This Mac Host Name`**\
+      \ (`P7`) + resting border `>= 3:1`, no inline `Copy MCP URL` clutter on Hub\
+      \ rows, legible `CitoToggleStyle(shape: .checkbox)` on dark/light cards, dropped\
+      \ `\" · Personal\"`, `Replies & Alerts · @bot`, `\"Receives messages\"`.\n \
+      \   5. **Website Mobile `402px`/`390px` + Desktop & Expanded Pi PTY 80/110 cols**\
+      \ vs `site-home-mobile-402.png`: single-line hero eyebrow (`<= 36px`), zero\
+      \ overflow, refreshed `activity-dark.png`, and **expanded** Pi 1.12.0 PTY wake\
+      \ at `80` and `110` columns (`△ Untrusted · Verify before acting` + full transcript\
+      \ + `0` over-width lines).\n    6. **8-Pin Closure Audit**: confirm all 8 `v3`\
+      \ Visum fix pins (`p_01MB04E9TNEW71EPPZQG4YERED`..`p_01MB04E9TX06FX3Q467B036SG2`)\
+      \ are `PROVEN` and `open_fix_count == 0` on `v9` (closing the remaining `P5`/`P7`\
+      \ focus & dynamic captures that were unobserved on `v8`), with English-only\
+      \ vendor-neutral copy and zero visual regressions.\n\n- **Boundary:** Owner\
+      \ `uiux-auditor`, strictly read-only peer terminal observer (`no_repo_change`).\
+      \ Must inspect actual rendered images (`visum_get` + `visum_crop(scale=2)` +\
+      \ `docs/design/v038-approved/*.png`), never grading from code/text alone.\n\
+      - **Admit:** `verifier.report.v2` PASS citing inspected `v9` item IDs (including\
+      \ all 4 dynamic capture sets and Trust All Dark/Light frames), `visum_crop`\
+      \ checks, `docs/design/v038-approved/` parity, and 8/8 pin verifications (`open_fix_count\
+      \ == 0`). Held `CLAIMED` alongside peer terminal steps until `v136.gate` passes\
+      \ on the same `HEAD`.\n- **Recovery:** Report any visual/contrast/copy/pin defect\
+      \ as a blocking finding in `verifier.report.v2` with exact `v9` item ID and\
+      \ crop coordinates."
     verification: Read-only screenshot-first verifier.report.v2 PASS comparing Visum
-      cito-uiux-v038/v8 against docs/design/v038-approved/ and v3 baseline
+      cito-uiux-v038/v9 against docs/design/v038-approved/ and v3 baseline
     evidence_template: '- `verifier.report.v2` verdict (PASS/FAIL) on exact HEAD SHA
       & Visum `cito-uiux-v038/v8`
 
@@ -116556,6 +116595,7 @@ phases:
     - docs/WEBSITE_UI_CONTRACT.md
     depends_on:
     - v136.consolidate-gallery
+    - v136.repair-uiux
     agent: uiux-auditor
   - id: v136.gate
     name: Independent FULL Acceptance Gate (v136)
@@ -116565,12 +116605,15 @@ phases:
       \  - Independent FULL acceptance gate (`gate.report.v2`) auditing the full diff\
       \ `256a454af78f36a3c9bfe78386f453eef05c5ffd..HEAD` together with peer terminal\
       \ reports (`v136.verify-runtime`, `v136.verify-mcp-blackbox`, `v136.audit-uiux`):\n\
-      \    1. **Obligation Closure (All 6 Domains)**: verify every MUST item in `v136`\
-      \ phase context/gate is implemented, wired, tested, and proven without gaps\
-      \ or regressions.\n    2. **Architectural & Hard-Boundary Conservation**:\n\
-      \       - Product version strictly `0.37.0` (`Cargo.toml`, `Cargo.lock`, `plugins/*/plugin.json`);\
-      \ zero tags, releases, Homebrew Tap, Pages, or live `~/.cito/` / `/Applications/Cito.app`\
-      \ mutations.\n       - Zero integration-specific branches in `crates/cito-native/src/core/`\
+      \    1. **Obligation Closure (All 6 Domains + `v136.repair-uiux`)**: verify\
+      \ every MUST item in `v136` phase context/gate — including the `SettingsHubSheets.swift:224`\
+      \ dynamic `Incoming Message Safety` helper copy fix + Swift test and the 4 dynamic\
+      \ UI state captures published to Visum `cito-uiux-v038/v9` — is implemented,\
+      \ wired, tested, and proven without gaps or regressions.\n    2. **Architectural\
+      \ & Hard-Boundary Conservation**:\n       - Product version strictly `0.37.0`\
+      \ (`Cargo.toml`, `Cargo.lock`, `plugins/*/plugin.json`); zero tags, releases,\
+      \ Homebrew Tap, Pages, or live `~/.cito/` / `/Applications/Cito.app` mutations.\n\
+      \       - Zero integration-specific branches in `crates/cito-native/src/core/`\
       \ or `src/macos/*.swift`; symmetric `Node ↔ Hub ↔ Channels` ontology and unified\
       \ `HubEngine` preserved.\n       - English-only UI/code/comments/docs and strictly\
       \ vendor-neutral examples (`personal`, `work`, `alice`, `bob`, `acme/service`,\
@@ -116581,20 +116624,35 @@ phases:
       \ caller attribution, token-to-URL binding, rejoin detection, draft-edit fences,\
       \ exact `untrusted`/`trusted` wire values) remain intact.\n       - Zero credentials\
       \ or credential file contents leaked in repo diffs, plans, or evidence.\n  \
-      \  3. **Simplicity & Deletion Integrity**: confirm `mcp_app.rs`, `mcp-app.mjs`,\
-      \ `cito_poll`, and `NativeSurfaceTokens`/`CitoMetrics`/`CitoHairline` are completely\
-      \ deleted with zero dead leftovers or shadow helpers.\n    4. **Visual & Pin\
-      \ Closure**: verify `docs/design/v038-approved/SHA256SUMS` (9/9), Visum `cito-uiux-v038/v8`\
-      \ `actual` publication, all 8 `v3` pin closures, and peer terminal PASS on identical\
-      \ `HEAD`.\n\n- **Boundary:** Owner `gate-reviewer`, strictly read-only FULL\
-      \ gate (`no_repo_change`).\n- **Admit:** Emits `gate.report.v2` `PASS` on the\
-      \ exact same clean `HEAD` as `v136.verify-runtime`, `v136.verify-mcp-blackbox`,\
-      \ and `v136.audit-uiux`. Only upon `PASS` does the Orchestrator complete all\
-      \ 4 peer terminal steps and push accepted commits normally to `origin/main`\
-      \ (reporting back solely to `Personal:tefx-52de705d4a410f75`).\n- **Recovery:**\
-      \ On any blocking defect, emit `gate.report.v2` `FAIL` with exact `path:line`\
-      \ / counterexample ledger so the Orchestrator defers all 4 peer terminal steps\
-      \ together and schedules bounded repair step(s)."
+      \  3. **Simplicity & Deletion Integrity + Verified Contract/Scope Exclusions**:\n\
+      \       - Confirm `mcp_app.rs`, `mcp-app.mjs`, `cito_poll`, and `NativeSurfaceTokens`/`CitoMetrics`/`CitoHairline`\
+      \ are completely deleted with zero dead leftovers or shadow helpers.\n     \
+      \  - **Exclusion (`RT-12`)**: tracked pre-release `bin/cito-native-darwin-arm64`\
+      \ is protected by `blocked_paths: [\"bin/**\"]` (version stays `0.37.0`, no\
+      \ release packaging); retired-symbol verification applies strictly to source\
+      \ and freshly built artifacts, NOT the untouched tracked `bin/cito-native-darwin-arm64`.\n\
+      \       - **Exclusion (`MCP-BB-4`)**: on `/mcp`, payloads `> 1 MiB` return HTTP\
+      \ `413` pre-dispatch, `65,537`/`250,000`-code-point messages return `INVALID_INPUT`\
+      \ inside `cito_send` without leaving unread signals, max-valid `65,536`-code-point\
+      \ signals deliver in full in both representations on `2025-06-18` and `2025-11-25`,\
+      \ and internal `admit_signal` budget duality is proven in `crates/cito-native/src/core/hub/regression_tests.rs`.\
+      \ Because `v136.repair-uiux` touches zero Rust/MCP files, `v136.verify-mcp-blackbox`\
+      \ stays anchored to `v136.consolidate-gallery` and its receipt over the identical\
+      \ Rust/MCP tree is directly reusable.\n    4. **Visual & Pin Closure**: verify\
+      \ `docs/design/v038-approved/SHA256SUMS` (9/9), Visum `cito-uiux-v038/v9` `actual`\
+      \ publication (preserving `v8` surfaces + adding Trust All Dark/Light and the\
+      \ 4 dynamic UI state sets), all 8 `v3` pin closures (`open_fix_count == 0`),\
+      \ and peer terminal PASS on identical `HEAD` (with `v136.verify-mcp-blackbox`\
+      \ reusable across identical non-Rust tree).\n\n- **Boundary:** Owner `gate-reviewer`,\
+      \ strictly read-only FULL gate (`no_repo_change`).\n- **Admit:** Emits `gate.report.v2`\
+      \ `PASS` on the exact same clean `HEAD` as `v136.verify-runtime` and `v136.audit-uiux`\
+      \ (with `v136.verify-mcp-blackbox` verified on the identical Rust/MCP tree).\
+      \ Only upon `PASS` does the Orchestrator complete all 4 peer terminal steps\
+      \ and push accepted commits normally to `origin/main` (reporting back solely\
+      \ to `Personal:tefx-52de705d4a410f75`).\n- **Recovery:** On any blocking defect,\
+      \ emit `gate.report.v2` `FAIL` with exact `path:line` / counterexample ledger\
+      \ so the Orchestrator defers all 4 peer terminal steps together and schedules\
+      \ bounded repair step(s)."
     verification: Read-only FULL gate.report.v2 PASS on 256a454af78f36a3c9bfe78386f453eef05c5ffd..HEAD
       alongside all peer terminal verifiers
     evidence_template: '- `gate.report.v2` FULL verdict (PASS/FAIL) on exact HEAD
@@ -116613,4 +116671,68 @@ phases:
     - docs/DESIGN.md
     depends_on:
     - v136.consolidate-gallery
+    - v136.repair-uiux
     agent: gate-reviewer
+  - id: v136.repair-uiux
+    name: Repair Add Hub Message Safety Copy & Publish Dynamic UI Captures to Visum
+      v9 (v136)
+    status: pending
+    description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
+      scope:\n  allowed_paths:\n    - src/macos/SettingsHubSheets.swift\n    - tests/macos/StoreTests.swift\n\
+      \    - tools/offscreen_gallery.swift\n    - tools/capture_screenshots.py\n \
+      \   - tools/screenshot_fixture.py\n  blocked_paths:\n    - plan.yaml\n    -\
+      \ Cargo.toml\n    - Cargo.lock\n    - bin/**\n    - plugins/*/bin/**\n```\n\
+      [REQUIRES_SKILL: dse-closure] [REQUIRES_SKILL: ui-craft]\n\n- **Deliver:**\n\
+      \  1. `[UIUX-COPY] src/macos/SettingsHubSheets.swift:224` (`SettingsHubEditor.reviewSection`\
+      \ + check any sibling unconditional safety copy in `SettingsHubSheets.swift`):\
+      \ make the inline helper copy beneath `MessageSafetyPicker(selection: $store.joinTrust)`\
+      \ dynamically match `store.joinTrust` — clearly stating that agents are warned\
+      \ about messages from unverified senders when **Warn Agents (Default)** (`.untrusted`)\
+      \ is selected, and that warnings are omitted when **Trust All** (`.trusted`)\
+      \ is selected (preserving exact `untrusted`/`trusted` wire values untouched).\n\
+      \  2. `[UIUX-TEST] tests/macos/StoreTests.swift`: add Swift assertion(s) verifying\
+      \ the helper/rendered copy for both `.untrusted` (**Warn Agents (Default)**)\
+      \ and `.trusted` (**Trust All**).\n  3. `[UIUX-GALLERY-V9] tools/offscreen_gallery.swift`,\
+      \ `tools/capture_screenshots.py`, `tools/screenshot_fixture.py`: keep `python3\
+      \ tools/capture_screenshots.py --offscreen --option-c` passing (`>= 166/166`),\
+      \ capture the 4 previously unobserved dynamic UI state sets + Trust All frames,\
+      \ and publish lossless actual PNG renders to Visum `cito-uiux-v038` as **`v9`**\
+      \ (`kind: \"actual\"`, preserving all unchanged `v8` items via blob reuse or\
+      \ clean re-upload with exact commit metadata):\n     - Add Hub sheet with **Trust\
+      \ All** selected (Dark & Light) proving the fixed helper copy;\n     - Menu\
+      \ Popover **expanded** `Available on This Mac` amber reload/restart strip (declared\
+      \ `reloadCommand` copy affordance, plus restart-only hint if practical);\n \
+      \    - Inbox **selected Hub pill** + **focused Inbox search** (`P5`) + **focused\
+      \ `This Mac Host Name`** (`P7`);\n     - **Expanded** Pi 1.12.0 PTY wake at\
+      \ `80` and `110` columns (`△ Untrusted · Verify before acting` + full transcript\
+      \ + `0` over-width lines).\n\n- **Implementation Notes (Non-Binding):**\n  -\
+      \ Keep `HubTrust` wire values (`untrusted`/`trusted`) and `MessageSafetyPicker`\
+      \ menu titles unchanged. A static helper on `SettingsHubEditor` (or free helper\
+      \ in `SettingsHubSheets.swift`) makes both branches directly testable in `StoreTests.swift`\
+      \ alongside rendered `SurfaceHost(SettingsHubEditor(...))` verification.\n \
+      \ - Reuse existing Pi PTY capture/harness tooling for the expanded 80/110-col\
+      \ PTY wake captures without modifying Rust, plugin, or Pi source files outside\
+      \ `allowed_paths`.\n  - Keep product version strictly `0.37.0`; do not touch\
+      \ `Cargo.toml`, `Cargo.lock`, `bin/**`, `plugins/*/bin/**`, live `~/.cito/`,\
+      \ or `/Applications/Cito.app`.\n\n- **Boundary:** Owner `frontend-engineer`,\
+      \ isolated worktree, strictly within `allowed_paths`, English-only vendor-neutral\
+      \ copy.\n- **Admit:** `tests/macos/run_swift_tests.sh` PASS, `python3 tools/capture_screenshots.py\
+      \ --offscreen --option-c` exits `0` (`>= 166/166`), and Visum `cito-uiux-v038/v9`\
+      \ (`kind: \"actual\"`) published with all new dynamic captures + unchanged `v8`\
+      \ surfaces and exact commit SHA.\n- **Recovery:** Stop and return `BLOCKED`\
+      \ if Visum upload fails due to missing `~/.config/visum/keys.env` or host connectivity;\
+      \ never fabricate probes or modify `bin/**`."
+    verification: 'tests/macos/run_swift_tests.sh && python3 tools/capture_screenshots.py
+      --offscreen --option-c && Visum cito-uiux-v038/v9 (kind: actual) published with
+      Trust All + 4 dynamic capture sets'
+    refs:
+    - src/macos/SettingsHubSheets.swift
+    - tests/macos/StoreTests.swift
+    - tools/offscreen_gallery.swift
+    - tools/capture_screenshots.py
+    - tools/screenshot_fixture.py
+    - docs/UI_CONTRACT.md
+    - docs/HARNESS_UI_CONTRACT.md
+    depends_on:
+    - v136.consolidate-gallery
+    agent: frontend-engineer
