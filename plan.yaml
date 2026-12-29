@@ -116098,7 +116098,7 @@ phases:
   - id: v136.macos-settings-menu
     name: 'macOS Settings & Menu Popover Views: Unified Add Hub Sheet, Honest Reload
       & IA Simplification'
-    status: claimed
+    status: done
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - src/macos/SettingsHubsView.swift\n    - src/macos/SettingsHubSheets.swift\n\
       \    - src/macos/SettingsAppsView.swift\n    - src/macos/SettingsChannelsView.swift\n\
@@ -116179,6 +116179,25 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-29T08:36:32.315515Z'
+    done_at: '2026-12-29T08:59:29.891850+00:00'
+    evidence: 'Rebased onto main as b78e3fc4d2c0f2843056a4109c1f2f49f4102234 (source
+      24b0ed76441bd95fd681d5f373831a1d2d98c412; 8 files changed, 475 insertions, 371
+      deletions). [MAC-SM1] unified + Add Hub… entry point and sheet (inline Paste,
+      live preview, credential binding, Manual setup… disclosure, Incoming Message
+      Safety Warn Agents (Default)/Trust All, Manage Hub stripped of duplicate Agent
+      Management controls and disclaimers). [MAC-SM2] honest amber reload guidance
+      grouped by app/command with icon-only copy only when manifest reloadCommand
+      exists; inline Copy stays primary on Menu session rows. [MAC-SM3] Agent Apps
+      → Remote MCP → Global Search Shortcut with single Disconnect All confirmation;
+      Hubs removes per-Hub MCP copy clutter and boosts host-name border contrast to
+      5.18:1 Light / 5.50:1 Dark (env override read-only); Human Channels uses canonical
+      checkboxes, clean destination names, concise delivery labels. [MAC-SM4] forbidden-token
+      grep 0 matches across all 8 files; swiftc -O -typecheck -warnings-as-errors
+      exit 0 (0 warnings); 459/459 core + 1/1 WindowServer PASS; git diff --check
+      clean. Known expected gap deferred to v136.consolidate-gallery (owns tests/macos/):
+      tests/macos/StoreTests.swift:5213 still expects the removed Ask control in Manage
+      Hub. Store note: manual setup omits default-Hub checkbox because SettingsStore.saveHub
+      lacks a setDefault: Bool parameter. Worktree removed and branch deleted.'
   - id: v136.macos-workspace
     name: 'macOS Directory & Inbox Views: Locked Draft Composer, Held Clarity & Approvals
       Polish'
