@@ -116472,7 +116472,7 @@ phases:
     claimed_at: '2026-12-29T10:35:38.613180Z'
   - id: v136.verify-mcp-blackbox
     name: Black-Box Hosted MCP Public Wire Contract Verification (Peer Terminal)
-    status: claimed
+    status: pending
     description: "```yaml\nstep_type: verification\nrepo_change_policy: no_repo_change\n\
       scope:\n  allowed_paths: []\n  blocked_paths:\n    - plan.yaml\n```\n\n- **Deliver:**\n\
       \  - Clean-room black-box verification (Mode A — DO NOT read `crates/cito-native/src/**`)\
@@ -116525,8 +116525,6 @@ phases:
     depends_on:
     - v136.consolidate-gallery
     agent: blind-tester
-    claimed_by: blind-tester
-    claimed_at: '2026-12-29T10:35:38.612640Z'
   - id: v136.audit-uiux
     name: Blind Multimodal UI/UX Audit (v9 Actual vs v7 Approved Plates & v3 Baseline)
       (Peer Terminal)
