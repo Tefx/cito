@@ -19,8 +19,8 @@ struct MenuPopoverView: View {
                                    openHowCitoWorks: openHowCitoWorks)
             } else { Text("Waiting for Cito…").frame(maxWidth: .infinity, minHeight: 40) }
         }
-        .background { if !reduceTransparency { Rectangle().fill(NativeSurfaceTokens.material) } }
-        .background(NativeSurfaceTokens.opaqueSurface)
+        .background { if !reduceTransparency { Rectangle().fill(CitoTokens.surfaceMaterial) } }
+        .background(CitoTokens.surfaceBackground)
         .frame(width: Self.width)
     }
 }
@@ -107,7 +107,7 @@ private struct MenuPopoverContent: View {
             if let hub = store.currentHub, store.includesSessions(on: .thisMac) {
                 available(on: hub)
             } else if store.currentHub == nil {
-                Text("Waiting for an enabled Hub…").foregroundStyle(NativeSurfaceTokens.secondary)
+                Text("Waiting for an enabled Hub…").foregroundStyle(CitoTokens.foreground(.muted))
             }
         }.padding(.horizontal, CitoTokens.Spacing.medium).padding(.vertical, CitoTokens.Spacing.tiny)
     }
@@ -115,7 +115,7 @@ private struct MenuPopoverContent: View {
     private func deviceFilter(_ filter: CitoFilterMenuModel<MenuStore.DeviceID?>) -> some View {
         let selected = store.selectedDevice
         let title = filter.sections.lazy.flatMap(\.choices).first { $0.id == selected }?.title ?? filter.reset.title
-        return CitoFilterMenu(title: title, accessibilityTitle: "Filter devices", isActive: selected != nil) {
+        return CitoFilterMenu(title: title, accessibilityTitle: "Filter devices", isActive: selected != nil, showsActiveBackground: true) {
             deviceFilterChoice(filter.reset)
             if filter.showsResetDivider { Divider() }
             ForEach(Array(filter.sections.enumerated()), id: \.offset) { index, section in
@@ -368,7 +368,7 @@ private struct MenuPopoverContent: View {
                 CitoBanner(tone: .warning, message: failure.message)
             } else {
                 Text(edit.pending == nil ? "Leave blank to use the device’s own name." : "Saving device name…")
-                    .font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
+                    .font(CitoTokens.secondary).foregroundStyle(CitoTokens.foreground(.muted))
             }
         }
         .controlSize(.small).padding(.bottom, CitoTokens.Spacing.small)
@@ -428,7 +428,7 @@ private struct MenuPopoverContent: View {
                     Text(verbatim: title).font(CitoTokens.sessionTitle).lineLimit(1)
                     if !context.isEmpty {
                         Text(verbatim: context.joined(separator: " · ")).font(CitoTokens.secondary)
-                            .foregroundStyle(NativeSurfaceTokens.secondary).lineLimit(1)
+                            .foregroundStyle(CitoTokens.foreground(.muted)).lineLimit(1)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
                     .help(([title] + context).joined(separator: " · "))
@@ -450,7 +450,7 @@ private struct MenuPopoverContent: View {
             }.frame(height: 38).controlSize(.small)
                 .overlay(alignment: .bottomLeading) {
                     if showsSeparator {
-                        Rectangle().fill(Color(nsColor: CitoPalette.hairline)).frame(height: 1)
+                        CitoTokens.Hairline()
                             .padding(.leading, 18 + CitoTokens.Spacing.small).allowsHitTesting(false).accessibilityHidden(true)
                     }
                 }
@@ -491,28 +491,57 @@ private struct MenuPopoverContent: View {
         }.help("Actions for \(title)")
     }
 
-    private func reloadNotice(_ title: String) -> some View {
-        CitoInlineRow(title: title, trailing: {
-            Menu {
-                ForEach(store.reloadCommands, id: \.self) { command in
-                    Button { copyReload(command) } label: { Label(command, systemImage: "doc.on.doc") }
-                }
-                Button("Open Quick Search…") { openDirectory(nil) }
-            } label: {
-                Label("Reload", systemImage: "doc.on.doc").foregroundStyle(CitoTokens.foreground(.warning))
-            }.menuStyle(.borderlessButton).fixedSize()
-        }).controlSize(.small)
+    private struct ReloadGroup: Hashable {
+        let harness: String
+        let command: OpaqueString?
     }
 
-    private func copyReload(_ command: String) {
-        if !workspace.copyText(command) { app.notice("Could not copy", "Reload command: \(command)") }
+    private func reloadNotice(on hub: Hub, total: Int) -> some View {
+        let candidates = store.available.filter { $0.needs_reload == true }
+        let groups = Dictionary(grouping: candidates) { candidate in
+            ReloadGroup(harness: candidate.harness, command: store.reloadCommand(candidate).map(OpaqueString.init(wrappedValue:)))
+        }
+        let ordered = groups.keys.sorted {
+            if $0.harness != $1.harness { return $0.harness < $1.harness }
+            return ($0.command?.wrappedValue ?? "").utf8.lexicographicallyPrecedes(($1.command?.wrappedValue ?? "").utf8)
+        }
+        let palette = CitoTokens.palette(.warning)
+        let shape = RoundedRectangle(cornerRadius: CitoTokens.Radius.field)
+        return VStack(alignment: .leading, spacing: CitoTokens.Spacing.small) {
+            ForEach(ordered, id: \.self) { group in
+                let count = groups[group]?.count ?? 0
+                let sessions = count == 1 ? "1 session needs" : "\(count) sessions need"
+                let name = store.harness(group.harness)?.display_name
+                HStack(spacing: CitoTokens.Spacing.small) {
+                    Image(systemName: "exclamationmark.triangle").accessibilityHidden(true)
+                    if let command = group.command?.wrappedValue {
+                        let code = Text(verbatim: command).font(CitoTokens.secondary.monospaced())
+                        if let name { Text("\(sessions) \(code) in \(name)") }
+                        else { Text("\(sessions) \(code) in its agent app") }
+                        Spacer(minLength: 0)
+                        ReloadCommandCopyButton(command: command, endpoint: .channel(hub: hub.name, id: group.harness), feedback: feedback)
+                    } else {
+                        Text(name.map { "Restart \($0) to connect its sessions." } ?? "Restart the agent app to connect its sessions.")
+                    }
+                }
+            }
+            if total > candidates.count {
+                let count = total - candidates.count
+                Label(count == 1 ? "1 session needs an app restart or reload." : "\(count) sessions need an app restart or reload.",
+                      systemImage: "exclamationmark.triangle")
+            }
+        }
+        .font(CitoTokens.tabular(CitoTokens.secondary)).foregroundStyle(palette.foreground)
+        .frame(maxWidth: .infinity, alignment: .leading).padding(CitoTokens.Spacing.small)
+        .background(palette.background, in: shape)
+        .overlay { shape.strokeBorder(palette.border, lineWidth: CitoTokens.strokeWidth).allowsHitTesting(false) }
     }
 
     private func available(on hub: Hub) -> some View {
         let groups = store.localDiscoveryGroups
         let total = groups.reduce(0) { $0 + $1.total }
         let reloads = store.reloadCount
-        let reloadTitle = reloads == 1 ? "1 needs reload" : "\(reloads) need reload"
+        let reloadTitle = reloads == 1 ? "1 needs attention" : "\(reloads) need attention"
         // Allocate the eight preview slots round-robin, then display by app.
         let slots = (0..<8).lazy.flatMap { index in groups.filter { $0.preview.indices.contains(index) }.map(\.id) }
         let shown = Dictionary(grouping: slots.prefix(8), by: { $0 })
@@ -535,9 +564,9 @@ private struct MenuPopoverContent: View {
                 .help("Show local sessions that aren’t listening on this Hub yet. Choose Listen to make a session reachable.")
         } content: {
             VStack(alignment: .leading, spacing: CitoTokens.Spacing.small) {
-                if reloads > 0 { reloadNotice(reloadTitle) }
+                if reloads > 0 { reloadNotice(on: hub, total: reloads) }
                 if total == 0 {
-                    Text(reloads > 0 ? "Reload the app, then refresh to find its sessions." : "Open a session in a connected agent app, then refresh.")
+                    Text(reloads > 0 ? "Refresh after reconnecting the app." : "Open a session in a connected agent app, then refresh.")
                         .font(CitoTokens.secondary).foregroundStyle(CitoTokens.foreground(.muted))
                         .fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: CitoTokens.Spacing.small) {
@@ -567,22 +596,19 @@ private struct MenuPopoverContent: View {
     private func candidateRow(_ row: Candidate, meta: HarnessMeta?, hub: Hub) -> some View {
         let title = SessionPresentation.sessionTitle(raw: row.title, appName: meta?.display_name,
                                                      harness: row.harness, id: row.session_id, custom: row.custom_title)
-        let detail = row.needs_reload == true ? row.reload_hint ?? "Reload the app to listen." :
-            workspaceLocation(repo: nil, branch: row.branch, cwd: row.cwd)
-        return HStack(spacing: 8) {
+        let detail = workspaceLocation(repo: nil, branch: row.branch, cwd: row.cwd)
+        return HStack(spacing: CitoTokens.Spacing.small) {
             entityIcon(meta)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
                 Text(verbatim: title).font(CitoTokens.sessionTitle).lineLimit(1).help(title)
-                Text(verbatim: detail).font(.caption).foregroundStyle(NativeSurfaceTokens.secondary).lineLimit(1).help(detail)
+                if !detail.isEmpty {
+                    Text(verbatim: detail).font(CitoTokens.secondary).foregroundStyle(CitoTokens.foreground(.muted)).lineLimit(1).help(detail)
+                }
             }
             Spacer(minLength: 0)
-            if row.needs_reload == true, let command = store.reloadCommand(row) {
-                DirectoryReloadButton(command: command, hub: hub.name, harness: row.harness, session: row.session_id,
-                                      feedback: feedback, copy: workspace.copyText).fixedSize(horizontal: true, vertical: false)
-            } else if row.needs_reload != true {
-                Button { listen(row, on: hub) } label: { Label("Listen", systemImage: "plus").foregroundStyle(CitoTokens.foreground(.accent)) }.disabled(!canListen(row, on: hub))
-            }
-        }.controlSize(.small).padding(.leading, 12)
+            Button { listen(row, on: hub) } label: { Label("Listen", systemImage: "plus") }
+                .disabled(!canListen(row, on: hub)).fixedSize()
+        }.controlSize(.small).frame(minHeight: 38)
     }
 
     private func entityIcon(_ meta: HarnessMeta?) -> CitoEntityIcon {

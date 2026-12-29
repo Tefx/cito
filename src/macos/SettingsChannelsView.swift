@@ -51,7 +51,7 @@ struct SettingsChannelsView: View {
                             }.pickerStyle(.menu).disabled(app.draftEditFenceActive)
                         } else {
                             Text("\(SessionVisibility.label): \(visibility?.title ?? "Unavailable")")
-                                .font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
+                                .font(CitoTokens.secondary).foregroundStyle(CitoTokens.foreground(.muted))
                         }
                         if let paused = inbox.paused {
                             Button(paused ? "Resume" : "Pause") { store.updateInbox(inbox, paused: !paused) }
@@ -59,14 +59,14 @@ struct SettingsChannelsView: View {
                         }
                     }.controlSize(.small)
                 }
-                Text(verbatim: inbox.deliverySummary).font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
+                Text(verbatim: inbox.deliverySummary).font(CitoTokens.secondary).foregroundStyle(CitoTokens.foreground(.muted))
                     .fixedSize(horizontal: false, vertical: true)
                 if let read = inbox.acknowledgeOnDelivery {
                     Toggle("Auto-mark read on external delivery", isOn: Binding(get: { read }, set: {
                         store.updateInbox(inbox, ackOnDelivery: $0)
-                    })).toggleStyle(CitoToggleStyle(shape: .slider)).font(CitoTokens.body).disabled(app.draftEditFenceActive)
+                    })).toggleStyle(CitoToggleStyle(shape: .checkbox)).font(CitoTokens.body).disabled(app.draftEditFenceActive)
                     Text("Delivery to this Mac does not mark messages read.")
-                        .font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
+                        .font(CitoTokens.secondary).foregroundStyle(CitoTokens.foreground(.muted))
                 }
             } else if let hub = selectedHub, hub.readiness != .connected {
                 SettingsSummaryRow(title: "Shared Inbox") { } actions: {
@@ -233,7 +233,7 @@ private struct SettingsChannelView: View {
         if personal, inventoryCurrent, personalState == .connected, row.supports_outbound_only == true {
             parts.append(committedMode == "outbound_only" ? "Alerts only" : "Replies active")
         } else if !personal, inventoryCurrent, row.supports_outbound_only == true, case .summary = serviceState {
-            parts = [committedMode == "outbound_only" ? "Alerts-only mode" : "Primary mode", identity]
+            parts = [committedMode == "outbound_only" ? "Alerts Only" : "Replies & Alerts", identity]
         }
         let summary = parts.compactMap { $0 }.joined(separator: " · ")
         return summary.isEmpty ? nil : summary
@@ -241,7 +241,7 @@ private struct SettingsChannelView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: CitoTokens.Spacing.small) {
-            SettingsSummaryRow(title: personal ? "\(row.display_name) · Personal" : row.display_name,
+            SettingsSummaryRow(title: row.display_name,
                                subtitle: subtitle, icon: { icon }) {
                 if inventoryCurrent {
                     if personal { personalActions }
@@ -460,7 +460,7 @@ private struct SettingsChannelView: View {
                         Text(modeTitle("primary")).tag("primary")
                         Text(modeTitle("outbound_only")).tag("outbound_only")
                     }
-                    Text("Current: \(modeTitle(committedMode))").font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
+                    Text("Current: \(modeTitle(committedMode))").font(CitoTokens.secondary).foregroundStyle(CitoTokens.foreground(.muted))
                 }
             }
             CitoActionBar {
@@ -484,10 +484,10 @@ private struct SettingsChannelView: View {
         case "secret": SecureField(label, text: binding, prompt: Text(field.configured ? field.configured_placeholder ?? "Leave blank to keep saved value" : field.placeholder))
         case "boolean":
             Toggle(label, isOn: Binding(get: { binding.wrappedValue.lowercased() == "true" }, set: { binding.wrappedValue = String($0) }))
-                .toggleStyle(.checkbox)
+                .toggleStyle(CitoToggleStyle(shape: .checkbox))
         default: TextField(label, text: binding, prompt: Text(field.placeholder))
         }
-        if let help = field.help_text { Text(help).font(CitoTokens.meta).foregroundStyle(NativeSurfaceTokens.secondary) }
+        if let help = field.help_text { Text(help).font(CitoTokens.meta).foregroundStyle(CitoTokens.foreground(.muted)) }
     }
 
     private func draftKey(_ field: ChannelFieldItem) -> AppStore.Editor? {

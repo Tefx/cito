@@ -9,14 +9,13 @@ struct SettingsAppsView: View {
     @State private var recordingError: String?
     @State private var remoteSelection: Endpoint.ID?
     @State private var setupInstructionsOpen = false
-    @State private var reviewingDisconnect = false
+    @State private var disconnectOwner: SettingsStore.DiagnosticOwner?
 
     var body: some View {
         CitoSettingsPage {
-            SettingsTabDiagnostic(store: store, tab: .apps)
-            shortcutCard
-            if store.activeFirstSignalGuideApp != nil, let guide = store.firstSignalStep { firstSignal(guide) }
             CitoSection(title: "Agent Apps") {
+                SettingsTabDiagnostic(store: store, tab: .apps)
+                if let guide = store.firstSignalStep { firstSignal(guide) }
                 CitoCard {
                     if store.payload == nil {
                         ProgressView("Loading agent apps…")
@@ -32,6 +31,7 @@ struct SettingsAppsView: View {
                 }
             }
             if store.payload != nil || !store.hubs.isEmpty { remoteMCP }
+            shortcutCard
             disconnectControl
         }
         .onChange(of: app.draftEditFenceActive) { if $0 { recording = false } }
@@ -61,7 +61,7 @@ struct SettingsAppsView: View {
     }
 
     private var shortcutValue: some View {
-        Text(store.shortcut.title).font(CitoTokens.tabular(CitoTokens.body)).foregroundStyle(NativeSurfaceTokens.secondary)
+        Text(store.shortcut.title).font(CitoTokens.tabular(CitoTokens.body)).foregroundStyle(CitoTokens.foreground(.muted))
     }
 
     private var shortcutActions: some View {
@@ -78,17 +78,20 @@ struct SettingsAppsView: View {
     }
 
     private func appRow(_ row: AppSetupItem, showsSeparator: Bool) -> some View {
-        let meta = app.menu.harnesses.first { $0.id == row.id }
+        let meta = app.menu.harness(row.id)
+        let command = meta?.reload_command.flatMap { $0.trimmedWhitespace.isEmpty ? nil : $0 }
         let state = store.appPresentationState(row)
         let (status, tone) = presentation(row, state: state)
         let detail = row.detail.trimmedWhitespace
         let hasDetail = !detail.isEmpty && !detail.localizedCaseInsensitiveContains(status)
             && !detail.localizedCaseInsensitiveContains("Connected")
-        let subtitle = [state == .healthy && hasDetail ? detail : nil, row.surfaces ?? meta?.surfaces]
+        let subtitle = [state == .healthy && hasDetail ? detail : nil, state == .reloadNeeded ? nil : (row.surfaces ?? meta?.surfaces)]
             .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
         return VStack(alignment: .leading, spacing: 0) {
             SettingsSummaryRow(title: row.display_name, subtitle: subtitle.isEmpty ? nil : subtitle,
-                               metadata: row.tier == "experimental" ? "Experimental" : nil) {
+                               metadata: row.tier == "experimental" ? "Experimental" : nil, detail: {
+                if state == .reloadNeeded { reloadInstruction(for: row, command: command) }
+            }) {
                 CitoEntityIcon(iconPath: meta?.icon_path, title: row.display_name, tint: meta?.tint, systemImage: meta?.sf_symbol, size: 20)
             } actions: {
                 appActions(row, state: state, status: status, tone: tone)
@@ -96,17 +99,20 @@ struct SettingsAppsView: View {
             if state == .repairNeeded {
                 CitoBanner(tone: tone, message: hasDetail ? detail : "Repair Cito’s integration, then check the app again.")
                     .padding(.bottom, CitoTokens.Spacing.small)
-            } else if state == .reloadNeeded {
-                VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
-                    Text(hasDetail ? detail : "Reload the app to finish connecting.").font(CitoTokens.secondary)
-                    if let command = meta?.reload_command, !command.isEmpty {
-                        CitoCopyableValue(value: command, key: .init(endpoint: .signal(.init(wrappedValue: row.id)), action: .field("reloadCommand")),
-                                          feedback: app.copyFeedback)
-                    }
-                }.padding(.bottom, CitoTokens.Spacing.small)
             }
-            if showsSeparator { Divider().padding(.horizontal, CitoTokens.Spacing.small) }
+            if showsSeparator { CitoTokens.Hairline().padding(.horizontal, CitoTokens.Spacing.small) }
         }
+    }
+
+    private func reloadInstruction(for row: AppSetupItem, command: String?) -> some View {
+        HStack(spacing: CitoTokens.Spacing.tiny) {
+            if let command {
+                Text("Run \(Text(verbatim: command).font(CitoTokens.secondary.monospaced())) in \(row.display_name) to finish")
+                ReloadCommandCopyButton(command: command, endpoint: .signal(.init(wrappedValue: row.id)), feedback: app.copyFeedback)
+            } else {
+                Text("Restart \(row.display_name) to finish")
+            }
+        }.font(CitoTokens.secondary).foregroundStyle(CitoTokens.foreground(.warning))
     }
 
     private func appActions(_ row: AppSetupItem, state: AppPresentationState, status: String, tone: CitoTone) -> some View {
@@ -229,31 +235,26 @@ struct SettingsAppsView: View {
                 if disconnectPending {
                     ProgressView("Disconnecting…").controlSize(.small)
                 } else if store.payload != nil {
-                    Button("Disconnect All Apps…", role: .destructive) { reviewingDisconnect = true }
+                    Button("Disconnect All Apps…", role: .destructive) { disconnectOwner = store.diagnosticOwner }
                         .buttonStyle(CitoGhostActionStyle(tone: .danger)).disabled(app.draftEditFenceActive)
-                        .confirmationDialog("Disconnect all Agent Apps?", isPresented: $reviewingDisconnect, titleVisibility: .visible) {
-                            Button("Disconnect Apps") { confirmDisconnect(purge: false) }
-                            Button("Disconnect & Delete Data", role: .destructive) { confirmDisconnect(purge: true) }
+                        .confirmationDialog("Disconnect all Agent Apps?", isPresented: Binding(get: { disconnectOwner != nil }, set: {
+                            if !$0 { disconnectOwner = nil }
+                        }), titleVisibility: .visible, presenting: disconnectOwner) { owner in
+                            Button("Disconnect Apps") { disconnect(purge: false, owner: owner) }
+                            Button("Disconnect & Delete Data", role: .destructive) { disconnect(purge: true, owner: owner) }
                             Button("Cancel", role: .cancel) {}
-                        } message: {
-                            Text("Keep local history and the login preference, or permanently delete local data and reset preferences.")
+                        } message: { _ in
+                            Text("Both choices stop local listeners and remove all Agent App integrations. Disconnect Apps keeps local history and your login preference. Disconnect & Delete Data permanently deletes local history, Inbox data and saved credentials, and resets local preferences.")
                         }
                 }
             }
         }
     }
 
-    private func confirmDisconnect(purge: Bool) {
-        let owner = store.diagnosticOwner
-        guard store.isOpen, !app.draftEditFenceActive, !disconnectPending else { return }
-        app.enqueue(.init(surface: .settings, title: "Disconnect all Agent Apps?",
-                          detail: purge ? "Stop local listeners, remove all Agent App integrations, and permanently delete local history, Inbox data, and saved credentials. Cito resets its local preferences."
-                                        : "Stop local agent listeners and remove their integrations. Cito keeps local history, Inbox data, and the Start Cito at Login preference.",
-                          acceptTitle: purge ? "Disconnect & Delete Data" : "Disconnect Apps", defaultAction: .cancel, destructive: true,
-                          isCurrent: { store.isOpen && store.diagnosticOwner == owner && !app.draftEditFenceActive && !disconnectPending },
-                          complete: { accepted in
-            if accepted { disconnectRequest = app.submit(.init(.setupDisconnectAll, fields: ["purge_data": purge])) }
-        }))
+    private func disconnect(purge: Bool, owner: SettingsStore.DiagnosticOwner) {
+        guard store.isOpen, store.tab == .apps, store.diagnosticOwner == owner,
+              !app.draftEditFenceActive, !disconnectPending else { return }
+        disconnectRequest = app.submit(.init(.setupDisconnectAll, fields: ["purge_data": purge]))
     }
 
     private func setShortcut(_ preference: GlobalHotKey.Preference) {
@@ -267,6 +268,29 @@ struct SettingsAppsView: View {
         case .success(let binding): setShortcut(.custom(binding))
         case .failure(let reason): recordingError = reason.rawValue
         }
+    }
+}
+
+@MainActor
+struct ReloadCommandCopyButton: View {
+    let command: String
+    let endpoint: CopyFeedbackKey.Endpoint
+    @ObservedObject var feedback: CopyFeedback
+
+    var body: some View {
+        let key = CopyFeedbackKey(endpoint: endpoint, action: .field(command))
+        let result = feedback.result(for: key)
+        let title = switch result {
+        case .copied: "Copied \(command)"
+        case .failed: "Could not copy \(command). Try again"
+        case nil: "Copy \(command)"
+        }
+        Button {
+            feedback.perform(key) { copyToPasteboard(command) }
+        } label: {
+            Image(systemName: result == .copied ? "checkmark" : result == .failed ? "exclamationmark.circle" : "doc.on.doc")
+        }.buttonStyle(CitoGhostActionStyle(tone: .warning))
+            .fixedSize().accessibilityLabel(title).help(title)
     }
 }
 

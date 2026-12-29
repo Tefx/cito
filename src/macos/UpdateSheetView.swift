@@ -63,10 +63,10 @@ struct UpdateSheetView: View {
                 if let update = app.update {
                     LabeledContent("Installed") { version(update.current_version) }
                     if let latest = update.latest_version, !latest.isEmpty { LabeledContent("Latest Release") { version(latest) } }
-                    Text(ownershipDetail).foregroundStyle(NativeSurfaceTokens.secondary)
+                    Text(ownershipDetail).foregroundStyle(CitoTokens.foreground(.muted))
                     updateStatus(update)
                 } else {
-                    Text("Waiting for update information…").foregroundStyle(NativeSurfaceTokens.secondary)
+                    Text("Waiting for update information…").foregroundStyle(CitoTokens.foreground(.muted))
                     if let diagnostic { SettingsDiagnosticBanner(diagnostic: diagnostic) }
                 }
                 if offersManualDownload {
@@ -124,7 +124,7 @@ struct UpdateSheetView: View {
     }
 
     private func version(_ number: String) -> some View {
-        Text("v\(number)").monospacedDigit().foregroundStyle(NativeSurfaceTokens.secondary)
+        Text("v\(number)").font(CitoTokens.tabular(CitoTokens.body)).foregroundStyle(CitoTokens.foreground(.muted))
     }
 
     var ownershipDetail: String {
@@ -177,7 +177,7 @@ struct UpdateSheetView: View {
                     Text(store.updateOwnership == .homebrewManaged
                          ? "To update manually, run brew upgrade --cask cito in Terminal."
                          : "To update manually, download the latest release from GitHub Releases.")
-                        .font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
+                        .font(CitoTokens.secondary).foregroundStyle(CitoTokens.foreground(.muted))
                 }
             }
         }

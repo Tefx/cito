@@ -64,10 +64,10 @@ struct SettingsAndUpdateView: View {
                 CitoHealthDot(tone: status.tone, label: health).accessibilityHidden(true)
             }.foregroundStyle(selected ? CitoTokens.foreground(.accent) : Color.primary)
                 .padding(.horizontal, CitoTokens.Spacing.small)
-                .frame(minHeight: 36)
+                .frame(minHeight: 32)
                 .contentShape(Rectangle())
         }.buttonStyle(.borderless)
-            .background { if selected { RoundedRectangle(cornerRadius: 8).fill(CitoTokens.background(.accent)) } }
+            .background { if selected { RoundedRectangle(cornerRadius: CitoTokens.Radius.field).fill(CitoTokens.background(.accent)) } }
             .accessibilityLabel(title)
             .accessibilityValue(health)
             .accessibilityAddTraits(selected ? .isSelected : [])
@@ -85,7 +85,7 @@ struct SettingsAndUpdateView: View {
             loginToggle
             HStack(spacing: CitoTokens.Spacing.tiny) {
                 Button(action: openHowCitoWorks) {
-                    Image(systemName: "questionmark.circle").font(.system(size: 13))
+                    Image(systemName: "questionmark.circle").font(CitoTokens.body)
                         .foregroundStyle(CitoTokens.foreground(.muted))
                         .frame(width: 24, height: 24).contentShape(Rectangle())
                 }.buttonStyle(.borderless).fixedSize().accessibilityLabel(HowCitoWorksView.menuTitle)
@@ -106,7 +106,7 @@ struct SettingsAndUpdateView: View {
     private var version: some View {
         let number = app.update?.current_version ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
         return Text(number.map { "v\($0)" } ?? "")
-            .font(CitoTokens.tabular()).foregroundStyle(NativeSurfaceTokens.secondary).fixedSize()
+            .font(CitoTokens.tabular()).foregroundStyle(CitoTokens.foreground(.muted)).fixedSize()
     }
 
     private var updatesButton: some View {
@@ -170,13 +170,26 @@ struct SettingsDiagnosticBanner: View {
 }
 
 /// Keep the identity and its actions legible when Settings is narrowed.
-struct SettingsSummaryRow<Icon: View, Actions: View>: View {
+struct SettingsSummaryRow<Icon: View, Actions: View, Detail: View>: View {
     let title: String
     var subtitle: String? = nil
     var selectableIdentity = false
     var metadata: String? = nil
+    @ViewBuilder let detail: () -> Detail
     @ViewBuilder let icon: () -> Icon
     @ViewBuilder let actions: () -> Actions
+
+    init(title: String, subtitle: String? = nil, selectableIdentity: Bool = false, metadata: String? = nil,
+         @ViewBuilder detail: @escaping () -> Detail = { EmptyView() },
+         @ViewBuilder icon: @escaping () -> Icon, @ViewBuilder actions: @escaping () -> Actions) {
+        self.title = title
+        self.subtitle = subtitle
+        self.selectableIdentity = selectableIdentity
+        self.metadata = metadata
+        self.detail = detail
+        self.icon = icon
+        self.actions = actions
+    }
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -203,12 +216,13 @@ struct SettingsSummaryRow<Icon: View, Actions: View>: View {
                 HStack(alignment: .firstTextBaseline, spacing: CitoTokens.Spacing.small) {
                     Text(verbatim: title).font(CitoTokens.body.weight(.medium))
                     if let metadata {
-                        Text(verbatim: metadata).font(CitoTokens.meta).foregroundStyle(NativeSurfaceTokens.secondary)
+                        Text(verbatim: metadata).font(CitoTokens.meta).foregroundStyle(CitoTokens.foreground(.muted))
                     }
                 }
                 if let subtitle {
-                    Text(verbatim: subtitle).font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
+                    Text(verbatim: subtitle).font(CitoTokens.secondary).foregroundStyle(CitoTokens.foreground(.muted))
                 }
+                detail()
             }
             Spacer(minLength: 0)
         }

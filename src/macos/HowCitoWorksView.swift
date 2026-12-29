@@ -17,7 +17,7 @@ struct HowCitoWorksView: View {
                 }
                 GridRow {
                     topic("Local vs Cloud MCP", "Set up apps on this Mac in Agent Apps. For apps elsewhere, use a Hub’s Remote MCP URL.")
-                    topic("Prompt Guard vs Agent Management", "Prompt Guard checks messages. Agent Management sets who can change sessions.")
+                    topic("Incoming Message Safety", "Warn Agents flags messages from unverified senders. Agent Management separately sets who can change sessions.")
                 }
             }
             CitoActionBar(verticalPadding: 0) {
@@ -50,7 +50,7 @@ struct HowCitoWorksView: View {
 
     private func node(_ title: String, icon: String) -> some View {
         VStack(spacing: CitoTokens.Spacing.tiny) {
-            Image(systemName: icon).font(.system(size: 17, weight: .medium))
+            Image(systemName: icon).font(.system(size: CitoTokens.primaryTextSize, weight: .medium))
             Text(verbatim: title).font(CitoTokens.secondary.weight(.semibold))
         }
         .foregroundStyle(CitoTokens.foreground(.accent))

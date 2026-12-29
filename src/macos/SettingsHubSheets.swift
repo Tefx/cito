@@ -2,7 +2,7 @@ import SwiftUI
 
 extension View {
     func settingsSheetChrome() -> some View {
-        background(Color(nsColor: CitoPalette.canvas))
+        background(CitoTokens.surfaceBackground)
     }
 }
 
@@ -10,16 +10,13 @@ struct SettingsSheetContent<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        ViewThatFits(in: .vertical) {
-            fields.fixedSize(horizontal: false, vertical: true)
-            ScrollView { fields }
-        }.frame(maxHeight: 440)
-    }
-
-    private var fields: some View {
-        VStack(alignment: .leading, spacing: CitoTokens.Spacing.medium, content: content)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(CitoTokens.Spacing.medium)
+        CitoFittedHeightLayout(maxHeight: 440) {
+            CitoFittedHeightLayout.flexible(ScrollView {
+                VStack(alignment: .leading, spacing: CitoTokens.Spacing.medium, content: content)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(CitoTokens.Spacing.medium)
+            })
+        }
     }
 }
 
@@ -28,24 +25,26 @@ struct SettingsHubEditor: View {
     @ObservedObject var store: SettingsStore
     @ObservedObject var app: AppStore
     let original: Hub?
+    var reviewRequested = false
     @Environment(\.dismiss) private var dismiss
+    @FocusState private var inviteFocused: Bool
     @State private var tokenEndpoint: OpaqueString?
-    @State private var submitted: HubSubmission?
+    @State private var submitted: Submission?
     @State private var diagnosticOwner: SettingsStore.DiagnosticOwner?
+    @State private var manualSetup = false
     @State private var manualOIDC = false
+    @State private var inviteInput = ""
+    @State private var pendingReview: OpaqueString?
+    @State private var clipboardEmpty = false
 
-    private var diagnostic: SettingsStore.Diagnostic? {
-        diagnosticOwner.flatMap { store.sheetDiagnostic(for: $0, operation: .setupSaveHub) }
+    private enum Submission {
+        case profile(name: String, endpoint: String, hadDrafts: Bool)
+        case invite
     }
 
-    private struct HubSubmission {
-        let name: String
-        let endpoint: String
-        let hasDrafts: Bool
-    }
-
-    private var saveRequested: Bool { submitted != nil }
     private enum Field: String, CaseIterable { case name, url, auth, trust, user, token, issuer, clientID, port }
+    private var adding: Bool { original == nil }
+    private var saveRequested: Bool { submitted != nil }
     private var profile: HubFormProfile? { original?.formProfile }
     private var builtIn: Bool { original?.is_builtin == true }
     private var endpoint: String { binding(.url).wrappedValue.trimmedWhitespace }
@@ -53,108 +52,73 @@ struct SettingsHubEditor: View {
     private var name: String { binding(.name).wrappedValue.trimmedWhitespace }
     private var token: String { binding(.token).wrappedValue }
     private var redirectPort: String { binding(.port).wrappedValue.trimmedWhitespace }
+    private var canEdit: Bool { !app.draftEditFenceActive && !store.hubSavePending && !saveRequested }
+    private var canReview: Bool { adding && !manualSetup && canEdit && !app.hasHubProfileDraft }
+    private var diagnostic: SettingsStore.Diagnostic? { diagnosticOwner.flatMap { store.sheetDiagnostic(for: $0) } }
     private var previewTarget: SettingsStore.HubNameTarget? {
-        !builtIn && name.isEmpty && validEndpoint ? .init(endpoint, original: original) : nil
+        (!adding || manualSetup) && !builtIn && name.isEmpty && validEndpoint ? .init(endpoint, original: original) : nil
+    }
+
+    init(store: SettingsStore, app: AppStore, original: Hub?, reviewRequested: Bool = false) {
+        self.store = store
+        self.app = app
+        self.original = original
+        self.reviewRequested = reviewRequested
+        _manualSetup = State(initialValue: original == nil && app.hasHubProfileDraft && !app.hasHubProfileDraft(excluding: ""))
     }
 
     var body: some View {
         let proposal = previewTarget.flatMap(store.hubNameProposal(for:))
         VStack(spacing: 0) {
+            Text(adding ? "Add Hub" : builtIn ? "Manage Hub — This Mac" : "Manage Hub")
+                .font(CitoTokens.title).accessibilityAddTraits(.isHeader)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding([.top, .horizontal], CitoTokens.Spacing.medium)
             SettingsSheetContent {
-                CitoSection(title: builtIn ? "Manage Hub — This Mac" : (original == nil ? "Add Hub by URL" : "Manage Hub")) {
-                    Grid(alignment: .leading, horizontalSpacing: CitoTokens.Spacing.medium, verticalSpacing: CitoTokens.Spacing.small) {
-                        if builtIn {
-                            hubField("Name") { Text(verbatim: name) }
-                            hubField("Location") { Text("Built-in Hub on this Mac") }
-                            hubField("Username (optional)") { TextField("Username", text: binding(.user)) }
-                            Text("Changing the username switches your inbox and listeners on this Hub.")
-                                .foregroundStyle(NativeSurfaceTokens.secondary)
-                        } else {
-                            hubField("Name (optional)") { TextField("Name", text: binding(.name)) }
-                            hubField("Hub URL") {
-                                TextField("Hub URL", text: binding(.url), prompt: Text(verbatim: "https://hub.example.com"))
-                            }
-                            if let proposal {
-                                hubField(proposal.revised ? "Updated name" : "Suggested name") {
-                                    Text(verbatim: singleLineDisplayText(proposal.name.wrappedValue))
-                                        .foregroundStyle(NativeSurfaceTokens.secondary).textSelection(.enabled)
-                                }
-                                if proposal.revised {
-                                    Text("The Hub name changed during discovery. Review the updated name before saving.")
-                                        .foregroundStyle(NativeSurfaceTokens.secondary)
-                                }
-                            } else if let previewTarget {
-                                if store.hubNamePreviewUnavailable(for: previewTarget) {
-                                    Text("Could not suggest a name. Enter a name or check again.").foregroundStyle(NativeSurfaceTokens.secondary)
-                                    Button("Check Again") { store.previewHubName(for: previewTarget) }
-                                } else {
-                                    ProgressView("Checking the suggested Hub name…").controlSize(.small)
-                                }
-                            }
-                            hubField("Access") {
-                                Picker("Access", selection: binding(.auth)) {
-                                    Text("Automatic").tag(HubFormAuthMode.auto.rawValue)
-                                    Text("No Auth").tag(HubFormAuthMode.none.rawValue)
-                                    Text("Shared Access Token").tag(HubFormAuthMode.token.rawValue)
-                                    Text("Team Sign-In").tag(HubFormAuthMode.oidc.rawValue)
-                                }.pickerStyle(.menu)
-                            }
-                            hubField("Prompt Guard") {
-                                PromptGuardPicker(selection: Binding(get: { store.promptGuard(original: original, url: endpoint) },
-                                                                      set: { binding(.trust).wrappedValue = $0.rawValue }))
-                                    .disabled(!validEndpoint)
-                            }
-                            switch auth {
-                            case .token:
-                                hubField("User") { TextField("User", text: binding(.user)) }
-                                hubField("Access Token") {
-                                    SecureField("Access Token", text: binding(.token), prompt: Text(canKeepToken ? "Leave blank to keep saved token" : "Enter a token for this URL"))
-                                        .disabled(!validEndpoint)
-                                }
-                                if !token.isEmpty, tokenEndpoint != OpaqueString(wrappedValue: endpoint) {
-                                    Text("Re-enter the access token for the current URL.").font(CitoTokens.secondary)
-                                }
-                                Text("If the Hub URL changes, enter its token again. Cito does not transfer tokens to a different URL.")
-                                    .foregroundStyle(NativeSurfaceTokens.secondary)
-                            case .oidc: oidcOptions
-                            case .auto, .none: EmptyView()
-                            }
-                        }
+                if adding {
+                    if !manualSetup {
+                        inviteField
+                        if let review = store.invite { reviewSection(review) }
                     }
-                }.disabled(app.draftEditFenceActive || saveRequested)
-                managementPolicy.disabled(app.draftEditFenceActive || saveRequested)
+                    CitoDisclosureRow(isExpanded: Binding(get: { manualSetup }, set: { selectManualSetup($0) })) {
+                        profileFields(proposal).padding(.top, CitoTokens.Spacing.small)
+                    } label: { Text("Manual setup…") }
+                    .disabled(!canEdit)
+                    if !manualSetup && hasDrafts {
+                        CitoBanner(tone: .muted, message: "Finish or clear the manual setup draft before reviewing an invite.",
+                                   secondary: .init(title: "Clear Manual Draft") {
+                            discardFields()
+                            queueReview(inviteInput)
+                        }).disabled(!canEdit)
+                    }
+                } else { profileFields(proposal).disabled(!canEdit) }
                 if let diagnostic { SettingsDiagnosticBanner(diagnostic: diagnostic) }
                 if saveRequested, store.hubSavePending {
-                    ProgressView("Saving Hub…").controlSize(.small)
+                    ProgressView(adding ? "Adding Hub…" : "Saving Hub…").controlSize(.small)
                 } else if saveRequested, diagnostic == nil {
                     Text(savedProfile ? "Hub profile saved." : "Check Connected Hubs for the saved profile.")
                 } else if !isCurrent && !saveRequested {
                     CitoBanner(tone: .warning, message: "This profile changed. Close and reopen it before saving.")
                 }
             }
-            Divider()
-            HStack(spacing: CitoTokens.Spacing.small) {
-                if !saveRequested {
-                    Text("Save Hub saves only the profile fields.")
-                        .font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
-                }
-                Spacer(minLength: 0)
-                Button(saveRequested ? "Done" : "Cancel", action: close).keyboardShortcut(.cancelAction)
-                    .disabled(saveRequested && store.hubSavePending)
-                if !saveRequested {
-                    Button(proposal?.revised == true ? "Confirm and Save Hub" : "Save Hub") { save(reviewedName: proposal?.name) }
-                        .buttonStyle(CitoPrimaryActionStyle()).keyboardShortcut(proposal?.revised == true ? nil : .defaultAction)
-                        .disabled(!valid || (name.isEmpty && proposal == nil) || store.hubSavePending || app.draftEditFenceActive || !isCurrent)
-                } else if diagnostic?.kind == .error, !store.hubSavePending {
-                    Button("Edit and Retry") { submitted = nil }
-                        .buttonStyle(CitoPrimaryActionStyle()).disabled(app.draftEditFenceActive || !isCurrent)
-                }
-            }.padding(CitoTokens.Spacing.medium)
+            CitoTokens.Hairline()
+            footer(proposal)
         }.frame(width: 480).fixedSize(horizontal: false, vertical: true)
             .settingsSheetChrome()
             .interactiveDismissDisabled(hasDrafts || store.hubSavePending)
-            .onAppear { diagnosticOwner = store.openDiagnosticSheet(.hubEditor) }
-            .onChange(of: app.confirmation?.id) { _ in if app.restartIsOffered { dismiss() } }
+            .onAppear {
+                diagnosticOwner = store.openDiagnosticSheet(adding ? .hubInvite : .hubEditor)
+                if adding && !reviewRequested {
+                    store.clearInviteReview()
+                    if !manualSetup { inviteFocused = true }
+                }
+            }
+            .task(id: pendingReview) {
+                guard let queued = pendingReview else { return }
+                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+                guard !Task.isCancelled, pendingReview == queued else { return }
+                reviewNow()
+            }
             .task(id: saveRequested ? nil : previewTarget) {
                 guard !saveRequested, let previewTarget, store.hubNameProposal(for: previewTarget) == nil else { return }
                 do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
@@ -162,10 +126,209 @@ struct SettingsHubEditor: View {
                 store.previewHubName(for: previewTarget)
             }
             .onChange(of: proposal) { if $0?.revised == true { submitted = nil } }
+            .onChange(of: store.hubSavePending) { pending in
+                guard !pending, adding, let submitted else { return }
+                if diagnostic == nil, store.invite == nil { dismiss() }
+                else if case .invite = submitted { self.submitted = nil }
+            }
+            .onChange(of: app.confirmation?.id) { _ in if app.restartIsOffered { dismiss() } }
             .onDisappear {
                 store.clearHubNamePreview()
                 if let diagnosticOwner { store.dismissDiagnosticSheet(diagnosticOwner) }
             }
+    }
+
+    private var inviteField: some View {
+        VStack(alignment: .leading, spacing: CitoTokens.Spacing.small) {
+            Text("Invite or Hub URL").font(CitoTokens.body.weight(.semibold))
+            HStack(spacing: CitoTokens.Spacing.small) {
+                SecureField("Invite or Hub URL", text: Binding(get: { inviteInput }, set: { queueReview($0) }),
+                            prompt: CitoTokens.fieldPrompt("https://hub.example.com"))
+                    .textFieldStyle(.plain).focused($inviteFocused)
+                    .padding(.horizontal, CitoTokens.Spacing.small).padding(.vertical, CitoTokens.Spacing.tiny)
+                    .citoSearchFieldChrome(focused: inviteFocused)
+                    .help("Invites can contain access tokens, so this field hides what you enter.")
+                    .onSubmit(reviewNow).disabled(!canReview)
+                Button("Paste") {
+                    guard canReview else { return }
+                    let raw = NSPasteboard.general.string(forType: .string) ?? ""
+                    clipboardEmpty = raw.trimmedWhitespace.isEmpty
+                    if !clipboardEmpty { queueReview(raw); reviewNow() }
+                }.disabled(!canReview)
+            }
+            Text("Enter a cito setup command, JSON invite, or Hub URL.")
+                .font(CitoTokens.secondary).foregroundStyle(CitoTokens.foreground(.muted))
+                .fixedSize(horizontal: false, vertical: true)
+            if clipboardEmpty { CitoBanner(tone: .warning, message: "The clipboard does not contain an invite or Hub URL.") }
+            if pendingReview != nil || store.inviteReviewPending {
+                ProgressView("Reviewing Hub…").controlSize(.small)
+            } else if !manualSetup, store.invite == nil, diagnostic?.kind == .error, !inviteInput.trimmedWhitespace.isEmpty {
+                Button("Review Again", action: reviewNow).disabled(!canReview)
+            }
+        }
+    }
+
+    private func queueReview(_ raw: String) {
+        guard canReview else { return }
+        clipboardEmpty = false
+        if !inviteInput.utf8.elementsEqual(raw.utf8) { store.clearInviteReview() }
+        inviteInput = raw
+        if let diagnosticOwner { store.reportDiagnostic(nil, operation: .setupSaveHub, owner: diagnosticOwner) }
+        pendingReview = raw.trimmedWhitespace.isEmpty ? nil : .init(wrappedValue: raw)
+    }
+
+    private func reviewNow() {
+        pendingReview = nil
+        guard canReview, !inviteInput.trimmedWhitespace.isEmpty else { return }
+        if store.invite == nil, let diagnosticOwner {
+            store.reportDiagnostic(nil, operation: .setupSaveHub, owner: diagnosticOwner)
+        }
+        store.reviewInvite(inviteInput)
+    }
+
+    private func selectManualSetup(_ expanded: Bool) {
+        guard canEdit else { return }
+        manualSetup = expanded
+        pendingReview = nil
+        clipboardEmpty = false
+        store.clearInviteReview()
+        store.clearHubNamePreview()
+        if let diagnosticOwner { store.reportDiagnostic(nil, operation: .setupSaveHub, owner: diagnosticOwner) }
+        if !expanded { queueReview(inviteInput) }
+    }
+
+    private func reviewSection(_ review: SettingsStore.InviteReview) -> some View {
+        let config = review.config
+        return VStack(alignment: .leading, spacing: CitoTokens.Spacing.medium) {
+            CitoCard {
+                let isURL = SettingsStore.validInviteURL(inviteInput.trimmedWhitespace)
+                Label(isURL ? "Hub URL reviewed" : "Invite detected", systemImage: "checkmark")
+                    .font(CitoTokens.secondary.weight(.semibold)).foregroundStyle(CitoTokens.foreground(.success))
+                Grid(alignment: .leading, horizontalSpacing: CitoTokens.Spacing.medium, verticalSpacing: CitoTokens.Spacing.tiny) {
+                    if let name = review.name { reviewFact(review.revisedName == nil ? "Hub" : "Updated name", name.wrappedValue) }
+                    if let endpoint = config.endpoint { reviewFact("Endpoint", endpoint, monospaced: true) }
+                    if let mode = config.authenticationMode {
+                        let access = HubFormAuthMode(rawValue: mode).map(accessTitle) ?? mode
+                        reviewFact("Access", access)
+                    }
+                    if let issuer = config.oidcIssuerURL { reviewFact("Issuer", issuer) }
+                    if let account = config.user { reviewFact("Account", account) }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                if review.usesInviteToken { Text("This invite includes an access token. It stays bound to the reviewed endpoint.").font(CitoTokens.secondary) }
+                if review.isRejoin { Text("This will reconnect an existing Hub profile.").font(CitoTokens.secondary) }
+                if review.revisedName != nil { Text("The Hub name changed during discovery. Confirm the updated name before adding it.").font(CitoTokens.secondary) }
+            }
+            VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
+                MessageSafetyPicker(selection: $store.joinTrust)
+                Text("Warns agents about messages from unverified senders.")
+                    .font(CitoTokens.secondary).foregroundStyle(CitoTokens.foreground(.muted))
+            }.disabled(!review.canJoin || !canReview)
+            Toggle("Set as default Hub on this Mac", isOn: $store.joinDefault)
+                .toggleStyle(CitoToggleStyle(shape: .checkbox))
+                .disabled(config.review?.enabled != true || !review.canJoin || !canReview)
+        }
+    }
+
+    private func reviewFact(_ label: String, _ value: String, monospaced: Bool = false) -> some View {
+        GridRow(alignment: .firstTextBaseline) {
+            Text(verbatim: label).foregroundStyle(CitoTokens.foreground(.muted)).fixedSize()
+            Text(verbatim: singleLineDisplayText(value)).font(monospaced ? CitoTokens.opaqueValue : CitoTokens.body)
+                .lineLimit(1).truncationMode(.middle).help(value)
+        }.accessibilityElement(children: .combine)
+    }
+
+    private func footer(_ proposal: SettingsStore.HubNameProposal?) -> some View {
+        let usingReview = adding && !manualSetup
+        let confirmName = usingReview ? store.invite?.revisedName != nil : proposal?.revised == true
+        let ready = usingReview ? canReview && pendingReview == nil && store.invite?.canJoin == true :
+            canEdit && isCurrent && valid && (builtIn || !name.isEmpty || proposal != nil)
+        return HStack(spacing: CitoTokens.Spacing.small) {
+            Spacer(minLength: 0)
+            Button(saveRequested && !adding ? "Done" : "Cancel", action: close).keyboardShortcut(.cancelAction)
+                .disabled(store.hubSavePending)
+            if !saveRequested {
+                Button(adding ? (confirmName ? "Confirm and Add Hub" : "Add Hub") : (confirmName ? "Confirm and Save Hub" : "Save Hub")) {
+                    guard ready else { return }
+                    if usingReview {
+                        if let review = store.invite, store.joinInvite(review) { submitted = .invite }
+                    } else { save(reviewedName: proposal?.name) }
+                }.buttonStyle(CitoPrimaryActionStyle()).keyboardShortcut(confirmName ? nil : .defaultAction)
+                    .disabled(!ready)
+            } else if diagnostic?.kind == .error, !store.hubSavePending {
+                Button("Edit and Retry") { submitted = nil }
+                    .buttonStyle(CitoPrimaryActionStyle()).disabled(app.draftEditFenceActive || !isCurrent)
+            }
+        }.padding(CitoTokens.Spacing.medium)
+    }
+
+    private func profileFields(_ proposal: SettingsStore.HubNameProposal?) -> some View {
+        Grid(alignment: .leading, horizontalSpacing: CitoTokens.Spacing.medium, verticalSpacing: CitoTokens.Spacing.small) {
+            if builtIn {
+                hubField("Name") { Text(verbatim: name) }
+                hubField("Location") { Text("Built-in Hub on this Mac") }
+                hubField("Username (optional)") { TextField("Username", text: binding(.user)) }
+                Text("Changing the username switches your inbox and listeners on this Hub.")
+                    .foregroundStyle(CitoTokens.foreground(.muted))
+            } else {
+                hubField("Name (optional)") { TextField("Name", text: binding(.name)) }
+                hubField("Hub URL") {
+                    TextField("Hub URL", text: binding(.url), prompt: CitoTokens.fieldPrompt("https://hub.example.com"))
+                }
+                if let proposal {
+                    hubField(proposal.revised ? "Updated name" : "Suggested name") {
+                        Text(verbatim: singleLineDisplayText(proposal.name.wrappedValue))
+                            .foregroundStyle(CitoTokens.foreground(.muted)).textSelection(.enabled)
+                    }
+                    if proposal.revised {
+                        Text("The Hub name changed during discovery. Review the updated name before saving.")
+                            .foregroundStyle(CitoTokens.foreground(.muted))
+                    }
+                } else if let previewTarget {
+                    if store.hubNamePreviewUnavailable(for: previewTarget) {
+                        Text("Could not suggest a name. Enter a name or check again.").foregroundStyle(CitoTokens.foreground(.muted))
+                        Button("Check Again") { store.previewHubName(for: previewTarget) }
+                    } else {
+                        ProgressView("Checking the suggested Hub name…").controlSize(.small)
+                    }
+                }
+                hubField("Access") {
+                    Picker("Access", selection: binding(.auth)) {
+                        ForEach([HubFormAuthMode.auto, .none, .token, .oidc], id: \.rawValue) { mode in
+                            Text(accessTitle(mode)).tag(mode.rawValue)
+                        }
+                    }.pickerStyle(.menu)
+                }
+                hubField("Incoming Message Safety") {
+                    MessageSafetyPicker(selection: Binding(get: { store.promptGuard(original: original, url: endpoint) },
+                                                           set: { binding(.trust).wrappedValue = $0.rawValue }))
+                        .disabled(!validEndpoint)
+                }
+                switch auth {
+                case .token:
+                    hubField("User") { TextField("User", text: binding(.user)) }
+                    hubField("Access Token") {
+                        SecureField("Access Token", text: binding(.token), prompt: Text(canKeepToken ? "Leave blank to keep saved token" : "Enter a token for this URL"))
+                            .disabled(!validEndpoint)
+                    }
+                    if !token.isEmpty, tokenEndpoint != OpaqueString(wrappedValue: endpoint) {
+                        Text("Re-enter the access token for the current URL.").font(CitoTokens.secondary)
+                    }
+                    Text("If the Hub URL changes, enter its token again. Cito does not transfer tokens to a different URL.")
+                        .foregroundStyle(CitoTokens.foreground(.muted))
+                case .oidc: oidcOptions
+                case .auto, .none: EmptyView()
+                }
+            }
+        }
+    }
+
+    private func accessTitle(_ mode: HubFormAuthMode) -> String {
+        switch mode {
+        case .auto: "Automatic"
+        case .none: "No Authentication"
+        case .token: "Shared Access Token"
+        case .oidc: "Team Sign-In"
+        }
     }
 
     private func hubField<Value: View>(_ label: String, @ViewBuilder value: () -> Value) -> some View {
@@ -175,52 +338,14 @@ struct SettingsHubEditor: View {
         }
     }
 
-    @ViewBuilder private var managementPolicy: some View {
-        if let original, let live = app.hub(original.name), ControlFence(live) == ControlFence(original),
-           builtIn || HubFormProfile.sameDestination(original.formProfile.url, endpoint) {
-            if live.management_policy != nil || live.active_grant_count != nil {
-                CitoCard {
-                    HStack(spacing: CitoTokens.Spacing.tiny) {
-                        if live.management_policy != nil {
-                            SettingsManagementPolicyControl(app: app, hub: live)
-                        } else {
-                            Text("Agent Management").font(CitoTokens.body.weight(.medium))
-                            Spacer(minLength: 0)
-                        }
-                        AgentManagementHelp()
-                    }
-                    if live.management_policy != nil {
-                        Text("Applies immediately; Cancel doesn’t undo policy changes.")
-                            .font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
-                    }
-                    if live.active_grant_count.map({ $0 > 0 }) == true {
-                        Button("Revoke All…", role: .destructive) {
-                            guard !hasDrafts, store.canReviewGrants(live) else { return }
-                            // The Settings window presents the reviewed-grants confirmation as its next sheet.
-                            dismiss()
-                            store.reviewGrants(live)
-                        }.disabled(hasDrafts || !store.canReviewGrants(live))
-                            .help(hasDrafts ? "Save or cancel the Hub profile draft before reviewing grants."
-                                  : "Close Manage Hub and review active manager grants before revoking them.")
-                    }
-                }
-            }
-        } else if let policy = original?.management_policy {
-            HStack(spacing: CitoTokens.Spacing.tiny) {
-                LabeledContent("Agent Management", value: policy.rawValue.capitalized)
-                AgentManagementHelp()
-            }
-        }
-    }
-
     private var oidcOptions: some View {
         VStack(alignment: .leading, spacing: CitoTokens.Spacing.small) {
             Text("Cito discovers sign-in settings from the Hub. Use an override only if your administrator provides one.")
-                .font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
+                .font(CitoTokens.secondary).foregroundStyle(CitoTokens.foreground(.muted))
             CitoDisclosureRow(isExpanded: $manualOIDC) {
                 VStack(alignment: .leading, spacing: CitoTokens.Spacing.small) {
                     LabeledContent("Issuer URL") {
-                        TextField("Issuer URL", text: binding(.issuer), prompt: Text(verbatim: "https://id.example.com")).labelsHidden()
+                        TextField("Issuer URL", text: binding(.issuer), prompt: CitoTokens.fieldPrompt("https://id.example.com")).labelsHidden()
                     }
                     LabeledContent("Client ID") { TextField("Client ID", text: binding(.clientID)).labelsHidden() }
                     LabeledContent("Redirect Port") {
@@ -250,13 +375,14 @@ struct SettingsHubEditor: View {
     private func binding(_ field: Field) -> Binding<String> {
         let value = initial(field)
         return app.settingsText(.settingsHubField(key(field)), original: value) { text in
-            guard !app.draftEditFenceActive else { return }
+            guard canEdit else { return }
             let destinationChanged = field == .url && !endpoint.utf8.elementsEqual(text.trimmedWhitespace.utf8)
             if destinationChanged || (field == .name && !text.trimmedWhitespace.isEmpty) { store.clearHubNamePreview() }
             if destinationChanged || field == .auth {
                 tokenEndpoint = nil
                 app.discard(.settingsHubField(key(.token)))
             }
+            if destinationChanged { app.discard(.settingsHubField(key(.trust))) }
             if field == .token { tokenEndpoint = .init(wrappedValue: endpoint) }
             store.editHub(key(field), text: text, original: value)
         }
@@ -279,14 +405,14 @@ struct SettingsHubEditor: View {
     }
 
     private var isCurrent: Bool {
-        guard let original else { return true }
+        guard let original else { return !app.hasHubProfileDraft(excluding: "") }
         return store.hubs.contains { $0.name == original.name && ControlFence($0) == ControlFence(original) }
     }
 
     private var savedProfile: Bool {
-        guard let submitted, submitted.hasDrafts, !hasDrafts else { return false }
-        return store.hubs.contains { (submitted.name.isEmpty || $0.name == submitted.name) &&
-            (builtIn || $0.formProfile.url.utf8.elementsEqual(submitted.endpoint.utf8)) }
+        guard case .profile(let name, let endpoint, let hadDrafts) = submitted, hadDrafts, !hasDrafts else { return false }
+        return store.hubs.contains { (name.isEmpty || $0.name == name) &&
+            (builtIn || $0.formProfile.url.utf8.elementsEqual(endpoint.utf8)) }
     }
 
     private var hasDrafts: Bool {
@@ -294,22 +420,26 @@ struct SettingsHubEditor: View {
     }
 
     private func save(reviewedName: OpaqueString?) {
-        guard valid, isCurrent, !app.draftEditFenceActive else { return }
+        guard valid, isCurrent, canEdit else { return }
         let access = auth
-        let submission = HubSubmission(name: name.isEmpty ? (reviewedName?.wrappedValue ?? "") : name,
-                                       endpoint: endpoint, hasDrafts: hasDrafts)
+        let submission = Submission.profile(name: name.isEmpty ? (reviewedName?.wrappedValue ?? "") : name,
+                                            endpoint: endpoint, hadDrafts: hasDrafts)
         guard store.saveHub(original: original, name: name, url: endpoint, auth: access, reviewedName: reviewedName,
-                      user: builtIn || access == .token ? binding(.user).wrappedValue : nil,
-                      token: access == .token ? token : nil, tokenURL: tokenEndpoint?.wrappedValue,
-                      issuer: access == .oidc ? binding(.issuer).wrappedValue : nil,
-                      clientID: access == .oidc ? binding(.clientID).wrappedValue : nil,
-                      redirectPort: access == .oidc ? Int(redirectPort) : nil) else { return }
+                            user: builtIn || access == .token ? binding(.user).wrappedValue : nil,
+                            token: access == .token ? token : nil, tokenURL: tokenEndpoint?.wrappedValue,
+                            issuer: access == .oidc ? binding(.issuer).wrappedValue : nil,
+                            clientID: access == .oidc ? binding(.clientID).wrappedValue : nil,
+                            redirectPort: access == .oidc ? Int(redirectPort) : nil) else { return }
         submitted = submission
     }
 
-    private func close() {
-        guard !app.draftEditFenceActive else { dismiss(); return }
+    private func discardFields() {
         for field in Field.allCases { app.discard(.settingsHubField(key(field))) }
+        tokenEndpoint = nil
+    }
+
+    private func close() {
+        if !app.draftEditFenceActive { discardFields() }
         dismiss()
     }
 }
@@ -318,90 +448,9 @@ struct SettingsHubEditor: View {
 struct SettingsInviteReview: View {
     @ObservedObject var store: SettingsStore
     @ObservedObject var app: AppStore
-    @Environment(\.dismiss) private var dismiss
-    @State private var didRequest: Bool
-    private var reviewed: SettingsStore.InviteReview? { didRequest ? store.invite : nil }
-    @State private var joining = false
-    @State private var clipboardEmpty = false
-    @State private var diagnosticOwner: SettingsStore.DiagnosticOwner?
-
-    init(store: SettingsStore, app: AppStore, reviewRequested: Bool = false) {
-        self.store = store
-        self.app = app
-        _didRequest = State(initialValue: reviewRequested)
-    }
-
-    private var diagnostic: SettingsStore.Diagnostic? {
-        diagnosticOwner.flatMap { store.sheetDiagnostic(for: $0) }
-    }
+    var reviewRequested = false
 
     var body: some View {
-        VStack(spacing: 0) {
-            SettingsSheetContent {
-                CitoSection(title: "Join from Invite") {
-                    Text("Copy an invite or Hub URL and review it here before connecting. Reviewing does not change your Hub profiles.")
-                    Button("Review Clipboard Invite") {
-                        let raw = NSPasteboard.general.string(forType: .string) ?? ""
-                        didRequest = false
-                        clipboardEmpty = raw.trimmedWhitespace.isEmpty
-                        guard !clipboardEmpty else { return }
-                        store.reviewInvite(raw)
-                        didRequest = true
-                    }.disabled(app.draftEditFenceActive || joining || app.hasHubProfileDraft)
-                    if clipboardEmpty { CitoBanner(tone: .warning, message: "The clipboard does not contain an invite.") }
-                    if app.hasHubProfileDraft { Text("Finish your Hub profile draft before reviewing another invite.") }
-                    if let diagnostic, didRequest { SettingsDiagnosticBanner(diagnostic: diagnostic) }
-                }
-                if let review = reviewed { reviewSection(review) }
-                if joining { ProgressView("Joining Hub…").controlSize(.small) }
-                else if reviewed == nil && didRequest && diagnostic == nil { ProgressView("Reviewing invite…").controlSize(.small) }
-            }
-            Divider()
-            HStack {
-                Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(joining)
-                if let review = reviewed {
-                    Button(review.revisedName == nil ? "Join Hub" : "Confirm and Join Hub") {
-                        joining = store.joinInvite(review)
-                    }.buttonStyle(CitoPrimaryActionStyle()).keyboardShortcut(review.revisedName == nil ? .defaultAction : nil)
-                        .disabled(!review.canJoin || joining || app.draftEditFenceActive)
-                }
-            }.padding(CitoTokens.Spacing.medium)
-        }.frame(width: 480).fixedSize(horizontal: false, vertical: true)
-            .settingsSheetChrome()
-            .interactiveDismissDisabled(joining)
-            .onAppear { diagnosticOwner = store.openDiagnosticSheet(.hubInvite) }
-            .onDisappear { if let diagnosticOwner { store.dismissDiagnosticSheet(diagnosticOwner) } }
-            .onChange(of: store.hubSavePending) { pending in
-                guard joining, !pending else { return }
-                if store.invite == nil && diagnostic == nil { dismiss() }
-                else { joining = false }
-            }
-            .onChange(of: app.confirmation?.id) { _ in if app.restartIsOffered { dismiss() } }
-    }
-
-    private func reviewSection(_ review: SettingsStore.InviteReview) -> some View {
-        CitoSection(title: "Invite Review") {
-            if let name = review.name {
-                reviewFact(review.revisedName == nil ? "Hub" : "Updated name", singleLineDisplayText(name.wrappedValue))
-            }
-            Toggle("Set as default Hub on this Mac", isOn: $store.joinDefault)
-                .toggleStyle(.checkbox)
-                .disabled(review.config.review?.enabled != true || joining || app.draftEditFenceActive)
-            if let endpoint = review.config.endpoint { reviewFact("Endpoint", endpoint) }
-            if let access = review.config.authenticationMode { reviewFact("Access", access) }
-            PromptGuardPicker(selection: $store.joinTrust)
-                .disabled(!review.canJoin || joining || app.draftEditFenceActive)
-            if let issuer = review.config.oidcIssuerURL { reviewFact("Issuer", issuer) }
-            if let client = review.config.oidcClientID { reviewFact("Client ID", client) }
-            if let account = review.config.user { reviewFact("Account", account) }
-            if review.usesInviteToken { Text("This invite contains a token for the reviewed endpoint. The token is not displayed.") }
-            if review.config.review?.rejoin == true { Text("This invite reconnects an existing profile.") }
-            Text("To join a different endpoint, copy and review its URL separately.").foregroundStyle(NativeSurfaceTokens.secondary)
-        }
-    }
-
-    private func reviewFact(_ label: String, _ value: String) -> some View {
-        LabeledContent(label) { Text(verbatim: value).foregroundStyle(NativeSurfaceTokens.secondary) }
+        SettingsHubEditor(store: store, app: app, original: nil, reviewRequested: reviewRequested)
     }
 }

@@ -1,12 +1,12 @@
 import SwiftUI
 
-struct PromptGuardPicker: View {
+struct MessageSafetyPicker: View {
     @Binding var selection: HubTrust
 
     var body: some View {
-        Picker("Prompt Guard", selection: $selection) {
+        Picker("Incoming Message Safety", selection: $selection) {
             ForEach(HubTrust.allCases, id: \.self) { Text($0.title).tag($0) }
-        }.pickerStyle(.menu).help("Protected adds a prompt-injection warning before waking agents. Trusted omits the warning.")
+        }.pickerStyle(.menu).help("Warn Agents adds a warning to incoming messages from unverified senders. Trust All omits the warning.")
     }
 }
 
@@ -47,8 +47,8 @@ enum SharingPresentationState: Equatable {
 @MainActor
 struct SettingsHubsView: View {
     private enum Sheet: Identifiable {
-        case add, edit(Hub), join
-        var id: SettingsStore.DiagnosticSheet { if case .join = self { .hubInvite } else { .hubEditor } }
+        case add, edit(Hub)
+        var id: SettingsStore.DiagnosticSheet { if case .add = self { .hubInvite } else { .hubEditor } }
     }
 
     @ObservedObject var store: SettingsStore
@@ -60,6 +60,7 @@ struct SettingsHubsView: View {
     @State private var selectedAddress: OpaqueString?
     @State private var managementHub: String?
     @State private var managementExpanded: Bool
+    @FocusState private var hostNameFocused: Bool
 
     init(store: SettingsStore, app: AppStore, requestedEditor: Binding<Hub?> = .constant(nil), managementExpanded: Bool = false) {
         self.store = store
@@ -73,25 +74,23 @@ struct SettingsHubsView: View {
         CitoSettingsPage {
             SettingsTabDiagnostic(store: store, tab: .hubs)
             CitoSection(title: "Connected Hubs", trailing: {
-                CitoHelpButton(title: "Connected Hubs",
-                               explanation: "A Hub connects agent sessions and delivers messages to people. Use the built-in Hub for this Mac, or join another Hub to reach sessions there.",
-                               consequence: "Your sessions and Inbox settings are scoped to the Hub you select.")
+                HStack(spacing: CitoTokens.Spacing.small) {
+                    Button { present(.add) } label: { Label("Add Hub…", systemImage: "plus") }
+                        .controlSize(.small).disabled(app.draftEditFenceActive || store.hubSavePending)
+                    CitoHelpButton(title: "Connected Hubs",
+                                   explanation: "A Hub connects agent sessions and delivers messages to people. Use the built-in Hub for this Mac, or join another Hub to reach sessions there.",
+                                   consequence: "Your sessions and Inbox settings are scoped to the Hub you select.")
+                }
             }) {
-                CitoCard(header: {
-                    HStack(spacing: CitoTokens.Spacing.small) {
-                        Button("Join from Invite…") { present(.join) }
-                        Button { present(.add) } label: { Label("Add by URL…", systemImage: "plus") }
-                    }.controlSize(.small).disabled(app.draftEditFenceActive || store.hubSavePending)
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                }) {
+                CitoCard {
                     if store.hubs.isEmpty {
-                        CitoEmptyState(icon: "network", title: "No Hubs added", description: "Copy an invite and choose Join from Invite, or add a Hub if you know its URL.")
+                        CitoEmptyState(icon: "network", title: "No Hubs added", description: "Choose Add Hub to review an invite or enter a Hub URL.")
                     } else if !store.hubs.contains(where: { $0.readiness == .connected }) {
                         Text("Connect an existing Hub below to reach its sessions and Inbox.")
-                            .font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
+                            .font(CitoTokens.secondary).foregroundStyle(CitoTokens.foreground(.muted))
                     }
                     ForEach(Array(store.hubs.enumerated()), id: \.element.name) { index, hub in
-                        Divider().padding(.horizontal, CitoTokens.Spacing.small)
+                        if index > 0 { CitoTokens.Hairline().padding(.horizontal, CitoTokens.Spacing.small) }
                         hubRow(hub, index: index)
                     }
                 }
@@ -102,9 +101,8 @@ struct SettingsHubsView: View {
         }
         .sheet(item: $sheet) { destination in
             switch destination {
-            case .add: SettingsHubEditor(store: store, app: app, original: nil)
+            case .add: SettingsInviteReview(store: store, app: app)
             case .edit(let hub): SettingsHubEditor(store: store, app: app, original: hub)
-            case .join: SettingsInviteReview(store: store, app: app)
             }
         }
         .onAppear(perform: openRequestedEditor)
@@ -121,7 +119,7 @@ struct SettingsHubsView: View {
 
     private func present(_ destination: Sheet) {
         guard sheet == nil, !app.draftEditFenceActive, !store.hubSavePending else { return }
-        let profile: String? = switch destination { case .add: ""; case .edit(let hub): hub.name; case .join: nil }
+        let profile: String = switch destination { case .add: ""; case .edit(let hub): hub.name }
         if app.hasHubProfileDraft(excluding: profile) {
             store.reportDiagnostic("Save or cancel the open Hub profile draft before starting another review.",
                                    operation: .setupSaveHub, owner: store.diagnosticOwner)
@@ -134,19 +132,12 @@ struct SettingsHubsView: View {
         let title = displayName(hub)
         let quickAuth = hub.readiness.recovery?.hubAction != nil ? hub.readiness.recovery : nil
         let canDisable = !hub.enabled || store.canDisableOrRemove(hub)
-        let mcpURL = hub.enabled && hub.readiness == .connected ? hub.advertisedMCPURL : nil
-        let copyKey = mcpURL.map { CopyFeedbackKey(endpoint: .url(.init(wrappedValue: $0)), action: .mcpURL) }
         let subtitle = [hub.is_default ? "Default" : nil, hub.user, hub.is_builtin == true ? nil : hub.resolvedEndpoint]
             .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
         return VStack(alignment: .leading, spacing: CitoTokens.Spacing.small) {
             SettingsSummaryRow(title: title, subtitle: subtitle.isEmpty ? nil : subtitle, selectableIdentity: true) { } actions: {
                 HStack(spacing: CitoTokens.Spacing.small) {
                     HubReadinessPill(hub: hub)
-                    if let mcpURL, let copyKey {
-                        Button(feedback.result(for: copyKey) == .copied ? "Copied" : "Copy MCP URL") {
-                            feedback.perform(copyKey) { copyToPasteboard(mcpURL) }
-                        }
-                    }
                     if let quickAuth {
                         Button(quickAuth.title) { store.accessHub(hub, action: quickAuth) }.disabled(app.draftEditFenceActive)
                     } else {
@@ -169,10 +160,6 @@ struct SettingsHubsView: View {
                         }
                     }.help("Options for \(title)")
                 }.controlSize(.small)
-            }
-            if let mcpURL, let copyKey, feedback.result(for: copyKey) == .failed {
-                CitoBanner(tone: .warning, message: "Could not copy the MCP URL automatically. Select and copy it below.")
-                Text(verbatim: mcpURL).font(CitoTokens.meta.monospaced()).textSelection(.enabled)
             }
             if hub.connectionHealth == .attention, let detail = hub.diagnostic, detail != hub.readiness.label {
                 CitoBanner(tone: .warning, message: detail)
@@ -220,14 +207,18 @@ struct SettingsHubsView: View {
                     }).help("Change the CITO_HOST_NAME environment setting to edit the effective name.")
                 } else {
                     let dirty = app.drafts[.settingsHostName]?.dirty == true
-                    HStack(spacing: CitoTokens.Spacing.small) {
-                        Text("This Mac Host Name").font(CitoTokens.body.weight(.medium))
-                        Spacer(minLength: 0)
-                        TextField("This Mac Host Name", text: app.settingsText(.settingsHostName, original: name.configured ?? "", change: store.editHostName),
-                                  prompt: Text(verbatim: name.os_default)).labelsHidden().onSubmit(store.applyHostName)
-                            .help("Current name: \(name.effective). Leave blank to use the system name (\(name.os_default)).")
-                            .frame(maxWidth: 200)
-                        Button("Apply", action: store.applyHostName).disabled(!dirty)
+                    SettingsSummaryRow(title: "This Mac Host Name") { } actions: {
+                        HStack(spacing: CitoTokens.Spacing.small) {
+                            TextField("This Mac Host Name", text: app.settingsText(.settingsHostName, original: name.configured ?? "", change: store.editHostName),
+                                      prompt: CitoTokens.fieldPrompt(name.os_default))
+                                .textFieldStyle(.plain).focused($hostNameFocused)
+                                .padding(.horizontal, CitoTokens.Spacing.small).padding(.vertical, CitoTokens.Spacing.tiny)
+                                .citoSearchFieldChrome(focused: hostNameFocused)
+                                .onSubmit { if dirty { store.applyHostName() } }
+                                .help("Current name: \(name.effective). Leave blank to use the system name (\(name.os_default)).")
+                                .frame(idealWidth: 180, maxWidth: 200)
+                            Button("Apply", action: store.applyHostName).disabled(!dirty)
+                        }
                     }.disabled(app.draftEditFenceActive)
                 }
             } else { CitoInlineRow(title: "This Mac Host Name", subtitle: "Unavailable") }
@@ -293,7 +284,7 @@ struct SettingsHubsView: View {
     private func sharingOptions(_ host: HostHubSummary) -> some View {
         let dirty = app.drafts[.settingsHostPort]?.dirty == true
         return VStack(alignment: .leading, spacing: CitoTokens.Spacing.small) {
-            PromptGuardPicker(selection: Binding(get: { HubTrust(projected: host.trust) }, set: { store.setHostTrust($0, from: host) }))
+            MessageSafetyPicker(selection: Binding(get: { HubTrust(projected: host.trust) }, set: { store.setHostTrust($0, from: host) }))
             Picker("Access", selection: Binding(get: { host.access }, set: { store.setHostAccess($0, from: host) })) {
                 Text("No Auth").tag(HostHubSummary.Access.none)
                 Text("Token").tag(HostHubSummary.Access.token)
@@ -310,7 +301,7 @@ struct SettingsHubsView: View {
 struct AgentManagementHelp: View {
     var body: some View {
         CitoHelpButton(title: "Agent Management",
-                       explanation: "Agent Management controls whether other agents can request changes to your sessions. Prompt Guard separately checks incoming messages.",
+                       explanation: "Agent Management controls whether other agents can request changes to your sessions. Incoming Message Safety separately controls warnings on messages from unverified senders.",
                        consequence: "Revoking trusted managers removes saved permissions. Policy changes take effect immediately.")
     }
 }
