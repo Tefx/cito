@@ -117556,7 +117556,7 @@ phases:
   - id: v137.macos-views
     name: macOS SwiftUI Views, Stdio Tests & Offscreen Gallery Scenarios (UI_CONTRACT_DELTA
       §§1–5)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - src/macos/MenuPopoverView.swift\n    - src/macos/SettingsAppsView.swift\n\
       \    - src/macos/SettingsHubsView.swift\n    - src/macos/SettingsHubSheets.swift\n\
@@ -117624,6 +117624,8 @@ phases:
     depends_on:
     - v137.macos-stores
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-29T21:06:53.869496Z'
   - id: v137.docs-site
     name: Windows L1+L2 Docs, Hosting/Guide/Architecture Website & Baseline Documentation
       Sync (S1, S2, M5.6-doc)
