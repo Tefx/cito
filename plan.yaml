@@ -117727,7 +117727,7 @@ phases:
   - id: v137.consolidate
     name: Consolidation, Full Suite Verification & Real Dark/Light UI Captures Published
       to Visum cito-onboarding-ux
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - crates/cito-native/**\n    - plugins/codex/**\n   \
       \ - plugins/pi/**\n    - src/macos/**\n    - tests/macos/**\n    - tools/**\n\
@@ -117781,6 +117781,8 @@ phases:
     - v137.macos-views
     - v137.docs-site
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-29T21:48:52.003967Z'
   - id: v137.verify-runtime
     name: Runtime & Acceptance Matrix Verification (SPEC §3, Container/MCP/Webhook/CLI/Fences)
     status: pending
