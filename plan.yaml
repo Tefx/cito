@@ -117727,7 +117727,7 @@ phases:
   - id: v137.consolidate
     name: Consolidation, Full Suite Verification & Real Dark/Light UI Captures Published
       to Visum cito-onboarding-ux
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - crates/cito-native/**\n    - plugins/codex/**\n   \
       \ - plugins/pi/**\n    - src/macos/**\n    - tests/macos/**\n    - tools/**\n\
@@ -117783,6 +117783,21 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-29T21:48:52.003967Z'
+    done_at: '2026-12-29T22:12:03.496753+00:00'
+    evidence: 'Fast-forwarded onto main as dd6d35de2f5e0cb5e4025cc826e3df6dc7930e61
+      (2 files changed, 74 insertions, 16 deletions; worktree removed; codegraph synced).
+      Fixed config_and_hubs.rs invite export test (default redaction + separate notice;
+      --include-token parity with Settings without trust) and aligned plugins/mod.rs
+      test assertions. Protected-path diff empty; version 0.38.0; state.sqlite user_version=8;
+      zero `cito hubs` CLI family. Full local barrier: fmt PASS; clippy -D warnings
+      PASS; lib 951 passed/0 failed/7 ignored; full native nextest 369 passed/5 failed/4
+      skipped (all 5 + invite regression passed in final focused rerun: 6/6); release.py
+      check 0.38.0 PASS; packaging unittest 82 passed/0 failed/2 skipped; Swift 489
+      passed (465 core/store/corpus/scaling + 24 rendered) + 1 baseline WindowServer
+      focus failure (pre-change HEAD); pi-bridge 9 passed; site-clipboard 38 passed;
+      cli_tests 3 passed. All 10 original 2x PNGs saved under /Users/tefx/Projects/cito/target/v137-captures/
+      and published as actual v3 on Visum: https://visum.platy-atlas.ts.net/?review=cito-onboarding-ux&v=3
+      (30 contrast checks across 20 pixel pairs, min 6.16:1).'
   - id: v137.verify-runtime
     name: Runtime & Acceptance Matrix Verification (SPEC §3, Container/MCP/Webhook/CLI/Fences)
     status: pending
