@@ -115652,7 +115652,7 @@ phases:
   steps:
   - id: v136.archive-refs
     name: Archive Approved cito-uiux-v038/v7 Reference Plates & SHA256SUMS
-    status: claimed
+    status: done
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - docs/design/v038-approved/**\n  blocked_paths:\n\
       \    - plan.yaml\n    - Cargo.toml\n    - Cargo.lock\n    - bin/**\n    - plugins/*/bin/**\n\
@@ -115700,6 +115700,13 @@ phases:
     agent: executor
     claimed_by: executor
     claimed_at: '2026-12-29T08:08:07.921635Z'
+    done_at: '2026-12-29T08:09:53.260365+00:00'
+    evidence: Archived all 9 lossless @2x reference plates from Visum cito-uiux-v038/v7
+      into docs/design/v038-approved/ with sorted SHA256SUMS (rebased onto main as
+      c1ee96ec5fc24d29ae4f57b458487d1478aec914; source commit fc12131e44c44a6b58924d3281588bbd905424dd).
+      Verified `(cd docs/design/v038-approved && shasum -a 256 -c SHA256SUMS)` ->
+      9/9 OK, exact pixel dimensions via sips/PNG IHDR, `git diff --check` exit 0.
+      Worktree removed and branch deleted.
   - id: v136.hub-mcp
     name: Hosted MCP Simplification (Retire ui://cito/listener & cito_poll) & Inbox
       Anti-Silent-ACK Closure
