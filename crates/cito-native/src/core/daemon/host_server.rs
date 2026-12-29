@@ -148,6 +148,18 @@ impl DaemonService {
         self.reconcile_local_channels_active();
     }
 
+    /// A stopped listener has no authority, regardless of cached settings.
+    pub(super) fn host_listener_authority(&self) -> Option<(SocketAddr, String, Option<String>)> {
+        let server = self
+            .host_server
+            .as_ref()
+            .filter(|server| server.is_running())?;
+        let applied = self.applied_host_config.as_ref().unwrap_or(&Value::Null);
+        let mode = host_hub_auth_mode(applied);
+        let token = applied["token"].as_str().filter(|_| mode == "token");
+        Some((server.address, mode.to_owned(), token.map(str::to_owned)))
+    }
+
     pub(super) fn host_socket_unchanged(&self, host: &Value) -> bool {
         self.applied_host_config.as_ref().is_some_and(|applied| {
             HOST_LISTENER_FIELDS

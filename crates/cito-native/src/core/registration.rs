@@ -222,6 +222,7 @@ pub(super) fn project_listener_scope(
         Some("self")
             if row["harness"] != "human"
                 && remote["scope_explicit"] != true
+                && client.identity["oidc"] != true
                 && default_registration_scope(
                     configured_auth_mode(&client.config).unwrap_or_default(),
                 ) == "workspace" =>
@@ -786,8 +787,20 @@ fn register_locked(
         .unwrap_or(Value::Null);
     let public = public_listener_id(string(&client.identity, "owner_user"), &id);
     let channel = format!("{host_id}:{harness}");
-    let default_scope =
-        default_registration_scope(configured_auth_mode(&client.config).unwrap_or_default());
+    let auth_mode = configured_auth_mode(&client.config).unwrap_or_default();
+    let oidc = auth_mode == "oidc" || client.identity["oidc"] == true;
+    let default_scope = super::config::default_session_scope(&client.config)
+        .unwrap_or_else(|| default_registration_scope(if oidc { "oidc" } else { auth_mode }));
+    let requested_scope = args
+        .get("scope")
+        .filter(|value| !value.is_null())
+        .map(|value| {
+            value
+                .as_str()
+                .filter(|scope| matches!(*scope, "self" | "workspace"))
+                .ok_or("INVALID_INPUT: Invalid scope")
+        })
+        .transpose()?;
     for attempt in 0..3 {
         if client.closed.load(std::sync::atomic::Ordering::SeqCst) {
             return Err("HUB_UNAVAILABLE: Hub disconnected during registration".into());
@@ -816,23 +829,27 @@ fn register_locked(
         }
         let local = local_node(state, client, harness, session)?;
         let takeover = local.as_ref().filter(|row| is_dead_takeover(row));
-        let explicit_scope = args["scope"].as_str().or_else(|| {
-            (previous["scope_explicit"] == true)
-                .then(|| previous["scope"].as_str())
-                .flatten()
-        });
-        let retained_scope = if listen_mode == "manual" {
-            previous["scope"]
-                .as_str()
-                .or_else(|| local.as_ref().and_then(|row| row["scope"].as_str()))
+        let previous_scope = previous["scope"].as_str();
+        let explicit_scope = requested_scope
+            .or_else(|| previous_scope.filter(|_| previous["scope_explicit"] == true));
+        let retained_scope = || local.as_ref().and_then(|row| row["scope"].as_str());
+        let scope = if oidc {
+            explicit_scope.or(previous_scope)
         } else {
-            None
-        };
-        // Old non-OIDC defaults (including local-only state) are not an explicit choice.
-        let scope = explicit_scope
-            .or_else(|| takeover.and_then(|row| row["scope"].as_str()))
-            .or(retained_scope.filter(|scope| *scope != "self" || default_scope == "self"))
-            .unwrap_or(default_scope);
+            // Old non-OIDC defaults (including local-only state) are not explicit choices.
+            explicit_scope
+                .or_else(|| takeover.and_then(|row| row["scope"].as_str()))
+                .or_else(|| {
+                    (listen_mode == "manual")
+                        .then(|| {
+                            previous_scope
+                                .or_else(retained_scope)
+                                .filter(|scope| *scope != "self")
+                        })
+                        .flatten()
+                })
+        }
+        .unwrap_or(default_scope);
         if !matches!(scope, "self" | "workspace") {
             return Err("INVALID_INPUT: Invalid scope".into());
         }
@@ -1611,6 +1628,86 @@ mod tests {
             }
             engine.shutdown();
         }
+        Ok(())
+    }
+
+    #[test]
+    fn oidc_session_scope_is_not_recomputed_on_renewal_or_reenrollment() -> Result<(), String> {
+        let root = crate::core::hub::TestDirectory(std::env::temp_dir().join(random_uuid_v4()));
+        let engine = Arc::new(HubEngine::open_with_auth_mode(&root.join("hub"), "oidc")?);
+        let state = LocalState::open(&root.join("state"))?;
+        let mut client = HubClient::new(
+            "work".into(),
+            json!({"url":"https://hub.example.com","authMode":"oidc"}),
+            "alice",
+            Some(engine),
+        );
+        client.identity =
+            json!({"oidc":true,"principal_id":"https://id.example.com#alice","owner_user":"alice"});
+        let toggle = |mode| json!({"about":"Review","_auto":mode});
+        let enroll = |client: &HubClient,
+                      session,
+                      args: &Value,
+                      scope,
+                      explicit|
+         -> Result<String, String> {
+            let row = register_endpoint(
+                &state,
+                client,
+                "host",
+                args,
+                &json!({"harness":"fixture","session_id":session}),
+            )?;
+            let id = string(&row, "canonical_listener_id");
+            let remote = client.kv_get(id)?.ok_or("Missing Hub registration")?.0;
+            assert_eq!(row["scope"], scope);
+            assert_eq!(remote["scope"], scope);
+            assert_eq!(
+                remote["scope_explicit"].as_bool().unwrap_or(false),
+                explicit
+            );
+            Ok(id.to_owned())
+        };
+        let manual = enroll(&client, "manual", &toggle(false), "self", false)?;
+        let automatic = enroll(&client, "automatic", &toggle(true), "self", false)?;
+        let automatic_binding = state
+            .listener("work", &automatic)?
+            .ok_or("Missing automatic binding")?;
+        detach_channel_expected(&client, &automatic, "host:fixture", &automatic_binding)?;
+        let (retained, _) = client
+            .kv_get(&automatic)?
+            .ok_or("Missing retained registration")?;
+        assert_eq!(
+            crate::core::lease::evaluate_node_lease(&retained, now_ms()),
+            "UNLISTENED"
+        );
+        client.config["defaultSessionScope"] = json!("workspace");
+        let remote = client
+            .directory()?
+            .into_iter()
+            .find(|row| row["listener_id"] == manual)
+            .ok_or("Missing manual directory row")?;
+        reconcile_directory_scope(&state, &client, "host", &remote)?;
+        assert_eq!(state.listener("work", &manual)?.unwrap()["scope"], "self");
+        assert_eq!(
+            enroll(&client, "manual", &toggle(false), "self", false)?,
+            manual
+        );
+        assert_eq!(
+            enroll(&client, "automatic", &toggle(true), "self", false)?,
+            automatic
+        );
+        enroll(&client, "new", &toggle(true), "workspace", false)?;
+        enroll(
+            &client,
+            "manual",
+            &json!({"about":"Review","scope":"workspace"}),
+            "workspace",
+            true,
+        )?;
+        client.config["defaultSessionScope"] = json!("self");
+        enroll(&client, "manual", &toggle(false), "workspace", true)?;
+        enroll(&client, "new", &toggle(true), "workspace", false)?;
         Ok(())
     }
 

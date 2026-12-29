@@ -8,6 +8,18 @@ pub(super) fn edit_host<S: std::borrow::BorrowMut<DaemonService>>(
     action: &Value,
     ui: Option<u64>,
 ) -> Result<Value, String> {
+    edit_host_with_resolver(owner, action, ui, resolve_hosts)
+}
+
+fn edit_host_with_resolver<S: std::borrow::BorrowMut<DaemonService>>(
+    owner: &Mutex<S>,
+    action: &Value,
+    ui: Option<u64>,
+    resolve: impl FnOnce(
+        &Value,
+        Option<std::net::SocketAddr>,
+    ) -> Result<super::super::host_server::HostChecks, String>,
+) -> Result<Value, String> {
     validate_action_flags(action)?;
     let mut guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
     let s = (*guard).borrow_mut();
@@ -66,19 +78,16 @@ pub(super) fn edit_host<S: std::borrow::BorrowMut<DaemonService>>(
             HostChange::prepare(settings, s.host_server.as_ref())?
         };
         let address = change.address(s.host_server.as_ref());
-        let applied = s.applied_host_config.clone();
-        let old_address = s.host_server.as_ref().map(|server| server.address);
+        let old_listener = s.host_listener_authority();
         drop(guard);
-        let checks = resolve_hosts(&before, address)?;
+        let checks = resolve(&before, address)?;
         super::super::host_hub::validate_hub_endpoints_with(&before, None, |url| {
             super::super::host_server::own_host(&checks, url, address)
         })?;
         guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
         let s = (*guard).borrow_mut();
         s.check_action(ui)?;
-        if applied != s.applied_host_config
-            || old_address != s.host_server.as_ref().map(|server| server.address)
-        {
+        if old_listener != s.host_listener_authority() {
             return Err("STALE_GENERATION: Shared Hub changed during discovery; retry".into());
         }
         s.mutate_config(|raw| {
@@ -827,5 +836,60 @@ impl DaemonService {
             self.push_ui_result(Some(action));
         }
         Ok(ToolCall::Ready(json!({"ok":true})))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::daemon::{event_tests::Fixture, host_server::refresh_host};
+
+    #[test]
+    fn stopped_host_refresh_during_enable_preserves_listener_authority() -> Result<(), String> {
+        let mut fixture = Fixture::new()?;
+        let owner = Mutex::new(&mut fixture.service);
+        let share = json!({"op":"set_host_hub","enabled":true,"bind":"127.0.0.1","port":0,"auth_mode":"none"});
+        let stop = json!({"op":"set_host_hub","enabled":false});
+        assert_eq!(edit_host(&owner, &share, None)?["ok"], true);
+        assert_eq!(edit_host(&owner, &stop, None)?["ok"], true);
+        let resolve_after_refresh = |before: &Value, address| {
+            assert!(owner.lock().unwrap().applied_host_config.is_none());
+            refresh_host(&owner)?;
+            let guard = owner.lock().unwrap();
+            assert_eq!(
+                guard.applied_host_config.as_ref().unwrap()["enabled"],
+                false
+            );
+            assert!(guard.host_server.is_none());
+            assert_eq!(&guard.raw_config()?, before);
+            drop(guard);
+            resolve_hosts(before, address)
+        };
+        assert_eq!(
+            edit_host_with_resolver(&owner, &share, None, resolve_after_refresh)?["ok"],
+            true
+        );
+        assert!(owner
+            .lock()
+            .unwrap()
+            .host_server
+            .as_ref()
+            .unwrap()
+            .is_running());
+
+        // Real config changes must still invalidate an edit across the same gap.
+        let error = edit_host_with_resolver(&owner, &share, None, |before, address| {
+            owner.lock().unwrap().mutate_config(|raw| {
+                raw["host_name"] = json!("Another host");
+                Ok(())
+            })?;
+            resolve_hosts(before, address)
+        })
+        .unwrap_err();
+        assert!(
+            error.starts_with("STALE_GENERATION: Configuration changed"),
+            "{error}"
+        );
+        Ok(())
     }
 }

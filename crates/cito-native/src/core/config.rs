@@ -269,6 +269,7 @@ fn fold_retired_hub_keys(hub: &mut Map<String, Value>) {
     hub.remove("defaultScope");
 }
 
+pub use super::host_hub::{format_hub_invite, HubInviteExport};
 use crate::support::{publication_target, FileLock};
 
 /// Serialize a complete read-modify-write operation, including the initial read.
@@ -338,7 +339,17 @@ impl ConfigSnapshot {
         }
     }
 
+    pub(super) fn raw_config(&self) -> Result<Value, String> {
+        if matches!(self, Self::Missing) {
+            return Ok(Value::Object(fresh_config()));
+        }
+        serde_json::from_slice(self.bytes()?).map_err(|e| format!("Invalid config.json: {e}"))
+    }
+
     pub(super) fn normalized(&self) -> Result<NormalizedConfig, String> {
+        if matches!(self, Self::Missing) {
+            return try_normalize_existing_config(None);
+        }
         let text =
             std::str::from_utf8(self.bytes()?).map_err(|e| format!("Invalid config.json: {e}"))?;
         try_normalize_existing_config(Some(text))
@@ -351,9 +362,7 @@ impl ConfigSnapshot {
         let remote_default = profiles
             .get(&default)
             .is_some_and(|p| hub_enabled(p) && configured_hub_url(p) != "local://");
-        let raw = serde_json::from_slice(self.bytes()?)
-            .map_err(|e| format!("Invalid config.json: {e}"))?;
-        Ok((raw, remote_default))
+        Ok((self.raw_config()?, remote_default))
     }
 
     pub(super) fn check_current(&self, path: &Path) -> Result<(), String> {
@@ -589,6 +598,7 @@ pub fn canonicalize_hub_aliases(config: &mut Value) {
         ("clientId", &["client_id", "oidcClientId"][..]),
         ("redirectPort", &["redirect_port", "oidcRedirectPort"][..]),
         ("scopes", &["oidcScopes"][..]),
+        ("defaultSessionScope", &["default_session_scope"][..]),
     ] {
         if !map.contains_key(canonical) {
             if let Some(value) = aliases.iter().find_map(|key| map.get(*key)).cloned() {
@@ -745,10 +755,39 @@ pub(super) fn read_normalized_config(path: &Path) -> Result<NormalizedConfig, St
     read_config_text(path).and_then(|raw| try_normalize_existing_config(raw.as_deref()))
 }
 
+fn fresh_config() -> Map<String, Value> {
+    Map::from_iter([(
+        "hubs".into(),
+        json!({"local":{"url":"local://","autoListen":true}}),
+    )])
+}
+
+fn validate_default_session_scope(value: Option<&Value>, oidc: Option<bool>) -> Result<(), String> {
+    if let Some(value) = value {
+        if !matches!(value.as_str(), Some("self" | "workspace")) {
+            return Err("INVALID_INPUT: defaultSessionScope must be self or workspace".into());
+        }
+        if oidc == Some(false) {
+            return Err("INVALID_INPUT: defaultSessionScope is only available on OIDC Hubs".into());
+        }
+    }
+    Ok(())
+}
+
+/// Effective new-session default; non-OIDC profiles do not have this policy.
+pub fn default_session_scope(profile: &Value) -> Option<&str> {
+    (super::hub::configured_auth_mode(profile) == Some("oidc") && !is_embedded_url(profile)).then(
+        || match profile["defaultSessionScope"].as_str() {
+            Some("workspace") => "workspace",
+            _ => "self",
+        },
+    )
+}
+
 pub fn try_normalize_existing_config(raw: Option<&str>) -> Result<NormalizedConfig, String> {
     let mut obj = match raw {
         Some(raw) => parse_config_object(raw)?,
-        None => Map::new(),
+        None => fresh_config(),
     };
     pending_hub_rename(&obj)?;
     if let Some(name) = obj.get("host_name") {
@@ -782,6 +821,10 @@ pub fn try_normalize_existing_config(raw: Option<&str>) -> Result<NormalizedConf
             return Err(format!("Invalid user for hub {name}"));
         }
         let auth = auth?;
+        validate_default_session_scope(
+            hm.get("defaultSessionScope"),
+            Some(url != "local://" && auth == "oidc"),
+        )?;
         // Older profiles may contain an empty placeholder. Keep them loadable
         // so the daemon can start and the user can repair their credentials.
         validate_hub_token(hm.get("token").filter(|value| value.as_str() != Some("")))?;
@@ -958,12 +1001,12 @@ pub fn merge_hub_config(base: &Value, patch: &Value) -> Result<Value, String> {
         base["url"] = json!("local://");
     }
     let mut merged = base.as_object().cloned().unwrap_or_default();
-    if patch.get("url").is_some()
+    let endpoint_changed = patch.get("url").is_some()
         && !primitives::same_canonical_hub_endpoint(
             configured_hub_url(&base),
             configured_hub_url(&patch),
-        )
-    {
+        );
+    if endpoint_changed {
         for key in [
             "trust",
             "authMode",
@@ -972,8 +1015,14 @@ pub fn merge_hub_config(base: &Value, patch: &Value) -> Result<Value, String> {
             "redirectPort",
             "scopes",
             "token",
+            "defaultSessionScope",
         ] {
             merged.remove(key);
+        }
+        if base.is_object() {
+            if let Some(fields) = patch.as_object_mut() {
+                fields.remove("defaultSessionScope");
+            }
         }
     }
     if let Some(patch) = patch.as_object() {
@@ -998,6 +1047,18 @@ pub fn merge_hub_config(base: &Value, patch: &Value) -> Result<Value, String> {
                 merged.insert(key.clone(), value.clone());
             }
         }
+    }
+    let auth = merged
+        .get("authMode")
+        .and_then(Value::as_str)
+        .and_then(|mode| canonical_auth_mode(mode).ok());
+    if patch.get("defaultSessionScope").is_none()
+        && auth.as_deref().is_some_and(|mode| mode != "oidc")
+    {
+        merged.remove("defaultSessionScope");
+    }
+    if endpoint_changed && base.is_object() && auth.as_deref() == Some("oidc") {
+        merged.insert("autoListen".into(), json!(false));
     }
     Ok(Value::Object(merged))
 }
@@ -1115,6 +1176,14 @@ pub(super) fn validate_hub_draft(config: &mut Value) -> Result<(), String> {
             .ok_or("INVALID_INPUT: Choose a valid access mode.")?;
         *mode = json!(mode_name);
     }
+    validate_default_session_scope(
+        config.get("defaultSessionScope"),
+        if is_embedded_url(config) {
+            Some(false)
+        } else {
+            config["authMode"].as_str().map(|mode| mode == "oidc")
+        },
+    )?;
     redirect_port(config)?;
     validate_hub_token(config.get("token"))
 }
@@ -1150,10 +1219,26 @@ pub(super) fn admit_hub_config(
         .all(|key| base.get(*key) == config.get(*key))
     {
         prepare_hub_metadata(&mut config)?;
+        validate_default_session_scope(
+            config.get("defaultSessionScope"),
+            Some(
+                !is_embedded_url(&config)
+                    && normalize_saved_hub_auth(&mut base).as_deref() == Ok("oidc"),
+            ),
+        )?;
         return Ok((config, None, HubProbeOutcome::Skipped));
     }
+    let repointed = base.is_object()
+        && !primitives::same_canonical_hub_endpoint(
+            configured_hub_url(&base),
+            configured_hub_url(&config),
+        );
     validate_hub_draft(&mut config)?;
-    discover_validated_hub(config, explicit_auth, health)
+    let (mut config, warning, health) = discover_validated_hub(config, explicit_auth, health)?;
+    if repointed && config["authMode"] == "oidc" {
+        config["autoListen"] = json!(false);
+    }
+    Ok((config, warning, health))
 }
 
 pub(super) fn discover_validated_hub(
@@ -1218,6 +1303,7 @@ pub enum HubProbeOutcome {
         oidc: Value,
         mcp_enabled: Option<bool>,
         mcp_url: Option<String>,
+        supports_scoped_reply_grant: bool,
     },
 }
 
@@ -1297,6 +1383,7 @@ pub fn probe_hub_health(base: &str, enabled: bool) -> HubProbeOutcome {
                 name: advertised_name(&health).map(str::to_owned),
                 auth_mode: mode.into(),
                 oidc: health["oidc"].take(),
+                supports_scoped_reply_grant: health["supports_scoped_reply_grant"] == true,
             }
         }
         _ => HubProbeOutcome::InvalidHubResponse("Invalid health response".into()),
@@ -1351,6 +1438,7 @@ fn apply_hub_auth(mut config: Value, health: &HubProbeOutcome) -> Result<Value, 
         config["discovered_name"] = json!(name);
     }
     if config["url"] == "local://" {
+        validate_default_session_scope(config.get("defaultSessionScope"), Some(false))?;
         config["authMode"] = json!("none");
         return Ok(config);
     }
@@ -1379,6 +1467,7 @@ fn apply_hub_auth(mut config: Value, health: &HubProbeOutcome) -> Result<Value, 
             }
         }
     }
+    validate_default_session_scope(config.get("defaultSessionScope"), Some(mode == "oidc"))?;
     config["authMode"] = json!(mode);
     if mode == "token" && config["token"].as_str().is_none_or(|s| s.trim().is_empty()) {
         return Err("INVALID_INPUT: A shared access token is required.".into());
@@ -1916,6 +2005,61 @@ mod tests {
             HubProbeOutcome::Unreachable(_)
         ));
         server.join().unwrap();
+    }
+
+    #[test]
+    fn oidc_session_defaults_and_auto_listen_are_endpoint_bound() {
+        let base = json!({"url":"https://hub.example.com/team","authMode":"oidc",
+            "defaultSessionScope":"workspace","autoListen":true});
+        let rejoin =
+            merge_hub_config(&base, &json!({"url":"https://hub.example.com:443/team/"})).unwrap();
+        assert_eq!(default_session_scope(&rejoin), Some("workspace"));
+        assert_eq!(rejoin["autoListen"], true);
+        let edit = merge_hub_config(&base, &json!({"default_session_scope":"self"})).unwrap();
+        let (edit, _, _) = admit_hub_config(&base, edit, false, false, None).unwrap();
+        assert_eq!(edit["defaultSessionScope"], "self");
+        assert!(edit.get("default_session_scope").is_none());
+
+        let next = json!("https://other.example.com");
+        let draft = merge_hub_config(
+            &base,
+            &json!({"url":next,"auth_mode":"oidc","autoListen":true}),
+        )
+        .unwrap();
+        assert!(draft.get("defaultSessionScope").is_none());
+        assert_eq!(default_session_scope(&draft), Some("self"));
+        assert_eq!(draft["autoListen"], false);
+        let draft = merge_hub_config(&base, &json!({"url":next})).unwrap();
+        let health = HubProbeOutcome::Healthy {
+            name: None,
+            auth_mode: "oidc".into(),
+            oidc: json!({"issuer":"https://id.example.com","client_id":"client"}),
+            mcp_enabled: None,
+            mcp_url: None,
+            supports_scoped_reply_grant: true,
+        };
+        let (resolved, _, _) = admit_hub_config(&base, draft, false, false, Some(health)).unwrap();
+        assert_eq!(resolved["autoListen"], false);
+        assert_eq!(default_session_scope(&resolved), Some("self"));
+
+        let none = merge_hub_config(&base, &json!({"auth_mode":"none"})).unwrap();
+        assert!(none.get("defaultSessionScope").is_none());
+        for auth in ["none", "token", "oidc"] {
+            for scope in [
+                json!("workspace"),
+                json!("self"),
+                json!("everyone"),
+                json!(false),
+                Value::Null,
+            ] {
+                let raw = json!({"hubs":{"work":{"url":next,"authMode":auth,"defaultSessionScope":scope}}});
+                assert_eq!(
+                    try_normalize_existing_config(Some(&raw.to_string())).is_ok(),
+                    auth == "oidc" && matches!(scope.as_str(), Some("self" | "workspace")),
+                    "{raw}"
+                );
+            }
+        }
     }
 
     #[test]

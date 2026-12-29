@@ -356,6 +356,66 @@ fn validate_endpoints(
     Ok(())
 }
 
+/// Keep instructions separate from the text that can be pasted into Add Hub.
+pub struct HubInviteExport {
+    pub invite: String,
+    pub notice: Option<&'static str>,
+}
+
+pub fn format_hub_invite(
+    url: &str,
+    auth_mode: &str,
+    token: Option<&str>,
+    include_token: bool,
+) -> Result<HubInviteExport, String> {
+    let url = crate::core::primitives::validate_nats_url(url)?;
+    if url == "local://" {
+        return Err("INVALID_INPUT: An invite requires a remote Hub URL".into());
+    }
+    let safe_word = |word: &str| {
+        !word.starts_with('-')
+            && word.bytes().all(|b| {
+                b.is_ascii_alphanumeric()
+                    || matches!(
+                        b,
+                        b'_' | b'-' | b'.' | b':' | b'/' | b'%' | b'@' | b'+' | b'='
+                    )
+            })
+    };
+    let mut invite = json!({"url":url,"auth_mode":auth_mode});
+    let mut command = format!("cito setup --url {url} --auth {auth_mode}");
+    let mut shell_safe = safe_word(&url);
+    let notice = match auth_mode {
+        "oidc" => None,
+        "none" => Some("No Auth: share this invite only on a private network."),
+        "token" if include_token => {
+            let token = token
+                .filter(|t| super::config::valid_hub_token(t))
+                .ok_or("INVALID_INPUT: No valid shared access token is available to export")?;
+            invite["token"] = json!(token);
+            shell_safe &= safe_word(token);
+            if shell_safe {
+                command.push_str(" --token ");
+                command.push_str(token);
+            }
+            Some("This invite contains a shared access token. Share it only with intended recipients.")
+        }
+        "token" => {
+            shell_safe = false;
+            Some("Redacted invite template: paste into Add Hub and enter the access token separately.")
+        }
+        _ => return Err("INVALID_INPUT: Unknown Hub auth mode".into()),
+    };
+    Ok(HubInviteExport {
+        invite: if shell_safe {
+            command
+        } else {
+            invite.to_string()
+        },
+        notice,
+    })
+}
+
 pub(super) fn parse_hub_invite(raw: &str) -> Result<Value, String> {
     let raw = raw.trim();
     let invalid = || "INVALID_INPUT: Invalid hub invite".to_owned();
@@ -434,6 +494,12 @@ fn normalize_hub_invite(mut value: Value) -> Result<Value, String> {
         return Err(invalid());
     }
     canonicalize_hub_aliases(&mut value);
+    if let Some(fields) = value.as_object_mut() {
+        // An invite describes access, not the receiver's enrollment or visibility policy.
+        fields.remove("autoListen");
+        fields.remove("auto_listen");
+        fields.remove("defaultSessionScope");
+    }
     let url = crate::core::primitives::validate_nats_url(
         value["url"]
             .as_str()
@@ -622,6 +688,53 @@ impl HubInvite<'_> {
 #[cfg(test)]
 mod probe_tests {
     use super::*;
+    #[test]
+    fn exported_invites_round_trip_without_importing_trust_or_personal_credentials() {
+        let url = "https://hub.example.com";
+        let oidc = format_hub_invite(url, "oidc", Some("private"), true).unwrap();
+        assert_eq!(oidc.invite, format!("cito setup --url {url} --auth oidc"));
+        assert!(oidc.notice.is_none());
+        let redacted = format_hub_invite(url, "token", Some("secret"), false).unwrap();
+        assert!(redacted
+            .notice
+            .unwrap()
+            .starts_with("Redacted invite template"));
+        let review = admit_invite_review(&json!({"invite":redacted.invite}), &Value::Null).unwrap();
+        assert_eq!(review.draft["url"], url);
+        assert_eq!(review.draft["authMode"], "token");
+        assert!(review.draft.get("token").is_none());
+        for token in ["safe-token", "key$()'&;"] {
+            let export = format_hub_invite(url, "token", Some(token), true).unwrap();
+            assert_eq!(export.invite.starts_with('{'), token != "safe-token");
+            let parsed = parse_hub_invite(&export.invite).unwrap();
+            assert_eq!(parsed["token"], token);
+            assert!(parsed.get("trust").is_none());
+        }
+        let none = format_hub_invite(url, "none", Some("unused"), true).unwrap();
+        assert_eq!(none.invite, format!("cito setup --url {url} --auth none"));
+        assert!(none.notice.unwrap().contains("private network"));
+        assert!(format_hub_invite(url, "token", None, true).is_err());
+        assert!(format_hub_invite("local://", "none", None, false).is_err());
+        let hostile_url = "https://hub.example.com/a;b";
+        let escaped = format_hub_invite(hostile_url, "oidc", Some("private"), true).unwrap();
+        assert!(escaped.invite.starts_with('{'));
+        let escaped = parse_hub_invite(&escaped.invite).unwrap();
+        assert_eq!(escaped["url"], hostile_url);
+        assert!(escaped.get("token").is_none());
+        assert!(escaped.get("trust").is_none());
+
+        let saved = json!({"hubs":{"work":{"url":url,"authMode":"oidc","defaultSessionScope":"self","autoListen":false}}});
+        let imported = admit_hub_invite(
+            &json!({"url":url,"auth_mode":"oidc","autoListen":true,
+            "default_session_scope":"workspace"})
+            .to_string(),
+            &saved,
+        )
+        .unwrap();
+        assert_eq!(imported.draft["defaultSessionScope"], "self");
+        assert_eq!(imported.draft["autoListen"], false);
+    }
+
     #[test]
     fn probe_rejects_stdout_beyond_the_limit_even_when_it_is_valid_json() {
         for extra in [0, 1] {

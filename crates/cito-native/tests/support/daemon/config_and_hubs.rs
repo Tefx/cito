@@ -1894,6 +1894,72 @@ fn gui_purge_removes_credentials_idempotency_hub_history_and_personal_profile_da
     assert_eq!(fresh["hubs"][0]["human_control_revision"], 1);
 }
 #[test]
+fn local_auto_listen_uses_config_existence_and_survives_first_save() {
+    for (saved, expected) in [
+        (None, true),
+        (Some(json!({})), false),
+        (
+            Some(json!({"hubs":{"work":{"url":"https://hub.example.com","enabled":false}}})),
+            false,
+        ),
+        (Some(json!({"hubs":{"local":{"url":"local://"}}})), false),
+        (
+            Some(json!({"hubs":{"local":{"url":"local://","autoListen":false}}})),
+            false,
+        ),
+        (
+            Some(json!({"hubs":{"local":{"url":"local://","autoListen":true}}})),
+            true,
+        ),
+    ] {
+        let mut f = Fixture::new(saved.clone().unwrap_or_else(|| json!({})));
+        if saved.is_none() {
+            f.env.remove("CITO_CONFIG_PATH");
+            fs::remove_file(&f.config).unwrap();
+        }
+        let check_slot = || {
+            let snapshot = f.snapshot();
+            let local = snapshot["hubs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|hub| hub["name"] == "local")
+                .unwrap();
+            assert_eq!(local["auto_listen"], expected, "{saved:?}");
+            assert_eq!(local["capabilities"]["supports_scoped_reply_grant"], true);
+        };
+        f.daemon(&[]);
+        check_slot();
+        f.action_ok(json!({"op":"set_host_name","host_name":"Desktop"}));
+        let persisted = read_json(&f.config);
+        assert_eq!(
+            persisted["hubs"]["local"]["autoListen"] == true,
+            expected,
+            "{persisted}"
+        );
+        check_slot();
+    }
+}
+
+#[test]
+fn remote_slot_projects_scoped_reply_grant_capability_from_health() {
+    let f = Fixture::new(json!({}));
+    let (_, hub_port) = f.hub();
+    fs::write(
+        &f.config,
+        json!({"hubs":{"work":{"url":format!("http://127.0.0.1:{hub_port}"),"authMode":"none"}}})
+            .to_string(),
+    )
+    .unwrap();
+    f.daemon(&[]);
+    wait(|| {
+        f.snapshot()["hubs"].as_array().unwrap().iter().any(|hub| {
+            hub["name"] == "work" && hub["capabilities"]["supports_scoped_reply_grant"] == true
+        })
+    });
+}
+
+#[test]
 fn disconnect_and_stop_sharing_preserve_each_others_authority() {
     let f = Fixture::new(json!({}));
     let meta = f.provider("delivered");
@@ -3725,7 +3791,15 @@ fn daemon_sets_scope_on_own_cloud_mcp_listener() {
     );
     assert_eq!(expected["scope"], "self");
     let listener = expected["listener_id"].clone();
-    expected.as_object_mut().unwrap().remove("ok");
+    let fields = expected.as_object_mut().unwrap();
+    fields.remove("ok");
+    // The listen receipt carries guidance; cito_status lists the registration itself.
+    assert_eq!(
+        fields.remove("warnings"),
+        Some(json!([
+            cito_native::core::mcp_protocol::ONLY_ME_LISTEN_WARNING
+        ]))
+    );
     let route = format!("work:{}", listener.as_str().unwrap());
     for (alias, scope, visibility) in [
         ("everyone", "workspace", "Everyone"),

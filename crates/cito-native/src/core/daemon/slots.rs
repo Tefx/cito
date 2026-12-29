@@ -132,15 +132,30 @@ impl DaemonService {
     }
 
     pub(super) fn refresh_hub_mcp_health(&mut self) {
-        for (name, authority, observation) in self.mcp_results.1.try_iter() {
-            if self
+        for (name, authority, started, reconnect, probe) in self.mcp_results.1.try_iter() {
+            let Some(slot) = self
                 .access
                 .slots
                 .get(&name)
-                .is_some_and(|slot| Arc::ptr_eq(&authority, &slot.closed))
+                .filter(|slot| Arc::ptr_eq(&authority, &slot.closed))
+            else {
+                continue;
+            };
+            if let HubProbeOutcome::Healthy {
+                supports_scoped_reply_grant,
+                ..
+            } = &probe
             {
-                self.hubs.entry(name).or_default().record_mcp(observation);
+                slot.observe_scoped_reply_capability(started, *supports_scoped_reply_grant);
             }
+            self.hubs
+                .entry(name)
+                .or_default()
+                .record_mcp(McpObservation {
+                    started,
+                    reconnect,
+                    health: HubMcpHealth::from_probe(probe),
+                });
         }
         let started = Instant::now();
         for (name, slot) in &self.access.slots {
@@ -173,16 +188,8 @@ impl DaemonService {
                 let url = string(&slot.config, "url").to_owned();
                 let name = name.clone();
                 match spawn_worker(move || {
-                    let health = HubMcpHealth::from_probe(probe_hub_health(&url, true));
-                    let _ = results.send((
-                        name,
-                        authority,
-                        McpObservation {
-                            started,
-                            reconnect,
-                            health,
-                        },
-                    ));
+                    let probe = probe_hub_health(&url, true);
+                    let _ = results.send((name, authority, started, reconnect, probe));
                     wake_daemon();
                 }) {
                     Ok(worker) => {

@@ -79,6 +79,80 @@ fn rpc_and_sse_use_canonical_hub_request_paths() {
 }
 
 #[test]
+fn scoped_reply_publish_requires_advertisement_and_never_downgrades() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = HubClient::new(
+        "work".into(),
+        json!({"url":format!("http://{}",listener.local_addr().unwrap())}),
+        "alice",
+        None,
+    );
+    let signal =
+        json!({"in_reply_to":"parent","parent_seq":41,"signal_id":"reply","message":"Thanks"});
+    let wire_signal = signal.clone();
+    let server = thread::spawn(move || {
+        for (op, status, body) in [
+            ("account_info", 200, json!({"ok":true,"result":{}})),
+            (
+                "account_info",
+                200,
+                json!({"ok":true,"result":{"supports_scoped_reply_grant":true}}),
+            ),
+            (
+                "js_publish",
+                403,
+                json!({"ok":false,"error":{"code":"FORBIDDEN_TARGET_SCOPE","message":"Denied"}}),
+            ),
+            (
+                "js_publish",
+                200,
+                json!({"ok":true,"result":{"seq":42,"reply_grant_expires_at_ms":1234}}),
+            ),
+            (
+                "account_info",
+                200,
+                json!({"ok":true,"result":{"supports_scoped_reply_grant":false}}),
+            ),
+        ] {
+            let mut socket = accept_test_client(&listener).unwrap();
+            let mut reader = BufReader::new(bounded_io(&socket));
+            let head = read_head(&mut reader, 16_384).unwrap();
+            let mut bytes = vec![0; head.length];
+            reader.read_exact(&mut bytes).unwrap();
+            let req: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(head.target, "/v1/rpc");
+            assert_eq!(req["op"], op);
+            if op == "js_publish" {
+                assert_eq!(
+                    req["params"],
+                    json!({"subject":"cito.signal.c_target","data":wire_signal,"msg_id":"dedup","scoped_reply":true})
+                );
+            }
+            crate::core::http_boundary::write_json(
+                &mut socket,
+                status,
+                body.to_string().as_bytes(),
+            )
+            .unwrap();
+        }
+    });
+    let publish = || client.publish_scoped_reply("c_target", &signal, "dedup");
+    assert!(!client.supports_scoped_reply_grant());
+    client.rpc("account_info", &json!({})).unwrap();
+    assert!(publish()
+        .unwrap_err()
+        .starts_with("FORBIDDEN_TARGET_SCOPE:"));
+    client.rpc("account_info", &json!({})).unwrap();
+    assert_eq!(client.capabilities()["supports_scoped_reply_grant"], true);
+    assert_eq!(publish().unwrap_err(), "FORBIDDEN_TARGET_SCOPE: Denied");
+    assert_eq!(publish().unwrap()["reply_grant_expires_at_ms"], 1234);
+    client.rpc("account_info", &json!({})).unwrap();
+    assert!(!client.supports_scoped_reply_grant());
+    assert!(publish().is_err());
+    server.join().unwrap();
+}
+
+#[test]
 fn silent_established_sse_reconnects_without_peer_eof() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let client = HubClient::new(

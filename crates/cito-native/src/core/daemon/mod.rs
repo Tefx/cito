@@ -150,7 +150,7 @@ struct McpObservation {
     health: Option<HubMcpHealth>,
 }
 
-type McpResult = (String, Arc<AtomicBool>, McpObservation);
+type McpResult = (String, Arc<AtomicBool>, Instant, u64, HubProbeOutcome);
 
 #[derive(Default)]
 struct HubRuntime {
@@ -520,8 +520,7 @@ impl DaemonService {
 }
 impl HubAccess {
     fn raw_config(&self) -> Result<Value, String> {
-        serde_json::from_slice(self.config_snapshot()?.bytes()?)
-            .map_err(|e| format!("Invalid config.json: {e}"))
+        self.config_snapshot()?.raw_config()
     }
 
     fn config_snapshot(&self) -> Result<ConfigSnapshot, String> {
@@ -648,12 +647,7 @@ impl HubAccess {
         }
         let target = crate::support::publication_target(&self.config.config_path)?;
         crate::core::config::with_config_lock(&target, || {
-            let mut raw = match crate::support::read_regular(&target) {
-                Ok(text) => serde_json::from_slice(&text)
-                    .map_err(|e| format!("INVALID_INPUT: Invalid config: {e}"))?,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => json!({}),
-                Err(error) => return Err(error.to_string()),
-            };
+            let mut raw = ConfigSnapshot::read(&target)?.raw_config()?;
             let validate = |config: &Value| -> Result<(), String> {
                 let map = config
                     .as_object()
@@ -681,7 +675,9 @@ impl HubAccess {
                 .any(|key| raw.get(*key).is_some())
                 || raw["hubs"].as_object().is_some_and(|hubs| {
                     hubs.values().any(|hub| {
-                        hub.get("natsUrl").is_some() || hub.get("defaultScope").is_some()
+                        ["natsUrl", "defaultScope", "default_session_scope"]
+                            .iter()
+                            .any(|key| hub.get(*key).is_some())
                     })
                 });
             if has_retired_keys {

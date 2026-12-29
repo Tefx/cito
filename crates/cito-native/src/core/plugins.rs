@@ -333,8 +333,14 @@ pub fn apply_hub_url_override(name: &str, selected: &str, hub: &mut Value) -> Re
             let url = validate_nats_url(&raw)?;
             let trust = resolve_hub_trust(Some(hub), &url, None)?;
             if !same_canonical_hub_endpoint(super::config::configured_hub_url(hub), &url) {
+                let oidc = super::hub::configured_auth_mode(hub) == Some("oidc");
                 if let Some(profile) = hub.as_object_mut() {
                     profile.remove("token");
+                    profile.remove("defaultSessionScope");
+                    profile.remove("default_session_scope");
+                    if oidc {
+                        profile.insert("autoListen".into(), json!(false));
+                    }
                     // Cached ID tokens are bearer credentials too. Do not start
                     // account recovery for an unreviewed destination.
                     profile.remove("issuer");
@@ -2042,9 +2048,14 @@ mod tests {
         assert_eq!(hub["url"], validate_nats_url(&url).unwrap());
         let same = url.ends_with("/a/");
         assert_eq!(hub.get("token"), same.then_some(&before["token"]));
-        let mut oidc = json!({"natsUrl":"http://gw.example.com/a", "authMode":"oidc","issuer":"https://id.example.com","clientId":"client"});
+        let mut oidc = json!({"natsUrl":"http://gw.example.com/a", "authMode":"oidc","issuer":"https://id.example.com","clientId":"client","defaultSessionScope":"workspace","autoListen":true});
         apply_hub_url_override("work", "work", &mut oidc).unwrap();
         assert_eq!(oidc["authMode"], "oidc");
+        assert_eq!(oidc["autoListen"], same);
+        assert_eq!(
+            crate::core::config::default_session_scope(&oidc),
+            (url != "local://").then_some(if same { "workspace" } else { "self" })
+        );
         assert_eq!(crate::core::config::OidcSettings::new(&oidc).is_ok(), same);
         assert_eq!(
             hub["trust"],

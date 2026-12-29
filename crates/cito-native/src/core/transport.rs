@@ -110,6 +110,7 @@ pub(super) struct HubCapabilities {
     rpc_status: RpcStatus,
     sse_live: bool,
     pub(super) observation_current: bool,
+    pub(super) supports_scoped_reply_grant: bool,
 }
 
 impl HubCapabilities {
@@ -150,6 +151,7 @@ impl HubCapabilities {
             "rpc_status": self.rpc_status.wire(),
             "sse_live": self.sse_live,
             "observation_current": self.observation_current,
+            "supports_scoped_reply_grant": self.supports_scoped_reply_grant,
         })
     }
 }
@@ -269,6 +271,7 @@ pub struct HubClient {
     pub local: Option<Arc<HubEngine>>,
     // RPC reachability is independent of the optional event-stream hint.
     rpc_status: Arc<Mutex<RpcStatus>>,
+    scoped_reply_capability: Arc<Mutex<Option<(Instant, bool)>>>,
     stream_live: Arc<AtomicBool>,
     reconnect_revision: Arc<AtomicU64>,
     channel_connection_revision: Arc<AtomicU64>,
@@ -355,6 +358,7 @@ impl HubClient {
             server_clock: Arc::new(Mutex::new(None)),
             local,
             rpc_status: Arc::new(Mutex::new(rpc_status)),
+            scoped_reply_capability: Arc::default(),
             stream_live: Arc::new(AtomicBool::new(false)),
             reconnect_revision: Arc::default(),
             channel_connection_revision: Arc::default(),
@@ -403,8 +407,57 @@ impl HubClient {
         self.rpc_inner(op, params).map_err(|error| error.message)
     }
 
+    /// Only an explicitly advertised Hub may admit a thread-scoped reply.
+    pub fn supports_scoped_reply_grant(&self) -> bool {
+        !self.closed.load(Ordering::Acquire)
+            && (self.local.is_some()
+                || self
+                    .scoped_reply_capability
+                    .lock()
+                    .is_ok_and(|capability| capability.is_some_and(|(_, supported)| supported)))
+    }
+
+    pub(super) fn observe_scoped_reply_capability(&self, started: Instant, supported: bool) {
+        if let Ok(mut capability) = self.scoped_reply_capability.lock() {
+            if capability.is_none_or(|(previous, _)| previous <= started) {
+                *capability = Some((started, supported));
+            }
+        }
+    }
+
+    /// The Hub resolves and fences the target generation. Never retry without the grant flag.
+    pub fn publish_scoped_reply(
+        &self,
+        target: &str,
+        signal: &Value,
+        dedup: &str,
+    ) -> Result<Value, String> {
+        if !self.supports_scoped_reply_grant() {
+            return Err(
+                "FORBIDDEN_TARGET_SCOPE: Hub does not support thread-scoped replies".into(),
+            );
+        }
+        self.rpc(
+            "js_publish",
+            &json!({
+                "subject": format!("cito.signal.{target}"),
+                "data": signal,
+                "msg_id": dedup,
+                "scoped_reply": true,
+            }),
+        )
+    }
+
     fn rpc_inner(&self, op: &str, params: &Value) -> Result<Value, RpcError> {
-        self.rpc_until(op, params, Instant::now() + Duration::from_secs(10))
+        let started = Instant::now();
+        let result = self.rpc_until(op, params, started + Duration::from_secs(10))?;
+        if op == "account_info" && result.is_object() {
+            self.observe_scoped_reply_capability(
+                started,
+                result["supports_scoped_reply_grant"] == true,
+            );
+        }
+        Ok(result)
     }
     fn rpc_until(&self, op: &str, params: &Value, until: Instant) -> Result<Value, RpcError> {
         if self.closed.load(Ordering::SeqCst) {
@@ -662,6 +715,7 @@ impl HubClient {
         self.directory_updates = old.directory_updates.clone();
         self.server_clock = old.server_clock.clone();
         self.rpc_status = old.rpc_status.clone();
+        self.scoped_reply_capability = old.scoped_reply_capability.clone();
         self.stream_live = old.stream_live.clone();
         self.reconnect_revision = old.reconnect_revision.clone();
         self.channel_connection_revision = old.channel_connection_revision.clone();
@@ -786,6 +840,7 @@ impl HubClient {
             rpc_status: self.rpc_observation(),
             sse_live: self.stream_live.load(Ordering::SeqCst),
             observation_current: auth == HubAuthState::Valid && self.observation_recent(now),
+            supports_scoped_reply_grant: self.supports_scoped_reply_grant(),
         }
     }
     pub fn connection_status(&self) -> String {
