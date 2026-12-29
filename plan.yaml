@@ -117143,7 +117143,7 @@ phases:
   - id: v137.config-host-race
     name: Core Config, Registration, Transport, Safe Invite Formatter & Host-Server
       Race Fix (M2, M3-transport, M4.1–M4.2, M5.5–M5.6)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - crates/cito-native/src/core/config.rs\n    - crates/cito-native/src/core/registration.rs\n\
       \    - crates/cito-native/src/core/transport.rs\n    - crates/cito-native/src/core/transport_tests.rs\n\
@@ -117211,10 +117211,12 @@ phases:
     depends_on:
     - v137.hub-core
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-29T19:36:28.835427Z'
   - id: v137.container-release
     name: Container Image, Compose Template, CI Smoke & GHCR Release Pipeline (M1.2,
       M1.3)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - deploy/hub/Dockerfile.release\n    - deploy/hub/Dockerfile.dockerignore\n\
       \    - deploy/hub/docker-compose.yml\n    - deploy/hub/.env.example\n    - .github/workflows/ci.yml\n\
@@ -117272,6 +117274,8 @@ phases:
     depends_on:
     - v137.hub-core
     agent: devops-engineer
+    claimed_by: devops-engineer
+    claimed_at: '2026-12-29T19:36:28.836056Z'
   - id: v137.daemon-mcp-projection
     name: Daemon MCP, Scoped Reply Client, Projection, Codex AMBIGUOUS_CALLER & Whoami/Invite
       IPC (M2, M3-daemon, M5.1/M5.4/M5.5)
