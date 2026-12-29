@@ -116526,7 +116526,7 @@ phases:
   - id: v136.audit-uiux
     name: Blind Multimodal UI/UX Audit (v9 Actual vs v7 Approved Plates & v3 Baseline)
       (Peer Terminal)
-    status: claimed
+    status: pending
     description: "```yaml\nstep_type: review\nrepo_change_policy: no_repo_change\n\
       scope:\n  allowed_paths: []\n  blocked_paths:\n    - plan.yaml\n```\n[REQUIRES_SKILL:\
       \ ui-craft]\n\n- **Deliver:**\n  - Blind screenshot-first multimodal UI/UX audit\
@@ -116597,8 +116597,6 @@ phases:
     - v136.consolidate-gallery
     - v136.repair-uiux
     agent: uiux-auditor
-    claimed_by: uiux-auditor
-    claimed_at: '2026-12-29T10:35:38.613651Z'
   - id: v136.gate
     name: Independent FULL Acceptance Gate (v136)
     status: pending
