@@ -4095,7 +4095,7 @@ private func addHubInputReview() throws {
     try expect(stale.isRejoin && settings.joinTrust == .trusted && !settings.inviteReviewPending)
     settings.reviewInvite(url)
     let third = try f.action(.pasteHubInvite)
-    try expect(third["invite"] as? String == url && settings.invite == nil)
+    try expect(third["invite"] as? String == url && (third["changes"] as? [String: String])?.isEmpty == true && settings.invite == nil)
     try f.receive(.hubInvite, ["request_id": third["request_id"]!, "config": config])
     let current = try settings.invite.unwrap("Missing URL review")
     try expect(!settings.joinInvite(stale) && f.written.isEmpty)
@@ -5496,6 +5496,7 @@ private func teamVisibilityStore() throws {
     let save = try f.action(.setupSaveHub)
     let config = try (save["config"] as? [String: Any]).unwrap("Missing scoped profile config")
     try expect(config["default_session_scope"] as? String == "self" && config["auth_mode"] as? String == "oidc" && config["scope"] == nil && save["scope"] == nil)
+    try expect(config["autoListen"] == nil && save["autoListen"] == nil, "Editing visibility must preserve Auto-listen")
 }
 
 @MainActor
@@ -5520,6 +5521,32 @@ private func hubInvitesOnboarding() throws {
         try expect(manual.app.settings.saveHub(original: nil, name: "team", url: "https://hub.example.com", auth: mode, setDefault: true))
         let manualSave = try manual.action(.setupSaveHub)
         try expect(manualSave["autoListen"] as? Bool == initial && manualSave["set_default"] as? Bool == true)
+    }
+
+    let url = "https://hub.example.com"
+    for choice in [true, false] {
+        let manual = StoreFixture()
+        try expect(manual.app.settings.saveHub(original: nil, name: "team", url: url, auth: .auto,
+                                               token: "shared-key", tokenURL: url, autoListen: choice))
+        let save = try manual.action(.setupSaveHub)
+        try expect(save["auth_mode"] == nil && save["autoListen"] as? Bool == choice)
+        try expect(save["token"] as? String == "shared-key" && save["token_url"] as? String == url)
+
+        let f = StoreFixture(), settings = f.app.settings
+        settings.reviewInvite(url)
+        let request = try f.action(.pasteHubInvite)
+        try f.receive(.hubInvite, ["request_id": request["request_id"]!, "config": [
+            "auth_mode": "auto", "url": url, "endpoint": url, "resolved_name": "team",
+            "review": ["revision": "review", "rejoin": false, "enabled": true, "has_saved_token": false, "has_invite_token": false],
+        ]])
+        settings.setJoinAutoListen(!choice)
+        settings.setJoinAutoListen(nil)
+        try expect(settings.joinAutoListen == nil)
+        settings.setJoinAutoListen(choice)
+        let review = try settings.invite.unwrap("Missing automatic invite")
+        try expect(settings.joinInvite(review))
+        let join = try f.action(.setupSaveHub)
+        try expect(join["auto_listen"] as? Bool == choice)
     }
 
     for mode in ["oidc", "token", "none"] {

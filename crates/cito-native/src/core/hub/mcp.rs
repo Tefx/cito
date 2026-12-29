@@ -989,9 +989,9 @@ fn send(
     };
     if let Some(mid) = &mid {
         let cutoff = duplicate_cutoff(&stream_config(c, SIGNALS)?, now);
-        if let Some(mut row) = one(c, "SELECT seq,signal_id,subject,delivery_hint,CAST(data AS TEXT) AS data FROM hub_signals WHERE msg_id=? AND created_ms>=?", &[json!(mid),json!(cutoff)])? {
+        if let Some(mut row) = one(c, "SELECT seq,signal_id,subject,delivery_hint,CAST(COALESCE(scoped_reply_intent,data) AS TEXT) AS intent FROM hub_signals WHERE msg_id=? AND created_ms>=?", &[json!(mid),json!(cutoff)])? {
             copy_grant_receipt(c, &mut row, now)?;
-            let stored = parse(&row, "data");
+            let stored = parse(&row, "intent");
             let id = subject_target(s(&row, "subject")).ok_or(CONFLICT)?;
             if stored["message"] != message || stored["in_reply_to"] != json!(reply) || stored["parent_seq"] != args["parent_seq"] || stored["from"]["principal_id"] != principal["principal_id"] || stored["from"]["listener_id"] != reg["listener_id"] {
                 return Err(CONFLICT.into());

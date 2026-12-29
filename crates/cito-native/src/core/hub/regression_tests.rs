@@ -5873,7 +5873,32 @@ fn scoped_reply_grants_fence_principal_sequence_generation_and_lifetime() -> Res
     save_local(1)?;
     let local_parent = original("local-parent", &json!(local))?;
     let local_reply = json!({"to":local,"message":"Local agent reply","in_reply_to":"local-parent","parent_seq":local_parent["seq"]});
-    assert!(send(&bob, local_reply.clone())["signal_id"].is_string());
+    for bare in [true, false] {
+        let mut args = local_reply.clone();
+        args["idempotency_key"] = json!(if bare { "bare" } else { "explicit" });
+        if bare {
+            args.as_object_mut().unwrap().remove("parent_seq");
+        }
+        let receipt = send(&bob, args.clone());
+        assert!(receipt["signal_id"].is_string(), "{receipt}");
+        assert!(receipt["reply_grant_expires_at_ms"].is_i64());
+        assert!(receipt["delivery_hint"].is_string());
+        assert_eq!(send(&bob, args.clone()), receipt);
+        for (field, value) in [
+            ("parent_seq", json!(n(&local_parent, "seq") + 1)),
+            ("in_reply_to", json!("another-parent")),
+            ("message", json!("another reply")),
+        ] {
+            let mut changed = args.clone();
+            changed[field] = value;
+            assert_eq!(send(&bob, changed)["error_code"], "IDEMPOTENCY_CONFLICT");
+        }
+        if bare {
+            // Even the grant's inferred sequence wasn't part of the original intent.
+            args["parent_seq"] = local_parent["seq"].clone();
+            assert_eq!(send(&bob, args)["error_code"], "IDEMPOTENCY_CONFLICT");
+        }
+    }
     save_local(2)?;
     assert_eq!(send(&bob, local_reply)["error_code"], private);
     Ok(())

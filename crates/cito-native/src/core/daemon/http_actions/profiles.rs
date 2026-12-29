@@ -30,7 +30,10 @@ pub(super) fn preview_hub_invite(
     state_dir: &Path,
 ) -> Result<Value, String> {
     let text = string(action, "invite").trim();
-    let mut preview = if text.starts_with('{')
+    // A reviewed URL carries the same (possibly empty) changes as its confirmation.
+    // Plain URL typing in the manual editor requests only a local name suggestion.
+    let mut preview = if action.get("changes").is_some()
+        || text.starts_with('{')
         || text
             .strip_prefix("cito")
             .is_some_and(|s| s.starts_with(char::is_whitespace))

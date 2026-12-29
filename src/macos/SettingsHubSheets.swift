@@ -236,10 +236,10 @@ struct SettingsHubEditor: View {
                 Text(Self.messageSafetyDescription(for: store.joinTrust))
                     .font(CitoTokens.secondary).foregroundStyle(CitoTokens.foreground(.muted))
             }.disabled(!review.canJoin || !canReview)
-            if let autoListen = store.joinAutoListen {
-                autoListenCheckbox(Binding(get: { store.joinAutoListen ?? autoListen }, set: { store.setJoinAutoListen($0) }))
-                    .disabled(!review.canJoin || !canReview)
-            }
+            let mode = config.authenticationMode.flatMap(HubFormAuthMode.init(rawValue:)) ?? .auto
+            autoListenControl(Binding(get: { store.joinAutoListen }, set: { store.setJoinAutoListen($0) }),
+                              automatic: mode == .auto && !review.isRejoin)
+                .disabled(!review.canJoin || !canReview)
             defaultHubCheckbox($store.joinDefault)
                 .disabled(config.review?.enabled != true || !review.canJoin || !canReview)
         }
@@ -307,8 +307,21 @@ struct SettingsHubEditor: View {
         }.controlSize(.small).disabled(store.inviteExportPending || app.draftEditFenceActive || store.hubSavePending)
     }
 
-    private func autoListenCheckbox(_ choice: Binding<Bool>) -> some View {
-        Toggle("Auto-listen on this Mac", isOn: choice).toggleStyle(CitoToggleStyle(shape: .checkbox))
+    @ViewBuilder private func autoListenControl(_ choice: Binding<Bool?>, automatic: Bool) -> some View {
+        if automatic {
+            VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
+                Picker("Auto-listen on this Mac", selection: choice) {
+                    Text("Use access default").tag(nil as Bool?)
+                    Text("On").tag(Optional(true))
+                    Text("Off").tag(Optional(false))
+                }.pickerStyle(.menu)
+                Text("Defaults to on for shared tokens or no authentication, and off for Team Sign-In.")
+                    .font(CitoTokens.secondary).foregroundStyle(CitoTokens.foreground(.muted))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } else if let toggle = Binding(choice) {
+            Toggle("Auto-listen on this Mac", isOn: toggle).toggleStyle(CitoToggleStyle(shape: .checkbox))
+        }
     }
 
     private func defaultHubCheckbox(_ choice: Binding<Bool>) -> some View {
@@ -358,11 +371,12 @@ struct SettingsHubEditor: View {
                         .disabled(!validEndpoint)
                 }
                 switch auth {
-                case .token:
-                    hubField("User") { editableField(.user, TextField("User", text: binding(.user))) }
-                    hubField("Access Token") {
+                case .token,
+                     .auto where adding:
+                    if auth == .token { hubField("User") { editableField(.user, TextField("User", text: binding(.user))) } }
+                    hubField(auth == .auto ? "Access Token (optional)" : "Access Token") {
                         editableField(.token, SecureField("Access Token", text: binding(.token),
-                                                          prompt: Text(canKeepToken ? "Leave blank to keep saved token" : "Enter a token for this URL")))
+                                                          prompt: Text(auth == .auto ? "Only for shared token access" : canKeepToken ? "Leave blank to keep saved token" : "Enter a token for this URL")))
                             .disabled(!validEndpoint)
                     }
                     if !token.isEmpty, tokenEndpoint != OpaqueString(wrappedValue: endpoint) {
@@ -376,9 +390,8 @@ struct SettingsHubEditor: View {
                 case .auto, .none: EmptyView()
                 }
                 if adding {
-                    if let defaultChoice = SettingsStore.addHubAutoListenDefault(for: auth) {
-                        autoListenCheckbox(Binding(get: { manualAutoListen ?? defaultChoice }, set: { manualAutoListen = $0 }))
-                    }
+                    autoListenControl(Binding(get: { manualAutoListen ?? SettingsStore.addHubAutoListenDefault(for: auth) },
+                                              set: { manualAutoListen = $0 }), automatic: auth == .auto)
                     defaultHubCheckbox($manualSetDefault)
                 }
             }
@@ -481,7 +494,10 @@ struct SettingsHubEditor: View {
                 tokenEndpoint = nil
                 app.discard(.settingsHubField(key(.token)))
             }
-            if destinationChanged { app.discard(.settingsHubField(key(.trust))) }
+            if destinationChanged {
+                manualAutoListen = nil
+                app.discard(.settingsHubField(key(.trust)))
+            }
             if field == .token { tokenEndpoint = .init(wrappedValue: endpoint) }
             store.editHub(key(field), text: text, original: value)
         }
@@ -525,13 +541,13 @@ struct SettingsHubEditor: View {
                                             endpoint: endpoint, hadDrafts: hasDrafts)
         guard store.saveHub(original: original, name: name, url: endpoint, auth: access, reviewedName: reviewedName,
                             user: builtIn || access == .token ? binding(.user).wrappedValue : nil,
-                            token: access == .token ? token : nil, tokenURL: tokenEndpoint?.wrappedValue,
+                            token: token, tokenURL: tokenEndpoint?.wrappedValue,
                             issuer: access == .oidc ? binding(.issuer).wrappedValue : nil,
                             clientID: access == .oidc ? binding(.clientID).wrappedValue : nil,
                             redirectPort: access == .oidc ? Int(redirectPort) : nil,
                             defaultSessionScope: access == .oidc && !adding && !builtIn
                                 ? SessionVisibility(rawValue: binding(.defaultSessionScope).wrappedValue) : nil,
-                            autoListen: adding && SettingsStore.addHubAutoListenDefault(for: access) != nil ? manualAutoListen : nil,
+                            autoListen: adding ? manualAutoListen : nil,
                             setDefault: adding ? manualSetDefault : nil) else { return }
         submitted = submission
     }

@@ -531,6 +531,28 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
         let mut replay = None;
         let mut rejoin = None;
         let review = action.get("reviewed_invite");
+        // Only the local action may supply an enrollment choice, never invite bytes.
+        let mut auto_listen = None;
+        if op == "setup_save_hub" {
+            for value in [
+                action.get("auto_listen"),
+                action.get("autoListen"),
+                action["config"].get("autoListen"),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                let enabled = value
+                    .as_bool()
+                    .ok_or("INVALID_INPUT: Auto-listen must be a boolean")?;
+                if auto_listen
+                    .replace(enabled)
+                    .is_some_and(|other| other != enabled)
+                {
+                    return Err("INVALID_INPUT: Conflicting Auto-listen choices".into());
+                }
+            }
+        }
         let state_dir = s.config.state_dir.clone();
         let (before, base) = if op == "paste_hub_invite" || review.is_some() {
             let (raw, remote_default) = s.config_snapshot()?.invite_config()?;
@@ -582,6 +604,10 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
                     .unwrap_or(&submitted)
                     .clone();
                 canonicalize_hub_aliases(&mut patch);
+                if let Some(enabled) = auto_listen {
+                    patch.as_object_mut().unwrap().remove("auto_listen");
+                    patch["autoListen"] = json!(enabled);
+                }
                 let choice = patch
                     .as_object_mut()
                     .and_then(|fields| fields.remove("trust"))
@@ -644,13 +670,12 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             let (invite, trust_choice) = if let Some(intent) = review {
                 let mut invite = admit_invite_review(intent, &before)?;
                 invite.check_review(intent, &before, &state_dir)?;
-                // Default, Auto Listen, and Prompt Guard are local choices, never clipboard authority.
+                // Default and Prompt Guard are also local choices.
                 invite.patch["set_default"] = json!(action["set_default"]
                     .as_bool()
                     .ok_or("INVALID_INPUT: Missing default Hub choice")?);
-                if let Some(enabled) = action.get("auto_listen").and_then(Value::as_bool) {
-                    invite.patch["autoListen"] = json!(enabled);
-                    invite.draft["autoListen"] = invite.patch["autoListen"].clone();
+                if let Some(enabled) = auto_listen {
+                    invite.draft["autoListen"] = json!(enabled);
                 }
                 let choice = action
                     .get("trust")
@@ -681,6 +706,19 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             submitted["config"] = config;
             let target =
                 HubSaveTarget::resolve(&submitted, &before, invited.or(rejoin), replay.as_deref())?;
+            // A URL preview doesn't contact the Hub. Only default a fresh, resolved
+            // Add Hub, never a rejoin, an edit, an offline guess or a CLI paste.
+            if op == "setup_save_hub"
+                && submitted["edit"] != true
+                && before["hubs"].get(&target.name).is_none()
+                && submitted["config"].get("autoListen").is_none()
+                && matches!(health, super::HubProbeOutcome::Healthy { .. })
+            {
+                submitted["config"]["autoListen"] = json!(matches!(
+                    string(&submitted["config"], "authMode"),
+                    "none" | "token"
+                ));
+            }
             Ok((target, trust_choice, warning, health))
         });
         let resolved = prepared
@@ -945,6 +983,82 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
         lifecycle.as_ref(),
         result,
     )
+}
+
+#[test]
+fn add_hub_resolves_auto_listen_after_discovery_and_preserves_edits() -> Result<(), String> {
+    use super::{event_tests::Fixture, tests::serve_responses};
+    use std::net::TcpListener;
+
+    let mut fixture = Fixture::new()?;
+    let service = &mut fixture.service;
+    for invalid in [json!("false"), json!(true)] {
+        let result = service.action(&json!({"op":"setup_save_hub","auto_listen":invalid,
+            "config":{"url":"https://hub.example.com","enabled":false,"autoListen":false}}));
+        assert!(result.unwrap_err().contains("Auto-listen"));
+    }
+    for mode in ["none", "token", "oidc"] {
+        for reviewed in [false, true] {
+            for choice in [None, Some(false), Some(true)] {
+                let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                let name = format!(
+                    "{mode}-{reviewed}-{}",
+                    choice.map_or("default", |on| if on { "on" } else { "off" })
+                );
+                let url = format!("http://{}/{name}", listener.local_addr().unwrap());
+                let mut draft = json!({"url":url,"name":name});
+                if mode == "token" {
+                    draft["token"] = json!("shared-key");
+                }
+                let mut action = if reviewed {
+                    draft["autoListen"] = json!(mode == "oidc");
+                    let input = if mode == "none" {
+                        url.clone()
+                    } else {
+                        draft.to_string()
+                    };
+                    let mut intent = json!({"op":"paste_hub_invite","parse_only":true,"invite":input,"changes":{}});
+                    let preview = service.action(&intent)?;
+                    assert_eq!(preview["config"]["auth_mode"], "auto");
+                    intent["revision"] = preview["config"]["review"]["revision"].clone();
+                    json!({"op":"setup_save_hub","reviewed_invite":intent,"set_default":false})
+                } else {
+                    draft["op"] = json!("setup_save_hub");
+                    draft["name_explicit"] = json!(true);
+                    draft
+                };
+                if let Some(enabled) = choice {
+                    let field = if reviewed {
+                        "auto_listen"
+                    } else {
+                        "autoListen"
+                    };
+                    action[field] = json!(enabled);
+                }
+                let health = (
+                    200,
+                    json!({"ok":true,"name":name,"auth_mode":mode,"oidc":{"issuer":"https://id.example.com","client_id":"client"}}),
+                );
+                let server = if mode == "token" {
+                    serve_responses(listener, [health, (200, json!({"ok":true,"result":{}}))])
+                } else {
+                    serve_responses(listener, [health])
+                };
+                let saved = service.action(&action);
+                server.join().unwrap()?;
+                assert_eq!(saved?["committed"], true);
+                let expected = choice.unwrap_or(mode != "oidc");
+                let profile = &service.raw_config()?["hubs"][&name];
+                assert_eq!(profile["authMode"], mode);
+                assert_eq!(profile["autoListen"], expected, "{name}");
+                service.action(
+                    &json!({"op":"setup_save_hub","edit":true,"original_name":name,"user":"bob"}),
+                )?;
+                assert_eq!(service.raw_config()?["hubs"][&name]["autoListen"], expected);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn authority_bound_action(action: &Value) -> bool {

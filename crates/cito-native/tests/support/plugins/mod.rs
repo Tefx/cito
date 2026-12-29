@@ -3981,6 +3981,7 @@ fn telegram_control_and_eof_stay_responsive_during_outbound_http() {
 }
 #[test]
 fn telegram_private_updates_send_only_attachment_and_reply_errors() {
+    use cito_native::core::mcp_protocol::send_error_message;
     let f = Fixture::new(json!({}));
     let server_code = r#"
 import http.server, json, socketserver, sys, threading
@@ -4017,7 +4018,13 @@ server.daemon_threads = True
 print(json.dumps({'port': server.server_address[1]}), flush=True)
 server.serve_forever()
 "#;
-    let updates = json!([
+    let rejections = [
+        ("FORBIDDEN_TARGET_SCOPE", "target is private"),
+        ("LISTENER_EXPIRED", "target lease expired"),
+        ("LISTENER_NOT_FOUND", "target is inactive"),
+        ("LISTENER_NOT_FOUND", "Human inbox is paused"),
+    ];
+    let mut updates = json!([
         {"update_id":1,"message":{"chat":{"type":"group","id":9},"from":{"id":9},"text":"/start"}},
         {"update_id":2,"message":{"chat":{"type":"private","id":9},"from":{"id":10},"photo":[]}},
         {"update_id":3,"message":{"chat":{"type":"private","id":9},"caption":"Not an identified reply"}},
@@ -4033,6 +4040,12 @@ server.serve_forever()
         {"update_id":13,"message":{"chat":{"type":"private","id":9},"from":{"id":9},"text":"/help@example_bot","reply_to_message":{"message_id":101}}},
         {"update_id":14,"message":{"chat":{"type":"private","id":9},"from":{"id":9},"text":"/tmp/report is ready","reply_to_message":{"message_id":101}}}
     ]);
+    let ids = 15..15 + rejections.len();
+    let last_update = (ids.end - 1).to_string();
+    let next_cursor = ids.end.to_string();
+    for id in ids.clone() {
+        updates.as_array_mut().unwrap().push(json!({"update_id":id,"message":{"chat":{"type":"private","id":9},"from":{"id":9},"text":"Reply"}}));
+    }
     let server = f.spawn("python3", &["-c", server_code, &updates.to_string()], &[]);
     wait(|| !f.frames(server).is_empty());
     let port = f.frames(server)[0]["port"].as_u64().unwrap();
@@ -4051,19 +4064,23 @@ server.serve_forever()
         f.frames_for(p, "cursor_save")
             .any(|row| row["cursor"] == "4")
             && f.frames_for(p, "inbound_reply")
-                .any(|row| row["update_id"] == "14")
+                .any(|row| row["update_id"] == last_update)
     });
     assert_eq!(
         f.frames_for(p, "chat_started").collect::<Vec<_>>(),
         ["4", "7"].map(|key| json!({"op":"chat_started","update_id":key,"external_chat_id":"9","external_user_id":"9"}))
     );
+    let mut replies = vec![
+        json!({"op":"inbound_reply","update_id":"5","external_chat_id":"9","external_user_id":"9","reply_to_external_msg_id":"101","text":"/start cito-caption"}),
+        json!({"op":"inbound_reply","update_id":"11","external_chat_id":"9","external_user_id":"9","reply_to_external_msg_id":null,"text":"Another reply"}),
+        json!({"op":"inbound_reply","update_id":"14","external_chat_id":"9","external_user_id":"9","reply_to_external_msg_id":"101","text":"/tmp/report is ready"}),
+    ];
+    for id in ids.clone() {
+        replies.push(json!({"op":"inbound_reply","update_id":id.to_string(),"external_chat_id":"9","external_user_id":"9","reply_to_external_msg_id":null,"text":"Reply"}));
+    }
     assert_eq!(
         f.frames_for(p, "inbound_reply").collect::<Vec<_>>(),
-        [
-            json!({"op":"inbound_reply","update_id":"5","external_chat_id":"9","external_user_id":"9","reply_to_external_msg_id":"101","text":"/start cito-caption"}),
-            json!({"op":"inbound_reply","update_id":"11","external_chat_id":"9","external_user_id":"9","reply_to_external_msg_id":null,"text":"Another reply"}),
-            json!({"op":"inbound_reply","update_id":"14","external_chat_id":"9","external_user_id":"9","reply_to_external_msg_id":"101","text":"/tmp/report is ready"})
-        ]
+        replies
     );
     assert!(f.frames_for(p, "pair_redeem").next().is_none());
 
@@ -4076,6 +4093,9 @@ server.serve_forever()
     ] {
         f.send(p, ack);
     }
+    for (id, (code, detail)) in ids.clone().zip(rejections) {
+        f.send(p, json!({"op":"reply_ack","update_id":id.to_string(),"ok":false,"error":format!("{code}: {detail}")}));
+    }
     // The control receipt fences ingress, not the separate feedback worker.
     f.send(
         p,
@@ -4087,7 +4107,7 @@ server.serve_forever()
     });
     assert!(f
         .frames_for(p, "cursor_save")
-        .any(|row| row["cursor"] == "15"));
+        .any(|row| row["cursor"] == next_cursor));
     let feedback = [
         "Add a caption to your attachment or send a text reply.",
         "That message is from another chat. Reply to a Cito notification in this chat.",
@@ -4097,10 +4117,20 @@ server.serve_forever()
         "I don’t recognize that command. Use /start to get started, or reply to a Cito notification.",
         "I couldn’t send that reply.\nNo recent sender; reply to a specific message",
     ];
-    wait(|| f.frames(server).len() > feedback.len());
+    let expected = feedback
+        .into_iter()
+        .map(str::to_owned)
+        .chain(rejections.map(|(code, detail)| {
+            let guidance = send_error_message(code, detail);
+            assert_ne!(guidance, detail);
+            format!("I couldn’t send that reply.\n{guidance}")
+        }))
+        .map(|text| json!({"chat_id":"9","text":text}))
+        .collect::<Vec<_>>();
+    wait(|| f.frames(server).len() > expected.len());
     assert_eq!(
         f.frames(server).into_iter().skip(1).collect::<Vec<_>>(),
-        feedback.map(|text| json!({"chat_id":"9","text":text}))
+        expected
     );
     f.eof(p);
     wait(|| f.exited(p));

@@ -2839,20 +2839,8 @@ impl Runtime {
                 if let Some(key) = id(&r["update_id"]) {
                     if let Some(chat) = self.reply_chats.remove(&key) {
                         if self.settle(&key, &r) && r["ok"] != true {
-                            let detail = str_at(&r, "error").map(|message| {
-                                // The Hub's legacy ACK carries an optional CODE: prefix.
-                                message
-                                    .split_once(": ")
-                                    .filter(|(code, _)| {
-                                        !code.is_empty()
-                                            && code.bytes().all(|b| {
-                                                b.is_ascii_uppercase()
-                                                    || b.is_ascii_digit()
-                                                    || b == b'_'
-                                            })
-                                    })
-                                    .map_or(message, |(_, detail)| detail)
-                            });
+                            let detail = str_at(&r, "error")
+                                .map(cito_native::core::mcp_protocol::reply_ack_message);
                             let text = format!(
                                 "I couldn’t send that reply.\n{}",
                                 detail.unwrap_or("Try replying directly to a recent Cito notification in this chat.")

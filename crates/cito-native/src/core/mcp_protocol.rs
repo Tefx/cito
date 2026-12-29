@@ -300,6 +300,12 @@ pub fn only_me_send_warning(grant_issued: bool) -> &'static str {
     }
 }
 
+/// Legacy channel ACKs contain a single, optionally code-prefixed error string.
+pub fn reply_ack_message(error: &str) -> &str {
+    let (code, detail) = super::http_boundary::coded_error(error);
+    send_error_message(code, detail.trim_start())
+}
+
 /// Present known send failures without inferring pause from a missing route.
 /// Pass an authorized Hub diagnostic as `detail`; a scope denial always wins.
 pub fn send_error_message<'a>(code: &str, detail: &'a str) -> &'a str {
@@ -307,6 +313,9 @@ pub fn send_error_message<'a>(code: &str, detail: &'a str) -> &'a str {
         "AMBIGUOUS_CALLER" if detail.is_empty() => "Multiple active sessions match. Specify --session <session_id> or call from the target session.",
         "FORBIDDEN_TARGET_SCOPE" => "Target is private (Only Me) on this Hub. Ask them to switch visibility to Everyone, or reply directly to a message they sent you.",
         "LISTENER_NOT_FOUND" if detail.trim() == "Human inbox is paused" => "Recipient's Human Inbox is paused on this Hub.",
+        // No listener was selected for these channel replies. Preserve their
+        // specific recovery instructions rather than claiming the sender stopped.
+        "LISTENER_NOT_FOUND" if matches!(detail.split_once(';'), Some(("Message reference expired" | "No recent sender" | "Latest notification has no return address", _))) => detail,
         "LISTENER_NOT_FOUND" | "LISTENER_EXPIRED" => "This agent session is no longer listening. Run cito_find to check active sessions.",
         _ => detail,
     }

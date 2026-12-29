@@ -1174,8 +1174,7 @@ final class SettingsStore: ObservableObject {
                  issuer: String? = nil, clientID: String? = nil, redirectPort: Int? = nil,
                  defaultSessionScope: SessionVisibility? = nil, autoListen: Bool? = nil, setDefault: Bool? = nil) -> Bool {
         guard let app, original.map({ row in hubs.contains { $0.name == row.name && ControlFence($0) == ControlFence(row) } }) != false,
-              defaultSessionScope == nil || (auth == .oidc && original?.is_builtin != true),
-              original != nil || autoListen == nil || Self.addHubAutoListenDefault(for: auth) != nil else { return false }
+              defaultSessionScope == nil || (auth == .oidc && original?.is_builtin != true) else { return false }
         let authoredURL = url.trimmedWhitespace
         let explicitName = name.trimmedWhitespace
         let target = HubNameTarget(authoredURL, original: original)
@@ -1213,7 +1212,7 @@ final class SettingsStore: ObservableObject {
                 fields["user"] = user.isEmpty ? NSNull() : user
             }
         } else { fields["user"] = user }
-        if auth == .token, let token, !token.trimmedWhitespace.isEmpty {
+        if auth == .token || (original == nil && auth == .auto), let token, !token.trimmedWhitespace.isEmpty {
             guard tokenURL?.utf8.elementsEqual(authoredURL.utf8) == true else {
                 reportDiagnostic("Re-enter the token for the current Hub URL. Tokens are not transferred between destinations.",
                                  operation: .setupSaveHub, owner: diagnosticOwner)
@@ -1295,7 +1294,7 @@ final class SettingsStore: ObservableObject {
         }
         if inviteInput?.raw.utf8.elementsEqual(raw.utf8) == true { return }
         clearInviteReview()
-        if let id = app.submit(.init(.pasteHubInvite, fields: ["invite": raw, "parse_only": true])) {
+        if let id = app.submit(.init(.pasteHubInvite, fields: ["invite": raw, "parse_only": true, "changes": [String: String]()])) {
             inviteInput = .init(raw: raw, request: id, diagnosticOwner: diagnosticOwner)
         } else {
             reportDiagnostic("Could not start the Hub review.", operation: .pasteHubInvite, owner: diagnosticOwner)
@@ -1358,12 +1357,14 @@ final class SettingsStore: ObservableObject {
     }
 
     var joinAutoListen: Bool? {
-        guard let invite, let mode = invite.config.authenticationMode.flatMap(HubFormAuthMode.init(rawValue:)) else { return nil }
-        return invite.autoListenChoice ?? Self.addHubAutoListenDefault(for: mode)
+        guard let invite else { return nil }
+        if let choice = invite.autoListenChoice { return choice }
+        if invite.isRejoin { return hubs.first { $0.name == invite.config.name }?.auto_listen }
+        return invite.config.authenticationMode.flatMap(HubFormAuthMode.init(rawValue:)).flatMap(Self.addHubAutoListenDefault)
     }
 
-    func setJoinAutoListen(_ enabled: Bool) {
-        guard !hubSavePending, app?.draftEditFenceActive == false, invite?.canJoin == true, joinAutoListen != nil else { return }
+    func setJoinAutoListen(_ enabled: Bool?) {
+        guard !hubSavePending, app?.draftEditFenceActive == false, invite?.canJoin == true else { return }
         invite?.autoListenChoice = enabled
     }
 
@@ -1397,7 +1398,7 @@ final class SettingsStore: ObservableObject {
         let intent: [String: Any] = ["invite": input.raw, "revision": review.revision, "changes": [String: String]()]
         let choice = joinDefault
         var fields: [String: Any] = ["reviewed_invite": intent, "expected_name": name.wrappedValue, "set_default": choice]
-        fields["auto_listen"] = joinAutoListen
+        fields["auto_listen"] = displayed.isRejoin ? displayed.autoListenChoice : joinAutoListen
         if let trust = displayed.trustChoice, let url = displayed.config.url ?? displayed.config.endpoint {
             fields.merge(PromptGuardChoice(trust: trust, url: url).fields) { _, new in new }
         }
