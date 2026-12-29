@@ -116291,7 +116291,7 @@ phases:
   - id: v136.consolidate-gallery
     name: Consolidation, Offscreen Gallery & Contrast Repair, Site Assets Refresh
       & Visum v8 Publication
-    status: pending
+    status: claimed
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - src/macos/NativeHelpers.swift\n    - src/macos/CitoDesignSystem.swift\n\
       \    - tests/macos/AppShellWindowTests.swift\n    - tests/macos/CoreFoundationTests.swift\n\
@@ -116375,6 +116375,8 @@ phases:
     - v136.macos-workspace
     - v136.site-docs
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-29T08:59:37.303966Z'
   - id: v136.verify-runtime
     name: Full-Stack Runtime & Executable Matrix Verification (Peer Terminal)
     status: pending
