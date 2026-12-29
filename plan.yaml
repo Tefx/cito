@@ -116559,7 +116559,7 @@ phases:
     agent: uiux-auditor
   - id: v136.gate
     name: Independent FULL Acceptance Gate (v136)
-    status: claimed
+    status: pending
     description: "```yaml\nstep_type: gate\nrepo_change_policy: no_repo_change\nscope:\n\
       \  allowed_paths: []\n  blocked_paths:\n    - plan.yaml\n```\n\n- **Deliver:**\n\
       \  - Independent FULL acceptance gate (`gate.report.v2`) auditing the full diff\
@@ -116614,5 +116614,3 @@ phases:
     depends_on:
     - v136.consolidate-gallery
     agent: gate-reviewer
-    claimed_by: gate-reviewer
-    claimed_at: '2026-12-29T09:50:27.397992Z'
