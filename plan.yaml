@@ -116767,7 +116767,7 @@ phases:
   - id: v136.repair-gate
     name: Repair Late Definite Rejection Settlement, Delete Unused Reload/Invite Aliases
       & Sync Docs (v136)
-    status: claimed
+    status: done
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - src/macos/ComposerAttempts.swift\n    - src/macos/MenuStore.swift\n\
       \    - src/macos/QuickSearchView.swift\n    - src/macos/SettingsHubSheets.swift\n\
@@ -116843,3 +116843,21 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-29T11:01:17.865108Z'
+    done_at: '2026-12-29T11:15:48.559062+00:00'
+    evidence: 'Fast-forwarded onto main as 6f6391b1ef4ef33f0ca4fa767f1f8c6aab7c3ee5
+      (12 files changed, 164 insertions, 83 deletions). [GATE-F1] ComposerAttempts.receive
+      settles a same-intent, same-authority definite non-commit (op=="composer_result",
+      ok==false, committed==false, outcome_unknown==false) from submission.firstRequest
+      as .rejected even after a background lookup started, clearing unresolved[key],
+      resetting owned draft.intent, and retiring both submission.latest and request;
+      lookup failures, stale authority, and outcome_unknown remain fail-closed; StoreTests.swift
+      covers both receipt orders and late lookup isolation. [GATE-F2] deleted MenuStore.reloadCommands
+      and SettingsInviteReview alias, simplified QuickSearchView to call MenuStore.reloadCommand(harness:reloadCommand:)
+      directly without a throwaway Candidate, updated offscreen_gallery.swift, StoreTests.swift,
+      and docs/MACOS_DESIGN_SYSTEM.md (grep 0 matches). [GATE-DOC] synced docs/UI_CONTRACT.md,
+      site/docs/guide.html, docs/DESIGN.md, docs/EXPERIENCE.md to live UI. Verified:
+      Swift typecheck 0 warnings, Swift suite 460 core + 24 rendered + 1 WindowServer
+      PASS, Option C gallery 60 2x PNGs (71 PNGs compared: 0 pixel differences vs
+      prior v9 baseline; Visum v9 remains valid without re-upload), site-clipboard.mjs
+      38/38 PASS, git diff --check clean. Worktree removed, branch deleted, codegraph
+      synced.'
