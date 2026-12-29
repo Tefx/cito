@@ -115895,7 +115895,7 @@ phases:
   - id: v136.macos-foundation
     name: 'macOS Companion Shared Foundation: Tokens, Controls, Plain-English Models
       & Store Seams'
-    status: claimed
+    status: done
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - src/macos/CitoDesignSystem.swift\n    - src/macos/NativeHelpers.swift\n\
       \    - src/macos/WireModels.swift\n    - src/macos/MarkdownCore.swift\n    -\
@@ -115973,6 +115973,24 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-29T08:10:13.554277Z'
+    done_at: '2026-12-29T08:36:21.758422+00:00'
+    evidence: 'Rebased onto main as 4321ff3f7ae6e451e8c16b652092f20a0f18a1e1 (source
+      32d78b7f713dcd982ac06670760b05212874b40b; 12 files changed, 479 insertions,
+      103 deletions). Delivered shared tokens/controls (`CitoTokens.urgentApprovalBadge`,
+      `CitoFilterMenu(..., showsActiveBackground:)`, `citoSearchFieldChrome(focused:)`,
+      checkbox outline styling), `HubTrust.title` ("Warn Agents (Default)" / "Trust
+      All", wire values unchanged), `MarkdownCore` 9 held reasons incl. "Sender account
+      changed", `SettingsStore.reviewInvite` live preview + `requestID` staleness
+      guard + `isRejoin` + "Receives messages", `WorkspaceStore.showsDirectoryScopeFilter`
+      + `composerVerificationNotice` + background `ComposerAttempts.reconcile` (original
+      key/authority/payload, 1800s cap, non-blocking background slot, `firstRequest`
+      reply-ACK tracking), and manifest-only `MenuStore.reloadCommand`. Verified:
+      `tests/macos/run_swift_tests.sh` PASS 459 core/Markdown/store + 23 rendered
+      + 1 WindowServer; all-source companion typecheck exit 0 (0 warnings); `git diff
+      --check` clean; direct contrast samples urgent badge 5.78:1/6.20:1 Light & 6.79:1/6.45:1
+      Dark, unchecked checkbox 4.52:1 Light & 5.02:1 Dark. Worktree removed and branch
+      deleted. (Pre-Wave-3 offscreen gallery 17/140 fixed-coordinate failures deferred
+      to Wave 3 views + consolidate-gallery.)'
   - id: v136.site-docs
     name: Website Mobile Hero Fix, Retired MCP App Doc Removal & Contract/Docs Synchronization
     status: claimed
