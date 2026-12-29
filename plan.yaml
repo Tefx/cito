@@ -116605,7 +116605,7 @@ phases:
     claimed_at: '2026-12-29T10:35:38.613651Z'
   - id: v136.gate
     name: Independent FULL Acceptance Gate (v136)
-    status: claimed
+    status: pending
     description: "```yaml\nstep_type: gate\nrepo_change_policy: no_repo_change\nscope:\n\
       \  allowed_paths: []\n  blocked_paths:\n    - plan.yaml\n```\n\n- **Deliver:**\n\
       \  - Independent FULL acceptance gate (`gate.report.v2`) auditing the full diff\
@@ -116679,8 +116679,6 @@ phases:
     - v136.consolidate-gallery
     - v136.repair-uiux
     agent: gate-reviewer
-    claimed_by: gate-reviewer
-    claimed_at: '2026-12-29T10:35:38.614120Z'
   - id: v136.repair-uiux
     name: Repair Add Hub Message Safety Copy & Publish Dynamic UI Captures to Visum
       v9 (v136)
