@@ -28,6 +28,7 @@ struct SettingsHubEditor: View {
     var reviewRequested = false
     @Environment(\.dismiss) private var dismiss
     @FocusState private var inviteFocused: Bool
+    @FocusState private var focusedField: Field?
     @State private var tokenEndpoint: OpaqueString?
     @State private var submitted: Submission?
     @State private var diagnosticOwner: SettingsStore.DiagnosticOwner?
@@ -266,13 +267,13 @@ struct SettingsHubEditor: View {
             if builtIn {
                 hubField("Name") { Text(verbatim: name) }
                 hubField("Location") { Text("Built-in Hub on this Mac") }
-                hubField("Username (optional)") { TextField("Username", text: binding(.user)) }
+                hubField("Username (optional)") { editableField(.user, TextField("Username", text: binding(.user))) }
                 Text("Changing the username switches your inbox and listeners on this Hub.")
                     .foregroundStyle(CitoTokens.foreground(.muted))
             } else {
-                hubField("Name (optional)") { TextField("Name", text: binding(.name)) }
+                hubField("Name (optional)") { editableField(.name, TextField("Name", text: binding(.name))) }
                 hubField("Hub URL") {
-                    TextField("Hub URL", text: binding(.url), prompt: CitoTokens.fieldPrompt("https://hub.example.com"))
+                    editableField(.url, TextField("Hub URL", text: binding(.url), prompt: CitoTokens.fieldPrompt("https://hub.example.com")))
                 }
                 if let proposal {
                     hubField(proposal.revised ? "Updated name" : "Suggested name") {
@@ -305,9 +306,10 @@ struct SettingsHubEditor: View {
                 }
                 switch auth {
                 case .token:
-                    hubField("User") { TextField("User", text: binding(.user)) }
+                    hubField("User") { editableField(.user, TextField("User", text: binding(.user))) }
                     hubField("Access Token") {
-                        SecureField("Access Token", text: binding(.token), prompt: Text(canKeepToken ? "Leave blank to keep saved token" : "Enter a token for this URL"))
+                        editableField(.token, SecureField("Access Token", text: binding(.token),
+                                                          prompt: Text(canKeepToken ? "Leave blank to keep saved token" : "Enter a token for this URL")))
                             .disabled(!validEndpoint)
                     }
                     if !token.isEmpty, tokenEndpoint != OpaqueString(wrappedValue: endpoint) {
@@ -338,6 +340,12 @@ struct SettingsHubEditor: View {
         }
     }
 
+    private func editableField<Input: View>(_ field: Field, _ input: Input) -> some View {
+        input.textFieldStyle(.plain).focused($focusedField, equals: field)
+            .padding(.horizontal, CitoTokens.Spacing.small).padding(.vertical, CitoTokens.Spacing.tiny)
+            .citoSearchFieldChrome(focused: focusedField == field)
+    }
+
     private var oidcOptions: some View {
         VStack(alignment: .leading, spacing: CitoTokens.Spacing.small) {
             Text("Cito discovers sign-in settings from the Hub. Use an override only if your administrator provides one.")
@@ -345,11 +353,13 @@ struct SettingsHubEditor: View {
             CitoDisclosureRow(isExpanded: $manualOIDC) {
                 VStack(alignment: .leading, spacing: CitoTokens.Spacing.small) {
                     LabeledContent("Issuer URL") {
-                        TextField("Issuer URL", text: binding(.issuer), prompt: CitoTokens.fieldPrompt("https://id.example.com")).labelsHidden()
+                        editableField(.issuer, TextField("Issuer URL", text: binding(.issuer), prompt: CitoTokens.fieldPrompt("https://id.example.com")))
+                            .labelsHidden()
                     }
-                    LabeledContent("Client ID") { TextField("Client ID", text: binding(.clientID)).labelsHidden() }
+                    LabeledContent("Client ID") { editableField(.clientID, TextField("Client ID", text: binding(.clientID))).labelsHidden() }
                     LabeledContent("Redirect Port") {
-                        TextField("Redirect Port", text: binding(.port), prompt: Text("Optional")).labelsHidden().monospacedDigit()
+                        editableField(.port, TextField("Redirect Port", text: binding(.port), prompt: Text("Optional")))
+                            .labelsHidden().monospacedDigit()
                     }
                 }.padding(.top, CitoTokens.Spacing.small)
             } label: { Text("Manual OIDC Override") }
