@@ -117069,7 +117069,7 @@ phases:
     claimed_at: '2026-12-29T19:04:57.600514Z'
   - id: v137.design-assets
     name: Archive Approved v0.39.0 UI Plates & Sync UI_CONTRACT.md + MACOS_DESIGN_SYSTEM.md
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - docs/design/v039-approved/**\n    - docs/UI_CONTRACT.md\n\
       \    - docs/MACOS_DESIGN_SYSTEM.md\n  blocked_paths:\n    - plan.yaml\n    -\
@@ -117102,6 +117102,15 @@ phases:
     agent: executor
     claimed_by: executor
     claimed_at: '2026-12-29T19:04:57.601001Z'
+    done_at: '2026-12-29T19:06:59.041685+00:00'
+    evidence: Fast-forwarded onto main as 2842f2daab13ba131140b9449aacb9b55796eca4
+      (8 files changed, 90 insertions, 1 deletion). Archived all 5 approved cito-onboarding-ux/v2
+      PNGs + SHA256SUMS byte-identically under docs/design/v039-approved/ (shasum
+      -a 256 -c SHA256SUMS 5/5 OK, cmp -s identical against /tmp/cito-v039-spec/v2-plates/).
+      Merged UI_CONTRACT_DELTA.md into docs/UI_CONTRACT.md with explicit text-wins
+      precedence and all 5 v039-approved links (preserving all 9 v038-approved links).
+      Updated docs/MACOS_DESIGN_SYSTEM.md line 292 to reflect collapsed-by-default
+      Manual OIDC override disclosure. Worktree removed and branch deleted.
   - id: v137.config-host-race
     name: Core Config, Registration, Transport, Safe Invite Formatter & Host-Server
       Race Fix (M2, M3-transport, M4.1–M4.2, M5.5–M5.6)
