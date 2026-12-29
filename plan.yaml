@@ -117309,7 +117309,7 @@ phases:
   - id: v137.daemon-mcp-projection
     name: Daemon MCP, Scoped Reply Client, Projection, Codex AMBIGUOUS_CALLER & Whoami/Invite
       IPC (M2, M3-daemon, M5.1/M5.4/M5.5)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - crates/cito-native/src/core/daemon/action.rs\n    -\
       \ crates/cito-native/src/core/daemon/projection.rs\n    - crates/cito-native/src/core/daemon/companion_projection.rs\n\
@@ -117384,6 +117384,8 @@ phases:
     - v137.config-host-race
     - v137.codex-pi
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-29T20:01:19.388005Z'
   - id: v137.cli-setup
     name: 'CLI & Setup Surfaces: cito whoami, --default-session-scope, --print-invite,
       status ATTENTION & Unified Errors (M2, M5.2–M5.5)'
