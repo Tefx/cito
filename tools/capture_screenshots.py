@@ -52,7 +52,8 @@ class Shot:
     @property
     def checks(self):
         return {self.text: "normal_text", self.control: self.control_kind,
-                **REPAIR_CHECKS.get(self.key, {}), **OPTION_C_CHECKS.get(self.scenario, {})}
+                **REPAIR_CHECKS.get(self.key, {}), **OPTION_C_CHECKS.get(self.scenario, {}),
+                **ONBOARDING_CHECKS.get(self.scenario, {})}
 
 
 REPAIR_CHECKS = {
@@ -713,7 +714,10 @@ def write_reports(output, evidence, shots=SHOTS, *, offscreen=False):
     contact_sheet(output, shots, offscreen=offscreen)
     (output / "capture-manifest.json").write_text(json.dumps(evidence, indent=2) + "\n")
     def checks(shot):
-        if offscreen and shot.scenario:
+        if offscreen and shot.scenario in ONBOARDING_PAIRS:
+            pairs = {label: variants[shot.appearance == "Light"]
+                     for label, variants in ONBOARDING_PAIRS[shot.scenario].items()}
+        elif offscreen and shot.scenario:
             pairs = dict(zip(shot.checks, OPTION_C_PAIRS.get(shot.key, [])))
         else:
             pairs = BACKING_STORE_PAIRS.get(shot.key, {}) if offscreen else {}
@@ -730,11 +734,19 @@ def write_reports(output, evidence, shots=SHOTS, *, offscreen=False):
 
 def audit_gallery(directory, shots, annotations, *, output=None):
     passed = audit(directory, shots, annotations, output=output)
-    if shots != OPTION_C:
+    if shots not in (ONBOARDING_SHOTS, OPTION_C):
         return passed
     path = (directory if output is None else output) / "contrast-report.json"
     report = json.loads(path.read_text())
     for entry in report["shots"]:
+        if shots == ONBOARDING_SHOTS:
+            checks = entry["measurements"]
+            text_pixels = {tuple(check["foreground"]) for check in checks if check["kind"] != "ui_component"}
+            for check in checks:
+                if check["kind"] == "ui_component" and tuple(check["foreground"]) in text_pixels:
+                    entry["passed"] = report["passed"] = False
+                    entry["errors"].append(f"{check['label']} must not reuse a text foreground pixel")
+            continue
         measurements = {check["label"]: check for check in entry["measurements"]}
         for label in ("Inbox search focus ring", "Host Name focus ring"):
             if label in measurements:
@@ -781,14 +793,62 @@ OUTBOUND_SHOTS = tuple(
 )
 
 
+ONBOARDING_CHECKS = {
+    "menu-oidc-visibility": {"Share Inbox label": "normal_text"},
+    "menu-empty-auto-expanded": {"Listen label": "normal_text", "Auto switch track": "ui_component"},
+    ONBOARDING_APPS: {"Set Up label": "normal_text", "Start at Login checked fill": "ui_component"},
+    ONBOARDING_HUB: {"Human Inbox selected label": "normal_text", "New Agent Sessions selected outline": "ui_component"},
+    ONBOARDING_INBOX: {"Set Everyone label": "normal_text", "Sign In outline": "ui_component", "Sign In label": "normal_text",
+                       "Send fill": "ui_component", "Send label": "normal_text"},
+}
+
+# Each sample is (foreground, adjacent background), Dark first, Light second.
+# The labels identify Share Inbox, Listen and Set Up; their decorative native
+# fills are not the non-text cues being tested. Measure the icon and actual
+# state indicators independently, never a label against its own button fill.
+ONBOARDING_PAIRS = {
+    "menu-oidc-visibility": {
+        "Visibility guidance": (((100, 126), (73, 125)), ((81, 127), (69, 125))),
+        "Dismiss visibility guide icon": (((650, 134), (637, 134)),) * 2,
+        "Share Inbox label": (((65, 212), (57, 211)), ((67, 212), (57, 211))),
+    },
+    "menu-empty-auto-expanded": {
+        "Auto-listen guidance": (((184, 243), (47, 241)),) * 2,
+        "Auto switch thumb": (((566, 123), (600, 123)),) * 2,
+        "Auto switch track": (((600, 123), (620, 123)),) * 2,
+        "Listen label": (((559, 446), (547, 444)), ((559, 446), (549, 439))),
+    },
+    ONBOARDING_APPS: {
+        "Current step": (((517, 144), (509, 142)), ((519, 144), (509, 143))),
+        "Current step outline": (((472, 138), (472, 132)),) * 2,
+        "Start at Login checked fill": (((30, 1274), (18, 1274)),) * 2,
+        "Set Up label": (((1415, 605), (1406, 603)), ((1417, 605), (1408, 602))),
+    },
+    ONBOARDING_HUB: {
+        "Team Visibility caption": (((436, 978), (420, 978)), ((507, 978), (420, 978))),
+        "Human Inbox selected outline": (((1071, 794), (1071, 790)),) * 2,
+        "New Agent Sessions selected outline": (((1071, 880), (1071, 876)),) * 2,
+        "Human Inbox selected label": (((1029, 808), (1019, 807)), ((1030, 808), (1019, 807))),
+    },
+    ONBOARDING_INBOX: {
+        "Reply visibility notice": (((740, 1090), (651, 1088)), ((788, 1090), (656, 1085))),
+        "Set Everyone outline": (((1554, 1092), (1554, 1088)),) * 2,
+        "Set Everyone label": (((1628, 1121), (1473, 1115)), ((1628, 1120), (1473, 1115))),
+        "Sign In outline": (((1580, 103), (1580, 98)),) * 2,
+        "Sign In label": (((1621, 132), (1524, 124)),) * 2,
+        "Send fill": (((1530, 1175), (1530, 1164)),) * 2,
+        "Send label": (((1581, 1204), (1514, 1197)), ((1585, 1205), (1514, 1197))),
+    },
+}
+
 ONBOARDING_SHOTS = tuple(
     Shot(f"{scenario}-{appearance.lower()}", label, surface, appearance, "", text, control, size=size, scenario=scenario)
     for scenario, label, surface, size, text, control in (
-        ("menu-oidc-visibility", "Inbox visibility guide", "Popover", (360, 0), "Visibility guidance", "Share Inbox"),
-        ("menu-empty-auto-expanded", "Auto-expanded local discovery", "Popover", (360, 0), "Auto-listen guidance", "Listen"),
-        (ONBOARDING_APPS, "Getting Started", "Settings", (800, 690), "Current step", "Set Up"),
-        (ONBOARDING_HUB, "Manage team visibility", "Settings", (860, 690), "Team Visibility caption", "Visibility selectors"),
-        (ONBOARDING_INBOX, "Inbox auth recovery and private reply", "Inbox", (840, 620), "Reply visibility notice", "Set Everyone"),
+        ("menu-oidc-visibility", "Inbox visibility guide", "Popover", (360, 0), "Visibility guidance", "Dismiss visibility guide icon"),
+        ("menu-empty-auto-expanded", "Auto-expanded local discovery", "Popover", (360, 0), "Auto-listen guidance", "Auto switch thumb"),
+        (ONBOARDING_APPS, "Getting Started", "Settings", (800, 690), "Current step", "Current step outline"),
+        (ONBOARDING_HUB, "Manage team visibility", "Settings", (860, 690), "Team Visibility caption", "Human Inbox selected outline"),
+        (ONBOARDING_INBOX, "Inbox auth recovery and private reply", "Inbox", (840, 620), "Reply visibility notice", "Set Everyone outline"),
     ) for appearance in ("Dark", "Light")
 )
 
@@ -963,14 +1023,14 @@ def capture_offscreen(output, shots, *, single_shot=False, option_c=False, devic
     if single_shot:
         print(f"Rendered {output / (shots[0].key + '.png')} ({w}×{h}); no gallery reports changed.")
         return
-    if device_naming or outbound or onboarding:
+    if device_naming or outbound:
         if not outbound:
             contact_sheet(output, shots, offscreen=True)
         (output / "capture-manifest.json").write_text(json.dumps(evidence, indent=2) + "\n")
         print(f"Captured {len(shots)} 2x images in {output}; see the manifest for each capture source.")
         return
     passed = write_reports(output, evidence, shots, offscreen=True)
-    if option_c and not passed:
+    if (option_c or onboarding) and not passed:
         report_path = output / "contrast-report.json"
         report = json.loads(report_path.read_text())
         for entry in report["shots"]:
@@ -980,8 +1040,8 @@ def capture_offscreen(output, shots, *, single_shot=False, option_c=False, devic
                           f"{check['ratio']:.4f}:1 (minimum {check['required']:.1f}:1)", file=sys.stderr)
             for error in entry["errors"]:
                 print(f"{entry['shot']}: {error}", file=sys.stderr)
-        raise ValueError(f"Option C contrast failed: {report_path}")
-    if not option_c:
+        raise ValueError(f"Contrast failed: {report_path}")
+    if not (option_c or onboarding):
         audit_controls(output / "controls")
     print(f"Rendered {len(shots)} 2x backing-store images in {output}. See the manifest for live-only gaps.")
 

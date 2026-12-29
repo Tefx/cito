@@ -118,11 +118,11 @@ Extends Section 2 under Option C ("Calm Editorial Control Room", `src/macos/Cito
      - Single Hub (Token / No-Auth error): `"<hub> access needs attention — messages from this Hub are paused."` + **`Manage…`**
      - Multiple Hubs: `"<N> Hubs need attention — messages from those Hubs are paused."` + **`Open Hubs…`**
 2. **Pre-Send Composer `Only Me` Cross-Principal Notice** ([`inbox-auth-and-reply-guard.png`](design/v039-approved/inbox-auth-and-reply-guard.png)):
-   - Implemented once in shared `QuickSearchComposer` (serving both Inbox replies and Quick Search sends) using structured `principal_id` comparison.
-   - Shown inline above the send bar when messaging a different principal on a connected OIDC Hub while the active sender Inbox/session is `Only Me`:
+   - Implemented once in shared `QuickSearchComposer` using structured `principal_id` comparison. Both Inbox replies and Quick Search sends publish as the Human Inbox; an inspected agent session is the recipient, not the sender.
+   - Shown inline above the send bar when messaging a different principal on a connected OIDC Hub while the sending Human Inbox is `Only Me`:
      - Grant-capable Hub: `"Your Inbox is Only Me on <hub> — <target> can reply to this thread for up to 7 days, but teammates can’t find you or start new chats."` + **`Set Everyone`**
      - Legacy Hub (no grant capability): `"Your Inbox is Only Me on <hub> — <target> cannot reply unless you switch visibility to Everyone."` + **`Set Everyone`**
-   - **`Set Everyone`** updates ONLY the active sender's Inbox (`human_inbox_update`) or individual session (`scope`), never changing `defaultSessionScope`, and preserves the unsent draft text and keyboard shortcuts (`Return` / `⌘↩`) intact.
+   - **`Set Everyone`** updates only the sending Human Inbox (`human_inbox_update`), never an individual agent session or `defaultSessionScope`. It preserves the unsent draft text and keyboard shortcuts (`Return` / `⌘↩`).
 
 ### 3.5 Help Sheet (`HowCitoWorksView.swift`)
 

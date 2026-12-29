@@ -16,8 +16,9 @@ below applies starting with `v0.30.0`; older tags retain their own workflows.
 The independent Pages workflow runs the site clipboard, link, anchor, and
 reference checks (`node crates/cito-native/tests/support/site-clipboard.mjs`).
 `python3 packaging/release.py check-pages-release` verifies local version parity
-and requires the latest public stable release to have the matching tag and both
-uploaded, nonempty assets (DMG and checksum). Before upload, the checkout’s
+and requires the latest public stable release to have the matching tag and all
+uploaded, nonempty assets: `Cito-macos-arm64.dmg`, `cito-linux-x86_64.tar.gz`,
+`cito-linux-aarch64.tar.gz`, and a checksum for each archive. Before upload, the checkout’s
 `HEAD` and dispatch `GITHUB_SHA` must match the commit behind that tag, not
 just its version number. This is not a substitute for signature or install
 verification. Dispatch Pages only after the exact latest stable release’s public installer and documented Linux/Hub distribution are verified and its instructions are supported. Pages is a separate authorized manual dispatch; promoting a release or pushing a container image does not deploy it. A normal `main` push does not deploy Pages, publish an application
@@ -139,7 +140,7 @@ commit on `main` updating:
   `#installation` and `#option-2-download-cito-app-for-macos` fragments.
   `crates/cito-native/tests/support/site-clipboard.mjs` enforces the cutover
   against the website metadata. Dispatch Pages separately, only once the latest
-  public release serves the DMG and supports the instructions.
+  public release serves all required archives and checksums and supports the instructions.
 - When the UI changes, refresh the matching images in `site/assets/screenshots/`
   (Menu, Directory, Activity, Agent Apps, Human Channels, and Hubs & Network).
   Check their rendered dimensions, alt text, and captions against the new images.
@@ -181,9 +182,8 @@ versions.
 
 ## Rebuilt experience: compatibility and rollback
 
-The preservation baseline is `v0.32.0`. The rebuilt checkout still uses that
-version for development; it does not make the rebuilt UI part of the public
-`v0.32.0` installer. New optional daemon/UI fields and actions require at least a
+The preservation baseline is `v0.32.0`; the rebuilt checkout's development
+version is `0.38.0`. The public `v0.32.0` installer does not contain the rebuilt UI. New optional daemon/UI fields and actions require at least a
 MINOR release review (SHIP-04). Keep the release version, profile schema,
 publication, and Pages dispatch separate decisions.
 

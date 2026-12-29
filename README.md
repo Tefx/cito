@@ -36,7 +36,7 @@ In Directory, use **+ Listen** under **Available on This Mac** (or the **Availab
 
 **Updates:** Cito checks automatically every 24 hours while running. Use **Settings → Updates…** to review and install a standalone update; Cito checks the download checksum, signatures, and Gatekeeper approval with stock macOS tools. If an installation attempt fails and can be retried, use **Retry Install**. For Homebrew, use `brew upgrade --cask tefx/tap/cito` instead. After an upgrade, open Cito normally from Applications, Spotlight, or the Dock; the saved **Start Cito at Login** preference carries forward. See [Updates in the User Guide](https://cito.tefx.one/docs/guide.html#updates).
 
-Before `brew uninstall --cask tefx/tap/cito`, use **Settings → Agent Apps → Disconnect Agent Apps…**. Choose **Disconnect Apps** to keep profile data; choose **Disconnect & Delete Data** only for an intentional reset. Homebrew owns `Cito.app` and both `cito` and `cito-mcp` links. See [uninstall and data reset](https://cito.tefx.one/docs/guide.html#uninstall) for the cleanup options.
+Before `brew uninstall --cask tefx/tap/cito`, use **Settings → Agent Apps → Disconnect All Apps…**. Choose **Disconnect Apps** to keep profile data; choose **Disconnect & Delete Data** only for an intentional reset. Homebrew owns `Cito.app` and both `cito` and `cito-mcp` links. See [uninstall and data reset](https://cito.tefx.one/docs/guide.html#uninstall) for the cleanup options.
 
 ## Linux CLI and Windows access
 
@@ -109,7 +109,7 @@ For a standalone Token or OIDC Hub, start with the [official `ghcr.io/tefx/cito-
 
 ## Development
 
-See the [experience rebuild contract](docs/EXPERIENCE.md) for the target workflows, preserved capabilities and acceptance criteria. A push to `main` does not deploy Pages. An authorized `workflow_dispatch` on `main` requires the exact commit of the latest public stable release, matching version metadata and both installer assets.
+See the [experience rebuild contract](docs/EXPERIENCE.md) for the target workflows, preserved capabilities and acceptance criteria. A push to `main` does not deploy Pages. An authorized `workflow_dispatch` on `main` requires the exact commit of the latest public stable release, matching version metadata, the macOS DMG, both Linux tarballs (x86_64 and aarch64), and a checksum for each archive.
 
 Cito is a Rust + Swift workspace. Contributor checks use Python 3.11+ and Node.js 24+:
 
@@ -121,4 +121,4 @@ cargo test --workspace --locked -- --test-threads=2
 RUSTFLAGS='-D warnings' cargo build --release --locked
 ```
 
-For isolated checks, `CITO_UI_HEADLESS=1` uses a private pasteboard and suppresses daemon Tailscale probing. The UI test oracle is not compiled into release builds. See the [release procedure](docs/RELEASING.md) for signing, notarization, and the Homebrew cask.
+For isolated checks, `CITO_UI_HEADLESS=1` suppresses daemon Tailscale probing. **Paste** in Add Hub reads `NSPasteboard.general`; headless mode does not redirect it to a private pasteboard. The UI test oracle is not compiled into release builds. See the [release procedure](docs/RELEASING.md) for signing, notarization, and the Homebrew cask.

@@ -5,8 +5,9 @@ Run the official standalone Linux Hub image without cloning this repository.
 
 ## Choose where the Hub runs
 
-- **Client Mac:** Use Cito Settings → Hubs & Network to connect. Use **Join from
-  Clipboard** for a trusted invite or **Add Hub** for the Hub base URL. Sign in
+- **Client Mac:** In Cito, open **Settings → Hubs & Network → Add Hub…**. In
+  **Invite or Hub URL**, choose **Paste** for a trusted invite from the clipboard,
+  or enter the Hub base URL. Sign in
   or enter the shared token in Cito if the operator requires it. The Hub's public
   landing page is not a login or account page.
 - **Shared Mac:** Sharing publishes the Mac's existing built-in Hub; it doesn't

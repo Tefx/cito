@@ -255,11 +255,27 @@ private struct WorkspaceWarningStrip: View {
                 .fixedSize(horizontal: false, vertical: true)
             if let action {
                 Button(action.title, action: action.perform)
-                    .buttonStyle(CitoGhostActionStyle(tone: .warning)).fixedSize().disabled(disabled)
+                    .buttonStyle(WarningStripActionStyle()).fixedSize().disabled(disabled)
             }
         }.font(CitoTokens.secondary).foregroundStyle(palette.foreground).controlSize(.small)
             .padding(CitoTokens.Spacing.small).background(palette.background, in: shape)
             .overlay { shape.strokeBorder(palette.border, lineWidth: CitoTokens.strokeWidth).allowsHitTesting(false) }
+    }
+}
+
+private struct WarningStripActionStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        let palette = CitoTokens.palette(.warning)
+        let shape = RoundedRectangle(cornerRadius: CitoTokens.Radius.field)
+        return configuration.label.font(CitoTokens.secondary.weight(.semibold))
+            .padding(.horizontal, CitoTokens.Spacing.small).padding(.vertical, CitoTokens.Spacing.tiny)
+            .foregroundStyle(palette.foreground)
+            .background(palette.foreground.opacity(configuration.isPressed ? 0.20 : 0.08), in: shape)
+            .overlay { shape.strokeBorder(palette.border, lineWidth: CitoTokens.strokeWidth).allowsHitTesting(false) }
+            .contentShape(Rectangle())
+            .opacity(enabled ? 1 : 0.55)
     }
 }
 

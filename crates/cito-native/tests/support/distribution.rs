@@ -82,13 +82,15 @@ fn cli_diagnostics_round_trip_daemon_identity_and_invite_exports() {
     .unwrap();
     fs::set_permissions(&cache, fs::Permissions::from_mode(0o600)).unwrap();
     f.daemon(&[]);
-    wait(|| {
+    let work_ready = |scope: &str| {
         f.snapshot()["hubs"].as_array().unwrap().iter().any(|row| {
             row["name"] == "work"
+                && row["default_session_scope"] == scope
                 && row["status"] == "connected"
                 && row["human_state_status"] == "current"
         })
-    });
+    };
+    wait(|| work_ready("self"));
     let run = |args: &[&str]| {
         let (ok, stdout, stderr) = f.command(NATIVE, args, "");
         assert!(ok, "{args:?}: {stdout} {stderr}");
@@ -101,6 +103,9 @@ fn cli_diagnostics_round_trip_daemon_identity_and_invite_exports() {
         "--default-session-scope",
         "everyone",
     ]);
+    // Setup commits the profile before the replacement OIDC slot finishes recovery.
+    // Require the new scope so a ready snapshot from before the save cannot pass.
+    wait(|| work_ready("workspace"));
     let (stdout, stderr) = run(&["whoami", "--json"]);
     let identity: Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(identity, f.action_ok(json!({"op":"whoami","hub":"work"})));

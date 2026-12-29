@@ -327,7 +327,7 @@ The following elements MUST be **strictly absent** in `S2 Healthy` (and applicab
 | **`N09`** | Disabled `Restore Default` / `Reset` button on Global Shortcut | Settings → Agent Apps, when `shortcut == .default` (omit button when already default). |
 | **`N10`** | Open `Incoming Message Safety`, `Access`, `Port`, or `Apply Port` controls | Settings → Hubs & Network → `Share This Mac` when `S0 Stopped` (must remain collapsed behind `> Sharing Options`). |
 | **`N11`** | Vacant vertical void below the last form section | Modal sheets (`SettingsHubEditor`, `UpdateSheetView`). |
-| **`N12`** | `.searchFieldOutline()` stroke on `Picker`, `Menu`, `Remove`, or `Dismiss` | All 4 surfaces (`PromptGuardPicker`, `Access` picker, `InboxReader` `Remove`, `SendAdvisory` `Dismiss`). |
+| **`N12`** | `.searchFieldOutline()` stroke on `Picker`, `Menu`, `Remove`, or `Dismiss` | All 4 surfaces (`MessageSafetyPicker`, `Access` picker, `InboxReader` `Remove`, `SendAdvisory` `Dismiss`). |
 | **`N13`** | Disabled `.segmented` `Picker` representing a read-only fact | Directory Inspector (`Visibility` on non-OIDC/non-owned peer) and Settings (`Delivery Mode`, `Agent Management`). |
 | **`N14`** | Repeated address in `"To: <addr>"` + `"Pinned to <addr>"`, or duplicate `To` + `Target ID` when `target_display_address == target_scoped_id` | Directory/Inbox Composer (`QuickSearchComposer`) and Inbox Message Details (`InboxReader`). |
 | **`N15`** | Steady-state software update row in Menu Popover | Menu Popover when no update candidate is available and no update is staged. |
