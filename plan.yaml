@@ -116413,16 +116413,17 @@ phases:
     description: "```yaml\nstep_type: verification\nrepo_change_policy: no_repo_change\n\
       scope:\n  allowed_paths: []\n  blocked_paths:\n    - plan.yaml\n```\n\n- **Deliver:**\n\
       \  - Execute the executable verification gradient on clean `HEAD` (zero repo\
-      \ mutations; emit `verifier.report.v2`; in DELTA mode after `v136.repair-uiux`,\
-      \ untouched Rust/website suites with valid `cf3cd2f4aad37c52f1092537148062ec1d0927d3`\
-      \ receipts may be reused when `git diff` confirms zero Rust/site/plugin changes,\
-      \ while all Swift/gallery/Pi-PTY/version/hygiene checks MUST execute fresh on\
-      \ current `HEAD`):\n    1. `cargo fmt --all -- --check` and `git diff --check`\n\
-      \    2. `cargo clippy --workspace --all-targets -- -D warnings`\n    3. `tests/macos/run_swift_tests.sh`\
-      \ + Swift typechecks across affected profiles\n    4. `cargo test --locked --lib`\n\
-      \    5. `cargo nextest run --locked --test native --no-fail-fast`\n    6. `node\
-      \ --experimental-strip-types crates/cito-native/tests/support/pi-bridge.mjs`\n\
-      \    7. `node --test crates/cito-native/tests/support/site-clipboard.mjs`\n\
+      \ mutations; emit `verifier.report.v2`; in DELTA mode after `v136.repair-gate`,\
+      \ untouched Rust and Pi-PTY suites with valid prior receipts on the identical\
+      \ Rust/plugin tree may be reused when `git diff` confirms zero Rust/plugin changes,\
+      \ while all Swift tests/typechecks, offscreen gallery, macOS stdio/daemon round-trips,\
+      \ website checks covering `site/docs/guide.html`, and version/hygiene checks\
+      \ MUST execute fresh on current `HEAD`):\n    1. `cargo fmt --all -- --check`\
+      \ and `git diff --check`\n    2. `cargo clippy --workspace --all-targets --\
+      \ -D warnings`\n    3. `tests/macos/run_swift_tests.sh` + Swift typechecks across\
+      \ affected profiles\n    4. `cargo test --locked --lib`\n    5. `cargo nextest\
+      \ run --locked --test native --no-fail-fast`\n    6. `node --experimental-strip-types\
+      \ crates/cito-native/tests/support/pi-bridge.mjs`\n    7. `node --test crates/cito-native/tests/support/site-clipboard.mjs`\n\
       \    8. Real Pi PTY 80 & 110 col checks (badge lifecycle, wake folding/expansion\
       \ with visible `△ Untrusted · Verify before acting` and 0 over-width lines,\
       \ non-macOS `auth_required` CLI guidance)\n    9. Real Playwright `node crates/cito-native/tests/support/site-visual-audit.mjs`\
@@ -116443,12 +116444,12 @@ phases:
       \n- **Boundary:** Owner `integration-verifier`, read-only peer terminal observer\
       \ (`no_repo_change`). Must run all commands against sandboxed temp state dirs,\
       \ never mutating repo files or live `~/.cito/`.\n- **Admit:** Every listed check\
-      \ PASS (fresh on `HEAD` for touched cones / validly cited DELTA receipt for\
-      \ provably untouched Rust/site cones) with verbatim command counts/receipts\
-      \ in `verifier.report.v2`. Held `CLAIMED` alongside peer terminal steps until\
-      \ `v136.gate` passes on the same `HEAD`.\n- **Recovery:** On any failure, return\
-      \ `FAIL` in `verifier.report.v2` with exact failing command, test name, and\
-      \ diagnostic excerpt; do not edit files."
+      \ PASS (fresh on `HEAD` for touched Swift/gallery/site/hygiene cones / validly\
+      \ cited DELTA receipt for provably untouched Rust/plugin/Pi-PTY cones) with\
+      \ verbatim command counts/receipts in `verifier.report.v2`. Held `CLAIMED` alongside\
+      \ peer terminal steps until `v136.gate` passes on the same `HEAD`.\n- **Recovery:**\
+      \ On any failure, return `FAIL` in `verifier.report.v2` with exact failing command,\
+      \ test name, and diagnostic excerpt; do not edit files."
     verification: Read-only verifier.report.v2 PASS covering all 12 executable checks
       on clean HEAD
     evidence_template: '- `verifier.report.v2` verdict (PASS/FAIL) on exact HEAD SHA
@@ -116467,6 +116468,7 @@ phases:
     depends_on:
     - v136.consolidate-gallery
     - v136.repair-uiux
+    - v136.repair-gate
     agent: integration-verifier
   - id: v136.verify-mcp-blackbox
     name: Black-Box Hosted MCP Public Wire Contract Verification (Peer Terminal)
@@ -116605,15 +116607,20 @@ phases:
       \  - Independent FULL acceptance gate (`gate.report.v2`) auditing the full diff\
       \ `256a454af78f36a3c9bfe78386f453eef05c5ffd..HEAD` together with peer terminal\
       \ reports (`v136.verify-runtime`, `v136.verify-mcp-blackbox`, `v136.audit-uiux`):\n\
-      \    1. **Obligation Closure (All 6 Domains + `v136.repair-uiux`)**: verify\
-      \ every MUST item in `v136` phase context/gate — including the `SettingsHubSheets.swift:224`\
-      \ dynamic `Incoming Message Safety` helper copy fix + Swift test and the 4 dynamic\
-      \ UI state captures published to Visum `cito-uiux-v038/v9` — is implemented,\
-      \ wired, tested, and proven without gaps or regressions.\n    2. **Architectural\
-      \ & Hard-Boundary Conservation**:\n       - Product version strictly `0.37.0`\
-      \ (`Cargo.toml`, `Cargo.lock`, `plugins/*/plugin.json`); zero tags, releases,\
-      \ Homebrew Tap, Pages, or live `~/.cito/` / `/Applications/Cito.app` mutations.\n\
-      \       - Zero integration-specific branches in `crates/cito-native/src/core/`\
+      \    1. **Obligation Closure (All 6 Domains + `v136.repair-uiux` + `v136.repair-gate`)**:\
+      \ verify every MUST item in `v136` phase context/gate — including `v136.repair-uiux`\
+      \ (`SettingsHubSheets.swift` dynamic `Incoming Message Safety` helper copy +\
+      \ Visum `v9` captures) and `v136.repair-gate` (`ComposerAttempts.swift` late\
+      \ definitive non-commit settlement after automatic lookup with both receipt\
+      \ orders & late-lookup isolation, deletion of unused `MenuStore.reloadCommands`\
+      \ & `SettingsInviteReview` alias + simplified `QuickSearchView.reloadCommand`,\
+      \ and active doc sync across `docs/UI_CONTRACT.md`, `site/docs/guide.html`,\
+      \ `docs/DESIGN.md`, `docs/EXPERIENCE.md`, `docs/MACOS_DESIGN_SYSTEM.md`) — is\
+      \ implemented, wired, tested, and proven without gaps or regressions.\n    2.\
+      \ **Architectural & Hard-Boundary Conservation**:\n       - Product version\
+      \ strictly `0.37.0` (`Cargo.toml`, `Cargo.lock`, `plugins/*/plugin.json`); zero\
+      \ tags, releases, Homebrew Tap, Pages, or live `~/.cito/` / `/Applications/Cito.app`\
+      \ mutations.\n       - Zero integration-specific branches in `crates/cito-native/src/core/`\
       \ or `src/macos/*.swift`; symmetric `Node ↔ Hub ↔ Channels` ontology and unified\
       \ `HubEngine` preserved.\n       - English-only UI/code/comments/docs and strictly\
       \ vendor-neutral examples (`personal`, `work`, `alice`, `bob`, `acme/service`,\
@@ -116625,33 +116632,36 @@ phases:
       \ exact `untrusted`/`trusted` wire values) remain intact.\n       - Zero credentials\
       \ or credential file contents leaked in repo diffs, plans, or evidence.\n  \
       \  3. **Simplicity & Deletion Integrity + Verified Contract/Scope Exclusions**:\n\
-      \       - Confirm `mcp_app.rs`, `mcp-app.mjs`, `cito_poll`, and `NativeSurfaceTokens`/`CitoMetrics`/`CitoHairline`\
-      \ are completely deleted with zero dead leftovers or shadow helpers.\n     \
-      \  - **Exclusion (`RT-12`)**: tracked pre-release `bin/cito-native-darwin-arm64`\
-      \ is protected by `blocked_paths: [\"bin/**\"]` (version stays `0.37.0`, no\
-      \ release packaging); retired-symbol verification applies strictly to source\
-      \ and freshly built artifacts, NOT the untouched tracked `bin/cito-native-darwin-arm64`.\n\
-      \       - **Exclusion (`MCP-BB-4`)**: on `/mcp`, payloads `> 1 MiB` return HTTP\
-      \ `413` pre-dispatch, `65,537`/`250,000`-code-point messages return `INVALID_INPUT`\
-      \ inside `cito_send` without leaving unread signals, max-valid `65,536`-code-point\
-      \ signals deliver in full in both representations on `2025-06-18` and `2025-11-25`,\
-      \ and internal `admit_signal` budget duality is proven in `crates/cito-native/src/core/hub/regression_tests.rs`.\
-      \ Because `v136.repair-uiux` touches zero Rust/MCP files, `v136.verify-mcp-blackbox`\
+      \       - Confirm `mcp_app.rs`, `mcp-app.mjs`, `cito_poll`, `NativeSurfaceTokens`/`CitoMetrics`/`CitoHairline`,\
+      \ `MenuStore.reloadCommands`, and `SettingsInviteReview` are completely deleted\
+      \ with zero dead leftovers or shadow helpers.\n       - **Exclusion (`RT-12`)**:\
+      \ tracked pre-release `bin/cito-native-darwin-arm64` is protected by `blocked_paths:\
+      \ [\"bin/**\"]` (version stays `0.37.0`, no release packaging); retired-symbol\
+      \ verification applies strictly to source and freshly built artifacts, NOT the\
+      \ untouched tracked `bin/cito-native-darwin-arm64`.\n       - **Exclusion (`MCP-BB-4`)**:\
+      \ on `/mcp`, payloads `> 1 MiB` return HTTP `413` pre-dispatch, `65,537`/`250,000`-code-point\
+      \ messages return `INVALID_INPUT` inside `cito_send` without leaving unread\
+      \ signals, max-valid `65,536`-code-point signals deliver in full in both representations\
+      \ on `2025-06-18` and `2025-11-25`, and internal `admit_signal` budget duality\
+      \ is proven in `crates/cito-native/src/core/hub/regression_tests.rs`. Because\
+      \ `v136.repair-uiux` and `v136.repair-gate` touch zero Rust/MCP files, `v136.verify-mcp-blackbox`\
       \ stays anchored to `v136.consolidate-gallery` and its receipt over the identical\
       \ Rust/MCP tree is directly reusable.\n    4. **Visual & Pin Closure**: verify\
       \ `docs/design/v038-approved/SHA256SUMS` (9/9), Visum `cito-uiux-v038/v9` `actual`\
       \ publication (preserving `v8` surfaces + adding Trust All Dark/Light and the\
       \ 4 dynamic UI state sets), all 8 `v3` pin closures (`open_fix_count == 0`),\
-      \ and peer terminal PASS on identical `HEAD` (with `v136.verify-mcp-blackbox`\
-      \ reusable across identical non-Rust tree).\n\n- **Boundary:** Owner `gate-reviewer`,\
-      \ strictly read-only FULL gate (`no_repo_change`).\n- **Admit:** Emits `gate.report.v2`\
-      \ `PASS` on the exact same clean `HEAD` as `v136.verify-runtime` and `v136.audit-uiux`\
-      \ (with `v136.verify-mcp-blackbox` verified on the identical Rust/MCP tree).\
-      \ Only upon `PASS` does the Orchestrator complete all 4 peer terminal steps\
-      \ and push accepted commits normally to `origin/main` (reporting back solely\
-      \ to `Personal:tefx-52de705d4a410f75`).\n- **Recovery:** On any blocking defect,\
-      \ emit `gate.report.v2` `FAIL` with exact `path:line` / counterexample ledger\
-      \ so the Orchestrator defers all 4 peer terminal steps together and schedules\
+      \ and peer terminal PASS (`v136.verify-runtime` on `HEAD`, `v136.verify-mcp-blackbox`\
+      \ on identical Rust/MCP tree, and `v136.audit-uiux` anchored to `v136.repair-uiux`\
+      \ / Visum `v9` since `v136.repair-gate` touches zero visual pixel surfaces).\n\
+      \n- **Boundary:** Owner `gate-reviewer`, strictly read-only FULL gate (`no_repo_change`).\n\
+      - **Admit:** Emits `gate.report.v2` `PASS` on the exact same clean `HEAD` as\
+      \ `v136.verify-runtime` (with `v136.verify-mcp-blackbox` reusable over identical\
+      \ Rust/MCP tree and `v136.audit-uiux` reusable over unchanged Visum `v9` visual\
+      \ surfaces). Only upon `PASS` does the Orchestrator complete all 4 peer terminal\
+      \ steps and push accepted commits normally to `origin/main` (reporting back\
+      \ solely to `Personal:tefx-52de705d4a410f75`).\n- **Recovery:** On any blocking\
+      \ defect, emit `gate.report.v2` `FAIL` with exact `path:line` / counterexample\
+      \ ledger so the Orchestrator defers all 4 peer terminal steps together and schedules\
       \ bounded repair step(s)."
     verification: Read-only FULL gate.report.v2 PASS on 256a454af78f36a3c9bfe78386f453eef05c5ffd..HEAD
       alongside all peer terminal verifiers
@@ -116672,6 +116682,7 @@ phases:
     depends_on:
     - v136.consolidate-gallery
     - v136.repair-uiux
+    - v136.repair-gate
     agent: gate-reviewer
   - id: v136.repair-uiux
     name: Repair Add Hub Message Safety Copy & Publish Dynamic UI Captures to Visum
@@ -116753,3 +116764,80 @@ phases:
       35 actual items: 25 reused v8 blobs + 10 new dynamic captures, 135/135 probes
       passed, latest_version=9, open_fix_count=0). Worktree removed, branch deleted,
       codegraph synced.'
+  - id: v136.repair-gate
+    name: Repair Late Definite Rejection Settlement, Delete Unused Reload/Invite Aliases
+      & Sync Docs (v136)
+    status: pending
+    description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
+      scope:\n  allowed_paths:\n    - src/macos/ComposerAttempts.swift\n    - src/macos/MenuStore.swift\n\
+      \    - src/macos/QuickSearchView.swift\n    - src/macos/SettingsHubSheets.swift\n\
+      \    - src/macos/SettingsHubsView.swift\n    - tests/macos/StoreTests.swift\n\
+      \    - tools/offscreen_gallery.swift\n    - docs/UI_CONTRACT.md\n    - docs/DESIGN.md\n\
+      \    - docs/EXPERIENCE.md\n    - docs/MACOS_DESIGN_SYSTEM.md\n    - site/docs/guide.html\n\
+      \  blocked_paths:\n    - plan.yaml\n    - Cargo.toml\n    - Cargo.lock\n   \
+      \ - bin/**\n    - plugins/*/bin/**\n```\n[REQUIRES_SKILL: dse-closure]\n\n-\
+      \ **Deliver:**\n  1. `[GATE-F1] src/macos/ComposerAttempts.swift:receive(_:current:draft:)`\
+      \ + `tests/macos/StoreTests.swift`: a same-intent, same-authority definitive\
+      \ non-commit (`op == \"composer_result\"`, `ok == false`, `committed == false`,\
+      \ `outcome_unknown == false`) from the sole publish attempt (`request == submission.firstRequest`)\
+      \ MUST settle the reservation as `.rejected` (clearing `unresolved[key]`, resetting\
+      \ `draft?.intent` when owned, and retiring both `submission.latest` and `request`\
+      \ if active/background) regardless of whether a snapshot-triggered read-only\
+      \ lookup (`reconcile(...)`) has already started. Preserve fail-closed behavior\
+      \ for stale-authority receipts, non-`firstRequest` lookup failures, and `outcome_unknown\
+      \ == true`; ensure a late lookup receipt or timeout after rejection cannot disturb\
+      \ a subsequent retry or newer edit. Add regression tests covering both receipt\
+      \ orders (rejection-before-lookup and rejection-after-lookup), post-rejection\
+      \ late lookup isolation, and stale-authority/`outcome_unknown` fail-closed paths.\n\
+      \  2. `[GATE-F2] src/macos/MenuStore.swift`, `src/macos/QuickSearchView.swift`,\
+      \ `src/macos/SettingsHubSheets.swift`, `src/macos/SettingsHubsView.swift`, `tools/offscreen_gallery.swift`,\
+      \ `tests/macos/StoreTests.swift`, `docs/MACOS_DESIGN_SYSTEM.md`:\n     - Delete\
+      \ unused `MenuStore.reloadCommands` while keeping shared reload-command resolution\
+      \ for Menu and Directory; simplify `QuickSearchView.swift` so it resolves reload\
+      \ commands without constructing a throwaway `Candidate` solely for `harness`\
+      \ and `reload_command`. Update callers in `tools/offscreen_gallery.swift:96`\
+      \ and `tests/macos/StoreTests.swift:559-570` covering both declared-command\
+      \ (candidate override and harness fallback) and restart-only (`nil`) branches.\n\
+      \     - Delete forwarding-only alias `SettingsInviteReview` from `src/macos/SettingsHubSheets.swift`,\
+      \ call `SettingsHubEditor(store: store, app: app, original: nil)` directly in\
+      \ `src/macos/SettingsHubsView.swift`, and remove stale `SettingsInviteReview`\
+      \ mentions in `docs/MACOS_DESIGN_SYSTEM.md`.\n  3. `[GATE-DOC] docs/UI_CONTRACT.md`,\
+      \ `site/docs/guide.html`, `docs/DESIGN.md`, `docs/EXPERIENCE.md`: update active\
+      \ guidance still referencing removed per-Hub `Copy MCP URL` row actions in `Connected\
+      \ Hubs`, the moved `Agent Management` selector inside `Manage Hub`, and the\
+      \ former shortcut-first `Agent Apps` order (`docs/UI_CONTRACT.md:50-53`, `site/docs/guide.html:314,327,343`,\
+      \ `docs/DESIGN.md:466,472,478-479`, `docs/EXPERIENCE.md:98,100`).\n\n- **Implementation\
+      \ Notes (Non-Binding):**\n  - In `ComposerAttempts.swift`, check `retire(request)`\
+      \ alongside `retire(submission.latest)` so neither an active publish nor a background\
+      \ lookup timer remains armed after settlement.\n  - Zero visual pixel changes\
+      \ are expected; Visum `cito-uiux-v038/v9` remains valid without re-publishing.\n\
+      \  - Keep product version strictly `0.37.0`, English-only vendor-neutral copy,\
+      \ and zero integration-specific logic in `src/macos/*.swift`.\n\n- **Boundary:**\
+      \ Owner `software-engineer`, isolated worktree, strictly within `allowed_paths`,\
+      \ zero mutations to Rust crates, `Cargo.toml`/`Cargo.lock`, `bin/**`, `plugins/*/bin/**`,\
+      \ live `~/.cito/`, or `/Applications/Cito.app`.\n- **Admit:** `tests/macos/run_swift_tests.sh`\
+      \ PASS (including new `ComposerAttempts` and `reloadCommand` tests), Swift macOS\
+      \ 13 arm64 typecheck exit 0 with 0 warnings, `python3 tools/capture_screenshots.py\
+      \ --offscreen --option-c` exits 0 (`>= 166/166`), `node --test crates/cito-native/tests/support/site-clipboard.mjs`\
+      \ PASS, and `git diff --check` clean.\n- **Recovery:** Stop and report `BLOCKED`\
+      \ if any change requires touching files outside `allowed_paths` or alters visual\
+      \ surfaces requiring Visum republication."
+    verification: tests/macos/run_swift_tests.sh && python3 tools/capture_screenshots.py
+      --offscreen --option-c && node --test crates/cito-native/tests/support/site-clipboard.mjs
+      && git diff --check
+    refs:
+    - src/macos/ComposerAttempts.swift
+    - src/macos/MenuStore.swift
+    - src/macos/QuickSearchView.swift
+    - src/macos/SettingsHubSheets.swift
+    - src/macos/SettingsHubsView.swift
+    - tests/macos/StoreTests.swift
+    - tools/offscreen_gallery.swift
+    - docs/UI_CONTRACT.md
+    - docs/DESIGN.md
+    - docs/EXPERIENCE.md
+    - docs/MACOS_DESIGN_SYSTEM.md
+    - site/docs/guide.html
+    depends_on:
+    - v136.repair-uiux
+    agent: software-engineer
