@@ -117405,7 +117405,7 @@ phases:
   - id: v137.cli-setup
     name: 'CLI & Setup Surfaces: cito whoami, --default-session-scope, --print-invite,
       status ATTENTION & Unified Errors (M2, M5.2–M5.5)'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - crates/cito-native/src/main.rs\n    - crates/cito-native/src/core/cli.rs\n\
       \    - crates/cito-native/src/core/setup/cli.rs\n    - crates/cito-native/src/core/setup/tests.rs\n\
@@ -117454,10 +117454,12 @@ phases:
     depends_on:
     - v137.daemon-mcp-projection
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-29T20:32:26.739586Z'
   - id: v137.macos-stores
     name: macOS WireModels, Stores, AppShell First-Run & Swift Unit Tests (M2–M5 State
       Seam)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - src/macos/WireModels.swift\n    - src/macos/Transport.swift\n\
       \    - src/macos/AppShell.swift\n    - src/macos/AppStore.swift\n    - src/macos/MenuStore.swift\n\
@@ -117520,6 +117522,8 @@ phases:
     - v137.daemon-mcp-projection
     - v137.design-assets
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-29T20:32:26.740156Z'
   - id: v137.macos-views
     name: macOS SwiftUI Views, Stdio Tests & Offscreen Gallery Scenarios (UI_CONTRACT_DELTA
       §§1–5)
@@ -117594,7 +117598,7 @@ phases:
   - id: v137.docs-site
     name: Windows L1+L2 Docs, Hosting/Guide/Architecture Website & Baseline Documentation
       Sync (S1, S2, M5.6-doc)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - docs/DESIGN.md\n    - docs/RELEASING.md\n    - deploy/hub/README.md\n\
       \    - site/docs/hosting.html\n    - site/docs/guide.html\n    - site/docs/architecture.html\n\
@@ -117663,6 +117667,8 @@ phases:
     - v137.daemon-mcp-projection
     - v137.design-assets
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-29T20:32:26.740633Z'
   - id: v137.consolidate
     name: Consolidation, Full Suite Verification & Real Dark/Light UI Captures Published
       to Visum cito-onboarding-ux
