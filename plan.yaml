@@ -116182,7 +116182,7 @@ phases:
   - id: v136.macos-workspace
     name: 'macOS Directory & Inbox Views: Locked Draft Composer, Held Clarity & Approvals
       Polish'
-    status: claimed
+    status: done
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - src/macos/QuickSearchView.swift\n    - src/macos/QuickSearchComposer.swift\n\
       \    - src/macos/QuickSearchInspector.swift\n    - src/macos/InboxView.swift\n\
@@ -116250,6 +116250,25 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-29T08:36:32.316094Z'
+    done_at: '2026-12-29T08:55:15.639659+00:00'
+    evidence: 'Rebased onto main as 0d7a16dc51bd98b198b7c914a39843c631c38995 (source
+      90b60a41eacf7871b8fea9e2a042e3ff9ac5c54c; 6 files changed, 163 insertions, 143
+      deletions). [MAC-WS1] Directory hides redundant scope picker via showsDirectoryScopeFilter,
+      single-layer padded Hub pill (showsActiveBackground:true, no double wrapper
+      fill), Inspector keeps Copy Address primary and drops Hub Management disclosure,
+      manifest-driven reload status; QuickSearchComposer shows human-readable recipient
+      + neutral Draft target capsule (no pin.fill) + mono address below + composerVerificationNotice
+      without manual Check Send Status button. [MAC-WS2] Inbox uses Search Inbox…
+      and shared Hub pill; ApprovalsView uses CitoTokens.urgentApprovalBadge (measured
+      5.78:1 text / 4.44:1 border Light, 6.79:1 / 4.21:1 Dark) on expanded and collapsed
+      badges; InboxReader renders Original delivery held: <reason> + sub-copy + framed
+      View Details separated from Reply. [MAC-WS3] forbidden-token grep 0 matches
+      across all 6 files; swiftc -O -warnings-as-errors -typecheck -target arm64-apple-macos13.0
+      src/macos/*.swift exit 0 (0 warnings); rendered surface cases 23/23 PASS, WindowServer
+      1/1 PASS, git diff --check clean. Known expected gap deferred to v136.consolidate-gallery
+      (which owns tests/macos/): tests/macos/StoreTests.swift:203 (sharedComposerSubmission)
+      still expects manual Check Send Status submit after timeout, while the automatic
+      reconciliation test passes. Worktree removed and branch deleted.'
   - id: v136.consolidate-gallery
     name: Consolidation, Offscreen Gallery & Contrast Repair, Site Assets Refresh
       & Visum v8 Publication
