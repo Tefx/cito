@@ -117598,7 +117598,7 @@ phases:
   - id: v137.docs-site
     name: Windows L1+L2 Docs, Hosting/Guide/Architecture Website & Baseline Documentation
       Sync (S1, S2, M5.6-doc)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - docs/DESIGN.md\n    - docs/RELEASING.md\n    - deploy/hub/README.md\n\
       \    - site/docs/hosting.html\n    - site/docs/guide.html\n    - site/docs/architecture.html\n\
@@ -117669,6 +117669,17 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-29T20:32:26.740633Z'
+    done_at: '2026-12-29T20:49:58.109856+00:00'
+    evidence: 'Rebased cleanly and fast-forwarded onto main as 20685d02e2055a98f950ebdd1e4dfb5aeafacbfe
+      (source commit 3a8d508067beb98fc992d6e6d7e4d363720c382e; 9 files changed, 363
+      insertions, 125 deletions; worktree removed). Delivered honest Windows L1/L2
+      docs, GHCR-primary hosting docs (#docker anchor preserved: 1; zero Prompt Guard
+      matches), DESIGN.md & RELEASING.md sync, guide.html host-name button fixed to
+      Apply, architecture.html canonical private reply addresses, README.md sync,
+      and updated site-clipboard/site-visual-audit tests. Verified: site-clipboard.mjs
+      38/38 passed, packaging/release.py check returned 0.38.0, git diff --check clean,
+      Chromium visual audit 40/40 passed. Note: live Windows clients, WSL2 wake/login,
+      outbound webhook delivery, and GHCR publication not exercised in this docs step.'
   - id: v137.consolidate
     name: Consolidation, Full Suite Verification & Real Dark/Light UI Captures Published
       to Visum cito-onboarding-ux
