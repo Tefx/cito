@@ -54,6 +54,10 @@ pub(super) fn committed_projection(mut result: Value, projection: Result<(), Str
     result
 }
 
+pub(super) fn hub_inspection(action: &Value) -> bool {
+    matches!(string(action, "op"), "whoami" | "export_hub_invite")
+}
+
 pub(super) fn mutating_action(action: &Value) -> bool {
     (action["op"] == "paste_hub_invite" && action["parse_only"] != true)
         || matches!(

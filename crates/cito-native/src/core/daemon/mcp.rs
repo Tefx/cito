@@ -39,6 +39,44 @@ pub(super) use inbox::AckRetry;
 use send::implicit_send;
 pub(super) use sessions::{default_session_title, validate_agent_session};
 
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(crate = "ureq::serde")]
+pub(super) struct CallerCandidate {
+    session_id: String,
+    title: Option<String>,
+    updated_at: Option<u64>,
+}
+
+#[derive(Debug)]
+pub(super) enum ToolError {
+    Legacy(String),
+    AmbiguousCaller {
+        message: String,
+        candidates: Vec<CallerCandidate>,
+    },
+}
+
+impl From<String> for ToolError {
+    fn from(error: String) -> Self {
+        Self::Legacy(error)
+    }
+}
+
+impl From<&str> for ToolError {
+    fn from(error: &str) -> Self {
+        Self::Legacy(error.into())
+    }
+}
+
+impl std::fmt::Display for ToolError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Legacy(error) => f.write_str(error),
+            Self::AmbiguousCaller { message, .. } => write!(f, "AMBIGUOUS_CALLER: {message}"),
+        }
+    }
+}
+
 // MCP embeds inner JSON in a text string. Count both levels of escaping
 // without constructing a second copy of an oversized row.
 struct TextBudget(usize);
@@ -189,9 +227,10 @@ impl ToolCall {
     pub(super) fn execute(&self, snapshot: &HubAccess) -> Result<Value, String> {
         self.execute_with_retry_hint(snapshot)
             .map(|(value, _)| value)
+            .map_err(|error| error.to_string())
     }
 
-    fn execute_with_retry_hint(&self, snapshot: &HubAccess) -> Result<(Value, bool), String> {
+    fn execute_with_retry_hint(&self, snapshot: &HubAccess) -> Result<(Value, bool), ToolError> {
         let value = match self {
             Self::Ready(v) => Ok(v.clone()),
             Self::RegistrationEdit { .. } => {
@@ -226,7 +265,7 @@ impl ToolCall {
                 if !errors.is_empty() {
                     let error = format!("DETACH_PENDING: {}", errors.join("; "));
                     if *pending_is_error {
-                        return Err(error);
+                        return Err(error.into());
                     }
                     if result["outcomes"].is_array() {
                         let sessions = if errors.len() == 1 {
@@ -259,7 +298,7 @@ impl ToolCall {
                 }
                 Ok(result)
             }
-            Self::McpFind(args) => return snapshot.find_listeners(args, None, |_| Ok(())),
+            Self::McpFind(args) => return Ok(snapshot.find_listeners(args, None, |_| Ok(()))?),
             Self::Manage(call) => call.execute(snapshot),
             Self::Find { candidate_hubs, .. } if candidate_hubs.is_empty() => Ok(
                 json!({"ok":true,"shown_count":0,"listeners":[],"warnings":[],"matched_count":0,"online_count":0}),
@@ -270,7 +309,11 @@ impl ToolCall {
                 mine,
                 ..
             } => {
-                return snapshot.find_listeners(args, Some((harness.as_deref(), *mine)), |_| Ok(()))
+                return Ok(snapshot.find_listeners(
+                    args,
+                    Some((harness.as_deref(), *mine)),
+                    |_| Ok(()),
+                )?)
             }
             Self::Listen {
                 hub,
@@ -292,7 +335,11 @@ impl ToolCall {
                 args,
                 caller,
                 meta,
-            } => snapshot.send_from_mcp(hub, args, caller.as_ref(), meta),
+            } => {
+                return snapshot
+                    .send_from_mcp(hub, args, caller.as_ref(), meta)
+                    .map(|value| (value, false))
+            }
             Self::Rename { caller, title } => snapshot.rename_session(
                 string(caller, "harness"),
                 string(caller, "session_id"),
@@ -422,7 +469,7 @@ pub(super) fn dispatch_validated_tool<S: std::borrow::BorrowMut<DaemonService>>(
     name: &str,
     args: &Value,
     meta: &Value,
-) -> Result<Value, String> {
+) -> Result<Value, ToolError> {
     if string(meta, "expected_harness").trim() == "human" {
         return Err("FORBIDDEN: Agent tools cannot change Human device or inbox state".into());
     }
@@ -474,14 +521,40 @@ pub(super) fn dispatch_validated_tool<S: std::borrow::BorrowMut<DaemonService>>(
         }
         (s.access.clone(), work)
     };
-    run_captured(service, access, &work)
+    run_captured_tool(service, access, &work).map_err(|failure| {
+        let ToolError::Legacy(error) = &failure else {
+            return failure;
+        };
+        if name != "cito_send" {
+            return failure;
+        }
+        let (code, detail) = coded_error(error);
+        // An address not found in discovery is not necessarily a retired agent.
+        if detail.trim() == "Target listener does not exist" {
+            return failure;
+        }
+        let copy = crate::core::mcp_protocol::send_error_message(code, detail.trim());
+        if copy == detail.trim() {
+            failure
+        } else {
+            format!("{code}: {copy}").into()
+        }
+    })
 }
 
 pub(super) fn run_captured<S: std::borrow::BorrowMut<DaemonService>>(
     service: &Mutex<S>,
-    mut access: HubAccess,
+    access: HubAccess,
     work: &ToolCall,
 ) -> Result<Value, String> {
+    run_captured_tool(service, access, work).map_err(|error| error.to_string())
+}
+
+fn run_captured_tool<S: std::borrow::BorrowMut<DaemonService>>(
+    service: &Mutex<S>,
+    mut access: HubAccess,
+    work: &ToolCall,
+) -> Result<Value, ToolError> {
     if let ToolCall::McpFind(args) = work {
         if args["hub"].is_null() && access.slots.len() > 1 {
             // Validate each observation before deduplication, ranking and the
@@ -506,7 +579,8 @@ pub(super) fn run_captured<S: std::borrow::BorrowMut<DaemonService>>(
                     }
                     Ok(())
                 })
-                .map(|(value, _)| value);
+                .map(|(value, _)| value)
+                .map_err(Into::into);
         }
     }
     if let ToolCall::RegistrationEdit {
@@ -574,16 +648,20 @@ pub(super) fn run_captured<S: std::borrow::BorrowMut<DaemonService>>(
         };
         let result = drain.execute(&access);
         if result.as_ref().is_ok_and(|value| value["ok"] == false) {
-            return result;
+            return result.map_err(Into::into);
         }
         let mut guard = match service.lock() {
             Ok(guard) => guard,
-            Err(_) => return work.degraded(result, "Daemon lock poisoned during settlement"),
+            Err(_) => {
+                return work
+                    .degraded(result, "Daemon lock poisoned during settlement")
+                    .map_err(Into::into)
+            }
         };
         let value = result?;
         let s = (*guard).borrow_mut();
         if !work.revalidate(s, &access, None) {
-            return work.degraded(Ok(value), STALE_HUB);
+            return work.degraded(Ok(value), STALE_HUB).map_err(Into::into);
         }
         let mut value = value;
         let projection = (|| {
@@ -634,6 +712,7 @@ pub(super) fn run_captured<S: std::borrow::BorrowMut<DaemonService>>(
             access
                 .listen_locked(hub, args, caller, registration)
                 .map(|value| (value, false))
+                .map_err(Into::into)
         } else {
             work.execute_with_retry_hint(&access)
         };
@@ -641,17 +720,23 @@ pub(super) fn run_captured<S: std::borrow::BorrowMut<DaemonService>>(
             Ok((value, retry)) => (Ok(value), retry),
             Err(error) => (Err(error), false),
         };
+        let degraded = |result: Result<Value, ToolError>, reason| match result {
+            Err(error @ ToolError::AmbiguousCaller { .. }) => Err(error),
+            other => work
+                .degraded(other.map_err(|error| error.to_string()), reason)
+                .map_err(Into::into),
+        };
         let mut guard = match service.lock() {
             Ok(guard) => guard,
-            Err(_) => return work.degraded(result, "Daemon lock poisoned during settlement"),
+            Err(_) => return degraded(result, "Daemon lock poisoned during settlement"),
         };
         let s = (*guard).borrow_mut();
-        let stale = |result| work.degraded(result, STALE_HUB);
+        let stale = |result| degraded(result, STALE_HUB);
         if !work.revalidate(s, &access, result.as_mut().ok()) {
             return stale(result);
         }
         let retry_send_auth = matches!(work, ToolCall::Send { .. } | ToolCall::McpSend { .. })
-            && result.as_ref().is_err_and(|e| requires_auth_retry(e));
+            && matches!(&result, Err(ToolError::Legacy(error)) if requires_auth_retry(error));
         if !retried && (retry_send_auth || retry_find_auth) {
             retried = true;
             s.reload_current()?;
@@ -708,6 +793,7 @@ impl DaemonService {
         }
         validate_tool_input(name, args)?;
         dispatch_validated_tool(&Mutex::new(self), name, args, meta)
+            .map_err(|error| error.to_string())
     }
 
     fn prepare_tool(
@@ -878,6 +964,7 @@ impl DaemonService {
     pub(super) fn send(&self, default: &str, args: &Value, meta: &Value) -> Result<Value, String> {
         let caller = self.caller(meta, false)?;
         self.send_from_mcp(default, args, caller.as_ref(), meta)
+            .map_err(|error| error.to_string())
     }
 }
 

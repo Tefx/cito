@@ -502,16 +502,22 @@ impl DaemonService {
         match result {
             Ok(value) => {
                 frame["hub"] = value["hub"].clone();
-                if let Some(warning) = value.get("maintenance_warning") {
-                    frame["maintenance_warning"] = warning.clone();
-                }
                 frame["signal_id"] = value["scoped_signal_id"].clone();
-                if let Some(warning) = value["maintenance_warning"]
-                    .as_str()
-                    .or_else(|| value["warning"].as_str())
-                    .filter(|s| !s.is_empty())
-                {
-                    frame["warning"] = json!(warning);
+                let warning = |key: &str| value[key].as_str().filter(|text| !text.is_empty());
+                match (warning("warning"), warning("maintenance_warning")) {
+                    (Some(visibility), Some(maintenance)) => {
+                        // Older companions prefer maintenance_warning to warning.
+                        // Send a single display advisory so neither is hidden.
+                        frame["warning"] = json!(format!("{visibility}\n{maintenance}"));
+                    }
+                    (visibility, maintenance) => {
+                        if let Some(maintenance) = value.get("maintenance_warning") {
+                            frame["maintenance_warning"] = maintenance.clone();
+                        }
+                        if let Some(warning) = visibility.or(maintenance) {
+                            frame["warning"] = json!(warning);
+                        }
+                    }
                 }
             }
             Err(error) => frame["error"] = json!(error),

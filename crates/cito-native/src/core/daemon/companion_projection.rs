@@ -256,6 +256,15 @@ pub fn project_companion_frame(frame: &mut Value, process_home: &Path) {
         if let Some(raw) = frame["detail"].as_str().or_else(|| frame["error"].as_str()) {
             frame["detail"] = json!(diagnostic(raw, None));
         }
+    } else if frame["op"] == "composer_result" && frame["error"].is_string() {
+        let raw = string(frame, "error");
+        let (code, detail) = crate::core::http_boundary::coded_error(raw);
+        let message = crate::core::mcp_protocol::send_error_message(code, detail.trim());
+        frame["error"] = json!(if message == detail.trim() {
+            diagnostic(raw, None)
+        } else {
+            message.to_owned()
+        });
     } else {
         diagnostics(frame, &["error"]);
     }

@@ -1666,6 +1666,88 @@ fn reviewed_access_edits_do_not_import_an_inactive_oidc_cache() {
 }
 
 #[test]
+fn setup_preserves_oidc_session_default_on_edits_and_rejoins_only() {
+    let url = "https://hub.example.com/team";
+    let issuer = "https://id.example.com";
+    let f = Fixture::new(json!({"hubs":{
+        "work":{"url":url,"authMode":"oidc","issuer":issuer,"clientId":"client","enabled":false},
+        "personal":{"url":"https://private.example.com","authMode":"token","token":"shared;key","enabled":false}
+    }}));
+    f.daemon(&[]);
+    let edit = |patch: Value| {
+        f.action(json!({"op":"setup_save_hub","edit":true,
+        "original_name":"work","name":"work","config":patch}))
+    };
+    let (status, saved) =
+        edit(json!({"url":url,"auth_mode":"oidc","default_session_scope":"workspace"}));
+    assert_eq!(status, 200, "{saved}");
+    assert_eq!(saved["committed"], true);
+    for explicit in [false, true] {
+        let receipt = f.action_ok(
+            json!({"op":"setup_save_hub","name":"work","name_explicit":explicit,
+            "config":{"url":"https://HUB.example.com:443/team/","enabled":false}}),
+        );
+        assert_eq!(receipt["committed"], true, "{receipt}");
+        let raw = read_json(&f.config);
+        assert_eq!(raw["hubs"]["work"]["defaultSessionScope"], "workspace");
+        assert!(raw["hubs"]["work"].get("default_session_scope").is_none());
+    }
+    let identity = f.action_ok(json!({"op":"whoami","hub":"work"}));
+    assert_eq!(identity["status"], "disabled");
+    assert_eq!(identity["is_admin"], Value::Null);
+    assert_eq!(identity["default_session_scope"], "workspace");
+    let (status, moved) = edit(
+        json!({"url":"https://hub.example.com/other","auth_mode":"oidc",
+        "issuer":issuer,"client_id":"client","default_session_scope":"workspace"}),
+    );
+    assert_eq!(status, 200, "{moved}");
+    assert!(read_json(&f.config)["hubs"]["work"]
+        .get("defaultSessionScope")
+        .is_none());
+    assert_eq!(
+        f.action_ok(json!({"op":"whoami","hub":"work"}))["default_session_scope"],
+        "self"
+    );
+    let (bad, _) = f.action(
+        json!({"op":"setup_save_hub","edit":true,"original_name":"personal",
+        "config":{"default_session_scope":"workspace"}}),
+    );
+    assert_eq!(bad, 400);
+    let before = read_json(&f.config);
+    let (status, rejected) = edit(
+        json!({"url":"https://hub.example.com/public","auth_mode":"none",
+        "default_session_scope":"workspace"}),
+    );
+    assert_eq!(status, 400, "{rejected}");
+    assert_eq!(read_json(&f.config), before);
+}
+
+#[test]
+fn export_hub_invite_keeps_token_opt_in_and_trust_local() {
+    let f = Fixture::new(json!({"default_hub":"local","hubs":{
+        "work":{"url":"https://hub.example.com","authMode":"token","token":"shared;key","trust":"trusted","enabled":false},
+        "personal":{"url":"https://private.example.com","authMode":"none","enabled":false}
+    }}));
+    f.daemon(&[]);
+    let export = |hub, include_token| {
+        f.action_ok(json!({"op":"export_hub_invite","hub":hub,"include_token":include_token}))
+    };
+    let redacted = export("work", false);
+    assert_eq!(redacted["includes_token"], false);
+    assert!(redacted["notice"].is_string());
+    assert!(!redacted.to_string().contains("shared;key"));
+    let full = export("work", true);
+    assert_eq!(full["includes_token"], true);
+    let json: Value = serde_json::from_str(full["invite"].as_str().unwrap()).unwrap();
+    assert_eq!(json["token"], "shared;key");
+    assert!(json.get("trust").is_none());
+    let open = export("personal", true);
+    assert_eq!(open["includes_token"], false);
+    assert_eq!(open["auth_mode"], "none");
+    assert!(open["notice"].is_string());
+}
+
+#[test]
 fn setup_save_hub_rejects_preview_replay_before_discovery() {
     use std::os::unix::fs::MetadataExt;
 

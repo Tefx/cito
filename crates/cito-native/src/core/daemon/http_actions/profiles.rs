@@ -180,6 +180,7 @@ pub(super) fn save_hub_base(
     before: &Value,
     action: &Value,
     replay: &mut Option<String>,
+    rejoin: &mut Option<String>,
 ) -> Result<Value, String> {
     let check_endpoint = |profile: &Value| -> Result<(), String> {
         let current = configured_hub_url(profile);
@@ -204,7 +205,26 @@ pub(super) fn save_hub_base(
     };
     let hubs = &before["hubs"];
     let Some(original) = edited_hub(action) else {
-        return checked(&Value::Null);
+        let mut patch = action
+            .get("config")
+            .filter(|v| v.is_object())
+            .unwrap_or(action)
+            .clone();
+        crate::core::config::canonicalize_hub_aliases(&mut patch);
+        let url = configured_hub_url(&patch);
+        if url != "local://" && patch["url"].is_string() {
+            *rejoin = if action["name_explicit"] == true {
+                resolve_explicit_hub_name(string(action, "name")).filter(|name| {
+                    hubs.get(name).is_some_and(|profile| {
+                        same_canonical_hub_endpoint(configured_hub_url(profile), url)
+                    })
+                })
+            } else {
+                crate::core::config::unique_hub_at_endpoint(hubs.as_object(), &patch)?
+                    .map(str::to_owned)
+            };
+        }
+        return checked(rejoin.as_ref().map_or(&Value::Null, |name| &hubs[name]));
     };
     service.check_profile_generation(action, before, &original)?;
     if let Some(source) = hubs.get(&original) {

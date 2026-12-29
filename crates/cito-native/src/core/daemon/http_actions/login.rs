@@ -105,6 +105,44 @@ pub(super) fn login_profile(path: &Path, hub: &str) -> Result<Value, String> {
     Ok(profile)
 }
 
+pub(super) fn whoami(
+    hub: &str,
+    profile: &Value,
+    slot: Option<&crate::core::transport::HubClient>,
+) -> Result<Value, String> {
+    use crate::core::{config::default_session_scope, hub::configured_auth_mode};
+    let auth_mode = configured_auth_mode(profile);
+    let slot = slot.filter(|_| hub_enabled(profile));
+    let account = slot.and_then(|slot| slot.rpc("account_info", &json!({})).ok());
+    let status = if !hub_enabled(profile) {
+        "disabled"
+    } else {
+        slot.map_or("disconnected", |slot| slot.capability_state().status())
+    };
+    let human_scope = slot.filter(|_| account.is_some()).and_then(|slot| {
+        slot.directory()
+            .ok()?
+            .into_iter()
+            .find(|row| super::super::projection::own_inbox(slot, row))?["scope"]
+            .as_str()
+            .filter(|scope| matches!(*scope, "self" | "workspace"))
+            .map(str::to_owned)
+    });
+    Ok(json!({
+        "hub": hub,
+        "endpoint": canonical_hub_endpoint(configured_hub_url(profile))?,
+        "auth_mode": auth_mode,
+        "status": status,
+        "user": slot.and_then(|slot| slot.identity["owner_user"].as_str()).or_else(|| profile["user"].as_str()),
+        "subject": account.as_ref().filter(|_| auth_mode == Some("oidc")).and_then(|row| row["sub"].as_str()),
+        "principal_id": account.as_ref().and_then(|row| row["principal_id"].as_str())
+            .or_else(|| slot.and_then(|slot| slot.identity["principal_id"].as_str())),
+        "is_admin": account.as_ref().and_then(|row| row["can_configure_hub"].as_bool()),
+        "human_scope": human_scope,
+        "default_session_scope": default_session_scope(profile),
+    }))
+}
+
 pub(in crate::core::daemon) fn login_authority_current(
     path: &Path,
     hub: &str,

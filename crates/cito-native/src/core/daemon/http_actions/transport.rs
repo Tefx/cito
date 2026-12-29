@@ -1,5 +1,5 @@
 //! Local HTTP framing, MCP transport, and peer-process attribution.
-use super::super::mcp::dispatch_validated_tool;
+use super::super::mcp::{dispatch_validated_tool, ToolError};
 use super::super::REQUEST_LIMIT;
 use super::*;
 use crate::core::http_boundary::DeadlineStream;
@@ -457,9 +457,21 @@ fn handle_http_request(
             }
             match dispatch_validated_tool(service, &name, &args, &params["_meta"]) {
                 Ok(payload) => {
-                    json!({"isError":false,"content":[{"type":"text","text":payload.to_string()}]})
+                    let mut result = json!({"isError":false,"content":[{"type":"text","text":payload.to_string()}]});
+                    if matches!(name.as_str(), "cito_listen" | "cito_send") {
+                        result["structuredContent"] = payload;
+                    }
+                    result
                 }
-                Err(error) => {
+                Err(ToolError::AmbiguousCaller {
+                    message,
+                    candidates,
+                }) => {
+                    let payload = json!({"ok":false,"error":{"code":"AMBIGUOUS_CALLER","message":message,
+                        "retryable":false},"candidates":candidates});
+                    json!({"isError":true,"content":[{"type":"text","text":payload.to_string()}],"structuredContent":payload})
+                }
+                Err(ToolError::Legacy(error)) => {
                     let (code, message) = crate::core::http_boundary::coded_error(&error);
                     json!({"isError":true,"content":[{"type":"text","text":json!({"ok":false,"error":{"code":code,"message":message.trim(),"retryable":matches!(code,"HUB_UNAVAILABLE"|"UNAVAILABLE"|"INTERNAL_ERROR"|"AUTH_UNAVAILABLE"|"STALE_GENERATION")}}).to_string()}]})
                 }

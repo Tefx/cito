@@ -24,6 +24,7 @@ impl HubAccess {
         required: bool,
     ) -> Result<Option<Value>, String> {
         self.caller_until(meta, required, Instant::now() + Duration::from_millis(1500))
+            .map_err(|error| error.to_string())
     }
 
     pub(super) fn caller_until(
@@ -31,7 +32,7 @@ impl HubAccess {
         meta: &Value,
         required: bool,
         deadline: Instant,
-    ) -> Result<Option<Value>, String> {
+    ) -> Result<Option<Value>, ToolError> {
         let pid_hint = crate::support::caller_pid_hint(meta, true)?.map(u64::from);
         let requested_pid = pid_hint.or_else(|| meta["_http_client"].as_u64());
         let explicit_pid = pid_hint.is_some();
@@ -141,6 +142,15 @@ impl HubAccess {
                 }
                 Ok(reply) => {
                     let code = ErrorCode::from_wire(string(&reply, "error_code"));
+                    if code == Some(ErrorCode::AmbiguousCaller) {
+                        return Err(ToolError::AmbiguousCaller {
+                            message: string(&reply, "message").to_owned(),
+                            candidates: serde_json::from_value(reply["candidates"].clone())
+                                .map_err(|_| {
+                                    "AMBIGUOUS_CALLER: Provider returned invalid candidate metadata"
+                                })?,
+                        });
+                    }
                     if code == Some(ErrorCode::InvalidInput)
                         || (explicit_pid && code != Some(ErrorCode::BindingRequired))
                     {
@@ -148,7 +158,8 @@ impl HubAccess {
                             "{}: {}",
                             string(&reply, "error_code"),
                             string(&reply, "message")
-                        ));
+                        )
+                        .into());
                     }
                     failures.push(reply)
                 }
@@ -174,7 +185,8 @@ impl HubAccess {
                         string(reply, "message")
                     )
                 })
-                .unwrap_or_else(|| "BINDING_REQUIRED: No caller socket bridge found".into()));
+                .unwrap_or_else(|| "BINDING_REQUIRED: No caller socket bridge found".into())
+                .into());
         }
         if required {
             return Err("BINDING_REQUIRED: No caller socket bridge found".into());
@@ -316,6 +328,14 @@ impl HubAccess {
         mut result: Value,
     ) -> Value {
         let hub = &slot.name;
+        if configured_auth_mode(&slot.config) == Some("oidc") && result["scope"] == "self" {
+            let warning = crate::core::mcp_protocol::ONLY_ME_LISTEN_WARNING;
+            if let Some(warnings) = result["warnings"].as_array_mut() {
+                warnings.push(json!(warning));
+            } else {
+                result["warnings"] = json!([warning]);
+            }
+        }
         result["trust"] = json!(crate::core::state::effective_trust(
             string(&slot.config, "url"),
             Some(0),

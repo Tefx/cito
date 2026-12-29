@@ -840,6 +840,58 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
 }
 
 #[test]
+fn codex_native_mcp_does_not_send_or_bind_an_ambiguous_caller() {
+    let _discovery = discovery_serial();
+    let f = Fixture::new(json!({}));
+    let db = cito_native::database::Database::open(&f.home.join(".codex/state_5.sqlite")).unwrap();
+    db.execute("CREATE TABLE threads(id TEXT,cwd TEXT,archived INTEGER,title TEXT,recency_at_ms INTEGER); \
+        INSERT INTO threads VALUES('desktop','/repo',0,NULL,1720000002000),('editor','/repo',0,'Review',1720000001000)", &[]).unwrap();
+    install_provider_command(&f, "codex", json!([CODEX]));
+    f.daemon(&[]);
+    start_live_codex(&f, "desktop");
+    let neutral = json!({"expected_harness":"codex","cwd":"/repo","cli_cmd":"listen"});
+    for (name, args) in [
+        ("cito_listen", json!({"about":"Review"})),
+        (
+            "cito_send",
+            json!({"to":"@self","message":"Do not publish"}),
+        ),
+    ] {
+        let result = f.tool_result(name, args, neutral.clone());
+        assert_eq!(result["isError"], true, "{result}");
+        let error: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(error["error"]["code"], "AMBIGUOUS_CALLER", "{result}");
+        assert_eq!(error, result["structuredContent"]);
+        assert_eq!(
+            error["candidates"],
+            json!([
+                {"session_id":"desktop","title":null,"updated_at":1720000002000u64},
+                {"session_id":"editor","title":"Review","updated_at":1720000001000u64}
+            ])
+        );
+        assert_eq!(error["error"]["message"], "Multiple active Codex threads share this directory; specify --session <session_id> or call from inside the target thread.");
+    }
+    assert!(f
+        .rows("SELECT 1 FROM local_listeners WHERE harness='codex'")
+        .is_empty());
+    assert!(f.rows("SELECT 1 FROM local_sent_idempotency").is_empty());
+
+    let mut explicit = neutral.clone();
+    explicit["expected_session_id"] = json!("editor");
+    assert_eq!(
+        f.tool("cito_listen", json!({"about":"Explicit"}), explicit)["session_id"],
+        "editor"
+    );
+    db.execute("UPDATE threads SET archived=1 WHERE id='editor'", &[])
+        .unwrap();
+    assert_eq!(
+        f.tool("cito_listen", json!({"about":"Only open thread"}), neutral)["session_id"],
+        "desktop"
+    );
+}
+
+#[test]
 fn codex_padded_metadata_and_raw_cached_session_have_consistent_fences() {
     let mut f = Fixture::new(json!({}));
     for thread_id in [" selected-session ", "   "] {
@@ -5265,6 +5317,225 @@ fn wait_oidc(f: &Fixture, hub: &str) {
 }
 
 #[test]
+fn oidc_local_agent_and_human_reply_to_hidden_sender_by_exact_parent() {
+    use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
+    use std::os::unix::fs::PermissionsExt;
+
+    let host = Fixture::new(json!({}));
+    let issuer = renewable_oidc_issuer(&host);
+    let hub_port = port();
+    let url = format!("http://127.0.0.1:{hub_port}");
+    let server = host.spawn(
+        NATIVE,
+        &[
+            "hub",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            &hub_port.to_string(),
+            "--data-dir",
+            host.state.join("hub").to_str().unwrap(),
+            "--auth",
+            "oidc",
+            "--issuer",
+            &issuer,
+            "--client-id",
+            "client",
+        ],
+        &[],
+    );
+    wait(|| {
+        assert!(!host.exited(server), "OIDC Hub exited");
+        std::net::TcpStream::connect(("127.0.0.1", hub_port)).is_ok()
+    });
+    let key =
+        EncodingKey::from_rsa_pem(include_bytes!("../../hub/fixtures/rsa-private.pem")).unwrap();
+    let start = |user, scope| {
+        let f = Fixture::new(json!({"default_hub":"work","hubs":{"work":{
+            "url":url,"authMode":"oidc","issuer":issuer,"clientId":"client","autoListen":false,
+            "defaultSessionScope":scope
+        }}}));
+        let now = cito_native::plugins::now_ms() / 1000;
+        let mut header = Header::new(Algorithm::RS256);
+        header.kid = Some("fixture".into());
+        let token = encode(
+            &header,
+            &json!({"iss":issuer,"sub":user,"aud":"client",
+            "iat":now,"exp":now+600,"preferred_username":user}),
+            &key,
+        )
+        .unwrap();
+        let cache = f.state.join("oidc-token-work.json");
+        fs::write(&cache, json!({"id_token":token,"issuer":issuer,"client_id":"client",
+            "expires_at":now+600,"verified_user":user,"verified_principal_id":format!("oidc:{issuer}|{user}"),
+            "token_sha256":cito_native::core::identity::hash(&token)}).to_string()).unwrap();
+        fs::set_permissions(cache, fs::Permissions::from_mode(0o600)).unwrap();
+        let meta = f.provider("delivered_unconfirmed");
+        if user == "bob" {
+            f.recording_daemon();
+        } else {
+            f.daemon(&[]);
+        }
+        wait_oidc(&f, "work");
+        (f, meta)
+    };
+    let (alice, alice_meta) = start("alice", "self");
+    let (bob, bob_meta) = start("bob", "workspace");
+    let a_wire = alice.tool_result(
+        "cito_listen",
+        json!({"hub":"work","about":"Private agent"}),
+        alice_meta.clone(),
+    );
+    assert_eq!(a_wire["isError"], false, "{a_wire}");
+    let a = &a_wire["structuredContent"];
+    assert_eq!(a["scope"], "self");
+    assert!(a["warnings"][0].as_str().unwrap().contains("Only Me"));
+    let a_id = &a["listener_id"];
+    let hidden = bob.tool("cito_find", json!({"hub":"work","query":a_id}), json!({}));
+    assert_eq!(hidden["shown_count"], 0, "{hidden}");
+    for request in [
+        json!({"to":a_id,"message":"New chat"}),
+        json!({"to":a_id,"message":"Not a reply","in_reply_to":"missing","parent_seq":1}),
+    ] {
+        let denied = bob.tool_result("cito_send", request, bob_meta.clone());
+        assert_eq!(denied["isError"], true, "{denied}");
+        assert!(
+            denied.to_string().contains("FORBIDDEN_TARGET_SCOPE"),
+            "{denied}"
+        );
+        assert!(bob
+            .rows("SELECT * FROM local_listeners WHERE hub='work' AND harness='fixture'")
+            .is_empty());
+    }
+
+    let b = bob.tool(
+        "cito_listen",
+        json!({"hub":"work","about":"Discoverable agent"}),
+        bob_meta.clone(),
+    );
+    assert_eq!(b["scope"], "workspace");
+    assert!(b["warnings"].is_null());
+    let first_wire = alice.tool_result(
+        "cito_send",
+        json!({"to":b["listener_id"],"message":"Start agent thread"}),
+        alice_meta.clone(),
+    );
+    assert_eq!(first_wire["isError"], false, "{first_wire}");
+    let first = &first_wire["structuredContent"];
+    assert_eq!(
+        *first,
+        serde_json::from_str::<Value>(first_wire["content"][0]["text"].as_str().unwrap()).unwrap()
+    );
+    assert!(first["reply_grant_expires_at_ms"].is_number(), "{first}");
+    assert!(first["warnings"][0]
+        .as_str()
+        .unwrap()
+        .contains("up to 7 days"));
+    let mut args = json!({"to":a_id,"in_reply_to":first["signal_id"],"parent_seq":first["seq"],
+        "message":"Agent reply","idempotency_key":"agent-reply"});
+    let agent = bob.tool("cito_send", args.clone(), bob_meta.clone());
+    assert_eq!(
+        bob.tool("cito_send", args.clone(), bob_meta.clone())["seq"],
+        agent["seq"]
+    );
+    args["parent_seq"] = json!(first["seq"].as_i64().unwrap() + 1);
+    let conflict = bob.tool_result("cito_send", args, bob_meta);
+    assert!(
+        conflict.to_string().contains("IDEMPOTENCY_KEY_CONFLICT"),
+        "{conflict}"
+    );
+
+    let bob_hub = || {
+        bob.snapshot()["hubs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "work")
+            .unwrap()
+            .clone()
+    };
+    wait(|| bob_hub()["human_can_set_scope"] == true);
+    let projected = bob_hub();
+    assert_eq!(projected["supports_scoped_reply_grant"], true);
+    assert_eq!(projected["human_scope"], "self");
+    assert_eq!(projected["default_session_scope"], "workspace");
+    bob.action_ok(json!({"op":"human_inbox_update","hub":"work","scope":"workspace",
+        "expected_control_revision":projected["human_control_revision"],"expected_authority":projected["action_authority"]}));
+    let human = alice.tool(
+        "cito_send",
+        json!({"hub":"work","to":"@bob","message":"Start human thread"}),
+        alice_meta.clone(),
+    );
+    let activity = || {
+        bob.action_ok(json!({"op":"query_directory","hub":"work","mode":"activity","filter":"me"}))
+            ["activity"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["seq"] == human["seq"])
+            .cloned()
+    };
+    wait(|| activity().is_some());
+    let received = activity().unwrap();
+    assert_eq!(received["can_reply"], true, "{received}");
+    assert_eq!(received["can_follow_up"], false, "{received}");
+    let reply = send_human(
+        &bob,
+        json!({"hub":"work","to":received["from_scoped_id"],
+        "in_reply_to":received["signal_id"],"parent_seq":received["seq"],"message":"Human reply"}),
+    );
+    assert!(reply["seq"].as_i64().unwrap() > human["seq"].as_i64().unwrap());
+    let db = host.db("hub/hub.sqlite");
+    assert!(db
+        .query(
+            "SELECT acked_at_ms FROM hub_signals WHERE seq=?",
+            &[human["seq"].clone()]
+        )
+        .unwrap()[0]["acked_at_ms"]
+        .is_number());
+
+    // A committed visibility notice remains visible alongside local maintenance failure.
+    let projected = bob_hub();
+    bob.action_ok(json!({"op":"human_inbox_update","hub":"work","scope":"self",
+        "expected_control_revision":projected["human_control_revision"],"expected_authority":projected["action_authority"]}));
+    alice.tool(
+        "cito_listen",
+        json!({"hub":"work","about":"Public agent","scope":"workspace"}),
+        alice_meta,
+    );
+    bob.db("state.sqlite").execute("CREATE TRIGGER lose_visibility_receipt BEFORE UPDATE ON local_sent_idempotency BEGIN SELECT RAISE(ABORT,'lost local history'); END", &[]).unwrap();
+    let outbound = send_human(
+        &bob,
+        json!({"hub":"work","to":a_id,"message":"Private Human started a thread","request_id":"visibility-receipt"}),
+    );
+    assert!(
+        outbound["warning"]
+            .as_str()
+            .unwrap()
+            .contains("up to 7 days"),
+        "{outbound}"
+    );
+    assert!(outbound["maintenance_warning"].is_string(), "{outbound}");
+    let composer = || {
+        ui_frames(&bob)
+            .into_iter()
+            .find(|row| row["op"] == "composer_result" && row["request_id"] == "visibility-receipt")
+    };
+    wait(|| composer().is_some());
+    let frame = composer().unwrap();
+    for key in ["warning", "maintenance_warning"] {
+        assert!(
+            frame["warning"]
+                .as_str()
+                .unwrap()
+                .contains(outbound[key].as_str().unwrap()),
+            "{frame}"
+        );
+    }
+    assert!(frame["maintenance_warning"].is_null());
+}
+
+#[test]
 fn cli_status_keeps_verified_oidc_identity_in_json_only() {
     use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
     use std::os::unix::fs::PermissionsExt;
@@ -5332,8 +5603,21 @@ fn cli_status_keeps_verified_oidc_identity_in_json_only() {
     }
     let daemon = f.daemon(&[]);
     // Health may precede OIDC recovery. Wait for the target slot, then request Settings once.
-    for (hub, _) in accounts {
+    for (hub, admin) in accounts {
         wait_oidc(&f, hub);
+        let identity = f.action_ok(json!({"op":"whoami","hub":hub}));
+        assert_eq!(
+            identity,
+            json!({"hub":hub,"endpoint":hubs[hub]["url"],"auth_mode":"oidc",
+            "status":"connected","user":"alice","subject":subject,"principal_id":principal,"is_admin":admin,
+            "human_scope":"self","default_session_scope":"self"})
+        );
+        let invite = f.action_ok(json!({"op":"export_hub_invite","hub":hub,"include_token":true}));
+        assert_eq!(invite["includes_token"], false);
+        let text = invite["invite"].as_str().unwrap();
+        assert!(text.ends_with("--auth oidc"), "{invite}");
+        assert!(!text.contains(&token));
+        assert!(!text.contains(&subject));
         f.action_ok(json!({"op":"open_settings","hub":hub}));
     }
     wait(|| {

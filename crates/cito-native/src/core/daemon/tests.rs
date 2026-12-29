@@ -10662,6 +10662,49 @@ fn next_send_rpc(listener: &TcpListener) -> Result<(TcpStream, Value), String> {
 }
 
 #[test]
+fn hidden_exact_replies_never_probe_or_publish_on_a_legacy_hub() -> Result<(), String> {
+    let (_dir, mut service) = TestService::local()?;
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    service.replace_slot(HubClient::new(
+        "work".into(),
+        json!({"url":format!("http://{}", listener.local_addr().unwrap())}),
+        "alice",
+        None,
+    ));
+    assert!(!service.slot("work")?.supports_scoped_reply_grant());
+    let args = json!({"hub":"work","to":"work:bob-1000000000000000","message":"Reply",
+        "in_reply_to":"work:source","parent_seq":1,"idempotency_key":"legacy"});
+    let access = &service.access;
+    thread::scope(|scope| -> Result<(), String> {
+        let call = scope.spawn(|| access.send_from("work", &args, None, SendMode::Publish));
+        let (mut stream, request) = next_send_rpc(&listener)?;
+        assert_eq!(request["op"], "kv_snapshot");
+        respond(
+            &mut stream,
+            200,
+            &json!({"ok":true,"result":{"entries":[]}}),
+        );
+        let result = call.join().unwrap().unwrap_err();
+        assert_eq!(
+            crate::core::http_boundary::coded_error(&result).0,
+            "FORBIDDEN_TARGET_SCOPE"
+        );
+        listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        Ok(())
+    })?;
+    assert!(service
+        .state
+        .db
+        .query("SELECT 1 FROM local_sent_idempotency", &[])?
+        .is_empty());
+    Ok(())
+}
+
+#[test]
 fn racing_send_recovery_retains_the_publish_hint_in_either_order() -> Result<(), String> {
     let (_dir, mut service) = TestService::local()?;
     let target = service.listen(

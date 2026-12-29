@@ -335,7 +335,7 @@ struct InventorySample {
     status: InventoryStatus,
 }
 
-fn own_inbox(slot: &HubClient, row: &Value) -> bool {
+pub(super) fn own_inbox(slot: &HubClient, row: &Value) -> bool {
     row["harness"] == "human"
         && crate::core::auth::principal_matches(string(row, "principal_id"), &slot.identity)
 }
@@ -750,7 +750,24 @@ impl DaemonService {
         let enabled = config["enabled"].as_bool().unwrap_or(true);
         let live = live.filter(|_| enabled);
         let saved_url = &config["url"];
-        let config = live.map_or(config, |(slot, _)| &slot.config);
+        let mut offline_profile;
+        let config = match live {
+            Some((slot, _)) => &slot.config,
+            None => {
+                offline_profile = config.clone();
+                if crate::plugins::apply_hub_url_override(
+                    name,
+                    &self.config.default_hub,
+                    &mut offline_profile,
+                )
+                .is_ok()
+                {
+                    &offline_profile
+                } else {
+                    config
+                }
+            }
+        };
         let status = if enabled {
             live.map_or("disconnected", |(_, sample)| sample.capabilities.status())
         } else {
@@ -767,6 +784,9 @@ impl DaemonService {
             "can_login":enabled && oidc && status != "connected",
             "error":live.filter(|(_,sample)| sample.capabilities.role_denied()).map(|_|crate::core::http_boundary::OIDC_ROLE_DENIAL).or_else(|| self.hub_error(name).filter(|_| enabled).map(|(error,_)|error.as_str()))});
         hub["saved_url"] = saved_url.clone();
+        hub["default_session_scope"] = json!(crate::core::config::default_session_scope(config));
+        hub["supports_scoped_reply_grant"] =
+            json!(live.is_some_and(|(_, sample)| sample.capabilities.supports_scoped_reply_grant));
         hub["profile_generation"] = json!(self.profile_generation(name));
         if !builtin {
             // Legacy token-mode profiles may have an empty or missing credential.
@@ -837,6 +857,7 @@ impl DaemonService {
             }
             self.project_human(None, false, false)
         };
+        hub["auth_reason"] = hub["capabilities"]["auth_reason"].clone();
         if let (Some(out), Value::Object(fields)) = (hub.as_object_mut(), projection) {
             out.extend(fields);
         }
@@ -1383,8 +1404,14 @@ impl DaemonService {
                 let can_reply = for_me && authority.is_some_and(|(slot, sample)| {
                     // A reply must target the retained sender Node, not a handle.
                     sender_route(hub, source.as_deref()).is_some_and(|sender_id| {
-                        !same_node_id(&sender_id, target_id) && is_node_routable(
-                            &self.state, slot, peers, &sender_id, now, !sample.capabilities.observation_current,
+                        !same_node_id(&sender_id, target_id) && (
+                            (sample.capabilities.supports_scoped_reply_grant
+                                && configured_auth_mode(&slot.config) == Some("oidc")
+                                && row["seq"].as_i64().is_some_and(|seq| seq > 0)
+                                && crate::core::identity::valid_raw_id(string(&row, "signal_id")))
+                            || is_node_routable(
+                                &self.state, slot, peers, &sender_id, now, !sample.capabilities.observation_current,
+                            )
                         )
                     })
                 });

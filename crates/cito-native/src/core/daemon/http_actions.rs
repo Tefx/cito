@@ -206,6 +206,9 @@ pub(super) fn dispatch_action(
         .transpose()?;
     let result = dispatch_action_inner(service, action, ui_generation);
     drop(_setup);
+    if super::action::hub_inspection(action) && (ui_generation.is_none() || result.is_ok()) {
+        return result;
+    }
     settle_action(service, action, ui_generation, result, None)
 }
 
@@ -407,6 +410,53 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
         }
         return result;
     }
+    if super::action::hub_inspection(action) {
+        let hub = if action["hub"].is_null() {
+            s.config.default_hub.clone()
+        } else {
+            action_hub(action)?.to_owned()
+        };
+        let path = s.config.config_path.clone();
+        let profile = login_profile(&path, &hub)?;
+        let slot = s
+            .slots
+            .get(&hub)
+            .filter(|slot| {
+                !slot.closed.load(Ordering::Acquire)
+                    && same_profile_authority(&profile, &slot.config)
+                    && ["token", "user"]
+                        .iter()
+                        .all(|key| profile[*key] == slot.config[*key])
+            })
+            .cloned();
+        drop(guard);
+        let result = if op == "whoami" {
+            login::whoami(&hub, &profile, slot.as_ref())
+        } else {
+            directory::export_hub_invite(&hub, &profile, action)
+        }?;
+        let mut guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
+        let s = (*guard).borrow_mut();
+        s.check_action(ui)?;
+        if login_profile(&path, &hub).as_ref() != Ok(&profile)
+            || slot.as_ref().is_some_and(|old| {
+                old.closed.load(Ordering::Acquire)
+                    || s.slots
+                        .get(&hub)
+                        .is_none_or(|live| !Arc::ptr_eq(&old.closed, &live.closed))
+            })
+        {
+            return Err(STALE_HUB.into());
+        }
+        if ui.is_some() {
+            let mut frame = result.clone();
+            frame["op"] = action["op"].clone();
+            frame["request_id"] = action["request_id"].clone();
+            frame["ok"] = json!(true);
+            s.emit(frame);
+        }
+        return Ok(result);
+    }
     if op == "set_host_hub" {
         drop(guard);
         let result = prepare::edit_host(owner, action, ui);
@@ -479,6 +529,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
         };
         let mut invited = None;
         let mut replay = None;
+        let mut rejoin = None;
         let review = action.get("reviewed_invite");
         let state_dir = s.config.state_dir.clone();
         let (before, base) = if op == "paste_hub_invite" || review.is_some() {
@@ -505,7 +556,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
                 return Err("INVALID_INPUT: Review the Hub invite before joining.".into());
             }
             let raw = s.raw_config()?;
-            let base = save_hub_base(s, &raw, action, &mut replay);
+            let base = save_hub_base(s, &raw, action, &mut replay, &mut rejoin);
             (raw, Some(base))
         };
         // Refuse a self-invite before contacting its discovery endpoint. The
@@ -557,7 +608,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
                 }
                 check_self(&merged)?;
                 let explicit_auth = patch["authMode"].is_string();
-                let metadata_edit = ["user", "autoListen", "trust"]
+                let metadata_edit = ["user", "autoListen", "trust", "defaultSessionScope"]
                     .iter()
                     .any(|key| merged.get(*key) != base.get(*key))
                     || edited_hub(&submitted).is_some_and(|name| {
@@ -565,6 +616,14 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
                             .as_str()
                             .is_some_and(|new| !new.is_empty() && new != name)
                     });
+                // A repoint discards the old visibility policy, but must still
+                // validate any submitted scope against the new access mode.
+                let discarded_scope = patch.get("defaultSessionScope").filter(|value| {
+                    !value.is_null() && merged.get("defaultSessionScope").is_none()
+                });
+                if let Some(scope) = discarded_scope {
+                    merged["defaultSessionScope"] = scope.clone();
+                }
                 admit_hub_config(
                     &base,
                     merged,
@@ -572,7 +631,14 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
                     submitted["reset_name"] == true || (explicit_auth && !metadata_edit),
                     None,
                 )
-                .map(|(config, warning, health)| (config, trust_choice, warning, health))
+                .map(|(mut config, warning, health)| {
+                    if discarded_scope.is_some() {
+                        if let Some(fields) = config.as_object_mut() {
+                            fields.remove("defaultSessionScope");
+                        }
+                    }
+                    (config, trust_choice, warning, health)
+                })
             })
         } else {
             let (invite, trust_choice) = if let Some(intent) = review {
@@ -609,7 +675,8 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
         };
         let prepared = discovered.and_then(|(config, trust_choice, warning, health)| {
             submitted["config"] = config;
-            let target = HubSaveTarget::resolve(&submitted, &before, invited, replay.as_deref())?;
+            let target =
+                HubSaveTarget::resolve(&submitted, &before, invited.or(rejoin), replay.as_deref())?;
             Ok((target, trust_choice, warning, health))
         });
         let resolved = prepared

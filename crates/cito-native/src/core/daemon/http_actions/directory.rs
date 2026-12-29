@@ -1,6 +1,30 @@
 //! Coalesced Directory queries, Activity selection and correlated results.
 use super::*;
 
+pub(super) fn export_hub_invite(
+    hub: &str,
+    profile: &Value,
+    action: &Value,
+) -> Result<Value, String> {
+    let include_token = action.get("include_token").map_or(Ok(false), |value| {
+        value
+            .as_bool()
+            .ok_or("INVALID_INPUT: include_token must be a boolean")
+    })?;
+    let auth_mode = crate::core::hub::configured_auth_mode(profile)
+        .ok_or("INVALID_INPUT: Hub authentication mode is unknown")?;
+    let export = crate::core::config::format_hub_invite(
+        configured_hub_url(profile),
+        auth_mode,
+        profile["token"].as_str(),
+        include_token,
+    )?;
+    Ok(
+        json!({"hub":hub,"invite":export.invite,"notice":export.notice,
+        "auth_mode":auth_mode,"includes_token":auth_mode == "token" && include_token}),
+    )
+}
+
 pub(super) fn run_directory_action(
     service: &Arc<Mutex<DaemonService>>,
     action: &Value,
