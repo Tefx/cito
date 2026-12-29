@@ -9,6 +9,7 @@ struct QuickSearchComposer: View {
     let browsingAway: Bool
     let windowHeight: CGFloat
     var focusRequest: UUID? = nil
+    var directoryRecipient: String? = nil
     let onEscape: () -> Void
     @State private var editorWidth: CGFloat = 280
 
@@ -28,15 +29,12 @@ struct QuickSearchComposer: View {
     }
     private var address: String { store.composerDisplayTarget ?? draft.pin.target }
     private var sending: Bool { store.composerStatus == .sending }
-    private var checking: Bool {
-        store.composerStatus == .checkSendStatus || (store.composerStatus == .ready && store.sendProtectionDeadline != nil)
-    }
+    private var verificationNotice: String? { store.composerVerificationNotice }
     private var connected: Bool { app.hub(draft.pin.authority.hub)?.readiness == .connected }
-    private var editable: Bool { !app.draftEditFenceActive && !sending && (!checking || store.sendProtectionExpired) }
+    private var editable: Bool { !app.draftEditFenceActive && !sending && (verificationNotice == nil || store.sendProtectionExpired) }
     private var canSubmit: Bool {
-        guard !app.draftEditFenceActive, connected, let live = store.draft, live.pin == draft.pin,
-              !live.text.trimmedWhitespace.isEmpty else { return false }
-        if checking { return !store.sendProtectionExpired }
+        guard !app.draftEditFenceActive, connected, verificationNotice == nil,
+              let live = store.draft, live.pin == draft.pin, !live.text.trimmedWhitespace.isEmpty else { return false }
         if case .retryable = store.composerStatus { return true }
         return store.composerStatus == .ready
     }
@@ -59,7 +57,10 @@ struct QuickSearchComposer: View {
             }), isEditable: editable, onSubmit: submit, onCancel: onEscape)
             .frame(height: editorHeight(width: editorWidth))
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { editorWidth = $0 }
-            .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(CitoTokens.border(.muted)).allowsHitTesting(false) }
+            .overlay {
+                RoundedRectangle(cornerRadius: CitoTokens.Radius.field)
+                    .strokeBorder(CitoTokens.border(.muted), lineWidth: CitoTokens.strokeWidth).allowsHitTesting(false)
+            }
             .background { ComposerFocus(editor: draft.pin.editor, request: focusRequest) }
             status
             actionBar
@@ -72,7 +73,7 @@ struct QuickSearchComposer: View {
 
     private var actionBar: some View {
         HStack(spacing: CitoTokens.Spacing.small) {
-            if editable, connected, store.composerStatus == .ready, !checking {
+            if editable, connected, store.composerStatus == .ready, verificationNotice == nil {
                 ViewThatFits(in: .horizontal) {
                     Text("Return sends · ⇧↵ newline").fixedSize()
                     Text("↵ sends · ⇧↵ line").fixedSize()
@@ -97,25 +98,23 @@ struct QuickSearchComposer: View {
     }
 
     private var submitTitle: String {
-        if checking { return "Check Send Status" }
         if case .retryable = store.composerStatus { return "Retry Send" }
         return "Send"
     }
 
     @ViewBuilder private var status: some View {
-        switch store.composerStatus {
-        case .sending: HStack { ProgressView().controlSize(.small); Text("Sending…") }
-        case .checkSendStatus: statusDetail(verificationDetail)
-        case .blocked(let detail), .retryable(let detail): statusDetail(detail)
-        case .accepted: Text("Sent")
-        case .ready:
-            if checking { statusDetail(verificationDetail) }
-            else if !connected { Text("Hub unavailable").foregroundStyle(CitoTokens.foreground(.muted)) }
+        if let verificationNotice {
+            statusDetail(verificationNotice)
+        } else {
+            switch store.composerStatus {
+            case .sending: HStack { ProgressView().controlSize(.small); Text("Sending…") }
+            case .blocked(let detail), .retryable(let detail): statusDetail(detail)
+            case .accepted: Text("Sent")
+            case .ready:
+                if !connected { Text("Hub unavailable").foregroundStyle(CitoTokens.foreground(.muted)) }
+            case .checkSendStatus: EmptyView()
+            }
         }
-    }
-
-    private var verificationDetail: String {
-        store.sendProtectionExpired ? "Send verification expired. Editing and sending may duplicate the message." : "Delivery is unconfirmed."
     }
 
     private func statusDetail(_ detail: String) -> some View {
@@ -128,27 +127,43 @@ struct QuickSearchComposer: View {
     }
 
     private var destinationBar: some View {
-        HStack(spacing: CitoTokens.Spacing.small) {
-            let destinationFont: Font = switch draft.pin.origin {
-            case .followUp: CitoTokens.secondary.weight(.medium)
-            case .directory, .reply: CitoTokens.opaqueValue
+        let directory = draft.pin.origin == .directory
+        let label = directory ? directoryRecipient ?? "Session" : address
+        let prefix = Text(verbatim: destinationPrefix).font(CitoTokens.secondary)
+            .foregroundColor(CitoTokens.foreground(.muted))
+        let targetFont: Font = switch draft.pin.origin {
+        case .directory: CitoTokens.body.weight(.semibold)
+        case .reply: CitoTokens.opaqueValue
+        case .followUp: CitoTokens.secondary.weight(.medium)
+        }
+        let target = Text(verbatim: label).font(targetFont)
+        return VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
+            HStack(spacing: CitoTokens.Spacing.small) {
+                destinationLine(Text("\(prefix) \(target)"), help: "\(destinationPrefix) \(label)")
+                if directory || browsingAway {
+                    let shape = Capsule(style: .circular)
+                    Text("Draft target").font(CitoTokens.meta.weight(.semibold))
+                        .foregroundStyle(CitoTokens.foreground(.muted))
+                        .padding(.horizontal, CitoTokens.Spacing.small).padding(.vertical, CitoTokens.Spacing.tiny)
+                        .background(CitoTokens.background(.muted), in: shape)
+                        .overlay { shape.strokeBorder(CitoTokens.border(.muted), lineWidth: CitoTokens.strokeWidth).allowsHitTesting(false) }
+                        .fixedSize()
+                }
             }
-            let prefix = Text(verbatim: destinationPrefix).font(CitoTokens.secondary)
-                .foregroundColor(CitoTokens.foreground(.muted))
-            let target = Text(verbatim: address).font(destinationFont)
-            let recipient = Text("\(prefix) \(target)").textSelection(.enabled).help(address)
-            ViewThatFits(in: .horizontal) {
-                recipient.fixedSize()
-                ScrollView(.horizontal) { recipient }.frame(height: 20)
-            }.frame(maxWidth: .infinity, alignment: .leading)
-            if browsingAway {
-                Label("Pinned", systemImage: "pin.fill").font(CitoTokens.meta.weight(.semibold))
-                    .foregroundStyle(CitoTokens.foreground(.muted))
-                    .padding(.horizontal, CitoTokens.Spacing.small).padding(.vertical, CitoTokens.Spacing.tiny)
-                    .background(CitoTokens.background(.muted), in: Capsule())
-                    .fixedSize()
+            if directory {
+                destinationLine(Text(verbatim: address).font(CitoTokens.opaqueValue)
+                    .foregroundColor(CitoTokens.foreground(.muted)), help: address)
+                    .padding(.leading, CitoTokens.Spacing.page)
             }
         }
+    }
+
+    private func destinationLine(_ text: Text, help: String) -> some View {
+        let line = text.textSelection(.enabled).help(help).fixedSize()
+        return ViewThatFits(in: .horizontal) {
+            line
+            ScrollView(.horizontal) { line }.frame(height: 20)
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func editorHeight(width: CGFloat) -> CGFloat {
@@ -245,8 +260,11 @@ struct WorkspaceFilterMenu<Value: Hashable>: View {
             if sections.contains(where: { $0.title != nil }) {
                 CitoSectionedFilterMenu(title: title, accessibilityTitle: accessibilityTitle, isActive: isActive,
                                         reset: model.reset, sections: sections, selected: selected, select: select)
+                    .background(isActive ? CitoTokens.background(.accent) : .clear,
+                                in: RoundedRectangle(cornerRadius: CitoTokens.Radius.field))
             } else {
-                CitoFilterMenu(title: title, accessibilityTitle: accessibilityTitle, isActive: isActive) {
+                CitoFilterMenu(title: title, accessibilityTitle: accessibilityTitle, isActive: isActive,
+                               showsActiveBackground: true) {
                     choice(model.reset)
                     ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
                         Divider()
@@ -256,9 +274,8 @@ struct WorkspaceFilterMenu<Value: Hashable>: View {
             }
         }
         .fixedSize(horizontal: !isActive && !compressTitle, vertical: true)
-        .frame(maxWidth: isActive ? 124 : nil)
-        // Native Menu may draw its title outside the SwiftUI label's background.
-        .background(isActive ? CitoTokens.background(.accent) : .clear, in: RoundedRectangle(cornerRadius: 6))
+        // Preserve the native title's width budget inside the padded pill.
+        .frame(maxWidth: isActive ? 124 + 2 * CitoTokens.Spacing.tiny : nil)
         .help(title)
     }
 

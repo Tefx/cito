@@ -24,7 +24,6 @@ struct QuickSearchInspector: View {
     @Binding var rename: Rename?
     let message: () -> Void
     let copy: (RemotePeer) -> Bool
-    @State private var managementExpanded = false
     @FocusState private var titleFocused: Bool
 
     private var hub: Hub? { peer.hub.flatMap(app.hub) }
@@ -46,7 +45,6 @@ struct QuickSearchInspector: View {
         }
         .frame(maxHeight: .infinity)
         .controlSize(.small)
-        .onChange(of: OpaqueString(wrappedValue: peer.routeID)) { _ in managementExpanded = false }
     }
 
     @ViewBuilder
@@ -135,19 +133,6 @@ struct QuickSearchInspector: View {
                 Button(pinned ? "Unpin" : "Pin") { submit(.attachment(pinned ? .unpin : .pin)) }.disabled(!manage)
             }
         })
-        CitoDisclosureRow(isExpanded: $managementExpanded) {
-            CitoSection(title: "Management Details") {
-                Text(grantDescription)
-                Text(policyDescription)
-                if let count = hub?.active_grant_count {
-                    Text("Active grants on this Hub: \(count)").monospacedDigit()
-                }
-            }
-            .font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
-            .textSelection(.enabled).padding(.top, CitoTokens.Spacing.tiny)
-        } label: {
-            CitoInlineRow(title: "Management", trailing: { fact(managementStatus) })
-        }
         if canCompose || canStop {
             Divider()
             CitoActionBar {
@@ -167,36 +152,7 @@ struct QuickSearchInspector: View {
     }
 
     private func fact(_ value: String) -> some View {
-        Text(verbatim: value).font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
-    }
-
-    private var managementStatus: String {
-        if peer.supports_remote_management == false { return "Unavailable" }
-        switch hub?.management_policy {
-        case .off: return "Off"
-        case .allow: return "Allowed"
-        case .ask: return peer.trusted_manager == true ? "Granted" : (peer.trusted_manager == false ? "Approval required" : "Ask")
-        case nil: return "Unknown"
-        }
-    }
-
-    private var grantDescription: String {
-        switch peer.trusted_manager {
-        case true?: "Trusted manager: Yes — this session has been trusted on this Hub."
-        case false? where hub?.management_policy == .ask && peer.supports_remote_management != false:
-            "Trusted manager: No — asks before managing other devices."
-        case false?: "Trusted manager: No."
-        case nil: "Trusted manager: Unknown."
-        }
-    }
-
-    private var policyDescription: String {
-        switch hub?.management_policy {
-        case .off: "This Hub does not allow remote management."
-        case .allow: "This Hub allows remote management without approval."
-        case .ask: "Approval required unless this session is trusted on this Hub."
-        case nil: "This Hub’s approval policy is unknown."
-        }
+        Text(verbatim: value).font(CitoTokens.secondary).foregroundStyle(CitoTokens.foreground(.muted))
     }
 
     private func beginRename() {
@@ -326,7 +282,7 @@ struct DirectorySessionFacts: View {
         if let value, !value.trimmedWhitespace.isEmpty {
             GridRow {
                 Text(label).font(CitoTokens.secondary.weight(.semibold)).fixedSize()
-                Text(verbatim: value).font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
+                Text(verbatim: value).font(CitoTokens.secondary).foregroundStyle(CitoTokens.foreground(.muted))
                     .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
         }

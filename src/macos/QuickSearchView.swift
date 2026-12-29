@@ -32,6 +32,7 @@ private struct QuickSearchContent: View {
     @State private var inspecting = false
     @State private var coverageExpanded = false
     @State private var composerFocusRequest: UUID?
+    @State private var composerRecipient: (editor: UUID, label: String)?
     @State private var actionError: (selection: WorkspaceStore.DirectorySelection, text: String)?
     @State private var rename: QuickSearchInspector.Rename?
 
@@ -94,7 +95,8 @@ private struct QuickSearchContent: View {
                                 Divider()
                                 QuickSearchComposer(store: store, app: app, draft: draft,
                                     browsingAway: !isViewingRecipient(draft), windowHeight: geometry.size.height,
-                                    focusRequest: composerFocusRequest, onEscape: { escape(split: split) })
+                                    focusRequest: composerFocusRequest, directoryRecipient: recipientLabel(for: draft),
+                                    onEscape: { escape(split: split) })
                             }
                         }.frame(maxWidth: .infinity, maxHeight: split || drilledIn ? .infinity : nil)
                     }.frame(maxHeight: .infinity)
@@ -112,17 +114,19 @@ private struct QuickSearchContent: View {
         }
         .background(Color(nsColor: CitoPalette.canvas))
         .defaultFocus($searches, true)
-        .onAppear { searches = true }
+        .onAppear { searches = true; rememberComposerRecipient() }
         .onChange(of: store.searchFocusRevision) { _ in inspecting = false; searches = true }
         .onChange(of: store.draft?.pin.editor) { editor in
             if editor != nil, store.draft?.pin.origin.mode == .directory { composerFocusRequest = UUID() }
             else { composerFocusRequest = nil }
+            rememberComposerRecipient()
         }
         .onChange(of: store.directorySelection) { id in
             if actionError?.selection != id { actionError = nil }
         }
         .onChange(of: store.query) { _ in inspecting = false; actionError = nil }
         .onChange(of: store.peers) { peers in
+            rememberComposerRecipient()
             guard let rename, let submitted = rename.submitted,
                   let hub = rename.peer.hub.flatMap(app.hub), rename.fence.sharesProfileAuthority(with: ControlFence(hub)),
                   peers.contains(where: { rename.owns($0) && $0.title?.utf8.elementsEqual(submitted.text.wrappedValue.utf8) == true }) else { return }
@@ -166,7 +170,11 @@ private struct QuickSearchContent: View {
             searchField(short: short)
             VStack(alignment: .leading, spacing: short ? 0 : CitoTokens.Spacing.tiny) {
                 if compact {
-                    HStack(spacing: CitoTokens.Spacing.small) { scopeFilter; Spacer(minLength: 0); counts }
+                    HStack(spacing: CitoTokens.Spacing.small) {
+                        if store.showsDirectoryScopeFilter { scopeFilter }
+                        Spacer(minLength: 0)
+                        counts
+                    }
                 }
                 filterBar(compact: compact)
             }.controlSize(.small).disabled(!active)
@@ -178,12 +186,11 @@ private struct QuickSearchContent: View {
     }
 
     private func searchField(short: Bool) -> some View {
-        let shape = RoundedRectangle(cornerRadius: CitoTokens.Radius.card)
-        return HStack(spacing: CitoTokens.Spacing.small) {
+        HStack(spacing: CitoTokens.Spacing.small) {
             Image(systemName: "magnifyingglass").accessibilityHidden(true)
             TextField("Search Directory", text: Binding(get: { active ? store.query.text.wrappedValue : "" }, set: { text in
                 change { $0.text = .init(wrappedValue: text) }
-            }), prompt: Text("Search Directory").foregroundColor(CitoTokens.foreground(.muted)))
+            }), prompt: CitoTokens.fieldPrompt("Search Directory"))
             .textFieldStyle(.plain).foregroundStyle(.primary)
             .focused($searches)
             .onSubmit(copyOrInspect)
@@ -192,8 +199,7 @@ private struct QuickSearchContent: View {
         }
         .font(CitoTokens.body).foregroundStyle(CitoTokens.foreground(.muted))
         .padding(.horizontal, CitoTokens.Spacing.medium).frame(height: short ? 28 : 34)
-        .background(Color(nsColor: CitoPalette.card), in: shape)
-        .overlay { shape.strokeBorder(CitoTokens.border(searches ? .accent : .muted)).allowsHitTesting(false) }
+        .citoSearchFieldChrome(focused: searches)
     }
 
     private var scopeFilter: some View {
@@ -204,7 +210,7 @@ private struct QuickSearchContent: View {
 
     private func filterBar(compact: Bool) -> some View {
         HStack(spacing: CitoTokens.Spacing.tiny) {
-            if !compact {
+            if !compact && store.showsDirectoryScopeFilter {
                 scopeFilter.fixedSize()
                 filterDivider
             }
@@ -212,7 +218,9 @@ private struct QuickSearchContent: View {
             filterDivider
             deviceMenu
             WorkspaceFilterMenu(model: store.hubFilterMenu, selected: store.query.hub, accessibilityTitle: "Hub filter",
-                                unlistedTitle: singleLineDisplayText(store.query.hub)) { hub in change { $0.hub = hub } }
+                                unlistedTitle: singleLineDisplayText(store.query.hub)) { hub in
+                change { $0.hub = hub }
+            }
             Spacer(minLength: 0)
             if !compact {
                 ViewThatFits(in: .horizontal) { counts; EmptyView() }
@@ -222,8 +230,7 @@ private struct QuickSearchContent: View {
     }
 
     private var filterDivider: some View {
-        Rectangle().fill(Color(nsColor: CitoPalette.hairline)).frame(width: 1, height: 14)
-            .accessibilityHidden(true)
+        CitoTokens.Hairline(axis: .vertical).frame(height: 14)
     }
 
     private var counts: some View {
@@ -480,8 +487,30 @@ private struct QuickSearchContent: View {
     }
 
     private func isViewingRecipient(_ draft: ComposerAttempts.Draft) -> Bool {
-        guard let peer = selectedPeer, peer.hub == draft.pin.authority.hub else { return false }
-        return draft.pin.target.utf8.elementsEqual(peer.routeID.utf8)
+        selectedPeer.map { matchesRecipient($0, draft) } == true
+    }
+
+    private func matchesRecipient(_ peer: RemotePeer, _ draft: ComposerAttempts.Draft) -> Bool {
+        peer.hub == draft.pin.authority.hub && draft.pin.target.utf8.elementsEqual(peer.routeID.utf8)
+    }
+
+    private func recipientLabel(for draft: ComposerAttempts.Draft) -> String? {
+        if let composerRecipient, composerRecipient.editor == draft.pin.editor { return composerRecipient.label }
+        guard let peer = store.peers.first(where: { matchesRecipient($0, draft) }) else { return nil }
+        let harness = singleLineDisplayText(app.menu.harness(peer.harness)?.display_name ?? "")
+        let device = store.deviceName(for: peer)
+        let title = displayTitle(peer)
+        let identity = harness.isEmpty || harness == title ? title : "\(title) · \(harness)"
+        return device.isEmpty ? identity : "\(identity) (\(device))"
+    }
+
+    private func rememberComposerRecipient() {
+        // Keep the label if filtering removes the recipient from the current page.
+        guard let draft = store.draft, draft.pin.origin == .directory, let label = recipientLabel(for: draft) else {
+            composerRecipient = nil
+            return
+        }
+        if composerRecipient?.editor != draft.pin.editor { composerRecipient = (draft.pin.editor, label) }
     }
 
     private var actionablePeer: RemotePeer? { store.directoryActionPeer }
@@ -512,6 +541,7 @@ private struct QuickSearchContent: View {
         guard store.canMessage(peer), store.visiblePeers.contains(peer), let hub = peer.hub,
               selectResult(peerID(peer)) else { return }
         if store.openComposer(hub: hub, target: peer.routeID, display: peer.directoryCopyAddress) {
+            rememberComposerRecipient()
             composerFocusRequest = UUID()
         } else {
             actionError = (peerID(peer), "Finish or cancel the pinned draft before composing to a different address.")
@@ -621,7 +651,7 @@ private struct QuickSearchContent: View {
                 }
             }) {
                 if !context.isEmpty {
-                    Text(verbatim: context).font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
+                    Text(verbatim: context).font(CitoTokens.secondary).foregroundStyle(CitoTokens.foreground(.muted))
                         .textSelection(.enabled)
                 }
                 DirectorySessionFacts(about: nil, repository: candidate.repo, branch: candidate.branch,
@@ -668,15 +698,14 @@ private struct QuickSearchContent: View {
                 Text(verbatim: title).font(CitoTokens.sessionTitle).lineLimit(1).help(title)
                 if !context.isEmpty {
                     Text(verbatim: context).lineLimit(1).font(CitoTokens.secondary)
-                        .foregroundStyle(NativeSurfaceTokens.secondary).help(context)
+                        .foregroundStyle(CitoTokens.foreground(.muted)).help(context)
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
             trailing().fixedSize()
         }.frame(minHeight: 38)
         .contentShape(Rectangle())
         .overlay(alignment: .bottom) {
-            Rectangle().fill(Color(nsColor: CitoPalette.hairline)).frame(height: 1)
-                .padding(.leading, 20 + CitoTokens.Spacing.small).allowsHitTesting(false).accessibilityHidden(true)
+            CitoTokens.Hairline().padding(.leading, 20 + CitoTokens.Spacing.small).allowsHitTesting(false)
         }
         .listRowSeparator(.hidden)
         .listRowBackground(Color.clear)
@@ -713,8 +742,11 @@ private struct QuickSearchContent: View {
     }
 
     private func reloadCommand(_ candidate: DirectoryCandidate) -> String? {
-        [candidate.reload_command, app.menu.harness(candidate.harness)?.reload_command]
-            .compactMap { $0 }.first { !$0.isEmpty }
+        // Directory and menu candidates carry the same manifest projection.
+        app.menu.reloadCommand(Candidate(harness: candidate.harness, title: candidate.title, cwd: candidate.cwd,
+            session_id: candidate.session_id, branch: candidate.branch, endpoint_pid: candidate.endpoint_pid.flatMap(Int.init(exactly:)),
+            listening_hubs: nil, custom_title: candidate.custom_title, needs_reload: candidate.needs_reload,
+            reload_hint: nil, reload_command: candidate.reload_command))
     }
 
     private func contextParts(_ values: [String], excluding title: String) -> [String] {
@@ -747,14 +779,15 @@ struct DirectoryReloadButton: View {
             Label {
                 Text(verbatim: singleLineDisplayText(command)).lineLimit(1).truncationMode(.middle)
             } icon: {
-                Image(systemName: result == .copied ? "checkmark" : "doc.on.doc")
+                Image(systemName: result == .copied ? "checkmark" : result == .failed ? "exclamationmark.circle" : "doc.on.doc")
             }.font(CitoTokens.opaqueValue).foregroundStyle(CitoTokens.foreground(.warning))
                 .frame(maxWidth: 116, alignment: .trailing)
                 .padding(.horizontal, CitoTokens.Spacing.small).padding(.vertical, CitoTokens.Spacing.tiny)
                 .background(CitoTokens.background(.warning), in: Capsule())
         }
         .buttonStyle(.borderless).controlSize(.small)
-        .accessibilityLabel(result == .copied ? "Copied" : "Copy reload command: \(singleLineDisplayText(command))")
+        .accessibilityLabel("Copy reload command: \(singleLineDisplayText(command))")
+        .accessibilityValue(result == .copied ? "Copied" : result == .failed ? "Copy failed" : "")
         .help(result == .failed ? "Could not copy. Inspect the session to select the command." : "Reload Needed · \(command)")
     }
 }

@@ -66,7 +66,7 @@ struct InboxReader: View {
             header
             actions.controlSize(.small)
             if let explanation = store.followUpExplanation(for: item) {
-                Text(verbatim: explanation).font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
+                Text(verbatim: explanation).font(CitoTokens.secondary).foregroundStyle(CitoTokens.foreground(.muted))
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let failure = store.readerFailure {
@@ -77,7 +77,7 @@ struct InboxReader: View {
             } else if copyResult == .failed {
                 Text(preview ? "Could not write to the clipboard. Copy again or load the original to select it manually."
                      : "Could not copy. Select the original text in Details to copy it manually.")
-                    .font(CitoTokens.meta).foregroundStyle(NativeSurfaceTokens.secondary)
+                    .font(CitoTokens.meta).foregroundStyle(CitoTokens.foreground(.muted))
             }
             if let reason = item.activityHeldReason { heldNotice(reason) }
         }
@@ -91,7 +91,7 @@ struct InboxReader: View {
                 VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
                     if preview {
                         Text("Message preview").font(CitoTokens.meta.weight(.semibold))
-                            .foregroundStyle(NativeSurfaceTokens.secondary)
+                            .foregroundStyle(CitoTokens.foreground(.muted))
                     }
                     SelectableAttributedText(source: source, truncated: preview, canCopyRaw: canCopy, onCopyRaw: copyRaw)
                         .frame(maxWidth: CitoTokens.readingMeasure, maxHeight: .infinity, alignment: .leading)
@@ -105,23 +105,31 @@ struct InboxReader: View {
 
     private func heldNotice(_ reason: String) -> some View {
         let shape = RoundedRectangle(cornerRadius: CitoTokens.Radius.card)
-        let guidance = "Check the destination before requesting a resend."
-        let message = "Held: \(reason)"
+        let guidance = "Check the destination before asking to resend. Replying sends a new message."
+        let message = "Original delivery held: \(reason)"
         return HStack(spacing: CitoTokens.Spacing.small) {
-            Label { Text(verbatim: message).fixedSize(horizontal: false, vertical: true) } icon: {
-                Image(systemName: "exclamationmark.triangle").accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
+                Label { Text(verbatim: message) } icon: {
+                    Image(systemName: "exclamationmark.triangle").accessibilityHidden(true)
+                }
+                .font(CitoTokens.secondary.weight(.semibold)).foregroundStyle(CitoTokens.foreground(.warning))
+                Text(verbatim: guidance).font(CitoTokens.secondary).foregroundStyle(CitoTokens.foreground(.muted))
             }
-            Spacer(minLength: 0)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
             if !details && canAct {
-                Button("Check Destination") { details = true }
-                    .buttonStyle(CitoGhostActionStyle(tone: .warning)).fixedSize()
+                Button("View Details") { details = true }
+                    .buttonStyle(CitoGhostActionStyle(tone: .warning))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: CitoTokens.Radius.field)
+                            .strokeBorder(CitoTokens.border(.warning), lineWidth: CitoTokens.strokeWidth).allowsHitTesting(false)
+                    }
+                    .fixedSize()
             }
         }
-        .font(CitoTokens.secondary).foregroundStyle(CitoTokens.foreground(.warning))
         .padding(CitoTokens.Spacing.small)
         .background(CitoTokens.background(.warning), in: shape)
-        .overlay { shape.strokeBorder(CitoTokens.border(.warning)).allowsHitTesting(false) }
-        .help(guidance)
+        .overlay { shape.strokeBorder(CitoTokens.border(.warning), lineWidth: CitoTokens.strokeWidth).allowsHitTesting(false) }
         .contextMenu { Button("Copy Message") { copyToPasteboard("\(message). \(guidance)") } }
     }
 
@@ -150,7 +158,7 @@ struct InboxReader: View {
 
     private func metadataLine(_ value: String) -> some View {
         Text(verbatim: value).font(CitoTokens.tabular(CitoTokens.secondary))
-            .foregroundStyle(NativeSurfaceTokens.secondary).lineLimit(1).help(value)
+            .foregroundStyle(CitoTokens.foreground(.muted)).lineLimit(1).help(value)
     }
 
     private var actions: some View {

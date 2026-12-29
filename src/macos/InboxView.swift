@@ -56,7 +56,7 @@ struct InboxView: View {
                 HStack(spacing: 0) {
                     if split {
                         activityList(compact: false, selected: selected).frame(width: floor(size.width * 0.35))
-                        Rectangle().fill(Color(nsColor: CitoPalette.hairline)).frame(width: 1).accessibilityHidden(true)
+                        CitoTokens.Hairline(axis: .vertical)
                     }
                     VStack(spacing: 0) {
                         GeometryReader { pane in
@@ -120,7 +120,7 @@ struct InboxView: View {
     }
 
     private var hairline: some View {
-        Rectangle().fill(Color(nsColor: CitoPalette.hairline)).frame(height: 1).accessibilityHidden(true)
+        CitoTokens.Hairline()
     }
 
     private func toolbar(wide: Bool) -> some View {
@@ -133,7 +133,7 @@ struct InboxView: View {
                 if !wide { Spacer(minLength: 0) }
             }
             HStack(spacing: spacing) {
-                CitoSearchField(title: "Search Activity…", text: Binding(get: { active ? store.query.text.wrappedValue : "" }, set: { text in
+                CitoSearchField(title: "Search Inbox…", text: Binding(get: { active ? store.query.text.wrappedValue : "" }, set: { text in
                     change { $0.text = .init(wrappedValue: text) }
                 })).disabled(!active)
                 unreadCount
@@ -284,7 +284,7 @@ struct InboxView: View {
     private var selectionBackground: some View {
         let shape = RoundedRectangle(cornerRadius: 8)
         return shape.fill(CitoTokens.background(.muted))
-            .overlay { shape.strokeBorder(listFocused ? CitoTokens.border(.accent) : Color(nsColor: CitoPalette.hairline)) }
+            .overlay { shape.strokeBorder(listFocused ? CitoTokens.border(.accent) : CitoTokens.hairline) }
             .padding(CitoTokens.Spacing.tiny)
     }
 
@@ -308,7 +308,7 @@ struct InboxView: View {
                         Text(verbatim: title).font(CitoTokens.body.weight(item.unread ? .bold : .medium)).lineLimit(1)
                         if let discriminator {
                             Text(verbatim: "· \(discriminator)").font(CitoTokens.secondary)
-                                .foregroundStyle(NativeSurfaceTokens.secondary).lineLimit(1)
+                                .foregroundStyle(CitoTokens.foreground(.muted)).lineLimit(1)
                                 .minimumScaleFactor(0.8).frame(maxWidth: 96, alignment: .leading)
                                 .fixedSize(horizontal: true, vertical: false)
                         }
@@ -316,7 +316,7 @@ struct InboxView: View {
                         .accessibilityLabel(item.unread ? "Unread, \(fullTitle)" : fullTitle)
                         .help(fullTitle)
                 }
-                Text(verbatim: subtitle).font(CitoTokens.tabular()).foregroundStyle(NativeSurfaceTokens.secondary).lineLimit(1).help(subtitle)
+                Text(verbatim: subtitle).font(CitoTokens.tabular()).foregroundStyle(CitoTokens.foreground(.muted)).lineLimit(1).help(subtitle)
                 InboxActivityExcerpt(source: .init(wrappedValue: item.message)).font(CitoTokens.body)
                 if let reason = item.activityHeldReason {
                     CitoStatusPill(tone: .warning, text: "Held").help(reason).accessibilityLabel("Held: \(reason)")

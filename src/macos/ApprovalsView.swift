@@ -59,7 +59,7 @@ struct ApprovalsView: View {
                     sectionTitle("Management Approvals")
                     Spacer(minLength: 0)
                     if !isExpanded && offers.contains(where: { actionable[$0.id]?.urgent == true }) {
-                        Label("Expiring soon", systemImage: "exclamationmark.triangle.fill").font(CitoTokens.meta.weight(.semibold))
+                        urgentBadge("Expiring soon")
                     }
                 }
             }
@@ -77,13 +77,24 @@ struct ApprovalsView: View {
     }
 
     private var separator: some View {
-        Rectangle().fill(Color(nsColor: CitoPalette.hairline)).frame(height: 1).accessibilityHidden(true)
+        CitoTokens.Hairline()
     }
 
     private func inScope(_ approval: ManagementApproval) -> Bool { hub.isEmpty || hub == approval.hub }
 
     private func isSubmitting(_ approval: ManagementApproval, unsubmitted: Set<ManagementApproval.ID>) -> Bool {
         approval.settlement.decision_status == .pending && !unsubmitted.contains(approval.id)
+    }
+
+    private func urgentBadge(_ title: String) -> some View {
+        let palette = CitoTokens.urgentApprovalBadge
+        let shape = Capsule(style: .circular)
+        return Label(title, systemImage: "exclamationmark.triangle")
+            .font(CitoTokens.tabular().weight(.semibold))
+            .padding(.horizontal, CitoTokens.Spacing.small).padding(.vertical, CitoTokens.Spacing.tiny)
+            .foregroundStyle(palette.foreground)
+            .background(palette.background, in: shape)
+            .overlay { shape.strokeBorder(palette.border, lineWidth: CitoTokens.strokeWidth).allowsHitTesting(false) }
     }
 
     private func sectionTitle(_ title: String) -> some View {
@@ -121,7 +132,7 @@ struct ApprovalsView: View {
                 let blocked = app.draftEditFenceActive || app.hub(approval.hub)?.can_manage_trust != true
                 if canApprove {
                     Text("Trust skips future approvals for this session on this Hub until revoked.")
-                        .font(CitoTokens.meta).foregroundStyle(NativeSurfaceTokens.secondary)
+                        .font(CitoTokens.meta).foregroundStyle(CitoTokens.foreground(.muted))
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 CitoActionBar(verticalPadding: 0, leading: {
@@ -144,7 +155,7 @@ struct ApprovalsView: View {
     }
 
     @ViewBuilder private func context(_ metadata: String, approval: ManagementApproval, model: AppStore.ApprovalCard, submitting: Bool) -> some View {
-        Text(verbatim: metadata).font(CitoTokens.secondary).foregroundStyle(NativeSurfaceTokens.secondary)
+        Text(verbatim: metadata).font(CitoTokens.secondary).foregroundStyle(CitoTokens.foreground(.muted))
             .lineLimit(1).help(metadata).textSelection(.enabled)
         if approval.id == review?.approval, approval.settlement.decision_status == .pending,
            approval.settlement.expiresAt > app.approvalClock {
@@ -160,14 +171,9 @@ struct ApprovalsView: View {
                     let seconds = Int(ceil(remaining))
                     let time = String(format: "%d:%02d", seconds / 60, seconds % 60)
                     if model.urgent {
-                        Label("Expiring soon · \(time)", systemImage: "exclamationmark.triangle.fill")
-                            .font(CitoTokens.tabular().weight(.semibold))
-                            .padding(.horizontal, CitoTokens.Spacing.small).padding(.vertical, CitoTokens.Spacing.tiny)
-                            .foregroundStyle(NativeSurfaceTokens.urgentForeground)
-                            .background(NativeSurfaceTokens.urgentBackground, in: Capsule())
-                            .overlay(Capsule().strokeBorder(NativeSurfaceTokens.urgentForeground))
+                        urgentBadge("Expiring soon · \(time)")
                     } else {
-                        Text("Expires in \(time)").font(CitoTokens.tabular()).foregroundStyle(NativeSurfaceTokens.secondary)
+                        Text("Expires in \(time)").font(CitoTokens.tabular()).foregroundStyle(CitoTokens.foreground(.muted))
                     }
                 } else { CitoStatusPill(tone: .muted, text: "Time to decide has ended") }
             case .approved:
