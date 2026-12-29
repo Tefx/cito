@@ -13,6 +13,25 @@ struct ComposerAttempts {
         let authority: ControlFence
         @OpaqueString var target: String
         let origin: Origin
+        var recipient: Recipient? = nil
+
+        struct Recipient: Equatable {
+            @OptionalOpaqueString var principalID: String?
+            let isSelfPrincipal: Bool?
+
+            init(principalID: String? = nil, isSelfPrincipal: Bool?) {
+                self.principalID = principalID
+                self.isSelfPrincipal = isSelfPrincipal
+            }
+
+            func isDifferent(from sender: String?) -> Bool {
+                guard let sender, !sender.isEmpty else { return false }
+                // Prefer the Hub's comparison, which also handles legacy principal spellings.
+                if let isSelfPrincipal { return !isSelfPrincipal }
+                guard let principalID, !principalID.isEmpty else { return false }
+                return !principalID.utf8.elementsEqual(sender.utf8)
+            }
+        }
 
         enum Origin: Equatable {
             case directory

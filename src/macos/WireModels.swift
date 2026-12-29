@@ -240,6 +240,13 @@ struct Hub: Decodable, Equatable {
     private(set) var fleet_active_count: Int? = nil
     private(set) var fleet_offline_count: Int? = nil
     var human_scope: String? = nil
+    @OptionalProjection var default_session_scope: SessionVisibility?
+    @OptionalProjection var supports_scoped_reply_grant: Bool?
+    @OptionalProjection var auth_reason: String?
+    var canSetInboxVisibility: Bool {
+        enabled && readiness == .connected && auth_mode == "oidc" && human_can_set_scope == true
+    }
+    var defaultSessionScope: SessionVisibility? { auth_mode == "oidc" ? default_session_scope ?? .onlyMe : nil }
     var human_state_status: String? = nil
     var attachments: [ChannelAttachment]? = nil
     var is_builtin: Bool? = nil
@@ -275,7 +282,7 @@ struct Hub: Decodable, Equatable {
 
     var readiness: HubReadiness {
         HubReadiness(status: enabled ? status : "disabled", authMode: auth_mode,
-                     authReason: capabilities?.auth_reason, diagnostic: diagnostic)
+                     authReason: auth_reason ?? capabilities?.auth_reason, diagnostic: diagnostic)
     }
 
     var authenticationAction: HubReadiness.Recovery? {
@@ -294,7 +301,7 @@ struct Hub: Decodable, Equatable {
         case name, status, auth_mode, has_saved_token, user, error, auto_listen, human_paused, human_ack_on_delivery,
              human_listener_id, human_can_set_scope, human_control_revision, human_availability,
              available_count, needs_reload_count, fleet_active_count, fleet_offline_count,
-             human_scope, human_state_status, attachments, is_builtin,
+             human_scope, human_state_status, attachments, is_builtin, default_session_scope, supports_scoped_reply_grant, auth_reason,
              supports_workspace_scope, can_login, issuer, client_id, redirect_port, principal_id, established, sub, can_configure_hub, authority_epoch, action_authority, this_mac_human, trust, endpoint, capabilities, mcp_enabled, mcp_url, saved_url, profile_generation
         case can_manage_trust, supports_remote_management, management_policy, trusted_manager, active_grant_count
         case wireEnabled = "enabled", wireDefault = "is_default", wireURL = "url"
@@ -434,6 +441,7 @@ struct RemotePeer: Decodable, Equatable {
     var custom_title: Bool? = nil
     let cwd: String?, repo: String?, branch: String?
     let is_self_principal: Bool?
+    @OptionalProjection var principal_id: String?
     var local_binding: LocalBinding? = nil
     @OptionalProjection var listen_mode: String?
     @OptionalProjection var scope: String?
@@ -611,7 +619,8 @@ struct ActivityItem: Decodable, Equatable {
     var unread: Bool
     @OptionalOpaqueString var row_generation: String?
     @OptionalOpaqueString var body_generation: String?
-    var can_reply: Bool? = nil
+    @OptionalProjection var can_reply: Bool?
+    @OptionalProjection var from_is_self_principal: Bool?
     var display_from_title: String? = nil
     @OptionalProjection var from_title: String?
     @OptionalProjection var in_reply_to: OpaqueSignalID?
@@ -630,6 +639,7 @@ struct ActivityItem: Decodable, Equatable {
         case fromHostId = "from_host_id"
         case message_truncated, target_harness, target_title, message, held_reason, created_at, unread
         case row_generation, body_generation, can_reply, display_from_title, in_reply_to, reply_preview
+        case from_is_self_principal
         case target_display_address, target_scoped_id, outbound, from_title
         case for_me, sent_by_me, can_follow_up, follow_up_unavailable_reason, delivery_hint
     }
@@ -741,6 +751,8 @@ struct AppSetupItem: Decodable, Equatable {
     @OptionalProjection var installed: Bool?
     let configured: Bool?
     var isConfigured: Bool { configured == true }
+    var isKnownConfigured: Bool { isConfigured || status == "repair_needed" }
+    var hasDefinitiveInspection: Bool { configured != nil && status != "checking" && status != "error" }
     var hasCleanInspection: Bool { isConfigured && (status == "ready" || status == "configured") }
     let needs_reload: Bool?
     let status: String
@@ -1029,6 +1041,14 @@ struct HubInviteConfig: Decodable, Equatable {
         return oidcRedirectPort
     }
 }
+struct HubInviteExport: Decodable, Equatable {
+    let hub: String
+    let invite: String
+    let notice: String?
+    let auth_mode: String
+    let includes_token: Bool
+}
+
 enum SessionVisibility: String, Codable, CaseIterable {
     case onlyMe = "self", everyone = "workspace"
 
@@ -1402,11 +1422,13 @@ struct ReceiptEnvelope: Decodable {
     var maintenance_warning: String?
 
     var advisoryText: String? {
-        // composer_result mirrors maintenance_warning into the legacy warning field.
-        // Other operations can carry two independent advisories.
+        // The daemon can combine both notices in warning, or send them separately.
+        let primary = warning?.trimmedWhitespace
         let maintenance = maintenance_warning?.trimmedWhitespace
-        if op == "composer_result", let maintenance, !maintenance.isEmpty { return maintenance }
-        let warnings = [warning?.trimmedWhitespace, maintenance].compactMap { $0 }.filter { !$0.isEmpty }
+        let extra = maintenance.flatMap { detail in
+            primary.map { "\n\($0)\n".contains("\n\(detail)\n") } == true ? nil : detail
+        }
+        let warnings = [primary, extra].compactMap { $0 }.filter { !$0.isEmpty }
         return warnings.isEmpty ? nil : warnings.joined(separator: "\n")
     }
     var channelTestWarning: String? { maintenance_warning ?? warning }

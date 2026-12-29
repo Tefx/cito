@@ -11,7 +11,7 @@ enum OutboundOp: String, CaseIterable, Encodable {
     case clearActivityHistoryProtected = "clear_activity_history_protected"
     case closeDirectory = "close_directory", closeMenu = "close_menu", closeSettings = "close_settings"
     case confirmStagedRestart = "confirm_staged_restart", control, copyActivityMessage = "copy_activity_message"
-    case disconnectHumanChannel = "disconnect_human_channel", hubAction = "hub_action"
+    case disconnectHumanChannel = "disconnect_human_channel", exportHubInvite = "export_hub_invite", hubAction = "hub_action"
     case humanInboxUpdate = "human_inbox_update", installUpdate = "install_update", listenSession = "listen_session"
     case managementPolicy = "management_policy", markActivityRead = "mark_activity_read"
     case openDirectory = "open_directory", openMenu = "open_menu", openSettings = "open_settings"

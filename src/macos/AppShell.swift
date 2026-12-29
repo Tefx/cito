@@ -91,7 +91,9 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
         }
         store.onReviewApproval = { [weak self] in self?.openInbox() }
         store.captureEditors = { [weak self] in self?.captureEditors() == true }
-        store.workspace.showSettings = { [weak self] in self?.openSettings() }
+        store.onShowSettings = { [weak self] in self?.openSettings() }
+        store.onFirstRunSettings = { [weak self] in self?.show(.settings, settingsTab: .apps) }
+        store.workspace.showSettings = store.onShowSettings
         for surface in [store.workspace, store.inbox] {
             surface.copyText = { copyToPasteboard($0) }
             surface.clipboardRevision = { NSPasteboard.general.changeCount }
@@ -99,6 +101,7 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        store.loadLocalPreferences(.standard)
         installMainMenu()
         status.button?.target = self
         status.button?.action = #selector(toggleStatusPopover)
@@ -213,6 +216,7 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
     func togglePopover(relativeTo anchor: NSView) {
         guard !terminating else { return }
         if popover.isShown { popover.close(); return }
+        store.noteExplicitNavigation()
         if popoverHost == nil { installPopover() }
         mouseOpenedPopover = NSApp.currentEvent?.type == .leftMouseUp || NSApp.currentEvent?.type == .leftMouseDown
         if !menuSubscriptionOpen { store.menu.open(); menuSubscriptionOpen = true }
@@ -284,8 +288,9 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
         if restoringCaller, previous?.isTerminated == false { previous?.activate(options: [.activateIgnoringOtherApps]) }
     }
 
-    func show(_ surface: ConfirmationRequest.Surface) {
+    func show(_ surface: ConfirmationRequest.Surface, settingsTab: SettingsStore.Tab? = nil) {
         guard !terminating else { return }
+        store.noteExplicitNavigation()
         let window = window(for: surface)
         if !window.isVisible, let screen = activeScreen() {
             window.setFrame(upperThirdWindowFrame(size: window.frame.size, visibleFrame: screen.visibleFrame), display: false)
@@ -293,7 +298,7 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
         switch surface {
         case .directory: store.workspace.open(mode: .directory)
         case .inbox: store.inbox.open(mode: .activity)
-        case .settings: store.settings.open()
+        case .settings: store.settings.open(tab: settingsTab)
         }
         activateSurface(window)
         updateApprovalTimer()
@@ -549,6 +554,7 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
 
     @objc func openHowCitoWorks() {
         guard !terminating, activeSheet == nil, !dismissalPending, store.confirmation == nil else { return }
+        store.noteExplicitNavigation()
         let parent: NSWindow
         let ordered = [NSApp.keyWindow].compactMap { $0 } + NSApp.orderedWindows
         if let current = ordered.first(where: { window in

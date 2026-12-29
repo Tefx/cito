@@ -283,6 +283,7 @@ final class ReceiptTracker {
         case "activity_message": .copyActivityMessage
         case "activity_message_body": .readActivityMessage
         case "hub_invite": .pasteHubInvite
+        case "export_hub_invite": .exportHubInvite
         default: nil
         }
         if let implied, pending.op != implied { return false }

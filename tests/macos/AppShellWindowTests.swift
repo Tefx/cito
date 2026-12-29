@@ -24,11 +24,57 @@ func appShellWindowTests() -> [(String, @MainActor () throws -> Void)] {
             try expect(window.level == .normal)
             try expectSurfaceSize(window, width: 800, height: 600)
         }),
+        ("First run opens Agent Apps once after definitive inspection, without taking over explicit navigation", firstRunAgentApps),
         ("Software Update fits the real hosted content in waiting and available states", updateSheetFit),
         ("Software Update explains unmanaged installs from daemon state", unmanagedUpdateDetail),
         ("How Cito Works fits a small screen without scrolling in Light and Dark", howCitoWorksFit),
         ("C-relay template, status button, and Dock badge stay in sync", statusItemBadge)
     ]
+}
+
+@MainActor
+private func firstRunAgentApps() throws {
+    let name = "cito-first-run-tests-\(UUID().uuidString)"
+    guard let defaults = UserDefaults(suiteName: name) else {
+        throw TestFailure(description: "First-run test preferences unavailable")
+    }
+    defer { defaults.removePersistentDomain(forName: name) }
+    func inspect(_ shell: AppShell, status: String, configured: Bool?) throws {
+        var row: [String: Any] = ["id": "agent", "display_name": "Agent", "tier": "stable",
+                                  "status": status, "detail": "", "paths": []]
+        row["configured"] = configured
+        let settings: [String: Any] = ["apps": [row], "hubs": [], "launch_at_login": false,
+            "host_hub": ["enabled": false, "running": false, "port": 4291, "endpoint_url": "", "token": "", "invite_command": ""]]
+        shell.store.receive(try decode(IncomingFrame.Envelope.self, ["op": "settings", "settings": settings]))
+    }
+    _ = NSApplication.shared
+    let shell = AppShell(store: AppStore(writer: { _, _, _ in }))
+    let window = shell.window(for: .settings)
+    shell.store.loadLocalPreferences(defaults)
+    let originalPolicy = NSApp.activationPolicy()
+    defer { window.close(); NSApp.setActivationPolicy(originalPolicy) }
+    try inspect(shell, status: "checking", configured: nil)
+    try expect(!window.isVisible)
+    try inspect(shell, status: "error", configured: nil)
+    try expect(!window.isVisible)
+    try inspect(shell, status: "not_configured", configured: false)
+    try expect(window.isVisible && shell.store.settings.tab == .apps)
+    window.close()
+    try inspect(shell, status: "not_configured", configured: false)
+    try expect(!window.isVisible)
+
+    let next = makeShell()
+    next.store.loadLocalPreferences(defaults)
+    try inspect(next, status: "not_configured", configured: false)
+    try expect(!next.window(for: .settings).isVisible)
+    let configured = makeShell()
+    try inspect(configured, status: "repair_needed", configured: false)
+    try inspect(configured, status: "not_configured", configured: false)
+    try expect(!configured.window(for: .settings).isVisible, "Repair-needed is already configured; disconnect isn't first launch")
+    let navigated = makeShell()
+    navigated.store.settings.open(tab: .hubs)
+    try inspect(navigated, status: "not_configured", configured: false)
+    try expect(!navigated.window(for: .settings).isVisible && navigated.store.settings.tab == .hubs)
 }
 
 @MainActor

@@ -81,6 +81,9 @@ final class AppStore: ObservableObject {
     let now: () -> Date
     private var lifecycle = Lifecycle.running
     private var started = false
+    private var firstRunPending = true
+    private(set) var localPreferences: UserDefaults?
+    private static let firstRunKey = "agentAppsFirstRunHandled"
     private var restart: Restart?
     private var expiredRestart: OpaqueString?
     private var restartTimer: Timer?
@@ -119,6 +122,8 @@ final class AppStore: ObservableObject {
     var captureEditors: () -> Bool = { true }
     var onReopen: () -> Void = {}
     var onReviewApproval: () -> Void = {}
+    var onShowSettings: () -> Void = {}
+    var onFirstRunSettings: (() -> Void)?
     var onExit: (_ nativeQuit: Bool) -> Void = { _ in }
     var candidate: UpdateCandidate? { UpdateCandidate(update) }
     var defaultHub: Hub? { hubs.first { $0.enabled && $0.is_default } ?? hubs.first(where: \.enabled) }
@@ -152,6 +157,26 @@ final class AppStore: ObservableObject {
         workspace.app = self
         inbox.app = self
         settings.app = self
+    }
+
+    func loadLocalPreferences(_ preferences: UserDefaults) {
+        localPreferences = preferences
+        if preferences.bool(forKey: Self.firstRunKey) { firstRunPending = false }
+        settings.loadLocalPreferences(preferences)
+        menu.loadLocalPreferences(preferences)
+    }
+
+    func noteExplicitNavigation() {
+        guard firstRunPending else { return }
+        firstRunPending = false
+        localPreferences?.set(true, forKey: Self.firstRunKey)
+    }
+
+    func considerFirstRunSettings() {
+        guard firstRunPending, lifecycle == .running, let onFirstRunSettings,
+              let count = settings.inspectedConfiguredAppCount else { return }
+        noteExplicitNavigation()
+        if count == 0 { onFirstRunSettings() }
     }
 
     func start(fd: Int32 = STDIN_FILENO) {
@@ -329,6 +354,7 @@ final class AppStore: ObservableObject {
             // a stale action's readback to the current authority or editor.
             if receipt.request_id == nil || accepted {
                 observeUnread(state.activity.unread_count)
+                settings.observeOutboundActivity(state.activity)
                 if let snapshot = state.snapshot { apply(snapshot, activity: state.activity) }
                 if let payload = state.settings { settings.apply(payload, receipt: receipt) }
                 if let hostName = state.host_name { settings.applyHostName(hostName) }
@@ -348,6 +374,7 @@ final class AppStore: ObservableObject {
             if accepted, let id = receipt.request_id {
                 queryOwner?.applyDirectory(page, request: id)
                 observeUnread(page.activity.unread_count)
+                settings.observeOutboundActivity(page.activity)
             }
         case .settings(let frame):
             if accepted || receipt.request_id == nil {
@@ -359,6 +386,8 @@ final class AppStore: ObservableObject {
             }
         case .hubInvite(let invite):
             if accepted { settings.applyInvite(invite, request: receipt.request_id) }
+        case .exportHubInvite(let invite):
+            if accepted { settings.applyInviteExport(invite, request: receipt.request_id) }
         case .pairCode(let pair): settings.applyPairCode(pair, receipt: receipt)
         case .channelTestResult(let result):
             if accepted { settings.applyTestResult(result, receipt: receipt) }
@@ -390,6 +419,7 @@ final class AppStore: ObservableObject {
         case .reopenUI: break
         }
         if let settlement { settle(settlement, frame: frame) }
+        considerFirstRunSettings()
         if unreadCount != unreadBefore {
             refreshStatusItem()
         }

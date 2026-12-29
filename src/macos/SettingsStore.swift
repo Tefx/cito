@@ -77,6 +77,16 @@ final class SettingsStore: ObservableObject {
         let message: String
     }
     enum FirstSignalStep: Equatable { case setup(String), listen(app: String, hub: String?), test(hub: String) }
+    struct GettingStartedStep: Identifiable, Equatable {
+        enum ID { case connectApp, listen, sendOrJoin }
+        let id: ID
+        let title: String
+        let complete: Bool
+    }
+    struct HubManagementRequest: Equatable, Identifiable {
+        let id = UUID()
+        let hub: String
+    }
     enum Subscription: Equatable {
         case closed, waiting(hub: String, request: String), observing(hub: String), failed(hub: String, message: String)
         var hub: String? {
@@ -113,6 +123,7 @@ final class SettingsStore: ObservableObject {
         var revisedName: String?
         var defaultChoice: Bool?
         var trustChoice: HubTrust?
+        var autoListenChoice: Bool?
         var name: OpaqueString? {
             let candidate: String?
             if let revisedName { candidate = revisedName }
@@ -207,6 +218,16 @@ final class SettingsStore: ObservableObject {
         return nil
     }
     private var observedUnconfiguredApps = Set<String>()
+    @Published private var gettingStartedDismissed = false
+    @Published private var observedSend = false
+    private static let gettingStartedKey = "gettingStartedDismissed"
+    @Published private(set) var hubManagementRequest: HubManagementRequest?
+    private struct InviteExportIntent {
+        let hub: String
+        let mode: String
+        let includesToken: Bool
+    }
+    private var inviteExportIntent: InviteExportIntent?
 
     @Published private var inviteInput: OpeningInvite?
     var inviteReviewPending: Bool { inviteInput != nil && invite == nil }
@@ -291,14 +312,62 @@ final class SettingsStore: ObservableObject {
     var liveHost: HostHubSummary? { payload?.host_hub }
     var sharingPending: Bool { commandRequests[.setHostHub] != nil }
     var shortcut: GlobalHotKey.Preference { app?.shortcut ?? .default }
+    var inspectedConfiguredAppCount: Int? {
+        guard let rows = payload?.apps, rows.allSatisfy(\.hasDefinitiveInspection) else { return nil }
+        return rows.filter(\.isKnownConfigured).count
+    }
+
+    var firstSignalHub: Hub? {
+        let live = app?.hubs ?? []
+        let rows = live.isEmpty ? hubs : live
+        let preferred = rows.first(where: \.is_default) ?? hubs.first(where: \.is_default)
+        if let preferred, rows.contains(preferred), preferred.readiness == .connected { return preferred }
+        return rows.first { $0.readiness == .connected } ?? preferred
+    }
+
     var firstSignalStep: FirstSignalStep? {
         guard let row = apps.first(where: { $0.id == activeFirstSignalGuideApp }) else { return nil }
         if !row.hasCleanInspection { return .setup(row.display_name) }
-        let local = hubs.first { $0.enabled && $0.is_builtin == true }
-        if let local, local.readiness == .connected, listeners.contains(where: { $0.hub == local.name && $0.harness == row.id }) {
-            return .test(hub: local.name)
+        let hub = firstSignalHub
+        if let hub, hub.readiness == .connected, listeners.contains(where: { $0.hub == hub.name && $0.harness == row.id }) {
+            return .test(hub: hub.name)
         }
-        return .listen(app: row.display_name, hub: local?.name)
+        return .listen(app: row.display_name, hub: hub?.name)
+    }
+
+    var gettingStartedSteps: [GettingStartedStep]? {
+        guard payload != nil, !gettingStartedDismissed, firstSignalStep == nil else { return nil }
+        let live = app?.hubs ?? []
+        let eligible = live.filter { $0.enabled && ($0.is_builtin == true || $0.name == app?.defaultHub?.name) }
+        let auto = eligible.contains { $0.auto_listen == true }
+        let active = listeners.contains { row in
+            row.harness != "human" && eligible.contains { $0.name == row.hub && $0.readiness == .connected }
+        }
+        let remoteConnected = live.contains { $0.readiness == .connected && $0.is_builtin != true && $0.resolvedEndpoint != "local://" }
+        let steps: [GettingStartedStep] = [
+            .init(id: .connectApp, title: "Connect an agent app", complete: apps.contains(where: \.isKnownConfigured)),
+            .init(id: .listen, title: auto ? "Auto-listen is on for This Mac" : active ? "Listening on This Mac" : "Start listening on This Mac",
+                  complete: auto || active),
+            .init(id: .sendOrJoin, title: "Send a test message or add a Hub", complete: observedSend || remoteConnected),
+        ]
+        return steps.allSatisfy(\.complete) ? nil : steps
+    }
+
+    func loadLocalPreferences(_ preferences: UserDefaults) {
+        gettingStartedDismissed = preferences.bool(forKey: Self.gettingStartedKey)
+    }
+
+    func dismissGettingStarted() {
+        gettingStartedDismissed = true
+        app?.localPreferences?.set(true, forKey: Self.gettingStartedKey)
+    }
+
+    func observeSentSignal() { if !observedSend { observedSend = true } }
+
+    func observeOutboundActivity(_ page: ActivityPage) {
+        if !observedSend, page.activity?.contains(where: { $0.outbound == true && $0.sent_by_me == true }) == true {
+            observeSentSignal()
+        }
     }
 
     func appPresentationState(_ row: AppSetupItem) -> AppPresentationState {
@@ -372,6 +441,7 @@ final class SettingsStore: ObservableObject {
     }
 
     func open(tab: Tab? = nil, hub: String? = nil) {
+        app?.noteExplicitNavigation()
         if let tab, self.tab != tab {
             self.tab = tab
             resetDiagnostics(tab: tab)
@@ -391,6 +461,7 @@ final class SettingsStore: ObservableObject {
         if case .waiting(_, let request) = subscription { app?.retire(request) }
         clearHubNamePreview()
         clearInviteReview()
+        hubManagementRequest = nil
         isOpen = false
         subscription = .closed
         channelAuthority = nil
@@ -421,6 +492,7 @@ final class SettingsStore: ObservableObject {
     }
 
     func applySnapshot(_ snapshot: StateFrame.Snapshot) {
+        if snapshot.has_sent_signal == true { observeSentSignal() }
         if listeners != snapshot.listeners { listeners = snapshot.listeners }
         let obsolete = channelRequests.compactMap { target, request in
             request.awaitsReadback && !isCurrentChannelAuthority(target, fence: request.fence) ? target : nil
@@ -501,7 +573,10 @@ final class SettingsStore: ObservableObject {
         settleGrants(result)
         let command = commandRequests[result.op]
         let ownsCommand = command?.id == result.requestID
-        if ownsCommand { commandRequests[result.op] = nil }
+        if ownsCommand {
+            commandRequests[result.op] = nil
+            if result.op == .exportHubInvite { inviteExportIntent = nil }
+        }
         if case .waiting(let hub, let id) = subscription, id == result.requestID {
             subscription = .failed(hub: hub, message: result.receipt?.error ?? "Could not load this Hub’s Settings. Retry to refresh.")
         }
@@ -580,13 +655,15 @@ final class SettingsStore: ObservableObject {
         }
     }
 
-    var sharedInbox: SharedInbox? {
-        guard let name = selectedChannelHub, let hub = app?.hub(name), hub.readiness == .connected,
+    var sharedInbox: SharedInbox? { selectedChannelHub.flatMap { sharedInbox(for: $0) } }
+
+    func sharedInbox(for name: String) -> SharedInbox? {
+        guard let hub = app?.hub(name), hub.readiness == .connected,
               let authority = hub.action_authority, let node = hub.human_listener_id, !node.isEmpty,
               let revision = hub.human_control_revision else { return nil }
         let summary: String
         if hub.human_paused == true { summary = "Delivery is paused for this Inbox and its linked destinations." }
-        else if channelInventory?.status == .current, let channels = channelInventory?.channels {
+        else if selectedChannelHub == name, channelInventory?.status == .current, let channels = channelInventory?.channels {
             let count = channels.filter { $0.configured && $0.enabled }.count
             summary = count == 0 ? "Receives messages on this Hub. No external destinations are enabled."
                 : "Receives messages on this Hub and delivers to \(count) external \(count == 1 ? "destination" : "destinations")."
@@ -596,17 +673,32 @@ final class SettingsStore: ObservableObject {
                      canSetScope: hub.human_can_set_scope == true, deliverySummary: summary)
     }
 
-    func updateInbox(_ displayed: SharedInbox, paused: Bool? = nil, scope: String? = nil, ackOnDelivery: Bool? = nil) {
-        guard let current = sharedInbox, current.authority == displayed.authority, current.node == displayed.node,
-              current.revision == displayed.revision, scope == nil || current.canSetScope else { return }
+    func managedInbox(for hub: Hub) -> SharedInbox? {
+        let accessFields: Set<String> = ["url", "auth", "user", "token", "issuer", "clientID", "port"]
+        guard let app, let live = app.hub(hub.name), live.canSetInboxVisibility,
+              ControlFence(live) == ControlFence(hub), !hubSavePending, !app.draftEditFenceActive,
+              !accessFields.contains(where: { app.drafts[.settingsHubField(.init(name: hub.name, key: $0))]?.dirty == true }) else { return nil }
+        return sharedInbox(for: hub.name)
+    }
+
+    func updateManagedInbox(for hub: Hub, scope: SessionVisibility) {
+        guard let inbox = managedInbox(for: hub) else { return }
+        updateInbox(inbox, scope: scope.rawValue)
+    }
+
+    @discardableResult
+    func updateInbox(_ displayed: SharedInbox, paused: Bool? = nil, scope: String? = nil, ackOnDelivery: Bool? = nil) -> String? {
+        guard let current = sharedInbox(for: displayed.hub), current.authority == displayed.authority, current.node == displayed.node,
+              current.revision == displayed.revision, scope == nil ||
+                  (current.canSetScope && SessionVisibility(rawValue: scope ?? "") != nil && current.scope != scope) else { return nil }
         var fields: [String: Any] = ["hub": displayed.hub, "expected_authority": displayed.authority.wireValue,
                                     "expected_control_revision": displayed.revision, "expected_node_id": displayed.node.wrappedValue]
         fields["principal_id"] = displayed.authority.principal_id
         fields["paused"] = paused
         fields["scope"] = scope
         fields["ack_on_delivery"] = ackOnDelivery
-        send(.init(.humanInboxUpdate, fields: fields), fence: { [weak self] in
-            guard let self, let current = sharedInbox, current.authority == displayed.authority,
+        return send(.init(.humanInboxUpdate, fields: fields), fence: { [weak self] in
+            guard let self, let current = sharedInbox(for: displayed.hub), current.authority == displayed.authority,
                   current.node == displayed.node, current.revision == displayed.revision, let hub = app?.hub(displayed.hub) else { return nil }
             return .init(hub, target: .init(node: displayed.node, controlRevision: Int64(displayed.revision)))
         })
@@ -973,6 +1065,68 @@ final class SettingsStore: ObservableObject {
         send(.init(.hubAction, fields: fields), failureOrigin: origin)
     }
 
+    func showHubs() {
+        open(tab: .hubs)
+        app?.onShowSettings()
+    }
+
+    func manageHub(_ name: String) {
+        guard hubs.contains(where: { $0.name == name }) || app?.hub(name) != nil else { return }
+        open(tab: .hubs)
+        hubManagementRequest = .init(hub: name)
+        app?.onShowSettings()
+    }
+
+    func consumeHubManagementRequest(_ request: HubManagementRequest) {
+        if hubManagementRequest == request { hubManagementRequest = nil }
+    }
+
+    private func currentInviteProfile(_ displayed: Hub) -> Hub? {
+        let live = app?.hub(displayed.name) ?? hubs.first { $0.name == displayed.name }
+        guard let live, live.is_builtin != true, live.resolvedEndpoint != "local://",
+              live.profile_generation == displayed.profile_generation, ControlFence(live) == ControlFence(displayed),
+              let mode = HubFormAuthMode(rawValue: live.auth_mode), mode != .auto else { return nil }
+        return live
+    }
+
+    var inviteExportPending: Bool { commandRequests[.exportHubInvite] != nil }
+    func canCopyHubInvite(_ hub: Hub) -> Bool { currentInviteProfile(hub) != nil }
+    func canCopyHubInviteWithToken(_ hub: Hub) -> Bool {
+        currentInviteProfile(hub).map { $0.auth_mode == "token" && $0.has_saved_token == true } == true
+    }
+
+    func copyHubInvite(_ displayed: Hub, includeToken: Bool = false) {
+        guard !inviteExportPending, let hub = currentInviteProfile(displayed) else { return }
+        if !includeToken { requestInviteExport(hub, includeToken: false); return }
+        guard canCopyHubInviteWithToken(hub) else { return }
+        let owner = diagnosticOwner
+        app?.enqueue(.init(surface: .settings, title: "Copy Invite with Access Token?",
+                           detail: "Anyone with this invite can use the shared access token. Share it only with people you trust.",
+                           acceptTitle: "Copy with Access Token", defaultAction: .cancel,
+                           isCurrent: { [weak self] in
+                               self?.diagnosticOwner == owner && self?.canCopyHubInviteWithToken(hub) == true
+                           },
+                           complete: { [weak self] accepted in if accepted { self?.requestInviteExport(hub, includeToken: true) } }))
+    }
+
+    private func requestInviteExport(_ hub: Hub, includeToken: Bool) {
+        guard send(.init(.exportHubInvite, fields: ["hub": hub.name, "include_token": includeToken]), fence: { [weak self] in
+            self?.currentInviteProfile(hub).map { ControlFence($0) }
+        }) != nil else { return }
+        inviteExportIntent = .init(hub: hub.name, mode: hub.auth_mode, includesToken: includeToken)
+    }
+
+    func applyInviteExport(_ export: HubInviteExport, request: String?) {
+        guard let app, let command = commandRequests[.exportHubInvite], command.id == request,
+              command.diagnosticOwner == diagnosticOwner, let intent = inviteExportIntent else { return }
+        guard intent.hub == export.hub, intent.mode == export.auth_mode, intent.includesToken == export.includes_token,
+              !export.invite.isEmpty, app.workspace.copyText(export.invite) else {
+            reportDiagnostic("The Hub invite could not be copied.", operation: .exportHubInvite, owner: command.diagnosticOwner)
+            return
+        }
+        reportDiagnostic(export.notice, operation: .exportHubInvite, owner: command.diagnosticOwner, kind: .status)
+    }
+
     private func profileAction(_ op: OutboundOp, _ hub: Hub, fields: [String: Any] = [:]) {
         guard hubs.contains(where: { $0.name == hub.name && ControlFence($0) == ControlFence(hub) && $0.enabled == hub.enabled }) else { return }
         var fields = fields
@@ -1017,8 +1171,11 @@ final class SettingsStore: ObservableObject {
     @discardableResult
     func saveHub(original: Hub?, name: String, url: String, auth: HubFormAuthMode, reviewedName: OpaqueString? = nil,
                  promptGuard: PromptGuardChoice? = nil, user: String? = nil, token: String? = nil, tokenURL: String? = nil,
-                 issuer: String? = nil, clientID: String? = nil, redirectPort: Int? = nil) -> Bool {
-        guard let app, original.map({ row in hubs.contains { $0.name == row.name && ControlFence($0) == ControlFence(row) } }) != false else { return false }
+                 issuer: String? = nil, clientID: String? = nil, redirectPort: Int? = nil,
+                 defaultSessionScope: SessionVisibility? = nil, autoListen: Bool? = nil, setDefault: Bool? = nil) -> Bool {
+        guard let app, original.map({ row in hubs.contains { $0.name == row.name && ControlFence($0) == ControlFence(row) } }) != false,
+              defaultSessionScope == nil || (auth == .oidc && original?.is_builtin != true),
+              original != nil || autoListen == nil || Self.addHubAutoListenDefault(for: auth) != nil else { return false }
         let authoredURL = url.trimmedWhitespace
         let explicitName = name.trimmedWhitespace
         let target = HubNameTarget(authoredURL, original: original)
@@ -1067,6 +1224,17 @@ final class SettingsStore: ObservableObject {
         }
         if auth == .oidc {
             fields["issuer"] = issuer; fields["client_id"] = clientID; fields["redirect_port"] = redirectPort
+        }
+        if original == nil {
+            fields["autoListen"] = autoListen ?? Self.addHubAutoListenDefault(for: auth)
+            fields["set_default"] = setDefault
+        }
+        if let defaultSessionScope {
+            var config: [String: Any] = ["default_session_scope": defaultSessionScope.rawValue]
+            for key in ["url", "auth_mode", "user", "token", "issuer", "client_id", "redirect_port", "trust", "autoListen"] {
+                config[key] = fields.removeValue(forKey: key)
+            }
+            fields["config"] = config
         }
         guard let id = send(.init(.setupSaveHub, fields: fields)) else { return false }
         if let proposal { hubNamePreview = .saving(target, proposal: proposal, request: id) }
@@ -1181,6 +1349,24 @@ final class SettingsStore: ObservableObject {
         }
     }
 
+    static func addHubAutoListenDefault(for auth: HubFormAuthMode) -> Bool? {
+        switch auth {
+        case .auto: nil
+        case .none, .token: true
+        case .oidc: false
+        }
+    }
+
+    var joinAutoListen: Bool? {
+        guard let invite, let mode = invite.config.authenticationMode.flatMap(HubFormAuthMode.init(rawValue:)) else { return nil }
+        return invite.autoListenChoice ?? Self.addHubAutoListenDefault(for: mode)
+    }
+
+    func setJoinAutoListen(_ enabled: Bool) {
+        guard !hubSavePending, app?.draftEditFenceActive == false, invite?.canJoin == true, joinAutoListen != nil else { return }
+        invite?.autoListenChoice = enabled
+    }
+
     var joinDefault: Bool {
         get {
             guard let invite, invite.config.review?.enabled == true else { return false }
@@ -1211,6 +1397,7 @@ final class SettingsStore: ObservableObject {
         let intent: [String: Any] = ["invite": input.raw, "revision": review.revision, "changes": [String: String]()]
         let choice = joinDefault
         var fields: [String: Any] = ["reviewed_invite": intent, "expected_name": name.wrappedValue, "set_default": choice]
+        fields["auto_listen"] = joinAutoListen
         if let trust = displayed.trustChoice, let url = displayed.config.url ?? displayed.config.endpoint {
             fields.merge(PromptGuardChoice(trust: trust, url: url).fields) { _, new in new }
         }

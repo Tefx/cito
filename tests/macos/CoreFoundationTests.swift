@@ -139,7 +139,7 @@ private func inboundFrames() throws {
     try expect(error.receipt.failed && error.receipt.ok == false && error.receipt.committed == true &&
                error.receipt.outcome_unknown == true && error.receipt.authority_changed == false)
     try expect(error.receipt.error_code?.rawValue == "NEW_CODE" && error.receipt.advisoryText == "a\nb")
-    try expect(Set(IncomingFrame.Op.allCases.map(\.rawValue)) == Set("state directory settings hub_invite pair_code channel_test_result composer_result activity_message activity_message_body reopen_ui error".split(separator: " ").map(String.init)))
+    try expect(Set(IncomingFrame.Op.allCases.map(\.rawValue)) == Set("state directory settings hub_invite pair_code channel_test_result composer_result export_hub_invite activity_message activity_message_body reopen_ui error".split(separator: " ").map(String.init)))
     for json in ["{", "{\"op\":\"state\"", "{\"op\":7}", "{\"op\":\"unknown\"}", "{\"op\":\"activity_message\"}"] {
         try expect((try? JSONDecoder().decode(IncomingFrame.self, from: Data(json.utf8))) == nil, json)
     }
@@ -169,14 +169,14 @@ private func outboundFrames() throws {
     let expected = """
     ack_signals approval_decide channel_cancel_pair channel_pair channel_save channel_test channel_toggle channel_unpair
     check_for_updates clear_activity_history clear_activity_history_protected close_directory close_menu close_settings
-    confirm_staged_restart control copy_activity_message disconnect_human_channel hub_action human_inbox_update
+    confirm_staged_restart control copy_activity_message disconnect_human_channel export_hub_invite hub_action human_inbox_update
     install_update listen_session management_policy mark_activity_read open_directory open_menu open_settings paste_hub_invite
     query_directory quit read_activity_message record_directory_reference refresh_available rename_session reopen_ack
     save_hub_service send_signal session_grants set_auto_listen set_global_shortcut set_host_hub set_device_host_name set_host_name set_human_device
     set_launch_at_login set_listen_mode set_scope setup_apply setup_disconnect_all setup_remove_app setup_remove_hub
     setup_reorder_hub setup_save_hub setup_set_default_hub setup_toggle_hub unlisten_all unlisten_session
     """.split(whereSeparator: \.isWhitespace).map(String.init)
-    try expect(expected.count == 57 && OutboundOp.allCases.map(\.rawValue) == expected)
+    try expect(expected.count == 58 && OutboundOp.allCases.map(\.rawValue) == expected)
     for op in OutboundOp.allCases {
         let fields: [String: Any] = switch op {
         case .sendSignal: ["message": "Hello\nWorld"]

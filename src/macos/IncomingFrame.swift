@@ -20,6 +20,7 @@ struct StateFrame: Decodable {
         @OptionalProjection var devices: [DeviceInventoryRow]?
         @OptionalProjection var directory_revision: DirectoryRevision?
         @OptionalProjection var composer_reconcile_only: Bool?
+        @OptionalProjection var has_sent_signal: Bool?
         @OptionalProjection var approvals_observed_authorities: Set<ChannelAuthority>?
         @OptionalProjection var pending_approvals: [ManagementApproval]?
         @OptionalProjection var recent_approvals: [ManagementApproval]?
@@ -177,12 +178,13 @@ enum IncomingFrame: Decodable {
     enum Op: String, CaseIterable, Decodable {
         case state, directory, settings, hubInvite = "hub_invite", pairCode = "pair_code"
         case channelTestResult = "channel_test_result", composerResult = "composer_result"
+        case exportHubInvite = "export_hub_invite"
         case activityMessage = "activity_message", activityMessageBody = "activity_message_body"
         case reopenUI = "reopen_ui", error
     }
 
     case state(StateFrame), directory(DirectoryFrame), settings(SettingsFrame)
-    case hubInvite(HubInviteConfig), pairCode(PairCodeFrame), channelTestResult(ChannelTestFrame), composerResult
+    case hubInvite(HubInviteConfig), exportHubInvite(HubInviteExport), pairCode(PairCodeFrame), channelTestResult(ChannelTestFrame), composerResult
     case activityMessage(String), activityMessageBody(ActivityMessageBody), reopenUI(String), error(ErrorFrame)
 
     init(from decoder: Decoder) throws {
@@ -210,6 +212,7 @@ enum IncomingFrame: Decodable {
         case .directory: self = .directory(try DirectoryFrame(from: decoder))
         case .settings: self = .settings(try SettingsFrame(from: decoder))
         case .hubInvite: self = .hubInvite(try fields.decode(HubInviteConfig.self, forKey: .config))
+        case .exportHubInvite: self = .exportHubInvite(try HubInviteExport(from: decoder))
         case .pairCode: self = .pairCode(try PairCodeFrame(from: decoder))
         case .channelTestResult: self = .channelTestResult(try ChannelTestFrame(from: decoder))
         case .composerResult: self = .composerResult

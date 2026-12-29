@@ -90,7 +90,19 @@ final class MenuStore: ObservableObject {
     @Published private(set) var approvalChoice: ManagementApproval.ID?
     @Published var needsYouExpanded = true
     @Published private(set) var available: [Candidate] = []
-    @Published private(set) var availableExpanded = true
+    @Published private(set) var availableExpanded = false
+    @Published private(set) var inboxVisibilityGuide: InboxVisibilityGuide?
+    struct InboxVisibilityGuide: Equatable {
+        let hub: String
+        let inbox: SettingsStore.SharedInbox?
+        var message: String { "Inbox is Only Me on \(hub) · Teammates can’t find you or start new chats." }
+    }
+    private static let visibilityDismissalsKey = "dismissedInboxVisibilityGuides"
+    private var visibilityDismissals = Set<String>()
+    var availableAutoListenHint: String? {
+        guard availableExpanded, currentHub?.auto_listen == false else { return nil }
+        return "Turn Auto on above to listen automatically, or choose Listen below."
+    }
     @Published private(set) var expandedDevices = Set<DeviceID>()
     @Published private(set) var renaming: FleetEntry?
     @Published private(set) var deviceRename: DeviceRename?
@@ -185,7 +197,55 @@ final class MenuStore: ObservableObject {
     func open() { app?.emit(.init(.openMenu, fields: currentHub.map { ["hub": $0.name] } ?? [:])) }
     func close() {
         approvalChoice = nil
+        availabilityOverrides.removeAll()
+        project()
         app?.emit(.init(.closeMenu))
+    }
+
+    func loadLocalPreferences(_ preferences: UserDefaults) {
+        visibilityDismissals.formUnion(preferences.stringArray(forKey: Self.visibilityDismissalsKey) ?? [])
+        refreshInboxVisibilityGuide()
+    }
+
+    private func refreshInboxVisibilityGuide() {
+        let next: InboxVisibilityGuide?
+        if let hub = currentHub, hub.canSetInboxVisibility,
+           hub.human_scope == SessionVisibility.onlyMe.rawValue, !visibilityDismissals.contains(hub.name) {
+            next = .init(hub: hub.name, inbox: app?.settings.sharedInbox(for: hub.name))
+        } else { next = nil }
+        if inboxVisibilityGuide != next { inboxVisibilityGuide = next }
+    }
+
+    func dismissInboxVisibilityGuide(_ guide: InboxVisibilityGuide) {
+        guard inboxVisibilityGuide == guide else { return }
+        visibilityDismissals.insert(guide.hub)
+        app?.localPreferences?.set(visibilityDismissals.sorted(), forKey: Self.visibilityDismissalsKey)
+        refreshInboxVisibilityGuide()
+    }
+
+    func shareInbox(_ guide: InboxVisibilityGuide) {
+        guard inboxVisibilityGuide == guide, let inbox = guide.inbox else { return }
+        app?.settings.updateInbox(inbox, scope: SessionVisibility.everyone.rawValue)
+    }
+
+    var inboxVisibilityControl: SettingsStore.SharedInbox? {
+        guard let hub = currentHub, hub.canSetInboxVisibility else { return nil }
+        return app?.settings.sharedInbox(for: hub.name)
+    }
+
+    func setInboxVisibility(_ visibility: SessionVisibility, from displayed: SettingsStore.SharedInbox) {
+        guard let live = inboxVisibilityControl, live.hub == displayed.hub else { return }
+        app?.settings.updateInbox(displayed, scope: visibility.rawValue)
+    }
+
+    func showsOnlyMeIndicator(for row: FleetEntry) -> Bool {
+        currentHub?.name == row.hub && currentHub?.auth_mode == "oidc" &&
+            row.availability == "ACTIVE" && row.scope == SessionVisibility.onlyMe.rawValue
+    }
+
+    func manageInboxVisibility(_ guide: InboxVisibilityGuide) {
+        guard inboxVisibilityGuide == guide else { return }
+        app?.settings.manageHub(guide.hub)
     }
     func refreshAvailable() { app?.emit(.init(.refreshAvailable, fields: currentHub.map { ["hub": $0.name] } ?? [:])) }
 
@@ -228,6 +288,7 @@ final class MenuStore: ObservableObject {
     private var projectedHub: String?
 
     func project() {
+        refreshInboxVisibilityGuide()
         if let edit = deviceRename, edit.failure != .authorityChanged,
            app?.hub(edit.key.hub).map({ ControlFence($0) }) != edit.authority {
             if let pending = edit.pending { app?.retire(pending.id) }
@@ -242,7 +303,7 @@ final class MenuStore: ObservableObject {
             if !fleetGroups.isEmpty { fleetGroups = [] }
             if !available.isEmpty { available = [] }
             if !expandedDevices.isEmpty { expandedDevices = [] }
-            if !availableExpanded { availableExpanded = true }
+            if availableExpanded { availableExpanded = false }
             return
         }
         let rows = fleet.filter { $0.hub == hub.name && $0.is_self_principal }
@@ -309,7 +370,7 @@ final class MenuStore: ObservableObject {
             }
         }
         if available != nextAvailable { available = nextAvailable }
-        let nextExpansion = availabilityOverrides[hub.name] ?? (activeSessionCount == 0)
+        let nextExpansion = availabilityOverrides[hub.name] ?? (thisMac.activeCount == 0 && !nextAvailable.isEmpty)
         if availableExpanded != nextExpansion { availableExpanded = nextExpansion }
         recomputeExpansion()
     }

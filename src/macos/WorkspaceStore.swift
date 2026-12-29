@@ -82,6 +82,30 @@ final class WorkspaceStore: ObservableObject {
             }
         }
     }
+    struct AuthRecoveryBanner: Equatable {
+        enum Action: Equatable {
+            case signIn(ControlFence), switchAccount(ControlFence), manage(ControlFence), openHubs
+
+            var title: String {
+                switch self {
+                case .signIn: "Sign In…"
+                case .switchAccount: "Switch Account"
+                case .manage: "Manage…"
+                case .openHubs: "Open Hubs…"
+                }
+            }
+        }
+        let message: String
+        let action: Action
+    }
+
+    struct ComposerVisibilityNotice: Equatable {
+        fileprivate let editor: UUID
+        fileprivate let inbox: SettingsStore.SharedInbox?
+        let message: String
+        var canSetEveryone: Bool { inbox?.canSetScope == true }
+    }
+
     // Kept for the exhaustive switch in the Wave 1 Quick Search view.
     enum DeviceFilter: Hashable { case all, device(OpaqueString) }
     enum DeviceScope: Hashable { case all, device(OpaqueString), cloudRemoteMCP }
@@ -227,6 +251,7 @@ final class WorkspaceStore: ObservableObject {
     @Published private(set) var approvalReview: ApprovalReview?
     @Published private(set) var draft: ComposerAttempts.Draft?
     @Published private(set) var composerStatus = ComposerStatus.ready
+    @Published private(set) var authRecoveryBanner: AuthRecoveryBanner?
     @Published private(set) var composerDisplayTarget: String?
     @Published private var publication: ComposerAttempts.Publication?
     @Published private(set) var selectedMessageBody: String?
@@ -612,6 +637,8 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func applySnapshot(_ snapshot: StateFrame.Snapshot, activity page: ActivityPage) {
+        let recovery = Self.projectAuthRecovery(snapshot.hubs)
+        if authRecoveryBanner != recovery { authRecoveryBanner = recovery }
         supportsLookup = snapshot.composer_reconcile_only == true
         let next = Dictionary(snapshot.hubs.filter(\.enabled).map { ($0.name, ControlFence($0)) }, uniquingKeysWith: { _, last in last })
         let changed = authorityByHub.keys.filter { key in
@@ -893,6 +920,38 @@ final class WorkspaceStore: ObservableObject {
             let detail = singleLineDisplayText(receipt?.error ?? "")
             error = "\(action): No change was made. Review the refreshed counts and items before retrying." +
                 (detail.isEmpty ? "" : " \(detail)")
+        }
+    }
+
+    private static func projectAuthRecovery(_ hubs: [Hub]) -> AuthRecoveryBanner? {
+        let affected = hubs.filter { $0.enabled && $0.readiness.requiresAuthentication }
+        guard let hub = affected.first else { return nil }
+        if affected.count > 1 {
+            return .init(message: "\(affected.count) Hubs need attention — messages from those Hubs are paused.", action: .openHubs)
+        }
+        let fence = ControlFence(hub)
+        switch hub.readiness {
+        case .oidcSignIn:
+            return .init(message: "\(hub.name) sign-in expired — messages from this Hub are paused.", action: .signIn(fence))
+        case .oidcRoleDenied:
+            return .init(message: "\(hub.name) requires a different account.", action: .switchAccount(fence))
+        case .tokenMissing, .tokenRejected, .anonymousRejected:
+            return .init(message: "\(hub.name) access needs attention — messages from this Hub are paused.", action: .manage(fence))
+        case .connected, .connecting, .disabled, .offline:
+            return nil
+        }
+    }
+
+    func recoverAuthentication(_ banner: AuthRecoveryBanner) {
+        guard banner == authRecoveryBanner, let app, !app.draftEditFenceActive else { return }
+        switch banner.action {
+        case .openHubs: app.settings.showHubs()
+        case .manage(let fence):
+            guard app.hub(fence.hub).map({ ControlFence($0) }) == fence else { return }
+            app.settings.manageHub(fence.hub)
+        case .signIn(let fence), .switchAccount(let fence):
+            guard let hub = app.hub(fence.hub), ControlFence(hub) == fence, let recovery = hub.readiness.recovery else { return }
+            app.settings.accessHub(hub, action: recovery)
         }
     }
 
@@ -1328,10 +1387,18 @@ final class WorkspaceStore: ObservableObject {
 
     @discardableResult
     func openComposer(hub: String, target: String, display: String) -> Bool {
-        pinComposer(hub: hub, target: target, display: display, origin: .directory)
+        pinComposer(hub: hub, target: target, display: display, origin: .directory,
+                    recipient: visibleRecipient(hub: hub, target: target))
+    }
+
+    private func visibleRecipient(hub: String, target: String) -> ComposerAttempts.Pin.Recipient? {
+        guard directoryActionsAvailable,
+              let peer = peers.first(where: { $0.hub == hub && $0.routeID.utf8.elementsEqual(target.utf8) }) else { return nil }
+        return .init(principalID: peer.principal_id, isSelfPrincipal: peer.is_self_principal)
     }
 
     private func pinComposer(hub: String, target: String, display: String, origin: ComposerAttempts.Pin.Origin,
+                             recipient: ComposerAttempts.Pin.Recipient? = nil,
                              replySource source: (row: ActivityItem, scope: DirectoryQueryAttempt.Scope)? = nil) -> Bool {
         guard let app, !app.draftEditFenceActive, !target.isEmpty, let authority = app.hub(hub) else { return false }
         if let draft {
@@ -1339,7 +1406,7 @@ final class WorkspaceStore: ObservableObject {
             guard draft.text.isEmpty, attempts.pending == nil else { return false }
             app.discard(draft.pin.origin.mode == .directory ? .composer : .reply)
         }
-        draft = .init(pin: .init(editor: UUID(), authority: .init(authority), target: target, origin: origin))
+        draft = .init(pin: .init(editor: UUID(), authority: .init(authority), target: target, origin: origin, recipient: recipient))
         replySource = source
         composerDisplayTarget = display
         composerStatus = .ready
@@ -1365,13 +1432,14 @@ final class WorkspaceStore: ObservableObject {
             guard let target = row.replyTarget else { return false }
             let origin = ComposerAttempts.Pin.Origin.reply(row.activityIdentity, rowGeneration: row.row_generation.map(OpaqueString.init(wrappedValue:)))
             opened = pinComposer(hub: row.hub, target: target, display: row.from_display_address ?? target,
-                                 origin: origin, replySource: (row, scope))
+                                 origin: origin, recipient: .init(isSelfPrincipal: row.from_is_self_principal), replySource: (row, scope))
         case .followUp:
             guard let target = row.followUpTarget else { return false }
             let rowID = ActivityRowID(row)
             let discriminator = recipientDiscriminators[rowID]
             let display = discriminator.map { "\(row.readerDestination) · \($0)" } ?? row.readerDestination
-            opened = pinComposer(hub: row.hub, target: target, display: display, origin: .followUp(rowID))
+            let recipient = app?.workspace.visibleRecipient(hub: row.hub, target: target)
+            opened = pinComposer(hub: row.hub, target: target, display: display, origin: .followUp(rowID), recipient: recipient)
         case .markRead, .copy, .details, .remove: return false
         }
         if !opened { app?.notice("Draft in progress", "Finish or cancel the pinned draft before starting another message.") }
@@ -1405,6 +1473,27 @@ final class WorkspaceStore: ObservableObject {
     var composerVerificationNotice: String? {
         guard composerStatus == .checkSendStatus || (composerStatus == .ready && sendProtectionDeadline != nil) else { return nil }
         return sendProtectionExpired ? "Send verification expired. Editing and sending may duplicate the message." : "Delivery is unconfirmed."
+    }
+
+    var composerVisibilityNotice: ComposerVisibilityNotice? {
+        guard let draft, let app, let hub = app.hub(draft.pin.authority.hub), hub.readiness == .connected,
+              hub.auth_mode == "oidc", hub.human_scope == SessionVisibility.onlyMe.rawValue,
+              draft.pin.authority.sharesDraftAuthority(with: .init(hub)),
+              draft.pin.recipient?.isDifferent(from: hub.authenticatedPrincipal) == true else { return nil }
+        // Both companion composers publish as the Human Inbox; an inspected
+        // agent session is the recipient, never the sender of this request.
+        let target = singleLineDisplayText(composerDisplayTarget ?? draft.pin.target)
+        let opening = "Your Inbox is Only Me on \(hub.name) — \(target)"
+        let message = hub.supports_scoped_reply_grant == true
+            ? "\(opening) can reply to this thread for up to 7 days, but teammates can’t find you or start new chats."
+            : "\(opening) cannot reply unless you switch visibility to Everyone."
+        return .init(editor: draft.pin.editor, inbox: app.settings.sharedInbox(for: hub.name), message: message)
+    }
+
+    func setComposerVisibilityEveryone(_ notice: ComposerVisibilityNotice) {
+        guard notice == composerVisibilityNotice, notice.canSetEveryone, let inbox = notice.inbox,
+              attempts.pending == nil else { return }
+        app?.settings.updateInbox(inbox, scope: SessionVisibility.everyone.rawValue)
     }
 
     func sendComposer() {
@@ -1585,6 +1674,7 @@ final class WorkspaceStore: ObservableObject {
     private func settleComposer(_ result: ComposerAttempts.Settlement) {
         scheduleComposerExpiry()
         if result.outcome == .rejected || result.outcome == .authorityChanged { replyReviews[result.firstRequest] = nil }
+        if result.outcome == .accepted { app?.settings.observeSentSignal() }
         if let sent = result.publication { publication = sent }
         if let publication, attempts.awaitingAuthority.contains(publication.authority.hub) { self.publication = nil }
         guard result.ownsDraft else {

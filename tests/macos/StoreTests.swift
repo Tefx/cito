@@ -607,7 +607,24 @@ private func menuFleet() throws {
     let cloud = try menu.devices.first { $0.id == remote }.unwrap("Folded remote removed from its device card")
     try expect(menu.expandedDevices.isEmpty && menu.directoryDevice(cloud)?.id.wrappedValue == "cloud")
     try f.snapshot(fields: ["fleet": []])
-    try expect(menu.availableExpanded && menu.devices.allSatisfy { $0.sessions.isEmpty })
+    try expect(!menu.availableExpanded && menu.devices.allSatisfy { $0.sessions.isEmpty })
+    let candidate: [String: Any] = ["harness": "agent", "title": "Available", "cwd": "/workspace", "session_id": "new"]
+    let hubs = [storeHub("work", ["auto_listen": false]), storeHub("personal", ["auto_listen": true])]
+    let onlyRemote = [storeFleet(5, local: false, host: "cloud")]
+    try f.snapshot(hubs: hubs, fields: ["fleet": onlyRemote, "available": [candidate]])
+    try expect(menu.availableExpanded && menu.availableAutoListenHint != nil, "Remote listeners don't prevent local discovery expansion")
+    menu.toggleAvailable()
+    try f.snapshot(hubs: hubs, fields: ["fleet": onlyRemote, "available": [candidate]])
+    try expect(!menu.availableExpanded)
+    menu.selectHub("personal")
+    try expect(menu.availableExpanded && menu.availableAutoListenHint == nil)
+    menu.selectHub("work")
+    try expect(!menu.availableExpanded)
+    menu.close()
+    menu.open()
+    try expect(menu.availableExpanded, "A new popover session restores the live default")
+    try f.snapshot(hubs: hubs, fields: ["fleet": old])
+    try expect(!menu.availableExpanded)
 }
 
 @MainActor
@@ -761,7 +778,8 @@ private func deviceStopStore() throws {
 
 // Captured open_settings and open_directory responses from the packaged daemon
 // with a loopback channel and two connected Hubs. Unrelated inventories, local
-// paths and host network details are omitted.
+// paths and host network details are omitted. v0.39 additive fields exercise the
+// new state and Activity projection schemas without changing the old frames.
 private func daemonFrames() throws -> [[String: Any]] {
     let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("DaemonProjections.json")
     guard let frames = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]], frames.count == 5 else {
@@ -3017,18 +3035,27 @@ private func activityMutationCleanup() throws {
 
 @MainActor
 private func committedSendAdvisory() throws {
-    // Recorded from the packaged daemon with an aborted local_sent_idempotency update.
-    // Only the request ID is rebound to the test's actual send or reply.
+    // Replay the daemon's combined visibility and sent-history maintenance warning.
+    // Rebind the request ID to the test's actual send or reply.
     let url = URL(fileURLWithPath: CommandLine.arguments[1]).deletingLastPathComponent().appendingPathComponent("ComposerResult.json")
     var receipt = try (JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]).unwrap("Missing send receipt")
     let authority = try (receipt["receipt_authority"] as? [String: Any]).unwrap("Missing publication authority")
     let sender = try ((receipt["target"] as? [String: String])?["to"]).unwrap("Missing destination")
     let signal = "local:sig_e036353f581b478a8e60e6b83603b1fe"
-    let warning = "Message sent; local sent history could not be refreshed"
+    let maintenance = "Message sent; local sent history could not be refreshed"
+    let visibility = "Sent. The recipient can reply to this message for up to 7 days while this node stays listening, but teammates cannot find you or start new chats while visibility is Only Me."
+    let warning = "\(visibility)\n\(maintenance)"
+    for fields in [["warning": warning], ["warning": visibility, "maintenance_warning": maintenance],
+                   ["warning": warning, "maintenance_warning": maintenance]] {
+        let decoded = try decode(ReceiptEnvelope.self, ["op": "composer_result"].merging(fields) { _, new in new })
+        try expect(decoded.advisoryText == warning)
+    }
+    let legacy = try decode(ReceiptEnvelope.self, ["op": "composer_result", "warning": maintenance, "maintenance_warning": maintenance])
+    try expect(legacy.advisoryText == maintenance)
     for reply in [false, true] {
         let f = StoreFixture(), workspace = f.app.workspace
-        let localAndPersonal = [storeHub("local", ["action_authority": authority, "url": "local://", "auth_mode": "none",
-                                                 "authority_epoch": 1, "principal_id": "none#alice"]), storeHub("personal")]
+        let localAndPersonal = [storeHub("local", ["action_authority": authority, "url": "https://hub.example.com", "auth_mode": "oidc",
+                                                 "authority_epoch": 1, "principal_id": "alice"]), storeHub("personal")]
         let disabledUser = storeHub("user", ["enabled": false])
         let enabledUser = storeHub("user")
         let wireHubs = localAndPersonal + [disabledUser]
@@ -4224,14 +4251,14 @@ private func settingsAppPresentation() throws {
     configured[1] = row("review", "ready", configured: true, reload: true)
     try readback(configured, receipt: ["request_id": apply["request_id"]!, "source_op": "setup_apply", "ok": true, "committed": true])
     try expect(settings.activeFirstSignalGuideApp == "review" && settings.appPresentationState(settings.apps[1]) == .reloadNeeded)
-    try expect(settings.firstSignalStep == .listen(app: "Review", hub: nil))
+    try expect(settings.firstSignalStep == .listen(app: "Review", hub: "work"))
     settings.dismissFirstSignalGuide()
     configured[2] = row("edit", "ready", configured: true)
     try readback(configured)
     try expect(settings.activeFirstSignalGuideApp == nil && settings.firstSignalStep == nil,
                "The automatic offer is consumed, not per row")
     settings.openFirstSignalGuide(for: "edit")
-    try expect(settings.activeFirstSignalGuideApp == "edit" && settings.firstSignalStep == .listen(app: "Edit", hub: nil))
+    try expect(settings.activeFirstSignalGuideApp == "edit" && settings.firstSignalStep == .listen(app: "Edit", hub: "work"))
     try readback(configured.filter { $0["id"] as? String != "edit" })
     try expect(settings.activeFirstSignalGuideApp == nil)
 }
@@ -5419,6 +5446,195 @@ private extension Optional {
     }
 }
 
+private func privateInboxHub(_ name: String = "work", grants: Bool = true) -> [String: Any] {
+    storeHub(name, ["human_scope": "self", "human_can_set_scope": true, "human_listener_id": "inbox-\(name)",
+                    "human_control_revision": 4, "default_session_scope": "workspace", "supports_scoped_reply_grant": grants])
+}
+
+@MainActor
+private func teamVisibilityStore() throws {
+    let name = "cito-visibility-tests-\(UUID().uuidString)"
+    let defaults = try UserDefaults(suiteName: name).unwrap("Test preferences unavailable")
+    defer { defaults.removePersistentDomain(forName: name) }
+    let f = StoreFixture(), settings = f.app.settings, menu = f.app.menu
+    let work = privateInboxHub(), personal = privateInboxHub("personal")
+    f.app.loadLocalPreferences(defaults)
+    try f.snapshot(hubs: [work, personal])
+    let guide = try menu.inboxVisibilityGuide.unwrap("Missing guide")
+    try expect(guide.message.contains("Inbox is Only Me on work") && menu.inboxVisibilityControl?.scope == "self")
+    menu.shareInbox(guide)
+    let share = try f.action(.humanInboxUpdate)
+    try expect(share["hub"] as? String == "work" && share["scope"] as? String == "workspace" && share["expected_control_revision"] as? Int == 4)
+    try expect(share["expected_node_id"] as? String == "inbox-work" && share["expected_authority"] != nil && share["config"] == nil)
+    try f.receive(.error, ["source_op": "human_inbox_update", "request_id": share["request_id"]!, "ok": false])
+    menu.dismissInboxVisibilityGuide(guide)
+    try expect(menu.inboxVisibilityGuide == nil && menu.inboxVisibilityControl != nil && f.written.isEmpty)
+    menu.selectHub("personal")
+    _ = try f.action(.openMenu)
+    try expect(menu.inboxVisibilityGuide?.hub == "personal")
+    menu.shareInbox(guide) // Cannot act on the previous Hub.
+    try expect(f.written.isEmpty)
+    let reopened = StoreFixture()
+    reopened.app.loadLocalPreferences(defaults)
+    try reopened.snapshot(hubs: [work, personal])
+    try expect(reopened.app.menu.inboxVisibilityGuide == nil)
+    for overrides in [["status": "offline"], ["auth_mode": "token"], ["human_scope": "workspace"],
+                      ["human_can_set_scope": false], ["enabled": false]] as [[String: Any]] {
+        let gated = StoreFixture()
+        try gated.snapshot(hubs: [work.merging(overrides) { _, value in value }])
+        try expect(gated.app.menu.inboxVisibilityGuide == nil)
+    }
+    let hub = try f.app.hub("work").unwrap("Missing work Hub")
+    try expect(hub.defaultSessionScope == .everyone && settings.managedInbox(for: hub)?.scope == "self")
+    settings.editHub(.init(name: hub.name, key: "auth"), text: "token", original: "oidc")
+    settings.updateManagedInbox(for: hub, scope: .everyone)
+    try expect(settings.managedInbox(for: hub) == nil && f.written.isEmpty)
+    f.app.discard(.settingsHubField(.init(name: hub.name, key: "auth")))
+    settings.updateManagedInbox(for: hub, scope: .everyone)
+    _ = try f.action(.humanInboxUpdate)
+    try expect(settings.saveHub(original: hub, name: "work", url: hub.url, auth: .oidc, defaultSessionScope: .onlyMe))
+    let save = try f.action(.setupSaveHub)
+    let config = try (save["config"] as? [String: Any]).unwrap("Missing scoped profile config")
+    try expect(config["default_session_scope"] as? String == "self" && config["auth_mode"] as? String == "oidc" && config["scope"] == nil && save["scope"] == nil)
+}
+
+@MainActor
+private func hubInvitesOnboarding() throws {
+    for mode in [HubFormAuthMode.none, .token, .oidc, .auto] {
+        let f = StoreFixture(), settings = f.app.settings
+        settings.reviewInvite("https://hub.example.com")
+        let request = try f.action(.pasteHubInvite)
+        try f.receive(.hubInvite, ["source_op": "paste_hub_invite", "request_id": request["request_id"]!, "config": [
+            "auth_mode": mode.rawValue, "url": "https://hub.example.com", "endpoint": "https://hub.example.com", "resolved_name": "team",
+            "review": ["revision": "review", "rejoin": false, "enabled": true, "has_saved_token": false, "has_invite_token": false],
+            "auto_listen": mode == .oidc,
+        ]])
+        let initial = mode == .auto ? nil : mode != .oidc
+        try expect(settings.joinAutoListen == initial, "Never import Auto-listen from clipboard data")
+        if let initial { settings.setJoinAutoListen(!initial) }
+        let reviewed = try settings.invite.unwrap("Missing reviewed invite")
+        try expect(settings.joinInvite(reviewed))
+        let save = try f.action(.setupSaveHub)
+        try expect(save["auto_listen"] as? Bool == initial.map { !$0 })
+        let manual = StoreFixture()
+        try expect(manual.app.settings.saveHub(original: nil, name: "team", url: "https://hub.example.com", auth: mode, setDefault: true))
+        let manualSave = try manual.action(.setupSaveHub)
+        try expect(manualSave["autoListen"] as? Bool == initial && manualSave["set_default"] as? Bool == true)
+    }
+
+    for mode in ["oidc", "token", "none"] {
+        let f = StoreFixture(), settings = f.app.settings
+        try f.snapshot(hubs: [storeHub("work", ["auth_mode": mode, "has_saved_token": true])])
+        let hub = try f.app.hub("work").unwrap("Missing Hub")
+        var copied: [String] = []
+        f.app.workspace.copyText = { copied.append($0); return true }
+        settings.copyHubInvite(hub)
+        let request = try f.action(.exportHubInvite)
+        try expect(request["include_token"] as? Bool == false)
+        let payload: [String: Any] = ["hub": "work", "request_id": request["request_id"]!, "ok": true,
+            "invite": "https://work.example.com", "notice": "Review before sharing.", "auth_mode": mode, "includes_token": false]
+        try f.receive(.hubInvite, payload.merging(["config": [:]]) { _, new in new })
+        try expect(copied.isEmpty && settings.inviteExportPending, "A parse receipt can't settle an export")
+        try f.receive(.exportHubInvite, payload)
+        try expect(copied == ["https://work.example.com"] && !settings.inviteExportPending)
+        try expect(settings.tabDiagnostic(in: .apps, operation: .exportHubInvite)?.message == "Review before sharing.")
+        settings.copyHubInvite(hub, includeToken: true)
+        if mode == "token" {
+            let confirmation = try f.app.confirmation.unwrap("Missing credential confirmation")
+            try expect(confirmation.defaultAction == .cancel && f.written.isEmpty)
+            f.app.resolveConfirmation(confirmation.id, accepted: true)
+            let explicit = try f.action(.exportHubInvite)
+            try expect(explicit["include_token"] as? Bool == true)
+            try f.receive(.exportHubInvite, payload.merging(["request_id": explicit["request_id"]!, "includes_token": true, "invite": "credential-bearing invite"]) { _, new in new })
+            try expect(copied.last == "credential-bearing invite")
+        } else { try expect(f.app.confirmation == nil && f.written.isEmpty) }
+    }
+}
+
+@MainActor
+private func gettingStartedStore() throws {
+    let f = StoreFixture(), settings = f.app.settings
+    let local = storeHub("local", ["is_builtin": true, "is_default": true, "url": "local://", "auto_listen": true])
+    let configured: [String: Any] = ["id": "agent", "display_name": "Agent", "tier": "stable", "configured": true,
+                                     "status": "ready", "detail": "", "paths": []]
+    let payload = storeSettings(hubs: [local]).merging(["apps": [configured]]) { _, new in new }
+    try f.snapshot(hubs: [local], fields: ["settings": payload])
+    try expect(settings.gettingStartedSteps?.map(\.complete) == [true, true, false])
+    try expect(settings.gettingStartedSteps?[1].title == "Auto-listen is on for This Mac")
+    let manual = local.merging(["auto_listen": false]) { _, new in new }
+    let listener = storeFleet(1, local: true, host: "desktop").merging(["hub": "local", "title": "Review", "cwd": "/workspace", "scope": "workspace"]) { _, new in new }
+    try f.snapshot(hubs: [manual], fields: ["listeners": [listener]])
+    try expect(settings.gettingStartedSteps?[1].title == "Listening on This Mac")
+    settings.openFirstSignalGuide(for: "agent")
+    try expect(settings.gettingStartedSteps == nil && settings.firstSignalStep == .test(hub: "local"))
+    let offline = manual.merging(["status": "offline"]) { _, new in new }
+    try f.snapshot(hubs: [offline, storeHub("personal")])
+    try expect(settings.firstSignalStep == .listen(app: "Agent", hub: "personal"))
+    try f.snapshot(hubs: [offline])
+    try expect(settings.firstSignalStep == .listen(app: "Agent", hub: "local"))
+    settings.dismissFirstSignalGuide()
+    try expect(settings.gettingStartedSteps?.map(\.complete) == [true, false, false])
+    try f.snapshot(hubs: [local], fields: ["has_sent_signal": true])
+    try expect(settings.gettingStartedSteps == nil)
+}
+
+@MainActor
+private func authRecoveryAndComposerVisibility() throws {
+    let f = StoreFixture(), store = f.app.workspace, inbox = f.app.inbox
+    let work = privateInboxHub()
+    func rejected(_ reason: String, mode: String = "oidc") -> [String: Any] {
+        work.merging(["status": "auth_required", "auth_mode": mode, "auth_reason": reason]) { _, new in new }
+    }
+    for (reason, mode, title) in [("oidc_sign_in", "oidc", "Sign In…"), ("oidc_role_denied", "oidc", "Switch Account"),
+                                  ("token_rejected", "token", "Manage…"), ("anonymous_rejected", "none", "Manage…")] {
+        try f.snapshot(hubs: [rejected(reason, mode: mode)])
+        let banner = try store.authRecoveryBanner.unwrap("Missing auth recovery")
+        try expect(banner.action.title == title && inbox.authRecoveryBanner == banner && store.directoryCoverage == nil)
+        if mode == "oidc" {
+            store.recoverAuthentication(banner)
+            let action = try f.action(.hubAction)
+            try expect(action["action"] as? String == (reason == "oidc_sign_in" ? "login" : "switch_account"))
+            try f.receive(.error, ["source_op": "hub_action", "request_id": action["request_id"]!, "ok": false])
+        }
+    }
+    try f.snapshot(hubs: [rejected("oidc_sign_in"), storeHub("personal", ["status": "auth_required", "auth_reason": "oidc_role_denied"])])
+    let multi = try store.authRecoveryBanner.unwrap("Missing multi-Hub banner")
+    try expect(multi.action.title == "Open Hubs…" && multi.message.hasPrefix("2 Hubs"))
+    try f.snapshot(hubs: [work])
+    store.recoverAuthentication(multi)
+    try expect(store.authRecoveryBanner == nil && f.written.isEmpty)
+    store.open()
+    let peer = storePeer("target", own: false)
+    try f.directory(f.action(.openDirectory), fields: ["peers": [peer]])
+    try expect(store.openComposer(hub: "work", target: "work:target", display: "Bob"))
+    store.editComposer("Unsent text")
+    let notice = try store.composerVisibilityNotice.unwrap("Missing grant-capable visibility notice")
+    try expect(notice.message.contains("up to 7 days") && notice.canSetEveryone)
+    store.setComposerVisibilityEveryone(notice)
+    let share = try f.action(.humanInboxUpdate)
+    try expect(share["scope"] as? String == "workspace" && share["expected_node_id"] as? String == "inbox-work")
+    try expect(store.draft?.text == "Unsent text" && f.app.hub("work")?.defaultSessionScope == .everyone)
+    try f.receive(.error, ["source_op": "human_inbox_update", "request_id": share["request_id"]!, "ok": false])
+    try f.snapshot(hubs: [privateInboxHub(grants: false)])
+    try expect(store.composerVisibilityNotice?.message.contains("cannot reply") == true)
+    store.setComposerVisibilityEveryone(notice)
+    try expect(f.written.isEmpty, "Stale notice cannot mutate the Inbox")
+    store.close()
+    _ = try f.action(.closeDirectory)
+    inbox.open(mode: .activity)
+    let row = storeRow().merging(["from_is_self_principal": false]) { _, new in new }
+    try f.activity(f.action(.openDirectory), rows: [row])
+    let exact = try inbox.activityRows.first.unwrap("Missing private reply parent")
+    inbox.selectActivity(.init(exact))
+    try expect(inbox.composeFromActivity(exact, action: .reply) && inbox.composerVisibilityNotice != nil)
+    inbox.editComposer("Exact reply")
+    inbox.sendComposer()
+    let send = try f.action(.sendSignal)
+    try expect(send["parent_seq"] as? Int == 7 && send["in_reply_to"] as? String == "work:signal")
+    let sent = try decode(ActivityItem.self, storeRow(outbound: true).merging(["sent_by_me": true, "can_follow_up": false, "target_scoped_id": "work:sender"]) { _, new in new })
+    try expect(sent.followUpTarget == nil, "Exact reply capability is not discovery permission")
+}
+
 @MainActor
 func storeTests() -> [(String, @MainActor () throws -> Void)] {
     [("Store Composer intent and 1800-second boundary", composerStore),
@@ -5496,6 +5712,10 @@ func storeTests() -> [(String, @MainActor () throws -> Void)] {
      ("Directory hides All and Mine only when full results are all yours", directoryScopeVisibility),
      ("Store personal destination, service, Inbox, and attachment independence", channelStore),
      ("Store app presentation and one-time First Signal Guide", settingsAppPresentation),
+     ("Per-Hub Inbox guide and independent OIDC visibility controls", teamVisibilityStore),
+     ("Resolved Add Hub defaults and safe invite export", hubInvitesOnboarding),
+     ("Getting Started follows live App, listener, Hub and send evidence", gettingStartedStore),
+     ("Reason-specific auth recovery, private compose and exact reply", authRecoveryAndComposerVisibility),
      ("Store Settings visit and operation diagnostic ownership", settingsDiagnosticOwnership),
      ("Store channel projections, canonical reuse, and isolated readbacks", settingsChannelPresentation),
      ("Steady Settings: edit capability does not activate an editor or listener", { try steadySettingsPresentation() }),
