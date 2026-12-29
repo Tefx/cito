@@ -118106,7 +118106,7 @@ phases:
   - id: v137.r2-repair
     name: Post-Verification Repair Round 2 (README CITO_UI_HEADLESS Qualifier & Staging-Lock
       Purge Test Closure)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - README.md\n    - crates/cito-native/tests/support/plugins/mod.rs\n\
       \    - crates/cito-native/src/core/setup/removal.rs\n    - crates/cito-native/src/plugin_support/files.rs\n\
@@ -118153,3 +118153,16 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-29T23:02:42.027752Z'
+    done_at: '2026-12-29T23:13:00.998119+00:00'
+    evidence: 'Fast-forwarded onto main as aff1bd5bea766fb35363bd97a3cec4082d73be72
+      (2 files changed, 51 insertions, 26 deletions; zero production code changes;
+      worktree removed). Closed both remaining items: (1) README.md:124 qualifies
+      CITO_UI_HEADLESS=1 Tailscale probe suppression to test and debug daemon builds
+      (matching host_hub.rs:97-112) while keeping NSPasteboard.general accurate; (2)
+      root-caused purge staging-lock test flake (the test''s own flock readiness probe
+      could acquire daemon.lock between uninstall opening the file and calling nonblocking
+      lock, reproducing exit 1 "Daemon owner lock is held"); both affected tests now
+      observe progress without competing for daemon ownership and report status/stdout/stderr/marker.exists()
+      on early exit. Verified: 20/20 stress iterations on both affected tests passed;
+      full cargo nextest run --locked --test native --no-fail-fast 374 passed/0 failed/4
+      skipped; targeted Clippy & fmt passed.'
