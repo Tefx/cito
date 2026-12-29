@@ -116676,7 +116676,7 @@ phases:
   - id: v136.repair-uiux
     name: Repair Add Hub Message Safety Copy & Publish Dynamic UI Captures to Visum
       v9 (v136)
-    status: claimed
+    status: done
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - src/macos/SettingsHubSheets.swift\n    - tests/macos/StoreTests.swift\n\
       \    - tools/offscreen_gallery.swift\n    - tools/capture_screenshots.py\n \
@@ -116738,3 +116738,18 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-29T10:15:28.321396Z'
+    done_at: '2026-12-29T10:35:31.839185+00:00'
+    evidence: 'Fast-forwarded onto main as 741e59cb8d650410f0f2583aabe0333ed020a1ea
+      (5 files changed, 140 insertions, 18 deletions). [UIUX-COPY] SettingsHubEditor.messageSafetyDescription(for:)
+      dynamically renders "Omits warnings on incoming messages from unverified senders."
+      for .trusted (Trust All) and "Warns agents about messages from unverified senders."
+      for .untrusted (Warn Agents (Default)); wire values and titles unchanged. [UIUX-TEST]
+      StoreTests.swift verifies copy updates in both directions; Swift 459 core +
+      24 rendered + 1 WindowServer PASS, macOS 13 arm64 typecheck exit 0 (0 warnings).
+      [UIUX-GALLERY-V9] Option C gallery 190/190 exact pixel contrast checks across
+      60 captures (helper 10.39:1 D / 7.96:1 L both choices); Pi 1.12.0 expanded wake
+      0 over-width lines at 80x32 and 110x32; git diff --check clean; published Visum
+      cito-uiux-v038/v9 (https://visum.platy-atlas.ts.net/?review=cito-uiux-v038&v=9,
+      35 actual items: 25 reused v8 blobs + 10 new dynamic captures, 135/135 probes
+      passed, latest_version=9, open_fix_count=0). Worktree removed, branch deleted,
+      codegraph synced.'
