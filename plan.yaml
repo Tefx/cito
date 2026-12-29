@@ -117024,7 +117024,7 @@ phases:
   - id: v137.codex-pi
     name: 'Plugins: Codex Multi-Thread Same-CWD AMBIGUOUS_CALLER & Pi Footer Auth
       Recovery (M5.1-plugin, M5.3-pi)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - plugins/codex/native.rs\n    - plugins/codex/tests.rs\n\
       \    - plugins/pi/cito-bridge.ts\n    - crates/cito-native/tests/support/pi-bridge.mjs\n\
@@ -117067,6 +117067,19 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-29T19:04:57.600514Z'
+    done_at: '2026-12-29T19:16:47.914072+00:00'
+    evidence: 'Rebased and fast-forwarded onto main as 7179fdedef31150f4965875cd255ed1027c83d7c
+      (5 files changed, 262 insertions, 62 deletions). Codex native.rs preserves explicit
+      binding precedence, resolves single eligible open thread when closed threads
+      share cwd, and emits structured AMBIGUOUS_CALLER ({ok:false, error_code:"AMBIGUOUS_CALLER",
+      message, candidates:[{session_id, title, updated_at}]}) when >1 eligible threads
+      share cwd. Pi cito-bridge.ts feeds reason-specific Hub auth recovery into live
+      status footer independently of listener/unread state and clears automatically
+      on recovery. Verified: cargo test --locked --bin cito-plugin-codex (12 passed),
+      node crates/cito-native/tests/support/pi-bridge.mjs (9 passed), cargo test --locked
+      --test native -- plugins::codex:: plugins::pi_bridge_real_typescript_host_contract_without_npm
+      (19 passed), cargo clippy --workspace --all-targets --locked -- -D warnings
+      passed. Worktree removed and branch deleted.'
   - id: v137.design-assets
     name: Archive Approved v0.39.0 UI Plates & Sync UI_CONTRACT.md + MACOS_DESIGN_SYSTEM.md
     status: done
