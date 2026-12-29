@@ -116081,7 +116081,7 @@ phases:
   - id: v136.macos-settings-menu
     name: 'macOS Settings & Menu Popover Views: Unified Add Hub Sheet, Honest Reload
       & IA Simplification'
-    status: pending
+    status: claimed
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - src/macos/SettingsHubsView.swift\n    - src/macos/SettingsHubSheets.swift\n\
       \    - src/macos/SettingsAppsView.swift\n    - src/macos/SettingsChannelsView.swift\n\
@@ -116160,10 +116160,12 @@ phases:
     depends_on:
     - v136.macos-foundation
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-29T08:36:32.315515Z'
   - id: v136.macos-workspace
     name: 'macOS Directory & Inbox Views: Locked Draft Composer, Held Clarity & Approvals
       Polish'
-    status: pending
+    status: claimed
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - src/macos/QuickSearchView.swift\n    - src/macos/QuickSearchComposer.swift\n\
       \    - src/macos/QuickSearchInspector.swift\n    - src/macos/InboxView.swift\n\
@@ -116229,6 +116231,8 @@ phases:
     depends_on:
     - v136.macos-foundation
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-29T08:36:32.316094Z'
   - id: v136.consolidate-gallery
     name: Consolidation, Offscreen Gallery & Contrast Repair, Site Assets Refresh
       & Visum v8 Publication
