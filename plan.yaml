@@ -115526,7 +115526,7 @@ phases:
 - id: v136
   name: 'V136 cito-uiux-v038 v7 UI/UX Optimization & Simplification Cycle [REQUIRES_SKILL:
     ui-craft]'
-  status: in_progress
+  status: done
   gate: 'Independent FULL acceptance gate (`gate.report.v2`) plus peer terminal verifiers
     (`v136.verify-runtime`, `v136.verify-mcp-blackbox`, `v136.audit-uiux`) all PASS
     on clean HEAD (with `v136.verify-mcp-blackbox` anchored to `v136.consolidate-gallery`
@@ -116634,7 +116634,7 @@ phases:
       verified.'
   - id: v136.gate
     name: Independent FULL Acceptance Gate (v136)
-    status: claimed
+    status: done
     description: "```yaml\nstep_type: gate\nrepo_change_policy: no_repo_change\nscope:\n\
       \  allowed_paths: []\n  blocked_paths:\n    - plan.yaml\n```\n\n- **Deliver:**\n\
       \  - Independent FULL acceptance gate (`gate.report.v2`) auditing the full diff\
@@ -116719,6 +116719,19 @@ phases:
     agent: gate-reviewer
     claimed_by: gate-reviewer
     claimed_at: '2026-12-29T11:15:54.308030Z'
+    done_at: '2026-12-29T11:34:38.049195+00:00'
+    evidence: PHASE_GATE / DELTA PASS at 89c06a1ec506a78c38e65434c3752e5e5c6c4342
+      by gate-reviewer (9a9390c8), report /tmp/cito-v136-bindings-r3/gate.report.json
+      (valid=true, binding_checked=true, POSITIVE_GATE_EVIDENCE, 0 blocking findings).
+      GATE-F1, GATE-F2, GATE-DOC, GATE-REUSE-UNCHANGED all PROVEN. Reused unchanged
+      GATE-5/v9 pin/archive, UIUX audit, MCP black-box, Rust, and Pi PTY receipts;
+      prior Playwright applies to unchanged pages (edited guide checked via source
+      diff + 38/38 site-clipboard.mjs) and prior companion stdio/daemon round-trips
+      were not rerun at 89c06a1e. Minor inherited doc notes (guide.html:331 Save vs
+      Apply; DESIGN.md:466 / MACOS_DESIGN_SYSTEM.md:292 dirty Manual OIDC disclosure)
+      and pre-existing exclusions (bin/cito-native-darwin-arm64, 2 historical HTML
+      previews, manual setup disclosure without setDefault) recorded transparently
+      in gate report warnings. Product version strictly 0.37.0; no tags or live mutations.
   - id: v136.repair-uiux
     name: Repair Add Hub Message Safety Copy & Publish Dynamic UI Captures to Visum
       v9 (v136)
