@@ -116402,7 +116402,7 @@ phases:
       deleted, codegraph synced.
   - id: v136.verify-runtime
     name: Full-Stack Runtime & Executable Matrix Verification (Peer Terminal)
-    status: pending
+    status: claimed
     description: "```yaml\nstep_type: verification\nrepo_change_policy: no_repo_change\n\
       scope:\n  allowed_paths: []\n  blocked_paths:\n    - plan.yaml\n```\n\n- **Deliver:**\n\
       \  - Execute the full executable verification gradient on clean `HEAD` (zero\
@@ -116447,9 +116447,11 @@ phases:
     depends_on:
     - v136.consolidate-gallery
     agent: integration-verifier
+    claimed_by: integration-verifier
+    claimed_at: '2026-12-29T09:50:27.396333Z'
   - id: v136.verify-mcp-blackbox
     name: Black-Box Hosted MCP Public Wire Contract Verification (Peer Terminal)
-    status: pending
+    status: claimed
     description: "```yaml\nstep_type: verification\nrepo_change_policy: no_repo_change\n\
       scope:\n  allowed_paths: []\n  blocked_paths:\n    - plan.yaml\n```\n\n- **Deliver:**\n\
       \  - Clean-room black-box verification (Mode A — DO NOT read `crates/cito-native/src/**`)\
@@ -116492,10 +116494,12 @@ phases:
     depends_on:
     - v136.consolidate-gallery
     agent: blind-tester
+    claimed_by: blind-tester
+    claimed_at: '2026-12-29T09:50:27.395776Z'
   - id: v136.audit-uiux
     name: Blind Multimodal UI/UX Audit (v8 Actual vs v7 Approved Plates & v3 Baseline)
       (Peer Terminal)
-    status: pending
+    status: claimed
     description: "```yaml\nstep_type: review\nrepo_change_policy: no_repo_change\n\
       scope:\n  allowed_paths: []\n  blocked_paths:\n    - plan.yaml\n```\n[REQUIRES_SKILL:\
       \ ui-craft]\n\n- **Deliver:**\n  - Blind screenshot-first multimodal UI/UX audit\
@@ -116557,9 +116561,11 @@ phases:
     depends_on:
     - v136.consolidate-gallery
     agent: uiux-auditor
+    claimed_by: uiux-auditor
+    claimed_at: '2026-12-29T09:50:27.396810Z'
   - id: v136.gate
     name: Independent FULL Acceptance Gate (v136)
-    status: pending
+    status: claimed
     description: "```yaml\nstep_type: gate\nrepo_change_policy: no_repo_change\nscope:\n\
       \  allowed_paths: []\n  blocked_paths:\n    - plan.yaml\n```\n\n- **Deliver:**\n\
       \  - Independent FULL acceptance gate (`gate.report.v2`) auditing the full diff\
@@ -116614,3 +116620,5 @@ phases:
     depends_on:
     - v136.consolidate-gallery
     agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-29T09:50:27.397992Z'
