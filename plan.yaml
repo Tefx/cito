@@ -117216,7 +117216,7 @@ phases:
   - id: v137.container-release
     name: Container Image, Compose Template, CI Smoke & GHCR Release Pipeline (M1.2,
       M1.3)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - deploy/hub/Dockerfile.release\n    - deploy/hub/Dockerfile.dockerignore\n\
       \    - deploy/hub/docker-compose.yml\n    - deploy/hub/.env.example\n    - .github/workflows/ci.yml\n\
@@ -117276,6 +117276,21 @@ phases:
     agent: devops-engineer
     claimed_by: devops-engineer
     claimed_at: '2026-12-29T19:36:28.836056Z'
+    done_at: '2026-12-29T19:55:08.416923+00:00'
+    evidence: 'Fast-forwarded onto main as 5058de5942a5a81519f06ef6d2fc56cd8cb563ae
+      (7 files changed, 636 insertions, 25 deletions). Delivered: deploy/hub/Dockerfile.release
+      (release-tarball-derived multi-arch linux/amd64 + linux/arm64, UID/GID 10001,
+      /data volume, port 4291, HEALTHCHECK, OCI labels), thin optional deploy/hub/docker-compose.yml
+      + .env.example (omitting unset strict optional env vars), ci.yml container smoke
+      test, and release.yml + packaging/{release.py,test_release.py} multi-arch ghcr.io/tefx/cito-hub
+      immutable retry/digest check, monotonic :X.Y/:latest gating, and post-publish
+      anonymous pull verification. Verified: python3.11 packaging/release.py check
+      -> 0.38.0; 84 packaging tests OK (2 skipped); YAML syntax OK for ci.yml, release.yml,
+      docker-compose.yml; real local Docker smoke PASSED on linux/amd64 and linux/arm64
+      (UID 10001, healthcheck, /data persistence across replacement, public join hint
+      without token) plus Compose env omission check. Live GHCR publication/anonymous
+      pull remain UNPROVEN (no registry write authorized). Worktree removed and branch
+      deleted.'
   - id: v137.daemon-mcp-projection
     name: Daemon MCP, Scoped Reply Client, Projection, Codex AMBIGUOUS_CALLER & Whoami/Invite
       IPC (M2, M3-daemon, M5.1/M5.4/M5.5)
