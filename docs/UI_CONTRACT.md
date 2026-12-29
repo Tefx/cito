@@ -3,6 +3,7 @@
 - **Mode**: `redesign` (`baseline_ref`: `main @ af3e9006`, historical reference: `v0.34.1 @ a9e00617`)
 - **Platform**: macOS 13–27 native SwiftUI views + thin AppKit shell (`src/macos/`). The Rust daemon adds backward-compatible companion fields for Directory coverage, local discovery, title provenance, Listen readiness, and Activity body generation. No integration-specific Swift branches or legacy manual `.frame` / `MenuControl` / `HeadlessOracle` engines.
 - **Token Authority**: Native Swift code (`src/macos/CitoStatusIcon.swift` + `src/macos/CitoDesignSystem.swift`) is the single source of truth.
+- **v0.39.0 Delta & Precedence**: Section 3 incorporates the `v0.39.0` onboarding, OIDC visibility, and auth recovery rules (`cito-onboarding-ux/v2`) extending Section 2 while preserving all `v0.38.0` Option C invariants. Binding contract text wins over concept plates on exact copy, command literals, capability states, and control placement where annotated. Concept plates govern visual treatment, spacing, hierarchy, and materiality under shipped `v0.38.0` Option C (`src/macos/CitoDesignSystem.swift`).
 
 ## 1. Visual Direction & Style Overrides
 - **Aesthetic Universe — Calm Editorial Control Room (`Option C`)**: Warm architectural clarity centered on **ambient calm vs. salient human decisions**. Healthy agents recede into quiet typography; unread human messages, approvals, and Markdown responses command calm editorial space.
@@ -54,7 +55,90 @@
   - A Settings tab round-trip keeps the Channel editor and draft mounted. A committed Channel save waits for current inventory before closing its editor; an intervening stale readback does not clear the pending save. Collapsing the Manual OIDC Override preserves a dirty draft.
   - FORBIDDEN: duplicated `"Connected"` or `@handle`, permanent `First Signal Guide` on healthy apps, 3-button walls, `Connect` on `repair_needed`, manual `Chat ID`/`Save Destination`/10-min pairing text/sibling `Open Setup Guide` on connected Channel (`S2`), inline `Management Policy` / `Active Trusted Managers: 0` on every Hub row, exposed `Port`/`Incoming Message Safety` when Sharing is stopped, fixed `480×410`/`460×370` empty voids, parent+sheet duplicate errors.
 
+## 3. v0.39.0 Onboarding, Visibility & Auth Recovery Delta
+
+Extends Section 2 under Option C ("Calm Editorial Control Room", `src/macos/CitoDesignSystem.swift`). Binding contract text wins over concept plates on exact copy, command literals, capability states, and control placement where annotated; concept plates govern visual treatment, spacing, hierarchy, and materiality.
+
+- **Approved Concept Plates**: Visum `cito-onboarding-ux/v2` ([review](https://visum.platy-atlas.ts.net/?review=cito-onboarding-ux&v=2)), archived under `docs/design/v039-approved/` with `SHA256SUMS`:
+  1. `docs/design/v039-approved/menu-oidc-visibility.png`
+  2. `docs/design/v039-approved/menu-empty-auto-expanded.png`
+  3. `docs/design/v039-approved/settings-apps-first-run.png`
+  4. `docs/design/v039-approved/settings-hub-manage-oidc.png`
+  5. `docs/design/v039-approved/inbox-auth-and-reply-guard.png`
+
+### 3.1 Menu Popover (`MenuPopoverView.swift`, `MenuStore`)
+
+1. **OIDC Inbox Visibility Guide Strip** ([`menu-oidc-visibility.png`](design/v039-approved/menu-oidc-visibility.png)):
+   - Shown ONLY when selected Hub is an enabled, connected OIDC Hub, `human_scope == "self"`, `human_can_set_scope == true`, and user has not dismissed the prompt for this Hub in local preferences.
+   - Single compact non-blocking amber editorial strip beneath the Hub header stating ONLY verified Inbox state (never claiming new sessions are private when they may differ):
+     - Copy: `Inbox is Only Me on <hub> · Teammates can’t find you or start new chats.`
+     - Actions: **`Share Inbox`** (calls existing `human_inbox_update` with `scope: "workspace"`), **`Visibility…`** (opens `Settings → Hubs & Network` with `Manage <hub>` sheet), and trailing `×` (dismisses for this Hub while keeping `Only Me`).
+2. **Per-Session `Only Me` Indicator** ([`menu-oidc-visibility.png`](design/v039-approved/menu-oidc-visibility.png)):
+   - On OIDC Hubs only, listening agent rows with `scope == "self"` show a quiet muted `lock` SF Symbol immediately left of `Copy Address`, without shifting `Copy Address` or `···` alignment.
+   - Tooltip: `"Only Me — teammates can’t find this session or start new chats (peers you message can still reply in-thread)."`
+3. **Auto-Expanded `Available on This Mac` on Zero Active Listeners** ([`menu-empty-auto-expanded.png`](design/v039-approved/menu-empty-auto-expanded.png)):
+   - State hosted in `MenuStore`: default expanded for the selected Hub whenever local active listeners == `0` and `localDiscoveryGroups` total `>= 1`, honoring explicit user collapse across refreshes during the current popover open session.
+   - When `Auto` is OFF for `This Mac` on that Hub, show a 1-line muted guide inside the expanded card: `"Turn Auto on above to listen automatically, or choose Listen below."` (omit when `Auto` is ON).
+4. **Menu Overflow Quick Access**:
+   - When the selected Hub is a connected OIDC Hub with `human_can_set_scope == true`, add `Inbox Visibility` (`Only Me` / `Everyone`) to the Hub header `···` menu (calling `human_inbox_update`).
+
+### 3.2 Settings → Agent Apps (`SettingsAppsView.swift`, `SettingsStore.swift`, `AppShell.swift`)
+
+1. **First-Run 3-Step `Getting Started` Card** ([`settings-apps-first-run.png`](design/v039-approved/settings-apps-first-run.png)):
+   - Auto-open `Settings → Agent Apps` on first launch ONLY after definitive app inspection finishes with `0` configured apps, preserving the existing "user already navigated" guard and consuming the one-shot first-run latch.
+   - Non-modal card above `Agent Apps` shown while incomplete and undismissed (mutually exclusive with `First Signal Guide` so two guide cards never stack):
+     - Step 1: `Connect an agent app` (complete when `>= 1` app is configured)
+     - Step 2: `Start listening on This Mac` (complete when local/default Hub has `auto_listen == true` OR `>= 1` active local listener; copy matches actual state: `"Auto-listen is on for This Mac"` when Auto is on, `"Listening on This Mac"` when pinned/active with Auto off)
+     - Step 3: `Send a test message or add a Hub` (complete when `>= 1` outbound signal was sent OR `>= 1` remote Hub is connected)
+   - Disappears automatically once all 3 steps complete or user clicks `×`.
+2. **Deterministic `First Signal Guide` Hub Selection**:
+   - Select: default Hub if enabled & connected -> else first enabled connected Hub -> else default Hub (replacing hardcoded `is_builtin == true`).
+
+### 3.3 Settings → Hubs & Network (`SettingsHubsView.swift`, `SettingsHubSheets.swift`, `SettingsStore.swift`)
+
+1. **Decoupled `Team Visibility` Section in OIDC `Manage <hub>` Sheet** ([`settings-hub-manage-oidc.png`](design/v039-approved/settings-hub-manage-oidc.png)):
+   - Positioned directly below `Incoming Message Safety` when `auth == .oidc`:
+     - **`Human Inbox`** (`Only Me | Everyone`): **immediate live control** bound to `SettingsStore.sharedInbox(for: hub)` via `human_inbox_update` (shared 1:1 with `SettingsChannelsView`). Enabled only when `hub.human_can_set_scope == true` and URL/auth drafts are clean; otherwise disabled with a short reconnect/save hint.
+     - **`New Agent Sessions`** (`Only Me | Everyone`): local profile field (`defaultSessionScope`) committed atomically on `Save Hub` (`setup_save_hub`).
+     - Caption: `"Controls whether teammates on this Hub can find or start new chats with your Inbox or newly listening local sessions. Peers you message can still reply in-thread for up to 7 days."`
+   - Connected OIDC Hub row subtitle summarizes both scopes accurately: e.g. `Default · alice · Inbox: Only Me · New Sessions: Only Me`.
+2. **`Copy Invite…` Placement & Safety** ([`settings-hub-manage-oidc.png`](design/v039-approved/settings-hub-manage-oidc.png)):
+   - Placed strictly in two locations: the **`Manage <hub>` sheet footer** (leading subtle button) and each remote Hub's **`···` overflow menu** (never crowding the primary Hub row).
+   - OIDC Hubs copy credential-free invite immediately. Token Hubs copy a redacted reviewable template by default, with an explicit secondary confirmation option `Copy with Access Token…`.
+3. **Add Hub Defaults & Manual Setup Parity**:
+   - After auth mode resolves on Token / No-Auth Hubs, offer `Auto-listen on this Mac` checkbox (default checked; local choice never read from invite). Keep unchecked on OIDC Hubs.
+   - `Add Hub → Manual setup…` includes `Set as default Hub on this Mac` matching invite review.
+
+### 3.4 Inbox & Quick Search (`InboxView.swift`, `QuickSearchView.swift`, `QuickSearchComposer.swift`)
+
+1. **Reason-Specific Auth Recovery Banner** ([`inbox-auth-and-reply-guard.png`](design/v039-approved/inbox-auth-and-reply-guard.png)):
+   - Compact non-blocking amber banner at top of Inbox and Quick Search when `>= 1` enabled Hub requires auth recovery (distinct from Quick Search's query-scoped coverage warning):
+     - Single Hub (OIDC sign-in/expired): `"<hub> sign-in expired — messages from this Hub are paused."` + **`Sign In…`**
+     - Single Hub (OIDC role denied): `"<hub> requires a different account."` + **`Switch Account`**
+     - Single Hub (Token / No-Auth error): `"<hub> access needs attention — messages from this Hub are paused."` + **`Manage…`**
+     - Multiple Hubs: `"<N> Hubs need attention — messages from those Hubs are paused."` + **`Open Hubs…`**
+2. **Pre-Send Composer `Only Me` Cross-Principal Notice** ([`inbox-auth-and-reply-guard.png`](design/v039-approved/inbox-auth-and-reply-guard.png)):
+   - Implemented once in shared `QuickSearchComposer` (serving both Inbox replies and Quick Search sends) using structured `principal_id` comparison.
+   - Shown inline above the send bar when messaging a different principal on a connected OIDC Hub while the active sender Inbox/session is `Only Me`:
+     - Grant-capable Hub: `"Your Inbox is Only Me on <hub> — <target> can reply to this thread for up to 7 days, but teammates can’t find you or start new chats."` + **`Set Everyone`**
+     - Legacy Hub (no grant capability): `"Your Inbox is Only Me on <hub> — <target> cannot reply unless you switch visibility to Everyone."` + **`Set Everyone`**
+   - **`Set Everyone`** updates ONLY the active sender's Inbox (`human_inbox_update`) or individual session (`scope`), never changing `defaultSessionScope`, and preserves the unsent draft text and keyboard shortcuts (`Return` / `⌘↩`) intact.
+
+### 3.5 Help Sheet (`HowCitoWorksView.swift`)
+
+- Add concise `Visibility (Only Me vs Everyone)` topic explaining OIDC directory visibility vs 7-day in-thread replies so all topics remain scannable without scrolling.
+
 ## Ground-Truth Design Archive
+
+### Approved `cito-onboarding-ux/v2` plates (`v0.39.0`)
+
+Visum review: [`cito-onboarding-ux/v2`](https://visum.platy-atlas.ts.net/?review=cito-onboarding-ux&v=2). Visual targets only — binding contract text above wins over concept plates on exact copy, command literals, capability states, and control placement where annotated.
+
+- [Menu popover — OIDC visibility guide & lock indicator](design/v039-approved/menu-oidc-visibility.png)
+- [Menu popover — empty fleet auto-expanded](design/v039-approved/menu-empty-auto-expanded.png)
+- [Settings — Agent Apps first-run Getting Started card](design/v039-approved/settings-apps-first-run.png)
+- [Settings — Hubs & Network OIDC Manage Hub sheet](design/v039-approved/settings-hub-manage-oidc.png)
+- [Inbox & Quick Search — auth recovery banner & reply guard](design/v039-approved/inbox-auth-and-reply-guard.png)
 
 ### Approved `cito-uiux-v038/v7` plates
 
