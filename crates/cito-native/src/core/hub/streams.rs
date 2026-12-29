@@ -143,9 +143,30 @@ pub(super) fn event_allowed(
 pub(super) const IDEMPOTENCY_CONFLICT: &str =
     "IDEMPOTENCY_CONFLICT: Key previously used for another publication";
 
-fn validate_sender(c: &Connection, from: &Value, caller: &Value) -> Result<(), String> {
-    use crate::core::identity::{canonical_node_id, listener_id_candidates, public_listener_id};
-    let denied = "PERMISSIONS_VIOLATION: sender identity mismatch";
+const SENDER_MISMATCH: &str = "PERMISSIONS_VIOLATION: sender identity mismatch";
+const REPLY_GRANT_TTL_MS: i64 = 7 * 86_400_000;
+const REPLY_GRANT_CAP: i64 = 4096;
+pub(super) const PRIVATE_TARGET: &str = "FORBIDDEN_TARGET_SCOPE: target is private";
+
+pub(super) fn canonical_reply_node_id(route: &str) -> Result<String, String> {
+    let key = route
+        .split_once(':')
+        .filter(|(prefix, _)| {
+            prefix.split_once('/').is_some_and(|(owner, harness)| {
+                !owner.is_empty() && crate::core::primitives::validate_harness_id(harness)
+            })
+        })
+        .map_or(route, |(_, key)| key);
+    crate::core::identity::canonical_node_id(key)
+}
+
+fn verified_sender(
+    c: &Connection,
+    from: &Value,
+    caller: &Value,
+) -> Result<Option<(String, Value)>, String> {
+    use crate::core::identity::{listener_id_candidates, public_listener_id};
+    let denied = SENDER_MISMATCH;
     if !principal_matches(s(from, "principal_id"), caller)
         || from
             .get("user")
@@ -154,15 +175,22 @@ fn validate_sender(c: &Connection, from: &Value, caller: &Value) -> Result<(), S
         return Err(denied.into());
     }
     if from["listener_id"].is_null() {
-        return Ok(());
+        return Ok(None);
     }
     let supplied = from["listener_id"].as_str().ok_or(denied)?;
-    let id = canonical_node_id(supplied).map_err(|_| denied)?;
-    if supplied != id && supplied != public_listener_id(s(caller, "owner_user"), &id) {
+    let id = canonical_reply_node_id(supplied).map_err(|_| denied)?;
+    let Some(row) = kv_row(c, &id)? else {
+        return Ok(None);
+    };
+    let reg = parse(&row, "value");
+    let owner = s(caller, "owner_user");
+    let harness = required(&reg, "harness")?;
+    if supplied != id
+        && supplied != public_listener_id(owner, &id)
+        && supplied != format!("{owner}/{harness}:{id}")
+    {
         return Err(denied.into());
     }
-    let row = kv_row(c, &id)?.ok_or(denied)?;
-    let reg = parse(&row, "value");
     if !principal_matches(s(&row, "principal_id"), caller)
         || !principal_matches(s(&reg, "principal_id"), caller)
         || reg["listener_id"] != id
@@ -180,6 +208,100 @@ fn validate_sender(c: &Connection, from: &Value, caller: &Value) -> Result<(), S
         .contains(&id)
     {
         return Err(denied.into());
+    }
+    Ok(Some((id, reg)))
+}
+
+fn canonical_principal(id: &str) -> std::borrow::Cow<'_, str> {
+    crate::core::identity::normalize_legacy_principal(id).map_or_else(|| id.into(), Into::into)
+}
+
+/// Scope admission only. Do not inspect pause or lease here. Test ambiguity
+/// before the generation fence, so a stale sibling cannot disambiguate a reply.
+fn admit_scoped_reply(
+    c: &Connection,
+    row: &Value,
+    reg: &Value,
+    reply: &Value,
+    caller: Option<&Value>,
+    now: i64,
+) -> Result<i64, String> {
+    let caller = caller.filter(|_| oidc(caller)).ok_or(PRIVATE_TARGET)?;
+    let parent = reply["in_reply_to"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or(PRIVATE_TARGET)?;
+    let seq = &reply["parent_seq"];
+    if reply.get("parent_seq").is_some_and(|seq| !valid_seq(seq)) {
+        return Err(PRIVATE_TARGET.into());
+    }
+    let grants = c.query(
+        "SELECT parent_seq,sender_generation FROM hub_reply_grants
+         WHERE signal_id=?1 AND sender_node_id=?2 AND sender_principal_id=?3
+           AND recipient_principal_id=?4 AND expires_at_ms>=?5 AND (?6 IS NULL OR parent_seq=?6) LIMIT 2",
+        &[json!(parent),row["key"].clone(),json!(canonical_principal(s(row,"principal_id"))),
+          json!(canonical_principal(s(caller,"principal_id"))),json!(now),seq.clone()],
+    )?;
+    match grants.as_slice() {
+        [grant]
+            if grant["sender_generation"].is_null()
+                || grant["sender_generation"] == reg["binding_generation"] =>
+        {
+            Ok(n(grant, "parent_seq"))
+        }
+        _ => Err(PRIVATE_TARGET.into()),
+    }
+}
+
+fn issue_reply_grant(
+    c: &Connection,
+    publication: &Value,
+    seq: &Value,
+    sender: &(String, Value),
+    target: &Value,
+    now: i64,
+) -> Result<(), String> {
+    let (id, reg) = sender;
+    let pid = canonical_principal(s(reg, "principal_id"));
+    let recipient = canonical_principal(s(target, "principal_id"));
+    let generation = if reg["harness"] == "human" {
+        Value::Null
+    } else {
+        reg["binding_generation"].clone()
+    };
+    c.execute("INSERT INTO hub_reply_grants(signal_id,parent_seq,sender_node_id,sender_principal_id,sender_generation,recipient_principal_id,created_ms,expires_at_ms) VALUES(?,?,?,?,?,?,?,?)",
+        &[publication["signal_id"].clone(), seq.clone(),json!(id),json!(pid),generation,json!(recipient),json!(now),json!(now + REPLY_GRANT_TTL_MS)])?;
+    c.execute(
+        "DELETE FROM hub_reply_grants WHERE rowid IN (
+        SELECT rowid FROM hub_reply_grants WHERE sender_principal_id=? AND expires_at_ms>=?
+        ORDER BY created_ms DESC,parent_seq DESC LIMIT -1 OFFSET ?)",
+        &[json!(pid), json!(now), json!(REPLY_GRANT_CAP)],
+    )?;
+    Ok(())
+}
+
+pub(super) fn require_live_target(
+    reg: &mut Value,
+    now: i64,
+    scoped_reply: bool,
+) -> Result<(), String> {
+    if reg["human_paused"] == true {
+        return Err("LISTENER_NOT_FOUND: Human inbox is paused".into());
+    }
+    match authoritative_lease(reg, now as u64) {
+        "ACTIVE" | "DISCONNECTED_RETAINED" => Ok(()),
+        "EXPIRED" if scoped_reply => Err("LISTENER_EXPIRED: target lease expired".into()),
+        _ => Err("LISTENER_NOT_FOUND: target is inactive".into()),
+    }
+}
+
+pub(super) fn copy_grant_receipt(
+    c: &Connection,
+    receipt: &mut Value,
+    now: i64,
+) -> Result<(), String> {
+    if let Some(grant) = one(c,"SELECT expires_at_ms FROM hub_reply_grants WHERE parent_seq=?1 AND signal_id=(SELECT signal_id FROM hub_signals WHERE seq=?1) AND expires_at_ms>=?2", &[receipt["seq"].clone(),json!(now)])? {
+        receipt["reply_grant_expires_at_ms"] = grant["expires_at_ms"].clone();
     }
     Ok(())
 }
@@ -250,7 +372,60 @@ pub(super) fn publish_payload(
     context: Caller<'_>,
     events: &mut Vec<Value>,
 ) -> Result<Value, String> {
+    Ok(publish(
+        c,
+        Publication {
+            subject,
+            data,
+            mode: PublishMode::Legacy(raw),
+            msg_id,
+        },
+        context,
+        now_ms(),
+        events,
+    )?
+    .receipt)
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum PublishMode<'a> {
+    Legacy(Option<&'a [u8]>),
+    ScopedReply(Option<&'a [u8]>),
+}
+
+pub(super) struct Publication<'a> {
+    pub(super) subject: &'a str,
+    pub(super) data: &'a Value,
+    pub(super) mode: PublishMode<'a>,
+    pub(super) msg_id: Option<&'a str>,
+}
+
+pub(super) struct Published {
+    pub(super) receipt: Value,
+    pub(super) granted_parent_seq: Option<i64>,
+}
+
+pub(super) fn publish(
+    c: &Connection,
+    publication: Publication<'_>,
+    context: Caller<'_>,
+    now: i64,
+    events: &mut Vec<Value>,
+) -> Result<Published, String> {
+    let Publication {
+        subject,
+        data,
+        mode,
+        msg_id,
+    } = publication;
     let caller = context.principal;
+    let (scoped_reply, raw) = match mode {
+        PublishMode::Legacy(raw) => (false, raw),
+        PublishMode::ScopedReply(raw) => (true, raw),
+    };
+    if scoped_reply && data["in_reply_to"].as_str().is_none_or(str::is_empty) {
+        return Err("INVALID_INPUT: scoped_reply requires in_reply_to".into());
+    }
     check_subject(subject, false)?;
     let target = subject
         .strip_prefix("cito.signal.")
@@ -258,10 +433,20 @@ pub(super) fn publish_payload(
     if crate::core::identity::same_node_id(s(&data["from"], "listener_id"), target) {
         return Err("SELF_SEND_FORBIDDEN: Cannot send to your own node".into());
     }
-    if let Some(sender) =
-        caller.filter(|_| oidc(caller) && raw.is_some() && data.get("from").is_some())
-    {
-        validate_sender(c, &data["from"], sender)?;
+    let verified =
+        if let Some(sender) = caller.filter(|_| oidc(caller) && data.get("from").is_some()) {
+            match verified_sender(c, &data["from"], sender) {
+                Ok(None) if raw.is_some() && !data["from"]["listener_id"].is_null() => {
+                    return Err(SENDER_MISMATCH.into())
+                }
+                Err(err) if raw.is_none() && err == SENDER_MISMATCH => None,
+                result => result?,
+            }
+        } else {
+            None
+        };
+    if verified.as_ref().is_some_and(|(id, _)| id == target) {
+        return Err("SELF_SEND_FORBIDDEN: Cannot send to your own node".into());
     }
     let bytes = raw
         .map(std::borrow::Cow::Borrowed)
@@ -287,7 +472,6 @@ pub(super) fn publish_payload(
         }
     }
     let signal_id = data["signal_id"].as_str();
-    let now = now_ms();
     let sender = caller
         .map(|p| s(p, "principal_id"))
         .or_else(|| data["from"]["principal_id"].as_str());
@@ -297,11 +481,11 @@ pub(super) fn publish_payload(
             "UPDATE hub_signals SET msg_id=NULL WHERE msg_id=? AND created_ms<?",
             &[json!(mid), json!(duplicate_cutoff(&config, now))],
         )?;
-        if let Some(row) = one(c,"SELECT seq,subject,signal_id,sender_principal_id,delivery_hint,hex(data) AS data_hex FROM hub_signals WHERE msg_id=?", &[json!(mid)])? {
+        if let Some(row) = one(c,"SELECT seq,subject,signal_id,sender_principal_id,delivery_hint, scoped_reply_intent IS NOT NULL AS scoped, hex(COALESCE(scoped_reply_intent,data)) AS data_hex FROM hub_signals WHERE msg_id=?", &[json!(mid)])? {
             if row["subject"] != subject || row["sender_principal_id"] != json!(sender) && !owns_principal(s(&row,"sender_principal_id"),caller) {
                 return Err(IDEMPOTENCY_CONFLICT.into());
             }
-            if !same_intent(&row,data,&bytes)? {
+            if (n(&row,"scoped") != 0) != scoped_reply || !same_intent(&row,data,&bytes)? {
                 if signal_id.is_some() && row["signal_id"] == data["signal_id"] {
                     return Err("INVALID_INPUT: signal_id already belongs to a different publication".into());
                 }
@@ -309,80 +493,131 @@ pub(super) fn publish_payload(
             }
             let mut receipt = json!({"stream":SIGNALS,"seq":row["seq"],"signal_id":row["signal_id"],"duplicate":true});
             copy_delivery_hint(&mut receipt, &row);
-            return Ok(receipt);
+            copy_grant_receipt(c, &mut receipt, now)?;
+            return Ok(Published {receipt, granted_parent_seq: None});
         }
     }
     // BEGIN IMMEDIATE serializes admission across all writers, including upgraded databases.
     if let Some(id) = signal_id {
-        if let Some(row) = one(c,"SELECT seq,subject,sender_principal_id,delivery_hint,hex(data) AS data_hex FROM hub_signals WHERE signal_id=? ORDER BY seq LIMIT 1", &[json!(id)])? {
-            if row["subject"] != subject || stored_bytes(&row,"data")? != bytes.as_ref() || oidc(caller) && !owns_principal(s(&row,"sender_principal_id"),caller) {
+        if let Some(row) = one(c,"SELECT seq,subject,sender_principal_id,delivery_hint, scoped_reply_intent IS NOT NULL AS scoped, hex(COALESCE(scoped_reply_intent,data)) AS data_hex FROM hub_signals WHERE signal_id=? ORDER BY seq LIMIT 1", &[json!(id)])? {
+            if row["subject"] != subject || (n(&row,"scoped") != 0) != scoped_reply || stored_bytes(&row,"data")? != bytes.as_ref() || oidc(caller) && !owns_principal(s(&row,"sender_principal_id"),caller) {
                 return Err("INVALID_INPUT: signal_id already belongs to a different publication".into());
             }
             let mut receipt = json!({"stream":SIGNALS,"seq":row["seq"],"duplicate":true});
             if msg_id.is_some() {receipt["signal_id"] = json!(id);}
             copy_delivery_hint(&mut receipt, &row);
-            return Ok(receipt);
+            copy_grant_receipt(c, &mut receipt, now)?;
+            return Ok(Published {receipt, granted_parent_seq: None});
         }
     }
-    // Older publications can still be replayed above, but new replies must
-    // not supply an unusable exact reference.
-    if !data["parent_seq"].is_null()
-        && (!data["in_reply_to"].is_string() || !valid_seq(&data["parent_seq"]))
-    {
-        return Err("INVALID_INPUT: parent_seq requires an exact reply parent".into());
-    }
     let target_row = kv_row(c, target)?;
-    if target_row.as_ref().is_some_and(|row| {
-        s(row, "scope") == "self"
-            && (oidc(caller) || raw.is_some() && data.get("target_generation").is_some())
+    if scoped_reply && target_row.is_none() {
+        return Err(PRIVATE_TARGET.into());
+    }
+    let mut registration = target_row.as_ref().map(|row| parse(row, "value"));
+    let mut granted_parent_seq = None;
+    if let Some((row, reg)) = target_row.as_ref().zip(registration.as_ref()) {
+        if row["scope"] == "self"
+            && (oidc(caller)
+                || scoped_reply
+                || raw.is_some() && data.get("target_generation").is_some())
             && !caller.map_or_else(
                 || principal_ids_equal(s(row, "principal_id"), s(&data["from"], "principal_id")),
                 |p| principal_matches(s(row, "principal_id"), p),
             )
-    }) {
-        return Err("FORBIDDEN_TARGET_SCOPE: target is private".into());
+        {
+            if !scoped_reply {
+                return Err(PRIVATE_TARGET.into());
+            }
+            granted_parent_seq = Some(admit_scoped_reply(c, row, reg, data, caller, now)?);
+        }
     }
-    let mut registration = target_row.as_ref().map(|row| parse(row, "value"));
-    if registration
+    // Older publications can still be replayed above, but new replies must
+    // not supply an unusable exact reference.
+    if data.get("parent_seq").is_some_and(|seq| {
+        (scoped_reply || !seq.is_null()) && (!data["in_reply_to"].is_string() || !valid_seq(seq))
+    }) {
+        return Err("INVALID_INPUT: parent_seq requires an exact reply parent".into());
+    }
+    let mcp_target = registration
+        .as_ref()
+        .is_some_and(|reg| reg["harness"] == "mcp");
+    let versioned = raw.is_some() && data.get("target_generation").is_some();
+    if mcp_target || versioned || scoped_reply {
+        require_live_target(
+            registration
+                .as_mut()
+                .ok_or("LISTENER_NOT_FOUND: target registration disappeared")?,
+            now,
+            scoped_reply,
+        )?;
+    } else if registration
         .as_ref()
         .is_some_and(|reg| reg["human_paused"] == true)
     {
         return Err("LISTENER_NOT_FOUND: Human inbox is paused".into());
     }
-    let mcp_reg = registration.as_ref().filter(|reg| reg["harness"] == "mcp");
-    if let Some(reg) = mcp_reg {
-        mcp_node::admit_signal(reg, data, sender)?;
-    }
-    let mcp_target = mcp_reg.is_some();
-    // Versioned signals come from discovery and must not cross an attachment replacement.
-    if mcp_target || raw.is_some() && data.get("target_generation").is_some() {
-        let reg = registration
-            .as_mut()
-            .ok_or("LISTENER_NOT_FOUND: target registration disappeared")?;
-        if !matches!(
-            authoritative_lease(reg, now as u64),
-            "ACTIVE" | "DISCONNECTED_RETAINED"
-        ) {
-            return Err("LISTENER_NOT_FOUND: target is inactive or expired".into());
-        }
-        if !mcp_target && !mcp_node::matches_generation(data, reg) {
+    let mut delivered = std::borrow::Cow::Borrowed(data);
+    if let Some(reg) = registration.as_ref() {
+        if scoped_reply {
+            if raw.is_some() && !valid_seq(&reg["binding_generation"]) {
+                return Err(
+                    "STALE_GENERATION: target registration has no binding generation".into(),
+                );
+            }
+            if !data["target_generation"].is_null() && !mcp_node::matches_generation(data, reg) {
+                return Err("STALE_GENERATION: target registration was replaced".into());
+            }
+            delivered.to_mut()["target_generation"] = reg["binding_generation"].clone();
+            if let Some(seq) = granted_parent_seq {
+                delivered.to_mut()["parent_seq"] = json!(seq);
+            }
+        } else if versioned && !mcp_target && !mcp_node::matches_generation(data, reg) {
             return Err("STALE_GENERATION: target registration was replaced".into());
         }
+        if mcp_target {
+            mcp_node::admit_signal(reg, &delivered, sender)?;
+        }
     }
+    let (wire_bytes, intent) = if scoped_reply {
+        let wire = delivered.to_string().into_bytes();
+        if wire.len().div_ceil(3) * 4 + subject.len() * 2 + 4096 > MAX_RPC_BYTES {
+            return Err("INVALID_INPUT: Signal exceeds response frame budget".into());
+        }
+        (std::borrow::Cow::Owned(wire), blob_literal(&bytes))
+    } else {
+        (bytes, "NULL".into())
+    };
+    let scoped_reply_recipient = granted_parent_seq
+        .and(target_row.as_ref())
+        .map(|row| canonical_principal(s(row, "principal_id")));
     let mut hint = registration.as_ref().map_or("inbox_only", |reg| {
         attachment_delivery_hint(reg, now as u64)
     });
     c.execute(
         &format!(
-            "INSERT INTO hub_signals(subject,msg_id,signal_id,created_ms,sender_principal_id,remote_ingress,delivery_hint,data) VALUES(?,?,?,?,?,?,?,{})",
-            blob_literal(&bytes)
+            "INSERT INTO hub_signals(subject,msg_id,signal_id,created_ms,sender_principal_id,remote_ingress,delivery_hint,scoped_reply_recipient,data,scoped_reply_intent) VALUES(?,?,?,?,?,?,?,?,{},{intent})",
+            blob_literal(&wire_bytes)
         ),
-        &[json!(subject), json!(msg_id), json!(signal_id), json!(now), json!(sender),json!(context.remote_ingress),json!(hint)],
+        &[json!(subject), json!(msg_id), json!(signal_id), json!(now), json!(sender),json!(context.remote_ingress),json!(hint),json!(scoped_reply_recipient)],
     )?;
     let seq =
         one(c, "SELECT last_insert_rowid() AS seq", &[])?.unwrap_or(Value::Null)["seq"].clone();
+    let grant_issued = if let Some((verified, target)) = verified
+        .as_ref()
+        .zip(target_row.as_ref())
+        .filter(|((_, reg), target)| {
+            signal_id.is_some()
+                && oidc(Some(target))
+                && !principal_ids_equal(s(reg, "principal_id"), s(target, "principal_id"))
+        }) {
+        issue_reply_grant(c, data, &seq, verified, target, now)?;
+        true
+    } else {
+        false
+    };
     if let Some(id) = signal_id.filter(|_| mcp_target) {
-        let queued = c.execute("INSERT INTO hub_event_deliveries(subscription_id,signal_id,event_id,status,next_retry_ms,created_at_ms,updated_at_ms) SELECT subscription_id,?,'msg_'||lower(hex(randomblob(16))),'pending',?,?,? FROM hub_event_subscriptions WHERE node_id=? AND binding_generation=? AND status='active' AND expires_at_ms>?", &[json!(id),json!(now),json!(now),json!(now),json!(target),data["target_generation"].clone(),json!(now)])?;
+        let queued = c.execute("INSERT INTO hub_event_deliveries(subscription_id,signal_id,event_id,status,next_retry_ms,created_at_ms,updated_at_ms) SELECT subscription_id,?,'msg_'||lower(hex(randomblob(16))),'pending',?,?,? FROM hub_event_subscriptions WHERE node_id=? AND binding_generation=? AND status='active' AND expires_at_ms>?", &[json!(id),json!(now),json!(now),json!(now),json!(target),delivered["target_generation"].clone(),json!(now)])?;
         if queued > 0 {
             // The queue insert and this receipt update commit together.
             hint = "push_queued";
@@ -393,12 +628,18 @@ pub(super) fn publish_payload(
         }
     }
     audit(c, principal_id(caller), "send", target, &json!({"seq":seq}))?;
-    events.push(json!({"type":"signal","seq":seq,"subject":subject,"created_ms":now,"data_b64":B64.encode(&bytes),"acked_at_ms":null,"remote_ingress":context.remote_ingress}));
+    events.push(json!({"type":"signal","seq":seq,"subject":subject,"created_ms":now,"data_b64":B64.encode(&wire_bytes),"acked_at_ms":null,"remote_ingress":context.remote_ingress}));
     let mut receipt = json!({"stream":SIGNALS,"seq":seq,"duplicate":false,"delivery_hint":hint});
     if msg_id.is_some() {
         receipt["signal_id"] = json!(signal_id);
     }
-    Ok(receipt)
+    if grant_issued {
+        receipt["reply_grant_expires_at_ms"] = json!(now + REPLY_GRANT_TTL_MS);
+    }
+    Ok(Published {
+        receipt,
+        granted_parent_seq,
+    })
 }
 pub(super) fn consumer_owner(row: &Value, p: Option<&Value>) -> Result<(), String> {
     if row["stream"] != SIGNALS {

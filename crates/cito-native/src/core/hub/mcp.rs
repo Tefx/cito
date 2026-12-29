@@ -47,7 +47,7 @@ pub(super) fn dispatch(
             let output = ToolOutput::new(&params, version);
             tool_call(engine, auth, principal, &params, &output).unwrap_or_else(|err| {
                 let (code, message) = coded_error(&err);
-                let message = if matches!(code, "INTERNAL_ERROR" | "STATE_ERROR") {"Hub internal error"} else {message.trim()};
+                let message = if matches!(code, "INTERNAL_ERROR" | "STATE_ERROR") {"Hub internal error"} else if output.name == "cito_send" {protocol::send_error_message(code, message.trim())} else {message.trim()};
                 output.result(json!({"ok":false,"error_code":code,"message":message})).unwrap_or_else(|_| json!({"isError":true,"content":[{"type":"text","text":"Response exceeds budget"}]}))
             })
         }
@@ -180,6 +180,7 @@ impl<'a> ToolOutput<'a> {
         let headline = match s(payload, "error_code") {
             "FORBIDDEN_TARGET_SCOPE"
             | "LISTENER_NOT_FOUND"
+            | "LISTENER_EXPIRED"
             | "NOT_FOUND"
             | "AMBIGUOUS_REPLY"
             | "BINDING_REQUIRED"
@@ -520,6 +521,9 @@ fn tool_call(
             "cito_listen" | "cito_unlisten" => {
                 let mut r = projection(&reg, hub, now);
                 r["ok"] = json!(true);
+                if name == "cito_listen" && auth.mode == "oidc" && r["scope"] == "self" {
+                    r["warnings"] = json!([protocol::ONLY_ME_LISTEN_WARNING]);
+                }
                 r
             }
             "cito_send" => send(c, principal, &names, args, &reg, now, &mut events)?,
@@ -721,6 +725,11 @@ fn readable_registration(row: &Value, principal: &Value) -> Option<Value> {
     {
         return None;
     }
+    directory_registration(row)
+}
+
+fn directory_registration(row: &Value) -> Option<Value> {
+    let id = s(row, "key");
     let mut reg = parse(row, "value");
     if !reg.is_object() {
         return None;
@@ -957,22 +966,38 @@ fn send(
             hash(&json!([principal["principal_id"], reg["listener_id"], key]).to_string())
         )
     });
+    let exact = match &address {
+        protocol::NodeAddress::Canonical(id) if oidc(Some(principal)) => Some(id),
+        _ => None,
+    };
     use super::streams::{copy_delivery_hint, IDEMPOTENCY_CONFLICT as CONFLICT};
-    let receipt = |id: &Value, publication: &Value, public_id: &Value| {
+    let receipt = |id: &Value,
+                   publication: &Value,
+                   public_id: &Value,
+                   different_principal: bool| {
         let mut receipt = json!({"ok":true,"status":"wake_accepted","signal_id":id,"seq":publication["seq"],"to":public_id});
         copy_delivery_hint(&mut receipt, publication);
+        if let Some(expires) = publication.get("reply_grant_expires_at_ms") {
+            receipt["reply_grant_expires_at_ms"] = expires.clone();
+        }
+        if oidc(Some(principal)) && reg["scope"] == "self" && different_principal {
+            receipt["warnings"] = json!([protocol::only_me_send_warning(
+                receipt["reply_grant_expires_at_ms"].is_number()
+            )]);
+        }
         receipt
     };
     if let Some(mid) = &mid {
         let cutoff = duplicate_cutoff(&stream_config(c, SIGNALS)?, now);
-        if let Some(row) = one(c, "SELECT seq,signal_id,subject,delivery_hint,CAST(data AS TEXT) AS data FROM hub_signals WHERE msg_id=? AND created_ms>=?", &[json!(mid),json!(cutoff)])? {
+        if let Some(mut row) = one(c, "SELECT seq,signal_id,subject,delivery_hint,CAST(data AS TEXT) AS data FROM hub_signals WHERE msg_id=? AND created_ms>=?", &[json!(mid),json!(cutoff)])? {
+            copy_grant_receipt(c, &mut row, now)?;
             let stored = parse(&row, "data");
             let id = subject_target(s(&row, "subject")).ok_or(CONFLICT)?;
-            if stored["message"] != message || stored["in_reply_to"] != json!(reply) || stored["from"]["principal_id"] != principal["principal_id"] || stored["from"]["listener_id"] != reg["listener_id"] {
+            if stored["message"] != message || stored["in_reply_to"] != json!(reply) || stored["parent_seq"] != args["parent_seq"] || stored["from"]["principal_id"] != principal["principal_id"] || stored["from"]["listener_id"] != reg["listener_id"] {
                 return Err(CONFLICT.into());
             }
             if stored["to_public_id"].is_string() && (stored["to_address"] == to || matches!(&address,protocol::NodeAddress::Canonical(key) if key==id)) {
-                return Ok(receipt(&row["signal_id"], &row, &stored["to_public_id"]));
+                return Ok(receipt(&row["signal_id"], &row, &stored["to_public_id"], stored["cross_principal"] == true));
             }
             let target = if stored["to_address"] == to {
                 registration(id)?
@@ -984,34 +1009,78 @@ fn send(
                     live => live.filter(|r| r["listener_id"] == id),
                 }
             }.ok_or(CONFLICT)?;
-            return Ok(receipt(&row["signal_id"], &row, &target["public_id"]));
+            return Ok(receipt(&row["signal_id"], &row, &target["public_id"], stored["cross_principal"] == true));
         }
     }
-    let target = resolve("AMBIGUOUS_REPLY: Multiple nodes match the address")?
-        .ok_or("LISTENER_NOT_FOUND: Target not found")?;
+    let scoped_reply = exact.is_some() && reply.is_some();
+    let target = if let Some(id) = exact {
+        let row = kv_row(c, id)?.ok_or(PRIVATE_TARGET)?;
+        if row["scope"] == "self"
+            && !owns_principal(s(&row, "principal_id"), Some(principal))
+            && !scoped_reply
+        {
+            return Err(PRIVATE_TARGET.into());
+        }
+        // Exact replies can route a private row, but only publication admission
+        // can authorize it. No directory or error payload returns its metadata.
+        directory_registration(&row).ok_or(PRIVATE_TARGET)?
+    } else {
+        resolve("AMBIGUOUS_REPLY: Multiple nodes match the address")?
+            .ok_or("LISTENER_NOT_FOUND: Target not found")?
+    };
+    let different_principal =
+        oidc(Some(&target)) && !principal_matches(s(&target, "principal_id"), principal);
     let subject = format!("cito.signal.{}", s(&target, "listener_id"));
-    let signal = json!({"signal_id":random_id("sig_")?,"to":target["listener_id"],"to_address":to,"to_public_id":target["public_id"],"target_generation":target["binding_generation"],"sender_endpoint_key":json!([principal["principal_id"],reg["listener_id"]]).to_string(),"from":{"principal_id":principal["principal_id"],"user":principal["owner_user"],"harness":"mcp","host_id":"hub","host_name":"Hub","listener_id":reg["listener_id"],"title":reg["title"],"about":reg["about"]},"message":message,"in_reply_to":reply});
-    let result = publish_payload(
+    let mut signal = json!({"signal_id":random_id("sig_")?,"to":target["listener_id"],"to_address":to,"to_public_id":target["public_id"],"cross_principal":different_principal,"sender_endpoint_key":json!([principal["principal_id"],reg["listener_id"]]).to_string(),"from":{"principal_id":principal["principal_id"],"user":principal["owner_user"],"harness":"mcp","host_id":"hub","host_name":"Hub","listener_id":reg["listener_id"],"title":reg["title"],"about":reg["about"]},"message":message,"in_reply_to":reply});
+    if args.get("parent_seq").is_some() {
+        signal["parent_seq"] = args["parent_seq"].clone();
+    }
+    if !scoped_reply {
+        signal["target_generation"] = target["binding_generation"].clone();
+    }
+    let raw = signal.to_string();
+    let mode = if scoped_reply {
+        PublishMode::ScopedReply(Some(raw.as_bytes()))
+    } else {
+        PublishMode::Legacy(Some(raw.as_bytes()))
+    };
+    let result = publish(
         c,
-        &subject,
-        &signal,
-        Some(signal.to_string().as_bytes()),
-        mid.as_deref(),
+        Publication {
+            subject: &subject,
+            data: &signal,
+            mode,
+            msg_id: mid.as_deref(),
+        },
         Caller {
             principal: Some(principal),
             remote_ingress: Some(true),
         },
+        now,
         events,
-    )?;
+    )?
+    .receipt;
     if result["duplicate"] == true {
         return Err(CONFLICT.into());
     }
-    Ok(receipt(&signal["signal_id"], &result, &target["public_id"]))
+    Ok(receipt(
+        &signal["signal_id"],
+        &result,
+        &target["public_id"],
+        different_principal,
+    ))
 }
 
 fn inbox_signal(hub: &str, row: &Value, data: &Value) -> Value {
     let reference = identity::format_signal_reference(hub, s(row, "signal_id"), false);
-    json!({"hub":hub,"trust":"untrusted","signal_id":reference,"seq":row["seq"],"created_at_ms":row["created_ms"],"from":data["from"],"message":data["message"],"in_reply_to":data["in_reply_to"]})
+    let mut from = data["from"].clone();
+    let route = s(&from, "listener_id");
+    if route.contains(':') {
+        if let Ok(id) = canonical_reply_node_id(route) {
+            from["listener_id"] = json!(id);
+        }
+    }
+    json!({"hub":hub,"trust":"untrusted","signal_id":reference,"seq":row["seq"],"created_at_ms":row["created_ms"],"from":from,"message":data["message"],"in_reply_to":data["in_reply_to"]})
 }
 
 fn inbox_signal_markdown(signal: &Value) -> String {

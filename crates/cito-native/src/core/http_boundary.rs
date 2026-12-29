@@ -161,6 +161,7 @@ macro_rules! error_codes {
 }
 
 error_codes! {
+    AmbiguousCaller => "AMBIGUOUS_CALLER", 400;
     AmbiguousReply => "AMBIGUOUS_REPLY", 400;
     AuthUnavailable => "AUTH_UNAVAILABLE", 503;
     AuthorizationViolation => "AUTHORIZATION_VIOLATION", 401;
@@ -181,6 +182,7 @@ error_codes! {
     StreamNotFound => "10059", 404;
     KvRevisionConflict => "10071", 409;
     ListenerNotFound => "LISTENER_NOT_FOUND", 404;
+    ListenerExpired => "LISTENER_EXPIRED", 404;
     NotFound => "NOT_FOUND", 404;
     OidcLoginTimeout => "OIDC_LOGIN_TIMEOUT", 400;
     PermissionsViolation => "PERMISSIONS_VIOLATION", 403;

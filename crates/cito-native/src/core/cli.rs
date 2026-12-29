@@ -660,6 +660,7 @@ fn bare_error_copy(raw: &str) -> Option<&'static str> {
     Some(match code {
         ControlRevisionConflict => REVISION_CONFLICT_COPY,
         ListenerNotFound => "Listener not found. Refresh the directory and try again.",
+        ListenerExpired => super::mcp_protocol::send_error_message(code.wire(), ""),
         AuthUnavailable => "The sign-in service is unavailable. Try again later.",
         Unauthorized | AuthorizationViolation => "Sign in to the Hub and try again.",
         Forbidden | PermissionsViolation | ForbiddenTargetScope => {
@@ -669,6 +670,7 @@ fn bare_error_copy(raw: &str) -> Option<&'static str> {
         ChannelAuthorityMismatch => {
             "The channel authority changed. Review the current channel and try again."
         }
+        AmbiguousCaller => super::mcp_protocol::send_error_message(code.wire(), ""),
         AmbiguousReply => "Choose a message to reply to.",
         Conflict | KvRevisionConflict | StaleGeneration | StaleDiscovery => {
             "The state changed. Refresh and try again."

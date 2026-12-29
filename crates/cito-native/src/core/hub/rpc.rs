@@ -593,6 +593,19 @@ impl HubEngine {
             "js_publish" | "stream_publish" | "nc_publish" => {
                 let subject = required(p, "subject")?;
                 check_subject(subject, false)?;
+                let scoped_reply =
+                    match p.get("scoped_reply") {
+                        None | Some(Value::Bool(false)) => false,
+                        Some(Value::Bool(true))
+                            if op == "js_publish" && subject.starts_with("cito.signal.") =>
+                        {
+                            true
+                        }
+                        _ => return Err(
+                            "INVALID_INPUT: scoped_reply is only supported for js_publish signals"
+                                .into(),
+                        ),
+                    };
                 let mut msg_id = None;
                 for (object, key) in [(&p["opts"], "msgID"), (&p["opts"], "msg_id"), (p, "msg_id")]
                 {
@@ -620,7 +633,12 @@ impl HubEngine {
                         None,
                     ));
                 }
-                let data = payload_metadata(&raw);
+                let data = if scoped_reply {
+                    serde_json::from_slice::<Value>(&raw)
+                        .map_err(|_| "INVALID_INPUT: scoped_reply requires a JSON signal")?
+                } else {
+                    payload_metadata(&raw)
+                };
                 let msg_id = msg_id.map(|id| {
                     let pid = principal_id(caller);
                     let canonical = crate::core::identity::normalize_legacy_principal(pid);
@@ -631,15 +649,24 @@ impl HubEngine {
                         )
                     )
                 });
-                let result = publish_payload(
+                let mode = if scoped_reply {
+                    PublishMode::ScopedReply(Some(&raw))
+                } else {
+                    PublishMode::Legacy(Some(&raw))
+                };
+                let result = publish(
                     c,
-                    subject,
-                    &data,
-                    Some(&raw),
-                    msg_id.as_deref(),
+                    Publication {
+                        subject,
+                        data: &data,
+                        mode,
+                        msg_id: msg_id.as_deref(),
+                    },
                     context,
+                    now_ms(),
                     events,
-                )?;
+                )?
+                .receipt;
                 Ok(if op == "nc_publish" {
                     json!({"ok":true})
                 } else {
@@ -817,7 +844,7 @@ impl HubEngine {
                     &[],
                 )?
                 .unwrap_or(Value::Null);
-                let mut info = json!({"streams":streams["n"],"consumers":consumers["n"],"memory":0,"storage":0});
+                let mut info = json!({"streams":streams["n"],"consumers":consumers["n"],"memory":0,"storage":0,"supports_scoped_reply_grant":true});
                 if let Some(p) = caller {
                     merge(
                         &mut info,

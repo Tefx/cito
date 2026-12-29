@@ -61,6 +61,7 @@ pub(in crate::core) const USAGE: &str =
                 [--auth none|token|oidc] [--token <token>]
                 [--issuer <url>] [--client-id <id>] [--redirect-port <port>] [--required-role <role>]
                 [--public-url <https-url>]
+       cito hub healthcheck [--port <port>] [--host <host>]
        cito hub push add --principal <id> --url <https-url> [--session <id>] [--profile StandardMcpEvent|BearerJson]
                          [--no-challenge] [--ttl-ms <ms>] [--data-dir <path>] [--auth token|oidc]
        cito hub push list [--data-dir <path>]
@@ -85,7 +86,70 @@ fn cli_env(key: &str) -> Result<Option<String>, String> {
         Err(std::env::VarError::NotUnicode(_)) => Err(format!("INVALID_INPUT: Invalid {key}")),
     }
 }
+fn healthcheck(args: &[String]) -> Result<(), String> {
+    let mut host = "127.0.0.1";
+    let mut port = None;
+    let mut i = 0;
+    while let Some(arg) = args.get(i) {
+        let flag = arg.split_once('=').map_or(arg.as_str(), |(flag, _)| flag);
+        match flag {
+            "--host" => host = crate::core::cli_value::read(args, &mut i, flag, true)?,
+            "--port" => port = Some(crate::core::cli_value::read(args, &mut i, flag, true)?),
+            _ => return Err(format!("Unknown healthcheck option: {flag}")),
+        }
+        i += 1;
+    }
+    let port = match port {
+        Some(port) => port.to_owned(),
+        None => cli_env("CITO_HUB_PORT")?.unwrap_or_else(|| "4291".into()),
+    };
+    let port = port
+        .parse::<u16>()
+        .ok()
+        .filter(|&port| port != 0)
+        .ok_or("Healthcheck port must be an integer in 1..65535")?;
+    let host = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(host);
+    let host = if host.contains(':') {
+        format!(
+            "[{}]",
+            host.parse::<std::net::Ipv6Addr>()
+                .map_err(|_| "Invalid IPv6 host")?
+        )
+    } else {
+        if host.is_empty()
+            || !host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
+        {
+            return Err("Invalid healthcheck host".into());
+        }
+        host.to_owned()
+    };
+    use crate::core::http_client::{http_request, HttpDeadline, HTTP_TLS};
+    let url = url::Url::parse(&format!("http://{host}:{port}/health"))
+        .map_err(|_| "Invalid healthcheck host")?;
+    let deadline = HttpDeadline::uncancelled(std::time::Instant::now() + Duration::from_secs(3));
+    let response = http_request(&url, "GET", &[], None, deadline, &HTTP_TLS)
+        .map_err(|_| "Healthcheck request failed")?;
+    if response.status != 200 {
+        return Err("Healthcheck expected HTTP 200".into());
+    }
+    let body = response
+        .read_body(65_536)
+        .map_err(|_| "Healthcheck response could not be read")?;
+    if !serde_json::from_slice::<Value>(&body).is_ok_and(|body| body["ok"] == true) {
+        return Err("Healthcheck response did not report ok: true".into());
+    }
+    Ok(())
+}
+
 fn hub_cli(args: &[String]) -> Result<(), String> {
+    if args.first().is_some_and(|arg| arg == "healthcheck") {
+        return healthcheck(&args[1..]);
+    }
     if args.first().is_some_and(|arg| arg == "push") {
         println!(
             "{}",
@@ -129,8 +193,9 @@ fn hub_cli(args: &[String]) -> Result<(), String> {
         value("CITO_OIDC_CLIENT_ID"),
     )?;
     auth.set_required_roles(policy("CITO_OIDC_REQUIRED_ROLE")?.as_deref())?;
+    let public_url = policy("CITO_HUB_PUBLIC_URL")?;
     auth.set_mcp_config(
-        policy("CITO_HUB_PUBLIC_URL")?.as_deref(),
+        public_url.as_deref(),
         policy("CITO_OIDC_MCP_AUDIENCES")?.as_deref(),
     )?;
     auth.advertise_name(value("CITO_HUB_NAME").as_deref())?;
@@ -147,7 +212,9 @@ fn hub_cli(args: &[String]) -> Result<(), String> {
     let engine = HubEngine::open_named(&data_dir, &mode, true, auth.advertised_name())?;
     let server = listener.start(&engine);
     eprintln!("cito hub: ready on http://{} (auth={mode})", server.address);
-    let url = if server.address.ip().is_unspecified() {
+    let url = if let Some(public_url) = public_url {
+        public_url
+    } else if server.address.ip().is_unspecified() {
         format!("http://<host>:{}", server.port())
     } else {
         format!("http://{}", server.address)

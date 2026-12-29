@@ -7,7 +7,11 @@ pub(super) const ACK_RETENTION_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 pub(super) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS hub_meta(key TEXT PRIMARY KEY,int_val INTEGER NOT NULL DEFAULT 0,json_val TEXT);
 CREATE TABLE IF NOT EXISTS hub_kv(key TEXT PRIMARY KEY,revision INTEGER NOT NULL,created_ms INTEGER NOT NULL,value BLOB NOT NULL,principal_id TEXT,scope TEXT);
-CREATE TABLE IF NOT EXISTS hub_signals(seq INTEGER PRIMARY KEY AUTOINCREMENT,subject TEXT NOT NULL,msg_id TEXT UNIQUE,signal_id TEXT,created_ms INTEGER NOT NULL,sender_principal_id TEXT,data BLOB NOT NULL,claimed_by_channel TEXT,claim_until_ms INTEGER,acked_at_ms INTEGER,remote_ingress INTEGER DEFAULT NULL,delivery_hint TEXT);
+CREATE TABLE IF NOT EXISTS hub_signals(seq INTEGER PRIMARY KEY AUTOINCREMENT,subject TEXT NOT NULL,msg_id TEXT UNIQUE,signal_id TEXT,created_ms INTEGER NOT NULL,sender_principal_id TEXT,data BLOB NOT NULL,claimed_by_channel TEXT,claim_until_ms INTEGER,acked_at_ms INTEGER,remote_ingress INTEGER DEFAULT NULL,delivery_hint TEXT,scoped_reply_intent BLOB,scoped_reply_recipient TEXT);
+CREATE TABLE IF NOT EXISTS hub_reply_grants(signal_id TEXT NOT NULL,parent_seq INTEGER NOT NULL,sender_node_id TEXT NOT NULL,sender_principal_id TEXT NOT NULL,sender_generation INTEGER,recipient_principal_id TEXT NOT NULL,created_ms INTEGER NOT NULL,expires_at_ms INTEGER NOT NULL,PRIMARY KEY(signal_id,parent_seq));
+CREATE INDEX IF NOT EXISTS idx_hub_reply_grants_recipient ON hub_reply_grants(signal_id,sender_node_id,recipient_principal_id,expires_at_ms);
+CREATE INDEX IF NOT EXISTS idx_hub_reply_grants_sender ON hub_reply_grants(sender_principal_id,created_ms DESC,parent_seq DESC);
+CREATE INDEX IF NOT EXISTS idx_hub_reply_grants_expiry ON hub_reply_grants(expires_at_ms);
 CREATE TABLE IF NOT EXISTS hub_ack_tombstones(seq INTEGER PRIMARY KEY,subject TEXT NOT NULL,signal_id TEXT NOT NULL,sender_principal_id TEXT,acked_at_ms INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_hub_ack_tombstones_expiry ON hub_ack_tombstones(acked_at_ms);
 CREATE TABLE IF NOT EXISTS hub_plugin_services(plugin_id TEXT PRIMARY KEY,config_json TEXT NOT NULL DEFAULT '{}',service_state_json TEXT NOT NULL DEFAULT '{}',updated_ms INTEGER NOT NULL DEFAULT 0);
@@ -57,6 +61,7 @@ impl HubEngine {
                 "hub_consumers",
                 "hub_signals",
                 "hub_ack_tombstones",
+                "hub_reply_grants",
                 "hub_processed_replies",
                 "hub_audit_log",
                 "hub_pairing_codes",
@@ -110,6 +115,8 @@ impl HubEngine {
                 ("hub_event_subscriptions", "consecutive_failures", "INTEGER NOT NULL DEFAULT 0"),
                 ("hub_event_subscriptions", "credential_epoch", "INTEGER NOT NULL DEFAULT 0"),
                 ("hub_signals", "delivery_hint", "TEXT"),
+                ("hub_signals", "scoped_reply_intent", "BLOB"),
+                ("hub_signals", "scoped_reply_recipient", "TEXT"),
                 ("hub_device_control", "capability_epoch", "INTEGER NOT NULL DEFAULT 0"),
                 ("hub_device_control", "custom_host_name", "TEXT"),
                 ("hub_approval_cards", "external_message_ref", "TEXT"),
@@ -261,6 +268,10 @@ pub(super) fn prune(c: &Connection) -> Result<(), String> {
             &[json!(cutoff)],
         )?;
     }
+    c.execute(
+        "DELETE FROM hub_reply_grants WHERE expires_at_ms<?",
+        &[json!(now)],
+    )?;
     c.execute(
         "DELETE FROM hub_ack_tombstones WHERE acked_at_ms<?",
         &[json!(now - ACK_RETENTION_MS)],

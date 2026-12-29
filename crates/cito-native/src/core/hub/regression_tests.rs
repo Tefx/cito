@@ -5625,6 +5625,484 @@ fn mcp_handles_prefer_exact_users_and_inbox_uses_authenticated_sender() -> Resul
     Ok(())
 }
 
+fn reply_grant_principal(name: &str) -> Value {
+    json!({"principal_id":format!("oidc:https://id.example.com|{name}"),"owner_user":name,"oidc":true})
+}
+
+#[test]
+fn scoped_reply_grants_fence_principal_sequence_generation_and_lifetime() -> Result<(), String> {
+    let f = Fixture::new();
+    let auth = HubAuth::new(
+        "oidc",
+        None,
+        Some("https://id.example.com".into()),
+        Some("client".into()),
+    )?;
+    let alice = reply_grant_principal("alice");
+    let bob = reply_grant_principal("bob");
+    let carol = reply_grant_principal("carol");
+    let call = |who, name, args| f.mcp(&auth, who, name, args, Value::Null);
+    let a = call(
+        &alice,
+        "cito_listen",
+        json!({"about":"First sender","tag":"sender","scope":"workspace"}),
+    );
+    let b = call(
+        &bob,
+        "cito_listen",
+        json!({"about":"Recipient","scope":"workspace"}),
+    );
+    assert_eq!(a["scope"], "workspace");
+    assert!(a["warnings"].is_null());
+    assert_eq!(auth.health()["supports_scoped_reply_grant"], true);
+    assert_eq!(
+        f.hub.rpc("account_info", &json!({}), Some(&alice))?["supports_scoped_reply_grant"],
+        true
+    );
+    let db = &f.hub.inner.db;
+    let route = format!("cito.signal.{}", s(&b, "listener_id"));
+    let original = |id, from: &Value| {
+        f.hub.rpc("js_publish", &json!({"subject":route,"data":{"signal_id":id,"message":"Original","target_generation":b["binding_generation"],"from":{"principal_id":alice["principal_id"],"listener_id":from}}}), Some(&alice))
+    };
+    let first = original("reused", &a["public_id"])?;
+    assert!(first["reply_grant_expires_at_ms"].is_i64());
+    db.execute(
+        "UPDATE hub_signals SET created_ms=1 WHERE seq=?",
+        &[first["seq"].clone()],
+    )?;
+    db.transaction(prune)?;
+    let second = original("reused", &a["listener_id"])?;
+    assert_ne!(first["seq"], second["seq"]);
+    let a = call(
+        &alice,
+        "cito_listen",
+        json!({"session": a["session"],"about":"First sender","scope":"self"}),
+    );
+    assert_eq!(a["scope"], "self");
+    assert_eq!(
+        a["warnings"][0],
+        super::super::mcp_protocol::ONLY_ME_LISTEN_WARNING
+    );
+    assert_eq!(
+        call(&bob, "cito_find", json!({"query":a["listener_id"]}))["listeners"],
+        json!([])
+    );
+    assert_eq!(
+        f.hub
+            .rpc("kv_get", &json!({"key":a["listener_id"]}), Some(&bob))?,
+        json!({"forbidden_scope":true})
+    );
+    let directory = f.hub.rpc("kv_snapshot", &json!({}), Some(&bob))?;
+    assert!(directory["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|row| row["key"] != a["listener_id"]));
+    let send = |who, args| call(who, "cito_send", args);
+    let request = json!({"to":a["display_address"],"message":"A reply","in_reply_to":"reused","parent_seq":first["seq"]});
+    let private = "FORBIDDEN_TARGET_SCOPE";
+    for (who, args) in [
+        (&bob, json!({"to":a["listener_id"],"message":"Unsolicited"})),
+        (
+            &bob,
+            json!({"to":a["listener_id"],"message":"Ambiguous","in_reply_to":"reused"}),
+        ),
+        (&carol, request.clone()),
+        (
+            &bob,
+            json!({"to":a["listener_id"],"message":"Wrong sequence","in_reply_to":"reused","parent_seq":999}),
+        ),
+        (
+            &bob,
+            json!({"to":a["listener_id"],"message":"Pre-upgrade parent","in_reply_to":"no-grant","parent_seq":999}),
+        ),
+    ] {
+        assert_eq!(send(who, args)["error_code"], private);
+    }
+    // A grant cannot make an alias visible or routable.
+    let mut alias = request.clone();
+    alias["to"] = json!("alice/mcp#sender");
+    assert_eq!(send(&bob, alias)["error_code"], "LISTENER_NOT_FOUND");
+    let exact = send(&bob, request.clone());
+    assert_eq!(exact["status"], "wake_accepted", "{exact}");
+
+    assert_eq!(call(&carol, "cito_status", json!({}))["nodes"], json!([]));
+    assert_eq!(
+        db.query(
+            "SELECT expires_at_ms-created_ms AS ttl FROM hub_reply_grants WHERE parent_seq=?",
+            &[second["seq"].clone()]
+        )?,
+        [json!({"ttl":7 * 86_400_000})]
+    );
+    let key = std::slice::from_ref(&a["listener_id"]);
+    let previous = db.query(
+        "SELECT CAST(value AS TEXT) AS value FROM hub_kv WHERE key=?",
+        key,
+    )?;
+    for (field, value, code) in [
+        ("state", json!("UNLISTENED"), "LISTENER_NOT_FOUND"),
+        ("lease_until_ms", json!(1), "LISTENER_EXPIRED"),
+    ] {
+        db.execute(
+            "UPDATE hub_kv SET value=json_set(CAST(value AS TEXT),?,json(?)) WHERE key=?",
+            &[
+                json!(format!("$.channels.\"hub:mcp:pull\".{field}")),
+                json!(value.to_string()),
+                a["listener_id"].clone(),
+            ],
+        )?;
+        assert_eq!(send(&carol, request.clone())["error_code"], private);
+        assert_eq!(send(&bob, request.clone())["error_code"], code);
+        db.execute(
+            "UPDATE hub_kv SET value=? WHERE key=?",
+            &[previous[0]["value"].clone(), a["listener_id"].clone()],
+        )?;
+    }
+    // An active subscription on the original generation must receive the reply,
+    // even when the RPC did not submit a generation. No subscription on another
+    // generation can be queued.
+    db.execute("INSERT INTO hub_event_subscriptions(subscription_id,principal_id,node_id,binding_generation,callback_url,event_name,arguments_json,secret_b64,delivery_mode,status,expires_at_ms,created_at_ms,updated_at_ms)
+        SELECT 'active',?1,?2,?3,'https://example.com/hook','cito.signal','{}','fixture','webhook','active',?4,0,0
+        UNION ALL SELECT 'stale',?1,?2,?3+1,'https://example.com/hook','cito.signal','{}','fixture','webhook','active',?4,0,0",
+        &[alice["principal_id"].clone(),a["listener_id"].clone(),a["binding_generation"].clone(),json!(now_ms()+100_000)])?;
+    let mut rpc = json!({"scoped_reply":true,"subject":format!("cito.signal.{}",s(&a,"listener_id")),"msg_id":"request-2","data":{"signal_id":"scoped","message":"Exact pub","in_reply_to":"reused","parent_seq":second["seq"]}});
+    let published = f.hub.rpc("js_publish", &rpc, Some(&bob))?;
+    assert_eq!(published["delivery_hint"], "push_queued");
+    assert!(published["reply_grant_expires_at_ms"].is_null());
+    assert_eq!(
+        db.query(
+            "SELECT subscription_id FROM hub_event_deliveries WHERE signal_id='scoped'",
+            &[]
+        )?,
+        [json!({"subscription_id":"active"})]
+    );
+    let inbox = call(
+        &alice,
+        "cito_inbox",
+        json!({"session":a["session"],"ack_all":false}),
+    );
+    assert!(inbox["signals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|signal| signal["seq"] == published["seq"]));
+    // Cross the inclusive TTL boundary deterministically in the same shared
+    // writer used by the RPC, including generation injection and webhook enqueue.
+    let end = now_ms();
+    db.execute(
+        "UPDATE hub_reply_grants SET expires_at_ms=? WHERE parent_seq=?",
+        &[json!(end), second["seq"].clone()],
+    )?;
+    let mut data = rpc["data"].clone();
+    data["signal_id"] = json!("at-boundary");
+    let at = |now, data: &Value, msg_id| {
+        db.transaction(|c| {
+            let raw = data.to_string();
+            let context = Caller {
+                principal: Some(&bob),
+                remote_ingress: Some(true),
+            };
+            Ok(publish(
+                c,
+                Publication {
+                    subject: s(&rpc, "subject"),
+                    data,
+                    mode: PublishMode::ScopedReply(Some(raw.as_bytes())),
+                    msg_id,
+                },
+                context,
+                now,
+                &mut Vec::new(),
+            )?
+            .receipt)
+        })
+    };
+    let at_end = at(end, &data, Some("boundary"))?;
+    assert_eq!(at_end["delivery_hint"], "push_queued");
+    let retried = at(end + 1, &data, Some("boundary"))?;
+    assert_eq!(retried["seq"], at_end["seq"]);
+    assert_eq!(retried["duplicate"], true);
+    assert_eq!(retried["delivery_hint"], "push_queued");
+    data["signal_id"] = json!("past-boundary");
+    assert_eq!(at(end + 1, &data, None).unwrap_err(), PRIVATE_TARGET);
+    assert_eq!(
+        db.query(
+            "SELECT subscription_id FROM hub_event_deliveries WHERE signal_id='at-boundary'",
+            &[]
+        )?,
+        [json!({"subscription_id":"active"})]
+    );
+    db.execute(
+        "UPDATE hub_reply_grants SET expires_at_ms=0 WHERE parent_seq=?",
+        &[second["seq"].clone()],
+    )?;
+    let replay = f.hub.rpc("js_publish", &rpc, Some(&bob))?;
+    assert_eq!(replay["duplicate"], true);
+    assert_eq!(replay["seq"], published["seq"]);
+    assert_eq!(replay["delivery_hint"], "push_queued");
+    rpc["msg_id"] = json!("fresh");
+    rpc["data"]["signal_id"] = json!("after-expiry");
+    assert_eq!(
+        f.hub.rpc("js_publish", &rpc, Some(&bob)).unwrap_err(),
+        PRIVATE_TARGET
+    );
+    rpc["subject"] = json!("cito.signal.c_0123456789abcdef");
+    assert_eq!(
+        f.hub.rpc("js_publish", &rpc, Some(&bob)).unwrap_err(),
+        PRIVATE_TARGET
+    );
+    rpc["data"].as_object_mut().unwrap().remove("in_reply_to");
+    assert!(f
+        .hub
+        .rpc("js_publish", &rpc, Some(&bob))
+        .unwrap_err()
+        .starts_with("INVALID_INPUT:"));
+    call(&alice, "cito_unlisten", json!({"session":a["session"]}));
+    let replacement = call(
+        &alice,
+        "cito_listen",
+        json!({"session":a["session"],"about":"Replacement"}),
+    );
+    assert_ne!(replacement["binding_generation"], a["binding_generation"]);
+    assert_eq!(send(&bob, request)["error_code"], private);
+
+    let local = listener_id(s(&alice, "principal_id"), "sample", "local-agent");
+    let save_local = |gen| {
+        f.hub.rpc("kv_put", &json!({"key":local,"data":{"listener_id":local,"principal_id":alice["principal_id"],"owner_user":"alice","harness":"sample","session_id":"local-agent","scope":"self","state":"ACTIVE","binding_generation":gen,"channels":{"device:agent":{"host_id":"device","owner_token":"owner","state":"ACTIVE","binding_generation":gen}}}}), Some(&alice))
+    };
+    save_local(1)?;
+    let local_parent = original("local-parent", &json!(local))?;
+    let local_reply = json!({"to":local,"message":"Local agent reply","in_reply_to":"local-parent","parent_seq":local_parent["seq"]});
+    assert!(send(&bob, local_reply.clone())["signal_id"].is_string());
+    save_local(2)?;
+    assert_eq!(send(&bob, local_reply)["error_code"], private);
+    Ok(())
+}
+
+#[test]
+fn private_human_scoped_replies_reach_channel_handoff_and_keep_exact_ack_fences(
+) -> Result<(), String> {
+    let f = Fixture::new();
+    f.load_channels(&["sample"])?;
+    let alice = reply_grant_principal("alice");
+    let bob = reply_grant_principal("bob");
+    let carol = reply_grant_principal("carol");
+    f.bind("sample", &alice, "primary")?;
+    f.bind("sample", &bob, "primary")?;
+    let db = &f.hub.inner.db;
+    let human = |who: &Value| listener_id(s(who, "principal_id"), "human", "default");
+    let a = human(&alice);
+    let b = human(&bob);
+    let plugin = f.hub.plugin("sample")?;
+    let put_scope = |who, scope| {
+        f.hub.rpc(
+            "human_inbox_update",
+            &json!({"expected_control_revision":1,"scope":scope,"ack_on_delivery":false}),
+            Some(who),
+        )
+    };
+    put_scope(&alice, "workspace")?;
+    put_scope(&bob, "workspace")?;
+    let publish = |from: &Value, to: &str, id| {
+        f.hub.rpc("js_publish", &json!({"subject":format!("cito.signal.{to}"),"data":{"signal_id":id,"message":"Original","from":{"principal_id":from["principal_id"],"listener_id":format!("{}/human:{}",s(from,"owner_user"),human(from))}}}), Some(from))
+    };
+    let change = |who, p| f.hub.rpc("human_inbox_update", &p, Some(who));
+    let preflip = publish(&bob, &a, "preflip")?;
+    let raw_parent = "work:sig_0123456789abcdef0123456789abcdef";
+    let origin = publish(&alice, &b, raw_parent)?;
+    let grants = db.query(
+        "SELECT sender_node_id,sender_generation FROM hub_reply_grants WHERE signal_id=?",
+        &[json!(raw_parent)],
+    )?;
+    assert_eq!(
+        grants,
+        [json!({"sender_node_id":a,"sender_generation":null})]
+    );
+    change(
+        &alice,
+        json!({"expected_control_revision":2,"scope":"self","paused":true}),
+    )?;
+    let quote = json!({"to":a,"in_reply_to":raw_parent,"parent_seq":origin["seq"],"message":"Desktop response","pruned_parent_receipt":true});
+    let reply = |who, p: &Value| f.hub.rpc("send_exact_reply_from_human", p, Some(who));
+    assert_eq!(reply(&carol, &quote).unwrap_err(), PRIVATE_TARGET);
+    assert_eq!(
+        reply(&bob, &quote).unwrap_err(),
+        "LISTENER_NOT_FOUND: Human inbox is paused"
+    );
+    change(
+        &alice,
+        json!({"expected_control_revision":3,"paused":false}),
+    )?;
+    let attach = |gen| {
+        f.hub.rpc("human_device_attach",&json!({"host_id":"device","host_name":"Device","channel_id":"device:human","owner_token":format!("owner-{gen}"),"binding_generation":gen}), Some(&alice))
+    };
+    attach(1)?;
+    attach(2)?;
+
+    // Produce an actual channel return mapping before pruning the parent.
+    let bind_pid = &bob["principal_id"];
+    db.execute("UPDATE hub_human_channels SET user_config_json=json_set(user_config_json,'$._external_chat_id','room','$._external_user_id','bob') WHERE principal_id=?", std::slice::from_ref(bind_pid))?;
+    let reserved = f.hub.reserve_deliveries(&plugin)?;
+    assert_eq!(reserved.len(), 1, "{reserved:?}");
+    assert_eq!(reserved[0]["signal"]["signal_id"], raw_parent);
+    f.hub.delivery_result(
+        "sample",
+        &json!({"delivery_id":reserved[0]["delivery_id"],"ok":true,"external_msg_id":"quote"}),
+    )?;
+    let desktop = reply(&bob, &quote)?;
+    assert!(desktop["acked_at_ms"].is_i64());
+    assert_eq!(desktop["parent_seq"], origin["seq"]);
+    db.execute(
+        "UPDATE hub_signals SET created_ms=1 WHERE seq=?",
+        &[origin["seq"].clone()],
+    )?;
+    db.transaction(prune)?;
+    let channel = f.hub.inbound_reply("sample",&json!({"update_id":"reply","external_chat_id":"room","external_user_id":"bob","reply_to_external_msg_id":"quote","text":"Channel response"}))?;
+    assert_eq!(channel["ok"], true);
+    let after_prune = reply(&bob, &quote)?;
+    assert!(after_prune["parent_pruned_at_ms"].is_i64());
+    assert!(after_prune["acked_at_ms"].is_null());
+    let envelope = |who, seq: &Value| {
+        f.hub.rpc(
+            "stream_get_message",
+            &json!({"stream":SIGNALS,"seq":seq}),
+            Some(who),
+        )
+    };
+    assert!(envelope(&alice, &desktop["seq"])?.is_object());
+    assert!(envelope(&carol, &desktop["seq"]).is_err());
+    // The scope change still blocks unrelated traffic already queued while
+    // public. The admitted replies survive both reservation and handoff gates.
+    let sends = f.hub.reserve_deliveries(&plugin)?;
+    assert_eq!(sends.len(), 3, "{sends:?}");
+    for (send, expected) in sends.iter().zip([&desktop, &channel, &after_prune]) {
+        assert_eq!(send["signal"]["signal_id"], expected["signal_id"]);
+        db.read(|c| {
+            assert!(HubEngine::delivery_allowed(c, "sample", send)?);
+            Ok(())
+        })?;
+    }
+    assert!(db
+        .query(
+            "SELECT 1 FROM hub_channel_deliveries WHERE seq=?",
+            &[preflip["seq"].clone()]
+        )?
+        .is_empty());
+    assert!(f.hub.rpc(
+        "signal_ack",
+        &json!({"node_id":a,"seq":desktop["seq"],"signal_ids":[desktop["signal_id"]]}),
+        Some(&alice)
+    )?["acked_at_ms"]
+        .is_i64());
+    assert!(!db.read(|c| HubEngine::delivery_allowed(c, "sample", &sends[0]))?);
+    db.execute(
+        "UPDATE hub_reply_grants SET expires_at_ms=0 WHERE parent_seq=?",
+        &[origin["seq"].clone()],
+    )?;
+    assert_eq!(f.hub.inbound_reply("sample",&json!({"update_id":"expired-grant","external_chat_id":"room","external_user_id":"bob","reply_to_external_msg_id":"quote","text":"Still has a quote"})).unwrap_err(), PRIVATE_TARGET);
+    Ok(())
+}
+
+#[test]
+fn scoped_reply_grants_are_atomic_bounded_pruned_and_reset() -> Result<(), String> {
+    let f = Fixture::new();
+    let auth = HubAuth::new(
+        "oidc",
+        None,
+        Some("https://id.example.com".into()),
+        Some("client".into()),
+    )?;
+    let alice = reply_grant_principal("alice");
+    let bob = reply_grant_principal("bob");
+    let call = |who, name, args| f.mcp(&auth, who, name, args, Value::Null);
+    let a = call(&alice, "cito_listen", json!({"about":"Sender"}));
+    assert_eq!(a["scope"], "self");
+    assert_eq!(
+        a["warnings"][0],
+        super::super::mcp_protocol::ONLY_ME_LISTEN_WARNING
+    );
+    let b = call(
+        &bob,
+        "cito_listen",
+        json!({"about":"Recipient","scope":"workspace"}),
+    );
+    let publish = |signal_id, from: Value| {
+        f.hub.rpc("js_publish",&json!({"subject":format!("cito.signal.{}",s(&b,"listener_id")),"data":{"signal_id":signal_id,"message":"Parent","target_generation":b["binding_generation"],"from":{"principal_id":alice["principal_id"],"listener_id":from}}}),Some(&alice))
+    };
+    assert!(publish("unbound", Value::Null)?["reply_grant_expires_at_ms"].is_null());
+    let prior = call(
+        &alice,
+        "cito_send",
+        json!({"to":b["scoped_id"],"message":"First contact"}),
+    );
+    assert_eq!(
+        prior["warnings"][0],
+        super::super::mcp_protocol::only_me_send_warning(true)
+    );
+    let db = &f.hub.inner.db;
+    // Reopen a Hub with the predecessor's schema and a retained signal but no
+    // grants. The additive upgrade must not create authority retroactively.
+    db.execute("DROP TABLE hub_reply_grants; ALTER TABLE hub_signals DROP COLUMN scoped_reply_intent; ALTER TABLE hub_signals DROP COLUMN scoped_reply_recipient", &[])?;
+    let upgraded = HubEngine::open_database(&f.dir)?;
+    assert!(upgraded
+        .query("SELECT 1 FROM hub_reply_grants", &[])?
+        .is_empty());
+    assert_eq!(
+        call(
+            &bob,
+            "cito_send",
+            json!({"to":a["scoped_id"],"message":"Reply to predecessor","in_reply_to":prior["signal_id"],"parent_seq":prior["seq"]})
+        )["error_code"],
+        "FORBIDDEN_TARGET_SCOPE"
+    );
+    db.execute("CREATE TRIGGER block_reply_grant BEFORE INSERT ON hub_reply_grants BEGIN SELECT RAISE(ABORT,'fixture grant failure'); END", &[])?;
+    assert!(publish("rolled-back", a["listener_id"].clone()).is_err());
+    assert!(db
+        .query(
+            "SELECT seq FROM hub_signals WHERE signal_id='rolled-back'",
+            &[]
+        )?
+        .is_empty());
+    db.execute("DROP TRIGGER block_reply_grant", &[])?;
+    let first = publish("cap-base", a["listener_id"].clone())?;
+    // Fill the cap from a real grant's identity and expiry; the overflow write
+    // goes through production publication and must evict only the oldest rows.
+    db.execute("WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<4096)
+        INSERT INTO hub_reply_grants SELECT 'cap-'||n,10000+n,sender_node_id,sender_principal_id,sender_generation,recipient_principal_id,created_ms-1,expires_at_ms
+        FROM hub_reply_grants,ids WHERE signal_id='cap-base'", &[])?;
+    publish("cap-overflow", a["listener_id"].clone())?;
+    assert_eq!(
+        db.query("SELECT COUNT(*) AS n FROM hub_reply_grants", &[])?,
+        [json!({"n":4096})]
+    );
+    assert!(db
+        .query(
+            "SELECT 1 FROM hub_reply_grants WHERE signal_id='cap-1'",
+            &[]
+        )?
+        .is_empty());
+    assert!(!db
+        .query(
+            "SELECT 1 FROM hub_reply_grants WHERE signal_id='cap-base'",
+            &[]
+        )?
+        .is_empty());
+    db.execute(
+        "UPDATE hub_reply_grants SET expires_at_ms=0 WHERE parent_seq=?",
+        &[first["seq"].clone()],
+    )?;
+    db.transaction(prune)?;
+    assert!(db
+        .query(
+            "SELECT 1 FROM hub_reply_grants WHERE signal_id='cap-base'",
+            &[]
+        )?
+        .is_empty());
+    f.hub.reset_data()?;
+    assert!(db.query("SELECT 1 FROM hub_reply_grants", &[])?.is_empty());
+    Ok(())
+}
+
 #[test]
 fn scope_revocation_sends_a_payload_free_hint_to_nonowners() {
     let f = Fixture::new();
