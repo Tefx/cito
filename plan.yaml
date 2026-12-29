@@ -117143,7 +117143,7 @@ phases:
   - id: v137.config-host-race
     name: Core Config, Registration, Transport, Safe Invite Formatter & Host-Server
       Race Fix (M2, M3-transport, M4.1–M4.2, M5.5–M5.6)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - crates/cito-native/src/core/config.rs\n    - crates/cito-native/src/core/registration.rs\n\
       \    - crates/cito-native/src/core/transport.rs\n    - crates/cito-native/src/core/transport_tests.rs\n\
@@ -117213,6 +117213,21 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-29T19:36:28.835427Z'
+    done_at: '2026-12-29T20:01:12.779907+00:00'
+    evidence: 'Rebased and fast-forwarded onto main as 3d6b82daad8e9486d6b40b160de78986a22c10c5
+      (11 files changed, 706 insertions, 59 deletions; codegraph synced). Authorized
+      minimal edit to core/plugins.rs:330 (apply_hub_url_override) to clear defaultSessionScope
+      at single shared authority on endpoint change. Delivered: defaultSessionScope
+      config field + alias + non-OIDC rejection + endpoint-change reset, non-retroactive
+      OIDC scope resolution (explicit > existing registration > defaultSessionScope
+      > self), HubClient::supports_scoped_reply_grant() + publish_scoped_reply(),
+      fresh-install config_existed_on_disk provenance for local.autoListen=true vs
+      existing config invariance, OIDC endpoint-change autoListen reset, core::config::format_hub_invite()
+      -> HubInviteExport, and deterministic ordered host-server refresh interleaving
+      fix (zero false STALE_GENERATION; real config changes still rejected). Verified:
+      config:: 26 passed (1 ignored), registration:: 11 passed, transport:: 36 passed,
+      host_hub:: 3 passed, native config_and_hubs 61 passed (1 ignored), clippy -D
+      warnings passed. state.sqlite user_version=8; version 0.38.0.'
   - id: v137.container-release
     name: Container Image, Compose Template, CI Smoke & GHCR Release Pipeline (M1.2,
       M1.3)
