@@ -117556,7 +117556,7 @@ phases:
   - id: v137.macos-views
     name: macOS SwiftUI Views, Stdio Tests & Offscreen Gallery Scenarios (UI_CONTRACT_DELTA
       §§1–5)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - src/macos/MenuPopoverView.swift\n    - src/macos/SettingsAppsView.swift\n\
       \    - src/macos/SettingsHubsView.swift\n    - src/macos/SettingsHubSheets.swift\n\
@@ -117626,6 +117626,19 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-29T21:06:53.869496Z'
+    done_at: '2026-12-29T21:48:42.201312+00:00'
+    evidence: 'Fast-forwarded onto main as f551610d2f115d834352bb0a2a2bdd79aa231030
+      (12 files changed, 712 insertions, 69 deletions; worktree removed). Delivered
+      all 5 updated SwiftUI views per docs/UI_CONTRACT.md & docs/design/v039-approved/*.png,
+      pipe.rs companion stdio round-trip test, Dark/Light offscreen gallery scenarios
+      (tools/screenshot_fixture.py, offscreen_gallery.swift, capture_screenshots.py),
+      and 10 rendered PNGs saved in /tmp/cito-v137-views-renders/ (fixed clipped Auto-off
+      hint; improved Dark-mode Set Everyone contrast 4.34:1 -> 8.08:1; 190 gallery
+      contrast checks passed). Verified: Swift macOS 13 -warnings-as-errors typecheck,
+      Clippy, py_compile, validate-fixture, dry-run passed; native ui:: 13 passed
+      / 0 failed; Swift 465 core/model/store + 24 rendered passed (1 baseline WindowServer
+      Directory focus check failed identically on clean pre-change HEAD). Live mouse/keyboard
+      interaction not verified by backing-store renders.'
   - id: v137.docs-site
     name: Windows L1+L2 Docs, Hosting/Guide/Architecture Website & Baseline Documentation
       Sync (S1, S2, M5.6-doc)
