@@ -116676,7 +116676,7 @@ phases:
   - id: v136.repair-uiux
     name: Repair Add Hub Message Safety Copy & Publish Dynamic UI Captures to Visum
       v9 (v136)
-    status: pending
+    status: claimed
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - src/macos/SettingsHubSheets.swift\n    - tests/macos/StoreTests.swift\n\
       \    - tools/offscreen_gallery.swift\n    - tools/capture_screenshots.py\n \
@@ -116736,3 +116736,5 @@ phases:
     depends_on:
     - v136.consolidate-gallery
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-29T10:15:28.321396Z'
