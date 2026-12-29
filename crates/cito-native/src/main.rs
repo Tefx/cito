@@ -570,8 +570,8 @@ fn main() {
             daemon::run_daemon(&config, &plugins);
         }
         Some(
-            "listen" | "unlisten" | "rename" | "status" | "find" | "send" | "inbox" | "devices"
-            | "scope" | "pin" | "unpin" | "auto-listen" | "grant" | "approvals",
+            "listen" | "unlisten" | "rename" | "status" | "whoami" | "find" | "send" | "inbox"
+            | "devices" | "scope" | "pin" | "unpin" | "auto-listen" | "grant" | "approvals",
         ) => {
             let (config, plugins) = plugins::load_native_config_readonly()
                 .unwrap_or_else(|e| cli::exit_cli_error("cito", &e));
@@ -612,6 +612,18 @@ mod cli_tests {
             requested_usage("cito", &["mcp-stdio".into()], true).unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn whoami_help_works_without_a_daemon() {
+        let usage = cli::command_usage("whoami").unwrap();
+        for args in [["help", "whoami"], ["whoami", "--help"]] {
+            assert_eq!(
+                requested_usage("cito", &args.map(str::to_owned), true).unwrap(),
+                Some(usage)
+            );
+        }
+        assert!(usage.contains("--hub <hub>] [--json]"));
     }
 
     #[test]

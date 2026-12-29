@@ -1110,6 +1110,88 @@ fn cli_updates_offline_remote_trust_by_name_and_canonical_url() {
 }
 
 #[test]
+fn cli_edits_oidc_session_defaults_without_changing_inbox_or_auto_listen() {
+    let (root, _) = fixture();
+    let _cleanup = Candidate(root.clone());
+    let path = root.join("config.json");
+    fs::write(&path, json!({"hubs":{
+        "work":{"url":"https://hub.example.com/team","authMode":"oidc","issuer":"https://id.example.com","clientId":"client","enabled":false,"autoListen":true},
+        "personal":{"url":"https://private.example.com","authMode":"token","token":"shared"},
+        "open":{"url":"https://open.example.com","authMode":"none"}
+    }}).to_string()).unwrap();
+    let read = || serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap();
+    for (alias, canonical) in [
+        ("everyone", "workspace"),
+        ("only-me", "self"),
+        ("self", "self"),
+        ("workspace", "workspace"),
+    ] {
+        let output = cli_child(
+            &root,
+            &root,
+            &["--hub", "work", "--default-session-scope", alias],
+        );
+        assert!(output.status.success(), "{output:?}");
+        let profile = &read()["hubs"]["work"];
+        assert_eq!(profile["defaultSessionScope"], canonical);
+        assert_eq!(profile["autoListen"], true);
+        assert!(profile.get("default_session_scope").is_none());
+        assert!(profile.get("human_scope").is_none());
+    }
+    let before = fs::read(&path).unwrap();
+    for hub in ["personal", "open", "local"] {
+        let output = cli_child(
+            &root,
+            &root,
+            &["--hub", hub, "--default-session-scope=everyone"],
+        );
+        assert!(!output.status.success(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("OIDC"),
+            "{output:?}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    let run = |args: &[&str]| {
+        let output = cli_child(&root, &root, args);
+        assert!(output.status.success(), "{output:?}");
+    };
+    run(&[
+        "--hub",
+        "work",
+        "--url",
+        "https://HUB.example.com:443/team/",
+    ]);
+    assert_eq!(read()["hubs"]["work"]["defaultSessionScope"], "workspace");
+    assert_eq!(read()["hubs"]["work"]["autoListen"], true);
+    run(&["--hub", "work", "--no-auto-listen"]);
+    assert_eq!(read()["hubs"]["work"]["autoListen"], false);
+    let output = cli_child(
+        &root,
+        &root,
+        &["--hub", "work", "--auto-listen", "--no-auto-listen"],
+    );
+    assert!(!output.status.success(), "{output:?}");
+    assert_eq!(read()["hubs"]["work"]["autoListen"], false);
+    run(&["--hub", "work", "--auto-listen"]);
+    assert_eq!(read()["hubs"]["work"]["autoListen"], true);
+    run(&[
+        "--hub",
+        "work",
+        "--url",
+        "https://hub.example.com/other",
+        "--auth",
+        "oidc",
+        "--issuer",
+        "https://id.example.com",
+        "--client-id",
+        "client",
+    ]);
+    assert!(read()["hubs"]["work"].get("defaultSessionScope").is_none());
+    assert_eq!(read()["hubs"]["work"]["autoListen"], false);
+}
+
+#[test]
 fn setup_uses_discovery_auth_precedence_for_mixed_credentials() {
     let (root, _) = fixture();
     let _cleanup = Candidate(root.clone());

@@ -108,6 +108,46 @@ fn setup_mcp_url(
     }
 }
 
+fn setup_invite(selected: Option<&str>, include_token: bool) -> Result<Value, String> {
+    let config = crate::plugins::load_native_config_only()?;
+    let name = selected.unwrap_or(&config.default_hub);
+    let (_, mut hubs, _) = read_normalized_config(&config.config_path)?;
+    let mut profile = hubs.remove(name).ok_or("Unknown Hub")?;
+    crate::plugins::apply_hub_url_override(name, &config.default_hub, &mut profile)?;
+    crate::plugins::ensure_daemon(&config)?;
+    if config::configured_hub_url(&profile) != "local://" {
+        return cli::control_request(
+            &config,
+            &json!({"op":"export_hub_invite","hub":name,"include_token":include_token}),
+        );
+    }
+    // The embedded profile itself has no join URL. Export its running HTTP ingress.
+    let snapshot = cli::control_request(&config, &json!({"op":"get_snapshot","read_only":true}))?;
+    let host = &snapshot["settings"]["host_hub"];
+    if host["enabled"] != true {
+        return Err("Hub sharing is disabled".into());
+    }
+    if host["running"] != true {
+        return Err("Shared Hub is not running".into());
+    }
+    let url = host["endpoint_url"]
+        .as_str()
+        .ok_or("Shared Hub URL unavailable")?;
+    let mode = host["auth_mode"]
+        .as_str()
+        .ok_or("Shared Hub auth mode unavailable")?;
+    let export = config::format_hub_invite(url, mode, host["token"].as_str(), include_token)?;
+    let mut receipt = json!({"hub":name,"invite":export.invite,"notice":export.notice,
+        "auth_mode":mode,"includes_token":mode == "token" && include_token});
+    // Retain the previous JSON field for anonymous shared Hubs only; never relay
+    // the legacy token-bearing command. The canonical output is always `invite`.
+    if mode == "none" {
+        receipt["ok"] = json!(true);
+        receipt["invite_command"] = host["invite_command"].clone();
+    }
+    Ok(receipt)
+}
+
 pub fn run_setup_cli(args: &[String]) {
     let run = || -> Result<bool, String> {
         #[cfg(not(target_os = "macos"))]
@@ -161,6 +201,7 @@ pub fn run_setup_cli(args: &[String]) {
         let mut uninstall = false;
         let mut invite: Option<String> = None;
         let mut print_invite = false;
+        let mut include_token = false;
         let mut print_mcp_url = false;
         let mut disconnect_all = false;
         let mut purge_data = false;
@@ -172,6 +213,8 @@ pub fn run_setup_cli(args: &[String]) {
         let mut share_port: Option<i64> = None;
         let mut share_trust = None;
         let mut hub_trust = None;
+        let mut default_session_scope = None;
+        let mut auto_listen = None;
         let mut host_name = None;
         let mut hub_name: Option<String> = None;
         let mut hub_url: Option<String> = None;
@@ -221,6 +264,8 @@ pub fn run_setup_cli(args: &[String]) {
                 i = next_i;
             } else if arg == "--print-invite" {
                 print_invite = true;
+            } else if arg == "--include-token" {
+                include_token = true;
             } else if arg == "--print-mcp-url" {
                 print_mcp_url = true;
             } else if arg == "--disconnect-all" {
@@ -251,6 +296,25 @@ pub fn run_setup_cli(args: &[String]) {
                     share_trust = Some(trust);
                 }
                 i = next_i;
+            } else if arg == "--default-session-scope"
+                || arg.starts_with("--default-session-scope=")
+            {
+                let (value, next_i) = read_val(arg, i, "--default-session-scope")?;
+                default_session_scope =
+                    Some(match value.as_str() {
+                        "self" | "only-me" => "self",
+                        "workspace" | "everyone" => "workspace",
+                        _ => return Err(
+                            "--default-session-scope expects only-me, everyone, self or workspace"
+                                .into(),
+                        ),
+                    });
+                i = next_i;
+            } else if matches!(arg.as_str(), "--auto-listen" | "--no-auto-listen") {
+                let enabled = arg == "--auto-listen";
+                if auto_listen.replace(enabled) == Some(!enabled) {
+                    return Err("--auto-listen and --no-auto-listen are mutually exclusive".into());
+                }
             } else if arg == "--share-port" || arg.starts_with("--share-port=") {
                 let (v, next_i) = read_val(arg, i, "--share-port")?;
                 share_port = Some(v.parse::<i64>().unwrap_or(-1));
@@ -355,11 +419,41 @@ pub fn run_setup_cli(args: &[String]) {
                 return Err(format!("{flag} requires --url"));
             }
         }
-        if hub_trust.is_some() && hub_url.is_none() && hub_name.is_none() {
-            return Err("--trust requires --url or --hub <existing>".into());
+        if include_token && !print_invite {
+            return Err("--include-token requires --print-invite".into());
         }
-        if hub_name.is_some() && hub_url.is_none() && hub_trust.is_none() && !print_mcp_url {
-            return Err("--hub requires --url, --trust or --print-mcp-url".into());
+        let mut metadata_patch = json!({});
+        for (key, flag, value) in [
+            ("trust", "--trust", json!(hub_trust)),
+            (
+                "default_session_scope",
+                "--default-session-scope",
+                json!(default_session_scope),
+            ),
+            (
+                "autoListen",
+                "--auto-listen or --no-auto-listen",
+                json!(auto_listen),
+            ),
+        ] {
+            if !value.is_null() {
+                if hub_url.is_none() && hub_name.is_none() {
+                    return Err(format!("{flag} requires --url or --hub <existing>"));
+                }
+                metadata_patch[key] = value;
+            }
+        }
+        let metadata_edit =
+            hub_trust.is_some() || default_session_scope.is_some() || auto_listen.is_some();
+        if hub_name.is_some()
+            && hub_url.is_none()
+            && !metadata_edit
+            && !print_mcp_url
+            && !print_invite
+        {
+            return Err(
+                "--hub requires --url, a Hub setting, --print-invite or --print-mcp-url".into(),
+            );
         }
         let mut host_patch = json!({});
         for (key, value) in [
@@ -372,7 +466,7 @@ pub fn run_setup_cli(args: &[String]) {
             }
         }
         let host_edit = share_hub.is_some() || share_port.is_some() || share_trust.is_some();
-        let hub_edit = hub_url.is_some() || hub_trust.is_some();
+        let hub_edit = hub_url.is_some() || metadata_edit;
 
         // Status can accompany build-app as a read-only query; it must never publish a bundle.
         let primary = [
@@ -416,11 +510,40 @@ pub fn run_setup_cli(args: &[String]) {
             println!("{url}");
             return Ok(false);
         }
-        if invite.is_some() || print_invite || disconnect_all {
+        if print_invite {
+            if dry_run {
+                let (default, hubs, _) = read_normalized_config(&config_path)?;
+                let default = env::var("CITO_HUB")
+                    .ok()
+                    .filter(|name| !name.trim().is_empty())
+                    .unwrap_or(default);
+                let name = hub_name.as_deref().unwrap_or(&default);
+                if !hubs.contains_key(name) {
+                    return Err("Unknown Hub".into());
+                }
+                println!(
+                    "{}",
+                    json!({"ok":true,"dry_run":true,"op":"export_hub_invite",
+                    "hub":name,"configPath":config_path,"stateDir":state_dir,
+                    "detail":"Preview invite export; no credentials printed or live availability checked"})
+                );
+                return Ok(false);
+            }
+            let receipt = setup_invite(hub_name.as_deref(), include_token)?;
+            let invite = receipt["invite"].as_str().ok_or("Invite unavailable")?;
+            if json_output {
+                println!("{receipt}");
+            } else {
+                println!("{invite}");
+            }
+            if let Some(notice) = receipt["notice"].as_str() {
+                eprintln!("{notice}");
+            }
+            return Ok(false);
+        }
+        if invite.is_some() || disconnect_all {
             let action = if let Some(invite) = invite {
                 json!({"op":"paste_hub_invite","invite":invite})
-            } else if print_invite {
-                json!({"op":"get_snapshot","read_only":true})
             } else {
                 json!({"op":"setup_disconnect_all","purge_data":purge_data})
             };
@@ -447,16 +570,12 @@ pub fn run_setup_cli(args: &[String]) {
                 } else {
                     let mut receipt = json!({"ok":true,"dry_run":true,"op":action["op"],
                         "configPath":config_path,"stateDir":state_dir});
-                    let detail = if let Some(invite) = action["invite"].as_str() {
-                        let (raw, _) = ConfigSnapshot::read(&config_path)?.invite_config()?;
-                        let admitted = crate::core::host_hub::admit_hub_invite(invite, &raw)?;
-                        receipt["config"] = admitted.summary(&raw);
-                        "Import an invite into this profile; live availability not checked"
-                    } else {
-                        read_normalized_config(&config_path)?;
-                        "Print an invite from the running shared Hub; live availability not checked"
-                    };
-                    receipt["detail"] = json!(detail);
+                    let invite = action["invite"].as_str().ok_or("Missing invite")?;
+                    let (raw, _) = ConfigSnapshot::read(&config_path)?.invite_config()?;
+                    let admitted = crate::core::host_hub::admit_hub_invite(invite, &raw)?;
+                    receipt["config"] = admitted.summary(&raw);
+                    receipt["detail"] =
+                        json!("Import an invite into this profile; live availability not checked");
                     println!("{receipt}");
                 }
                 return Ok(false);
@@ -487,25 +606,7 @@ pub fn run_setup_cli(args: &[String]) {
             let (config, _) = crate::plugins::load_native_config()?;
             crate::plugins::ensure_daemon(&config)?;
             let result = cli::control_request(&config, &action)?;
-            if print_invite {
-                let host = &result["settings"]["host_hub"];
-                if host["enabled"] != true {
-                    return Err("Hub sharing is disabled".into());
-                }
-                if host["running"] != true {
-                    return Err("Shared Hub is not running".into());
-                }
-                let command = host["invite_command"]
-                    .as_str()
-                    .ok_or("Invite unavailable")?;
-                if json_output {
-                    println!("{}", json!({"ok":true,"invite_command":command}));
-                } else {
-                    println!("{command}");
-                }
-            } else {
-                println!("{result}");
-            }
+            println!("{result}");
             return Ok(false);
         }
         let plugins = crate::plugins::load_plugins_readonly(&state_dir);
@@ -787,12 +888,22 @@ pub fn run_setup_cli(args: &[String]) {
             })
             .transpose()?;
         let url = hub_url.as_deref().map(validate_nats_url).transpose()?;
-        if hub_trust.is_some()
-            && (url.as_deref() == Some("local://") || explicit_name.as_deref() == Some("local"))
-        {
+        let selects_embedded = url.as_deref() == Some("local://")
+            || explicit_name.as_deref() == Some("local")
+            || (url.is_none()
+                && explicit_name
+                    .as_ref()
+                    .and_then(|name| existing_hubs.get(name))
+                    .is_some_and(|profile| config::configured_hub_url(profile) == "local://"));
+        if selects_embedded && hub_trust.is_some() {
             return Err("Use --share-trust to set trust for local Hub sharing".into());
         }
-        let trust_only = hub_trust.is_some()
+        if selects_embedded && auto_listen.is_some() {
+            return Err(
+                "Use cito auto-listen to change the built-in Hub's Auto-Listen policy".into(),
+            );
+        }
+        let metadata_only = metadata_edit
             && !set_default
             && hub_user.is_none()
             && hub_auth.is_none()
@@ -800,7 +911,7 @@ pub fn run_setup_cli(args: &[String]) {
             && hub_issuer.is_none()
             && hub_client_id.is_none()
             && hub_redirect_port.is_none();
-        let trust_target = if trust_only {
+        let metadata_target = if metadata_only {
             let mut matches = existing_hubs.iter().filter(|(name, profile)| {
                 explicit_name
                     .as_ref()
@@ -817,11 +928,11 @@ pub fn run_setup_cli(args: &[String]) {
                 return Err("More than one Hub uses this URL; specify --hub".into());
             }
             match found {
-                Some((_, profile)) if profile["url"] == "local://" => {
-                    return Err("Use --share-trust to set trust for local Hub sharing".into())
+                Some((name, _)) if remove_hubs.contains(name) => {
+                    return Err("Conflicting setup operations for the same target".into());
                 }
-                Some((name, _)) => Some(name.as_str()),
-                None if url.is_none() => return Err("Unknown Hub for --trust".into()),
+                Some((name, profile)) => Some((name.as_str(), profile)),
+                None if url.is_none() => return Err("Unknown Hub to edit".into()),
                 None => None,
             }
         } else {
@@ -835,10 +946,10 @@ pub fn run_setup_cli(args: &[String]) {
             && enable_harnesses.is_empty()
             && disable_harnesses.is_empty();
         if isolated && !dry_run {
-            // URL-selected trust edits use the config snapshot check below so a
-            // concurrent repoint cannot turn the selector into a name-only edit.
+            // URL-selected metadata edits use the config snapshot check below.
             let action = if !host_edit && url.is_none() {
-                trust_target.map(|name| json!({"op":"setup_save_hub","edit":true,"original_name":name,"trust":hub_trust}))
+                metadata_target.map(|(name, profile)| json!({"op":"setup_save_hub","edit":true,
+                    "original_name":name,"expected_url":config::configured_hub_url(profile),"config":metadata_patch}))
             } else if !hub_edit && share_trust.is_some() {
                 let mut action = host_patch.clone();
                 action["op"] = json!("set_host_hub");
@@ -866,7 +977,7 @@ pub fn run_setup_cli(args: &[String]) {
                             path: config_path.display().to_string(),
                             status: "updated".into(),
                             backup_path: None,
-                            detail: "Updated Hub trust settings".into(),
+                            detail: "Updated Hub settings".into(),
                         }],
                         json_output,
                         Ok(None),
@@ -875,7 +986,7 @@ pub fn run_setup_cli(args: &[String]) {
                 }
             }
         }
-        let editing_endpoints = (url.is_some() && trust_target.is_none())
+        let editing_endpoints = (url.is_some() && metadata_target.is_none())
             || !enable_hubs.is_empty()
             || !disable_hubs.is_empty()
             || !remove_hubs.is_empty()
@@ -905,7 +1016,7 @@ pub fn run_setup_cli(args: &[String]) {
         };
         let mut validated_hub: Option<(String, Value)> = None;
         let mut hub_warning = None;
-        if let Some(url) = url.as_deref().filter(|_| trust_target.is_none()) {
+        if let Some(url) = url.as_deref().filter(|_| metadata_target.is_none()) {
             if explicit_name.as_ref().is_some_and(|name| {
                 existing_hubs
                     .keys()
@@ -916,11 +1027,8 @@ pub fn run_setup_cli(args: &[String]) {
             if explicit_name.as_deref() == Some("local") && url != "local://" {
                 return Err("INVALID_INPUT: The local hub must use local://".into());
             }
-            let mut entry = Map::new();
+            let mut entry = metadata_patch.as_object().cloned().unwrap_or_default();
             entry.insert("url".to_string(), json!(url));
-            if let Some(trust) = hub_trust {
-                entry.insert("trust".into(), json!(trust));
-            }
             if let Some(ref user) = hub_user {
                 entry.insert("user".into(), json!(user));
             }
@@ -976,6 +1084,15 @@ pub fn run_setup_cli(args: &[String]) {
                 return Err("Conflicting setup operations for the same target".into());
             }
             let base = existing_hubs.get(&name).unwrap_or(&Value::Null);
+            if default_session_scope.is_some()
+                && base.is_object()
+                && !crate::core::primitives::same_canonical_hub_endpoint(
+                    config::configured_hub_url(base),
+                    url,
+                )
+            {
+                return Err("Set --default-session-scope after saving the Hub's new URL".into());
+            }
             let mut entry = config::merge_hub_config(base, &patch)?;
             if disable_hubs.contains(&name) || enable_hubs.contains(&name) || base.is_null() {
                 entry["enabled"] = json!(!disable_hubs.contains(&name));
@@ -1012,7 +1129,7 @@ pub fn run_setup_cli(args: &[String]) {
                 .iter()
                 .any(|(name, hub)| name != "local" && hub["url"] != "local://");
 
-            if (validated_hub.is_some() || trust_target.is_some() || live_port.is_some())
+            if (validated_hub.is_some() || metadata_target.is_some() || live_port.is_some())
                 && existing != raw_config.as_deref()
             {
                 return Err("INVALID_INPUT: Configuration changed during discovery; retry".into());
@@ -1023,14 +1140,12 @@ pub fn run_setup_cli(args: &[String]) {
                     def_hub = hname.clone();
                 }
             }
-            if let Some(name) = trust_target {
-                let profile = hubs.get_mut(name).ok_or("Unknown Hub for --trust")?;
-                let trust = config::resolve_hub_trust(
-                    Some(profile),
-                    config::configured_hub_url(profile),
-                    Some(&json!(hub_trust)),
-                )?;
-                profile["trust"] = json!(trust.as_str());
+            if let Some((name, base)) = metadata_target {
+                crate::core::primitives::canonical_hub_endpoint(config::configured_hub_url(base))?;
+                let draft = config::merge_hub_config(base, &metadata_patch)?;
+                // Same-authority metadata edits use the saved profile's admission rules.
+                let (profile, _, _) = config::admit_hub_config(base, draft, false, false, None)?;
+                hubs.insert(name.to_owned(), profile);
             }
             for n in &enable_hubs {
                 let Some(Value::Object(ref mut m)) = hubs.get_mut(n) else {

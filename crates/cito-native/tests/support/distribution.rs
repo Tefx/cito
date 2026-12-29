@@ -24,6 +24,203 @@ pub(crate) fn bundled_manifests(plugins: &Path) -> Vec<(PathBuf, Value)> {
 }
 
 #[test]
+fn cli_diagnostics_round_trip_daemon_identity_and_invite_exports() {
+    use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
+    use std::os::unix::fs::PermissionsExt;
+
+    let host = Fixture::new(json!({}));
+    let issuer = renewable_oidc_issuer(&host);
+    let subject = "verified-subject";
+    let principal = format!("oidc:{issuer}|{subject}");
+    let hub_port = port();
+    let endpoint = format!("http://127.0.0.1:{hub_port}");
+    let server = host.spawn(
+        NATIVE,
+        &[
+            "hub",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            &hub_port.to_string(),
+            "--data-dir",
+            host.state.to_str().unwrap(),
+            "--auth",
+            "oidc",
+            "--issuer",
+            &issuer,
+            "--client-id",
+            "client",
+        ],
+        &[("CITO_OIDC_ADMIN_USERS", subject)],
+    );
+    wait(|| !host.exited(server) && std::net::TcpStream::connect(("127.0.0.1", hub_port)).is_ok());
+
+    let f = Fixture::new(json!({"default_hub":"work","hubs":{
+        "work":{"url":endpoint,"authMode":"oidc","issuer":issuer,"clientId":"client"},
+        "personal":{"url":"https://private.example.com","authMode":"token","token":"shared;key","trust":"trusted","enabled":false},
+        "studio":{"url":"https://open.example.com","authMode":"none","enabled":false}
+    }}));
+    let now = cito_native::plugins::now_ms() / 1000;
+    let key = EncodingKey::from_rsa_pem(include_bytes!("../hub/fixtures/rsa-private.pem")).unwrap();
+    let mut header = Header::new(Algorithm::RS256);
+    header.kid = Some("fixture".into());
+    let token = encode(
+        &header,
+        &json!({"iss":issuer,"sub":subject,"aud":"client",
+        "iat":now,"exp":now+600,"preferred_username":"alice"}),
+        &key,
+    )
+    .unwrap();
+    let cache = f.state.join("oidc-token-work.json");
+    fs::write(
+        &cache,
+        json!({"id_token":token,"issuer":issuer,"client_id":"client",
+        "expires_at":now+600,"verified_user":"alice","verified_principal_id":principal,
+        "token_sha256":cito_native::core::identity::hash(&token)})
+        .to_string(),
+    )
+    .unwrap();
+    fs::set_permissions(&cache, fs::Permissions::from_mode(0o600)).unwrap();
+    f.daemon(&[]);
+    wait(|| {
+        f.snapshot()["hubs"].as_array().unwrap().iter().any(|row| {
+            row["name"] == "work"
+                && row["status"] == "connected"
+                && row["human_state_status"] == "current"
+        })
+    });
+    let run = |args: &[&str]| {
+        let (ok, stdout, stderr) = f.command(NATIVE, args, "");
+        assert!(ok, "{args:?}: {stdout} {stderr}");
+        (stdout, stderr)
+    };
+    run(&[
+        "setup",
+        "--hub",
+        "work",
+        "--default-session-scope",
+        "everyone",
+    ]);
+    let (stdout, stderr) = run(&["whoami", "--json"]);
+    let identity: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(identity, f.action_ok(json!({"op":"whoami","hub":"work"})));
+    assert_eq!(identity["is_admin"], true);
+    assert_eq!(identity["subject"], subject);
+    assert_eq!(identity["principal_id"], principal);
+    assert_eq!(identity["human_scope"], "self");
+    assert_eq!(identity["default_session_scope"], "workspace");
+    assert!(!stdout.contains(&token));
+    assert_eq!(identity.as_object().unwrap().len(), 10);
+    assert!(stderr.is_empty(), "{stderr}");
+    let (other, _) = run(&["whoami", "--hub", "personal"]);
+    assert!(other.contains("Hub: personal"));
+    assert!(other.contains("Hub administrator: Unknown"));
+    assert!(!other.contains("shared;key"));
+
+    let (invite, notice) = run(&["setup", "--print-invite"]);
+    assert_eq!(
+        invite.trim(),
+        format!("cito setup --url {endpoint} --auth oidc")
+    );
+    assert!(notice.is_empty(), "{notice}");
+    let (redacted, notice) = run(&["setup", "--print-invite", "--hub", "personal"]);
+    assert_eq!(
+        serde_json::from_str::<Value>(&redacted).unwrap(),
+        json!({"url":"https://private.example.com","auth_mode":"token"})
+    );
+    assert!(notice.contains("Redacted invite template"));
+    assert!(!notice.contains("shared;key"));
+    let (full, notice) = run(&[
+        "setup",
+        "--print-invite",
+        "--hub",
+        "personal",
+        "--include-token",
+    ]);
+    assert_eq!(
+        serde_json::from_str::<Value>(&full).unwrap(),
+        json!({"url":"https://private.example.com","auth_mode":"token","token":"shared;key"})
+    );
+    assert!(notice.contains("contains a shared access token"));
+    assert!(!notice.contains("shared;key"));
+    let (open, notice) = run(&["setup", "--print-invite", "--hub", "studio"]);
+    assert_eq!(
+        open.trim(),
+        "cito setup --url https://open.example.com --auth none"
+    );
+    assert!(notice.contains("private network"));
+
+    f.action_ok(json!({"op":"set_host_hub","enabled":true,"port":0,"bind":"127.0.0.1"}));
+    let (shared, _) = run(&["setup", "--print-invite", "--hub", "local", "--json"]);
+    let shared: Value = serde_json::from_str(&shared).unwrap();
+    let template: Value = serde_json::from_str(shared["invite"].as_str().unwrap()).unwrap();
+    assert_eq!(shared["includes_token"], false);
+    assert!(shared.get("invite_command").is_none());
+    assert_eq!(template["auth_mode"], "token");
+    assert!(template.get("token").is_none() && template.get("trust").is_none());
+}
+
+#[test]
+fn cli_diagnostics_preserve_ambiguous_session_candidates() {
+    let _discovery = discovery_serial();
+    let f = Fixture::new(json!({}));
+    let cwd = fs::canonicalize(&f.dir).unwrap();
+    let db = cito_native::database::Database::open(&f.home.join(".codex/state_5.sqlite")).unwrap();
+    db.execute(
+        "CREATE TABLE threads(id TEXT,cwd TEXT,archived INTEGER,title TEXT,recency_at_ms INTEGER)",
+        &[],
+    )
+    .unwrap();
+    db.execute("INSERT INTO threads VALUES('desktop',?1,0,NULL,1720000002000),('editor',?1,0,'Review',1720000001000)", &[json!(cwd)]).unwrap();
+    install_provider_command(&f, "codex", json!([CODEX]));
+    f.daemon(&[]);
+    start_live_codex(&f, "desktop");
+    let args = [
+        "send",
+        "--harness",
+        "codex",
+        "--to",
+        "@self",
+        "--message",
+        "Do not publish",
+    ];
+    let native = f.tool_result(
+        "cito_send",
+        json!({"to":"@self","message":"Do not publish"}),
+        json!({"expected_harness":"codex","cwd":cwd,"cli_cmd":"send"}),
+    );
+    assert_eq!(native["isError"], true, "{native}");
+    assert_eq!(
+        native["structuredContent"]["error"]["code"], "AMBIGUOUS_CALLER",
+        "{native}"
+    );
+    let run = |args: &[&str]| {
+        f.command_builder(NATIVE, args)
+            .current_dir(&cwd)
+            .output()
+            .unwrap()
+    };
+    let mut machine_args = args.to_vec();
+    machine_args.push("--json");
+    let machine = run(&machine_args);
+    assert_eq!(machine.status.code(), Some(1), "{machine:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&machine.stdout).unwrap(),
+        native["structuredContent"]
+    );
+    let human = run(&args);
+    assert_eq!(human.status.code(), Some(1), "{human:?}");
+    assert!(human.stdout.is_empty(), "{human:?}");
+    let text = String::from_utf8(human.stderr).unwrap();
+    assert!(text.contains("--session <session_id>"), "{text}");
+    assert!(
+        text.contains("  desktop\n") && text.contains("  editor · Review\n"),
+        "{text}"
+    );
+    assert!(f.rows("SELECT 1 FROM local_sent_idempotency").is_empty());
+}
+
+#[test]
 fn website_contracts_match_runtime_and_published_references() {
     let mut f = Fixture::new(json!({}));
     f.daemon(&[]);

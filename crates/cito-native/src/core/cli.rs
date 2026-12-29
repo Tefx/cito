@@ -17,6 +17,7 @@ pub const USAGE: &str = "Usage: cito <command> [options]
 
 Commands:
   status     Check this host and its Hubs
+  whoami     Check your current Hub identity and visibility
   login      Sign in to an OIDC Hub
   find       Find a route on the network
   listen     Pin this agent or attach this Human device
@@ -50,13 +51,20 @@ const SETUP_USAGE: &str = "Usage: cito setup [options]
     [--issuer <url>] [--client-id <id>] [--redirect-port <port>]
     Auth mode 'none' means No Auth.
   --trust trusted|untrusted        Set remote trust with --url or --hub <existing>
+  --default-session-scope only-me|everyone|self|workspace
+                                   Set visibility for new local sessions on an OIDC Hub
+                                   (with --hub <name> or --url <url>)
+  --auto-listen | --no-auto-listen  Opt in or out on a remote Hub (with --url or --hub)
+                                   New remote Hubs default to off; opt in for personal Hubs.
   --enable-hub <name> | --disable-hub <name> | --remove-hub <name>
   --enable <id> | --disable <id>    Connect or disconnect an app integration
   --share-hub | --no-share-hub      Enable or disable sharing the local Hub
   --share-port <port>              Set the local Hub sharing port
   --share-trust trusted|untrusted  Set trust for local Hub sharing over HTTP
   --login-item | --no-login-item    Enable or disable launch at login
-  --invite <invite> | --print-invite
+  --invite <invite>                Import a Hub invite
+  --print-invite [--hub <name>] [--include-token]
+                                   Export an invite; shared tokens are omitted by default
   --build-app [path] | --open-app  Build or open the app (macOS only)
   --disconnect-all                 Stop local agent listeners and remove their integrations
   --uninstall                      Also stop the daemon and remove Cito-managed runtime files
@@ -81,6 +89,7 @@ pub fn command_usage(command: &str) -> Option<&'static str> {
 Check agent sessions on this host and connection and Human inbox state.
 Use --hub to inspect one Hub. This does not change any policy."
         }
+        "whoami" => "Usage: cito whoami [--hub <hub>] [--json]\nCheck your current identity, administrator status and visibility on the default or selected Hub. No credentials are printed.",
         "listen" => {
             "Usage: cito listen [description] [--hub <hub>] [--harness <id> [--session <id>]]
                    [--title <title> | -t <title>] [--tag <tag>] [--json]
@@ -217,6 +226,7 @@ pub fn parse_cli(
         }
         if let Some(plugin) = plugins.agent_plugins().into_iter().find(|p| {
             !management_cli(cmd)
+                && cmd != "whoami"
                 && !matches!(flag, "--device" | "--yes" if cmd == "unlisten")
                 && p.cli_flag
                 && !crate::core::primitives::reserved_cli_flag(flag.trim_start_matches('-'))
@@ -259,7 +269,7 @@ pub fn parse_cli(
             "--trust" if cmd == "approvals" => {
                 input.insert("trust".into(), json!(true));
             }
-            "--harness" if !management_cli(cmd) => {
+            "--harness" if !management_cli(cmd) && cmd != "whoami" => {
                 let harness = read_value(args, &mut i, flag)?;
                 if meta
                     .get("expected_harness")
@@ -269,7 +279,7 @@ pub fn parse_cli(
                 }
                 meta.insert("expected_harness".into(), json!(harness));
             }
-            "--session" if !management_cli(cmd) => {
+            "--session" if !management_cli(cmd) && cmd != "whoami" => {
                 meta.insert(
                     "expected_session_id".into(),
                     json!(read_value(args, &mut i, flag)?),
@@ -536,7 +546,10 @@ pub fn parse_cli(
     if cmd == "send" && (!input.contains_key("to") || !input.contains_key("message")) {
         return Err("send requires --to and --message".into());
     }
-    if cmd == "status" || matches!(cmd, "devices" | "auto-listen" | "grant" | "approvals") {
+    if matches!(
+        cmd,
+        "status" | "whoami" | "devices" | "auto-listen" | "grant" | "approvals"
+    ) {
         return Ok((Value::Object(input), Value::Object(meta)));
     }
     meta.insert(
@@ -659,18 +672,18 @@ fn bare_error_copy(raw: &str) -> Option<&'static str> {
     };
     Some(match code {
         ControlRevisionConflict => REVISION_CONFLICT_COPY,
-        ListenerNotFound => "Listener not found. Refresh the directory and try again.",
-        ListenerExpired => super::mcp_protocol::send_error_message(code.wire(), ""),
-        AuthUnavailable => "The sign-in service is unavailable. Try again later.",
-        Unauthorized | AuthorizationViolation => "Sign in to the Hub and try again.",
-        Forbidden | PermissionsViolation | ForbiddenTargetScope => {
-            "You don’t have permission for this request."
+        ListenerNotFound | ListenerExpired | ForbiddenTargetScope | AmbiguousCaller => {
+            super::mcp_protocol::send_error_message(code.wire(), "")
         }
+        AuthUnavailable => "The sign-in service is unavailable. Try again later.",
+        Unauthorized | AuthorizationViolation => {
+            "Check Hub access and recovery instructions in cito status."
+        }
+        Forbidden | PermissionsViolation => "You don’t have permission for this request.",
         BindingRequired => "Connect a session before trying again.",
         ChannelAuthorityMismatch => {
             "The channel authority changed. Review the current channel and try again."
         }
-        AmbiguousCaller => super::mcp_protocol::send_error_message(code.wire(), ""),
         AmbiguousReply => "Choose a message to reply to.",
         Conflict | KvRevisionConflict | StaleGeneration | StaleDiscovery => {
             "The state changed. Refresh and try again."
@@ -691,6 +704,19 @@ fn bare_error_copy(raw: &str) -> Option<&'static str> {
         SelfSendForbidden => "Choose a recipient other than the sending session.",
         StateError | InternalError => "The request failed. Try again.",
     })
+}
+
+fn send_error_copy<'a>(code: &str, detail: &'a str) -> Option<&'a str> {
+    let detail = detail.trim();
+    // Keep both an already-presented authorized pause and a discovery miss.
+    if code == "LISTENER_NOT_FOUND"
+        && (detail == "Target listener does not exist"
+            || detail == super::mcp_protocol::send_error_message(code, "Human inbox is paused"))
+    {
+        return Some(detail);
+    }
+    let copy = super::mcp_protocol::send_error_message(code, detail);
+    (copy != detail).then_some(copy)
 }
 
 fn format_presentation_error(raw: &str, companion: bool) -> String {
@@ -724,6 +750,9 @@ fn format_presentation_error(raw: &str, companion: bool) -> String {
                 .as_str()
                 .or_else(|| value["error"]["message"].as_str())
                 .or_else(|| value["error"].as_str());
+            if let Some(copy) = code.and_then(|code| send_error_copy(code, detail.unwrap_or(""))) {
+                return copy.to_owned();
+            }
             match detail {
                 Some(detail) if !detail.is_empty() && detail != unwrapped => {
                     unwrapped = detail.to_owned();
@@ -757,6 +786,9 @@ fn format_presentation_error(raw: &str, companion: bool) -> String {
         let Some((code, rest)) = unwrapped.split_once(':') else {
             break;
         };
+        if let Some(copy) = send_error_copy(code, rest) {
+            return copy.to_owned();
+        }
         let label = code.starts_with(|c: char| c.is_ascii_lowercase())
             && code
                 .chars()
@@ -1039,7 +1071,20 @@ fn cli_hub_hint<'a>(hub: &Value, hint: Option<&'a str>) -> Option<std::borrow::C
     let name = hub["name"]
         .as_str()
         .filter(|name| super::primitives::validate_hub_name(name));
-    let reason = hub["capabilities"]["auth_reason"].as_str();
+    let reason = hub["capabilities"]["auth_reason"]
+        .as_str()
+        .or_else(|| hub["auth_reason"].as_str());
+    if let (Some(name), Some("oidc_sign_in")) = (name, reason) {
+        #[cfg(target_os = "macos")]
+        return Some(
+            format!("Run cito login --hub {name}. macOS companion: {companion_hint}").into(),
+        );
+        #[cfg(not(target_os = "macos"))]
+        return Some(
+            format!("Run cito login --hub {name}. Add --headless if no browser is available.")
+                .into(),
+        );
+    }
     #[cfg(target_os = "macos")]
     return Some(match (name, reason) {
         (Some(name), Some("oidc_role_denied")) => format!(
@@ -1054,7 +1099,6 @@ fn cli_hub_hint<'a>(hub: &Value, hint: Option<&'a str>) -> Option<std::borrow::C
         let _ = companion_hint;
         Some(match (name, reason) {
             (Some(name), Some("oidc_role_denied")) => switch_account_hint(name).into(),
-            (Some(name), Some("oidc_sign_in")) => format!("Run cito login --hub {name}.").into(),
             (_, Some("token_missing" | "token_rejected")) => {
                 "Check or replace the shared access token. Run cito setup --status to review your setup.".into()
             }
@@ -1084,6 +1128,38 @@ pub(super) fn format_host_name_status(host: &Value) -> String {
 pub fn format_status(payload: &Value) -> String {
     use std::fmt::Write;
     let mut text = String::new();
+    let mut attention = false;
+    for hub in snapshot_rows(payload, "hubs").filter(|hub| !hub_disabled(hub)) {
+        let Some(name) = hub["name"]
+            .as_str()
+            .filter(|name| super::primitives::validate_hub_name(name))
+        else {
+            continue;
+        };
+        let (status, hint) = if hub["status"] == "auth_required" {
+            let (status, hint) = hub_auth_copy(&hub["capabilities"]);
+            (status, cli_hub_hint(hub, Some(hint)).unwrap_or_default())
+        } else if hub["status"] == "connected"
+            && hub["auth_mode"] == "oidc"
+            && hub["human_scope"] == "self"
+        {
+            (
+                "Human Inbox: Only Me",
+                format!("Run cito inbox --hub {name} --everyone to let teammates start new chats.")
+                    .into(),
+            )
+        } else {
+            continue;
+        };
+        if !attention {
+            text.push_str("ATTENTION\n");
+            attention = true;
+        }
+        let _ = writeln!(text, "  {name}: {status} · {hint}");
+    }
+    if attention {
+        text.push('\n');
+    }
     let label = |row: &Value| {
         payload["harnesses"]
             .as_array()
@@ -1840,6 +1916,58 @@ fn visibility(scope: &str) -> &str {
     }
 }
 
+// Keep the CLI allowlist independent of future daemon receipt fields.
+const WHOAMI_FIELDS: [(&str, &str); 10] = [
+    ("Hub", "hub"),
+    ("Endpoint", "endpoint"),
+    ("Authentication", "auth_mode"),
+    ("Status", "status"),
+    ("User", "user"),
+    ("OIDC subject", "subject"),
+    ("Principal ID", "principal_id"),
+    ("Hub administrator", "is_admin"),
+    ("Human Inbox visibility", "human_scope"),
+    ("New session visibility", "default_session_scope"),
+];
+
+fn project_whoami(receipt: &Value) -> Value {
+    Value::Object(
+        WHOAMI_FIELDS
+            .into_iter()
+            .map(|(_, key)| {
+                let value = if key == "is_admin" {
+                    json!(receipt[key].as_bool())
+                } else {
+                    json!(receipt[key].as_str())
+                };
+                (key.to_owned(), value)
+            })
+            .collect(),
+    )
+}
+
+fn format_whoami(payload: &Value) -> String {
+    use std::fmt::Write;
+    let mut output = String::new();
+    for (label, key) in WHOAMI_FIELDS {
+        let value = match key {
+            "is_admin" => match payload[key].as_bool() {
+                Some(true) => "Yes",
+                Some(false) => "No",
+                None => "Unknown",
+            },
+            "human_scope" | "default_session_scope" => visibility(string(payload, key)),
+            _ => payload[key].as_str().unwrap_or("Unknown"),
+        };
+        let _ = writeln!(
+            output,
+            "{label}: {}",
+            super::identity::sanitize_single_line_text(value)
+        );
+    }
+    output
+}
+
 fn format_receipt(
     cmd: &str,
     payload: &Value,
@@ -1859,6 +1987,7 @@ fn format_receipt(
     let default_scope = selected.unwrap_or("default Hub");
     match cmd {
         "status" => format_status(payload),
+        "whoami" => format_whoami(payload),
         "listen" => {
             let hub = payload["hub"].as_str().unwrap_or(default_scope);
             let route = payload["hub"].as_str().map_or_else(
@@ -1947,7 +2076,11 @@ fn format_receipt(
         }
         "send" => {
             let reference = terminal_reference(string("signal_id"), "--reply-to-encoded");
-            format!("Hub accepted signal for {}\n  Signal: {reference}\n  Acceptance does not confirm delivery.\n", string("to"))
+            let mut output = format!("Hub accepted signal for {}\n  Signal: {reference}\n  Acceptance does not confirm delivery.\n", string("to"));
+            for warning in receipt_warnings(payload) {
+                let _ = writeln!(output, "  Warning: {warning}");
+            }
+            output
         }
         "find" => {
             let rows = payload["listeners"]
@@ -2229,7 +2362,6 @@ fn management_request(
     input: &Value,
     meta: &Value,
     config: &NativeConfig,
-    json_output: bool,
 ) -> Result<Value, String> {
     let snapshot = control_request(config, &json!({"op":"get_snapshot","read_only":true}))?;
     let explicit_hub = input["hub"].as_str();
@@ -2380,7 +2512,10 @@ fn management_request(
         // credentials or asking a provider to bind the invoking terminal.
         ""
     } else {
-        caller_status = mcp_cli_request(config, "status", &json!({"hub":hub}), meta, json_output)?;
+        caller_status = mcp_cli_request(config, "status", &json!({"hub":hub}), meta)?;
+        if envelope_error_code(&caller_status) == Some("AMBIGUOUS_CALLER") {
+            return Ok(caller_status);
+        }
         if caller_status["registered"] != true {
             return Err("No listening session on this Hub. Specify an exact target.".into());
         }
@@ -2505,7 +2640,9 @@ fn cli_settlement(mut payload: Value) -> (Value, u8) {
         return (payload, 2);
     }
     let exit = u8::from(
-        payload["ok"] == false || payload["settlement"]["execution_status"] == "superseded",
+        payload["ok"] == false
+            || envelope_error_code(&payload) == Some("AMBIGUOUS_CALLER")
+            || payload["settlement"]["execution_status"] == "superseded",
     );
     (payload, exit)
 }
@@ -2515,7 +2652,6 @@ fn mcp_cli_request(
     cmd: &str,
     input: &Value,
     meta: &Value,
-    json_output: bool,
 ) -> Result<Value, String> {
     let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":format!("cito_{cmd}"),"arguments":input,"_meta":meta}});
     let response = http_post_mcp(
@@ -2525,14 +2661,12 @@ fn mcp_cli_request(
     )?;
     let rpc = crate::extract_jsonrpc_from_http_body(&response.body)
         .ok_or_else(|| format!("HTTP {}", response.status))?;
-    let diagnostic = |value: &Value| {
-        if !json_output {
-            if let Some(copy) = envelope_error_code(value).and_then(error_detail_override) {
-                return copy.to_owned();
-            }
-        }
-        crate::support::response_diagnostic(value, "The request failed")
-    };
+    decode_mcp_cli_response(rpc)
+}
+
+fn decode_mcp_cli_response(rpc: Value) -> Result<Value, String> {
+    let diagnostic =
+        |value: &Value| crate::support::response_diagnostic(value, "The request failed");
     if let Some(error) = rpc.get("error") {
         if approval_required(&error["data"]).is_some() {
             return Ok(error["data"].clone());
@@ -2540,20 +2674,53 @@ fn mcp_cli_request(
         return Err(diagnostic(&rpc));
     }
     let result = &rpc["result"];
-    let text = result["content"][0]["text"]
-        .as_str()
-        .ok_or("Invalid daemon response")?;
-    let parsed = serde_json::from_str::<Value>(text);
+    let text = result["content"][0]["text"].as_str();
+    let payload = result
+        .get("structuredContent")
+        .filter(|value| value.is_object())
+        .cloned()
+        .or_else(|| text.and_then(|text| serde_json::from_str(text).ok()));
+    let payload = payload.ok_or_else(|| {
+        if result["isError"] == true {
+            text.unwrap_or("Invalid daemon response").to_owned()
+        } else {
+            "Invalid daemon response".to_owned()
+        }
+    })?;
     if result["isError"] == true
-        && !parsed
-            .as_ref()
-            .is_ok_and(|value| approval_required(value).is_some())
+        && envelope_error_code(&payload) != Some("AMBIGUOUS_CALLER")
+        && approval_required(&payload).is_none()
     {
-        return Err(parsed
-            .map(|value| diagnostic(&value))
-            .unwrap_or_else(|_| text.to_owned()));
+        return Err(diagnostic(&payload));
     }
-    parsed.map_err(|e| e.to_string())
+    Ok(payload)
+}
+
+fn format_ambiguous_caller(payload: &Value, meta: &Value) -> String {
+    use std::fmt::Write;
+    let detail = super::mcp_protocol::send_error_message(
+        "AMBIGUOUS_CALLER",
+        string(&payload["error"], "message"),
+    );
+    let mut output = format!("{}\n", super::identity::sanitize_single_line_text(detail));
+    if meta["expected_harness"].is_null() {
+        output.push_str(
+            "Specify --harness <id> with --session when retrying from a neutral terminal.\n",
+        );
+    }
+    for row in snapshot_rows(payload, "candidates") {
+        let Some(id) = row["session_id"].as_str().filter(|id| !id.is_empty()) else {
+            continue;
+        };
+        let id = super::identity::sanitize_single_line_text(id);
+        let title = super::identity::sanitize_single_line_text(string(row, "title"));
+        let _ = write!(output, "  {id}");
+        if !title.is_empty() {
+            let _ = write!(output, " · {title}");
+        }
+        output.push('\n');
+    }
+    output
 }
 
 fn format_management_receipt(cmd: &str, input: &Value, payload: &Value) -> String {
@@ -2631,7 +2798,11 @@ pub fn run_cli_command(cmd: &str, args: &[String], config: &NativeConfig, plugin
             || (cmd == "rename" && (input["target"].is_string() || input["hub"].is_string()))
             || (cmd == "unlisten" && (input["target"].is_string() || input["device"].is_string()));
         let payload = if managed {
-            management_request(cmd, &input, &meta, config, json_output)?
+            management_request(cmd, &input, &meta, config)?
+        } else if cmd == "whoami" {
+            let mut action = input.clone();
+            action["op"] = json!("whoami");
+            project_whoami(&control_request(config, &action)?)
         } else if cmd == "inbox" && inbox_policy(&input) {
             let mut action = input.clone();
             action["op"] = json!("human_inbox_update");
@@ -2669,11 +2840,13 @@ pub fn run_cli_command(cmd: &str, args: &[String], config: &NativeConfig, plugin
                 payload
             }
         } else {
-            mcp_cli_request(config, cmd, &input, &meta, json_output)?
+            mcp_cli_request(config, cmd, &input, &meta)?
         };
         let (payload, exit) = cli_settlement(payload);
         if json_output {
             println!("{payload}");
+        } else if envelope_error_code(&payload) == Some("AMBIGUOUS_CALLER") {
+            eprint!("{}", format_ambiguous_caller(&payload, &meta));
         } else if exit == 2 {
             eprintln!(
                 "Approval required: {}. Run cito approvals list on the target Hub.",
@@ -2701,8 +2874,10 @@ pub fn run_cli_command(cmd: &str, args: &[String], config: &NativeConfig, plugin
             } else if payload["settlement"]["execution_status"] == "superseded" {
                 eprintln!("Approved, but not executed because the target or session changed.");
             }
-            for warning in receipt_warnings(&payload) {
-                eprintln!("Warning: {}", terminal_text(&warning));
+            if cmd != "send" || exit != 0 {
+                for warning in receipt_warnings(&payload) {
+                    eprintln!("Warning: {}", terminal_text(&warning));
+                }
             }
             if cmd == "grant" && input["subcommand"] == "revoke-all" {
                 for row in snapshot_rows(&payload, "outcomes").filter(|row| row["ok"] == false) {
@@ -2787,6 +2962,77 @@ mod tests {
 
     fn format_receipt(cmd: &str, payload: &Value) -> String {
         super::format_receipt(cmd, payload, &Value::Null, &Value::Null, false)
+    }
+
+    #[test]
+    fn whoami_admits_only_hub_selection_and_projects_typed_public_fields() {
+        let plugins = LoadedPlugins {
+            plugins: vec![],
+            rejected_ids: Default::default(),
+        };
+        let (input, meta) =
+            parse_cli("whoami", &["--hub=work".into(), "--json".into()], &plugins).unwrap();
+        assert_eq!(input, json!({"hub":"work"}));
+        assert_eq!(meta, json!({}));
+        for flag in ["--harness=human", "--session=review", "--json=yes", "work"] {
+            assert!(
+                parse_cli("whoami", &[flag.into()], &plugins).is_err(),
+                "{flag}"
+            );
+        }
+        for admin in [json!(true), json!(false), Value::Null] {
+            let mut identity = json!({"hub":"work","endpoint":"https://hub.example.com","auth_mode":"oidc",
+                "status":"connected","user":"alice","subject":"Exact Sub","principal_id":"oidc:principal",
+                "is_admin":admin,"human_scope":"self","default_session_scope":"workspace"});
+            let mut receipt = identity.clone();
+            for secret in ["token", "access_token", "refresh_token", "client_secret"] {
+                receipt[secret] = json!("private-value");
+            }
+            assert_eq!(project_whoami(&receipt), identity);
+            let text = format_whoami(&identity);
+            assert!(text.contains("OIDC subject: Exact Sub"));
+            assert!(text.contains("Human Inbox visibility: Only Me"));
+            assert!(text.contains("New session visibility: Everyone"));
+            assert!(!format_whoami(&project_whoami(&receipt)).contains("private-value"));
+            identity["is_admin"] = Value::Null;
+            receipt["is_admin"] = json!("invalid");
+            assert_eq!(project_whoami(&receipt), identity);
+        }
+    }
+
+    #[test]
+    fn send_formats_structured_post_commit_warnings_in_the_stdout_receipt() {
+        let warning = "Sent. The recipient can reply to this message for up to 7 days.";
+        let payload = json!({"to":"work:alice","signal_id":"signal","warnings":[warning]});
+        let output = format_receipt("send", &payload);
+        assert!(output.contains("Acceptance does not confirm delivery."));
+        assert!(
+            output.ends_with(&format!("  Warning: {warning}\n")),
+            "{output}"
+        );
+    }
+
+    #[test]
+    fn status_attention_lists_only_actionable_hubs() {
+        let payload = json!({"hubs":[
+            {"name":"personal","status":"auth_required","auth_mode":"oidc","capabilities":{"auth_reason":"oidc_sign_in"}},
+            {"name":"work","status":"connected","auth_mode":"oidc","human_scope":"self"},
+            {"name":"public","status":"connected","auth_mode":"oidc","human_scope":"workspace"},
+            {"name":"stale","status":"disconnected","auth_mode":"oidc","human_scope":"self"},
+            {"name":"disabled","enabled":false,"status":"auth_required","capabilities":{"auth_reason":"oidc_role_denied"}},
+            {"name":"legacy","status":"connected","auth_mode":"token","human_scope":"self"}
+        ]});
+        let output = format_status(&payload);
+        let attention = output.split_once("\n\n").unwrap().0;
+        assert!(attention.starts_with("ATTENTION\n"), "{output}");
+        assert!(attention.contains("cito login --hub personal."), "{output}");
+        assert!(
+            attention.contains("cito inbox --hub work --everyone"),
+            "{output}"
+        );
+        assert_eq!(attention.lines().count(), 3, "{attention}");
+        let scoped = project_status(payload, Some(&json!("public")), None).unwrap();
+        assert!(!format_status(&scoped).contains("ATTENTION"));
     }
 
     #[test]
@@ -3174,9 +3420,13 @@ mod tests {
         for (raw, expected) in [
             (
                 "LISTENER_NOT_FOUND",
-                "Listener not found. Refresh the directory and try again.",
+                "This agent session is no longer listening. Run cito_find to check active sessions.",
             ),
-            ("work: AUTH_REQUIRED", "Sign in to the Hub and try again."),
+            ("work: AUTH_REQUIRED", "Check Hub access and recovery instructions in cito status."),
+            ("FORBIDDEN_TARGET_SCOPE: Human inbox is paused", "Target is private (Only Me) on this Hub. Ask them to switch visibility to Everyone, or reply directly to a message they sent you."),
+            ("LISTENER_NOT_FOUND: Human inbox is paused", "Recipient's Human Inbox is paused on this Hub."),
+            ("LISTENER_EXPIRED: Target is inactive", "This agent session is no longer listening. Run cito_find to check active sessions."),
+            ("LISTENER_NOT_FOUND: Target listener does not exist", "Target listener does not exist"),
             (
                 r#"{"error":{"code":"FORBIDDEN"}}"#,
                 "You don’t have permission for this request.",
