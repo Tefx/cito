@@ -116409,7 +116409,7 @@ phases:
       deleted, codegraph synced.
   - id: v136.verify-runtime
     name: Full-Stack Runtime & Executable Matrix Verification (Peer Terminal)
-    status: claimed
+    status: done
     description: "```yaml\nstep_type: verification\nrepo_change_policy: no_repo_change\n\
       scope:\n  allowed_paths: []\n  blocked_paths:\n    - plan.yaml\n```\n\n- **Deliver:**\n\
       \  - Execute the executable verification gradient on clean `HEAD` (zero repo\
@@ -116472,6 +116472,16 @@ phases:
     agent: integration-verifier
     claimed_by: integration-verifier
     claimed_at: '2026-12-29T11:15:54.307075Z'
+    done_at: '2026-12-29T11:34:24.612229+00:00'
+    evidence: DELTA verified at 89c06a1ec506a78c38e65434c3752e5e5c6c4342 by integration-verifier
+      (33db07d6), report /tmp/cito-v136-bindings-r3/verify-runtime.report.json (valid=true,
+      binding_checked=true, POSITIVE_EVIDENCE, 0 errors). Swift macOS 13 arm64 typecheck
+      0 warnings; tests/macos/run_swift_tests.sh PASS (460 core + 24 rendered + 1
+      WindowServer); 190/190 contrast measurements PASS; 71 PNGs byte-identical vs
+      complete v9-source rerender and all 28 native images published in Visum cito-uiux-v038/v9
+      matched byte-for-byte; site-clipboard.mjs 38/38 PASS; git diff --check clean;
+      git status --porcelain empty. Reused unchanged Rust lib (935/7), native nextest
+      (364/4), Playwright (40/40+2), and Pi PTY receipts from d942f7ce.
   - id: v136.verify-mcp-blackbox
     name: Black-Box Hosted MCP Public Wire Contract Verification (Peer Terminal)
     status: done
