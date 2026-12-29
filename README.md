@@ -121,4 +121,4 @@ cargo test --workspace --locked -- --test-threads=2
 RUSTFLAGS='-D warnings' cargo build --release --locked
 ```
 
-For isolated checks, `CITO_UI_HEADLESS=1` suppresses daemon Tailscale probing. **Paste** in Add Hub reads `NSPasteboard.general`; headless mode does not redirect it to a private pasteboard. The UI test oracle is not compiled into release builds. See the [release procedure](docs/RELEASING.md) for signing, notarization, and the Homebrew cask.
+For isolated checks, `CITO_UI_HEADLESS=1` suppresses Tailscale probing only in test and debug daemon builds. **Paste** in Add Hub reads `NSPasteboard.general`; headless mode does not redirect it to a private pasteboard. The UI test oracle is not compiled into release builds. See the [release procedure](docs/RELEASING.md) for signing, notarization, and the Homebrew cask.

@@ -2746,7 +2746,6 @@ fn offline_disconnect_removes_integrations_and_only_purge_resets_damaged_profile
 
 #[test]
 fn offline_disconnect_refuses_foreign_endpoint_and_concurrent_config_replacement() {
-    use std::os::fd::AsRawFd;
     let foreign = Fixture::new(json!({}));
     let daemon = foreign.daemon(&[]);
     let mut f = Fixture::new(json!({}));
@@ -2765,22 +2764,26 @@ fn offline_disconnect_refuses_foreign_endpoint_and_concurrent_config_replacement
     );
     assert_eq!(fs::read_to_string(&f.config).unwrap(), damaged);
 
-    f.env.insert("CITO_DAEMON_PORT".into(), f.port.to_string());
+    // Use a fresh profile: the foreign-endpoint refusal already created its
+    // daemon.lock, so observing that old file would not prove child progress.
+    let f = Fixture::new(json!({}));
+    assert_eq!(f.plugin(PI, json!({"op":"setup_apply"}))["ok"], true);
+    fs::write(&f.config, &damaged).unwrap();
     let writer =
         cito_native::support::FileLock::acquire(&f.state.join("config.json.lock")).unwrap();
     let child = f.spawn(NATIVE, &args, &[]);
-    wait(|| {
-        fs::File::open(f.state.join("daemon.lock")).is_ok_and(|file| {
-            // SAFETY: closing the descriptor releases any probe lock.
-            (unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }) != 0
-        })
-    });
+    // The child has already captured the config snapshot when it opens this file.
+    // Do not flock it: disconnect acquires daemon ownership without waiting.
+    wait(|| f.state.join("daemon.lock").exists());
     let replacement = br#"{"user":"bob"}"#;
     cito_native::support::atomic_write(&f.config, replacement).unwrap();
     drop(writer);
-    wait(|| f.exited(child));
-    f.stop(child);
-    assert!(f.output(child, true).contains("Configuration changed"));
+    let status = f.wait_for_exit(child, Duration::from_secs(20));
+    let stderr = f.output(child, true);
+    assert!(
+        !status.success() && stderr.contains("Configuration changed"),
+        "{status}: {stderr}"
+    );
     assert_eq!(fs::read(&f.config).unwrap(), replacement);
     assert_eq!(
         f.plugin(PI, json!({"op":"setup_inspect"}))["configured"],
@@ -2835,33 +2838,55 @@ fn malformed_config_does_not_prevent_disconnect_from_running_daemon() {
 
 #[test]
 fn purge_waits_for_config_and_staging_writers_and_preserves_lock_inodes() {
-    use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
+    use std::os::unix::fs::MetadataExt;
     for (name, marker) in [
         ("config.json.lock", "config.json"),
         ("runtime/staging.lock", "runtime/staged"),
     ] {
         let f = Fixture::new(json!({}));
+        // Purge locks both config targets in path order. The first lockfile's
+        // creation proves the child passed daemon ownership without probing it.
+        let active = f.state.join("active.json");
+        fs::copy(&f.config, &active).unwrap();
+        let checkpoint = f.state.join("active.json.lock");
         let lock_path = f.state.join(name);
+        let marker = f.state.join(marker);
         let guard = cito_native::support::FileLock::acquire(&lock_path).unwrap();
         let held = fs::File::open(&lock_path).unwrap();
-        let child = f.spawn(NATIVE, &["setup", "--uninstall", "--purge-data"], &[]);
-        wait(|| {
-            assert!(!f.exited(child), "Uninstall bypassed {name}");
-            fs::File::open(f.state.join("daemon.lock")).is_ok_and(|file| {
-                // SAFETY: closing this descriptor releases a successful probe lock.
-                (unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }) != 0
-            })
-        });
-        fs::write(f.state.join(marker), "{}").unwrap();
-        drop(guard);
-        wait(|| f.exited(child));
-        f.stop(child);
-        assert!(
-            f.output(child, true).is_empty(),
-            "{}",
-            f.output(child, true)
+        let child = f.spawn(
+            NATIVE,
+            &["setup", "--uninstall", "--purge-data"],
+            &[("CITO_CONFIG_PATH", active.to_str().unwrap())],
         );
-        assert!(!f.state.join(marker).exists());
+        let diagnostics = |status| {
+            format!(
+                "exit status: {status}; stdout: {:?}; stderr: {:?}; marker.exists()={}",
+                f.output(child, false),
+                f.output(child, true),
+                marker.exists()
+            )
+        };
+        let assert_running = || {
+            assert!(
+                !f.exited(child),
+                "Uninstall exited while the writer still held {name}: {}",
+                diagnostics(f.wait_for_exit(child, Duration::ZERO))
+            );
+        };
+        wait(|| {
+            assert_running();
+            checkpoint.exists()
+        });
+        fs::write(&marker, "{}").unwrap();
+        assert_running();
+        drop(guard);
+        let status = f.wait_for_exit(child, Duration::from_secs(20));
+        assert!(
+            status.success() && f.output(child, true).is_empty(),
+            "Uninstall failed after releasing {name}: {}",
+            diagnostics(status)
+        );
+        assert!(!marker.exists());
         assert_eq!(
             held.metadata().unwrap().ino(),
             fs::metadata(lock_path).unwrap().ino()
