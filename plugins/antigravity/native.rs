@@ -1889,7 +1889,10 @@ fn handle(req: &Value) -> Result<Value> {
         "resolve_caller" | "verify" => resolve(req),
         "probe" => probe(req),
         "wake" => wake(req),
-        "update_badge" => Ok(json!({"ok":true})),
+        "update_badge" => Ok(error(
+            "UNSUPPORTED",
+            "Antigravity does not support session badges",
+        )),
         "discover_sessions" => {
             let deadline = Instant::now() + QUERY_BUDGET;
             let endpoints = find_endpoints(req);

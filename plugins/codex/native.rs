@@ -1373,7 +1373,10 @@ pub fn handle(req: &Value) -> Result<Value> {
             };
             Ok(json!({"ok":true,"status":status,"current_session_id":id,"reason":reason}))
         }
-        "update_badge" => Ok(json!({"ok":true})),
+        "update_badge" => Ok(error(
+            "UNSUPPORTED",
+            "Codex does not support session badges",
+        )),
         "wake" => {
             let sid = raw_str_at(req, "session_id").ok_or("Session ID is required")?;
             let text = req["text"].as_str().ok_or("Wake text is required")?;

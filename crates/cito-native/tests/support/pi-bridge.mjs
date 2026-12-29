@@ -115,11 +115,13 @@ async function checkRendering(t, renderer, tools) {
    assert.doesNotMatch(compact,/Tail of the full message|Independently verify|`{3}/);
    const full=clean(notification(content,width,true));
    assert.match(full,/Tail of the full message[\s\S]*signal_id: sig_private/);
+   assert.equal(full.includes('△ Untrusted · Verify before acting'),warned);
    if(warned) {
     assert.match(full,/Discussion, Q&A[\s\S]*`{4}/);
     const expanded=notification(content,width,true,ansi);
     assert(expanded.every(line=>line.includes('\x1b[33m│')&&!line.includes('\x1b[40m')));
-    assert(expanded[0].includes('\x1b[1m△ Cito'));
+    assert(expanded[0].includes('\x1b[1m△ Untrusted · Verify before acting'));
+    assert(expanded[1].includes('\x1b[1m△ Cito'));
     assert(expanded.at(-1).includes('\x1b[90m'));
     assert.equal(clean(expanded),full);
    }
@@ -153,6 +155,7 @@ async function checkRendering(t, renderer, tools) {
    assert.match(raw,/Wake details not verified[\s\S]*Cito ·/);
    assert.doesNotMatch(raw,/│ ← |↩ reply|△ Untrusted · Verify before acting/);
    assert.ok(raw.includes(content.split('\n')[0]));
+   assert.match(clean(notification(content,110,true)),/Wake details not verified[\s\S]*Cito ·/);
   }
  });
  await t.test('wake layout comes from the envelope, not bracketed display titles',()=>{
@@ -177,6 +180,7 @@ async function checkRendering(t, renderer, tools) {
     const compact=clean(notification(card,80));
     assert.doesNotMatch(compact,/Wake details not verified|Independently verify|sig_private|work:bob-node/);
     assert.equal(compact.includes('△ Untrusted · Verify before acting'),warned);
+    assert.equal(clean(notification(card,80,true)).includes('△ Untrusted · Verify before acting'),warned);
     assert(compact.includes(isBatch?'← 2 messages · work':`← ${sender} · work`),compact);
     assert.match(compact,/Review the checklist[\s\S]*Confirm the handoff/);
     if(isBatch) assert.match(compact,/Rollback notes/);
@@ -266,15 +270,38 @@ async function checkRendering(t, renderer, tools) {
    assert.equal(committed.length,1);
    assert.match(clean(committed),/東京[\s\S]* · Committed$/);
   }
-  const status=result('status',{registered:true,hubs:[
+ });
+ await t.test('Hub auth warnings guide users to the available sign-in and setup surfaces',()=>{
+  const receipt={registered:true,hubs:[
    {name:'work',status:'auth_required',auth_mode:'oidc'},
    {name:'studio',status:'auth_required',auth_reason:'oidc_role_denied',error:'Account lacks the required Hub role.'},
    {name:'shared',status:'auth_required',auth_mode:'token',error:'bearer token required'},
-   {name:'legacy',status:'auth_required'},{name:'cloud',status:'disconnected'},{name:'hidden',status:'disconnected',enabled:false},
-  ]},{theme:ansi});
-  assert(status.every(line=>line.includes('\x1b[33m│')));
-  assert.match(clean(status),/work: Sign in required[\s\S]*studio: Account lacks the required Hub role\.[\s\S]*shared: Check or replace the shared access token[\s\S]*legacy: Authentication required[\s\S]*cloud: Disconnected/);
-  assert.doesNotMatch(clean(status),/bearer token required|hidden: Disconnected/);
+   {name:'legacy',status:'auth_required'},{name:'cloud',status:'disconnected'},{name:'hidden',status:'auth_required',enabled:false},
+  ]};
+  const descriptor=Object.getOwnPropertyDescriptor(process,'platform');
+  try {
+   for(const platform of ['darwin','linux']) {
+    Object.defineProperty(process,'platform',{...descriptor,value:platform});
+    const status=result('status',receipt,{theme:ansi,width:160});
+    const text=clean(status);
+    assert(status.every(line=>line.includes('\x1b[33m│')));
+    assert.doesNotMatch(text,/bearer token required|hidden:/);
+    assert.match(text,/cloud: Disconnected/);
+    if(platform==='darwin') {
+     assert.match(text,/work: Sign in required\. Choose Sign In… or Switch Account in Cito\./);
+     assert.match(text,/studio: Account lacks the required Hub role\./);
+     assert.match(text,/shared: Check or replace the shared access token in Cito Settings → Hubs & Network\./);
+     assert.match(text,/legacy: Authentication required\. Check Cito Settings → Hubs & Network\./);
+     assert.doesNotMatch(text,/cito login|cito setup/);
+    } else {
+     assert.match(text,/work: Sign in required\. Run cito login --hub work\./);
+     assert.match(text,/studio: Account lacks the required Hub role\. Run cito login --hub studio --switch-account\./);
+     assert.match(text,/shared: Check or replace the shared access token\. Run cito setup --status/);
+     assert.match(text,/legacy: Authentication required\. Run cito setup --status/);
+     assert.doesNotMatch(text,/Settings|Choose Sign In/);
+    }
+   }
+  } finally { Object.defineProperty(process,'platform',descriptor); }
  });
  await t.test('defensive themes and narrow grapheme geometry',()=>{
   const body=mixed.repeat(8);
@@ -814,7 +841,7 @@ try {
  assert.match(renderedWake,/△ Untrusted · Verify before acting[\s\S]*← bob@laptop · work · ↩ reply[\s\S]*Review summary 👩‍💻\n│\n│ The rollback test is still missing\./);
  assert.doesNotMatch(renderedWake,/work:bob-codex|signal_id|\[trust:/);
  const expandedWake=renderer(queuedMessage,{expanded:true},plain).render(160).join('\n');
- assert.match(expandedWake,/work:bob-codex.*work:e:report.*in_reply_to: work:a:request.*trust: untrusted/);
+ assert.match(expandedWake,/△ Untrusted · Verify before acting[\s\S]*work:bob-codex.*work:e:report.*in_reply_to: work:a:request.*trust: untrusted/);
  assert.equal(queuedMessage.details.citoBatchId,queuedAcrossReload.batch_id);
  append(queuedMessage);
  assert.deepEqual(await request(queuedAcrossReload),{id:17,ok:true,delivered:true,persisted_batch_id:queuedAcrossReload.batch_id,deduplicated:true});

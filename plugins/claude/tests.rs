@@ -359,47 +359,10 @@ fn old_custom_title_survives_large_transcript_and_valid_rename_wins() {
 }
 
 #[test]
-fn unread_badge_clear_requires_an_anchored_ascii_count() {
-    let root = Sandbox::new();
-    let req = root.req();
-    let sid = "session-a";
-    let path = root.0.join("claude/badges").join(sid);
-    for (input, expected) in [
-        ("◉ Cito · 123", "◉ Cito"),
-        ("◉ Cito · 99+", "◉ Cito"),
-        ("Cito · 42", "Cito · 42"),
-        ("Cito · 42 (3)", "Cito · 42"),
-        ("Working · 42", "Working · 42"),
-        ("Cito · ", "Cito · "),
-        ("Cito · 2 ", "Cito · 2 "),
-        ("Cito · ٢", "Cito · ٢"),
-        ("Cito · 2+", "Cito · 2+"),
-        ("Working ()", "Working ()"),
-        ("Working (٢)", "Working (٢)"),
-        ("Working (2) later", "Working (2) later"),
-        ("Working (2) (3)", "Working (2)"),
-    ] {
-        badge(&req, sid, Some(input)).unwrap();
-        clear_unread_badge(&req, sid);
-        assert_eq!(fs::read_to_string(&path).unwrap(), format!("{expected}\n"));
-    }
-}
-
-#[test]
-fn session_exit_clears_canonical_and_owned_alias_badges_only() {
-    let root = Sandbox::new();
-    let req = root.req();
+fn session_end_remains_registered_in_the_bundled_hooks() {
     let static_manifest: Value = serde_json::from_str(include_str!("hooks/hooks.json")).unwrap();
     assert!(EVENTS.contains(&"SessionEnd"));
     assert!(static_manifest["hooks"]["SessionEnd"].is_array());
-    for sid in ["session-a", "claude-42", "session-b"] {
-        badge(&req, sid, Some("Working (2)")).unwrap();
-    }
-    atomic_write(&root.0.join("claude/aliases/session-a"), b"claude-42\n").unwrap();
-    clear_session_badges(&req, "session-a", 42).unwrap();
-    assert!(!root.0.join("claude/badges/session-a").exists());
-    assert!(!root.0.join("claude/badges/claude-42").exists());
-    assert!(root.0.join("claude/badges/session-b").exists());
 }
 
 #[test]

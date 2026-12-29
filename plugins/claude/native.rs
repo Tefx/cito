@@ -991,20 +991,6 @@ fn transcript_tail_only_projects_complete_records() {
     }
     fs::remove_dir_all(root).unwrap();
 }
-fn badge(req: &Value, sid: &str, label: Option<&str>) -> Result<()> {
-    let path = state(req)
-        .join("claude/badges")
-        .join(validate_session(sid)?);
-    if let Some(s) = label {
-        atomic_write(&path, format!("{s}\n").as_bytes())
-    } else {
-        match fs::remove_file(path) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e.to_string()),
-        }
-    }
-}
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WakeRoute {
     Unavailable,
@@ -1053,26 +1039,6 @@ fn receipts(req: &Value, sid: &str) -> Result<(PathBuf, WakeReceiptLedger)> {
         None => WakeReceiptLedger::default(),
     };
     Ok((path, ledger))
-}
-fn clear_unread_badge(req: &Value, sid: &str) {
-    let path = state(req).join("claude/badges").join(sid);
-    let Ok(value) = fs::read_to_string(path) else {
-        return;
-    };
-    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    let label = value
-        .trim_end_matches(['\r', '\n'])
-        .rsplit_once(" · ")
-        .filter(|(prefix, count)| *prefix == "◉ Cito" && (*count == "99+" || digits(count)))
-        .or_else(|| {
-            value
-                .trim_end()
-                .rsplit_once(" (")
-                .filter(|(_, count)| count.strip_suffix(')').is_some_and(digits))
-        });
-    if let Some((label, _)) = label {
-        let _ = badge(req, sid, Some(label));
-    }
 }
 fn unavailable(error: &std::io::Error) -> bool {
     matches!(
@@ -1277,10 +1243,6 @@ fn deliver_uds(
     ledger.confirm(batch);
     // If settlement fails, the persisted reservation still prevents replay.
     let _ = persist(&ledger);
-    clear_unread_badge(req, sid);
-    if sid != wire_sid {
-        clear_unread_badge(req, wire_sid);
-    }
     Ok(WakeRoute::Delivered)
 }
 enum BridgeFailure {
@@ -1878,13 +1840,10 @@ pub fn handle(req: &Value) -> Result<Value> {
                 },
             }
         }
-        "update_badge" => {
-            let sid =
-                validate_session(raw_str_at(req, "session_id").ok_or("Session ID is required")?)?;
-            let p = pid(req).ok_or("Endpoint PID is required")?;
-            let path = state(req).join(format!("sockets/claude-pid-{p}.sock"));
-            update_badge(req, &path, p, &sid, matches_process)
-        }
+        "update_badge" => Ok(error(
+            "UNSUPPORTED",
+            "Claude does not support session badges",
+        )),
         "wake" => wake(req),
         _ => Ok(error("INVALID_INPUT", "Unknown plugin operation")),
     }
@@ -2021,14 +1980,6 @@ fn local_hook_acks(req: &Value, wakes: Vec<Value>) -> Vec<Value> {
         .collect()
 }
 
-fn clear_session_badges(req: &Value, sid: &str, p: u32) -> Result<()> {
-    badge(req, sid, None)?;
-    if let Some(alias) = session_alias(req, sid)?.filter(|alias| alias == &format!("claude-{p}")) {
-        badge(req, &alias, None)?;
-    }
-    Ok(())
-}
-
 fn hook_ack_confirmed(response: &Value, expected: usize) -> bool {
     response.get("error").is_none()
         && response["result"]["isError"] != true
@@ -2093,7 +2044,6 @@ pub fn hook_main() {
             },
         };
         if event == "SessionEnd" {
-            clear_session_badges(&req, &sid, p)?;
             let path = binding_path(&req, p);
             let _lock = FileLock::acquire(&path.with_extension("lock"))?;
             if read_json(&path).is_ok_and(|binding| {
@@ -2158,9 +2108,6 @@ pub fn hook_main() {
             .filter_map(|r| r["content"].as_str())
             .collect::<Vec<_>>()
             .join("\n\n");
-        for id in std::iter::once(sid.as_str()).chain(alias.as_deref()) {
-            clear_unread_badge(&req, id);
-        }
         let config_path = env_value(&req, "CITO_CONFIG_PATH")
             .map(|s| expand(&req, &s))
             .unwrap_or_else(|| state(&req).join("config.json"));
@@ -2261,29 +2208,13 @@ pub fn main() {
         eprintln!("Claude sidecar: {e}");
     }
 }
-type BadgeInodes = std::collections::HashMap<PathBuf, (u64, u64)>;
-
 struct SidecarCleanup {
     path: PathBuf,
     inode: (u64, u64),
-    badges: std::sync::Mutex<(bool, BadgeInodes)>,
 }
 impl SidecarCleanup {
     fn stop(&self) {
-        use std::os::unix::fs::MetadataExt;
-        if let Ok(mut guard) = self.badges.lock() {
-            if guard.0 {
-                return;
-            }
-            guard.0 = true;
-            for (path, inode) in &guard.1 {
-                if fs::symlink_metadata(path).is_ok_and(|m| (m.dev(), m.ino()) == *inode) {
-                    let _ = fs::remove_file(path);
-                }
-            }
-            guard.1.clear();
-            remove_owned_bridge(&self.path, self.inode);
-        }
+        remove_owned_bridge(&self.path, self.inode);
     }
 }
 impl Drop for SidecarCleanup {
@@ -2395,7 +2326,7 @@ fn latest_transcript(req: &Value, cwd: &str) -> Option<(String, u64)> {
 }
 fn sidecar(req: Value) -> Result<()> {
     use std::os::unix::fs::MetadataExt;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
     let p = pid(&req).ok_or("Endpoint PID is required")?;
     if let Some(reason) = interactive_rejection(&req, p) {
         if debug_enabled(&req) {
@@ -2426,7 +2357,6 @@ fn sidecar(req: Value) -> Result<()> {
     let cleanup = Arc::new(SidecarCleanup {
         path: path.clone(),
         inode: (metadata.dev(), metadata.ino()),
-        badges: Mutex::new((false, std::collections::HashMap::new())),
     });
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
     // An unhooked process cannot attribute a workspace transcript to itself.
@@ -2486,6 +2416,9 @@ fn sidecar(req: Value) -> Result<()> {
         let result = (|| -> Result<Value> {
             if v["op"] == "ping" {
                 return Ok(json!({"ok":true}));
+            }
+            if v["op"] == "status" {
+                return Ok(json!({"ok":false,"error":"UNSUPPORTED"}));
             }
             if !interactive_candidate(&req, p) {
                 return Ok(json!({"ok":false,"error":"SESSION_NOT_OPEN"}));
@@ -2589,26 +2522,6 @@ fn sidecar(req: Value) -> Result<()> {
             }
             if v["session_id"] != current {
                 return Ok(json!({"ok":false,"error":"SESSION_MISMATCH"}));
-            }
-            if v["op"] == "status" {
-                if !v["badge"].is_null() && !v["badge"].is_string() {
-                    return Ok(json!({"ok":false,"error":"INVALID_REQUEST"}));
-                }
-                let mut guard = cleanup
-                    .badges
-                    .lock()
-                    .map_err(|_| "Badge state lock poisoned")?;
-                if guard.0 {
-                    return Ok(json!({"ok":false,"error":"BRIDGE_CLOSED"}));
-                }
-                badge(&req, &current, v["badge"].as_str())?;
-                let badge_path = state(&req).join("claude/badges").join(&current);
-                if let Ok(m) = fs::metadata(&badge_path) {
-                    guard.1.insert(badge_path, (m.dev(), m.ino()));
-                } else {
-                    guard.1.remove(&badge_path);
-                }
-                return Ok(json!({"ok":true}));
             }
             let Some(batch) = str_at(&v, "batch_id") else {
                 return Ok(json!({"ok":false,"error":"INVALID_REQUEST"}));

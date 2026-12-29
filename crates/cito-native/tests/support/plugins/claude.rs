@@ -217,15 +217,6 @@ for await (const input of createInterface({input:process.stdin})) {
     });
     verify(); // The sidecar and hook record describe one endpoint.
 
-    let badge = f.state.join("claude/badges").join(sid);
-    let publish_badge = |text, unread| {
-        let reply = f.plugin(
-            CLAUDE,
-            json!({"op":"update_badge","endpoint_pid":pid,"session_id":sid,"badge":text,"unread_count":unread}),
-        );
-        assert_eq!(reply["ok"], true, "{reply}");
-        assert_eq!(fs::read_to_string(&badge).unwrap(), format!("{text}\n"));
-    };
     let queue = f.state.join("claude/wakes").join(format!("{sid}.jsonl"));
     let wake = |batch: &str, content: &str| {
         f.plugin(CLAUDE, json!({"op":"wake","endpoint_pid":pid,"session_id":sid,"cwd":cwd,"batch_id":batch,"text":content}))
@@ -272,61 +263,27 @@ for await (const input of createInterface({input:process.stdin})) {
             stream.shutdown(std::net::Shutdown::Write).unwrap();
         })
     };
-    let cases = [
-        ("◉ Cito · 2", 2, "◉ Cito"),
-        ("◉ Cito · 99+", 250, "◉ Cito"),
-        ("◉ Cito", 0, "◉ Cito"),
-        ("Working (2)", 2, "Working"),
-        ("Cito · work", 0, "Cito · work"),
-        ("Cito · 99x", 0, "Cito · 99x"),
-        ("Cito · 99++", 0, "Cito · 99++"),
-    ];
-    for (i, (text, unread, cleared)) in cases.into_iter().enumerate() {
-        publish_badge(text, unread);
-        let receive = server("Hello\nfrom the sidecar", true);
-        let reply = wake(
-            format!("sidecar-batch-{i}").as_str(),
-            "Hello\nfrom the sidecar",
-        );
-        receive.join().unwrap();
-        assert_eq!(reply["outcome"], "delivered", "{reply}");
-        let expected = format!("{cleared}\n");
-        assert_eq!(
-            fs::read_to_string(&badge).unwrap(),
-            expected,
-            "sidecar: {text}"
-        );
-        assert_eq!(hook("Stop"), json!({}), "Sidecar delivery must not replay");
-    }
+    let receive = server("Hello\nfrom the sidecar", true);
+    let reply = wake("sidecar-batch", "Hello\nfrom the sidecar");
+    receive.join().unwrap();
+    assert_eq!(reply["outcome"], "delivered", "{reply}");
+    assert_eq!(hook("Stop"), json!({}), "Sidecar delivery must not replay");
     assert!(!f
         .output(sidecar, false)
         .contains("notifications/claude/channel"));
     assert!(!f.output(sidecar, true).contains(token));
     assert!(!queue.exists());
 
-    for (i, (text, unread, cleared)) in cases.into_iter().enumerate() {
-        publish_badge(text, unread);
-        let queued = f.plugin(
-            CLAUDE,
-            json!({"op":"wake","session_id":sid,"batch_id":format!("hook-batch-{i}"),"text":"Hello from the hook"}),
-        );
-        assert_eq!(queued["outcome"], "delivered_unconfirmed", "{queued}");
-        assert_eq!(hook("Stop")["reason"], "Hello from the hook");
-        assert_eq!(
-            fs::read_to_string(&badge).unwrap(),
-            format!("{cleared}\n"),
-            "hook: {text}"
-        );
-    }
+    let queued = f.plugin(
+        CLAUDE,
+        json!({"op":"wake","session_id":sid,"batch_id":"hook-batch","text":"Hello from the hook"}),
+    );
+    assert_eq!(queued["outcome"], "delivered_unconfirmed", "{queued}");
+    assert_eq!(hook("Stop")["reason"], "Hello from the hook");
     assert_eq!(hook("Stop"), json!({}));
-    // Standalone hook wakes leave output-delivered markers. Clear those test
-    // inputs before testing that subsequent direct UDS delivery never queues.
-    let rows = fs::read_to_string(&queue).unwrap();
-    assert_eq!(rows.lines().count(), cases.len());
-    assert!(rows.lines().all(|line| {
-        let row: Value = serde_json::from_str(line).unwrap();
-        row["output_delivered"] == true
-    }));
+    // A standalone hook wake leaves one output-delivered marker.
+    let row: Value = serde_json::from_str(&fs::read_to_string(&queue).unwrap()).unwrap();
+    assert_eq!(row["output_delivered"], true);
     fs::remove_file(&queue).unwrap();
 
     let bridge_path = f.state.join(format!("sockets/claude-pid-{pid}.sock"));
@@ -337,17 +294,15 @@ for await (const input of createInterface({input:process.stdin})) {
         "SIGKILL must leave the socket inode behind"
     );
     assert_eq!(
-        wake("sidecar-batch-0", "must not be posted twice")["outcome"],
+        wake("sidecar-batch", "must not be posted twice")["outcome"],
         "delivered"
     );
-    fs::write(&badge, "Working (10)\n").unwrap();
     let receive = server("Direct message", true);
     assert_eq!(
         wake("direct-batch", "Direct message")["outcome"],
         "delivered"
     );
     receive.join().unwrap();
-    assert_eq!(fs::read_to_string(&badge).unwrap(), "Working\n");
     fs::remove_file(&bridge_path).unwrap();
     let bridge = UnixListener::bind(&bridge_path).unwrap();
     let dead_after_identify = std::thread::spawn(move || {
@@ -450,9 +405,6 @@ fn noninteractive_claude_children_neither_publish_nor_consume_sessions() {
         let sid = "noninteractive-session";
         let binding = f.state.join(format!("claude/endpoints/{pid}.json"));
         let queue = f.state.join(format!("claude/wakes/{sid}.jsonl"));
-        let badge = f.state.join("claude/badges").join(sid);
-        fs::create_dir_all(badge.parent().unwrap()).unwrap();
-        fs::write(&badge, "Working (2)\n").unwrap();
         let queued = f.plugin(
             CLAUDE,
             json!({"op":"wake","session_id":sid,"batch_id":"existing","text":"Do not drain"}),
@@ -504,7 +456,6 @@ fn noninteractive_claude_children_neither_publish_nor_consume_sessions() {
         }
         assert!(!f.state.join("claude/aliases").exists());
         assert_eq!(fs::read(&queue).unwrap(), before);
-        assert_eq!(fs::read_to_string(&badge).unwrap(), "Working (2)\n");
         fs::remove_file(&queue).unwrap();
         let discover = || f.plugin(CLAUDE, json!({"op":"discover_sessions"}));
         assert_eq!(discover()["sessions"], json!([]), "{args:?}");
@@ -2746,10 +2697,14 @@ fn claude_sidecar_socket_dedup_session_fencing_and_eof_cleanup() {
         json!({"ok":true,"id":1})
     );
 
-    socket(
-        &path,
-        json!({"op":"status","session_id":"session-a","badge":"badge"}),
-    );
+    for badge in [json!("◉ Cito · 2"), Value::Null] {
+        let response = socket(
+            &path,
+            json!({"op":"status","session_id":"session-a","badge":badge}),
+        );
+        assert_eq!(response, json!({"ok":false,"error":"UNSUPPORTED"}));
+    }
+    assert!(!f.state.join("claude/badges").exists());
     let deadline = || cito_native::support::now_ms() + 10_000;
     let frame = json!({"op":"deliver","session_id":"session-a","batch_id":"batch","content":"literal <card>","wake":true,"signals":[{"signal_id":"a"},{"signal_id":"b"}],"deadline_ms":deadline()});
     let uds_path = f.dir.join("expired.sock");
@@ -2781,10 +2736,6 @@ fn claude_sidecar_socket_dedup_session_fencing_and_eof_cleanup() {
     assert_eq!(socket(&path, replay)["deduplicated"], true);
     assert!(!queue.exists());
     fs::rename(draining, queue).unwrap();
-    socket(
-        &path,
-        json!({"op":"status","session_id":"session-a","badge":"badge"}),
-    );
     let queued: Value = serde_json::from_str(
         fs::read_to_string(f.state.join("claude/wakes/session-a.jsonl"))
             .unwrap()
@@ -2845,33 +2796,20 @@ fn claude_sidecar_socket_dedup_session_fencing_and_eof_cleanup() {
             .map(|line| serde_json::from_str::<Value>(line).unwrap())
             .any(|v| v["batch_id"] == "large" && v["content"] == content)
     );
-    // Cleanup cannot remove a badge generation published by a different writer.
-    let badge = f.state.join("claude/badges/session-a");
-    fs::write(badge.with_extension("replacement"), "new badge").unwrap();
-    fs::rename(badge.with_extension("replacement"), &badge).unwrap();
     f.eof(p);
     wait(|| f.exited(p));
     assert!(!path.exists());
-    assert_eq!(fs::read_to_string(&badge).unwrap(), "new badge");
     for signal in [libc::SIGINT, libc::SIGTERM] {
         let p = f.spawn(CLAUDE, &[], &[]);
         let mut env = f.env.clone();
         env.insert("CLAUDE_SESSION_ID".into(), "signal-session".into());
         f.send(p,json!({"op":"stdio_sidecar","state_dir":f.state,"env":env,"endpoint_pid":endpoint,"cwd":"/repo"}));
         wait(|| f.frames_for(p, "ready").next().is_some());
-        socket(
-            &path,
-            json!({"op":"status","session_id":"signal-session","badge":"owned"}),
-        );
-        let owned = f.state.join("claude/badges/signal-session");
-        assert!(owned.exists());
         let started = std::time::Instant::now();
         f.signal(p, signal);
         wait(|| f.exited(p));
         assert!(started.elapsed() < std::time::Duration::from_millis(250));
         assert!(!path.exists());
-        assert!(!owned.exists());
-        assert_eq!(fs::read_to_string(&badge).unwrap(), "new badge");
     }
 }
 

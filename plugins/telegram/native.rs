@@ -1922,7 +1922,7 @@ mod control_tests {
                 for prefix in [
                     "Cito test message for @",
                     "Paired with Cito as @",
-                    "Reply failed: ",
+                    "I couldn’t send that reply.\n",
                 ] {
                     let mut text = String::new();
                     for _ in 0..2 {
@@ -2639,8 +2639,33 @@ impl Runtime {
             return Ok(None);
         }
         let (chat, user) = (chat.to_string(), user.to_string());
+        let text_field = str_at(m, "text");
+        let mut words = text_field.unwrap_or_default().split_whitespace();
+        let first = words.next().unwrap_or_default();
+        let (command, suffix) = first
+            .split_once('@')
+            .map_or((first, None), |(command, suffix)| (command, Some(suffix)));
+        let is_command_word = |word: &str| {
+            !word.is_empty() && word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        };
+        if command != "/start"
+            && command.strip_prefix('/').is_some_and(is_command_word)
+            && suffix.is_none_or(is_command_word)
+        {
+            self.outbound.confirm(
+                &self.config,
+                chat,
+                "I don’t recognize that command. Use /start to get started, or reply to a Cito notification.".into(),
+            );
+            return Ok(None);
+        }
         if m.get("external_reply").is_some() {
-            self.outbound.confirm(&self.config,chat,"Reply failed: This quote is from another chat. Reply directly to a notification in this chat.".into());
+            self.outbound.confirm(
+                &self.config,
+                chat,
+                "That message is from another chat. Reply to a Cito notification in this chat."
+                    .into(),
+            );
             return Ok(None);
         }
         let thread = m
@@ -2653,13 +2678,6 @@ impl Runtime {
                     .ok_or("Invalid reply_to_message.message_id")
             })
             .transpose()?;
-        let text_field = str_at(m, "text");
-        let caption_field = str_at(m, "caption");
-        let mut words = text_field.unwrap_or_default().split_whitespace();
-        let first = words.next().unwrap_or_default();
-        let (command, suffix) = first
-            .split_once('@')
-            .map_or((first, None), |(command, suffix)| (command, Some(suffix)));
         if command == "/start" {
             if let Some(suffix) = suffix {
                 let verified = bot_identity(&self.config).is_some_and(|bot| {
@@ -2708,7 +2726,7 @@ impl Runtime {
             );
             return Ok(Some(key));
         }
-        if let Some(body) = text_field.or(caption_field) {
+        if let Some(body) = text_field.or_else(|| str_at(m, "caption")) {
             let key = n.to_string();
             self.reply_chats.insert(key.clone(), chat.clone());
             emit(
@@ -2717,7 +2735,11 @@ impl Runtime {
             return Ok(Some(key));
         }
         if !m["contact"].is_null() || !m["location"].is_null() {
-            self.outbound.confirm(&self.config,chat,"Reply failed: Contact and location attachments are not supported. Send a text message instead.".into());
+            self.outbound.confirm(
+                &self.config,
+                chat,
+                "I can’t forward contacts or locations. Send a text reply instead.".into(),
+            );
         } else if [
             "photo",
             "document",
@@ -2730,7 +2752,11 @@ impl Runtime {
         .iter()
         .any(|key| !m[*key].is_null())
         {
-            self.outbound.confirm(&self.config,chat,"Reply failed: Attachments without text are not supported; send a text message or add a caption.".into());
+            self.outbound.confirm(
+                &self.config,
+                chat,
+                "Add a caption to your attachment or send a text reply.".into(),
+            );
         }
         Ok(None)
     }
@@ -2813,9 +2839,23 @@ impl Runtime {
                 if let Some(key) = id(&r["update_id"]) {
                     if let Some(chat) = self.reply_chats.remove(&key) {
                         if self.settle(&key, &r) && r["ok"] != true {
+                            let detail = str_at(&r, "error").map(|message| {
+                                // The Hub's legacy ACK carries an optional CODE: prefix.
+                                message
+                                    .split_once(": ")
+                                    .filter(|(code, _)| {
+                                        !code.is_empty()
+                                            && code.bytes().all(|b| {
+                                                b.is_ascii_uppercase()
+                                                    || b.is_ascii_digit()
+                                                    || b == b'_'
+                                            })
+                                    })
+                                    .map_or(message, |(_, detail)| detail)
+                            });
                             let text = format!(
-                                "Reply failed: {}",
-                                str_at(&r, "error").unwrap_or("Target unavailable")
+                                "I couldn’t send that reply.\n{}",
+                                detail.unwrap_or("Try replying directly to a recent Cito notification in this chat.")
                             );
                             self.outbound.confirm(&self.config, chat, text);
                         }
@@ -4584,10 +4624,10 @@ mod tests {
             assert_eq!(delivery.join().unwrap()["ok"], true);
             for text in [
                 "another chat",
-                "Contact and location",
-                "Contact and location",
+                "can’t forward contacts or locations",
+                "can’t forward contacts or locations",
                 "Paired with Cito as @alice",
-                "Reply failed: Target unavailable",
+                "I couldn’t send that reply.\nTarget unavailable",
             ] {
                 let (stream, msg) = mock_request(&listener);
                 assert_eq!(msg["chat_id"], "123");

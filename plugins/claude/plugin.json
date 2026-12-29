@@ -2,7 +2,7 @@
   "id": "claude",
   "order": 3,
   "kind": "agent-harness",
-  "supportsBadges": true,
+  "supportsBadges": false,
   "displayName": "Claude Code",
   "tier": "experimental",
   "scope": "hub",

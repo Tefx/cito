@@ -1303,54 +1303,71 @@ fn cached_fingerprint_does_not_authorize_an_unrelated_process_command() {
     }
 }
 #[test]
-fn agent_badge_clear_converges_for_missing_or_departed_bridges() {
-    for (id, plugin) in [("pi", PI), ("claude", CLAUDE)] {
-        let f = Fixture::new(json!({}));
-        let app = f.dir.join(format!("{id}.mjs"));
-        fs::write(&app, "console.log('ready');setInterval(()=>{},1000)").unwrap();
-        let endpoint = spawn_ready_harness(&f, "node", &[app.to_str().unwrap()], &[]);
-        let path = f
-            .state
-            .join(format!("sockets/{id}-pid-{}.sock", f.pid(endpoint)));
-        let update = |badge: Value| {
-            f.plugin(
+fn harnesses_without_a_badge_surface_reject_badge_updates_and_clears() {
+    let f = Fixture::new(json!({}));
+    for (id, binary) in [
+        ("claude", CLAUDE),
+        ("codex", CODEX),
+        ("antigravity", ANTIGRAVITY),
+    ] {
+        let manifest = read_json(root().join("plugins").join(id).join("plugin.json"));
+        assert_eq!(manifest["supportsBadges"], false, "{id}");
+        for badge in [json!("◉ Cito · 2"), Value::Null] {
+            let reply = f.plugin(binary, json!({"op":"update_badge","endpoint_pid":std::process::id(),"session_id":"session-a","badge":badge}));
+            assert_eq!(reply["ok"], false, "{id}: {reply}");
+            assert_eq!(reply["error_code"], "UNSUPPORTED", "{id}: {reply}");
+        }
+    }
+}
+
+#[test]
+fn pi_badge_clear_converges_for_missing_or_departed_bridges() {
+    let (id, plugin) = ("pi", PI);
+    let f = Fixture::new(json!({}));
+    let app = f.dir.join(format!("{id}.mjs"));
+    fs::write(&app, "console.log('ready');setInterval(()=>{},1000)").unwrap();
+    let endpoint = spawn_ready_harness(&f, "node", &[app.to_str().unwrap()], &[]);
+    let path = f
+        .state
+        .join(format!("sockets/{id}-pid-{}.sock", f.pid(endpoint)));
+    let update = |badge: Value| {
+        f.plugin(
             plugin,
             json!({"op":"update_badge","endpoint_pid":f.pid(endpoint),"session_id":"session-a","badge":badge}),
         )
-        };
+    };
 
-        // A process discovered before its bridge starts has nothing to clear.
-        assert!(!path.exists());
-        assert_eq!(update(Value::Null), json!({"ok":true}));
-        assert_eq!(update(json!("badge"))["ok"], false);
+    // A process discovered before its bridge starts has nothing to clear.
+    assert!(!path.exists());
+    assert_eq!(update(Value::Null), json!({"ok":true}));
+    assert_eq!(update(json!("badge"))["ok"], false);
 
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
-        assert!(path.exists());
-        // A live endpoint's transport failure must remain retryable.
-        assert_eq!(update(Value::Null)["ok"], false);
-        assert!(path.exists());
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+    assert!(path.exists());
+    // A live endpoint's transport failure must remain retryable.
+    assert_eq!(update(Value::Null)["ok"], false);
+    assert!(path.exists());
 
-        f.stop(endpoint);
-        assert_eq!(update(json!("badge"))["ok"], false);
-        assert!(path.exists(), "badge writes must not clean up the socket");
-        assert_eq!(update(Value::Null), json!({"ok":true}));
-        assert!(
-            !path.exists(),
-            "a departed endpoint's stale socket is removed"
-        );
-        assert_eq!(update(Value::Null), json!({"ok":true}));
-        let unrelated = f.spawn("/bin/cat", &[], &[]);
-        let stale = f
-            .state
-            .join(format!("sockets/{id}-pid-{}.sock", f.pid(unrelated)));
-        drop(UnixListener::bind(&stale).unwrap());
-        assert_eq!(f.plugin(plugin,json!({"op":"update_badge","endpoint_pid":f.pid(unrelated),"session_id":"session-a","badge":null}))["ok"],true);
-        assert!(
-            !stale.exists(),
-            "A reused PID running another app cannot retain a badge socket"
-        );
-    }
+    f.stop(endpoint);
+    assert_eq!(update(json!("badge"))["ok"], false);
+    assert!(path.exists(), "badge writes must not clean up the socket");
+    assert_eq!(update(Value::Null), json!({"ok":true}));
+    assert!(
+        !path.exists(),
+        "a departed endpoint's stale socket is removed"
+    );
+    assert_eq!(update(Value::Null), json!({"ok":true}));
+    let unrelated = f.spawn("/bin/cat", &[], &[]);
+    let stale = f
+        .state
+        .join(format!("sockets/{id}-pid-{}.sock", f.pid(unrelated)));
+    drop(UnixListener::bind(&stale).unwrap());
+    assert_eq!(f.plugin(plugin,json!({"op":"update_badge","endpoint_pid":f.pid(unrelated),"session_id":"session-a","badge":null}))["ok"],true);
+    assert!(
+        !stale.exists(),
+        "A reused PID running another app cannot retain a badge socket"
+    );
 }
 
 #[test]
@@ -3971,7 +3988,10 @@ server.serve_forever()
         {"update_id":11,"message":{"chat":{"type":"private","id":9},"from":{"id":9},"text":"Another reply"}},
         {"update_id":10,"message":{"chat":{"type":"private","id":9},"from":{"id":9},"location":{"latitude":1,"longitude":2}}},
         {"update_id":8,"message":{"chat":{"type":"private","id":9},"from":{"id":9},"text":"Not a local reply","external_reply":{"message_id":101}}},
-        {"update_id":9,"message":{"chat":{"type":"private","id":9},"from":{"id":9},"contact":{"first_name":"Alice","phone_number":"+15550100"}}}
+        {"update_id":9,"message":{"chat":{"type":"private","id":9},"from":{"id":9},"contact":{"first_name":"Alice","phone_number":"+15550100"}}},
+        {"update_id":12,"message":{"chat":{"type":"private","id":9},"from":{"id":9},"text":"/unknown argument"}},
+        {"update_id":13,"message":{"chat":{"type":"private","id":9},"from":{"id":9},"text":"/help@example_bot","reply_to_message":{"message_id":101}}},
+        {"update_id":14,"message":{"chat":{"type":"private","id":9},"from":{"id":9},"text":"/tmp/report is ready","reply_to_message":{"message_id":101}}}
     ]);
     let server = f.spawn("python3", &["-c", server_code, &updates.to_string()], &[]);
     wait(|| !f.frames(server).is_empty());
@@ -3991,7 +4011,7 @@ server.serve_forever()
         f.frames_for(p, "cursor_save")
             .any(|row| row["cursor"] == "4")
             && f.frames_for(p, "inbound_reply")
-                .any(|row| row["update_id"] == "11")
+                .any(|row| row["update_id"] == "14")
     });
     assert_eq!(
         f.frames_for(p, "chat_started").collect::<Vec<_>>(),
@@ -4001,7 +4021,8 @@ server.serve_forever()
         f.frames_for(p, "inbound_reply").collect::<Vec<_>>(),
         [
             json!({"op":"inbound_reply","update_id":"5","external_chat_id":"9","external_user_id":"9","reply_to_external_msg_id":"101","text":"/start cito-caption"}),
-            json!({"op":"inbound_reply","update_id":"11","external_chat_id":"9","external_user_id":"9","reply_to_external_msg_id":null,"text":"Another reply"})
+            json!({"op":"inbound_reply","update_id":"11","external_chat_id":"9","external_user_id":"9","reply_to_external_msg_id":null,"text":"Another reply"}),
+            json!({"op":"inbound_reply","update_id":"14","external_chat_id":"9","external_user_id":"9","reply_to_external_msg_id":"101","text":"/tmp/report is ready"})
         ]
     );
     assert!(f.frames_for(p, "pair_redeem").next().is_none());
@@ -4010,7 +4031,8 @@ server.serve_forever()
         json!({"op":"reply_ack","update_id":"4","ok":true}),
         json!({"op":"reply_ack","update_id":"5","ok":true,"signal_id":"signal-a","error":null}),
         json!({"op":"reply_ack","update_id":"7","ok":false,"duplicate":true}),
-        json!({"op":"reply_ack","update_id":"11","ok":false,"error":"Target unavailable"}),
+        json!({"op":"reply_ack","update_id":"11","ok":false,"error":"LISTENER_NOT_FOUND: No recent sender; reply to a specific message"}),
+        json!({"op":"reply_ack","update_id":"14","ok":true}),
     ] {
         f.send(p, ack);
     }
@@ -4025,21 +4047,20 @@ server.serve_forever()
     });
     assert!(f
         .frames_for(p, "cursor_save")
-        .any(|row| row["cursor"] == "12"));
-    wait(|| {
-        f.frames(server)
-            .iter()
-            .any(|row| row["text"] == "Reply failed: Target unavailable")
-    });
+        .any(|row| row["cursor"] == "15"));
+    let feedback = [
+        "Add a caption to your attachment or send a text reply.",
+        "That message is from another chat. Reply to a Cito notification in this chat.",
+        "I can’t forward contacts or locations. Send a text reply instead.",
+        "I can’t forward contacts or locations. Send a text reply instead.",
+        "I don’t recognize that command. Use /start to get started, or reply to a Cito notification.",
+        "I don’t recognize that command. Use /start to get started, or reply to a Cito notification.",
+        "I couldn’t send that reply.\nNo recent sender; reply to a specific message",
+    ];
+    wait(|| f.frames(server).len() > feedback.len());
     assert_eq!(
         f.frames(server).into_iter().skip(1).collect::<Vec<_>>(),
-        [
-            json!({"chat_id":"9","text":"Reply failed: Attachments without text are not supported; send a text message or add a caption."}),
-            json!({"chat_id":"9","text":"Reply failed: This quote is from another chat. Reply directly to a notification in this chat."}),
-            json!({"chat_id":"9","text":"Reply failed: Contact and location attachments are not supported. Send a text message instead."}),
-            json!({"chat_id":"9","text":"Reply failed: Contact and location attachments are not supported. Send a text message instead."}),
-            json!({"chat_id":"9","text":"Reply failed: Target unavailable"})
-        ]
+        feedback.map(|text| json!({"chat_id":"9","text":text}))
     );
     f.eof(p);
     wait(|| f.exited(p));

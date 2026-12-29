@@ -400,17 +400,19 @@ const notificationRenderer: NotificationRenderer = (message, options, theme) => 
   const warned = !wake || wake.untrusted;
   return component(width => railCard(width, options.outputPad, theme, warned ? "warning" : "borderAccent",
     options.expanded && !warned ? "customMessageBg" : undefined, inner => {
+    if (!wake) return [row("△ Cito · Wake details not verified", "warning", true),
+      ...(options.expanded ? [row(raw)] : preview(raw, inner, 6, options))];
+    const warning = wake.untrusted ? [row("△ Untrusted · Verify before acting", "warning", true)] : [];
     if (options.expanded) {
-      if (!wake?.untrusted) return [row(raw)];
+      if (!wake.untrusted) return [row(raw)];
       const lines = raw.split("\n");
-      return lines.map((text, index) => index === 0 ? row(text, "warning", true)
-        : wake.footer && index === lines.length - 1 ? row(text, "muted") : row(text));
+      return [...warning, ...lines.map((text, index) => index === 0 ? row(text, "warning", true)
+        : wake.footer && index === lines.length - 1 ? row(text, "muted") : row(text))];
     }
-    if (!wake) return [row("△ Cito · Wake details not verified", "warning", true), ...preview(raw, inner, 6, options)];
     const { items, batch, hub, reply } = wake;
     const heading = withHub(batch ? `← ${items.length} messages` : `← ${items[0].sender}`, hub);
     return [
-      ...(wake.untrusted ? [row("△ Untrusted · Verify before acting", "warning", true)] : []),
+      ...warning,
       row(heading + (reply ? " · ↩ reply" : ""), wake.untrusted ? "text" : "accent", true),
       ...items.slice(0, 3).flatMap((item, index) => [
         ...(index ? [row("────", "borderMuted")] : []),
@@ -459,6 +461,19 @@ function receiptWarnings(receipt: Record<string, unknown>): Set<string> {
     const name = str(hub.name ?? hub.hub);
     if (!name || hub.enabled === false) continue;
     if (hub.status === "auth_required") {
+      if (process.platform !== "darwin") {
+        const reason = hub.auth_reason;
+        const hubFlag = /^[a-z0-9][a-z0-9_-]{0,31}$/i.test(name) ? ` --hub ${name}` : undefined;
+        const guidance = hubFlag && reason === "oidc_role_denied"
+          ? `Account lacks the required Hub role. Run cito login${hubFlag} --switch-account.`
+          : hubFlag && (reason === "oidc_sign_in" || hub.auth_mode === "oidc")
+            ? `Sign in required. Run cito login${hubFlag}.`
+            : reason === "token_missing" || reason === "token_rejected" || hub.auth_mode === "token"
+              ? "Check or replace the shared access token. Run cito setup --status to review your setup."
+              : "Authentication required. Run cito setup --status to review your Hub configuration.";
+        warnings.add(`${name}: ${guidance}`);
+        continue;
+      }
       // New daemons pair the reason with safe copy rather than a remote diagnostic.
       const guidance = str(hub.auth_reason) && str(hub.error) || (hub.auth_mode === "token"
         ? "Check or replace the shared access token in Cito Settings → Hubs & Network."
