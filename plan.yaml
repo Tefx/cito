@@ -116291,7 +116291,7 @@ phases:
   - id: v136.consolidate-gallery
     name: Consolidation, Offscreen Gallery & Contrast Repair, Site Assets Refresh
       & Visum v8 Publication
-    status: claimed
+    status: done
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - src/macos/NativeHelpers.swift\n    - src/macos/CitoDesignSystem.swift\n\
       \    - tests/macos/AppShellWindowTests.swift\n    - tests/macos/CoreFoundationTests.swift\n\
@@ -116377,6 +116377,29 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-29T08:59:37.303966Z'
+    done_at: '2026-12-29T09:50:15.513712+00:00'
+    evidence: Fast-forwarded onto main as 633c57a13914797117aacc39c87e1b028398b8a4
+      (13 files changed, 166 insertions, 120 deletions, incl. 6 refreshed site PNGs;
+      paired with SettingsHubSheets.swift field-border fix b972653f5ea64df87b2b51c6b3db169ed3e8bdfe).
+      [CON-1] deleted NativeSurfaceTokens/CitoMetrics/CitoHairline shims (0 references
+      left); updated StoreTests.swift:203 & :5213 for v7 contract. [CON-2] python3
+      tools/capture_screenshots.py --offscreen --option-c passed 166/166 exact pixel
+      checks across 52 @2x renders (Manage Hub URL border 4.92:1 L / 6.13:1 D, Host
+      Name 5.18:1 L / 5.50:1 D, Sent search 4.92:1 L / 6.13:1 D, Draft target 6.86:1
+      L / 7.74:1 D, Held reason 7.16:1 L / 8.08:1 D, View Details border 4.47:1 L
+      / 5.44:1 D, Urgent badge 5.78:1/4.44:1 L & 6.79:1/4.21:1 D). [CON-3] 6 site
+      PNGs refreshed at matching dimensions; native distribution + ui::pipe 20/20
+      PASS; Swift 459 core + 23 rendered + 1 WindowServer PASS; Pi bridge 8/8 PASS
+      + fixture-driven Pi 1.12.0 PTY 80/110-col renders of `△ Untrusted · Verify before
+      acting`; site visual audit 40/40 PASS (31.5px single-line eyebrow at 390/402px
+      L/D); git diff --check clean. [CON-4] published 25 actual captures to Visum
+      cito-uiux-v038/v8 (https://visum.platy-atlas.ts.net/?review=cito-uiux-v038&v=8)
+      bound to commit 633c57a13914797117aacc39c87e1b028398b8a4; 14 v3→v8 aligned diffs
+      + lossless crops verified; all 8 open v3 fix pins replied to & marked done (r_01MB0K7JVRDJ3F0N53EMHD216R,
+      r_01MB0K8BDNACQPD38MXM2JSZER, r_01MB0K8BD3JPSFMYMTFGW9Z1EV, r_01MB0K8BDGSD6M1X4Z858MSN7D,
+      r_01MB0K8BD0VPX8HZDGF5D7TRDJ, r_01MB0K8BD6K7WJN8B8TJ6HDXPT, r_01MB0K8BD874MRE1TC0DBKVZ1H,
+      r_01MB0K8BDR8YXK7JJT1T07SSBF; open_fix_count == 0). Worktree removed, branch
+      deleted, codegraph synced.
   - id: v136.verify-runtime
     name: Full-Stack Runtime & Executable Matrix Verification (Peer Terminal)
     status: pending
