@@ -1,7 +1,6 @@
 # Host a Cito Hub
 
-This directory contains the [Dockerfile](Dockerfile) and
-[Docker Compose file](docker-compose.yml) for the standalone Linux Hub.
+Run the official standalone Linux Hub image without cloning this repository.
 [Host a Hub](https://cito.tefx.one/docs/hosting.html) is the full operator guide.
 
 ## Choose where the Hub runs
@@ -18,37 +17,87 @@ This directory contains the [Dockerfile](Dockerfile) and
   user. `--data-dir` overrides `CITO_HUB_DATA_DIR`. The default No Auth listener
   binds to loopback; Token and OIDC default to an all-interface bind, so set
   `--bind` explicitly when using a local reverse proxy.
-- **Container host:** Compose binds inside the container on `0.0.0.0:4291`,
-  publishes to the host on `127.0.0.1:4291`, and mounts the named volume at
-  `/data`. Neither the client Mac nor the host user's `~/.cito/hub` is that volume.
+- **Container host:** The image binds on `0.0.0.0:4291` inside the container.
+  Publish it on host loopback only and let a TLS reverse proxy handle public access.
 
-## Try the Hub locally
+## Run the official Hub image
 
-Use Docker Compose on a host with Linux kernel 5.3 or newer and `pidfd_open`
-available to the container. From the repository root, run:
+Use Docker with Linux kernel 5.3 or newer and `pidfd_open` available inside the
+container. GHCR serves both `linux/amd64` and `linux/arm64`. These examples use
+`:latest` for evaluation; pin a published `:vX.Y.Z` or its OCI index digest in
+production. Choose **one** access mode below and write `hub.env` with mode
+`0600`. Replace the example values; Docker administrators can inspect the
+container environment. Omit unused optional settings rather than leaving them blank.
 
-```sh
-docker compose -f deploy/hub/docker-compose.yml up -d --build
-docker compose -f deploy/hub/docker-compose.yml logs --tail=50 cito-hub
-curl --fail http://127.0.0.1:4291/health
+Token mode (`hub.env`):
+
+```dotenv
+CITO_HUB_NAME=work
+CITO_AUTH_MODE=token
+CITO_HUB_TOKEN=<strong-shared-token>
+CITO_HUB_PUBLIC_URL=https://hub.example.com
 ```
 
-The default is unauthenticated and published on host loopback only. The health
-check should return `"ok": true`. Do not expose this unauthenticated Hub through
-a public proxy.
+OIDC mode (`hub.env`; configure the [provider and PKCE callback](https://cito.tefx.one/docs/hosting.html#oidc) first):
 
-The Compose volume persists across container restarts. To stop the Hub without
-removing its data, run:
-
-```sh
-docker compose -f deploy/hub/docker-compose.yml stop
+```dotenv
+CITO_HUB_NAME=work
+CITO_AUTH_MODE=oidc
+CITO_OIDC_ISSUER=https://id.example.com
+CITO_OIDC_CLIENT_ID=cito
+CITO_OIDC_REDIRECT_PORT=8400
+CITO_HUB_PUBLIC_URL=https://hub.example.com
 ```
 
-## Deploy a shared Hub
+Start either mode with the same command:
 
-On one Mac, use the built-in `local://` Hub. To share that same Hub privately, open **Settings → Hubs & Network → Share This Mac as a Hub**. Choose **Tailscale** or **Local IP** when offered. Expand **Sharing Options** to set Access and **Prompt Guard**, which defaults to **Protected (Fenced)** for incoming HTTP signals; **Trusted (Unfenced)** is a separate choice, not an access mode. See [Share or Join a Hub](https://cito.tefx.one/docs/guide.html#lan-and-team-hubs).
+```sh
+docker run -d --name cito-hub --restart unless-stopped \
+  -p 127.0.0.1:4291:4291 --env-file hub.env \
+  --mount type=volume,source=cito-hub-data,target=/data \
+  ghcr.io/tefx/cito-hub:latest
+docker exec cito-hub cito hub healthcheck
+```
 
-Use a standalone Token or OIDC Hub for an independently hosted service. On OIDC Hubs, `CITO_OIDC_ADMIN_USERS` matches the verified OIDC `sub` claim exactly, not the user's display name or login. Restart the service after changing that allowlist; recreate the container if its environment changed.
+The Hub runs as UID/GID `10001:10001`. Bind mounts for writable `/data` must
+have that ownership. For an upgrade, stop the old container, back up and
+reuse its **actual** volume (often `hub_cito-hub-data` with the default
+Compose project), and verify the new user can read and write the existing data.
+Do not substitute a new volume or run two Hubs against the same database.
+Bundled Telegram is under `/usr/local/share/cito/plugins/telegram`; mount
+external plugin overrides at `/app/plugins` read-only where possible. Saved
+Hub data and storage-local plugins remain under `/data`.
+
+Point DNS at the proxy host and use this Caddyfile for automatic HTTPS:
+
+```caddyfile
+hub.example.com {
+    reverse_proxy 127.0.0.1:4291 {
+        flush_interval -1
+    }
+}
+```
+
+Keep the upstream in Token or OIDC mode. Set `CITO_HUB_PUBLIC_URL` to the
+public **base** `https://hub.example.com`, not `https://hub.example.com/mcp`.
+The Hub appends `/mcp` and advertises that URL in `/health`.
+
+On an OIDC Hub, use `cito whoami --hub work` on a signed-in client to find the
+exact verified `subject` (OIDC `sub`) for `CITO_OIDC_ADMIN_USERS`. It is not the
+login, display name, or Cito principal ID. Recreate the container with the same
+volume after changing the allowlist or other environment settings.
+
+The optional [Compose template](docker-compose.yml) pulls the image (override
+`CITO_HUB_IMAGE` with a published pin), uses the same `/data` layout and
+loopback binding, and forwards the optional Hub, OIDC, Telegram, and push
+settings when set. Copy [`.env.example`](.env.example) to `.env` in the Compose
+project, set the selected access mode explicitly, and run `docker compose up -d`. For a local
+source build instead, run `docker build -f deploy/hub/Dockerfile -t cito-hub:local .`
+from the repository root, then substitute `cito-hub:local` in the run command.
+That source image bundles Telegram in `/app/plugins`; the release image uses
+that path for overrides. On one Mac, the built-in `local://` Hub needs neither
+path. See [Share or Join a Hub](https://cito.tefx.one/docs/guide.html#lan-and-team-hubs)
+for private Mac sharing and **Incoming Message Safety**.
 
 Before exposing the service, follow the operator guide to configure
 [authentication and TLS](https://cito.tefx.one/docs/hosting.html#reverse-proxy).
@@ -61,12 +110,12 @@ It also covers [Docker Compose configuration](https://cito.tefx.one/docs/hosting
 [backup and restore](https://cito.tefx.one/docs/hosting.html#backup), and the
 [environment variable reference](https://cito.tefx.one/docs/hosting.html#environment).
 
-For a Telegram bot shared across several Hubs, choose **Replies & Alerts (Primary)** on just one Hub and **Alerts Only (Shared Bot)** on the others before saving the same token. Pair on the Primary Hub; link or enter that Chat ID on the others and choose **Send Test**. Alerts Only does not poll Telegram or accept pairing commands or replies. To provision a secondary Hub at startup, set `CITO_TELEGRAM_INBOUND_MODE=outbound_only` with its token. For Compose, add this mode variable explicitly to the service environment; see the [Telegram operator instructions](https://cito.tefx.one/docs/hosting.html#telegram).
+For a Telegram bot shared across several Hubs, choose **Replies & Alerts (Primary)** on just one Hub and **Alerts Only (Shared Bot)** on the others before saving the same token. Pair on the Primary Hub; link or enter that Chat ID on the others and choose **Send Test**. Alerts Only does not poll Telegram or accept pairing commands or replies. To provision a secondary Hub at startup, set `CITO_TELEGRAM_INBOUND_MODE=outbound_only` with its token. Pass it through `hub.env` for `docker run` or the Compose environment; keep the same `/data` on recreation and retain any `/app/plugins` mount; see the [Telegram operator instructions](https://cito.tefx.one/docs/hosting.html#telegram).
 
 For a [cloud chat connector](https://cito.tefx.one/docs/guide.html#cloud-chat),
 set `CITO_HUB_PUBLIC_URL` (or `cito hub --public-url`) to the public HTTPS Hub base,
-not the `/mcp` endpoint. Add the required MCP and push environment keys to the
-Compose service explicitly; the bundled file does not forward them. Read the
+not the `/mcp` endpoint. Set the MCP and push keys you use in the environment
+of the container, not just the invoking shell. Read the
 advertised `mcp_url` from `/health` or use **Copy MCP URL** in Cito for the
 connector. Connectors need the authentication and capabilities supported by
 that Hub; the URL itself carries no credentials. Opening the service page or
@@ -76,9 +125,9 @@ connecting a chat does not by itself register a listener.
 
 Identify the running service, its effective access mode, and its mounted data
 before operating. These commands act on a local database, not a remote URL.
-For Compose, run `docker compose -f deploy/hub/docker-compose.yml exec cito-hub`
-followed by the appropriate `cito hub push` command, using `--data-dir /data`.
-Use the actual native data directory instead of `/data` for native installs.
+The examples target `/data`. For a container, prefix the commands with
+`docker exec cito-hub` (or `docker compose exec cito-hub` from the Compose
+project). Use the actual native data directory instead of `/data` for native installs.
 
 Inspect registrations without changing them:
 
@@ -98,7 +147,9 @@ To add a registration, use a principal with an existing listener in the
 intended session. Configure the same `CITO_PUSH_ALLOWED_HOSTS` on the service
 and in the administration environment; it is a comma-separated list of exact
 HTTPS destination hosts, empty by default. Inject `CITO_PUSH_SIGNING_SECRET`
-privately into the add process, and set `--auth` to match the running service.
+privately into the add process (for Docker, pass `-e CITO_PUSH_SIGNING_SECRET`
+to `docker exec` to forward the value from your environment), and set `--auth`
+to match the running service.
 For example, on a Token Hub:
 
 ```sh
@@ -112,8 +163,8 @@ It skips the verification POST, not the Hub's destination checks or delivery
 credentials: `StandardMcpEvent` still needs the signing secret and `BearerJson`
 needs its bearer token. See the [credential matrix and security checks](https://cito.tefx.one/docs/hosting.html#event-push).
 Keep secrets out of command lines and shared logs. Hosted `events/subscribe`
-always verifies the callback, and the hosted Events API requires a capability
-declaration on each Events request. A successful push is receipt by the
+verifies the callback by default; bypass requires explicit self-service host
+opt-in. The hosted Events API requires a capability declaration on each Events request. A successful push is receipt by the
 external service, not read or handled. Receivers of signed pushes should
 deduplicate retries by `webhook-id`.
 
@@ -129,7 +180,8 @@ cito hub push remove --data-dir /data --id '<subscription-id>'
 Take a consistent SQLite backup with SQLite's `.backup` operation against the
 actual `hub.sqlite` (or stop the service and snapshot the whole data directory,
 including any WAL sidecars). Do not copy just the live main file. Preserve any
-required plugin files and service configuration separately. Backups contain
+required plugin files (including any host mount for `/app/plugins`) and service
+configuration separately. Store the container database in its `/data` volume. Backups contain
 private messages and credentials; restrict access to them.
 
 Restore into a new directory or named volume, never over a running Hub. Before

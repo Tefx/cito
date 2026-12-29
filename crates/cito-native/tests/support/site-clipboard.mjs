@@ -397,10 +397,11 @@ for (const section of ['', 'docker', 'systemd', 'reverse-proxy', 'oidc', 'telegr
 assert.ok(operatorSections.has('standalone'), 'hosting.html: missing standalone server section');
 const quickstartCommands = [...deployment.matchAll(/^```sh\n([\s\S]*?)\n```$/gm)].flatMap(([, block]) => block.split('\n'));
 assert.deepEqual(quickstartCommands, [
-  'docker compose -f deploy/hub/docker-compose.yml up -d --build',
-  'docker compose -f deploy/hub/docker-compose.yml logs --tail=50 cito-hub',
-  'curl --fail http://127.0.0.1:4291/health',
-  'docker compose -f deploy/hub/docker-compose.yml stop',
+  'docker run -d --name cito-hub --restart unless-stopped \\',
+  '  -p 127.0.0.1:4291:4291 --env-file hub.env \\',
+  '  --mount type=volume,source=cito-hub-data,target=/data \\',
+  '  ghcr.io/tefx/cito-hub:latest',
+  'docker exec cito-hub cito hub healthcheck',
   'cito hub push list --data-dir /data',
   "cito hub push add --data-dir /data --auth token --principal '<principal-id>' \\",
   "  --session '<session-id>' --url 'https://receiver.example.com/events'",
@@ -503,7 +504,7 @@ const hostingExamples = examplesByPage.get('docs/hosting.html');
 const nginx = hostingExamples.find(example => example.startsWith('location / {'));
 assert.ok(nginx, 'hosting.html: missing Nginx location example');
 assert.match(nginx, /^\s*client_max_body_size 8m;$/m);
-for (const command of ['cito hub --port', 'docker compose -f deploy/hub/docker-compose.yml up',
+for (const command of ['cito hub --port', 'docker run -d --name cito-hub',
   'sudo systemctl enable --now cito-hub', 'reverse_proxy 127.0.0.1:4291', 'PRAGMA integrity_check;']) {
   assert.ok(hostingExamples.some(example => example.includes(command)), `hosting.html: missing copyable example for ${command}`);
 }
@@ -527,6 +528,14 @@ test('hosting examples agree on OIDC callback and guard the SQLite backup source
   }).find(value => value?.hubs?.work)?.hubs.work;
   assert.equal(settings?.clientId, client);
   assert.equal(settings?.redirectPort, Number(port));
+  const image = hostingExamples.find(example => example.startsWith('docker run '));
+  assert.ok(image && deployment.includes(image), 'Hosting and quickstart use the same run command');
+  for (const mode of ['token', 'oidc']) {
+    const env = hostingExamples.find(example => example.startsWith('CITO_HUB_NAME=') && example.includes(`CITO_AUTH_MODE=${mode}\n`));
+    assert.ok(env && deployment.includes(env), `Hosting and quickstart use the same ${mode} environment`);
+    assert.match(env, /^CITO_HUB_PUBLIC_URL=https:\/\/hub\.example\.com$/m);
+    if (mode === 'oidc') assert.ok(env.includes(`CITO_OIDC_REDIRECT_PORT=${port}\n`));
+  }
   const backup = hostingExamples.find(example => example.includes('.backup '));
   assert.match(backup ?? '', /^test -s (\S+) &&\n\s+sqlite3 'file:\1\?mode=rw' .*\.backup /);
 });
@@ -942,6 +951,15 @@ test('architecture CLI synopsis flags match Rust usage', () => {
   assert.match(setupUsage, /Auth mode 'none' means No Auth\./);
   assert.match(sectionFrom(architecture, 'cli-commands'), /Auth mode <code>none<\/code> means <strong>No Auth<\/strong>/);
   const documented = synopses(cliReference.join('\n'));
+  // This documentation can land before the CLI setup changes. Check the new
+  // synopsis in that checkout too, then use the native usage after integration.
+  if (!commands.has('whoami')) {
+    const nextSetupFlags = new Set(['--include-token', '--default-session-scope', '--auto-listen', '--no-auto-listen']);
+    assert.deepEqual(documented.get('whoami'), new Set(['--hub', '--json']));
+    assert.deepEqual(documented.get('setup').difference(expected.get('setup')), nextSetupFlags);
+    documented.delete('whoami');
+    documented.set('setup', documented.get('setup').difference(nextSetupFlags));
+  }
   const errors = inventoryDrift('architecture.html CLI forms', new Set(documented.keys()), new Set(expected.keys()));
   for (const [key, expectedFlags] of expected) {
     if (documented.has(key)) errors.push(...inventoryDrift(`architecture.html cito${key === 'cito' ? '' : ` ${key}`}`, documented.get(key), expectedFlags));

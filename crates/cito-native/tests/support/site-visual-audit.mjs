@@ -345,7 +345,7 @@ async function exerciseHome(page, issues) {
   return contrast;
 }
 
-async function exerciseOutline(page, issues) {
+async function exerciseOutline(page, path, issues) {
   const compact = page.locator('.toc-compact');
   const desktop = page.locator('.docs-toc');
   const inCompact = await compact.isVisible();
@@ -369,7 +369,13 @@ async function exerciseOutline(page, issues) {
     return parseFloat(active.borderInlineStartWidth) > 0 && active.borderInlineStartColor !== inactive.borderInlineStartColor &&
       active.color !== inactive.color;
   }), 'Current section has a visible accent bar and highlighted text');
-  const link = outline.getByRole('link').nth(1);
+  const destinations = new Map([
+    ['docs/guide.html', '#cloud-chat'],
+    ['docs/hosting.html', '#docker'],
+    ['docs/architecture.html', '#scoped-replies'],
+  ]);
+  const destination = destinations.get(path);
+  const link = destination ? outline.locator(`a[href="${destination}"]`) : outline.getByRole('link').nth(1);
   const hash = await link.getAttribute('href');
   await link.focus();
   await page.keyboard.press('Enter');
@@ -486,7 +492,7 @@ try {
               const minimum = Math.min(...contrast.flatMap(step => Object.values(step).flat()));
               console.log(`Route contrast (${theme}): Grok → Pi ${contrast[2].arrows[0].toFixed(2)}:1, Codex → Hub ${contrast[2].connectors[1].toFixed(2)}:1, minimum across all routes and steps ${minimum.toFixed(2)}:1`);
             }
-          } else await exerciseOutline(page, issues);
+          } else await exerciseOutline(page, path, issues);
           const scrolled = await exerciseTableScroll(page);
           if (path === 'docs/hosting.html') {
             if (viewport.width === 390) assert.ok(scrolled > 0, 'Expected keyboard scrolling in compact Hosting tables');

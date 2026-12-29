@@ -9,8 +9,8 @@ below applies starting with `v0.30.0`; older tags retain their own workflows.
 
 | Workflow | Triggers | Effects |
 | --- | --- | --- |
-| `.github/workflows/ci.yml` | Push to `main`, pull request, manual run | Checks, tests, arm64 build, and an ad-hoc-signed candidate artifact |
-| `.github/workflows/release.yml` | Push of `v*`, manual run for an existing tag | Developer ID signing, notarization, GitHub Release, install verification, and Homebrew tap update |
+| `.github/workflows/ci.yml` | Push to `main`, pull request, manual run | Checks, tests, macOS and Linux candidates, and an unpublished Hub container smoke test |
+| `.github/workflows/release.yml` | Push of `v*`, manual run for an existing tag | Developer ID signing, notarization, GitHub Release, install verification, Homebrew tap update, and multi-arch GHCR publication |
 | `.github/workflows/pages.yml` | Authorized `workflow_dispatch` only, on `main` | Deploys `site/` only after site, release commit and installer checks pass |
 
 The independent Pages workflow runs the site clipboard, link, anchor, and
@@ -20,7 +20,7 @@ and requires the latest public stable release to have the matching tag and both
 uploaded, nonempty assets (DMG and checksum). Before upload, the checkout’s
 `HEAD` and dispatch `GITHUB_SHA` must match the commit behind that tag, not
 just its version number. This is not a substitute for signature or install
-verification. A normal `main` push does not deploy Pages, publish an application
+verification. Dispatch Pages only after the exact latest stable release’s public installer and documented Linux/Hub distribution are verified and its instructions are supported. Pages is a separate authorized manual dispatch; promoting a release or pushing a container image does not deploy it. A normal `main` push does not deploy Pages, publish an application
 release, run notarization, or update the Homebrew tap. Local development on
 multiple Macs needs no Developer ID private key when formal signing happens in
 Actions.
@@ -79,6 +79,37 @@ python3 packaging/release.py verify-linux "dist/cito-linux-$arch.tar.gz"
 Each tarball ships `bin/cito`, the relocatable `bin/cito-mcp` shim, the `pi` agent integration (`share/cito/plugins/pi`), and the `telegram` Hub channel (`share/cito/plugins/telegram`). Verify each tarball with its `.sha256` sidecar. The Linux artifacts do not bundle `claude`, `codex`, or `antigravity` and have no GUI, auto-updater, or Homebrew Cask. The DMG and Cask procedures below are for macOS only.
 
 Verify that an unpacked prefix can move before setup, and that setup stages the Pi integration from the new location. If a configured prefix moves, rerun setup from the new path. Use an isolated, short `CITO_STATE_DIR` (the complete socket path is limited to 107 bytes) and one profile per `CITO_PI_HOME`. The installed smoke test uses real Pi in an interactive pseudo-TTY and checks `/cito on`, wake delivery, and recovery after daemon restart. For a manual check, run `/reload` first if Pi was open during setup. Check optional `systemd --user` startup when a user manager is available; `loginctl enable-linger "$USER"` is optional for boot without sign-in. The daemon runs without either. The [Linux guide](../site/docs/guide.html#linux-cli) describes terminal setup and OIDC sign-in without a desktop.
+
+## Hub container publication
+
+Main CI assembles `deploy/hub/Dockerfile.release` from its Linux archive,
+starts the image as a non-root user on a fresh named `/data` volume, runs
+`cito hub healthcheck`, and verifies that the same volume survives a restart.
+CI does not publish. The formal tagged release publishes
+`ghcr.io/tefx/cito-hub` for `linux/amd64` and `linux/arm64` after the stable
+GitHub Release is public, using `GITHUB_TOKEN` with `packages: write`.
+
+Use the verified Linux archives for the exact selected commit:
+`cito-linux-x86_64.tar.gz` for amd64 and `cito-linux-aarch64.tar.gz` for arm64.
+The release tooling checks their sidecars and package layout, records archive
+SHA-256s plus source, version and revision on the OCI index, and builds the
+corresponding payload directly from each archive. The Dockerfile checks the
+sidecar again before extraction; it does not recompile Rust. The image installs
+only the archive’s Hub executable and bundled Telegram plugin.
+
+The versioned `:vX.Y.Z` tag is immutable. A retry verifies the existing index
+and platform manifests, commit and archive provenance, and that the pulled
+payload bytes and modes match the selected archives. Reuse only on a match;
+any mismatch fails the release without overwriting the tag. Verify anonymous
+pulls of both platform images and their manifests before reporting success.
+Keep the GHCR package public so consumers do not need registry credentials.
+
+Only after that verification, advance `:X.Y` if the tag is the highest
+published stable release in that minor, and `:latest` if it is the highest
+published stable release overall (the same eligibility as GitHub Latest).
+Neither alias moves backward when retrying an older release. For production,
+pin the immutable `:vX.Y.Z` or its OCI index digest; use `:latest` only for
+short evaluations. See [the container quickstart](../deploy/hub/README.md).
 
 ## Version preparation on main
 
@@ -307,6 +338,7 @@ verification otherwise passed, and never masks a prior verification failure.
 8. Test the actual public download through Homebrew before pushing the tap.
 9. Push the verified Cask and read back the tap's `main` commit. Never force-push
    or downgrade a newer tap version.
+10. Publish and verify the immutable multi-arch Hub image, then advance eligible aliases as described above. Dispatch Pages separately once the released artifacts and instructions are ready.
 
 Release runs are serialized and never automatically cancelled by a newer run.
 Ordinary CI may cancel superseded runs. There is no automatic unsigned fallback
@@ -349,6 +381,7 @@ on a branch cannot stand in for an explicitly selected tag.
 - **Published release / tap failure:** fix the tap credential, install failure,
   or concurrent push issue, then retry the same tag. Existing published payloads
   are not replaced.
+- **Hub image failure:** retry the same tagged workflow only after diagnosing the registry, publication or provenance failure. Never move a mismatching version tag or manually rewind a floating alias. Publish a new patch if the immutable release payload itself is wrong.
 - **Defective published version:** publish a new patch. If withdrawing a version,
   reconcile the Release and tap separately. Moving the tap back does not
   automatically downgrade installations that already upgraded.
