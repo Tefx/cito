@@ -116912,7 +116912,7 @@ phases:
 - id: v137
   name: V137 Cito v0.39.0 Unified Feature & UX Milestone (M1–M5, S1–S2, Approved UI
     Plates & Independent FULL Gate)
-  status: pending
+  status: in_progress
   gate: 'Independent FULL MILESTONE_GATE (gate.report.v2) passes on merged HEAD with
     all peer terminal verifiers (v137.verify-runtime, v137.blind-verify, v137.uiux-audit,
     v137.doc-parity) passing on the same commit: M1–M5 & S1–S2 complete per /tmp/cito-v039-spec/SPEC.md
@@ -116928,7 +116928,7 @@ phases:
   - id: v137.hub-core
     name: 'Hub Engine: Healthcheck CLI, Public Join Hint, Remote MCP Visibility &
       7-Day Scoped Reply Grants (M1.1, M1.4, M2.2, M3-hub)'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - crates/cito-native/src/core/hub.rs\n    - crates/cito-native/src/core/hub/cli.rs\n\
       \    - crates/cito-native/src/core/hub/http.rs\n    - crates/cito-native/src/core/hub/storage.rs\n\
@@ -117019,10 +117019,12 @@ phases:
     - crates/cito-native/src/core/mcp_protocol.rs
     - crates/cito-native/src/core/daemon/tools.json
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-29T19:04:57.599992Z'
   - id: v137.codex-pi
     name: 'Plugins: Codex Multi-Thread Same-CWD AMBIGUOUS_CALLER & Pi Footer Auth
       Recovery (M5.1-plugin, M5.3-pi)'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - plugins/codex/native.rs\n    - plugins/codex/tests.rs\n\
       \    - plugins/pi/cito-bridge.ts\n    - crates/cito-native/tests/support/pi-bridge.mjs\n\
@@ -117063,9 +117065,11 @@ phases:
     - plugins/pi/cito-bridge.ts
     - crates/cito-native/tests/support/pi-bridge.mjs
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-29T19:04:57.600514Z'
   - id: v137.design-assets
     name: Archive Approved v0.39.0 UI Plates & Sync UI_CONTRACT.md + MACOS_DESIGN_SYSTEM.md
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - docs/design/v039-approved/**\n    - docs/UI_CONTRACT.md\n\
       \    - docs/MACOS_DESIGN_SYSTEM.md\n  blocked_paths:\n    - plan.yaml\n    -\
@@ -117096,6 +117100,8 @@ phases:
     - docs/UI_CONTRACT.md
     - docs/MACOS_DESIGN_SYSTEM.md
     agent: executor
+    claimed_by: executor
+    claimed_at: '2026-12-29T19:04:57.601001Z'
   - id: v137.config-host-race
     name: Core Config, Registration, Transport, Safe Invite Formatter & Host-Server
       Race Fix (M2, M3-transport, M4.1–M4.2, M5.5–M5.6)
