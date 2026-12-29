@@ -2151,15 +2151,23 @@ fn setup_status_exposes_top_level_inspection_failure_in_both_formats() {
 #[test]
 fn setup_reports_only_committed_config_on_disconnect_apply_and_login_failure() {
     let before = br#"{"host_hub":{"enabled":true,"port":4291}}"#;
-    let saved = format!(
-        "{}\n",
-        serde_json::to_string_pretty(&json!({
-            "default_hub": "local",
-            "hubs": {"local":{"url":"local://","authMode":"none","enabled":true,"trust":"trusted"}},
-            "host_hub": {"enabled":false,"port":4291,"bind":"0.0.0.0","trust":"untrusted"}
-        }))
-        .unwrap()
-    );
+    let saved = |created| {
+        let mut local =
+            json!({"url":"local://","authMode":"none","enabled":true,"trust":"trusted"});
+        if created {
+            // Auto-listen is a fresh-install default, not a legacy config migration.
+            local["autoListen"] = json!(true);
+        }
+        format!(
+            "{}\n",
+            serde_json::to_string_pretty(&json!({
+                "default_hub": "local",
+                "hubs": {"local":local},
+                "host_hub": {"enabled":false,"port":4291,"bind":"0.0.0.0","trust":"untrusted"}
+            }))
+            .unwrap()
+        )
+    };
     for (operation, state, failure) in [
         ("--disable", "created", "Invalid host-id UUID"),
         ("--enable", "updated", "Sample setup refused"),
@@ -2190,6 +2198,7 @@ fn setup_reports_only_committed_config_on_disconnect_apply_and_login_failure() {
                 fs::write(f.state.join("host-id"), b"invalid").unwrap();
             }
         }
+        let saved = saved(state == "created");
         match state {
             "created" => fs::remove_file(&f.config).unwrap(),
             "unchanged" => fs::write(&f.config, &saved).unwrap(),
@@ -2209,7 +2218,8 @@ fn setup_reports_only_committed_config_on_disconnect_apply_and_login_failure() {
                 &before[..]
             } else {
                 saved.as_bytes()
-            }
+            },
+            "{operation}: {state}"
         );
         assert_eq!(
             err.contains("Configuration saved"),
@@ -3118,7 +3128,7 @@ try {
   const theme = {fg:(_,text)=>text};
   await events.get('session_start')({}, {cwd:'/repo',sessionManager:{getSessionId:()=> 'fixture-session',
     getSessionName:()=> 'Review',getSessionFile:()=>transcript,getEntries:()=>written},ui:{setStatus(){}}});
-  for (const [index,{card,count,warned,reply=true,opaque,ambiguous}] of JSON.parse(readFileSync(0,'utf8')).entries()) {
+  for (const [index,{card,count,warned,reply=true,opaque,ambiguous}] of JSON.parse(readFileSync(process.argv[2],'utf8')).entries()) {
     const batchId = `fixture-batch-${index}`;
     const response = await request({op:'deliver',session_id:'fixture-session',batch_id:batchId,content:card,wake:true});
     assert.deepEqual(JSON.parse(response),{ok:true,delivered:true,persisted_batch_id:batchId,deduplicated:false});
@@ -3161,6 +3171,10 @@ try {
   }
 } finally { await events.get('session_shutdown')(); }
 "#;
+    // Feed the complete multi-megabyte fixture through a file; keep Node's
+    // diagnostics observable if it exits before reading the fixture.
+    let fixture = f.dir.join("wake-cards.json");
+    fs::write(&fixture, json!(cases).to_string()).unwrap();
     let (ok, out, err) = f.command(
         "node",
         &[
@@ -3169,8 +3183,9 @@ try {
             "-e",
             probe,
             module.to_str().unwrap(),
+            fixture.to_str().unwrap(),
         ],
-        &json!(cases).to_string(),
+        "",
     );
     assert!(ok, "{out}\n{err}");
 }

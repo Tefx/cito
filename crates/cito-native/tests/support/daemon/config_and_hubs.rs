@@ -2644,13 +2644,56 @@ fn ui_invites_and_config_mutations_validate_before_persistent_effects() {
     assert_eq!(recovered["connected"], true);
     assert!(recovered["error"].is_null());
 
-    f.action_ok(json!({"op":"set_host_hub","enabled":true,"port":0,"bind":"127.0.0.1"}));
+    f.action_ok(
+        json!({"op":"set_host_hub","enabled":true,"port":0,"bind":"127.0.0.1","auth_mode":"token"}),
+    );
     let snapshot = f.snapshot();
     let hosted = &snapshot["settings"]["host_hub"];
-    let (ok, out, err) = f.command(NATIVE, &["setup", "--print-invite", "--json"], "");
+    let token = hosted["token"].as_str().unwrap();
+    assert!(!token.is_empty());
+    let (ok, out, err) = f.command(
+        NATIVE,
+        &["setup", "--print-invite", "--hub", "local", "--json"],
+        "",
+    );
+    assert!(
+        !out.contains(token) && !err.contains(token),
+        "invite leaked the token"
+    );
     assert!(ok, "{out} {err}");
     let printed: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(printed["invite_command"], hosted["invite_command"]);
+    assert_eq!(printed["includes_token"], false);
+    assert!(printed.get("invite_command").is_none());
+    assert!(printed["notice"].as_str().unwrap().contains("Redacted"));
+    let template: Value = serde_json::from_str(printed["invite"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        template,
+        json!({"url":hosted["endpoint_url"], "auth_mode":"token"})
+    );
+
+    let (ok, out, _) = f.command(
+        NATIVE,
+        &[
+            "setup",
+            "--print-invite",
+            "--hub",
+            "local",
+            "--include-token",
+            "--json",
+        ],
+        "",
+    );
+    assert!(ok);
+    let printed: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(printed["includes_token"], true);
+    assert!(printed.get("trust").is_none());
+    // The canonical CLI export shares the connection arguments, not the
+    // Settings command's local naming and default-selection policy.
+    let hosted_command = hosted["invite_command"].as_str().unwrap();
+    let (_, connection) = hosted_command.split_once(" --url ").unwrap();
+    let connection = connection.strip_suffix(" --default").unwrap();
+    assert!(connection.ends_with(&format!(" --token {token}")));
+    assert_eq!(printed["invite"], format!("cito setup --url {connection}"));
     let (ok, _, err) = f.command(
         NATIVE,
         &[
@@ -2725,7 +2768,7 @@ fn ui_invites_and_config_mutations_validate_before_persistent_effects() {
         json!({"op":"hub_action","hub":"alias","action":"reconnect"}),
         json!({"op":"hub_action","hub":"alias","action":"login"}),
         json!({"op":"setup_toggle_hub","hub":"alias","enabled":true}),
-        json!({"op":"setup_save_hub","name":"alias","name_explicit":true,"url":url,"authMode":"none"}),
+        json!({"op":"setup_save_hub","name":"alias","name_explicit":true,"url":url,"authMode":"none","enabled":true}),
     ] {
         let expected = if action["action"] == "login" {
             "INVALID_INPUT: Hub does not use OIDC sign-in"
