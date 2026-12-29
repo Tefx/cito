@@ -48,6 +48,7 @@ struct InboxView: View {
             toolbar(wide: split).padding(CitoTokens.Spacing.small)
             hairline
             if active {
+                WorkspaceAuthRecoveryStrip(store: store, disabled: app.draftEditFenceActive)
                 SendAdvisory(store: store)
                 if let error = store.error {
                     CitoBanner(tone: .warning, message: singleLineDisplayText(error),

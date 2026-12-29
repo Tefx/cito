@@ -13,6 +13,7 @@ struct SettingsAppsView: View {
 
     var body: some View {
         CitoSettingsPage {
+            if let steps = store.gettingStartedSteps { gettingStarted(steps) }
             CitoSection(title: "Agent Apps") {
                 SettingsTabDiagnostic(store: store, tab: .apps)
                 if let guide = store.firstSignalStep { firstSignal(guide) }
@@ -157,6 +158,51 @@ struct SettingsAppsView: View {
         case .healthy: ("Connected", .success)
         case .reloadNeeded: ("Reload Needed", .warning)
         case .repairNeeded: row.status == "error" ? ("Inspection Failed", .danger) : ("Repair Needed", .warning)
+        }
+    }
+
+    private func gettingStarted(_ steps: [SettingsStore.GettingStartedStep]) -> some View {
+        let current = steps.first { !$0.complete }?.id
+        let ready = steps.filter(\.complete).count
+        return CitoCard(fillsRow: true) {
+            HStack(spacing: CitoTokens.Spacing.small) {
+                Text("Getting Started").font(CitoTokens.body.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                Text("\(ready) of \(steps.count) ready").font(CitoTokens.tabular())
+                    .foregroundStyle(CitoTokens.foreground(.muted))
+                Spacer(minLength: 0)
+                Button(action: store.dismissGettingStarted) { Image(systemName: "xmark") }
+                    .buttonStyle(CitoGhostActionStyle()).accessibilityLabel("Dismiss Getting Started").help("Dismiss")
+            }
+            ForEach(Array(steps.enumerated()), id: \.element.id) { index, step in
+                let isCurrent = step.id == current
+                let tone: CitoTone = step.complete ? .success : isCurrent ? .accent : .muted
+                HStack(alignment: .top, spacing: CitoTokens.Spacing.small) {
+                    Text("\(index + 1)").font(CitoTokens.tabular().weight(.semibold)).frame(width: 22, height: 22)
+                        .foregroundStyle(CitoTokens.foreground(tone)).background(CitoTokens.background(tone), in: Circle())
+                        .overlay { Circle().strokeBorder(CitoTokens.border(tone), lineWidth: CitoTokens.strokeWidth) }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(verbatim: step.title).font(CitoTokens.body.weight(.medium))
+                        if !step.complete {
+                            Text(gettingStartedHint(step.id)).font(CitoTokens.secondary)
+                                .foregroundStyle(CitoTokens.foreground(.muted)).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    if step.complete || isCurrent {
+                        CitoStatusPill(tone: tone, text: step.complete ? "Ready" : "Current").fixedSize()
+                    }
+                }.padding(CitoTokens.Spacing.small)
+                    .background(isCurrent ? CitoTokens.background(.accent) : .clear,
+                                in: RoundedRectangle(cornerRadius: CitoTokens.Radius.field))
+                    .accessibilityElement(children: .combine)
+            }
+        }
+    }
+
+    private func gettingStartedHint(_ step: SettingsStore.GettingStartedStep.ID) -> String {
+        switch step {
+        case .connectApp: "Choose Set Up on an installed app below."
+        case .listen: "In Cito’s menu, turn on Auto or choose Listen for a session."
+        case .sendOrJoin: "Open Quick Search to send a message, or join a Hub in Hubs & Network."
         }
     }
 

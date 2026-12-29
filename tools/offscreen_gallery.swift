@@ -74,12 +74,30 @@ struct OffscreenGallery {
         let capture = CaptureButtonStyle { actions.append($0) }
         var showedSettings = false
         var outboundAlert: NSAlert?
-        switch key.first {
+        let shotSurface = shot["surface"] as? String
+        switch shotSurface == "Popover" ? "a" : shotSurface == "Inbox" ? "c" : key.first {
         case "g":
             content = AnyView(HowCitoWorksView(close: {}))
         case "h":
             content = AnyView(QuickSearchView.searchHelp.popoverContent)
         case "a":
+            if key.hasPrefix("menu-") {
+                guard app.menu.currentHub?.name == "work" else { throw RenderError.fixture(key) }
+                if key == "menu-empty-auto-expanded" {
+                    guard app.menu.availableExpanded, app.menu.availableAutoListenHint != nil else {
+                        throw RenderError.fixture("Discovery must expand automatically with Auto off and no listeners")
+                    }
+                } else {
+                    let local = app.menu.devices.first { $0.id == .thisMac }?.sessions ?? []
+                    guard app.menu.inboxVisibilityGuide?.inbox?.scope == "self", local.count == 3,
+                          local.filter(app.menu.showsOnlyMeIndicator).count == 2, !app.menu.availableExpanded else {
+                        throw RenderError.fixture("Expected two private listening rows without expanding discovery")
+                    }
+                    for device in app.menu.devices where device.id != .thisMac && app.menu.expandedDevices.contains(device.id) {
+                        app.menu.toggleDevice(device.id)
+                    }
+                }
+            }
             if key == "a04" || key == "a06" {
                 guard let other = app.pendingApprovals.first(where: { $0.settlement.approval_id == "approval-follow-up" }) else {
                     throw RenderError.fixture(key)
@@ -282,6 +300,13 @@ struct OffscreenGallery {
                 guard workspace.selectedActivity == .init(row) else { throw RenderError.fixture("Review dropped Activity context") }
             }
             switch key {
+            case "inbox-auth-and-reply-guard":
+                let draft = "Yes — discovery is live at https://work.example.com/.well-known/openid-configuration."
+                guard workspace.authRecoveryBanner?.action.title == "Sign In…", row.hub == "work",
+                      workspace.composeFromActivity(row, action: .reply) else { throw RenderError.fixture(key) }
+                workspace.editComposer(draft)
+                guard workspace.draft?.text == draft, let note = workspace.composerVisibilityNotice,
+                      note.canSetEveryone, note.message.contains("up to 7 days") else { throw RenderError.fixture(key) }
             case "outbound-sent":
                 let cues = workspace.recipientDiscriminators
                 guard workspace.activityRows.prefix(2).compactMap({ cues[.init($0)] }) == ["reviewer", "builder"] else {
@@ -318,7 +343,8 @@ struct OffscreenGallery {
         default:
             let tab: SettingsStore.Tab = switch key {
             case "d02", "d10", "d16", "d18", "d22", "d23": .channels
-            case "d03", "d06", "d07", "d08", "d09", "d11", "d15", "d19", "d20", "d25", "d26", "d27", "sharing": .hubs
+            case "d03", "d06", "d07", "d08", "d09", "d11", "d15", "d19", "d20", "d25", "d26", "d27", "sharing",
+                 "settings-hub-manage-oidc": .hubs
             default: .apps
             }
             app.settings.open(tab: tab, hub: key == "d18" ? "work" : "personal")
@@ -328,6 +354,11 @@ struct OffscreenGallery {
                       app.hub(inbox.hub)?.auth_mode == "oidc", inbox.scope.flatMap(SessionVisibility.init(rawValue:)) != nil else {
                     throw RenderError.fixture("Expected a healthy paired destination and editable Shared Inbox visibility")
                 }
+            }
+            if key == "settings-apps-first-run" {
+                guard app.settings.inspectedConfiguredAppCount == 0,
+                      app.settings.gettingStartedSteps?.map(\.complete) == [false, true, false],
+                      app.settings.firstSignalStep == nil else { throw RenderError.fixture(key) }
             }
             if key == "d05", let first = app.settings.apps.first { app.settings.openFirstSignalGuide(for: first.id) }
             if key == "d03" {
@@ -385,6 +416,18 @@ struct OffscreenGallery {
             case "sharing": AnyView(SettingsHubsView(store: app.settings, app: app))
             case "d15": AnyView(SettingsHubsView(store: app.settings, app: app, managementExpanded: true))
             case "d03": AnyView(SettingsHubEditor(store: app.settings, app: app, original: nil))
+            case "settings-hub-manage-oidc":
+                if let hub = app.hub("work"), app.settings.managedInbox(for: hub)?.scope == "self",
+                   hub.defaultSessionScope == .onlyMe, app.settings.canCopyHubInvite(hub) {
+                    AnyView(ZStack(alignment: .bottom) {
+                        SettingsAndUpdateView(store: app.settings, app: app, openUpdates: {})
+                            .overlay(.black.opacity(0.24))
+                        SettingsHubEditor(store: app.settings, app: app, original: hub)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(CitoTokens.hairline) }
+                            .shadow(radius: 16, y: 6).padding(.bottom, CitoTokens.Spacing.page)
+                    })
+                } else { throw RenderError.fixture(key) }
             case "d08", "d20": AnyView(SettingsHubEditor(store: app.settings, app: app, original: app.hub("work")))
             case "d09", "d11", "d25", "d26": AnyView(SettingsHubEditor(store: app.settings, app: app, original: nil, reviewRequested: key != "d09"))
             case "d04", "d12", "d13", "d14", "d21": AnyView(updateSheet)

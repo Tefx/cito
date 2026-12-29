@@ -44,6 +44,10 @@ private struct MenuPopoverContent: View {
         CitoFittedHeightLayout {
             header
             Divider()
+            if let guide = store.inboxVisibilityGuide {
+                inboxVisibilityStrip(guide)
+                    .padding(.horizontal, CitoTokens.Spacing.medium).padding(.top, CitoTokens.Spacing.small)
+            }
             ForEach(Array(store.alertStrips.enumerated()), id: \.offset) { _, strip in
                 alertStrip(strip).frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, CitoTokens.Spacing.medium).padding(.top, CitoTokens.Spacing.tiny)
@@ -179,6 +183,16 @@ private struct MenuPopoverContent: View {
                         Button(paused ? "Resume Inbox" : "Pause Inbox") { setInbox(hub, paused: !paused) }
                             .disabled(app.draftEditFenceActive)
                     }
+                    if let inbox = store.inboxVisibilityControl {
+                        Menu("Inbox Visibility") {
+                            ForEach(SessionVisibility.allCases, id: \.self) { scope in
+                                Button { store.setInboxVisibility(scope, from: inbox) } label: {
+                                    if inbox.scope == scope.rawValue { Label(scope.title, systemImage: "checkmark") }
+                                    else { Text(scope.title) }
+                                }
+                            }
+                        }.disabled(app.draftEditFenceActive)
+                    }
                     Button("Channels…") { navigate(.channels, hub: hub.name) }
                     if let action = hub.authenticationAction { Button(action.title) { access(hub, action: action) } }
                     Button("Hub Settings…") { navigate(.hubs, hub: hub.name) }
@@ -197,6 +211,28 @@ private struct MenuPopoverContent: View {
             Button(action: openSettings) { Label("Settings", systemImage: "gearshape").labelStyle(.iconOnly) }
                 .buttonStyle(CitoGhostActionStyle()).fixedSize().help("Settings (⌘,)")
         }.controlSize(.small).padding(.horizontal, CitoTokens.Spacing.large).frame(height: 40)
+    }
+
+    private func inboxVisibilityStrip(_ guide: MenuStore.InboxVisibilityGuide) -> some View {
+        let palette = CitoTokens.palette(.warning)
+        let shape = RoundedRectangle(cornerRadius: CitoTokens.Radius.card)
+        return VStack(alignment: .leading, spacing: CitoTokens.Spacing.small) {
+            HStack(alignment: .firstTextBaseline, spacing: CitoTokens.Spacing.small) {
+                Image(systemName: "lock").accessibilityHidden(true)
+                Text(verbatim: guide.message).frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button { store.dismissInboxVisibilityGuide(guide) } label: { Image(systemName: "xmark") }
+                    .buttonStyle(CitoGhostActionStyle()).accessibilityLabel("Dismiss Inbox visibility guide").help("Dismiss")
+            }.foregroundStyle(palette.foreground)
+            HStack(spacing: CitoTokens.Spacing.small) {
+                Button("Share Inbox") { store.shareInbox(guide) }.buttonStyle(.bordered)
+                    .disabled(guide.inbox == nil || app.draftEditFenceActive)
+                Button("Visibility…") { store.manageInboxVisibility(guide) }.buttonStyle(CitoGhostActionStyle())
+                    .disabled(app.draftEditFenceActive)
+            }
+        }.font(CitoTokens.secondary).controlSize(.small).padding(CitoTokens.Spacing.small)
+            .background(palette.background, in: shape)
+            .overlay { shape.strokeBorder(palette.border, lineWidth: CitoTokens.strokeWidth).allowsHitTesting(false) }
     }
 
     @ViewBuilder private func alertStrip(_ strip: MenuStore.AlertStrip) -> some View {
@@ -440,6 +476,10 @@ private struct MenuPopoverContent: View {
                     if row.availability != "ACTIVE" {
                         Image(systemName: "pause.circle").accessibilityLabel("Paused or offline").help("Paused or offline")
                     }
+                    if store.showsOnlyMeIndicator(for: row) {
+                        let detail = "Only Me — teammates can’t find this session or start new chats (peers you message can still reply in-thread)."
+                        Image(systemName: "lock").accessibilityLabel(detail).help(detail)
+                    }
                     copyButton(row)
                     Group {
                         if !row.display_address.isEmpty || row.can_message || row.can_rename || row.can_pin || row.can_stop || canSee {
@@ -564,6 +604,10 @@ private struct MenuPopoverContent: View {
                 .help("Show local sessions that aren’t listening on this Hub yet. Choose Listen to make a session reachable.")
         } content: {
             VStack(alignment: .leading, spacing: CitoTokens.Spacing.small) {
+                if let hint = store.availableAutoListenHint {
+                    Text(verbatim: hint).font(CitoTokens.meta).foregroundStyle(CitoTokens.foreground(.muted))
+                        .lineLimit(1).minimumScaleFactor(0.85).help(hint)
+                }
                 if reloads > 0 { reloadNotice(on: hub, total: reloads) }
                 if total == 0 {
                     Text(reloads > 0 ? "Refresh after reconnecting the app." : "Open a session in a connected agent app, then refresh.")

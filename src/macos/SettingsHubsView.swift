@@ -99,14 +99,21 @@ struct SettingsHubsView: View {
             hostName
             sharing
         }
-        .sheet(item: $sheet) { destination in
+        .sheet(item: $sheet, onDismiss: openManagementRequest) { destination in
             switch destination {
             case .add: SettingsHubEditor(store: store, app: app, original: nil)
             case .edit(let hub): SettingsHubEditor(store: store, app: app, original: hub)
             }
         }
-        .onAppear(perform: openRequestedEditor)
+        .onAppear {
+            openRequestedEditor()
+            openManagementRequest()
+        }
         .onChange(of: requestedEditor) { _ in openRequestedEditor() }
+        .onChange(of: store.hubManagementRequest) { _ in openManagementRequest() }
+        .onChange(of: store.hubs) { _ in openManagementRequest() }
+        .onChange(of: store.hubSavePending) { if !$0 { openManagementRequest() } }
+        .onChange(of: app.draftEditFenceActive) { if !$0 { openManagementRequest() } }
         .onChange(of: store.liveHost?.enabled) { if $0 != true { sharingPresentation.sharingStopped() } }
         .onChange(of: store.liveHost?.running) { if $0 != true { sharingPresentation.sharingStopped() } }
     }
@@ -115,6 +122,15 @@ struct SettingsHubsView: View {
         guard let hub = requestedEditor else { return }
         requestedEditor = nil
         present(.edit(hub))
+    }
+
+    private func openManagementRequest() {
+        guard let request = store.hubManagementRequest,
+              let hub = store.hubs.first(where: { $0.name == request.hub }) else { return }
+        if sheet == nil { present(.edit(hub)) }
+        if case .edit(let displayed) = sheet, displayed.name == hub.name {
+            store.consumeHubManagementRequest(request)
+        }
     }
 
     private func present(_ destination: Sheet) {
@@ -132,7 +148,14 @@ struct SettingsHubsView: View {
         let title = displayName(hub)
         let quickAuth = hub.readiness.recovery?.hubAction != nil ? hub.readiness.recovery : nil
         let canDisable = !hub.enabled || store.canDisableOrRemove(hub)
-        let subtitle = [hub.is_default ? "Default" : nil, hub.user, hub.is_builtin == true ? nil : hub.resolvedEndpoint]
+        let context: [String?]
+        if hub.readiness == .connected, let sessionScope = hub.defaultSessionScope {
+            let inbox = store.sharedInbox(for: hub.name)?.scope.flatMap(SessionVisibility.init(rawValue:))
+            context = ["Inbox: \(inbox?.title ?? "Unavailable")", "New Sessions: \(sessionScope.title)"]
+        } else {
+            context = [hub.is_builtin == true ? nil : hub.resolvedEndpoint]
+        }
+        let subtitle = ([hub.is_default ? "Default" : nil, hub.user] + context)
             .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
         return VStack(alignment: .leading, spacing: CitoTokens.Spacing.small) {
             SettingsSummaryRow(title: title, subtitle: subtitle.isEmpty ? nil : subtitle, selectableIdentity: true) { } actions: {
@@ -154,6 +177,11 @@ struct SettingsHubsView: View {
                         Button("Move Up") { store.moveHub(hub, up: true) }.disabled(index == 0 || app.draftEditFenceActive)
                         Button("Move Down") { store.moveHub(hub, up: false) }.disabled(index + 1 >= store.hubs.count || app.draftEditFenceActive)
                         if hub.is_builtin != true {
+                            if store.canCopyHubInvite(hub) {
+                                Divider()
+                                HubInviteCopyActions(store: store, hub: hub)
+                                    .disabled(store.inviteExportPending || app.draftEditFenceActive)
+                            }
                             Divider()
                             Button("Remove…", role: .destructive) { store.removeHub(hub) }
                                 .disabled(!store.canDisableOrRemove(hub) || app.draftEditFenceActive)

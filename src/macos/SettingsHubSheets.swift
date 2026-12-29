@@ -33,6 +33,8 @@ struct SettingsHubEditor: View {
     @State private var submitted: Submission?
     @State private var diagnosticOwner: SettingsStore.DiagnosticOwner?
     @State private var manualSetup = false
+    @State private var manualAutoListen: Bool?
+    @State private var manualSetDefault = false
     @State private var manualOIDC = false
     @State private var inviteInput = ""
     @State private var pendingReview: OpaqueString?
@@ -43,7 +45,7 @@ struct SettingsHubEditor: View {
         case invite
     }
 
-    private enum Field: String, CaseIterable { case name, url, auth, trust, user, token, issuer, clientID, port }
+    private enum Field: String, CaseIterable { case name, url, auth, trust, user, token, issuer, clientID, port, defaultSessionScope }
     private var adding: Bool { original == nil }
     private var saveRequested: Bool { submitted != nil }
     private var profile: HubFormProfile? { original?.formProfile }
@@ -56,6 +58,9 @@ struct SettingsHubEditor: View {
     private var canEdit: Bool { !app.draftEditFenceActive && !store.hubSavePending && !saveRequested }
     private var canReview: Bool { adding && !manualSetup && canEdit && !app.hasHubProfileDraft }
     private var diagnostic: SettingsStore.Diagnostic? { diagnosticOwner.flatMap { store.sheetDiagnostic(for: $0) } }
+    private var saveDiagnostic: SettingsStore.Diagnostic? {
+        diagnosticOwner.flatMap { store.sheetDiagnostic(for: $0, operation: .setupSaveHub) }
+    }
     private var previewTarget: SettingsStore.HubNameTarget? {
         (!adding || manualSetup) && !builtIn && name.isEmpty && validEndpoint ? .init(endpoint, original: original) : nil
     }
@@ -71,10 +76,15 @@ struct SettingsHubEditor: View {
     var body: some View {
         let proposal = previewTarget.flatMap(store.hubNameProposal(for:))
         VStack(spacing: 0) {
-            Text(adding ? "Add Hub" : builtIn ? "Manage Hub — This Mac" : "Manage Hub")
-                .font(CitoTokens.title).accessibilityAddTraits(.isHeader)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding([.top, .horizontal], CitoTokens.Spacing.medium)
+            HStack(spacing: CitoTokens.Spacing.small) {
+                Text(original.map { $0.is_builtin == true ? "Manage Hub — This Mac" : "Manage \(singleLineDisplayText($0.name))" } ?? "Add Hub")
+                    .font(CitoTokens.title).accessibilityAddTraits(.isHeader)
+                    .lineLimit(1).help(original?.name ?? "Add Hub")
+                Spacer(minLength: 0)
+                if let original, let live = app.hub(original.name), ControlFence(live) == ControlFence(original) {
+                    HubReadinessPill(hub: live).fixedSize()
+                }
+            }.padding([.top, .horizontal], CitoTokens.Spacing.medium)
             SettingsSheetContent {
                 if adding {
                     if !manualSetup {
@@ -92,11 +102,12 @@ struct SettingsHubEditor: View {
                             queueReview(inviteInput)
                         }).disabled(!canEdit)
                     }
-                } else { profileFields(proposal).disabled(!canEdit) }
-                if let diagnostic { SettingsDiagnosticBanner(diagnostic: diagnostic) }
+                } else { profileFields(proposal).disabled(!canEdit || !isCurrent) }
+                if let diagnostic, diagnostic.operation != .exportHubInvite { SettingsDiagnosticBanner(diagnostic: diagnostic) }
+                if let saveDiagnostic, diagnostic?.operation == .exportHubInvite { SettingsDiagnosticBanner(diagnostic: saveDiagnostic) }
                 if saveRequested, store.hubSavePending {
                     ProgressView(adding ? "Adding Hub…" : "Saving Hub…").controlSize(.small)
-                } else if saveRequested, diagnostic == nil {
+                } else if saveRequested, saveDiagnostic == nil {
                     Text(savedProfile ? "Hub profile saved." : "Check Connected Hubs for the saved profile.")
                 } else if !isCurrent && !saveRequested {
                     CitoBanner(tone: .warning, message: "This profile changed. Close and reopen it before saving.")
@@ -127,6 +138,7 @@ struct SettingsHubEditor: View {
                 store.previewHubName(for: previewTarget)
             }
             .onChange(of: proposal) { if $0?.revised == true { submitted = nil } }
+            .onChange(of: auth) { _ in manualAutoListen = nil }
             .onChange(of: store.hubSavePending) { pending in
                 guard !pending, adding, let submitted else { return }
                 if diagnostic == nil, store.invite == nil { dismiss() }
@@ -224,8 +236,11 @@ struct SettingsHubEditor: View {
                 Text(Self.messageSafetyDescription(for: store.joinTrust))
                     .font(CitoTokens.secondary).foregroundStyle(CitoTokens.foreground(.muted))
             }.disabled(!review.canJoin || !canReview)
-            Toggle("Set as default Hub on this Mac", isOn: $store.joinDefault)
-                .toggleStyle(CitoToggleStyle(shape: .checkbox))
+            if let autoListen = store.joinAutoListen {
+                autoListenCheckbox(Binding(get: { store.joinAutoListen ?? autoListen }, set: { store.setJoinAutoListen($0) }))
+                    .disabled(!review.canJoin || !canReview)
+            }
+            defaultHubCheckbox($store.joinDefault)
                 .disabled(config.review?.enabled != true || !review.canJoin || !canReview)
         }
     }
@@ -250,23 +265,54 @@ struct SettingsHubEditor: View {
         let confirmName = usingReview ? store.invite?.revisedName != nil : proposal?.revised == true
         let ready = usingReview ? canReview && pendingReview == nil && store.invite?.canJoin == true :
             canEdit && isCurrent && valid && (builtIn || !name.isEmpty || proposal != nil)
-        return HStack(spacing: CitoTokens.Spacing.small) {
-            Spacer(minLength: 0)
-            Button(saveRequested && !adding ? "Done" : "Cancel", action: close).keyboardShortcut(.cancelAction)
-                .disabled(store.hubSavePending)
-            if !saveRequested {
-                Button(adding ? (confirmName ? "Confirm and Add Hub" : "Add Hub") : (confirmName ? "Confirm and Save Hub" : "Save Hub")) {
-                    guard ready else { return }
-                    if usingReview {
-                        if let review = store.invite, store.joinInvite(review) { submitted = .invite }
-                    } else { save(reviewedName: proposal?.name) }
-                }.buttonStyle(CitoPrimaryActionStyle()).keyboardShortcut(confirmName ? nil : .defaultAction)
-                    .disabled(!ready)
-            } else if diagnostic?.kind == .error, !store.hubSavePending {
-                Button("Edit and Retry") { submitted = nil }
-                    .buttonStyle(CitoPrimaryActionStyle()).disabled(app.draftEditFenceActive || !isCurrent)
+        return VStack(alignment: .leading, spacing: CitoTokens.Spacing.small) {
+            if let owner = diagnosticOwner, let export = store.sheetDiagnostic(for: owner, operation: .exportHubInvite) {
+                SettingsDiagnosticBanner(diagnostic: export)
+            }
+            HStack(spacing: CitoTokens.Spacing.small) {
+                if let original, store.canCopyHubInvite(original) {
+                    inviteCopyControl(original)
+                }
+                Spacer(minLength: 0)
+                saveActions(proposal, usingReview: usingReview, confirmName: confirmName, ready: ready)
             }
         }.padding(CitoTokens.Spacing.medium)
+    }
+
+    @ViewBuilder private func saveActions(_ proposal: SettingsStore.HubNameProposal?, usingReview: Bool,
+                                         confirmName: Bool, ready: Bool) -> some View {
+        Button(saveRequested && !adding ? "Done" : "Cancel", action: close).keyboardShortcut(.cancelAction)
+            .disabled(store.hubSavePending)
+        if !saveRequested {
+            Button(adding ? (confirmName ? "Confirm and Add Hub" : "Add Hub") : (confirmName ? "Confirm and Save Hub" : "Save Hub")) {
+                guard ready else { return }
+                if usingReview {
+                    if let review = store.invite, store.joinInvite(review) { submitted = .invite }
+                } else { save(reviewedName: proposal?.name) }
+            }.buttonStyle(CitoPrimaryActionStyle()).keyboardShortcut(confirmName ? nil : .defaultAction)
+                .disabled(!ready)
+        } else if saveDiagnostic?.kind == .error, !store.hubSavePending {
+            Button("Edit and Retry") { submitted = nil }
+                .buttonStyle(CitoPrimaryActionStyle()).disabled(app.draftEditFenceActive || !isCurrent)
+        }
+    }
+
+    private func inviteCopyControl(_ hub: Hub) -> some View {
+        Group {
+            if store.canCopyHubInviteWithToken(hub) {
+                Menu { HubInviteCopyActions(store: store, hub: hub) } label: { Label("Copy Invite…", systemImage: "link") }
+            } else {
+                Button { store.copyHubInvite(hub) } label: { Label("Copy Invite…", systemImage: "link") }
+            }
+        }.controlSize(.small).disabled(store.inviteExportPending || app.draftEditFenceActive || store.hubSavePending)
+    }
+
+    private func autoListenCheckbox(_ choice: Binding<Bool>) -> some View {
+        Toggle("Auto-listen on this Mac", isOn: choice).toggleStyle(CitoToggleStyle(shape: .checkbox))
+    }
+
+    private func defaultHubCheckbox(_ choice: Binding<Bool>) -> some View {
+        Toggle("Set as default Hub on this Mac", isOn: choice).toggleStyle(CitoToggleStyle(shape: .checkbox))
     }
 
     private func profileFields(_ proposal: SettingsStore.HubNameProposal?) -> some View {
@@ -324,10 +370,45 @@ struct SettingsHubEditor: View {
                     }
                     Text("If the Hub URL changes, enter its token again. Cito does not transfer tokens to a different URL.")
                         .foregroundStyle(CitoTokens.foreground(.muted))
-                case .oidc: oidcOptions
+                case .oidc:
+                    if let original { teamVisibility(original) }
+                    oidcOptions
                 case .auto, .none: EmptyView()
                 }
+                if adding {
+                    if let defaultChoice = SettingsStore.addHubAutoListenDefault(for: auth) {
+                        autoListenCheckbox(Binding(get: { manualAutoListen ?? defaultChoice }, set: { manualAutoListen = $0 }))
+                    }
+                    defaultHubCheckbox($manualSetDefault)
+                }
             }
+        }
+    }
+
+    private func teamVisibility(_ hub: Hub) -> some View {
+        let live = store.managedInbox(for: hub)
+        let scope = store.sharedInbox(for: hub.name)?.scope.flatMap(SessionVisibility.init(rawValue:))
+        let draft = binding(.defaultSessionScope)
+        let inboxHint = if live != nil { "Applies immediately" }
+        else if !isCurrent || hub.readiness != .connected || hub.human_can_set_scope != true {
+            "Reconnect this Hub to change Inbox visibility."
+        } else { "Save or undo access changes to edit Inbox visibility." }
+        return CitoCard(fillsRow: true) {
+            Text("Team Visibility").font(CitoTokens.body.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            CitoInlineRow(title: "Human Inbox", subtitle: inboxHint, trailing: {
+                CitoSegmentedPicker(label: "Human Inbox", options: SessionVisibility.allCases.map(Optional.some),
+                                    selection: Binding(get: { scope }, set: { if let scope = $0 { store.updateManagedInbox(for: hub, scope: scope) } }),
+                                    title: { $0?.title ?? "" }).disabled(live == nil)
+            })
+            CitoInlineRow(title: "New Agent Sessions", subtitle: "Saves with Save Hub", trailing: {
+                CitoSegmentedPicker(label: "New Agent Sessions", options: SessionVisibility.allCases,
+                                    selection: Binding(get: { SessionVisibility(rawValue: draft.wrappedValue) ?? .onlyMe },
+                                                       set: { draft.wrappedValue = $0.rawValue }), title: \.title)
+            })
+            CitoTokens.Hairline()
+            Text("Controls whether teammates on this Hub can find or start new chats with your Inbox or newly listening local sessions. Peers you message can still reply in-thread for up to 7 days.")
+                .font(CitoTokens.secondary).foregroundStyle(CitoTokens.foreground(.muted))
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -384,6 +465,7 @@ struct SettingsHubEditor: View {
         case .issuer: profile?.issuer ?? ""
         case .clientID: profile?.clientId ?? ""
         case .port: profile?.redirectPort ?? ""
+        case .defaultSessionScope: (original?.defaultSessionScope ?? .onlyMe).rawValue
         }
     }
 
@@ -446,17 +528,37 @@ struct SettingsHubEditor: View {
                             token: access == .token ? token : nil, tokenURL: tokenEndpoint?.wrappedValue,
                             issuer: access == .oidc ? binding(.issuer).wrappedValue : nil,
                             clientID: access == .oidc ? binding(.clientID).wrappedValue : nil,
-                            redirectPort: access == .oidc ? Int(redirectPort) : nil) else { return }
+                            redirectPort: access == .oidc ? Int(redirectPort) : nil,
+                            defaultSessionScope: access == .oidc && !adding && !builtIn
+                                ? SessionVisibility(rawValue: binding(.defaultSessionScope).wrappedValue) : nil,
+                            autoListen: adding && SettingsStore.addHubAutoListenDefault(for: access) != nil ? manualAutoListen : nil,
+                            setDefault: adding ? manualSetDefault : nil) else { return }
         submitted = submission
     }
 
     private func discardFields() {
         for field in Field.allCases { app.discard(.settingsHubField(key(field))) }
         tokenEndpoint = nil
+        manualAutoListen = nil
+        manualSetDefault = false
     }
 
     private func close() {
         if !app.draftEditFenceActive { discardFields() }
         dismiss()
+    }
+}
+
+@MainActor
+struct HubInviteCopyActions: View {
+    @ObservedObject var store: SettingsStore
+    let hub: Hub
+
+    var body: some View {
+        Button("Copy Invite…") { store.copyHubInvite(hub) }
+        if store.canCopyHubInviteWithToken(hub) {
+            Button("Copy with Access Token…") { store.copyHubInvite(hub, includeToken: true) }
+                .help("Copy an invite containing the saved shared token after confirming.")
+        }
     }
 }

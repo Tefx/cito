@@ -63,6 +63,11 @@ struct QuickSearchComposer: View {
             }
             .background { ComposerFocus(editor: draft.pin.editor, request: focusRequest) }
             status
+            if let note = store.composerVisibilityNotice {
+                WorkspaceWarningStrip(symbol: "lock", message: note.message, action: note.canSetEveryone
+                    ? .init(title: "Set Everyone", perform: { store.setComposerVisibilityEveryone(note) }) : nil,
+                    disabled: !editable)
+            }
             actionBar
         }
         .controlSize(draft.pin.origin.mode == .activity || lineLimit == 1 ? .small : .regular)
@@ -217,6 +222,44 @@ private struct ComposerFocus: NSViewRepresentable {
     private func textView(in view: NSView) -> ComposerField.TextView? {
         if let field = view as? ComposerField.TextView, field.editor == editor { return field }
         return view.subviews.lazy.compactMap(textView).first
+    }
+}
+
+@MainActor
+struct WorkspaceAuthRecoveryStrip: View {
+    @ObservedObject var store: WorkspaceStore
+    let disabled: Bool
+
+    var body: some View {
+        if let banner = store.authRecoveryBanner {
+            WorkspaceWarningStrip(symbol: "exclamationmark.triangle", message: banner.message,
+                                  action: .init(title: banner.action.title, perform: { store.recoverAuthentication(banner) }),
+                                  disabled: disabled)
+                .padding(.horizontal, CitoTokens.Spacing.small).padding(.vertical, CitoTokens.Spacing.tiny)
+        }
+    }
+}
+
+private struct WorkspaceWarningStrip: View {
+    let symbol: String
+    let message: String
+    let action: CitoBanner.Action?
+    let disabled: Bool
+
+    var body: some View {
+        let palette = CitoTokens.palette(.warning)
+        let shape = RoundedRectangle(cornerRadius: CitoTokens.Radius.field)
+        HStack(alignment: .center, spacing: CitoTokens.Spacing.small) {
+            Image(systemName: symbol).accessibilityHidden(true)
+            Text(verbatim: message).frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+            if let action {
+                Button(action.title, action: action.perform)
+                    .buttonStyle(CitoGhostActionStyle(tone: .warning)).fixedSize().disabled(disabled)
+            }
+        }.font(CitoTokens.secondary).foregroundStyle(palette.foreground).controlSize(.small)
+            .padding(CitoTokens.Spacing.small).background(palette.background, in: shape)
+            .overlay { shape.strokeBorder(palette.border, lineWidth: CitoTokens.strokeWidth).allowsHitTesting(false) }
     }
 }
 

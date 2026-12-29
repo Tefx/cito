@@ -23,8 +23,8 @@ import tempfile
 import threading
 import time
 
-from screenshot_fixture import (INVITE_URL, LONG_ACTIVITY_HUB, OUTBOUND_VIEWS, REVIEWED_INVITE, UPDATE_FAILURES,
-                                ndjson, response, state, validate)
+from screenshot_fixture import (INVITE_URL, LONG_ACTIVITY_HUB, ONBOARDING_APPS, ONBOARDING_HUB, ONBOARDING_INBOX,
+                                OUTBOUND_VIEWS, REVIEWED_INVITE, UPDATE_FAILURES, ndjson, response, state, validate)
 from wcag_contrast import audit, digest, png_srgb, ratio
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -385,8 +385,8 @@ OPTION_C_PAIRS = {
     "c09-light": [((1022, 250), (998, 253)), ((671, 110), (623, 115)), ((157, 44), (145, 38))],
     "c10-dark": [((1001, 264), (1107, 260)), ((671, 110), (623, 115)), ((300, 29), (273, 38))],
     "c10-light": [((1001, 264), (1107, 260)), ((671, 110), (623, 115)), ((300, 29), (273, 38))],
-    "outbound-sent-dark": [((275, 30), (265, 39)), ((1518, 225), (1475, 233)), ((1000, 17), (1000, 14))],
-    "outbound-sent-light": [((275, 30), (265, 39)), ((1518, 225), (1475, 233)), ((1000, 17), (1000, 14))],
+    "outbound-sent-dark": [((275, 30), (265, 39)), ((1511, 331), (1475, 322)), ((1000, 17), (1000, 14))],
+    "outbound-sent-light": [((275, 30), (265, 39)), ((1527, 336), (1475, 322)), ((1000, 17), (1000, 14))],
     "outbound-follow-up-dark": [((648, 1029), (623, 1040)), ((1529, 1128), (1513, 1137))],
     "outbound-follow-up-light": [((637, 1030), (623, 1040)), ((1531, 1127), (1513, 1137))],
     "d17-dark": [((47, 52), (33, 41)), ((1380, 267), (1364, 276)), ((24, 1096), (18, 1096)), ((316, 53), (302, 56)),
@@ -401,10 +401,10 @@ OPTION_C_PAIRS = {
                  ((1200, 448), (1200, 446))],
     "d19-light": [((475, 644), (462, 653)), ((1351, 591), (1342, 598)), ((1530, 598), (1541, 598)), ((1489, 598), (1530, 598)),
                   ((1200, 448), (1200, 446))],
-    "d20-dark": [((30, 353), (19, 360)), ((63, 430), (53, 438)), ((796, 525), (780, 533)), ((385, 298), (370, 306)),
-                 ((500, 154), (500, 149))],
-    "d20-light": [((30, 353), (19, 360)), ((63, 430), (53, 438)), ((795, 525), (780, 533)), ((395, 298), (370, 306)),
-                  ((500, 154), (500, 149))],
+    "d20-dark": [((52, 762), (19, 760)), ((94, 840), (53, 838)), ((795, 925), (780, 930)), ((412, 317), (370, 306)),
+                 ((500, 157), (500, 153))],
+    "d20-light": [((52, 762), (19, 760)), ((94, 840), (53, 838)), ((816, 934), (780, 930)), ((412, 317), (370, 306)),
+                  ((500, 157), (500, 153))],
     "d21-dark": [((187, 149), (141, 145)), ((710, 427), (647, 424)), ((81, 293), (51, 289))],
     "d21-light": [((188, 149), (141, 145)), ((710, 427), (647, 424)), ((81, 293), (51, 289))],
     "d22-dark": [((1105, 462), (1098, 471)), ((1286, 468), (1259, 471))],
@@ -413,8 +413,8 @@ OPTION_C_PAIRS = {
     "d23-light": [((1192, 770), (1181, 770)), ((1015, 993), (998, 1000))],
     "d24-dark": [((493, 650), (481, 654)), ((691, 654), (651, 655))],
     "d24-light": [((493, 650), (481, 654)), ((692, 655), (651, 655))],
-    "d25-dark": [((64, 97), (18, 106)), ((809, 830), (792, 837)), ((500, 138), (500, 135)), ((35, 625), (48, 620))],
-    "d25-light": [((64, 97), (18, 106)), ((809, 830), (792, 837)), ((500, 138), (500, 135)), ((35, 625), (48, 620))],
+    "d25-dark": [((64, 97), (18, 106)), ((815, 893), (792, 893)), ((500, 138), (500, 135)), ((35, 625), (48, 620))],
+    "d25-light": [((64, 97), (18, 106)), ((818, 903), (792, 893)), ((500, 138), (500, 135)), ((35, 625), (48, 620))],
     "d26-dark": [((65, 624), (48, 620)), ((463, 577), (480, 580))],
     "d26-light": [((32, 625), (48, 620)), ((464, 577), (480, 580))],
     "a18-dark": [((309, 634), (450, 663)), ((619, 628), (639, 631)), ((239, 577), (550, 585))],
@@ -423,8 +423,8 @@ OPTION_C_PAIRS = {
     "c11-light": [((520, 30), (523, 29)), ((800, 17), (800, 12)), ((679, 30), (749, 27))],
     "d27-dark": [((469, 462), (700, 465)), ((1200, 448), (1200, 443)), ((1065, 463), (1230, 460))],
     "d27-light": [((453, 463), (700, 465)), ((1200, 448), (1200, 443)), ((1110, 463), (1230, 460))],
-    "guide-dark": [((75, 71), (30, 64)), ((926, 721), (901, 721))],
-    "guide-light": [((75, 71), (30, 64)), ((926, 721), (901, 721))],
+    "guide-dark": [((75, 71), (30, 64)), ((926, 702), (901, 699))],
+    "guide-light": [((75, 71), (30, 64)), ((927, 698), (901, 699))],
     "help-dark": [((46, 42), (21, 42)), ((44, 257), (21, 260))],
     "help-light": [((46, 42), (21, 42)), ((44, 258), (21, 260))],
 }
@@ -781,7 +781,19 @@ OUTBOUND_SHOTS = tuple(
 )
 
 
-def capture_offscreen(output, shots, *, single_shot=False, option_c=False, device_naming=False, outbound=False):
+ONBOARDING_SHOTS = tuple(
+    Shot(f"{scenario}-{appearance.lower()}", label, surface, appearance, "", text, control, size=size, scenario=scenario)
+    for scenario, label, surface, size, text, control in (
+        ("menu-oidc-visibility", "Inbox visibility guide", "Popover", (360, 0), "Visibility guidance", "Share Inbox"),
+        ("menu-empty-auto-expanded", "Auto-expanded local discovery", "Popover", (360, 0), "Auto-listen guidance", "Listen"),
+        (ONBOARDING_APPS, "Getting Started", "Settings", (800, 690), "Current step", "Set Up"),
+        (ONBOARDING_HUB, "Manage team visibility", "Settings", (860, 690), "Team Visibility caption", "Visibility selectors"),
+        (ONBOARDING_INBOX, "Inbox auth recovery and private reply", "Inbox", (840, 620), "Reply visibility notice", "Set Everyone"),
+    ) for appearance in ("Dark", "Light")
+)
+
+
+def capture_offscreen(output, shots, *, single_shot=False, option_c=False, device_naming=False, outbound=False, onboarding=False):
     if sys.platform != "darwin":
         raise ValueError("Offscreen capture requires macOS AppKit and SwiftUI")
     if single_shot:
@@ -826,7 +838,7 @@ def capture_offscreen(output, shots, *, single_shot=False, option_c=False, devic
         if shot.surface == "Settings":
             request.update(op="open_settings", hub="work" if key == "d18" else "personal")
         else:
-            request.update(op="open_directory", mode="activity" if key.startswith("c") else "directory",
+            request.update(op="open_directory", mode="activity" if shot.surface == "Inbox" else "directory",
                            query={"b01": "Release Review", "b10": "No matches"}.get(key, ""))
         if key in {"c09", "c10"}:
             request["filter"] = "unread" if key == "c09" else "all"
@@ -840,8 +852,10 @@ def capture_offscreen(output, shots, *, single_shot=False, option_c=False, devic
             elif name == "clear-sent":
                 request.update(hub="personal", query="rollback")
         shot_data = dict(key=key, filename=shot.key, width=w, height=h, dark=shot.appearance == "Dark",
-                         opaque=outbound or shot.reduce_transparency or (option_c and shot.surface != "Popover"),
+                         opaque=outbound or shot.reduce_transparency or ((option_c or onboarding) and shot.surface != "Popover"),
                          state=snapshot_frame, response=response(request, now, shot=key))
+        if onboarding:
+            shot_data["surface"] = shot.surface
         if shot.key == "site-assets/menu-dark":
             shot_data["fold_fleet"] = True
         if shot.surface == "Artwork":
@@ -913,10 +927,14 @@ def capture_offscreen(output, shots, *, single_shot=False, option_c=False, devic
             width, height = shot.size
             if h != height * 2 or (w != width * 2 and not (shot.scenario.startswith("outbound-clear-") and w > width * 2)):
                 raise ValueError(f"Unexpected Activity viewport for {shot.key}: {w // 2}×{h // 2} pt")
+        if onboarding and shot.size:
+            width, height = shot.size
+            if w != 2 * width or (h != 2 * height if height else not 140 <= h // 2 <= 600):
+                raise ValueError(f"Unexpected onboarding viewport for {shot.key}: {w // 2}×{h // 2} pt")
         if (option_c or device_naming) and shot.size and shot != LEGACY_DEVICE_MENU:
             width, height = shot.size
             min_height = 100 if shot.scenario == "help" else 140
-            max_fitted_height = 640 if shot.scenario == "a18" else 560 if shot.scenario in {"d25", "d26"} else 410
+            max_fitted_height = 640 if shot.scenario == "a18" else 560 if shot.scenario in {"d20", "d25", "d26"} else 410
             if w != 2 * width or (height and h != 2 * height) or (not height and not min_height <= h // 2 < max_fitted_height):
                 raise ValueError(f"Unexpected Option C viewport for {shot.key}: {w // 2}×{h // 2} pt")
         if shot.key == "site-assets/menu-dark":
@@ -929,7 +947,7 @@ def capture_offscreen(output, shots, *, single_shot=False, option_c=False, devic
                                   notes=("Production recovery action triggered in-process after capture; no desktop input."
                                          if shot.scenario in {"b10", "b11"} else
                                          "Fixture state only; window attachment, input and tracking are not exercised."
-                                         if option_c or device_naming else exceptions.get(shot.key)),
+                                         if option_c or device_naming or onboarding else exceptions.get(shot.key)),
                                   size_points=[w // 2, h // 2], size_pixels=[w, h], sha256=digest(path))
         if shot.scenario in {"c11", "d27"}:
             evidence[shot.key]["notes"] = "Focused the production AppKit field editor in the backing window; no global input."
@@ -945,7 +963,7 @@ def capture_offscreen(output, shots, *, single_shot=False, option_c=False, devic
     if single_shot:
         print(f"Rendered {output / (shots[0].key + '.png')} ({w}×{h}); no gallery reports changed.")
         return
-    if device_naming or outbound:
+    if device_naming or outbound or onboarding:
         if not outbound:
             contact_sheet(output, shots, offscreen=True)
         (output / "capture-manifest.json").write_text(json.dumps(evidence, indent=2) + "\n")
@@ -1015,7 +1033,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--dry-run", action="store_true", help="validate and print gallery cases; no desktop access")
-    modes.add_argument("--validate-fixture", action="store_true", help="validate all 11 NDJSON ops; no desktop access")
+    modes.add_argument("--validate-fixture", action="store_true", help="validate fixture NDJSON operations; no desktop access")
     modes.add_argument("--active-check", action="store_true", help="PID-scoped Menu AX and active Inbox contrast; requires --ui-binary, --output-dir, preauthorized AX/Screen Recording, Pillow and PyObjC ApplicationServices + Quartz")
     modes.add_argument("--offscreen", action="store_true", help="render AppKit backing-store images without desktop interaction")
     modes.add_argument("--audit-only", action="store_true", help="read existing PNGs and run contrast measurements")
@@ -1025,14 +1043,16 @@ def main():
     gallery.add_argument("--option-c", action="store_true", help="use the paired Option C backing-store suite")
     gallery.add_argument("--device-naming", action="store_true", help="use the paired device naming and artwork backing-store suite")
     gallery.add_argument("--outbound", action="store_true", help="use the local outbound Activity key-state suite")
+    gallery.add_argument("--onboarding", action="store_true", help="use the paired onboarding, visibility and recovery backing-store suite")
     parser.add_argument("--include-native-menu", action="store_true",
                         help="include the older-Hub tracking menu; requires a 2× desktop and existing Screen Recording permission")
-    parser.add_argument("--shot", choices=[shot.key for shot in (*SHOTS, *OPTION_C, *DEVICE_NAMING_SHOTS, *OUTBOUND_SHOTS, LEGACY_DEVICE_MENU)],
+    parser.add_argument("--shot", choices=[shot.key for shot in (*SHOTS, *OPTION_C, *DEVICE_NAMING_SHOTS, *OUTBOUND_SHOTS, *ONBOARDING_SHOTS, LEGACY_DEVICE_MENU)],
                         help="with --offscreen, add only this PNG without changing gallery reports")
     parser.add_argument("--contrast-samples", type=Path, help="reviewed --audit-only annotations beside the source PNGs")
     parser.add_argument("--delay", type=float, default=8, help="seconds to prepare after triggering a capture (1–30)")
     args = parser.parse_args()
-    shots = OUTBOUND_SHOTS if args.outbound else DEVICE_NAMING_SHOTS if args.device_naming else OPTION_C if args.option_c else SHOTS
+    shots = (ONBOARDING_SHOTS if args.onboarding else OUTBOUND_SHOTS if args.outbound else
+             DEVICE_NAMING_SHOTS if args.device_naming else OPTION_C if args.option_c else SHOTS)
     if args.include_native_menu:
         if not args.device_naming or not (args.offscreen or args.dry_run):
             parser.error("--include-native-menu requires --device-naming with --offscreen or --dry-run")
@@ -1043,7 +1063,9 @@ def main():
         parser.error("--option-c requires --offscreen, --audit-only or fixture validation")
     if args.outbound and not (args.offscreen or args.dry_run or args.validate_fixture):
         parser.error("--outbound requires --offscreen, --dry-run or --validate-fixture")
-    if (args.device_naming or args.outbound or (args.option_c and args.audit_only)) and args.output_dir == DEFAULT_OUTPUT and not (args.dry_run or args.validate_fixture):
+    if args.onboarding and not (args.offscreen or args.audit_only or args.dry_run or args.validate_fixture):
+        parser.error("--onboarding requires --offscreen, --audit-only, --dry-run or --validate-fixture")
+    if (args.device_naming or args.outbound or args.onboarding or (args.option_c and args.audit_only)) and args.output_dir == DEFAULT_OUTPUT and not (args.dry_run or args.validate_fixture):
         parser.error("This gallery requires an explicit --output-dir to preserve the baseline")
     if args.shot and args.shot not in {shot.key for shot in shots}:
         parser.error("--shot does not belong to the selected suite")
@@ -1081,7 +1103,7 @@ def main():
     if args.offscreen:
         selected = tuple(shot for shot in shots if not args.shot or shot.key == args.shot)
         capture_offscreen(output, selected, single_shot=bool(args.shot), option_c=args.option_c,
-                          device_naming=args.device_naming, outbound=args.outbound)
+                          device_naming=args.device_naming, outbound=args.outbound, onboarding=args.onboarding)
         return 0
     if not args.ui_binary:
         parser.error("live capture requires --ui-binary")

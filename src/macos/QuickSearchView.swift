@@ -148,6 +148,7 @@ private struct QuickSearchContent: View {
             }.frame(height: drilledIn ? 0 : nil).clipped().opacity(drilledIn ? 0 : 1)
                 .accessibilityHidden(drilledIn).allowsHitTesting(!drilledIn)
             if active {
+                WorkspaceAuthRecoveryStrip(store: store, disabled: app.draftEditFenceActive)
                 SendAdvisory(store: store)
                 if let feedback = store.enrollmentFeedback {
                     CitoBanner(tone: feedback.confirmed ? .success : .warning, message: feedback.message,

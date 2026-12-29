@@ -9,7 +9,7 @@ from pathlib import Path
 
 OPS = (
     "state", "directory", "settings", "hub_invite", "pair_code", "channel_test_result",
-    "composer_result", "activity_message", "activity_message_body", "reopen_ui", "error",
+    "composer_result", "activity_message", "activity_message_body", "reopen_ui", "error", "export_hub_invite",
 )
 FIXED_TIME_MS = 1_780_000_000_000
 URGENT_MS = 55_000
@@ -166,7 +166,31 @@ OPTION_MESSAGES = [*MESSAGES, *(dict(READ_HISTORY, signal_id=f"signal:history-{i
     message=f"Release review {i + 1}: the verification checklist is complete.") for i in range(95))]
 
 
+ONBOARDING_MENU = {"menu-oidc-visibility", "menu-empty-auto-expanded"}
+ONBOARDING_APPS = "settings-apps-first-run"
+ONBOARDING_HUB = "settings-hub-manage-oidc"
+ONBOARDING_INBOX = "inbox-auth-and-reply-guard"
+ONBOARDING = ONBOARDING_MENU | {ONBOARDING_APPS, ONBOARDING_HUB, ONBOARDING_INBOX}
+TEAM_REPLY = dict(MESSAGES[1], hub="work", signal_id="signal:callback-review", seq=112, listener_id="human-alice",
+                  from_user="bob", from_harness="human", from_host_name="", from_scoped_id="work:human-bob",
+                  from_display_address="@bob", display_from_title="", from_is_self_principal=False,
+                  message="## OIDC staging callback\n\nCould you confirm the callback URL for the staging sign-in smoke test?\n\nWe’re reviewing the settings for **acme/service** before inviting the rest of the team.")
+
+
 def hubs_for(shot):
+    if shot in ONBOARDING:
+        built_in, team = hubs_for("d18")
+        if shot == ONBOARDING_APPS:
+            return [built_in]
+        team = dict(team, is_default=shot != ONBOARDING_INBOX, auto_listen=False, profile_generation="gallery-work",
+                    default_session_scope="self", supports_scoped_reply_grant=True, human_state_status="current",
+                    capabilities={"supports_scoped_reply_grant": True})
+        if shot == "menu-empty-auto-expanded":
+            team["human_scope"] = "workspace"
+        hubs = [dict(built_in, is_default=not team["is_default"]), team]
+        if shot == ONBOARDING_INBOX:
+            hubs.append(dict(HUBS[1], name="review", url="https://review.example.com", endpoint="https://review.example.com"))
+        return hubs
     if shot == "outbound-hub-offline":
         return [dict(HUBS[0], status="offline"), *HUBS[1:]]
     if shot == "a07":
@@ -252,16 +276,20 @@ def settings(hub, shot):
                                dict(key="bot_token", scope="hub", type="secret", label="Bot Token", placeholder="Bot Token",
                                     configured=True, required=True)])
     channel_hub = "work" if shot == "d18" else "personal"
-    return dict(
-        apps=[dict(id="pi", display_name="Pi", tier="stable", configured=True, status="ready", detail="Connected", paths=[]),
+    if shot == ONBOARDING_APPS:
+        apps = [dict(app, installed=True, configured=False, status="not_configured", detail="", paths=[])
+                for app in sorted([*HARNESSES, *gallery_apps()], key=lambda app: app["order"])]
+    else:
+        apps = [dict(id="pi", display_name="Pi", tier="stable", configured=True, status="ready", detail="Connected", paths=[]),
               dict(id="codex", display_name="Codex", tier="stable", configured=True,
                    status="repair_needed", detail="Repair the integration to resume listening.", paths=[]),
               *([dict(id="optional", display_name="Optional Agent", tier="experimental", installed=False,
                        configured=False, status="not_configured", detail="Not detected; Set Up to pre-configure",
                        paths=[])] if shot in {"d17", "d24"} else []),
               *([dict(app, installed=True, configured=True, status="ready", detail="Connected", paths=[])
-                 for app in gallery_apps()] if shot == "d24" else [])],
-        settings_hub=hub, hubs=hubs_for(shot), launch_at_login=False, global_shortcut="default", update=settings_update(shot),
+                 for app in gallery_apps()] if shot == "d24" else [])]
+    return dict(
+        apps=apps, settings_hub=hub, hubs=hubs_for(shot), launch_at_login=False, global_shortcut="default", update=settings_update(shot),
         host_name=host_name(shot), host_hub=host,
         channels=channels if hub == channel_hub else [],
         channel_inventory_status="current" if hub == channel_hub else "unfetched",
@@ -297,6 +325,29 @@ def state(now_ms, *, shot=None):
     if dense:
         available.extend(dict(available[0], title=f"Candidate {i:02}", session_id=f"ready-{i}") for i in range(3, 13))
     hubs = hubs_for(shot)
+    if shot in ONBOARDING:
+        manifest = json.loads((Path(__file__).resolve().parents[1] / "plugins/pi/plugin.json").read_text())
+        harnesses = [dict(HARNESSES[0], reload_command=manifest["reloadCommand"], surfaces=manifest["surfaces"]),
+                     dict(HARNESSES[1], surfaces="codex CLI · Codex.app"), *gallery_apps()]
+        if shot == "menu-oidc-visibility":
+            records = [FLEET[0], session("settings-review", "Settings layout review", "this-mac", "This Mac", "acme/client", "main", "claude"),
+                       session("docs-review", "Team Hub setup guide", "this-mac", "This Mac", "acme/docs", "main", "codex"),
+                       *[row for row in OPTION_FLEET if row["host_id"] == "device-lab"][:2]]
+            fleet = [dict(row, hub="work", scoped_id=f'work:{row["listener_id"]}', can_set_scope=True,
+                          scope="workspace" if index == 1 else "self") for index, row in enumerate(records)]
+            available = [dict(CANDIDATES[0], hub="work")]
+        elif shot == "menu-empty-auto-expanded":
+            fleet = []
+            available = [dict(CANDIDATES[0], hub="work", session_id="waiting-1", title="Review sign-in callbacks",
+                              needs_reload=True, ready_to_listen=False, endpoint_pid=None),
+                         dict(CANDIDATES[0], hub="work", harness="claude", harness_label="Claude Code", session_id="ready-2"),
+                         dict(CANDIDATES[1], hub="work", needs_reload=False, ready_to_listen=True, endpoint_pid=12346)]
+        else:
+            fleet, available = [], []
+        return dict(op="state", status="ready", hubs=hubs, listeners=[], fleet=fleet, available=available, harnesses=harnesses,
+                    activity_supports_sent=True, composer_reconcile_only=True, unread_count=2 if shot == ONBOARDING_INBOX else 0,
+                    pending_approvals=[], host_name=host_name(shot), global_shortcut="default",
+                    update=dict(UPDATE, current_version="0.39.0", state="current", latest_version=None))
     outbound_gallery = bool(shot and shot.startswith("outbound-"))
     if outbound_gallery:
         hubs = [*hubs, dict(HUBS[1], name=LONG_ACTIVITY_HUB, url="https://id.example.com", endpoint="https://id.example.com")]
@@ -375,6 +426,10 @@ def directory(request, *, include_history=False, retained_ids=(), shot=None):
             messages = OPTION_MESSAGES if shot in OPTION_INBOX else [*MESSAGES, READ_HISTORY] if include_history else MESSAGES
         if shot == "c11":
             messages = [*OPTION_MESSAGES, dict(MESSAGES[0], hub="work", signal_id="signal:work")]
+        if shot == ONBOARDING_INBOX:
+            messages = [TEAM_REPLY, dict(MESSAGES[1], message="Token refresh tests passed. Confirm which deployment target to use."),
+                        dict(READ_HISTORY, message="Finished the Settings layout review in Dark and Light mode."),
+                        *OPTION_MESSAGES[3:23]]
         scoped = [row for row in messages if hub in ("", row["hub"])]
         rows = [row for row in scoped if (filter_name != "unread" or row["unread"])
                 and (filter_name != "sent" or row.get("sent_by_me"))
@@ -404,6 +459,8 @@ def directory(request, *, include_history=False, retained_ids=(), shot=None):
         page["activity_bulk"] = bulk
         if outbound_gallery:
             page.update(activity_supports_sent=True, unread_count=outbound_global_unread(shot))
+        elif shot == ONBOARDING_INBOX:
+            page.update(activity_supports_sent=True)
         return dict(op="directory", **selector, **page)
     inventory = ([dict(row, copy_address=f'{row["hub"]}/{row["display_address"]}') for row in OPTION_FLEET if row["can_message"]]
                  if shot in OPTION_DIRECTORY else PEERS)
@@ -450,7 +507,7 @@ def response(request, now_ms, *, shot=None):
         return dict(page, **receipt)
     if op == "open_settings":
         hub = request.get("hub") or "personal"
-        return dict(op="settings", hub=hub, settings=dict(settings(hub, shot), launch_at_login=shot in {"d02", "d18"}), **receipt)
+        return dict(op="settings", hub=hub, settings=dict(settings(hub, shot), launch_at_login=shot in {"d02", "d18", ONBOARDING_APPS}), **receipt)
     if op == "paste_hub_invite" and request.get("parse_only"):
         raw = request.get("invite", "")
         url = json.loads(raw).get("url") if raw.startswith("{") else raw
@@ -481,7 +538,7 @@ def ndjson(frame):
 
 
 def validation_frames():
-    """Samples for all 11 IncomingFrame cases; unsolicited event samples aren't sent in a gallery run."""
+    """IncomingFrame samples; unsolicited event samples aren't sent in a gallery run."""
     now = FIXED_TIME_MS
     request = dict(request_id="gallery-validation", hub="personal")
     message = dict(hub="personal", signal_id=MESSAGES[0]["signal_id"], seq=MESSAGES[0]["seq"])
@@ -497,6 +554,8 @@ def validation_frames():
         response(dict(request, **message, op="read_activity_message"), now),
         dict(op="reopen_ui", reopen_id="gallery-reopen"),
         response(dict(request, op="clear_activity_history_protected"), now),
+        dict(op="export_hub_invite", hub="work", auth_mode="oidc", includes_token=False,
+             invite="cito setup --hub work --url https://work.example.com --auth oidc", notice="Hub invite copied."),
     ]
 
 
@@ -506,6 +565,20 @@ def require(condition, message):
 
 
 def validate():
+    menu = state(FIXED_TIME_MS, shot="menu-oidc-visibility")
+    empty = state(FIXED_TIME_MS, shot="menu-empty-auto-expanded")
+    require({row["scope"] for row in menu["fleet"]} == {"self", "workspace"} and not empty["fleet"] and
+            len(empty["available"]) == 3, "Missing mixed visibility or zero-listener discovery")
+    first_run = settings("personal", ONBOARDING_APPS)
+    require(len(first_run["apps"]) == 4 and not any(app["configured"] for app in first_run["apps"]) and
+            first_run["hubs"][0]["auto_listen"], "Missing one-ready-step first-run Settings state")
+    hub = next(hub for hub in hubs_for(ONBOARDING_HUB) if hub["name"] == "work")
+    require(hub["human_can_set_scope"] and hub["human_scope"] == hub["default_session_scope"] == "self",
+            "Missing independent OIDC visibility controls")
+    inbox = directory(dict(mode="activity"), shot=ONBOARDING_INBOX)
+    require(inbox["activity"][0] == TEAM_REPLY and inbox["activity_unread_count"] == 2 and
+            any(hub["status"] == "auth_required" and hub["name"] != TEAM_REPLY["hub"] for hub in hubs_for(ONBOARDING_INBOX)),
+            "Auth recovery must not block the reply on the connected Hub")
     for name, view in OUTBOUND_VIEWS.items():
         shot = f"outbound-{name}"
         request = dict(mode="activity", filter=view, query="no match" if name == "empty-filtered" else "")
@@ -576,7 +649,8 @@ def validate():
             service["inbound_mode_env"] == "outbound_only" and service["inbound_mode"] == "primary" and
             any(field["scope"] == "hub" and field["type"] == "secret" and field["configured"] and "value" not in field
                 for field in service["fields"]), "Missing ready credentials editor with environment-managed Delivery Mode")
-    require(frames[6]["ok"] is False and frames[-1]["ok"] is False, "Gallery must not execute mutations")
+    require(all(frame["ok"] is False for frame in frames if frame["op"] in {"composer_result", "error"}),
+            "Gallery must not execute mutations")
     calm, attention = (state(now, shot=key) for key in ("a09", "a10"))
     require(len(calm["fleet"]) == 9 and not calm["pending_approvals"] and len(attention["pending_approvals"]) == 1,
             "Option C must cover the same nine-agent fleet with and without approval attention")

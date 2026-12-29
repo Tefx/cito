@@ -668,6 +668,240 @@ with (home / 'ui-frames').open('x') as log:
 }
 
 #[test]
+fn companion_round_trips_hub_visibility_and_private_reply_advisory() {
+    use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
+    use std::os::unix::fs::PermissionsExt;
+
+    let host = Fixture::new(json!({}));
+    let issuer = renewable_oidc_issuer(&host);
+    let hub_port = port();
+    let url = format!("http://127.0.0.1:{hub_port}");
+    let hub = host.spawn(
+        NATIVE,
+        &[
+            "hub",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            &hub_port.to_string(),
+            "--data-dir",
+            host.state.join("hub").to_str().unwrap(),
+            "--auth",
+            "oidc",
+            "--issuer",
+            &issuer,
+            "--client-id",
+            "client",
+        ],
+        &[],
+    );
+    wait(|| {
+        assert!(!host.exited(hub), "OIDC test Hub exited");
+        std::net::TcpStream::connect(("127.0.0.1", hub_port)).is_ok()
+    });
+    let signing_key =
+        EncodingKey::from_rsa_pem(include_bytes!("../../hub/fixtures/rsa-private.pem")).unwrap();
+    let client = |user: &str| {
+        let f = Fixture::new(json!({"default_hub":"work","hubs":{
+            "work":{"url":url,"authMode":"oidc","issuer":issuer,"clientId":"client","autoListen":false},
+            "personal":{"url":"https://personal.example.com","authMode":"token","token":"fixture-access-token","enabled":false}
+        }}));
+        let now = cito_native::plugins::now_ms() / 1000;
+        let mut header = Header::new(Algorithm::RS256);
+        header.kid = Some("fixture".into());
+        let token = encode(
+            &header,
+            &json!({"iss":issuer,"sub":user,"aud":"client","iat":now,
+            "exp":now+600,"preferred_username":user}),
+            &signing_key,
+        )
+        .unwrap();
+        let path = f.state.join("oidc-token-work.json");
+        fs::write(
+            &path,
+            json!({"id_token":token,"issuer":issuer,"client_id":"client","expires_at":now+600,
+            "verified_user":user,"verified_principal_id":format!("oidc:{issuer}|{user}"),
+            "token_sha256":cito_native::core::identity::hash(&token)})
+            .to_string(),
+        )
+        .unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        f
+    };
+    let f = client("alice");
+    let peer = client("bob");
+    let meta = peer.provider("delivered_unconfirmed");
+    peer.daemon(&[]);
+    wait(|| {
+        peer.snapshot()["hubs"].as_array().is_some_and(|hubs| {
+            hubs.iter().any(|hub| {
+                hub["name"] == "work"
+                    && hub["status"] == "connected"
+                    && hub["capabilities"]["auth_valid"] == true
+            })
+        })
+    });
+    let listener = peer.tool(
+        "cito_listen",
+        json!({"hub":"work","scope":"workspace","about":"Review the deployment"}),
+        meta,
+    );
+    let recorder = f.dir.join("visibility-client");
+    script(
+        &recorder,
+        r#"#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+home = Path(os.environ['HOME'])
+with (home / 'ui-frames').open('x') as log:
+    sent = False
+    for line in sys.stdin:
+        frame = json.loads(line)
+        if frame['op'] == 'whoami':
+            # This inspection result is not part of Swift's IncomingFrame enum.
+            tmp = home / 'identity.tmp'
+            tmp.write_text(line)
+            tmp.replace(home / 'identity.json')
+            continue
+        log.write(line)
+        log.flush()
+        if not sent and frame['op'] == 'state' and any(
+                hub['name'] == 'work' and hub.get('human_can_set_scope') for hub in frame.get('hubs', [])):
+            sent = True
+            for op, hub, request, extra in (
+                ('whoami', 'work', 'identity', {}),
+                ('export_hub_invite', 'work', 'team-invite', {}),
+                ('export_hub_invite', 'personal', 'redacted-invite', {}),
+                ('export_hub_invite', 'personal', 'credential-invite', {'include_token': True}),
+            ):
+                print(json.dumps(dict(op=op, request_id=request, hub=hub, **extra)), flush=True)
+"#,
+    );
+    let daemon = f.daemon(&[
+        ("CITO_DISABLE_UI", "0"),
+        ("CITO_UI_BINARY", recorder.to_str().unwrap()),
+    ]);
+    let frame = |request: &str, op: &str| {
+        let mut result = None;
+        wait(|| {
+            result = ui_frames(&f)
+                .into_iter()
+                .find(|v| v["request_id"] == request && v["op"] == op);
+            result.is_some()
+        });
+        result.unwrap()
+    };
+    let identity_path = f.home.join("identity.json");
+    wait(|| identity_path.is_file());
+    let identity = read_json(identity_path);
+    assert_eq!(identity["request_id"], "identity");
+    assert_eq!(identity["op"], "whoami", "{identity}");
+    assert_eq!(identity["principal_id"], format!("oidc:{issuer}|alice"));
+    assert_eq!(identity["human_scope"], "self");
+    assert_eq!(identity["default_session_scope"], "self");
+    for (request, hub, mode, includes_token) in [
+        ("team-invite", "work", "oidc", false),
+        ("redacted-invite", "personal", "token", false),
+        ("credential-invite", "personal", "token", true),
+    ] {
+        let invite = frame(request, "export_hub_invite");
+        assert_eq!(invite["ok"], true, "{invite}");
+        assert_eq!(invite["hub"], hub);
+        assert_eq!(invite["auth_mode"], mode);
+        assert_eq!(invite["includes_token"], includes_token);
+        assert_eq!(
+            invite["invite"]
+                .as_str()
+                .unwrap()
+                .contains("fixture-access-token"),
+            includes_token
+        );
+        if request == "redacted-invite" {
+            assert!(invite["notice"].is_string(), "{invite}");
+        }
+        assert!(!invite["notice"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("fixture-access-token"));
+    }
+    let work = |snapshot: &Value| {
+        snapshot["hubs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "work")
+            .unwrap()
+            .clone()
+    };
+    let before = work(&f.snapshot());
+    f.action_ok(json!({"op":"setup_save_hub","request_id":"session-default","name":"work","original_name":"work",
+        "edit":true,"expected_profile_generation":before["profile_generation"],"expected_url":url,
+        "config":{"auth_mode":"oidc","default_session_scope":"workspace"}}));
+    let saved = frame("session-default", "settings");
+    assert_eq!(saved["committed"], true, "{saved}");
+    let live = work(&saved["settings"]);
+    assert_eq!(live["default_session_scope"], "workspace");
+    assert_eq!(live["auto_listen"], false);
+    // The local Settings commit can lead the reconnecting Hub's Inbox sample.
+    wait(|| work(&f.snapshot())["human_can_set_scope"] == true);
+    assert_eq!(work(&f.snapshot())["human_scope"], "self");
+    let apply_inbox_scope = |scope, request| {
+        let inbox = work(&f.snapshot());
+        f.action_ok(json!({"op":"human_inbox_update","hub":"work","request_id":request,"scope":scope,
+            "expected_authority":inbox["action_authority"],"expected_node_id":inbox["human_listener_id"],
+            "expected_control_revision":inbox["human_control_revision"]}));
+        let updated = frame(request, "state");
+        assert_eq!(updated["committed"], true, "{updated}");
+        let live = work(&updated);
+        assert_eq!(live["human_scope"], scope);
+        assert_eq!(live["default_session_scope"], "workspace");
+    };
+    apply_inbox_scope("workspace", "share-inbox");
+    apply_inbox_scope("self", "hide-inbox");
+    f.action_ok(json!({"op":"open_directory","mode":"directory","hub":"work"}));
+    let (status, sent) = f.action(
+        json!({"op":"send_signal","request_id":"private-thread","hub":"work",
+        "to":listener["listener_id"],"message":"Review the test result"}),
+    );
+    assert_eq!(status, 200, "{sent}");
+    let publication = frame("private-thread", "composer_result");
+    assert_eq!(publication["committed"], true, "{publication}");
+    assert_eq!(publication["signal_id"], sent["signal_id"]);
+    assert_eq!(publication["warning"], sent["warning"]);
+    assert!(publication["warning"]
+        .as_str()
+        .unwrap()
+        .contains("up to 7 days"));
+    assert!(publication["maintenance_warning"].is_null());
+
+    let open = Fixture::new(json!({}));
+    let (_, open_port) = open.hub();
+    // The reviewed invite choice is local, not read from the invite.
+    let invite = format!("cito setup --hub studio --url http://127.0.0.1:{open_port} --auth none");
+    let review = f.action_ok(json!({"op":"paste_hub_invite","invite":invite,"parse_only":true}));
+    f.action_ok(json!({"op":"setup_save_hub","request_id":"add-without-auto","set_default":false,"auto_listen":false,
+        "expected_name":review["config"]["resolved_name"],"reviewed_invite":{
+            "invite":invite,"revision":review["config"]["review"]["revision"],"changes":{}
+        }}));
+    let joined = frame("add-without-auto", "settings");
+    assert_eq!(joined["committed"], true, "{joined}");
+    let settings = &joined["settings"];
+    let studio = settings["hubs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "studio")
+        .unwrap();
+    assert_eq!(studio["auto_listen"], false);
+    assert_eq!(studio["is_default"], false);
+    assert_eq!(work(settings)["is_default"], true);
+
+    f.signal(daemon, libc::SIGTERM);
+    assert!(f.wait_for_exit(daemon, REOPEN_TIMEOUT).success());
+    replay_daemon_frames(&f, "after-team-visibility");
+}
+
+#[test]
 fn legacy_hub_rename_refusal_is_correlated_on_the_companion_pipe() {
     let p = port();
     let f = Fixture::new(

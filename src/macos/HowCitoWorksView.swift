@@ -6,7 +6,7 @@ struct HowCitoWorksView: View {
     let close: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: CitoTokens.Spacing.small) {
+        VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
             Text("How Cito Works").font(CitoTokens.question)
                 .accessibilityAddTraits(.isHeader)
             diagram
@@ -17,9 +17,12 @@ struct HowCitoWorksView: View {
                 }
                 GridRow {
                     topic("Local vs Cloud MCP", "Set up apps on this Mac in Agent Apps. For apps elsewhere, use a Hub’s Remote MCP URL.")
-                    topic("Incoming Message Safety", "Warn Agents flags messages from unverified senders. Agent Management separately sets who can change sessions.")
+                    topic("Incoming Message Safety", "Warn Agents flags unverified senders. Agent Management sets who can change sessions.")
                 }
             }
+            CitoTokens.Hairline()
+            topic("Visibility (Only Me vs Everyone)",
+                  "On team sign-in Hubs, Everyone lets teammates find you and start chats. Only Me hides you from the directory. Where supported, people you message can reply in-thread for up to 7 days.", wide: true)
             CitoActionBar(verticalPadding: 0) {
                 Button("Done", action: close).keyboardShortcut(.defaultAction)
                     .buttonStyle(CitoPrimaryActionStyle())
@@ -56,15 +59,17 @@ struct HowCitoWorksView: View {
         .foregroundStyle(CitoTokens.foreground(.accent))
         .multilineTextAlignment(.center)
         .padding(.vertical, CitoTokens.Spacing.small)
-        .frame(maxWidth: .infinity, minHeight: 68)
+        .frame(maxWidth: .infinity, minHeight: 56)
         .background(CitoTokens.background(.accent), in: RoundedRectangle(cornerRadius: CitoTokens.Radius.card))
     }
 
-    private func topic(_ title: String, _ detail: String) -> some View {
-        CitoCard(fillsRow: true) {
+    private func topic(_ title: String, _ detail: String, wide: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
             Text(verbatim: title).font(CitoTokens.body.weight(.semibold)).accessibilityAddTraits(.isHeader)
             Text(verbatim: detail).font(CitoTokens.secondary).foregroundStyle(CitoTokens.foreground(.muted))
         }
-        .frame(width: (Self.width - 2 * CitoTokens.Spacing.page - CitoTokens.Spacing.small) / 2)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(width: wide ? Self.width - 2 * CitoTokens.Spacing.page :
+               (Self.width - 2 * CitoTokens.Spacing.page - CitoTokens.Spacing.small) / 2, alignment: .leading)
     }
 }
