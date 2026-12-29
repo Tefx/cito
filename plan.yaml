@@ -115993,7 +115993,7 @@ phases:
       to Wave 3 views + consolidate-gallery.)'
   - id: v136.site-docs
     name: Website Mobile Hero Fix, Retired MCP App Doc Removal & Contract/Docs Synchronization
-    status: claimed
+    status: done
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       scope:\n  allowed_paths:\n    - site/index.html\n    - site/styles/main.css\n\
       \    - site/styles/tokens.css\n    - site/scripts/hero-preview.js\n    - site/scripts/site-ui.js\n\
@@ -116078,6 +116078,23 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-29T08:29:19.244349Z'
+    done_at: '2026-12-29T08:41:10.863335+00:00'
+    evidence: Rebased onto main as e82e5a8ce49ff2d941dc74596f4c7f08c781f43c (source
+      5b3410fcf37e8327e011350507253fe55bd1d601; 16 files changed, 185 insertions,
+      135 deletions). [SITE-1] hero eyebrow updated to `Built for Pi · Open to Codex,
+      Grok & more`; Chromium 159.0.8154.6 DPR 2 measured 1 line, 31.5px at both 402x874
+      and 390x844 in light and dark with zero horizontal overflow. [SITE-2] retired
+      all references to ui://cito/listener, cito_poll, mcp-app.mjs in maintained site/,
+      docs/, README.md; documented 9 standard tools, empty resources/list, explicit
+      ack_all:false inbox check (plus legacy omission page-ACK disclosure), and dual
+      Markdown + structuredContent budgeting. [SITE-3] synced Inbox/Directory/Add
+      Hub/Incoming Message Safety/manifest reload/badge capabilities/Linux Pi-to-Pi
+      quickstart and linked all 9 archived plates in docs/design/v038-approved/ from
+      the 3 UI contracts. [SITE-4] site-clipboard.mjs 38/38 pass; site-visual-audit.mjs
+      40/40 cells + 2 supplemental Hosting cases pass; stale grep 0 matches in maintained
+      files (11 matches remain strictly in immutable historical HTML previews docs/design/macos/approved/option-c-complete.html
+      and docs/design/website/preview.html, untouched per allowed_paths); git diff
+      --check & 9/9 plate checksums OK. Worktree removed and branch deleted.
   - id: v136.macos-settings-menu
     name: 'macOS Settings & Menu Popover Views: Unified Add Hub Sheet, Honest Reload
       & IA Simplification'
