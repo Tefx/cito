@@ -119535,7 +119535,7 @@ phases:
   - id: v139.sec-entropy-http
     name: 'Wave 1: Fail-Closed UUID Entropy, Strict HTTP Framing & Pre-Auth RPC 413
       Cap'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [V139-SEC-ENTROPY-HTTP] (a) plugin_support/request.rs & core/registration.rs:\
       \ Provide a fallible try_random_uuid_v4() -> Result<String> that fails closed\
@@ -119576,6 +119576,22 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-30T13:20:52.798846Z'
+    done_at: '2026-12-30T13:38:02.904759+00:00'
+    evidence: 'Fast-forwarded onto main as 2b47e70b0e0272c37cacb32c8e2644314301bbc7
+      (5 files, +552/-99; worktree removed; codegraph synced 5 files / 247 nodes).
+      Implemented fail-closed try_random_uuid_v4() used by human/agent registration
+      owner tokens; strict HTTP response framing (CRLF, RFC header names, digits-only
+      Content-Length, chunk framing/trailers); pre-auth Hub RPC 413 body cap (plus
+      chunked uploads rejected pre-auth with 400); and EgressClient::post_status_with_pre_send
+      stage-aware pre-transmit-only cancellation guard for v139.webhook-and-channels.
+      Verified: clippy --all-targets -D warnings PASS (2m55s), --lib plugin_support::request/registration/http_client/hub::http
+      33 passed, --lib support::request/core::auth::tests/core::transport::tests/hub_http_security
+      66 passed, http_browser_boundary_and_idle_sse_shutdown 1 passed, scoped rustfmt
+      --check and git diff --check PASS. Note: remaining security-token caller core/state.rs:934
+      (dispatcher_token) and other random_uuid_v4 callers outside scope logged for
+      v139.consolidate; --test hub full run (4 tests) not yet executed because the
+      filter `auth_cases` matched 0 tests (will run in v139.webhook-and-channels and
+      v139.consolidate).'
   - id: v139.webhook-and-channels
     name: 'Wave 1: Webhook Credential-Epoch Fencing & Channel Test Timeout/Retirement'
     status: claimed
