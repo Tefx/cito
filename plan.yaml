@@ -117846,6 +117846,7 @@ phases:
     - v137.r1-repair
     - v137.r2-repair
     - v137.r3-repair
+    - v137.r4-repair
     agent: integration-verifier
   - id: v137.blind-verify
     name: Black-Box Public Surface Verification (Mode A CLI, MCP tools/list & Error
@@ -117884,6 +117885,7 @@ phases:
     - v137.r1-repair
     - v137.r2-repair
     - v137.r3-repair
+    - v137.r4-repair
     agent: blind-tester
   - id: v137.uiux-audit
     name: Blind Multimodal UI/UX Audit (Dark & Light Actuals on Visum vs v2 Approved
@@ -117931,6 +117933,7 @@ phases:
     - v137.r1-repair
     - v137.r2-repair
     - v137.r3-repair
+    - v137.r4-repair
     agent: uiux-auditor
   - id: v137.doc-parity
     name: Documentation & Website Parity Review (S1 Windows L1+L2 & S2 Baseline Docs
@@ -117974,6 +117977,7 @@ phases:
     - v137.r1-repair
     - v137.r2-repair
     - v137.r3-repair
+    - v137.r4-repair
     agent: doc-reviewer
   - id: v137.gate
     name: Independent MILESTONE_GATE / FULL Acceptance Gate (v0.39.0 Unified Feature
@@ -118013,6 +118017,7 @@ phases:
     - v137.r1-repair
     - v137.r2-repair
     - v137.r3-repair
+    - v137.r4-repair
     agent: gate-reviewer
   - id: v137.r1-repair
     name: Post-Verification Repair Round 1 (Inbox Button Treatment, WCAG Harness +
@@ -118273,3 +118278,90 @@ phases:
       skipped, Telegram binary 41 passed, Swift macOS 13 typecheck PASS, Swift 465
       core/store/corpus + 24 rendered passed (same SecurityAgent foreground WindowServer
       focus failure).'
+  - id: v137.r4-repair
+    name: Post-Gate Repair Round 4 (SPEC.md:140 Pre-Commit Automatic Auto-Listen Checkbox
+      & SPEC.md:182 Redacted Token Invite Access Token Field)
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - crates/cito-native/src/core/daemon/http_actions.rs\n\
+      \    - crates/cito-native/src/core/daemon/http_actions/prepare.rs\n    - crates/cito-native/src/core/daemon/http_actions/profiles.rs\n\
+      \    - crates/cito-native/src/core/host_hub.rs\n    - crates/cito-native/src/core/daemon/tests.rs\n\
+      \    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs\n    -\
+      \ crates/cito-native/tests/support/ui/pipe.rs\n    - src/macos/WireModels.swift\n\
+      \    - src/macos/SettingsStore.swift\n    - src/macos/SettingsHubSheets.swift\n\
+      \    - tests/macos/StoreTests.swift\n    - docs/DESIGN.md\n    - docs/UI_CONTRACT.md\n\
+      \  blocked_paths:\n    - plan.yaml\n    - crates/cito-native/Cargo.toml\n  \
+      \  - Cargo.lock\n    - bin/**\n    - plugins/*/bin/**\n\n[REQUIRES_SKILL: dse-closure]\n\
+      \nDeliver:\n- [M4/S2 · SPEC.md:140] `crates/cito-native/src/core/daemon/http_actions.rs`,\
+      \ `prepare.rs`, `profiles.rs`, `host_hub.rs`, `src/macos/WireModels.swift`,\
+      \ `SettingsStore.swift`, `SettingsHubSheets.swift`, `docs/DESIGN.md`, `docs/UI_CONTRACT.md`:\n\
+      \  - With Access set to Automatic on Add Hub (Manual setup & invite review),\
+      \ resolve the Hub's concrete `auth_mode` (`token` | `none` | `oidc`) before\
+      \ committing and present a concrete checked/unchecked `Auto-listen on this Mac`\
+      \ checkbox (`☑` by default for resolved `token`/`none`, `☐` by default for resolved\
+      \ `oidc`; never committing `autoListen` in the same request that first discovers\
+      \ `auth_mode`).\n  - If the user clicks `Add Hub` while `auth_mode` is still\
+      \ unresolved, trigger preview/discovery first so the user sees and confirms\
+      \ the resolved checkbox before commit rather than committing blindly. Preserve\
+      \ explicit user toggles and existing-Hub edit invariance (never coercing or\
+      \ losing saved preferences on edit, nor opting in on unreachable Hubs).\n  -\
+      \ Revert the softened `\"Use access default\"` / save-time-discovery prose in\
+      \ `docs/DESIGN.md` and `docs/UI_CONTRACT.md` so both match `SPEC.md:140` verbatim.\n\
+      - [M5/S2 · SPEC.md:182] `src/macos/SettingsHubSheets.swift`, `SettingsStore.swift`,\
+      \ `crates/cito-native/src/core/daemon/http_actions.rs`, `prepare.rs`, `profiles.rs`:\n\
+      \  - When pasting a redacted Token invite (e.g. `cito setup --print-invite`\
+      \ default output: `auth_mode == \"token\"` and `!review.usesInviteToken`), render\
+      \ an endpoint-bound `SecureField(\"Access Token\", ...)` directly inside `reviewSection`\
+      \ and forward the user-entered token strictly bound to that reviewed endpoint\
+      \ on join (clearing/never carrying entered credentials across URL or invite\
+      \ changes).\n- [Tests] `crates/cito-native/src/core/daemon/tests.rs`, `crates/cito-native/tests/support/daemon/discovery_and_setup.rs`,\
+      \ `crates/cito-native/tests/support/ui/pipe.rs`, `tests/macos/StoreTests.swift`:\n\
+      \  - Add discriminating Rust daemon, UI-pipe round-trip, and Swift store/sheet\
+      \ tests proving (1) pre-commit `auth_mode` resolution + concrete checkbox defaults\
+      \ (`☑` token/none, `☐` oidc) + unresolved-click preview-before-commit fence\
+      \ + unreachable-Hub fail-closed behavior, and (2) redacted Token invite review\
+      \ `Access Token` entry, endpoint-bound join success, and zero credential carryover\
+      \ across URL edits.\n\nImplementation Notes (Non-Binding):\n- Extend existing\
+      \ URL/name health preview probe (`preview_hub_name` across `prepare.rs`, `http_actions.rs`,\
+      \ `profiles.rs`, `host_hub.rs`, `WireModels.swift`, `SettingsStore.swift`) to\
+      \ return resolved `auth_mode` (and keep local-preview vs remote-probe boundaries\
+      \ clean) so `SettingsHubSheets.swift:310-322` replaces the 3-option `Use access\
+      \ default` picker with the concrete checkbox once resolved.\n- Check `SettingsHubSheets.swift:213-250`\
+      \ (`reviewSection`) and `SettingsStore.swift:1398-1425` (`joinInvite`) for redacted\
+      \ token invite state (`review.usesInviteToken == false` with `authenticationMode\
+      \ == \"token\"`) and ensure `reviewed_invite.changes` or daemon's existing reviewed-invite\
+      \ token interface binds the entered token strictly to the reviewed revision/endpoint\
+      \ without weakening URL-change credential clearing.\n- Check `docs/DESIGN.md:61`\
+      \ and `docs/UI_CONTRACT.md:109` for the `\"Use access default\"` / save-time\
+      \ discovery copy to restore to `SPEC.md:140`.\n\nBoundary:\n- Owner: senior-engineer.\
+      \ Strict `allowed_paths` & `blocked_paths`; keep `Cargo.toml` at `0.38.0`, `state.sqlite`\
+      \ at `PRAGMA user_version = 8`, zero git tags/releases/GHCR pushes, zero `bin/**`\
+      \ or live `~/.cito/` edits, zero core integration hardcoding, and clean git\
+      \ status.\n\nAdmit:\n- Both `SPEC.md:140` and `SPEC.md:182` gaps closed end-to-end\
+      \ across Rust daemon, macOS SwiftUI client, and docs with discriminating Rust\
+      \ + UI-pipe + Swift regression tests; targeted Rust & Swift suites, `cargo fmt\
+      \ --all -- --check`, and `cargo clippy --workspace --all-targets --locked --\
+      \ -D warnings` pass.\n\nRecovery:\n- If root-cause investigation requires edits\
+      \ outside `allowed_paths` or conflicts with `SPEC.md`, pause and report a minimal\
+      \ counterexample to the Orchestrator."
+    verification: 'cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && cargo test --locked --lib daemon:: && cargo nextest
+      run --locked --test native -E ''test(auto_listen) | test(hub_name) | test(invite)
+      | test(preview) | test(pipe)'' && tests/macos/run_swift_tests.sh'
+    refs:
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/http_actions/prepare.rs
+    - crates/cito-native/src/core/daemon/http_actions/profiles.rs
+    - crates/cito-native/src/core/host_hub.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs
+    - crates/cito-native/tests/support/ui/pipe.rs
+    - src/macos/WireModels.swift
+    - src/macos/SettingsStore.swift
+    - src/macos/SettingsHubSheets.swift
+    - tests/macos/StoreTests.swift
+    - docs/DESIGN.md
+    - docs/UI_CONTRACT.md
+    depends_on:
+    - v137.r3-repair
+    agent: senior-engineer
