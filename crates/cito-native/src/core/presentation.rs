@@ -225,7 +225,7 @@ fn format_presentation_error(raw: &str, companion: bool) -> String {
     if !companion && message == LOCAL_HUB_REQUIRED {
         return message.into();
     }
-    if message == coded_error(REMOTE_HUB_URL_ERROR).1 {
+    if message == coded_error(REMOTE_HUB_URL_ERROR).1.trim_start() {
         return "Enter a Hub URL using HTTP or HTTPS, without credentials, query, or fragment."
             .into();
     }
@@ -350,4 +350,19 @@ pub(super) fn format_host_name_status(host: &Value) -> String {
         "Host name: {}\n  Configured override: {}\n  OS default: {}\n  CITO_HOST_NAME override: {}\n",
         name("effective"), name("configured"), name("os_default"), name("environment")
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{companion_error, presentation_error};
+    use crate::core::primitives::validate_nats_url;
+
+    #[test]
+    fn invalid_hub_url_keeps_the_same_guidance_in_cli_and_companion() {
+        let raw = validate_nats_url("invalid").unwrap_err();
+        let expected =
+            "Enter a Hub URL using HTTP or HTTPS, without credentials, query, or fragment.";
+        assert_eq!(presentation_error(&raw), expected);
+        assert_eq!(companion_error(&raw), expected);
+    }
 }

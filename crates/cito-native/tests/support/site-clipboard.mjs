@@ -903,13 +903,13 @@ function synopses(text) {
 }
 
 test('architecture CLI synopsis flags match Rust usage', () => {
-  const cli = coreSource('cli.rs');
+  const cli = coreSource('cli/usage.rs');
   const mainUsage = usage(cli);
   const commandSection = mainUsage.match(/\nCommands:\n([\s\S]+?)\n\n/)?.[1];
-  assert.ok(commandSection, 'cli.rs USAGE: missing commands');
+  assert.ok(commandSection, 'cli/usage.rs USAGE: missing commands');
   const commands = new Set([...commandSection.matchAll(/^\s+([\w-]+)\s+/gm)].map(([, name]) => name));
   const commandUsage = cli.match(/\bfn command_usage\([^\n]*\{([\s\S]*?)\n}/)?.[1];
-  assert.ok(commandUsage, 'cli.rs: missing command_usage');
+  assert.ok(commandUsage, 'cli/usage.rs: missing command_usage');
   const expected = synopses(mainUsage);
   const selectorSynopsis = new Map();
   const normalize = text => text.trim().replace(/\s+/g, ' ');
@@ -917,7 +917,7 @@ test('architecture CLI synopsis flags match Rust usage', () => {
   expected.delete('help');
   for (const [, name, literal] of commandUsage.matchAll(/"([\w-]+)"\s*=>\s*(?:\{\s*)?"((?:[^"\\]|\\.)*)"/g)) {
     const forms = synopses(literal.replaceAll('\\n', '\n'));
-    assert.ok(forms.size, `cli.rs command_usage: missing synopsis for ${name}`);
+    assert.ok(forms.size, `cli/usage.rs command_usage: missing synopsis for ${name}`);
     for (const [key, value] of forms) expected.set(key, value);
     if (name === 'inbox' || name === 'send') {
       selectorSynopsis.set(name, normalize(literal.split(/\n(?=[A-Z])/)[0].replace(/^Usage: /, '')));
@@ -928,7 +928,7 @@ test('architecture CLI synopsis flags match Rust usage', () => {
   expected.set('hub', flags(hubUsage));
   expected.set('setup', flags(setupUsage));
   const sourceCommands = new Set([...expected.keys()].filter(key => key !== 'cito').map(key => key.split(' ')[0]));
-  assert.deepEqual(inventoryDrift('cli.rs USAGE vs command usage', commands, sourceCommands), []);
+  assert.deepEqual(inventoryDrift('cli/usage.rs USAGE vs command usage', commands, sourceCommands), []);
 
   const cliReference = codeBlocks(sectionFrom(architecture, 'cli-commands')).map(([, , , code]) => decodeHtml(code));
   const design = readFileSync(new URL('docs/DESIGN.md', root), 'utf8');
@@ -942,7 +942,7 @@ test('architecture CLI synopsis flags match Rust usage', () => {
   const setupForms = cliReference.filter(example => example.startsWith('cito setup ')).join('\n').split('\n');
   assert.deepEqual(setupForms.filter(line => line.includes('--open-app')), ['cito setup --open-app']);
   const printUrlUsage = setupUsage.match(/^  (--print-mcp-url .*?)\s{2,}/m)?.[1];
-  assert.ok(printUrlUsage, 'setup.rs USAGE: missing MCP URL synopsis');
+  assert.ok(printUrlUsage, 'cli/usage.rs SETUP_USAGE: missing MCP URL synopsis');
   assert.deepEqual(setupForms.filter(line => line.includes('--print-mcp-url')), [`cito setup ${printUrlUsage}`]);
   const hubSynopsis = hubUsage.split(/\n[ \t]*(?=cito hub)/).map(normalize);
   const hubReference = cliReference.filter(example => example.startsWith('cito hub '))
@@ -951,15 +951,6 @@ test('architecture CLI synopsis flags match Rust usage', () => {
   assert.match(setupUsage, /Auth mode 'none' means No Auth\./);
   assert.match(sectionFrom(architecture, 'cli-commands'), /Auth mode <code>none<\/code> means <strong>No Auth<\/strong>/);
   const documented = synopses(cliReference.join('\n'));
-  // This documentation can land before the CLI setup changes. Check the new
-  // synopsis in that checkout too, then use the native usage after integration.
-  if (!commands.has('whoami')) {
-    const nextSetupFlags = new Set(['--include-token', '--default-session-scope', '--auto-listen', '--no-auto-listen']);
-    assert.deepEqual(documented.get('whoami'), new Set(['--hub', '--json']));
-    assert.deepEqual(documented.get('setup').difference(expected.get('setup')), nextSetupFlags);
-    documented.delete('whoami');
-    documented.set('setup', documented.get('setup').difference(nextSetupFlags));
-  }
   const errors = inventoryDrift('architecture.html CLI forms', new Set(documented.keys()), new Set(expected.keys()));
   for (const [key, expectedFlags] of expected) {
     if (documented.has(key)) errors.push(...inventoryDrift(`architecture.html cito${key === 'cito' ? '' : ` ${key}`}`, documented.get(key), expectedFlags));
