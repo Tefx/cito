@@ -118873,7 +118873,7 @@ phases:
       native -- telegram 12 passed / 0 failed.'
   - id: v138.plugin-support-and-harnesses
     name: Plugin Support & Harness Entrypoint Cleanup ([V138-SHARED-PRIMS](f))
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [V138-SHARED-PRIMS] (#43-core, sub-item f — plugin_support & agent\
       \ harness entrypoints):\n  1. Delete dead socket_call_with_timeout in crates/cito-native/src/plugin_support/ipc.rs:140-153.\n\
@@ -118923,6 +118923,17 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-30T10:32:43.199429Z'
+    done_at: '2026-12-30T10:50:21.113429+00:00'
+    evidence: 'Rebased cleanly and fast-forwarded onto main as c401ecaa127f7775c377be7048d30094b5125572
+      (original commit 3a9332c9; 9 files changed, 258 insertions, 154 deletions; worktree
+      removed). All 6 plugin_support & harness entrypoint items completed: deleted
+      unused socket_call_with_timeout, removed orphan Antigravity activity op (updated
+      test to discover_sessions), shared deadline-aware Unix socket connector between
+      Claude and bridge, added remaining_budget(deadline) for Antigravity/Codex, enforced
+      admit_plugin_request before dispatch in claude::handle, and exported plugin_support::caller
+      (same_workspace + caller metadata/env helpers with unit tests). Verified: clippy
+      --all-targets -D warnings PASS, --lib support 46 passed / 0 failed, --test native
+      antigravity/claude/codex 72 passed / 0 failed, claude admission test 1 passed.'
   - id: v138.core-shared-prims-and-layer
     name: Layer-Inversion Removal, Shared Core Primitives & Manifest Admission ([V138-LAYER-INV],
       [V138-SHARED-PRIMS](a-e, f-core))
