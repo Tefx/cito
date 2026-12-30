@@ -120645,7 +120645,7 @@ phases:
   - id: v139.r2-repair
     name: 'R2 Repair: Shared-Root Single-App/Quarantine/Endpoint Closure, Malformed-Config
       Shim Fixture & Preflight Receipt Parity (v139)'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [purge-preservation-bypassed-by-single-app-removal / V139-SEC-PURGE]\
       \ crates/cito-native/src/core/daemon/mcp.rs:581-594, core/setup/integration.rs:125-140,199-272:\
@@ -120714,3 +120714,5 @@ phases:
     - v139.r1-reply-profile
     - v139.r1-webhook-economy
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-30T16:47:35.973762Z'
