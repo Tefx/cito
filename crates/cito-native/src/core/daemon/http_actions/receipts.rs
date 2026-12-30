@@ -35,7 +35,9 @@ impl ActionReply {
                         body["error_code"] = json!(code);
                         body["committed"] = json!(false);
                     }
-                    if action["op"] == "set_host_name" {
+                    if matches!(string(action, "op"), "set_host_name" | "setup_save_hub")
+                        || (action["op"] == "paste_hub_invite" && action["parse_only"] != true)
+                    {
                         body["committed"] = json!(false);
                     }
                     400
@@ -467,7 +469,7 @@ impl DaemonService {
         match result {
             Ok(value) => {
                 frame["committed"] = json!(value["committed"] == true);
-                for key in ["warning", "maintenance_warning", "error"] {
+                for key in ["warning", "maintenance_warning", "error", "durability"] {
                     if let Some(field) = value.get(key) {
                         frame[key] = field.clone();
                     }

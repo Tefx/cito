@@ -5798,6 +5798,61 @@ fn stream_retries_require_exact_bytes_and_no_unproven_parent() -> Result<(), Str
 }
 
 #[test]
+fn public_exact_reply_requires_a_retained_parent_and_replays_only_exact_wire_bytes(
+) -> Result<(), String> {
+    let f = Fixture::new();
+    let auth = HubAuth::new("token", Some("fixture-token".into()), None, None)?;
+    let who =
+        auth.authenticate_mcp(&[("authorization".into(), "Bearer fixture-token".into())].into())?;
+    let call = |name, args| f.mcp(&auth, &who, name, args, Value::Null);
+    let sender = call("cito_listen", json!({"session":"sender","about":"Sender"}));
+    let recipient = call(
+        "cito_listen",
+        json!({"session":"recipient","about":"Recipient"}),
+    );
+    let parent = call(
+        "cito_send",
+        json!({"session":"sender","to":recipient["listener_id"],"message":"Parent"}),
+    );
+    let inbox = call("cito_inbox", json!({"session":"recipient","ack_all":false}));
+    assert_eq!(inbox["signals"][0]["seq"], parent["seq"], "{inbox}");
+    let reply = json!({"signal_id":"reply","in_reply_to":parent["signal_id"],"parent_seq":parent["seq"],
+        "from":{"listener_id":recipient["listener_id"]},"message":"Answer"});
+    let publish = |bytes: &[u8], scoped| {
+        f.hub.rpc(
+            "js_publish",
+            &json!({
+                "subject":format!("cito.signal.{}", s(&sender, "listener_id")),
+                "scoped_reply":scoped,"data_b64":B64.encode(bytes),"msg_id":"reply-key"
+            }),
+            Some(&who),
+        )
+    };
+    let raw = serde_json::to_vec(&reply).unwrap();
+    assert!(publish(&raw, false)
+        .unwrap_err()
+        .contains("exact reply operation"));
+    let mut altered = reply.clone();
+    altered["from"]["listener_id"] = json!("different-node");
+    assert!(publish(&serde_json::to_vec(&altered).unwrap(), true)
+        .unwrap_err()
+        .contains("does not identify a reply parent"));
+    let first = publish(&raw, true)?;
+    f.hub.inner.db.execute(
+        "DELETE FROM hub_signals WHERE seq=?",
+        &[parent["seq"].clone()],
+    )?;
+    let replay = publish(&raw, true)?;
+    assert_eq!(replay["seq"], first["seq"]);
+    assert_eq!(replay["duplicate"], true);
+    let different_bytes = serde_json::to_vec_pretty(&reply).unwrap();
+    assert!(publish(&different_bytes, true)
+        .unwrap_err()
+        .contains("different publication"));
+    Ok(())
+}
+
+#[test]
 fn authenticated_receipts_precede_fresh_validation_and_bind_intent() -> Result<(), String> {
     let f = Fixture::new();
     let a = principal("alice");

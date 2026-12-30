@@ -416,6 +416,11 @@ pub(in crate::core::daemon) fn repoint_hub_aliases(
     Ok(())
 }
 
+pub(super) enum HubSave {
+    Durable { maintenance: Result<(), String> },
+    Unverified(AtomicWriteError),
+}
+
 impl DaemonService {
     pub(super) fn validate_endpoints(
         &self,
@@ -478,7 +483,7 @@ impl DaemonService {
         before: &Value,
         trust_choice: Option<&Value>,
         review: Option<&Value>,
-    ) -> Result<Result<(), String>, String> {
+    ) -> Result<HubSave, String> {
         let editing = target.original.is_some();
         let original = target.original.clone().unwrap_or_default();
         let reset_name = target.reset_name;
@@ -672,7 +677,7 @@ impl DaemonService {
         };
         let mut candidate = before.clone();
         prepare(&mut candidate)?;
-        if editing && original != target.name && source_profile.is_object() {
+        let rename = if editing && original != target.name && source_profile.is_object() {
             let url = configured_hub_url(&saved_config);
             if self
                 .state
@@ -701,15 +706,18 @@ impl DaemonService {
                 })
                 .cloned()
                 .unwrap_or_default();
-            candidate["pending_hub_rename"] = PendingHubRename {
+            let intent = PendingHubRename {
                 from: original.clone(),
                 to: target.name.clone(),
                 source_profile: source_profile.clone(),
                 reset_name,
                 route_url,
-            }
-            .to_value();
-        }
+            };
+            candidate["pending_hub_rename"] = intent.to_value();
+            Some(intent)
+        } else {
+            None
+        };
         let commit = |raw: &mut Value| {
             self.check_profile_generation(action, raw, &original)?;
             if before != raw {
@@ -744,11 +752,14 @@ impl DaemonService {
             Ok(()) => (),
             Err(AtomicWriteError::NotPublished(error)) => return Err(error),
             Err(error @ AtomicWriteError::Published { .. }) => {
-                return Ok(Err(error.to_string()));
+                return Ok(HubSave::Unverified(error));
             }
         }
         if editing && original != "local" && !source_profile.is_object() {
-            return Ok(Ok(())); // The committed rename was verified above; no runtime work to repeat.
+            // The committed rename was verified above; no runtime work to repeat.
+            return Ok(HubSave::Durable {
+                maintenance: Ok(()),
+            });
         }
         {
             let name = &target.name;
@@ -768,7 +779,7 @@ impl DaemonService {
                 .is_some_and(|url| Some(url) == after_endpoint.as_deref());
             if !editing || *name == original {
                 let after_url = configured_hub_url(&saved_config);
-                return Ok(self.state.db.transaction(|db| {
+                let maintenance = self.state.db.transaction(|db| {
                     // A spelling-only edit leaves the renamed profile and its replay receipt valid.
                     if configured_hub_url(&source_profile) == after_url || !same_effective_hub_config(&source_profile, &saved_config) {
                         db.execute(
@@ -791,11 +802,23 @@ impl DaemonService {
                         }
                     }
                     Ok(())
-                }));
+                });
+                return Ok(HubSave::Durable { maintenance });
             }
-            // Reload completes the journaled move before admitting either name.
         }
-        Ok(Ok(()))
+        // Complete the journaled move before reloading either name. Keep the
+        // cleanup write's durability separate from failures moving local state.
+        let maintenance = match rename {
+            Some(intent) => match self.publish_hub_rename_cleanup(intent) {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(AtomicWriteError::NotPublished(error))) | Err(error) => Err(error),
+                Ok(Err(error @ AtomicWriteError::Published { .. })) => {
+                    return Ok(HubSave::Unverified(error));
+                }
+            },
+            None => Ok(()),
+        };
+        Ok(HubSave::Durable { maintenance })
     }
 
     pub(in crate::core::daemon) fn complete_hub_rename(
@@ -803,6 +826,26 @@ impl DaemonService {
         before: &Value,
         intent: PendingHubRename,
     ) -> Result<(), String> {
+        self.finish_hub_rename(before, intent)?
+            .map_err(|error| error.to_string())
+    }
+
+    fn publish_hub_rename_cleanup(
+        &mut self,
+        intent: PendingHubRename,
+    ) -> Result<Result<(), AtomicWriteError>, String> {
+        let before = self.raw_config()?;
+        if before.get("pending_hub_rename") != Some(&intent.to_value()) {
+            return Err("STALE_GENERATION: Configuration changed during Hub rename".into());
+        }
+        self.finish_hub_rename(&before, intent)
+    }
+
+    fn finish_hub_rename(
+        &mut self,
+        before: &Value,
+        intent: PendingHubRename,
+    ) -> Result<Result<(), AtomicWriteError>, String> {
         let PendingHubRename {
             from: original,
             to: name,
@@ -884,6 +927,6 @@ impl DaemonService {
         if self.companion.activity_hub == *original {
             self.companion.activity_hub.clone_from(name);
         }
-        publication.map_err(|error| error.to_string())
+        Ok(publication)
     }
 }

@@ -1,9 +1,11 @@
+#[cfg(not(test))]
+use super::host_server::resolve_hosts;
 use super::{
     action::{action_error_code, add_warning, committed_projection, mutating_action, STALE_HUB},
     channels::{channel_action_kind, dispatch_channel_action},
     companion_projection::correlate_receipt,
     host_hub::{admit_hub_invite, admit_invite_review},
-    host_server::{resolve_hosts, HostChange},
+    host_server::HostChange,
     mcp::{run_captured, Detaches, SendMode, ToolCall},
     request_shutdown, same_profile_authority, shutdown_requested, wake_daemon, ConfigSnapshot,
     DaemonService, HubWorker,
@@ -43,7 +45,7 @@ pub(super) use login::{login_authority_current, InteractiveLogin, LoginRequest};
 use login::{login_profile, login_session, run_login};
 use profiles::{
     check_last_enabled_hub, edited_hub, preview_hub_invite, save_hub_base, set_profile_enabled,
-    HubSaveTarget,
+    HubSave, HubSaveTarget,
 };
 pub(super) use profiles::{
     prune_hub_aliases, remove_hub_alias_owner, repoint_hub_aliases, retire_reused_aliases,
@@ -625,10 +627,18 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
         // locked save rechecks the entire profile with the then-current port.
         let address = s.host.server.as_ref().map(|server| server.address);
         drop(guard);
-        let check_self = |draft: &Value| -> Result<(), String> {
-            if hub_enabled(draft)
-                && super::host_hub::is_own_host_hub_url(configured_hub_url(draft), address)
-            {
+        let current_checks = resolve_hosts(&before, address)?;
+        let mut candidate_checks = super::host_server::HostChecks::new();
+        let mut check_candidate = |draft: &Value| -> Result<(), String> {
+            let own = super::host_hub::classify_host(configured_hub_url(draft), address)
+                .unwrap_or_else(|key| {
+                    current_checks.get(&key).copied().unwrap_or_else(|| {
+                        *candidate_checks
+                            .entry(key)
+                            .or_insert_with_key(|key| key.resolve())
+                    })
+                });
+            if own && hub_enabled(draft) {
                 return Err(super::host_hub::OWN_HUB_ERROR.into());
             }
             Ok(())
@@ -693,7 +703,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
                 if let Some(trust) = &trust_choice {
                     merged["trust"] = trust.clone();
                 }
-                check_self(&merged)?;
+                check_candidate(&merged)?;
                 let explicit_auth = patch["authMode"].is_string();
                 let metadata_edit = ["user", "autoListen", "trust", "defaultSessionScope"]
                     .iter()
@@ -755,7 +765,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             } else {
                 (admit_hub_invite(string(action, "invite"), &before)?, None)
             };
-            check_self(&invite.draft)?;
+            check_candidate(&invite.draft)?;
             let health = probe(&invite.draft, invite.target.is_none())?;
             invited = Some(invite.resolved_name(&before, health.as_ref().and_then(|h| h.name())));
             submitted = invite.patch;
@@ -786,17 +796,6 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             .as_ref()
             .ok()
             .map(|(target, ..)| target.name.clone());
-        // Reuse the saved-profile observations for the proposed config. Only
-        // a new endpoint can add a lookup, still outside the service lock.
-        let current_checks = resolve_hosts(&before, address)?;
-        let candidate_check =
-            super::host_hub::classify_host(configured_hub_url(&submitted["config"]), address)
-                .err()
-                .filter(|lookup| !current_checks.contains_key(lookup))
-                .map(|lookup| {
-                    let own = lookup.resolve();
-                    (lookup, own)
-                });
         let disabling = submitted["config"]["autoListen"] == false;
         let source = edited_hub(&submitted).or_else(|| resolved.clone());
         // A concurrent enrollment may hold the registration lock through RPC.
@@ -843,8 +842,8 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             }
             s.host.checks = current_checks;
             s.reload_current()?;
-            s.host.checks.extend(candidate_check);
-            let maintenance = s.save_hub(
+            s.host.checks.extend(candidate_checks);
+            let saved = s.save_hub(
                 &submitted,
                 &target,
                 replay.as_deref(),
@@ -852,6 +851,12 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
                 trust_choice.as_ref(),
                 review,
             )?;
+            let maintenance = match saved {
+                HubSave::Durable { maintenance } => maintenance,
+                // The normal reconciler syncs an unverified rename journal
+                // before moving any retained state.
+                HubSave::Unverified(error) => return settle_publication(Err(error), || Ok(())),
+            };
             let mut receipt = json!({"ok":true});
             if let Some(warning) = warning {
                 receipt["warning"] = json!(warning);
@@ -864,7 +869,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
                     Ok(())
                 };
             drop(registration);
-            let projected = maintenance.and(retired).and(s.reload_current());
+            let projected = maintenance.and(retired).and_then(|()| s.reload_current());
             if projected.is_ok() && !matches!(health, super::HubProbeOutcome::Skipped) {
                 if let Some(hub) = resolved.as_ref().filter(|hub| {
                     s.slots.get(*hub).is_some_and(|slot| {
@@ -1046,6 +1051,62 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
         lifecycle.as_ref(),
         result,
     )
+}
+
+#[cfg(test)]
+thread_local! {
+    static PROFILE_HOST_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn resolve_hosts(
+    raw: &Value,
+    address: Option<std::net::SocketAddr>,
+) -> Result<super::host_server::HostChecks, String> {
+    PROFILE_HOST_SCANS.set(PROFILE_HOST_SCANS.get() + 1);
+    super::host_server::resolve_hosts(raw, address)
+}
+
+#[test]
+fn profile_save_scans_saved_endpoints_once_and_admits_a_changed_candidate() -> Result<(), String> {
+    let mut fixture = super::event_tests::Fixture::new()?;
+    let service = &mut fixture.service;
+    service.action(
+        &json!({"op":"set_host_hub","enabled":true,"bind":"127.0.0.1","port":0,"auth_mode":"none"}),
+    )?;
+    let port = service
+        .host
+        .server
+        .as_ref()
+        .ok_or("No shared listener")?
+        .port();
+    let self_url = format!("http://127.0.0.1:{port}");
+    service.action(
+        &json!({"op":"setup_save_hub","name":"personal","name_explicit":true,
+        "config":{"url":self_url,"enabled":false,"authMode":"none"}}),
+    )?;
+    let save = |service: &mut DaemonService, config| {
+        PROFILE_HOST_SCANS.set(0);
+        let result = service.action(&json!({"op":"setup_save_hub","edit":true,
+            "original_name":"personal","config":config}));
+        assert_eq!(PROFILE_HOST_SCANS.get(), 1);
+        result
+    };
+    assert_eq!(
+        save(service, json!({"autoListen":false}))?["committed"],
+        true
+    );
+    // A new hostname at the listener port is not in the saved observation set.
+    let candidate = format!("http://localhost:{port}/new");
+    assert_eq!(
+        save(service, json!({"url":candidate,"enabled":true})).unwrap_err(),
+        super::host_hub::OWN_HUB_ERROR
+    );
+    assert_eq!(service.raw_config()?["hubs"]["personal"]["url"], self_url);
+    let endpoint = "http://127.0.0.1:1";
+    assert_eq!(save(service, json!({"url":endpoint}))?["committed"], true);
+    assert_eq!(service.raw_config()?["hubs"]["personal"]["url"], endpoint);
+    Ok(())
 }
 
 #[test]

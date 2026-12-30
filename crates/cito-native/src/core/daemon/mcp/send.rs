@@ -1297,10 +1297,12 @@ impl HubAccess {
             if let Some(seq) = parent_seq {
                 signal["parent_seq"] = json!(seq);
             }
-            if context.scoped_reply {
+            if !context.scoped_reply {
+                signal["target_generation"] = target.row["binding_generation"].clone();
+            }
+            if context.scoped_reply || parent_seq.is_some() {
                 slot.publish_scoped_reply(canonical, &signal, dedup)
             } else {
-                signal["target_generation"] = target.row["binding_generation"].clone();
                 slot.rpc("js_publish",&json!({"subject":format!("cito.signal.{canonical}"),"data_b64":STANDARD.encode(serde_json::to_vec(&signal).map_err(|e|e.to_string())?),"opts":{"msgID":dedup}}))
             }
         };

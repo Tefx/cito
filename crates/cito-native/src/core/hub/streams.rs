@@ -253,6 +253,51 @@ fn admit_scoped_reply(
     }
 }
 
+/// A public exact reply must reverse the endpoints of a retained publication.
+/// Unlike a private reply grant, this does not authorize access to a hidden node.
+fn admit_public_exact_reply(
+    c: &Connection,
+    data: &Value,
+    sender: &str,
+    target: &str,
+    registration: &Value,
+    now: i64,
+) -> Result<(), String> {
+    let invalid = "INVALID_INPUT: parent_seq does not identify a reply parent for these nodes";
+    let sender = canonical_reply_node_id(sender).map_err(|_| invalid)?;
+    let cutoff = signal_cutoff(&stream_config(c, SIGNALS)?, now);
+    let parent = one(
+        c,
+        "SELECT sender_principal_id, CAST(data AS TEXT) AS data FROM hub_signals
+         WHERE seq=?1 AND signal_id=?2 AND subject=?3 AND created_ms>=?4",
+        &[
+            data["parent_seq"].clone(),
+            data["in_reply_to"].clone(),
+            json!(format!("cito.signal.{sender}")),
+            json!(cutoff),
+        ],
+    )?
+    .ok_or(invalid)?;
+    let original = parse(&parent, "data");
+    if canonical_reply_node_id(s(&original["from"], "listener_id")).as_deref() != Ok(target)
+        || (oidc(Some(registration))
+            && !principal_ids_equal(
+                s(&parent, "sender_principal_id"),
+                s(registration, "principal_id"),
+            ))
+    {
+        return Err(invalid.into());
+    }
+    if let Some(reg) = kv_row(c, &sender)?.map(|row| parse(&row, "value")) {
+        if !original["target_generation"].is_null()
+            && !mcp_node::matches_generation(&original, &reg)
+        {
+            return Err(invalid.into());
+        }
+    }
+    Ok(())
+}
+
 fn issue_reply_grant(
     c: &Connection,
     publication: &Value,
@@ -524,10 +569,23 @@ pub(super) fn publish(
         }
     }
     // Scoped and Human replies cannot publish an unusable exact reference.
-    if data.get("parent_seq").is_some_and(|seq| {
-        (scoped_reply || !seq.is_null()) && (!data["in_reply_to"].is_string() || !valid_seq(seq))
-    }) {
-        return Err("INVALID_INPUT: parent_seq requires an exact reply parent".into());
+    if let Some(seq) = data
+        .get("parent_seq")
+        .filter(|seq| scoped_reply || !seq.is_null())
+    {
+        if !data["in_reply_to"].is_string() || !valid_seq(seq) {
+            return Err("INVALID_INPUT: parent_seq requires an exact reply parent".into());
+        }
+        if scoped_reply && raw.is_some() && granted_parent_seq.is_none() {
+            admit_public_exact_reply(
+                c,
+                data,
+                s(&data["from"], "listener_id"),
+                target,
+                registration.as_ref().ok_or(PRIVATE_TARGET)?,
+                now,
+            )?;
+        }
     }
     let mcp_target = registration
         .as_ref()

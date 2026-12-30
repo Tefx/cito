@@ -1048,7 +1048,7 @@ fn send(
         signal["target_generation"] = target["binding_generation"].clone();
     }
     let raw = signal.to_string();
-    let mode = if scoped_reply {
+    let mode = if scoped_reply || args["parent_seq"].is_i64() {
         PublishMode::ScopedReply(Some(raw.as_bytes()))
     } else {
         PublishMode::Legacy(Some(raw.as_bytes()))

@@ -4424,6 +4424,88 @@ fn profile_preference_receipt_distinguishes_visible_write_from_durability() {
 }
 
 #[test]
+fn hub_profile_save_reports_publication_and_directory_sync_separately() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut f = Fixture::new(json!({"hubs":{"local":{"url":"local://","autoListen":false}}}));
+    let config_dir = f.dir.join("profile");
+    fs::create_dir(&config_dir).unwrap();
+    let config = config_dir.join("config.json");
+    fs::rename(&f.config, &config).unwrap();
+    f.config = config;
+    f.env
+        .insert("CITO_CONFIG_PATH".into(), f.config.display().to_string());
+    f.daemon(&[]);
+
+    let original = fs::read(&f.config).unwrap();
+    let mode = fs::metadata(&config_dir).unwrap().permissions();
+    let save = |auto_listen| {
+        f.action(json!({"op":"setup_save_hub","edit":true,
+        "original_name":"local","auto_listen":auto_listen}))
+    };
+    let with_mode = |permissions| {
+        fs::set_permissions(&config_dir, fs::Permissions::from_mode(permissions)).unwrap();
+        let result = save(true);
+        fs::set_permissions(&config_dir, mode.clone()).unwrap();
+        result
+    };
+
+    // No write permission: staging/rename cannot publish.
+    let (status, not_published) = with_mode(0o500);
+    assert_eq!(status, 400, "{not_published}");
+    assert_eq!(not_published["ok"], false, "{not_published}");
+    assert_eq!(not_published["committed"], false, "{not_published}");
+    assert!(not_published.get("durability").is_none(), "{not_published}");
+    assert_eq!(fs::read(&f.config).unwrap(), original);
+
+    // Search/write permit rename, but the real directory open for fsync fails.
+    let (status, unverified) = with_mode(0o300);
+    assert_eq!(status, 400, "{unverified}");
+    assert_eq!(unverified["ok"], false, "{unverified}");
+    assert_eq!(unverified["committed"], true, "{unverified}");
+    assert_eq!(unverified["durability"], "unverified", "{unverified}");
+    assert!(
+        unverified["error"]
+            .as_str()
+            .unwrap()
+            .contains("could not sync parent directory"),
+        "{unverified}"
+    );
+    assert!(unverified.get("warning").is_none(), "{unverified}");
+    assert_eq!(read_json(&f.config)["hubs"]["local"]["autoListen"], true);
+
+    let (status, success) = save(false);
+    assert_eq!(status, 200, "{success}");
+    assert_eq!(success["ok"], true, "{success}");
+    assert_eq!(success["committed"], true, "{success}");
+    assert!(success.get("durability").is_none(), "{success}");
+    assert_eq!(read_json(&f.config)["hubs"]["local"]["autoListen"], false);
+
+    f.action_ok(
+        json!({"op":"setup_save_hub","name":"personal","name_explicit":true,
+        "config":{"url":"http://127.0.0.1:1","enabled":false,"authMode":"none"}}),
+    );
+    let rename =
+        json!({"op":"setup_save_hub","edit":true,"original_name":"personal","name":"archive"});
+    fs::set_permissions(&config_dir, fs::Permissions::from_mode(0o300)).unwrap();
+    let (status, receipt) = f.action(rename.clone());
+    let faulted = fs::read_to_string(&f.config);
+    fs::set_permissions(&config_dir, mode).unwrap();
+    let faulted: Value = serde_json::from_str(&faulted.unwrap()).unwrap();
+    assert_eq!(status, 400, "{receipt}");
+    assert_eq!(receipt["committed"], true, "{receipt}");
+    assert_eq!(receipt["durability"], "unverified", "{receipt}");
+    assert!(receipt.get("warning").is_none(), "{receipt}");
+    assert_eq!(faulted["pending_hub_rename"]["to"], "archive");
+    assert!(faulted["hubs"].get("personal").is_none());
+    wait(|| read_json(&f.config).get("pending_hub_rename").is_none());
+    assert_eq!(f.action_ok(rename)["committed"], true);
+    let settled = read_json(&f.config);
+    assert_eq!(settled["hubs"]["archive"], faulted["hubs"]["archive"]);
+    assert!(settled["hubs"].get("personal").is_none());
+}
+
+#[test]
 fn malformed_profile_preferences_are_rejected_by_cli_and_daemon_config_writes() {
     let f = Fixture::new(json!({}));
     let daemon = f.daemon(&[]);

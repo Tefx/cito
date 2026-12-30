@@ -5413,6 +5413,109 @@ fn wait_oidc(f: &Fixture, hub: &str) {
 }
 
 #[test]
+fn token_daemon_and_hosted_mcp_reply_to_exact_inbox_publications() {
+    let token = "shared-test-token";
+    let host = Fixture::new(json!({"host_hub":{"enabled":true,"bind":"127.0.0.1",
+        "port":0,"auth_mode":"token","token":token}}));
+    host.daemon(&[]);
+    let url = host.snapshot()["settings"]["host_hub"]["endpoint_url"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let hosted = |name, args: Value| {
+        let frame = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":name,"arguments":args}});
+        let body: Value = ureq::post(&format!("{url}/mcp"))
+            .timeout(std::time::Duration::from_secs(5))
+            .set("Authorization", &format!("Bearer {token}"))
+            .send_json(frame)
+            .unwrap()
+            .into_json()
+            .unwrap();
+        assert!(body["result"]["structuredContent"].is_object(), "{body}");
+        body["result"].clone()
+    };
+    let peer = hosted(
+        "cito_listen",
+        json!({"session":"hosted-peer","about":"Hosted peer"}),
+    );
+    assert_ne!(peer["isError"], true, "{peer}");
+    let peer = &peer["structuredContent"];
+    let session = &peer["session"];
+    assert!(session.is_string(), "{peer}");
+
+    let f = Fixture::new(json!({"default_hub":"work","hubs":{"work":{
+        "url":url,"authMode":"token","token":token,"autoListen":false}}}));
+    let meta = f.provider("delivered_unconfirmed");
+    f.daemon(&[]);
+    let node = f.tool("cito_listen", json!({"about":"Daemon peer"}), meta.clone());
+    let send = hosted(
+        "cito_send",
+        json!({"session":session,"to":node["canonical_listener_id"],
+        "message":"Start the thread"}),
+    );
+    assert_ne!(send["isError"], true, "{send}");
+    let original = &send["structuredContent"];
+    let daemon_inbox = || f.tool("cito_inbox", json!({"ack_all":false}), meta.clone());
+    wait(|| daemon_inbox()["signals"][0]["seq"] == original["seq"]);
+    let received = &daemon_inbox()["signals"][0];
+    assert_eq!(received["message"], "Start the thread");
+    let daemon_args = json!({"to":received["from"]["listener_id"],
+        "in_reply_to":received["signal_id"],"parent_seq":received["seq"],
+        "message":"Reply from the daemon","idempotency_key":"daemon-reply"});
+    let mut forged = daemon_args.clone();
+    forged["parent_seq"] = json!(received["seq"].as_i64().unwrap() + 1);
+    forged["idempotency_key"] = json!("forged");
+    let rejected = f.tool_result("cito_send", forged, meta.clone());
+    assert_eq!(rejected["isError"], true, "{rejected}");
+    assert!(
+        rejected
+            .to_string()
+            .contains("does not identify a reply parent"),
+        "{rejected}"
+    );
+
+    let reply = f.tool("cito_send", daemon_args.clone(), meta.clone());
+    assert!(reply["seq"].is_i64(), "{reply}");
+    assert_eq!(
+        f.tool("cito_send", daemon_args, meta.clone())["seq"],
+        reply["seq"]
+    );
+    let inbox = hosted("cito_inbox", json!({"session":session,"ack_all":false}));
+    let received = &inbox["structuredContent"]["signals"][0];
+    assert_eq!(received["seq"], reply["seq"], "{inbox}");
+    assert_eq!(received["message"], "Reply from the daemon");
+    let mut hosted_args = json!({"session":session,"to":received["from"]["listener_id"],
+        "in_reply_to":received["signal_id"],"parent_seq":received["seq"],
+        "message":"Reply from the hosted node","idempotency_key":"hosted-reply"});
+    let answer = hosted("cito_send", hosted_args.clone());
+    assert_ne!(answer["isError"], true, "{answer}");
+    assert_eq!(hosted("cito_send", hosted_args.clone()), answer);
+    hosted_args["parent_seq"] = original["seq"].clone();
+    let conflict = hosted("cito_send", hosted_args.clone());
+    assert_eq!(
+        conflict["structuredContent"]["error_code"], "IDEMPOTENCY_CONFLICT",
+        "{conflict}"
+    );
+    hosted_args["idempotency_key"] = json!("forged");
+    let rejected = hosted("cito_send", hosted_args);
+    assert_eq!(
+        rejected["structuredContent"]["error_code"], "INVALID_INPUT",
+        "{rejected}"
+    );
+    wait(|| {
+        daemon_inbox()["signals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| {
+                row["seq"] == answer["structuredContent"]["seq"]
+                    && row["message"] == "Reply from the hosted node"
+            })
+    });
+}
+
+#[test]
 fn oidc_local_agent_and_human_reply_to_hidden_sender_by_exact_parent() {
     use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
     use std::os::unix::fs::PermissionsExt;
