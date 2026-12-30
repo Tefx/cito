@@ -1494,7 +1494,9 @@ final class SettingsStore: ObservableObject {
         let choice = joinDefault
         var fields: [String: Any] = ["reviewed_invite": displayed.intent(input.raw), "expected_name": name.wrappedValue,
                                      "set_default": choice, "auto_listen": enabled]
-        if !displayed.isRejoin { fields["expected_auth_mode"] = displayed.config.access.rawValue }
+        if displayed.config.review?.enabled != false || enabled {
+            fields["expected_auth_mode"] = displayed.config.access.rawValue
+        }
         if let trust = displayed.trustChoice, let url = displayed.config.url ?? displayed.config.endpoint {
             fields.merge(PromptGuardChoice(trust: trust, url: url).fields) { _, new in new }
         }

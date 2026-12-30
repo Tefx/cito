@@ -1731,6 +1731,98 @@ fn add_hub_preview_resolves_access_without_committing() {
 }
 
 #[test]
+fn reviewed_access_fences_legacy_rejoins_and_disabled_invites() {
+    use cito_native::core::{auth::HubAuth, hub::HubEngine};
+    use std::os::unix::fs::MetadataExt;
+
+    let port = port();
+    let url = format!("http://127.0.0.1:{port}");
+    let f = Fixture::new(
+        json!({"default_hub":"local","hubs":{"local":{"url":"local://"},
+        "work":{"url":url,"autoListen":false}}}),
+    );
+    let engine = HubEngine::open(&f.dir.join("remote")).unwrap();
+    let serve = |mode| {
+        let auth = HubAuth::new(
+            mode,
+            None,
+            (mode == "oidc").then(|| "https://id.example.com".into()),
+            (mode == "oidc").then(|| "client".into()),
+        )
+        .unwrap();
+        engine.start_server("127.0.0.1", port, auth).unwrap()
+    };
+    let server = serve("none");
+    f.daemon(&[]);
+    let preview = |name: &str, rejoin: bool, check_mode: bool| {
+        let invite = if rejoin {
+            url.clone()
+        } else {
+            json!({"name":name,"url":url,"enabled":false,"authMode":"none","autoListen":false})
+                .to_string()
+        };
+        let response = f.action_ok(json!({"op":"paste_hub_invite","parse_only":true,
+            "resolve_auth":true,"invite":invite,"changes":{}}));
+        let config = &response["config"];
+        assert_eq!(config["review"]["rejoin"], rejoin);
+        assert_eq!(config["review"]["enabled"], rejoin);
+        assert_eq!(config["auth_mode"], "none");
+        assert_eq!(config["resolved_name"], name);
+        let mut save = json!({"op":"setup_save_hub","expected_name":name,"set_default":false,"auto_listen":rejoin,
+            "reviewed_invite":{"invite":invite,"changes":{},"revision":config["review"]["revision"]}});
+        if check_mode {
+            save["expected_auth_mode"] = config["auth_mode"].clone();
+        }
+        save
+    };
+    let snapshot = || {
+        let meta = fs::metadata(&f.config).unwrap();
+        (
+            meta.ino(),
+            meta.modified().unwrap(),
+            fs::read(&f.config).unwrap(),
+        )
+    };
+    let before = snapshot();
+    assert!(read_json(&f.config)["hubs"]["work"]
+        .get("authMode")
+        .is_none());
+    let rejoin = preview("work", true, true);
+    let disabled = preview("disabled", false, true);
+    server.shutdown();
+    for next in [Some("oidc"), None] {
+        let _server = next.map(serve);
+        for save in [&rejoin, &disabled] {
+            let (status, receipt) = f.action(save.clone());
+            assert_eq!(status, 400, "{receipt}");
+            assert_eq!(receipt["error_code"], "STALE_GENERATION");
+            assert_eq!(receipt["committed"], false);
+            assert_eq!(snapshot(), before);
+        }
+    }
+    let server = serve("none");
+    assert_eq!(f.action_ok(rejoin)["committed"], true);
+    let saved = read_json(&f.config);
+    assert_eq!(saved["hubs"]["work"]["authMode"], "none");
+    assert_eq!(saved["hubs"]["work"]["autoListen"], true);
+
+    let save_disabled = |name: &str, check_mode| {
+        let receipt = f.action_ok(preview(name, false, check_mode));
+        assert_eq!(receipt["committed"], true);
+        assert!(receipt["warning"].is_null());
+        let saved = read_json(&f.config);
+        assert_eq!(saved["hubs"][name]["enabled"], false);
+        assert_eq!(saved["hubs"][name]["autoListen"], false);
+        assert_eq!(saved["hubs"][name]["authMode"], "none");
+    };
+    save_disabled("disabled", true);
+    save_disabled("reachable", false);
+    server.shutdown();
+    save_disabled("offline", false);
+    engine.shutdown();
+}
+
+#[test]
 fn reviewed_access_edits_do_not_import_an_inactive_oidc_cache() {
     let url = "https://hub.example.com";
     let issuer = "https://id.example.com";

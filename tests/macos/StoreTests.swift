@@ -4134,7 +4134,33 @@ private func redactedInviteToken() throws {
     let keep = try f.action(.setupSaveHub)
     let saved = try (keep["reviewed_invite"] as? [String: Any]).unwrap("Missing rejoin intent")
     try expect(saved["token_url"] == nil && (saved["changes"] as? [String: String])?.isEmpty == true)
-    try expect(keep["expected_auth_mode"] == nil, "Rejoining uses the existing profile's choice")
+    try expect(keep["expected_auth_mode"] as? String == "token" && keep["auto_listen"] as? Bool == false)
+}
+
+@MainActor
+private func reviewedInviteAccess() throws {
+    let url = "https://work.example.com"
+    for (rejoin, enabled, autoListen, checkMode) in [
+        (true, true, true, true), (true, false, true, true), (true, false, false, false),
+        (false, false, false, false), (false, false, true, true)
+    ] {
+        let f = StoreFixture(), settings = f.app.settings
+        try f.snapshot(hubs: rejoin ? [storeHub("work", ["auth_mode": "none", "auto_listen": false, "enabled": enabled])] : [])
+        let raw = enabled ? url : "{\"url\":\"\(url)\",\"authMode\":\"none\",\"enabled\":false,\"autoListen\":false}"
+        settings.reviewInvite(raw)
+        let request = try f.action(.pasteHubInvite)
+        try f.receive(.hubInvite, ["request_id": request["request_id"]!, "config": [
+            "auth_mode": "none", "url": url, "endpoint": url, "name": "work",
+            "review": ["revision": "review", "rejoin": rejoin, "enabled": enabled, "has_saved_token": false, "has_invite_token": false]
+        ]])
+        try expect(settings.joinAutoListen == !rejoin)
+        settings.setJoinAutoListen(autoListen)
+        let review = try settings.invite.unwrap("Missing invite")
+        try expect(settings.joinInvite(review))
+        let save = try f.action(.setupSaveHub)
+        try expect(save["auto_listen"] as? Bool == autoListen)
+        try expect(checkMode ? save["expected_auth_mode"] as? String == "none" : save["expected_auth_mode"] == nil)
+    }
 }
 
 @MainActor
@@ -5846,6 +5872,7 @@ func storeTests() -> [(String, @MainActor () throws -> Void)] {
      ("Store Join Hub local default choice across revised names", joinDefaultChoice),
      ("Store non-mutating invite review", inviteStore),
      ("Store redacted invite token and destination fence", redactedInviteToken),
+     ("Store reviewed access for rejoins and disabled invites", reviewedInviteAccess),
      ("Store Add Hub entry reviews only the latest input and honors draft fences", addHubInputReview),
      ("Directory hides All and Mine only when full results are all yours", directoryScopeVisibility),
      ("Store personal destination, service, Inbox, and attachment independence", channelStore),

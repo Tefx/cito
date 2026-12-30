@@ -627,7 +627,10 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             if expected_auth_mode.is_none() && !needs_name {
                 return Ok(None);
             }
-            let health = probe_hub_health(configured_hub_url(draft), hub_enabled(draft));
+            let health = probe_hub_health(
+                configured_hub_url(draft),
+                hub_enabled(draft) || expected_auth_mode.is_some(),
+            );
             if let Some(expected) = expected_auth_mode {
                 // Discovery keeps a supplied or inherited mode in preference to health.
                 if !matches!(&health, super::HubProbeOutcome::Healthy { auth_mode, .. } if auth_mode == expected)
