@@ -1793,9 +1793,12 @@ fn setup_remove_dry_run_preserves_live_plugin_runtime() {
         assert!(!socket.exists());
     }
     assert!(!queue.exists());
-    let ledger = f.state.join("activity/codex/thread.json");
+    let ledger = cito_native::support::activity_ledger_path(
+        &json!({"state_dir":f.state}), "codex", "thread",
+    );
+    let unrelated = f.state.join("activity/codex/thread.json");
     let sibling = f.state.join("activity/sample/thread.json");
-    for path in [&ledger, &sibling] {
+    for path in [&ledger, &unrelated, &sibling] {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, "retained").unwrap();
     }
@@ -1805,6 +1808,7 @@ fn setup_remove_dry_run_preserves_live_plugin_runtime() {
             true
         );
         assert_eq!(ledger.exists(), dry_run);
+        assert_eq!(fs::read(&unrelated).unwrap(), b"retained");
         assert!(sibling.exists());
     }
 }

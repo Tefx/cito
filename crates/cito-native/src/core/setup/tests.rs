@@ -1507,7 +1507,14 @@ fn uninstall_only_downgrades_explicit_daemon_detach_pending_receipts() {
 fn uninstall_uses_configured_port_unlistens_and_waits_before_removal() {
     // Keep process-global environment immutable while other unit tests run.
     if env::var_os("CITO_UNINSTALL_TEST_WORKER").is_none() {
-        for mode in ["unset", "padded", "blank", "wrong-role"] {
+        for mode in [
+            "unset",
+            "padded",
+            "blank",
+            "wrong-role",
+            "shared-home",
+            "shared-nested",
+        ] {
             let output = Command::new(env::current_exe().unwrap())
                 .args(["core::setup::tests::uninstall_uses_configured_port_unlistens_and_waits_before_removal", "--exact", "--nocapture"])
                 .env("CITO_UNINSTALL_TEST_WORKER", mode)
@@ -1524,7 +1531,13 @@ fn uninstall_uses_configured_port_unlistens_and_waits_before_removal() {
     }
     use std::io::{Read, Write};
     let (root, mut plugins) = fixture();
-    let state = root.join("installed");
+    let mode = env::var("CITO_UNINSTALL_TEST_WORKER").unwrap();
+    let shared = mode.starts_with("shared-");
+    let state = match mode.as_str() {
+        "shared-home" => root.clone(),
+        "shared-nested" => root.join("documents/profile"),
+        _ => root.join(".cito"),
+    };
     let user_dir = state.join("plugins/plugins");
     fs::create_dir_all(&user_dir).unwrap();
     let user_manifest =
@@ -1567,7 +1580,13 @@ fn uninstall_uses_configured_port_unlistens_and_waits_before_removal() {
     let deferred = env::var("CITO_UNINSTALL_TEST_WORKER").as_deref() == Ok("padded");
     let server = std::thread::spawn(move || {
         let mut operations = Vec::new();
-        for connection in listener.incoming().take(if forged { 1 } else { 3 }) {
+        for connection in listener.incoming().take(if forged {
+            1
+        } else if shared {
+            2
+        } else {
+            3
+        }) {
             let mut stream = connection.unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(3)))
@@ -1617,7 +1636,8 @@ fn uninstall_uses_configured_port_unlistens_and_waits_before_removal() {
         }
         operations
     });
-    let result = uninstall_setup_native(&state, &config_path, &root, &plugins, false);
+    // Purge skips unlisten, but must still revalidate and wait for daemon exit.
+    let result = uninstall_setup_native(&state, &config_path, &root, &plugins, shared);
     if forged {
         let alive = child.try_wait().unwrap().is_none();
         let _ = child.kill();
@@ -1640,7 +1660,15 @@ fn uninstall_uses_configured_port_unlistens_and_waits_before_removal() {
             .any(|action| action.status == "warning" && action.detail.contains("Hub unreachable")),
         deferred
     );
-    assert_eq!(server.join().unwrap(), ["health", "unlisten_all", "health"]);
+    let calls = server.join().unwrap();
+    assert_eq!(
+        calls,
+        if shared {
+            &(["health", "health"])[..]
+        } else {
+            &(["health", "unlisten_all", "health"])[..]
+        }
+    );
     use std::os::unix::process::ExitStatusExt;
     assert_eq!(
         child.try_wait().unwrap().and_then(|s| s.signal()),
@@ -1649,10 +1677,17 @@ fn uninstall_uses_configured_port_unlistens_and_waits_before_removal() {
     assert!(!crate::support::alive(pid));
     assert!(state.join("runtime/staging.lock").exists());
     for sub in ["bin", "runtime/plugins", "sockets", "sample"] {
-        assert!(
-            !state.join(sub).exists(),
-            "{sub} should be removed on uninstall"
-        );
+        if shared {
+            assert_eq!(
+                fs::read_to_string(state.join(sub).join("sentinel")).unwrap(),
+                "present until shutdown"
+            );
+        } else {
+            assert!(
+                !state.join(sub).exists(),
+                "{sub} should be removed on uninstall"
+            );
+        }
     }
     assert_eq!(
         fs::read_to_string(state.join("plugins/sentinel")).unwrap(),

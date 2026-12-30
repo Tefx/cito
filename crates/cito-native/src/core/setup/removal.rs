@@ -9,7 +9,7 @@ use crate::core::{
     state::LocalState,
 };
 use crate::plugins::{LoadedPlugins, RELOCATION_LOCK};
-use crate::support::{remove_except, FileLock};
+use crate::support::{removal_root, removal_subdir, remove_except, FileLock};
 use serde_json::{json, Map, Value};
 use std::{
     env, fs,
@@ -55,15 +55,37 @@ pub(in crate::core) fn acquire_daemon_owner(state_dir: &Path) -> Result<FileLock
         .ok_or_else(|| "Daemon owner lock is held".into())
 }
 
-fn remove_matching_files(dir: &Path, matches: impl Fn(&[u8]) -> bool) -> Result<(), String> {
+fn unlink(path: &Path) -> Result<(), String> {
+    crate::core::update_work::if_present(fs::remove_file(path))
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn remove_matching_files(dir: &Path, matches: impl Fn(&str) -> bool) -> Result<(), String> {
     for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
-        if matches(entry.file_name().as_encoded_bytes()) {
-            fs::remove_file(entry.path())
-                .map_err(|e| format!("{}: {e}", entry.path().display()))?;
+        if entry.file_name().to_str().is_some_and(&matches) {
+            unlink(&entry.path())?;
         }
     }
     Ok(())
+}
+
+fn owned_token(name: &str) -> bool {
+    let Some(hub) = name
+        .strip_prefix("oidc-token-")
+        .and_then(|name| name.strip_suffix(".json"))
+    else {
+        return false;
+    };
+    // Recognize both legacy literal names and the current escaped spelling.
+    crate::core::primitives::validate_hub_name(hub)
+        || crate::core::login::cache_path(Path::new(""), &hub.replace('.', ""))
+            .is_ok_and(|path| path.as_os_str() == name)
+}
+
+fn owned_update_temp(name: &str) -> bool {
+    name.strip_prefix(crate::core::update_work::CACHE)
+        .is_some_and(|suffix| suffix.starts_with(".tmp-") && crate::support::owned_sidecar(suffix))
 }
 
 pub(in crate::core) fn purge_database_files(dir: &Path) -> Result<(), String> {
@@ -71,26 +93,26 @@ pub(in crate::core) fn purge_database_files(dir: &Path) -> Result<(), String> {
 }
 
 pub(in crate::core) fn finish_data_purge(
-    dir: &Path,
+    config: &crate::plugins::NativeConfig,
     database: Result<(), String>,
 ) -> Result<(), String> {
-    let tokens = remove_matching_files(dir, |name| name.starts_with(b"oidc-token-"));
-    let activity = match fs::remove_dir_all(dir.join("activity")) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(format!(
-            "STATE_ERROR: Cannot remove session activity metadata: {error}"
-        )),
+    let (dir, dedicated) = removal_root(&config.state_dir, Some(&config.home_dir))?;
+    let tokens = remove_matching_files(&dir, owned_token);
+    let activity = if dedicated {
+        match fs::remove_dir_all(dir.join("activity")) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(format!(
+                "STATE_ERROR: Cannot remove session activity metadata: {error}"
+            )),
+        }
+    } else {
+        Ok(())
     };
-    let errors: Vec<_> = [
-        database,
-        tokens,
-        activity,
-        crate::core::update_work::purge_locked(dir),
-    ]
-    .into_iter()
-    .filter_map(Result::err)
-    .collect();
+    let errors: Vec<_> = [database, tokens, activity, purge_update(&dir, dedicated)]
+        .into_iter()
+        .filter_map(Result::err)
+        .collect();
     if errors.is_empty() {
         Ok(())
     } else {
@@ -107,8 +129,23 @@ pub(in crate::core) fn purge_failure(receipt: &mut Value, detail: &str) {
     ));
 }
 
-fn is_sqlite_data(name: &[u8]) -> bool {
-    name.starts_with(b"state.sqlite") || name.starts_with(b"hub.sqlite")
+fn is_sqlite_data(name: &str) -> bool {
+    ["state.sqlite", "hub.sqlite"].iter().any(|db| {
+        matches!(
+            name.strip_prefix(*db),
+            Some("" | "-wal" | "-shm" | "-journal")
+        )
+    })
+}
+
+fn purge_update(dir: &Path, dedicated: bool) -> Result<(), String> {
+    use crate::core::update_work::{CACHE, LOCK};
+    if dedicated {
+        return crate::core::update_work::purge_locked(dir);
+    }
+    remove_matching_files(dir, owned_update_temp)
+        .and(unlink(&dir.join(CACHE)))
+        .and(unlink(&dir.join(LOCK)))
 }
 
 fn retire_offline(
@@ -166,19 +203,20 @@ pub(in crate::core) fn validate_purge_target(
     config: &crate::plugins::NativeConfig,
     target: &Path,
 ) -> Result<(), String> {
-    let state = crate::support::profile_target(&config.state_dir, |_| {})?;
+    let (state, dedicated) = removal_root(&config.state_dir, Some(&config.home_dir))?;
     let deletes_config = |path: &Path| {
+        // Integration removal can also clear Cito's activity ledgers.
         path.starts_with(state.join("activity"))
-            || path.starts_with(state.join(crate::core::update_work::WORK))
+            || (dedicated && path.starts_with(state.join(crate::core::update_work::WORK)))
             || path == state.join(crate::core::update_work::CACHE)
             || path == state.join(crate::core::update_work::LOCK)
             || (path.parent() == Some(&state)
-                && path.file_name().is_some_and(|name| {
-                    let name = name.as_encoded_bytes();
-                    is_sqlite_data(name)
-                        || name.starts_with(b"oidc-token-")
-                        || name.starts_with(b"update-check.json.tmp-")
-                }))
+                && path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| {
+                        is_sqlite_data(name) || owned_token(name) || owned_update_temp(name)
+                    }))
     };
     let mut deletes_alias = false;
     crate::support::profile_target(&config.config_path, |p| deletes_alias |= deletes_config(p))?;
@@ -225,6 +263,9 @@ pub(super) fn disconnect_offline(
     target: &Path,
     purge: bool,
 ) -> Result<Value, String> {
+    if purge {
+        validate_purge_target(config, target)?;
+    }
     let dir = &config.state_dir;
     let _update = purge
         .then(|| crate::core::update_work::try_lock(dir))
@@ -258,7 +299,7 @@ pub(super) fn disconnect_offline(
             receipt["warnings"] = json!(warnings);
         }
         if purge {
-            if let Err(error) = finish_data_purge(dir, purge_database_files(dir)) {
+            if let Err(error) = finish_data_purge(config, purge_database_files(dir)) {
                 purge_failure(&mut receipt, &format!("local data purge failed: {error}"));
             }
         }
@@ -273,14 +314,17 @@ pub fn uninstall_setup_native(
     plugins: &LoadedPlugins,
     purge_data: bool,
 ) -> Result<(String, Vec<SetupAction>), String> {
-    super::staging::check_staging_paths(state_dir)?;
+    let (state, dedicated) = removal_root(state_dir, Some(home_dir))?;
+    super::staging::check_staging_paths(&state)?;
     let resolved_config = crate::support::publication_target(config_path)?;
-    let _relocating =
-        crate::support::FileLock::try_acquire_exclusive(&state_dir.join(RELOCATION_LOCK))?
-            .ok_or("Application relocation in progress; try uninstall again after it finishes")?;
-    let _updating = crate::core::update_work::try_lock(state_dir)?;
+    let (config_targets, staging, keep) =
+        uninstall_paths(&state, &resolved_config, purge_data && dedicated)?;
     let mut before = ConfigSnapshot::read(config_path)?;
-    let config = daemon_control_config(state_dir, config_path, home_dir, Some(&before))?;
+    let config = daemon_control_config(&state, config_path, home_dir, Some(&before))?;
+    let _relocating =
+        crate::support::FileLock::try_acquire_exclusive(&state.join(RELOCATION_LOCK))?
+            .ok_or("Application relocation in progress; try uninstall again after it finishes")?;
+    let _updating = crate::core::update_work::try_lock(&state)?;
     let default_hub = config.default_hub.clone();
     let mut actions = Vec::new();
     if let Some(health) = crate::plugins::probe_daemon_health(&config) {
@@ -329,37 +373,13 @@ pub fn uninstall_setup_native(
         crate::plugins::stop_daemon(&config, &health)?;
     }
 
-    let _owner = acquire_daemon_owner(state_dir)?;
-    let state = fs::canonicalize(state_dir).map_err(|e| e.to_string())?;
-    let mut config_targets = vec![resolved_config.clone()];
-    if purge_data {
-        let default = crate::support::publication_target(&state.join("config.json"))?;
-        if default.starts_with(&state) {
-            config_targets.push(default);
-        }
-        config_targets.sort();
-        config_targets.dedup();
-    }
-    let staging = state.join("runtime/staging.lock");
-    let mut keep = vec![
-        state.join("daemon.lock"),
-        staging.clone(),
-        state.join(RELOCATION_LOCK),
-        state.join(crate::core::update_work::LOCK),
-        // Only clear_work may remove this tree, even if a plugin has the same ID.
-        state.join(crate::core::update_work::WORK),
-    ];
-    for target in &config_targets {
-        let mut name = target.as_os_str().to_owned();
-        name.push(".lock");
-        let name = PathBuf::from(name);
-        if keep.contains(&name) || keep.contains(target) {
-            return Err("Config path conflicts with an ownership lock".into());
-        }
-        keep.push(name);
-    }
+    let _owner = acquire_daemon_owner(&state)?;
     let remove = || {
         let _staging = crate::support::FileLock::acquire(&staging)?;
+        let (current, still_dedicated) = removal_root(state_dir, Some(home_dir))?;
+        if current != state || (dedicated && !still_dedicated) {
+            return Err("Cito state directory changed during uninstall".into());
+        }
         before.check_current(config_path)?;
         if crate::support::publication_target(config_path)? != resolved_config {
             return Err("STALE_GENERATION: Configuration target changed during uninstall".into());
@@ -399,55 +419,66 @@ pub fn uninstall_setup_native(
             )),
         }
 
-        for (sub, label) in [
-            ("bin", "Removed CLI shims directory"),
-            ("runtime", "Removed staged runtime files"),
-            ("sockets", "Removed local sockets directory"),
-        ] {
-            let dir = state.join(sub);
-            if dir.exists() && remove_except(&dir, &keep).map_err(|e| e.to_string())? {
-                actions.push(SetupAction {
-                    target: "cito".to_string(),
-                    path: dir.to_string_lossy().to_string(),
-                    status: "updated".to_string(),
-                    backup_path: None,
-                    detail: label.to_string(),
-                });
+        if dedicated {
+            for (sub, label) in [
+                ("bin", "Removed CLI shims directory"),
+                ("runtime", "Removed staged runtime files"),
+                ("sockets", "Removed local sockets directory"),
+            ] {
+                let dir = state.join(sub);
+                if dir.exists() && remove_except(&dir, &keep).map_err(|e| e.to_string())? {
+                    actions.push(SetupAction {
+                        target: "cito".to_string(),
+                        path: dir.to_string_lossy().to_string(),
+                        status: "updated".to_string(),
+                        backup_path: None,
+                        detail: label.to_string(),
+                    });
+                }
             }
-        }
-        for p in &plugins.plugins {
-            if matches!(
-                p.id.as_str(),
-                "plugins"
-                    | "bin"
-                    | "runtime"
-                    | "sockets"
-                    | "host-id"
-                    | "activity"
-                    | "update-work"
-                    | "applications"
-                    | "library"
-            ) {
-                continue;
+            for p in &plugins.plugins {
+                if matches!(
+                    p.id.as_str(),
+                    "plugins"
+                        | "bin"
+                        | "runtime"
+                        | "sockets"
+                        | "host-id"
+                        | "activity"
+                        | "update-work"
+                        | "applications"
+                        | "library"
+                ) {
+                    continue;
+                }
+                let dir = state.join(&p.id);
+                match remove_except(&dir, &keep) {
+                    Ok(true) => actions.push(SetupAction {
+                        target: p.id.clone(),
+                        path: dir.to_string_lossy().into_owned(),
+                        status: "updated".into(),
+                        backup_path: None,
+                        detail: "Removed plugin runtime data".into(),
+                    }),
+                    Ok(false) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => actions.push(cleanup_warning(&p.id, &dir, &error.to_string())),
+                }
             }
-            let dir = state.join(&p.id);
-            match remove_except(&dir, &keep) {
-                Ok(true) => actions.push(SetupAction {
-                    target: p.id.clone(),
-                    path: dir.to_string_lossy().into_owned(),
-                    status: "updated".into(),
-                    backup_path: None,
-                    detail: "Removed plugin runtime data".into(),
-                }),
-                Ok(false) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => actions.push(cleanup_warning(&p.id, &dir, &error.to_string())),
+        } else if removal_subdir(&state, Path::new("bin"))? {
+            for name in ["cito", "cito-mcp"] {
+                let path = state.join("bin").join(name);
+                if !keep.contains(&path) {
+                    unlink(&path)?;
+                }
             }
         }
 
         // A headless installation cannot establish ownership of a macOS bundle.
         #[cfg(not(target_os = "macos"))]
-        keep.push(resolve_app_bundle_path(None, &state)?);
+        if dedicated {
+            keep.push(resolve_app_bundle_path(None, &state)?);
+        }
         #[cfg(target_os = "macos")]
         let app_targets = [
             resolve_app_bundle_path(None, state_dir)?,
@@ -455,7 +486,9 @@ pub fn uninstall_setup_native(
         ];
         #[cfg(target_os = "macos")]
         for (index, app_target) in app_targets.iter().enumerate() {
-            if app_targets[..index].contains(app_target) {
+            if app_targets[..index].contains(app_target)
+                || app_target.parent().is_some_and(Path::is_symlink)
+            {
                 continue;
             }
             let is_symlink = fs::symlink_metadata(app_target)
@@ -481,9 +514,10 @@ pub fn uninstall_setup_native(
                     keep.push(path);
                     continue;
                 }
-                if !remove_except(&path, &keep).map_err(|e| e.to_string())? {
+                if keep.iter().any(|retained| retained.starts_with(&path)) {
                     continue;
                 }
+                fs::remove_dir_all(&path).map_err(|e| e.to_string())?;
                 actions.push(SetupAction {
                     target: "cito".to_string(),
                     path: app_target.to_string_lossy().to_string(),
@@ -513,25 +547,30 @@ pub fn uninstall_setup_native(
                     }
                 }
             }
-            if config_path.exists() && !config_path.starts_with(&state) {
-                fs::remove_file(config_path).map_err(|e| e.to_string())?;
+            if !dedicated || !config_path.starts_with(&state) {
+                unlink(config_path)?;
             }
-            if state_dir.exists() {
+            if dedicated {
                 // Do not recurse into a failed updater mount or unlink its active lock early.
                 let work = crate::core::update_work::clear_work(&state);
                 let cleanup = remove_except(&state, &keep).map_err(|e| e.to_string());
                 work.and(cleanup)?;
-                fs::remove_file(state.join(crate::core::update_work::LOCK))
-                    .map_err(|e| e.to_string())?;
-                actions.push(SetupAction {
-                    target: "cito".to_string(),
-                    path: state_dir.to_string_lossy().to_string(),
-                    status: "updated".to_string(),
-                    backup_path: None,
-                    detail: "Removed local data while retaining ownership and writer locks"
-                        .to_string(),
+                unlink(&state.join(crate::core::update_work::LOCK))?;
+            } else {
+                let removed = remove_matching_files(&state, |name| {
+                    is_sqlite_data(name)
+                        || owned_token(name)
+                        || matches!(name, "host-id" | "daemon.secret")
                 });
+                removed.and(purge_update(&state, false))?;
             }
+            actions.push(SetupAction {
+                target: "cito".to_string(),
+                path: state_dir.to_string_lossy().to_string(),
+                status: "updated".to_string(),
+                backup_path: None,
+                detail: "Removed local data while retaining ownership and writer locks".to_string(),
+            });
         }
 
         Ok((default_hub, actions))
@@ -542,6 +581,44 @@ pub fn uninstall_setup_native(
             None => remove(),
         }
     })
+}
+
+fn uninstall_paths(
+    state: &Path,
+    config: &Path,
+    sweep: bool,
+) -> Result<(Vec<PathBuf>, PathBuf, Vec<PathBuf>), String> {
+    let mut targets = vec![config.to_owned()];
+    if sweep {
+        let default = crate::support::publication_target(&state.join("config.json"))?;
+        if default.starts_with(state) && default != config {
+            targets.push(default);
+            targets.sort();
+        }
+    }
+    let staging = state.join("runtime/staging.lock");
+    let mut keep = vec![
+        state.join("daemon.lock"),
+        staging.clone(),
+        state.join(RELOCATION_LOCK),
+        state.join(crate::core::update_work::LOCK),
+        // Only clear_work may remove this tree, even if a plugin has the same ID.
+        state.join(crate::core::update_work::WORK),
+    ];
+    for target in &targets {
+        let mut name = target.as_os_str().to_owned();
+        name.push(".lock");
+        let name = PathBuf::from(name);
+        if keep.iter().any(|path| {
+            [target, &name]
+                .into_iter()
+                .any(|p| p.starts_with(path) || path.starts_with(p))
+        }) {
+            return Err("Config path conflicts with an ownership lock".into());
+        }
+        keep.push(name);
+    }
+    Ok((targets, staging, keep))
 }
 
 pub(super) fn deferred_detach(status: u16, receipt: &Value) -> Option<&str> {

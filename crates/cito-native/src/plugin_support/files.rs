@@ -45,6 +45,63 @@ pub(crate) fn profile_target(path: &Path, mut preserve: impl FnMut(&Path)) -> Re
     Err("Too many symlinks in profile path".into())
 }
 
+/// Only the physical default directory is known to be dedicated. A symlink at
+/// $HOME/.cito does not establish ownership of its destination.
+pub(crate) fn removal_root(state: &Path, home: Option<&Path>) -> Result<(PathBuf, bool)> {
+    if state.as_os_str().is_empty() {
+        return Err("Missing Cito state directory".into());
+    }
+    let root = match state.canonicalize() {
+        Ok(root) if root.is_dir() => root,
+        Ok(_) => return Err("Cito state path is not a directory".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let root = profile_target(state, |_| {})?;
+            if root.try_exists().map_err(|e| e.to_string())? {
+                return Err("Cannot resolve Cito state directory".into());
+            }
+            root
+        }
+        Err(error) => return Err(error.to_string()),
+    };
+    let home = home
+        .filter(|p| !p.as_os_str().is_empty())
+        .and_then(|path| path.canonicalize().ok());
+    if root.parent().is_none()
+        || home
+            .as_ref()
+            .is_some_and(|home| home != &root && home.starts_with(&root))
+    {
+        return Err(
+            "Cito state directory cannot contain the home directory or be the filesystem root"
+                .into(),
+        );
+    }
+    let dedicated = home.is_some_and(|home| {
+        let default = home.join(".cito");
+        fs::symlink_metadata(&default).is_ok_and(|meta| meta.is_dir())
+            && default.canonicalize().is_ok_and(|path| path == root)
+    });
+    Ok((root, dedicated))
+}
+
+/// Inspect only real directories below a resolved cleanup root.
+pub(crate) fn removal_subdir(root: &Path, relative: &Path) -> Result<bool> {
+    let mut dir = root.to_path_buf();
+    for component in relative.components() {
+        let std::path::Component::Normal(name) = component else {
+            return Err("Invalid relative cleanup path".into());
+        };
+        dir.push(name);
+        match fs::symlink_metadata(&dir) {
+            Ok(meta) if meta.is_dir() => (),
+            Ok(_) => return Ok(false),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Ok(true)
+}
+
 /// Paths that keep a profile addressable when removing its containing runtime tree.
 pub fn profile_keep(config: &Path, root: &Path) -> Result<Vec<PathBuf>> {
     let mut keep = Vec::new();
@@ -131,39 +188,67 @@ pub fn remove_setup_runtime(
     if req["op"] != "setup_remove" || req["dry_run"] == true {
         return Ok(());
     }
-    let root = publication_target(&state(req))?;
-    let config = env_value(req, "CITO_CONFIG_PATH")
-        .map(|s| expand(req, &s))
-        .unwrap_or_else(|| root.join("config.json"));
-    let keep = profile_keep(&config, &root)?;
-    let runtime = root.join(directory);
-    // Drain wake holders and exclude new ones through the entire tree removal,
-    // including locks that did not exist when Disconnect started.
-    let cleanup = match lock_runtime(&runtime, false) {
-        Ok(_drain) => remove_except(&runtime, &keep).map(|_| ()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotADirectory || runtime.is_symlink() => {
-            if keep.contains(&runtime) {
-                Ok(())
-            } else {
-                fs::remove_file(&runtime)
-            }
-        }
-        Err(e) => Err(e),
+    use std::os::unix::fs::FileTypeExt;
+    let home = env_value(req, "HOME").filter(|home| !home.is_empty());
+    let absolute = |path: &str| {
+        let path = Path::new(path);
+        path.is_absolute()
+            .then(|| path.to_owned())
+            .ok_or("Cannot resolve cleanup path without HOME")
     };
-    if let Err(e) = cleanup {
-        if e.kind() != std::io::ErrorKind::NotFound {
-            return Err(e.to_string());
+    let requested = if home.is_some() {
+        state(req)
+    } else {
+        super::raw_str_at(req, "state_dir")
+            .map(str::to_owned)
+            .or_else(|| env_value(req, "CITO_STATE_DIR"))
+            .ok_or("Missing cleanup state directory and HOME")
+            .and_then(|path| absolute(&path))?
+    };
+    let (root, dedicated) = removal_root(&requested, home.as_deref().map(Path::new))?;
+    let config = match env_value(req, "CITO_CONFIG_PATH") {
+        Some(path) if home.is_some() => expand(req, &path),
+        Some(path) => absolute(&path)?,
+        None => root.join("config.json"),
+    };
+    let keep = profile_keep(&config, &root)?;
+    let relative = Path::new(directory);
+    let parent = relative.parent().ok_or("Missing runtime parent")?;
+    if !relative
+        .components()
+        .all(|part| matches!(part, std::path::Component::Normal(_)))
+    {
+        return Err("Invalid relative cleanup path".into());
+    }
+    let runtime = root.join(relative);
+    // Drain wake holders and exclude new ones through runtime cleanup.
+    if removal_subdir(&root, parent)? {
+        match lock_runtime(&runtime, false) {
+            Ok(_drain) if dedicated => {
+                remove_except(&runtime, &keep).map_err(|e| e.to_string())?;
+            }
+            Ok(_drain) => remove_shared_runtime(&root, relative, &keep)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotADirectory || runtime.is_symlink() => {
+                if dedicated && !keep.contains(&runtime) {
+                    fs::remove_file(&runtime).map_err(|e| e.to_string())?;
+                }
+            }
+            Err(e) => return Err(e.to_string()),
         }
     }
     if let Some(prefix) = socket_prefix {
-        let entries = match fs::read_dir(root.join("sockets")) {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(e.to_string()),
-        };
-        for entry in entries {
+        if !removal_subdir(&root, Path::new("sockets"))? {
+            return Ok(());
+        }
+        for entry in fs::read_dir(root.join("sockets")).map_err(|e| e.to_string())? {
             let entry = entry.map_err(|e| e.to_string())?;
-            if entry.file_name().to_string_lossy().starts_with(prefix)
+            if entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.strip_prefix(prefix)?.strip_suffix(".sock"))
+                .is_some_and(runtime_pid)
+                && entry.file_type().map_err(|e| e.to_string())?.is_socket()
                 && !keep.contains(&entry.path())
             {
                 match fs::remove_file(entry.path()) {
@@ -171,6 +256,90 @@ pub fn remove_setup_runtime(
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                     Err(e) => return Err(e.to_string()),
                 }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn runtime_pid(pid: &str) -> bool {
+    pid.parse::<u32>()
+        .is_ok_and(|n| n > 0 && n.to_string() == pid)
+}
+
+fn remove_runtime_files(
+    dir: &Path,
+    keep: &[PathBuf],
+    matches: impl Fn(&str) -> bool,
+) -> Result<()> {
+    for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        if entry.file_name().to_str().is_some_and(&matches)
+            && !keep.contains(&entry.path())
+            && entry.file_type().map_err(|e| e.to_string())?.is_file()
+        {
+            fs::remove_file(entry.path()).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// Only producer-owned names are eligible. Shared subtrees are never swept.
+fn remove_shared_runtime(root: &Path, runtime: &Path, keep: &[PathBuf]) -> Result<()> {
+    if runtime.starts_with("activity") {
+        remove_runtime_files(&root.join(runtime), keep, |name| {
+            name.strip_suffix(".json")
+                .or_else(|| name.strip_suffix(".wake.lock"))
+                .is_some_and(|hash| {
+                    hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                })
+        })?;
+    }
+    let endpoints = runtime.join("endpoints");
+    if matches!(
+        runtime.to_str(),
+        Some("pi" | "claude" | "activity/antigravity")
+    ) && removal_subdir(root, &endpoints)?
+    {
+        let dir = root.join(endpoints);
+        remove_runtime_files(&dir, keep, |name| {
+            name.strip_suffix(".json").is_some_and(runtime_pid)
+                || (runtime == Path::new("pi")
+                    && name
+                        .strip_prefix("pi-pid-")
+                        .and_then(|name| name.strip_suffix(".watch"))
+                        .is_some_and(runtime_pid))
+        })?;
+        // Antigravity's setup removal holds the endpoint writer lock. Remove
+        // that lock and its empty directory only if no unrelated entries remain.
+        if runtime == Path::new("activity/antigravity") {
+            let lock = dir.join(".lock");
+            let only_lock = fs::read_dir(&dir)
+                .map_err(|e| e.to_string())?
+                .all(|entry| entry.is_ok_and(|entry| entry.path() == lock));
+            if only_lock && !keep.iter().any(|path| path.starts_with(&dir)) {
+                remove_runtime_files(&dir, keep, |name| name == ".lock")?;
+                match fs::remove_dir(dir) {
+                    Ok(()) => (),
+                    Err(error) if error.kind() == std::io::ErrorKind::DirectoryNotEmpty => (),
+                    Err(error) => return Err(error.to_string()),
+                }
+            }
+        }
+    }
+    // Claude's wake data is named for validated session IDs. Keep the lock
+    // inodes in place on shared roots; only unlink the payloads.
+    if runtime == Path::new("claude") {
+        for dir in ["claude/wakes", "claude/uds-receipts"] {
+            if removal_subdir(root, Path::new(dir))? {
+                remove_runtime_files(&root.join(dir), keep, |name| {
+                    name.strip_suffix(if dir.ends_with("wakes") {
+                        ".jsonl"
+                    } else {
+                        ".json"
+                    })
+                    .is_some_and(|id| super::validate_session(id).is_ok())
+                })?;
             }
         }
     }
@@ -398,18 +567,72 @@ pub fn atomic_write_checked(
     atomic_write_target(&publication_target(path)?, bytes, mode, before_rename)
 }
 
-/// The caller already resolved and locked this publication target. Do not follow a new leaf link.
+/// An error after rename says nothing about crash durability, but the new file is visible.
+#[derive(Debug)]
+pub enum AtomicWriteError {
+    NotPublished(String),
+    Published {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+}
+
+impl std::fmt::Display for AtomicWriteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotPublished(message) => f.write_str(message),
+            Self::Published { path, source } => write!(
+                f,
+                "Published {}, but could not sync parent directory: {source}",
+                path.display()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for AtomicWriteError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::NotPublished(_) => None,
+            Self::Published { source, .. } => Some(source),
+        }
+    }
+}
+
+/// Sync the directory's entries after publication, not just the file's contents.
+pub fn fsync_dir(path: &Path) -> std::io::Result<()> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY)
+        .open(path)?
+        .sync_all()
+}
+
+/// Legacy callers still return diagnostic strings; receipt-producing callers
+/// should use the typed publisher below.
+/// The caller already resolved and locked this publication target.
 pub(crate) fn atomic_write_target(
     path: &Path,
     bytes: &[u8],
     mode: Option<u32>,
     before_rename: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
+    atomic_write_target_outcome(path, bytes, mode, before_rename).map_err(|error| error.to_string())
+}
+
+/// The caller already resolved and locked this target. Do not follow a new leaf link.
+pub fn atomic_write_target_outcome(
+    path: &Path,
+    bytes: &[u8],
+    mode: Option<u32>,
+    before_rename: impl FnOnce() -> Result<()>,
+) -> std::result::Result<(), AtomicWriteError> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let not_published = |e: std::io::Error| AtomicWriteError::NotPublished(e.to_string());
+    fs::create_dir_all(parent).map_err(not_published)?;
     let mut tmp_name = path.as_os_str().to_os_string();
     static NEXT_TEMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     tmp_name.push(format!(
@@ -428,26 +651,22 @@ pub(crate) fn atomic_write_target(
         .write(true)
         .mode(0o600)
         .open(&tmp)
-        .map_err(|e| e.to_string())?;
+        .map_err(not_published)?;
     let r = (|| {
-        f.write_all(bytes).map_err(|e| e.to_string())?;
-        f.set_permissions(permissions).map_err(|e| e.to_string())?;
-        f.sync_all().map_err(|e| e.to_string())?;
-        before_rename()?;
-        fs::rename(&tmp, path).map_err(|e| e.to_string())
+        f.write_all(bytes).map_err(not_published)?;
+        f.set_permissions(permissions).map_err(not_published)?;
+        f.sync_all().map_err(not_published)?;
+        before_rename().map_err(AtomicWriteError::NotPublished)?;
+        fs::rename(&tmp, path).map_err(not_published)
     })();
     if r.is_err() {
         let _ = fs::remove_file(tmp);
     }
     r?;
-    File::open(parent)
-        .and_then(|directory| directory.sync_all())
-        .map_err(|e| {
-            format!(
-                "Published {}, but could not sync parent directory: {e}",
-                path.display()
-            )
-        })
+    fsync_dir(parent).map_err(|source| AtomicWriteError::Published {
+        path: path.to_owned(),
+        source,
+    })
 }
 /// Validate the open descriptor, not a pathname which can be replaced before open.
 pub(crate) fn read_regular(path: &Path) -> std::io::Result<Vec<u8>> {
@@ -696,7 +915,20 @@ mod tests {
     fn publication_reports_parent_sync_failure_after_rename() {
         let dir = std::env::temp_dir().join(random_uuid_v4());
         let path = dir.join("settings");
-        let result = atomic_write_checked(&path, b"published", None, || {
+        assert!(matches!(
+            atomic_write_target_outcome(&path, b"discarded", None, || Err("publication vetoed".into())),
+            Err(AtomicWriteError::NotPublished(error)) if error == "publication vetoed"
+        ));
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        fs::create_dir(&path).unwrap();
+        assert!(matches!(
+            atomic_write_target_outcome(&path, b"discarded", None, || Ok(())),
+            Err(AtomicWriteError::NotPublished(_))
+        ));
+        assert!(path.is_dir());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir(&path).unwrap();
+        let result = atomic_write_target_outcome(&path, b"published", None, || {
             fs::set_permissions(&dir, fs::Permissions::from_mode(0o300)).map_err(|e| e.to_string())
         });
         let readable = File::open(&dir).is_ok();
@@ -706,14 +938,18 @@ mod tests {
         if readable {
             result.unwrap(); // Privileged runners can still sync this directory.
         } else {
-            assert!(result.unwrap_err().contains("sync parent directory"));
+            assert!(
+                matches!(result, Err(AtomicWriteError::Published { path: target, source })
+                if target == path && source.kind() == std::io::ErrorKind::PermissionDenied)
+            );
         }
     }
 
     #[test]
     fn disconnect_drains_wake_before_removing_its_runtime() {
-        let root = std::env::temp_dir().join(random_uuid_v4());
-        let req = json!({"op":"setup_remove","state_dir":root});
+        let home = std::env::temp_dir().join(random_uuid_v4());
+        let root = home.join(".cito");
+        let req = json!({"op":"setup_remove","state_dir":root,"env":{"HOME":home}});
         let path = root.join("activity/sample/session.wake.lock");
         let guard = FileLock::acquire(&path).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -729,7 +965,52 @@ mod tests {
         worker.join().unwrap();
         assert!(blocked && held);
         assert!(!path.exists());
-        fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn shared_cleanup_pins_physical_roots_and_leaves_linked_subtrees_untouched() {
+        use std::os::unix::{fs::symlink, net::UnixListener};
+        let home = Path::new("/tmp").join(random_uuid_v4()); // Keep the socket path within sun_path.
+        let shared = home.join("shared");
+        let plugin = shared.join("activity/sample");
+        let sockets = shared.join("sockets");
+        fs::create_dir_all(&plugin).unwrap();
+        fs::create_dir(&sockets).unwrap();
+        symlink(&shared, home.join(".cito")).unwrap();
+        let root = home.join(".cito/../shared");
+        assert_eq!(
+            removal_root(&root, Some(&home)).unwrap(),
+            (shared.canonicalize().unwrap(), false)
+        );
+        assert!(
+            !removal_root(&shared, Some(&home.join("missing")))
+                .unwrap()
+                .1
+        );
+        let req = json!({"op":"setup_remove","state_dir":root,"env":{"HOME":home}});
+        let ledger = plugin.join(format!("{}.json", "0".repeat(64)));
+        fs::write(&ledger, "{}").unwrap();
+        let sentinel = plugin.join("personal.json");
+        fs::write(&sentinel, "keep").unwrap();
+        fs::write(sockets.join("sample-pid-notes"), "keep").unwrap();
+        let socket = sockets.join("sample-pid-100.sock");
+        let _listener = UnixListener::bind(&socket).unwrap();
+        remove_setup_runtime(&req, "activity/sample", Some("sample-pid-")).unwrap();
+        assert!(!ledger.exists() && !socket.exists());
+        assert_eq!(fs::read(&sentinel).unwrap(), b"keep");
+        assert_eq!(fs::read(sockets.join("sample-pid-notes")).unwrap(), b"keep");
+        let sibling = home.join("other-activity");
+        fs::rename(shared.join("activity"), &sibling).unwrap();
+        symlink(&sibling, shared.join("activity")).unwrap();
+        fs::write(
+            sibling.join("sample").join(ledger.file_name().unwrap()),
+            "keep",
+        )
+        .unwrap();
+        remove_setup_runtime(&req, "activity/sample", None).unwrap();
+        assert_eq!(fs::read(&ledger).unwrap(), b"keep");
+        fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

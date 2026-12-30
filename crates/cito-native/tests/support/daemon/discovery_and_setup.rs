@@ -912,10 +912,32 @@ fn daemon_plugins_strip_inherited_caller_identity_but_honor_explicit_request_env
         .any(|r| r["op"] == "discover_sessions"
             && r["process_env"]["CODEX_THREAD_ID"] == "requested"));
 }
+fn fixture_at_state(
+    config: Value,
+    state_at: impl FnOnce(&Fixture) -> std::path::PathBuf,
+) -> Fixture {
+    let mut f = Fixture::new(config);
+    let state = state_at(&f);
+    fs::create_dir_all(state.parent().unwrap()).unwrap();
+    // HOME already exists in the fixture; move the initial config into it instead.
+    if state == f.home {
+        fs::rename(&f.config, state.join("config.json")).unwrap();
+    } else {
+        fs::rename(&f.state, &state).unwrap();
+    }
+    f.config = state.join("config.json");
+    f.state = state;
+    f.env
+        .insert("CITO_STATE_DIR".into(), f.state.display().to_string());
+    f.env
+        .insert("CITO_CONFIG_PATH".into(), f.config.display().to_string());
+    f
+}
+
 #[test]
 fn uninstall_requires_exclusive_owner_lock_even_when_health_is_unreachable() {
     use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
-    let f = Fixture::new(json!({}));
+    let f = fixture_at_state(json!({}), |f| f.home.join(".cito"));
     let mut preferences = read_json(&f.config);
     preferences["global_shortcut"] = json!("disabled");
     fs::write(&f.config, preferences.to_string()).unwrap();
@@ -1016,7 +1038,10 @@ fn uninstall_requires_exclusive_owner_lock_even_when_health_is_unreachable() {
 fn setup_purge_removes_corrupt_sqlite_without_starting_a_daemon() {
     use std::os::unix::fs::{symlink, PermissionsExt};
     for operation in ["--disconnect-all", "--uninstall"] {
-        let f = Fixture::new(json!({"hubs":{"work":{"url":"https://hub.example.com"}}}));
+        let f = fixture_at_state(
+            json!({"hubs":{"work":{"url":"https://hub.example.com"}}}),
+            |f| f.home.join(".cito"),
+        );
         fs::write(&f.config, "{incomplete").unwrap();
         let sentinel = f.home.join("retained");
         fs::write(&sentinel, "outside the profile").unwrap();
@@ -1079,7 +1104,9 @@ fn setup_purge_removes_corrupt_sqlite_without_starting_a_daemon() {
 #[test]
 fn incomplete_update_work_cleanup_preserves_unknown_contents_but_settles_the_purge() {
     for operation in ["--disconnect-all", "--uninstall"] {
-        let f = Fixture::new(json!({"global_shortcut":"disabled"}));
+        let f = fixture_at_state(json!({"global_shortcut":"disabled"}), |f| {
+            f.home.join(".cito")
+        });
         let mount = f.state.join("update-work/mount");
         fs::create_dir_all(&mount).unwrap();
         // A populated directory is not proof that the updater owns a mounted disk image.
@@ -1098,6 +1125,172 @@ fn incomplete_update_work_cleanup_preserves_unknown_contents_but_settles_the_pur
         }
         if operation == "--disconnect-all" {
             assert!(read_json(&f.config).get("global_shortcut").is_none());
+        }
+    }
+}
+
+#[test]
+fn shared_root_purge_preserves_unrelated_files_online_and_offline() {
+    use std::os::unix::fs::symlink;
+    for scenario in ["uninstall", "disconnect-live", "disconnect-offline"] {
+        for at_home in [true, false] {
+            let mut f = fixture_at_state(json!({"global_shortcut":"disabled"}), |f| {
+                if at_home {
+                    f.home.clone()
+                } else {
+                    f.dir.join("documents/profile")
+                }
+            });
+            if !at_home {
+                // An alias at the default path does not make its destination dedicated.
+                symlink(&f.state, f.home.join(".cito")).unwrap();
+            }
+            // Use the Cargo-built implementation, not an older packaged driver.
+            let source = f.dir.join("builtins");
+            for (id, driver) in [("codex", CODEX), ("pi", PI)] {
+                let plugin = source.join(id);
+                fs::create_dir_all(plugin.join("bin")).unwrap();
+                fs::copy(driver, plugin.join(format!("bin/cito-plugin-{id}"))).unwrap();
+                fs::copy(
+                    root().join("plugins").join(id).join("plugin.json"),
+                    plugin.join("plugin.json"),
+                )
+                .unwrap();
+            }
+            f.env.insert(
+                "CITO_BUILTIN_PLUGINS_DIR".into(),
+                source.display().to_string(),
+            );
+            let child = (scenario != "disconnect-offline").then(|| f.daemon(&[]));
+            let sentinels = [
+                "notes.txt",
+                "bin/personal",
+                "runtime/plugins/personal/keep",
+                "activity/research/keep",
+                "activity/codex/notes.json",
+                "state.sqlite-copy",
+                "hub.sqlite_backup",
+                "oidc-token-notes.txt",
+                "update-check.json.tmp-manual",
+                "update-work/personal",
+                "pi/notes",
+                "sockets/pi-pid-notes",
+            ];
+            for name in sentinels {
+                let path = f.state.join(name);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, name).unwrap();
+            }
+            for name in ["oidc-token-work.json", "update-check.json"] {
+                fs::write(f.state.join(name), "obsolete").unwrap();
+            }
+            if child.is_none() {
+                fs::write(f.state.join("state.sqlite"), "corrupt").unwrap();
+            }
+            let ledger = f
+                .state
+                .join(format!("activity/codex/{}.json", "1".repeat(64)));
+            fs::write(&ledger, "{}").unwrap();
+            let uninstall = scenario == "uninstall";
+            if uninstall && !at_home {
+                let nested_home = f.state.join("nested-home");
+                fs::create_dir(&nested_home).unwrap();
+                let original = f
+                    .env
+                    .insert("HOME".into(), nested_home.display().to_string())
+                    .unwrap();
+                let (ok, _, error) =
+                    f.command(NATIVE, &["setup", "--uninstall", "--purge-data"], "");
+                f.env.insert("HOME".into(), original);
+                assert!(
+                    !ok && error.contains("cannot contain the home directory"),
+                    "{error}"
+                );
+                assert!(!f.exited(child.unwrap()));
+                assert!(ledger.exists() && f.config.exists());
+            }
+            let operation = if uninstall {
+                "--uninstall"
+            } else {
+                "--disconnect-all"
+            };
+            let (ok, out, error) =
+                f.command(NATIVE, &["setup", operation, "--purge-data", "--json"], "");
+            assert!(ok, "{scenario} {at_home}: {out} {error}");
+            for name in sentinels {
+                assert_eq!(
+                    fs::read(f.state.join(name)).unwrap_or_else(|error| panic!(
+                        "{scenario} {at_home}: {name}: {error}; {out}"
+                    )),
+                    name.as_bytes(),
+                    "{scenario} {at_home}: {name}"
+                );
+            }
+            for name in ["oidc-token-work.json", "update-check.json"] {
+                assert!(!f.state.join(name).exists(), "{scenario}: {name}");
+            }
+            assert!(
+                !ledger.exists(),
+                "{scenario}: Cito activity ledger survived"
+            );
+            if uninstall {
+                assert!(f.exited(child.unwrap()));
+                assert!(!f.config.exists());
+            } else {
+                assert!(read_json(&f.config).get("global_shortcut").is_none());
+                if let Some(child) = child {
+                    assert!(!f.exited(child));
+                }
+            }
+            assert_eq!(
+                f.state.join("state.sqlite").exists(),
+                scenario == "disconnect-live"
+            );
+        }
+    }
+}
+
+#[test]
+fn host_name_receipt_distinguishes_failed_rename_from_unverified_publication() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut f = Fixture::new(json!({"host_name":"original"}));
+    let config_dir = f.dir.join("settings");
+    fs::create_dir(&config_dir).unwrap();
+    let config = config_dir.join("profile.json");
+    fs::rename(&f.config, &config).unwrap();
+    f.config = config;
+    f.env
+        .insert("CITO_CONFIG_PATH".into(), f.config.display().to_string());
+    f.daemon(&[]);
+    f.action_ok(json!({"op":"set_host_name","host_name":"original"}));
+    for (mode, name, committed) in [(0o500, "rejected", false), (0o300, "visible", true)] {
+        fs::set_permissions(&config_dir, fs::Permissions::from_mode(mode)).unwrap();
+        let forbidden = if committed {
+            fs::File::open(&config_dir).is_err()
+        } else {
+            fs::File::create(config_dir.join("probe")).is_err()
+        };
+        let (status, receipt) = f.action(json!({"op":"set_host_name","host_name":name}));
+        fs::set_permissions(&config_dir, fs::Permissions::from_mode(0o700)).unwrap();
+        if forbidden {
+            assert_eq!(status, 400, "{receipt}");
+            assert_eq!(receipt["ok"], false, "{receipt}");
+            assert_eq!(receipt["committed"], committed, "{receipt}");
+            assert_eq!(
+                receipt["durability"],
+                if committed {
+                    json!("unverified")
+                } else {
+                    Value::Null
+                }
+            );
+            assert_eq!(
+                read_json(&f.config)["host_name"],
+                if committed { name } else { "original" }
+            );
+        } else {
+            assert_eq!(status, 200, "Privileged runner: {receipt}");
+            assert_eq!(read_json(&f.config)["host_name"], name);
         }
     }
 }
@@ -2813,7 +3006,7 @@ print(json.dumps(dict(ok=True, installed=True, configured=True, paths=[], action
 
 #[test]
 fn incomplete_activity_purge_keeps_same_owner_on_fresh_databases() {
-    let f = Fixture::new(json!({}));
+    let f = fixture_at_state(json!({}), |f| f.home.join(".cito"));
     let daemon = f.daemon(&[]);
     let instance = f.rows("SELECT id FROM local_instance");
     // A regular file cannot be removed with remove_dir_all, regardless of test UID.

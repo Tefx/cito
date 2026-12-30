@@ -494,6 +494,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
     // Admit the purge before retiring bindings or changing any durable state. A
     // discovery check may hold update.lock; it must finish outside the service mutex.
     let _update = if op == "setup_disconnect_all" && action["purge_data"] == true {
+        crate::support::removal_root(&s.config.state_dir, Some(&s.config.home_dir))?;
         s.check_update_reset()?;
         let dir = s.config.state_dir.clone();
         let worker = s.retire_update_check();
@@ -521,6 +522,9 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
     };
     if let Some(result) = local_commit {
         let mut receipt = result?;
+        if receipt["ok"] == false {
+            return Ok(receipt); // Settlement emits the correlated failure frame.
+        }
         receipt["op"] = json!("state");
         receipt["source_op"] = action["op"].clone();
         receipt["request_id"] = action["request_id"].clone();
@@ -1165,18 +1169,28 @@ impl DaemonService {
 
     fn set_host_name(&mut self, value: &Value) -> Result<Value, String> {
         let name = crate::core::config::validate_host_name(value)?;
-        self.mutate_config(|raw| {
-            if let Some(name) = name {
-                raw["host_name"] = json!(name);
-            } else if let Some(fields) = raw.as_object_mut() {
-                fields.remove("host_name");
-            }
-            Ok(())
-        })?;
-        Ok(committed_projection(
-            json!({"ok":true,"committed":true}),
-            self.sync_local_host_name(name),
-        ))
+        let publication = self.mutate_config_with_publisher(
+            |raw| {
+                if let Some(name) = name {
+                    raw["host_name"] = json!(name);
+                } else if let Some(fields) = raw.as_object_mut() {
+                    fields.remove("host_name");
+                }
+                Ok(())
+            },
+            |target, bytes| {
+                let _publication = crate::core::login::ACCOUNT_PUBLICATION
+                    .lock()
+                    .map_err(|_| "Login lock poisoned")?;
+                Ok(crate::support::atomic_write_target_outcome(
+                    target,
+                    bytes,
+                    Some(0o600),
+                    || Ok(()),
+                ))
+            },
+        )?;
+        receipts::settle_publication(publication, || self.sync_local_host_name(name))
     }
 
     fn record_copied_reference(&self, value: &Value) -> Result<Value, String> {

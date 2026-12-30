@@ -35,10 +35,35 @@ impl ActionReply {
                         body["error_code"] = json!(code);
                         body["committed"] = json!(false);
                     }
+                    if action["op"] == "set_host_name" {
+                        body["committed"] = json!(false);
+                    }
                     400
                 };
                 Self { status, body }
             }
+        }
+    }
+}
+
+pub(super) fn settle_publication(
+    published: Result<(), crate::support::AtomicWriteError>,
+    project: impl FnOnce() -> Result<(), String>,
+) -> Result<Value, String> {
+    use crate::support::AtomicWriteError;
+    match published {
+        Ok(()) => Ok(committed_projection(json!({"ok":true}), project())),
+        Err(AtomicWriteError::NotPublished(error)) => Err(error),
+        Err(error @ AtomicWriteError::Published { .. }) => {
+            let mut receipt = json!({"ok":false,"committed":true,"durability":"unverified","error":error.to_string()});
+            if let Err(error) = project() {
+                add_warning(
+                    &mut receipt,
+                    "warning",
+                    &format!("Local refresh failed: {error}"),
+                );
+            }
+            Ok(receipt)
         }
     }
 }
@@ -121,9 +146,9 @@ pub(super) fn settle_action(
                     s.emit(
                         json!({"op":"settings","ok":false,"settings":settings,"hub":hub,
                     "source_op":op,"request_id":action["request_id"],"error":error}),
-                );
-                true
-            }),
+                    );
+                    true
+                }),
             "set_host_hub" => true,
             "setup_save_hub" => {
                 // The companion correlates the receipt to the current form, or
@@ -155,6 +180,15 @@ pub(super) fn settle_action(
             correlate_receipt(&mut frame, action, hub, origin.cloned().unwrap_or_default());
             if result.is_ok() {
                 frame["committed"] = json!(true);
+                if let Some(durability) = result
+                    .as_ref()
+                    .ok()
+                    .and_then(|value| value.get("durability"))
+                {
+                    frame["durability"] = durability.clone();
+                }
+            } else if op == "set_host_name" {
+                frame["committed"] = json!(false);
             }
             // A standalone error must not be discarded as a stale form or
             // composer result by the companion's request-correlation guards.
@@ -296,7 +330,7 @@ impl DaemonService {
                     }
                     let database = s.finish_purge();
                     drop(guard);
-                    let purge = crate::setup::finish_data_purge(&config.state_dir, database);
+                    let purge = crate::setup::finish_data_purge(&config, database);
                     guard = owner
                         .lock()
                         .map_err(|_| "Daemon lock poisoned during reset")?;
