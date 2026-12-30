@@ -120062,7 +120062,7 @@ phases:
   - id: v139.cursor-fence-and-hub-reads
     name: 'Wave 3: Consumer Cursor Preservation, Embedded RPC Retirement Gate & Hub
       Read-Path Economy'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [V139-CURSOR-FENCE] core/hub/rpc.rs, core/transport.rs, core/daemon/slots.rs:\n\
       \  (a) Re-adding an existing unchanged owned durable consumer via consumer_add\
@@ -120116,6 +120116,8 @@ phases:
     - v139.sec-owner-token
     - v139.alias-parity
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-30T14:06:30.392848Z'
   - id: v139.retry-intent
     name: 'Wave 4: Send/Wake Receipt Retention Alignment & Byte-Exact Idempotent Retry'
     status: pending
