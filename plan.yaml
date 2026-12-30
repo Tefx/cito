@@ -119314,4 +119314,76 @@ phases:
     - packaging/release.py
     depends_on:
     - v138.consolidate
+    - v138.r1-repair
     agent: gate-reviewer
+  - id: v138.r1-repair
+    name: Close 3 v138.gate FULL Findings (Shim Dispatch, cli::control_request Visibility,
+      Structured Bind-Failure Reason)
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [V138-SCRIPTS-HERMETIC] bin/cito, crates/cito-native/tests/support/distribution.rs:\
+      \ Resolve dispatch from the repository shim actually reached through arbitrary\
+      \ outer symlink names rather than the first reserved basename in the link chain\
+      \ (e.g., an outer symlink `cito-hub -> bin/cito-daemon` must dispatch to daemon,\
+      \ not Hub). Add/update regression tests covering cross-named outer symlinks,\
+      \ direct shims, neutral aliases, and `cito-mcp` 0-argument and explicit-argument\
+      \ behavior.\n- [V138-SPLIT-MONO] crates/cito-native/src/core/cli/mod.rs, crates/cito-native/src/core/control_client.rs:\
+      \ Re-export `cito_native::core::cli::control_request` publicly with its original\
+      \ baseline (`d14e1bbb:crates/cito-native/src/core/cli.rs`) signature and verify\
+      \ full `pub` API parity for `core::cli` against `d14e1bbb`, while keeping `core::daemon`\
+      \ and `core::setup` calling `core::control_client::control_request` directly\
+      \ without importing `core::cli`.\n- [V138-SHARED-PRIMS] crates/cito-native/src/core/hub/http.rs,\
+      \ crates/cito-native/src/core/http_boundary.rs, crates/cito-native/src/core/daemon/host_server.rs,\
+      \ crates/cito-native/src/core/presentation.rs, crates/cito-native/src/core/cli/args.rs,\
+      \ crates/cito-native/tests/support/daemon/discovery_and_setup.rs: Emit a structured\
+      \ bind-failure reason from the Hub socket-bind producer and handle it structurally\
+      \ in `presentation.rs` so current sharing-failure guidance does not classify\
+      \ or strip current English error sentences; isolate legacy plain-text sentence\
+      \ matching strictly to an explicit compatibility boundary for older peers, and\
+      \ prove live occupied-port bind failures still render the intended guidance.\n\
+      \nImplementation Notes (Non-Binding):\n- Finding 1 witness (`V138-SCRIPTS-HERMETIC`):\
+      \ `bin/cito:5-12`, `bin/cito:22-27`, `crates/cito-native/tests/support/distribution.rs:674-711`.\n\
+      - Finding 2 witness (`V138-SPLIT-MONO`): `crates/cito-native/src/core/cli/mod.rs:10-19`,\
+      \ `crates/cito-native/src/core/control_client.rs:8-10`; baseline `git:d14e1bbb:crates/cito-native/src/core/cli.rs:1374`.\n\
+      - Finding 3 witness (`V138-SHARED-PRIMS`): `crates/cito-native/src/core/presentation.rs:223-237`,\
+      \ `crates/cito-native/src/core/hub/http.rs:115-131`, `crates/cito-native/src/core/cli/args.rs:641-652`,\
+      \ `crates/cito-native/tests/support/daemon/discovery_and_setup.rs:4079-4114`.\n\
+      \nBoundary:\nOwner: software-engineer. Local repository edits only; zero Cargo.toml\
+      \ version bump, zero Git tags/releases, zero live ~/.cito/ or Cito.app mutations.\n\
+      scope:\n  allowed_paths:\n    - \"bin/cito\"\n    - \"crates/cito-native/tests/support/distribution.rs\"\
+      \n    - \"crates/cito-native/src/core/cli/mod.rs\"\n    - \"crates/cito-native/src/core/control_client.rs\"\
+      \n    - \"crates/cito-native/src/core/presentation.rs\"\n    - \"crates/cito-native/src/core/http_boundary.rs\"\
+      \n    - \"crates/cito-native/src/core/hub/http.rs\"\n    - \"crates/cito-native/src/core/daemon/host_server.rs\"\
+      \n    - \"crates/cito-native/src/core/cli/args.rs\"\n    - \"crates/cito-native/tests/support/daemon/discovery_and_setup.rs\"\
+      \n  blocked_paths:\n    - \"plan.yaml\"\n    - \"crates/cito-native/Cargo.toml\"\
+      \n    - \"bin/cito-native-darwin-arm64\"\n    - \"bin/cito-ui-darwin-arm64\"\
+      \n    - \"plugins/*/bin/**\"\n\nAdmit:\nTargeted reverse-dependency tests (distribution\
+      \ shim dispatch including cross-named outer symlink, core::cli/presentation/hub/http/discovery_and_setup\
+      \ live occupied-port guidance), external import check confirming `cito_native::core::cli::control_request`\
+      \ compiles with original signature, and clippy pass with zero warnings; zero\
+      \ edits outside `allowed_paths`.\n\nRecovery:\nIf an unexpected caller outside\
+      \ `allowed_paths` fails to compile, stop and report exact path:line rather than\
+      \ editing out-of-scope files."
+    verification: 'Run fast targeted tests: cargo test --lib (cli/presentation/hub/http/control_client),
+      cargo nextest run --locked --test native -E ''test(distribution) | test(discovery_and_setup)''
+      (or targeted filter covering shim dispatch and occupied-port sharing guidance),
+      external pub import check for cito_native::core::cli::control_request, and cargo
+      clippy --workspace --all-targets -- -D warnings.'
+    evidence_template: 'Commands + pass counts: (1) shim dispatch tests (direct, neutral
+      alias, cross-named outer symlink, cito-mcp 0-arg/explicit-arg); (2) external
+      pub import parity check for cito_native::core::cli::control_request; (3) structured
+      bind-failure unit + live occupied-port guidance tests; (4) cargo clippy clean.'
+    refs:
+    - bin/cito
+    - crates/cito-native/tests/support/distribution.rs
+    - crates/cito-native/src/core/cli/mod.rs
+    - crates/cito-native/src/core/control_client.rs
+    - crates/cito-native/src/core/presentation.rs
+    - crates/cito-native/src/core/http_boundary.rs
+    - crates/cito-native/src/core/hub/http.rs
+    - crates/cito-native/src/core/daemon/host_server.rs
+    - crates/cito-native/src/core/cli/args.rs
+    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs
+    depends_on:
+    - v138.consolidate
+    agent: software-engineer
