@@ -611,7 +611,8 @@ impl HubEngine {
     fn emit(&self, frame: Value) {
         self.wake_worker();
         if let Ok(mut subs) = self.inner.subscribers.lock() {
-            let mut bytes = None;
+            let mut original_bytes = None;
+            let mut projected_bytes = None;
             for sub in subs.extract_if(.., |sub| {
                 let permitted = self
                     .inner
@@ -621,7 +622,31 @@ impl HubEngine {
                 if !permitted {
                     return false;
                 }
-                let bytes = bytes.get_or_insert_with(|| Arc::<str>::from(frame.to_string()));
+                let caller = sub.principal.as_ref();
+                let owner = s(&frame, "principal_id");
+                let project = frame["type"] == "kv"
+                    && !s(&frame, "value_b64").is_empty()
+                    && !owns_principal(owner, caller);
+                let cache = if project {
+                    &mut projected_bytes
+                } else {
+                    &mut original_bytes
+                };
+                let bytes = match cache {
+                    Some(bytes) => bytes,
+                    None => {
+                        let serialized = if project {
+                            let mut projected = frame.clone();
+                            if project_kv_read(&mut projected, owner, caller).is_err() {
+                                return true; // Disconnect rather than enqueue the raw frame.
+                            }
+                            projected.to_string()
+                        } else {
+                            frame.to_string()
+                        };
+                        cache.insert(Arc::<str>::from(serialized))
+                    }
+                };
                 if sub.queued_bytes.load(Ordering::Relaxed) + bytes.len() > MAX_SUBSCRIBER_BYTES {
                     return true;
                 }

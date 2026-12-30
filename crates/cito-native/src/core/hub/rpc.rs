@@ -306,6 +306,7 @@ impl HubEngine {
                 }
                 let row = reconcile_directory_row(c, row, self.inner.default_human_scope, events)?;
                 let mut wire = kv_wire(&row)?;
+                project_kv_read(&mut wire, s(&row, "principal_id"), caller)?;
                 wire["server_now_ms"] = json!(now_ms());
                 Ok(wire)
             }
@@ -374,13 +375,16 @@ impl HubEngine {
                             self.inner.default_human_scope,
                             events,
                         )?;
+                        let owner = s(&row, "principal_id");
                         let mut wire = directory_wire(c, &row, &mut names)?;
+                        project_kv_read(&mut wire, owner, caller)?;
                         let mut total = snapshot_page_bytes(bytes, &wire);
                         // Only a projection too large for an empty page may fall back
-                        // to the complete stored report. Otherwise defer to the next
-                        // page so normal rows keep their effective device names.
+                        // to reported names, never to unredacted credentials. Otherwise
+                        // defer to the next page to keep effective device names.
                         if entries.is_empty() && total.is_none() {
                             wire = kv_wire(&row)?;
+                            project_kv_read(&mut wire, owner, caller)?;
                             total = snapshot_page_bytes(bytes, &wire);
                         }
                         let Some(total) = total else {
@@ -526,16 +530,7 @@ impl HubEngine {
                     crate::core::lease::reconcile_registration_state(&mut data, now.max(0) as u64);
                 }
                 // Non-registration KV blobs retain their opaque wire representation.
-                if [
-                    "harness",
-                    "listener_id",
-                    "channels",
-                    "state",
-                    "remote_ingress",
-                ]
-                .iter()
-                .any(|k| data.get(k).is_some())
-                {
+                if is_registration(&data) {
                     data["remote_ingress"] = json!(context.remote_ingress);
                     check_reconciled_budget(
                         key,

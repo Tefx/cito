@@ -5157,6 +5157,204 @@ fn authenticated_nodes_and_senders_cannot_claim_another_tuple_or_permanent_lease
 }
 
 #[test]
+fn workspace_registration_reads_only_expose_tokens_to_the_owner() -> Result<(), String> {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpStream;
+
+    let f = Fixture::new();
+    let alice = principal("alice");
+    let bob = principal("bob");
+    let key = listener_id(s(&alice, "principal_id"), "agent", "work");
+    let server = f
+        .hub
+        .start_server("127.0.0.1", 0, HubAuth::new("none", None, None, None)?)?;
+    let subscribe = |user: &str| -> Result<_, String> {
+        let mut stream = TcpStream::connect(server.address).map_err(|e| e.to_string())?;
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .map_err(|e| e.to_string())?;
+        write!(
+            stream,
+            "GET /v1/events HTTP/1.1\r\nHost: {}\r\nX-Cito-User: {user}\r\n\r\n",
+            server.address
+        )
+        .map_err(|e| e.to_string())?;
+        let mut lines = BufReader::new(stream).lines();
+        assert!(lines.next().unwrap().unwrap().starts_with("HTTP/1.1 200 "));
+        for line in lines.by_ref() {
+            if line.map_err(|e| e.to_string())? == ":ok" {
+                return Ok(lines);
+            }
+        }
+        Err("Event stream closed before subscription was ready".into())
+    };
+    let (mut peer_events, mut owner_events) = (subscribe("bob")?, subscribe("alice")?);
+    let decode = |wire: &Value| B64.decode(s(wire, "value_b64")).unwrap();
+    let read = |op: &str, key: &str, who: &Value| -> Result<Value, String> {
+        let result = f.hub.rpc(op, &json!({"key":key}), Some(who))?;
+        Ok(if op == "kv_snapshot" {
+            assert_eq!(result["entries"].as_array().unwrap().len(), 1);
+            result["entries"][0].clone()
+        } else {
+            result
+        })
+    };
+    let put = |key: &str, raw: &[u8]| {
+        f.hub.rpc(
+            "kv_put",
+            &json!({"key":key,"data_b64":B64.encode(raw)}),
+            Some(&alice),
+        )
+    };
+
+    let display = "Studio ".repeat(60);
+    let modern = json!({"listener_id":key,"principal_id":alice["principal_id"],"harness":"agent","session_id":"work","scope":"workspace","host_id":"desk","host_name":"Raw Desk","display_host_name":display,"owner_token":"node-token","channels":{
+        "desk:agent":{"host_id":"desk","owner_token":"channel-token","state":"ACTIVE","legacy":[{"owner_token":"nested-token","name":"kept"}]}
+    },"pad":""});
+    let legacy = json!({"state":"ACTIVE","scope":"workspace","owner_token":"legacy-token","attachments":[{"routes":{"desk":{"owner_token":"route-token","name":"kept"}}}]});
+    let opaque = b" { \"owner_token\" : \"opaque\", \"data\" : [1, 2] } \n";
+    let binary = b"\x00\xffopaque";
+    let modern = modern.to_string();
+    let legacy = legacy.to_string();
+    let records: [(&str, &[u8]); 4] = [
+        (&key, modern.as_bytes()),
+        ("legacy", legacy.as_bytes()),
+        ("opaque-json", opaque),
+        ("opaque-binary", binary),
+    ];
+    for (id, raw) in records {
+        let receipt = put(id, raw)?;
+        let event = |lines: &mut std::io::Lines<BufReader<TcpStream>>| -> Value {
+            let line = lines
+                .map(|line| line.unwrap())
+                .find(|line| line.starts_with("data: "))
+                .expect("Expected a KV event");
+            let frame: Value = serde_json::from_str(&line[6..]).unwrap();
+            assert_eq!(frame["key"], id);
+            assert_eq!(frame["revision"], receipt["revision"]);
+            frame
+        };
+        let owner_event = event(&mut owner_events);
+        let peer_event = event(&mut peer_events);
+        for (op, owner_wire, peer_wire) in [
+            (
+                "kv_get",
+                read("kv_get", id, &alice)?,
+                read("kv_get", id, &bob)?,
+            ),
+            (
+                "kv_snapshot",
+                read("kv_snapshot", id, &alice)?,
+                read("kv_snapshot", id, &bob)?,
+            ),
+            ("SSE", owner_event, peer_event),
+        ] {
+            let owner_raw = decode(&owner_wire);
+            let peer_raw = decode(&peer_wire);
+            if id == key || id == "legacy" {
+                let mut expected: Value = serde_json::from_slice(&owner_raw).unwrap();
+                assert_eq!(
+                    expected.as_object_mut().unwrap().remove("owner_token"),
+                    Some(json!(if id == key {
+                        "node-token"
+                    } else {
+                        "legacy-token"
+                    })),
+                    "{op}"
+                );
+                if id == key {
+                    assert_eq!(
+                        expected["host_name"],
+                        if op == "kv_snapshot" {
+                            &display
+                        } else {
+                            "Raw Desk"
+                        }
+                    );
+                    let channel = &mut expected["channels"]["desk:agent"];
+                    assert_eq!(
+                        channel.as_object_mut().unwrap().remove("owner_token"),
+                        Some(json!("channel-token")),
+                        "{op}"
+                    );
+                    assert_eq!(
+                        channel["legacy"][0]
+                            .as_object_mut()
+                            .unwrap()
+                            .remove("owner_token"),
+                        Some(json!("nested-token")),
+                        "{op}"
+                    );
+                } else {
+                    assert_eq!(
+                        expected["attachments"][0]["routes"]["desk"]
+                            .as_object_mut()
+                            .unwrap()
+                            .remove("owner_token"),
+                        Some(json!("route-token")),
+                        "{op}"
+                    );
+                }
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&peer_raw).unwrap(),
+                    expected,
+                    "{op}"
+                );
+            } else {
+                assert_eq!(owner_raw, raw, "{op}");
+                assert_eq!(peer_raw, raw, "{op}");
+            }
+        }
+    }
+
+    // Fill the stored image to the page budget so the display-name overlay
+    // cannot fit, even after the peer's view has dropped the tokens.
+    let mut wire = f
+        .hub
+        .inner
+        .db
+        .read(|c| kv_wire(&kv_row(c, &key)?.unwrap()))?;
+    let raw = decode(&wire);
+    wire["value_b64"] = json!("");
+    let max_raw = (MAX_SNAPSHOT_BYTES
+        - PAGE_OVERHEAD
+        - 1
+        - wire["key"].to_string().len()
+        - wire.to_string().len())
+        / 4
+        * 3;
+    let mut large: Value = serde_json::from_slice(&raw).unwrap();
+    large["pad"] = json!("x".repeat(max_raw - raw.len()));
+    put(&key, large.to_string().as_bytes())?;
+    for who in [&alice, &bob] {
+        let direct = read("kv_get", &key, who)?;
+        let fallback = read("kv_snapshot", &key, who)?;
+        assert_eq!(fallback["revision"], direct["revision"]);
+        assert_eq!(fallback["value_b64"], direct["value_b64"]);
+        let mut report: Value = serde_json::from_slice(&decode(&fallback)).unwrap();
+        assert_eq!(report["host_name"], "Raw Desk");
+        let owner = who == &alice;
+        assert_eq!(
+            report.as_object_mut().unwrap().remove("owner_token"),
+            owner.then(|| json!("node-token"))
+        );
+        let channel = &mut report["channels"]["desk:agent"];
+        assert_eq!(
+            channel.as_object_mut().unwrap().remove("owner_token"),
+            owner.then(|| json!("channel-token"))
+        );
+        assert_eq!(
+            channel["legacy"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("owner_token"),
+            owner.then(|| json!("nested-token"))
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn snapshot_admission_reserves_the_lazy_workspace_image() -> Result<(), String> {
     let f = Fixture::new();
     let key = "agent";

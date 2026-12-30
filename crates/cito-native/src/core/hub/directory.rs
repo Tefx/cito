@@ -9,6 +9,56 @@ pub(super) fn kv_wire(row: &Value) -> Result<Value, String> {
         &stored_bytes(row, "value")?,
     ))
 }
+// Legacy registrations need not have an exact listener ID or an attachment map.
+pub(super) fn is_registration(value: &Value) -> bool {
+    [
+        "harness",
+        "listener_id",
+        "channels",
+        "state",
+        "remote_ingress",
+    ]
+    .iter()
+    .any(|key| value.get(key).is_some())
+}
+
+// Project only at the read boundary: raw KV, reconciliation, and write-side
+// fencing still need the complete image. Use the envelope's owner, not the body.
+pub(super) fn project_kv_read(
+    wire: &mut Value,
+    owner: &str,
+    caller: Option<&Value>,
+) -> Result<(), String> {
+    fn strip(value: &mut Value) -> bool {
+        let mut removed = false;
+        match value {
+            Value::Object(fields) => {
+                removed = fields.remove("owner_token").is_some();
+                for child in fields.values_mut() {
+                    removed |= strip(child);
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    removed |= strip(item);
+                }
+            }
+            _ => {}
+        }
+        removed
+    }
+
+    let payload = s(wire, "value_b64");
+    if !payload.is_empty() && !owns_principal(owner, caller) {
+        let raw = B64.decode(payload).map_err(|e| e.to_string())?;
+        let mut registration = payload_metadata(&raw);
+        if is_registration(&registration) && strip(&mut registration) {
+            wire["value_b64"] = json!(encoded(&registration));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn effective_device_host_name<'a>(
     custom_host_name: Option<&'a str>,
     reported_display_host_name: Option<&'a str>,
@@ -79,8 +129,8 @@ impl<'a> ReportedDeviceNames<'a> {
     }
 }
 
-// Overlay only read-side directory records. kv_get and registration writes keep
-// the original bytes and lease/ownership metadata, including the reported names.
+// Overlay only read-side directory records. kv_get and registration writes
+// retain the original reported names. Caller-specific redaction is separate.
 pub(super) fn directory_wire(
     c: &Connection,
     row: &Value,
