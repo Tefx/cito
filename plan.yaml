@@ -120645,7 +120645,7 @@ phases:
   - id: v139.r2-repair
     name: 'R2 Repair: Shared-Root Single-App/Quarantine/Endpoint Closure, Malformed-Config
       Shim Fixture & Preflight Receipt Parity (v139)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [purge-preservation-bypassed-by-single-app-removal / V139-SEC-PURGE]\
       \ crates/cito-native/src/core/daemon/mcp.rs:581-594, core/setup/integration.rs:125-140,199-272:\
@@ -120716,3 +120716,20 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-30T16:47:35.973762Z'
+    done_at: '2026-12-30T17:11:21.258948+00:00'
+    evidence: 'Integrated commit 00b19a55beab63e0710c97d79c98ce4813591463 onto local
+      main (worktree removed, branch deleted, reclaimed 2,688 MB, codegraph synced).
+      Closed all 4 R2 findings: (1) purge-preservation-bypassed-by-single-app-removal
+      (remove_plugin_setup + IntegrationRemoval share protect_activity; daemon setup_remove_app
+      passes profile paths and surfaces warnings); (2) shared-activity-quarantine-does-not-settle
+      (protect_activity locks root and reconciles pre-existing activity.cito-preserved-<24hex>
+      via non-clobbering merge_activity on entry/exit; remove_shared_activity reuses
+      remove_shared_runtime including Antigravity endpoints + .lock); (3) malformed-config-owned-shim-regression-fixture
+      (plugins/mod.rs verifies setup-generated shim removal and foreign "shim" preservation);
+      (4) profile-preflight-receipt-parity (receipts.rs returns committed:false consistently
+      for rejected set_host_name/setup_save_hub/paste_hub_invite while keeping published-but-unverified
+      committed:true/durability:unverified). Full suite results: debug Clippy exit
+      0 (0 warnings), release Clippy exit 0 (0 warnings), lib 997 passed/0 failed/7
+      ignored, native nextest 395 passed/0 failed/4 skipped (prior transient UI-launch
+      timing failure saved at /tmp/cito-r2-repair-native-ui-overlap-failure.log; full
+      rerun passed unchanged), hub 4 passed/0 failed. Logs: /tmp/cito-r2-repair-*.log.'
