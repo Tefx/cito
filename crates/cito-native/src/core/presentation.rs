@@ -47,6 +47,7 @@ fn bare_error_copy(raw: &str) -> Option<&'static str> {
             "Check Hub access and recovery instructions in cito status."
         }
         Forbidden | PermissionsViolation => "You don’t have permission for this request.",
+        HostHubBindFailed => "Cannot start sharing.",
         BindingRequired => "Connect a session before trying again.",
         ChannelAuthorityMismatch => {
             "The channel authority changed. Review the current channel and try again."
@@ -86,6 +87,18 @@ fn send_error_copy<'a>(code: &str, detail: &'a str) -> Option<&'a str> {
     (copy != detail).then_some(copy)
 }
 
+fn without_os_error_code(message: &str) -> &str {
+    if let Some((prefix, suffix)) = message.rsplit_once("(os error ") {
+        if suffix
+            .strip_suffix(')')
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
+        {
+            return prefix.trim_end();
+        }
+    }
+    message
+}
+
 fn format_presentation_error(raw: &str, companion: bool) -> String {
     let protocol_code = |code: &str| {
         code.len() >= 3
@@ -117,6 +130,12 @@ fn format_presentation_error(raw: &str, companion: bool) -> String {
                 .as_str()
                 .or_else(|| value["error"]["message"].as_str())
                 .or_else(|| value["error"].as_str());
+            if let (Some(ErrorCode::HostHubBindFailed), Some(reason)) = (
+                code.and_then(ErrorCode::from_wire),
+                detail.map(str::trim).filter(|reason| !reason.is_empty()),
+            ) {
+                return format!("Cannot start sharing: {}", without_os_error_code(reason));
+            }
             if let Some(copy) = code.and_then(|code| send_error_copy(code, detail.unwrap_or(""))) {
                 return copy.to_owned();
             }
@@ -211,15 +230,7 @@ fn format_presentation_error(raw: &str, companion: bool) -> String {
             stripped.push(c);
         }
     }
-    let mut message = stripped.as_str();
-    if let Some((prefix, suffix)) = message.rsplit_once("(os error ") {
-        if suffix
-            .strip_suffix(')')
-            .is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
-        {
-            message = prefix.trim_end();
-        }
-    }
+    let message = without_os_error_code(&stripped);
     // Released peers also send these diagnostics as plain text. Only render copy;
     // no admission or recovery decision depends on this compatibility decode.
     if !companion && message == LOCAL_HUB_REQUIRED {
@@ -232,6 +243,7 @@ fn format_presentation_error(raw: &str, companion: bool) -> String {
     if message.starts_with("CITO_NATS_URL") {
         return "Enter a valid Hub URL (http://ip:4291 or https://host).".into();
     }
+    // Compatibility only: older daemons sent the listener reason as plain text.
     if let Some(reason) = message.strip_prefix("Cannot bind host hub listener: ") {
         return format!("Cannot start sharing: {reason}");
     }

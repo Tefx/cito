@@ -4048,6 +4048,48 @@ fn v29_malformed_inspection_stays_unknown_and_surfaces_error() {
 }
 
 #[test]
+fn setup_renders_structured_host_hub_bind_failure() {
+    let f = Fixture::new(json!({"host_hub":{"enabled":false,"bind":"127.0.0.1"}}));
+    let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = occupied.local_addr().unwrap().port();
+    f.daemon(&[]);
+    let before = fs::read(&f.config).unwrap();
+    let (status, receipt) = f.action(json!({"op":"set_host_hub","enabled":true,"port":port}));
+    assert_eq!(status, 400, "{receipt}");
+    assert_eq!(receipt["ok"], false);
+    let diagnostic: Value = serde_json::from_str(receipt["error"].as_str().unwrap()).unwrap();
+    assert_eq!(diagnostic["error_code"], "HOST_HUB_BIND_FAILED");
+    let detail = diagnostic["message"].as_str().unwrap();
+    let reason = detail
+        .split_once(" (os error ")
+        .map_or(detail, |(reason, _)| reason);
+    assert!(
+        !reason.is_empty() && !reason.contains("Cannot bind host hub listener"),
+        "{diagnostic}"
+    );
+
+    let (ok, out, err) = f.command(
+        NATIVE,
+        &[
+            "setup",
+            "--share-hub",
+            "--share-port",
+            &port.to_string(),
+            "--share-trust",
+            "untrusted",
+        ],
+        "",
+    );
+    assert!(!ok && out.is_empty(), "{out} {err}");
+    assert_eq!(
+        err.trim(),
+        format!("cito setup: Cannot start sharing: {reason}")
+    );
+    assert_eq!(fs::read(&f.config).unwrap(), before);
+    assert_eq!(f.snapshot()["settings"]["host_hub"]["running"], false);
+}
+
+#[test]
 fn standalone_hub_data_dir_rejects_blank_and_only_expands_home_when_needed() {
     let mut f = Fixture::new(json!({}));
     let guard = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

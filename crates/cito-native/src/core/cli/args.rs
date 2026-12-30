@@ -646,10 +646,15 @@ mod tests {
             presentation_error("work: FAILED: Detail: ACTIVE on local://"),
             "Detail: Active on Built-in on this host"
         );
-        assert_eq!(
-            presentation_error("Cannot bind host hub listener: Address in use (os error 48)"),
-            "Cannot start sharing: Address in use"
-        );
+        for error in [
+            r#"{"error_code":"HOST_HUB_BIND_FAILED","message":"Address in use (os error 48)"}"#,
+            "INVALID_INPUT: Cannot bind host hub listener: Address in use (os error 48)",
+        ] {
+            assert_eq!(
+                presentation_error(error),
+                "Cannot start sharing: Address in use"
+            );
+        }
         assert_eq!(
             presentation_error("CONTROL_REVISION_CONFLICT: stale"),
             "Inbox changed on another device. Review the current state and try again."

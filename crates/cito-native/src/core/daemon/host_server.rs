@@ -32,6 +32,7 @@ impl HostChange {
         auth.advertise_name(None)?;
         PreparedHubServer::prepare(settings.address, Arc::new(auth), current)
             .map(|s| Self::Replace(Some(s)))
+            .map_err(|error| error.into_control_diagnostic())
     }
 
     pub(super) fn address(&self, current: Option<&HubServer>) -> Option<SocketAddr> {

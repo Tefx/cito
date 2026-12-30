@@ -173,6 +173,7 @@ error_codes! {
     DeviceUpgradeRequired => "DEVICE_UPGRADE_REQUIRED", 400;
     Forbidden => "FORBIDDEN", 403;
     ForbiddenTargetScope => "FORBIDDEN_TARGET_SCOPE", 403;
+    HostHubBindFailed => "HOST_HUB_BIND_FAILED", 400;
     HubDisabled => "HUB_DISABLED", 400;
     HubUnavailable => "HUB_UNAVAILABLE", 400;
     IdempotencyConflict => "IDEMPOTENCY_CONFLICT", 400;

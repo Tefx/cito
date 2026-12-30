@@ -5,7 +5,7 @@ use std::time::Duration;
 
 const CONTROL_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
-pub(super) fn control_request(config: &NativeConfig, action: &Value) -> Result<Value, String> {
+pub fn control_request(config: &NativeConfig, action: &Value) -> Result<Value, String> {
     control_request_for(config, action, CONTROL_REQUEST_TIMEOUT)
 }
 

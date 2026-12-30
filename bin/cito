@@ -2,16 +2,16 @@
 set -eu
 s="$0"
 entry=""
+d=""
 while [ -L "$s" ]; do
-  # Preserve a repository shim's name even when invoked through another link.
-  if [ -z "$entry" ]; then
-    case "${s##*/}" in cito-daemon|cito-hub|cito-mcp) entry="${s##*/}" ;; esac
-  fi
+  # Only the final link beside the launcher can be a repository shim.
+  entry="${s##*/}"
   d="$(cd -P "$(dirname "$s")" && pwd)"
   t="$(readlink "$s")"
   case "$t" in /*) s="$t" ;; *) s="$d/$t" ;; esac
 done
 b="$(cd -P "$(dirname "$s")" && pwd)"
+if [ "$d" != "$b" ]; then entry=""; fi
 n="$b/cito-native-darwin-arm64"
 if [ ! -x "$n" ]; then
   printf '%s\n' 'Cito native binary is missing. Run cargo build --release or reinstall the macOS arm64 package.' >&2

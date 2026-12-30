@@ -7,6 +7,7 @@ mod status;
 mod terminal;
 mod usage;
 
+pub use crate::core::control_client::control_request;
 pub use crate::core::presentation::exit_cli_error;
 pub use args::parse_cli;
 pub use sign_in::run_login;
@@ -15,7 +16,6 @@ pub(super) use status::project_status;
 pub use usage::{command_usage, USAGE};
 
 use crate::core::{
-    control_client::control_request,
     http_boundary::coded_error,
     identity::string,
     presentation::{envelope_error_code, presentation_error},

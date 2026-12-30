@@ -104,6 +104,38 @@ impl HubEngine {
     }
 }
 
+#[derive(Debug)]
+pub(in crate::core) enum PrepareHubError {
+    Bind(std::io::Error),
+    Start(String),
+}
+
+impl PrepareHubError {
+    pub(in crate::core) fn into_control_diagnostic(self) -> String {
+        match self {
+            // Control carries a string diagnostic; preserve the code and detail separately.
+            Self::Bind(error) => json!({
+                "error_code": ErrorCode::HostHubBindFailed.wire(),
+                "message": error.to_string(),
+            })
+            .to_string(),
+            Self::Start(error) => error,
+        }
+    }
+}
+
+impl From<PrepareHubError> for String {
+    fn from(error: PrepareHubError) -> Self {
+        match error {
+            // Keep the standalone command's existing terminal diagnostic.
+            PrepareHubError::Bind(error) => {
+                format!("INVALID_INPUT: Cannot bind host hub listener: {error}")
+            }
+            PrepareHubError::Start(error) => error,
+        }
+    }
+}
+
 /// Own the bound port and wake pipe before committing a configuration change.
 /// No connections are served with candidate credentials until `start`.
 pub(in crate::core) struct PreparedHubServer {
@@ -117,18 +149,15 @@ impl PreparedHubServer {
         address: SocketAddr,
         auth: Arc<HubAuth>,
         current: Option<&HubServer>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, PrepareHubError> {
         let listener = match current
             .filter(|s| s.address == address && s.is_running())
             .and_then(|s| s.listener.upgrade())
         {
             Some(listener) => listener,
-            None => Arc::new(
-                TcpListener::bind(address)
-                    .map_err(|e| format!("INVALID_INPUT: Cannot bind host hub listener: {e}"))?,
-            ),
+            None => Arc::new(TcpListener::bind(address).map_err(PrepareHubError::Bind)?),
         };
-        Self::new(listener, auth)
+        Self::new(listener, auth).map_err(PrepareHubError::Start)
     }
     #[cfg(test)]
     pub(in crate::core) fn from_listener(

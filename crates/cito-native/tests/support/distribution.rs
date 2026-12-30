@@ -689,17 +689,46 @@ fn repository_wrappers_dispatch_relocatably_and_test_runner_isolates_environment
     );
     f.env.remove("CITO_BUILTIN_PLUGINS_DIR");
     f.env.remove("CITO_ENDPOINT_PID");
-    for (name, args, expected) in [
-        ("cito", vec!["--version"], vec!["--version"]),
-        ("cito-daemon", vec!["argument"], vec!["daemon", "argument"]),
-        ("cito-hub", vec!["argument"], vec!["hub", "argument"]),
-        ("cito-mcp", vec![], vec!["mcp-stdio"]),
-        ("cito-mcp", vec!["--version"], vec!["--version"]),
+    for (alias, target, args, expected) in [
+        (None, "cito", vec!["--version"], vec!["--version"]),
+        (None, "cito-daemon", vec![], vec!["daemon"]),
+        (
+            None,
+            "cito-daemon",
+            vec!["argument"],
+            vec!["daemon", "argument"],
+        ),
+        (None, "cito-hub", vec![], vec!["hub"]),
+        (None, "cito-hub", vec!["argument"], vec!["hub", "argument"]),
+        (None, "cito-mcp", vec![], vec!["mcp-stdio"]),
+        (None, "cito-mcp", vec!["--version"], vec!["--version"]),
+        (
+            Some("cito-hub"),
+            "cito-daemon",
+            vec!["argument"],
+            vec!["daemon", "argument"],
+        ),
+        (Some("cito-hub"), "cito", vec![], vec![]),
+        (Some("my-cito"), "cito-mcp", vec![], vec!["mcp-stdio"]),
+        (
+            Some("my-cito"),
+            "cito-mcp",
+            vec!["--version"],
+            vec!["--version"],
+        ),
+        (Some("my-cito"), "cito", vec!["--version"], vec!["--version"]),
     ] {
-        let alias = f.dir.join("entry");
-        std::os::unix::fs::symlink(bin.join(name), &alias).unwrap();
-        let (ok, out, err) = f.command(alias.to_str().unwrap(), &args, "");
-        assert!(ok, "{err}");
+        let launcher = bin.join(target);
+        let entry = alias.map_or_else(
+            || launcher.clone(),
+            |name| {
+                let link = f.dir.join(name);
+                std::os::unix::fs::symlink(&launcher, &link).unwrap();
+                link
+            },
+        );
+        let (ok, out, err) = f.command(entry.to_str().unwrap(), &args, "");
+        assert!(ok, "{alias:?} -> {target}, {args:?}: {err}");
         let lines = out.lines().collect::<Vec<_>>();
         assert_eq!(
             lines[0],
@@ -710,8 +739,14 @@ fn repository_wrappers_dispatch_relocatably_and_test_runner_isolates_environment
                 .unwrap()
         );
         assert!(lines[1].parse::<u32>().unwrap() > 0);
-        assert_eq!(&lines[2..], expected.as_slice());
-        fs::remove_file(alias).unwrap();
+        assert_eq!(
+            &lines[2..],
+            expected.as_slice(),
+            "{alias:?} -> {target}, {args:?}"
+        );
+        if alias.is_some() {
+            fs::remove_file(entry).unwrap();
+        }
     }
     fs::remove_file(bin.join("cito-native-darwin-arm64")).unwrap();
     let (ok, _, err) = f.command(bin.join("cito").to_str().unwrap(), &[], "");
