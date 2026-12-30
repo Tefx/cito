@@ -120006,7 +120006,7 @@ phases:
   - id: v139.hub-delivery-clock
     name: 'Wave 3: Signal Expiry Permit, Single-Clock Reply-Parent ACK & Cross-Binding
       Quote Pruning'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [V139-DELIVERY-CLOCK] core/hub/{delivery,worker,replies,streams,storage}.rs,\
       \ core/daemon/mcp/send.rs, core/state.rs:\n  (a) delivery_allowed (the final\
@@ -120059,6 +120059,17 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-30T14:05:11.894876Z'
+    done_at: '2026-12-30T14:23:58.683618+00:00'
+    evidence: 'Rebased cleanly and fast-forwarded onto main as ea6a18beb703a6f5e4a49f1882684305834a430f
+      (original commit 1410195a; 8 files, +310/-79; worktree removed; codegraph synced
+      8 files / 441 nodes). Closed [V139-DELIVERY-CLOCK] (all three failures reproduced
+      pre-fix): delivery_allowed enforces same retention/expiry cutoff as reservation;
+      reply-parent selection and ack_with_audit share one transaction clock/cutoff
+      with honest ACK settlement distinguishing confirmed Hub ACK from local-only
+      read; cross-binding quote pruning preserves ambiguity across principals sharing
+      the same (chat, user) coordinate. Verified: clippy --all-targets -D warnings
+      PASS (2m53s), --lib cone 157 passed, 5 additional daemon reply & Hub inbox tests
+      passed.'
   - id: v139.cursor-fence-and-hub-reads
     name: 'Wave 3: Consumer Cursor Preservation, Embedded RPC Retirement Gate & Hub
       Read-Path Economy'
