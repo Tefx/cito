@@ -575,6 +575,50 @@ const DUE: &str = "FROM hub_event_deliveries d
     JOIN hub_signals g ON g.signal_id=d.signal_id AND g.subject='cito.signal.'||s.node_id
     WHERE d.status IN ('pending','in_flight') AND s.status='active'
     AND s.expires_at_ms>? AND g.created_ms>=?";
+const RESERVED: &str = "AND d.event_id=? AND d.status='in_flight' AND d.attempts=?
+    AND d.next_retry_ms=? AND s.node_id=? AND s.binding_generation=?";
+
+fn reservation_params(c: &Connection, job: &Value) -> Result<[Value; 7], String> {
+    let now = now_ms();
+    Ok([
+        json!(now),
+        json!(signal_cutoff(&stream_config(c, SIGNALS)?, now)),
+        job["event_id"].clone(),
+        job["attempts"].clone(),
+        job["next_retry_ms"].clone(),
+        job["node_id"].clone(),
+        job["binding_generation"].clone(),
+    ])
+}
+
+fn reserve(c: &Connection, slots: usize) -> Result<(Vec<Value>, Vec<Value>), String> {
+    let now = now_ms();
+    let cutoff = signal_cutoff(&stream_config(c, SIGNALS)?, now);
+    let rows = c.query(&format!("SELECT s.subscription_id,s.node_id,s.binding_generation,s.principal_id,s.credential_epoch,d.event_id,d.attempts,d.updated_at_ms {DUE} AND d.next_retry_ms<=? ORDER BY d.next_retry_ms LIMIT ?"), &[json!(now),json!(cutoff),json!(now),json!(slots)])?;
+    let mut reserved = Vec::new();
+    let mut frames = Vec::new();
+    for mut row in rows {
+        // A previous row in this batch may have already failed this delivery.
+        if n(&row, "attempts") >= MAX_ATTEMPTS {
+            let changed = c.execute("UPDATE hub_event_deliveries SET status='failed',updated_at_ms=? WHERE event_id=? AND status IN ('pending','in_flight')", &[json!(now), row["event_id"].clone()])?;
+            if changed > 0 && current_node(c, &row)?.is_some() {
+                frames.extend(settle_terminal_failure(c, &row, None, now)?);
+            }
+            continue;
+        }
+        row["attempts"] = json!(n(&row, "attempts") + 1);
+        // Refunding a reservation can reuse its attempt number within the
+        // same millisecond. Give its replacement a strictly newer lease.
+        let reserved_at = now.max(n(&row, "updated_at_ms") + 1);
+        row["next_retry_ms"] = json!(reserved_at + 15_000);
+        let changed = c.execute("UPDATE hub_event_deliveries SET status='in_flight',attempts=?,updated_at_ms=?,next_retry_ms=? WHERE event_id=? AND status IN ('pending','in_flight')", &[row["attempts"].clone(),json!(reserved_at),row["next_retry_ms"].clone(),row["event_id"].clone()])?;
+        if changed > 0 {
+            reserved.push(row);
+        }
+    }
+    Ok((reserved, frames))
+}
+
 impl Push {
     pub(super) fn deadline(&self, c: &Connection, now: i64) -> Result<Option<i64>, String> {
         if self.hosts.is_empty() || self.busy.load(Ordering::Acquire) >= WORKERS {
@@ -600,27 +644,7 @@ impl Push {
             return Ok(());
         }
         let (rows, frames) = hub.inner.db.transaction(|c| {
-            let now = now_ms();
-            let cutoff = signal_cutoff(&stream_config(c, SIGNALS)?, now);
-            let rows = c.query(&format!("SELECT s.subscription_id,s.node_id,s.binding_generation,s.principal_id,s.credential_epoch,d.event_id,d.attempts {DUE} AND d.next_retry_ms<=? ORDER BY d.next_retry_ms LIMIT ?"), &[json!(now),json!(cutoff),json!(now),json!(slots)])?;
-            let mut reserved = Vec::new();
-            let mut frames = Vec::new();
-            for mut row in rows {
-                // A previous row in this batch may have already failed this delivery.
-                if n(&row, "attempts") >= MAX_ATTEMPTS {
-                    let changed = c.execute("UPDATE hub_event_deliveries SET status='failed',updated_at_ms=? WHERE event_id=? AND status IN ('pending','in_flight')", &[json!(now), row["event_id"].clone()])?;
-                    if changed > 0 && current_node(c, &row)?.is_some() {
-                        frames.extend(settle_terminal_failure(c, &row, None, now)?);
-                    }
-                    continue;
-                }
-                row["attempts"] = json!(n(&row,"attempts") + 1);
-                row["next_retry_ms"] = json!(now + 15_000);
-                let changed = c.execute("UPDATE hub_event_deliveries SET status='in_flight',attempts=?,updated_at_ms=?,next_retry_ms=? WHERE event_id=? AND status IN ('pending','in_flight')", &[row["attempts"].clone(),json!(now),row["next_retry_ms"].clone(),row["event_id"].clone()])?;
-                if changed > 0 {
-                    reserved.push(row);
-                }
-            }
+            let (reserved, frames) = reserve(c, slots)?;
             if !reserved.is_empty() && pool.is_none() {
                 *pool = Some(Pool::start(hub)?);
             }
@@ -733,13 +757,9 @@ impl Outcome {
         }
     }
 }
-fn post_event(
-    hub: &HubEngine,
-    row: &Value,
-    message_id: &str,
-    body: &[u8],
-) -> Result<Outcome, String> {
+fn post_event(hub: &HubEngine, row: &Value, job: &Value, body: &[u8]) -> Result<Outcome, String> {
     let push = &hub.inner.push;
+    let message_id = s(job, "event_id");
     let Some(url) = Url::parse(s(row, "callback_url"))
         .ok()
         .filter(|url| push.permits(url))
@@ -762,31 +782,11 @@ fn post_event(
     // connect or TLS handshake. Unlisten/removal cascades it away even when issued
     // by a different database connection. No DB guard survives the predicate.
     let reader = Connection::open_readonly(&hub.inner.data_dir.join("hub.sqlite"))?;
-    let check = format!("SELECT 1 {DUE} AND d.event_id=? AND d.status='in_flight' AND d.next_retry_ms=? AND s.node_id=? AND s.binding_generation=?");
-    let cancelled = || {
-        if hub.inner.closed.load(Ordering::Acquire) {
-            return true;
-        }
-        let Ok(config) = stream_config(&reader, SIGNALS) else {
-            return true;
-        };
-        let now = now_ms();
-        !matches!(
-            one(
-                &reader,
-                &check,
-                &[
-                    json!(now),
-                    json!(signal_cutoff(&config, now)),
-                    json!(message_id),
-                    row["next_retry_ms"].clone(),
-                    row["node_id"].clone(),
-                    row["binding_generation"].clone()
-                ]
-            ),
-            Ok(Some(_))
-        )
-    };
+    let check = format!("SELECT s.credential_epoch {DUE} {RESERVED}");
+    let live_reservation =
+        || reservation_params(&reader, job).and_then(|args| one(&reader, &check, &args));
+    let cancelled =
+        || hub.inner.closed.load(Ordering::Acquire) || !matches!(live_reservation(), Ok(Some(_)));
     let response = match s(row, "delivery_mode") {
         SIGNED | ADMIN_SIGNED => signed_post(
             &secret,
@@ -911,12 +911,26 @@ fn event_body(hub: &str, row: &Value, node: &Value, from: Value, signal: &Value)
     body.to_string()
 }
 
+// Only refund a lease we still own and know was not sent. A rotation that
+// already retired an exhausted delivery must not resurrect it here.
+fn requeue_rotated(db: &Database, job: &Value) -> Result<(), String> {
+    db.transaction(|c| {
+        let mut args = Vec::from(reservation_params(c, job)?);
+        args.push(job["credential_epoch"].clone());
+        args.push(json!(now_ms()));
+        c.execute(&format!("WITH rotated AS (SELECT d.event_id {DUE} {RESERVED} AND s.credential_epoch!=?8)
+            UPDATE hub_event_deliveries SET status='pending',attempts=attempts-1,next_retry_ms=?9,updated_at_ms=MAX(updated_at_ms,?9)
+            WHERE event_id=(SELECT event_id FROM rotated)"), &args)?;
+        Ok(())
+    })
+}
+
 fn deliver(hub: &HubEngine, job: &Value) -> Result<(), String> {
     let db = &hub.inner.db;
     let snap = db.read(|c| {
-        let now = now_ms();
-        let cutoff = signal_cutoff(&stream_config(c, SIGNALS)?, now);
-        let Some(row) = one(c,&format!("SELECT s.*,d.signal_id,d.next_retry_ms,g.seq,g.sender_principal_id,g.created_ms AS signal_created_ms,CAST(g.data AS TEXT) AS data,strftime('%Y-%m-%dT%H:%M:%fZ',g.created_ms/1000.0,'unixepoch') AS timestamp {DUE} AND d.event_id=? AND d.status='in_flight' AND d.attempts=? AND d.next_retry_ms=? AND s.node_id=? AND s.binding_generation=?"), &[json!(now),json!(cutoff),job["event_id"].clone(),job["attempts"].clone(),job["next_retry_ms"].clone(),job["node_id"].clone(),job["binding_generation"].clone()])? else { return Ok(None) };
+        let mut args = Vec::from(reservation_params(c, job)?);
+        args.push(job["credential_epoch"].clone());
+        let Some(row) = one(c,&format!("SELECT s.*,d.signal_id,g.seq,g.sender_principal_id,g.created_ms AS signal_created_ms,CAST(g.data AS TEXT) AS data,strftime('%Y-%m-%dT%H:%M:%fZ',g.created_ms/1000.0,'unixepoch') AS timestamp {DUE} {RESERVED} AND s.credential_epoch=?"), &args)? else { return Ok(None) };
         let Some(node) = current_node(c, &row)? else { return Ok(None) };
         let signal = parse(&row, "data");
         if !mcp_node::matches_generation(&signal, &row) {
@@ -926,20 +940,20 @@ fn deliver(hub: &HubEngine, job: &Value) -> Result<(), String> {
         Ok(Some((row, node, from, signal)))
     })?;
     let Some((row, node, from, signal)) = snap else {
-        return Ok(());
+        return requeue_rotated(db, job);
     };
     let body = event_body(&hub.inner.advertised_name, &row, &node, from, &signal);
-    let outcome = post_event(hub, &row, s(job, "event_id"), body.as_bytes())?;
+    let outcome = post_event(hub, &row, job, body.as_bytes())?;
     if hub.inner.closed.load(Ordering::Acquire) {
         return Ok(());
     }
     let frame = db.transaction(|c| {
         if current_node(c, &row)?.is_none() { return Ok(None); }
         let now = now_ms();
-        // The pre-POST snapshot captured the epoch alongside the actual credential.
-        // Even after rotating back, only the delivery can inherit its old success.
+        // An accepted receipt can still settle the reserved delivery after a
+        // rotation, but only the matching credential epoch can change its streak.
         let Some(current) = one(c, "SELECT expires_at_ms,credential_epoch FROM hub_event_subscriptions WHERE subscription_id=? AND node_id=? AND binding_generation=? AND status='active'", &[row["subscription_id"].clone(),row["node_id"].clone(),row["binding_generation"].clone()])? else { return Ok(None); };
-        let same_credential = current["credential_epoch"] == row["credential_epoch"];
+        let same_credential = current["credential_epoch"] == job["credential_epoch"];
         if !matches!(outcome, Outcome::Accepted) && !same_credential { return Ok(None); }
         let attempt = n(job,"attempts");
         let (mut status, http, attempts, next) = match outcome {
@@ -955,8 +969,8 @@ fn deliver(hub: &HubEngine, job: &Value) -> Result<(), String> {
         // Rotation retires exhausted reservations. Other reservations keep their
         // lease, which fences settlement against a later retry.
         let changed = c.execute("UPDATE hub_event_deliveries SET status=?,last_status=?,attempts=?,next_retry_ms=?,updated_at_ms=?
-            WHERE event_id=? AND next_retry_ms=? AND status='in_flight'",
-            &[json!(status), json!(http), json!(attempts), json!(next), json!(now), job["event_id"].clone(), job["next_retry_ms"].clone()])?;
+            WHERE event_id=? AND next_retry_ms=? AND attempts=? AND status='in_flight'",
+            &[json!(status), json!(http), json!(attempts), json!(next), json!(now), job["event_id"].clone(), job["next_retry_ms"].clone(), job["attempts"].clone()])?;
         if changed > 0 && same_credential {
             if status == "failed" {
                 return settle_terminal_failure(c, &row, http, now);
@@ -1215,6 +1229,93 @@ mod tests {
         assert_eq!(
             fit_json_string(&text, MESSAGE, BODY_LIMIT),
             &text[..MESSAGE - 1]
+        );
+    }
+
+    #[test]
+    fn rotation_between_reservation_and_dequeue_refunds_the_unsent_attempt() {
+        let dir = TestDirectory(std::env::temp_dir().join(crate::support::random_uuid_v4()));
+        let peer = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        peer.set_nonblocking(true).unwrap();
+        let url = format!("https://localhost:{}/", peer.local_addr().unwrap().port());
+        let auth = HubAuth::new("token", Some("fixture".into()), None, None).unwrap();
+        let hub = TestEngine(
+            HubEngine::open_configured(
+                &dir,
+                "token",
+                false,
+                auth.advertised_name(),
+                Push::with_self_service("token", "localhost", "localhost", EgressClient::default()),
+            )
+            .unwrap(),
+        );
+        hub.pause_worker();
+        let alice = principal("alice");
+        let tool = |caller: &Value, name, arguments| {
+            let response = mcp::dispatch(&hub, &auth, caller,
+                json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}})
+                    .to_string().as_bytes(), None).unwrap();
+            let result = response["result"]["structuredContent"].clone();
+            assert_eq!(result["ok"], true, "{response}");
+            result
+        };
+        let node = tool(&alice, "cito_listen", json!({"about":"Receive updates"}));
+        let subscribe = |token| {
+            let response = dispatch_request(
+                &hub,
+                &auth,
+                &alice,
+                json!(1),
+                "events/subscribe",
+                &json!({
+                    "_meta":{"io.modelcontextprotocol/clientCapabilities":{"extensions":{EXT:{}}}},
+                    "name":EVENT,"delivery":{"mode":"webhook","url":url,"profile":BEARER,"verify":false,"bearerToken":token}
+                }),
+            );
+            assert!(response["result"]["id"].is_string(), "{response}");
+            response["result"]["id"].clone()
+        };
+        let id = subscribe("old-token");
+        let sent = tool(
+            &principal("bob"),
+            "cito_send",
+            json!({"to":node["scoped_id"],"message":"Queued"}),
+        );
+        assert_eq!(sent["delivery_hint"], "push_queued");
+        let db = &hub.inner.db;
+        let reserve_one = || db.transaction(|c| Ok(reserve(c, 1)?.0.remove(0))).unwrap();
+        let stale = reserve_one();
+        assert_eq!(subscribe("new-token"), id);
+        let rates = hub.inner.push.rates.lock().unwrap().clone();
+        deliver(&hub, &stale).unwrap();
+        assert_eq!(peer.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(
+            *hub.inner.push.rates.lock().unwrap(),
+            rates,
+            "Stale job reached egress"
+        );
+        assert_eq!(
+            db.query(
+                "SELECT status,attempts,last_status FROM hub_event_deliveries",
+                &[]
+            )
+            .unwrap(),
+            [json!({"status":"pending","attempts":0,"last_status":null})]
+        );
+        let fresh = reserve_one();
+        assert_eq!(fresh["event_id"], stale["event_id"]);
+        assert_eq!(fresh["attempts"], stale["attempts"]);
+        assert!(n(&fresh, "next_retry_ms") > n(&stale, "next_retry_ms"));
+        assert_eq!(
+            n(&fresh, "credential_epoch"),
+            n(&stale, "credential_epoch") + 1
+        );
+        // A stale owner cannot refund the replacement's reservation.
+        deliver(&hub, &stale).unwrap();
+        assert_eq!(
+            db.query("SELECT status,attempts FROM hub_event_deliveries", &[])
+                .unwrap(),
+            [json!({"status":"in_flight","attempts":1})]
         );
     }
 

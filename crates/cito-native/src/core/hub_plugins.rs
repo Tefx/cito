@@ -54,7 +54,7 @@ pub(super) fn test_descriptor(
     descriptor
 }
 
-type Pending = Arc<Mutex<HashMap<String, mpsc::SyncSender<Result<Value, String>>>>>;
+type Pending = Arc<Mutex<HashMap<String, mpsc::SyncSender<Result<Value, RequestError>>>>>;
 // Monotonic: either pipe can fail; only an intentional shutdown suppresses the exit wake.
 const RUNNING: u8 = 0;
 const DRAINING: u8 = 1;
@@ -75,6 +75,13 @@ fn read_stdout_line(reader: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result
         ));
     }
     result
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum RequestError {
+    NotSent(String),
+    Cancelled(String),
+    EffectUnknown(String),
 }
 
 pub struct ChannelProcess {
@@ -228,19 +235,13 @@ impl ChannelProcess {
                 }
             }
             let unexpected_exit = reader_state.fetch_max(DRAINING, Ordering::SeqCst) < CANCELLING;
-            // On intentional cancellation the shutdown writer owns stdin until
-            // it has sent the final frame. The reader can wake before that write.
+            // On intentional cancellation the shutdown writer owns stdin and
+            // pending request settlement; the reader can wake before either.
             if unexpected_exit {
                 if let Ok(mut si) = si.lock() {
                     si.take();
                 }
-            }
-            if let Ok(mut p) = p.lock() {
-                for (_, tx) in p.drain() {
-                    let _ = tx.send(Err("PLUGIN_EXEC_FAILED: Plugin subprocess exited".into()));
-                }
-            }
-            if unexpected_exit {
+                settle_pending(&p, RequestError::EffectUnknown("PLUGIN_EXEC_FAILED: Plugin subprocess exited".into()));
                 // Preserve the supervisor's failed-process retry interval if the
                 // replacement itself exits immediately. Long-lived exits wake it now.
                 let retry = CHANNEL_RETRY_DELAY.saturating_sub(started.elapsed());
@@ -280,51 +281,76 @@ impl ChannelProcess {
     }
     pub fn request(&self, value: Value) -> Result<Value, String> {
         self.request_after_send(value, || {})
+            .map_err(|error| match error {
+                RequestError::NotSent(error)
+                | RequestError::Cancelled(error)
+                | RequestError::EffectUnknown(error) => error,
+            })
     }
     pub(super) fn request_after_send(
         &self,
         mut value: Value,
         after_send: impl FnOnce(),
-    ) -> Result<Value, String> {
-        let id = crate::support::try_random_hex(16)?;
+    ) -> Result<Value, RequestError> {
+        let id = crate::support::try_random_hex(16).map_err(RequestError::NotSent)?;
         value["req_id"] = json!(id);
         let (tx, rx) = mpsc::sync_channel(1);
         {
             let mut pending = self
                 .pending
                 .lock()
-                .map_err(|_| "Plugin pending lock poisoned")?;
+                .map_err(|_| RequestError::NotSent("Plugin pending lock poisoned".into()))?;
             if self.state.load(Ordering::SeqCst) != RUNNING {
-                return Err("PLUGIN_EXEC_FAILED: Plugin subprocess exited".into());
+                return Err(RequestError::NotSent(
+                    "PLUGIN_EXEC_FAILED: Plugin subprocess exited".into(),
+                ));
             }
             pending.insert(id.clone(), tx);
         }
-        if let Err(e) = self.send(&value) {
+        if let Err((started, error)) = self.send_tracked(&value) {
             if let Ok(mut p) = self.pending.lock() {
                 p.remove(&id);
             }
-            return Err(e);
+            return Err(if started {
+                RequestError::EffectUnknown(error)
+            } else {
+                RequestError::NotSent(error)
+            });
         }
         after_send();
-        let result = rx
-            .recv_timeout(Duration::from_secs(10))
-            .map_err(|_| "PLUGIN_EXEC_FAILED: plugin request timed out".to_owned());
-        if let Ok(mut p) = self.pending.lock() {
-            p.remove(&id);
+        // The reader or shutdown owns pending-map cleanup after submission.
+        match rx.recv_timeout(Duration::from_secs(10)) {
+            Ok(result) => result,
+            Err(error) => {
+                let message = match error {
+                    mpsc::RecvTimeoutError::Timeout => {
+                        "PLUGIN_EXEC_FAILED: plugin request timed out"
+                    }
+                    mpsc::RecvTimeoutError::Disconnected => {
+                        "PLUGIN_EXEC_FAILED: Plugin subprocess exited"
+                    }
+                };
+                // Fence reuse before teardown. A timed-out child can still be
+                // alive, and other submitted requests have lost their receipts too.
+                let error = RequestError::EffectUnknown(message.into());
+                self.interrupt_requests(error.clone());
+                self.shutdown();
+                Err(error)
+            }
         }
-        result?
     }
     pub(super) fn has_pending_requests(&self) -> bool {
         self.pending.lock().is_ok_and(|p| !p.is_empty())
     }
     pub(super) fn cancel_requests(&self) {
+        self.interrupt_requests(RequestError::Cancelled(
+            "UNAVAILABLE: Channel process is stopping".into(),
+        ));
+    }
+    fn interrupt_requests(&self, error: RequestError) {
         self.state.fetch_max(CANCELLING, Ordering::SeqCst);
         self.shutdown_wake.notify();
-        if let Ok(mut pending) = self.pending.lock() {
-            for (_, tx) in pending.drain() {
-                let _ = tx.send(Err("UNAVAILABLE: Channel process is stopping".into()));
-            }
-        }
+        settle_pending(&self.pending, error);
     }
     pub fn shutdown(&self) {
         let Ok(mut reader) = self.reader.lock() else {
@@ -402,6 +428,14 @@ impl Drop for ChannelProcess {
         self.shutdown();
     }
 }
+fn settle_pending(pending: &Pending, error: RequestError) {
+    if let Ok(mut pending) = pending.lock() {
+        for (_, tx) in pending.drain() {
+            let _ = tx.send(Err(error.clone()));
+        }
+    }
+}
+
 fn send_line(
     stdin: &Mutex<Option<ChildStdin>>,
     value: &Value,

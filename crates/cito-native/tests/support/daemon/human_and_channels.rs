@@ -607,6 +607,61 @@ fn lifecycle_channel_test_failures_emit_results_before_configured_refresh() {
 }
 
 #[test]
+fn channel_test_timeout_reports_unknown_and_replaces_hung_worker() {
+    let f = Fixture::new(json!({}));
+    let driver = f.home.join("channel.py");
+    let submitted = f.home.join("submitted-test");
+    fs::write(
+        &driver,
+        r#"import json, os, pathlib, signal, sys
+submitted = pathlib.Path(sys.argv[1])
+for line in sys.stdin:
+    req = json.loads(line)
+    if req['op'] == 'test':
+        if not submitted.exists():
+            submitted.write_text(str(os.getpid()))
+            signal.pause()
+        print(json.dumps(dict(op='rpc_result', req_id=req['req_id'], ok=True, pid=os.getpid())), flush=True)
+    elif req['op'] == 'shutdown':
+        break
+"#,
+    )
+    .unwrap();
+    install_builtin_override(
+        &f,
+        "channel",
+        json!({"id":"channel","kind":"human-channel","scope":"hub","displayName":"Fixture Channel",
+            "command":["python3",driver,submitted]}),
+    );
+    f.recording_daemon();
+    let response = f
+        .daemon_client()
+        .post("/ui")
+        .timeout(std::time::Duration::from_secs(20))
+        .send_json(json!({"op":"channel_test","channel_id":"channel","request_id":"hung-test"}))
+        .unwrap();
+    let status = response.status();
+    let uncertain: Value = response.into_json().unwrap();
+    let old_pid: u32 = fs::read_to_string(&submitted).unwrap().parse().unwrap();
+    assert_eq!(status, 200, "{uncertain}");
+    assert_eq!(uncertain["ok"], false);
+    assert_eq!(uncertain["effect_unknown"], true);
+    assert!(uncertain["error"].as_str().unwrap().contains("timed out"));
+    wait(|| {
+        ui_frames(&f).iter().any(|frame| {
+            frame["op"] == "channel_test_result"
+                && frame["request_id"] == "hung-test"
+                && frame["ok"] == false
+                && frame["effect_unknown"] == true
+        })
+    });
+    let replacement = f.action_ok(json!({"op":"channel_test","channel_id":"channel"}));
+    assert_eq!(replacement["ok"], true, "{replacement}");
+    assert!(replacement["pid"].as_u64().is_some());
+    assert_ne!(replacement["pid"], old_pid);
+}
+
+#[test]
 fn role_denied_login_selects_account_and_fences_a_changed_hub() {
     let f = Fixture::new(json!({}));
     let (provider, issuer) = spawn_oidc_role_denied_provider(&f, true);

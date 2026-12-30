@@ -178,6 +178,74 @@ fn shutdown_after_reap_leaves_descendants_unsignaled_and_interrupts_idle_reader(
     drop(cleanup);
 }
 #[test]
+fn channel_test_partial_stdin_write_is_unknown_and_replaces_the_worker() {
+    let dir = crate::core::hub::TestDirectory(std::env::temp_dir().join(format!(
+        "cito-partial-test-{}",
+        crate::support::random_uuid_v4()
+    )));
+    let plugins = dir.join("plugins");
+    let plugin = plugins.join("sample");
+    fs::create_dir_all(&plugin).unwrap();
+    let driver = plugin.join("driver.py");
+    fs::write(
+        &driver,
+        r#"import json, os, pathlib, signal, sys
+marker = pathlib.Path('partial-test')
+if not marker.exists():
+    pipe = sys.stdin.buffer.raw
+    assert json.loads(pipe.readline())['op'] == 'configure'
+    assert pipe.read(1) == b'{'
+    marker.write_text(str(os.getpid()))
+    os.close(0)
+    signal.pause()
+else:
+    for line in sys.stdin:
+        req = json.loads(line)
+        if req['op'] == 'test':
+            print(json.dumps(dict(op='rpc_result', req_id=req['req_id'], ok=True, pid=os.getpid())), flush=True)
+        elif req['op'] == 'shutdown':
+            break
+"#,
+    )
+    .unwrap();
+    let fields: Vec<_> = ["a", "b", "c"]
+        .into_iter()
+        .map(|key| json!({"key":key,"scope":"user","type":"string"}))
+        .collect();
+    fs::write(
+        plugin.join("plugin.json"),
+        json!({"id":"sample","kind":"human-channel","scope":"hub","displayName":"Sample",
+            "command":["python3",driver],"fields":fields})
+        .to_string(),
+    )
+    .unwrap();
+    let hub = crate::core::hub::TestEngine(crate::hub::HubEngine::open(&dir).unwrap());
+    hub.pause_worker();
+    hub.set_plugin_roots(&[plugins]).unwrap();
+    let alice = crate::core::identity::principal("alice");
+    let test = |user_config| {
+        hub.rpc(
+            "human_channels_test",
+            &json!({"plugin_id":"sample","user_config":user_config}),
+            Some(&alice),
+        )
+    };
+    let field = "x".repeat(64 * 1024);
+    let partial = test(json!({"a":field,"b":field,"c":field}));
+    let pid: u32 = fs::read_to_string(plugin.join("partial-test"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let partial = partial.unwrap();
+    assert_eq!(partial["ok"], false);
+    assert_eq!(partial["effect_unknown"], true);
+    let replacement = test(json!({})).unwrap();
+    assert_eq!(replacement["ok"], true);
+    assert_ne!(replacement["pid"], pid);
+    assert!(super::super::plugins::peek_plugin_exit(pid).is_err());
+}
+
+#[test]
 fn retained_stdout_prefix_counts_toward_the_frame_limit() {
     use std::io::Cursor;
 

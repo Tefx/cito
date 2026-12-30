@@ -129,6 +129,8 @@ impl HubEngine {
                 return Ok(p.clone());
             }
         }
+        // `alive` also excludes retired transports, even when a timed-out
+        // child has not exited yet. Reap before configuring a replacement.
         let old = processes.remove(&plugin.id);
         drop(processes);
         if let Some(old) = old {

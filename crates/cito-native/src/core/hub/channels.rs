@@ -1,5 +1,6 @@
 //! Human channel administration, pairing preparation and inventory.
 use super::*;
+use crate::core::hub_plugins::RequestError;
 
 pub(super) fn encode_pair_token(bytes: [u8; 6]) -> String {
     const ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
@@ -397,7 +398,15 @@ impl HubEngine {
                 || drop(lifecycle),
             );
             self.wake_worker();
-            let mut result = result?;
+            let mut result = match result {
+                Ok(result) => result,
+                Err(RequestError::NotSent(error) | RequestError::Cancelled(error)) => {
+                    return Err(error);
+                }
+                Err(RequestError::EffectUnknown(error)) => {
+                    return Ok(json!({"ok":false,"effect_unknown":true,"error":error}));
+                }
+            };
             match (result["ok"].as_bool(), effect_unknown(&result)) {
                 (Some(false), Ok(_)) => return Ok(result),
                 (Some(true), Ok(false)) => {}
