@@ -117847,6 +117847,7 @@ phases:
     - v137.r2-repair
     - v137.r3-repair
     - v137.r4-repair
+    - v137.r5-repair
     agent: integration-verifier
   - id: v137.blind-verify
     name: Black-Box Public Surface Verification (Mode A CLI, MCP tools/list & Error
@@ -117886,6 +117887,7 @@ phases:
     - v137.r2-repair
     - v137.r3-repair
     - v137.r4-repair
+    - v137.r5-repair
     agent: blind-tester
   - id: v137.uiux-audit
     name: Blind Multimodal UI/UX Audit (Dark & Light Actuals on Visum vs v2 Approved
@@ -117934,6 +117936,7 @@ phases:
     - v137.r2-repair
     - v137.r3-repair
     - v137.r4-repair
+    - v137.r5-repair
     agent: uiux-auditor
   - id: v137.doc-parity
     name: Documentation & Website Parity Review (S1 Windows L1+L2 & S2 Baseline Docs
@@ -117978,6 +117981,7 @@ phases:
     - v137.r2-repair
     - v137.r3-repair
     - v137.r4-repair
+    - v137.r5-repair
     agent: doc-reviewer
   - id: v137.gate
     name: Independent MILESTONE_GATE / FULL Acceptance Gate (v0.39.0 Unified Feature
@@ -118018,6 +118022,7 @@ phases:
     - v137.r2-repair
     - v137.r3-repair
     - v137.r4-repair
+    - v137.r5-repair
     agent: gate-reviewer
   - id: v137.r1-repair
     name: Post-Verification Repair Round 1 (Inbox Button Treatment, WCAG Harness +
@@ -118384,3 +118389,72 @@ phases:
       save -> companion replay), Swift macOS 13 typecheck PASS, Swift 466 core/store
       + 24 rendered passed, 6 native post-change renders inspected (WindowServer focus
       blocked by host SecurityAgent foreground).'
+  - id: v137.r5-repair
+    name: Post-Gate Repair Round 5 (M4/S2 expected_auth_mode CAS Fence for Automatic
+      Add Hub & Invite Saves)
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - crates/cito-native/src/core/daemon/http_actions.rs\n\
+      \    - crates/cito-native/src/core/daemon/tests.rs\n    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs\n\
+      \    - crates/cito-native/tests/support/ui/pipe.rs\n    - src/macos/SettingsStore.swift\n\
+      \    - tests/macos/StoreTests.swift\n  blocked_paths:\n    - plan.yaml\n   \
+      \ - crates/cito-native/Cargo.toml\n    - Cargo.lock\n    - bin/**\n    - plugins/*/bin/**\n\
+      \n[REQUIRES_SKILL: dse-closure]\n\nDeliver:\n- [M4/S2 · TOCTOU CAS Fence] `crates/cito-native/src/core/daemon/http_actions.rs`\
+      \ & `src/macos/SettingsStore.swift`:\n  - Send `\"expected_auth_mode\": \"<none|token|oidc>\"\
+      ` from macOS UI on Automatic access saves for both Manual Add Hub (`saveHub`)\
+      \ and Invite review (`joinInvite`), reflecting the concrete resolved access\
+      \ mode reviewed by the user before clicking save.\n  - In `http_actions.rs`\
+      \ (before commit, for both Manual setup and Invite review paths of `setup_save_hub`),\
+      \ when `expected_auth_mode` is present in the request: validate that it is a\
+      \ supported mode (`none` | `token` | `oidc`), require `matches!(health, HubProbeOutcome::Healthy\
+      \ { .. })` AND that the live resolved `authMode` equals `expected_auth_mode`.\
+      \ On mismatch, unreachable/offline Hub, or invalid value, fail closed (`ok:\
+      \ false`, `committed: false`) without mutating config/state and return a clear\
+      \ retry-review error receipt.\n  - Direct callers omitting `expected_auth_mode`\
+      \ retain existing behavior unchanged.\n  - In `SettingsStore.swift`, when a\
+      \ `setup_save_hub` receipt fails uncommitted (`committed == false`) for either\
+      \ Manual Add Hub (both default-name and explicit-name submissions) or Invite\
+      \ review, invalidate the stale preview/review state (including `hubNamePreview`\
+      \ / `manualListenChoice` and `invite` / `inviteInput`) and surface the clear\
+      \ retry-review error so the user must re-preview and confirm before saving again.\n\
+      - [Tests] `crates/cito-native/src/core/daemon/tests.rs`, `crates/cito-native/tests/support/daemon/discovery_and_setup.rs`,\
+      \ `crates/cito-native/tests/support/ui/pipe.rs`, `tests/macos/StoreTests.swift`:\n\
+      \  - Add discriminating Rust daemon, live HTTP/setup, UI-pipe round-trip, and\
+      \ Swift store tests proving: (1) Automatic Manual & Invite saves send `expected_auth_mode`,\
+      \ (2) Hub auth mode flip (e.g. `none` -> `oidc`) or Hub going offline between\
+      \ preview and save fails closed without committing and invalidates the stale\
+      \ UI preview (covering explicit-name as well as default-name Manual saves and\
+      \ Invite saves), (3) matching live auth mode commits normally, and (4) direct\
+      \ callers omitting `expected_auth_mode` preserve existing behavior.\n\nImplementation\
+      \ Notes (Non-Binding):\n- In `http_actions.rs:721-741` (and the `expected_name`\
+      \ pre-commit refusal block at `http_actions.rs:777-785`), ensure `expected_auth_mode`\
+      \ is checked against the freshly probed `health` and resolved `submitted[\"\
+      config\"][\"authMode\"]` before `s.save_hub(...)` (and before emitting a name-only\
+      \ revision when access mode already drifted or the Hub is offline).\n- In `SettingsStore.swift`,\
+      \ check both `saveHub` (`~1225-1278`, including when `name_explicit` is true\
+      \ so `proposal == nil` still invalidates `hubNamePreview` and `manualListenChoice`\
+      \ on uncommitted failure in `~625-637`) and `joinInvite` (`~1475-1500`).\n\n\
+      Boundary:\n- Owner: senior-engineer. Strict `allowed_paths` & `blocked_paths`;\
+      \ keep `Cargo.toml` at `0.38.0`, `state.sqlite` at `PRAGMA user_version = 8`,\
+      \ zero git tags/releases/GHCR pushes, zero `bin/**` or live `~/.cito/` edits,\
+      \ zero core integration hardcoding, and clean git status.\n\nAdmit:\n- `expected_auth_mode`\
+      \ CAS fence closes the M4/S2 TOCTOU finding across both Manual setup and Invite\
+      \ review paths (Rust daemon + macOS Swift store) with discriminating Rust, UI-pipe,\
+      \ and Swift tests; `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets\
+      \ --locked -- -D warnings`, targeted Rust daemon/native tests, and `tests/macos/run_swift_tests.sh`\
+      \ pass.\n\nRecovery:\n- If fixing the CAS fence requires touching files outside\
+      \ `allowed_paths`, pause and report a minimal counterexample to the Orchestrator."
+    verification: 'cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && cargo test --locked --lib daemon:: && cargo nextest
+      run --locked --test native -E ''test(auto_listen) | test(hub_name) | test(invite)
+      | test(preview) | test(pipe) | test(auth_mode)'' && tests/macos/run_swift_tests.sh'
+    refs:
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs
+    - crates/cito-native/tests/support/ui/pipe.rs
+    - src/macos/SettingsStore.swift
+    - tests/macos/StoreTests.swift
+    depends_on:
+    - v137.r4-repair
+    agent: senior-engineer
