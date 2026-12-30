@@ -120145,7 +120145,7 @@ phases:
       lifecycle regressions 14 passed.'
   - id: v139.retry-intent
     name: 'Wave 4: Send/Wake Receipt Retention Alignment & Byte-Exact Idempotent Retry'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [V139-RETRY-INTENT] core/daemon/mcp/send.rs, plugin_support/receipts.rs,\
       \ core/hub/{streams,replies,rpc}.rs:\n  (a) Align daemon send/wake deduplication\
@@ -120191,10 +120191,12 @@ phases:
     - v139.hub-delivery-clock
     - v139.cursor-fence-and-hub-reads
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-30T14:29:18.286911Z'
   - id: v139.hub-liveness
     name: 'Wave 4: Dedicated /health Admission, Worker Quiescence Isolation & Off-Page
       Inbox SQL'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [V139-HUB-LIVENESS] core/hub/{http,worker,mcp}.rs, core/database.rs:\n\
       \  (a) Route /health through a dedicated bounded admission slot/fast-path in\
@@ -120239,6 +120241,8 @@ phases:
     - v139.hub-delivery-clock
     - v139.cursor-fence-and-hub-reads
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-30T14:29:18.287995Z'
   - id: v139.consolidate
     name: 'Consolidation: Cross-Seam Closure & Full Native/Release/Swift Verification
       Barrier'
