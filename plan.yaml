@@ -120366,7 +120366,7 @@ phases:
     claimed_at: '2026-12-30T15:41:48.434696Z'
   - id: v139.gate
     name: 'Phase Gate: Independent PHASE_GATE / FULL Sign-Off for v139'
-    status: claimed
+    status: pending
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent PHASE_GATE / FULL acceptance review for Phase v139 covering all\
       \ 15 admitted families ([V139-SEC-PURGE] through [V139-READ-ECONOMY]) across\
@@ -120405,5 +120405,3 @@ phases:
     depends_on:
     - v139.consolidate
     agent: gate-reviewer
-    claimed_by: gate-reviewer
-    claimed_at: '2026-12-30T15:41:48.435315Z'
