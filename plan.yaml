@@ -117848,6 +117848,7 @@ phases:
     - v137.r3-repair
     - v137.r4-repair
     - v137.r5-repair
+    - v137.r6-repair
     agent: integration-verifier
   - id: v137.blind-verify
     name: Black-Box Public Surface Verification (Mode A CLI, MCP tools/list & Error
@@ -117888,6 +117889,7 @@ phases:
     - v137.r3-repair
     - v137.r4-repair
     - v137.r5-repair
+    - v137.r6-repair
     agent: blind-tester
   - id: v137.uiux-audit
     name: Blind Multimodal UI/UX Audit (Dark & Light Actuals on Visum vs v2 Approved
@@ -117937,6 +117939,7 @@ phases:
     - v137.r3-repair
     - v137.r4-repair
     - v137.r5-repair
+    - v137.r6-repair
     agent: uiux-auditor
   - id: v137.doc-parity
     name: Documentation & Website Parity Review (S1 Windows L1+L2 & S2 Baseline Docs
@@ -117982,6 +117985,7 @@ phases:
     - v137.r3-repair
     - v137.r4-repair
     - v137.r5-repair
+    - v137.r6-repair
     agent: doc-reviewer
   - id: v137.gate
     name: Independent MILESTONE_GATE / FULL Acceptance Gate (v0.39.0 Unified Feature
@@ -118023,6 +118027,7 @@ phases:
     - v137.r3-repair
     - v137.r4-repair
     - v137.r5-repair
+    - v137.r6-repair
     agent: gate-reviewer
   - id: v137.r1-repair
     name: Post-Verification Repair Round 1 (Inbox Button Treatment, WCAG Harness +
@@ -118473,3 +118478,71 @@ phases:
       51, ui:: 14, Swift macOS 13 typecheck PASS, Swift 466 core/store + 24 rendered
       passed (WindowServer blocked by host SecurityAgent foreground). Version 0.38.0,
       schema 8, blocked paths unchanged.'
+  - id: v137.r6-repair
+    name: Post-Gate Repair Round 6 (expected_auth_mode CAS Boundary for Automatic
+      Rejoin & Disabled Invites)
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - crates/cito-native/src/core/daemon/http_actions.rs\n\
+      \    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs\n    -\
+      \ crates/cito-native/tests/support/ui/pipe.rs\n    - src/macos/SettingsStore.swift\n\
+      \    - tests/macos/StoreTests.swift\n  blocked_paths:\n    - plan.yaml\n   \
+      \ - crates/cito-native/Cargo.toml\n    - Cargo.lock\n    - bin/**\n    - plugins/*/bin/**\n\
+      \n[REQUIRES_SKILL: dse-closure]\n\nDeliver:\n- [Boundary 1 · Automatic Rejoin\
+      \ `expected_auth_mode`] `src/macos/SettingsStore.swift` & `crates/cito-native/src/core/daemon/http_actions.rs`:\n\
+      \  - Send `expected_auth_mode` on invite-review joins when the reviewed invite\
+      \ relies on automatic/discovered access mode—including rejoins against an existing\
+      \ profile with no saved `authMode`—so if the Hub restarts into a different auth\
+      \ mode (e.g., `none` -> `oidc`) or becomes unreachable between invite review\
+      \ and join (even with Auto-Listen toggled on), `setup_save_hub` fails closed\
+      \ with `STALE_GENERATION`, `committed: false`, unchanged config, and invalidated\
+      \ UI review state. Preserve clean rejoin behavior when the Hub's live auth mode\
+      \ matches the reviewed mode (or when an existing profile explicitly pins a saved\
+      \ `authMode`).\n- [Boundary 2 · Disabled Invite (`enabled: false`) CAS Check]\
+      \ `src/macos/SettingsStore.swift` & `crates/cito-native/src/core/daemon/http_actions.rs`:\n\
+      \  - Ensure joining an explicitly disabled invite (`enabled: false`) against\
+      \ an unchanged reachable Hub succeeds without spurious `STALE_GENERATION`, while\
+      \ preserving fail-closed auth-mode protection wherever the fence applies. Keep\
+      \ `expected_auth_mode` producer/consumer handling coherent across `SettingsStore.swift`\
+      \ and `http_actions.rs` (resolving the skipped-probe false-positive `STALE_GENERATION`\
+      \ when `hub_enabled(draft) == false`).\n- [Tests] `crates/cito-native/tests/support/daemon/discovery_and_setup.rs`,\
+      \ `crates/cito-native/tests/support/ui/pipe.rs`, `tests/macos/StoreTests.swift`:\n\
+      \  - Add discriminating Rust setup, UI-pipe round-trip, and Swift store tests\
+      \ proving: (1) automatic rejoin (existing profile with no saved `authMode` +\
+      \ Auto-Listen toggled on) fails closed with `STALE_GENERATION`, `committed:\
+      \ false`, unchanged config, and invalidated UI review on `none` -> `oidc` flip\
+      \ (and commits normally when unchanged), and (2) explicitly disabled (`enabled:\
+      \ false`) invite review + join succeeds against an unchanged reachable Hub without\
+      \ spurious `STALE_GENERATION`.\n\nImplementation Notes (Non-Binding):\n- `src/macos/SettingsStore.swift:1497`\
+      \ currently gates `fields[\"expected_auth_mode\"] = displayed.config.access.rawValue`\
+      \ on `if !displayed.isRejoin`, omitting the fence on automatic rejoin while\
+      \ still sending `expected_auth_mode` when `displayed.config.review?.enabled\
+      \ == false`.\n- `crates/cito-native/src/core/daemon/http_actions.rs:629-639`\
+      \ calls `probe_hub_health(configured_hub_url(draft), hub_enabled(draft))`, which\
+      \ skips probing when `hub_enabled(draft) == false` and then rejects `Some(expected_auth_mode)`\
+      \ with `STALE_GENERATION`. Verify both sides of the cut-set (`joinInvite` emission\
+      \ and `probe` handling for `enabled: false` / rejoin drafts) together so direct\
+      \ callers and UI round-trips agree.\n\nBoundary:\n- Owner: senior-engineer.\
+      \ Strict `allowed_paths` & `blocked_paths`; keep `Cargo.toml` at `0.38.0`, `state.sqlite`\
+      \ at `PRAGMA user_version = 8`, zero git tags/releases/GHCR pushes, zero `bin/**`\
+      \ or live `~/.cito/` edits, zero core integration hardcoding, and clean git\
+      \ status.\n\nAdmit:\n- Both `r5` `expected_auth_mode` boundary defects (automatic\
+      \ rejoin TOCTOU and disabled-invite false `STALE_GENERATION`) are closed with\
+      \ discriminating Rust setup, UI-pipe, and Swift store tests; `cargo fmt --all\
+      \ -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,\
+      \ targeted daemon/native tests, and `tests/macos/run_swift_tests.sh` pass.\n\
+      \nRecovery:\n- If closing either boundary requires touching files outside `allowed_paths`,\
+      \ pause and report a minimal counterexample to the Orchestrator."
+    verification: 'cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && cargo test --locked --lib daemon:: && cargo nextest
+      run --locked --test native -E ''test(auto_listen) | test(hub_name) | test(invite)
+      | test(preview) | test(pipe) | test(auth_mode)'' && tests/macos/run_swift_tests.sh'
+    refs:
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs
+    - crates/cito-native/tests/support/ui/pipe.rs
+    - src/macos/SettingsStore.swift
+    - tests/macos/StoreTests.swift
+    depends_on:
+    - v137.r5-repair
+    agent: senior-engineer
