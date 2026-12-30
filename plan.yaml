@@ -119866,7 +119866,7 @@ phases:
   - id: v139.alias-parity
     name: 'Wave 2: Unified 12-Char Legacy Node Alias Precedence Across Daemon, Hosted
       MCP & Management'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [V139-ALIAS-PARITY] core/identity.rs, core/mcp_protocol.rs, core/daemon/mcp.rs,\
       \ core/daemon/mcp/{send,directory,manage}.rs, core/hub/mcp.rs, core/hub/management.rs:\
@@ -119913,6 +119913,18 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-30T13:43:44.847927Z'
+    done_at: '2026-12-30T14:05:01.907423+00:00'
+    evidence: 'Rebased cleanly and fast-forwarded onto main as 77bac7aac6c52ff61111a153d136896318b8bd12
+      (original commit 5bcbe90f; 7 files, +278/-45; worktree removed; codegraph synced
+      7 files / 504 nodes). Closed [V139-ALIAS-PARITY]: unified exact 12-char legacy
+      Node ID resolution precedence over longer prefix matches across Daemon Find/Send/Manage,
+      Hosted MCP, and Hub Management strictly within each surface''s authorized candidates;
+      canonical ID matching, ambiguity rejection, and InboxAckSelector::Signal.seq
+      preserved. Regressions cover both authorized collision and private exact match
+      not shadowing an authorized longer ID. Verified: clippy --all-targets -D warnings
+      PASS (31.19s), --lib requested filters 58 passed, --test hub 4 passed, new alias
+      parity regressions 2 passed, hosted MCP suite 3 passed / 1 ignored (needs v0.32.0
+      Hub binary), native ambiguity integration 1 passed.'
   - id: v139.daemon-read-economy
     name: 'Wave 2: Daemon Read-Path Economy (DNS Dedup, Directory & Passive Activity
       Rebuild Guard)'
