@@ -3,6 +3,10 @@ use super::*;
 use crate::core::primitives::split_scoped_id;
 use crate::core::primitives::LOCAL_HUB_URL;
 
+fn target_visible(row: &Value, own_principal: bool) -> bool {
+    row["scope"] == "workspace" || own_principal
+}
+
 // Older Hubs use acked_at_ms for both retained and pruned parents. Newer
 // Hubs distinguish them on request. Neither receipt queues another ACK.
 fn human_reply_read_time(result: &Value) -> Option<i64> {
@@ -455,6 +459,13 @@ impl HubAccess {
                             "ACTIVE" | "DISCONNECTED_RETAINED"
                         ))
                         && address.matches(row, false)
+                        && target_visible(
+                            row,
+                            crate::core::auth::principal_matches(
+                                string(row, "principal_id"),
+                                &slot.identity,
+                            ),
+                        )
                 })
                 .collect();
             // Bare harness aliases prefer the caller's principal; ambiguity within
@@ -476,11 +487,9 @@ impl HubAccess {
                         )
                 });
             }
-            if let Some(exact_id) =
-                exact_legacy_alias(prefix, found.iter().map(|row| string(row, "listener_id")))
-                    .map(str::to_owned)
-            {
-                found.retain(|row| row["listener_id"] == exact_id);
+            let exact = |row: &Value| address.exact_legacy_match(string(row, "listener_id"));
+            if found.iter().any(exact) {
+                found.retain(exact);
             }
             found
         } else {
@@ -566,7 +575,7 @@ impl HubAccess {
         let own_principal =
             crate::core::auth::principal_matches(string(target, "principal_id"), &slot.identity);
         if !scoped_reply {
-            if !own_principal && target["scope"] != "workspace" {
+            if !target_visible(target, own_principal) {
                 return Err("FORBIDDEN_TARGET_SCOPE: Target is private".into());
             }
             if target["harness"] == "human" && target["human_paused"] == true {

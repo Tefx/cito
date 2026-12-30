@@ -769,11 +769,12 @@ fn find(
     for token in &tokens {
         names.require(token.hub())?;
     }
+    let legacy_alias = protocol::directory_legacy_alias(&tokens);
     let terms = tokens.iter().filter_map(|t| t.text()).collect::<Vec<_>>();
     let limit = protocol::json_integer_u64(&args["limit"]).unwrap_or(20) as usize;
     let mut hits = BTreeMap::new();
     let mut humans = Vec::new();
-    let mut best = None;
+    let mut best = (false, None);
     let mut device_names = BTreeMap::new();
     visit_directory(c, principal, now, |row, reg| {
         // Use exactly the same read-side overlay as kv_snapshot, on the
@@ -847,7 +848,7 @@ fn find(
             s(&reg, "about"),
             host,
         ) {
-            let rank = tokens
+            let handle_rank = tokens
                 .iter()
                 .filter_map(|token| match token {
                     protocol::DirectoryToken::Address(_, protocol::NodeAddress::Human(handle)) => {
@@ -860,6 +861,10 @@ fn find(
                     _ => None,
                 })
                 .min();
+            let rank = (
+                legacy_alias.is_some_and(|alias| alias.exact_legacy_match(s(&reg, "listener_id"))),
+                handle_rank,
+            );
             if rank < best {
                 return Ok(());
             }
@@ -930,8 +935,14 @@ fn send(
                     handle,
                     &row,
                     principal_matches(s(&row, "principal_id"), principal),
-                ),
-                _ => matches(&row).then_some(identity::HumanHandleMatch::Exact),
+                )
+                .map(|rank| (false, rank)),
+                _ => matches(&row).then(|| {
+                    (
+                        address.exact_legacy_match(s(&row, "listener_id")),
+                        identity::HumanHandleMatch::Exact,
+                    )
+                }),
             };
             if rank > best {
                 best = rank;

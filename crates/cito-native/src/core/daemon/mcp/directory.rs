@@ -175,14 +175,7 @@ impl HubAccess {
         } else {
             directory_hub_constraint(&enabled, args["hub"].as_str(), &tokens)
         };
-        // All address tokens must match; distinct 12-character prefixes cannot
-        // both match a row, so only one legacy prefix can narrow the result.
-        let legacy_prefix = tokens.iter().find_map(|token| match token {
-            DirectoryToken::Address(_, NodeAddress::Alias(_, _, prefix)) if prefix.len() == 12 => {
-                Some(*prefix)
-            }
-            _ => None,
-        });
+        let legacy_alias = directory_legacy_alias(&tokens);
         let text: Vec<_> = tokens.iter().filter_map(DirectoryToken::text).collect();
         let searching = !text.is_empty();
         let labels = searching
@@ -429,16 +422,13 @@ impl HubAccess {
                             tier,
                         });
                     }
-                    if let Some(exact_id) = legacy_prefix
-                        .and_then(|prefix| {
-                            exact_legacy_alias(
-                                prefix,
-                                hub_candidates.iter().map(|c| string(&c.row, "listener_id")),
-                            )
-                        })
-                        .map(str::to_owned)
-                    {
-                        hub_candidates.retain(|c| c.row["listener_id"] == exact_id);
+                    if let Some(alias) = legacy_alias {
+                        let exact = |candidate: &DirectoryCandidate| {
+                            alias.exact_legacy_match(string(&candidate.row, "listener_id"))
+                        };
+                        if hub_candidates.iter().any(exact) {
+                            hub_candidates.retain(exact);
+                        }
                     }
                     for candidate in hub_candidates {
                         let (hub, id) = directory_identity(&candidate.row);

@@ -508,6 +508,20 @@ impl<'a> NodeAddress<'a> {
         canonical_node_id(address).ok().map(Self::Canonical)
     }
 
+    fn legacy_alias_prefix(&self) -> Option<&str> {
+        match self {
+            Self::Alias(_, _, prefix) if prefix.len() == 12 => Some(prefix),
+            _ => None,
+        }
+    }
+
+    /// Rank an already eligible address match. A 12-character alias denotes
+    /// the full legacy ID when that ID is present, otherwise it is a prefix.
+    pub(super) fn exact_legacy_match(&self, id: &str) -> bool {
+        self.legacy_alias_prefix()
+            .is_some_and(|prefix| id.strip_prefix("c_") == Some(prefix))
+    }
+
     pub fn matches(&self, row: &Value, is_self: bool) -> bool {
         let user = string(row, "owner_user");
         let harness = string(row, "harness");
@@ -608,6 +622,19 @@ impl<'a> DirectoryToken<'a> {
             Self::Hub(_) | Self::Text(_) => true,
         }
     }
+}
+
+/// Distinct legacy prefixes cannot both match a row because directory
+/// queries apply address facets conjunctively.
+pub(super) fn directory_legacy_alias<'tokens, 'a>(
+    tokens: &'tokens [DirectoryToken<'a>],
+) -> Option<&'tokens NodeAddress<'a>> {
+    tokens.iter().find_map(|token| match token {
+        DirectoryToken::Address(_, address) if address.legacy_alias_prefix().is_some() => {
+            Some(address)
+        }
+        _ => None,
+    })
 }
 
 /// Explicit (user/repo/host) filters and text facets share Unicode lowercasing.

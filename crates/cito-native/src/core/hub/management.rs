@@ -1697,15 +1697,28 @@ fn resolve_node_address(c: &Connection, pid: &str, selector: &str) -> Result<Str
         Some(NodeAddress::Canonical(id)) => Ok(id),
         Some(address @ NodeAddress::Alias(..)) => {
             let mut found = None;
+            let mut ambiguous = false;
             visit_owned(c, pid, |reg| {
-                if agent(&reg)
-                    && address.matches(&reg, true)
-                    && found.replace(s(&reg, "listener_id").to_owned()).is_some()
-                {
-                    return Err("INVALID_INPUT: Ambiguous target; specify its listener ID".into());
+                if !agent(&reg) || !address.matches(&reg, true) {
+                    return Ok(true);
+                }
+                let id = s(&reg, "listener_id");
+                if address.exact_legacy_match(id) {
+                    // visit_owned visits authoritative, unique keys.
+                    found = Some(id.to_owned());
+                    ambiguous = false;
+                    return Ok(false);
+                }
+                if found.is_some() {
+                    ambiguous = true;
+                } else {
+                    found = Some(id.to_owned());
                 }
                 Ok(true)
             })?;
+            if ambiguous {
+                return Err("INVALID_INPUT: Ambiguous target; specify its listener ID".into());
+            }
             found.ok_or_else(|| "LISTENER_NOT_FOUND: Control target not found".into())
         }
         _ => Err("INVALID_INPUT: Invalid agent target address".into()),

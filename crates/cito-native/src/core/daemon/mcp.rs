@@ -26,8 +26,9 @@ use std::time::{Duration, Instant};
 use ureq::serde::{Deserialize, Serialize};
 
 use crate::core::mcp_protocol::{
-    about_snippet, directory_hub_constraint, directory_tokens, enabled_hub, json_integer_u64,
-    rank_text, validate_tool_input, DirectoryToken, MatchTier, NodeAddress,
+    about_snippet, directory_hub_constraint, directory_legacy_alias, directory_tokens,
+    enabled_hub, json_integer_u64, rank_text, validate_tool_input, DirectoryToken, MatchTier,
+    NodeAddress,
 };
 
 mod directory;
@@ -90,16 +91,6 @@ impl std::fmt::Write for TextBudget {
             .ok_or(std::fmt::Error)?;
         Ok(())
     }
-}
-
-// An emitted 12-character legacy alias denotes the exact ID if that ID is
-// eligible in the current scope; otherwise it remains a prefix.
-fn exact_legacy_alias<'a>(prefix: &str, ids: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
-    if prefix.len() != 12 {
-        return None;
-    }
-    ids.into_iter()
-        .find(|id| id.strip_prefix("c_") == Some(prefix))
 }
 
 #[derive(Clone, Default)]
@@ -964,6 +955,106 @@ impl DaemonService {
         self.send_from_mcp(default, args, caller.as_ref(), meta)
             .map_err(|error| error.to_string())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn daemon_mcp_alias_precedence_stays_within_visible_and_owned_targets() -> Result<(), String> {
+    use crate::core::{hub::TestDirectory, identity::public_listener_id};
+    use crate::plugins::{LoadedPlugins, NativeConfig};
+
+    struct Service(DaemonService);
+    impl Drop for Service {
+        fn drop(&mut self) {
+            self.0.shutdown();
+        }
+    }
+    let dir = TestDirectory(std::env::temp_dir().join(format!("cito-alias-{}", random_uuid_v4())));
+    let config = NativeConfig {
+        state_dir: dir.join("state"),
+        config_path: dir.join("config.json"),
+        home_dir: dir.join("home"),
+        daemon_port: 0,
+        user: "alice".into(),
+        default_hub: "local".into(),
+    };
+    std::fs::create_dir_all(&config.home_dir).map_err(|e| e.to_string())?;
+    std::fs::write(&config.config_path, "{}").map_err(|e| e.to_string())?;
+    let mut service = Service(DaemonService::open(
+        &config,
+        &LoadedPlugins {
+            plugins: vec![],
+            rejected_ids: Default::default(),
+        },
+    )?);
+    let caller = json!({"harness":"agent","session_id":"requester","title":"Requester","cwd":""});
+    service
+        .0
+        .access
+        .listen("local", &json!({"about":"Alias regression"}), &caller)?;
+    let principal = crate::core::identity::principal("alice");
+    for (prefix, short_owned) in [("abcdefabcdef", true), ("bcadefabcdef", false)] {
+        let short = format!("c_{prefix}");
+        let long = format!("c_{prefix}1234");
+        let alias = format!("alice/agent#{prefix}");
+        let (owner, expected) = if short_owned {
+            ("none#alice", &short)
+        } else {
+            ("oidc:https://id.example.com|bob", &long)
+        };
+        // Non-OIDC local snapshots can include foreign private rows. The two
+        // Find, Send and Manage must still apply their own boundaries.
+        for (id, session, pid, scope) in [
+            (&short, "Legacy", owner, "self"),
+            (&long, "Current", "none#alice", "workspace"),
+        ] {
+            service.0.local.rpc("kv_create", &json!({"key":id,"data":{
+                "listener_id":id,"public_id":public_listener_id("alice", id),"principal_id":pid,"owner_user":"alice",
+                "harness":"agent","session_id":session,"title":session,"scope":scope,"binding_generation":1,
+                "channels":{"desk:agent":{"host_id":"desk","owner_token":"owner","state":"ACTIVE","listen_mode":"manual"}}
+            }}), Some(&principal))?;
+        }
+        let mut call = |name, args: Value| {
+            validate_tool_input(name, &args)?;
+            service
+                .0
+                .prepare_tool(name, &args, &json!({}), Some(caller.clone()))?
+                .execute(&service.0.access)
+        };
+        let found = call("cito_find", json!({"query":alias}))?;
+        assert_eq!(found["listeners"].as_array().unwrap().len(), 1, "{found}");
+        assert_eq!(found["listeners"][0]["listener_id"], expected.as_str());
+        let sent = call("cito_send", json!({"to":alias,"message":"Review"}))?;
+        assert_eq!(sent["to"], public_listener_id("alice", expected));
+        let renamed = call(
+            "cito_manage_node",
+            json!({"target":alias,"action":"rename","title":"Renamed"}),
+        )?;
+        assert_eq!(renamed["committed"], true, "{renamed}");
+        if short_owned {
+            let prefix = "alice/agent#abcdefabcde";
+            assert!(call("cito_send", json!({"to":prefix,"message":"Review"}))
+                .unwrap_err()
+                .contains("Ambiguous target"));
+            assert!(call(
+                "cito_manage_node",
+                json!({"target":prefix,"action":"rename","title":"Ambiguous"})
+            )
+            .unwrap_err()
+            .contains("Ambiguous target"));
+        } else {
+            let hidden = call("cito_find", json!({"query":short}))?;
+            assert_eq!(hidden["listeners"], json!([]), "{hidden}");
+        }
+        for (id, original) in [(&short, "Legacy"), (&long, "Current")] {
+            let row = service.0.local.rpc("kv_get", &json!({"key":id}), Some(&principal))?;
+            let record: Value =
+                serde_json::from_slice(&STANDARD.decode(string(&row, "value_b64")).unwrap())
+                    .unwrap();
+            assert_eq!(record["title"], if id == expected { "Renamed" } else { original });
+        }
+    }
+    Ok(())
 }
 
 // Read only a candidate qualifier here; the reference parsers remain the

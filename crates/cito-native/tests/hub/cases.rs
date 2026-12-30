@@ -6434,6 +6434,98 @@ fn check_hosted_mcp_version(current: Option<&str>) -> Result<(), String> {
 }
 
 #[test]
+fn hosted_mcp_alias_precedence_stays_within_visible_and_owned_targets() -> Result<(), String> {
+    use crate::core::identity::public_listener_id;
+
+    let dir = temp();
+    let engine = test_engine(&dir);
+    let mut auth = HubAuth::new("token", Some("fixture-token".into()), None, None)?;
+    auth.set_mcp_config(Some("https://hub.example.com/"), None)?;
+    let server = engine.start_server("127.0.0.1", 0, auth)?;
+    let caller = json!({"principal_id":"token#hub","owner_user":"local","auth_mode":"token"});
+    engine.rpc(
+        "management_policy",
+        &json!({"policy":"allow"}),
+        Some(&caller),
+    )?;
+    let tool = |name, args: Value, meta: Value| {
+        ureq::post(&format!("http://{}/mcp", server.address))
+            .timeout(Duration::from_secs(3))
+            .set("Authorization", "Bearer fixture-token")
+            .send_json(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args,"_meta":meta}}))
+            .unwrap().into_json::<Value>().unwrap()["result"].clone()
+    };
+    let data = |result: Value| {
+        assert_eq!(result["isError"], false, "{result}");
+        result["structuredContent"].clone()
+    };
+    let requester = tool(
+        "cito_listen",
+        json!({"about":"Alias regression"}),
+        json!({}),
+    );
+    data(requester.clone());
+    let proof = json!({"cito/cloudBindingProof":requester["_meta"]["cito/cloudBindingProof"]});
+    let seed = |id: &str, session, pid, scope| {
+        engine.rpc("kv_create", &json!({"key":id,"data":{
+            "listener_id":id,"public_id":public_listener_id("local", id),"principal_id":pid,"owner_user":"local",
+            "harness":"agent","session_id":session,"title":session,"repo":session,"scope":scope,"binding_generation":1,
+            "channels":{"desk:agent":{"host_id":"desk","owner_token":"owner","state":"ACTIVE","listen_mode":"manual"}}
+        }}), Some(&caller))
+    };
+    let send = |to: &str| tool("cito_send", json!({"to":to,"message":"Review"}), json!({}));
+    let find = |query: &str| data(tool("cito_find", json!({"query":query}), json!({})));
+    let rename = |target: &str| {
+        tool(
+            "cito_manage_node",
+            json!({"target":target,"action":"rename","title":"Renamed"}),
+            proof.clone(),
+        )
+    };
+    let title = |id: &str| {
+        let row = engine.rpc("kv_get", &json!({"key":id}), Some(&caller)).unwrap();
+        serde_json::from_slice::<Value>(&B64.decode(s(&row, "value_b64")).unwrap()).unwrap()["title"].clone()
+    };
+    for (prefix, short_owned) in [("abcdefabcdef", true), ("bcadefabcdef", false)] {
+        let short = format!("c_{prefix}");
+        let long = format!("c_{prefix}1234");
+        let alias = format!("local/agent#{prefix}");
+        let (owner, expected) = if short_owned {
+            ("token#hub", short.as_str())
+        } else {
+            ("oidc:https://id.example.com|bob", long.as_str())
+        };
+        seed(&short, "Legacy", owner, "self")?;
+        seed(&long, "Current", "token#hub", "workspace")?;
+        let rows = find(&alias);
+        assert_eq!(rows["listeners"].as_array().unwrap().len(), 1, "{rows}");
+        assert_eq!(rows["listeners"][0]["listener_id"], expected, "{rows}");
+        // An explicit filter can remove the exact row before ranking and limiting.
+        let current = data(tool(
+            "cito_find",
+            json!({"query":alias,"limit":1,"repo":"Current"}),
+            json!({}),
+        ));
+        assert_eq!(current["listeners"][0]["listener_id"], long, "{current}");
+        assert_eq!(data(send(&alias))["to"], public_listener_id("local", expected));
+        assert_eq!(data(send(&long))["to"], public_listener_id("local", &long));
+        assert_eq!(data(rename(&alias))["committed"], true);
+        assert_eq!(title(expected), "Renamed");
+        if short_owned {
+            assert_eq!(title(&long), "Current");
+            let prefix = "local/agent#abcdefabcde";
+            assert_eq!(send(prefix)["structuredContent"]["error_code"], "AMBIGUOUS_REPLY");
+            assert_eq!(rename(prefix)["structuredContent"]["error_code"], "INVALID_INPUT");
+        } else {
+            assert_eq!(title(&short), "Legacy");
+            let hidden = find(&short);
+            assert_eq!(hidden["listeners"], json!([]), "{hidden}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn hosted_mcp_management_receipts_policy_and_device_authority() -> Result<(), String> {
     for version in MARKDOWN_VERSIONS {
         check_hosted_mcp_management(version)?;
