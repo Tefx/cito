@@ -12,7 +12,7 @@ use super::{
     state::LocalState,
     transport::HubClient,
 };
-use crate::support::{now_ms, random_uuid_v4};
+use crate::support::{now_ms, try_random_uuid_v4};
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
@@ -570,9 +570,10 @@ pub(super) fn register_human_device(
             .filter(|g| *g <= i64::MAX as u64)
             .ok_or("STALE_GENERATION: Device generation exhausted")?
     };
-    let token = reuse
-        .map(|r| string(r, "owner_token").to_owned())
-        .unwrap_or_else(random_uuid_v4);
+    let token = match reuse {
+        Some(row) => string(row, "owner_token").to_owned(),
+        None => try_random_uuid_v4()?,
+    };
     let result = attach_human_device(
         client,
         host,
@@ -887,9 +888,10 @@ fn register_locked(
                 .filter(|v| *v <= i64::MAX as u64)
                 .ok_or("STALE_GENERATION: Binding generation exhausted")?
         };
-        let owner = same_binding
-            .map(|row| string(row, "owner_token").to_string())
-            .unwrap_or_else(random_uuid_v4);
+        let owner = match same_binding {
+            Some(row) => string(row, "owner_token").to_owned(),
+            None => try_random_uuid_v4()?,
+        };
         // Keep legacy sibling owners valid while replacing only this channel's token.
         let node_owner = if sibling {
             previous["owner_token"].clone()
@@ -1069,6 +1071,7 @@ fn register_locked(
 mod tests {
     use super::*;
     use crate::core::hub::HubEngine;
+    use crate::support::random_uuid_v4;
     use std::{fs, sync::Arc};
 
     #[test]

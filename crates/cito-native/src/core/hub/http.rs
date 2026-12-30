@@ -563,11 +563,15 @@ fn handle_http(
             );
             return Ok(());
         }
+        let is_rpc = path == "/v1/rpc" && method == "POST";
+        // Reject oversized declarations without reading the body or contacting an issuer.
+        if is_rpc && length > MAX_RPC_BYTES {
+            return invalid(&mut stream, 413, "RPC body exceeds 8 MiB");
+        }
         let principal = match auth.authenticate_cancellable(&headers, &cancelled) {
             Ok(principal) => principal,
             Err(err)
-                if path == "/v1/rpc"
-                    && method == "POST"
+                if is_rpc
                     && auth.mode == "oidc"
                     && auth.mcp_url().is_some()
                     && crate::core::http_boundary::legacy_hub_error(&err).0
@@ -577,11 +581,8 @@ fn handle_http(
             }
             Err(err) => return Err(err),
         };
-        if path != "/v1/rpc" || method != "POST" {
+        if !is_rpc {
             return Err("NOT_FOUND: Not found".into());
-        }
-        if length > MAX_RPC_BYTES {
-            return invalid(&mut stream, 413, "RPC body exceeds 8 MiB");
         }
         let mut body = vec![0u8; length];
         reader

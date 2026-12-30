@@ -46,14 +46,30 @@ pub fn resolve_daemon_port(env: Option<&str>, configured: Option<&Value>) -> Res
 pub fn home(req: &Value) -> PathBuf {
     PathBuf::from(env_value(req, "HOME").expect("native profile requires HOME"))
 }
-pub fn random_uuid_v4() -> String {
+/// Generates a UUID for security-sensitive use; never substitutes weaker entropy.
+pub fn try_random_uuid_v4() -> Result<String> {
+    uuid_v4_from_entropy(getrandom::getrandom)
+}
+
+fn uuid_v4_from_entropy(
+    fill: impl FnOnce(&mut [u8]) -> std::result::Result<(), getrandom::Error>,
+) -> Result<String> {
     let mut bytes = [0u8; 16];
-    if getrandom::getrandom(&mut bytes).is_err() {
-        let t = now_ms().to_le_bytes();
-        let p = std::process::id().to_le_bytes();
-        bytes[0..8].copy_from_slice(&t);
-        bytes[8..12].copy_from_slice(&p);
-    }
+    fill(&mut bytes).map_err(|e| e.to_string())?;
+    Ok(format_uuid_v4(bytes))
+}
+
+/// Legacy best-effort identifier. Use try_random_uuid_v4 for secrets.
+pub fn random_uuid_v4() -> String {
+    try_random_uuid_v4().unwrap_or_else(|_| {
+        let mut bytes = [0u8; 16];
+        bytes[..8].copy_from_slice(&now_ms().to_le_bytes());
+        bytes[8..12].copy_from_slice(&std::process::id().to_le_bytes());
+        format_uuid_v4(bytes)
+    })
+}
+
+fn format_uuid_v4(mut bytes: [u8; 16]) -> String {
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     format!(
@@ -143,6 +159,22 @@ pub fn validate_session(s: &str) -> Result<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn security_uuid_formats_v4_and_propagates_entropy_failure() {
+        assert_eq!(
+            uuid_v4_from_entropy(|bytes| {
+                bytes.fill(0xff);
+                Ok(())
+            }),
+            Ok("ffffffff-ffff-4fff-bfff-ffffffffffff".into())
+        );
+        assert_eq!(
+            uuid_v4_from_entropy(|_| Err(getrandom::Error::UNSUPPORTED)),
+            Err(getrandom::Error::UNSUPPORTED.to_string())
+        );
+        assert!(try_random_uuid_v4().is_ok());
+    }
 
     #[test]
     fn activity_ledger_paths_hash_raw_ids_and_partition_by_harness() {

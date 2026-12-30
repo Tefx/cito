@@ -1079,6 +1079,7 @@ struct KeyServer {
     issuer: String,
     keys: Arc<Mutex<Value>>,
     requests: Arc<AtomicUsize>,
+    discovery_requests: Arc<AtomicUsize>,
     discovery: Arc<Mutex<Value>>,
     stopped: Arc<AtomicBool>,
     worker: Option<std::thread::JoinHandle<()>>,
@@ -1102,6 +1103,8 @@ fn key_server(keys: Value) -> KeyServer {
     let served_keys = keys.clone();
     let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let requested = requests.clone();
+    let discovery_requests = Arc::new(AtomicUsize::new(0));
+    let discovery_requested = discovery_requests.clone();
     let discovery = Arc::new(Mutex::new(
         json!({"issuer":issuer,"jwks_uri":format!("{issuer}keys.json")}),
     ));
@@ -1129,6 +1132,7 @@ fn key_server(keys: Value) -> KeyServer {
                         }
                     }
                     let body = if path == "/.well-known/openid-configuration" {
+                        discovery_requested.fetch_add(1, Ordering::SeqCst);
                         advertised.lock().unwrap().to_string()
                     } else if path == "/keys.json" {
                         requested.fetch_add(1, Ordering::SeqCst);
@@ -1149,11 +1153,87 @@ fn key_server(keys: Value) -> KeyServer {
         issuer,
         keys,
         requests,
+        discovery_requests,
         discovery,
         stopped,
         worker: Some(worker),
     }
 }
+#[test]
+fn oversized_hub_rpc_stops_before_oidc_authentication() {
+    use crate::core::hub::{HubEngine, TestDirectory, TestEngine};
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+
+    let (issuer, _, key) = verifier(Algorithm::RS256);
+    let now = crate::plugins::now_ms() / 1000;
+    let mut header = Header::new(Algorithm::RS256);
+    header.kid = Some("test-key".into());
+    let sign = |aud| {
+        let claims = json!({"iss":issuer.issuer,"aud":aud,"sub":"alice","iat":now,"exp":now+60});
+        encode(&header, &claims, &key).unwrap()
+    };
+    let desktop = sign("client");
+    let management = sign("api");
+    let mut auth = HubAuth::new(
+        "oidc",
+        None,
+        Some(issuer.issuer.clone()),
+        Some("client".into()),
+    )
+    .unwrap();
+    auth.set_mcp_config(Some("https://hub.example"), Some("api"))
+        .unwrap();
+    let dir = TestDirectory(std::env::temp_dir().join(crate::support::random_uuid_v4()));
+    let engine = TestEngine(HubEngine::open_with_auth_mode(&dir, "oidc").unwrap());
+    let hub = engine.start_server("127.0.0.1", 0, auth).unwrap();
+    let request = |bearer: Option<&str>, framing: &str, body: &str, expected_status| {
+        let mut stream = TcpStream::connect(hub.address).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        write!(
+            stream,
+            "POST /v1/rpc HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\n",
+            hub.address
+        )
+        .unwrap();
+        if let Some(token) = bearer {
+            write!(stream, "Authorization: Bearer {token}\r\n").unwrap();
+        }
+        write!(stream, "{framing}\r\n\r\n{body}").unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        assert!(
+            response.starts_with(&format!("HTTP/1.1 {expected_status} ")),
+            "{response}"
+        );
+        response
+    };
+    let oversized = format!("Content-Length: {}", 8 * 1024 * 1024 + 1);
+    for bearer in [None, Some(desktop.as_str()), Some(management.as_str())] {
+        // No body bytes are sent: the declaration alone must settle admission.
+        let response = request(bearer, &oversized, "", 413);
+        assert!(response.contains("RPC body exceeds 8 MiB"), "{response}");
+    }
+    // This ingress does not admit chunked requests; rejection is also pre-auth.
+    request(Some(&management), "Transfer-Encoding: chunked", "", 400);
+    assert_eq!(issuer.discovery_requests.load(Ordering::SeqCst), 0);
+    assert_eq!(issuer.requests.load(Ordering::SeqCst), 0);
+
+    let body = r#"{"op":"account_info"}"#;
+    let framing = format!("Content-Length: {}", body.len());
+    request(None, &framing, body, 401);
+    request(Some(&desktop), &framing, body, 200);
+    let response = request(Some(&management), &framing, body, 403);
+    assert!(
+        response.contains("MCP audience is not authorized"),
+        "{response}"
+    );
+    assert!(issuer.discovery_requests.load(Ordering::SeqCst) > 0);
+    assert!(issuer.requests.load(Ordering::SeqCst) > 0);
+}
+
 #[test]
 fn http_loopback_discovery_and_jwks_verify_real_signatures() {
     let (jwk, key) = key_material(Algorithm::RS256);

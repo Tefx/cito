@@ -11,11 +11,13 @@ const IO_SLICE: Duration = Duration::from_millis(50);
 const HEADER_LIMIT: u64 = 65_536;
 pub(super) const RPC_BODY_LIMIT: u64 = 8 * 1024 * 1024;
 
+type Cancellation<'a> = Option<&'a dyn Fn() -> bool>;
+
 #[derive(Clone, Copy)]
 pub(super) struct HttpDeadline<'a> {
     pub at: Instant,
     pub connect_at: Option<Instant>,
-    pub cancelled: Option<&'a dyn Fn() -> bool>,
+    pub cancelled: Cancellation<'a>,
 }
 
 impl HttpDeadline<'_> {
@@ -40,9 +42,14 @@ impl HttpDeadline<'_> {
         }
         check_cancelled(self.cancelled)
     }
+
+    fn check_before_send(self, pre_send_cancelled: Cancellation<'_>) -> io::Result<()> {
+        self.check()?;
+        check_cancelled(pre_send_cancelled)
+    }
 }
 
-fn check_cancelled(cancelled: Option<&dyn Fn() -> bool>) -> io::Result<()> {
+fn check_cancelled(cancelled: Cancellation<'_>) -> io::Result<()> {
     if cancelled.is_some_and(|check| check()) {
         return Err(io::Error::new(
             io::ErrorKind::ConnectionAborted,
@@ -259,13 +266,25 @@ impl<'a> SocketIo<'a> {
     pub(super) fn open(
         deadline: HttpDeadline<'a>,
         write_gate: Option<&'a Mutex<()>>,
-        lookup: impl FnOnce(HttpDeadline<'a>) -> io::Result<Vec<SocketAddr>>,
+        lookup: impl FnOnce(HttpDeadline<'_>) -> io::Result<Vec<SocketAddr>>,
         tls: Option<(
             &Arc<rustls::ClientConfig>,
             rustls::pki_types::ServerName<'static>,
         )>,
     ) -> io::Result<Box<dyn HttpIo + 'a>> {
-        let connecting = deadline.connecting();
+        Self::open_connecting(deadline, deadline.connecting(), write_gate, lookup, tls)
+    }
+
+    fn open_connecting(
+        deadline: HttpDeadline<'a>,
+        connecting: HttpDeadline<'_>,
+        write_gate: Option<&'a Mutex<()>>,
+        lookup: impl FnOnce(HttpDeadline<'_>) -> io::Result<Vec<SocketAddr>>,
+        tls: Option<(
+            &Arc<rustls::ClientConfig>,
+            rustls::pki_types::ServerName<'static>,
+        )>,
+    ) -> io::Result<Box<dyn HttpIo + 'a>> {
         let mut addresses = lookup(connecting)?.into_iter();
         let mut error = io::Error::new(io::ErrorKind::NotConnected, "HTTP address unavailable");
         let mut handshake_error = None;
@@ -287,29 +306,42 @@ impl<'a> SocketIo<'a> {
                     continue;
                 }
             };
-            let mut io = Self {
+            let (socket, connection) = if let Some((config, name)) = &tls {
+                let mut connection = rustls::ClientConnection::new((*config).clone(), name.clone())
+                    .map_err(io::Error::other)?;
+                let mut handshake = SocketIo {
+                    socket,
+                    deadline: connecting,
+                    write_gate,
+                    streaming: None,
+                };
+                if !last {
+                    handshake.deadline.at = connecting
+                        .at
+                        .min(Instant::now() + Duration::from_millis(1500));
+                }
+                if let Err(e) = connection
+                    .complete_io(&mut handshake)
+                    .and_then(|_| handshake.check())
+                {
+                    handshake_error = Some(e);
+                    continue;
+                }
+                (handshake.socket, Some(connection))
+            } else {
+                (socket, None)
+            };
+            // HTTP I/O keeps the ordinary deadline, not the connection-stage guard.
+            let io = Self {
                 socket,
                 deadline,
                 write_gate,
                 streaming: None,
             };
-            let Some((config, name)) = &tls else {
-                return Ok(Box::new(io));
+            return match connection {
+                Some(connection) => Ok(Box::new(rustls::StreamOwned::new(connection, io))),
+                None => Ok(Box::new(io)),
             };
-            let mut connection = rustls::ClientConnection::new((*config).clone(), name.clone())
-                .map_err(io::Error::other)?;
-            io.deadline = connecting;
-            if !last {
-                io.deadline.at = connecting
-                    .at
-                    .min(Instant::now() + Duration::from_millis(1500));
-            }
-            if let Err(e) = connection.complete_io(&mut io).and_then(|_| io.check()) {
-                handshake_error = Some(e);
-                continue;
-            }
-            io.deadline = deadline;
-            return Ok(Box::new(rustls::StreamOwned::new(connection, io)));
         }
         connecting.check()?;
         Err(handshake_error.unwrap_or(error))
@@ -468,6 +500,85 @@ struct Chunks {
     line: Vec<u8>,
 }
 
+fn is_tchar(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
+}
+
+fn is_field_value_byte(b: u8) -> bool {
+    b == b'\t' || !b.is_ascii_control()
+}
+
+fn crlf_line(bytes: &[u8]) -> io::Result<&[u8]> {
+    bytes
+        .strip_suffix(b"\r\n")
+        .filter(|line| line.iter().copied().all(is_field_value_byte))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid HTTP framing line"))
+}
+
+fn header_field(line: &[u8]) -> io::Result<(&[u8], &[u8])> {
+    let mut parts = line.splitn(2, |&b| b == b':');
+    match (parts.next(), parts.next()) {
+        (Some(name), Some(value)) if !name.is_empty() && name.iter().copied().all(is_tchar) => {
+            // crlf_line has already excluded all ASCII whitespace other than SP and HTAB.
+            Ok((name, value.trim_ascii()))
+        }
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid HTTP header",
+        )),
+    }
+}
+
+fn token_end(bytes: &[u8], accepts: impl Fn(u8) -> bool) -> usize {
+    bytes.iter().take_while(|&&b| accepts(b)).count()
+}
+
+fn quoted_string_end(bytes: &[u8]) -> Option<usize> {
+    let mut iter = bytes.iter().enumerate();
+    while let Some((i, &b)) = iter.next() {
+        match b {
+            b'"' => return Some(i + 1),
+            b'\\' => {
+                // The line validator has already checked the escaped byte's range.
+                iter.next()?;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn chunk_size(line: &[u8]) -> Option<u64> {
+    let (digits, mut extensions) = line.split_at(token_end(line, |b| b.is_ascii_hexdigit()));
+    let size = u64::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()?;
+    // RFC 9112 allows optional whitespace around extension delimiters,
+    // but not within the size or as an unpaired suffix.
+    while !extensions.is_empty() {
+        let extension = extensions
+            .trim_ascii_start()
+            .strip_prefix(b";")?
+            .trim_ascii_start();
+        let name_end = token_end(extension, is_tchar);
+        if name_end == 0 {
+            return None;
+        }
+        extensions = &extension[name_end..];
+        if let Some(value) = extensions.trim_ascii_start().strip_prefix(b"=") {
+            let value = value.trim_ascii_start();
+            if let Some(quoted) = value.strip_prefix(b"\"") {
+                extensions = &quoted[quoted_string_end(quoted)?..];
+            } else {
+                let end = token_end(value, is_tchar);
+                if end == 0 {
+                    return None;
+                }
+                extensions = &value[end..];
+            }
+        }
+    }
+    Some(size)
+}
+
 impl Chunks {
     // Preserve partial framing across SSE idle timeouts. The trailer budget
     // bounds metadata after the last chunk separately from decoded body bytes.
@@ -478,26 +589,28 @@ impl Chunks {
                 .by_ref()
                 .take(budget - self.line.len() as u64)
                 .read_until(b'\n', &mut self.line)?;
-            let line = self
-                .line
-                .strip_suffix(b"\n")
-                .ok_or(io::ErrorKind::InvalidData)?;
+            let line = crlf_line(&self.line)?;
             if let Some(left) = &mut self.trailers {
                 *left -= self.line.len() as u64;
-                if line.is_empty() || line == b"\r" {
+                if line.is_empty() {
                     return Ok(0);
                 }
+                let (name, _) = header_field(line)?;
+                if name.eq_ignore_ascii_case(b"content-length")
+                    || name.eq_ignore_ascii_case(b"transfer-encoding")
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Framing field in HTTP trailer",
+                    ));
+                }
             } else if self.terminator {
-                if line != b"\r" {
+                if !line.is_empty() {
                     return Err(io::ErrorKind::InvalidData.into());
                 }
                 self.terminator = false;
             } else {
-                let digits = line.split(|b| *b == b';').next().unwrap_or_default();
-                self.remaining = std::str::from_utf8(digits)
-                    .ok()
-                    .and_then(|s| u64::from_str_radix(s.trim(), 16).ok())
-                    .ok_or(io::ErrorKind::InvalidData)?;
+                self.remaining = chunk_size(line).ok_or(io::ErrorKind::InvalidData)?;
                 if self.remaining == 0 {
                     self.trailers = Some(HEADER_LIMIT);
                 }
@@ -551,65 +664,60 @@ pub(super) fn read_response<R: Read>(stream: R) -> io::Result<HttpResponse<R>> {
     let mut reader = BufReader::new(stream);
     // Interim and final headers share a byte budget and a single buffered reader.
     let mut headers = reader.by_ref().take(HEADER_LIMIT);
-    let mut line = String::new();
+    let mut line = Vec::new();
     loop {
         line.clear();
-        if headers.read_line(&mut line)? == 0 {
+        if headers.read_until(b'\n', &mut line)? == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
                 super::http_boundary::PEER_CLOSED,
             ));
         }
-        let truncated = || invalid("Truncated or oversized HTTP headers");
-        if !line.ends_with('\n') {
-            return Err(truncated());
-        }
-        let mut parts = line.split_whitespace();
-        if !matches!(parts.next(), Some("HTTP/1.0" | "HTTP/1.1")) {
+        let mut parts = crlf_line(&line)?.splitn(3, |&b| b == b' ');
+        if !matches!(parts.next(), Some(b"HTTP/1.0" | b"HTTP/1.1")) {
             return Err(invalid("Invalid HTTP version"));
         }
-        let status = parts
-            .next()
-            .filter(|s| s.len() == 3)
-            .and_then(|s| s.parse::<u16>().ok())
-            .filter(|s| (100..600).contains(s))
-            .ok_or_else(|| invalid("Invalid HTTP status"))?;
+        let status = match (parts.next(), parts.next()) {
+            (Some([a @ b'1'..=b'5', b @ b'0'..=b'9', c @ b'0'..=b'9']), Some(_)) => {
+                u16::from(a - b'0') * 100 + u16::from(b - b'0') * 10 + u16::from(c - b'0')
+            }
+            _ => return Err(invalid("Invalid HTTP status")),
+        };
         let mut length = None;
         let mut chunked = false;
         let mut event_stream = None;
         let mut retry_after = None;
         loop {
             line.clear();
-            headers.read_line(&mut line)?;
-            if !line.ends_with('\n') {
-                return Err(truncated());
-            }
-            if matches!(line.as_str(), "\r\n" | "\n") {
+            headers.read_until(b'\n', &mut line)?;
+            let field = crlf_line(&line)?;
+            if field.is_empty() {
                 break;
             }
-            let (name, value) = line
-                .split_once(':')
-                .ok_or_else(|| invalid("Invalid HTTP header"))?;
-            if name.eq_ignore_ascii_case("content-length") {
-                let n = value
-                    .trim()
-                    .parse::<u64>()
-                    .map_err(|_| invalid("Invalid Content-Length"))?;
+            let (name, value) = header_field(field)?;
+            if name.eq_ignore_ascii_case(b"content-length") {
+                let n = std::str::from_utf8(value)
+                    .ok()
+                    .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .ok_or_else(|| invalid("Invalid Content-Length"))?;
                 if length.replace(n).is_some() {
                     return Err(invalid("Duplicate Content-Length"));
                 }
-            } else if name.eq_ignore_ascii_case("transfer-encoding") {
-                if chunked || !value.trim().eq_ignore_ascii_case("chunked") {
+            } else if name.eq_ignore_ascii_case(b"transfer-encoding") {
+                if chunked || !value.eq_ignore_ascii_case(b"chunked") {
                     return Err(invalid("Invalid Transfer-Encoding"));
                 }
                 chunked = true;
-            } else if name.eq_ignore_ascii_case("retry-after") {
-                retry_after = Some(value.trim().to_owned());
-            } else if name.eq_ignore_ascii_case("content-type") {
+            } else if name.eq_ignore_ascii_case(b"retry-after") {
+                retry_after = std::str::from_utf8(value).ok().map(str::to_owned);
+            } else if name.eq_ignore_ascii_case(b"content-type") {
                 event_stream = Some(
                     event_stream.is_none()
-                        && value.split(';').next().is_some_and(|media| {
-                            media.trim().eq_ignore_ascii_case("text/event-stream")
+                        && value.split(|&b| b == b';').next().is_some_and(|media| {
+                            media
+                                .trim_ascii()
+                                .eq_ignore_ascii_case(b"text/event-stream")
                         }),
                 );
             }
@@ -641,7 +749,7 @@ pub(super) fn exchange<'a>(
     tls: &Arc<rustls::ClientConfig>,
     write_gate: Option<&'a Mutex<()>>,
 ) -> io::Result<HttpResponse<Box<dyn HttpIo + 'a>>> {
-    exchange_via(url, method, headers, body, deadline, tls, |tls| {
+    exchange_via(url, method, headers, body, (deadline, None), tls, |tls| {
         SocketIo::open(deadline, write_gate, |d| resolve(url, d), tls)
     })
 }
@@ -651,7 +759,7 @@ fn exchange_via<'a>(
     method: &str,
     headers: &[(&str, &str)],
     body: Option<&[u8]>,
-    deadline: HttpDeadline<'a>,
+    (deadline, pre_send_cancelled): (HttpDeadline<'a>, Cancellation<'_>),
     tls: &Arc<rustls::ClientConfig>,
     open: impl FnOnce(
         Option<(
@@ -671,9 +779,7 @@ fn exchange_via<'a>(
     let mut request = format!("{method} {target} HTTP/1.1\r\nHost: {authority}\r\nAccept-Encoding: identity\r\nConnection: close\r\n");
     for (key, value) in headers {
         if key.is_empty()
-            || !key
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+            || !key.bytes().all(is_tchar)
             || value.bytes().any(|b| b.is_ascii_control())
         {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -698,7 +804,7 @@ fn exchange_via<'a>(
     } else {
         open(None)?
     };
-    deadline.check()?;
+    deadline.check_before_send(pre_send_cancelled)?;
     stream.write_all(request.as_bytes())?;
     if let Some(body) = body {
         stream.write_all(body)?;
@@ -794,7 +900,7 @@ impl EgressClient {
         headers: &[(&str, &str)],
         body: &[u8],
     ) -> io::Result<EgressResponse> {
-        self.post_with_options(url, headers, body, None, true, |d| resolve(url, d))
+        self.post_with_options(url, headers, body, (None, None), true, |d| resolve(url, d))
     }
 
     /// Like [`Self::post`], but aborts with `ConnectionAborted` when `cancelled` returns true.
@@ -805,7 +911,7 @@ impl EgressClient {
         body: &[u8],
         cancelled: &dyn Fn() -> bool,
     ) -> io::Result<EgressResponse> {
-        self.post_with_options(url, headers, body, Some(cancelled), true, |d| {
+        self.post_with_options(url, headers, body, (Some(cancelled), None), true, |d| {
             resolve(url, d)
         })
     }
@@ -818,9 +924,32 @@ impl EgressClient {
         body: &[u8],
         cancelled: &dyn Fn() -> bool,
     ) -> io::Result<EgressResponse> {
-        self.post_with_options(url, headers, body, Some(cancelled), false, |d| {
+        self.post_with_options(url, headers, body, (Some(cancelled), None), false, |d| {
             resolve(url, d)
         })
+    }
+
+    /// Like `post_status`, with an additional guard that ends when HTTP transmission starts.
+    #[allow(
+        dead_code,
+        reason = "Webhook epoch integration lands in a sibling change"
+    )]
+    pub(super) fn post_status_with_pre_send(
+        &self,
+        url: &url::Url,
+        headers: &[(&str, &str)],
+        body: &[u8],
+        cancelled: &dyn Fn() -> bool,
+        pre_send_cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<EgressResponse> {
+        self.post_with_options(
+            url,
+            headers,
+            body,
+            (Some(cancelled), Some(pre_send_cancelled)),
+            false,
+            |d| resolve(url, d),
+        )
     }
 
     #[cfg(test)]
@@ -831,7 +960,7 @@ impl EgressClient {
         body: &[u8],
         lookup: impl FnOnce(HttpDeadline<'_>) -> io::Result<Vec<SocketAddr>>,
     ) -> io::Result<EgressResponse> {
-        self.post_with_options(url, headers, body, None, true, lookup)
+        self.post_with_options(url, headers, body, (None, None), true, lookup)
     }
 
     fn post_with_options(
@@ -839,7 +968,7 @@ impl EgressClient {
         url: &url::Url,
         headers: &[(&str, &str)],
         body: &[u8],
-        cancelled: Option<&dyn Fn() -> bool>,
+        (cancelled, pre_send_cancelled): (Cancellation<'_>, Cancellation<'_>),
         read_body: bool,
         lookup: impl FnOnce(HttpDeadline<'_>) -> io::Result<Vec<SocketAddr>>,
     ) -> io::Result<EgressResponse> {
@@ -852,16 +981,25 @@ impl EgressClient {
         if url.scheme() != "https" || url.port() == Some(0) || url.fragment().is_some() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
+        let connecting_cancelled = || {
+            cancelled.is_some_and(|check| check())
+                || pre_send_cancelled.is_some_and(|check| check())
+        };
+        let mut connecting = deadline.connecting();
+        if pre_send_cancelled.is_some() {
+            connecting.cancelled = Some(&connecting_cancelled);
+        }
         let response = exchange_via(
             url,
             "POST",
             headers,
             Some(body),
-            deadline,
+            (deadline, pre_send_cancelled),
             &self.tls,
             |tls| {
-                SocketIo::open(
+                SocketIo::open_connecting(
                     deadline,
+                    connecting,
                     None,
                     |d| {
                         let addresses = lookup(d)?;
@@ -911,4 +1049,203 @@ pub(super) fn http_request<'a>(
     let response = exchange(url, method, headers, body, deadline, tls, None)?;
     deadline.check()?;
     Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn response_accepts_valid_framing_and_preserves_payload_bytes() {
+        for (wire, body) in [
+            (b"HTTP/1.1 103 Early Hints\r\nLink: </asset>\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length:\t03 \r\n!#$%&'*+-.^_`|~: \xff\r\n\r\na\nb".as_slice(), b"a\nb".as_slice()),
+            (b"HTTP/1.0 200 OK\r\n\r\nbody", b"body"),
+            (b"HTTP/1.1 304 Not Modified\r\nContent-Length: 5\r\n\r\n", b""),
+            (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: Chunked\r\n\r\n2;flag ; note = \"a;\\\"b\"\r\nbo\r\n2;ext=token\r\ndy\r\n0;last\r\nX-End: ok\r\n\r\n", b"body"),
+        ] {
+            assert_eq!(read_response(wire).unwrap().read_body(4).unwrap(), body);
+        }
+    }
+
+    #[test]
+    fn response_rejects_invalid_status_header_and_length_framing() {
+        for wire in [
+            "HTTP/1.1 200 OK\n\r\n",
+            "HTTP/1.1 200 O\rK\r\n\r\n",
+            "HTTP/1.1\t200 OK\r\n\r\n",
+            "HTTP/1.1 +20 OK\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nX-Test: yes\n\r\n",
+            "HTTP/1.1 200 OK\r\n\n",
+            "HTTP/1.1 200 OK\r\nX-Test: yes\r\n",
+        ] {
+            assert!(read_response(wire.as_bytes()).is_err(), "{wire:?}");
+        }
+        for fields in [
+            ": value",
+            "Two Words: value",
+            "X-Test : value",
+            " X-Test: value",
+            "X@Name: value",
+            "X-Name",
+            "X-Name: invalid\rvalue",
+            "X-Name: invalid\0value",
+            "Content-Length: +1",
+            "Content-Length: -1",
+            "Content-Length: 1 0",
+            "Content-Length: 1\t0",
+            "Content-Length: \u{a0}1",
+            "Content-Length: 1\u{b}",
+            "Content-Length: ",
+            "Content-Length: 1, 1",
+            "Content-Length: 18446744073709551616",
+            "Content-Length: 1\r\ncontent-length: 2",
+            "Content-Length: 1\r\ncontent-length: 1",
+            "Content-Length: 1\r\nTransfer-Encoding: chunked",
+            "Transfer-Encoding: chunked\r\nContent-Length: 1",
+            "Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked",
+            "Transfer-Encoding: gzip, chunked",
+            "Transfer-Encoding: chunked; extension",
+        ] {
+            let wire = format!("HTTP/1.1 200 OK\r\n{fields}\r\n\r\n");
+            assert!(read_response(wire.as_bytes()).is_err(), "{fields:?}");
+        }
+        let response =
+            read_response(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nx".as_slice()).unwrap();
+        assert_eq!(
+            response.read_body(2).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+    }
+
+    #[test]
+    fn response_rejects_invalid_chunk_framing_and_trailers() {
+        for chunks in [
+            "+1\r\nx\r\n0\r\n\r\n",
+            "-1\r\nx\r\n0\r\n\r\n",
+            " 1\r\nx\r\n0\r\n\r\n",
+            "1 \r\nx\r\n0\r\n\r\n",
+            "1\t0\r\n",
+            "\r\n",
+            "g\r\n",
+            "10000000000000000\r\n",
+            "1;\r\nx\r\n0\r\n\r\n",
+            "1;ext=\r\nx\r\n0\r\n\r\n",
+            "1;ext=\"unterminated\r\nx\r\n0\r\n\r\n",
+            "1;ext=a b\r\nx\r\n0\r\n\r\n",
+            "1\nx\r\n0\r\n\r\n",
+            "1\r\nx\n0\r\n\r\n",
+            "1\r\nx0\r\n\r\n",
+            "1\r\nx\r",
+            "2\r\nx",
+            "0\n\r\n",
+            "0\r\n\n",
+            "0\r\n",
+            "0\r\nX-End: ok\r\n",
+            "0\r\nX-End: ok\n\r\n",
+            "0\r\nX-End: o\rk\r\n\r\n",
+            "0\r\nX-End : ok\r\n\r\n",
+            "0\r\nX-End\r\n\r\n",
+            "0\r\n continuation\r\n\r\n",
+            "0\r\n: value\r\n\r\n",
+            "0\r\nContent-Length: 0\r\n\r\n",
+            "0\r\nTransfer-Encoding: chunked\r\n\r\n",
+        ] {
+            let wire = format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{chunks}");
+            assert!(
+                read_response(wire.as_bytes())
+                    .unwrap()
+                    .read_body(64)
+                    .is_err(),
+                "{chunks:?}"
+            );
+        }
+        for chunks in [
+            format!("1;ext={}\r\nx\r\n0\r\n\r\n", "a".repeat(8192)),
+            format!("0\r\nX-End: {}\r\n\r\n", "a".repeat(HEADER_LIMIT as usize)),
+        ] {
+            let wire = format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{chunks}");
+            assert_eq!(
+                read_response(wire.as_bytes())
+                    .unwrap()
+                    .read_body(64)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+    }
+
+    #[test]
+    fn pre_send_guard_stops_at_first_http_write() {
+        struct Peer<'a> {
+            sent: &'a Cell<bool>,
+            response: &'static [u8],
+        }
+        impl Read for Peer<'_> {
+            fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+                assert!(self.sent.get());
+                self.response.read(out)
+            }
+        }
+        impl Write for Peer<'_> {
+            fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+                if data.starts_with(b"POST / HTTP/1.1\r\n") {
+                    self.sent.set(true);
+                } else {
+                    assert_eq!(data, b"body");
+                    assert!(self.sent.get());
+                }
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        impl HttpIo for Peer<'_> {
+            fn start_streaming(&mut self, _: Arc<crate::support::WakePipe>, _: Duration) {
+                unreachable!();
+            }
+        }
+        let url = url::Url::parse("http://example.com/").unwrap();
+        for stop_before_send in [true, false] {
+            let sent = Cell::new(false);
+            let pre_send = || stop_before_send || sent.get();
+            let result = exchange_via(
+                &url,
+                "POST",
+                &[],
+                Some(b"body"),
+                (
+                    HttpDeadline::uncancelled(Instant::now() + Duration::from_secs(2)),
+                    Some(&pre_send),
+                ),
+                &HTTP_TLS,
+                |_| {
+                    Ok(Box::new(Peer {
+                        sent: &sent,
+                        response: b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+                    }))
+                },
+            );
+            if stop_before_send {
+                assert_eq!(
+                    result.err().unwrap().kind(),
+                    io::ErrorKind::ConnectionAborted
+                );
+                assert!(!sent.get());
+            } else {
+                assert_eq!(result.unwrap().read_body(2).unwrap(), b"ok");
+            }
+        }
+
+        let result = EgressClient::default().post_status_with_pre_send(
+            &url::Url::parse("https://example.com/").unwrap(),
+            &[],
+            b"body",
+            &|| false,
+            &|| true,
+        );
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::ConnectionAborted);
+    }
 }
