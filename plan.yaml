@@ -120571,7 +120571,7 @@ phases:
   - id: v139.r1-webhook-economy
     name: 'R1 Repair: Webhook Final-Attempt Pre-Send Rotation & Passive Activity Producer
       Test (v139)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [webhook-final-reservation / V139-SEC-WEBHOOK-EPOCH] crates/cito-native/src/core/hub/event_push.rs\
       \ & crates/cito-native/src/core/hub/storage.rs: when webhook credentials rotate\
@@ -120629,3 +120629,14 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-30T16:11:56.044027Z'
+    done_at: '2026-12-30T16:31:42.249669+00:00'
+    evidence: 'Integrated rebased commit 2bae0a2dfec7bc1470545ecc6547e80184a2cb6e
+      (from 54687a7778677ce2cb7573d38071a724686269d5) onto local main (worktree removed,
+      branch deleted). Closed webhook-final-reservation (storage.rs trigger sets ROTATION_RETIRED
+      marker and replaces trigger on existing DB open; event_push.rs refunds unsent
+      attempt 5 rotated before sending HTTP bytes while keeping exhausted/transmitted
+      attempt 5 failed) and read-economy-coverage (passive Activity test drives real
+      discovery worker + daemon poll and asserts page reuse + second-connection ACK
+      rebuild). Verified by owner with CARGO_BUILD_JOBS=2: clippy --all-targets -D
+      warnings PASS, lib 189 passed, hub integration 4 passed, additional webhook/legacy-trigger
+      regressions 21 passed. Logs: /tmp/cito-r1-{clippy,lib,integration,epoch-regressions}.log.'
