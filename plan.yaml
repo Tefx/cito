@@ -119807,7 +119807,7 @@ phases:
   - id: v139.sec-owner-token
     name: 'Wave 2: Shared Cross-Principal owner_token Redaction (KV, Snapshot Fallback
       & SSE)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [V139-SEC-OWNER-TOKEN] core/hub.rs, core/hub/{rpc,directory,streams,http}.rs,\
       \ core/registration.rs: Route every cross-principal workspace read path—kv_get,\
@@ -119851,6 +119851,18 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-30T13:43:44.847376Z'
+    done_at: '2026-12-30T13:55:09.405845+00:00'
+    evidence: 'Rebased cleanly and fast-forwarded onto main as 302852f6a4594db7c4d9e9425a1b160888b1b01f
+      (original commit a50adbd9; 4 files, +284/-16; worktree removed; codegraph synced
+      5 files / 259 nodes). Closed [V139-SEC-OWNER-TOKEN]: single shared project_kv_read
+      projection applied across kv_get, kv_snapshot, kv_snapshot first-entry budget
+      fallback, and HubEngine::emit SSE registration frames (failing closed by disconnecting
+      subscriber rather than enqueueing unredacted frame); strips node and nested
+      attachment owner_token fields cross-principal while preserving owner read-back
+      and non-registration KV bytes byte-for-byte. Cross-principal regression tests
+      cover all four paths. Verified: clippy --all-targets -D warnings PASS (2m49s),
+      --lib hub::rpc/hub::directory/hub::streams/hub::http/registration/hub::regression_tests
+      108 passed.'
   - id: v139.alias-parity
     name: 'Wave 2: Unified 12-Char Legacy Node Alias Precedence Across Daemon, Hosted
       MCP & Management'
