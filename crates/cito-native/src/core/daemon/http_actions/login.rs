@@ -380,6 +380,7 @@ pub(super) fn run_login(
     drop(published);
     let mut s = service.lock().map_err(|_| "Daemon lock poisoned")?;
     let current = s
+        .hub_workers
         .hubs
         .get_mut(&hub)
         .and_then(|h| h.control.as_mut())
@@ -393,8 +394,10 @@ pub(super) fn run_login(
             }
             current
         });
-    let cancelled =
-        !current || attempt.cancelled.load(Ordering::SeqCst) || s.closing || shutdown_requested();
+    let cancelled = !current
+        || attempt.cancelled.load(Ordering::SeqCst)
+        || s.lifecycle.is_closing()
+        || shutdown_requested();
     let (token, identity) = match result {
         Ok(credentials) => credentials,
         Err(error) => {
@@ -477,15 +480,16 @@ pub(super) fn run_login(
 impl DaemonService {
     pub(super) fn stop_hub_recovery(&mut self, hub: &str) {
         if let Some(pending) = self
+            .hub_workers
             .hubs
             .get_mut(hub)
             .and_then(|h| h.control.as_mut()?.recovery.take())
         {
             pending.cancelled.store(true, Ordering::SeqCst);
-            self.retired_auth.push(pending);
+            self.setup.retired_auth.push(pending);
         }
         // A retired credential writer must exit before a cache is moved or deleted.
-        for pending in self.retired_auth.drain(..) {
+        for pending in self.setup.retired_auth.drain(..) {
             let _ = pending.worker.join();
         }
     }

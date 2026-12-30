@@ -293,10 +293,7 @@ enum HubWorker {
 
 type HubWorkerKey = (String, HubWorker);
 
-pub struct DaemonService {
-    updates: DaemonUpdates,
-    access: HubAccess,
-    pub local: Arc<HubEngine>,
+struct HubWorkers {
     hubs: HashMap<String, HubRuntime>,
     last_authority_epoch: u64,
     events: Vec<thread::JoinHandle<()>>,
@@ -305,36 +302,103 @@ pub struct DaemonService {
         std::sync::mpsc::Sender<McpResult>,
         std::sync::mpsc::Receiver<McpResult>,
     ),
+    ack_backoff: Arc<Mutex<HashMap<String, mcp::AckRetry>>>,
+}
+
+struct DiscoveryState {
     probes: HashMap<String, EndpointProbe>,
     session_activity: Option<super::session_activity::SessionActivity>,
-    discovery_revision: u64,
-    ui: Option<Arc<UiMailbox>>,
-    ui_launch: Arc<UiLaunch>,
-    ui_generation: u64,
-    last_ui: Instant,
-    closing: bool,
-    purging: bool,
-    host_server: Option<super::hub::HubServer>,
-    host_draining: bool,
-    host_checks: HashMap<host_hub::HostLookup, bool>,
-    applied_host_config: Option<Value>,
+    revision: u64,
+}
+
+struct CompanionState {
+    mailbox: Option<Arc<UiMailbox>>,
+    launch: Arc<UiLaunch>,
+    generation: u64,
+    last_push: Instant,
     active_settings_hub: Option<String>,
     menu_open: bool,
     directory_open: bool,
     directory_request: u64,
     directory_pending: Option<(u64, u64, Value)>,
     directory_worker: Option<thread::JoinHandle<()>>,
-    last_ui_revision: Mutex<Option<Value>>,
-    last_ui_frame: Mutex<Option<Value>>,
-    ack_backoff: Arc<Mutex<HashMap<String, mcp::AckRetry>>>,
-    setup_serial: Arc<Mutex<()>>,
-    retired_auth: Vec<OidcRecovery>,
-    setup_inspections: HashMap<String, SetupInspection>,
-    setup_completion: Arc<(Mutex<u64>, std::sync::Condvar)>,
-    host_hub_error: Option<HostHubError>,
+    last_revision: Mutex<Option<Value>>,
+    last_frame: Mutex<Option<Value>>,
     activity_filter: String,
     activity_hub: String,
     activity_query: String,
+}
+
+#[derive(Default)]
+struct HostServerState {
+    server: Option<super::hub::HubServer>,
+    draining: bool,
+    checks: HashMap<host_hub::HostLookup, bool>,
+    applied_config: Option<Value>,
+    error: Option<HostHubError>,
+}
+
+struct SetupState {
+    serial: Arc<Mutex<()>>,
+    retired_auth: Vec<OidcRecovery>,
+    inspections: HashMap<String, SetupInspection>,
+    completion: Arc<(Mutex<u64>, std::sync::Condvar)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DaemonLifecycle {
+    Running,
+    Purging,
+    Closing,
+    // Shutdown can fence admission while an already-admitted purge is outside
+    // the service lock. That call retains its purge fence until it settles.
+    ClosingWithPurgeDrain,
+}
+
+impl DaemonLifecycle {
+    fn is_closing(self) -> bool {
+        matches!(self, Self::Closing | Self::ClosingWithPurgeDrain)
+    }
+
+    fn purge_in_flight(self) -> bool {
+        matches!(self, Self::Purging | Self::ClosingWithPurgeDrain)
+    }
+
+    fn begin_shutdown(&mut self) {
+        *self = if self.purge_in_flight() {
+            Self::ClosingWithPurgeDrain
+        } else {
+            Self::Closing
+        };
+    }
+
+    fn fence_purge(&mut self) {
+        *self = if self.is_closing() {
+            Self::ClosingWithPurgeDrain
+        } else {
+            Self::Purging
+        };
+    }
+
+    fn release_purge(&mut self) {
+        *self = if self.is_closing() {
+            Self::Closing
+        } else {
+            Self::Running
+        };
+    }
+}
+
+pub struct DaemonService {
+    updates: DaemonUpdates,
+    access: HubAccess,
+    pub local: Arc<HubEngine>,
+    lifecycle: DaemonLifecycle,
+    hub_workers: HubWorkers,
+    discovery: DiscoveryState,
+    companion: CompanionState,
+    host: HostServerState,
+    setup: SetupState,
 }
 
 impl DaemonService {
@@ -426,62 +490,66 @@ impl DaemonService {
                 directory_flights: Arc::default(),
             },
             local,
-            hubs: HashMap::new(),
-            last_authority_epoch: 0,
-            events: Vec::new(),
-            workers: HashMap::new(),
-            mcp_results: std::sync::mpsc::channel(),
-            probes: HashMap::new(),
-            session_activity: Some(super::session_activity::SessionActivity::new(
-                config, plugins,
-            )),
-            discovery_revision: 0,
-            ui: None,
-            ui_launch: Arc::default(),
-            ui_generation: 0,
-            last_ui: Instant::now() - Duration::from_secs(1),
-            closing: false,
-            purging: false,
-            host_server: None,
-            host_draining: false,
-            host_checks: HashMap::new(),
-            applied_host_config: None,
-            active_settings_hub: None,
-            menu_open: false,
-            directory_open: false,
-            directory_request: 0,
-            directory_pending: None,
-            directory_worker: None,
-            last_ui_revision: Mutex::new(None),
-            last_ui_frame: Mutex::new(None),
-            ack_backoff: Arc::default(),
-            setup_serial: Arc::default(),
-            retired_auth: Vec::new(),
-            // The first poll or on-demand refresh starts inspections after publication.
-            setup_inspections: plugins
-                .agent_plugins()
-                .into_iter()
-                .map(|p| (p.id.clone(), SetupInspection::default()))
-                .collect(),
-            setup_completion: Arc::new((Mutex::new(0), std::sync::Condvar::new())),
-            host_hub_error: None,
-            activity_filter: "all".into(),
-            activity_hub: String::new(),
-            activity_query: String::new(),
+            lifecycle: DaemonLifecycle::Running,
+            hub_workers: HubWorkers {
+                hubs: HashMap::new(),
+                last_authority_epoch: 0,
+                events: Vec::new(),
+                workers: HashMap::new(),
+                mcp_results: std::sync::mpsc::channel(),
+                ack_backoff: Arc::default(),
+            },
+            discovery: DiscoveryState {
+                probes: HashMap::new(),
+                session_activity: Some(super::session_activity::SessionActivity::new(
+                    config, plugins,
+                )),
+                revision: 0,
+            },
+            companion: CompanionState {
+                mailbox: None,
+                launch: Arc::default(),
+                generation: 0,
+                last_push: Instant::now() - Duration::from_secs(1),
+                active_settings_hub: None,
+                menu_open: false,
+                directory_open: false,
+                directory_request: 0,
+                directory_pending: None,
+                directory_worker: None,
+                last_revision: Mutex::new(None),
+                last_frame: Mutex::new(None),
+                activity_filter: "all".into(),
+                activity_hub: String::new(),
+                activity_query: String::new(),
+            },
+            host: HostServerState::default(),
+            setup: SetupState {
+                serial: Arc::default(),
+                retired_auth: Vec::new(),
+                // The first poll or on-demand refresh starts inspections after publication.
+                inspections: plugins
+                    .agent_plugins()
+                    .into_iter()
+                    .map(|p| (p.id.clone(), SetupInspection::default()))
+                    .collect(),
+                completion: Arc::new((Mutex::new(0), std::sync::Condvar::new())),
+            },
         };
         service.reload_slots()?;
         Ok(service)
     }
 
     fn inspect_setup(&self, plugin: &crate::plugins::PluginDescriptor) -> Option<&SetupResult> {
-        self.setup_inspections.get(&plugin.id)?.value.as_ref()
+        self.setup.inspections.get(&plugin.id)?.value.as_ref()
     }
 
     fn invalidate_setup(&mut self, id: &str) {
         if self.plugins.find_by_id(id).is_none() {
             return;
         }
-        self.setup_inspections
+        self.setup
+            .inspections
             .entry(id.to_owned())
             .or_default()
             .invalidate();
@@ -490,7 +558,7 @@ impl DaemonService {
 
     fn refresh_setup_inspections(&mut self) {
         let mut changed = false;
-        for (id, entry) in &mut self.setup_inspections {
+        for (id, entry) in &mut self.setup.inspections {
             if entry.worker.as_ref().is_some_and(|(_, worker)| {
                 !entry.done.load(Ordering::SeqCst) && !worker.is_finished()
             }) {
@@ -514,7 +582,7 @@ impl DaemonService {
                 entry.done.store(false, Ordering::SeqCst);
                 let notice = CompletionNotice {
                     done: entry.done.clone(),
-                    completion: self.setup_completion.clone(),
+                    completion: self.setup.completion.clone(),
                 };
                 match thread::Builder::new().spawn(move || {
                     let _notice = notice;
@@ -528,7 +596,7 @@ impl DaemonService {
                 }
             }
         }
-        if changed && self.ui.is_some() {
+        if changed && self.companion.mailbox.is_some() {
             self.emit(json!({"op":"settings","settings":self.ui_settings()}));
         }
     }
@@ -590,25 +658,25 @@ impl HubAccess {
 }
 impl DaemonService {
     fn set_ui(&mut self, mailbox: Arc<UiMailbox>) {
-        if self.closing || shutdown_requested() {
+        if self.lifecycle.is_closing() || shutdown_requested() {
             mailbox.close();
             return;
         }
         self.disconnect_ui();
-        self.ui_generation += 1;
-        self.ui = Some(mailbox);
-        self.ui_launch.attached.notify_all();
-        if let Ok(mut previous) = self.last_ui_revision.lock() {
+        self.companion.generation += 1;
+        self.companion.mailbox = Some(mailbox);
+        self.companion.launch.attached.notify_all();
+        if let Ok(mut previous) = self.companion.last_revision.lock() {
             *previous = None;
         }
-        if let Ok(mut previous) = self.last_ui_frame.lock() {
+        if let Ok(mut previous) = self.companion.last_frame.lock() {
             *previous = None;
         }
         self.push_ui();
     }
 
     fn validate_ui_generation(&self, generation: Option<u64>) -> Result<(), String> {
-        if generation.is_some_and(|generation| generation != self.ui_generation) {
+        if generation.is_some_and(|generation| generation != self.companion.generation) {
             return Err("UI connection replaced".into());
         }
         Ok(())
@@ -618,14 +686,14 @@ impl DaemonService {
         if let UpdatePhase::Staged(_, pending) = &mut self.updates.phase {
             pending.take();
         }
-        self.ui_generation += 1;
-        if let Some(mailbox) = self.ui.take() {
+        self.companion.generation += 1;
+        if let Some(mailbox) = self.companion.mailbox.take() {
             mailbox.close();
         }
-        self.menu_open = false;
-        self.directory_open = false;
-        self.directory_pending = None;
-        self.active_settings_hub = None;
+        self.companion.menu_open = false;
+        self.companion.directory_open = false;
+        self.companion.directory_pending = None;
+        self.companion.active_settings_hub = None;
         self.update_discovery_demand();
     }
 }
@@ -719,6 +787,7 @@ impl DaemonService {
         // Wake callback and lock waits before joining workers. Do not acquire
         // publication locks here: login workers release them before re-entering service.
         for attempt in self
+            .hub_workers
             .hubs
             .values()
             .filter_map(|hub| hub.control.as_ref()?.login.as_ref())
@@ -726,10 +795,11 @@ impl DaemonService {
             attempt.cancelled.store(true, Ordering::SeqCst);
         }
         for pending in self
+            .hub_workers
             .hubs
             .values()
             .filter_map(|hub| hub.control.as_ref()?.recovery.as_ref())
-            .chain(self.retired_auth.iter())
+            .chain(self.setup.retired_auth.iter())
         {
             pending.cancelled.store(true, Ordering::SeqCst);
         }
@@ -737,22 +807,23 @@ impl DaemonService {
 
     fn join_recoveries(&mut self) {
         for pending in self
+            .hub_workers
             .hubs
             .values_mut()
             .filter_map(|hub| hub.control.as_mut()?.recovery.take())
-            .chain(self.retired_auth.drain(..))
+            .chain(self.setup.retired_auth.drain(..))
         {
             let _ = pending.worker.join();
         }
     }
 
     fn shutdown(&mut self) {
-        self.closing = true;
+        self.lifecycle.begin_shutdown();
         if matches!(self.updates.phase, UpdatePhase::Running { .. }) {
             self.finish_update();
         }
         self.cancel_logins();
-        for entry in self.setup_inspections.values_mut() {
+        for entry in self.setup.inspections.values_mut() {
             if let Some((_, worker)) = entry.worker.take() {
                 let _ = worker.join();
             }
@@ -761,19 +832,19 @@ impl DaemonService {
         for slot in self.slots.values() {
             let _ = slot.close_and_drain();
         }
-        for (_, receiver) in self.workers.drain() {
+        for (_, receiver) in self.hub_workers.workers.drain() {
             let _ = receiver.join();
         }
-        for (_, probe) in self.probes.drain() {
+        for (_, probe) in self.discovery.probes.drain() {
             if let Some(probe) = probe.worker {
                 let _ = probe.join();
             }
         }
-        self.local.shutdown_before(|| drop(self.host_server.take()));
-        if let Some(ui) = self.ui.take() {
+        self.local.shutdown_before(|| drop(self.host.server.take()));
+        if let Some(ui) = self.companion.mailbox.take() {
             ui.close();
         }
-        for event in self.events.drain(..) {
+        for event in self.hub_workers.events.drain(..) {
             let _ = event.join();
         }
         let _ = self.state.db.execute(

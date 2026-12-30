@@ -100,6 +100,7 @@ impl DaemonService {
             return Ok(vec![self.config.default_hub.clone()]);
         }
         let mut hubs: std::collections::HashSet<_> = self
+            .hub_workers
             .hubs
             .iter()
             .filter(|(_, hub)| hub.control.is_some())
@@ -240,7 +241,7 @@ impl DaemonService {
                     .lock()
                     .map_err(|_| "Caller cache lock poisoned")?
                     .retain(|_, v| v["harness"] != id);
-                if let Some(activity) = self.session_activity.as_mut() {
+                if let Some(activity) = self.discovery.session_activity.as_mut() {
                     activity.remove_candidates(id);
                 }
                 let mut result = json!({"ok":true,"notice":notice,"detach_status":if detach_errors.is_empty(){"complete"}else{"pending"},"warnings":detach_errors});
@@ -321,7 +322,7 @@ impl DaemonService {
                     {
                         Ok(()) => {
                             durable_commit = true;
-                            if let Some(runtime) = self.hubs.get_mut(&name) {
+                            if let Some(runtime) = self.hub_workers.hubs.get_mut(&name) {
                                 runtime.observations.remove(&HubWorker::Directory);
                             }
                             wake_daemon();
@@ -370,6 +371,7 @@ impl DaemonService {
                     .filter(|r| r["harness"] != "human" && r["status"] == "ACTIVE")
                     .ok_or("LISTENER_NOT_FOUND: Session is not active")?;
                 let activity = self
+                    .discovery
                     .session_activity
                     .as_ref()
                     .into_iter()
@@ -380,7 +382,7 @@ impl DaemonService {
                     .and_then(|c| crate::core::state::qualifying_activity(&c));
                 let at = activity.map(|(_, at)| at).unwrap_or_else(now_ms);
                 self.state.db.execute("UPDATE local_listeners SET listen_mode=?,retirement_reason=NULL,retired_activity_revision=NULL,last_activity_at_ms=CASE WHEN listen_mode='manual' AND ?='auto' THEN MAX(COALESCE(last_activity_at_ms,0),?) ELSE last_activity_at_ms END WHERE hub=? AND listener_id=?", &[json!(mode),json!(mode),json!(at),json!(hub),row["listener_id"].clone()])?;
-                if let Some(runtime) = self.hubs.get_mut(&hub) {
+                if let Some(runtime) = self.hub_workers.hubs.get_mut(&hub) {
                     runtime
                         .observations
                         .remove(&HubWorker::Listener(string(&row, "listener_id").into()));

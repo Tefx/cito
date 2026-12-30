@@ -47,7 +47,10 @@ impl DaemonService {
     }
 
     pub(super) fn hub_control(&self, name: &str) -> Option<&HubControl> {
-        self.hubs.get(name).and_then(|hub| hub.control.as_ref())
+        self.hub_workers
+            .hubs
+            .get(name)
+            .and_then(|hub| hub.control.as_ref())
     }
 
     pub(super) fn hub_authority_epoch(&self, name: &str) -> u64 {
@@ -108,7 +111,8 @@ impl DaemonService {
     }
 
     pub(super) fn hub_control_mut(&mut self, name: &str) -> &mut HubControl {
-        self.hubs
+        self.hub_workers
+            .hubs
             .entry(name.to_owned())
             .or_default()
             .control
@@ -116,7 +120,7 @@ impl DaemonService {
     }
 
     fn hub_issue(&self, name: &str) -> Option<&HubIssue> {
-        self.hubs.get(name)?.last_error.as_ref()
+        self.hub_workers.hubs.get(name)?.last_error.as_ref()
     }
 
     pub(super) fn hub_error(&self, name: &str) -> Option<(&str, bool)> {
@@ -124,7 +128,11 @@ impl DaemonService {
     }
 
     fn set_hub_issue(&mut self, name: &str, issue: HubIssue) {
-        self.hubs.entry(name.to_owned()).or_default().last_error = Some(issue);
+        self.hub_workers
+            .hubs
+            .entry(name.to_owned())
+            .or_default()
+            .last_error = Some(issue);
     }
 
     pub(super) fn set_hub_error(&mut self, name: &str, error: String, transient: bool) {
@@ -138,16 +146,18 @@ impl DaemonService {
     }
 
     pub(super) fn clear_hub_error(&mut self, name: &str) {
-        if let Some(hub) = self.hubs.get_mut(name) {
+        if let Some(hub) = self.hub_workers.hubs.get_mut(name) {
             hub.last_error = None;
             if hub.is_empty() {
-                self.hubs.remove(name);
+                self.hub_workers.hubs.remove(name);
             }
         }
     }
 
     pub(super) fn refresh_hub_mcp_health(&mut self) {
-        for (name, authority, started, reconnect, probe) in self.mcp_results.1.try_iter() {
+        for (name, authority, started, reconnect, probe) in
+            self.hub_workers.mcp_results.1.try_iter()
+        {
             let Some(slot) = self
                 .access
                 .slots
@@ -163,7 +173,8 @@ impl DaemonService {
             {
                 slot.observe_scoped_reply_capability(started, *supports_scoped_reply_grant);
             }
-            self.hubs
+            self.hub_workers
+                .hubs
                 .entry(name)
                 .or_default()
                 .record_mcp(McpObservation {
@@ -179,6 +190,7 @@ impl DaemonService {
             }
             let reconnect = slot.reconnect_revision();
             if self
+                .hub_workers
                 .hubs
                 .get(name)
                 .and_then(|hub| hub.mcp_health.as_ref())
@@ -195,10 +207,12 @@ impl DaemonService {
             {
                 continue;
             }
-            if let std::collections::hash_map::Entry::Vacant(entry) =
-                self.workers.entry((name.clone(), HubWorker::McpHealth))
+            if let std::collections::hash_map::Entry::Vacant(entry) = self
+                .hub_workers
+                .workers
+                .entry((name.clone(), HubWorker::McpHealth))
             {
-                let results = self.mcp_results.0.clone();
+                let results = self.hub_workers.mcp_results.0.clone();
                 let authority = slot.closed.clone();
                 let url = string(&slot.config, "url").to_owned();
                 let name = name.clone();
@@ -224,12 +238,13 @@ impl DaemonService {
             self.sync_activity_authorities()?;
         }
         let closed = slot.as_ref().map_or(Ok(()), HubClient::close_and_drain);
-        if let Some(hub) = self.hubs.get_mut(name) {
+        if let Some(hub) = self.hub_workers.hubs.get_mut(name) {
             hub.channel_inventory = None;
             hub.mcp_health = None;
             hub.observations.clear();
         }
         let workers: Vec<_> = self
+            .hub_workers
             .workers
             .keys()
             // Let the bounded health request settle before starting its successor.
@@ -238,7 +253,9 @@ impl DaemonService {
             .collect();
         for key in workers {
             // Retire the old generation without delaying admission of its successor.
-            self.events.extend(self.workers.remove(&key));
+            self.hub_workers
+                .events
+                .extend(self.hub_workers.workers.remove(&key));
         }
         closed
     }
@@ -259,7 +276,8 @@ impl DaemonService {
     pub(super) fn reconcile_local_channels_active(&self) {
         let active = self.slots.values().any(|slot| slot.local.is_some())
             || self
-                .host_server
+                .host
+                .server
                 .as_ref()
                 .is_some_and(crate::core::hub::HubServer::is_running);
         self.local.set_channels_active(active);
@@ -293,6 +311,7 @@ impl DaemonService {
 
     pub(super) fn sync_activity_authorities(&self) -> Result<(), String> {
         let mut profiles: HashMap<_, _> = self
+            .hub_workers
             .hubs
             .iter()
             .filter_map(|(name, runtime)| {
@@ -335,7 +354,7 @@ impl DaemonService {
         let result = self.reload_slot_authorities(login);
         // A failed reload may still have published or retired some slots.
         self.sync_activity_authorities()?;
-        if result.is_ok() && !self.closing {
+        if result.is_ok() && !self.lifecycle.is_closing() {
             self.refresh_hub_mcp_health();
         }
         self.reconcile_local_channels_active();
@@ -387,13 +406,14 @@ impl DaemonService {
         &mut self,
         mut login: Option<(&str, &Value, (String, Value))>,
     ) -> Result<(), String> {
-        if self.purging {
+        if self.lifecycle.purge_in_flight() {
             return Err("STATE_ERROR: Local data reset in progress".into());
         }
-        if self.closing {
+        if self.lifecycle.is_closing() {
             return Ok(());
         }
-        self.retired_auth
+        self.setup
+            .retired_auth
             .retain(|recovery| !recovery.worker.is_finished());
         let raw = self.raw_config()?;
         let (default, hubs, rest) =
@@ -408,14 +428,14 @@ impl DaemonService {
         self.config.user = self.global_user(&raw)?;
         self.sync_local_host_name(rest.get("host_name").and_then(Value::as_str))?;
         let host = rest.get("host_hub").unwrap_or(&Value::Null);
-        if self.host_draining {
+        if self.host.draining {
             return Err("UNAVAILABLE: Shared Hub is restarting".into());
         }
         let trust = crate::core::config::HubTrust::from_config(host.get("trust"), false)?;
         for slot in self.slots.values().filter(|slot| slot.local.is_some()) {
             slot.set_route_trust(trust);
         }
-        let address = self.host_server.as_ref().map(|server| server.address);
+        let address = self.host.server.as_ref().map(|server| server.address);
         self.config.default_hub = std::env::var("CITO_HUB")
             .ok()
             .filter(|v| !v.trim().is_empty())
@@ -458,6 +478,7 @@ impl DaemonService {
         // Only a previously configured profile proves removal. Unconfigured
         // legacy recovery rows are retained; disabled profiles remain configured.
         let removed: Vec<_> = self
+            .hub_workers
             .hubs
             .iter()
             .filter(|(name, runtime)| runtime.control.is_some() && !hubs.contains_key(*name))
@@ -495,6 +516,7 @@ impl DaemonService {
             });
             let retained_binding = (effective_url.to_owned(), owner);
             let control = self
+                .hub_workers
                 .hubs
                 .entry(name.clone())
                 .or_default()
@@ -519,8 +541,8 @@ impl DaemonService {
                 .map(crate::core::identity::hash);
             if control.authority_epoch == 0 || control.static_token_hash != fingerprint {
                 // A removed and re-created profile must not reuse its old epoch.
-                self.last_authority_epoch += 1;
-                control.authority_epoch = self.last_authority_epoch;
+                self.hub_workers.last_authority_epoch += 1;
+                control.authority_epoch = self.hub_workers.last_authority_epoch;
                 control.static_token_hash = fingerprint;
             }
             if hub["enabled"] == false {
@@ -537,7 +559,7 @@ impl DaemonService {
                 self.retire_slot(&name)?;
                 continue;
             }
-            match host_server::own_host(&self.host_checks, string(&hub, "url"), address) {
+            match host_server::own_host(&self.host.checks, string(&hub, "url"), address) {
                 Ok(false) => (),
                 Ok(true) => {
                     self.reject_slot_authority(&name, host_hub::OWN_HUB_ERROR.into())?;
@@ -554,6 +576,7 @@ impl DaemonService {
         let mut keep = HashSet::new();
         for (name, hub, binding_override) in candidates {
             let control = self
+                .hub_workers
                 .hubs
                 .get_mut(&name)
                 .and_then(|h| h.control.as_mut())
@@ -617,7 +640,7 @@ impl DaemonService {
                     || pending.rejected != rejected_hash
                 {
                     pending.cancelled.store(true, Ordering::SeqCst);
-                    self.retired_auth.push(pending);
+                    self.setup.retired_auth.push(pending);
                 } else if pending.worker.is_finished() {
                     recovered = Some(pending.worker.join().unwrap_or_else(|_| {
                         Err("AUTH_UNAVAILABLE: recovery worker panicked".into())
@@ -872,7 +895,7 @@ impl DaemonService {
                         );
                     }
                 }) {
-                    Ok(worker) => self.events.push(worker),
+                    Ok(worker) => self.hub_workers.events.push(worker),
                     Err(error) => eprintln!("cito retired binding cleanup: {error}"),
                 }
             }
@@ -900,26 +923,27 @@ impl DaemonService {
             }
             if !retained && client.can_schedule_rpc() {
                 if let Some(events) = client.start_events() {
-                    self.events.push(events);
+                    self.hub_workers.events.push(events);
                 }
             }
             self.slots.insert(name.clone(), client);
         }
-        for (name, runtime) in &mut self.hubs {
+        for (name, runtime) in &mut self.hub_workers.hubs {
             if keep.contains(name) {
                 continue;
             }
             if let Some(pending) = runtime.control.as_mut().and_then(|c| c.recovery.take()) {
                 pending.cancelled.store(true, Ordering::SeqCst);
-                self.retired_auth.push(pending);
+                self.setup.retired_auth.push(pending);
             }
         }
         if self
+            .companion
             .active_settings_hub
             .as_ref()
             .is_some_and(|hub| self.hub_control(hub).is_none())
         {
-            self.active_settings_hub = None;
+            self.companion.active_settings_hub = None;
         }
         self.ensure_human_nodes()
     }

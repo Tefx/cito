@@ -164,7 +164,7 @@ impl DaemonUpdates {
 
 impl DaemonService {
     pub(super) fn poll_updates(&mut self) {
-        if self.purging || self.closing {
+        if self.lifecycle != DaemonLifecycle::Running {
             return;
         }
         if matches!(&self.updates.phase, UpdatePhase::Running { worker, .. } if worker.is_finished())
@@ -233,10 +233,10 @@ impl DaemonService {
                 installed.and_then(|(mut input, helper)| {
                     let current = request
                         .as_ref()
-                        .is_some_and(|(g, _)| *g == self.ui_generation);
-                    let pending = if !current || self.closing {
+                        .is_some_and(|(g, _)| *g == self.companion.generation);
+                    let pending = if !current || self.lifecycle.is_closing() {
                         None // Dropping the pipe without confirmation cancels staging.
-                    } else if self.ui.is_some() {
+                    } else if self.companion.mailbox.is_some() {
                         Some(RestartRequest {
                             id: random_uuid_v4(),
                             input,
@@ -261,7 +261,9 @@ impl DaemonService {
             self.updates.next_check = Instant::now() + DaemonUpdates::INTERVAL;
             self.updates.phase = UpdatePhase::Failed(error);
         }
-        if let Some((_, id)) = request.filter(|(generation, _)| *generation == self.ui_generation) {
+        if let Some((_, id)) =
+            request.filter(|(generation, _)| *generation == self.companion.generation)
+        {
             receipt["request_id"] = id;
             receipt["update"] = self.updates.projection();
             self.emit(receipt);
@@ -286,7 +288,7 @@ impl DaemonService {
             command,
         } = std::mem::replace(&mut self.updates.phase, UpdatePhase::Idle)
         {
-            if let Some((_, id)) = request.filter(|(g, _)| *g == self.ui_generation) {
+            if let Some((_, id)) = request.filter(|(g, _)| *g == self.companion.generation) {
                 self.emit(json!({"op":"error", "request_id":id,"source_op":command.op(), "error":"Update check superseded by local data reset"}));
             }
             Some(worker)
@@ -320,9 +322,10 @@ impl DaemonService {
         let UpdatePhase::Staged(_, pending) = &mut self.updates.phase else {
             return Err("No staged update".into());
         };
-        if generation != Some(self.ui_generation)
+        if generation != Some(self.companion.generation)
             || self
-                .ui
+                .companion
+                .mailbox
                 .as_ref()
                 .is_none_or(|ui| ui.closed.load(Ordering::SeqCst))
             || !pending
@@ -362,7 +365,7 @@ impl DaemonService {
         };
         self.updates.start(
             command,
-            Some((self.ui_generation, action["request_id"].clone())),
+            Some((self.companion.generation, action["request_id"].clone())),
             self.access.config.state_dir.clone(),
         )?;
         Ok(

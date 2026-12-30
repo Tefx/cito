@@ -189,7 +189,7 @@ pub(super) fn spawn_ui_binary(
     };
     let (ui_generation, config_path) = if let Ok(mut s) = service.lock() {
         s.set_ui(mailbox.clone());
-        (s.ui_generation, s.config.config_path.clone())
+        (s.companion.generation, s.config.config_path.clone())
     } else {
         mailbox.close();
         let _ = child.kill();
@@ -320,7 +320,8 @@ pub(super) fn spawn_ui_binary(
         }
         if let Ok(mut s) = service.lock() {
             // An old reader must never clear demand belonging to its replacement.
-            if s.ui
+            if s.companion
+                .mailbox
                 .as_ref()
                 .is_some_and(|active| Arc::ptr_eq(active, &mailbox))
             {
@@ -337,7 +338,7 @@ pub(super) fn spawn_ui_binary(
     let Ok(reader) = reader else {
         child_mailbox.close();
         if let Ok(mut s) = service.lock() {
-            if s.ui_generation == ui_generation {
+            if s.companion.generation == ui_generation {
                 s.disconnect_ui();
             }
         }

@@ -98,7 +98,8 @@ impl DaemonService {
         detaches: &mut mcp::Detaches,
     ) -> Result<Result<(), String>, String> {
         self.publish_auto_listen_locked(hub, enabled, expected)?;
-        self.hubs
+        self.hub_workers
+            .hubs
             .entry(hub.into())
             .or_default()
             .observations
@@ -107,7 +108,7 @@ impl DaemonService {
         if !enabled {
             return Ok(self.retire_auto_listeners(hub, detaches));
         }
-        if let Some(activity) = self.session_activity.as_mut() {
+        if let Some(activity) = self.discovery.session_activity.as_mut() {
             for plugin in self.access.plugins.agent_plugins() {
                 activity.mark_stale(&plugin.id);
             }
@@ -145,6 +146,7 @@ impl DaemonService {
         use crate::core::state::{activity_revision, qualifying_activity};
         use crate::plugins::AutoListenMode;
         let candidates: Vec<Value> = self
+            .discovery
             .session_activity
             .as_ref()
             .map(|a| a.candidates().collect())
@@ -202,7 +204,7 @@ impl DaemonService {
                         Self::reconcile_unlistened_locked(&self.state, slot, &self.host_id)?;
                     } else {
                         // The directory worker drains remote detaches outside the service mutex.
-                        if let Some(runtime) = self.hubs.get_mut(hub) {
+                        if let Some(runtime) = self.hub_workers.hubs.get_mut(hub) {
                             runtime.observations.remove(&HubWorker::Directory);
                         }
                     }
@@ -218,7 +220,8 @@ impl DaemonService {
                 continue;
             };
             if self
-                .setup_inspections
+                .setup
+                .inspections
                 .get(harness)
                 .is_none_or(|e| e.worker.is_some())
                 || !matches!(self.inspect_setup(plugin), Some(Ok((_, true, _))))
@@ -414,7 +417,12 @@ impl DaemonService {
         }
         for (hub, jobs) in remote {
             let key = (hub.clone(), HubWorker::AutoAgent);
-            if self.workers.get(&key).is_some_and(|w| !w.is_finished()) {
+            if self
+                .hub_workers
+                .workers
+                .get(&key)
+                .is_some_and(|w| !w.is_finished())
+            {
                 continue;
             }
             let slot = self.slot(&hub)?.clone();
@@ -423,7 +431,7 @@ impl DaemonService {
             let host_name = self.host_name.clone();
             let stop = self.hub_control_mut(&hub).discovery_stop.clone();
             let lock = state.registration_lock(&hub)?;
-            self.workers.insert(
+            self.hub_workers.workers.insert(
                 key,
                 thread::Builder::new()
                     .spawn(move || {
@@ -454,7 +462,7 @@ impl DaemonService {
                     .map_err(|e| format!("Cannot start Auto-Listen worker: {e}"))?,
             );
         }
-        if let Some(activity) = self.session_activity.as_mut() {
+        if let Some(activity) = self.discovery.session_activity.as_mut() {
             for harness in stale {
                 activity.mark_stale(&harness);
             }
@@ -470,16 +478,17 @@ impl DaemonService {
             .agent_plugins()
             .into_iter()
             .filter(|plugin| {
-                self.setup_inspections
+                self.setup
+                    .inspections
                     .get(&plugin.id)
                     .is_some_and(|e| e.worker.is_none())
                     && matches!(self.inspect_setup(plugin), Some(Ok((_, true, _))))
             })
             .map(|plugin| plugin.id.clone())
             .collect();
-        let background = self.menu_open
-            || self.directory_open
-            || self.active_settings_hub.is_some()
+        let background = self.companion.menu_open
+            || self.companion.directory_open
+            || self.companion.active_settings_hub.is_some()
             || self
                 .slots
                 .iter()
@@ -487,7 +496,7 @@ impl DaemonService {
                     "SELECT harness FROM local_listeners WHERE hub=? AND status='UNLISTENED' AND user_stopped=0 AND listen_mode='manual' AND retirement_reason='hard_exit'",
                     &[json!(hub)],
                 ).is_ok_and(|rows| rows.iter().any(|row| configured.contains(string(row, "harness")))));
-        if let Some(activity) = self.session_activity.as_mut() {
+        if let Some(activity) = self.discovery.session_activity.as_mut() {
             activity.discovery_demand(background, configured);
         }
     }
@@ -498,12 +507,13 @@ impl DaemonService {
 
     pub(super) fn refresh_initial_setup_until(&mut self, deadline: Instant) {
         // A first snapshot shares its discovery deadline with the initial inspection.
-        let completion = self.setup_completion.clone();
+        let completion = self.setup.completion.clone();
         loop {
             let before = *completion.0.lock().unwrap_or_else(|e| e.into_inner());
             self.refresh_setup_inspections();
             if !self
-                .setup_inspections
+                .setup
+                .inspections
                 .values()
                 .any(|e| e.generation == 0 && e.worker.is_some())
                 || Instant::now() >= deadline
@@ -527,12 +537,12 @@ impl DaemonService {
         self.refresh_initial_setup_until(deadline);
         self.update_discovery_demand();
         let live = self.live_receivers()?;
-        if let Some(activity) = self.session_activity.as_mut() {
+        if let Some(activity) = self.discovery.session_activity.as_mut() {
             activity.refresh_discovery();
             loop {
                 let observed = activity.completion_revision();
                 if activity.tick(&self.access.state, &live)? {
-                    self.discovery_revision = self.discovery_revision.wrapping_add(1);
+                    self.discovery.revision = self.discovery.revision.wrapping_add(1);
                 }
                 if !activity.discovery_pending()
                     || Instant::now() >= deadline

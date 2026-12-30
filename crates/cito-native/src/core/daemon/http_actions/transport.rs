@@ -401,7 +401,7 @@ fn handle_http_request(
     let Ok(s) = service.lock() else {
         return false;
     };
-    if s.closing || shutdown_requested() {
+    if s.lifecycle.is_closing() || shutdown_requested() {
         respond(stream, 503, &json!({"error":"Shutting down"}));
         return false;
     }

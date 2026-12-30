@@ -474,7 +474,7 @@ pub(super) fn dispatch_channel_action(
         let (slot, inventory, plugins, observed_gen, source, authority) = {
             let mut s = service.lock().map_err(|_| "Daemon lock poisoned")?;
             s.validate_ui_generation(ui_generation)?;
-            if s.closing || shutdown_requested() {
+            if s.lifecycle.is_closing() || shutdown_requested() {
                 return Err("Shutting down".into());
             }
             if action
@@ -522,7 +522,7 @@ pub(super) fn dispatch_channel_action(
                 .unwrap_or(&s.config.default_hub)
                 .to_string();
             if kind == ChannelActionKind::Read {
-                s.active_settings_hub = Some(hub.clone());
+                s.companion.active_settings_hub = Some(hub.clone());
                 // Start discovery without waiting for providers while owning
                 // service. Their completion wakes the normal projection loop.
                 s.refresh_available_until(Instant::now())?;
@@ -599,14 +599,16 @@ pub(super) fn dispatch_channel_action(
         }
         let mut s = service.lock().map_err(|_| "Daemon lock poisoned")?;
         s.validate_ui_generation(ui_generation)?;
-        if s.closing || shutdown_requested() {
+        if s.lifecycle.is_closing() || shutdown_requested() {
             return after_channel_action(
                 result,
                 kind,
                 "Shutting down after channel request".into(),
             );
         }
-        if kind == ChannelActionKind::Read && s.active_settings_hub.as_deref() != Some(&slot.name) {
+        if kind == ChannelActionKind::Read
+            && s.companion.active_settings_hub.as_deref() != Some(&slot.name)
+        {
             return Err("STALE_GENERATION: Settings request superseded".into());
         }
         let reload = s.reload_current();
@@ -675,6 +677,7 @@ fn after_channel_action(
 impl DaemonService {
     pub(super) fn channel_inventory(&mut self, slot: &HubClient) -> Arc<ChannelInventory> {
         let entry = self
+            .hub_workers
             .hubs
             .entry(slot.name.clone())
             .or_default()

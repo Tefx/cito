@@ -105,7 +105,7 @@ fn settle_setup<'a, S: std::borrow::BorrowMut<DaemonService>>(
     mut guard: std::sync::MutexGuard<'a, S>,
     ui: Option<u64>,
 ) -> Result<(std::sync::MutexGuard<'a, S>, Result<(), String>), String> {
-    let completion = (*guard).borrow_mut().setup_completion.clone();
+    let completion = (*guard).borrow_mut().setup.completion.clone();
     let deadline = Instant::now() + Duration::from_secs(12);
     loop {
         let before = *completion.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -114,7 +114,7 @@ fn settle_setup<'a, S: std::borrow::BorrowMut<DaemonService>>(
             return Ok((guard, Err(error)));
         }
         s.refresh_setup_inspections();
-        if s.setup_inspections.values().all(|e| e.worker.is_none()) {
+        if s.setup.inspections.values().all(|e| e.worker.is_none()) {
             return Ok((guard, Ok(())));
         }
         if Instant::now() >= deadline {
@@ -151,15 +151,18 @@ pub(super) fn dispatch_action(
             return Err(error);
         }
         s.queue_directory_request(generation, action);
-        if s.directory_worker
+        if s.companion
+            .directory_worker
             .as_ref()
             .is_none_or(std::thread::JoinHandle::is_finished)
         {
             let service = Arc::clone(service);
             let worker = super::spawn_worker(move || {
                 while let Ok(mut guard) = service.lock() {
-                    let Some((generation, request, action)) = guard.directory_pending.take() else {
-                        guard.directory_worker.take();
+                    let Some((generation, request, action)) =
+                        guard.companion.directory_pending.take()
+                    else {
+                        guard.companion.directory_worker.take();
                         break;
                     };
                     drop(guard);
@@ -167,9 +170,9 @@ pub(super) fn dispatch_action(
                 }
             });
             match worker {
-                Ok(worker) => s.directory_worker = Some(worker),
+                Ok(worker) => s.companion.directory_worker = Some(worker),
                 Err(error) => {
-                    s.directory_pending = None;
+                    s.companion.directory_pending = None;
                     s.emit(json!({"op":"error","error":error,"source_op":action["op"],"request_id":action["request_id"],"hub":action["hub"]}));
                     return Err(error);
                 }
@@ -195,7 +198,8 @@ pub(super) fn dispatch_action(
             service
                 .lock()
                 .map_err(|_| "Daemon lock poisoned")?
-                .setup_serial
+                .setup
+                .serial
                 .clone(),
         )
     } else {
@@ -277,11 +281,12 @@ fn dispatch_action_inner(
                 .collect();
             let config = s.config.clone();
             let retired = s
+                .discovery
                 .session_activity
                 .as_mut()
                 .map(|a| a.reload(&config, &plugins, &changed));
             let mut inspections = Vec::new();
-            s.setup_inspections.retain(|id, entry| {
+            s.setup.inspections.retain(|id, entry| {
                 let keep =
                     !changed.contains(id) && plugins.agent_plugins().iter().any(|p| &p.id == id);
                 if !keep {
@@ -302,7 +307,7 @@ fn dispatch_action_inner(
             // A replacement descriptor needs its own initial inspection. Snapshots may
             // reuse cached settings only while refreshing the same descriptor.
             for id in changed {
-                s.setup_inspections.entry(id).or_default();
+                s.setup.inspections.entry(id).or_default();
             }
             s.refresh_setup_inspections();
             (s.plugins.find_by_id(id).cloned(), retired, inspections)
@@ -336,7 +341,7 @@ pub(super) fn reopen_ui<S: std::borrow::BorrowMut<DaemonService>>(
     const UNAVAILABLE: &str = "UNAVAILABLE: UI is not connected";
     let deadline = wait.map(|budget| Instant::now() + budget);
     let mut guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
-    let launch = (*guard).borrow_mut().ui_launch.clone();
+    let launch = (*guard).borrow_mut().companion.launch.clone();
     loop {
         let service = (*guard).borrow_mut();
         service.check_action(generation)?;
@@ -345,7 +350,7 @@ pub(super) fn reopen_ui<S: std::borrow::BorrowMut<DaemonService>>(
         if remaining.is_zero() {
             return Err(UNAVAILABLE.into());
         }
-        if let Some(mailbox) = service.ui.clone() {
+        if let Some(mailbox) = service.companion.mailbox.clone() {
             drop(guard);
             let handled = mailbox.reopen(request_id, deadline);
             let mut guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
@@ -354,7 +359,8 @@ pub(super) fn reopen_ui<S: std::borrow::BorrowMut<DaemonService>>(
             return if handled
                 && !mailbox.closed.load(Ordering::Acquire)
                 && service
-                    .ui
+                    .companion
+                    .mailbox
                     .as_ref()
                     .is_some_and(|active| Arc::ptr_eq(active, &mailbox))
             {
@@ -467,7 +473,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             return result;
         }
         if let Err(error) = &result {
-            s.host_hub_error = Some(super::HostHubError::Action(error.clone()));
+            s.host.error = Some(super::HostHubError::Action(error.clone()));
         }
         return DaemonService::finish_action(
             owner,
@@ -491,7 +497,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
         s.check_update_reset()?;
         let dir = s.config.state_dir.clone();
         let worker = s.retire_update_check();
-        s.purging = true;
+        s.lifecycle.fence_purge();
         drop(guard);
         if let Some(worker) = worker {
             let _ = worker.join();
@@ -499,7 +505,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
         let lock = crate::core::update_work::try_lock(&dir);
         guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
         let s = (*guard).borrow_mut();
-        s.purging = false;
+        s.lifecycle.release_purge();
         s.check_action(ui)?;
         Some(lock?)
     } else {
@@ -568,7 +574,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             let (raw, remote_default) = s.config_snapshot()?.invite_config()?;
             // A preview must not reload slots, start workers or publish state.
             if op == "paste_hub_invite" && action["parse_only"] == true {
-                let address = s.host_server.as_ref().map(|server| server.address);
+                let address = s.host.server.as_ref().map(|server| server.address);
                 drop(guard);
                 let mut preview = preview_hub_invite(action, &raw, remote_default, &state_dir)?;
                 // Parsing alone stays offline. Only the local editor can opt in to
@@ -612,7 +618,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
         };
         // Refuse a self-invite before contacting its discovery endpoint. The
         // locked save rechecks the entire profile with the then-current port.
-        let address = s.host_server.as_ref().map(|server| server.address);
+        let address = s.host.server.as_ref().map(|server| server.address);
         drop(guard);
         let check_self = |draft: &Value| -> Result<(), String> {
             if hub_enabled(draft)
@@ -820,7 +826,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
         }
         let mut detaches = Detaches::default();
         let result = prepared.and_then(|(target, trust_choice, warning, health)| {
-            if s.host_server.as_ref().map(|server| server.address) != address {
+            if s.host.server.as_ref().map(|server| server.address) != address {
                 return Err("STALE_GENERATION: Shared Hub changed during discovery; retry".into());
             }
             let current = s.raw_config()?;
@@ -830,9 +836,9 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             if current != before {
                 return Err("INVALID_INPUT: Configuration changed during discovery; retry".into());
             }
-            s.host_checks = current_checks;
+            s.host.checks = current_checks;
             s.reload_current()?;
-            s.host_checks = candidate_checks;
+            s.host.checks = candidate_checks;
             let maintenance = s.save_hub(
                 &submitted,
                 &target,
@@ -864,7 +870,8 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
                     })
                 }) {
                     let reconnect = s.slots[hub].reconnect_revision();
-                    s.hubs
+                    s.hub_workers
+                        .hubs
                         .entry(hub.clone())
                         .or_default()
                         .record_mcp(super::McpObservation {
@@ -879,11 +886,11 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
         let result = match result {
             Ok(receipt) if !detaches.is_empty() => {
                 let access = s.access.clone();
-                let generation = s.ui_generation;
+                let generation = s.companion.generation;
                 drop(guard);
                 let result = detaches.settle(receipt, false).execute(&access);
                 guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
-                if (*guard).borrow_mut().ui_generation != generation {
+                if (*guard).borrow_mut().companion.generation != generation {
                     return result;
                 }
                 result
@@ -901,7 +908,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
         );
     }
     if op == "refresh_available" {
-        for entry in s.setup_inspections.values_mut() {
+        for entry in s.setup.inspections.values_mut() {
             entry.invalidate();
         }
         let (current, inspected) = settle_setup(owner, guard, ui)?;
@@ -960,7 +967,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
                 .and_then(|hub| s.slots.get(hub))
                 .map_or(Value::Null, |slot| s.hub_authority(slot));
             let access = s.access.clone();
-            let request = s.directory_request;
+            let request = s.companion.directory_request;
             drop(guard);
             // UI sends publish exactly once; MCP's recovery and poll are specific to tool calls.
             let mut result = if send || matches!(work, ToolCall::HubControl { .. }) {
@@ -990,7 +997,10 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
                     }
                 }
                 if let (ToolCall::Find { harness, .. }, Some(scope)) = (&work, directory_scope) {
-                    if stale || !s.directory_open || request != s.directory_request {
+                    if stale
+                        || !s.companion.directory_open
+                        || request != s.companion.directory_request
+                    {
                         break 'settle Err("STALE_GENERATION: Directory query superseded".into());
                     }
                     s.directory_result(action, harness.as_deref(), Some(&scope), result)
@@ -1137,13 +1147,13 @@ fn authority_bound_action(action: &Value) -> bool {
 impl DaemonService {
     fn check_action(&self, ui: Option<u64>) -> Result<(), String> {
         self.validate_ui_generation(ui)?;
-        if self.host_draining {
+        if self.host.draining {
             return Err("UNAVAILABLE: Shared Hub is restarting".into());
         }
-        if self.purging {
+        if self.lifecycle.purge_in_flight() {
             return Err("STATE_ERROR: Local data reset in progress".into());
         }
-        if self.closing || shutdown_requested() {
+        if self.lifecycle.is_closing() || shutdown_requested() {
             return Err("Shutting down".into());
         }
         Ok(())

@@ -58,8 +58,8 @@ fn edit_host_with_resolver<S: std::borrow::BorrowMut<DaemonService>>(
                 )
             })
         });
-        s.applied_host_config = None;
-        s.host_hub_error = None;
+        s.host.applied_config = None;
+        s.host.error = None;
         guard = HostChange::Replace(None).apply(owner, guard)?;
         let s = (*guard).borrow_mut();
         return Ok(match saved {
@@ -76,9 +76,9 @@ fn edit_host_with_resolver<S: std::borrow::BorrowMut<DaemonService>>(
         let change = if s.host_socket_unchanged(&host) {
             HostChange::Unchanged
         } else {
-            HostChange::prepare(settings, s.host_server.as_ref())?
+            HostChange::prepare(settings, s.host.server.as_ref())?
         };
-        let address = change.address(s.host_server.as_ref());
+        let address = change.address(s.host.server.as_ref());
         let old_listener = s.host_listener_authority();
         drop(guard);
         let checks = resolve(&before, address)?;
@@ -101,9 +101,9 @@ fn edit_host_with_resolver<S: std::borrow::BorrowMut<DaemonService>>(
             raw.as_object_mut().unwrap().remove("hostHub");
             Ok(())
         })?;
-        s.host_checks = checks;
-        s.applied_host_config = Some(host);
-        s.host_hub_error = None;
+        s.host.checks = checks;
+        s.host.applied_config = Some(host);
+        s.host.error = None;
         change
     };
     guard = change.apply(owner, guard)?;
@@ -160,7 +160,12 @@ impl DaemonService {
         )?;
         Ok(listeners
             .into_iter()
-            .chain(self.session_activity.iter().flat_map(|a| a.candidates()))
+            .chain(
+                self.discovery
+                    .session_activity
+                    .iter()
+                    .flat_map(|a| a.candidates()),
+            )
             .find(|row| {
                 (harness.is_null() || *harness == row["harness"])
                     && (session_id.is_null() || *session_id == row["session_id"])
@@ -239,12 +244,12 @@ impl DaemonService {
             "quit" | "close_settings" | "close_directory" | "close_menu" => {
                 match op {
                     "quit" => request_shutdown(),
-                    "close_settings" => self.active_settings_hub = None,
+                    "close_settings" => self.companion.active_settings_hub = None,
                     "close_directory" => {
-                        self.directory_open = false;
-                        self.directory_pending = None;
+                        self.companion.directory_open = false;
+                        self.companion.directory_pending = None;
                     }
-                    _ => self.menu_open = false,
+                    _ => self.companion.menu_open = false,
                 }
                 return Ok(ToolCall::Ready(json!({"ok":true})));
             }
@@ -296,7 +301,7 @@ impl DaemonService {
         let activity = match op {
             "ack_signals" => Some(ActivityMutation::acknowledge(action)?),
             "clear_activity_history" => {
-                default_filter = self.activity_filter.clone();
+                default_filter = self.companion.activity_filter.clone();
                 Some(ActivityMutation::clear(action, &default_filter)?)
             }
             "mark_activity_read" => {
@@ -431,14 +436,14 @@ impl DaemonService {
         match op {
             "get_snapshot" => {
                 self.refresh_available()?;
-                for hub in self.hubs.values_mut() {
+                for hub in self.hub_workers.hubs.values_mut() {
                     hub.observations.remove(&HubWorker::Directory);
                 }
                 wake_daemon();
                 return self.snapshot().map(ToolCall::Ready);
             }
             "open_menu" => {
-                self.menu_open = true;
+                self.companion.menu_open = true;
                 self.refresh_available()?;
             }
             "set_human_device"
@@ -854,14 +859,14 @@ mod tests {
         assert_eq!(edit_host(&owner, &share, None)?["ok"], true);
         assert_eq!(edit_host(&owner, &stop, None)?["ok"], true);
         let resolve_after_refresh = |before: &Value, address| {
-            assert!(owner.lock().unwrap().applied_host_config.is_none());
+            assert!(owner.lock().unwrap().host.applied_config.is_none());
             refresh_host(&owner)?;
             let guard = owner.lock().unwrap();
             assert_eq!(
-                guard.applied_host_config.as_ref().unwrap()["enabled"],
+                guard.host.applied_config.as_ref().unwrap()["enabled"],
                 false
             );
-            assert!(guard.host_server.is_none());
+            assert!(guard.host.server.is_none());
             assert_eq!(&guard.raw_config()?, before);
             drop(guard);
             resolve_hosts(before, address)
@@ -873,7 +878,8 @@ mod tests {
         assert!(owner
             .lock()
             .unwrap()
-            .host_server
+            .host
+            .server
             .as_ref()
             .unwrap()
             .is_running());

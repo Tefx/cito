@@ -35,8 +35,8 @@ pub(super) fn run_directory_action(
         let (work, scope, access) = {
             let mut guard = service.lock().map_err(|_| "Daemon lock poisoned")?;
             if guard.check_action(ui_generation).is_err()
-                || !guard.directory_open
-                || guard.directory_request != request
+                || !guard.companion.directory_open
+                || guard.companion.directory_request != request
             {
                 return Ok(());
             }
@@ -48,8 +48,8 @@ pub(super) fn run_directory_action(
         let mut result = run_captured(service, access.clone(), &work);
         let guard = service.lock().map_err(|_| "Daemon lock poisoned")?;
         if guard.check_action(ui_generation).is_err()
-            || !guard.directory_open
-            || guard.directory_request != request
+            || !guard.companion.directory_open
+            || guard.companion.directory_request != request
             || !work.revalidate(&guard, &access, result.as_mut().ok())
         {
             return Ok(());
@@ -65,8 +65,8 @@ pub(super) fn run_directory_action(
     if let Err(error) = outcome {
         if let Ok(guard) = service.lock() {
             if guard.check_action(ui_generation).is_ok()
-                && guard.directory_open
-                && guard.directory_request == request
+                && guard.companion.directory_open
+                && guard.companion.directory_request == request
             {
                 let mut frame = json!({"op":"error","ok":false,"committed":false,"error":error,"source_op":action["op"],"request_id":action["request_id"],"hub":action["hub"]});
                 correlate_receipt(&mut frame, action, action["hub"].as_str(), Value::Null);
@@ -81,21 +81,22 @@ pub(super) fn run_directory_action(
 impl DaemonService {
     pub(super) fn queue_directory_request(&mut self, generation: u64, action: &Value) {
         self.begin_directory_request(action);
-        self.directory_pending = Some((generation, self.directory_request, action.clone()));
+        self.companion.directory_pending =
+            Some((generation, self.companion.directory_request, action.clone()));
     }
 
     pub(super) fn begin_directory_request(&mut self, action: &Value) {
-        self.directory_open = true;
+        self.companion.directory_open = true;
         // Record discovery demand at ingress, before a newer query can replace
         // the pending Hub search. The daemon poll owns provider IO and reaping.
         if action["op"] == "open_directory" {
-            if let Some(activity) = self.session_activity.as_mut() {
+            if let Some(activity) = self.discovery.session_activity.as_mut() {
                 activity.refresh_discovery();
             }
             wake_daemon();
         }
-        self.directory_request = self.directory_request.wrapping_add(1);
-        self.directory_pending = None;
+        self.companion.directory_request = self.companion.directory_request.wrapping_add(1);
+        self.companion.directory_pending = None;
     }
 
     pub(super) fn directory_hub(action: &Value) -> Result<&str, String> {
@@ -112,9 +113,9 @@ impl DaemonService {
         hub: &str,
     ) -> Result<(), String> {
         let filter = crate::core::state::ActivityFilter::from_action(action, "all")?;
-        self.activity_hub = hub.into();
-        self.activity_filter = filter.as_str().into();
-        self.activity_query = if action["mode"] == "activity" {
+        self.companion.activity_hub = hub.into();
+        self.companion.activity_filter = filter.as_str().into();
+        self.companion.activity_query = if action["mode"] == "activity" {
             string(action, "query").into()
         } else {
             String::new()
@@ -172,7 +173,7 @@ impl DaemonService {
         scope: Option<&super::super::projection::DirectoryScope>,
         result: Result<Value, String>,
     ) -> Result<Value, String> {
-        let hub = &self.activity_hub;
+        let hub = &self.companion.activity_hub;
         let query_error = result.as_ref().err().cloned();
         let mut result = result.unwrap_or_else(|error| json!({"listeners":[],"matched_count":0,"online_count":0,"warnings":[{"hub":hub,"message":error}]}));
         let shown = super::super::projection::project_directory_peers(
@@ -241,7 +242,7 @@ fn directory_forbidden_warnings_do_not_request_credential_refresh() -> Result<()
     use crate::core::http_boundary::OIDC_ROLE_DENIAL;
     let mut fixture = super::super::event_tests::Fixture::new()?;
     let mailbox = Arc::new(super::super::UiMailbox::default());
-    fixture.service.ui = Some(mailbox.clone());
+    fixture.service.companion.mailbox = Some(mailbox.clone());
     for (error, kind) in [
         (format!("FORBIDDEN:  {OIDC_ROLE_DENIAL} "), "auth_required"),
         ("FORBIDDEN: admin required".into(), "unavailable"),

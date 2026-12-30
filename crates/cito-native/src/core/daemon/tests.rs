@@ -164,7 +164,7 @@ fn reopen_ui_waits_for_attachment_and_preserves_the_request() -> Result<(), Stri
     let (_dir, service) = TestService::local()?;
     let owner = Mutex::new(service.into_inner());
     let result = thread::scope(|scope| -> Result<(), String> {
-        let launch = owner.lock().unwrap().ui_launch.clone();
+        let launch = owner.lock().unwrap().companion.launch.clone();
         let waiter = scope.spawn(|| {
             http_actions::reopen_ui(&owner, Some(&json!(42)), None, Some(Duration::from_secs(3)))
         });
@@ -358,7 +358,7 @@ fn composer_prearm_failures_settle_once() -> Result<(), String> {
         fs::write(&config.config_path, "{").unwrap();
         {
             let mailbox = Arc::new(UiMailbox::default());
-            service.lock().unwrap().ui = Some(mailbox.clone());
+            service.lock().unwrap().companion.mailbox = Some(mailbox.clone());
             assert!(http_actions::dispatch_action(
                 &service,
                 &json!({"op":"send_signal","request_id":"composer"}),
@@ -384,7 +384,7 @@ fn composer_prearm_failures_settle_once() -> Result<(), String> {
     }
     http_actions::dispatch_action(&service, &json!({"op":"close_directory"}), None)?;
     let mailbox = Arc::new(UiMailbox::default());
-    service.lock().unwrap().ui = Some(mailbox.clone());
+    service.lock().unwrap().companion.mailbox = Some(mailbox.clone());
     assert!(http_actions::dispatch_action(&service, &json!({"op":"send_signal"}), None).is_err());
     let mut banners = 0;
     while !mailbox.pending.lock().unwrap().is_empty() {
@@ -767,7 +767,7 @@ fn action_failures_emit_correlated_settings_without_outer_errors() -> Result<(),
             json!({"op":"setup_save_hub","name":"work","url":"http://","request_id":"form"}),
         ] {
             let mailbox = Arc::new(UiMailbox::default());
-            service.lock().unwrap().ui = Some(mailbox.clone());
+            service.lock().unwrap().companion.mailbox = Some(mailbox.clone());
             assert!(http_actions::dispatch_action(&service, &action, None).is_err());
             let mut settlements = 0;
             while !mailbox.pending.lock().unwrap().is_empty() {
@@ -851,7 +851,7 @@ fn authoritative_commits_survive_secondary_local_projection_failures() -> Result
         assert!(!agent_id.is_empty(), "{agent}");
         service.state.db.execute("CREATE TRIGGER fail_projection BEFORE UPDATE ON local_listeners BEGIN SELECT RAISE(ABORT,'injected projection failure'); END",&[])?;
         let mailbox = Arc::new(UiMailbox::default());
-        service.ui = Some(mailbox.clone());
+        service.companion.mailbox = Some(mailbox.clone());
         for mut action in [
             json!({"op":"human_inbox_update","scope":"self"}),
             json!({"op":"set_scope","listener_id":id,"scope":"workspace"}),
@@ -1028,6 +1028,15 @@ fn authoritative_commits_survive_secondary_local_projection_failures() -> Result
 
 #[test]
 fn data_reset_waits_for_retired_workers_outside_service() -> Result<(), String> {
+    check_data_reset_worker_drain(false)
+}
+
+#[test]
+fn shutdown_during_data_reset_preserves_both_admission_fences() -> Result<(), String> {
+    check_data_reset_worker_drain(true)
+}
+
+fn check_data_reset_worker_drain(start_shutdown: bool) -> Result<(), String> {
     let dir = TestDirectory(std::env::temp_dir().join(format!("cito-reset-{}", random_uuid_v4())));
     let config = test_config(&dir);
     fs::create_dir_all(&config.home_dir).unwrap();
@@ -1037,7 +1046,7 @@ fn data_reset_waits_for_retired_workers_outside_service() -> Result<(), String> 
     let retired_hub = s.local.clone();
     let (closed, arrived) = std::sync::mpsc::channel();
     let (release, done) = std::sync::mpsc::channel();
-    s.workers.insert(
+    s.hub_workers.workers.insert(
         ("local".into(), HubWorker::Directory),
         test_worker(move || {
             let deadline = Instant::now() + Duration::from_secs(3);
@@ -1065,9 +1074,14 @@ fn data_reset_waits_for_retired_workers_outside_service() -> Result<(), String> 
         arrived
             .recv_timeout(Duration::from_secs(4))
             .map_err(|e| e.to_string())?;
+        if start_shutdown {
+            // The runtime fences new calls before joining this admitted reset.
+            service.lock().unwrap().lifecycle.begin_shutdown();
+        }
         let start = Instant::now();
-        let error =
-            http_actions::dispatch_action(&service, &json!({"op":"close_menu"}), None).unwrap_err();
+        let close_menu =
+            || http_actions::dispatch_action(&service, &json!({"op":"close_menu"}), None);
+        let error = close_menu().unwrap_err();
         assert!(error.contains("reset in progress"), "{error}");
         assert!(start.elapsed() < Duration::from_millis(300));
         release.send(()).unwrap();
@@ -1080,7 +1094,11 @@ fn data_reset_waits_for_retired_workers_outside_service() -> Result<(), String> 
             "Database closed"
         );
         assert!(retired_hub.reset_data().is_err());
-        http_actions::dispatch_action(&service, &json!({"op":"close_menu"}), None)?;
+        if start_shutdown {
+            assert_eq!(close_menu().unwrap_err(), "Shutting down");
+        } else {
+            close_menu()?;
+        }
         Ok(())
     })
 }
@@ -1135,7 +1153,11 @@ fn mcp_http_releases_service_for_directory_enrollment_publication_and_retirement
             &config,
             &test_plugins(vec![crate::plugins::parse_manifest_dir(&provider, false)?]),
         )?;
-        if let Some(handle) = s.workers.remove(&("work".into(), HubWorker::AutoHuman)) {
+        if let Some(handle) = s
+            .hub_workers
+            .workers
+            .remove(&("work".into(), HubWorker::AutoHuman))
+        {
             handle.join().unwrap();
         }
         if matches!(
@@ -1169,7 +1191,7 @@ fn mcp_http_releases_service_for_directory_enrollment_publication_and_retirement
         s.replace_slot(remote);
         let mailbox = Arc::new(UiMailbox::default());
         if tool == "send_signal" {
-            s.ui = Some(mailbox.clone());
+            s.companion.mailbox = Some(mailbox.clone());
         }
         let service = Arc::new(Mutex::new(s.into_inner()));
         let _cleanup = ServiceCleanup {
@@ -1223,13 +1245,19 @@ fn mcp_http_releases_service_for_directory_enrollment_publication_and_retirement
                     for row in s.state.active()? {
                         let hub = string(&row, "hub");
                         let revision = s.slot(hub)?.event_revision();
-                        s.hubs.entry(hub.into()).or_default().observations.insert(
-                            HubWorker::Listener(string(&row, "listener_id").into()),
-                            (revision, Instant::now() + Duration::from_secs(30)),
-                        );
+                        s.hub_workers
+                            .hubs
+                            .entry(hub.into())
+                            .or_default()
+                            .observations
+                            .insert(
+                                HubWorker::Listener(string(&row, "listener_id").into()),
+                                (revision, Instant::now() + Duration::from_secs(30)),
+                            );
                     }
                     s.poll()?;
                     assert!(s
+                        .hub_workers
                         .workers
                         .contains_key(&("work".into(), HubWorker::Directory)));
                     (old, id)
@@ -1310,7 +1338,7 @@ fn mcp_http_releases_service_for_directory_enrollment_publication_and_retirement
                 .recv_timeout(Duration::from_secs(4))
                 .map_err(|e| format!("{tool} never entered {gate}: {e}"))?;
             if tool == "query_directory" {
-                let ui = service.lock().unwrap().ui_generation;
+                let ui = service.lock().unwrap().companion.generation;
                 for (op, generation) in [("open_directory", Some(ui)), ("query_directory", None)] {
                     // The Directory RPC has not been released yet. Activity must
                     // produce its final frame, not just enqueue an acknowledgement.
@@ -1495,7 +1523,7 @@ fn invite_join_settles_each_request_and_records_its_saved_hub() -> Result<(), St
         }
         {
             let mut s = service.lock().unwrap();
-            s.ui = Some(mailbox.clone());
+            s.companion.mailbox = Some(mailbox.clone());
             s.set_hub_error(target, "old error".into(), false);
             if request == "warn" {
                 s.state.db.execute("INSERT INTO local_hub_aliases(hub_url,alias,route_url,target_hub) VALUES(?1,'warning',?1,'work')", &[json!(work_url)])?;
@@ -1731,6 +1759,7 @@ fn unresolved_incumbent_releases_endpoint_before_sibling_admission() -> Result<(
         assert!(service.slots.contains_key("work"));
         assert!(!service.slots.contains_key(sibling));
         service
+            .hub_workers
             .workers
             .remove(&("work".into(), HubWorker::AutoHuman))
             .unwrap()
@@ -1866,6 +1895,7 @@ fn legacy_hub_bindings_reopen_without_rebinding_distinct_mounts() -> Result<(), 
         ));
         service.flush_acks();
         service
+            .hub_workers
             .workers
             .remove(&("work".into(), HubWorker::Acks))
             .unwrap()
@@ -1962,6 +1992,7 @@ fn ack_flush_batches_by_node_and_channel_and_fences_replaced_intents() -> Result
     let worker = |service: &mut DaemonService| {
         service.flush_acks();
         service
+            .hub_workers
             .workers
             .remove(&("work".into(), HubWorker::Acks))
             .unwrap()
@@ -2006,10 +2037,15 @@ fn ack_flush_batches_by_node_and_channel_and_fences_replaced_intents() -> Result
         )?,
         [json!({"signal_id":"four"}), json!({"signal_id":"three"})]
     );
-    assert!(service.ack_backoff.lock().unwrap().contains_key("work"));
+    assert!(service
+        .hub_workers
+        .ack_backoff
+        .lock()
+        .unwrap()
+        .contains_key("work"));
     service.remove_slot("work")?;
     service.flush_acks();
-    assert!(service.ack_backoff.lock().unwrap().is_empty());
+    assert!(service.hub_workers.ack_backoff.lock().unwrap().is_empty());
     service.replace_slot(client());
     let ok = (200, json!({"ok":true,"result":{}}));
     let server = serve_responses(listener, [ok.clone(), ok]);
@@ -2101,7 +2137,7 @@ fn hub_drafts_project_daemon_endpoints_without_committing() -> Result<(), String
     let (_dir, mut service) = TestService::local()?;
     let before = service.raw_config()?;
     let mailbox = Arc::new(UiMailbox::default());
-    service.ui = Some(mailbox.clone());
+    service.companion.mailbox = Some(mailbox.clone());
     for (draft, mut expected) in [
         (
             " HTTPS://EXAMPLE.COM:443/team/ ",
@@ -2486,6 +2522,7 @@ fn failed_oidc_recovery_keeps_signed_out_mcp_advertisement() -> Result<(), Strin
     let mut service = TestService::open(&config, &test_plugins(vec![]))?;
     let slot = service.slot("work")?.clone();
     service
+        .hub_workers
         .workers
         .remove(&("work".into(), HubWorker::McpHealth))
         .unwrap()
@@ -2619,6 +2656,7 @@ fn open_settings_discards_mcp_health_from_a_replaced_slot() -> Result<(), String
             }
             let mut guard = service.lock().unwrap();
             guard
+                .hub_workers
                 .workers
                 .remove(&("personal".into(), HubWorker::McpHealth))
                 .unwrap()
@@ -2660,6 +2698,7 @@ fn open_settings_discards_mcp_health_from_a_replaced_slot() -> Result<(), String
     for _ in 0..2 {
         // First discard the old success, then install the replacement's failed probe.
         guard
+            .hub_workers
             .workers
             .remove(&("work".into(), HubWorker::McpHealth))
             .unwrap()
@@ -2806,7 +2845,7 @@ fn invite_preview_keeps_saved_secrets_private_and_advertised_names_fresh() -> Re
     })?;
     let before = service.raw_config()?;
     let mailbox = Arc::new(UiMailbox::default());
-    service.ui = Some(mailbox.clone());
+    service.companion.mailbox = Some(mailbox.clone());
     for (patch, name, auth, trust) in [
         // A legacy saved token is a credential hint, not a saved access mode.
         (json!({"url":url,"token":""}), "Work", "auto", "trusted"),
@@ -3171,7 +3210,7 @@ fn reviewed_join_resolves_before_account_publication_and_rechecks_the_subject() 
     service.action(
         &json!({"op":"set_host_hub","enabled":true,"bind":"127.0.0.1","port":0,"auth_mode":"none"}),
     )?;
-    let port = service.host_server.as_ref().unwrap().port();
+    let port = service.host.server.as_ref().unwrap().port();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let issuer = format!("http://{}", listener.local_addr().unwrap());
     let config = service.config.clone();
@@ -3860,7 +3899,8 @@ pub(super) fn settle_setup_inspections(service: &mut DaemonService) {
     service.refresh_setup_inspections();
     let deadline = Instant::now() + Duration::from_secs(15);
     while service
-        .setup_inspections
+        .setup
+        .inspections
         .values()
         .any(|entry| entry.worker.is_some())
     {
@@ -3892,7 +3932,7 @@ fn background_push_projects_current_human_channels_and_complete_ordered_hubs() -
     })?;
     service.reload_slots()?;
     let ui = Arc::new(UiMailbox::default());
-    service.ui = Some(ui.clone());
+    service.companion.mailbox = Some(ui.clone());
     service.push_ui();
     let initial = take_state_frame(&ui);
     let names = |rows: &Value| {
@@ -3983,7 +4023,7 @@ fn hub_order_actions_persist_and_rank_settings_directory_and_mcp() -> Result<(),
     );
     let mut service = TestService::open(&config, &test_plugins(vec![]))?;
     let ui = Arc::new(UiMailbox::default());
-    service.ui = Some(ui.clone());
+    service.companion.mailbox = Some(ui.clone());
     service.push_ui();
     assert_eq!(take_state_frame(&ui)["hubs"][0]["name"], "local");
     let receipt = service.action(
@@ -4243,7 +4283,7 @@ fn staged_restart_requires_the_attached_generation_and_a_single_use_decision() -
         if mode != "headless" {
             s.set_ui(Arc::default());
         }
-        let generation = s.ui_generation;
+        let generation = s.companion.generation;
         let dir = s.config.state_dir.clone();
         let marker = dir.join("decision");
         let child = Command::new("/bin/sh")
@@ -4350,7 +4390,7 @@ fn directory_open_refreshes_once_while_queries_search_the_installed_inventory() 
     fs::write(root.join("session"), "new-note").unwrap();
     let ui = Arc::new(UiMailbox::default());
     s.set_ui(ui.clone());
-    let generation = Some(s.ui_generation);
+    let generation = Some(s.companion.generation);
     // Block an older search so the burst supersedes even the open request.
     // Its discovery demand must survive despite never reaching the worker.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -4395,7 +4435,13 @@ fn directory_open_refreshes_once_while_queries_search_the_installed_inventory() 
             true
         );
     }
-    let worker = service.lock().unwrap().directory_worker.take().unwrap();
+    let worker = service
+        .lock()
+        .unwrap()
+        .companion
+        .directory_worker
+        .take()
+        .unwrap();
     respond(
         &mut stream,
         200,
@@ -4423,10 +4469,11 @@ fn directory_open_refreshes_once_while_queries_search_the_installed_inventory() 
         "Directory performed synchronous discovery"
     );
     let revision = s.ui_revision(None)?;
-    let activity = s.session_activity.as_ref().unwrap();
+    let activity = s.discovery.session_activity.as_ref().unwrap();
     let observed = activity.completion_revision();
     s.poll()?;
-    s.session_activity
+    s.discovery
+        .session_activity
         .as_ref()
         .unwrap()
         .wait_for_completion(observed, Instant::now() + Duration::from_secs(3));
@@ -4740,11 +4787,11 @@ fn setup_completion_invalidates_discovery() -> Result<(), String> {
     for slot in service.slots.values() {
         slot.close();
     }
-    for event in service.events.drain(..) {
+    for event in service.hub_workers.events.drain(..) {
         event.join().unwrap();
     }
     let ui = Arc::new(UiMailbox::default());
-    service.ui = Some(ui.clone());
+    service.companion.mailbox = Some(ui.clone());
     service.push_ui();
     let initial = take_state_frame(&ui);
     for key in ["available", "discovery"] {
@@ -4769,7 +4816,7 @@ fn setup_completion_invalidates_discovery() -> Result<(), String> {
     )?;
     service.push_ui();
     assert_eq!(take_state_frame(&ui)["available"], json!([]));
-    service.menu_open = true;
+    service.companion.menu_open = true;
     service.push_ui();
     take_state_frame(&ui);
     service.push_ui();
@@ -4795,6 +4842,7 @@ fn external_hub_removal_reconciles_runtime_caches_without_purging_disabled_profi
             service.set_hub_error(hub, "Retained error".into(), false);
             service.hub_control_mut(hub).backoff.failed();
             service
+                .hub_workers
                 .hubs
                 .entry(hub.into())
                 .or_default()
@@ -4813,7 +4861,7 @@ fn external_hub_removal_reconciles_runtime_caches_without_purging_disabled_profi
             Ok(())
         })?;
         service.reload_slots()?;
-        assert!(service.hubs["work"].channel_inventory.is_none());
+        assert!(service.hub_workers.hubs["work"].channel_inventory.is_none());
         assert!(service.hub_error("work").is_some());
         assert!(config.state_dir.join("oidc-token-work.json").exists());
         service.mutate_config(|raw| {
@@ -4821,14 +4869,16 @@ fn external_hub_removal_reconciles_runtime_caches_without_purging_disabled_profi
             Ok(())
         })?;
         service.reload_slots()?;
-        assert!(!service.hubs.contains_key("work"));
+        assert!(!service.hub_workers.hubs.contains_key("work"));
         assert!(!config.state_dir.join("oidc-token-work.json").exists());
         assert!(service.hub_error("local").is_some());
         assert!(service.hub_control("local").is_some());
-        assert!(service.hubs["local"]
+        assert!(service.hub_workers.hubs["local"]
             .observations
             .contains_key(&HubWorker::Listener("node".into())));
-        assert!(service.hubs["local"].channel_inventory.is_some());
+        assert!(service.hub_workers.hubs["local"]
+            .channel_inventory
+            .is_some());
         assert!(config.state_dir.join("oidc-token-local.json").exists());
         Ok(())
     })();
@@ -4846,13 +4896,13 @@ fn removing_a_hub_named_directory_keeps_other_hubs_directory_work() -> Result<()
     let mut service = TestService::open(&config, &test_plugins(vec![]))?;
     service.poll()?;
     let local_directory = ("local".into(), HubWorker::Directory);
-    assert!(service.workers.contains_key(&local_directory));
-    assert!(service.hubs["local"]
+    assert!(service.hub_workers.workers.contains_key(&local_directory));
+    assert!(service.hub_workers.hubs["local"]
         .observations
         .contains_key(&HubWorker::Directory));
     service.action(&json!({"op":"setup_remove_hub","hub":"directory"}))?;
-    assert!(service.workers.contains_key(&local_directory));
-    assert!(service.hubs["local"]
+    assert!(service.hub_workers.workers.contains_key(&local_directory));
+    assert!(service.hub_workers.hubs["local"]
         .observations
         .contains_key(&HubWorker::Directory));
     Ok(())
@@ -5060,6 +5110,7 @@ fn poll_syncs_human_and_agent_display_names_without_rebinding() -> Result<(), St
     );
     let join_heartbeat = |service: &mut DaemonService, node: &str| -> Result<(), String> {
         service
+            .hub_workers
             .workers
             .remove(&("local".into(), HubWorker::Listener(node.into())))
             .ok_or("Missing scheduled heartbeat")?
@@ -5253,6 +5304,7 @@ fn poll_reconciles_legacy_agent_scope_but_preserves_explicit_self() -> Result<()
     }
     service.poll()?;
     service
+        .hub_workers
         .workers
         .remove(&("local".into(), HubWorker::Directory))
         .ok_or("No directory worker")?
@@ -5327,6 +5379,7 @@ fn poll_skips_contended_enrollment_without_delaying_directory_or_next_enrollment
     assert!(service.state.listener("local", id)?.is_none());
     // No backoff: the first uncontended poll may enroll immediately.
     if let Some(worker) = service
+        .hub_workers
         .workers
         .remove(&("local".into(), HubWorker::Directory))
     {
@@ -5416,6 +5469,7 @@ fn oidc_admission_preserves_rpc_observations_and_defers_due_workers() -> Result<
     service.state.db.execute("INSERT INTO pending_hub_acks(hub,node_id,signal_id,channel_id,acked_at_ms,hub_url,principal_id) VALUES('work','node','signal','host:fixture',1,?,?)", &[json!(url),slot.identity["principal_id"].clone()])?;
     service.ensure_human_nodes()?;
     assert!(!service
+        .hub_workers
         .workers
         .contains_key(&("work".into(), HubWorker::AutoHuman)));
     service.poll_current_slots()?;
@@ -5424,7 +5478,10 @@ fn oidc_admission_preserves_rpc_observations_and_defers_due_workers() -> Result<
         HubWorker::Listener("node".into()),
         HubWorker::Acks,
     ] {
-        assert!(!service.workers.contains_key(&("work".into(), kind)));
+        assert!(!service
+            .hub_workers
+            .workers
+            .contains_key(&("work".into(), kind)));
     }
     assert_eq!(
         service.state.db.query(
@@ -5493,6 +5550,7 @@ fn poll_dispatches_due_wake_retry_without_live_sse() -> Result<(), String> {
         &test_plugins(vec![crate::plugins::parse_manifest_dir(&provider, false)?]),
     )?;
     if let Some(worker) = service
+        .hub_workers
         .workers
         .remove(&("work".into(), HubWorker::AutoHuman))
     {
@@ -5518,6 +5576,7 @@ fn poll_dispatches_due_wake_retry_without_live_sse() -> Result<(), String> {
     assert_eq!(sent["ok"], true, "{sent}");
     service.poll()?;
     service
+        .hub_workers
         .workers
         .remove(&key)
         .expect("initial receiver")
@@ -5546,6 +5605,7 @@ fn poll_dispatches_due_wake_retry_without_live_sse() -> Result<(), String> {
     set_due(&state, 0)?;
     service.poll()?;
     service
+        .hub_workers
         .workers
         .remove(&key)
         .expect("first wake")
@@ -5555,12 +5615,13 @@ fn poll_dispatches_due_wake_retry_without_live_sse() -> Result<(), String> {
     set_due(&state, now_ms() + 60_000)?;
     service.poll()?;
     assert!(
-        !service.workers.contains_key(&key),
+        !service.hub_workers.workers.contains_key(&key),
         "Regular interval and retry are not due"
     );
     set_due(&service.state, 0)?;
     service.poll()?;
     service
+        .hub_workers
         .workers
         .remove(&key)
         .expect("due retry receiver")
@@ -5666,7 +5727,9 @@ print(json.dumps(result))
             thread::sleep(Duration::from_millis(5));
         }
         assert!(
-            !service.menu_open && !service.directory_open && service.active_settings_hub.is_none()
+            !service.companion.menu_open
+                && !service.companion.directory_open
+                && service.companion.active_settings_hub.is_none()
         );
         assert_eq!(service.slot("local")?.config["autoListen"], false);
         assert!(
@@ -5753,7 +5816,7 @@ print(json.dumps(result))
     assert_eq!(counts(&frame, "local"), json!([10, 9]), "{frame}");
     assert_eq!(counts(&frame, "work"), json!([11, 10]), "{frame}");
     let ui = Arc::new(UiMailbox::default());
-    service.ui = Some(ui.clone());
+    service.companion.mailbox = Some(ui.clone());
     service.push_ui();
     let full = take_state_frame(&ui);
     service
@@ -6402,7 +6465,7 @@ print(json.dumps(v))
         }
         Ok(())
     })();
-    if let Some(mut activity) = service.session_activity.take() {
+    if let Some(mut activity) = service.discovery.session_activity.take() {
         activity.shutdown()?;
     }
     result
@@ -6543,7 +6606,10 @@ fn oidc_pre_expiry_recovery_preserves_slot_and_inventory_until_verified_replacem
     );
     assert!(Arc::ptr_eq(
         &inventory,
-        service.hubs["work"].channel_inventory.as_ref().unwrap()
+        service.hub_workers.hubs["work"]
+            .channel_inventory
+            .as_ref()
+            .unwrap()
     ));
     assert_eq!(service.slot("work")?.cached_directory().len(), rows.len());
     let expires = now_ms() / 1000 + 2;
@@ -6567,7 +6633,10 @@ fn oidc_pre_expiry_recovery_preserves_slot_and_inventory_until_verified_replacem
     assert!(Arc::ptr_eq(&closed, &service.slot("work")?.closed));
     assert!(Arc::ptr_eq(
         &inventory,
-        service.hubs["work"].channel_inventory.as_ref().unwrap()
+        service.hub_workers.hubs["work"]
+            .channel_inventory
+            .as_ref()
+            .unwrap()
     ));
     assert_eq!(service.slot("work")?.cached_directory().len(), rows.len());
     // Start a real renewal just before expiry, placing the still-live slot in backoff.
@@ -6587,7 +6656,7 @@ fn oidc_pre_expiry_recovery_preserves_slot_and_inventory_until_verified_replacem
         "Expiry must retire the stream even while renewal is pending"
     );
     assert!(service.slots["work"].cached_directory().is_empty());
-    assert!(service.hubs["work"].channel_inventory.is_none());
+    assert!(service.hub_workers.hubs["work"].channel_inventory.is_none());
     assert_eq!(
         service.slots["work"].capabilities()["rpc_status"],
         "connected"
@@ -6897,7 +6966,7 @@ for line in sys.stdin:
     daemon.action(
         &json!({"op":"set_host_hub","enabled":true,"bind":"127.0.0.1","port":0,"auth_mode":"none"}),
     )?;
-    let address = daemon.host_server.as_ref().unwrap().address;
+    let address = daemon.host.server.as_ref().unwrap().address;
     let client = HubClient::new(
         "work".into(),
         json!({"url":format!("http://{address}"),"authMode":"none"}),
@@ -6917,14 +6986,14 @@ for line in sys.stdin:
     });
     // Shutdown closes the socket before it joins the listener's RPC worker.
     assert!(rpc.join().unwrap().is_err());
-    let during = service.try_lock().is_ok_and(|s| s.host_draining);
+    let during = service.try_lock().is_ok_and(|s| s.host.draining);
     waiting.write_all(b"!").unwrap();
     assert_eq!(stop.join().unwrap()?["committed"], true);
     assert!(
         during,
         "listener drain held service or finished before its worker"
     );
-    assert!(service.lock().unwrap().host_server.is_none());
+    assert!(service.lock().unwrap().host.server.is_none());
     Ok(())
 }
 
@@ -7000,7 +7069,7 @@ fn open_settings_tracks_remote_binding_after_failed_read_update_and_unpair() -> 
     let _server = engine.start_server("127.0.0.1", port, auth)?;
     source.directory()?;
     let ui = Arc::new(UiMailbox::default());
-    daemon.ui = Some(ui.clone());
+    daemon.companion.mailbox = Some(ui.clone());
     for destination in [Some("first"), Some("second"), None] {
         match destination {
             Some("first") => (), // Recovery without opening the source's Settings.
@@ -7103,7 +7172,7 @@ fn open_settings_does_not_link_a_retained_or_rotated_target() -> Result<(), Stri
         &[],
     )?;
     let mailbox = Arc::new(UiMailbox::default());
-    service.lock().unwrap().ui = Some(mailbox.clone());
+    service.lock().unwrap().companion.mailbox = Some(mailbox.clone());
     let error = dispatch(&open).unwrap_err();
     let mut projected = 0;
     while !mailbox.pending.lock().unwrap().is_empty() {
@@ -7116,7 +7185,7 @@ fn open_settings_does_not_link_a_retained_or_rotated_target() -> Result<(), Stri
         }
     }
     assert_eq!(projected, 1, "{error}");
-    service.lock().unwrap().ui = None;
+    service.lock().unwrap().companion.mailbox = None;
     let failed = settings();
     assert_eq!(failed["settings_hub"], "work");
     assert!(failed["channel_inventory_error"].is_string());
@@ -7237,7 +7306,7 @@ fn builtin_channel_inventory_drives_reuse_and_ui_revisions() -> Result<(), Strin
         assert!(ui.pending.lock().unwrap().is_empty());
         frame
     };
-    service.lock().unwrap().ui = Some(ui.clone());
+    service.lock().unwrap().companion.mailbox = Some(ui.clone());
     let initial = push_expecting_frame(&ui);
     let local_settings = service.lock().unwrap().settings_for_hub("local");
     assert_eq!(
@@ -7266,13 +7335,13 @@ fn builtin_channel_inventory_drives_reuse_and_ui_revisions() -> Result<(), Strin
         json!({ "source_hub": "local", "source_authority": initial["settings"]["hubs"][0]["action_authority"], "display_label": "Preferred Account", "values": { "destination": destination } })
     );
 
-    service.lock().unwrap().ui = None;
+    service.lock().unwrap().companion.mailbox = None;
     http_actions::dispatch_action(
         &service,
         &json!({"op": "setup_reorder_hub", "hub": "work", "direction": "up"}),
         None,
     )?;
-    service.lock().unwrap().ui = Some(ui.clone());
+    service.lock().unwrap().companion.mailbox = Some(ui.clone());
     assert_eq!(
         push_expecting_frame(&ui)["settings"]["hubs"][0]["name"],
         "work"
@@ -7369,11 +7438,11 @@ fn stop_sharing_and_purge_recover_broken_preferences_and_report_partial_commit(
     ] {
         fs::write(&path, "{}").unwrap();
         s.action(&start)?;
-        assert!(s.host_server.as_ref().unwrap().is_running());
+        assert!(s.host.server.as_ref().unwrap().is_running());
         fs::write(&path, broken).unwrap();
         let stop = s.action(&json!({"op":"set_host_hub","enabled":false}))?;
         assert_eq!(stop["committed"], true);
-        assert!(s.host_server.is_none());
+        assert!(s.host.server.is_none());
         if broken == "{" {
             assert_eq!(stop["ok"], false);
             assert_eq!(fs::read(&path).unwrap(), b"{");
@@ -7837,7 +7906,7 @@ fn default_titles_prefer_explicit_names_then_repo_cwd_and_about() {
 fn malformed_control_actions_leave_config_unchanged() -> Result<(), String> {
     let (_dir, mut service) = TestService::local()?;
     let config_before = service.raw_config()?;
-    let hub_count = service.hubs.len();
+    let hub_count = service.hub_workers.hubs.len();
     for key in ["parse_only", "enabled", "disabled"] {
         for mut action in [
             json!({"op":"paste_hub_invite","invite":"cito setup --hub work --url https://hub.example.com"}),
@@ -7906,7 +7975,7 @@ fn malformed_control_actions_leave_config_unchanged() -> Result<(), String> {
         assert!(error.starts_with(expected), "{action}: {error}");
     }
     assert_eq!(service.raw_config()?, config_before);
-    assert_eq!(service.hubs.len(), hub_count);
+    assert_eq!(service.hub_workers.hubs.len(), hub_count);
     assert!(service.hub_error("missing").is_none());
     Ok(())
 }
@@ -8257,7 +8326,7 @@ print(json.dumps(result), flush=True)
         });
     service.invalidate_setup("fixture");
     settle_setup_inspections(&mut service);
-    service.session_activity = Some(crate::core::session_activity::SessionActivity::new(
+    service.discovery.session_activity = Some(crate::core::session_activity::SessionActivity::new(
         &config,
         &service.plugins,
     ));
@@ -8271,11 +8340,16 @@ print(json.dumps(result), flush=True)
         fs::write(dir.join("candidate.json"), candidate.to_string()).map_err(|e| e.to_string())?;
         service.listen(&revoked_hub, &json!({"about":"Review"}), &candidate)?;
         service.refresh_available()?;
-        if !service.session_activity.as_ref().is_some_and(|activity| {
-            activity
-                .candidates()
-                .any(|row| row["session_id"] == session)
-        }) {
+        if !service
+            .discovery
+            .session_activity
+            .as_ref()
+            .is_some_and(|activity| {
+                activity
+                    .candidates()
+                    .any(|row| row["session_id"] == session)
+            })
+        {
             return Err("Expected a confirmed cached candidate".into());
         }
         fs::write(
@@ -8442,7 +8516,7 @@ fn reload_fences_existing_aliases_and_skips_competing_slots() -> Result<(), Stri
         json!({"hostHub":{"enabled":true,"port":0,"bind":"127.0.0.1","auth_mode":"none","extension":7},"hubs":{"local":{"url":"local://"},"mirror":{"url":format!("http://{}", mirror.address)},"work":{"url":format!("http://{}", work.address)}}}),
     );
     let mut service = TestService::open(&config, &test_plugins(vec![]))?;
-    let port = service.host_server.as_ref().unwrap().port();
+    let port = service.host.server.as_ref().unwrap().port();
     service.action(&json!({"op":"set_host_hub","port":port}))?;
     assert_eq!(service.raw_config()?["host_hub"]["extension"], 7);
     let remote = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
@@ -8450,6 +8524,7 @@ fn reload_fences_existing_aliases_and_skips_competing_slots() -> Result<(), Stri
     drop(remote);
     for name in ["mirror", "work"] {
         service
+            .hub_workers
             .workers
             .remove(&(name.into(), HubWorker::AutoHuman))
             .expect("remote enrollment")
@@ -9695,7 +9770,7 @@ fn human_heartbeat_refreshes_only_aged_channel_observations() -> Result<(), Stri
         };
         let before = count()?;
         service.poll()?;
-        for (_, task) in service.workers.drain() {
+        for (_, task) in service.hub_workers.workers.drain() {
             task.join().map_err(|_| "Receiver panicked")?;
         }
         assert_eq!(
@@ -9812,7 +9887,7 @@ fn inbox_projection_orders_channel_reads_and_directory_commits_on_the_same_hub(
         let inventory = service.channel_inventory(&slot);
         inventory.refresh(&slot, 0)?;
         let ui = Arc::new(UiMailbox::default());
-        service.ui = Some(ui.clone());
+        service.companion.mailbox = Some(ui.clone());
         let settings = || service.settings_for_hub("work");
         let initial = settings()["channels"][0].clone();
         assert_eq!(initial["delivery_enabled"], true);
@@ -10246,7 +10321,7 @@ fn queued_composer_send_cannot_publish_under_a_replaced_profile() -> Result<(), 
     let authority = json!({"epoch":hub["authority_epoch"],"endpoint":hub["endpoint"],
         "principal_id":hub["principal_id"],"auth_mode":hub["auth_mode"]});
     let mailbox = Arc::new(UiMailbox::default());
-    service.ui = Some(mailbox.clone());
+    service.companion.mailbox = Some(mailbox.clone());
     for (field, other) in [
         ("epoch", json!(0)),
         ("endpoint", json!("https://hub.example.com")),
@@ -10404,7 +10479,7 @@ fn composer_receipt_names_the_committed_reply_even_when_the_activity_refresh_fai
     );
 
     let mailbox = Arc::new(UiMailbox::default());
-    service.ui = Some(mailbox.clone());
+    service.companion.mailbox = Some(mailbox.clone());
     service.state.db.execute("CREATE TRIGGER fail_send_history BEFORE UPDATE ON local_sent_idempotency BEGIN SELECT RAISE(ABORT,'lost local receipt'); END", &[])?;
     service
         .state
@@ -10612,7 +10687,7 @@ fn outbound_activity_attributes_agent_cli_and_human_inbox_independently() -> Res
         .action(&json!({"op":"query_directory","mode":"activity","filter":"invalid"}))
         .unwrap_err();
     assert!(error.starts_with("INVALID_INPUT:"), "{error}");
-    assert_eq!(sender.activity_filter, "sent");
+    assert_eq!(sender.companion.activity_filter, "sent");
     let all = sender.action(&json!({"op":"query_directory","mode":"activity","filter":"all"}))?;
     assert_eq!(
         (
@@ -11779,6 +11854,7 @@ fn human_reply_converges_local_copies_with_both_pruned_parent_receipts() -> Resu
         });
         let mut service = TestService::open(&config, &test_plugins(vec![]))?;
         if let Some(worker) = service
+            .hub_workers
             .workers
             .remove(&("work".into(), HubWorker::AutoHuman))
         {
@@ -11894,7 +11970,7 @@ fn legacy_host_hub_provisions_credentials_only_on_listener_edits() -> Result<(),
     )
     .map_err(|e| e.to_string())?;
     service.reload_slots()?;
-    let address = service.host_server.as_ref().unwrap().address;
+    let address = service.host.server.as_ref().unwrap().address;
     let check_auth = |expected: &str| {
         let outcome = probe_hub_health(&format!("http://{address}"), true);
         assert!(
@@ -11921,10 +11997,10 @@ fn legacy_host_hub_provisions_credentials_only_on_listener_edits() -> Result<(),
     assert_eq!(saved["auth_mode"], "token");
     assert_eq!(saved["token"].as_str().unwrap().len(), 64);
     assert_eq!(saved["trust"], "trusted");
-    assert_eq!(service.host_server.as_ref().unwrap().address, address);
+    assert_eq!(service.host.server.as_ref().unwrap().address, address);
     check_auth("token");
     service.sync_host_hub(&json!({"enabled":false,"token":"unused credential"}))?;
-    assert!(service.host_server.is_none());
+    assert!(service.host.server.is_none());
     Ok(())
 }
 
@@ -11994,9 +12070,9 @@ fn invalid_host_hub_reload_preserves_running_server() -> Result<(), String> {
             let mut committed = json!({"host_hub":host,"other":7}).to_string();
             fs::write(&config.config_path, &committed).map_err(|e| e.to_string())?;
             service.reload_slots()?;
-            let address = service.host_server.as_ref().unwrap().address;
+            let address = service.host.server.as_ref().unwrap().address;
             service.reload_slots()?;
-            assert_eq!(service.host_server.as_ref().unwrap().address, address);
+            assert_eq!(service.host.server.as_ref().unwrap().address, address);
             let rpc = |address, token: &str| -> Result<(), String> {
                 let response: Value = ureq::post(&format!("http://{address}/v1/rpc"))
                     .set("Authorization", &format!("Bearer {token}"))
@@ -12041,7 +12117,7 @@ fn invalid_host_hub_reload_preserves_running_server() -> Result<(), String> {
                 assert_eq!(invite["token"], "previous-token");
                 assert_eq!(invite["authMode"], "token");
                 assert_eq!(invite["url"], format!("http://{address}"));
-                assert_eq!(service.host_server.as_ref().unwrap().address, address);
+                assert_eq!(service.host.server.as_ref().unwrap().address, address);
                 assert_eq!(
                     fs::read(&config.config_path).map_err(|e| e.to_string())?,
                     reload.as_bytes()
@@ -12052,7 +12128,7 @@ fn invalid_host_hub_reload_preserves_running_server() -> Result<(), String> {
                 fs::write(&config.config_path, &committed).map_err(|e| e.to_string())?;
                 service.reload_slots()?;
                 assert_eq!(service.settings()["host_hub"]["error"], Value::Null);
-                assert_eq!(service.host_server.as_ref().unwrap().address, address);
+                assert_eq!(service.host.server.as_ref().unwrap().address, address);
                 rpc(address, "previous-token")?;
 
                 let mut action = json!({"op":"set_host_hub","enabled":true});
@@ -12067,7 +12143,7 @@ fn invalid_host_hub_reload_preserves_running_server() -> Result<(), String> {
                     fs::read(&config.config_path).map_err(|e| e.to_string())?,
                     committed.as_bytes()
                 );
-                assert_eq!(service.host_server.as_ref().unwrap().address, address);
+                assert_eq!(service.host.server.as_ref().unwrap().address, address);
                 rpc(address, "previous-token")?;
             }
 
@@ -12079,17 +12155,17 @@ fn invalid_host_hub_reload_preserves_running_server() -> Result<(), String> {
             fs::write(&config.config_path, &committed).map_err(|e| e.to_string())?;
             service.reload_slots()?;
             assert_eq!(service.settings()["host_hub"]["error"], Value::Null);
-            assert_eq!(service.host_server.as_ref().unwrap().address, address);
+            assert_eq!(service.host.server.as_ref().unwrap().address, address);
             rpc(address, "previous-token")?;
 
             // An unchanged profile still has to recover a listener that has exited.
-            let stopped = service.host_server.as_ref().unwrap();
+            let stopped = service.host.server.as_ref().unwrap();
             stopped.shutdown();
             assert!(!stopped.is_running());
             assert_eq!(service.settings()["host_hub"]["running"], false);
             assert!(TcpStream::connect(address).is_err());
             service.reload_slots()?;
-            assert!(service.host_server.as_ref().unwrap().is_running());
+            assert!(service.host.server.as_ref().unwrap().is_running());
             assert_eq!(service.settings()["host_hub"]["running"], true);
             rpc(address, "previous-token")?;
 
@@ -12120,7 +12196,7 @@ fn invalid_host_hub_reload_preserves_running_server() -> Result<(), String> {
                 duplicate
             );
             fs::write(&config.config_path, &committed).map_err(|e| e.to_string())?;
-            assert_eq!(service.host_server.as_ref().unwrap().address, address);
+            assert_eq!(service.host.server.as_ref().unwrap().address, address);
             rpc(address, "previous-token")?;
 
             // Updating credentials keeps the bound socket but retires its old workers.
@@ -12128,7 +12204,7 @@ fn invalid_host_hub_reload_preserves_running_server() -> Result<(), String> {
             service.action(
                 &json!({"op":"set_host_hub","port":address.port(),"token":"--replacement=token"}),
             )?;
-            assert_eq!(service.host_server.as_ref().unwrap().address, address);
+            assert_eq!(service.host.server.as_ref().unwrap().address, address);
             assert_ne!(service.snapshot()?["directory_revision"], revision);
             let hosted = &service.settings()["host_hub"];
             for key in ["invite_command", "lan_invite_command"] {
@@ -12172,7 +12248,7 @@ fn invalid_host_hub_reload_preserves_running_server() -> Result<(), String> {
 
             // Saving the current port still sends an explicit settings acknowledgement.
             let ui = Arc::new(UiMailbox::default());
-            service.ui = Some(ui.clone());
+            service.companion.mailbox = Some(ui.clone());
             for open in [false, true] {
                 if open {
                     drop(service);
@@ -12209,7 +12285,7 @@ fn invalid_host_hub_reload_preserves_running_server() -> Result<(), String> {
             let previous = service.snapshot()?["directory_revision"].clone();
             service.action(&json!({"op":"set_host_hub","port":0}))?;
             assert_ne!(service.snapshot()?["directory_revision"], previous);
-            let replacement = service.host_server.as_ref().unwrap().address;
+            let replacement = service.host.server.as_ref().unwrap().address;
             assert_ne!(replacement, address);
             rpc(replacement, "--replacement=token")?;
             fs::write(
@@ -12218,7 +12294,7 @@ fn invalid_host_hub_reload_preserves_running_server() -> Result<(), String> {
             )
             .map_err(|e| e.to_string())?;
             service.reload_slots()?;
-            assert!(service.host_server.is_none());
+            assert!(service.host.server.is_none());
             assert!(TcpStream::connect(replacement).is_err());
             Ok(())
         })();
@@ -12511,7 +12587,7 @@ fn directory_warnings_keep_hub_labels_and_only_sanitize_companion_copy() -> Resu
         Ok(())
     })?;
     let mailbox = Arc::new(UiMailbox::default());
-    service.ui = Some(mailbox.clone());
+    service.companion.mailbox = Some(mailbox.clone());
     let receipt = service.action(&json!({"op":"query_directory","request_id":"search"}))?;
     assert_eq!(
         receipt["warnings"],
@@ -12674,7 +12750,7 @@ print(json.dumps(dict(ok=True, caller=dict(harness='fixture',session_id='default
             assert_eq!(post(path, header, &json!({"op":"open_menu"}))?.0, 401);
         }
         assert_eq!(post("/mcp", header, &valid)?.0, 401);
-        assert!(!shared.lock().unwrap().menu_open);
+        assert!(!shared.lock().unwrap().companion.menu_open);
         assert!(!dir.join("received.json").exists());
     }
     for params in [
@@ -12701,7 +12777,7 @@ print(json.dumps(dict(ok=True, caller=dict(harness='fixture',session_id='default
         .to_string()
         .contains(crate::plugins::LOOPBACK_AUTH_HEADER));
     assert_eq!(post("/control", &auth, &json!({"op":"open_menu"}))?.0, 200);
-    assert!(shared.lock().unwrap().menu_open);
+    assert!(shared.lock().unwrap().companion.menu_open);
     Ok(())
 }
 
@@ -13451,7 +13527,7 @@ fn fleet_splits_owned_devices_and_keeps_local_controls_in_passive_frames() -> Re
     slot.kv_save(id, &row, Some(revision))?;
     slot.directory()?;
     let ui = Arc::new(UiMailbox::default());
-    service.ui = Some(ui.clone());
+    service.companion.mailbox = Some(ui.clone());
     service.push_ui();
     let initial = take_state_frame(&ui);
     let initial_revision = service.ui_revision(None)?;

@@ -1,4 +1,4 @@
-use super::{host_hub, DaemonService};
+use super::{host_hub, DaemonLifecycle, DaemonService};
 pub(super) use crate::core::config::host_hub_auth_mode;
 use crate::core::{
     auth::HubAuth,
@@ -50,16 +50,16 @@ impl HostChange {
             return Ok(guard);
         };
         let s = (*guard).borrow_mut();
-        if let Some(old) = s.host_server.take() {
+        if let Some(old) = s.host.server.take() {
             // Keep admission fenced until every old credential user has exited.
-            s.host_draining = true;
+            s.host.draining = true;
             drop(guard);
             drop(old);
             guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
-            (*guard).borrow_mut().host_draining = false;
+            (*guard).borrow_mut().host.draining = false;
         }
         let s = (*guard).borrow_mut();
-        if !s.closing && !super::shutdown_requested() {
+        if !s.lifecycle.is_closing() && !super::shutdown_requested() {
             s.install_host_server(prepared);
         }
         Ok(guard)
@@ -101,7 +101,7 @@ pub(super) fn resolve_hosts(
 pub(super) fn refresh_host<S: BorrowMut<DaemonService>>(owner: &Mutex<S>) -> Result<(), String> {
     let mut guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
     let s = (*guard).borrow_mut();
-    if s.closing || s.purging || s.host_draining {
+    if s.lifecycle != DaemonLifecycle::Running || s.host.draining {
         return Ok(());
     }
     let raw = s.raw_config()?;
@@ -113,18 +113,19 @@ pub(super) fn refresh_host<S: BorrowMut<DaemonService>>(owner: &Mutex<S>) -> Res
     }
     let address = (*guard)
         .borrow_mut()
-        .host_server
+        .host
+        .server
         .as_ref()
         .map(|server| server.address);
     drop(guard);
     let checks = resolve_hosts(&raw, address)?;
     let mut guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
     let s = (*guard).borrow_mut();
-    if s.host_server.as_ref().map(|server| server.address) == address
-        && !s.purging
+    if s.host.server.as_ref().map(|server| server.address) == address
+        && !s.lifecycle.purge_in_flight()
         && s.raw_config()? == raw
     {
-        s.host_checks = checks;
+        s.host.checks = checks;
     }
     Ok(())
 }
@@ -144,29 +145,30 @@ pub(super) fn own_host(
 
 impl DaemonService {
     pub(super) fn install_host_server(&mut self, prepared: Option<PreparedHubServer>) {
-        self.host_server = prepared.map(|server| server.start(&self.local));
+        self.host.server = prepared.map(|server| server.start(&self.local));
         self.reconcile_local_channels_active();
     }
 
     /// A stopped listener has no authority, regardless of cached settings.
     pub(super) fn host_listener_authority(&self) -> Option<(SocketAddr, String, Option<String>)> {
         let server = self
-            .host_server
+            .host
+            .server
             .as_ref()
             .filter(|server| server.is_running())?;
-        let applied = self.applied_host_config.as_ref().unwrap_or(&Value::Null);
+        let applied = self.host.applied_config.as_ref().unwrap_or(&Value::Null);
         let mode = host_hub_auth_mode(applied);
         let token = applied["token"].as_str().filter(|_| mode == "token");
         Some((server.address, mode.to_owned(), token.map(str::to_owned)))
     }
 
     pub(super) fn host_socket_unchanged(&self, host: &Value) -> bool {
-        self.applied_host_config.as_ref().is_some_and(|applied| {
+        self.host.applied_config.as_ref().is_some_and(|applied| {
             HOST_LISTENER_FIELDS
                 .iter()
                 .all(|key| applied.get(*key) == host.get(*key))
                 && (host["enabled"] != true
-                    || self.host_server.as_ref().is_some_and(HubServer::is_running))
+                    || self.host.server.as_ref().is_some_and(HubServer::is_running))
         })
     }
 
@@ -179,17 +181,18 @@ impl DaemonService {
     }
 
     fn prepare_host_reload(&mut self, host: &Value) -> Result<HostChange, String> {
-        let running = self.host_server.as_ref().is_some_and(HubServer::is_running);
+        let running = self.host.server.as_ref().is_some_and(HubServer::is_running);
         let advertised_config = self
-            .applied_host_config
+            .host
+            .applied_config
             .as_ref()
             .filter(|_| running)
             .unwrap_or(host);
-        if self.active_settings_hub.is_some()
+        if self.companion.active_settings_hub.is_some()
             && host_hub::unspecified_bind(string(advertised_config, "bind"))
         {
             let observed = tailscale_advertised_host();
-            let projected = self.last_ui_frame.lock().ok().and_then(|frame| {
+            let projected = self.companion.last_frame.lock().ok().and_then(|frame| {
                 let value = frame.as_ref()?["settings"]["host_hub"].get("tailscale_url")?;
                 Some(value.as_str().and_then(|url| url::Url::parse(url).ok()))
             });
@@ -203,17 +206,18 @@ impl DaemonService {
                     _ => true,
                 }
             }) {
-                if let Ok(mut revision) = self.last_ui_revision.lock() {
+                if let Ok(mut revision) = self.companion.last_revision.lock() {
                     *revision = None;
                 }
             }
         }
         // Pinning the selected ephemeral port does not rotate the listener.
         let pinned = self
-            .host_server
+            .host
+            .server
             .as_ref()
             .filter(|s| s.is_running())
-            .zip(self.applied_host_config.as_ref())
+            .zip(self.host.applied_config.as_ref())
             .is_some_and(|(server, applied)| {
                 if applied["port"] != 0 {
                     return false;
@@ -223,9 +227,9 @@ impl DaemonService {
                 pinned == *host
             });
         if self.host_socket_unchanged(host) || pinned {
-            self.applied_host_config = Some(host.clone());
-            if pinned || matches!(self.host_hub_error, Some(super::HostHubError::Reload(_))) {
-                self.host_hub_error = None;
+            self.host.applied_config = Some(host.clone());
+            if pinned || matches!(self.host.error, Some(super::HostHubError::Reload(_))) {
+                self.host.error = None;
             }
             return Ok(HostChange::Unchanged);
         }
@@ -233,13 +237,13 @@ impl DaemonService {
             HostChange::Replace(None)
         } else {
             HostHubSettings::from_value(host)
-                .and_then(|settings| HostChange::prepare(settings, self.host_server.as_ref()))
+                .and_then(|settings| HostChange::prepare(settings, self.host.server.as_ref()))
                 .inspect_err(|error| {
-                    self.host_hub_error = Some(super::HostHubError::Reload(error.clone()))
+                    self.host.error = Some(super::HostHubError::Reload(error.clone()))
                 })?
         };
-        self.applied_host_config = Some(host.clone());
-        self.host_hub_error = None;
+        self.host.applied_config = Some(host.clone());
+        self.host.error = None;
         Ok(change)
     }
 }

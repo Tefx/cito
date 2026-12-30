@@ -1,7 +1,7 @@
 use super::{
     action::{add_warning, legacy_code, requires_auth_retry, STALE_HUB},
     projection::directory_identity,
-    shutdown_requested, DaemonService, HubAccess, HubWorker,
+    shutdown_requested, DaemonLifecycle, DaemonService, HubAccess, HubWorker,
 };
 use crate::core::primitives::split_scoped_id;
 use crate::core::{
@@ -403,8 +403,7 @@ impl ToolCall {
         let mut warnings = result
             .filter(|_| matches!(self, Self::Find { .. }))
             .and_then(|v| v["warnings"].as_array_mut());
-        !s.closing
-            && !s.purging
+        s.lifecycle == DaemonLifecycle::Running
             && !shutdown_requested()
             && s.slots
                 .keys()
@@ -489,7 +488,7 @@ pub(super) fn dispatch_validated_tool<S: std::borrow::BorrowMut<DaemonService>>(
         let access = {
             let mut guard = service.lock().map_err(|_| "Daemon lock poisoned")?;
             let s = (*guard).borrow_mut();
-            if s.closing || s.purging || shutdown_requested() {
+            if s.lifecycle != DaemonLifecycle::Running || shutdown_requested() {
                 return Err("Shutting down".into());
             }
             if name == "cito_status" {
@@ -511,7 +510,7 @@ pub(super) fn dispatch_validated_tool<S: std::borrow::BorrowMut<DaemonService>>(
     let (access, work) = {
         let mut guard = service.lock().map_err(|_| "Daemon lock poisoned")?;
         let s = (*guard).borrow_mut();
-        if s.closing || s.purging || shutdown_requested() {
+        if s.lifecycle != DaemonLifecycle::Running || shutdown_requested() {
             return Err("Shutting down".into());
         }
         let work = s.prepare_tool(name, args, meta, caller)?;
@@ -562,7 +561,7 @@ fn run_captured_tool<S: std::borrow::BorrowMut<DaemonService>>(
                 .find_listeners(args, None, |snapshots| {
                     let mut guard = service.lock().map_err(|_| "Daemon lock poisoned")?;
                     let s = (*guard).borrow_mut();
-                    if s.closing || s.purging || shutdown_requested() {
+                    if s.lifecycle != DaemonLifecycle::Running || shutdown_requested() {
                         return Err(STALE_HUB.into());
                     }
                     for (slot, result) in snapshots {

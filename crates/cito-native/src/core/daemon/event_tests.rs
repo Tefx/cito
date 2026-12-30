@@ -94,7 +94,7 @@ print(json.dumps(result))
         fs::write(&config.config_path,json!({"hubs":{"local":{"url":"local://","autoListen":false},"work":{"url":format!("http://{}", work.address),"autoListen":false}}}).to_string()).map_err(|e|e.to_string())?;
         let mut service = DaemonService::open(&config, &plugins)?;
         for kind in [HubWorker::AutoHuman, HubWorker::McpHealth] {
-            if let Some(worker) = service.workers.remove(&("work".into(), kind)) {
+            if let Some(worker) = service.hub_workers.workers.remove(&("work".into(), kind)) {
                 worker.join().unwrap();
             }
         }
@@ -155,7 +155,7 @@ fn device_rename_projects_this_device_and_retained_peers_on_only_the_selected_hu
         &[json!(record.to_string()), json!(work_id)],
     )?;
     let ui = Arc::new(UiMailbox::default());
-    service.ui = Some(ui.clone());
+    service.companion.mailbox = Some(ui.clone());
     let action = json!({"op":"set_device_host_name","request_id":"rename-desk","hub":"work",
         "expected_authority":service.hub_authority(&work),"host_id":"desk","host_name":"Workshop"});
     let mut stale = action.clone();
@@ -810,7 +810,7 @@ fn directory_scope_preserves_unconstrained_search_with_one_enabled_hub() -> Resu
     })?;
     f.service.reload_slots()?;
     let ui = Arc::new(UiMailbox::default());
-    f.service.ui = Some(ui.clone());
+    f.service.companion.mailbox = Some(ui.clone());
     for (query, all) in [("alice", true), ("hub:local alice", false)] {
         f.service
             .action(&json!({"op":"query_directory","hub":"","query":query,"request_id":query}))?;
@@ -1372,12 +1372,12 @@ fn trust_is_local_destination_bound_and_updates_existing_slot_clones() -> Result
     let s = &mut f.service;
     let url = format!("http://{}", f.work.address);
     let old = s.slot("work")?.clone();
-    let streams = s.events.len();
+    let streams = s.hub_workers.events.len();
     let revision = old.event_revision();
     s.action(&json!({"op":"setup_save_hub","edit":true,"original_name":"work","trust":"trusted"}))?;
     assert_eq!(old.route_trust(), HubTrust::Trusted);
     assert!(old.event_revision() > revision);
-    assert_eq!(s.events.len(), streams);
+    assert_eq!(s.hub_workers.events.len(), streams);
     assert!(Arc::ptr_eq(&s.slot("work")?.closed, &old.closed));
     assert_eq!(s.raw_config()?["hubs"]["work"]["trust"], "trusted");
     // Rejoining (not editing) resolves the actual saved destination first.
@@ -1536,7 +1536,7 @@ fn hub_saves_cancel_only_the_edited_and_saved_profiles() -> Result<(), String> {
             .clone()
     };
     let work = login(s, "work");
-    s.active_settings_hub = Some("work".into());
+    s.companion.active_settings_hub = Some("work".into());
     for action in [
         json!({"op":"setup_save_hub","name":"personal","name_explicit":true,"url":"http://127.0.0.1:1","user":"bob"}),
         json!({"op":"setup_save_hub","edit":true,"original_name":"","name":"personal","hub":"work","autoListen":false}),
@@ -1546,19 +1546,19 @@ fn hub_saves_cancel_only_the_edited_and_saved_profiles() -> Result<(), String> {
         assert!(personal.cancelled.load(Ordering::SeqCst));
         assert!(s.hub_control("personal").unwrap().login.is_none());
         assert!(!work.cancelled.load(Ordering::SeqCst));
-        assert_eq!(s.active_settings_hub.as_deref(), Some("work"));
+        assert_eq!(s.companion.active_settings_hub.as_deref(), Some("work"));
         assert_eq!(s.raw_config()?["hubs"]["personal"]["user"], "bob");
     }
     for (original, name, selected) in [
         ("personal", "office", "personal"),
         ("office", "personal", "personal"),
     ] {
-        s.active_settings_hub = Some(selected.into());
+        s.companion.active_settings_hub = Some(selected.into());
         let from = login(s, original);
         let to = login(s, name);
         s.action(&json!({"op":"setup_save_hub","edit":true,"original_name":original,"name":name}))?;
         assert!(from.cancelled.load(Ordering::SeqCst) && to.cancelled.load(Ordering::SeqCst));
-        assert!(s.active_settings_hub.is_none());
+        assert!(s.companion.active_settings_hub.is_none());
         assert!(Arc::ptr_eq(
             s.hub_control("work").unwrap().login.as_ref().unwrap(),
             &work
@@ -1666,7 +1666,7 @@ fn discovery_demand_restores_only_configured_manual_hard_exits() -> Result<(), S
             f.service.slots.remove("work").unwrap().close();
         }
         f.service.update_discovery_demand();
-        let activity = f.service.session_activity.as_mut().unwrap();
+        let activity = f.service.discovery.session_activity.as_mut().unwrap();
         activity.tick(&f.service.access.state, &[])?;
         assert_eq!(
             activity.discovery_pending(),
@@ -1685,7 +1685,7 @@ fn paused_discovery_skips_unconfigured_providers_and_refreshes_on_snapshot_and_m
     f.service.poll()?;
     assert!(f.calls("discover_sessions").is_empty());
     let mut previous = f.service.snapshot()?["directory_revision"]["by_hub"]["local"].clone();
-    let observed = f.service.hubs["local"]
+    let observed = f.service.hub_workers.hubs["local"]
         .observations
         .get(&HubWorker::Directory)
         .copied();
@@ -1696,7 +1696,7 @@ fn paused_discovery_skips_unconfigured_providers_and_refreshes_on_snapshot_and_m
     assert_eq!(read["directory_revision"]["by_hub"]["local"], previous);
     assert!(f.calls("discover_sessions").is_empty());
     assert_eq!(
-        f.service.hubs["local"]
+        f.service.hub_workers.hubs["local"]
             .observations
             .get(&HubWorker::Directory)
             .copied(),
@@ -1819,7 +1819,7 @@ fn shared_endpoint_probes_keep_session_results_and_generation_fences() -> Result
             .write_all(b"x")
             .map_err(|e| e.to_string())?;
     }
-    while f.service.probes.values().any(|probe| {
+    while f.service.discovery.probes.values().any(|probe| {
         probe
             .worker
             .as_ref()
@@ -1859,6 +1859,7 @@ fn shared_endpoint_probes_keep_session_results_and_generation_fences() -> Result
     f.service.schedule_probes()?;
     assert!(f
         .service
+        .discovery
         .probes
         .values()
         .any(|probe| probe.calm > 0 && probe.due > Instant::now() + Duration::from_secs(1)));
@@ -2056,14 +2057,15 @@ fn status_refresh_and_caller_share_one_deadline() -> Result<(), String> {
 fn disconnected_ui_revokes_all_visibility_demand_before_replacement() -> Result<(), String> {
     let mut f = Fixture::new()?;
     f.service.action(&json!({"op":"open_menu"}))?;
-    f.service.directory_open = true;
-    f.service.active_settings_hub = Some("local".into());
+    f.service.companion.directory_open = true;
+    f.service.companion.active_settings_hub = Some("local".into());
     let count = f.calls("discover_sessions").len();
     f.service.disconnect_ui();
-    assert!(!f.service.menu_open);
-    assert!(!f.service.directory_open);
-    assert!(f.service.active_settings_hub.is_none());
+    assert!(!f.service.companion.menu_open);
+    assert!(!f.service.companion.directory_open);
+    assert!(f.service.companion.active_settings_hub.is_none());
     f.service
+        .discovery
         .session_activity
         .as_mut()
         .unwrap()
@@ -2087,10 +2089,10 @@ fn replaced_ui_reader_cannot_restore_visibility_demand() -> Result<(), String> {
         let (old_generation, current_generation) = {
             let mut s = service.lock().unwrap();
             s.set_ui(Arc::new(UiMailbox::default()));
-            let old_generation = s.ui_generation;
+            let old_generation = s.companion.generation;
             s.set_ui(Arc::new(UiMailbox::default()));
-            assert!(s.ui_generation > old_generation);
-            (old_generation, s.ui_generation)
+            assert!(s.companion.generation > old_generation);
+            (old_generation, s.companion.generation)
         };
         // The old reader resumes only after the replacement mailbox is installed.
         for action in [
@@ -2102,16 +2104,16 @@ fn replaced_ui_reader_cannot_restore_visibility_demand() -> Result<(), String> {
                 http_actions::dispatch_action(&service, &action, Some(old_generation)).is_err()
             );
             let s = service.lock().unwrap();
-            assert!(!s.menu_open);
-            assert!(!s.directory_open);
-            assert!(s.active_settings_hub.is_none());
+            assert!(!s.companion.menu_open);
+            assert!(!s.companion.directory_open);
+            assert!(s.companion.active_settings_hub.is_none());
         }
         http_actions::dispatch_action(
             &service,
             &json!({"op":"open_menu"}),
             Some(current_generation),
         )?;
-        assert!(service.lock().unwrap().menu_open);
+        assert!(service.lock().unwrap().companion.menu_open);
         service.lock().unwrap().disconnect_ui();
         assert!(http_actions::dispatch_action(
             &service,
@@ -2119,10 +2121,10 @@ fn replaced_ui_reader_cannot_restore_visibility_demand() -> Result<(), String> {
             Some(current_generation),
         )
         .is_err());
-        assert!(!service.lock().unwrap().menu_open);
+        assert!(!service.lock().unwrap().companion.menu_open);
         // HTTP control remains independent of the companion connection.
         http_actions::dispatch_action(&service, &json!({"op":"open_menu"}), None)?;
-        assert!(service.lock().unwrap().menu_open);
+        assert!(service.lock().unwrap().companion.menu_open);
         Ok(())
     })();
     service.lock().unwrap().shutdown();
@@ -2132,17 +2134,17 @@ fn replaced_ui_reader_cannot_restore_visibility_demand() -> Result<(), String> {
 #[test]
 fn visibility_close_actions_emit_no_full_snapshot() -> Result<(), String> {
     let mut f = Fixture::new()?;
-    f.service.ui = Some(Arc::new(UiMailbox::default()));
+    f.service.companion.mailbox = Some(Arc::new(UiMailbox::default()));
     for close in ["close_menu", "close_settings", "close_directory"] {
         match close {
-            "close_menu" => f.service.menu_open = true,
-            "close_settings" => f.service.active_settings_hub = Some("local".into()),
-            _ => f.service.directory_open = true,
+            "close_menu" => f.service.companion.menu_open = true,
+            "close_settings" => f.service.companion.active_settings_hub = Some("local".into()),
+            _ => f.service.companion.directory_open = true,
         }
         f.service.push_ui();
-        f.service.ui.take().unwrap().close();
+        f.service.companion.mailbox.take().unwrap().close();
         let mailbox = Arc::new(UiMailbox::default());
-        f.service.ui = Some(mailbox.clone());
+        f.service.companion.mailbox = Some(mailbox.clone());
         f.service.action(&json!({"op":close}))?;
         // A close emits a cheap status projection without a correlated snapshot.
         let frame: Value = serde_json::from_slice(&mailbox.next().ok_or("Missing close frame")?)
@@ -2157,7 +2159,7 @@ fn visibility_close_actions_emit_no_full_snapshot() -> Result<(), String> {
 #[test]
 fn receiver_liveness_uses_authority_without_a_poll_worker() -> Result<(), String> {
     let f = Fixture::new()?;
-    assert!(f.service.workers.is_empty());
+    assert!(f.service.hub_workers.workers.is_empty());
     let row = f
         .service
         .state
@@ -2202,7 +2204,7 @@ fn open_settings_emits_inventory_changes_and_skips_identical_completions() -> Re
     for slot in f.service.slots.values() {
         slot.close();
     }
-    for event in f.service.events.drain(..) {
+    for event in f.service.hub_workers.events.drain(..) {
         event.join().map_err(|_| "Hub event reader panicked")?;
     }
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2225,8 +2227,8 @@ fn open_settings_emits_inventory_changes_and_skips_identical_completions() -> Re
     f.service.slots.insert("work".into(), slot.clone());
     let inventory = f.service.channel_inventory(&slot);
     inventory.refresh(&slot, 0)?;
-    f.service.active_settings_hub = Some("work".into());
-    f.service.ui = Some(mailbox.clone());
+    f.service.companion.active_settings_hub = Some("work".into());
+    f.service.companion.mailbox = Some(mailbox.clone());
     f.service.push_ui();
     assert!(mailbox.next().is_some());
     inventory.refresh(&slot, 1)?;
@@ -2240,9 +2242,9 @@ fn open_settings_emits_inventory_changes_and_skips_identical_completions() -> Re
     mailbox.close();
     inventory.refresh(&slot, 3)?;
     server.join().unwrap()?;
-    let last = f.service.last_ui_revision.lock().unwrap().clone();
+    let last = f.service.companion.last_revision.lock().unwrap().clone();
     f.service.push_ui();
-    assert_eq!(*f.service.last_ui_revision.lock().unwrap(), last);
+    assert_eq!(*f.service.companion.last_revision.lock().unwrap(), last);
     Ok(())
 }
 
@@ -2250,7 +2252,7 @@ fn open_settings_emits_inventory_changes_and_skips_identical_completions() -> Re
 fn closed_ui_emits_light_status_without_activity_history_or_inventory() -> Result<(), String> {
     let mut f = Fixture::new()?;
     let mailbox = Arc::new(UiMailbox::default());
-    f.service.ui = Some(mailbox.clone());
+    f.service.companion.mailbox = Some(mailbox.clone());
     f.service.push_ui();
     let initial: Value = serde_json::from_slice(&mailbox.next().ok_or("Missing initial state")?)
         .map_err(|e| e.to_string())?;
@@ -2265,7 +2267,7 @@ fn closed_ui_emits_light_status_without_activity_history_or_inventory() -> Resul
     assert_eq!(status["activity_has_any"], true);
     assert!(status.get("activity").is_none());
     assert!(status.get("settings").is_none());
-    f.service.menu_open = true;
+    f.service.companion.menu_open = true;
     f.service.push_ui();
     let full: Value = serde_json::from_slice(&mailbox.next().ok_or("Missing open-surface state")?)
         .map_err(|e| e.to_string())?;
@@ -2354,7 +2356,7 @@ fn directory_reference_breaks_ties_without_reordering_activity_or_mcp() -> Resul
 fn closed_settings_poll_gate_preserves_state_changes() -> Result<(), String> {
     let mut f = Fixture::new()?;
     let mailbox = Arc::new(UiMailbox::default());
-    f.service.ui = Some(mailbox.clone());
+    f.service.companion.mailbox = Some(mailbox.clone());
     f.service.push_ui();
     assert!(mailbox.next().is_some());
     assert!(!f.service.should_poll_push_ui());
@@ -2366,11 +2368,11 @@ fn closed_settings_poll_gate_preserves_state_changes() -> Result<(), String> {
     f.service.push_ui();
     assert!(mailbox.next().is_some());
     assert!(!f.service.should_poll_push_ui());
-    f.service.active_settings_hub = Some("local".into());
+    f.service.companion.active_settings_hub = Some("local".into());
     f.service.push_ui();
     assert!(mailbox.next().is_some());
     assert!(f.service.should_poll_push_ui());
-    f.service.active_settings_hub = None;
+    f.service.companion.active_settings_hub = None;
     assert!(f.service.should_poll_push_ui());
     f.service.push_ui();
     assert!(mailbox.next().is_some());
@@ -2456,6 +2458,7 @@ fn reload_inherits_only_matching_authorities_and_retires_their_observations() ->
         f.service.poll()?;
         assert!(f
             .service
+            .hub_workers
             .hubs
             .get("work")
             .is_some_and(|hub| hub.observations.contains_key(&HubWorker::Directory)));
@@ -2473,6 +2476,7 @@ fn reload_inherits_only_matching_authorities_and_retires_their_observations() ->
         assert_eq!(old.closed.load(Ordering::Acquire), !retained, "{field}");
         assert_eq!(
             f.service
+                .hub_workers
                 .hubs
                 .get("work")
                 .is_some_and(|hub| hub.observations.contains_key(&HubWorker::Directory)),
@@ -2481,6 +2485,7 @@ fn reload_inherits_only_matching_authorities_and_retires_their_observations() ->
         );
         assert_eq!(
             f.service
+                .hub_workers
                 .hubs
                 .get("work")
                 .and_then(|hub| hub.channel_inventory.as_ref())
@@ -2506,6 +2511,7 @@ fn hub_projection_reuses_the_captured_authorization_and_human_observation() -> R
     f.service.reload_slots()?;
     if let Some(worker) = f
         .service
+        .hub_workers
         .workers
         .remove(&("work".into(), HubWorker::AutoHuman))
     {
@@ -2635,37 +2641,49 @@ fn disabled_hub_preserves_active_settings_hub() -> Result<(), String> {
     let directory = ("work".to_owned(), HubWorker::Directory);
     assert!(f
         .service
+        .hub_workers
         .hubs
         .get("work")
         .is_some_and(|hub| hub.observations.contains_key(&HubWorker::Directory)));
-    f.service.active_settings_hub = Some("work".into());
+    f.service.companion.active_settings_hub = Some("work".into());
     f.service
         .action(&json!({"op":"setup_toggle_hub","hub":"work","enabled":false}))?;
     assert!(retired.closed.load(Ordering::Acquire));
     assert!(!f
         .service
+        .hub_workers
         .hubs
         .get("work")
         .is_some_and(|hub| hub.observations.contains_key(&HubWorker::Directory)));
-    assert!(!f.service.workers.contains_key(&directory));
+    assert!(!f.service.hub_workers.workers.contains_key(&directory));
     assert!(f
         .service
+        .hub_workers
         .hubs
         .get("work")
         .and_then(|hub| hub.channel_inventory.as_ref())
         .is_none());
-    assert_eq!(f.service.active_settings_hub.as_deref(), Some("work"));
+    assert_eq!(
+        f.service.companion.active_settings_hub.as_deref(),
+        Some("work")
+    );
     f.service.reload_slots()?;
-    assert_eq!(f.service.active_settings_hub.as_deref(), Some("work"));
+    assert_eq!(
+        f.service.companion.active_settings_hub.as_deref(),
+        Some("work")
+    );
     let settings = f.service.snapshot()?["settings"].clone();
     assert_eq!(settings["settings_hub"], "work");
     assert_eq!(settings["channels"], json!([]));
     f.service
         .action(&json!({"op":"hub_action","hub":"work","action":"disconnect"}))?;
-    assert_eq!(f.service.active_settings_hub.as_deref(), Some("work"));
+    assert_eq!(
+        f.service.companion.active_settings_hub.as_deref(),
+        Some("work")
+    );
     f.service
         .action(&json!({"op":"setup_remove_hub","hub":"work"}))?;
-    assert!(f.service.active_settings_hub.is_none());
+    assert!(f.service.companion.active_settings_hub.is_none());
     Ok(())
 }
 
@@ -2693,7 +2711,7 @@ fn ui_directory_open_is_async_and_superseded_without_blocking_close_directory() 
         while !mailbox.pending.lock().unwrap().is_empty() {
             let _ = mailbox.next();
         }
-        (s.ui_generation, mailbox)
+        (s.companion.generation, mailbox)
     };
     let (entered_tx, entered_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel();
@@ -2738,10 +2756,10 @@ fn ui_directory_open_is_async_and_superseded_without_blocking_close_directory() 
         "close_directory blocked behind open_directory: {:?}",
         close_start.elapsed()
     );
-    assert!(!service.lock().unwrap().directory_open);
+    assert!(!service.lock().unwrap().companion.directory_open);
     release_tx.send(()).map_err(|e| e.to_string())?;
     server.join().unwrap()?;
-    let worker = service.lock().unwrap().directory_worker.take();
+    let worker = service.lock().unwrap().companion.directory_worker.take();
     if let Some(worker) = worker {
         worker.join().unwrap();
     }
@@ -2761,7 +2779,7 @@ fn ui_directory_open_is_async_and_superseded_without_blocking_close_directory() 
         &json!({"op":"query_directory","query":"hub:work","request_id":"missing-slot"}),
         Some(ui_gen),
     )?;
-    let worker = service.lock().unwrap().directory_worker.take();
+    let worker = service.lock().unwrap().companion.directory_worker.take();
     if let Some(worker) = worker {
         worker.join().unwrap();
     }

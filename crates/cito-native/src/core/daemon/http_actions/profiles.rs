@@ -405,15 +405,15 @@ impl DaemonService {
         raw: &Value,
         edited: Option<&str>,
     ) -> Result<(), String> {
-        let address = self.host_server.as_ref().map(|server| server.address);
+        let address = self.host.server.as_ref().map(|server| server.address);
         super::super::host_hub::validate_hub_endpoints_with(raw, edited, |url| {
-            super::super::host_server::own_host(&self.host_checks, url, address)
+            super::super::host_server::own_host(&self.host.checks, url, address)
         })
     }
 
     fn teardown_hub_runtime(&mut self, hub: &str) -> Result<(), String> {
-        if self.active_settings_hub.as_deref() == Some(hub) {
-            self.active_settings_hub = None;
+        if self.companion.active_settings_hub.as_deref() == Some(hub) {
+            self.companion.active_settings_hub = None;
         }
         self.cancel_hub_interaction(hub);
         self.remove_slot(hub)?;
@@ -438,7 +438,7 @@ impl DaemonService {
             prune_hub_aliases(db, remaining, default_hub)
         })?;
         let token = crate::core::login::cache_path(&self.config.state_dir, hub)?;
-        self.hubs.remove(hub);
+        self.hub_workers.hubs.remove(hub);
         // APFS may resolve a lowercase lookup to another Hub's unmigrated
         // legacy credential. Only the actual directory spelling proves ownership.
         let _publication = crate::core::login::ACCOUNT_PUBLICATION
@@ -838,11 +838,16 @@ impl DaemonService {
                 Err(e) => Err(e.to_string()),
             }
         })?;
-        if let Some(previous) = self.hubs.remove(original).and_then(|hub| hub.control) {
+        if let Some(previous) = self
+            .hub_workers
+            .hubs
+            .remove(original)
+            .and_then(|hub| hub.control)
+        {
             self.hub_control_mut(name).discovery_stop = previous.discovery_stop;
         }
-        if self.activity_hub == *original {
-            self.activity_hub.clone_from(name);
+        if self.companion.activity_hub == *original {
+            self.companion.activity_hub.clone_from(name);
         }
         Ok(())
     }

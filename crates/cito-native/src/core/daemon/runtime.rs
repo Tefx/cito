@@ -77,7 +77,7 @@ pub(super) fn run_daemon_inner(
         }
     }
     service.record_owner()?;
-    let ui_demand = service.ui_launch.clone();
+    let ui_demand = service.companion.launch.clone();
     let service = Arc::new(Mutex::new(service));
     crate::core::signals::start(write_pipe.as_raw_fd());
     let previous_term = unsafe {
@@ -181,7 +181,7 @@ pub(super) fn run_daemon_inner(
         }) {
             let restart = if let Ok(mut s) = service.try_lock() {
                 s.disconnect_ui();
-                !s.closing && !shutdown_requested()
+                !s.lifecycle.is_closing() && !shutdown_requested()
             } else {
                 false
             };
@@ -278,11 +278,11 @@ pub(super) fn run_daemon_inner(
     }
     // Set closing before draining calls, then close the final host server after drain.
     let directory_worker = service.lock().ok().and_then(|mut s| {
-        s.closing = true;
-        s.ui_launch.attached.notify_all();
-        s.directory_pending = None;
+        s.lifecycle.begin_shutdown();
+        s.companion.launch.attached.notify_all();
+        s.companion.directory_pending = None;
         s.cancel_logins();
-        s.directory_worker.take()
+        s.companion.directory_worker.take()
     });
     if let Some(worker) = ui_launch {
         let _ = worker.join();
@@ -298,12 +298,12 @@ pub(super) fn run_daemon_inner(
     // and plugin processes without holding the action mutex.
     let (engine, listener) = {
         let mut s = service.lock().unwrap_or_else(|e| e.into_inner());
-        (s.local.clone(), s.host_server.take())
+        (s.local.clone(), s.host.server.take())
     };
     engine.shutdown_before(|| drop(listener));
     let mut session_activity = service.lock().ok().and_then(|mut s| {
         s.shutdown();
-        s.session_activity.take()
+        s.discovery.session_activity.take()
     });
     // Plugin workers drain after receivers stop, without retaining the service mutex.
     if let Some(activity) = session_activity.as_mut() {

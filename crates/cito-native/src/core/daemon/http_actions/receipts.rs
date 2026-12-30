@@ -104,18 +104,22 @@ pub(super) fn settle_action(
     if let Some(error) = failure {
         let op = string(action, "op");
         let has_receipt = match op {
-            "open_settings" => s.active_settings_hub.as_deref().is_some_and(|hub| {
-                if action["hub"].as_str().unwrap_or(&s.config.default_hub) != hub {
-                    return false;
-                }
-                let settings = s.settings_for_hub(hub);
-                if settings["channel_inventory_error"] != error {
-                    return false;
-                }
-                // Carry both projections in one frame. The companion knows the
-                // active tab and can fall back to a banner from this receipt.
-                s.emit(
-                    json!({"op":"settings","ok":false,"settings":settings,"hub":hub,
+            "open_settings" => s
+                .companion
+                .active_settings_hub
+                .as_deref()
+                .is_some_and(|hub| {
+                    if action["hub"].as_str().unwrap_or(&s.config.default_hub) != hub {
+                        return false;
+                    }
+                    let settings = s.settings_for_hub(hub);
+                    if settings["channel_inventory_error"] != error {
+                        return false;
+                    }
+                    // Carry both projections in one frame. The companion knows the
+                    // active tab and can fall back to a banner from this receipt.
+                    s.emit(
+                        json!({"op":"settings","ok":false,"settings":settings,"hub":hub,
                     "source_op":op,"request_id":action["request_id"],"error":error}),
                 );
                 true
@@ -124,7 +128,7 @@ pub(super) fn settle_action(
             "setup_save_hub" => {
                 // The companion correlates the receipt to the current form, or
                 // presents it as a standalone error if no form owns the request.
-                if s.active_settings_hub.is_some() {
+                if s.companion.active_settings_hub.is_some() {
                     s.emit_settings_receipt(action, &result, None);
                     true
                 } else {
@@ -186,7 +190,7 @@ impl DaemonService {
         lifecycle: Option<&ConfigSnapshot>,
         result: Result<Value, String>,
     ) -> Result<Value, String> {
-        let ingress_ui = (*guard).borrow_mut().ui_generation;
+        let ingress_ui = (*guard).borrow_mut().companion.generation;
         let mut result = result;
         if let Some(before) =
             lifecycle.filter(|_| operation["op"] == "setup_disconnect_all" && result.is_ok())
@@ -212,7 +216,7 @@ impl DaemonService {
             if purge {
                 s.check_update_reset()?;
             }
-            s.purging = true;
+            s.lifecycle.fence_purge();
             drop(guard);
             let removed = crate::core::config::with_config_lock(&target, || {
                 before.check_current(&config.config_path)?;
@@ -234,7 +238,7 @@ impl DaemonService {
                 .lock()
                 .map_err(|_| "Daemon lock poisoned during disconnect")?;
             let s = (*guard).borrow_mut();
-            s.purging = false;
+            s.lifecycle.release_purge();
             for p in plugins.agent_plugins() {
                 s.invalidate_setup(&p.id);
             }
@@ -268,8 +272,8 @@ impl DaemonService {
                     // The reset owns admission until all retired workers have exited.
                     let s = (*guard).borrow_mut();
                     let engine = s.local.clone();
-                    let listener = s.host_server.take();
-                    let mut activity = s.session_activity.take();
+                    let listener = s.host.server.take();
+                    let mut activity = s.discovery.session_activity.take();
                     let check = s.retire_update_check();
                     drop(guard);
                     if let Some(worker) = check {
@@ -284,9 +288,9 @@ impl DaemonService {
                         .lock()
                         .map_err(|_| "Daemon lock poisoned during reset")?;
                     let s = (*guard).borrow_mut();
-                    s.session_activity = Some(crate::core::session_activity::SessionActivity::new(
-                        &s.config, &s.plugins,
-                    ));
+                    s.discovery.session_activity = Some(
+                        crate::core::session_activity::SessionActivity::new(&s.config, &s.plugins),
+                    );
                     if let (Err(error), Ok(value)) = (shutdown, &mut result) {
                         add_warning(value, "warning", &format!("Badge cleanup failed: {error}"));
                     }
@@ -296,7 +300,7 @@ impl DaemonService {
                     guard = owner
                         .lock()
                         .map_err(|_| "Daemon lock poisoned during reset")?;
-                    (*guard).borrow_mut().purging = false;
+                    (*guard).borrow_mut().lifecycle.release_purge();
                     if let (Err(error), Ok(value)) = (purge, &mut result) {
                         crate::setup::purge_failure(
                             value,
@@ -326,7 +330,7 @@ impl DaemonService {
                 }
                 value
             });
-        if ingress_ui != s.ui_generation {
+        if ingress_ui != s.companion.generation {
             return result.map(|v| {
                 committed_projection(v, Err("STALE_GENERATION: UI changed during reset".into()))
             });
@@ -458,7 +462,7 @@ impl DaemonService {
     }
 
     fn composer_owns_action(&self, action: &Value) -> bool {
-        self.directory_open && action["request_id"].is_string()
+        self.companion.directory_open && action["request_id"].is_string()
     }
 
     pub(super) fn composer_authority_current(&self, action: &Value) -> bool {
@@ -600,6 +604,7 @@ impl DaemonService {
             .clear();
         if purge {
             let logins = self
+                .hub_workers
                 .hubs
                 .values_mut()
                 .filter_map(|hub| hub.control.as_mut()?.login.take())
@@ -618,17 +623,18 @@ impl DaemonService {
             for slot in self.slots.values() {
                 slot.close_and_drain()?;
             }
-            self.events
-                .extend(self.workers.drain().map(|(_, worker)| worker));
-            self.purging = true;
-            return Ok(Some(std::mem::take(&mut self.events)));
+            self.hub_workers
+                .events
+                .extend(self.hub_workers.workers.drain().map(|(_, worker)| worker));
+            self.lifecycle.fence_purge();
+            return Ok(Some(std::mem::take(&mut self.hub_workers.events)));
         }
         self.clear_disconnected_candidates();
         Ok(None)
     }
 
     fn clear_disconnected_candidates(&mut self) {
-        if let Some(activity) = self.session_activity.as_mut() {
+        if let Some(activity) = self.discovery.session_activity.as_mut() {
             for plugin in self.access.plugins.agent_plugins() {
                 activity.remove_candidates(&plugin.id);
             }
@@ -641,12 +647,12 @@ impl DaemonService {
         self.updates.next_check = Instant::now() + super::super::DaemonUpdates::INTERVAL;
         self.slots.clear();
         self.sync_activity_authorities()?;
-        for hub in self.hubs.values_mut() {
+        for hub in self.hub_workers.hubs.values_mut() {
             hub.channel_inventory = None;
             hub.mcp_health = None;
             hub.observations.clear();
         }
-        self.active_settings_hub = None;
+        self.companion.active_settings_hub = None;
         self.cancel_logins();
         self.join_recoveries();
         (|| -> Result<(), String> {

@@ -591,7 +591,7 @@ impl DaemonService {
         {
             // Reconsider every active binding on the next poll, without waiting
             // for the lease refresh interval or issuing RPCs from the edit.
-            for hub in self.hubs.values_mut() {
+            for hub in self.hub_workers.hubs.values_mut() {
                 hub.observations
                     .retain(|kind, _| !matches!(kind, HubWorker::Listener(_)));
             }
@@ -641,13 +641,13 @@ impl DaemonService {
                 continue;
             }
             let key = (slot_name, HubWorker::AutoHuman);
-            if self.workers.contains_key(&key) {
+            if self.hub_workers.workers.contains_key(&key) {
                 continue;
             }
             let state = self.state.clone();
             let host = self.host_id.clone();
             let host_name = self.host_name.clone();
-            self.workers.insert(
+            self.hub_workers.workers.insert(
                 key,
                 thread::Builder::new()
                     .spawn(move || {

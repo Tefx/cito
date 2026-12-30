@@ -282,7 +282,7 @@ impl DaemonService {
     }
 
     pub(in crate::core::daemon) fn flush_acks(&mut self) {
-        if let Ok(mut retries) = self.ack_backoff.lock() {
+        if let Ok(mut retries) = self.hub_workers.ack_backoff.lock() {
             retries.retain(|hub, retry| {
                 self.slots.get(hub).is_some_and(|slot| {
                     slot.authority_id == retry.authority && !slot.closed.load(Ordering::Acquire)
@@ -293,7 +293,7 @@ impl DaemonService {
             if !slot.can_schedule_rpc() {
                 continue;
             }
-            if self.ack_backoff.lock().is_ok_and(|retries| {
+            if self.hub_workers.ack_backoff.lock().is_ok_and(|retries| {
                 retries
                     .get(hub)
                     .is_some_and(|retry| retry.due > Instant::now())
@@ -302,6 +302,7 @@ impl DaemonService {
             }
             let worker_key = (hub.clone(), HubWorker::Acks);
             if self
+                .hub_workers
                 .workers
                 .get(&worker_key)
                 .is_some_and(|w| !w.is_finished())
@@ -326,7 +327,7 @@ impl DaemonService {
             }
             let slot = slot.clone();
             let db = self.state.db.clone();
-            let backoff = self.ack_backoff.clone();
+            let backoff = self.hub_workers.ack_backoff.clone();
             let flush = move || {
                 // Filter by authority before paging; retired profiles must not
                 // starve the current one, even when their rows sort first.
@@ -431,7 +432,7 @@ impl DaemonService {
             };
             match thread::Builder::new().spawn(flush) {
                 Ok(worker) => {
-                    self.workers.insert(worker_key, worker);
+                    self.hub_workers.workers.insert(worker_key, worker);
                 }
                 Err(error) => eprintln!("cito: cannot start ACK flush: {error}"),
             }

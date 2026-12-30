@@ -3,10 +3,10 @@ use super::*;
 
 impl DaemonService {
     pub fn poll(&mut self) -> Result<(), String> {
-        if self.purging {
+        if self.lifecycle.purge_in_flight() {
             return Ok(());
         }
-        self.events.retain(|event| !event.is_finished());
+        self.hub_workers.events.retain(|event| !event.is_finished());
         self.refresh_setup_inspections();
         self.reload_current()?;
         self.poll_current_slots()
@@ -15,7 +15,7 @@ impl DaemonService {
     pub(super) fn poll_current_slots(&mut self) -> Result<(), String> {
         // Successful background RPCs or event reconnection supersede transport
         // errors, but cannot resolve a rejected configuration edit.
-        for (hub, runtime) in &mut self.hubs {
+        for (hub, runtime) in &mut self.hub_workers.hubs {
             if runtime.last_error.as_ref().is_some_and(|issue| {
                 issue.diagnostic().1
                     && self
@@ -26,8 +26,11 @@ impl DaemonService {
                 runtime.last_error = None;
             }
         }
-        self.hubs.retain(|_, runtime| !runtime.is_empty());
+        self.hub_workers
+            .hubs
+            .retain(|_, runtime| !runtime.is_empty());
         let finished: Vec<_> = self
+            .hub_workers
             .workers
             .iter()
             .filter(|(_, worker)| worker.is_finished())
@@ -37,14 +40,14 @@ impl DaemonService {
             .iter()
             .any(|(_, kind)| matches!(kind, HubWorker::Channels | HubWorker::McpHealth));
         for key in finished {
-            if let Some(worker) = self.workers.remove(&key) {
+            if let Some(worker) = self.hub_workers.workers.remove(&key) {
                 let _ = worker.join();
             }
         }
         self.flush_acks();
         // The registry owns background tasks; the per-hub owner serializes these
         // tasks with explicit reads and mutations outside the service mutex.
-        if let Some(selected) = &self.active_settings_hub {
+        if let Some(selected) = &self.companion.active_settings_hub {
             let slots: Vec<_> = self
                 .slots
                 .values()
@@ -53,7 +56,7 @@ impl DaemonService {
                     let key = (slot.name.clone(), HubWorker::Channels);
                     (slot.local.is_none()
                         && (selected || slot.auth_valid())
-                        && !self.workers.contains_key(&key))
+                        && !self.hub_workers.workers.contains_key(&key))
                     .then(|| (key, slot.clone(), selected))
                 })
                 .collect();
@@ -64,7 +67,7 @@ impl DaemonService {
                     (cached.refresh_due(&slot, selected), cached.completed_gen)
                 };
                 if due {
-                    self.workers.insert(
+                    self.hub_workers.workers.insert(
                         key,
                         spawn_worker(move || {
                             let _ = inventory.refresh(&slot, observed_gen);
@@ -78,17 +81,18 @@ impl DaemonService {
             let key = (hub.clone(), HubWorker::Directory);
             let revision = slot.event_revision();
             let due = self
+                .hub_workers
                 .hubs
                 .get(hub)
                 .and_then(|runtime| runtime.observations.get(&HubWorker::Directory))
                 .is_none_or(|(seen, at)| *seen != revision || *at <= Instant::now());
-            if due && !self.workers.contains_key(&key) && slot.can_schedule_rpc() {
+            if due && !self.hub_workers.workers.contains_key(&key) && slot.can_schedule_rpc() {
                 let slot = slot.clone();
                 let access = self.access.clone();
                 let state = self.state.clone();
                 let host_id = self.host_id.clone();
                 let flights = self.directory_flights.clone();
-                self.workers.insert(
+                self.hub_workers.workers.insert(
                     key,
                     spawn_worker(move || {
                         let refreshed = flights.refresh(&slot);
@@ -119,7 +123,8 @@ impl DaemonService {
                         wake_daemon();
                     })?,
                 );
-                self.hubs
+                self.hub_workers
+                    .hubs
                     .entry(hub.clone())
                     .or_default()
                     .observations
@@ -140,7 +145,7 @@ impl DaemonService {
                 )
             })
             .collect();
-        for (hub, runtime) in &mut self.hubs {
+        for (hub, runtime) in &mut self.hub_workers.hubs {
             let live_slot = self.access.slots.contains_key(hub);
             runtime.observations.retain(|kind, _| match kind {
                 HubWorker::Directory => live_slot,
@@ -155,7 +160,7 @@ impl DaemonService {
                 hub.to_owned(),
                 HubWorker::Listener(string(&row, "listener_id").to_owned()),
             );
-            if self.workers.contains_key(&key) {
+            if self.hub_workers.workers.contains_key(&key) {
                 continue;
             }
             let Ok(slot) = self.slot(hub).cloned() else {
@@ -185,6 +190,7 @@ impl DaemonService {
             if !retry_due
                 && !heartbeat_due
                 && self
+                    .hub_workers
                     .hubs
                     .get(hub)
                     .and_then(|runtime| runtime.observations.get(&key.1))
@@ -257,7 +263,8 @@ impl DaemonService {
                     }
                 }
             })?;
-            self.hubs
+            self.hub_workers
+                .hubs
                 .entry(key.0.clone())
                 .or_default()
                 .observations
@@ -265,35 +272,39 @@ impl DaemonService {
                     key.1.clone(),
                     (revision, Instant::now() + Duration::from_secs(30)),
                 );
-            self.workers.insert(key, worker);
+            self.hub_workers.workers.insert(key, worker);
         }
         self.update_discovery_demand();
         let live = self.live_receivers()?;
         let changed = self
+            .discovery
             .session_activity
             .as_mut()
             .map(|activity| activity.tick(&self.access.state, &live))
             .transpose()?
             .unwrap_or(false);
-        self.discovery_revision = self.discovery_revision.wrapping_add(u64::from(changed));
+        self.discovery.revision = self.discovery.revision.wrapping_add(u64::from(changed));
         self.auto_listen()?;
-        if changed || projection_finished || self.last_ui.elapsed() >= Duration::from_secs(1) {
+        if changed
+            || projection_finished
+            || self.companion.last_push.elapsed() >= Duration::from_secs(1)
+        {
             if self.should_poll_push_ui() {
                 self.push_ui();
             }
-            self.last_ui = Instant::now();
+            self.companion.last_push = Instant::now();
         }
         Ok(())
     }
 
     pub(super) fn should_poll_push_ui(&self) -> bool {
-        if self.ui.is_none() {
+        if self.companion.mailbox.is_none() {
             return false;
         }
-        if self.active_settings_hub.is_some() {
+        if self.companion.active_settings_hub.is_some() {
             return true;
         }
-        let Ok(previous) = self.last_ui_revision.lock() else {
+        let Ok(previous) = self.companion.last_revision.lock() else {
             return true;
         };
         // Closed Settings cannot be invalidated by embedded channel inventories.
@@ -527,7 +538,7 @@ impl DaemonService {
             .to_string();
             groups.entry(key).or_default().push(row);
         }
-        self.probes.retain(|key, probe| {
+        self.discovery.probes.retain(|key, probe| {
             groups.contains_key(key)
                 || probe
                     .worker
@@ -542,12 +553,16 @@ impl DaemonService {
                     Ok(json!([row["hub"], row["binding_generation"], row["owner_token"],pending]).to_string())
                 })
                 .collect::<Result<_,_>>()?;
-            let probe = self.probes.entry(key).or_insert_with(|| EndpointProbe {
-                due: Instant::now(),
-                calm: 0,
-                bindings: bindings.clone(),
-                worker: None,
-            });
+            let probe = self
+                .discovery
+                .probes
+                .entry(key)
+                .or_insert_with(|| EndpointProbe {
+                    due: Instant::now(),
+                    calm: 0,
+                    bindings: bindings.clone(),
+                    worker: None,
+                });
             if probe
                 .worker
                 .as_ref()
@@ -559,7 +574,7 @@ impl DaemonService {
                     .and_then(|worker| worker.join().ok().flatten());
                 let quiet = observation.is_some();
                 if let (Some(activity), Some(observation)) =
-                    (&mut self.session_activity, observation)
+                    (&mut self.discovery.session_activity, observation)
                 {
                     activity.observe_badge(&observation);
                 }
