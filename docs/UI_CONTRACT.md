@@ -106,7 +106,8 @@ Extends Section 2 under Option C ("Calm Editorial Control Room", `src/macos/Cito
    - Placed strictly in two locations: the **`Manage <hub>` sheet footer** (leading subtle button) and each remote Hub's **`···` overflow menu** (never crowding the primary Hub row).
    - OIDC Hubs copy credential-free invite immediately. Token Hubs copy a redacted reviewable template by default, with an explicit secondary confirmation option `Copy with Access Token…`.
 3. **Add Hub Defaults & Manual Setup Parity**:
-   - For new Hubs, offer `Auto-listen on this Mac` in both Manual setup and invite review. With known access, check it by default for Token / No Auth and leave it unchecked for Team Sign-In. With Automatic access, offer `Use access default`, `On`, or `Off`; the daemon resolves the default on save. Never read this choice from an invite.
+   - In Manual setup and invite review, resolve Automatic access for the current URL before enabling `Add Hub`. Show the `Auto-listen on this Mac` checkbox before submission: checked by default for new Token / No Auth Hubs, unchecked for Team Sign-In. Keep the user’s choice for that URL and access mode. Never inherit it from an invite.
+   - A redacted Token invite shows an empty `Access Token` secure field. Require a token unless the same Hub can reuse a saved one. Changing the URL or resetting review clears the entry. Invites with a token do not show a replacement field.
    - `Add Hub → Manual setup…` includes `Set as default Hub on this Mac` matching invite review.
 
 ### 3.4 Inbox & Quick Search (`InboxView.swift`, `QuickSearchView.swift`, `QuickSearchComposer.swift`)

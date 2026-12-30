@@ -558,7 +558,26 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             let (raw, remote_default) = s.config_snapshot()?.invite_config()?;
             // A preview must not reload slots, start workers or publish state.
             if op == "paste_hub_invite" && action["parse_only"] == true {
-                let preview = preview_hub_invite(action, &raw, remote_default, &state_dir)?;
+                let address = s.host_server.as_ref().map(|server| server.address);
+                drop(guard);
+                let mut preview = preview_hub_invite(action, &raw, remote_default, &state_dir)?;
+                // Parsing alone stays offline. Only the local editor can opt in to
+                // an unauthenticated health check, never the clipboard payload.
+                if action["resolve_auth"] == true && preview["auth_mode"] == "auto" {
+                    let url = string(&preview, "url");
+                    preview["auth_mode"] = if super::host_hub::is_own_host_hub_url(url, address) {
+                        Value::Null
+                    } else if let super::HubProbeOutcome::Healthy { auth_mode, .. } =
+                        probe_hub_health(url, true)
+                    {
+                        json!(auth_mode)
+                    } else {
+                        Value::Null
+                    };
+                }
+                guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
+                let s = (*guard).borrow_mut();
+                s.check_action(ui)?;
                 s.emit(json!({"op":"hub_invite","source_op":op,"request_id":action["request_id"],"config":preview}));
                 return Ok(json!({"ok":true,"config":preview}));
             }
@@ -706,7 +725,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             submitted["config"] = config;
             let target =
                 HubSaveTarget::resolve(&submitted, &before, invited.or(rejoin), replay.as_deref())?;
-            // A URL preview doesn't contact the Hub. Only default a fresh, resolved
+            // Direct callers may omit the choice. Default only a fresh, resolved
             // Add Hub, never a rejoin, an edit, an offline guess or a CLI paste.
             if op == "setup_save_hub"
                 && submitted["edit"] != true

@@ -1029,6 +1029,7 @@ struct HubInviteConfig: Decodable, Equatable {
     private let redirect_port: InvitePort?, redirectPort: InvitePort?, oidcRedirectPort: InvitePort?
 
     var authenticationMode: String? { authMode ?? auth_mode }
+    var access: HubFormAuthMode { authenticationMode.flatMap(HubFormAuthMode.init(rawValue:)) ?? .auto }
     var oidcIssuerURL: String? { issuer ?? oidcIssuer }
     var oidcClientID: String? {
         if let clientId { return clientId }

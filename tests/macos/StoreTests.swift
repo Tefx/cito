@@ -3883,7 +3883,7 @@ private func addHubWithOptionalName() throws {
     try expect(settings.hubNameProposal(for: target) == nil)
     try expect(!settings.saveHub(original: nil, name: "", url: url, auth: .auto,
                                  reviewedName: .init(wrappedValue: "old")) && f.written.isEmpty)
-    try f.receive(.hubInvite, ["request_id": active["request_id"]!, "source_op": "paste_hub_invite", "config": ["resolved_name": "hub"]])
+    try f.receive(.hubInvite, ["request_id": active["request_id"]!, "source_op": "paste_hub_invite", "config": ["resolved_name": "hub", "auth_mode": "none"]])
     let proposal = try settings.hubNameProposal(for: target).unwrap("No proposal for current URL")
     try expect(proposal.name.wrappedValue == "hub" && settings.hubNameProposal(for: oldTarget) == nil && settings.invite == nil)
     try expect(!settings.saveHub(original: nil, name: "", url: oldTarget.url, auth: .auto, reviewedName: proposal.name))
@@ -3896,6 +3896,10 @@ private func addHubWithOptionalName() throws {
     settings.clearHubNamePreview()
     settings.editHub(.init(name: "", key: "url"), text: url, original: "")
     settings.editHub(.init(name: "", key: "trust"), text: "trusted", original: "untrusted")
+    try expect(!settings.saveHub(original: nil, name: "Chosen", url: url, auth: .auto) && f.written.isEmpty)
+    settings.previewHubName(for: target)
+    let named = try f.action(.pasteHubInvite)
+    try f.receive(.hubInvite, ["request_id": named["request_id"]!, "config": ["resolved_name": "hub", "auth_mode": "none"]])
     try expect(settings.saveHub(original: nil, name: "Chosen", url: url, auth: .auto))
     let explicit = try f.action(.setupSaveHub)
     try expect(explicit["name"] as? String == "Chosen" && explicit["name_explicit"] as? Bool == true && explicit["expected_name"] == nil)
@@ -3915,7 +3919,8 @@ private func hubDiscoveryNameChange() throws {
     settings.editHub(field, text: target.url, original: "")
     settings.previewHubName(for: target)
     let preview = try f.action(.pasteHubInvite)
-    try f.receive(.hubInvite, ["request_id": preview["request_id"]!, "source_op": "paste_hub_invite", "config": ["resolved_name": "hub"]])
+    try f.receive(.hubInvite, ["request_id": preview["request_id"]!, "source_op": "paste_hub_invite", "config": ["resolved_name": "hub", "auth_mode": "oidc"]])
+    settings.setManualAutoListen(true, for: target)
     let initial = try settings.hubNameProposal(for: target).unwrap("No initial proposal")
     let choice = SettingsStore.PromptGuardChoice(trust: .trusted, url: target.url)
     try expect(!settings.saveHub(original: nil, name: "New", url: "https://other.example.com", auth: .auto, promptGuard: choice))
@@ -3936,6 +3941,7 @@ private func hubDiscoveryNameChange() throws {
     try expect(save(revised.name))
     let second = try f.action(.setupSaveHub)
     try expect(second["expected_name"] as? String == "discovered" && second["name"] == nil)
+    try expect(first["auto_listen"] as? Bool == true && second["auto_listen"] as? Bool == true)
     for action in [first, second] { try expect(action["trust"] as? String == "trusted" && action["trust_url"] as? String == target.url) }
     try f.receive(.settings, ["request_id": second["request_id"]!, "source_op": "setup_save_hub", "ok": true, "committed": true])
     try expect(f.app.drafts[.settingsHubField(field)] == nil && f.written.isEmpty)
@@ -4009,6 +4015,7 @@ private func joinDefaultChoice() throws {
         let preview = try f.action(.pasteHubInvite)
         var config: [String: Any] = ["url": url, "endpoint": url, "resolved_name": "studio", "review": ["revision": "rev",
             "rejoin": false, "enabled": item.enabled, "has_saved_token": false, "has_invite_token": false]]
+        config["auth_mode"] = "none"
         config["set_default"] = item.preference
         config["trust"] = "trusted"
         try f.receive(.hubInvite, ["request_id": preview["request_id"]!, "config": config])
@@ -4046,16 +4053,19 @@ private func inviteStore() throws {
     let preview = try f.action(.pasteHubInvite)
     try expect(preview["parse_only"] as? Bool == true)
     let invite: [String: Any] = ["url": "https://work.example.com", "endpoint": "https://work.example.com", "name": "work",
-                                 "token": "ignored-secret", "review": ["revision": "generation", "rejoin": false, "enabled": true,
+                                 "auth_mode": "token", "token": "ignored-secret", "review": ["revision": "generation", "rejoin": false, "enabled": true,
                                                                        "has_saved_token": false, "has_invite_token": true]]
     try f.receive(.hubInvite, ["request_id": "unsolicited", "config": invite])
     try expect(settings.invite == nil)
     try f.receive(.hubInvite, ["request_id": preview["request_id"]!, "config": invite])
     let reviewed = try settings.invite.unwrap("No invite review")
-    try expect(reviewed.canJoin && reviewed.usesInviteToken && f.written.isEmpty)
+    try expect(reviewed.canJoin && reviewed.usesInviteToken && !reviewed.showsTokenField && f.written.isEmpty)
+    settings.editInviteToken("replacement", for: reviewed)
     try expect(settings.joinInvite(reviewed))
     let join = try f.action(.setupSaveHub)
     try expect(join["trust"] == nil && join["trust_url"] == nil && settings.joinTrust == .untrusted)
+    let intent = try (join["reviewed_invite"] as? [String: Any]).unwrap("Missing reviewed invite")
+    try expect((intent["changes"] as? [String: String])?.isEmpty == true && intent["token_url"] == nil)
     try expect(join["expected_name"] as? String == "work" && join["set_default"] as? Bool == false &&
                (join["reviewed_invite"] as? [String: Any])?["revision"] as? String == "generation")
     try f.receive(.settings, ["request_id": join["request_id"]!, "source_op": "setup_save_hub", "ok": false,
@@ -4067,6 +4077,60 @@ private func inviteStore() throws {
     try expect(replacement["parse_only"] as? Bool == true && (replacement["invite"] as? String)?.contains("secret") == false)
     settings.joinInvite(reviewed)
     try expect(f.written.isEmpty, "Old review was usable after URL changed")
+}
+
+@MainActor
+private func redactedInviteToken() throws {
+    let f = StoreFixture(), store = f.app.settings
+    let url = "https://hub.example.com", next = url + "/other"
+    func receive(_ request: [String: Any], _ url: String, revision: String = "original", saved: Bool = false) throws {
+        try f.receive(.hubInvite, ["request_id": request["request_id"]!, "config": ["url": url, "endpoint": url,
+            "auth_mode": "token", "name": "team", "review": ["revision": revision, "rejoin": saved, "enabled": true,
+            "has_saved_token": saved, "has_invite_token": revision != "original"]]])
+    }
+    store.reviewInvite("{\"url\":\"\(url)\",\"auth_mode\":\"token\"}")
+    try receive(f.action(.pasteHubInvite), url)
+    let empty = try store.invite.unwrap("Missing redacted review")
+    try expect(empty.showsTokenField && empty.token.isEmpty && !store.canSubmitInvite && !store.joinInvite(empty) && f.written.isEmpty)
+    store.editInviteToken("first-token", for: empty)
+    let first = try store.invite.unwrap("Missing draft")
+    store.reviewInviteToken(first)
+    let stale = try f.action(.pasteHubInvite)
+    let pending = try store.invite.unwrap("Missing in-flight review")
+    try expect(!store.joinInvite(pending, editedURL: next))
+    let changed = try f.action(.pasteHubInvite)
+    try expect(changed["invite"] as? String == next && changed["token_url"] == nil && (changed["changes"] as? [String: String])?.isEmpty == true)
+    try receive(changed, next)
+    try receive(stale, url, revision: "stale")
+    store.editInviteToken("stale-edit", for: first)
+    try expect(store.invite?.token == "" && !store.canSubmitInvite)
+    let current = try store.invite.unwrap("Missing new endpoint")
+    store.setJoinAutoListen(false)
+    store.editInviteToken("new-token", for: current)
+    let draft = try store.invite.unwrap("Missing edited draft")
+    store.reviewInviteToken(draft)
+    let check = try f.action(.pasteHubInvite)
+    try expect(check["parse_only"] as? Bool == true && check["revision"] as? String == "original" && check["resolve_auth"] == nil)
+    try expect(!store.canSubmitInvite && !store.joinInvite(draft) && f.written.isEmpty)
+    try receive(check, next, revision: "edited")
+    let ready = try store.invite.unwrap("Missing token review")
+    try expect(ready.showsTokenField && store.canSubmitInvite && store.joinInvite(ready))
+    let action = try f.action(.setupSaveHub)
+    let intent = try (action["reviewed_invite"] as? [String: Any]).unwrap("Missing reviewed token")
+    try expect(intent["revision"] as? String == "edited" && action["auto_listen"] as? Bool == false)
+    for fields in [check, intent] {
+        try expect(fields["token_url"] as? String == next && (fields["changes"] as? [String: String]) == ["token": "new-token"])
+    }
+    try f.receive(.settings, ["request_id": action["request_id"]!, "source_op": "setup_save_hub", "committed": true])
+    try expect(store.invite == nil)
+    try f.snapshot(hubs: [storeHub("team", ["url": next, "auto_listen": false, "auth_mode": "token", "has_saved_token": true])])
+    store.reviewInvite(next)
+    try receive(f.action(.pasteHubInvite), next, saved: true)
+    let rejoin = try store.invite.unwrap("Missing rejoin")
+    try expect(rejoin.canKeepToken && rejoin.token.isEmpty && store.canSubmitInvite && store.joinInvite(rejoin))
+    let keep = try f.action(.setupSaveHub)
+    let saved = try (keep["reviewed_invite"] as? [String: Any]).unwrap("Missing rejoin intent")
+    try expect(saved["token_url"] == nil && (saved["changes"] as? [String: String])?.isEmpty == true)
 }
 
 @MainActor
@@ -5362,8 +5426,13 @@ private func renderedAddHubSafety() throws {
     let url = "https://studio.example.com"
     settings.reviewInvite(url)
     let request = try f.action(.pasteHubInvite)
-    try f.receive(.hubInvite, ["request_id": request["request_id"]!, "config": ["url": url, "endpoint": url, "name": "studio",
+    try f.receive(.hubInvite, ["request_id": request["request_id"]!, "config": ["url": url, "endpoint": url, "name": "studio", "auth_mode": "token",
         "review": ["revision": "review", "rejoin": false, "enabled": true, "has_saved_token": false, "has_invite_token": false]]])
+    host.layout()
+    try host.expectLabel("Access Token")
+    try host.expectLabel("Auto-listen on this Mac")
+    let fields = host.views(NSSecureTextField.self)
+    try expect(fields.count == 2 && fields.allSatisfy { $0.stringValue.isEmpty } && !settings.canSubmitInvite)
     try expect(settings.invite?.canJoin == true && settings.joinTrust == .untrusted)
     let cases: [(HubTrust, String, String)] = [
         (.untrusted, "Warn Agents (Default)", "Warns agents about messages from unverified senders."),
@@ -5501,52 +5570,67 @@ private func teamVisibilityStore() throws {
 
 @MainActor
 private func hubInvitesOnboarding() throws {
+    let url = "https://hub.example.com"
     for mode in [HubFormAuthMode.none, .token, .oidc, .auto] {
         let f = StoreFixture(), settings = f.app.settings
         settings.reviewInvite("https://hub.example.com")
         let request = try f.action(.pasteHubInvite)
         try f.receive(.hubInvite, ["source_op": "paste_hub_invite", "request_id": request["request_id"]!, "config": [
             "auth_mode": mode.rawValue, "url": "https://hub.example.com", "endpoint": "https://hub.example.com", "resolved_name": "team",
-            "review": ["revision": "review", "rejoin": false, "enabled": true, "has_saved_token": false, "has_invite_token": false],
+            "review": ["revision": "review", "rejoin": false, "enabled": true, "has_saved_token": false, "has_invite_token": mode == .token],
             "auto_listen": mode == .oidc,
         ]])
         let initial = mode == .auto ? nil : mode != .oidc
         try expect(settings.joinAutoListen == initial, "Never import Auto-listen from clipboard data")
         if let initial { settings.setJoinAutoListen(!initial) }
         let reviewed = try settings.invite.unwrap("Missing reviewed invite")
+        try expect(request["resolve_auth"] as? Bool == true)
+        guard let initial else {
+            try expect(!settings.joinInvite(reviewed) && f.written.isEmpty)
+            settings.retryInviteReview()
+            let retry = try f.action(.pasteHubInvite)
+            try expect(retry["invite"] as? String == url && retry["resolve_auth"] as? Bool == true)
+            continue
+        }
         try expect(settings.joinInvite(reviewed))
         let save = try f.action(.setupSaveHub)
-        try expect(save["auto_listen"] as? Bool == initial.map { !$0 })
+        try expect(save["auto_listen"] as? Bool == !initial)
         let manual = StoreFixture()
-        try expect(manual.app.settings.saveHub(original: nil, name: "team", url: "https://hub.example.com", auth: mode, setDefault: true))
+        try expect(manual.app.settings.saveHub(original: nil, name: "team", url: url, auth: mode, setDefault: true))
         let manualSave = try manual.action(.setupSaveHub)
-        try expect(manualSave["autoListen"] as? Bool == initial && manualSave["set_default"] as? Bool == true)
-    }
+        try expect(manualSave["auto_listen"] as? Bool == initial && manualSave["set_default"] as? Bool == true)
 
-    let url = "https://hub.example.com"
-    for choice in [true, false] {
-        let manual = StoreFixture()
-        try expect(manual.app.settings.saveHub(original: nil, name: "team", url: url, auth: .auto,
-                                               token: "shared-key", tokenURL: url, autoListen: choice))
-        let save = try manual.action(.setupSaveHub)
-        try expect(save["auth_mode"] == nil && save["autoListen"] as? Bool == choice)
-        try expect(save["token"] as? String == "shared-key" && save["token_url"] as? String == url)
-
-        let f = StoreFixture(), settings = f.app.settings
-        settings.reviewInvite(url)
-        let request = try f.action(.pasteHubInvite)
-        try f.receive(.hubInvite, ["request_id": request["request_id"]!, "config": [
-            "auth_mode": "auto", "url": url, "endpoint": url, "resolved_name": "team",
-            "review": ["revision": "review", "rejoin": false, "enabled": true, "has_saved_token": false, "has_invite_token": false],
-        ]])
-        settings.setJoinAutoListen(!choice)
-        settings.setJoinAutoListen(nil)
-        try expect(settings.joinAutoListen == nil)
-        settings.setJoinAutoListen(choice)
-        let review = try settings.invite.unwrap("Missing automatic invite")
-        try expect(settings.joinInvite(review))
-        let join = try f.action(.setupSaveHub)
-        try expect(join["auto_listen"] as? Bool == choice)
+        for enabled in [true, false] {
+            let fixture = StoreFixture(), store = fixture.app.settings
+            let target = SettingsStore.HubNameTarget(url)
+            let field = SettingsStore.HubField(name: "", key: "url")
+            store.editHub(field, text: url, original: "")
+            func resolve(_ value: Any) throws {
+                store.previewHubName(for: target)
+                let check = try fixture.action(.pasteHubInvite)
+                try expect(check["resolve_auth"] as? Bool == true && store.manualAutoListen(for: target) == nil)
+                try expect(!store.saveHub(original: nil, name: "team", url: url, auth: .auto) && fixture.written.isEmpty)
+                try fixture.receive(.hubInvite, ["request_id": check["request_id"]!, "config": ["url": url, "resolved_name": "team", "auth_mode": value]])
+            }
+            try resolve(NSNull())
+            try expect(store.manualAutoListen(for: target) == nil && !store.saveHub(original: nil, name: "team", url: url, auth: .auto))
+            try resolve(mode.rawValue)
+            try expect(store.manualAutoListen(for: target) == initial)
+            store.setManualAutoListen(!initial, for: target)
+            try resolve(mode.rawValue)
+            try expect(store.manualAutoListen(for: target) == !initial)
+            store.editHub(field, text: url + "/", original: "")
+            try expect(store.manualAutoListen(for: target) == nil && store.manualAutoListen(for: .init(url + "/")) == nil)
+            store.editHub(field, text: url, original: "")
+            try resolve(mode.rawValue)
+            try expect(store.manualAutoListen(for: target) == initial)
+            store.setManualAutoListen(enabled, for: target)
+            try expect(store.saveHub(original: nil, name: "team", url: url, auth: .auto, token: "shared-key", tokenURL: url))
+            let action = try fixture.action(.setupSaveHub)
+            try expect(action["auth_mode"] == nil && action["auto_listen"] as? Bool == enabled)
+            if mode == .token { try expect(action["token"] as? String == "shared-key" && action["token_url"] as? String == url) }
+            else { try expect(action["token"] == nil && action["token_url"] == nil) }
+        }
     }
 
     for mode in ["oidc", "token", "none"] {
@@ -5735,6 +5819,7 @@ func storeTests() -> [(String, @MainActor () throws -> Void)] {
      ("Store Edit Hub reviewed name reset and built-in guard", editHubNameReset),
      ("Store Join Hub local default choice across revised names", joinDefaultChoice),
      ("Store non-mutating invite review", inviteStore),
+     ("Store redacted invite token and destination fence", redactedInviteToken),
      ("Store Add Hub entry reviews only the latest input and honors draft fences", addHubInputReview),
      ("Directory hides All and Mine only when full results are all yours", directoryScopeVisibility),
      ("Store personal destination, service, Inbox, and attachment independence", channelStore),

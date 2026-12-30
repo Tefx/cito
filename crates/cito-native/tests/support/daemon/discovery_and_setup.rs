@@ -1634,6 +1634,47 @@ fn setup_invite_preview_admits_input_without_network_or_writes() {
 }
 
 #[test]
+fn add_hub_preview_resolves_access_without_committing() {
+    use cito_native::core::{auth::HubAuth, hub::HubEngine};
+    let f = Fixture::new(json!({}));
+    f.daemon(&[]);
+    let before = fs::read(&f.config).unwrap();
+    let engine = HubEngine::open(&f.dir.join("remote")).unwrap();
+    let preview = |port, mode: Value| {
+        let url = format!("http://127.0.0.1:{port}");
+        for reviewed in [false, true] {
+            let mut request =
+                json!({"op":"paste_hub_invite","invite":url,"parse_only":true,"resolve_auth":true});
+            if reviewed {
+                request["changes"] = json!({});
+            }
+            let response = f.action_ok(request);
+            let config = &response["config"];
+            assert_eq!(config["auth_mode"], mode);
+            assert_eq!(config["url"], url);
+            assert_eq!(config["review"]["revision"].is_string(), reviewed);
+            assert!(response.get("committed").is_none());
+            assert_eq!(fs::read(&f.config).unwrap(), before);
+        }
+    };
+    for mode in ["none", "token", "oidc"] {
+        let auth = HubAuth::new(
+            mode,
+            (mode == "token").then(|| "fixture-token".into()),
+            (mode == "oidc").then(|| "https://id.example.com".into()),
+            (mode == "oidc").then(|| "client".into()),
+        )
+        .unwrap();
+        let server = engine.start_server("127.0.0.1", 0, auth).unwrap();
+        preview(server.port(), json!(mode));
+        server.shutdown();
+    }
+    preview(port(), Value::Null);
+    preview(f.port, Value::Null); // Daemon health is not Hub access metadata.
+    engine.shutdown();
+}
+
+#[test]
 fn reviewed_access_edits_do_not_import_an_inactive_oidc_cache() {
     let url = "https://hub.example.com";
     let issuer = "https://id.example.com";

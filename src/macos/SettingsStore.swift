@@ -124,6 +124,26 @@ final class SettingsStore: ObservableObject {
         var defaultChoice: Bool?
         var trustChoice: HubTrust?
         var autoListenChoice: Bool?
+        // The immutable review owns both the destination and this local credential.
+        fileprivate enum TokenReview: Equatable { case checking(String), ready(String) }
+        fileprivate var tokenReview: TokenReview?
+        fileprivate(set) var token = ""
+        var showsTokenField: Bool { config.access == .token && !usesInviteToken }
+        var canKeepToken: Bool { isRejoin && config.review?.has_saved_token == true }
+        fileprivate var revision: String? {
+            if !showsTokenField || (canKeepToken && token.isEmpty) { return config.review?.revision }
+            if case .ready(let revision) = tokenReview { return revision }
+            return nil
+        }
+        fileprivate func intent(_ raw: String) -> [String: Any] {
+            var fields: [String: Any] = ["invite": raw, "changes": [String: String]()]
+            fields["revision"] = revision ?? config.review?.revision
+            if showsTokenField, !token.isEmpty {
+                fields["changes"] = ["token": token]
+                fields["token_url"] = config.url ?? config.endpoint
+            }
+            return fields
+        }
         var name: OpaqueString? {
             let candidate: String?
             if let revisedName { candidate = revisedName }
@@ -147,13 +167,16 @@ final class SettingsStore: ObservableObject {
     struct HubNameProposal: Equatable {
         let name: OpaqueString
         let revised: Bool
+        let access: HubFormAuthMode
     }
     struct HubNameTarget: Equatable {
         @OpaqueString var url: String
         let profile: ControlFence?
-        init(_ url: String, original: Hub? = nil) {
+        let addAccess: HubFormAuthMode?
+        init(_ url: String, original: Hub? = nil, auth: HubFormAuthMode = .auto) {
             _url = .init(wrappedValue: url)
             profile = original.map { ControlFence($0) }
+            addAccess = original == nil ? auth : nil
         }
     }
     private enum HubNamePreview {
@@ -233,6 +256,7 @@ final class SettingsStore: ObservableObject {
     var inviteReviewPending: Bool { inviteInput != nil && invite == nil }
     private var submittedInvite: InviteReview?
     @Published private var hubNamePreview: HubNamePreview?
+    @Published private var manualListenChoice: (target: HubNameTarget, access: HubFormAuthMode, enabled: Bool)?
     private var submittedFields: [String: [AppStore.Editor: AppStore.Draft]] = [:]
     @Published private var channelRequests: [ChannelTarget: ChannelRequest] = [:]
     @Published private var testReadbacks: [ChannelTarget: ChannelReadback<ChannelTestResult>] = [:]
@@ -583,6 +607,11 @@ final class SettingsStore: ObservableObject {
         if case .requesting(let target, let request) = hubNamePreview, request == result.requestID {
             hubNamePreview = .unavailable(target)
         }
+        if case .checking(let request) = invite?.tokenReview, request == result.requestID {
+            invite?.tokenReview = nil
+            reportDiagnostic(result.receipt?.error ?? "Could not review this token. Re-enter it or review the invite again.",
+                             operation: .pasteHubInvite, owner: diagnosticOwner)
+        }
         if let opening = inviteInput, opening.request == result.requestID, result.outcome != .accepted {
             inviteInput = nil
             invite = nil
@@ -595,7 +624,7 @@ final class SettingsStore: ObservableObject {
                 ? resolvedHubName.flatMap { $0.isEmpty ? nil : $0 } : nil
             if case .saving(let target, let proposal, let request) = hubNamePreview, request == result.requestID {
                 if let revised, !proposal.name.wrappedValue.utf8.elementsEqual(revised.utf8) {
-                    hubNamePreview = .resolved(target, proposal: .init(name: .init(wrappedValue: revised), revised: true))
+                    hubNamePreview = .resolved(target, proposal: .init(name: .init(wrappedValue: revised), revised: true, access: proposal.access))
                 } else if result.outcome == .committed || result.outcome == .accepted {
                     hubNamePreview = .resolved(target, proposal: proposal)
                 } else { hubNamePreview = .unavailable(target) }
@@ -1139,10 +1168,14 @@ final class SettingsStore: ObservableObject {
         guard let app else { return }
         if key.key == "url" {
             let previous = app.drafts[.settingsHubField(key)]?.text.wrappedValue ?? original
+            if !previous.trimmedWhitespace.utf8.elementsEqual(text.trimmedWhitespace.utf8) {
+                clearHubNamePreview()
+            }
             if !HubFormProfile.sameDestination(previous.trimmedWhitespace, text.trimmedWhitespace) {
                 app.discard(.settingsHubField(.init(name: key.name, key: "trust")))
             }
         }
+        if key.key == "auth" { manualListenChoice = nil }
         app.edit(.settingsHubField(key), text: text, original: original)
     }
 
@@ -1172,12 +1205,12 @@ final class SettingsStore: ObservableObject {
     func saveHub(original: Hub?, name: String, url: String, auth: HubFormAuthMode, reviewedName: OpaqueString? = nil,
                  promptGuard: PromptGuardChoice? = nil, user: String? = nil, token: String? = nil, tokenURL: String? = nil,
                  issuer: String? = nil, clientID: String? = nil, redirectPort: Int? = nil,
-                 defaultSessionScope: SessionVisibility? = nil, autoListen: Bool? = nil, setDefault: Bool? = nil) -> Bool {
+                 defaultSessionScope: SessionVisibility? = nil, setDefault: Bool? = nil) -> Bool {
         guard let app, original.map({ row in hubs.contains { $0.name == row.name && ControlFence($0) == ControlFence(row) } }) != false,
               defaultSessionScope == nil || (auth == .oidc && original?.is_builtin != true) else { return false }
         let authoredURL = url.trimmedWhitespace
         let explicitName = name.trimmedWhitespace
-        let target = HubNameTarget(authoredURL, original: original)
+        let target = HubNameTarget(authoredURL, original: original, auth: auth)
         var fields: [String: Any] = ["name_explicit": !explicitName.isEmpty]
         if let original, original.is_builtin == true {
             guard explicitName == original.name, promptGuard == nil else { return false }
@@ -1212,7 +1245,7 @@ final class SettingsStore: ObservableObject {
                 fields["user"] = user.isEmpty ? NSNull() : user
             }
         } else { fields["user"] = user }
-        if auth == .token || (original == nil && auth == .auto), let token, !token.trimmedWhitespace.isEmpty {
+        if auth == .token || manualAccess(for: target) == .token, let token, !token.trimmedWhitespace.isEmpty {
             guard tokenURL?.utf8.elementsEqual(authoredURL.utf8) == true else {
                 reportDiagnostic("Re-enter the token for the current Hub URL. Tokens are not transferred between destinations.",
                                  operation: .setupSaveHub, owner: diagnosticOwner)
@@ -1225,12 +1258,13 @@ final class SettingsStore: ObservableObject {
             fields["issuer"] = issuer; fields["client_id"] = clientID; fields["redirect_port"] = redirectPort
         }
         if original == nil {
-            fields["autoListen"] = autoListen ?? Self.addHubAutoListenDefault(for: auth)
+            guard let enabled = manualAutoListen(for: target) else { return false }
+            fields["auto_listen"] = enabled
             fields["set_default"] = setDefault
         }
         if let defaultSessionScope {
             var config: [String: Any] = ["default_session_scope": defaultSessionScope.rawValue]
-            for key in ["url", "auth_mode", "user", "token", "issuer", "client_id", "redirect_port", "trust", "autoListen"] {
+            for key in ["url", "auth_mode", "user", "token", "issuer", "client_id", "redirect_port", "trust"] {
                 config[key] = fields.removeValue(forKey: key)
             }
             fields["config"] = config
@@ -1245,17 +1279,19 @@ final class SettingsStore: ObservableObject {
     }
 
     func previewHubName(for target: HubNameTarget) {
-        clearHubNamePreview()
         guard let app, !app.draftEditFenceActive, Self.validInviteURL(target.url) else { return }
+        if case .requesting(_, let request) = hubNamePreview { app.retire(request) }
         var fields: [String: Any] = ["invite": target.url, "parse_only": true]
         fields["original_name"] = target.profile?.hub
-        guard let id = app.submit(.init(.pasteHubInvite, fields: fields)) else { return }
+        fields["resolve_auth"] = target.addAccess == .auto
+        guard let id = app.submit(.init(.pasteHubInvite, fields: fields)) else { hubNamePreview = .unavailable(target); return }
         hubNamePreview = .requesting(target, request: id)
     }
 
     func clearHubNamePreview() {
         let previous = hubNamePreview
         hubNamePreview = nil
+        manualListenChoice = nil
         if case .requesting(_, let request) = previous { app?.retire(request) }
     }
 
@@ -1294,7 +1330,7 @@ final class SettingsStore: ObservableObject {
         }
         if inviteInput?.raw.utf8.elementsEqual(raw.utf8) == true { return }
         clearInviteReview()
-        if let id = app.submit(.init(.pasteHubInvite, fields: ["invite": raw, "parse_only": true, "changes": [String: String]()])) {
+        if let id = app.submit(.init(.pasteHubInvite, fields: ["invite": raw, "parse_only": true, "resolve_auth": true, "changes": [String: String]()])) {
             inviteInput = .init(raw: raw, request: id, diagnosticOwner: diagnosticOwner)
         } else {
             reportDiagnostic("Could not start the Hub review.", operation: .pasteHubInvite, owner: diagnosticOwner)
@@ -1306,7 +1342,14 @@ final class SettingsStore: ObservableObject {
         return words.count == 3 && words[0] == "cito" && words[1] == "setup"
     }
 
+    func retryInviteReview() {
+        guard let input = inviteInput, !hubSavePending else { return }
+        clearInviteReview()
+        reviewInvite(input.raw)
+    }
+
     func clearInviteReview() {
+        if case .checking(let request) = invite?.tokenReview { app?.retire(request) }
         let previous = inviteInput
         inviteInput = nil
         invite = nil
@@ -1325,10 +1368,38 @@ final class SettingsStore: ObservableObject {
         guard let request else { return }
         if case .requesting(let target, let expected) = hubNamePreview, request == expected {
             if let name = config.resolved_name, !name.isEmpty {
-                hubNamePreview = .resolved(target, proposal: .init(name: .init(wrappedValue: name), revised: false))
+                hubNamePreview = .resolved(target, proposal: .init(name: .init(wrappedValue: name), revised: false, access: config.access))
             } else { hubNamePreview = .unavailable(target) }
+        } else if case .checking(let expected) = invite?.tokenReview, request == expected {
+            guard let invite, let review = config.review, review.has_invite_token, !review.revision.isEmpty,
+                  let url = config.url, invite.config.url?.utf8.elementsEqual(url.utf8) == true else { return }
+            self.invite?.tokenReview = .ready(review.revision)
         } else if inviteInput?.request == request {
             invite = .init(requestID: request, config: config)
+        }
+    }
+
+    func editInviteToken(_ text: String, for review: InviteReview) {
+        guard !hubSavePending, app?.draftEditFenceActive == false, review.requestID == invite?.requestID,
+              review.showsTokenField, invite?.token.utf8.elementsEqual(text.utf8) == false else { return }
+        if case .checking(let request) = invite?.tokenReview { app?.retire(request) }
+        invite?.tokenReview = nil
+        invite?.token = text
+        reportDiagnostic(nil, operation: .pasteHubInvite, owner: diagnosticOwner)
+    }
+
+    // A revision covers the exact patch, including changes.token. Re-admit the
+    // edited draft locally, without sending the credential to the Hub.
+    func reviewInviteToken(_ review: InviteReview) {
+        guard let input = inviteInput, review.requestID == input.request, review.showsTokenField,
+              !review.token.trimmedWhitespace.isEmpty, invite?.token.utf8.elementsEqual(review.token.utf8) == true,
+              invite?.tokenReview == nil, !hubSavePending else { return }
+        var fields = review.intent(input.raw)
+        fields["parse_only"] = true
+        if let request = app?.submit(.init(.pasteHubInvite, fields: fields)) {
+            invite?.tokenReview = .checking(request)
+        } else {
+            reportDiagnostic("Could not review this token. Re-enter it to try again.", operation: .pasteHubInvite, owner: diagnosticOwner)
         }
     }
 
@@ -1356,14 +1427,31 @@ final class SettingsStore: ObservableObject {
         }
     }
 
-    var joinAutoListen: Bool? {
-        guard let invite else { return nil }
-        if let choice = invite.autoListenChoice { return choice }
-        if invite.isRejoin { return hubs.first { $0.name == invite.config.name }?.auto_listen }
-        return invite.config.authenticationMode.flatMap(HubFormAuthMode.init(rawValue:)).flatMap(Self.addHubAutoListenDefault)
+    func manualAccess(for target: HubNameTarget) -> HubFormAuthMode {
+        guard let auth = target.addAccess else { return .auto }
+        return auth == .auto ? hubNameProposal(for: target)?.access ?? .auto : auth
     }
 
-    func setJoinAutoListen(_ enabled: Bool?) {
+    func manualAutoListen(for target: HubNameTarget) -> Bool? {
+        let access = manualAccess(for: target)
+        if let choice = manualListenChoice, choice.target == target, choice.access == access { return choice.enabled }
+        return Self.addHubAutoListenDefault(for: access)
+    }
+
+    func setManualAutoListen(_ enabled: Bool, for target: HubNameTarget) {
+        let access = manualAccess(for: target)
+        guard access != .auto, !hubSavePending, app?.draftEditFenceActive == false else { return }
+        manualListenChoice = (target, access, enabled)
+    }
+
+    var joinAutoListen: Bool? {
+        guard let invite, invite.config.access != .auto else { return nil }
+        if let choice = invite.autoListenChoice { return choice }
+        if invite.isRejoin { return hubs.first { $0.name == invite.config.name }?.auto_listen }
+        return Self.addHubAutoListenDefault(for: invite.config.access)
+    }
+
+    func setJoinAutoListen(_ enabled: Bool) {
         guard !hubSavePending, app?.draftEditFenceActive == false, invite?.canJoin == true else { return }
         invite?.autoListenChoice = enabled
     }
@@ -1380,11 +1468,13 @@ final class SettingsStore: ObservableObject {
         }
     }
 
+    var canSubmitInvite: Bool { invite?.canJoin == true && invite?.revision != nil && joinAutoListen != nil }
+
     @discardableResult
     func joinInvite(_ displayed: InviteReview, editedURL: String? = nil) -> Bool {
         guard let app, !app.draftEditFenceActive, !app.hasHubProfileDraft, !hubSavePending,
               displayed == invite, displayed.canJoin, let input = inviteInput, input.request == displayed.requestID,
-              let review = displayed.config.review, let name = displayed.name else { return false }
+              let name = displayed.name else { return false }
         if let editedURL, displayed.config.url?.utf8.elementsEqual(editedURL.utf8) != true {
             guard Self.validInviteURL(editedURL) else {
                 reportDiagnostic("Enter a valid Hub URL before reviewing again.", operation: .setupSaveHub, owner: diagnosticOwner)
@@ -1395,10 +1485,10 @@ final class SettingsStore: ObservableObject {
             reviewInvite(editedURL)
             return false
         }
-        let intent: [String: Any] = ["invite": input.raw, "revision": review.revision, "changes": [String: String]()]
+        guard canSubmitInvite, let enabled = joinAutoListen else { return false }
         let choice = joinDefault
-        var fields: [String: Any] = ["reviewed_invite": intent, "expected_name": name.wrappedValue, "set_default": choice]
-        fields["auto_listen"] = displayed.isRejoin ? displayed.autoListenChoice : joinAutoListen
+        var fields: [String: Any] = ["reviewed_invite": displayed.intent(input.raw), "expected_name": name.wrappedValue,
+                                     "set_default": choice, "auto_listen": enabled]
         if let trust = displayed.trustChoice, let url = displayed.config.url ?? displayed.config.endpoint {
             fields.merge(PromptGuardChoice(trust: trust, url: url).fields) { _, new in new }
         }

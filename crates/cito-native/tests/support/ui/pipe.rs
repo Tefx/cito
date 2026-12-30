@@ -902,6 +902,76 @@ with (home / 'ui-frames').open('x') as log:
 }
 
 #[test]
+fn redacted_token_invite_accepts_only_the_reviewed_endpoint_and_token() {
+    use cito_native::core::{auth::HubAuth, hub::HubEngine};
+    let f = Fixture::new(json!({}));
+    let engine = HubEngine::open(&f.dir.join("remote")).unwrap();
+    let token = "fixture-shared-key";
+    let auth = HubAuth::new("token", Some(token.into()), None, None).unwrap();
+    let server = engine.start_server("127.0.0.1", 0, auth).unwrap();
+    let url = format!("http://127.0.0.1:{}", server.port());
+    let source =
+        Fixture::new(json!({"hubs":{"work":{"url":url,"authMode":"token","token":token}}}));
+    let (ok, invite, notice) =
+        source.command(NATIVE, &["setup", "--print-invite", "--hub", "work"], "");
+    assert!(ok && notice.contains("Redacted") && !invite.contains(token));
+    let daemon = f.recording_daemon();
+    let preview = |mut intent: Value, id: &str| {
+        intent["op"] = json!("paste_hub_invite");
+        intent["parse_only"] = json!(true);
+        intent["request_id"] = json!(id);
+        let result = f.action_ok(intent);
+        assert!(!result.to_string().contains(token));
+        wait(|| {
+            ui_frames(&f).iter().any(|frame| {
+                frame["op"] == "hub_invite"
+                    && frame["request_id"] == id
+                    && frame["config"] == result["config"]
+            })
+        });
+        result["config"].clone()
+    };
+    let initial = preview(
+        json!({"invite":invite.trim(),"changes":{},"resolve_auth":true}),
+        "redacted",
+    );
+    assert_eq!(initial["auth_mode"], "token");
+    assert_eq!(initial["review"]["has_invite_token"], false);
+    let mut intent = json!({"invite":invite.trim(),"revision":initial["review"]["revision"],
+        "changes":{"token":token},"token_url":initial["url"]});
+    let edited = preview(intent.clone(), "entered");
+    assert_ne!(initial["review"]["revision"], edited["review"]["revision"]);
+    intent["revision"] = edited["review"]["revision"].clone();
+    let mut save = json!({"op":"setup_save_hub","request_id":"join-token","expected_name":initial["resolved_name"],
+        "set_default":false,"auto_listen":true,"reviewed_invite":intent});
+    let mut wrong = save.clone();
+    wrong["reviewed_invite"]["token_url"] = json!(format!("{url}/other"));
+    assert_eq!(f.action(wrong).0, 400);
+    save["request_id"] = json!("confirmed-token");
+    let result = f.action_ok(save);
+    assert_eq!(result["committed"], true);
+    assert!(result["warning"].is_null());
+    let raw = read_json(&f.config);
+    let saved = &raw["hubs"][initial["resolved_name"].as_str().unwrap()];
+    assert_eq!(saved["url"], url);
+    assert_eq!(saved["token"], token);
+    assert_eq!(saved["autoListen"], true);
+    wait(|| {
+        ui_frames(&f)
+            .iter()
+            .any(|frame| frame["request_id"] == "confirmed-token" && frame["committed"] == true)
+    });
+    f.signal(daemon, libc::SIGTERM);
+    assert!(f.wait_for_exit(daemon, REOPEN_TIMEOUT).success());
+    assert!(!ui_frames(&f)
+        .iter()
+        .any(|frame| frame.to_string().contains(token)));
+    replay_daemon_frames(&f, "after-token-review");
+    server.shutdown();
+    engine.shutdown();
+}
+
+#[test]
 fn legacy_hub_rename_refusal_is_correlated_on_the_companion_pipe() {
     let p = port();
     let f = Fixture::new(

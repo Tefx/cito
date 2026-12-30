@@ -31,13 +31,18 @@ pub(super) fn preview_hub_invite(
 ) -> Result<Value, String> {
     let text = string(action, "invite").trim();
     // A reviewed URL carries the same (possibly empty) changes as its confirmation.
-    // Plain URL typing in the manual editor requests only a local name suggestion.
+    // A plain URL in Manual setup needs a name suggestion, not a join revision.
     let mut preview = if action.get("changes").is_some()
         || text.starts_with('{')
         || text
             .strip_prefix("cito")
             .is_some_and(|s| s.starts_with(char::is_whitespace))
     {
+        // Filling a redacted token must not silently renew a stale review.
+        if action.get("revision").is_some() && action["changes"].get("token").is_some() {
+            let original = admit_invite_review(&json!({"invite":text}), raw)?;
+            original.check_review(action, raw, state_dir)?;
+        }
         let invite = admit_invite_review(action, raw)?;
         let mut preview = invite.summary(raw);
         let has_token = |profile: &Value| {

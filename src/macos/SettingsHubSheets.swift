@@ -33,7 +33,6 @@ struct SettingsHubEditor: View {
     @State private var submitted: Submission?
     @State private var diagnosticOwner: SettingsStore.DiagnosticOwner?
     @State private var manualSetup = false
-    @State private var manualAutoListen: Bool?
     @State private var manualSetDefault = false
     @State private var manualOIDC = false
     @State private var inviteInput = ""
@@ -61,8 +60,9 @@ struct SettingsHubEditor: View {
     private var saveDiagnostic: SettingsStore.Diagnostic? {
         diagnosticOwner.flatMap { store.sheetDiagnostic(for: $0, operation: .setupSaveHub) }
     }
+    private var target: SettingsStore.HubNameTarget { .init(endpoint, original: original, auth: auth) }
     private var previewTarget: SettingsStore.HubNameTarget? {
-        (!adding || manualSetup) && !builtIn && name.isEmpty && validEndpoint ? .init(endpoint, original: original) : nil
+        (!adding || manualSetup) && !builtIn && (name.isEmpty || target.addAccess == .auto) && validEndpoint ? target : nil
     }
 
     init(store: SettingsStore, app: AppStore, original: Hub?, reviewRequested: Bool = false) {
@@ -74,7 +74,7 @@ struct SettingsHubEditor: View {
     }
 
     var body: some View {
-        let proposal = previewTarget.flatMap(store.hubNameProposal(for:))
+        let proposal = name.isEmpty ? previewTarget.flatMap(store.hubNameProposal(for:)) : nil
         VStack(spacing: 0) {
             HStack(spacing: CitoTokens.Spacing.small) {
                 Text(original.map { $0.is_builtin == true ? "Manage Hub — This Mac" : "Manage \(singleLineDisplayText($0.name))" } ?? "Add Hub")
@@ -138,7 +138,6 @@ struct SettingsHubEditor: View {
                 store.previewHubName(for: previewTarget)
             }
             .onChange(of: proposal) { if $0?.revised == true { submitted = nil } }
-            .onChange(of: auth) { _ in manualAutoListen = nil }
             .onChange(of: store.hubSavePending) { pending in
                 guard !pending, adding, let submitted else { return }
                 if diagnostic == nil, store.invite == nil { dismiss() }
@@ -231,15 +230,30 @@ struct SettingsHubEditor: View {
                 if review.isRejoin { Text("This will reconnect an existing Hub profile.").font(CitoTokens.secondary) }
                 if review.revisedName != nil { Text("The Hub name changed during discovery. Confirm the updated name before adding it.").font(CitoTokens.secondary) }
             }
+            if review.showsTokenField {
+                LabeledContent("Access Token") {
+                    editableField(.token, SecureField("Access Token", text: Binding(get: { review.token }, set: {
+                        store.editInviteToken($0, for: review)
+                    }), prompt: Text(review.canKeepToken ? "Leave blank to keep saved token" : "Enter a token for this URL")))
+                    .labelsHidden()
+                }
+                .disabled(!canReview)
+                .task(id: OpaqueString(wrappedValue: review.token)) {
+                    guard !review.token.trimmedWhitespace.isEmpty else { return }
+                    do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+                    store.reviewInviteToken(review)
+                }
+            }
             VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
                 MessageSafetyPicker(selection: $store.joinTrust)
                 Text(Self.messageSafetyDescription(for: store.joinTrust))
                     .font(CitoTokens.secondary).foregroundStyle(CitoTokens.foreground(.muted))
             }.disabled(!review.canJoin || !canReview)
-            let mode = config.authenticationMode.flatMap(HubFormAuthMode.init(rawValue:)) ?? .auto
-            autoListenControl(Binding(get: { store.joinAutoListen }, set: { store.setJoinAutoListen($0) }),
-                              automatic: mode == .auto && !review.isRejoin)
-                .disabled(!review.canJoin || !canReview)
+            if let enabled = store.joinAutoListen {
+                autoListenControl(enabled, set: store.setJoinAutoListen).disabled(!review.canJoin || !canReview)
+            } else {
+                accessUnavailable(retry: store.retryInviteReview).disabled(!canReview)
+            }
             defaultHubCheckbox($store.joinDefault)
                 .disabled(config.review?.enabled != true || !review.canJoin || !canReview)
         }
@@ -263,7 +277,7 @@ struct SettingsHubEditor: View {
     private func footer(_ proposal: SettingsStore.HubNameProposal?) -> some View {
         let usingReview = adding && !manualSetup
         let confirmName = usingReview ? store.invite?.revisedName != nil : proposal?.revised == true
-        let ready = usingReview ? canReview && pendingReview == nil && store.invite?.canJoin == true :
+        let ready = usingReview ? canReview && pendingReview == nil && store.canSubmitInvite :
             canEdit && isCurrent && valid && (builtIn || !name.isEmpty || proposal != nil)
         return VStack(alignment: .leading, spacing: CitoTokens.Spacing.small) {
             if let owner = diagnosticOwner, let export = store.sheetDiagnostic(for: owner, operation: .exportHubInvite) {
@@ -307,20 +321,14 @@ struct SettingsHubEditor: View {
         }.controlSize(.small).disabled(store.inviteExportPending || app.draftEditFenceActive || store.hubSavePending)
     }
 
-    @ViewBuilder private func autoListenControl(_ choice: Binding<Bool?>, automatic: Bool) -> some View {
-        if automatic {
-            VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
-                Picker("Auto-listen on this Mac", selection: choice) {
-                    Text("Use access default").tag(nil as Bool?)
-                    Text("On").tag(Optional(true))
-                    Text("Off").tag(Optional(false))
-                }.pickerStyle(.menu)
-                Text("Defaults to on for shared tokens or no authentication, and off for Team Sign-In.")
-                    .font(CitoTokens.secondary).foregroundStyle(CitoTokens.foreground(.muted))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        } else if let toggle = Binding(choice) {
-            Toggle("Auto-listen on this Mac", isOn: toggle).toggleStyle(CitoToggleStyle(shape: .checkbox))
+    private func autoListenControl(_ enabled: Bool, set: @escaping (Bool) -> Void) -> some View {
+        Toggle("Auto-listen on this Mac", isOn: Binding(get: { enabled }, set: { set($0) })).toggleStyle(CitoToggleStyle(shape: .checkbox))
+    }
+
+    private func accessUnavailable(retry: @escaping () -> Void) -> some View {
+        HStack {
+            Text("Could not determine Hub access.").foregroundStyle(CitoTokens.foreground(.muted))
+            Button("Check Again", action: retry)
         }
     }
 
@@ -350,7 +358,7 @@ struct SettingsHubEditor: View {
                         Text("The Hub name changed during discovery. Review the updated name before saving.")
                             .foregroundStyle(CitoTokens.foreground(.muted))
                     }
-                } else if let previewTarget {
+                } else if let previewTarget, previewTarget.addAccess != .auto {
                     if store.hubNamePreviewUnavailable(for: previewTarget) {
                         Text("Could not suggest a name. Enter a name or check again.").foregroundStyle(CitoTokens.foreground(.muted))
                         Button("Check Again") { store.previewHubName(for: previewTarget) }
@@ -370,9 +378,12 @@ struct SettingsHubEditor: View {
                                                            set: { binding(.trust).wrappedValue = $0.rawValue }))
                         .disabled(!validEndpoint)
                 }
-                switch auth {
-                case .token,
-                     .auto where adding:
+                let access = adding ? store.manualAccess(for: target) : auth
+                if auth == .auto, access != .auto {
+                    hubField("Detected access") { Text(accessTitle(access)) }
+                }
+                switch access {
+                case .token:
                     if auth == .token { hubField("User") { editableField(.user, TextField("User", text: binding(.user))) } }
                     hubField(auth == .auto ? "Access Token (optional)" : "Access Token") {
                         editableField(.token, SecureField("Access Token", text: binding(.token),
@@ -384,14 +395,21 @@ struct SettingsHubEditor: View {
                     }
                     Text("If the Hub URL changes, enter its token again. Cito does not transfer tokens to a different URL.")
                         .foregroundStyle(CitoTokens.foreground(.muted))
-                case .oidc:
+                case .oidc where auth == .oidc:
                     if let original { teamVisibility(original) }
                     oidcOptions
-                case .auto, .none: EmptyView()
+                case .auto, .none, .oidc: EmptyView()
                 }
                 if adding {
-                    autoListenControl(Binding(get: { manualAutoListen ?? SettingsStore.addHubAutoListenDefault(for: auth) },
-                                              set: { manualAutoListen = $0 }), automatic: auth == .auto)
+                    if let enabled = store.manualAutoListen(for: target) {
+                        autoListenControl(enabled) { [target] in store.setManualAutoListen($0, for: target) }
+                    } else if let previewTarget {
+                        if store.hubNamePreviewUnavailable(for: previewTarget) || store.hubNameProposal(for: previewTarget) != nil {
+                            accessUnavailable { store.previewHubName(for: previewTarget) }
+                        } else {
+                            ProgressView("Checking Hub access…").controlSize(.small)
+                        }
+                    }
                     defaultHubCheckbox($manualSetDefault)
                 }
             }
@@ -489,13 +507,11 @@ struct SettingsHubEditor: View {
         return app.settingsText(.settingsHubField(key(field)), original: value) { text in
             guard canEdit else { return }
             let destinationChanged = field == .url && !endpoint.utf8.elementsEqual(text.trimmedWhitespace.utf8)
-            if destinationChanged || (field == .name && !text.trimmedWhitespace.isEmpty) { store.clearHubNamePreview() }
             if destinationChanged || field == .auth {
                 tokenEndpoint = nil
                 app.discard(.settingsHubField(key(.token)))
             }
             if destinationChanged {
-                manualAutoListen = nil
                 app.discard(.settingsHubField(key(.trust)))
             }
             if field == .token { tokenEndpoint = .init(wrappedValue: endpoint) }
@@ -511,6 +527,7 @@ struct SettingsHubEditor: View {
 
     private var valid: Bool {
         guard builtIn || validEndpoint else { return false }
+        if adding && store.manualAutoListen(for: target) == nil { return false }
         if auth == .token {
             if token.trimmedWhitespace.isEmpty { return canKeepToken }
             return tokenEndpoint == OpaqueString(wrappedValue: endpoint)
@@ -547,7 +564,6 @@ struct SettingsHubEditor: View {
                             redirectPort: access == .oidc ? Int(redirectPort) : nil,
                             defaultSessionScope: access == .oidc && !adding && !builtIn
                                 ? SessionVisibility(rawValue: binding(.defaultSessionScope).wrappedValue) : nil,
-                            autoListen: adding ? manualAutoListen : nil,
                             setDefault: adding ? manualSetDefault : nil) else { return }
         submitted = submission
     }
@@ -555,7 +571,7 @@ struct SettingsHubEditor: View {
     private func discardFields() {
         for field in Field.allCases { app.discard(.settingsHubField(key(field))) }
         tokenEndpoint = nil
-        manualAutoListen = nil
+        store.clearHubNamePreview()
         manualSetDefault = false
     }
 
