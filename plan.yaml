@@ -119594,7 +119594,7 @@ phases:
       v139.consolidate).'
   - id: v139.webhook-and-channels
     name: 'Wave 1: Webhook Credential-Epoch Fencing & Channel Test Timeout/Retirement'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [V139-SEC-WEBHOOK-EPOCH] core/hub/event_push.rs: Fence webhook dequeue,\
       \ pre-POST cancellation, and settlement by credential epoch so deliveries not\
@@ -119637,6 +119637,21 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-30T13:20:52.799333Z'
+    done_at: '2026-12-30T13:45:21.296676+00:00'
+    evidence: 'Rebased cleanly and fast-forwarded onto main as 01e0763525a62e4f17e15ed0b357c063ce05013f
+      (2 commits: da3bba13 + d671db7f; 7 files, +486/-123; worktree removed; codegraph
+      synced 8 files / 274 nodes). Closed [V139-SEC-WEBHOOK-EPOCH] and [V139-CHAN-TEST]:
+      webhook dequeue, pre-send guard (wired to post_status_with_pre_send, removing
+      dead post_status and temporary allow(dead_code)), and settlement are fenced
+      by credential_epoch; loopback TLS regression proves rotation during handshake
+      aborts pre-write, refunds the unsent attempt, and retries with the new credential
+      while already-sent 2xx responses still settle without resetting the new epoch''s
+      streak. Channel tests preserve effect_unknown on partial stdin write / post-submit
+      timeout and retire+reap hung workers so the next request spawns a replacement
+      child. Verified: clippy --all-targets -D warnings PASS (11.01s), --lib event_push/http_client
+      27 passed, --lib event_push/channels/hub_plugins/hub::worker 43 passed / 2 ignored,
+      --lib 3 channel sibling tests 3 passed, --test hub 4 passed (also closing sec-entropy-http''s
+      unfiltered --test hub check), --test native human_and_channels 25 passed.'
   - id: v139.ack-and-inbox-oversized
     name: 'Wave 1: Exact-Seq ACK Closure & Oversized Inbox Unblocking (Hosted + Local
       MCP)'
