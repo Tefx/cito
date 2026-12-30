@@ -119319,7 +119319,7 @@ phases:
   - id: v138.r1-repair
     name: Close 3 v138.gate FULL Findings (Shim Dispatch, cli::control_request Visibility,
       Structured Bind-Failure Reason)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [V138-SCRIPTS-HERMETIC] bin/cito, crates/cito-native/tests/support/distribution.rs:\
       \ Resolve dispatch from the repository shim actually reached through arbitrary\
@@ -119387,3 +119387,5 @@ phases:
     depends_on:
     - v138.consolidate
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-30T12:20:28.424017Z'
