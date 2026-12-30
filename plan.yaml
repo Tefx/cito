@@ -119407,7 +119407,7 @@ phases:
       occupied-port rollback test 1 passed.'
   - id: v138.r2-repair
     name: Update Stale HOST_HUB_BIND_FAILED Assertions in core/daemon/tests.rs
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [V138-SHARED-PRIMS] crates/cito-native/src/core/daemon/tests.rs:invalid_host_hub_reload_preserves_running_server:\
       \ Update the reload error assertion (`:12110`) and `set_host_hub` action error\
@@ -119436,3 +119436,19 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-30T12:42:56.025975Z'
+    done_at: '2026-12-30T12:52:02.530245+00:00'
+    evidence: 'Fast-forwarded onto main as 09e7584ec9ac831bfefd0a004986478939990b64
+      (crates/cito-native/src/core/daemon/tests.rs only, +22/-2; worktree removed;
+      codegraph synced 1 file / 232 nodes). Updated invalid_host_hub_reload_preserves_running_server
+      for the occupied-port case at both reload_slots() and explicit set_host_hub
+      action checks to parse the JSON diagnostic and assert error_code == "HOST_HUB_BIND_FAILED"
+      with a non-empty message not containing "Cannot bind host hub listener", matching
+      PrepareHubError::into_control_diagnostic() (core/hub/http.rs:113-122) and discovery_and_setup.rs:4060-4068
+      (note: the step wording "HOST_HUB_BIND_FAILED:" prefix was imprecise; the actual
+      wire/control diagnostic is JSON). Preserved INVALID_INPUT: assertions for all
+      other malformed config inputs and all running-server/invite/RPC/config-preservation
+      assertions. Verified: prior full cargo test --locked --lib on db05244b reported
+      961 passed / 1 failed (this test only) / 7 ignored; post-edit cargo test --locked
+      -p cito-native --lib core::daemon::tests::invalid_host_hub_reload_preserves_running_server
+      passed (1 passed, 0.24s); cargo clippy --locked -p cito-native --all-targets
+      -- -D warnings passed (8.88s).'
