@@ -45,6 +45,11 @@ jobs:
           python3 -m unittest discover -s packaging -p 'test_*.py' -v
           /usr/bin/ruby -c packaging/homebrew/cito.rb
           cargo fmt --all -- --check
+      - name: Verify headless Swift and screenshot fixtures
+        run: |
+          tests/macos/run_swift_tests.sh --headless
+          python3 -m py_compile tools/*.py
+          python3 tools/capture_screenshots.py --validate-fixture --dry-run
       - name: Lint and test
         run: |
           cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -128,6 +133,8 @@ jobs:
           python3 packaging/release.py verify-linux "dist/cito-linux-$RELEASE_ARCH.tar.gz" --extract-to "$scratch/original"
           mv "$scratch/original" "$scratch/relocated prefix"
           CITO_LINUX_TEST_PREFIX="$scratch/relocated prefix" python3 packaging/test_release.py -v LinuxInstalledTests
+      - name: Validate the source Hub Dockerfile
+        run: docker buildx build --check -f deploy/hub/Dockerfile .
       - name: Smoke-test the release Hub container with persistent data
         shell: bash
         run: |

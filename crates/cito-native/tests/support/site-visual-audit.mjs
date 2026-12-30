@@ -1,23 +1,20 @@
 // Run: node crates/cito-native/tests/support/site-visual-audit.mjs
 // Requires Playwright (or PLAYWRIGHT_MODULE) and Chromium (or CHROMIUM_EXECUTABLE).
-// Serves only site/ on loopback; writes DPR 2 PNGs to CITO_SITE_CAPTURES or /tmp/cito-v134-signoff/final.
+// Serves only site/ on loopback; writes DPR 2 PNGs to CITO_SITE_CAPTURES or a new system temp directory.
 import assert from 'node:assert/strict';
-import {createReadStream, existsSync} from 'node:fs';
-import {mkdir, realpath, stat} from 'node:fs/promises';
+import {createReadStream} from 'node:fs';
+import {mkdir, mkdtemp, realpath, stat} from 'node:fs/promises';
 import {createServer} from 'node:http';
 import {createRequire} from 'node:module';
-import {homedir} from 'node:os';
+import {tmpdir} from 'node:os';
 import {extname, join, sep} from 'node:path';
 
 const require = createRequire(import.meta.url);
-const cachedModule = join(homedir(), '.pi/agent/cache/ui-verify-deps/node_modules/playwright-core');
-const modulePath = process.env.PLAYWRIGHT_MODULE ?? ['playwright', 'playwright-core', cachedModule]
+const modulePath = process.env.PLAYWRIGHT_MODULE ?? ['playwright', 'playwright-core']
   .find(candidate => { try { require.resolve(candidate); return true; } catch { return false; } });
 assert.ok(modulePath, 'Install Playwright or set PLAYWRIGHT_MODULE');
 const {chromium} = require(modulePath);
-const cachedChromium = join(homedir(), 'Library/Caches/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-mac-arm64/chrome-headless-shell');
-const executablePath = process.env.CHROMIUM_EXECUTABLE ?? (existsSync(cachedChromium) ? cachedChromium : undefined);
-const output = process.env.CITO_SITE_CAPTURES ?? '/tmp/cito-v134-signoff/final';
+const executablePath = process.env.CHROMIUM_EXECUTABLE;
 const site = await realpath(new URL('../../../../site/', import.meta.url));
 const pages = ['index.html', ...['guide', 'hosting', 'plugins', 'architecture'].map(name => `docs/${name}.html`)];
 const viewports = [{width: 1440, height: 900}, {width: 1024, height: 800}, {width: 402, height: 874}, {width: 390, height: 844}];
@@ -399,7 +396,7 @@ async function exerciseOutline(page, path, issues) {
   }
 }
 
-async function capture(page, path, theme, viewport, files) {
+async function capture(page, path, theme, viewport, output, files) {
   async function save(name, clip, fullPage = true) {
     await page.screenshot({path: join(output, `${name}.png`), fullPage, clip, animations: 'disabled'});
     files.push(`${name}.png`);
@@ -433,7 +430,8 @@ let matrixPassed = 0;
 try {
   browser = await chromium.launch({executablePath, headless: true});
   console.log(`Chromium ${browser.version()} · DPR 2`);
-  await mkdir(output, {recursive: true});
+  const output = process.env.CITO_SITE_CAPTURES ?? await mkdtemp(join(tmpdir(), 'cito-site-captures-'));
+  if (process.env.CITO_SITE_CAPTURES !== undefined) await mkdir(output, {recursive: true});
   for (const theme of ['light', 'dark']) for (const viewport of [...viewports, hostingBreakpoint]) {
     const supplemental = viewport === hostingBreakpoint;
     const context = await browser.newContext({viewport, colorScheme: theme, deviceScaleFactor: 2, reducedMotion: 'reduce'});
@@ -484,7 +482,7 @@ try {
           }
           if (path === 'index.html') assert.ok(diagrams[0].checked > 0, 'No boxed homepage labels measured');
           for (const diagram of diagrams) issues.push(...diagram.issues);
-          await capture(page, path, theme, viewport, files);
+          await capture(page, path, theme, viewport, output, files);
           if (path === 'index.html') {
             await ready(page, path);
             const contrast = await exerciseHome(page, issues);

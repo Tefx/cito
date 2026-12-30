@@ -1853,7 +1853,7 @@ private func enrollmentPreservesDraft() throws {
 }
 
 @MainActor
-private func activityStore() throws {
+private func activityStore(headless: Bool) throws {
     let f = StoreFixture(), workspace = f.app.workspace
     try f.snapshot()
     workspace.open(mode: .activity)
@@ -1882,20 +1882,26 @@ private func activityStore() throws {
     try expect(workspace.selectedMessageBody == nil)
     try f.receive(.activityMessageBody, ["request_id": body["request_id"]!, "hub": "work", "signal_id": "\u{e9}", "seq": 8, "message": "Expanded body"])
     try expect(workspace.selectedMessageBody == "Expanded body")
-    let reader = SelectableAttributedText.TextView(frame: .zero)
-    reader.truncated = true
-    reader.onCopyRaw = { workspace.copyMessage(row) }
-    reader.canCopyRaw = false
-    reader.copyRaw(nil)
-    try expect(f.written.isEmpty)
-    reader.canCopyRaw = true
-    reader.copyRaw(nil)
+    let copyRaw: () -> Void
+    if headless {
+        copyRaw = { workspace.copyMessage(row) }
+    } else {
+        let reader = SelectableAttributedText.TextView(frame: .zero)
+        reader.truncated = true
+        reader.onCopyRaw = { workspace.copyMessage(row) }
+        reader.canCopyRaw = false
+        reader.copyRaw(nil)
+        try expect(f.written.isEmpty)
+        reader.canCopyRaw = true
+        copyRaw = { reader.copyRaw(nil) }
+    }
+    copyRaw()
     let failedCopy = try f.action(.copyActivityMessage)
     try expect(workspace.copyingOriginal)
     try f.receive(.error, ["request_id": failedCopy["request_id"]!, "source_op": "copy_activity_message", "hub": "work", "ok": false,
                            "error": "Copy refused."])
     try expect(!workspace.copyingOriginal && workspace.readerFailure?.message == "Copy refused.")
-    reader.copyRaw(nil)
+    copyRaw()
     let copy = try f.action(.copyActivityMessage)
     try f.receive(.activityMessage, ["request_id": copy["request_id"]!, "message": "  Exact **raw**\r\n"])
     try expect(copied == "  Exact **raw**\r\n" && f.written.isEmpty, "Read or Copy emitted an ACK")
@@ -5812,12 +5818,16 @@ private func authRecoveryAndComposerVisibility() throws {
 }
 
 @MainActor
-func storeTests() -> [(String, @MainActor () throws -> Void)] {
-    [("Store Composer intent and 1800-second boundary", composerStore),
+func storeTests(headless: Bool) -> [(String, @MainActor () throws -> Void)] {
+    typealias Case = (String, @MainActor () throws -> Void)
+    func desktop(_ name: String, _ test: @escaping @MainActor () throws -> Void) -> Case? {
+        headless ? nil : (name, test)
+    }
+    let tests: [Case?] = [("Store Composer intent and 1800-second boundary", composerStore),
      ("Store retries a definite publish rejection before or during lookup without disturbing newer drafts", composerRetriesDefiniteNonCommit),
      ("Composer non-commit requires definitive publish evidence from the matching authority", composerNonCommitAuthorityAndEvidence),
      ("Snapshot reconciliation isolates newer drafts and preserves committed reply acknowledgement", backgroundComposerSettlement),
-     ("Shared composer honors marked text and protected sends for both draft types", sharedComposerSubmission),
+     desktop("Shared composer honors marked text and protected sends for both draft types", sharedComposerSubmission),
      ("Optional app and connecting Hub diagnostics remain neutral until a failure", optionalProjectionHealth),
      ("Captured daemon session targets require positive approval identification", daemonApprovalTargets),
      ("Store healthy Hub approval-only ambient warning and expiry", approvalOnlyAmbientWarning),
@@ -5832,14 +5842,14 @@ func storeTests() -> [(String, @MainActor () throws -> Void)] {
      ("Store Fleet device expansion and discovery defaults", menuFleet),
      ("Hub device naming gates by capability and preserves the exact receipt and draft target", deviceRenameStore),
      ("A committed device clear without a reported name releases the matching editor", namelessDeviceClear),
-     ("Native popover caps the fleet and leaves chrome outside the scroll viewport", menuViewport),
+     desktop("Native popover caps the fleet and leaves chrome outside the scroll viewport", menuViewport),
      ("Store ambient status, registered shortcut, and discovery preview", menuPresentation),
      ("Ambient status separates Human inbox, remote fleet, unread and approval attention", ambientStatusProjection),
      ("Store Device Stop stale revalidation and remote CAS", deviceStopStore),
      ("Packaged daemon channel inventory and five-peer Directory", daemonProjections),
      ("Store Directory visit, revision, query bytes, and clipboard", directoryStore),
      ("Hub-hosted routes stay separate from physical devices across Directory and Menu", { try cloudPlacementAndFilters() }),
-     ("Directory, Inbox, and Menu reset dividers and concrete Agent Apps grouping", structuredFilterMenus),
+     desktop("Directory, Inbox, and Menu reset dividers and concrete Agent Apps grouping", structuredFilterMenus),
      ("Store Directory revisions follow effective scope through failures", effectiveDirectoryRevision),
      ("Store Directory manual refresh preserves its scoped revision watch", { try pendingDirectoryRevision(manual: true) }),
      ("Store Directory row refresh preserves its scoped revision watch", { try pendingDirectoryRevision(manual: false) }),
@@ -5860,8 +5870,8 @@ func storeTests() -> [(String, @MainActor () throws -> Void)] {
      ("Store committed send and reply advisories outlive their editors", committedSendAdvisory),
      ("Store exact Remove fences, cancellation, and sibling preservation", removeActivityMessage),
      ("Store sharing Access and Prompt Guard preserve a pending port", sharingChoices),
-     ("Store Activity identity, explicit read, bulk proof, and paging", activityStore),
-     ("Native Reader gates Copy Selection without changing visible text or selection", readerSelectionCopyGate),
+     ("Store Activity identity, explicit read, bulk proof, and paging", { try activityStore(headless: headless) }),
+     desktop("Native Reader gates Copy Selection without changing visible text or selection", readerSelectionCopyGate),
      ("Inbox unread summary shows global and scoped counts without inventing zero", inboxUnreadSummary),
      ("Activity row menu revalidates its clicked row, authority and pending Remove", inboxActivityMenu),
      ("Activity row menu keeps retained history actions and rejects stale Hub authority", disabledHubActivityMenu),
@@ -5897,7 +5907,8 @@ func storeTests() -> [(String, @MainActor () throws -> Void)] {
      ("Store Settings visit and operation diagnostic ownership", settingsDiagnosticOwnership),
      ("Store channel projections, canonical reuse, and isolated readbacks", settingsChannelPresentation),
      ("Steady Settings: edit capability does not activate an editor or listener", { try steadySettingsPresentation() }),
-     ("Store grant inventory revalidation and reviewed-ID revocation", grantStore)] + enrollmentTests()
+     ("Store grant inventory revalidation and reviewed-ID revocation", grantStore)]
+    return tests.compactMap { $0 } + enrollmentTests()
 }
 
 @MainActor

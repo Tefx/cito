@@ -797,7 +797,8 @@ struct CoreFoundationTests {
             }
             return
         }
-        let tests: [(String, @MainActor () throws -> Void)] = [
+        let headless = CommandLine.arguments.dropFirst(2).first == "--headless"
+        var tests: [(String, @MainActor () throws -> Void)] = [
             ("Inbound wire variants and aliases", inboundFrames), ("Unmanaged update reason decodes across daemon versions", unmanagedUpdateReason),
             ("Outbound operations and preflight", outboundFrames),
             ("Repeated recipient cues stay distinct in the compact row", recipientDisambiguation),
@@ -806,32 +807,41 @@ struct CoreFoundationTests {
             ("Composer draft pin and protection", composerProtection), ("Device CAS and approval identities", managementModels),
             ("Native geometry, URLs and shortcuts", nativeHelpers), ("Markdown previews and raw copy", markdownPreviews),
             ("Activity held reasons remain distinct and readable", activityHeldReasons),
-            ("Design-system token contrast in light, dark, and high contrast", designTokens),
-            ("Editorial primitives fit compact content with header, disclosure, and actions", editorialPrimitives),
-            ("Status icon preserves the three-part AppIcon mark and isolates warning clearance at 1× and 2×", statusIconCutoutPixels)
-        ] + appShellWindowTests()
-        let stores = storeTests()
+            ("Design-system token contrast in light, dark, and high contrast", designTokens)
+        ]
+        if !headless {
+            tests += [
+                ("Editorial primitives fit compact content with header, disclosure, and actions", editorialPrimitives),
+                ("Status icon preserves the three-part AppIcon mark and isolates warning clearance at 1× and 2×", statusIconCutoutPixels)
+            ] + appShellWindowTests()
+        }
+        let stores = storeTests(headless: headless)
         do {
             // The scaling fixtures use only worker-local documents and system fonts.
-            // Overlap that CPU workload with the main-actor tests and their AppKit startup.
             async let scalingCount = markdownScaling()
-            // Exercise asynchronous icon loading before mounting the hidden windows;
-            // release each test's AppKit objects before the next run-loop drain.
-            try await entityIconCache()
-            print("PASS Entity icon canonical URL, cache hit, and eviction")
+            if !headless {
+                // Exercise asynchronous icon loading before mounting the hidden windows.
+                try await entityIconCache()
+                print("PASS Entity icon canonical URL, cache hit, and eviction")
+            }
             for (name, test) in tests + stores { try autoreleasepool(invoking: test); print("PASS \(name)") }
             let count = try markdownCorpus(path: CommandLine.arguments[1])
             let scaling = try await scalingCount
             try await markdownOffMain()
             print("PASS Off-main Markdown document and main-actor attributes")
-            try await settingsScrollRestoration()
-            print("PASS Settings tabs restore independent native scroll positions")
-            try await inboxEagerBody()
-            print("PASS Inbox compact and split Readers load once, survive passive delivery, and retry dropped bodies")
-            let coreCount = tests.count + 3
+            var coreCount = tests.count + 1
+            var storeCount = stores.count
+            if !headless {
+                try await settingsScrollRestoration()
+                print("PASS Settings tabs restore independent native scroll positions")
+                try await inboxEagerBody()
+                print("PASS Inbox compact and split Readers load once, survive passive delivery, and retry dropped bodies")
+                coreCount += 2
+                storeCount += 1
+            }
             let seconds = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
             print(String(format: "PASS %d cases (%d core, %d Markdown corpus, %d scaling families, %d stores); execution %.3f s",
-                         coreCount + count + scaling + stores.count + 1, coreCount, count, scaling, stores.count + 1, seconds))
+                         coreCount + count + scaling + storeCount, coreCount, count, scaling, storeCount, seconds))
             // Includes cold AppKit startup and host scheduling; Markdown's CPU scaling is gated separately.
             try expect(seconds < 4, "Layer 1 execution exceeded 4 seconds")
         } catch {

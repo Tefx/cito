@@ -232,8 +232,14 @@ fn website_contracts_match_runtime_and_published_references() {
     let schemas = f.mcp("tools/list", json!({}));
     f.env
         .insert("CITO_MCP_TOOLS_JSON".into(), schemas.to_string());
-    let file = root().join("crates/cito-native/tests/support/site-clipboard.mjs");
-    let (ok, out, err) = f.command("node", &["--test", file.to_str().unwrap()], "");
+    let support = root().join("crates/cito-native/tests/support");
+    let clipboard = support.join("site-clipboard.mjs");
+    let ui = support.join("site-ui.test.mjs");
+    let (ok, out, err) = f.command(
+        "node",
+        &["--test", clipboard.to_str().unwrap(), ui.to_str().unwrap()],
+        "",
+    );
     assert!(ok, "{out}\n{err}");
 }
 #[cfg(target_os = "macos")]
@@ -670,8 +676,12 @@ fn repository_wrappers_dispatch_relocatably_and_test_runner_isolates_environment
     let mut f = Fixture::new(json!({}));
     let bin = f.dir.join("wrappers/bin");
     fs::create_dir_all(&bin).unwrap();
-    for name in ["cito", "cito-daemon", "cito-hub", "cito-mcp"] {
-        fs::copy(root().join("bin").join(name), bin.join(name)).unwrap();
+    let source = root().join("bin");
+    fs::copy(source.join("cito"), bin.join("cito")).unwrap();
+    for name in ["cito-daemon", "cito-hub", "cito-mcp"] {
+        let target = fs::read_link(source.join(name)).unwrap();
+        assert_eq!(target, std::path::Path::new("cito"));
+        std::os::unix::fs::symlink(target, bin.join(name)).unwrap();
     }
     script(
         &bin.join("cito-native-darwin-arm64"),

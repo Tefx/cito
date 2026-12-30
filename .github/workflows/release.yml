@@ -91,6 +91,7 @@ jobs:
           python3 -m unittest discover -s packaging -p 'test_*.py' -v
           /usr/bin/ruby -c packaging/homebrew/cito.rb
           cargo fmt --all -- --check
+          tests/macos/run_swift_tests.sh --headless
           cargo clippy --workspace --all-targets --locked -- -D warnings
           cargo test --workspace --locked -- --test-threads=2
           RUSTFLAGS='-D warnings' cargo build --release --locked

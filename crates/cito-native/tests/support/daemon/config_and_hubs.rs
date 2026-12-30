@@ -2145,37 +2145,62 @@ fn release_v024_persisted_history_survives_daemon_upgrade() {
     let producer = f.spawn(release.to_str().unwrap(), &["daemon"], &[]);
     wait(|| !f.exited(producer) && std::net::TcpStream::connect(("127.0.0.1", f.port)).is_ok());
     assert_eq!(http(f.port, "/health", None).1["version"], "0.24.0");
-    enroll(&f, meta.clone());
-    let target = enroll(&f, human());
-    f.tool(
+    // Seed through the released daemon's loopback API. The current Fixture
+    // client and UI attach action require a newer daemon protocol.
+    let release_tool = |name, arguments| {
+        let (status, reply) = http(
+            f.port,
+            "/mcp",
+            Some(&json!({
+                "jsonrpc":"2.0", "id":1, "method":"tools/call",
+                "params":{"name":name,"arguments":arguments,"_meta":meta},
+            })),
+        );
+        assert_eq!(status, 200, "{reply}");
+        assert!(reply.get("error").is_none(), "{reply}");
+        assert_ne!(reply["result"]["isError"], true, "{reply}");
+    };
+    release_tool(
+        "cito_listen",
+        json!({"about":"Native receiver","scope":"workspace"}),
+    );
+    let (status, target) = http(
+        f.port,
+        "/ui",
+        Some(&json!({"op":"cli_human_device","attach":true})),
+    );
+    assert_eq!(status, 200, "{target}");
+    assert!(target["listener_id"].is_string(), "{target}");
+    release_tool(
         "cito_send",
         json!({"to":target["listener_id"],"message":"Release history"}),
-        meta,
     );
     wait(|| {
         !f.rows("SELECT * FROM local_signals WHERE message='Release history'")
             .is_empty()
     });
     f.stop(producer);
+    let schema_version = || f.rows("PRAGMA user_version")[0]["user_version"].clone();
+    assert_eq!(schema_version(), 7, "stopped release seed database");
     let snapshot = || {
         (f.rows("SELECT id FROM local_instance"),f.rows("SELECT hub,listener_id,principal_id,hub_url FROM local_listeners ORDER BY listener_id"), f.rows("SELECT hub,signal_id,seq,binding_generation,hub_url,principal_id,message FROM local_signals ORDER BY seq"))
     };
-    let db = f.db("state.sqlite");
-    assert_eq!(
-        db.query("PRAGMA user_version", &[]).unwrap()[0]["user_version"],
-        8
-    );
     // Partial v7 layouts and NULL origin history must not be promoted to a current binding.
-    db.execute(
-        "UPDATE local_signals SET hub_url=NULL; DROP INDEX signals_activity_page",
-        &[],
-    )
-    .unwrap();
-    drop(db);
+    f.db("state.sqlite")
+        .execute(
+            "UPDATE local_signals SET hub_url=NULL; DROP INDEX signals_activity_page",
+            &[],
+        )
+        .unwrap();
     let token = f.state.join("oidc-token-archive.json");
     fs::write(&token, b"{\"refresh_token\":\"example\"}").unwrap();
     let before = snapshot();
+    assert!(before
+        .2
+        .iter()
+        .any(|row| row["message"] == "Release history"));
     f.daemon(&[]);
+    assert_eq!(schema_version(), 8, "upgraded database");
     assert_eq!(snapshot(), before);
     assert_eq!(fs::read(token).unwrap(), b"{\"refresh_token\":\"example\"}");
     assert_eq!(

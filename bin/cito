@@ -1,7 +1,12 @@
 #!/bin/sh
 set -eu
 s="$0"
+entry=""
 while [ -L "$s" ]; do
+  # Preserve a repository shim's name even when invoked through another link.
+  if [ -z "$entry" ]; then
+    case "${s##*/}" in cito-daemon|cito-hub|cito-mcp) entry="${s##*/}" ;; esac
+  fi
   d="$(cd -P "$(dirname "$s")" && pwd)"
   t="$(readlink "$s")"
   case "$t" in /*) s="$t" ;; *) s="$d/$t" ;; esac
@@ -14,4 +19,9 @@ if [ ! -x "$n" ]; then
 fi
 export CITO_BUILTIN_PLUGINS_DIR="${CITO_BUILTIN_PLUGINS_DIR:-$b/../plugins}"
 export CITO_ENDPOINT_PID="${CITO_ENDPOINT_PID:-$PPID}"
+case "$entry" in
+  cito-daemon) set -- daemon "$@" ;;
+  cito-hub) set -- hub "$@" ;;
+  cito-mcp) if [ "$#" -eq 0 ]; then set -- mcp-stdio; fi ;;
+esac
 exec "$n" "$@"

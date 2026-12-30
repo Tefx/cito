@@ -9,7 +9,10 @@ const REQUEST_LIMIT: usize = 1_048_576;
 const REOPEN_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(super) fn built_ui() -> &'static str {
-    env!("CITO_TEST_BUILT_UI")
+    match option_env!("CITO_TEST_BUILT_UI") {
+        Some(path) => path,
+        None => panic!("Companion pipe tests require the debug profile"),
+    }
 }
 
 /// The sandbox daemon owns the actual companion's stdin and stdout. HTTP is

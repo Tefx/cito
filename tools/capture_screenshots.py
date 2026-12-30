@@ -1091,9 +1091,9 @@ def capture(args, output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dry-run", action="store_true", help="validate and print gallery cases; no desktop access")
+    parser.add_argument("--validate-fixture", action="store_true", help="validate fixture NDJSON operations; no desktop access")
     modes = parser.add_mutually_exclusive_group()
-    modes.add_argument("--dry-run", action="store_true", help="validate and print gallery cases; no desktop access")
-    modes.add_argument("--validate-fixture", action="store_true", help="validate fixture NDJSON operations; no desktop access")
     modes.add_argument("--active-check", action="store_true", help="PID-scoped Menu AX and active Inbox contrast; requires --ui-binary, --output-dir, preauthorized AX/Screen Recording, Pillow and PyObjC ApplicationServices + Quartz")
     modes.add_argument("--offscreen", action="store_true", help="render AppKit backing-store images without desktop interaction")
     modes.add_argument("--audit-only", action="store_true", help="read existing PNGs and run contrast measurements")
@@ -1111,6 +1111,8 @@ def main():
     parser.add_argument("--contrast-samples", type=Path, help="reviewed --audit-only annotations beside the source PNGs")
     parser.add_argument("--delay", type=float, default=8, help="seconds to prepare after triggering a capture (1–30)")
     args = parser.parse_args()
+    if (args.dry_run or args.validate_fixture) and (args.active_check or args.offscreen or args.audit_only):
+        parser.error("--dry-run and --validate-fixture cannot be combined with --active-check, --offscreen or --audit-only")
     shots = (ONBOARDING_SHOTS if args.onboarding else OUTBOUND_SHOTS if args.outbound else
              DEVICE_NAMING_SHOTS if args.device_naming else OPTION_C if args.option_c else SHOTS)
     if args.include_native_menu:

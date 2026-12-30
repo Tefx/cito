@@ -30,7 +30,7 @@ jobs:
         with:
           node-version: "24"
       - name: Verify the site before upload
-        run: node crates/cito-native/tests/support/site-clipboard.mjs
+        run: node --test crates/cito-native/tests/support/site-clipboard.mjs crates/cito-native/tests/support/site-ui.test.mjs
       - name: Match the latest public installer
         env:
           GH_TOKEN: ${{ github.token }}
