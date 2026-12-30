@@ -3942,7 +3942,10 @@ private func hubDiscoveryNameChange() throws {
     let second = try f.action(.setupSaveHub)
     try expect(second["expected_name"] as? String == "discovered" && second["name"] == nil)
     try expect(first["auto_listen"] as? Bool == true && second["auto_listen"] as? Bool == true)
-    for action in [first, second] { try expect(action["trust"] as? String == "trusted" && action["trust_url"] as? String == target.url) }
+    for action in [first, second] {
+        try expect(action["expected_auth_mode"] as? String == "oidc")
+        try expect(action["trust"] as? String == "trusted" && action["trust_url"] as? String == target.url)
+    }
     try f.receive(.settings, ["request_id": second["request_id"]!, "source_op": "setup_save_hub", "ok": true, "committed": true])
     try expect(f.app.drafts[.settingsHubField(field)] == nil && f.written.isEmpty)
 }
@@ -4131,6 +4134,7 @@ private func redactedInviteToken() throws {
     let keep = try f.action(.setupSaveHub)
     let saved = try (keep["reviewed_invite"] as? [String: Any]).unwrap("Missing rejoin intent")
     try expect(saved["token_url"] == nil && (saved["changes"] as? [String: String])?.isEmpty == true)
+    try expect(keep["expected_auth_mode"] == nil, "Rejoining uses the existing profile's choice")
 }
 
 @MainActor
@@ -5594,11 +5598,27 @@ private func hubInvitesOnboarding() throws {
         }
         try expect(settings.joinInvite(reviewed))
         let save = try f.action(.setupSaveHub)
-        try expect(save["auto_listen"] as? Bool == !initial)
+        try expect(save["auto_listen"] as? Bool == !initial && save["expected_auth_mode"] as? String == mode.rawValue)
+        let stale: [String: Any] = ["source_op": "setup_save_hub", "ok": false, "committed": false,
+                                    "error_code": "STALE_GENERATION", "error": "The Hub's access mode changed. Review it again."]
+        try f.receive(.settings, stale.merging(["request_id": save["request_id"]!]) { _, new in new })
+        try expect(settings.invite == nil && settings.joinAutoListen == nil && !settings.joinInvite(reviewed))
+        try expect(f.written.isEmpty && settings.tabDiagnostic(in: .apps, operation: .setupSaveHub) != nil)
+        settings.reviewInvite(url)
+        let retry = try f.action(.pasteHubInvite)
+        try expect(retry["resolve_auth"] as? Bool == true && retry["parse_only"] as? Bool == true)
+        let nextMode: HubFormAuthMode = mode == .oidc ? .none : .oidc
+        try f.receive(.hubInvite, ["request_id": retry["request_id"]!, "config": [
+            "auth_mode": nextMode.rawValue, "url": url, "endpoint": url, "resolved_name": "team",
+            "review": ["revision": "review", "rejoin": false, "enabled": true, "has_saved_token": false, "has_invite_token": false],
+        ]])
+        try expect(settings.invite?.config.access == nextMode && settings.joinAutoListen == (nextMode != .oidc))
+        try expect(!settings.joinInvite(reviewed) && f.written.isEmpty, "A refreshed preview must not confirm an old save")
         let manual = StoreFixture()
         try expect(manual.app.settings.saveHub(original: nil, name: "team", url: url, auth: mode, setDefault: true))
         let manualSave = try manual.action(.setupSaveHub)
         try expect(manualSave["auto_listen"] as? Bool == initial && manualSave["set_default"] as? Bool == true)
+        try expect(manualSave["expected_auth_mode"] == nil && manualSave["auth_mode"] as? String == mode.rawValue)
 
         for enabled in [true, false] {
             let fixture = StoreFixture(), store = fixture.app.settings
@@ -5628,8 +5648,14 @@ private func hubInvitesOnboarding() throws {
             try expect(store.saveHub(original: nil, name: "team", url: url, auth: .auto, token: "shared-key", tokenURL: url))
             let action = try fixture.action(.setupSaveHub)
             try expect(action["auth_mode"] == nil && action["auto_listen"] as? Bool == enabled)
+            try expect(action["expected_auth_mode"] as? String == mode.rawValue)
             if mode == .token { try expect(action["token"] as? String == "shared-key" && action["token_url"] as? String == url) }
             else { try expect(action["token"] == nil && action["token_url"] == nil) }
+            try fixture.receive(.settings, stale.merging(["request_id": action["request_id"]!]) { _, new in new })
+            try expect(store.manualAutoListen(for: target) == nil && store.hubNameProposal(for: target) == nil)
+            try expect(!store.hubSavePending && fixture.written.isEmpty && store.hubNamePreviewUnavailable(for: target))
+            try resolve(mode.rawValue)
+            try expect(store.manualAutoListen(for: target) == initial, "A stale choice must not survive re-review")
         }
     }
 

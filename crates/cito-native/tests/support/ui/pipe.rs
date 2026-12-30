@@ -943,10 +943,33 @@ fn redacted_token_invite_accepts_only_the_reviewed_endpoint_and_token() {
     assert_ne!(initial["review"]["revision"], edited["review"]["revision"]);
     intent["revision"] = edited["review"]["revision"].clone();
     let mut save = json!({"op":"setup_save_hub","request_id":"join-token","expected_name":initial["resolved_name"],
-        "set_default":false,"auto_listen":true,"reviewed_invite":intent});
+        "set_default":false,"auto_listen":true,"expected_auth_mode":initial["auth_mode"],"reviewed_invite":intent});
     let mut wrong = save.clone();
     wrong["reviewed_invite"]["token_url"] = json!(format!("{url}/other"));
     assert_eq!(f.action(wrong).0, 400);
+    f.action_ok(json!({"op":"open_settings","hub":"local","request_id":"review-access"}));
+    let mut stale = save.clone();
+    stale["request_id"] = json!("stale-access");
+    stale["expected_auth_mode"] = json!("none");
+    let (status, refusal) = f.action(stale);
+    assert_eq!(status, 400, "{refusal}");
+    wait(|| {
+        let Some(frame) = ui_frames(&f)
+            .into_iter()
+            .find(|frame| frame["request_id"] == "stale-access")
+        else {
+            return false;
+        };
+        assert_eq!(frame["op"], "settings");
+        assert_eq!(frame["source_op"], "setup_save_hub");
+        assert_eq!(frame["committed"], false);
+        assert_eq!(frame["error_code"], "STALE_GENERATION");
+        assert_eq!(
+            refusal["error"],
+            format!("STALE_GENERATION: {}", frame["error"].as_str().unwrap())
+        );
+        true
+    });
     save["request_id"] = json!("confirmed-token");
     let result = f.action_ok(save);
     assert_eq!(result["committed"], true);

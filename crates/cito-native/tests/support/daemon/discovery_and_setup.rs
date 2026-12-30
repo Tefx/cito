@@ -1636,13 +1636,21 @@ fn setup_invite_preview_admits_input_without_network_or_writes() {
 #[test]
 fn add_hub_preview_resolves_access_without_committing() {
     use cito_native::core::{auth::HubAuth, hub::HubEngine};
+    use std::os::unix::fs::MetadataExt;
+
     let f = Fixture::new(json!({}));
     f.daemon(&[]);
-    let before = fs::read(&f.config).unwrap();
+    let snapshot = || {
+        (
+            fs::metadata(&f.config).unwrap().ino(),
+            fs::read(&f.config).unwrap(),
+        )
+    };
+    let before = snapshot();
     let engine = HubEngine::open(&f.dir.join("remote")).unwrap();
     let preview = |port, mode: Value| {
         let url = format!("http://127.0.0.1:{port}");
-        for reviewed in [false, true] {
+        [false, true].map(|reviewed| {
             let mut request =
                 json!({"op":"paste_hub_invite","invite":url,"parse_only":true,"resolve_auth":true});
             if reviewed {
@@ -1654,10 +1662,11 @@ fn add_hub_preview_resolves_access_without_committing() {
             assert_eq!(config["url"], url);
             assert_eq!(config["review"]["revision"].is_string(), reviewed);
             assert!(response.get("committed").is_none());
-            assert_eq!(fs::read(&f.config).unwrap(), before);
-        }
+            assert_eq!(snapshot(), before);
+            config.clone()
+        })
     };
-    for mode in ["none", "token", "oidc"] {
+    let serve = |port, mode: &str| {
         let auth = HubAuth::new(
             mode,
             (mode == "token").then(|| "fixture-token".into()),
@@ -1665,12 +1674,59 @@ fn add_hub_preview_resolves_access_without_committing() {
             (mode == "oidc").then(|| "client".into()),
         )
         .unwrap();
-        let server = engine.start_server("127.0.0.1", 0, auth).unwrap();
-        preview(server.port(), json!(mode));
-        server.shutdown();
-    }
+        engine.start_server("127.0.0.1", port, auth).unwrap()
+    };
     preview(port(), Value::Null);
     preview(f.port, Value::Null); // Daemon health is not Hub access metadata.
+    for mode in ["none", "token", "oidc"] {
+        let server = serve(0, mode);
+        let port = server.port();
+        let saves = preview(port, json!(mode)).map(|config| {
+            let mut save = json!({"op":"setup_save_hub","set_default":false,"auto_listen":mode != "oidc",
+                "expected_auth_mode":config["auth_mode"],"expected_name":config["resolved_name"]});
+            if let Some(review) = config.get("review") {
+                save["reviewed_invite"] = json!({"invite":config["url"],"changes":{},"revision":review["revision"]});
+            } else {
+                save["url"] = config["url"].clone();
+            }
+            save
+        });
+        server.shutdown();
+        // Keep the URL, invite revision and proposed name unchanged across restarts.
+        for next in [Some("oidc"), Some("token"), Some("none"), None] {
+            if next == Some(mode) {
+                continue;
+            }
+            let _server = next.map(|next| serve(port, next));
+            for save in &saves {
+                let (status, receipt) = f.action(save.clone());
+                assert_eq!(
+                    snapshot(),
+                    before,
+                    "{mode} -> {next:?}: {save} returned {receipt}"
+                );
+                assert_eq!(status, 400, "{receipt}");
+                assert_eq!(receipt["committed"], false);
+                assert_eq!(receipt["error_code"], "STALE_GENERATION");
+                assert!(receipt["error"].as_str().unwrap().contains("access mode"));
+            }
+        }
+        if mode == "none" {
+            for save in saves {
+                for invalid in [Value::Null, json!(false), json!("auto"), json!("NONE")] {
+                    let mut invalid_save = save.clone();
+                    invalid_save["expected_auth_mode"] = invalid;
+                    let (status, receipt) = f.action(invalid_save);
+                    assert_eq!(status, 400, "{receipt}");
+                    assert!(receipt["error"]
+                        .as_str()
+                        .unwrap()
+                        .starts_with("INVALID_INPUT:"));
+                    assert_eq!(snapshot(), before);
+                }
+            }
+        }
+    }
     engine.shutdown();
 }
 

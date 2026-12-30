@@ -525,7 +525,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
     if matches!(op, "setup_save_hub" | "paste_hub_invite") {
         use crate::core::config::{
             admit_hub_config, canonicalize_hub_aliases, discover_validated_hub, merge_hub_config,
-            probe_hub_health,
+            probe_hub_health, validate_hub_draft,
         };
         let mut invited = None;
         let mut replay = None;
@@ -533,7 +533,16 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
         let review = action.get("reviewed_invite");
         // Only the local action may supply an enrollment choice, never invite bytes.
         let mut auto_listen = None;
+        let mut expected_auth_mode = None;
         if op == "setup_save_hub" {
+            if let Some(value) = action.get("expected_auth_mode") {
+                let Some(mode @ ("none" | "token" | "oidc")) = value.as_str() else {
+                    return Err(
+                        "INVALID_INPUT: expected_auth_mode must be none, token or oidc".into(),
+                    );
+                };
+                expected_auth_mode = Some(mode);
+            }
             for value in [
                 action.get("auto_listen"),
                 action.get("autoListen"),
@@ -612,6 +621,23 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             }
             Ok(())
         };
+        // Check the reviewed mode before credential validation or token RPCs. Reuse
+        // this observation for discovery, including metadata-only saves and rejoins.
+        let probe = |draft: &Value, needs_name: bool| -> Result<_, String> {
+            if expected_auth_mode.is_none() && !needs_name {
+                return Ok(None);
+            }
+            let health = probe_hub_health(configured_hub_url(draft), hub_enabled(draft));
+            if let Some(expected) = expected_auth_mode {
+                // Discovery keeps a supplied or inherited mode in preference to health.
+                if !matches!(&health, super::HubProbeOutcome::Healthy { auth_mode, .. } if auth_mode == expected)
+                    || draft.get("authMode").is_some_and(|mode| mode != expected)
+                {
+                    return Err("STALE_GENERATION: The Hub's access mode changed or could not be confirmed. Review it again before adding.".into());
+                }
+            }
+            Ok(Some(health))
+        };
         let probe_started = Instant::now();
         let mut submitted;
         let discovered = if let Some(base) = base {
@@ -623,13 +649,14 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
                     .unwrap_or(&submitted)
                     .clone();
                 canonicalize_hub_aliases(&mut patch);
+                let fields = patch.as_object_mut().unwrap();
+                fields.remove("expected_auth_mode");
                 if let Some(enabled) = auto_listen {
-                    patch.as_object_mut().unwrap().remove("auto_listen");
-                    patch["autoListen"] = json!(enabled);
+                    fields.remove("auto_listen");
+                    fields.insert("autoListen".into(), json!(enabled));
                 }
-                let choice = patch
-                    .as_object_mut()
-                    .and_then(|fields| fields.remove("trust"))
+                let choice = fields
+                    .remove("trust")
                     .or_else(|| submitted.get("trust").cloned());
                 let mut merged = merge_hub_config(&base, &patch)?;
                 if patch.get("token").is_some() {
@@ -669,12 +696,16 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
                 if let Some(scope) = discarded_scope {
                     merged["defaultSessionScope"] = scope.clone();
                 }
+                if expected_auth_mode.is_some() {
+                    validate_hub_draft(&mut merged)?;
+                }
+                let health = probe(&merged, false)?;
                 admit_hub_config(
                     &base,
                     merged,
                     explicit_auth,
                     submitted["reset_name"] == true || (explicit_auth && !metadata_edit),
-                    None,
+                    health,
                 )
                 .map(|(mut config, warning, health)| {
                     if discarded_scope.is_some() {
@@ -710,12 +741,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
                 (admit_hub_invite(string(action, "invite"), &before)?, None)
             };
             check_self(&invite.draft)?;
-            let health = invite.target.is_none().then(|| {
-                probe_hub_health(
-                    configured_hub_url(&invite.draft),
-                    hub_enabled(&invite.draft),
-                )
-            });
+            let health = probe(&invite.draft, invite.target.is_none())?;
             invited = Some(invite.resolved_name(&before, health.as_ref().and_then(|h| h.name())));
             submitted = invite.patch;
             discover_validated_hub(invite.draft, submitted["authMode"].is_string(), health)
@@ -1053,6 +1079,7 @@ fn add_hub_resolves_auto_listen_after_discovery_and_preserves_edits() -> Result<
                         "autoListen"
                     };
                     action[field] = json!(enabled);
+                    action["expected_auth_mode"] = json!(mode);
                 }
                 let health = (
                     200,
@@ -1069,6 +1096,7 @@ fn add_hub_resolves_auto_listen_after_discovery_and_preserves_edits() -> Result<
                 let expected = choice.unwrap_or(mode != "oidc");
                 let profile = &service.raw_config()?["hubs"][&name];
                 assert_eq!(profile["authMode"], mode);
+                assert!(profile.get("expected_auth_mode").is_none());
                 assert_eq!(profile["autoListen"], expected, "{name}");
                 service.action(
                     &json!({"op":"setup_save_hub","edit":true,"original_name":name,"user":"bob"}),

@@ -2703,6 +2703,43 @@ fn advertised_explicit_hub_names_reach_standalone_health() -> Result<(), String>
 }
 
 #[test]
+fn expected_access_forces_live_discovery_even_for_metadata_edits() -> Result<(), String> {
+    let (_dir, mut service) = TestService::local()?;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = serve_responses(
+        listener,
+        [
+            (200, json!({"ok":true,"auth_mode":"none"})),
+            (200, json!({"ok":true,"auth_mode":"oidc"})),
+            (200, json!({"ok":true,"auth_mode":"oidc"})),
+        ],
+    );
+    service.action(
+        &json!({"op":"setup_save_hub","name":"work","name_explicit":true,
+        "url":url,"authMode":"none","autoListen":false,"expected_auth_mode":"none"}),
+    )?;
+    let before = service.raw_config()?;
+    let mut edit = json!({"op":"setup_save_hub","edit":true,"original_name":"work",
+        "authMode":"none","autoListen":true,"expected_auth_mode":"none"});
+    // Neither the submitted mode nor the live mode alone is sufficient.
+    for expected in ["none", "oidc"] {
+        edit["expected_auth_mode"] = json!(expected);
+        assert!(service
+            .action(&edit)
+            .unwrap_err()
+            .starts_with("STALE_GENERATION:"));
+        assert_eq!(service.raw_config()?, before);
+    }
+    server.join().unwrap()?;
+    // A direct metadata edit without the fence can still be made offline.
+    edit.as_object_mut().unwrap().remove("expected_auth_mode");
+    assert_eq!(service.action(&edit)?["committed"], true);
+    assert_eq!(service.raw_config()?["hubs"]["work"]["autoListen"], true);
+    Ok(())
+}
+
+#[test]
 fn invite_preview_and_save_reject_invalid_drafts_before_discovery() -> Result<(), String> {
     let (_dir, mut service) = TestService::local()?;
     let before = service.raw_config()?;

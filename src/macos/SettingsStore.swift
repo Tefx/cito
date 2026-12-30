@@ -627,7 +627,10 @@ final class SettingsStore: ObservableObject {
                     hubNamePreview = .resolved(target, proposal: .init(name: .init(wrappedValue: revised), revised: true, access: proposal.access))
                 } else if result.outcome == .committed || result.outcome == .accepted {
                     hubNamePreview = .resolved(target, proposal: proposal)
-                } else { hubNamePreview = .unavailable(target) }
+                } else {
+                    hubNamePreview = .unavailable(target)
+                    if result.receipt?.error_code == .staleGeneration { manualListenChoice = nil }
+                }
             }
             if let submittedInvite, invite == submittedInvite {
                 if let revised { invite?.revisedName = revised }
@@ -1231,7 +1234,8 @@ final class SettingsStore: ObservableObject {
             proposal = current
         } else {
             fields["name"] = explicitName
-            proposal = nil
+            // Automatic access still owns a preview when the user supplies the name.
+            proposal = target.addAccess == .auto ? hubNameProposal(for: target) : nil
         }
         if original?.is_builtin != true, original?.formProfile.url.utf8.elementsEqual(authoredURL.utf8) != true { fields["url"] = authoredURL }
         if let original {
@@ -1259,6 +1263,7 @@ final class SettingsStore: ObservableObject {
         }
         if original == nil {
             guard let enabled = manualAutoListen(for: target) else { return false }
+            if auth == .auto { fields["expected_auth_mode"] = proposal?.access.rawValue }
             fields["auto_listen"] = enabled
             fields["set_default"] = setDefault
         }
@@ -1489,6 +1494,7 @@ final class SettingsStore: ObservableObject {
         let choice = joinDefault
         var fields: [String: Any] = ["reviewed_invite": displayed.intent(input.raw), "expected_name": name.wrappedValue,
                                      "set_default": choice, "auto_listen": enabled]
+        if !displayed.isRejoin { fields["expected_auth_mode"] = displayed.config.access.rawValue }
         if let trust = displayed.trustChoice, let url = displayed.config.url ?? displayed.config.endpoint {
             fields.merge(PromptGuardChoice(trust: trust, url: url).fields) { _, new in new }
         }
