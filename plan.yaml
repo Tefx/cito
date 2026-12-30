@@ -120268,7 +120268,7 @@ phases:
   - id: v139.consolidate
     name: 'Consolidation: Cross-Seam Closure & Full Native/Release/Swift Verification
       Barrier'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- Cross-branch consolidation across all 15 admitted families ([V139-SEC-PURGE]\
       \ through [V139-READ-ECONOMY]): resolve any [DEFER_TO_CONSOLIDATE] seam items,\
@@ -120314,6 +120314,23 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-30T14:52:09.340163Z'
+    done_at: '2026-12-30T15:41:42.363000+00:00'
+    evidence: 'Fast-forwarded onto main as 042cc8afe792c4f3db6d7e50af3cc98705fcd0ae
+      (32 files, +303/-225; worktree removed; codegraph synced 31 files / 1,691 nodes).
+      Closed all cross-seam items from Waves 1-4: wake dispatcher ownership token
+      and staged-restart confirmation nonce converted to fail-closed try_random_uuid_v4()
+      (non-security correlation/filename UUIDs kept); config mutation receipts report
+      committed:true / durability:"unverified" on post-rename dir-fsync failure; CLI
+      selectors and MCP-qualified node/signal refs route saved 33-char legacy Hub
+      names (new Hub names stay <=32); human_channels_list uses a read-only SQLite
+      snapshot without maintain; OIDC cache fixtures bound to canonical Hub URLs;
+      shared-vs-dedicated purge expectations and ordinary-publish parent_seq rejection
+      tests updated cleanly. All 7 verification stages PASS (logs /tmp/cito-v139-final.U9zPZJ/):
+      debug clippy -D warnings (10.77s), release clippy -D warnings (1m51s), release
+      native test build (3m31s), --lib 993 passed / 7 ignored (40.83s), cargo nextest
+      --locked --test native 389 passed / 4 skipped (98.641s, incl. health_and_shutdown_bypass_saturated_mcp_worker_slots
+      PASS), headless Swift 450 cases (1.260s), --test hub 4 passed (3.34s). Version
+      remains 0.39.0; no tags or live state touched.'
   - id: v139.blind-verify
     name: 'Terminal Peer Verification: Clean-Room Black-Box CLI/HTTP/MCP Surface Probe'
     status: pending
