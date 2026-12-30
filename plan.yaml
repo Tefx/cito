@@ -118570,7 +118570,7 @@ phases:
   - id: v137.r7-repair
     name: 'Post-Gate Repair Round 7 (PIVOT_PI_DOWN: Single-Layer auth_mode_pinned
       Authority & Health Reuse)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - crates/cito-native/src/core/config.rs\n    - crates/cito-native/src/core/daemon/http_actions.rs\n\
       \    - crates/cito-native/src/core/daemon/http_actions/profiles.rs\n    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs\n\
@@ -118636,3 +118636,19 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-30T01:49:04.867515Z'
+    done_at: '2026-12-30T02:07:35.063635+00:00'
+    evidence: 'Fast-forwarded onto main as 79855db3d10aebfe299914c49ff45634402552ac
+      (8 files changed, 437 insertions, 108 deletions; worktree removed; codegraph
+      synced). Landed approved software-architect PIVOT_PI_DOWN ruling (~9 production
+      lines across 5 files; set_profile_enabled, version 0.38.0, schema 8, and blocked
+      paths unchanged): (1) config.rs discover_validated_hub honors caller-supplied
+      Some(health) even when disabled; (2) profiles.rs preview_hub_invite emits review.auth_mode_pinned;
+      (3) http_actions.rs passes invite.draft[authMode].is_string() as explicit_auth;
+      (4) WireModels.swift + SettingsStore.swift send expected_auth_mode iff auth_mode_pinned
+      != true. Verified: Clippy -D warnings PASS, config:: 27 passed / 1 ignored,
+      daemon:: 237 passed, discovery_and_setup 54 passed, ui:: 15 passed, Swift macOS
+      13 typecheck PASS, Swift 467 core/store + 24 rendered passed (WindowServer focus
+      blocked by host SecurityAgent foreground). Full parameterized matrix tests cover
+      disabled Automatic OIDC through enablement, pinned rejoins online/offline/mode-drift/disabled,
+      unpinned legacy rejoins, explicit pinned fresh disabled invites, and Swift 2x3x2x2
+      matrix.'
