@@ -57,9 +57,9 @@ pub(super) fn run_directory_action(
         if let ToolCall::Find { harness, .. } = work {
             guard.directory_result(action, harness.as_deref(), Some(&scope), result)?;
         }
-        if guard.should_poll_push_ui() {
-            guard.push_ui();
-        }
+        // Publication already checks the last emitted revision. Do not
+        // project it again here before it can be used to assemble the frame.
+        guard.push_ui();
         Ok(())
     })();
     if let Err(error) = outcome {

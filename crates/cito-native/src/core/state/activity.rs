@@ -6,8 +6,10 @@ use sha2::{Digest, Sha256};
 use std::{
     borrow::Cow,
     collections::{BTreeSet, HashSet},
+    sync::Arc,
 };
 
+#[cfg_attr(test, derive(Clone))]
 pub(in crate::core) struct ActivityPage {
     pub rows: Vec<Value>,
     pub total: u64,
@@ -243,6 +245,37 @@ pub(super) struct ActivityScope {
     epoch: String,
     // None means a standalone store, not a daemon with zero established Hubs.
     profiles: Option<HashMap<String, ActivityProfile>>,
+    head: Option<ActivityHead>,
+}
+
+// One storage page per state instance. Keep time-sensitive presentation (Hub
+// capabilities, peer leases, and reply routes) outside this cache.
+struct ActivityHead {
+    revision: ActivityStorageRevision,
+    filter: ActivityFilter,
+    hub: String,
+    query: String,
+    page: Arc<ActivityPage>,
+}
+
+#[derive(PartialEq, Eq)]
+struct ActivityStorageRevision {
+    writes: i64,
+    external_commits: i64,
+    schema: i64,
+}
+
+impl ActivityStorageRevision {
+    fn read(c: &Connection) -> Result<Option<Self>, String> {
+        let rows = c.query("SELECT total_changes() AS writes,
+            (SELECT data_version FROM pragma_data_version) AS external_commits,
+            (SELECT schema_version FROM pragma_schema_version) AS schema", &[])?;
+        Ok(rows.first().and_then(|row| Some(Self {
+            writes: row["writes"].as_i64()?,
+            external_commits: row["external_commits"].as_i64()?,
+            schema: row["schema"].as_i64()?,
+        })))
+    }
 }
 
 impl ActivityScope {
@@ -250,6 +283,7 @@ impl ActivityScope {
         Self {
             epoch: crate::support::random_uuid_v4(),
             profiles: None,
+            head: None,
         }
     }
 
@@ -280,6 +314,7 @@ impl ActivityScope {
 
     fn invalidate_activity_snapshots(&mut self) {
         self.epoch = crate::support::random_uuid_v4();
+        self.head = None;
     }
 }
 
@@ -603,6 +638,7 @@ impl LocalState {
         query: &str,
     ) -> Result<ActivityPage, String> {
         self.query_activity_page(filter, hub, query, None)
+            .map(|page| (*page).clone())
     }
 
     pub(in crate::core) fn query_activity_page(
@@ -611,11 +647,28 @@ impl LocalState {
         hub: &str,
         query: &str,
         continuation: Option<(u64, &str)>,
-    ) -> Result<ActivityPage, String> {
+    ) -> Result<Arc<ActivityPage>, String> {
         let filter = ActivityFilter::parse(filter)?;
         let query = query.trim().to_lowercase();
         self.db.read(|c| {
-            let scope = self.activity_scope()?;
+            let mut scope = self.activity_scope()?;
+            // DDL on this handle advances neither write nor external commit
+            // counts. Include the schema cookie so a missing ledger still
+            // triggers the normal storage error and receipt fallback.
+            let revision = if continuation.is_none() {
+                ActivityStorageRevision::read(c)?
+            } else {
+                None // Continuations must validate the supplied snapshot.
+            };
+            if let Some(head) = &scope.head {
+                if revision.as_ref() == Some(&head.revision)
+                    && head.filter == filter
+                    && head.hub == hub
+                    && head.query == query
+                {
+                    return Ok(Arc::clone(&head.page));
+                }
+            }
             let (offset, ceiling) = match continuation {
                 Some((offset, token)) => (offset, scope.validate_activity_snapshot(token)?.0),
                 None => {
@@ -681,7 +734,7 @@ impl LocalState {
             if continuation.is_some_and(|(_, token)| token != snapshot) {
                 return Err("STALE_GENERATION: Activity page changed. Refresh the list.".into());
             }
-            Ok(ActivityPage {
+            let page = Arc::new(ActivityPage {
                 rows,
                 mark_read_hubs,
                 clear_history_hubs,
@@ -692,7 +745,17 @@ impl LocalState {
                 snapshot,
                 mark_read_snapshot,
                 clear_history_snapshot,
-            })
+            });
+            if let Some(revision) = revision {
+                scope.head = Some(ActivityHead {
+                    revision,
+                    filter,
+                    hub: hub.to_owned(),
+                    query,
+                    page: Arc::clone(&page),
+                });
+            }
+            Ok(page)
         })
     }
 

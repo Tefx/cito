@@ -33,6 +33,15 @@ impl DaemonService {
         samples: &HashMap<&str, HubSample>,
         include_channels: bool,
     ) -> Result<Value, String> {
+        self.snapshot_with_directory_revision(samples, include_channels, None)
+    }
+
+    fn snapshot_with_directory_revision(
+        &self,
+        samples: &HashMap<&str, HubSample>,
+        include_channels: bool,
+        directory_revision: Option<Value>,
+    ) -> Result<Value, String> {
         let (settings, order) =
             self.settings_snapshot(self.selected_settings_hub(), samples, include_channels);
         let addresses = self.sample_addresses(samples);
@@ -73,7 +82,10 @@ impl DaemonService {
             string(&settings["host_name"], "effective")
         ));
         frame["fleet"] = json!(fleet);
-        frame["directory_revision"] = self.directory_invalidation(&order)?;
+        frame["directory_revision"] = match directory_revision {
+            Some(revision) => revision,
+            None => self.directory_invalidation(&order)?,
+        };
         self.project_approvals(&mut frame, &order, samples);
         self.project_activity_from(&mut frame, &addresses, samples, None)?;
         frame["has_sent_signal"] = json!(self.has_sent_signal()?);
@@ -191,7 +203,12 @@ impl DaemonService {
 
     /// Keep the existing state wire shape while omitting histories and inventories.
     /// Closed surfaces retain their last full model until an explicit open refresh.
-    fn status_frame(&self, mut frame: Value, inspections_changed: bool) -> Result<Value, String> {
+    fn status_frame(
+        &self,
+        mut frame: Value,
+        inspections_changed: bool,
+        directory_revision: Value,
+    ) -> Result<Value, String> {
         if let Some(fields) = frame.as_object_mut() {
             for key in [
                 "settings",
@@ -270,7 +287,7 @@ impl DaemonService {
         frame["fleet"] = json!(fleet);
         frame["hubs"] = json!(hubs);
         frame["hub"] = json!(self.config.default_hub);
-        frame["directory_revision"] = self.directory_invalidation(&order)?;
+        frame["directory_revision"] = directory_revision;
         Ok(frame)
     }
 
@@ -308,7 +325,8 @@ impl DaemonService {
                 self.emit(receipt);
             }
         };
-        let revision = match self.ui_revision(self.companion.active_settings_hub.as_deref()) {
+        let settings_hub = self.companion.active_settings_hub.as_deref();
+        let revision = match self.ui_revision(settings_hub) {
             Ok(revision) => revision,
             Err(error) => return fallback(&error),
         };
@@ -333,11 +351,22 @@ impl DaemonService {
             || self.companion.directory_open
             || self.companion.active_settings_hub.is_some()
             || cached.is_none();
+        // Publish the Directory revision used by the admission check. Fresh
+        // Hub samples below still fence time-sensitive Activity presentation.
+        let directory_revision = revision["directory_revision"].clone();
         let result = if full {
-            let include_channels = self.companion.active_settings_hub.is_some();
-            self.snapshot_from(&self.hub_samples(include_channels), include_channels)
+            let include_channels = settings_hub.is_some();
+            self.snapshot_with_directory_revision(
+                &self.hub_samples(include_channels),
+                include_channels,
+                Some(directory_revision),
+            )
         } else {
-            self.status_frame(cached.unwrap_or_default(), inspections_changed)
+            self.status_frame(
+                cached.unwrap_or_default(),
+                inspections_changed,
+                directory_revision,
+            )
         };
         match result {
             Ok(mut frame) => {

@@ -3337,15 +3337,10 @@ fn reviewed_join_resolves_before_account_publication_and_rechecks_the_subject() 
             assert!(error.contains("account changed"), "{error}");
             assert_eq!(snapshot(), before);
         });
-        // Each attempt first reloads slots. Fence that lookup so no worker
-        // contacts the hostname, then control the separate commit-time lookup.
-        let local = IpAddr::from([127, 0, 0, 1]);
-        let commit_lookup = || {
-            lookup().send(local).unwrap();
-            lookup()
-        };
-        commit_lookup().send(local).unwrap();
-        let pending = commit_lookup();
+        // Exactly one lookup of the saved profile per attempt: the first
+        // observes a self-join, the second races an account publication.
+        lookup().send(IpAddr::from([127, 0, 0, 1])).unwrap();
+        let pending = lookup();
         assert!(
             service.try_lock().is_ok(),
             "DNS must not own the service mutex"
@@ -3378,6 +3373,10 @@ fn reviewed_join_resolves_before_account_publication_and_rechecks_the_subject() 
             .send([192, 0, 2, 1].into())
             .expect("publication waited for DNS");
         saving.join().unwrap();
+        assert!(matches!(
+            lookups.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ));
         Ok(())
     })
 }
@@ -9076,6 +9075,59 @@ fn activity_pair() -> Result<(TestDirectory, TestService), String> {
         state.db.execute("INSERT INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_title,message,created_at,expires_at_ms,state,hub_url,principal_id) VALUES('local',?,'node',2,1,'alice','host','',?,'now',?,'RECEIVED','local://','none#alice')", &[json!(id),json!(message),json!(now_ms()+60_000)])?;
     }
     Ok((dir, service))
+}
+
+#[test]
+fn passive_revision_reuses_activity_head_until_scoped_state_changes() -> Result<(), String> {
+    let (_dir, mut service) = activity_pair()?;
+    let state = service.state.clone();
+    let mailbox = Arc::new(UiMailbox::default());
+    service.set_ui(mailbox.clone());
+    let next_frame = || serde_json::from_slice::<Value>(&mailbox.next().unwrap()).unwrap();
+    next_frame();
+    let action = json!({"op":"query_directory","mode":"activity","hub":"local","query":"review"});
+    service.action(&action)?;
+    let first = next_frame();
+    assert_eq!(first["op"], "directory");
+    assert_eq!(first["activity_total"], 1);
+    assert_eq!(first["unread_count"], 2);
+    let head = || state.query_activity_page("all", "local", "review", None);
+    let before = head()?;
+    // The Directory action may also emit a state frame. Drain it before the poll.
+    while !mailbox.pending.lock().unwrap().is_empty() {
+        next_frame();
+    }
+
+    service.discovery.revision = service.discovery.revision.wrapping_add(1);
+    service.push_ui();
+    let passive = next_frame();
+    assert_eq!(passive["op"], "state");
+    for field in [
+        "activity",
+        "activity_snapshot",
+        "activity_bulk",
+        "unread_count",
+    ] {
+        assert_eq!(passive[field], first[field], "{field}");
+    }
+    assert!(Arc::ptr_eq(&before, &head()?));
+
+    // A different SQLite connection can commit without changing total_changes().
+    let other = LocalState::open(&service.config.state_dir)?;
+    other.db.execute(
+        "UPDATE local_signals SET acknowledged_at_ms=42 WHERE signal_id='matching'",
+        &[],
+    )?;
+    service.push_ui();
+    let changed = next_frame();
+    assert_eq!(changed["activity"][0]["unread"], false);
+    assert_eq!(changed["activity_total"], 1);
+    assert_eq!(changed["activity_unread_count"], 0);
+    assert_eq!(changed["unread_count"], 1);
+    assert!(!Arc::ptr_eq(&before, &head()?));
+    let stale = state.query_activity_page("all", "local", "review", Some((1, &before.snapshot)));
+    assert!(matches!(stale, Err(error) if error.starts_with("STALE_GENERATION:")));
+    Ok(())
 }
 
 #[test]

@@ -146,18 +146,19 @@ impl DaemonService {
         rows: Vec<Value>,
         addresses: &HashMap<&str, Vec<Value>>,
     ) -> Vec<Value> {
-        self.activity_dto_from(rows, addresses, &self.hub_samples(false))
+        self.activity_dto_from(&rows, addresses, &self.hub_samples(false))
     }
 
     fn activity_dto_from(
         &self,
-        rows: Vec<Value>,
+        rows: &[Value],
         addresses: &HashMap<&str, Vec<Value>>,
         samples: &HashMap<&str, HubSample>,
     ) -> Vec<Value> {
         let now = now_ms();
         let mut human_nodes = HashMap::new();
-        rows.into_iter()
+        rows.iter()
+            .cloned()
             .map(|mut row| {
                 let hub = string(&row, "hub").to_owned();
                 let hub = hub.as_str();
@@ -339,7 +340,7 @@ impl DaemonService {
             self.state
                 .scoped_activity_counts(&self.companion.activity_hub)?
         };
-        frame["activity"] = json!(self.activity_dto_from(page.rows, addresses, samples));
+        frame["activity"] = json!(self.activity_dto_from(&page.rows, addresses, samples));
         frame["activity_total"] = json!(page.total);
         frame["activity_unread_count"] = json!(page.unread);
         frame["activity_has_any"] = json!(total > 0);

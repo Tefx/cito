@@ -785,17 +785,17 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             .as_ref()
             .ok()
             .map(|(target, ..)| target.name.clone());
-        // Resolve the live and proposed authorities independently. A change in
-        // listener address invalidates both observations before publication.
+        // Reuse the saved-profile observations for the proposed config. Only
+        // a new endpoint can add a lookup, still outside the service lock.
         let current_checks = resolve_hosts(&before, address)?;
-        let mut candidate_checks = resolve_hosts(&before, address)?;
-        if let Err(lookup) =
+        let candidate_check =
             super::host_hub::classify_host(configured_hub_url(&submitted["config"]), address)
-        {
-            candidate_checks
-                .entry(lookup)
-                .or_insert_with_key(super::host_hub::HostLookup::resolve);
-        }
+                .err()
+                .filter(|lookup| !current_checks.contains_key(lookup))
+                .map(|lookup| {
+                    let own = lookup.resolve();
+                    (lookup, own)
+                });
         let disabling = submitted["config"]["autoListen"] == false;
         let source = edited_hub(&submitted).or_else(|| resolved.clone());
         // A concurrent enrollment may hold the registration lock through RPC.
@@ -842,7 +842,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             }
             s.host.checks = current_checks;
             s.reload_current()?;
-            s.host.checks = candidate_checks;
+            s.host.checks.extend(candidate_check);
             let maintenance = s.save_hub(
                 &submitted,
                 &target,
