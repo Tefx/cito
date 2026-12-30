@@ -120196,7 +120196,7 @@ phases:
   - id: v139.hub-liveness
     name: 'Wave 4: Dedicated /health Admission, Worker Quiescence Isolation & Off-Page
       Inbox SQL'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [V139-HUB-LIVENESS] core/hub/{http,worker,mcp}.rs, core/database.rs:\n\
       \  (a) Route /health through a dedicated bounded admission slot/fast-path in\
@@ -120243,6 +120243,16 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-30T14:29:18.287995Z'
+    done_at: '2026-12-30T14:42:52.575206+00:00'
+    evidence: 'Fast-forwarded onto main as 9413e4050b77f7abc510782072063b8705ae91d1
+      (6 files, +316/-41; worktree removed; codegraph synced 6 files / 335 nodes).
+      Closed [V139-HUB-LIVENESS]: dedicated bounded /health admission responds 200
+      ok:true while all 256 RPC workers are occupied; dispatch_due failures are isolated
+      so tick_channels still settles inactive-channel shutdown on the same tick; hosted
+      inbox filtering and explicit off-page ACK selection return metadata only from
+      SQLite and fetch bodies separately for rendering candidates. Verified: clippy
+      --all-targets -D warnings PASS (2m25s), --lib cone 34 passed, --test hub 4 passed,
+      --lib hosted_mcp 4 passed / 1 ignored (needs CITO_V032_HUB).'
   - id: v139.consolidate
     name: 'Consolidation: Cross-Seam Closure & Full Native/Release/Swift Verification
       Barrier'
