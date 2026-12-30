@@ -117947,7 +117947,7 @@ phases:
   - id: v137.doc-parity
     name: Documentation & Website Parity Review (S1 Windows L1+L2 & S2 Baseline Docs
       Sync)
-    status: claimed
+    status: pending
     description: "step_type: review\nrepo_change_policy: no_repo_change\nscope:\n\
       \  blocked_paths:\n    - plan.yaml\n\nSpec Authority: /tmp/cito-v039-spec/SPEC.md\
       \ (S1, S2.1–S2.5, M5.6-doc) and AGENTS.md Language & Neutral Examples Policy.\n\
@@ -117991,8 +117991,6 @@ phases:
     - v137.r6-repair
     - v137.r7-repair
     agent: doc-reviewer
-    claimed_by: doc-reviewer
-    claimed_at: '2026-12-30T02:07:41.112790Z'
   - id: v137.gate
     name: Independent MILESTONE_GATE / FULL Acceptance Gate (v0.39.0 Unified Feature
       & UX Milestone)
