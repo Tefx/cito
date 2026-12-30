@@ -116921,7 +116921,15 @@ phases:
     as a new version on Visum cito-onboarding-ux and verified side-by-side against
     v2 plates, state.sqlite kept at PRAGMA user_version = 8, Cargo.toml kept at 0.38.0
     (zero tags/releases/GHCR pushes/bin/** mutations/live ~/.cito edits), zero core
-    integration hardcoding, zero cito hubs CLI family.'
+    integration hardcoding, zero cito hubs CLI family. Explicit User-Approved Exclusions
+    (authorized by human for v137 closure and v0.39.0 release): (1) Exact-target Linux
+    release-tarball container smoke on both architectures (x86_64/aarch64) — deferred
+    to CI (ci.yml / release.yml); (2) Anonymous GHCR pulls and manifest/payload verification
+    — deferred to formal v0.39.0 tagged release.yml verification; (3) Production public
+    HTTPS webhook delivery — deferred to post-release live deployment; (4) Windows-native
+    L1 and WSL2 L2 execution (including Pi wake and headless sign-in) — unavailable
+    on this macOS host; (5) Foreground macOS activation, focus, and interaction (blocked
+    by host com.apple.SecurityAgent) — unavailable on locked/prompted desktop.'
   depends_on:
   - v136
   steps:
@@ -118002,22 +118010,35 @@ phases:
       \ (`33a686433694a112ff5f2f39f49bc706cec6c2af..HEAD`) and peer terminal acceptance\
       \ receipts from `v137.verify-runtime`, `v137.blind-verify`, `v137.uiux-audit`,\
       \ and `v137.doc-parity` on the exact same commit HEAD into `gate.report.v2`.\n\
-      - Verify every M1–M5 & S1–S2 requirement, DSE closure across all 4 reply paths,\
-      \ migration invariance for existing `config.json`, strict hard fences (`Cargo.toml`\
-      \ == `0.38.0`, `state.sqlite` `PRAGMA user_version = 8`, zero git tags/releases/GHCR\
+      - Verify every M1–M5 & S1–S2 requirement (subject to the 5 explicit user-approved\
+      \ exclusions recorded below), DSE closure across all 4 reply paths, migration\
+      \ invariance for existing `config.json`, strict hard fences (`Cargo.toml` ==\
+      \ `0.38.0`, `state.sqlite` `PRAGMA user_version = 8`, zero git tags/releases/GHCR\
       \ pushes, `bin/**` & `plugins/*/bin/**` untouched, zero live `~/.cito/` edits,\
       \ zero core integration hardcoding, zero `cito hubs` CLI family), 5 archived\
       \ `v2` plates with verified `SHA256SUMS`, and Visum `cito-onboarding-ux` Dark\
-      \ & Light actual vs `v2` audit pass.\n\nBoundary:\n- Owner: gate-reviewer. Strictly\
-      \ read-only (`no_repo_change`). Peer terminal acceptance step claimed alongside\
-      \ `verify-runtime`, `blind-verify`, `uiux-audit`, and `doc-parity`; do not complete\
-      \ until all peer verifiers pass on the same HEAD.\n\nAdmit:\n- gate.report.v2\
-      \ with explicit PASS / FAIL verdict, verified commit SHA, evidence citations,\
-      \ and zero unresolved blocking defects.\n\nRecovery:\n- On FAIL, emit structured\
-      \ finding ledger with exact `path:line` so Orchestrator defers all peer terminal\
-      \ steps and plans bounded repair step(s) appended to all peer terminal `depends_on`."
+      \ & Light actual vs `v2` audit pass.\n\nExplicit User-Approved Exclusions (SCOPE_BOUNDARY_CLOSE\
+      \ — non-blocking for v137 acceptance; authorized by human):\n1. `Exact-target\
+      \ Linux release-tarball container smoke on both architectures (x86_64/aarch64)`\
+      \ — deferred to CI (`ci.yml` / `release.yml`).\n2. `Anonymous GHCR pulls and\
+      \ manifest/payload verification` — deferred to formal `v0.39.0` tagged `release.yml`\
+      \ verification.\n3. `Production public HTTPS webhook delivery` — deferred to\
+      \ post-release live deployment.\n4. `Windows-native L1 and WSL2 L2 execution\
+      \ (including Pi wake and headless sign-in)` — unavailable on this macOS host.\n\
+      5. `Foreground macOS activation, focus, and interaction (blocked by host com.apple.SecurityAgent)`\
+      \ — unavailable on locked/prompted desktop.\n\nBoundary:\n- Owner: gate-reviewer.\
+      \ Strictly read-only (`no_repo_change`). Peer terminal acceptance step claimed\
+      \ alongside `verify-runtime`, `blind-verify`, `uiux-audit`, and `doc-parity`;\
+      \ do not complete until all peer verifiers pass on the same HEAD.\n\nAdmit:\n\
+      - gate.report.v2 with explicit PASS / FAIL verdict, verified commit SHA, evidence\
+      \ citations, zero unresolved blocking defects, and the 5 explicit user-approved\
+      \ exclusions above treated as out-of-scope/deferred rather than blocking missing\
+      \ observations.\n\nRecovery:\n- On FAIL, emit structured finding ledger with\
+      \ exact `path:line` so Orchestrator defers all peer terminal steps and plans\
+      \ bounded repair step(s) appended to all peer terminal `depends_on`."
     verification: Independent gate.report.v2 (MILESTONE_GATE / FULL) on consolidated
-      HEAD after all peer terminal verifiers pass.
+      HEAD after all peer terminal verifiers pass (honoring the 5 explicit user-approved
+      exclusions recorded on v137 / v137.gate).
     evidence_template: gate.report.v2 with MILESTONE_GATE / FULL verdict, commit SHA,
       peer verifier reconciliation, M1–M5 & S1–S2 coverage check, and hard-fence confirmation.
     refs:
