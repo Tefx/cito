@@ -1728,7 +1728,7 @@ fn pending_business_ack_requires_original_url_and_principal() {
         )
         .unwrap()[0]["acked_at_ms"]
         .is_null());
-    state.execute("INSERT INTO pending_hub_acks(hub,node_id,signal_id,channel_id,acked_at_ms,hub_url,principal_id) VALUES('local',?,?,'device:human',1,'https://other.example.com','none#bob')",&[human["listener_id"].clone(),id.clone()]).unwrap();
+    state.execute("INSERT INTO pending_hub_acks(hub,node_id,signal_id,seq,channel_id,acked_at_ms,hub_url,principal_id) VALUES('local',?,?,?,'device:human',1,'https://other.example.com','none#bob')",&[human["listener_id"].clone(),id.clone(),sent["seq"].clone()]).unwrap();
     for (url, principal) in [
         ("local://", "none#bob"),
         (
@@ -1761,7 +1761,7 @@ fn pending_business_ack_requires_original_url_and_principal() {
     state.transaction(|c| {
         for i in 0..256 { c.execute("INSERT INTO pending_hub_acks(hub,node_id,signal_id,channel_id,acked_at_ms) VALUES('local',?,?,'device:human',0)",&[human["listener_id"].clone(),json!(format!("unbound-{i}"))])?; }
         c.execute("UPDATE pending_hub_acks SET hub_url='local://',principal_id=? WHERE signal_id=?",&[human["principal_id"].clone(),id.clone()])?;
-        c.execute("INSERT INTO pending_hub_acks(hub,node_id,signal_id,channel_id,acked_at_ms,hub_url,principal_id) VALUES('local','c_0000000000000000','deleted','device:human',0,'local://',?)", &[human["principal_id"].clone()])?;
+        c.execute("INSERT INTO pending_hub_acks(hub,node_id,signal_id,seq,channel_id,acked_at_ms,hub_url,principal_id) VALUES('local','c_0000000000000000','deleted',1,'device:human',0,'local://',?)", &[human["principal_id"].clone()])?;
         Ok(())
     }).unwrap();
     f.tool("cito_inbox", json!({"ack_all":false}), meta);
@@ -1899,14 +1899,15 @@ fn inbox_ordered_pages_explicit_ack_union_and_no_background_wake() {
         2
     );
 
-    // A legacy row can predate the write-side size check. A rejected page must not ACK it.
+    // A legacy row can predate the write-side size check. Reporting it is not an ACK.
     db.execute("UPDATE local_signals SET signal_id='nested:id', in_reply_to='nested:parent',message=?,acknowledged_at_ms=NULL WHERE seq=1", &[json!("\"".repeat(2*1024*1024))]).unwrap();
-    let rejected = f.tool_result("cito_inbox", json!({}), meta.clone());
-    assert_eq!(rejected["isError"], true);
-    assert!(rejected["content"][0]["text"]
-        .as_str()
-        .unwrap()
-        .contains("Signal exceeds inbox transport limit"));
+    let blocked = f.tool("cito_inbox", json!({}), meta.clone());
+    assert_eq!(blocked["signals"], json!([]));
+    assert_eq!(blocked["acknowledged_count"], 0);
+    assert_eq!(
+        blocked["blocked_oversized"],
+        json!([{"hub":"local","signal_id":"local:nested:id","seq":1}])
+    );
     db.execute(
         "UPDATE local_signals SET message='readable' WHERE seq=1",
         &[],
@@ -3007,6 +3008,96 @@ fn inbox_unscoped_ack_rejects_matching_signals_across_hubs_before_mutating() {
         meta,
     );
     assert_eq!(ack["acknowledged_count"], 1);
+}
+
+#[test]
+fn inbox_skips_oversized_legacy_head_and_settles_exact_off_page_acks() {
+    let host = Fixture::new(json!({}));
+    let (_, port) = host.hub();
+    let f = Fixture::new(
+        json!({"default_hub":"work","hubs":{"work":{"url":format!("http://127.0.0.1:{port}")}}}),
+    );
+    let meta = f.provider("delivered_unconfirmed");
+    f.daemon(&[]);
+    let target = enroll(&f, meta.clone());
+    let node = &target["canonical_listener_id"];
+    let subject = format!("cito.signal.{}", node.as_str().unwrap());
+    let publish = |id| {
+        rpc(port, "js_publish", json!({"subject":subject,"data":{
+            "signal_id":id,"to":node,"target_generation":target["binding_generation"],
+            "message":"Review","from":{"principal_id":"none#alice","user":"alice","harness":"human","host_name":"Desk"}
+        }}))["seq"].clone()
+    };
+    let legacy = publish("legacy");
+    let page_row = publish("page");
+    let older = publish("reused");
+    let newer = publish("reused-newer");
+    let off_page = publish("off-page");
+    let state = f.db("state.sqlite");
+    let hub = host.db("hub/hub.sqlite");
+    wait(|| {
+        f.rows("SELECT seq FROM local_signals WHERE hub='work'")
+            .len()
+            == 5
+    });
+    // Model a retained collision; the active publication API deduplicates IDs.
+    hub.execute("UPDATE hub_signals SET signal_id='reused',data=json_set(CAST(data AS TEXT),'$.signal_id','reused') WHERE seq=?", std::slice::from_ref(&newer)).unwrap();
+    state
+        .execute(
+            "UPDATE local_signals SET signal_id='reused' WHERE seq=?",
+            std::slice::from_ref(&newer),
+        )
+        .unwrap();
+    state
+        .execute(
+            "UPDATE local_signals SET message=? WHERE seq=?",
+            &[json!("\"".repeat(2 * 1024 * 1024)), legacy.clone()],
+        )
+        .unwrap();
+    let inbox = |args| f.tool("cito_inbox", args, meta.clone());
+    let page = inbox(json!({"limit":1,"ack_all":true,"ack_ids":["work:off-page"]}));
+    assert_eq!(page["signals"][0]["seq"], page_row);
+    assert_eq!(page["acknowledged_count"], 2);
+    assert_eq!(page["blocked_oversized_count"], 1);
+    assert_eq!(
+        page["blocked_oversized"],
+        json!([{"hub":"work","signal_id":"work:legacy","seq":legacy}])
+    );
+    let settled = |seq: &Value| {
+        !hub.query(
+            "SELECT acked_at_ms FROM hub_signals WHERE seq=?",
+            std::slice::from_ref(seq),
+        )
+        .unwrap()[0]["acked_at_ms"]
+            .is_null()
+    };
+    wait(|| settled(&page_row) && settled(&off_page));
+    assert!(!settled(&legacy) && !settled(&older) && !settled(&newer));
+
+    let rejected = f.tool_result(
+        "cito_inbox",
+        json!({"ack_ids":["work:reused"]}),
+        meta.clone(),
+    );
+    assert_eq!(rejected["isError"], true);
+    assert!(rejected
+        .to_string()
+        .contains("Ambiguous ack ID across publications"));
+    let ack = inbox(json!({"limit":1,"ack_ids":[{"signal_id":"work:reused","seq":newer}]}));
+    assert_eq!(ack["signals"][0]["seq"], older);
+    assert_eq!(ack["acknowledged_count"], 1);
+    wait(|| settled(&newer));
+    assert!(!settled(&older) && !settled(&legacy));
+
+    let blocked = &page["blocked_oversized"][0];
+    let ack = inbox(json!({"ack_ids":[{"signal_id":blocked["signal_id"],"seq":blocked["seq"]}]}));
+    assert_eq!(ack["acknowledged_count"], 1);
+    wait(|| settled(&legacy));
+    let next = inbox(json!({"ack_all":false}));
+    assert!(next["blocked_oversized"].is_null());
+    assert_eq!(next["signals"].as_array().unwrap().len(), 1);
+    assert_eq!(next["signals"][0]["seq"], older);
+    assert!(!settled(&older));
 }
 
 #[test]

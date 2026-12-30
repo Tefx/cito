@@ -81,12 +81,17 @@ impl DaemonService {
         let mut qualifiers = HashMap::new();
         if let Some(ids) = args["ack_ids"].as_array().filter(|ids| !ids.is_empty()) {
             let (_, configs, _) = self.hub_projection_config();
-            for raw in ids.iter().filter_map(Value::as_str) {
-                let prefix = reference_qualifier(
-                    raw.strip_prefix("batch/")
-                        .or_else(|| raw.strip_prefix("signal/"))
-                        .unwrap_or(raw),
-                );
+            for selector in ids {
+                let Some(raw) = InboxAckSelector::reference(selector) else {
+                    continue;
+                };
+                let reference = if selector.is_string() {
+                    raw.strip_prefix("batch/").unwrap_or(raw)
+                } else {
+                    raw
+                };
+                let prefix =
+                    reference_qualifier(reference.strip_prefix("signal/").unwrap_or(reference));
                 if let Some(prefix) = prefix.filter(|prefix| !qualifiers.contains_key(prefix)) {
                     qualifiers.insert(prefix, self.reference_hub(prefix, &configs)?);
                 }
@@ -154,6 +159,7 @@ impl DaemonService {
         use std::fmt::Write;
         let mut remaining = INBOX_SIGNAL_BYTES;
         let mut signals = Vec::new();
+        let mut oversized = crate::core::mcp_protocol::InboxOversized::default();
         db.query_while(&format!("{unread} ORDER BY s.created_at,s.hub,s.seq,s.signal_id"), std::slice::from_ref(bindings), |key| {
             if !is_current(&key) { return Ok(true); }
             let row = db.query("SELECT * FROM local_signals WHERE hub=? AND signal_id=? AND seq=?", &[key["hub"].clone(),key["signal_id"].clone(),key["seq"].clone()])?.pop().ok_or("STATE_ERROR: Inbox row missing")?;
@@ -167,7 +173,11 @@ impl DaemonService {
             let reserve = if signals.is_empty() { SINGLE_ROW_RESERVE } else { 0 };
             let mut budget = TextBudget(remaining.saturating_sub(2) + reserve);
             if write!(budget, "{signal}").is_err() {
-                if signals.is_empty() { return Err("INVALID_INPUT: Signal exceeds inbox transport limit".into()); }
+                let mut empty_budget = TextBudget(INBOX_SIGNAL_BYTES + SINGLE_ROW_RESERVE - 2);
+                if signals.is_empty() || write!(empty_budget, "{signal}").is_err() {
+                    oversized.record(hub, string(&signal, "signal_id"), &key["seq"]);
+                    return Ok(true);
+                }
                 return Ok(false);
             }
             let address = json!(super::super::projection::sender_display_address(
@@ -205,19 +215,20 @@ impl DaemonService {
             Ok(remaining > 0 && signals.len() < limit)
         })?;
         for raw in args["ack_ids"].as_array().into_iter().flatten() {
-            let raw = raw
-                .as_str()
-                .ok_or("INVALID_INPUT: Ack ID must be a string")?;
             let explicit = args["hub"].as_str();
-            let selector = InboxAckSelector::parse(raw, |name| qualifiers.get(name).is_some_and(QualifierResolution::recognized))
-                .ok_or("INVALID_INPUT: Ack ID must contain 1..128 UTF-8 bytes after removing the Hub prefix")?;
+            let selector = InboxAckSelector::parse_value(raw, |name| {
+                qualifiers
+                    .get(name)
+                    .is_some_and(QualifierResolution::recognized)
+            })
+            .ok_or("INVALID_INPUT: Invalid ack ID or publication selector")?;
             // Resolve against retained authority-bound rows, then select only unread
             // matches. Replaying a bare ACK must not silently move to another Hub.
-            let (scoped_hub, id, columns): (_, _, &[_]) = match selector {
-                InboxAckSelector::Signal { hub, id } => (hub, id, &["signal_id"]),
-                InboxAckSelector::Batch { hub, id } => (Some(hub), id, &["batch_id"]),
+            let (scoped_hub, id, seq, columns): (_, _, _, &[_]) = match selector {
+                InboxAckSelector::Signal { hub, id, seq } => (hub, id, seq, &["signal_id"]),
+                InboxAckSelector::Batch { hub, id } => (Some(hub), id, None, &["batch_id"]),
                 InboxAckSelector::LegacyBatchOrSignal { hub, id } => {
-                    (hub, id, &["batch_id", "signal_id"])
+                    (hub, id, None, &["batch_id", "signal_id"])
                 }
             };
             let scoped_hub = match scoped_hub {
@@ -236,18 +247,23 @@ impl DaemonService {
             {
                 return Err("INVALID_INPUT: Ack hub outside inbox".into());
             }
-            let params = [bindings.clone(), json!(scoped_hub.or(explicit)), json!(id)];
+            let params = [
+                bindings.clone(),
+                json!(scoped_hub.or(explicit)),
+                json!(id),
+                json!(seq),
+            ];
             let mut matched_hub = None;
             let mut namespaces = 0;
             for column in columns {
                 let mut found = false;
                 db.query_while(
-                    &format!("{bound} WHERE (?2 IS NULL OR s.hub=?2) AND s.{column}=?3"),
+                    &format!("{bound} WHERE (?2 IS NULL OR s.hub=?2) AND s.{column}=?3 AND (?4 IS NULL OR s.seq=?4)"),
                     &params,
                     |row| {
                         if is_current(&row) {
                             if found && *column == "signal_id" && matched_hub.as_ref() == Some(&row["hub"]) {
-                                return Err("INVALID_INPUT: Ambiguous ack ID across publications; use a batch ID or read the inbox page".into());
+                                return Err(crate::core::identity::AMBIGUOUS_ACK_PUBLICATION.into());
                             }
                             found = true;
                             if matched_hub.get_or_insert_with(|| row["hub"].clone()) != &row["hub"]
@@ -276,9 +292,9 @@ impl DaemonService {
             }
             crate::core::state::reconcile_wake_retry(db, &hub, &node)?;
         }
-        Ok(
-            json!({"ok":true,"signals":signals,"acknowledged_count":count,"replay_gap_detected":false,"replay_gap_range":null}),
-        )
+        let mut result = json!({"ok":true,"signals":signals,"acknowledged_count":count,"replay_gap_detected":false,"replay_gap_range":null});
+        oversized.append_to(&mut result);
+        Ok(result)
     }
 
     pub(in crate::core::daemon) fn flush_acks(&mut self) {
@@ -309,8 +325,10 @@ impl DaemonService {
             {
                 continue;
             }
+            // A migrated intent with no proven publication remains on disk,
+            // but must never be sent (or consume a slot in the sendable page).
             const PENDING: &str =
-                "FROM pending_hub_acks WHERE hub=? AND hub_url=? AND principal_id IN (?,?)";
+                "FROM pending_hub_acks WHERE hub=? AND hub_url=? AND principal_id IN (?,?) AND seq>0";
             let authority = [
                 json!(hub),
                 json!(slot.binding_url()),
@@ -346,32 +364,21 @@ impl DaemonService {
                 let mut batches = BTreeMap::<_, Vec<_>>::new();
                 for row in &rows {
                     batches
-                        .entry((
-                            string(row, "node_id"),
-                            string(row, "channel_id"),
-                            row["seq"].is_null(),
-                        ))
+                        .entry((string(row, "node_id"), string(row, "channel_id")))
                         .or_default()
                         .push(row);
                 }
                 let mut batches: Vec<_> = batches.into_iter().collect();
                 batches.sort_by_key(|(_, batch)| batch[0]["acked_at_ms"].as_u64());
                 let mut failed = false;
-                for ((node, channel, legacy), batch) in batches {
-                    let mut request = json!({"node_id":node,"channel_id":channel});
-                    if legacy {
-                        request["signal_ids"] = json!(batch
-                            .iter()
-                            .map(|row| &row["signal_id"])
-                            .collect::<Vec<_>>());
-                    } else {
-                        request["signals"] = json!(batch
-                            .iter()
-                            .map(|row| json!({"signal_id":row["signal_id"],"seq":row["seq"]}))
-                            .collect::<Vec<_>>());
-                    }
+                for ((node, channel), batch) in batches {
+                    let signals = batch
+                        .iter()
+                        .map(|row| json!({"signal_id":row["signal_id"],"seq":row["seq"]}))
+                        .collect::<Vec<_>>();
+                    let request = json!({"node_id":node,"channel_id":channel,"signals":signals});
                     let receipt = match slot.rpc("signal_ack", &request) {
-                        Ok(result) if legacy || result["acknowledgments"].is_array() => result,
+                        Ok(result) if result["acknowledgments"].is_array() => result,
                         Ok(_) => {
                             failed = true;
                             continue;

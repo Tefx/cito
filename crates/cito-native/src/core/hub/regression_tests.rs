@@ -937,8 +937,8 @@ fn mcp_signal_admission_checks_markdown_and_legacy_inbox_budgets() -> Result<(),
             .db
             .execute("DELETE FROM hub_signals WHERE signal_id=?", &[json!(id)])?;
     }
-    // A stored row that cannot be represented must not settle even an explicit
-    // ACK; emulate that state after publication without weakening new admission.
+    // Emulate a legacy oversized row without weakening new admission. Only
+    // explicit selection may ACK the row when its body is not returned.
     publish("stored", "Small")?;
     f.hub.inner.db.execute(
         "UPDATE hub_signals SET data=? WHERE signal_id='stored'",
@@ -947,9 +947,20 @@ fn mcp_signal_admission_checks_markdown_and_legacy_inbox_budgets() -> Result<(),
         )],
     )?;
     for version in HOSTED_MCP_VERSIONS {
-        let result = call(json!({"ack_all":true,"ack_ids":["stored"]}), Some(version));
-        assert_eq!(result["structuredContent"]["error_code"], "RESOURCE_LIMIT");
+        let result = call(json!({"ack_all":true}), Some(version));
+        assert_eq!(result["structuredContent"]["acked_count"], 0);
+        assert_eq!(
+            result["structuredContent"]["blocked_oversized"][0]["signal_id"],
+            "stored"
+        );
         assert!(f.acked_at(target, "stored")?.is_null());
+        let result = call(json!({"ack_ids":["stored"]}), Some(version));
+        assert_eq!(result["structuredContent"]["acked_count"], 1);
+        assert!(!f.acked_at(target, "stored")?.is_null());
+        f.hub.inner.db.execute(
+            "UPDATE hub_signals SET acked_at_ms=NULL WHERE signal_id='stored'",
+            &[],
+        )?;
     }
     Ok(())
 }

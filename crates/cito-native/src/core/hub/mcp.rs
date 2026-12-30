@@ -1108,10 +1108,18 @@ fn inbox_header(returned: usize, acked: usize) -> String {
 
 const INBOX_SIGNAL_TOO_LARGE: &str = "RESOURCE_LIMIT: Signal exceeds MCP result budget";
 
+enum InboxFit {
+    Added,
+    PageFull,
+    Oversized,
+}
+
 struct InboxPage {
     signals: Vec<Value>,
     markdown: Option<String>,
     remaining: usize,
+    empty_row_budget: usize,
+    oversized: protocol::InboxOversized,
 }
 
 impl InboxPage {
@@ -1122,14 +1130,22 @@ impl InboxPage {
             signals: Vec::new(),
             markdown: markdown.then(String::new),
             remaining: RESULT_BUDGET,
+            empty_row_budget: 0,
+            oversized: Default::default(),
         };
-        let empty = Self::new_result(Vec::new(), page.markdown.as_deref(), max_acks)?;
+        let empty = Self::new_result(
+            Vec::new(),
+            page.markdown.as_deref(),
+            max_acks,
+            Default::default(),
+        )?;
         page.remaining -=
             empty["structuredContent"].to_string().len() + empty["content"].to_string().len();
+        page.empty_row_budget = page.remaining;
         Ok(page)
     }
 
-    fn try_push(&mut self, signal: Value) -> bool {
+    fn try_push(&mut self, signal: Value) -> InboxFit {
         let encoded = signal.to_string();
         let comma = usize::from(!self.signals.is_empty());
         let markdown = self
@@ -1139,49 +1155,71 @@ impl InboxPage {
         // Adding a row to the array and extending the text are additive after
         // JSON escaping. Only the Markdown count can widen as the page grows.
         let escaped_len = |text: &str| json!(text).to_string().len() - 2;
-        let text_bytes = match &markdown {
-            Some(text) => {
-                escaped_len(text) + (self.signals.len() + 1).to_string().len()
-                    - self.signals.len().to_string().len()
-            }
-            None => escaped_len(&encoded) + comma,
+        let single_cost = encoded.len() + escaped_len(markdown.as_deref().unwrap_or(&encoded));
+        if single_cost > self.empty_row_budget {
+            return InboxFit::Oversized;
+        }
+        let text_overhead = if markdown.is_some() {
+            (self.signals.len() + 1).to_string().len() - self.signals.len().to_string().len()
+        } else {
+            comma
         };
-        let cost = encoded.len() + comma + text_bytes;
+        let cost = single_cost + comma + text_overhead;
         if cost > self.remaining {
-            return false;
+            return InboxFit::PageFull;
         }
         self.remaining -= cost;
         if let (Some(body), Some(text)) = (&mut self.markdown, markdown) {
             body.push_str(&text);
         }
         self.signals.push(signal);
-        true
+        InboxFit::Added
     }
 
     fn new_result(
         signals: Vec<Value>,
         markdown: Option<&str>,
         acked: usize,
+        oversized: protocol::InboxOversized,
     ) -> Result<Value, String> {
-        let text = markdown.map(|body| inbox_header(signals.len(), acked) + body);
-        protocol::budgeted_tool_result(
-            json!({"ok":true,"signals":signals,"acked_count":acked}),
-            text,
-            RESULT_BUDGET,
-        )
-        .ok_or_else(|| INBOX_SIGNAL_TOO_LARGE.into())
+        let blocked = oversized.count();
+        let text = markdown.map(|body| {
+            let mut text = inbox_header(signals.len(), acked);
+            if blocked != 0 {
+                let _ = write!(text, " · {blocked} oversized (see blocked_oversized)");
+            }
+            text + body
+        });
+        let mut payload = json!({"ok":true,"signals":signals,"acked_count":acked});
+        oversized.append_to(&mut payload);
+        // Count bounded diagnostics separately so reporting a legacy row cannot
+        // crowd out a signal that fits by itself. This uses part of the RPC headroom.
+        let budget = RESULT_BUDGET
+            + if blocked == 0 {
+                0
+            } else {
+                protocol::INBOX_OVERSIZED_BYTES
+            };
+        protocol::budgeted_tool_result(payload, text, budget)
+            .ok_or_else(|| INBOX_SIGNAL_TOO_LARGE.into())
     }
 
     fn result(self, acked: usize) -> Result<Value, String> {
-        Self::new_result(self.signals, self.markdown.as_deref(), acked)
+        Self::new_result(
+            self.signals,
+            self.markdown.as_deref(),
+            acked,
+            self.oversized,
+        )
     }
 }
 
 pub(super) fn inbox_signal_fits(hub: &str, row: &Value, data: &Value) -> bool {
     // The first row can be auto-ACKed along with all explicitly selected IDs.
     [true, false].into_iter().all(|markdown| {
-        InboxPage::new(markdown, protocol::MAX_INBOX_ACK_IDS + 1)
-            .is_ok_and(|mut page| page.try_push(inbox_signal(hub, row, data)))
+        InboxPage::new(markdown, protocol::MAX_INBOX_ACK_IDS + 1).is_ok_and(|mut page| {
+            matches!(page.try_push(inbox_signal(hub, row, data)), InboxFit::Added)
+        })
     })
 }
 
@@ -1196,69 +1234,87 @@ fn inbox(
 ) -> Result<Value, String> {
     let hub = names.canonical;
     let args = output.args;
+    let subject = json!(format!("cito.signal.{}", s(reg, "listener_id")));
+    let cutoff = json!(signal_cutoff(&stream_config(c, SIGNALS)?, now));
     let mut requested = BTreeSet::new();
-    for raw in args["ack_ids"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-    {
+    for raw in args["ack_ids"].as_array().into_iter().flatten() {
         use identity::InboxAckSelector::*;
-        match identity::InboxAckSelector::parse(raw, |h| names.accepts(h))
+        let (h, id, seq) = match identity::InboxAckSelector::parse_value(raw, |h| names.accepts(h))
             .ok_or("INVALID_INPUT: Invalid ack ID")?
         {
-            Signal { hub: h, id } | LegacyBatchOrSignal { hub: h, id } => {
-                names.require(h)?;
-                requested.insert(id);
+            Signal { hub, id, seq } => (hub, id, seq),
+            LegacyBatchOrSignal { hub, id } => (hub, id, None),
+            Batch { hub, .. } => {
+                names.require(Some(hub))?;
+                continue; // Direct pull has no wake batches.
             }
-            Batch { hub: h, .. } => names.require(Some(h))?, // Direct pull has no wake batches.
-        }
+        };
+        names.require(h)?;
+        requested.insert((id, seq));
+    }
+    let mut ack_targets = BTreeSet::new();
+    // Explicit selection is independent of page size and rendering. Check
+    // ambiguity against retained rows even if one is already acknowledged.
+    for (id, seq) in requested {
+        let mut seen = false;
+        c.query_while(
+            "SELECT seq,acked_at_ms,CAST(data AS TEXT) AS data FROM hub_signals WHERE subject=?1 AND created_ms>=?2 AND signal_id=?3 AND (?4 IS NULL OR seq=?4)",
+            &[subject.clone(), cutoff.clone(), json!(id), json!(seq)],
+            |row| {
+                if matches_generation(&parse(&row, "data"), reg) {
+                    if seen {
+                        return Err(identity::AMBIGUOUS_ACK_PUBLICATION.into());
+                    }
+                    seen = true;
+                    if row["acked_at_ms"].is_null() {
+                        ack_targets.insert((n(&row, "seq"), id.to_owned()));
+                    }
+                }
+                Ok(true)
+            },
+        )?;
     }
     let limit = protocol::json_integer_u64(&args["limit"]).unwrap_or(50) as usize;
     let ack_page = args["ack_all"]
         .as_bool()
         .unwrap_or(args["ack_ids"].is_null());
-    let mut ack_ids = BTreeSet::new();
     let mut page = InboxPage::new(
         output.markdown,
-        requested.len() + if ack_page { limit } else { 0 },
+        ack_targets.len() + if ack_page { limit } else { 0 },
     )?;
-    let mut page_full = false;
-    c.query_while("SELECT seq,signal_id,created_ms,sender_principal_id,CAST(data AS TEXT) AS data FROM hub_signals WHERE subject=? AND created_ms>=? AND acked_at_ms IS NULL AND signal_id IS NOT NULL ORDER BY seq", &[json!(format!("cito.signal.{}",s(reg,"listener_id"))), json!(signal_cutoff(&stream_config(c,SIGNALS)?,now))], |row| {
-        let id = s(&row, "signal_id");
-        if page_full && !requested.contains(id) {
-            return Ok(true);
-        }
+    c.query_while("SELECT seq,signal_id,created_ms,sender_principal_id,CAST(data AS TEXT) AS data FROM hub_signals WHERE subject=? AND created_ms>=? AND acked_at_ms IS NULL AND signal_id IS NOT NULL ORDER BY seq", &[subject, cutoff], |row| {
         let data = parse(&row, "data");
         if !matches_generation(&data, reg) {
             return Ok(true);
         }
-        if requested.remove(id) {
-            ack_ids.insert(id.to_owned());
-        }
-        if !page_full {
-            let data = signal_data(data, row["sender_principal_id"].as_str());
-            if page.try_push(inbox_signal(hub, &row, &data)) {
+        let data = signal_data(data, row["sender_principal_id"].as_str());
+        let id = s(&row, "signal_id");
+        match page.try_push(inbox_signal(hub, &row, &data)) {
+            InboxFit::Added => {
                 if ack_page {
-                    ack_ids.insert(id.to_owned());
+                    ack_targets.insert((n(&row, "seq"), id.to_owned()));
                 }
-                page_full = page.signals.len() == limit;
-            } else if page.signals.is_empty() {
-                return Err(INBOX_SIGNAL_TOO_LARGE.into());
-            } else {
-                page_full = true;
+                Ok(page.signals.len() < limit)
+            }
+            InboxFit::PageFull => Ok(false),
+            InboxFit::Oversized => {
+                let reference = identity::format_signal_reference(hub, id, false);
+                page.oversized.record(hub, &reference, &row["seq"]);
+                Ok(true)
             }
         }
-        Ok(!page_full || !requested.is_empty())
     })?;
     // Build and check the exact reply before applying either page or explicit ACKs.
-    let result = page.result(ack_ids.len())?;
-    let ack_ids = ack_ids.into_iter().collect::<Vec<_>>();
-    for ids in ack_ids.chunks(1024) {
+    let result = page.result(ack_targets.len())?;
+    let ack_targets = ack_targets
+        .into_iter()
+        .map(|(seq, id)| json!({"signal_id":id,"seq":seq}))
+        .collect::<Vec<_>>();
+    for signals in ack_targets.chunks(1024) {
         // Selection and settlement share the same retention instant, even across chunks.
         ack_at(
             c,
-            &json!({"node_id":reg["listener_id"],"channel_id":PULL,"signal_ids":ids}),
+            &json!({"node_id":reg["listener_id"],"channel_id":PULL,"signals":signals}),
             Some(principal),
             principal_id(Some(principal)),
             now,
@@ -1332,6 +1388,92 @@ mod tests {
                 )?[0]["acked_at_ms"],
                 selected
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn inbox_skips_legacy_oversized_head_and_acks_only_selected_publications() -> Result<(), String>
+    {
+        use super::super::regression_tests::Fixture;
+        let f = Fixture::new();
+        let auth = HubAuth::new("token", Some("test".into()), None, None)?;
+        let owner = json!({"principal_id":"token#alice","owner_user":"alice"});
+        let node = f.mcp(
+            &auth,
+            &owner,
+            "cito_listen",
+            json!({"about":"Receiver"}),
+            Value::Null,
+        );
+        let subject = format!("cito.signal.{}", s(&node, "listener_id"));
+        let data = |id: &str, message: &str| json!({"signal_id":id,"message":message,"target_generation":node["binding_generation"]});
+        let publish = |id| {
+            f.hub.rpc(
+                "js_publish",
+                &json!({"subject":subject,"data_b64":encoded(&data(id, "Review"))}),
+                Some(&owner),
+            )
+        };
+        let db = &f.hub.inner.db;
+        for version in [None, Some("2025-11-25")] {
+            let legacy = publish("legacy")?["seq"].clone();
+            let first = publish("reused")?["seq"].clone();
+            let second = publish("reused-newer")?["seq"].clone();
+            let off_page = publish("off-page")?["seq"].clone();
+            // Model a preexisting ID collision without bypassing new publication admission.
+            db.execute(
+                "UPDATE hub_signals SET signal_id='reused',data=? WHERE seq=?",
+                &[
+                    json!(data("reused", "Newer publication").to_string()),
+                    second.clone(),
+                ],
+            )?;
+            db.execute(
+                "UPDATE hub_signals SET data=? WHERE seq=?",
+                &[
+                    json!(data("legacy", &"\\".repeat(RESULT_BUDGET / 4 + 1)).to_string()),
+                    legacy.clone(),
+                ],
+            )?;
+            let inbox = |args| {
+                let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"cito_inbox","arguments":args}});
+                dispatch(
+                    &f.hub,
+                    &auth,
+                    &owner,
+                    request.to_string().as_bytes(),
+                    version,
+                )
+                .unwrap()["result"]
+                    .take()
+            };
+            let result = inbox(json!({"limit":1,"ack_all":true,"ack_ids":["off-page"]}));
+            assert_eq!(result["isError"], false, "{version:?}");
+            let page = &result["structuredContent"];
+            assert_eq!(page["signals"][0]["seq"], first);
+            assert_eq!(page["acked_count"], 2);
+            assert_eq!(page["blocked_oversized_count"], 1);
+            let blocked = &page["blocked_oversized"][0];
+            assert_eq!(blocked["signal_id"], "legacy");
+            assert_eq!(blocked["seq"], legacy);
+            let acked = |seq: &Value| -> Result<bool, String> {
+                Ok(!db.query(
+                    "SELECT acked_at_ms FROM hub_signals WHERE seq=?",
+                    std::slice::from_ref(seq),
+                )?[0]["acked_at_ms"]
+                    .is_null())
+            };
+            assert!(acked(&first)? && acked(&off_page)?);
+            assert!(!acked(&legacy)? && !acked(&second)?);
+            assert_eq!(inbox(json!({"ack_ids":["reused"]}))["isError"], true);
+            let result = inbox(
+                json!({"ack_ids":[{"signal_id":blocked["signal_id"],"seq":blocked["seq"]},{"signal_id":"reused","seq":second}]}),
+            );
+            assert_eq!(result["structuredContent"]["acked_count"], 2);
+            assert!(acked(&legacy)? && acked(&second)?);
+            assert!(inbox(json!({}))["structuredContent"]["blocked_oversized"].is_null());
+            db.execute("DELETE FROM hub_signals WHERE subject=?", &[json!(subject)])?;
         }
         Ok(())
     }

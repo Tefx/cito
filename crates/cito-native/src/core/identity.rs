@@ -459,13 +459,50 @@ pub(super) fn signal_reference(
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum InboxAckSelector<'a> {
-    Signal { hub: Option<&'a str>, id: &'a str },
-    Batch { hub: &'a str, id: &'a str },
-    LegacyBatchOrSignal { hub: Option<&'a str>, id: &'a str },
+    Signal {
+        hub: Option<&'a str>,
+        id: &'a str,
+        seq: Option<i64>,
+    },
+    Batch {
+        hub: &'a str,
+        id: &'a str,
+    },
+    LegacyBatchOrSignal {
+        hub: Option<&'a str>,
+        id: &'a str,
+    },
 }
 
+pub(super) const AMBIGUOUS_ACK_PUBLICATION: &str =
+    "INVALID_INPUT: Ambiguous ack ID across publications; use a signal_id and seq";
+
 impl<'a> InboxAckSelector<'a> {
-    pub(super) fn parse(reference: &'a str, legacy_hub: impl FnOnce(&str) -> bool) -> Option<Self> {
+    pub(super) fn reference(value: &'a Value) -> Option<&'a str> {
+        value.as_str().or_else(|| value["signal_id"].as_str())
+    }
+
+    pub(super) fn parse_value(
+        value: &'a Value,
+        legacy_hub: impl FnOnce(&str) -> bool,
+    ) -> Option<Self> {
+        let reference = Self::reference(value)?;
+        if value.is_string() {
+            return Self::parse(reference, legacy_hub);
+        }
+        let seq = value["seq"].as_i64().filter(|&seq| seq > 0)?;
+        if value.as_object()?.len() != 2 {
+            return None;
+        }
+        let (hub, id) = signal_reference(reference, legacy_hub)?;
+        Some(Self::Signal {
+            hub,
+            id,
+            seq: Some(seq),
+        })
+    }
+
+    fn parse(reference: &'a str, legacy_hub: impl FnOnce(&str) -> bool) -> Option<Self> {
         if let Some((hub, id)) = reference.strip_prefix("batch/").and_then(split_hub) {
             return valid_raw_id(id).then_some(Self::Batch { hub, id });
         }
@@ -473,7 +510,7 @@ impl<'a> InboxAckSelector<'a> {
         if id.starts_with("batch_") && !reference.starts_with("signal/") {
             Some(Self::LegacyBatchOrSignal { hub, id })
         } else {
-            Some(Self::Signal { hub, id })
+            Some(Self::Signal { hub, id, seq: None })
         }
     }
 }
@@ -822,7 +859,8 @@ mod tests {
                     InboxAckSelector::parse(&reference, |hub| hub == "local"),
                     Some(InboxAckSelector::Signal {
                         hub: Some("local"),
-                        id
+                        id,
+                        seq: None,
                     })
                 );
             }

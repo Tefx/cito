@@ -1602,7 +1602,7 @@ fn insert_legacy_binding(state: &LocalState, id: &str, url: &str) -> Result<(), 
     let args = [json!(id), json!(url)];
     state.db.execute("INSERT INTO local_listeners(hub,listener_id,principal_id,owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status,hub_url) VALUES('work',?1,'none#alice','alice','host','Desk','fixture',?1,'','','','self','UNLISTENED',?2)", &args)?;
     state.db.execute("INSERT INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_title,message,created_at,expires_at_ms,state,hub_url,principal_id) VALUES('work',?1,?1,1,0,'alice','Desk','','Review','2026-01-01',0,'STORED_PASSIVE',?2,'none#alice')", &args)?;
-    state.db.execute("INSERT INTO pending_hub_acks(hub,node_id,signal_id,channel_id,acked_at_ms,hub_url,principal_id) VALUES('work',?1,?1,'host:fixture',1,?2,'none#alice')", &args)?;
+    state.db.execute("INSERT INTO pending_hub_acks(hub,node_id,signal_id,seq,channel_id,acked_at_ms,hub_url,principal_id) VALUES('work',?1,?1,1,'host:fixture',1,?2,'none#alice')", &args)?;
     state.db.execute(
         "INSERT INTO pending_hub_detaches(hub,listener_id,hub_url) VALUES('work',?1,?2)",
         &args,
@@ -1879,9 +1879,18 @@ fn legacy_hub_bindings_reopen_without_rebinding_distinct_mounts() -> Result<(), 
             assert_eq!(body["op"], "signal_ack");
             observed.push((
                 head.target,
-                body["params"]["signal_ids"][0].as_str().unwrap().to_owned(),
+                body["params"]["signals"][0]["signal_id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned(),
             ));
-            respond(&mut stream, 200, &json!({"ok":true,"result":{}}));
+            assert_eq!(body["params"]["signals"][0]["seq"], 1);
+            assert!(body["params"].get("signal_ids").is_none());
+            respond(
+                &mut stream,
+                200,
+                &json!({"ok":true,"result":{"acknowledgments":[]}}),
+            );
         }
         observed.sort();
         Ok(observed)
@@ -1974,6 +1983,66 @@ fn retained_ack_prevents_bare_signal_retry_on_another_hub() -> Result<(), String
 }
 
 #[test]
+fn ack_flush_never_sends_unproven_v7_intent_for_reused_id() -> Result<(), String> {
+    let dir = TestDirectory(
+        std::env::temp_dir().join(format!("cito-migrated-acks-{}", random_uuid_v4())),
+    );
+    let config = profile_config(&dir, json!({}));
+    let service = TestService::open(&config, &test_plugins(vec![]))?;
+    let caller = json!({"harness":"agent","session_id":"initial"});
+    let listener = service.listen("local", &json!({"about":"Review"}), &caller)?;
+    let id = &listener["canonical_listener_id"];
+    let publish = |signal_id| {
+        service.local.rpc("js_publish", &json!({"subject":format!("cito.signal.{}", id.as_str().unwrap()),"data":{"signal_id":signal_id,"to":id,"message":"Review"}}), None)
+    };
+    let prior = publish("reused")?;
+    // The original publication aged out before the ID was used again.
+    crate::core::database::Database::open(&config.state_dir.join("hub.sqlite"))?.execute(
+        "DELETE FROM hub_signals WHERE seq=?",
+        std::slice::from_ref(&prior["seq"]),
+    )?;
+    let newer = publish("reused")?;
+    assert_ne!(prior["seq"], newer["seq"]);
+    let exact = publish("proven")?;
+    let db = service.state.db.clone();
+    let principal = service
+        .state
+        .listener("local", id.as_str().unwrap())?
+        .unwrap()["principal_id"]
+        .clone();
+    drop(service);
+    db.execute("DROP TABLE pending_hub_acks;
+        CREATE TABLE pending_hub_acks(hub TEXT NOT NULL,node_id TEXT NOT NULL,signal_id TEXT NOT NULL,channel_id TEXT NOT NULL,acked_at_ms INTEGER NOT NULL,hub_url TEXT,principal_id TEXT,PRIMARY KEY(hub,node_id,signal_id)); PRAGMA user_version=7;", &[])?;
+    db.execute(
+        "INSERT INTO pending_hub_acks VALUES('local',?,'reused','host:agent',1,'local://',?)",
+        &[id.clone(), principal.clone()],
+    )?;
+    let mut service = TestService::open(&config, &test_plugins(vec![]))?;
+    let pending = || db.query("SELECT signal_id,seq FROM pending_hub_acks", &[]);
+    assert_eq!(pending()?, [json!({"signal_id":"reused","seq":null})]);
+    db.execute("INSERT INTO pending_hub_acks(hub,node_id,signal_id,seq,channel_id,acked_at_ms,hub_url,principal_id) VALUES('local',?,'proven',?,'host:agent',2,'local://',?)", &[id.clone(), exact["seq"].clone(), principal])?;
+    service.flush_acks();
+    service
+        .hub_workers
+        .workers
+        .remove(&("local".into(), HubWorker::Acks))
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(pending()?, [json!({"signal_id":"reused","seq":null})]);
+    let read = service.local.rpc(
+        "stream_get_message",
+        &json!({"stream":"CITO_SIGNALS","seqs":[newer["seq"],exact["seq"]]}),
+        None,
+    )?;
+    assert_eq!(read["messages"][0]["seq"], newer["seq"]);
+    assert!(read["messages"][0]["acked_at_ms"].is_null());
+    assert_eq!(read["messages"][1]["seq"], exact["seq"]);
+    assert!(read["messages"][1]["acked_at_ms"].is_number());
+    Ok(())
+}
+
+#[test]
 fn ack_flush_batches_by_node_and_channel_and_fences_replaced_intents() -> Result<(), String> {
     let (_dir, mut service) = TestService::local()?;
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1987,7 +2056,7 @@ fn ack_flush_batches_by_node_and_channel_and_fences_replaced_intents() -> Result
         (3, "a", "host:agent", "three"),
         (4, "a", "host:human", "four"),
     ] {
-        db.execute("INSERT INTO pending_hub_acks(hub,node_id,signal_id,channel_id,acked_at_ms,hub_url,principal_id) VALUES('work',?,?,?,?,?,'none#alice')", &[json!(node), json!(id), json!(channel), json!(at), json!(url)])?;
+        db.execute("INSERT INTO pending_hub_acks(hub,node_id,signal_id,seq,channel_id,acked_at_ms,hub_url,principal_id) VALUES('work',?,?,?3,?,?3,?,'none#alice')", &[json!(node), json!(id), json!(at), json!(channel), json!(url)])?;
     }
     let worker = |service: &mut DaemonService| {
         service.flush_acks();
@@ -1998,10 +2067,14 @@ fn ack_flush_batches_by_node_and_channel_and_fences_replaced_intents() -> Result
             .unwrap()
     };
     let running = worker(&mut service);
-    for (node, channel, ids) in [
-        ("a", "host:agent", json!(["one", "three"])),
-        ("b", "host:agent", json!(["two"])),
-        ("a", "host:human", json!(["four"])),
+    for (node, channel, signals) in [
+        (
+            "a",
+            "host:agent",
+            json!([{"signal_id":"one","seq":1},{"signal_id":"three","seq":3}]),
+        ),
+        ("b", "host:agent", json!([{"signal_id":"two","seq":2}])),
+        ("a", "host:human", json!([{"signal_id":"four","seq":4}])),
     ] {
         let mut stream = crate::core::http_boundary::accept_test_client(&listener)?;
         stream
@@ -2015,9 +2088,9 @@ fn ack_flush_batches_by_node_and_channel_and_fences_replaced_intents() -> Result
         assert_eq!(body["op"], "signal_ack");
         assert_eq!(
             body["params"],
-            json!({"node_id":node,"channel_id":channel,"signal_ids":ids})
+            json!({"node_id":node,"channel_id":channel,"signals":signals})
         );
-        if ids[0] == "one" {
+        if signals[0]["signal_id"] == "one" {
             db.execute(
                 "UPDATE pending_hub_acks SET acked_at_ms=5 WHERE signal_id='three'",
                 &[],
@@ -2026,7 +2099,11 @@ fn ack_flush_batches_by_node_and_channel_and_fences_replaced_intents() -> Result
         if channel == "host:human" {
             respond(&mut stream, 503, &json!({"ok":false,"error":"unavailable"}));
         } else {
-            respond(&mut stream, 200, &json!({"ok":true,"result":{}}));
+            respond(
+                &mut stream,
+                200,
+                &json!({"ok":true,"result":{"acknowledgments":[]}}),
+            );
         }
     }
     running.join().unwrap();
@@ -2047,7 +2124,7 @@ fn ack_flush_batches_by_node_and_channel_and_fences_replaced_intents() -> Result
     service.flush_acks();
     assert!(service.hub_workers.ack_backoff.lock().unwrap().is_empty());
     service.replace_slot(client());
-    let ok = (200, json!({"ok":true,"result":{}}));
+    let ok = (200, json!({"ok":true,"result":{"acknowledgments":[]}}));
     let server = serve_responses(listener, [ok.clone(), ok]);
     worker(&mut service).join().unwrap();
     server.join().unwrap()?;
@@ -14013,7 +14090,7 @@ fn mcp_reference_schema_patterns_match_ascii_and_expose_utf8_limit() {
     };
     let schemas = json!([
         property("cito_send", "in_reply_to"),
-        property("cito_inbox", "ack_ids")["items"],
+        property("cito_inbox", "ack_ids")["items"]["oneOf"][0],
     ]);
     let max = format!("signal/{}:batch_{}", "w".repeat(32), "x".repeat(122));
     let utf8 = "é".repeat(64);

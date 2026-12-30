@@ -1205,13 +1205,18 @@ impl LocalState {
         self.db.transaction(|c| {
             let listener = current_listener(c, hub, node)?;
             for id in ids {
-            let rows = c.query("SELECT hub,listener_id,signal_id,seq,hub_url,principal_id FROM local_signals WHERE hub=? AND listener_id=? AND signal_id=?", &[json!(hub),json!(node),id.clone()])?;
-            if let Some(signal) = rows.first().filter(|signal| signal_matches_listener(signal, &listener)) {
-                acknowledge_current(c, signal, channel)?;
+                let rows = c.query("SELECT hub,listener_id,signal_id,seq,hub_url,principal_id FROM local_signals WHERE hub=? AND listener_id=? AND signal_id=? AND retired_signal_id IS NULL", &[json!(hub),json!(node),id.clone()])?;
+                let mut current = rows.iter().filter(|signal| signal_matches_listener(signal, &listener));
+                if let Some(signal) = current.next() {
+                    if current.next().is_some() {
+                        return Err(super::identity::AMBIGUOUS_ACK_PUBLICATION.into());
+                    }
+                    acknowledge_current(c, signal, channel)?;
+                }
             }
-        }
-        reconcile_wake_retry(c, hub, node)?;
-        Ok(()) })
+            reconcile_wake_retry(c, hub, node)?;
+            Ok(())
+        })
     }
     pub fn unread_count(&self, hub: &str, node: &str, live_only: bool) -> Result<u64, String> {
         let Some(listener) = self.listener(hub, node)? else {

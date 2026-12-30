@@ -1494,6 +1494,37 @@ fn activity_row_generation_and_outbox_distinguish_reused_signal_ids() -> Result<
 }
 
 #[test]
+fn bare_ack_rejects_ambiguous_publications_and_rolls_back_the_batch() -> Result<(), String> {
+    let f = Fixture::new()?;
+    for (id, seq) in [("unique", 6), ("reused", 7), ("reused", 8)] {
+        assert!(admit(&f, &signal(id, "none#alice", 1), seq)?);
+    }
+    // Already-read rows also count for ambiguity: retrying a bare ID cannot
+    // transfer the acknowledgment to a newer publication with the same ID.
+    f.state.db.execute(
+        "UPDATE local_signals SET acknowledged_at_ms=1 WHERE seq=7",
+        &[],
+    )?;
+    let before = f.rows()?;
+    assert_eq!(
+        f.state.acknowledge(
+            "local",
+            "c_1",
+            &[json!("unique"), json!("reused")],
+            "host:agent"
+        ),
+        Err(crate::core::identity::AMBIGUOUS_ACK_PUBLICATION.into())
+    );
+    assert_eq!(f.rows()?, before);
+    assert!(f
+        .state
+        .db
+        .query("SELECT 1 FROM pending_hub_acks", &[])?
+        .is_empty());
+    Ok(())
+}
+
+#[test]
 fn v7_outbox_upgrade_recovers_only_the_original_local_commit() -> Result<(), String> {
     let f = Fixture::new()?;
     f.seed("known", 7)?;
