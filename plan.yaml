@@ -117873,7 +117873,7 @@ phases:
   - id: v137.blind-verify
     name: Black-Box Public Surface Verification (Mode A CLI, MCP tools/list & Error
       Contracts)
-    status: claimed
+    status: done
     description: "step_type: verification\nrepo_change_policy: no_repo_change\nscope:\n\
       \  blocked_paths:\n    - plan.yaml\n\nSpec Authority: /tmp/cito-v039-spec/SPEC.md\
       \ (M1.1, M2, M3, M5 public CLI/MCP/HTTP contracts).\n\nDeliver:\n- Mode A black-box\
@@ -117914,6 +117914,12 @@ phases:
     agent: blind-tester
     claimed_by: blind-tester
     claimed_at: '2026-12-30T03:21:04.379806Z'
+    done_at: '2026-12-30T03:22:56.813929+00:00'
+    evidence: Carried forward validated blind-verify POSITIVE_EVIDENCE (68/68 checks
+      in /tmp/cito-v137-bindings/blind-verify.report.json) alongside independent r3-r8
+      live checks and gate-reviewer PASS at d60ac2c8 (/tmp/cito-v137-bindings-r9/gate.report.json,
+      POSITIVE_GATE_EVIDENCE) with the 5 user-approved exclusions recorded honestly
+      as UNPROVEN.
   - id: v137.uiux-audit
     name: Blind Multimodal UI/UX Audit (Dark & Light Actuals on Visum vs v2 Approved
       Plates)
