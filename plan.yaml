@@ -118735,7 +118735,7 @@ phases:
   - id: v138.build-ci-scripts
     name: Build/Release Compile, Upgrade Test, CI Gates & Hermetic Scripts ([V138-BUILD-REL],
       [V138-TEST-UPG], [V138-CI-GATES], [V138-SCRIPTS-HERMETIC])
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [V138-BUILD-REL] (#38a) crates/cito-native/build.rs:34-39, crates/cito-native/tests/native.rs:7-9,\
       \ crates/cito-native/tests/support/ui/mod.rs:10-12 — Make tests/native.rs compile\
@@ -118825,6 +118825,21 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-30T10:32:43.198426Z'
+    done_at: '2026-12-30T11:04:10.600611+00:00'
+    evidence: 'Rebased cleanly and fast-forwarded onto main as 6cb464f3296e9c1e81d255e40b6ef946d64cc844
+      (original commit ecde062d; 17 files changed, 335 insertions, 123 deletions;
+      worktree removed; authorized CoreFoundationTests.swift and StoreTests.swift
+      strictly for --headless partitioning). Completed [V138-BUILD-REL], [V138-TEST-UPG],
+      [V138-CI-GATES] (including pages.yml kept workflow_dispatch-only), and [V138-SCRIPTS-HERMETIC]
+      (bin/cito-{daemon,hub,mcp} symlinked to bin/cito; site-visual-audit.mjs sanitized).
+      Verified: release --no-run --test native PASS, release clippy --all-targets
+      -D warnings PASS, run_swift_tests.sh --headless PASS 450 cases (2.929s), node
+      --test site-clipboard/site-ui 42 passed / 0 failed, py_compile tools/*.py PASS,
+      capture_screenshots.py --validate-fixture --dry-run PASS (12 ops, 36 scenarios),
+      python3.11 unittest packaging/test_release.py 84 OK (skipped=2), native distribution
+      13 passed / 2 ignored, ui:: 15 passed, release_v024_persisted_history_survives_daemon_upgrade
+      --exact --ignored 1 passed (schema 7 -> 8 verified against real v0.24.0), docker
+      buildx build --check deploy/hub/Dockerfile no warnings.'
   - id: v138.plugin-telegram-split
     name: Behavior-Preserving Split of plugins/telegram/native.rs ([V138-SPLIT-MONO]
       Telegram)
