@@ -118481,7 +118481,7 @@ phases:
   - id: v137.r6-repair
     name: Post-Gate Repair Round 6 (expected_auth_mode CAS Boundary for Automatic
       Rejoin & Disabled Invites)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - crates/cito-native/src/core/daemon/http_actions.rs\n\
       \    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs\n    -\
@@ -118548,3 +118548,17 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-30T01:16:01.799726Z'
+    done_at: '2026-12-30T01:30:11.339688+00:00'
+    evidence: 'Fast-forwarded onto main as cd68caef9154322561753f8103107da1b60cc2a1
+      (4 files changed, 127 insertions, 3 deletions; worktree removed; codegraph synced).
+      Closed both expected_auth_mode boundary cases: (1) SettingsStore.swift sends
+      expected_auth_mode whenever enabled != false || autoListen (covering both fresh
+      and rejoin invites); (2) http_actions.rs runs probe_hub_health whenever expected_auth_mode.is_some()
+      without changing draft.enabled. All 4 live Swift joinInvite -> daemon checks
+      passed (stale OIDC rejoin rejected with unchanged config bytes/inode/mtime,
+      matching No Auth rejoin succeeded, disabled invites saved against reachable
+      and offline Hubs), plus explicit daemon mode checks without enabling disabled
+      profiles. Verified: Clippy -D warnings PASS, discovery_and_setup 52 passed (rerun
+      after 1 port collision), ui:: 14 passed, Swift macOS 13 typecheck PASS, Swift
+      467 core/store + 24 rendered passed (WindowServer focus blocked by host SecurityAgent
+      foreground).'
