@@ -120412,7 +120412,7 @@ phases:
   - id: v139.r1-purge
     name: 'R1 Repair: Shared-Root Purge Foreign Shim & Older-Plugin Activity Compatibility
       (v139)'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [purge-foreign-shim / V139-SEC-PURGE] crates/cito-native/src/core/setup/removal.rs\
       \ & crates/cito-native/src/core/setup/staging.rs: on shared-root uninstall/purge\
@@ -120469,10 +120469,12 @@ phases:
     depends_on:
     - v139.consolidate
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-30T16:11:56.042896Z'
   - id: v139.r1-reply-profile
     name: 'R1 Repair: Public Exact-Reply Round Trip, Profile-Save Durability & DNS
       Count Coverage (v139)'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [public-exact-reply / V139-RETRY-INTENT] crates/cito-native/src/core/hub/streams.rs,\
       \ core/hub/mcp.rs, core/daemon/mcp/send.rs, core/daemon/tools.json & core/mcp_protocol.rs:\
@@ -120544,10 +120546,12 @@ phases:
     depends_on:
     - v139.consolidate
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-30T16:11:56.043504Z'
   - id: v139.r1-webhook-economy
     name: 'R1 Repair: Webhook Final-Attempt Pre-Send Rotation & Passive Activity Producer
       Test (v139)'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [webhook-final-reservation / V139-SEC-WEBHOOK-EPOCH] crates/cito-native/src/core/hub/event_push.rs\
       \ & crates/cito-native/src/core/hub/storage.rs: when webhook credentials rotate\
@@ -120603,3 +120607,5 @@ phases:
     depends_on:
     - v139.consolidate
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-30T16:11:56.044027Z'
