@@ -118937,7 +118937,7 @@ phases:
   - id: v138.core-shared-prims-and-layer
     name: Layer-Inversion Removal, Shared Core Primitives & Manifest Admission ([V138-LAYER-INV],
       [V138-SHARED-PRIMS](a-e, f-core))
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [V138-LAYER-INV] (#40a) crates/cito-native/src/core/daemon/channels.rs:726,\
       \ crates/cito-native/src/core/daemon/mod.rs:323, crates/cito-native/src/core/setup/integration.rs:207,\
@@ -119019,6 +119019,18 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-30T10:32:43.199893Z'
+    done_at: '2026-12-30T11:02:24.270262+00:00'
+    evidence: 'Rebased cleanly and fast-forwarded onto main as d39cca6df69f01aab5e73fd330adc9ef8e9f7d57
+      (original commit a3f9fee3; 72 files changed, 1018 insertions, 755 deletions;
+      worktree removed; codegraph synced 95 files / 4,327 nodes). Eliminated all production
+      core::daemon / core::setup -> core::cli imports (main.rs calls core::cli::run_cli_command
+      directly; added core/control_client.rs and core/presentation.rs), added canonical
+      LOCAL_HUB_URL/is_local_hub_url and scoped_id codec helpers, unified cito_find
+      case-folding, isolated bot_username to compatibility boundary, tightened plugin
+      manifest admission (#27a) and removed dead manifest fields + random_* re-exports,
+      and unified endpoint_pid upper bound to i32::MAX. Verified: clippy --all-targets
+      -D warnings PASS (12.11s), --lib 957 passed / 0 failed / 7 ignored, --test hub
+      4 passed, --test native plugins/mcp_and_inbox 215 passed / 0 failed / 1 ignored.'
   - id: v138.split-core-cli
     name: Behavior-Preserving Split of core/cli.rs ([V138-SPLIT-MONO] CLI)
     status: pending
