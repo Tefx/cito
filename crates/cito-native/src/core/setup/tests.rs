@@ -100,7 +100,11 @@ fn setup_status_reports_inspection_errors_instead_of_false_absence() {
         assert!(try_inspect_plugin_setup(plugin).unwrap_err().contains(key));
     }
     fs::write(&driver,"#!/bin/sh\nread -r request\necho '{\"ok\":true,\"actions\":[{\"target\":\"sample\",\"status\":\"warning\",\"path\":\"settings\",\"detail\":\"fixture\"}]}'\n").unwrap();
-    assert!(remove_plugin_setup(plugin).unwrap_err().contains("status"));
+    assert!(
+        remove_plugin_setup(plugin, &root, &root.join("config.json"), &root)
+            .unwrap_err()
+            .contains("status")
+    );
     fs::remove_dir_all(root).unwrap();
 }
 #[test]
@@ -126,6 +130,7 @@ case "$request" in
     *)
         mkdir -p "$CITO_STATE_DIR/activity/sample"
         echo 'new' > "$CITO_STATE_DIR/activity/sample/thread.json"
+        echo 'also new' > "$CITO_STATE_DIR/activity/sample/notes.json"
         echo '{"ok":false,"error":"Configuration removal failed"}'
         ;;
 esac
@@ -139,6 +144,10 @@ esac
     assert!(output.contains("Configuration removal failed"), "{output}");
     assert!(output.contains("Preserved Activity entries"), "{output}");
     assert_eq!(fs::read(activity.join("thread.json")).unwrap(), b"original");
+    assert_eq!(
+        fs::read(activity.join("notes.json")).unwrap(),
+        b"also new\n"
+    );
     let saved = fs::read_dir(&root)
         .unwrap()
         .map(|entry| entry.unwrap())
@@ -149,6 +158,16 @@ esac
                 .starts_with("activity.cito-preserved-")
         })
         .unwrap();
+    assert_eq!(
+        fs::read(saved.path().join("sample/thread.json")).unwrap(),
+        b"new\n"
+    );
+
+    let retry = cli_child(&root, &root, &["--uninstall", "--purge-data"]);
+    let output = String::from_utf8_lossy(&retry.stdout);
+    assert!(retry.status.success(), "{retry:?}");
+    assert!(output.contains(saved.path().to_str().unwrap()), "{output}");
+    assert_eq!(fs::read(activity.join("thread.json")).unwrap(), b"original");
     assert_eq!(
         fs::read(saved.path().join("sample/thread.json")).unwrap(),
         b"new\n"

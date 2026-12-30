@@ -289,8 +289,16 @@ pub(crate) fn remove_shared_activity(root: &Path, id: &str, keep: &[PathBuf]) ->
     if !removal_subdir(root, &runtime)? {
         return Ok(());
     }
+    // The core fallback runs after the driver has released its writer lock.
+    let endpoints = runtime.join("endpoints");
+    let _registration =
+        if runtime == Path::new("activity/antigravity") && removal_subdir(root, &endpoints)? {
+            Some(FileLock::acquire(&root.join(endpoints).join(".lock"))?)
+        } else {
+            None
+        };
     match lock_runtime(&root.join(&runtime), false) {
-        Ok(_drain) => remove_activity_ledgers(&root.join(runtime), keep),
+        Ok(_drain) => remove_shared_runtime(root, &runtime, keep),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error.to_string()),
     }

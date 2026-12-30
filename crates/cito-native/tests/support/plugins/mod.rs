@@ -2652,9 +2652,13 @@ fn disconnect_purge_recovers_a_structurally_valid_invalid_default() {
 fn malformed_config_does_not_prevent_uninstall_or_purge() {
     for purge in [false, true] {
         let f = Fixture::new(json!({}));
+        let (ok, out, err) = f.command(NATIVE, &["setup", "--host-name", "fixture"], "");
+        assert!(ok, "{out} {err}");
+        let owned = f.state.join("bin/cito-mcp");
+        let foreign = f.state.join("bin/cito");
+        assert!(owned.is_file() && foreign.is_file());
+        fs::write(&foreign, b"shim").unwrap();
         fs::write(&f.config, "{invalid").unwrap();
-        fs::create_dir_all(f.state.join("bin")).unwrap();
-        fs::write(f.state.join("bin/cito-mcp"), "shim").unwrap();
         let mut args = vec!["setup", "--uninstall", "--json"];
         if purge {
             args.push("--purge-data");
@@ -2664,7 +2668,8 @@ fn malformed_config_does_not_prevent_uninstall_or_purge() {
         let parsed: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(parsed["default_hub"], "local");
         assert!(parsed.get("defaultHub").is_none());
-        assert!(!f.state.join("bin/cito-mcp").exists());
+        assert!(!owned.exists());
+        assert_eq!(fs::read(foreign).unwrap(), b"shim");
         assert_eq!(f.config.exists(), !purge);
         if !purge {
             assert_eq!(fs::read(&f.config).unwrap(), b"{invalid");

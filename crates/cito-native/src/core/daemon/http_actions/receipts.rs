@@ -35,9 +35,12 @@ impl ActionReply {
                         body["error_code"] = json!(code);
                         body["committed"] = json!(false);
                     }
-                    if matches!(string(action, "op"), "set_host_name" | "setup_save_hub")
-                        || (action["op"] == "paste_hub_invite" && action["parse_only"] != true)
-                    {
+                    // A rejected Hub request has not published anything, whether
+                    // it asked for a preview or a save. Successful previews are not receipts.
+                    if matches!(
+                        string(action, "op"),
+                        "set_host_name" | "setup_save_hub" | "paste_hub_invite"
+                    ) {
                         body["committed"] = json!(false);
                     }
                     400

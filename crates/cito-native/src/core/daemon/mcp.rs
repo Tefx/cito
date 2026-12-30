@@ -579,7 +579,7 @@ fn run_captured_tool<S: std::borrow::BorrowMut<DaemonService>>(
         expected_profile,
     } = work
     {
-        if action["op"] == "setup_remove_app" {
+        let removal = if action["op"] == "setup_remove_app" {
             let id = action["harness"]
                 .as_str()
                 .ok_or("INVALID_INPUT: harness required")?;
@@ -587,12 +587,19 @@ fn run_captured_tool<S: std::borrow::BorrowMut<DaemonService>>(
                 .plugins
                 .find_by_id(id)
                 .ok_or("UNSUPPORTED_HARNESS: Unknown harness")?;
-            let removed = crate::setup::remove_plugin_setup(plugin);
+            let removed = crate::setup::remove_plugin_setup(
+                plugin,
+                &access.config.state_dir,
+                &access.config.config_path,
+                &access.config.home_dir,
+            );
             (*service.lock().map_err(|_| "Daemon lock poisoned")?)
                 .borrow_mut()
                 .invalidate_setup(id);
-            removed?;
-        }
+            removed?
+        } else {
+            Vec::new()
+        };
         // Take the per-hub guards in sorted order, outside service. Only local
         // intent/config commits run under both; detach I/O follows their release.
         let locks = hubs
@@ -635,7 +642,16 @@ fn run_captured_tool<S: std::borrow::BorrowMut<DaemonService>>(
                 .to_owned();
             break s.apply_registration_edit(action, hub, expected_profile.as_ref())?;
         };
-        let result = drain.execute(&access);
+        let result = drain.execute(&access).map(|mut value| {
+            for action in removal.iter().filter(|action| action.status == "warning") {
+                add_warning(
+                    &mut value,
+                    "warning",
+                    &format!("{}: {}", action.target, action.detail),
+                );
+            }
+            value
+        });
         if result.as_ref().is_ok_and(|value| value["ok"] == false) {
             return result.map_err(Into::into);
         }

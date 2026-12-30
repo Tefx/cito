@@ -1200,7 +1200,9 @@ fn shared_root_uninstall_distinguishes_foreign_files_from_generated_cli_shims() 
 }
 
 #[test]
-fn shared_root_uninstall_preserves_activity_with_packaged_and_current_drivers() {
+fn shared_root_removals_preserve_activity_with_packaged_and_current_drivers() {
+    use std::time::Duration;
+
     // The checked-in executable is an arm64 macOS build; elsewhere exercise the
     // current driver without attempting to run an incompatible binary.
     for packaged in [false, true] {
@@ -1241,37 +1243,158 @@ fn shared_root_uninstall_preserves_activity_with_packaged_and_current_drivers() 
         fs::write(&document, b"unrelated document, not a Cito ledger").unwrap();
         let owned = [".json", ".wake.lock"]
             .map(|suffix| activity.join(format!("{}{suffix}", "a".repeat(64))));
-        for path in &owned {
-            fs::write(path, b"{}").unwrap();
-        }
-        let (ok, out, err) = f.command(
-            NATIVE,
-            &["setup", "--uninstall", "--purge-data", "--json"],
-            "",
-        );
-        assert!(ok, "packaged={packaged}: {out} {err}");
-        assert_eq!(
-            fs::read(&document).unwrap_or_else(|e| panic!("packaged={packaged}: {e}; {out}")),
-            b"unrelated document, not a Cito ledger"
-        );
-        for path in owned {
+        let initial = fs::read(&config).unwrap();
+        for operation in ["setup_remove_app", "--uninstall"] {
+            fs::write(&config, &initial).unwrap();
+            for path in &owned {
+                fs::write(path, b"{}").unwrap();
+            }
+            let out = if operation == "setup_remove_app" {
+                let daemon = f.daemon(&[]);
+                let (status, receipt) = f
+                    .daemon_client()
+                    .http("/control", &json!({"op":operation,"harness":"codex"}));
+                assert_eq!(status, 200, "{receipt}");
+                assert_eq!(receipt["committed"], true, "{receipt}");
+                assert!(receipt["warning"].is_null(), "{receipt}");
+                f.signal(daemon, libc::SIGTERM);
+                assert!(f.wait_for_exit(daemon, Duration::from_secs(10)).success());
+                receipt.to_string()
+            } else {
+                let (ok, out, err) =
+                    f.command(NATIVE, &["setup", operation, "--purge-data", "--json"], "");
+                assert!(ok, "packaged={packaged}: {out} {err}");
+                out
+            };
             assert_eq!(
-                fs::symlink_metadata(path).unwrap_err().kind(),
-                std::io::ErrorKind::NotFound
+                fs::read(&document).unwrap_or_else(|e| panic!("packaged={packaged}: {e}; {out}")),
+                b"unrelated document, not a Cito ledger"
             );
+            for path in &owned {
+                assert_eq!(
+                    fs::symlink_metadata(path).unwrap_err().kind(),
+                    std::io::ErrorKind::NotFound
+                );
+            }
+            let saved = fs::read_to_string(&config).unwrap();
+            assert!(
+                !saved.contains("mcp_servers.cito"),
+                "packaged={packaged}: {out}"
+            );
+            assert!(saved.contains("mcp_servers.other"));
+            assert!(!fs::read_dir(&f.state).unwrap().any(|entry| entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("activity.cito-preserved-")));
         }
-        let config = fs::read_to_string(config).unwrap();
-        assert!(
-            !config.contains("mcp_servers.cito"),
-            "packaged={packaged}: {out}"
-        );
-        assert!(config.contains("mcp_servers.other"));
-        assert!(!fs::read_dir(&f.state).unwrap().any(|entry| entry
-            .unwrap()
-            .file_name()
-            .to_string_lossy()
-            .starts_with("activity.cito-preserved-")));
     }
+}
+
+#[test]
+fn shared_root_uninstall_retry_recovers_interrupted_activity() {
+    use std::{os::unix::process::ExitStatusExt, time::Duration};
+
+    let f = fixture_at_state(json!({}), |f| f.home.clone());
+    let driver = f.dir.join("driver");
+    script(
+        &driver,
+        r#"#!/bin/sh
+read -r request
+case "$request" in
+    *'"op":"setup_remove"'*'"dry_run":false'*|*'"dry_run":false'*'"op":"setup_remove"'*)
+        if [ -f "$HOME/interrupt" ] && [ ! -e "$HOME/activity" ]; then
+            rm "$HOME/interrupt"
+            kill -KILL "$CITO_PLUGIN_GROUP_OWNER"
+            exit
+        fi ;;
+esac
+echo '{"ok":true,"actions":[]}'
+"#,
+    );
+    install_builtin_override(
+        &f,
+        "fixture",
+        json!({"id":"fixture","kind":"agent-harness","displayName":"Fixture","command":[driver]}),
+    );
+    let activity = f.state.join("activity/fixture");
+    fs::create_dir_all(&activity).unwrap();
+    fs::write(activity.join("thread.json"), b"original").unwrap();
+    fs::write(f.home.join("interrupt"), "").unwrap();
+    let args = ["setup", "--uninstall", "--purge-data", "--json"];
+    let child = f.spawn(NATIVE, &args, &[]);
+    assert_eq!(
+        f.wait_for_exit(child, Duration::from_secs(15)).signal(),
+        Some(libc::SIGKILL)
+    );
+    assert!(!activity.exists());
+    let preserved: Vec<_> = fs::read_dir(&f.state)
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("activity.cito-preserved-")
+        })
+        .map(|entry| entry.path())
+        .collect();
+    assert_eq!(preserved.len(), 1);
+    assert_eq!(
+        fs::read(preserved[0].join("fixture/thread.json")).unwrap(),
+        b"original"
+    );
+
+    fs::create_dir_all(&activity).unwrap();
+    fs::write(activity.join("notes.json"), b"created after interruption").unwrap();
+    let (ok, out, err) = f.command(NATIVE, &args, "");
+    assert!(ok, "{out} {err}");
+    assert!(
+        !out.contains("Preserved Activity") && !out.contains("Cannot restore Activity"),
+        "{out}"
+    );
+    assert_eq!(fs::read(activity.join("thread.json")).unwrap(), b"original");
+    assert_eq!(
+        fs::read(activity.join("notes.json")).unwrap(),
+        b"created after interruption"
+    );
+    assert!(!preserved[0].exists());
+}
+
+#[test]
+fn shared_root_uninstall_removes_antigravity_endpoint_receipts() {
+    use crate::plugins::ANTIGRAVITY;
+
+    let f = fixture_at_state(json!({}), |f| f.home.clone());
+    install_provider_command(&f, "antigravity", json!([ANTIGRAVITY]));
+    assert_eq!(
+        f.plugin(ANTIGRAVITY, json!({"op":"setup_apply"}))["ok"],
+        true
+    );
+    let activity = f.state.join("activity/antigravity");
+    let endpoints = activity.join("endpoints");
+    fs::create_dir_all(&endpoints).unwrap();
+    // No live endpoint to query; the shared-runtime cleanup owns this filename.
+    fs::write(endpoints.join("123.json"), b"{}").unwrap();
+    fs::write(endpoints.join(".lock"), b"").unwrap();
+    fs::write(activity.join("notes.json"), b"foreign").unwrap();
+    let (ok, out, err) = f.command(
+        NATIVE,
+        &["setup", "--uninstall", "--purge-data", "--json"],
+        "",
+    );
+    assert!(ok, "{out} {err}");
+    let receipt: Value = serde_json::from_str(&out).unwrap();
+    assert!(
+        receipt["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|action| action["target"] == "antigravity" && action["status"] == "removed"),
+        "{out}"
+    );
+    assert!(!endpoints.exists(), "{out}");
+    assert_eq!(fs::read(activity.join("notes.json")).unwrap(), b"foreign");
 }
 
 #[test]
@@ -1844,7 +1967,11 @@ fn setup_invite_preview_admits_input_without_network_or_writes() {
         let mut action = json!({"op":"paste_hub_invite","invite":input,"parse_only":true});
         let (status, preview) = daemon.action(action.clone());
         check_public(&preview.to_string());
-        assert!(preview.get("committed").is_none());
+        if status == 400 {
+            assert_eq!(preview["committed"], false, "{preview}");
+        } else {
+            assert!(preview.get("committed").is_none(), "{preview}");
+        }
         action["parse_only"] = json!(false);
         match expected {
             Err(error) => {
@@ -1856,6 +1983,7 @@ fn setup_invite_preview_admits_input_without_network_or_writes() {
                 let (save_status, refused) = daemon.action(action);
                 check_public(&refused.to_string());
                 assert_eq!(save_status, 400);
+                assert_eq!(refused["committed"], false, "{refused}");
                 assert!(
                     refused["error"].as_str().unwrap().contains(error),
                     "{input}: {refused}"
@@ -3577,7 +3705,13 @@ fn user_plugin_overrides_take_precedence_and_fall_back_after_removal() {
                     plugin
                 ));
                 cito_native::setup::ensure_single_plugin_staged(&config.state_dir, plugin).unwrap();
-                let removed = cito_native::setup::remove_plugin_setup(plugin).unwrap();
+                let removed = cito_native::setup::remove_plugin_setup(
+                    plugin,
+                    &config.state_dir,
+                    &config.config_path,
+                    &config.home_dir,
+                )
+                .unwrap();
                 assert_eq!(removed[0].target, expected);
                 assert_eq!(removed[0].path, dirs[index].display().to_string());
                 let actual =

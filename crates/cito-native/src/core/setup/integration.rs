@@ -10,6 +10,8 @@ use crate::plugins::{
 use serde_json::{json, Map, Value};
 use std::{collections::HashSet, fs, io::ErrorKind, path::Path};
 
+const PRESERVED_ACTIVITY: &str = "activity.cito-preserved-";
+
 fn setup_request(
     plugin: &PluginDescriptor,
     op: &str,
@@ -126,8 +128,33 @@ pub fn apply_plugin_setup(
     plugin_setup_actions(plugin, "setup_apply", force, dry_run)
 }
 
-pub fn remove_plugin_setup(plugin: &PluginDescriptor) -> Result<Vec<SetupAction>, String> {
-    plugin_setup_actions(plugin, "setup_remove", false, false).and_then(check_removal_actions)
+pub fn remove_plugin_setup(
+    plugin: &PluginDescriptor,
+    state: &Path,
+    config: &Path,
+    home: &Path,
+) -> Result<Vec<SetupAction>, String> {
+    let (result, warnings) =
+        protect_activity(state, config, home, &[plugin], || remove_at(plugin, state))?;
+    match result {
+        Ok(mut actions) => {
+            actions.extend(warnings);
+            Ok(actions)
+        }
+        Err(mut error) => {
+            for warning in warnings {
+                error.push_str("; ");
+                error.push_str(&warning.detail);
+            }
+            Err(error)
+        }
+    }
+}
+
+fn remove_at(plugin: &PluginDescriptor, state: &Path) -> Result<Vec<SetupAction>, String> {
+    setup_request_at(plugin, "setup_remove", false, false, state)
+        .and_then(setup_actions)
+        .and_then(check_removal_actions)
 }
 
 fn check_removal_actions(actions: Vec<SetupAction>) -> Result<Vec<SetupAction>, String> {
@@ -189,93 +216,162 @@ impl<'a> IntegrationRemoval<'a> {
         config: &Path,
         home: &Path,
     ) -> Vec<SetupAction> {
-        let result = self.apply_protected(state, config, home);
-        if let Err(error) = result {
-            self.actions.push(cleanup_warning("cito", state, &error));
+        let plugins: Vec<_> = self.ready.into_iter().map(|(plugin, _)| plugin).collect();
+        let result = protect_activity(state, config, home, &plugins, || {
+            for plugin in &plugins {
+                match remove_at(plugin, state) {
+                    Ok(removed) => self.actions.extend(removed),
+                    Err(error) => {
+                        self.actions
+                            .push(cleanup_warning(&plugin.id, &plugin.plugin_dir, &error))
+                    }
+                }
+            }
+        });
+        match result {
+            Ok(((), warnings)) => self.actions.extend(warnings),
+            Err(error) => self.actions.push(cleanup_warning("cito", state, &error)),
         }
         self.actions
     }
+}
 
-    fn apply_protected(&mut self, state: &Path, config: &Path, home: &Path) -> Result<(), String> {
-        if self.ready.is_empty() {
-            return Ok(());
-        }
-        let (root, dedicated) = crate::support::removal_root(state, Some(home))?;
-        let activity = root.join("activity");
-        let keep = if dedicated {
-            Vec::new()
-        } else {
-            crate::support::profile_keep(config, &root)?
-        };
-        // Legacy drivers bundle a recursive runtime sweep with config unregistration.
-        // Keep the real registration paths but put the pre-existing Activity tree
-        // beyond that sweep, without copying, following links, or re-creating files.
-        let saved = if dedicated {
-            None
-        } else {
-            match fs::symlink_metadata(&activity) {
-                Ok(_) => {
-                    let name = crate::support::try_random_hex(12)?;
-                    let saved = root.join(format!("activity.cito-preserved-{name}"));
-                    super::publication::publish_directory_generation(&activity, &saved, false)?;
-                    Some(saved)
-                }
-                Err(error) if error.kind() == ErrorKind::NotFound => None,
-                Err(error) => return Err(error.to_string()),
-            }
-        };
-        let ready = std::mem::take(&mut self.ready);
-        for (plugin, _) in &ready {
-            let result = setup_request_at(plugin, "setup_remove", false, false, state)
-                .and_then(setup_actions)
-                .and_then(check_removal_actions);
-            match result {
-                Ok(removed) => self.actions.extend(removed),
-                Err(error) => {
-                    self.actions
-                        .push(cleanup_warning(&plugin.id, &plugin.plugin_dir, &error))
-                }
-            }
-        }
-        if let Some(saved) = saved {
-            // A driver can re-create Activity during unregistration. Exchange it
-            // back without discarding any new contents. A crash or restore error
-            // also leaves the original at an explicitly named sibling, never in
-            // a temporary directory whose destructor recursively deletes it.
-            let restore = match fs::symlink_metadata(&activity) {
-                Ok(_) => super::publication::publish_directory_generation(&saved, &activity, true),
-                Err(error) if error.kind() == ErrorKind::NotFound => {
-                    super::publication::publish_directory_generation(&saved, &activity, false)
-                }
-                Err(error) => Err(error.to_string()),
-            };
-            restore.map_err(|error| {
-                format!(
-                    "Could not restore Activity; original entries are at {}: {error}",
-                    saved.display()
-                )
-            })?;
-            if let Err(error) = fs::remove_dir(&saved) {
-                if error.kind() != ErrorKind::NotFound {
-                    self.actions.push(cleanup_warning(
-                        "cito",
-                        &saved,
-                        "Preserved Activity entries created during integration removal",
-                    ));
-                }
-            }
-        }
-        if !dedicated {
-            for (plugin, _) in ready {
-                if let Err(error) = crate::support::remove_shared_activity(&root, &plugin.id, &keep)
-                {
-                    self.actions
-                        .push(cleanup_warning(&plugin.id, &activity, &error));
-                }
-            }
-        }
-        Ok(())
+fn protect_activity<T>(
+    state: &Path,
+    config: &Path,
+    home: &Path,
+    plugins: &[&PluginDescriptor],
+    remove: impl FnOnce() -> T,
+) -> Result<(T, Vec<SetupAction>), String> {
+    let (root, dedicated) = crate::support::removal_root(state, Some(home))?;
+    if dedicated || !root.try_exists().map_err(|error| error.to_string())? {
+        return Ok((remove(), Vec::new()));
     }
+    // A retry must not restore Activity into another removal's live sweep.
+    let _lock = super::publication::lock_destination(&root)?;
+    let activity = root.join("activity");
+    reconcile_activity(&root, &activity)?;
+    if plugins.is_empty() {
+        return Ok((remove(), Vec::new()));
+    }
+    let keep = crate::support::profile_keep(config, &root)?;
+    // Legacy drivers unregister using the real profile paths and can recursively
+    // sweep Activity. Move it aside without copying or following symlinks.
+    let saved = match fs::symlink_metadata(&activity) {
+        Ok(_) => {
+            let name = crate::support::try_random_hex(12)?;
+            let saved = root.join(format!("{PRESERVED_ACTIVITY}{name}"));
+            super::publication::publish_directory_generation(&activity, &saved, false)?;
+            Some(saved)
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        Err(error) => return Err(error.to_string()),
+    };
+    let result = remove();
+    let mut warnings = Vec::new();
+    let restored = (|| {
+        if let Some(saved) = saved {
+            // Prefer the original generation; a driver's new entries can then
+            // merge into it. Keep both copies of any conflicting entry.
+            let replace = match fs::symlink_metadata(&activity) {
+                Ok(_) => true,
+                Err(error) if error.kind() == ErrorKind::NotFound => false,
+                Err(error) => {
+                    return Err(format!(
+                        "Cannot restore Activity from {}: {error}",
+                        saved.display()
+                    ))
+                }
+            };
+            super::publication::publish_directory_generation(&saved, &activity, replace).map_err(
+                |error| format!("Cannot restore Activity from {}: {error}", saved.display()),
+            )?;
+        }
+        reconcile_activity(&root, &activity)
+    })();
+    if let Err(error) = restored {
+        warnings.push(cleanup_warning("cito", &activity, &error));
+    } else {
+        for plugin in plugins {
+            if let Err(error) = crate::support::remove_shared_activity(&root, &plugin.id, &keep) {
+                warnings.push(cleanup_warning(&plugin.id, &activity, &error));
+            }
+        }
+    }
+    Ok((result, warnings))
+}
+
+fn reconcile_activity(root: &Path, activity: &Path) -> Result<(), String> {
+    let mut errors = Vec::new();
+    for entry in fs::read_dir(root).map_err(|error| {
+        format!(
+            "Cannot find preserved Activity in {}: {error}",
+            root.display()
+        )
+    })? {
+        let entry = entry.map_err(|error| {
+            format!(
+                "Cannot find preserved Activity in {}: {error}",
+                root.display()
+            )
+        })?;
+        if entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.strip_prefix(PRESERVED_ACTIVITY))
+            .is_some_and(|suffix| {
+                suffix.len() == 24
+                    && suffix
+                        .bytes()
+                        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            })
+        {
+            let path = entry.path();
+            match merge_activity(&path, activity) {
+                Ok(true) => (),
+                Ok(false) => errors.push(format!(
+                    "Preserved Activity entries at {} conflict with existing entries",
+                    path.display()
+                )),
+                Err(error) => errors.push(format!(
+                    "Cannot restore Activity from {}: {error}",
+                    path.display()
+                )),
+            }
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
+    }
+}
+
+// Move vacant entries atomically, merging real directories only. A collision
+// keeps its source at the named recovery path; no symlink target is traversed.
+fn merge_activity(source: &Path, target: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(target) {
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            super::publication::publish_directory_generation(source, target, false)?;
+            return Ok(true);
+        }
+        Err(error) => return Err(error.to_string()),
+        Ok(meta)
+            if meta.is_dir()
+                && fs::symlink_metadata(source)
+                    .map_err(|e| e.to_string())?
+                    .is_dir() => {}
+        Ok(_) => return Ok(false),
+    }
+    let mut settled = true;
+    for entry in fs::read_dir(source).map_err(|error| error.to_string())? {
+        let entry = entry.map_err(|error| error.to_string())?;
+        settled &= merge_activity(&entry.path(), &target.join(entry.file_name()))?;
+    }
+    if settled {
+        fs::remove_dir(source).map_err(|error| error.to_string())?;
+    }
+    Ok(settled)
 }
 
 pub fn inspect_setup_json(

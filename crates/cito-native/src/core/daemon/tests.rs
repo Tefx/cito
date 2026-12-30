@@ -3496,7 +3496,7 @@ fn explicit_hub_names_round_trip_and_reject_case_folded_collisions() -> Result<(
 
         let collision = (
             400,
-            json!({"ok":false,"error":"INVALID_INPUT: Hub name already exists"}),
+            json!({"ok":false,"committed":false,"error":"INVALID_INPUT: Hub name already exists"}),
         );
         assert_eq!(add("work_internal", hyphen_url)?, collision);
         let (status, stale) = save(
@@ -3545,7 +3545,7 @@ fn explicit_hub_names_round_trip_and_reject_case_folded_collisions() -> Result<(
                     )?,
                     (
                         400,
-                        json!({"ok":false,"error":"INVALID_INPUT: Invalid hub invite"})
+                        json!({"ok":false,"committed":false,"error":"INVALID_INPUT: Invalid hub invite"})
                     ),
                     "{invite}, parse_only={parse_only}"
                 );
@@ -3568,7 +3568,7 @@ fn explicit_hub_names_round_trip_and_reject_case_folded_collisions() -> Result<(
         ] {
             assert_eq!(
                 invite(name, url)?,
-                (400, json!({"ok":false,"error":error})),
+                (400, json!({"ok":false,"committed":false,"error":error})),
                 "{name}"
             );
             assert_eq!(read_config(), saved);
