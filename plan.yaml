@@ -119472,7 +119472,7 @@ phases:
       -- -D warnings passed (8.88s).'
 - id: v139
   name: V139 Security, Privacy, Hub Delivery/ACK Integrity & Read-Path Economy
-  status: in_progress
+  status: done
   gate: All 15 admitted families ([V139-SEC-PURGE] through [V139-READ-ECONOMY]) closed
     with real Producer->Consumer regression tests; debug and release cargo clippy
     (-D warnings), release native test compile, cargo test --locked --lib, cargo nextest
@@ -120383,7 +120383,7 @@ phases:
       carried forward from R1-R3 PROVEN evidence.'
   - id: v139.gate
     name: 'Phase Gate: Independent PHASE_GATE / FULL Sign-Off for v139'
-    status: claimed
+    status: done
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent PHASE_GATE / FULL acceptance review for Phase v139 covering all\
       \ 15 admitted families ([V139-SEC-PURGE] through [V139-READ-ECONOMY]) across\
@@ -120429,6 +120429,19 @@ phases:
     agent: gate-reviewer
     claimed_by: gate-reviewer
     claimed_at: '2026-12-30T17:43:32.243262Z'
+    done_at: '2026-12-30T17:55:02.222517+00:00'
+    evidence: 'Independent PHASE_GATE / FULL R4 sign-off PASSED (POSITIVE_GATE_EVIDENCE,
+      16/16 requirements PROVEN, 0 blocking findings) bound to git:934cfada648d845be8464bac52c19e1e5406ad91
+      (diff vs product SHA d0d25fd045a7d732e0bd0f8a66cd6692786fa95a is plan.yaml only).
+      Report: /tmp/cito-v139-bindings-r4/gate.report.json (SHA-256: c13bd0ed77fc9b51c18df9ddd2989a07e276ea286e7aa4e06a58f5ea0924d75b).
+      Validator: valid=true, binding_checked=true, kind=gate, schema_version=gate.report.v2,
+      evidence_disposition=POSITIVE_GATE_EVIDENCE. Rerun at R4: debug & release Clippy
+      -D warnings PASS, release native test compile PASS, targeted lib 100 passed/1
+      ignored, native 108 + 14 passed, independent interrupted-uninstall + regenerated-ledger
+      replay PASS across CLI uninstall/disconnect/setup_remove_app (personal files
+      and both colliding copies preserved). Reused from R3 for untouched paths: full
+      lib 997/0/7, full native nextest 395/0/4, Hub 4/4, headless Swift 450/450, both
+      released-artifact upgrade tests. Local main only (not pushed; v141 hold active).'
   - id: v139.r1-purge
     name: 'R1 Repair: Shared-Root Purge Foreign Shim & Older-Plugin Activity Compatibility
       (v139)'
