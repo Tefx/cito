@@ -119750,7 +119750,7 @@ phases:
   - id: v139.oidc-url-and-legacy-hub
     name: 'Wave 2: OIDC Canonical-URL Cache Binding, Rename Dir-fsync & 33-Char Legacy
       Hub Migration'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [V139-SEC-OIDC-URL] core/login.rs, core/daemon/slots.rs, core/transport.rs,\
       \ core/config.rs: Bind OIDC token cache admission to the canonical Hub endpoint\
@@ -119802,6 +119802,8 @@ phases:
     depends_on:
     - v139.sec-purge-durability
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-30T13:47:41.482497Z'
   - id: v139.sec-owner-token
     name: 'Wave 2: Shared Cross-Principal owner_token Redaction (KV, Snapshot Fallback
       & SSE)'
@@ -119902,7 +119904,7 @@ phases:
   - id: v139.daemon-read-economy
     name: 'Wave 2: Daemon Read-Path Economy (DNS Dedup, Directory & Passive Activity
       Rebuild Guard)'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [V139-READ-ECONOMY] (Daemon, DNS & Activity projection paths) core/daemon/http_actions.rs,\
       \ core/daemon/host_server.rs, core/host_hub.rs, core/daemon/http_actions/directory.rs,\
@@ -119948,6 +119950,8 @@ phases:
     - v139.sec-purge-durability
     - v139.ack-and-inbox-oversized
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-30T13:47:41.483064Z'
   - id: v139.hub-delivery-clock
     name: 'Wave 3: Signal Expiry Permit, Single-Clock Reply-Parent ACK & Cross-Binding
       Quote Pruning'
