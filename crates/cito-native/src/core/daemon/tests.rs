@@ -12100,6 +12100,26 @@ fn invalid_host_hub_reload_preserves_running_server() -> Result<(), String> {
                 ("bind", json!("not:an:ip:address")),
                 ("port", json!(occupied_port)),
             ] {
+                let bind_failure = key == "port" && value == json!(occupied_port);
+                let assert_error = |error: &str| {
+                    if bind_failure {
+                        let diagnostic: Value = serde_json::from_str(error)
+                            .unwrap_or_else(|err| panic!("expected JSON, got {error}: {err}"));
+                        assert_eq!(
+                            diagnostic["error_code"], "HOST_HUB_BIND_FAILED",
+                            "{diagnostic}"
+                        );
+                        assert!(
+                            diagnostic["message"].as_str().is_some_and(|message| {
+                                !message.is_empty()
+                                    && !message.contains("Cannot bind host hub listener")
+                            }),
+                            "{diagnostic}"
+                        );
+                    } else {
+                        assert!(error.starts_with("INVALID_INPUT:"), "{key}: {error}");
+                    }
+                };
                 let mut invalid = host.clone();
                 invalid[key] = value.clone();
                 let reload = json!({"host_hub":invalid}).to_string();
@@ -12107,7 +12127,7 @@ fn invalid_host_hub_reload_preserves_running_server() -> Result<(), String> {
                 service.reload_slots()?;
                 let settings = service.settings();
                 let error = settings["host_hub"]["error"].as_str().unwrap();
-                assert!(error.starts_with("INVALID_INPUT:"), "{error}");
+                assert_error(error);
                 assert_eq!(settings["host_hub"]["running"], true);
                 assert_eq!(settings["host_hub"]["port"], address.port());
                 let invite = super::host_hub::parse_hub_invite(string(
@@ -12134,7 +12154,7 @@ fn invalid_host_hub_reload_preserves_running_server() -> Result<(), String> {
                 let mut action = json!({"op":"set_host_hub","enabled":true});
                 action[key] = value;
                 let error = service.action(&action).unwrap_err();
-                assert!(error.starts_with("INVALID_INPUT:"), "{action}: {error}");
+                assert_error(&error);
                 assert_eq!(service.settings()["host_hub"]["error"], error);
                 // An unchanged config cannot resolve a rejected UI action.
                 service.reload_slots()?;
