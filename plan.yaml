@@ -117896,7 +117896,7 @@ phases:
   - id: v137.uiux-audit
     name: Blind Multimodal UI/UX Audit (Dark & Light Actuals on Visum vs v2 Approved
       Plates)
-    status: claimed
+    status: pending
     description: "step_type: review\nrepo_change_policy: no_repo_change\nscope:\n\
       \  blocked_paths:\n    - plan.yaml\n\n[REQUIRES_SKILL: ui-craft]\n\nSpec Authority:\
       \ docs/UI_CONTRACT.md (binding text wins over plates where annotated) and all\
@@ -117944,8 +117944,6 @@ phases:
     - v137.r6-repair
     - v137.r7-repair
     agent: uiux-auditor
-    claimed_by: uiux-auditor
-    claimed_at: '2026-12-30T02:07:41.112318Z'
   - id: v137.doc-parity
     name: Documentation & Website Parity Review (S1 Windows L1+L2 & S2 Baseline Docs
       Sync)
