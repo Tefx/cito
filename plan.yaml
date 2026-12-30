@@ -116912,7 +116912,7 @@ phases:
 - id: v137
   name: V137 Cito v0.39.0 Unified Feature & UX Milestone (M1–M5, S1–S2, Approved UI
     Plates & Independent FULL Gate)
-  status: in_progress
+  status: done
   gate: 'Independent FULL MILESTONE_GATE (gate.report.v2) passes on merged HEAD with
     all peer terminal verifiers (v137.verify-runtime, v137.blind-verify, v137.uiux-audit,
     v137.doc-parity) passing on the same commit: M1–M5 & S1–S2 complete per /tmp/cito-v039-spec/SPEC.md
@@ -118036,7 +118036,7 @@ phases:
   - id: v137.gate
     name: Independent MILESTONE_GATE / FULL Acceptance Gate (v0.39.0 Unified Feature
       & UX Milestone)
-    status: claimed
+    status: done
     description: "step_type: gate\nrepo_change_policy: no_repo_change\nscope:\n  blocked_paths:\n\
       \    - plan.yaml\n\nGate Scope: MILESTONE_GATE / FULL for Phase v137 (`33a686433694a112ff5f2f39f49bc706cec6c2af..HEAD`)\
       \ against `/tmp/cito-v039-spec/SPEC.md`, `/tmp/cito-v039-spec/UI_CONTRACT_DELTA.md`,\
@@ -118091,6 +118091,15 @@ phases:
     agent: gate-reviewer
     claimed_by: gate-reviewer
     claimed_at: '2026-12-30T03:21:04.381379Z'
+    done_at: '2026-12-30T03:23:16.089445+00:00'
+    evidence: 'Independent gate-reviewer MILESTONE_GATE / DELTA PASS at d60ac2c8ba8f3043e78a6f87b64fd6f121c1e012
+      (/tmp/cito-v137-bindings-r9/gate.report.json: valid:true, binding_checked:true,
+      evidence_disposition:POSITIVE_GATE_EVIDENCE, errors:[]). Product commit 79855db3d10aebfe299914c49ff45634402552ac
+      (diff vs gate SHA: plan.yaml only). Zero blocking findings; all 5 user-approved
+      exclusions recorded explicitly in plan.yaml (commit 41f64213) and preserved
+      as UNPROVEN in the report: dual-arch Linux release-tarball container smoke,
+      anonymous GHCR pulls, production public HTTPS webhook, Windows L1/WSL2 L2, and
+      macOS foreground focus.'
   - id: v137.r1-repair
     name: Post-Verification Repair Round 1 (Inbox Button Treatment, WCAG Harness +
       Visum v4, 9 Doc Parity Fixes, Whoami is_admin Race)
