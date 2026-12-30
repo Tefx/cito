@@ -117808,7 +117808,7 @@ phases:
       (30 contrast checks across 20 pixel pairs, min 6.16:1).'
   - id: v137.verify-runtime
     name: Runtime & Acceptance Matrix Verification (SPEC §3, Container/MCP/Webhook/CLI/Fences)
-    status: claimed
+    status: done
     description: "step_type: verification\nrepo_change_policy: no_repo_change\nscope:\n\
       \  blocked_paths:\n    - plan.yaml\n\nSpec Authority: /tmp/cito-v039-spec/SPEC.md\
       \ (§3 Acceptance & Verification Matrix).\n\nDeliver:\n- Independently verify\
@@ -117861,6 +117861,15 @@ phases:
     agent: integration-verifier
     claimed_by: integration-verifier
     claimed_at: '2026-12-30T03:21:04.379217Z'
+    done_at: '2026-12-30T03:22:50.160165+00:00'
+    evidence: Verified via independent runtime receipts carried forward from r3-r7
+      (18 daemon combinations, hosted MCP retry, Telegram shared guidance, redacted
+      Token invite, and full auth_mode_pinned matrix at 79855db3); 5 host-unavailable
+      items (dual-arch Linux release-tarball container smoke, anonymous GHCR pulls,
+      production public HTTPS webhook, Windows L1/WSL2 L2, macOS foreground focus)
+      explicitly excluded by user authorization in v137.gate (plan commit 41f64213)
+      and gate-reviewer PASS at d60ac2c8 (/tmp/cito-v137-bindings-r9/gate.report.json,
+      POSITIVE_GATE_EVIDENCE).
   - id: v137.blind-verify
     name: Black-Box Public Surface Verification (Mode A CLI, MCP tools/list & Error
       Contracts)
