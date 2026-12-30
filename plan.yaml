@@ -118720,7 +118720,7 @@ phases:
       matrix.'
 - id: v138
   name: V138 Build/CI Guardrails, Upward-Inversion Removal & Shared-Core De-bloat
-  status: pending
+  status: in_progress
   gate: All v138 ledger items ([V138-BUILD-REL], [V138-TEST-UPG], [V138-CI-GATES],
     [V138-SCRIPTS-HERMETIC], [V138-LAYER-INV], [V138-SPLIT-MONO], [V138-DAEMON-STATE],
     [V138-SHARED-PRIMS]) closed cleanly on merged HEAD; KEEP_TOGETHER modules (core/hub/management.rs,
@@ -118735,7 +118735,7 @@ phases:
   - id: v138.build-ci-scripts
     name: Build/Release Compile, Upgrade Test, CI Gates & Hermetic Scripts ([V138-BUILD-REL],
       [V138-TEST-UPG], [V138-CI-GATES], [V138-SCRIPTS-HERMETIC])
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [V138-BUILD-REL] (#38a) crates/cito-native/build.rs:34-39, crates/cito-native/tests/native.rs:7-9,\
       \ crates/cito-native/tests/support/ui/mod.rs:10-12 — Make tests/native.rs compile\
@@ -118823,10 +118823,12 @@ phases:
     - bin/cito-hub
     - bin/cito-mcp
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-30T10:32:43.198426Z'
   - id: v138.plugin-telegram-split
     name: Behavior-Preserving Split of plugins/telegram/native.rs ([V138-SPLIT-MONO]
       Telegram)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [V138-SPLIT-MONO] (#40b, Monolith D, strictly behavior-preserving)\
       \ plugins/telegram/native.rs (5,031 lines) — Split plugins/telegram/native.rs\
@@ -118858,9 +118860,11 @@ phases:
     - plugins/telegram/native.rs
     - crates/cito-native/src/bin/cito-plugin-telegram.rs
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-30T10:32:43.198957Z'
   - id: v138.plugin-support-and-harnesses
     name: Plugin Support & Harness Entrypoint Cleanup ([V138-SHARED-PRIMS](f))
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [V138-SHARED-PRIMS] (#43-core, sub-item f — plugin_support & agent\
       \ harness entrypoints):\n  1. Delete dead socket_call_with_timeout in crates/cito-native/src/plugin_support/ipc.rs:140-153.\n\
@@ -118908,10 +118912,12 @@ phases:
     - plugins/codex/native.rs
     - crates/cito-native/tests/support/plugins/antigravity.rs
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-30T10:32:43.199429Z'
   - id: v138.core-shared-prims-and-layer
     name: Layer-Inversion Removal, Shared Core Primitives & Manifest Admission ([V138-LAYER-INV],
       [V138-SHARED-PRIMS](a-e, f-core))
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [V138-LAYER-INV] (#40a) crates/cito-native/src/core/daemon/channels.rs:726,\
       \ crates/cito-native/src/core/daemon/mod.rs:323, crates/cito-native/src/core/setup/integration.rs:207,\
@@ -118991,6 +118997,8 @@ phases:
     - plugins/telegram/plugin.json
     - crates/cito-native/tests/support/plugins/mod.rs
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-30T10:32:43.199893Z'
   - id: v138.split-core-cli
     name: Behavior-Preserving Split of core/cli.rs ([V138-SPLIT-MONO] CLI)
     status: pending
