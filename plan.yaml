@@ -117849,6 +117849,7 @@ phases:
     - v137.r4-repair
     - v137.r5-repair
     - v137.r6-repair
+    - v137.r7-repair
     agent: integration-verifier
   - id: v137.blind-verify
     name: Black-Box Public Surface Verification (Mode A CLI, MCP tools/list & Error
@@ -117890,6 +117891,7 @@ phases:
     - v137.r4-repair
     - v137.r5-repair
     - v137.r6-repair
+    - v137.r7-repair
     agent: blind-tester
   - id: v137.uiux-audit
     name: Blind Multimodal UI/UX Audit (Dark & Light Actuals on Visum vs v2 Approved
@@ -117940,6 +117942,7 @@ phases:
     - v137.r4-repair
     - v137.r5-repair
     - v137.r6-repair
+    - v137.r7-repair
     agent: uiux-auditor
   - id: v137.doc-parity
     name: Documentation & Website Parity Review (S1 Windows L1+L2 & S2 Baseline Docs
@@ -117986,6 +117989,7 @@ phases:
     - v137.r4-repair
     - v137.r5-repair
     - v137.r6-repair
+    - v137.r7-repair
     agent: doc-reviewer
   - id: v137.gate
     name: Independent MILESTONE_GATE / FULL Acceptance Gate (v0.39.0 Unified Feature
@@ -118028,6 +118032,7 @@ phases:
     - v137.r4-repair
     - v137.r5-repair
     - v137.r6-repair
+    - v137.r7-repair
     agent: gate-reviewer
   - id: v137.r1-repair
     name: Post-Verification Repair Round 1 (Inbox Button Treatment, WCAG Harness +
@@ -118562,3 +118567,70 @@ phases:
       after 1 port collision), ui:: 14 passed, Swift macOS 13 typecheck PASS, Swift
       467 core/store + 24 rendered passed (WindowServer focus blocked by host SecurityAgent
       foreground).'
+  - id: v137.r7-repair
+    name: 'Post-Gate Repair Round 7 (PIVOT_PI_DOWN: Single-Layer auth_mode_pinned
+      Authority & Health Reuse)'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
+      \  allowed_paths:\n    - crates/cito-native/src/core/config.rs\n    - crates/cito-native/src/core/daemon/http_actions.rs\n\
+      \    - crates/cito-native/src/core/daemon/http_actions/profiles.rs\n    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs\n\
+      \    - crates/cito-native/tests/support/ui/pipe.rs\n    - src/macos/WireModels.swift\n\
+      \    - src/macos/SettingsStore.swift\n    - tests/macos/StoreTests.swift\n \
+      \ blocked_paths:\n    - plan.yaml\n    - crates/cito-native/Cargo.toml\n   \
+      \ - Cargo.lock\n    - bin/**\n    - plugins/*/bin/**\n\n[REQUIRES_SKILL: dse-closure]\n\
+      \nDeliver:\n- [R7-1] `crates/cito-native/src/core/config.rs:discover_validated_hub`:\
+      \ honor caller-supplied `Some(health)` even when `!hub_enabled(&config)` (skipping\
+      \ probes only when `health.is_none() && !hub_enabled(&config)`), so disabled\
+      \ drafts with an already-probed live health outcome enforce explicit auth checks\
+      \ and apply discovered auth without discarding `health`.\n- [R7-2] `crates/cito-native/src/core/daemon/http_actions/profiles.rs:preview_hub_invite`:\
+      \ emit `\"auth_mode_pinned\": preview[\"auth_mode\"] != \"auto\"` inside `preview[\"\
+      review\"]` as the single-layer daemon authority for pinned invite auth mode\
+      \ (leave `set_profile_enabled` unchanged).\n- [R7-3] `crates/cito-native/src/core/daemon/http_actions.rs:setup_save_hub`\
+      \ (invite branch): pass `invite.draft[\"authMode\"].is_string()` as `explicit_auth`\
+      \ to `discover_validated_hub` so rejoins inheriting a pinned saved `authMode`\
+      \ enforce explicit auth validation against live Hub health.\n- [R7-4] `src/macos/WireModels.swift:HubInviteConfig.Review`\
+      \ & `src/macos/SettingsStore.swift:joinInvite`: add optional `let auth_mode_pinned:\
+      \ Bool?` to `HubInviteConfig.Review`, and send `expected_auth_mode` in `joinInvite`\
+      \ iff `displayed.config.review?.auth_mode_pinned != true` (removing `!isRejoin`\
+      \ and `enabled`/`autoListen` heuristics).\n- [R7-5 · Tests] `crates/cito-native/tests/support/daemon/discovery_and_setup.rs`,\
+      \ `crates/cito-native/tests/support/ui/pipe.rs`, `tests/macos/StoreTests.swift`:\
+      \ add discriminating Rust setup, UI-pipe round-trip, and Swift store tests proving\
+      \ every row of the `auth_mode_pinned` and disabled-draft `Some(health)` truth\
+      \ table (pinned rejoin mismatch rejection, unpinned disabled-invite CAS fence\
+      \ on live auth flip vs matching Hub, and pinned invite omitting `expected_auth_mode`).\n\
+      \nImplementation Notes (Non-Binding):\n- `crates/cito-native/src/core/config.rs:1244-1255`\
+      \ currently returns `HubProbeOutcome::Skipped` whenever `!hub_enabled(&config)`,\
+      \ dropping caller-supplied `Some(health)`.\n- `crates/cito-native/src/core/daemon/http_actions/profiles.rs:52-59`\
+      \ builds `preview[\"review\"]` immediately after `invite.summary(raw)` computes\
+      \ `preview[\"auth_mode\"]`.\n- `crates/cito-native/src/core/daemon/http_actions.rs:750`\
+      \ currently passes `submitted[\"authMode\"].is_string()`, missing pinned `authMode`\
+      \ inherited from `invite.base` into `invite.draft`.\n- `src/macos/WireModels.swift:1019-1022`\
+      \ declares `HubInviteConfig.Review`; `src/macos/SettingsStore.swift:1497-1499`\
+      \ currently gates `expected_auth_mode` on `displayed.config.review?.enabled\
+      \ != false || enabled`.\n\nBoundary:\n- Owner: senior-engineer. Strict `allowed_paths`\
+      \ & `blocked_paths`; keep `Cargo.toml` at `0.38.0`, `state.sqlite` at `PRAGMA\
+      \ user_version = 8`, zero git tags/releases/GHCR pushes, zero `bin/**` or live\
+      \ `~/.cito/` edits, zero core integration hardcoding, and clean git status.\n\
+      \nAdmit:\n- Single-layer `auth_mode_pinned` authority and disabled-draft `Some(health)`\
+      \ reuse are closed across Rust daemon and Swift client with discriminating Rust\
+      \ setup, UI-pipe, and Swift store tests; `cargo fmt --all -- --check`, `cargo\
+      \ clippy --workspace --all-targets --locked -- -D warnings`, targeted daemon/native\
+      \ tests, and `tests/macos/run_swift_tests.sh` pass.\n\nRecovery:\n- If closing\
+      \ either finding requires touching files outside `allowed_paths`, pause and\
+      \ report a minimal counterexample to the Orchestrator."
+    verification: 'cargo fmt --all -- --check && cargo clippy --workspace --all-targets
+      --locked -- -D warnings && cargo test --locked --lib daemon:: && cargo nextest
+      run --locked --test native -E ''test(auto_listen) | test(hub_name) | test(invite)
+      | test(preview) | test(pipe) | test(auth_mode)'' && tests/macos/run_swift_tests.sh'
+    refs:
+    - crates/cito-native/src/core/config.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/http_actions/profiles.rs
+    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs
+    - crates/cito-native/tests/support/ui/pipe.rs
+    - src/macos/WireModels.swift
+    - src/macos/SettingsStore.swift
+    - tests/macos/StoreTests.swift
+    depends_on:
+    - v137.r6-repair
+    agent: senior-engineer
