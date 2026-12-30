@@ -1520,15 +1520,21 @@ fn antigravity_real_driver_discovers_binds_probes_and_replays_wakes() {
         "JetboxSubscribeToState" => ConnectReply::Frame(0, json!({"userConfig":config})),
         "ListConversations" => {
             assert_eq!(req, json!({"pageSize":100,"includeArchived":false}));
-            ConnectReply::Json(
-                200,
-                json!({"conversations":[
-                    {"conversationId":"open","annotations":{"title":"Live title"},"state":{"summary":"Live summary"},"updateTime":initial+1},
-                    {"conversationId":"not-flushed","state":{"summary":"First turn"}},
-                    {"conversationId":"rpc-child","metadata":{"parentConversationId":"open"}},
-                    {"conversationId":"rpc-archived","annotations":{"archived":true}}
-                ]}),
-            )
+            let mut conversations = vec![
+                json!({"conversationId":"open","annotations":{"title":"Live title"},"state":{"summary":"Live summary"},"updateTime":initial+1}),
+                json!({"conversationId":"not-flushed","state":{"summary":"First turn"}}),
+                json!({"conversationId":"rpc-child","metadata":{"parentConversationId":"open"}}),
+                json!({"conversationId":"rpc-archived","annotations":{"archived":true}}),
+            ];
+            if observed
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(sid, _)| sid == "rpc-clockless")
+            {
+                conversations.push(json!({"conversationId":"rpc-clockless","state":{"stepCount":1},"updateTime":rpc_at.load(Ordering::Relaxed)}));
+            }
+            ConnectReply::Json(200, json!({"conversations":conversations}))
         }
         "GetConversation" => match req["conversationId"].as_str().unwrap() {
             "missing" => ConnectReply::Json(404, json!({})),
@@ -1672,7 +1678,17 @@ fn antigravity_real_driver_discovers_binds_probes_and_replays_wakes() {
     let wake = |sid, batch, text| {
         request(json!({"op":"wake","session_id":sid,"batch_id":batch,"text":text}))
     };
-    let activity = |sid| request(json!({"op":"activity","session_id":sid}))["activity"].clone();
+    let activity = |sid: &str| {
+        let reply = discovery();
+        assert_eq!(reply["ok"], true, "{reply}");
+        reply["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["session_id"] == sid)
+            .unwrap_or_else(|| panic!("Missing session {sid}: {reply}"))["activity"]
+            .clone()
+    };
     assert_eq!(
         wake("open", "confirmed", "Wake content")["outcome"],
         "delivered"

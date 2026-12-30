@@ -3,6 +3,10 @@ use std::{fs::File, time::Duration};
 
 pub type Result<T> = std::result::Result<T, String>;
 
+#[path = "plugin_support/caller.rs"]
+pub mod caller;
+pub use caller::*;
+
 #[path = "plugin_support/endpoint.rs"]
 mod endpoint;
 pub use endpoint::*;

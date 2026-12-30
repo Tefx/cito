@@ -1,7 +1,7 @@
 use super::{alive, poll_until, process_command, state, Result};
 use serde_json::{json, Value};
 use std::fs;
-use std::io::{BufRead, Read, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -71,7 +71,7 @@ pub fn remove_owned_bridge(path: &Path, inode: (u64, u64)) {
 // probes. Only an immediate refusal (never a busy listener) proves staleness.
 fn socket_refuses_connect(path: &Path) -> bool {
     let mut refused = false;
-    let _ = connect_bridge(path, Instant::now(), |kind| {
+    let _ = connect_unix_socket_inner(path, None, |kind| {
         refused = kind == std::io::ErrorKind::ConnectionRefused
     });
     refused
@@ -138,11 +138,6 @@ pub fn socket_call(path: &Path, req: &Value) -> Result<Value> {
     socket_call_observe_connect(path, req, |_| {})
 }
 
-/// Use one timeout budget for connect, write, and reply.
-pub fn socket_call_with_timeout(path: &Path, req: &Value, timeout: Duration) -> Result<Value> {
-    socket_call_observe_connect_with_timeout(path, req, timeout, |_| {})
-}
-
 /// Report connect failures separately from protocol failures or timeouts after connecting.
 pub fn socket_call_observe_connect(
     path: &Path,
@@ -152,18 +147,32 @@ pub fn socket_call_observe_connect(
     socket_call_observe_connect_with_timeout(path, req, Duration::from_millis(750), connect_failed)
 }
 
-fn connect_bridge(
+/// Connect a nonblocking Unix stream without assuming a wire protocol.
+/// Only a connect syscall or SO_ERROR failure notifies `connect_failed`.
+pub fn connect_unix_socket(
     path: &Path,
     deadline: Instant,
-    mut connect_failed: impl FnMut(std::io::ErrorKind),
-) -> Result<UnixStream> {
+    connect_failed: impl FnMut(io::ErrorKind),
+) -> io::Result<UnixStream> {
+    connect_unix_socket_inner(path, Some(deadline), connect_failed)
+}
+
+// A missing deadline is an immediate probe, never a wait for a busy listener.
+fn connect_unix_socket_inner(
+    path: &Path,
+    deadline: Option<Instant>,
+    mut connect_failed: impl FnMut(io::ErrorKind),
+) -> io::Result<UnixStream> {
     use std::os::fd::FromRawFd;
     use std::os::unix::ffi::OsStrExt;
     // SAFETY: sockaddr_un contains only integer fields. Reserve the trailing NUL.
     let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
     let bytes = path.as_os_str().as_bytes();
     if bytes.is_empty() || bytes.contains(&0) || bytes.len() >= addr.sun_path.len() {
-        return Err("Invalid Unix socket path".into());
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid Unix socket path",
+        ));
     }
     addr.sun_family = libc::AF_UNIX as _;
     for (dst, &src) in addr.sun_path.iter_mut().zip(bytes) {
@@ -179,25 +188,34 @@ fn connect_bridge(
     // it immediately to UnixStream so every early return closes it.
     let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
     if fd < 0 {
-        return Err(std::io::Error::last_os_error().to_string());
+        return Err(io::Error::last_os_error());
     }
     let s = unsafe { UnixStream::from_raw_fd(fd) };
-    // SAFETY: fd is live until s drops. No inherited bridge connection is needed.
+    // SAFETY: fd is live until s drops. No inherited connection is needed.
     if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
-        return Err(std::io::Error::last_os_error().to_string());
+        return Err(io::Error::last_os_error());
     }
-    s.set_nonblocking(true).map_err(socket_io_error)?;
+    s.set_nonblocking(true)?;
+    if deadline.is_some_and(|at| super::remaining_budget(at).is_none()) {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
     // SAFETY: addr holds len initialized bytes and a terminated pathname.
     if unsafe { libc::connect(fd, (&addr as *const libc::sockaddr_un).cast(), len) } < 0 {
-        let error = std::io::Error::last_os_error();
+        let error = io::Error::last_os_error();
         if error.raw_os_error() != Some(libc::EINPROGRESS) {
             connect_failed(error.kind());
-            return Err(socket_io_error(error));
+            return Err(error);
         }
-        bridge_ready(fd, libc::POLLOUT, deadline)?;
-        if let Some(error) = s.take_error().map_err(socket_io_error)? {
+        let Some(deadline) = deadline else {
+            return Err(error);
+        };
+        wait_socket_ready(fd, libc::POLLOUT, deadline)?;
+        if super::remaining_budget(deadline).is_none() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        if let Some(error) = s.take_error()? {
             connect_failed(error.kind());
-            return Err(socket_io_error(error));
+            return Err(error);
         }
     }
     Ok(s)
@@ -211,12 +229,12 @@ pub fn socket_call_observe_connect_with_timeout(
     connect_failed: impl FnMut(std::io::ErrorKind),
 ) -> Result<Value> {
     let deadline = Instant::now() + timeout;
-    let mut s = connect_bridge(path, deadline, connect_failed)?;
+    let mut s = connect_unix_socket(path, deadline, connect_failed).map_err(socket_io_error)?;
     let mut frame = serde_json::to_vec(req).map_err(|e| e.to_string())?;
     frame.push(b'\n');
     let mut rest = frame.as_slice();
     while !rest.is_empty() {
-        bridge_ready(s.as_raw_fd(), libc::POLLOUT, deadline)?;
+        wait_socket_ready(s.as_raw_fd(), libc::POLLOUT, deadline).map_err(socket_io_error)?;
         match s.write(rest) {
             Ok(0) => return Err("Socket closed before write".into()),
             Ok(n) => rest = &rest[n..],
@@ -235,21 +253,25 @@ pub fn socket_call_observe_connect_with_timeout(
     read_bridge_frame(&mut s, deadline)
 }
 
-fn bridge_ready(fd: std::os::fd::RawFd, events: libc::c_short, deadline: Instant) -> Result<()> {
-    if Instant::now() < deadline
-        && poll_until(
+fn wait_socket_ready(
+    fd: std::os::fd::RawFd,
+    events: libc::c_short,
+    deadline: Instant,
+) -> io::Result<()> {
+    if super::remaining_budget(deadline).is_none()
+        || !poll_until(
             &mut [libc::pollfd {
                 fd,
                 events,
                 revents: 0,
             }],
             Some(deadline),
-        )?
+        )
+        .map_err(io::Error::other)?
     {
-        Ok(())
-    } else {
-        Err("Socket request timed out".into())
+        return Err(io::ErrorKind::TimedOut.into());
     }
+    Ok(())
 }
 
 /// Read a single newline-terminated JSON frame from a nonblocking bridge stream.
@@ -259,7 +281,7 @@ pub fn read_bridge_frame(stream: &mut UnixStream, deadline: Instant) -> Result<V
     let mut chunk = [0; 8192];
     while frame.len() < FRAME_LIMIT {
         // A hangup can accompany readable data; let read drain it before declaring EOF.
-        bridge_ready(stream.as_raw_fd(), libc::POLLIN, deadline)?;
+        wait_socket_ready(stream.as_raw_fd(), libc::POLLIN, deadline).map_err(socket_io_error)?;
         let cap = chunk.len().min(FRAME_LIMIT - frame.len());
         match stream.read(&mut chunk[..cap]) {
             Ok(0) => return Err("Socket closed before newline".into()),

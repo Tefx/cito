@@ -20,20 +20,6 @@ pub fn env_value(req: &Value, key: &str) -> Option<String> {
         .or_else(|| std::env::var(key).ok())
 }
 
-/// Admit only flat, allowlisted non-blank strings; retain opaque value bytes.
-pub(crate) fn caller_env_from<'a>(
-    keys: impl Iterator<Item = &'a str>,
-    get: impl Fn(&str) -> Option<String>,
-) -> Value {
-    Value::Object(
-        keys.filter_map(|key| {
-            let value = get(key)?;
-            (!value.trim().is_empty()).then(|| (key.into(), Value::String(value)))
-        })
-        .collect(),
-    )
-}
-
 pub const DEFAULT_DAEMON_PORT: u16 = 4290;
 
 pub fn resolve_daemon_port(env: Option<&str>, configured: Option<&Value>) -> Result<u16> {
@@ -181,18 +167,6 @@ mod tests {
             assert!(output.status.success());
             assert_eq!(output.stdout, raw.as_bytes());
         }
-    }
-
-    #[test]
-    fn caller_env_keeps_only_flat_nonblank_allowlisted_strings() {
-        let env =
-            json!({"A":" value ","B":" ","C":{"id":"nested"},"D":42,"OTHER_TOKEN":"sentinel"});
-        assert_eq!(
-            caller_env_from(["A", "B", "C", "D", "E"].into_iter(), |k| env[k]
-                .as_str()
-                .map(str::to_owned)),
-            json!({"A":" value "})
-        );
     }
 
     #[test]

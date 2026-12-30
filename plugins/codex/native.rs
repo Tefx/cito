@@ -1058,12 +1058,9 @@ struct ProxyIo {
 }
 impl ProxyIo {
     fn remaining(&self) -> io::Result<Duration> {
-        self.deadline
-            .checked_duration_since(Instant::now())
-            .filter(|d| !d.is_zero())
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::TimedOut, "Codex queue protocol timed out")
-            })
+        remaining_budget(self.deadline).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::TimedOut, "Codex queue protocol timed out")
+        })
     }
 }
 impl Read for ProxyIo {

@@ -29,12 +29,6 @@ const GRANTS: [&str; 6] = [
     "mcp(cito_cito/cito_inbox)",
 ];
 
-fn remaining(deadline: Instant) -> Option<Duration> {
-    deadline
-        .checked_duration_since(Instant::now())
-        .filter(|d| !d.is_zero())
-}
-
 fn root(req: &Value) -> PathBuf {
     let root =
         env_value(req, "CITO_ANTIGRAVITY_HOME").or_else(|| env_value(req, "ANTIGRAVITY_HOME"));
@@ -150,7 +144,7 @@ impl Hub {
             return Err(RpcFailure::Rejected);
         }
         let send = method == "SendAgentMessage";
-        let timeout = remaining(deadline).ok_or(RpcFailure::Rejected)?;
+        let timeout = remaining_budget(deadline).ok_or(RpcFailure::Rejected)?;
         let response = self
             .request(service, method, "application/json", timeout)
             .send_json(body);
@@ -230,12 +224,12 @@ impl Hub {
                 LS,
                 "JetboxSubscribeToState",
                 "application/connect+json",
-                remaining(deadline).ok_or(ConfigError::Timeout)?,
+                remaining_budget(deadline).ok_or(ConfigError::Timeout)?,
             )
             .send_bytes(b"\x00\x00\x00\x00\x02{}")
             .map_err(|error| match error {
                 ureq::Error::Transport(ref transport)
-                    if remaining(deadline).is_none()
+                    if remaining_budget(deadline).is_none()
                         || std::error::Error::source(transport)
                             .and_then(|source| source.downcast_ref::<std::io::Error>())
                             .is_some_and(|source| source.kind() == ErrorKind::TimedOut) =>
@@ -1002,7 +996,7 @@ fn summaries(
                         return Ok(vec![]);
                     }
                     let timeout =
-                        remaining(deadline).ok_or("Session database deadline exceeded")?;
+                        remaining_budget(deadline).ok_or("Session database deadline exceeded")?;
                     let db = ReadOnlySqlite::open(&path, timeout.min(Duration::from_millis(500)))?;
                     summary_rows(&db, sid)
                 })
@@ -1907,21 +1901,6 @@ fn handle(req: &Value) -> Result<Value> {
                 .collect::<Vec<_>>();
             sessions.sort_by_key(|session| std::cmp::Reverse(session["updated_at_ms"].as_u64()));
             Ok(json!({"ok":true,"sessions":sessions}))
-        }
-        "activity" => {
-            let sid = session_id(req)?;
-            let endpoints = find_endpoints(req);
-            let event = if antigravity_running(&endpoints)? {
-                let current = lookup(req, &endpoints, &sid, Instant::now() + QUERY_BUDGET);
-                if !current.closed() && current.conversation.eligible() {
-                    activity(req, &sid, &current.conversation)?
-                } else {
-                    Value::Null
-                }
-            } else {
-                Value::Null
-            };
-            Ok(json!({"ok":true,"activity":event}))
         }
         _ => Ok(error(
             "INVALID_INPUT",

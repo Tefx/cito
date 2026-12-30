@@ -1,4 +1,11 @@
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// Zero and past deadlines both mean there is no budget left for another wait.
+pub fn remaining_budget(deadline: Instant) -> Option<Duration> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|d| !d.is_zero())
+}
 
 pub fn now_ms() -> u64 {
     SystemTime::now()
@@ -147,6 +154,14 @@ mod tests {
         ] {
             assert_eq!(parse_rfc3339_ms(raw), None, "{raw}");
         }
+    }
+
+    #[test]
+    fn remaining_budget_excludes_expired_deadlines() {
+        let now = Instant::now();
+        assert_eq!(remaining_budget(now), None);
+        let budget = Duration::from_secs(30);
+        assert!(remaining_budget(now + budget).is_some_and(|left| left <= budget));
     }
 
     #[test]

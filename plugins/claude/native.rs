@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::net::Shutdown;
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -1063,56 +1063,6 @@ fn uds_ready(stream: &UnixStream, events: libc::c_short, deadline: Instant) -> b
         && Instant::now() < deadline
 }
 
-// The provider speaks auth/user NDJSON and confirms by EOF, not the shared
-// bridge JSON reply protocol. Use the same monotonic poll budget across both.
-fn connect_uds(socket: &str, deadline: Instant) -> std::io::Result<UnixStream> {
-    // SAFETY: sockaddr_un consists of integer fields and starts zero-filled.
-    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
-    let path = socket.as_bytes();
-    if path.is_empty() || path.contains(&0) || path.len() >= addr.sun_path.len() {
-        return Err(ErrorKind::InvalidInput.into());
-    }
-    addr.sun_family = libc::AF_UNIX as _;
-    for (dst, src) in addr.sun_path.iter_mut().zip(path) {
-        *dst = *src as _;
-    }
-    let len =
-        (std::mem::offset_of!(libc::sockaddr_un, sun_path) + path.len() + 1) as libc::socklen_t;
-    #[cfg(target_os = "macos")]
-    {
-        addr.sun_len = len as _;
-    }
-    // SAFETY: socket creates a fresh descriptor, owned by stream from here on.
-    let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
-    if fd < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    // SAFETY: fd is a valid, exclusively owned Unix stream descriptor.
-    let stream = unsafe { UnixStream::from_raw_fd(fd) };
-    // SAFETY: fd remains live; setting FD_CLOEXEC prevents inheritance.
-    if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    stream.set_nonblocking(true)?;
-    if Instant::now() >= deadline {
-        return Err(ErrorKind::TimedOut.into());
-    }
-    // SAFETY: addr has len initialized bytes and a NUL-terminated pathname.
-    if unsafe { libc::connect(fd, (&addr as *const libc::sockaddr_un).cast(), len) } < 0 {
-        let error = std::io::Error::last_os_error();
-        if error.raw_os_error() != Some(libc::EINPROGRESS) {
-            return Err(error);
-        }
-        if !uds_ready(&stream, libc::POLLOUT, deadline) {
-            return Err(ErrorKind::TimedOut.into());
-        }
-        if let Some(error) = stream.take_error()? {
-            return Err(error);
-        }
-    }
-    Ok(stream)
-}
-
 fn deliver_uds(
     req: &Value,
     sid: &str,
@@ -1168,7 +1118,8 @@ fn deliver_uds(
     if !metadata.file_type().is_socket() || metadata.uid() != unsafe { libc::geteuid() } {
         return Err("Invalid Claude messaging socket owner or type".into());
     }
-    let mut stream = match connect_uds(socket, end) {
+    // Claude speaks auth/user NDJSON and confirms by EOF, not a bridge reply.
+    let mut stream = match connect_unix_socket(Path::new(socket), end, |_| {}) {
         Ok(stream) => stream,
         Err(error) if unavailable(&error) || error.kind() == ErrorKind::WouldBlock => {
             return Ok(WakeRoute::Unavailable)
@@ -1548,6 +1499,9 @@ fn augment_discovery(req: &Value, sessions: &mut std::collections::BTreeMap<u32,
     }
 }
 pub fn handle(req: &Value) -> Result<Value> {
+    if let Err(e) = admit_plugin_request(req) {
+        return Ok(error("INVALID_INPUT", e));
+    }
     let op = str_at(req, "op").unwrap_or("");
     if matches!(op, "setup_inspect" | "setup_apply" | "setup_remove") {
         return setup(req);
@@ -1932,6 +1886,28 @@ fn check_hook_wakes(req: &Value, wakes: Vec<Value>) -> (Vec<Value>, Vec<Value>) 
 
 #[cfg(test)]
 #[test]
+fn handle_admits_every_request_before_dispatch() {
+    for (req, message) in [
+        (Value::Null, "Plugin request must be an object"),
+        (
+            json!({"op":"setup_inspect","env":{"HOME":" "}}),
+            "HOME must not be empty",
+        ),
+        (
+            json!({"op":"discover_sessions","state_dir":" ","env":{"HOME":"/"}}),
+            "state_dir must not be empty",
+        ),
+        (
+            json!({"op":"wake","process_identity":{},"env":{"HOME":"/"}}),
+            "Missing wake endpoint PID",
+        ),
+    ] {
+        assert_eq!(handle(&req), Ok(error("INVALID_INPUT", message)));
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn standalone_hook_wake_skips_unreadable_membership() {
     let root = std::env::temp_dir().join(format!("cito-claude-membership-{}", random_hex(12)));
     let sid = "session-a";
@@ -2196,12 +2172,12 @@ pub fn main() {
             return;
         }
     };
-    if let Err(e) = admit_plugin_request(&req) {
-        emit(&error("INVALID_INPUT", e));
-        return;
-    }
     if req["op"] != "stdio_sidecar" {
         emit(&handle(&req).unwrap_or_else(|e| error("PLUGIN_EXEC_FAILED", e)));
+        return;
+    }
+    if let Err(e) = admit_plugin_request(&req) {
+        emit(&error("INVALID_INPUT", e));
         return;
     }
     if let Err(e) = sidecar(req) {
