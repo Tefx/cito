@@ -120145,7 +120145,7 @@ phases:
       lifecycle regressions 14 passed.'
   - id: v139.retry-intent
     name: 'Wave 4: Send/Wake Receipt Retention Alignment & Byte-Exact Idempotent Retry'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [V139-RETRY-INTENT] core/daemon/mcp/send.rs, plugin_support/receipts.rs,\
       \ core/hub/{streams,replies,rpc}.rs:\n  (a) Align daemon send/wake deduplication\
@@ -120193,6 +120193,18 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-30T14:29:18.286911Z'
+    done_at: '2026-12-30T14:52:02.147975+00:00'
+    evidence: 'Rebased cleanly and fast-forwarded onto main as ba056aff3b1c9be306e9e8c12d34102a44424d59
+      (original commit f043f7de; 7 files, +257/-167; worktree removed; codegraph synced
+      8 files / 351 nodes). Closed [V139-RETRY-INTENT]: past the old 30-min cutoff,
+      retries return original receipt if Hub proves publication or report "Send outcome
+      unknown" without republishing/rewaking; Hub stream retries require byte-identical
+      payloads; ordinary publications reject unproven parent_seq. Verified: clippy
+      --all-targets -D warnings PASS (9.85s), --lib cone 85 passed, additional daemon
+      recovery tests 6 passed, --test native mcp_and_inbox 85 passed / 2 pre-existing
+      unbound-OIDC-fixture wait_oidc timeouts (`cli_status_keeps_verified_oidc_identity_in_json_only`,
+      `oidc_local_agent_and_human_reply_to_hidden_sender_by_exact_parent` — queued
+      for v139.consolidate along with `tests/hub/cases.rs::new_stream_publications_require_usable_parent_sequences`).'
   - id: v139.hub-liveness
     name: 'Wave 4: Dedicated /health Admission, Worker Quiescence Isolation & Off-Page
       Inbox SQL'
