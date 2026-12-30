@@ -119640,7 +119640,7 @@ phases:
   - id: v139.ack-and-inbox-oversized
     name: 'Wave 1: Exact-Seq ACK Closure & Oversized Inbox Unblocking (Hosted + Local
       MCP)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [V139-ACK-EXACT] core/state.rs, core/daemon/mcp/inbox.rs, core/hub/mcp.rs,\
       \ core/hub/streams.rs:\n  (a) Migrated v7 outbox entries whose exact publication\
@@ -119698,6 +119698,23 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-30T13:20:52.799810Z'
+    done_at: '2026-12-30T13:43:31.505349+00:00'
+    evidence: 'Rebased cleanly and fast-forwarded onto main as 19acc4608e9af057e4a8177968bb9ac0e4a9aafa
+      (original commit dd0424d7; 10 files, +610/-144; worktree removed; codegraph
+      synced 9 files / 875 nodes). Closed [V139-ACK-EXACT] and [V139-INBOX-OVERSIZED]:
+      migrated v7 outbox ACKs without proven seq never emit bare signal_ids to Hub;
+      hosted MCP page ACKs settle exact returned seq values; LocalState::acknowledge
+      rejects ambiguous bare IDs; both hosted & local MCP inboxes skip/report oversized
+      legacy rows (InboxOversized: blocked_oversized_count + up to 16 entries) without
+      auto-ACKing while permitting explicit ack_ids for both blocked and off-page
+      rows; sequence-exact {"signal_id":"...","seq":N} selector added via InboxAckSelector::Signal
+      { seq: Option<i64> } / parse_value / reference with tools.json updated (string
+      selectors remain supported). Authorized narrow update to crates/cito-native/src/core/hub/regression_tests.rs:939-953
+      (new-admission rejection kept intact; explicit ACK of oversized stored row now
+      passes). Verified: clippy --all-targets -D warnings PASS (3m39s), --lib requested
+      filters 20 passed, expanded core::state::tests & ACK cone 107 passed, named
+      hosted admission regression 1 passed, hosted MCP/ACK compat 11 passed, receiver
+      tests 49 passed, --test native mcp_and_inbox 86 passed.'
   - id: v139.oidc-url-and-legacy-hub
     name: 'Wave 2: OIDC Canonical-URL Cache Binding, Rename Dir-fsync & 33-Char Legacy
       Hub Migration'
