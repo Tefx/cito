@@ -119407,7 +119407,7 @@ phases:
       occupied-port rollback test 1 passed.'
   - id: v138.r2-repair
     name: Update Stale HOST_HUB_BIND_FAILED Assertions in core/daemon/tests.rs
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [V138-SHARED-PRIMS] crates/cito-native/src/core/daemon/tests.rs:invalid_host_hub_reload_preserves_running_server:\
       \ Update the reload error assertion (`:12110`) and `set_host_hub` action error\
@@ -119434,3 +119434,5 @@ phases:
     depends_on:
     - v138.r1-repair
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-30T12:42:56.025975Z'
