@@ -119048,7 +119048,7 @@ phases:
       4 passed, --test native plugins/mcp_and_inbox 215 passed / 0 failed / 1 ignored.'
   - id: v138.split-core-cli
     name: Behavior-Preserving Split of core/cli.rs ([V138-SPLIT-MONO] CLI)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [V138-SPLIT-MONO] (#40b, Monolith A, strictly behavior-preserving)\
       \ crates/cito-native/src/core/cli.rs (3,987 lines) — Split core/cli.rs into\
@@ -119078,6 +119078,13 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-30T11:02:34.767023Z'
+    done_at: '2026-12-30T11:13:20.196897+00:00'
+    evidence: 'Rebased cleanly and fast-forwarded onto main as 04e1d5a8d10c9128ea20e5ef435876720fe71b69
+      (original commit cfef96bd; 10 files changed, 3689 insertions, 3588 deletions;
+      worktree removed). Split core/cli.rs into domain-cohesive submodules under core/cli/
+      (mod, args, output, receipt, request, sign_in, status, terminal, usage) preserving
+      all 55 production and 29 test definitions. Verified: clippy --all-targets -D
+      warnings PASS (25.01s), cargo test --lib -- cli 54 passed / 0 failed / 1 ignored.'
   - id: v138.split-core-plugins
     name: Behavior-Preserving Split of core/plugins.rs ([V138-SPLIT-MONO] Plugins)
     status: claimed
