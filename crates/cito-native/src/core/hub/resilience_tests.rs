@@ -1,4 +1,96 @@
 use super::*;
+
+#[test]
+fn health_responds_while_rpc_workers_wait_for_bodies() -> Result<(), String> {
+    use std::io::Write;
+    use std::net::{Shutdown, TcpStream};
+    use std::time::Instant;
+
+    let dir = TestDirectory(std::env::temp_dir().join(crate::support::random_uuid_v4()));
+    let hub = TestEngine(HubEngine::open(&dir)?);
+    let server = hub.start_server("127.0.0.1", 0, HubAuth::new("none", None, None, None)?)?;
+    let connect = || TcpStream::connect_timeout(&server.address, Duration::from_secs(1)).unwrap();
+    let mut occupied = Vec::with_capacity(http::MAX_RPC_WORKERS);
+    for _ in 0..http::MAX_RPC_WORKERS {
+        let mut client = connect();
+        write!(client, "POST /v1/rpc HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{", server.address).unwrap();
+        occupied.push(client);
+    }
+    let probe = |request: &str| {
+        let mut socket = connect();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        socket.write_all(request.as_bytes()).unwrap();
+        socket.shutdown(Shutdown::Write).unwrap();
+        crate::plugins::read_http_response(&mut socket).unwrap()
+    };
+    let started = Instant::now();
+    for (target, host, expected) in [
+        ("/", server.address.to_string(), 503),
+        ("/health", "example.com".into(), 403),
+        ("/health?probe=1", server.address.to_string(), 200),
+    ] {
+        let response = probe(&format!("GET {target} HTTP/1.1\r\nHost: {host}\r\n\r\n"));
+        assert_eq!(response.status, expected, "{target}: {}", response.body);
+        if expected == 200 {
+            let body: Value = serde_json::from_str(&response.body).unwrap();
+            assert_eq!(body["ok"], true);
+            assert_eq!(body["pid"], std::process::id());
+        }
+    }
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert_eq!(
+        probe(&format!(
+            "GET / HTTP/1.1\r\nHost: {}\r\n\r\n",
+            server.address
+        ))
+        .status,
+        503
+    );
+    drop(occupied);
+    Ok(())
+}
+
+#[test]
+fn failed_event_dispatch_still_quiesces_an_inactive_channel() -> Result<(), String> {
+    let dir = TestDirectory(std::env::temp_dir().join(crate::support::random_uuid_v4()));
+    let hub = TestEngine(HubEngine::open_configured(
+        &dir,
+        "token",
+        true,
+        "local",
+        event_push::Push::new(
+            "token",
+            "localhost",
+            crate::core::transport::EgressClient::default(),
+        ),
+    )?);
+    hub.pause_worker();
+    let plugin = hub_plugins::test_descriptor(
+        &dir,
+        "sample",
+        vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "while IFS= read -r line; do :; done".into(),
+        ],
+        json!({}),
+    );
+    *hub.inner.plugins.lock().unwrap() = vec![plugin.clone()];
+    let process = hub.ensure_process(&plugin)?;
+    assert!(process.alive());
+    hub.set_channels_active(false);
+    // Break just the push reservation query, without poisoning a shared lock.
+    hub.inner
+        .db
+        .execute("DROP TABLE hub_event_deliveries", &[])?;
+    assert!(hub.tick().unwrap_err().contains("hub_event_deliveries"));
+    assert!(!hub.inner.processes.lock().unwrap().contains_key(&plugin.id));
+    assert!(!process.alive());
+    Ok(())
+}
+
 #[test]
 fn legacy_oidc_agent_reenrollment_preserves_tuple_boundaries() -> Result<(), String> {
     let dir = std::env::temp_dir().join(format!(

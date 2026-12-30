@@ -24,6 +24,8 @@ pub struct Connection {
     raw: *mut libc::c_void,
     // Own the context of SQLite's busy callback until after sqlite3_close_v2.
     closing: Option<Arc<std::sync::atomic::AtomicBool>>,
+    #[cfg(test)]
+    largest_query_text: std::cell::Cell<usize>,
 }
 // SAFETY: owned FULLMUTEX handle; no SQLite pointers escape a method call.
 unsafe impl Send for Connection {}
@@ -58,7 +60,12 @@ impl Connection {
         if raw.is_null() {
             return Err("Cannot allocate SQLite connection".into());
         }
-        let conn = Self { raw, closing: None };
+        let conn = Self {
+            raw,
+            closing: None,
+            #[cfg(test)]
+            largest_query_text: Default::default(),
+        };
         if status != 0 {
             return Err(conn.error());
         }
@@ -259,7 +266,15 @@ impl Connection {
             Ok(true)
         })
     }
+    /// Largest SQLite text column materialized since the last sample.
+    #[cfg(test)]
+    pub(crate) fn take_largest_query_text(&self) -> usize {
+        self.largest_query_text.take()
+    }
+
     /// Stop stepping as soon as a bounded consumer has filled its page.
+    /// Every projected column is copied before the visitor runs; filter or
+    /// project metadata in SQL before selecting large text columns.
     pub fn query_while(
         &self,
         sql: &str,
@@ -295,6 +310,9 @@ impl Connection {
                             let p =
                                 self.required_column(sqlite3_column_text(stmt.0, col), "text")?;
                             let len = sqlite3_column_bytes(stmt.0, col) as usize;
+                            #[cfg(test)]
+                            self.largest_query_text
+                                .set(self.largest_query_text.get().max(len));
                             Value::String(
                                 String::from_utf8_lossy(std::slice::from_raw_parts(p, len))
                                     .into_owned(),

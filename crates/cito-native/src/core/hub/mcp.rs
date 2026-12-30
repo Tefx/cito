@@ -1235,6 +1235,13 @@ pub(super) fn inbox_signal_fits(hub: &str, row: &Value, data: &Value) -> bool {
     })
 }
 
+// Inspect generation inside SQLite without projecting the body into Rust. Raw
+// legacy JSON can have escaped keys or duplicates; json_each decodes keys and
+// the last occurrence wins, as in the publication parser.
+const INBOX_GENERATION: &str = "(SELECT CASE WHEN typeof(g.atom)='integer' THEN g.atom END
+    FROM json_each(CASE WHEN json_valid(CAST(data AS TEXT)) THEN CAST(data AS TEXT) END) AS g
+    WHERE g.key='target_generation' ORDER BY g.id DESC LIMIT 1)";
+
 fn inbox(
     c: &Connection,
     principal: &Value,
@@ -1264,27 +1271,36 @@ fn inbox(
         names.require(h)?;
         requested.insert((id, seq));
     }
+    // Hosted listener generations are positive SQLite integers.
+    let generation = json!(reg["binding_generation"].as_i64().filter(|g| *g > 0));
     let mut ack_targets = BTreeSet::new();
     // Explicit selection is independent of page size and rendering. Check
     // ambiguity against retained rows even if one is already acknowledged.
+    let ack_sql = format!(
+        "SELECT seq,acked_at_ms FROM hub_signals
+        WHERE subject=?1 AND created_ms>=?2 AND signal_id=?3 AND (?4 IS NULL OR seq=?4)
+        AND {INBOX_GENERATION}=?5 LIMIT 2"
+    );
     for (id, seq) in requested {
-        let mut seen = false;
-        c.query_while(
-            "SELECT seq,acked_at_ms,CAST(data AS TEXT) AS data FROM hub_signals WHERE subject=?1 AND created_ms>=?2 AND signal_id=?3 AND (?4 IS NULL OR seq=?4)",
-            &[subject.clone(), cutoff.clone(), json!(id), json!(seq)],
-            |row| {
-                if matches_generation(&parse(&row, "data"), reg) {
-                    if seen {
-                        return Err(identity::AMBIGUOUS_ACK_PUBLICATION.into());
-                    }
-                    seen = true;
-                    if row["acked_at_ms"].is_null() {
-                        ack_targets.insert((n(&row, "seq"), id.to_owned()));
-                    }
-                }
-                Ok(true)
-            },
+        let rows = c.query(
+            &ack_sql,
+            &[
+                subject.clone(),
+                cutoff.clone(),
+                json!(id),
+                json!(seq),
+                generation.clone(),
+            ],
         )?;
+        match rows.as_slice() {
+            [] => (),
+            [row] => {
+                if row["acked_at_ms"].is_null() {
+                    ack_targets.insert((n(row, "seq"), id.to_owned()));
+                }
+            }
+            _ => return Err(identity::AMBIGUOUS_ACK_PUBLICATION.into()),
+        }
     }
     let limit = protocol::json_integer_u64(&args["limit"]).unwrap_or(50) as usize;
     let ack_page = args["ack_all"]
@@ -1294,8 +1310,21 @@ fn inbox(
         output.markdown,
         ack_targets.len() + if ack_page { limit } else { 0 },
     )?;
-    c.query_while("SELECT seq,signal_id,created_ms,sender_principal_id,CAST(data AS TEXT) AS data FROM hub_signals WHERE subject=? AND created_ms>=? AND acked_at_ms IS NULL AND signal_id IS NOT NULL ORDER BY seq", &[subject, cutoff], |row| {
-        let data = parse(&row, "data");
+    let page_sql = format!(
+        "SELECT seq,signal_id,created_ms,sender_principal_id FROM hub_signals
+        WHERE subject=? AND created_ms>=? AND acked_at_ms IS NULL AND signal_id IS NOT NULL
+        AND {INBOX_GENERATION}=? ORDER BY seq"
+    );
+    c.query_while(&page_sql, &[subject, cutoff, generation], |row| {
+        // Only candidates for rendering (including oversized diagnostics) need
+        // their body. Both statements use the inbox transaction's snapshot.
+        let body = one(
+            c,
+            "SELECT CAST(data AS TEXT) AS data FROM hub_signals WHERE seq=?",
+            std::slice::from_ref(&row["seq"]),
+        )?
+        .ok_or("STATE_ERROR: Inbox publication disappeared from its snapshot")?;
+        let data = parse(&body, "data");
         if !matches_generation(&data, reg) {
             return Ok(true);
         }

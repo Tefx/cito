@@ -6617,6 +6617,104 @@ fn check_hosted_mcp_version(current: Option<&str>) -> Result<(), String> {
 }
 
 #[test]
+fn hosted_mcp_inbox_materializes_no_off_page_bodies() -> Result<(), String> {
+    let dir = temp();
+    let engine = test_engine(&dir);
+    engine.pause_worker();
+    let auth = HubAuth::new("token", Some("fixture-token".into()), None, None)?;
+    let server = engine.start_server("127.0.0.1", 0, auth)?;
+    let call = |name, arguments| {
+        let reply: Value = ureq::post(&format!("http://{}/mcp", server.address))
+            .timeout(Duration::from_secs(3))
+            .set("Authorization", "Bearer fixture-token")
+            .send_json(json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":name,"arguments":arguments}}))
+            .unwrap()
+            .into_json()
+            .unwrap();
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+        reply["result"]["structuredContent"].clone()
+    };
+    let node = call(
+        "cito_listen",
+        json!({"session":"reader","about":"Receiver"}),
+    );
+    let publish = |id| {
+        engine.rpc("js_publish", &json!({"subject":format!("cito.signal.{}",s(&node,"listener_id")),
+            "data":{"signal_id":id,"message":"Review","target_generation":node["binding_generation"]}}), None)
+    };
+    let stale = publish("stale")?["seq"].clone();
+    let first = publish("first")?["seq"].clone();
+    let off_page = publish("off-page")?["seq"].clone();
+    let auto_ack = publish("another")?["seq"].clone();
+    let db = &engine.inner.db;
+    let large = "x".repeat(256 * 1024);
+    let generation = &node["binding_generation"];
+    // The stale row is before the page and shares the off-page selector. Raw
+    // legacy keys can be escaped; the final generation controls visibility.
+    for (seq, last_generation) in [
+        (&stale, "0".into()),
+        (&off_page, generation.to_string()),
+        (&auto_ack, generation.to_string()),
+    ] {
+        let body = format!(
+            r#"{{"target_generation":0,"target\u005fgeneration":{last_generation},"message":"{large}"}}"#
+        );
+        db.execute(
+            "UPDATE hub_signals SET data=CAST(? AS BLOB) WHERE seq=?",
+            &[json!(body), seq.clone()],
+        )?;
+    }
+    db.execute(
+        "UPDATE hub_signals SET signal_id='off-page' WHERE seq=?",
+        std::slice::from_ref(&stale),
+    )?;
+    let sample = || db.read(|c| Ok(c.take_largest_query_text()));
+    for selector in [
+        None,
+        Some(json!({"signal_id":"off-page","seq":off_page})),
+        Some(json!("off-page")),
+    ] {
+        let mut args = json!({"session":"reader","ack_all":false,"limit":1});
+        if let Some(selector) = &selector {
+            args["ack_ids"] = json!([selector]);
+        }
+        sample()?;
+        let page = call("cito_inbox", args);
+        assert_eq!(page["signals"][0]["seq"], first);
+        assert_eq!(page["signals"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            page["acked_count"],
+            usize::from(selector.as_ref().is_some_and(Value::is_object))
+        );
+        assert!(
+            sample()? < large.len(),
+            "Inbox copied a stale or off-page payload from SQLite"
+        );
+    }
+    let acked = |seq: &Value| -> Result<bool, String> {
+        Ok(!db.query(
+            "SELECT acked_at_ms FROM hub_signals WHERE seq=?",
+            std::slice::from_ref(seq),
+        )?[0]["acked_at_ms"]
+            .is_null())
+    };
+    assert!(acked(&off_page)?);
+    assert!(!acked(&stale)? && !acked(&first)? && !acked(&auto_ack)?);
+    // A later page actually renders the large body, calibrating the read probe.
+    sample()?;
+    let page = call(
+        "cito_inbox",
+        json!({"session":"reader","ack_all":true,"limit":2}),
+    );
+    assert_eq!(page["signals"][1]["seq"], auto_ack);
+    assert_eq!(page["signals"][1]["message"], large);
+    assert!(sample()? >= large.len());
+    assert!(acked(&first)? && acked(&auto_ack)?);
+    Ok(())
+}
+
+#[test]
 fn hosted_mcp_alias_precedence_stays_within_visible_and_owned_targets() -> Result<(), String> {
     use crate::core::identity::public_listener_id;
 

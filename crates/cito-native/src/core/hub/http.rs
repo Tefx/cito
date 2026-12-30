@@ -9,8 +9,23 @@ use std::io::{BufReader, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::os::fd::AsRawFd;
 
-const MAX_RPC_WORKERS: usize = 256;
+pub(super) const MAX_RPC_WORKERS: usize = 256;
 const MAX_SSE_WORKERS: usize = 256;
+const MAX_HEALTH_WORKERS: usize = 4;
+
+enum RequestLane {
+    Rpc,
+    HealthOnly,
+}
+
+impl RequestLane {
+    fn header_timeout(&self) -> Duration {
+        match self {
+            Self::Rpc => Duration::from_secs(10),
+            Self::HealthOnly => Duration::from_secs(1),
+        }
+    }
+}
 type SseWorkers = Arc<Mutex<Vec<JoinHandle<()>>>>;
 
 struct ConnectionSlot {
@@ -183,6 +198,7 @@ impl PreparedHubServer {
             .spawn(move || {
                 let Ok(engine) = start.recv() else { return };
                 let mut workers = Vec::new();
+                let mut health_workers = Vec::new();
                 let sse_workers = SseWorkers::default();
                 let mut next_socket = 0u64;
                 while lifetime.0.load(Ordering::Acquire) {
@@ -210,16 +226,22 @@ impl PreparedHubServer {
                                 let _ = stream.shutdown(Shutdown::Both);
                                 break;
                             }
-                            if workers.len() >= MAX_RPC_WORKERS {
-                                let mut stream = stream;
-                                write_error(
-                                    &mut stream,
-                                    ErrorCode::Unavailable,
-                                    "Too many connections",
-                                    None,
-                                );
-                                continue;
-                            }
+                            let (lane, group) = if workers.len() < MAX_RPC_WORKERS {
+                                (RequestLane::Rpc, &mut workers)
+                            } else {
+                                // Keep bounded header admission available even if every RPC
+                                // worker is waiting on a body, authentication, or storage.
+                                reap_finished(&mut health_workers);
+                                if health_workers.len() >= MAX_HEALTH_WORKERS {
+                                    let mut stream = stream;
+                                    // An overload response must never block the accept loop.
+                                    if stream.set_nonblocking(true).is_ok() {
+                                        too_many_connections(&mut stream);
+                                    }
+                                    continue;
+                                }
+                                (RequestLane::HealthOnly, &mut health_workers)
+                            };
                             next_socket += 1;
                             let socket_id = next_socket;
                             let Ok(clone) = stream.try_clone() else {
@@ -245,11 +267,11 @@ impl PreparedHubServer {
                                         a,
                                         s,
                                         address,
-                                        (shutdown_wake, &sse, connection),
+                                        (lane, shutdown_wake, &sse, connection),
                                     );
                                 },
                             ) {
-                                Ok(worker) => workers.push(worker),
+                                Ok(worker) => group.push(worker),
                                 Err(error) => {
                                     eprintln!("cito hub: cannot start request worker: {error}")
                                 }
@@ -268,7 +290,7 @@ impl PreparedHubServer {
                         let _ = socket.shutdown(Shutdown::Both);
                     }
                 }
-                for worker in workers {
+                for worker in workers.into_iter().chain(health_workers) {
                     let _ = worker.join();
                 }
                 // No RPC worker can hand off another stream after this point.
@@ -345,6 +367,10 @@ fn write_error(stream: &mut TcpStream, code: ErrorCode, message: &str, snapshot:
     }
     http_json(stream, code.status(), &json!({"ok":false,"error":error}));
 }
+fn too_many_connections(stream: &mut TcpStream) {
+    write_error(stream, ErrorCode::Unavailable, "Too many connections", None);
+}
+
 pub(super) fn sse_wait(expires_at: Option<f64>, now: i64) -> Duration {
     let seconds = expires_at
         .map(|expires| (expires - now.max(0) as f64 / 1000.0).clamp(0.0, 30.0))
@@ -439,13 +465,13 @@ fn handle_http(
     auth: Arc<HubAuth>,
     running: Arc<AtomicBool>,
     bound: SocketAddr,
-    (shutdown_wake, sse_workers, connection): (
+    (lane, shutdown_wake, sse_workers, connection): (
+        RequestLane,
         Arc<crate::support::WakePipe>,
         &SseWorkers,
         ConnectionSlot,
     ),
 ) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
     let mut connection = Some(connection);
     let result = (|| -> Result<(), String> {
@@ -455,7 +481,7 @@ fn handle_http(
         let input = stream.try_clone().map_err(|e| e.to_string())?;
         let mut reader = BufReader::new(DeadlineStream {
             stream: &input,
-            until: std::time::Instant::now() + Duration::from_secs(10),
+            until: std::time::Instant::now() + lane.header_timeout(),
         });
         let invalid = |stream: &mut TcpStream, status, message: &str| {
             http_json(
@@ -470,6 +496,11 @@ fn handle_http(
             Err((status, message)) => return invalid(&mut stream, status, message),
         };
         let path = head.target.split('?').next().unwrap_or("/");
+        let is_health = path == "/health" && head.method == "GET";
+        if matches!(lane, RequestLane::HealthOnly) && !is_health {
+            too_many_connections(&mut stream);
+            return Ok(());
+        }
         let cancelled = || {
             !running.load(Ordering::Acquire)
                 || engine.inner.closed.load(Ordering::Acquire)
@@ -527,7 +558,7 @@ fn handle_http(
             let _ = write!(frame_writer(&stream,None), "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
             return Ok(());
         }
-        if path == "/health" && method == "GET" {
+        if is_health {
             http_json(&mut stream, 200, &auth.health());
             return Ok(());
         }

@@ -279,13 +279,20 @@ impl HubEngine {
     pub(super) fn tick(&self) -> Result<(), String> {
         #[cfg(test)]
         self.inner.worker_ticks.fetch_add(1, Ordering::SeqCst);
-        self.inner.push.dispatch_due(self)?;
-        let _lifecycle = self
+        let push = self.inner.push.dispatch_due(self);
+        let channels = self
             .inner
             .lifecycle
             .lock()
-            .map_err(|_| "Channel lifecycle lock poisoned")?;
-        self.tick_channels()
+            .map_err(|_| "Channel lifecycle lock poisoned".to_string())
+            .and_then(|_lifecycle| self.tick_channels());
+        // Report failures to the worker's retry loop without skipping either stage.
+        match (push, channels) {
+            (Err(push), Err(channels)) => {
+                Err(format!("Event dispatch: {push}; channels: {channels}"))
+            }
+            (push, channels) => push.and(channels),
+        }
     }
     pub(super) fn tick_channels(&self) -> Result<(), String> {
         if self.inner.closed.load(Ordering::SeqCst) {
