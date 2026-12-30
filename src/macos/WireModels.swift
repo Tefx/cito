@@ -1019,6 +1019,7 @@ struct HubInviteConfig: Decodable, Equatable {
     struct Review: Decodable, Equatable {
         var revision: String
         let rejoin: Bool, enabled: Bool, has_saved_token: Bool, has_invite_token: Bool
+        let auth_mode_pinned: Bool?
     }
     var review: Review?
     let set_default: Bool?

@@ -747,7 +747,8 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             let health = probe(&invite.draft, invite.target.is_none())?;
             invited = Some(invite.resolved_name(&before, health.as_ref().and_then(|h| h.name())));
             submitted = invite.patch;
-            discover_validated_hub(invite.draft, submitted["authMode"].is_string(), health)
+            let explicit_auth = invite.draft["authMode"].is_string();
+            discover_validated_hub(invite.draft, explicit_auth, health)
                 .map(|(config, warning, health)| (config, trust_choice, warning, health))
         };
         let prepared = discovered.and_then(|(config, trust_choice, warning, health)| {

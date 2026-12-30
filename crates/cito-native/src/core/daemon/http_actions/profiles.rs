@@ -53,6 +53,7 @@ pub(super) fn preview_hub_invite(
         preview["review"] = json!({
             "revision": invite.review_revision(raw, state_dir),
             "rejoin": invite.base.is_some(),
+            "auth_mode_pinned": preview["auth_mode"] != "auto",
             "enabled": hub_enabled(&invite.draft),
             "has_saved_token": invite.base.is_some_and(has_token),
             "has_invite_token": has_token(&invite.patch),

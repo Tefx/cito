@@ -1,4 +1,5 @@
 use super::*;
+use cito_native::core::hub::{HubEngine, HubServer};
 
 #[cfg(not(target_os = "macos"))]
 #[test]
@@ -1633,19 +1634,22 @@ fn setup_invite_preview_admits_input_without_network_or_writes() {
     engine.shutdown();
 }
 
+fn serve_access(engine: &HubEngine, port: u16, mode: &str) -> HubServer {
+    let auth = cito_native::core::auth::HubAuth::new(
+        mode,
+        (mode == "token").then(|| "fixture-token".into()),
+        (mode == "oidc").then(|| "https://id.example.com".into()),
+        (mode == "oidc").then(|| "client".into()),
+    )
+    .unwrap();
+    engine.start_server("127.0.0.1", port, auth).unwrap()
+}
+
 #[test]
 fn add_hub_preview_resolves_access_without_committing() {
-    use cito_native::core::{auth::HubAuth, hub::HubEngine};
-    use std::os::unix::fs::MetadataExt;
-
     let f = Fixture::new(json!({}));
     f.daemon(&[]);
-    let snapshot = || {
-        (
-            fs::metadata(&f.config).unwrap().ino(),
-            fs::read(&f.config).unwrap(),
-        )
-    };
+    let snapshot = || invite_config_snapshot(&f);
     let before = snapshot();
     let engine = HubEngine::open(&f.dir.join("remote")).unwrap();
     let preview = |port, mode: Value| {
@@ -1666,20 +1670,10 @@ fn add_hub_preview_resolves_access_without_committing() {
             config.clone()
         })
     };
-    let serve = |port, mode: &str| {
-        let auth = HubAuth::new(
-            mode,
-            (mode == "token").then(|| "fixture-token".into()),
-            (mode == "oidc").then(|| "https://id.example.com".into()),
-            (mode == "oidc").then(|| "client".into()),
-        )
-        .unwrap();
-        engine.start_server("127.0.0.1", port, auth).unwrap()
-    };
     preview(port(), Value::Null);
     preview(f.port, Value::Null); // Daemon health is not Hub access metadata.
     for mode in ["none", "token", "oidc"] {
-        let server = serve(0, mode);
+        let server = serve_access(&engine, 0, mode);
         let port = server.port();
         let saves = preview(port, json!(mode)).map(|config| {
             let mut save = json!({"op":"setup_save_hub","set_default":false,"auto_listen":mode != "oidc",
@@ -1697,7 +1691,7 @@ fn add_hub_preview_resolves_access_without_committing() {
             if next == Some(mode) {
                 continue;
             }
-            let _server = next.map(|next| serve(port, next));
+            let _server = next.map(|next| serve_access(&engine, port, next));
             for save in &saves {
                 let (status, receipt) = f.action(save.clone());
                 assert_eq!(
@@ -1730,11 +1724,54 @@ fn add_hub_preview_resolves_access_without_committing() {
     engine.shutdown();
 }
 
+fn invite_config_snapshot(f: &Fixture) -> (u64, std::time::SystemTime, Vec<u8>) {
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::metadata(&f.config).unwrap();
+    (
+        meta.ino(),
+        meta.modified().unwrap(),
+        fs::read(&f.config).unwrap(),
+    )
+}
+
+#[track_caller]
+fn reviewed_save(
+    f: &Fixture,
+    invite: &str,
+    mode: &str,
+    rejoin: bool,
+    enabled: bool,
+    pinned: bool,
+) -> Value {
+    let before = invite_config_snapshot(f);
+    let response = f.action_ok(json!({"op":"paste_hub_invite","parse_only":true,
+        "resolve_auth":true,"invite":invite,"changes":{}}));
+    assert_eq!(invite_config_snapshot(f), before);
+    let config = &response["config"];
+    let review = &config["review"];
+    assert_eq!(review["rejoin"], rejoin);
+    assert_eq!(review["enabled"], enabled);
+    assert_eq!(review["auth_mode_pinned"], pinned);
+    assert_eq!(config["auth_mode"], mode);
+    let mut save = json!({"op":"setup_save_hub","expected_name":config["resolved_name"],"set_default":false,
+        "reviewed_invite":{"invite":invite,"changes":{},"revision":review["revision"]}});
+    if !pinned {
+        save["expected_auth_mode"] = config["auth_mode"].clone();
+    }
+    save
+}
+
+#[track_caller]
+fn rejected_save(f: &Fixture, save: &Value) -> Value {
+    let before = invite_config_snapshot(f);
+    let (status, receipt) = f.action(save.clone());
+    assert_eq!(status, 400, "{receipt}");
+    assert_eq!(invite_config_snapshot(f), before);
+    receipt
+}
+
 #[test]
 fn reviewed_access_fences_legacy_rejoins_and_disabled_invites() {
-    use cito_native::core::{auth::HubAuth, hub::HubEngine};
-    use std::os::unix::fs::MetadataExt;
-
     let port = port();
     let url = format!("http://127.0.0.1:{port}");
     let f = Fixture::new(
@@ -1742,62 +1779,39 @@ fn reviewed_access_fences_legacy_rejoins_and_disabled_invites() {
         "work":{"url":url,"autoListen":false}}}),
     );
     let engine = HubEngine::open(&f.dir.join("remote")).unwrap();
-    let serve = |mode| {
-        let auth = HubAuth::new(
-            mode,
-            None,
-            (mode == "oidc").then(|| "https://id.example.com".into()),
-            (mode == "oidc").then(|| "client".into()),
-        )
-        .unwrap();
-        engine.start_server("127.0.0.1", port, auth).unwrap()
-    };
+    let serve = |mode| serve_access(&engine, port, mode);
     let server = serve("none");
     f.daemon(&[]);
-    let preview = |name: &str, rejoin: bool, check_mode: bool| {
+    let preview = |name: &str, rejoin: bool| {
         let invite = if rejoin {
             url.clone()
         } else {
             json!({"name":name,"url":url,"enabled":false,"authMode":"none","autoListen":false})
                 .to_string()
         };
-        let response = f.action_ok(json!({"op":"paste_hub_invite","parse_only":true,
-            "resolve_auth":true,"invite":invite,"changes":{}}));
-        let config = &response["config"];
-        assert_eq!(config["review"]["rejoin"], rejoin);
-        assert_eq!(config["review"]["enabled"], rejoin);
-        assert_eq!(config["auth_mode"], "none");
-        assert_eq!(config["resolved_name"], name);
-        let mut save = json!({"op":"setup_save_hub","expected_name":name,"set_default":false,"auto_listen":rejoin,
-            "reviewed_invite":{"invite":invite,"changes":{},"revision":config["review"]["revision"]}});
-        if check_mode {
-            save["expected_auth_mode"] = config["auth_mode"].clone();
-        }
+        let mut save = reviewed_save(&f, &invite, "none", rejoin, rejoin, !rejoin);
+        assert_eq!(save["expected_name"], name);
+        save["auto_listen"] = json!(rejoin);
         save
     };
-    let snapshot = || {
-        let meta = fs::metadata(&f.config).unwrap();
-        (
-            meta.ino(),
-            meta.modified().unwrap(),
-            fs::read(&f.config).unwrap(),
-        )
-    };
-    let before = snapshot();
     assert!(read_json(&f.config)["hubs"]["work"]
         .get("authMode")
         .is_none());
-    let rejoin = preview("work", true, true);
-    let disabled = preview("disabled", false, true);
+    let rejoin = preview("work", true);
+    // Direct callers may still explicitly fence a pinned mode.
+    let direct = || {
+        let mut save = preview("disabled", false);
+        save["expected_auth_mode"] = json!("none");
+        save
+    };
+    let disabled = direct();
     server.shutdown();
     for next in [Some("oidc"), None] {
         let _server = next.map(serve);
         for save in [&rejoin, &disabled] {
-            let (status, receipt) = f.action(save.clone());
-            assert_eq!(status, 400, "{receipt}");
+            let receipt = rejected_save(&f, save);
             assert_eq!(receipt["error_code"], "STALE_GENERATION");
             assert_eq!(receipt["committed"], false);
-            assert_eq!(snapshot(), before);
         }
     }
     let server = serve("none");
@@ -1806,20 +1820,178 @@ fn reviewed_access_fences_legacy_rejoins_and_disabled_invites() {
     assert_eq!(saved["hubs"]["work"]["authMode"], "none");
     assert_eq!(saved["hubs"]["work"]["autoListen"], true);
 
-    let save_disabled = |name: &str, check_mode| {
-        let receipt = f.action_ok(preview(name, false, check_mode));
+    let save_disabled = |save: Value| {
+        let name = save["expected_name"].as_str().unwrap().to_owned();
+        let receipt = f.action_ok(save);
         assert_eq!(receipt["committed"], true);
         assert!(receipt["warning"].is_null());
         let saved = read_json(&f.config);
-        assert_eq!(saved["hubs"][name]["enabled"], false);
-        assert_eq!(saved["hubs"][name]["autoListen"], false);
-        assert_eq!(saved["hubs"][name]["authMode"], "none");
+        let profile = &saved["hubs"][name];
+        assert_eq!(profile["enabled"], false);
+        assert_eq!(profile["autoListen"], false);
+        assert_eq!(profile["authMode"], "none");
     };
-    save_disabled("disabled", true);
-    save_disabled("reachable", false);
+    save_disabled(direct());
+    save_disabled(preview("reachable", false));
     server.shutdown();
-    save_disabled("offline", false);
+    save_disabled(preview("offline", false));
     engine.shutdown();
+}
+
+#[test]
+fn disabled_automatic_invites_preserve_reviewed_oidc_through_enable() {
+    use std::net::TcpListener;
+    for rejoin in [false, true] {
+        for choice in [Some(false), Some(true), None] {
+            let port = port();
+            let url = format!("http://127.0.0.1:{port}");
+            let mut raw = json!({"default_hub":"local","hubs":{"local":{"url":"local://"}}});
+            if rejoin {
+                raw["hubs"]["work"] = json!({"url":url,"enabled":false,"autoListen":false});
+            }
+            let f = Fixture::new(raw);
+            f.daemon(&[]);
+            let engine = HubEngine::open(&f.dir.join("remote")).unwrap();
+            let server = serve_access(&engine, port, "oidc");
+            let invite = if rejoin {
+                url
+            } else {
+                json!({"name":"work","url":url,"enabled":false}).to_string()
+            };
+            let mut save = reviewed_save(&f, &invite, "oidc", rejoin, false, false);
+            if let Some(enabled) = choice {
+                save["auto_listen"] = json!(enabled);
+            }
+            server.shutdown();
+            for next in [None, Some("none")] {
+                let _server = next.map(|mode| serve_access(&engine, port, mode));
+                let receipt = rejected_save(&f, &save);
+                assert_eq!(receipt["error_code"], "STALE_GENERATION");
+                assert_eq!(receipt["committed"], false);
+            }
+            let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let malformed = std::thread::spawn(move || {
+                wait_for(std::time::Duration::from_secs(3), || {
+                    let Ok((mut stream, _)) = listener.accept() else {
+                        return false;
+                    };
+                    assert_eq!(
+                        read_mock_request(&stream).unwrap().line,
+                        "GET /health HTTP/1.1"
+                    );
+                    reply_mock_http(
+                        &mut stream,
+                        "200 OK",
+                        "application/json",
+                        br#"{"ok":true,"auth_mode":"oidc","oidc":{"client_id":"client"}}"#,
+                    )
+                    .unwrap();
+                    true
+                });
+            });
+            let receipt = rejected_save(&f, &save);
+            malformed.join().unwrap();
+            assert_eq!(receipt["error"], "INVALID_INPUT: issuer required");
+
+            let server = serve_access(&engine, port, "oidc");
+            let receipt = f.action_ok(save);
+            assert_eq!(receipt["committed"], true);
+            assert!(receipt["warning"].is_null());
+            for enabled in [false, true] {
+                if enabled {
+                    let toggle =
+                        f.action_ok(json!({"op":"setup_toggle_hub","hub":"work","enabled":true}));
+                    assert_eq!(toggle["committed"], true);
+                }
+                let profile = &read_json(&f.config)["hubs"]["work"];
+                assert_eq!(profile["enabled"], enabled);
+                assert_eq!(profile["authMode"], "oidc");
+                assert_eq!(profile["issuer"], "https://id.example.com");
+                assert_eq!(profile["clientId"], "client");
+                assert_eq!(profile["autoListen"], choice.unwrap_or(false));
+            }
+            server.shutdown();
+            engine.shutdown();
+        }
+    }
+}
+
+#[test]
+fn pinned_url_rejoins_validate_live_modes_and_preserve_offline_credentials() {
+    for mode in ["none", "token"] {
+        for enabled in [false, true] {
+            let port = port();
+            let url = format!("http://127.0.0.1:{port}");
+            let mut base = json!({"url":url,"enabled":enabled,"authMode":mode,"autoListen":false});
+            if mode == "token" {
+                base["token"] = json!("fixture-token");
+            }
+            let f = Fixture::new(
+                json!({"default_hub":"local","hubs":{"local":{"url":"local://"},"work":base}}),
+            );
+            let engine = HubEngine::open(&f.dir.join("remote")).unwrap();
+            let server = serve_access(&engine, port, mode);
+            f.recording_daemon();
+            f.action_ok(json!({"op":"open_settings","hub":"local"}));
+            let preview = |choice| {
+                let mut save = reviewed_save(&f, &url, mode, true, enabled, true);
+                save["auto_listen"] = json!(choice);
+                save
+            };
+            let commit = |choice, retry: bool| {
+                let receipt = f.action_ok(preview(choice));
+                assert_eq!(receipt["committed"], true);
+                if retry {
+                    assert!(receipt["warning"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Cito will retry automatically"));
+                } else {
+                    assert!(receipt["warning"].is_null());
+                }
+                let profile = &read_json(&f.config)["hubs"]["work"];
+                assert_eq!(profile["enabled"], enabled);
+                assert_eq!(profile["authMode"], mode);
+                assert_eq!(profile.get("token"), base.get("token"));
+                assert_eq!(profile["autoListen"], choice);
+            };
+            commit(false, false);
+            server.shutdown();
+            for choice in [false, true] {
+                commit(choice, enabled);
+            }
+            if enabled {
+                let mut save = preview(false);
+                save["request_id"] = json!("mode-changed");
+                let _server = serve_access(&engine, port, "oidc");
+                let receipt = rejected_save(&f, &save);
+                assert_eq!(
+                    receipt["error"],
+                    "INVALID_INPUT: This Hub requires Team Sign-In."
+                );
+                // INVALID_INPUT reports commit status on the correlated Settings frame.
+                wait(|| {
+                    ui_frames(&f).iter().any(|frame| {
+                        frame["op"] == "settings"
+                            && frame["request_id"] == "mode-changed"
+                            && frame["committed"] == false
+                    })
+                });
+            } else {
+                let listener = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+                listener.set_nonblocking(true).unwrap();
+                for choice in [false, true] {
+                    commit(choice, false);
+                }
+                assert_eq!(
+                    listener.accept().unwrap_err().kind(),
+                    std::io::ErrorKind::WouldBlock
+                );
+            }
+            engine.shutdown();
+        }
+    }
 }
 
 #[test]

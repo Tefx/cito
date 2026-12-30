@@ -1246,11 +1246,13 @@ pub(super) fn discover_validated_hub(
     explicit_auth: bool,
     health: Option<HubProbeOutcome>,
 ) -> Result<(Value, Option<&'static str>, HubProbeOutcome), String> {
-    let health = if hub_enabled(&config) {
-        health.unwrap_or_else(|| probe_hub_health(configured_hub_url(&config), true))
-    } else {
-        HubProbeOutcome::Skipped
-    };
+    let health = health.unwrap_or_else(|| {
+        if hub_enabled(&config) {
+            probe_hub_health(configured_hub_url(&config), true)
+        } else {
+            HubProbeOutcome::Skipped
+        }
+    });
     let mut warning = match &health {
         HubProbeOutcome::Skipped | HubProbeOutcome::Healthy { .. } => None,
         HubProbeOutcome::InvalidHubResponse(_reason) => {
@@ -1764,6 +1766,49 @@ mod tests {
                 .unwrap_err()
                 .contains("hub_order"));
         }
+    }
+
+    #[test]
+    fn disabled_discovery_reuses_review_health_without_probing() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut draft = json!({"url":format!("http://{}", listener.local_addr().unwrap()),
+            "enabled":false,"discovered_name":"forged"});
+        validate_hub_draft(&mut draft).unwrap();
+        let discover = |health| discover_validated_hub(draft.clone(), false, health);
+        for health in [None, Some(HubProbeOutcome::Skipped)] {
+            let (config, warning, outcome) = discover(health).unwrap();
+            assert!(matches!(outcome, HubProbeOutcome::Skipped));
+            assert_eq!(warning, None);
+            assert!(config.get("discovered_name").is_none());
+        }
+        let healthy = |oidc| {
+            Some(HubProbeOutcome::Healthy {
+                name: Some("team".into()),
+                auth_mode: "oidc".into(),
+                oidc,
+                mcp_enabled: None,
+                mcp_url: None,
+                supports_scoped_reply_grant: false,
+            })
+        };
+        let (config, warning, _) = discover(healthy(
+            json!({"issuer":"https://id.example.com","client_id":"client"}),
+        ))
+        .unwrap();
+        assert_eq!(warning, None);
+        assert_eq!(config["authMode"], "oidc");
+        assert_eq!(config["issuer"], "https://id.example.com");
+        assert_eq!(config["clientId"], "client");
+        assert_eq!(config["discovered_name"], "team");
+        assert_eq!(
+            discover(healthy(Value::Null)).unwrap_err(),
+            "INVALID_INPUT: issuer required"
+        );
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
     }
 
     #[test]

@@ -1494,7 +1494,7 @@ final class SettingsStore: ObservableObject {
         let choice = joinDefault
         var fields: [String: Any] = ["reviewed_invite": displayed.intent(input.raw), "expected_name": name.wrappedValue,
                                      "set_default": choice, "auto_listen": enabled]
-        if displayed.config.review?.enabled != false || enabled {
+        if displayed.config.review?.auth_mode_pinned != true {
             fields["expected_auth_mode"] = displayed.config.access.rawValue
         }
         if let trust = displayed.trustChoice, let url = displayed.config.url ?? displayed.config.endpoint {

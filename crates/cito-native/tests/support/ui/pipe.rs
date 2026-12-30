@@ -667,6 +667,17 @@ with (home / 'ui-frames').open('x') as log:
     replay_daemon_frames(&f, "after-sent-clear");
 }
 
+fn correlated_frame(f: &Fixture, request: &str, op: &str) -> Value {
+    let mut result = None;
+    wait(|| {
+        result = ui_frames(f)
+            .into_iter()
+            .find(|v| v["request_id"] == request && v["op"] == op);
+        result.is_some()
+    });
+    result.unwrap()
+}
+
 #[test]
 fn companion_round_trips_hub_visibility_and_private_reply_advisory() {
     use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
@@ -781,16 +792,7 @@ with (home / 'ui-frames').open('x') as log:
         ("CITO_DISABLE_UI", "0"),
         ("CITO_UI_BINARY", recorder.to_str().unwrap()),
     ]);
-    let frame = |request: &str, op: &str| {
-        let mut result = None;
-        wait(|| {
-            result = ui_frames(&f)
-                .into_iter()
-                .find(|v| v["request_id"] == request && v["op"] == op);
-            result.is_some()
-        });
-        result.unwrap()
-    };
+    let frame = |request: &str, op: &str| correlated_frame(&f, request, op);
     let identity_path = f.home.join("identity.json");
     wait(|| identity_path.is_file());
     let identity = read_json(identity_path);
@@ -899,6 +901,100 @@ with (home / 'ui-frames').open('x') as log:
     f.signal(daemon, libc::SIGTERM);
     assert!(f.wait_for_exit(daemon, REOPEN_TIMEOUT).success());
     replay_daemon_frames(&f, "after-team-visibility");
+}
+
+#[test]
+fn companion_round_trips_disabled_automatic_and_offline_pinned_invites() {
+    use cito_native::core::{auth::HubAuth, hub::HubEngine};
+    let host = Fixture::new(json!({}));
+    let engine = HubEngine::open(&host.dir.join("remote")).unwrap();
+    let public = engine
+        .start_server(
+            "127.0.0.1",
+            0,
+            HubAuth::new("none", None, None, None).unwrap(),
+        )
+        .unwrap();
+    let url = format!("http://127.0.0.1:{}", public.port());
+    let f = Fixture::new(
+        json!({"default_hub":"local","hubs":{"local":{"url":"local://"},
+        "personal":{"url":url,"authMode":"none","autoListen":false}}}),
+    );
+    let daemon = f.recording_daemon();
+    let join = |name: &str, invite: &str, mode: &str, pinned: bool, listen: bool| {
+        let request = format!("review-{name}");
+        f.action_ok(
+            json!({"op":"paste_hub_invite","request_id":request,"invite":invite,
+            "parse_only":true,"resolve_auth":true,"changes":{}}),
+        );
+        let config = &correlated_frame(&f, &request, "hub_invite")["config"];
+        assert_eq!(config["auth_mode"], mode);
+        assert_eq!(config["review"]["auth_mode_pinned"], pinned);
+        assert_eq!(config["resolved_name"], name);
+        let mut save = json!({"op":"setup_save_hub","request_id":name,"set_default":false,"auto_listen":listen,
+            "expected_name":config["resolved_name"],"reviewed_invite":{"invite":invite,"changes":{},
+            "revision":config["review"]["revision"]}});
+        if !pinned {
+            save["expected_auth_mode"] = config["auth_mode"].clone();
+        }
+        f.action_ok(save);
+        let frame = correlated_frame(&f, name, "settings");
+        assert_eq!(frame["committed"], true, "{frame}");
+        let row = frame["settings"]["hubs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|hub| hub["name"] == name)
+            .unwrap();
+        assert_eq!(row["auth_mode"], mode);
+        assert_eq!(row["auto_listen"], listen);
+        let profile = &read_json(&f.config)["hubs"][name];
+        assert_eq!(profile["authMode"], mode);
+        assert_eq!(profile["autoListen"], listen);
+        frame
+    };
+    public.shutdown();
+    let rejoined = join("personal", &url, "none", true, false);
+    assert!(rejoined["warning"]
+        .as_str()
+        .unwrap()
+        .contains("Cito will retry automatically"));
+    for (name, listen) in [("work", false), ("studio", true)] {
+        let auth = HubAuth::new(
+            "oidc",
+            None,
+            Some("https://id.example.com".into()),
+            Some("client".into()),
+        )
+        .unwrap();
+        let server = engine.start_server("127.0.0.1", 0, auth).unwrap();
+        let invite =
+            json!({"name":name,"url":format!("http://127.0.0.1:{}",server.port()),"enabled":false})
+                .to_string();
+        let saved = join(name, &invite, "oidc", false, listen);
+        assert!(saved["warning"].is_null());
+        assert_eq!(read_json(&f.config)["hubs"][name]["enabled"], false);
+        let request = format!("enable-{name}");
+        f.action_ok(
+            json!({"op":"setup_toggle_hub","request_id":request,"hub":name,"enabled":true}),
+        );
+        let state = correlated_frame(&f, &request, "state");
+        assert_eq!(state["committed"], true);
+        let row = state["hubs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|hub| hub["name"] == name)
+            .unwrap();
+        assert_eq!(row["enabled"], true);
+        assert_eq!(row["auth_mode"], "oidc");
+        assert_eq!(row["auto_listen"], listen);
+        assert_eq!(read_json(&f.config)["hubs"][name]["authMode"], "oidc");
+    }
+    f.signal(daemon, libc::SIGTERM);
+    assert!(f.wait_for_exit(daemon, REOPEN_TIMEOUT).success());
+    replay_daemon_frames(&f, "after-invite-access");
+    engine.shutdown();
 }
 
 #[test]

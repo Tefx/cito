@@ -4086,13 +4086,13 @@ private func inviteStore() throws {
 private func redactedInviteToken() throws {
     let f = StoreFixture(), store = f.app.settings
     let url = "https://hub.example.com", next = url + "/other"
-    func receive(_ request: [String: Any], _ url: String, revision: String = "original", saved: Bool = false) throws {
+    func receive(_ request: [String: Any], _ url: String, revision: String = "original", saved: Bool = false, pinned: Bool = false) throws {
         try f.receive(.hubInvite, ["request_id": request["request_id"]!, "config": ["url": url, "endpoint": url,
             "auth_mode": "token", "name": "team", "review": ["revision": revision, "rejoin": saved, "enabled": true,
-            "has_saved_token": saved, "has_invite_token": revision != "original"]]])
+            "auth_mode_pinned": pinned, "has_saved_token": saved, "has_invite_token": revision != "original"]]])
     }
     store.reviewInvite("{\"url\":\"\(url)\",\"auth_mode\":\"token\"}")
-    try receive(f.action(.pasteHubInvite), url)
+    try receive(f.action(.pasteHubInvite), url, pinned: true)
     let empty = try store.invite.unwrap("Missing redacted review")
     try expect(empty.showsTokenField && empty.token.isEmpty && !store.canSubmitInvite && !store.joinInvite(empty) && f.written.isEmpty)
     store.editInviteToken("first-token", for: empty)
@@ -4127,39 +4127,52 @@ private func redactedInviteToken() throws {
     try f.receive(.settings, ["request_id": action["request_id"]!, "source_op": "setup_save_hub", "committed": true])
     try expect(store.invite == nil)
     try f.snapshot(hubs: [storeHub("team", ["url": next, "auto_listen": false, "auth_mode": "token", "has_saved_token": true])])
-    store.reviewInvite(next)
-    try receive(f.action(.pasteHubInvite), next, saved: true)
-    let rejoin = try store.invite.unwrap("Missing rejoin")
-    try expect(rejoin.canKeepToken && rejoin.token.isEmpty && store.canSubmitInvite && store.joinInvite(rejoin))
-    let keep = try f.action(.setupSaveHub)
-    let saved = try (keep["reviewed_invite"] as? [String: Any]).unwrap("Missing rejoin intent")
-    try expect(saved["token_url"] == nil && (saved["changes"] as? [String: String])?.isEmpty == true)
-    try expect(keep["expected_auth_mode"] as? String == "token" && keep["auto_listen"] as? Bool == false)
+    for pinned in [true, false] {
+        store.reviewInvite(next)
+        try receive(f.action(.pasteHubInvite), next, saved: true, pinned: pinned)
+        let rejoin = try store.invite.unwrap("Missing rejoin")
+        try expect(rejoin.canKeepToken && rejoin.token.isEmpty && store.canSubmitInvite && store.joinInvite(rejoin))
+        let keep = try f.action(.setupSaveHub)
+        let saved = try (keep["reviewed_invite"] as? [String: Any]).unwrap("Missing rejoin intent")
+        try expect(saved["token_url"] == nil && (saved["changes"] as? [String: String])?.isEmpty == true)
+        try expect(keep["auto_listen"] as? Bool == false)
+        try expect(pinned ? keep["expected_auth_mode"] == nil : keep["expected_auth_mode"] as? String == "token")
+        try f.receive(.settings, ["request_id": keep["request_id"]!, "source_op": "setup_save_hub", "committed": true])
+    }
 }
 
 @MainActor
 private func reviewedInviteAccess() throws {
     let url = "https://work.example.com"
-    for (rejoin, enabled, autoListen, checkMode) in [
-        (true, true, true, true), (true, false, true, true), (true, false, false, false),
-        (false, false, false, false), (false, false, true, true)
-    ] {
+    func check(_ mode: HubFormAuthMode, rejoin: Bool, pinned: Bool?, enabled: Bool, autoListen: Bool) throws {
         let f = StoreFixture(), settings = f.app.settings
-        try f.snapshot(hubs: rejoin ? [storeHub("work", ["auth_mode": "none", "auto_listen": false, "enabled": enabled])] : [])
-        let raw = enabled ? url : "{\"url\":\"\(url)\",\"authMode\":\"none\",\"enabled\":false,\"autoListen\":false}"
-        settings.reviewInvite(raw)
+        try f.snapshot(hubs: rejoin ? [storeHub("work", ["auth_mode": mode.rawValue, "auto_listen": false, "enabled": enabled])] : [])
+        var authority: [String: Any] = ["revision": "review", "rejoin": rejoin, "enabled": enabled,
+                                        "has_saved_token": false, "has_invite_token": false]
+        authority["auth_mode_pinned"] = pinned
+        let auth = pinned == true && !rejoin ? ",\"authMode\":\"\(mode.rawValue)\"" : ""
+        settings.reviewInvite(rejoin ? url : "{\"url\":\"\(url)\",\"enabled\":\(enabled)\(auth)}")
         let request = try f.action(.pasteHubInvite)
         try f.receive(.hubInvite, ["request_id": request["request_id"]!, "config": [
-            "auth_mode": "none", "url": url, "endpoint": url, "name": "work",
-            "review": ["revision": "review", "rejoin": rejoin, "enabled": enabled, "has_saved_token": false, "has_invite_token": false]
+            "auth_mode": mode.rawValue, "url": url, "endpoint": url, "name": "work", "review": authority
         ]])
-        try expect(settings.joinAutoListen == !rejoin)
+        try expect(settings.joinAutoListen == (!rejoin && mode == .none))
         settings.setJoinAutoListen(autoListen)
         let review = try settings.invite.unwrap("Missing invite")
         try expect(settings.joinInvite(review))
         let save = try f.action(.setupSaveHub)
         try expect(save["auto_listen"] as? Bool == autoListen)
-        try expect(checkMode ? save["expected_auth_mode"] as? String == "none" : save["expected_auth_mode"] == nil)
+        try expect(pinned == true ? save["expected_auth_mode"] == nil : save["expected_auth_mode"] as? String == mode.rawValue)
+    }
+    for rejoin in [false, true] {
+        for pinned in [false, true, nil] {
+            for enabled in [false, true] {
+                for autoListen in [false, true] {
+                    try check(.none, rejoin: rejoin, pinned: pinned, enabled: enabled, autoListen: autoListen)
+                    try check(.oidc, rejoin: rejoin, pinned: pinned, enabled: enabled, autoListen: autoListen)
+                }
+            }
+        }
     }
 }
 
