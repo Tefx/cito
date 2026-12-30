@@ -16,8 +16,8 @@ impl DaemonService {
         // Successful background RPCs or event reconnection supersede transport
         // errors, but cannot resolve a rejected configuration edit.
         for (hub, runtime) in &mut self.hubs {
-            if runtime.last_error.as_ref().is_some_and(|(_, transient)| {
-                *transient
+            if runtime.last_error.as_ref().is_some_and(|issue| {
+                issue.diagnostic().1
                     && self
                         .access
                         .slot(hub)

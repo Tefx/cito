@@ -3,7 +3,7 @@ use super::*;
 fn legacy_oidc_agent_reenrollment_preserves_tuple_boundaries() -> Result<(), String> {
     let dir = std::env::temp_dir().join(format!(
         "cito-legacy-agent-{}",
-        crate::plugins::random_uuid_v4()
+        crate::support::random_uuid_v4()
     ));
     let hub = Arc::new(HubEngine::open(&dir)?);
     let result = (|| {
@@ -82,7 +82,7 @@ fn legacy_oidc_agent_reenrollment_preserves_tuple_boundaries() -> Result<(), Str
 fn failed_worker_boundary(blocked_input: bool) -> (HubEngine, PathBuf, mpsc::Sender<()>) {
     let dir = std::env::temp_dir().join(format!(
         "cito-worker-boundary-{}",
-        crate::plugins::random_uuid_v4()
+        crate::support::random_uuid_v4()
     ));
     let hub = HubEngine::open(&dir).unwrap();
     let guard = hub.inner.lifecycle.lock().unwrap();
@@ -134,7 +134,7 @@ fn failed_worker_boundary(blocked_input: bool) -> (HubEngine, PathBuf, mpsc::Sen
 
 #[test]
 fn partial_channel_frames_retire_the_process_and_fence_later_writes() -> Result<(), String> {
-    let dir = std::env::temp_dir().join(crate::plugins::random_uuid_v4());
+    let dir = std::env::temp_dir().join(crate::support::random_uuid_v4());
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let start = |command: &str| {
         let plugin = hub_plugins::test_descriptor(
@@ -237,7 +237,7 @@ fn persistent_failed_tick_waits_five_seconds_without_health_writes() {
 fn live_failed_worker_keeps_retry_wait_and_healthy_sibling_progress() -> Result<(), String> {
     let dir = std::env::temp_dir().join(format!(
         "cito-live-retry-{}",
-        crate::plugins::random_uuid_v4()
+        crate::support::random_uuid_v4()
     ));
     let hub = HubEngine::open(&dir)?;
     let result = (|| {
@@ -301,7 +301,7 @@ fn live_failed_worker_keeps_retry_wait_and_healthy_sibling_progress() -> Result<
 fn channel_inventory_projects_caller_authority_and_error_origin() {
     let dir = std::env::temp_dir().join(format!(
         "cito-channel-authority-{}",
-        crate::plugins::random_uuid_v4()
+        crate::support::random_uuid_v4()
     ));
     let hub = HubEngine::open(&dir).unwrap();
     hub.pause_worker();
@@ -376,7 +376,7 @@ fn delivery_retry_honors_channel_retry_after() {
 fn worker_delay_ignores_expired_reservations_on_disabled_bindings() -> Result<(), String> {
     let dir = std::env::temp_dir().join(format!(
         "cito-worker-delay-{}",
-        crate::plugins::random_uuid_v4()
+        crate::support::random_uuid_v4()
     ));
     let hub = HubEngine::open(&dir)?;
     hub.pause_worker();
@@ -415,7 +415,7 @@ fn worker_delay_ignores_expired_reservations_on_disabled_bindings() -> Result<()
 }
 #[test]
 fn rollback_writes_remain_unknown_and_legacy_signal_keys_stay_readable() -> Result<(), String> {
-    let dir = TestDirectory(std::env::temp_dir().join(crate::plugins::random_uuid_v4()));
+    let dir = TestDirectory(std::env::temp_dir().join(crate::support::random_uuid_v4()));
     let hub = TestEngine(HubEngine::open(&dir)?);
     // A previous-version writer specifies its columns and does not know ingress.
     let raw = r#"{ "signal_id": "old\u202eleaf" }"#;
@@ -446,7 +446,7 @@ fn rollback_writes_remain_unknown_and_legacy_signal_keys_stay_readable() -> Resu
 fn idle_backlog_and_reservations_do_not_prune_or_write() -> Result<(), String> {
     let dir = std::env::temp_dir().join(format!(
         "cito-maintenance-{}",
-        crate::plugins::random_uuid_v4()
+        crate::support::random_uuid_v4()
     ));
     let hub = HubEngine::open(&dir)?;
     let lifecycle = hub.inner.lifecycle.lock().map_err(|e| e.to_string())?;
@@ -510,7 +510,7 @@ fn idle_backlog_and_reservations_do_not_prune_or_write() -> Result<(), String> {
 fn transport_receipt_hints_are_visible_only_to_the_sender_and_target_principals(
 ) -> Result<(), String> {
     let dir =
-        std::env::temp_dir().join(format!("cito-receipt-{}", crate::plugins::random_uuid_v4()));
+        std::env::temp_dir().join(format!("cito-receipt-{}", crate::support::random_uuid_v4()));
     let db = Database::open(&dir.join("hub.sqlite"))?;
     let result = db.transaction(|c| {
         for statement in SCHEMA.split(';').map(str::trim).filter(|s|!s.is_empty()) { c.execute(statement,&[])?; }
@@ -539,7 +539,7 @@ fn sse_keepalive_has_a_calm_cadence_and_never_outlives_authentication() {
 fn committed_channel_configuration_survives_missing_executable() -> Result<(), String> {
     let dir = std::env::temp_dir().join(format!(
         "cito-channel-commit-{}",
-        crate::plugins::random_uuid_v4()
+        crate::support::random_uuid_v4()
     ));
     let hub = HubEngine::open(&dir)?;
     *hub.inner.plugins.lock().map_err(|e| e.to_string())? = vec![hub_plugins::test_descriptor(
@@ -577,7 +577,7 @@ fn committed_channel_configuration_survives_missing_executable() -> Result<(), S
 fn retry_reservation_keeps_warning_and_process_stop_clears_poll_health() -> Result<(), String> {
     let dir = std::env::temp_dir().join(format!(
         "cito-channel-health-{}",
-        crate::plugins::random_uuid_v4()
+        crate::support::random_uuid_v4()
     ));
     let hub = HubEngine::open(&dir)?;
     // Serialize the manually driven channel transitions against the mutation-woken worker.

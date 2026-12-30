@@ -1,4 +1,5 @@
 //! Shared Hub endpoint and invite admission for setup and the daemon.
+use crate::core::primitives::LOCAL_HUB_URL;
 use crate::core::{
     config::{
         available_hub_name, canonicalize_hub_aliases, merge_hub_config, normalize_saved_hub_auth,
@@ -256,13 +257,11 @@ pub(super) fn classify_host(
 pub(super) fn remote_endpoint(hub: &Value) -> Option<String> {
     crate::core::primitives::canonical_hub_endpoint(string(hub, "url"))
         .ok()
-        .filter(|endpoint| endpoint != "local://")
+        .filter(|endpoint| endpoint != LOCAL_HUB_URL)
 }
 
-pub(super) const DUPLICATE_HUB_ERROR: &str = "INVALID_INPUT: Hub URL is already configured under";
-
 pub(super) fn duplicate_hub_error(existing: &str) -> String {
-    format!("{DUPLICATE_HUB_ERROR} '{existing}'")
+    format!("INVALID_INPUT: Hub URL is already configured under '{existing}'")
 }
 
 pub(crate) fn validate_hub_edit(
@@ -369,7 +368,7 @@ pub fn format_hub_invite(
     include_token: bool,
 ) -> Result<HubInviteExport, String> {
     let url = crate::core::primitives::validate_nats_url(url)?;
-    if url == "local://" {
+    if url == LOCAL_HUB_URL {
         return Err("INVALID_INPUT: An invite requires a remote Hub URL".into());
     }
     let safe_word = |word: &str| {
@@ -505,7 +504,7 @@ fn normalize_hub_invite(mut value: Value) -> Result<Value, String> {
             .as_str()
             .ok_or("INVALID_INPUT: Hub URL must be a string")?,
     )?;
-    if url == "local://" {
+    if url == LOCAL_HUB_URL {
         return Err(invalid());
     }
     value["url"] = json!(url);
@@ -631,7 +630,7 @@ fn admit_invite_patch(patch: Value, raw: &Value) -> Result<HubInvite<'_>, String
 
 impl HubInvite<'_> {
     fn auth_mode(&self) -> &str {
-        if self.draft["url"] == "local://" {
+        if self.draft["url"] == LOCAL_HUB_URL {
             "none"
         } else {
             // Credential hints are only a fallback when discovery has no answer.
@@ -714,7 +713,7 @@ mod probe_tests {
         assert_eq!(none.invite, format!("cito setup --url {url} --auth none"));
         assert!(none.notice.unwrap().contains("private network"));
         assert!(format_hub_invite(url, "token", None, true).is_err());
-        assert!(format_hub_invite("local://", "none", None, false).is_err());
+        assert!(format_hub_invite(LOCAL_HUB_URL, "none", None, false).is_err());
         let hostile_url = "https://hub.example.com/a;b";
         let escaped = format_hub_invite(hostile_url, "oidc", Some("private"), true).unwrap();
         assert!(escaped.invite.starts_with('{'));

@@ -5,7 +5,6 @@
   "supportsBadges": false,
   "displayName": "Claude Code",
   "tier": "experimental",
-  "scope": "hub",
   "sfSymbol": "cpu.fill",
   "tint": "orange",
   "cliFlag": true,

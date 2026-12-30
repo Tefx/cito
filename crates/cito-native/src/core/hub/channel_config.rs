@@ -222,6 +222,7 @@ pub(in crate::core) fn channel_display_label(label: &Value) -> Option<&str> {
         .filter(|s| (1..=128).contains(&s.len()))
 }
 
+// Plugin protocol compatibility: older implementations supply only bot_username.
 pub(super) fn result_service_label(result: &Value) -> Option<&str> {
     ["service_label", "bot_username"]
         .into_iter()
@@ -451,7 +452,28 @@ pub(super) fn replace_destination(
     }
     Ok(Vec::new())
 }
-// Preserve the stored binding key: delivery reservations and reply mappings refer to it.
+// Pairing compatibility: retain the old receipt column and wire field for
+// released peers. Neither is authority for the account or the service label.
+pub(super) fn save_pairing_receipt(
+    c: &Connection,
+    id: &str,
+    caller: &Value,
+    code: &str,
+    expires: i64,
+    result: &Value,
+    remote_ingress: Option<bool>,
+) -> Result<(), String> {
+    c.execute("INSERT INTO hub_pairing_codes(code,plugin_id,principal_id,owner_user,created_ms,expires_ms,instruction,pairing_command,pairing_url,bot_username,remote_ingress) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        &[json!(code), json!(id), caller["principal_id"].clone(), caller["owner_user"].clone(),
+        json!(now_ms()), json!(expires), result["instruction"].clone(), result["pairing_command"].clone(),
+        result["pairing_url"].clone(), result["bot_username"].clone(), json!(remote_ingress)])?;
+    Ok(())
+}
+
+pub(super) fn project_legacy_pairing_fields(receipt: &mut Value, source: &Value) {
+    receipt["bot_username"] = source["bot_username"].clone();
+}
+
 pub(super) fn pending_pair(c: &Connection, id: &str, pid: &str) -> Result<Value, String> {
     Ok(one(c,"SELECT code,instruction,pairing_command,pairing_url,bot_username,expires_ms AS expires_at_ms FROM hub_pairing_codes WHERE principal_id IN (?,?) AND plugin_id=? AND consumed_ms IS NULL AND expires_ms>? ORDER BY created_ms DESC, rowid DESC LIMIT 1", &[json!(pid),json!(alternate_oidc_principal(pid)),json!(id),json!(now_ms())])?.unwrap_or(Value::Null))
 }

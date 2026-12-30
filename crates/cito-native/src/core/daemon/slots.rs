@@ -1,5 +1,6 @@
 //! Hub profile reconciliation, authority lifetimes and health observations.
 use super::*;
+use crate::core::primitives::LOCAL_HUB_URL;
 use crate::core::state::ActivityProfile;
 
 // The saved profile outlives the slot. Track its observed incarnation separately
@@ -114,12 +115,26 @@ impl DaemonService {
             .get_or_insert_with(HubControl::default)
     }
 
-    pub(super) fn hub_error(&self, name: &str) -> Option<&(String, bool)> {
-        self.hubs.get(name).and_then(|hub| hub.last_error.as_ref())
+    fn hub_issue(&self, name: &str) -> Option<&HubIssue> {
+        self.hubs.get(name)?.last_error.as_ref()
+    }
+
+    pub(super) fn hub_error(&self, name: &str) -> Option<(&str, bool)> {
+        self.hub_issue(name).map(HubIssue::diagnostic)
+    }
+
+    fn set_hub_issue(&mut self, name: &str, issue: HubIssue) {
+        self.hubs.entry(name.to_owned()).or_default().last_error = Some(issue);
     }
 
     pub(super) fn set_hub_error(&mut self, name: &str, error: String, transient: bool) {
-        self.hubs.entry(name.to_owned()).or_default().last_error = Some((error, transient));
+        self.set_hub_issue(
+            name,
+            HubIssue::Reported {
+                message: error,
+                transient,
+            },
+        );
     }
 
     pub(super) fn clear_hub_error(&mut self, name: &str) {
@@ -229,7 +244,7 @@ impl DaemonService {
     }
 
     fn reject_slot_authority(&mut self, name: &str, error: String) -> Result<(), String> {
-        self.set_hub_error(name, error, false);
+        self.set_hub_issue(name, HubIssue::ConflictingEndpoint(error));
         self.retire_slot(name)?;
         for row in self.state.db.query(
             "SELECT * FROM local_listeners WHERE hub=? AND status='ACTIVE'",
@@ -512,16 +527,13 @@ impl DaemonService {
                 if let Some(attempt) = control.login.take() {
                     attempt.cancelled.store(true, Ordering::SeqCst);
                 }
-                if self
-                    .hub_error(&name)
-                    .is_some_and(|(e, _)| e.starts_with(UNRESOLVED_HUB_URL_ERROR))
-                {
+                if matches!(self.hub_issue(&name), Some(HubIssue::UnresolvedEndpoint(_))) {
                     self.clear_hub_error(&name);
                 }
                 continue;
             }
             if let Err(error) = canonical_hub_endpoint(effective_url) {
-                self.set_hub_error(&name, error, false);
+                self.set_hub_issue(&name, HubIssue::UnresolvedEndpoint(error));
                 self.retire_slot(&name)?;
                 continue;
             }
@@ -639,7 +651,7 @@ impl DaemonService {
                 name.clone(),
                 hub.clone(),
                 &user,
-                if hub["url"] == "local://" {
+                if hub["url"] == LOCAL_HUB_URL {
                     Some(self.local.clone())
                 } else {
                     None
@@ -804,11 +816,10 @@ impl DaemonService {
             // A formerly suppressed slot has recovered. Preserve unrelated
             // diagnostics from rejected edits on disabled or disconnected hubs.
             if previous.is_none()
-                && self.hub_error(&name).is_some_and(|(err, _)| {
-                    err == host_hub::OWN_HUB_ERROR
-                        || err.starts_with(host_hub::DUPLICATE_HUB_ERROR)
-                        || err.starts_with(UNRESOLVED_HUB_URL_ERROR)
-                })
+                && matches!(
+                    self.hub_issue(&name),
+                    Some(HubIssue::UnresolvedEndpoint(_) | HubIssue::ConflictingEndpoint(_))
+                )
             {
                 self.clear_hub_error(&name);
             }

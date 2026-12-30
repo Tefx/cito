@@ -8,6 +8,7 @@ pub use super::primitives::{
     validate_harness_id, validate_hub_name, validate_nats_url, validate_oidc_url, CITO_VERSION,
 };
 use super::primitives::{parse_semver, reserved_cli_flag, saved_hub_url, validate_user};
+use crate::core::primitives::LOCAL_HUB_URL;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::env;
@@ -240,7 +241,9 @@ impl NativeConfig {
 
 pub use crate::support::now_ms;
 
-pub use crate::support::{random_hex, random_uuid_v4, try_random_hex};
+#[cfg(test)]
+use crate::support::random_hex;
+use crate::support::{random_uuid_v4, try_random_hex};
 
 pub fn system_home_dir() -> String {
     if let Ok(h) = env::var("HOME") {
@@ -633,14 +636,11 @@ pub(super) fn parse_manifest(
         _ => return Err("Invalid plugin tier".into()),
     }
     .to_owned();
-    let scope = map
-        .get("scope")
-        .and_then(Value::as_str)
-        .unwrap_or("hub")
-        .to_string();
-    if !matches!(scope.as_str(), "user" | "hub") {
-        return Err("Invalid plugin scope".to_string());
-    }
+    let hub_scoped = match map.get("scope").map(Value::as_str) {
+        None | Some(Some("hub")) => kind == "human-channel",
+        Some(Some("user")) => false,
+        _ => return Err("Invalid plugin scope".into()),
+    };
     let (default_symbol, default_tint) = if kind == "human-channel" {
         ("paperplane.fill", "blue")
     } else {
@@ -685,8 +685,13 @@ pub(super) fn parse_manifest(
     };
     let channel_env = map
         .get("channelEnv")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
+        .map(|value| {
+            value
+                .as_str()
+                .filter(|name| env_identifier(name))
+                .ok_or("Invalid channelEnv")
+        })
+        .transpose()?;
     let fields = match map.get("fields") {
         None | Some(Value::Null) => Vec::new(),
         Some(Value::Array(fields)) => fields.clone(),
@@ -716,6 +721,23 @@ pub(super) fn parse_manifest(
             }
         }
         optional_text(field, "outboundOnlyPlaceholder")?;
+    }
+    for (section, key, scope) in [
+        ("pairing", "privateIdentityField", "user"),
+        ("serviceIdentity", "field", "hub"),
+    ] {
+        if let Some(reference) = manifest[section].get(key) {
+            let declared = reference.as_str().is_some_and(|name| {
+                fields
+                    .iter()
+                    .any(|field| field["scope"] == scope && field["key"] == name)
+            });
+            if !declared {
+                return Err(format!(
+                    "Invalid {section}.{key}: expected a declared {scope} field"
+                ));
+            }
+        }
     }
     for key in [
         "outboundOnlyHelpText",
@@ -783,7 +805,7 @@ pub(super) fn parse_manifest(
         plugin_dir: dir.to_path_buf(),
         is_builtin,
         command,
-        channel_env,
+        channel_env: channel_env.map(str::to_owned),
         fields,
         post_setup_hint: map
             .get("postSetupHint")
@@ -842,7 +864,7 @@ pub(super) fn parse_manifest(
                 Some(Value::Bool(supported)) => !supported,
                 _ => return Err("Invalid supportsBadges: expected a boolean".into()),
             },
-            hub_scoped: scope == "hub",
+            hub_scoped,
             supports_outbound_only: manifest["supportsOutboundOnly"] == true,
             interactive_approvals: match map.get("interactiveApprovals") {
                 None => false,
@@ -1037,7 +1059,7 @@ fn load_plugins_with_cleanup(state_dir: &Path, cleanup_legacy: bool) -> LoadedPl
         &roots,
         Some(&state_dir.join("plugins")),
         cleanup_legacy,
-        |p, _| valid_plugin_command(&p.plugin_dir, &p.command[0]),
+        |p| valid_plugin_command(&p.plugin_dir, &p.command[0]),
     )
 }
 
@@ -1045,7 +1067,7 @@ pub(super) fn load_plugins_from_roots(
     roots: &[(PathBuf, bool)],
     user_root: Option<&Path>,
     cleanup_legacy: bool,
-    accepts: impl Fn(&PluginDescriptor, &Value) -> bool,
+    accepts: impl Fn(&PluginDescriptor) -> bool,
 ) -> LoadedPlugins {
     let mut plugins = Vec::new();
     let mut incomplete = Vec::new();
@@ -1085,7 +1107,7 @@ pub(super) fn load_plugins_from_roots(
             match manifest.and_then(|manifest| {
                 let desc = parse_manifest(&sub, is_builtin, &manifest)?;
                 // Ineligible descriptors must not shadow an eligible fallback.
-                Ok(accepts(&desc, &manifest).then_some(desc))
+                Ok(accepts(&desc).then_some(desc))
             }) {
                 Ok(Some(desc)) if !seen_ids.contains(&desc.id) => {
                     if valid_plugin_command(&desc.plugin_dir, &desc.command[0]) {
@@ -1143,7 +1165,7 @@ pub(crate) fn validate_saved_profile(
 ) -> Result<(), String> {
     for hub in hubs.values() {
         let url = saved_hub_url(hub["url"].as_str().unwrap_or(""))?;
-        HubTrust::from_config(hub.get("trust"), url == "local://")?;
+        HubTrust::from_config(hub.get("trust"), url == LOCAL_HUB_URL)?;
         if hub["authMode"] == "oidc" {
             crate::core::config::OidcSettings::new(hub)?;
         }
@@ -2210,6 +2232,77 @@ mod tests {
     }
 
     #[test]
+    fn manifest_identity_references_must_name_fields_in_their_own_scope() {
+        let manifest = json!({
+            "id":"sample", "displayName":"Sample", "kind":"human-channel", "command":["sample"],
+            "fields":[{"scope":"user","key":"destination"},{"scope":"hub","key":"credential"}],
+            "pairing":{"privateIdentityField":"destination"},
+            "serviceIdentity":{"field":"credential"}
+        });
+        let parse = |value: &Value| parse_manifest(Path::new("sample"), false, value);
+        assert!(parse(&manifest).is_ok());
+        for (section, key, wrong_scope) in [
+            ("pairing", "privateIdentityField", "credential"),
+            ("serviceIdentity", "field", "destination"),
+        ] {
+            for bad in [
+                json!(wrong_scope),
+                json!("missing"),
+                json!(""),
+                json!(42),
+                Value::Null,
+            ] {
+                let mut invalid = manifest.clone();
+                invalid[section][key] = bad;
+                assert!(parse(&invalid)
+                    .unwrap_err()
+                    .contains(&format!("{section}.{key}")));
+            }
+        }
+    }
+
+    #[test]
+    fn manifest_channel_env_and_scope_share_strict_admission() {
+        let manifest = json!({
+            "id":"sample", "displayName":"Sample", "kind":"human-channel", "command":["sample"]
+        });
+        let parse = |value: &Value| parse_manifest(Path::new("sample"), false, value);
+        assert!(parse(&manifest).unwrap().channel.hub_scoped);
+        for (field, valid, invalid) in [
+            (
+                "channelEnv",
+                json!("_CHANNEL_1"),
+                vec![
+                    json!(""),
+                    json!("1CHANNEL"),
+                    json!("CHANNEL=1"),
+                    json!(" CHANNEL"),
+                    json!(42),
+                    Value::Null,
+                ],
+            ),
+            (
+                "scope",
+                json!("user"),
+                vec![json!("system"), json!(42), Value::Null],
+            ),
+        ] {
+            let mut candidate = manifest.clone();
+            candidate[field] = valid;
+            let admitted = parse(&candidate).unwrap();
+            if field == "scope" {
+                assert!(!admitted.channel.hub_scoped);
+            } else {
+                assert_eq!(admitted.channel_env.as_deref(), Some("_CHANNEL_1"));
+            }
+            for bad in invalid {
+                candidate[field] = bad;
+                assert!(parse(&candidate).unwrap_err().contains(field));
+            }
+        }
+    }
+
+    #[test]
     fn non_unicode_profile_paths_never_fall_back_to_defaults() {
         use std::os::unix::ffi::OsStrExt;
         if let Ok(key) = env::var("TEST_PATH_KEY") {
@@ -2403,7 +2496,7 @@ mod tests {
         )
         .unwrap();
         let roots = plugin_roots_for_executable(&root.join("state"), Some(&keg.join("bin/cito")));
-        let loaded = load_plugins_from_roots(&roots, None, false, |_, _| true);
+        let loaded = load_plugins_from_roots(&roots, None, false, |_| true);
         assert_eq!(
             loaded.find_by_id("sample").unwrap().plugin_dir,
             stable.join(relative)
@@ -2438,7 +2531,7 @@ mod tests {
             let run = builtin.join("sample/bundled.sh");
             fs::write(&run, "#!/bin/sh\nexit 0\n").unwrap();
             fs::set_permissions(&run, fs::Permissions::from_mode(0o700)).unwrap();
-            let selected = load_plugins_from_roots(&roots, None, false, |_, _| true);
+            let selected = load_plugins_from_roots(&roots, None, false, |_| true);
             assert!(selected.find_by_id("sample").unwrap().is_builtin);
             assert!(external[0].join("sample/plugin.json").is_file());
             fs::remove_file(run).unwrap();
@@ -2446,7 +2539,7 @@ mod tests {
                 .into_iter()
                 .enumerate()
             {
-                let loaded = load_plugins_from_roots(&roots, None, false, |_, _| true);
+                let loaded = load_plugins_from_roots(&roots, None, false, |_| true);
                 assert_eq!(loaded.plugins.len(), 1);
                 let plugin = loaded.find_by_id("sample").unwrap();
                 assert_eq!(plugin.display_name, name);
@@ -2462,11 +2555,11 @@ mod tests {
             let invalid = external[0].join("sample");
             fs::create_dir_all(&invalid).unwrap();
             fs::write(invalid.join("plugin.json"), "{").unwrap();
-            let loaded = load_plugins_from_roots(&roots, None, false, |_, _| true);
+            let loaded = load_plugins_from_roots(&roots, None, false, |_| true);
             assert!(loaded.find_by_id("sample").unwrap().is_builtin);
             assert!(!loaded.rejected_ids.contains("sample"));
             fs::remove_dir_all(builtin.join("sample")).unwrap();
-            assert!(load_plugins_from_roots(&roots, None, false, |_, _| true)
+            assert!(load_plugins_from_roots(&roots, None, false, |_| true)
                 .rejected_ids
                 .contains("sample"));
             fs::remove_dir_all(&root).unwrap();
@@ -2574,7 +2667,7 @@ mod tests {
             &[(external.clone(), false), (builtin, true)],
             None,
             false,
-            |_, _| true,
+            |_| true,
         );
         assert!(loaded.find_by_id("human").is_none());
         assert!(external.join("human/plugin.json").is_file());

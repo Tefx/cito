@@ -1,5 +1,6 @@
 //! MCP management uses attributed native callers, never the desktop Human role.
 use super::{json, string, DaemonService, HubAccess, Value};
+use crate::core::primitives::split_scoped_id;
 use crate::core::{mcp_protocol as protocol, registration::local_node, transport::HubClient};
 
 pub(in crate::core::daemon) enum Call {
@@ -46,7 +47,7 @@ impl Call {
             });
         }
         let target = string(args, "target");
-        let target = if let Some((prefix, target)) = target.split_once(':') {
+        let target = if let Some((prefix, target)) = split_scoped_id(target) {
             if requested_hub.is_some_and(|name| name != prefix) {
                 return Err("INVALID_INPUT: Target and hub specify different Hubs".into());
             }

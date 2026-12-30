@@ -1,6 +1,7 @@
 //! Stateless MCP requests operate on durable Hub nodes, not transport sessions.
 use super::mcp_node::{available, matches_generation, read_node, signal_data, RESULT_BUDGET};
 use super::*;
+use crate::core::primitives::{scoped_id, split_scoped_id};
 use crate::core::{
     config::HubTrust, http_boundary::coded_error, identity, mcp_protocol as protocol,
 };
@@ -400,7 +401,7 @@ impl HubNames<'_> {
 }
 
 fn projection(reg: &Value, hub: &str, now: i64) -> Value {
-    let mut row = json!({"hub":hub,"trust":"untrusted","session":reg["session_id"],"scoped_id":format!("{hub}:{}",s(reg,"listener_id")),"availability":evaluate_node_lease(reg,now as u64)});
+    let mut row = json!({"hub":hub,"trust":"untrusted","session":reg["session_id"],"scoped_id":scoped_id(hub,s(reg,"listener_id"),true),"availability":evaluate_node_lease(reg,now as u64)});
     // The public ID is readable and resolves exactly even under prefix collisions.
     row["display_address"] = json!(identity::qualify_address(hub, s(reg, "public_id").into()));
     row["lease_until_ms"] = reg["channels"][PULL]["lease_until_ms"].clone();
@@ -588,8 +589,7 @@ fn management_tool(
         row["hub"] = json!(hub);
         Ok(json!({"ok":true,"hub":hub,"hubs":[row]}))
     } else {
-        let (prefix, target) = s(args, "target")
-            .split_once(':')
+        let (prefix, target) = split_scoped_id(s(args, "target"))
             .map_or((None, s(args, "target")), |(prefix, target)| {
                 (Some(prefix), target)
             });
@@ -797,8 +797,7 @@ fn find(
             if term.is_empty() {
                 return true;
             }
-            let term = term.to_lowercase();
-            let matches = |source: &Value, key| s(source, key).to_lowercase().contains(&term);
+            let matches = |source: &Value, key| protocol::directory_contains(s(source, key), term);
             if reg["channels"]
                 .as_object()
                 .is_none_or(|channels| channels.is_empty())
@@ -823,7 +822,7 @@ fn find(
                 .any(|(field, param)| {
                     args[*param]
                         .as_str()
-                        .is_some_and(|v| !s(&reg, field).to_lowercase().contains(&v.to_lowercase()))
+                        .is_some_and(|v| !protocol::directory_contains(s(&reg, field), v))
                 })
             || !tokens.iter().all(|t| {
                 t.matches_facets(
@@ -909,9 +908,7 @@ fn send(
     events: &mut Vec<Value>,
 ) -> Result<Value, String> {
     let to = s(args, "to");
-    let (prefix, to) = to
-        .split_once(':')
-        .map_or((None, to), |(h, to)| (Some(h), to));
+    let (prefix, to) = split_scoped_id(to).map_or((None, to), |(h, to)| (Some(h), to));
     names.require(prefix)?;
     let address =
         protocol::NodeAddress::parse(to).ok_or("INVALID_INPUT: Invalid target address")?;

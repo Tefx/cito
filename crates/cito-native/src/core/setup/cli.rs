@@ -15,10 +15,11 @@ use super::removal::{
     validate_purge_target,
 };
 use super::staging::{check_staging_paths, ensure_cli_shims_native};
+use crate::core::primitives::{LOCAL_HUB_REQUIRED, LOCAL_HUB_URL};
 use crate::core::{
-    cli, cli_value,
+    cli_value,
     config::{self, read_normalized_config, try_normalize_existing_config, ConfigSnapshot},
-    identity,
+    control_client, identity, presentation,
     primitives::{validate_harness_id, validate_hub_name, validate_nats_url},
 };
 use crate::plugins::{resolve_package_root, resolve_state_and_config_paths, PluginDescriptor};
@@ -36,7 +37,7 @@ fn disconnect_plugin(plugin: &PluginDescriptor, dry_run: bool) -> Result<Vec<Set
     }
     let (config, _) = crate::plugins::load_native_config()?;
     crate::plugins::ensure_daemon(&config)?;
-    let result = cli::control_request(
+    let result = control_client::control_request(
         &config,
         &json!({"op":"setup_remove_app","harness":plugin.id}),
     )?;
@@ -68,7 +69,7 @@ fn setup_mcp_url(
     }
     apply_hub_url_override(hub, &default, &mut profile)?;
     let endpoint = configured_hub_url(&profile);
-    if endpoint == "local://" {
+    if endpoint == LOCAL_HUB_URL {
         if rest
             .get("host_hub")
             .is_none_or(|host| host["enabled"] != true)
@@ -79,9 +80,11 @@ fn setup_mcp_url(
         if probe_daemon_health(&daemon).is_none() {
             return Err("Shared Hub is not running".into());
         }
-        let snapshot =
-            cli::control_request(&daemon, &json!({"op":"get_snapshot","read_only":true}))
-                .map_err(|_| "Cannot read shared Hub settings")?;
+        let snapshot = control_client::control_request(
+            &daemon,
+            &json!({"op":"get_snapshot","read_only":true}),
+        )
+        .map_err(|_| "Cannot read shared Hub settings")?;
         let host = &snapshot["settings"]["host_hub"];
         if host["enabled"] != true || host["running"] != true {
             return Err("Shared Hub is not running".into());
@@ -115,14 +118,15 @@ fn setup_invite(selected: Option<&str>, include_token: bool) -> Result<Value, St
     let mut profile = hubs.remove(name).ok_or("Unknown Hub")?;
     crate::plugins::apply_hub_url_override(name, &config.default_hub, &mut profile)?;
     crate::plugins::ensure_daemon(&config)?;
-    if config::configured_hub_url(&profile) != "local://" {
-        return cli::control_request(
+    if config::configured_hub_url(&profile) != LOCAL_HUB_URL {
+        return control_client::control_request(
             &config,
             &json!({"op":"export_hub_invite","hub":name,"include_token":include_token}),
         );
     }
     // The embedded profile itself has no join URL. Export its running HTTP ingress.
-    let snapshot = cli::control_request(&config, &json!({"op":"get_snapshot","read_only":true}))?;
+    let snapshot =
+        control_client::control_request(&config, &json!({"op":"get_snapshot","read_only":true}))?;
     let host = &snapshot["settings"]["host_hub"];
     if host["enabled"] != true {
         return Err("Hub sharing is disabled".into());
@@ -188,7 +192,7 @@ pub fn run_setup_cli(args: &[String]) {
             })?;
             crate::plugins::ensure_daemon(&config)?;
             if env::var("CITO_DISABLE_UI").as_deref() != Ok("1") {
-                cli::control_request(&config, &json!({"op":"reopen_ui"}))?;
+                control_client::control_request(&config, &json!({"op":"reopen_ui"}))?;
             }
             return Ok(false);
         }
@@ -590,7 +594,7 @@ pub fn run_setup_cli(args: &[String]) {
                     disconnect_offline(&config, &before, &target, purge_data)?
                 } else {
                     before.check_current(&config_path)?;
-                    cli::control_request_with_commit_receipt(&config, &action)?
+                    control_client::control_request_with_commit_receipt(&config, &action)?
                 };
                 if receipt["ok"] == false {
                     if json_output {
@@ -605,7 +609,7 @@ pub fn run_setup_cli(args: &[String]) {
             }
             let (config, _) = crate::plugins::load_native_config()?;
             crate::plugins::ensure_daemon(&config)?;
-            let result = cli::control_request(&config, &action)?;
+            let result = control_client::control_request(&config, &action)?;
             println!("{result}");
             return Ok(false);
         }
@@ -694,10 +698,16 @@ pub fn run_setup_cli(args: &[String]) {
                         .and_then(|v| v.as_str())
                         .unwrap_or("local")
                 );
-                print!("{}", cli::format_host_name_status(&inspection["host_name"]));
+                print!(
+                    "{}",
+                    presentation::format_host_name_status(&inspection["host_name"])
+                );
                 if let Some(hubs) = inspection.get("hubs").and_then(|v| v.as_object()) {
                     for (name, h) in hubs {
-                        let u = h.get("url").and_then(|v| v.as_str()).unwrap_or("local://");
+                        let u = h
+                            .get("url")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(LOCAL_HUB_URL);
                         let a = h.get("authMode").and_then(|v| v.as_str()).unwrap_or("none");
                         let e = h.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
                         println!("  - hub {name}: {u} (auth={a}, enabled={e})");
@@ -734,7 +744,10 @@ pub fn run_setup_cli(args: &[String]) {
                 uninstall_setup_native(&state_dir, &config_path, &home_dir, &plugins, purge_data)
                     .inspect_err(|e| {
                     if json_output {
-                        println!("{}", json!({"ok":false,"error":cli::presentation_error(e)}));
+                        println!(
+                            "{}",
+                            json!({"ok":false,"error":presentation::presentation_error(e)})
+                        );
                     }
                 })?;
             emit_setup_result(
@@ -780,7 +793,8 @@ pub fn run_setup_cli(args: &[String]) {
                 .into_iter()
                 .flatten()
                 {
-                    let problem = match cli::control_request(&config, &json!({"op":op})) {
+                    let problem = match control_client::control_request(&config, &json!({"op":op}))
+                    {
                         Ok(result) => result["warning"]
                             .as_str()
                             .or_else(|| result["maintenance_warning"].as_str())
@@ -793,7 +807,10 @@ pub fn run_setup_cli(args: &[String]) {
                         } else {
                             "App discovery refresh"
                         };
-                        failures.push(format!("{stage}: {}", cli::presentation_error(&problem)));
+                        failures.push(format!(
+                            "{stage}: {}",
+                            presentation::presentation_error(&problem)
+                        ));
                     }
                 }
                 if !failures.is_empty() {
@@ -888,13 +905,13 @@ pub fn run_setup_cli(args: &[String]) {
             })
             .transpose()?;
         let url = hub_url.as_deref().map(validate_nats_url).transpose()?;
-        let selects_embedded = url.as_deref() == Some("local://")
+        let selects_embedded = url.as_deref() == Some(LOCAL_HUB_URL)
             || explicit_name.as_deref() == Some("local")
             || (url.is_none()
                 && explicit_name
                     .as_ref()
                     .and_then(|name| existing_hubs.get(name))
-                    .is_some_and(|profile| config::configured_hub_url(profile) == "local://"));
+                    .is_some_and(|profile| config::configured_hub_url(profile) == LOCAL_HUB_URL));
         if selects_embedded && hub_trust.is_some() {
             return Err("Use --share-trust to set trust for local Hub sharing".into());
         }
@@ -961,7 +978,7 @@ pub fn run_setup_cli(args: &[String]) {
                 let config = daemon_control_config(&state_dir, &config_path, &home_dir, None)?;
                 if crate::plugins::probe_daemon_health(&config).is_some() {
                     crate::plugins::ensure_daemon(&config)?;
-                    let result = cli::control_request(&config, &action)?;
+                    let result = control_client::control_request(&config, &action)?;
                     if let Some(warning) = result["maintenance_warning"]
                         .as_str()
                         .or_else(|| result["warning"].as_str())
@@ -1001,8 +1018,10 @@ pub fn run_setup_cli(args: &[String]) {
         {
             let control = daemon_control_config(&state_dir, &config_path, &home_dir, None)?;
             if crate::plugins::probe_daemon_health(&control).is_some() {
-                let snapshot =
-                    cli::control_request(&control, &json!({"op":"get_snapshot","read_only":true}))?;
+                let snapshot = control_client::control_request(
+                    &control,
+                    &json!({"op":"get_snapshot","read_only":true}),
+                )?;
                 let host = &snapshot["settings"]["host_hub"];
                 host["port"]
                     .as_u64()
@@ -1024,8 +1043,8 @@ pub fn run_setup_cli(args: &[String]) {
             }) {
                 return Err("INVALID_INPUT: Hub name already exists".into());
             }
-            if explicit_name.as_deref() == Some("local") && url != "local://" {
-                return Err("INVALID_INPUT: The local hub must use local://".into());
+            if explicit_name.as_deref() == Some("local") && url != LOCAL_HUB_URL {
+                return Err(format!("INVALID_INPUT: {LOCAL_HUB_REQUIRED}"));
             }
             let mut entry = metadata_patch.as_object().cloned().unwrap_or_default();
             entry.insert("url".to_string(), json!(url));
@@ -1127,7 +1146,7 @@ pub fn run_setup_cli(args: &[String]) {
             let had_enabled_hub = hubs.values().any(config::hub_enabled);
             let had_remote_before = hubs
                 .iter()
-                .any(|(name, hub)| name != "local" && hub["url"] != "local://");
+                .any(|(name, hub)| name != "local" && hub["url"] != LOCAL_HUB_URL);
 
             if (validated_hub.is_some() || metadata_target.is_some() || live_port.is_some())
                 && existing != raw_config.as_deref()
@@ -1303,7 +1322,7 @@ pub fn run_setup_cli(args: &[String]) {
             if committed {
                 format!(
                     "Configuration saved; setup incomplete: {}",
-                    cli::presentation_error(&error)
+                    presentation::presentation_error(&error)
                 )
             } else {
                 error
@@ -1312,7 +1331,7 @@ pub fn run_setup_cli(args: &[String]) {
         let saved_error = |error: String| {
             format!(
                 "Configuration saved; daemon update incomplete: {}",
-                cli::presentation_error(&error)
+                presentation::presentation_error(&error)
             )
         };
 
@@ -1336,7 +1355,7 @@ pub fn run_setup_cli(args: &[String]) {
                     for hub in &remove_hubs {
                         let request =
                             json!({"op":"setup_remove_hub","hub":hub,"removed_from":removed_from});
-                        match cli::control_request(&config, &request) {
+                        match control_client::control_request(&config, &request) {
                             Ok(result) => actions.push(removal_action(
                                 hub,
                                 &config_path,
@@ -1413,7 +1432,7 @@ pub fn run_setup_cli(args: &[String]) {
                             .map(|error| {
                                 format!(
                                     "Plugin inspection failed: {}",
-                                    cli::presentation_error(&error)
+                                    presentation::presentation_error(&error)
                                 )
                             })
                             .unwrap_or_else(|| {
@@ -1467,7 +1486,7 @@ pub fn run_setup_cli(args: &[String]) {
             let _ = crate::plugins::load_native_config();
         }
         Ok(false) => {}
-        Err(err) => cli::exit_cli_error("cito setup", &err),
+        Err(err) => presentation::exit_cli_error("cito setup", &err),
     }
 }
 
@@ -1497,7 +1516,7 @@ fn emit_setup_result(
         }
         if let Err(error) = report {
             out["committed"] = json!(true);
-            out["error"] = json!(cli::presentation_error(error));
+            out["error"] = json!(presentation::presentation_error(error));
         }
         println!("{}", serde_json::to_string_pretty(&out).unwrap());
     } else {

@@ -1,5 +1,6 @@
 //! Action settlement, reset completion and correlated UI receipts.
 use super::*;
+use crate::core::primitives::split_scoped_id;
 
 /// HTTP status is independent of an operation's business and commit receipts.
 pub(super) struct ActionReply {
@@ -335,7 +336,7 @@ impl DaemonService {
                 // MCP returns its scoped public address as listener_id. Directory rows
                 // distinguish the canonical listener, the public ID and its Hub scope.
                 let scoped = string(&receipt, "listener_id");
-                receipt["public_id"] = json!(scoped.split_once(':').map_or(scoped, |(_, id)| id));
+                receipt["public_id"] = json!(split_scoped_id(scoped).map_or(scoped, |(_, id)| id));
                 receipt["scoped_id"] = receipt["listener_id"].take();
                 receipt["listener_id"] = receipt["canonical_listener_id"].clone();
                 let mut frame = json!({"op":"state", "source_op":"listen_session", "request_id":receipt["request_id"],

@@ -51,7 +51,7 @@ impl Fixture {
     fn for_harness(harness: &str, session: &str) -> Result<Self, String> {
         let dir = TestDirectory(std::env::temp_dir().join(format!(
             "cito-receiver-{}",
-            crate::plugins::random_uuid_v4()
+            crate::support::random_uuid_v4()
         )));
         std::fs::create_dir_all(dir.join("home")).map_err(|e| e.to_string())?;
         let state = LocalState::open(&dir)?;
@@ -1833,7 +1833,7 @@ fn remote_preflight_generation_mismatch_fences_captured_listener_before_spawn() 
             .ok_or("Missing generation")?
             + 1
     );
-    remote["owner_token"] = json!(crate::plugins::random_uuid_v4());
+    remote["owner_token"] = json!(crate::support::random_uuid_v4());
     f.client
         .kv_save(string(&f.row, "listener_id"), &remote, Some(revision))?;
     assert!(f.dispatch(&f.plugin(DELIVER)).is_err());

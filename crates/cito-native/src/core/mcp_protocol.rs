@@ -1,4 +1,5 @@
 //! Pure MCP protocol primitives shared by the daemon and Hub.
+use crate::core::primitives::split_scoped_id;
 
 use super::primitives::{validate_harness_id, validate_hub_name};
 use super::{
@@ -222,9 +223,8 @@ pub fn validate_tool_input(name: &str, args: &Value) -> Result<(), String> {
         let (Some(to), Some(message)) = (args["to"].as_str(), args["message"].as_str()) else {
             return Err("INVALID_INPUT: to and message are required".into());
         };
-        let (prefix, address) = to
-            .split_once(':')
-            .map_or((None, to), |(hub, address)| (Some(hub), address));
+        let (prefix, address) =
+            split_scoped_id(to).map_or((None, to), |(hub, address)| (Some(hub), address));
         if prefix.is_some_and(|hub| !validate_hub_name(hub)) {
             return Err("INVALID_INPUT: Invalid scoped Hub".into());
         }
@@ -512,9 +512,8 @@ pub enum DirectoryToken<'a> {
 
 impl<'a> DirectoryToken<'a> {
     fn parse(raw: &'a str, token: &'a str, known_hub: impl FnOnce(&str) -> bool) -> Self {
-        if let Some(((hub, raw_value), (operator, value))) = raw
-            .split_once(':')
-            .zip(token.split_once(':'))
+        if let Some(((hub, raw_value), (operator, value))) = split_scoped_id(raw)
+            .zip(split_scoped_id(token))
             .filter(|(_, (_, value))| !value.is_empty())
         {
             let facet = match operator {
@@ -569,11 +568,17 @@ impl<'a> DirectoryToken<'a> {
         match self {
             Self::Address(_, target) => address(target),
             Self::Host(term) => host(term),
-            Self::Field(key, term) => field(key).to_lowercase().contains(term),
+            Self::Field(key, term) => directory_contains(field(key), term),
             Self::ExactField(key, term) => field(key).eq_ignore_ascii_case(term),
             Self::Hub(_) | Self::Text(_) => true,
         }
     }
+}
+
+/// Explicit (user/repo/host) filters and text facets share Unicode lowercasing.
+/// Exact machine identifiers such as harness IDs use their own grammar.
+pub(super) fn directory_contains(value: &str, term: &str) -> bool {
+    value.to_lowercase().contains(&term.to_lowercase())
 }
 
 /// Preserve Hub spelling while borrowing case-folded terms for matching.

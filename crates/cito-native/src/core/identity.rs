@@ -1,4 +1,5 @@
 use super::primitives::clean_host_display;
+use crate::core::primitives::{scoped_id, split_scoped_id};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -350,13 +351,10 @@ pub fn display_address_for(
 }
 
 pub(super) fn qualify_address(hub: &str, address: String) -> String {
-    if address
-        .strip_prefix(hub)
-        .is_some_and(|rest| rest.starts_with(':'))
-    {
+    if split_scoped_id(&address).is_some_and(|(name, _)| name == hub) {
         address
     } else {
-        format!("{hub}:{address}")
+        scoped_id(hub, &address, true)
     }
 }
 
@@ -385,11 +383,9 @@ pub(super) fn format_signal_reference(hub: &str, id: &str, qualify: bool) -> Str
     if id.is_empty() {
         String::new()
     } else if id.starts_with("batch_") {
-        format!("signal/{hub}:{id}")
-    } else if qualify || id.contains(':') {
-        format!("{hub}:{id}")
+        format!("signal/{}", scoped_id(hub, id, true))
     } else {
-        id.into()
+        scoped_id(hub, id, qualify)
     }
 }
 
@@ -399,9 +395,7 @@ pub(super) fn valid_raw_id(id: &str) -> bool {
 }
 
 fn split_hub(reference: &str) -> Option<(&str, &str)> {
-    reference
-        .split_once(':')
-        .filter(|(hub, _)| crate::core::primitives::validate_hub_name(hub))
+    split_scoped_id(reference).filter(|(hub, _)| crate::core::primitives::validate_hub_name(hub))
 }
 
 /// Distinguishes an invalid marked ID from a reference that is not marked.
@@ -779,7 +773,7 @@ mod tests {
     }
     #[test]
     fn qualified_references_only_split_reserved_rhs_in_their_own_class() {
-        let signal = format!("sig_{}", crate::plugins::random_hex(16));
+        let signal = format!("sig_{}", crate::support::random_hex(16));
         let node = listener_id("none#alice", "agent", "session");
         for (class, raw) in [
             (ReferenceClass::Signal, signal.as_str()),

@@ -1,5 +1,6 @@
 //! Automatic Human enrollment and durable detach reconciliation.
 use super::*;
+use crate::core::primitives::LOCAL_HUB_URL;
 
 use crate::core::config::hub_enabled;
 use crate::core::http_boundary::ErrorCode;
@@ -237,7 +238,7 @@ impl HubAccess {
                         |raw| {
                             self.device_profile_auto_listen(slot, raw)?;
                             if raw["hubs"][&slot.name].is_null() {
-                                raw["hubs"][&slot.name] = json!({"url":"local://"});
+                                raw["hubs"][&slot.name] = json!({"url":LOCAL_HUB_URL});
                             }
                             raw["hubs"][&slot.name]["autoListen"] = json!(enabled);
                             Ok(())

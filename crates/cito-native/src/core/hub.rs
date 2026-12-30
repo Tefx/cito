@@ -7,6 +7,7 @@ use super::identity::{
 };
 use super::lease::evaluate_node_lease;
 use super::plugins::PluginDescriptor as ChannelPlugin;
+use crate::core::primitives::LOCAL_HUB_URL;
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -199,7 +200,7 @@ fn principal_id(p: Option<&Value>) -> &str {
     p.map(|p| s(p, "principal_id")).unwrap_or("")
 }
 pub(super) fn configured_auth_mode(config: &Value) -> Option<&str> {
-    if config["url"] == "local://" {
+    if config["url"] == LOCAL_HUB_URL {
         return Some("none");
     }
     config["authMode"]

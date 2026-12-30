@@ -820,9 +820,7 @@ mod mac {
         let native = app.join("Contents/Helpers/cito-native");
         let roots = plugins::plugin_roots_for_executable(dir, Some(&native));
         let loaded =
-            plugins::load_plugins_from_roots(&roots, Some(&dir.join("plugins")), false, |_, _| {
-                true
-            });
+            plugins::load_plugins_from_roots(&roots, Some(&dir.join("plugins")), false, |_| true);
         let staged = plugins::staged_plugins_dir(dir);
         for plugin in loaded.plugins.iter().filter(|p| p.is_builtin) {
             let source = app.join("Contents/Resources/plugins").join(&plugin.id);
@@ -1076,7 +1074,7 @@ pub(super) mod tests {
     };
     pub(in crate::core) fn sandbox() -> crate::core::hub::TestDirectory {
         let dir =
-            crate::core::hub::TestDirectory(env::temp_dir().join(crate::plugins::random_uuid_v4()));
+            crate::core::hub::TestDirectory(env::temp_dir().join(crate::support::random_uuid_v4()));
         fs::create_dir(&dir).unwrap();
         dir
     }

@@ -3,6 +3,7 @@ use super::http_client::{exchange, HttpDeadline, HttpIo, HttpResponse, HTTP_TLS,
 pub use super::http_client::{redacted_egress_url, EgressClient, EgressResponse};
 use super::hub::HubEngine;
 use super::identity::{principal, string};
+use crate::core::primitives::LOCAL_HUB_URL;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use std::io::{self, BufRead, BufReader};
@@ -335,7 +336,7 @@ impl HubClient {
         Self {
             name,
             route_trusted: Arc::new(AtomicBool::new(
-                endpoint != "local://" && config["trust"] == "trusted",
+                endpoint != LOCAL_HUB_URL && config["trust"] == "trusted",
             )),
             binding_url: Arc::new(Mutex::new(
                 super::config::configured_hub_url(&config).to_owned(),

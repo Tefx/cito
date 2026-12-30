@@ -9,6 +9,7 @@ use super::{
     DaemonService, HubWorker,
 };
 use crate::core::mcp_protocol::{self, validate_tool_input};
+use crate::core::primitives::split_scoped_id;
 use crate::core::primitives::{canonical_hub_endpoint, same_canonical_hub_endpoint};
 use crate::core::{
     config::{
@@ -942,9 +943,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             // service lock. A reload during work can change both epoch and slot.
             let target_hub = match &work {
                 ToolCall::Send { hub, args, .. } => Some(
-                    string(args, "to")
-                        .split_once(':')
-                        .map_or(hub.as_str(), |(prefix, _)| prefix),
+                    split_scoped_id(string(args, "to")).map_or(hub.as_str(), |(prefix, _)| prefix),
                 ),
                 ToolCall::Listen { hub, .. } | ToolCall::HubControl { hub, .. } => {
                     Some(hub.as_str())
@@ -1176,9 +1175,8 @@ impl DaemonService {
         let scoped_id = value
             .as_str()
             .ok_or("INVALID_INPUT: scoped_id must be a string")?;
-        let (hub, public_id) = scoped_id
-            .split_once(':')
-            .unwrap_or((&self.config.default_hub, scoped_id));
+        let (hub, public_id) =
+            split_scoped_id(scoped_id).unwrap_or((&self.config.default_hub, scoped_id));
         if !matches!(resolve_explicit_hub_name(hub), Some(name) if name == hub) {
             return Err("INVALID_INPUT: Invalid Hub name in scoped_id".into());
         }

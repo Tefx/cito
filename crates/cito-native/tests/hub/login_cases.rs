@@ -14,7 +14,7 @@ impl Temp {
     fn new() -> Self {
         // The full cancellation socket pathname must fit Darwin's sun_path.
         let path =
-            Path::new("/tmp").join(format!("cito-login-{}", crate::plugins::random_uuid_v4()));
+            Path::new("/tmp").join(format!("cito-login-{}", crate::support::random_uuid_v4()));
         assert!(path.join("cancel.sock").as_os_str().len() < 104);
         fs::create_dir_all(path.join("home")).unwrap();
         Self(path)

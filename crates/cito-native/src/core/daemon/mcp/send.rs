@@ -1,5 +1,7 @@
 //! Send admission, idempotent publication and local receipt settlement.
 use super::*;
+use crate::core::primitives::split_scoped_id;
+use crate::core::primitives::LOCAL_HUB_URL;
 
 // Older Hubs use acked_at_ms for both retained and pruned parents. Newer
 // Hubs distinguish them on request. Neither receipt queues another ACK.
@@ -106,12 +108,12 @@ fn legacy_route_aliases(
     db: &crate::core::database::Connection,
     slot: &crate::core::transport::HubClient,
 ) -> Result<Vec<Value>, String> {
-    if slot.endpoint() == "local://" {
+    if slot.endpoint() == LOCAL_HUB_URL {
         return Ok(Vec::new());
     }
     let mut aliases = db.query(
-        "SELECT alias, route_url FROM local_hub_aliases WHERE hub_url <> 'local://' AND route_url <> '' ORDER BY alias",
-        &[],
+        "SELECT alias, route_url FROM local_hub_aliases WHERE hub_url <> ? AND route_url <> '' ORDER BY alias",
+        &[json!(LOCAL_HUB_URL)],
     )?;
     aliases.retain(|row| {
         crate::core::primitives::canonical_hub_endpoint(string(row, "route_url")).as_deref()
@@ -721,7 +723,7 @@ impl HubAccess {
         if raw.is_empty() {
             return Err("INVALID_INPUT: to is required".into());
         }
-        let (hub, to) = raw.split_once(':').unwrap_or((default, raw));
+        let (hub, to) = split_scoped_id(raw).unwrap_or((default, raw));
         if args["hub"].is_string() && hub != default {
             return Err("INVALID_INPUT: Conflicting hub prefixes".into());
         }
@@ -872,9 +874,9 @@ impl HubAccess {
                             // Disabling a slot removes its client, not its local:// send history.
                             // Retained principals can fence publication, never authorize a replay.
                             let user = self.config.effective_user("local")?;
-                            db.query("SELECT DISTINCT principal_id FROM local_listeners WHERE hub='local' AND hub_url='local://' UNION SELECT ? AS principal_id", &[crate::core::identity::principal(&user)["principal_id"].clone()])
+                            db.query("SELECT DISTINCT principal_id FROM local_listeners WHERE hub='local' AND hub_url=? UNION SELECT ? AS principal_id", &[json!(LOCAL_HUB_URL), crate::core::identity::principal(&user)["principal_id"].clone()])
                         }).as_ref().map_err(Clone::clone)?;
-                        if principals.iter().any(|identity| scoped_key(string(identity, "principal_id"), "local://", string(&row, "to_listener_id")) == row["dedup_id"]) {
+                        if principals.iter().any(|identity| scoped_key(string(identity, "principal_id"), LOCAL_HUB_URL, string(&row, "to_listener_id")) == row["dedup_id"]) {
                             if local_slot.is_none() {
                                 return Err("HUB_UNAVAILABLE: Original local reservation cannot be verified while the local Hub is unavailable".into());
                             }

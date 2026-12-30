@@ -1,4 +1,4 @@
-use crate::core::cli;
+use crate::core::presentation;
 use serde_json::{json, Map, Value};
 use std::path::Path;
 
@@ -31,6 +31,6 @@ pub(super) fn cleanup_warning(target: &str, path: &Path, error: &str) -> SetupAc
         path: path.display().to_string(),
         status: "warning".into(),
         backup_path: None,
-        detail: cli::presentation_error(error),
+        detail: presentation::presentation_error(error),
     }
 }

@@ -472,7 +472,7 @@ mod tests {
     #[test]
     fn read_only_sqlite_exclusive_lock_respects_open_deadline() -> Result<(), String> {
         let root =
-            std::env::temp_dir().join(format!("cito-reader-{}", crate::plugins::random_uuid_v4()));
+            std::env::temp_dir().join(format!("cito-reader-{}", crate::support::random_uuid_v4()));
         std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
         let result = (|| {
             let path = root.join("source.sqlite");
@@ -496,7 +496,7 @@ mod tests {
     #[test]
     fn read_only_sqlite_persistent_cantopen_returns_the_cause_not_deadline() -> Result<(), String> {
         let root =
-            std::env::temp_dir().join(format!("cito-reader-{}", crate::plugins::random_uuid_v4()));
+            std::env::temp_dir().join(format!("cito-reader-{}", crate::support::random_uuid_v4()));
         std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
         let result = (|| {
             let path = root.join("source.sqlite");
@@ -523,7 +523,7 @@ mod tests {
     fn read_only_sqlite_initializes_wal_without_shm_and_preserves_committed_frames(
     ) -> Result<(), String> {
         let root =
-            std::env::temp_dir().join(format!("cito-reader-{}", crate::plugins::random_uuid_v4()));
+            std::env::temp_dir().join(format!("cito-reader-{}", crate::support::random_uuid_v4()));
         std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
         let result = (|| {
             let source = root.join("writer.sqlite");

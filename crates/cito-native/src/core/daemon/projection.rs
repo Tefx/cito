@@ -3,6 +3,8 @@ use super::{
     host_server::host_hub_auth_mode,
     DaemonService, HubAccess,
 };
+use crate::core::primitives::LOCAL_HUB_URL;
+use crate::core::primitives::{scoped_id, split_scoped_id};
 use crate::core::{
     auth::principal_ids_equal,
     config::ordered_hub_names,
@@ -290,7 +292,7 @@ pub(super) fn sender_display_address(
         return Some(if hub == default_hub {
             id.into()
         } else {
-            format!("{hub}:{id}")
+            scoped_id(hub, id, true)
         });
     }
     if harness != "human" || user.is_empty() {
@@ -774,7 +776,7 @@ impl DaemonService {
         } else {
             "disabled"
         };
-        let builtin = config["url"] == "local://";
+        let builtin = config["url"] == LOCAL_HUB_URL;
         let trust = self.hub_trust(name, config);
         let auth_mode = configured_auth_mode(config);
         let oidc = auth_mode == Some("oidc");
@@ -783,7 +785,7 @@ impl DaemonService {
             "auto_listen":config["autoListen"].as_bool().unwrap_or(false),"status":status,"connected":enabled && status == "connected",
             "is_default":name==self.config.default_hub,"is_builtin":builtin,"supports_workspace_scope":oidc,
             "can_login":enabled && oidc && status != "connected",
-            "error":live.filter(|(_,sample)| sample.capabilities.role_denied()).map(|_|crate::core::http_boundary::OIDC_ROLE_DENIAL).or_else(|| self.hub_error(name).filter(|_| enabled).map(|(error,_)|error.as_str()))});
+            "error":live.filter(|(_,sample)| sample.capabilities.role_denied()).map(|_|crate::core::http_boundary::OIDC_ROLE_DENIAL).or_else(|| self.hub_error(name).filter(|_| enabled).map(|(error,_)|error))});
         hub["saved_url"] = saved_url.clone();
         hub["default_session_scope"] = json!(crate::core::config::default_session_scope(config));
         hub["supports_scoped_reply_grant"] =
@@ -1386,7 +1388,7 @@ impl DaemonService {
                     if hub == "local" && !id.contains(':') {
                         json!(id)
                     } else {
-                        json!(format!("{hub}:{id}"))
+                        json!(scoped_id(hub, id, true))
                     }
                 };
                 row["from_scoped_id"] = match source.as_deref() {
@@ -1866,7 +1868,7 @@ impl DaemonService {
             let mut devices = BTreeMap::new();
             let project_node = |row: &Value| {
                 let mut entry = project_fields(row, FLEET_NODE_FIELDS);
-                let scoped_id = format!("{hub}:{}", string(row, "public_id"));
+                let scoped_id = scoped_id(hub, string(row, "public_id"), true);
                 entry["hub"] = json!(hub);
                 entry["scoped_id"] = json!(scoped_id);
                 entry["user"] = row["owner_user"].clone();
@@ -2169,7 +2171,7 @@ impl super::HubAccess {
             || {
                 crate::core::config::HubTrust::from_config(
                     config.get("trust"),
-                    config["url"] == "local://",
+                    config["url"] == LOCAL_HUB_URL,
                 )
                 .unwrap_or(crate::core::config::HubTrust::Untrusted)
                 .as_str()
@@ -2198,7 +2200,7 @@ impl super::HubAccess {
         let now = now_ms();
         if let Some(slot) = self.slots.get(hub) {
             let url = string(&slot.config, "url");
-            let verified = if url == "local://" {
+            let verified = if url == LOCAL_HUB_URL {
                 use crate::core::lease::{attachment_availability, registration_now};
                 let clock = registration_now(row, now);
                 let mut eligible = row["channels"]
@@ -2564,11 +2566,12 @@ pub(super) fn project_directory_peers(hub: &str, listeners: Option<&mut Vec<Valu
     for row in &mut *listeners {
         let name = string(row, "hub");
         let display = string(row, "display_address");
-        row["copy_address"] = if hub.is_empty() && !display.starts_with(&format!("{name}:")) {
-            json!(format!("{name}:{display}"))
-        } else {
-            json!(display)
-        };
+        row["copy_address"] =
+            if hub.is_empty() && split_scoped_id(display).is_none_or(|(hub, _)| hub != name) {
+                json!(scoped_id(name, display, true))
+            } else {
+                json!(display)
+            };
     }
     listeners.len()
 }
@@ -2728,7 +2731,7 @@ impl DaemonService {
             "hub_errors": self
                 .hubs
                 .iter()
-                .filter_map(|(name, hub)| hub.last_error.as_ref().map(|error| (name, error)))
+                .filter_map(|(name, hub)| hub.last_error.as_ref().map(|error| (name, error.diagnostic())))
                 .collect::<BTreeMap<_, _>>(),
             "host_error": self.host_hub_error.as_ref().map(|error| (error.message(), matches!(error, super::HostHubError::Action(_)))),
             "db_changes": changes,

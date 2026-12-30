@@ -267,7 +267,8 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     fn sandbox() -> Candidate {
-        let path = env::temp_dir().join(format!("cito-relocation-{}", plugins::random_hex(8)));
+        let path =
+            env::temp_dir().join(format!("cito-relocation-{}", crate::support::random_hex(8)));
         fs::create_dir(&path).unwrap();
         Candidate(path.canonicalize().unwrap())
     }

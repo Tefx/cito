@@ -723,7 +723,7 @@ impl DaemonService {
                 if op == "channel_test" && frame["ok"] == true {
                     if let Some(warning) = result["maintenance_warning"].as_str() {
                         let detail = result["detail"].as_str().unwrap_or("Test sent");
-                        let warning = crate::core::cli::companion_error(warning);
+                        let warning = crate::core::presentation::companion_error(warning);
                         frame["detail"] = json!(format!("{detail}; {warning}"));
                     }
                 }

@@ -1,11 +1,18 @@
+pub use super::presentation::exit_cli_error;
 use super::{
-    http_boundary::{coded_error, ErrorCode},
+    control_client::{control_request, control_request_accepting, control_request_for},
+    http_boundary::coded_error,
     identity::string,
     management::{
         ControlCommand, DecisionStatus, DeviceAction, DeviceCommand, NodeAction, NodeCommand,
         Scope, SettlementStatus,
     },
+    presentation::{
+        envelope_error_code, format_host_name_status, hub_auth_copy, hub_blocked_copy,
+        hub_disabled, presentation_error,
+    },
 };
+use crate::core::primitives::split_scoped_id;
 use crate::plugins::{ensure_daemon, http_post_mcp, LoadedPlugins, NativeConfig};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde_json::{json, Map, Value};
@@ -181,7 +188,7 @@ fn management_cli(cmd: &str) -> bool {
 }
 
 fn exact_node_route(raw: &str) -> bool {
-    let route = raw.split_once(':').map_or(raw, |(_, route)| route);
+    let route = split_scoped_id(raw).map_or(raw, |(_, route)| route);
     super::identity::canonical_node_id(route).is_ok()
         || super::identity::readable_alias(route).is_some()
 }
@@ -636,299 +643,6 @@ fn parse_management_positionals(
     Ok(())
 }
 
-pub fn exit_cli_error(command: &str, error: &str) -> ! {
-    eprintln!("{command}: {}", presentation_error(error));
-    std::process::exit(1)
-}
-
-pub(super) fn presentation_error(raw: &str) -> String {
-    format_presentation_error(raw, false)
-}
-
-pub(super) fn companion_error(raw: &str) -> String {
-    format_presentation_error(raw, true)
-}
-
-fn envelope_error_code(value: &Value) -> Option<&str> {
-    value["error_code"]
-        .as_str()
-        .or_else(|| value["error"]["code"].as_str())
-}
-
-// Revision conflicts carry an internal snapshot rather than user-facing detail.
-fn error_detail_override(raw: &str) -> Option<&'static str> {
-    (ErrorCode::from_wire(raw) == Some(ErrorCode::ControlRevisionConflict))
-        .then_some(REVISION_CONFLICT_COPY)
-}
-const REVISION_CONFLICT_COPY: &str =
-    "Inbox changed on another device. Review the current state and try again.";
-
-fn bare_error_copy(raw: &str) -> Option<&'static str> {
-    use ErrorCode::*;
-    let code = if raw == "AUTH_REQUIRED" {
-        Unauthorized
-    } else {
-        ErrorCode::from_wire(raw)?
-    };
-    Some(match code {
-        ControlRevisionConflict => REVISION_CONFLICT_COPY,
-        ListenerNotFound | ListenerExpired | ForbiddenTargetScope | AmbiguousCaller => {
-            super::mcp_protocol::send_error_message(code.wire(), "")
-        }
-        AuthUnavailable => "The sign-in service is unavailable. Try again later.",
-        Unauthorized | AuthorizationViolation => {
-            "Check Hub access and recovery instructions in cito status."
-        }
-        Forbidden | PermissionsViolation => "You don’t have permission for this request.",
-        BindingRequired => "Connect a session before trying again.",
-        ChannelAuthorityMismatch => {
-            "The channel authority changed. Review the current channel and try again."
-        }
-        AmbiguousReply => "Choose a message to reply to.",
-        Conflict | KvRevisionConflict | StaleGeneration | StaleDiscovery => {
-            "The state changed. Refresh and try again."
-        }
-        DestinationInUse => "This destination is already in use.",
-        DeviceUpgradeRequired => "Upgrade Hub or update the device to use remote management.",
-        HubDisabled => "This Hub is disabled.",
-        HubUnavailable | Unavailable => "The service is unavailable. Try again later.",
-        IdempotencyConflict => {
-            "The request identifier has already been used for a different request."
-        }
-        InvalidInput => "Check the request and try again.",
-        MessageNotFound => "Message not found.",
-        NotFound | StreamNotFound => "The requested item was not found.",
-        OidcLoginTimeout => "Sign-in timed out. Start a new sign-in.",
-        PluginExecFailed => "The plugin could not complete the request.",
-        ResourceLimit => "The request exceeds a service limit.",
-        SelfSendForbidden => "Choose a recipient other than the sending session.",
-        StateError | InternalError => "The request failed. Try again.",
-    })
-}
-
-fn send_error_copy<'a>(code: &str, detail: &'a str) -> Option<&'a str> {
-    let detail = detail.trim();
-    // Keep both an already-presented authorized pause and a discovery miss.
-    if code == "LISTENER_NOT_FOUND"
-        && (detail == "Target listener does not exist"
-            || detail == super::mcp_protocol::send_error_message(code, "Human inbox is paused"))
-    {
-        return Some(detail);
-    }
-    let copy = super::mcp_protocol::send_error_message(code, detail);
-    (copy != detail).then_some(copy)
-}
-
-fn format_presentation_error(raw: &str, companion: bool) -> String {
-    let protocol_code = |code: &str| {
-        code.len() >= 3
-            && (companion || !matches!(code, "HTTP" | "OIDC" | "TLS" | "DNS"))
-            && ((code.starts_with(|c: char| c.is_ascii_uppercase())
-                && code
-                    .bytes()
-                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_'))
-                || code.bytes().all(|b| b.is_ascii_digit()))
-    };
-    let mut unwrapped = raw.trim().to_owned();
-    loop {
-        // `/control`, setup and older daemons still send text diagnostics.
-        // Decode their legacy prefix at the boundary, never as presentation logic.
-        if let Some(copy) =
-            bare_error_copy(&unwrapped).or_else(|| error_detail_override(coded_error(&unwrapped).0))
-        {
-            return copy.into();
-        }
-        if unwrapped.starts_with(['{', '[']) {
-            let Ok(value) = serde_json::from_str::<Value>(&unwrapped) else {
-                return "The request failed. Try again.".into();
-            };
-            let code = envelope_error_code(&value);
-            if let Some(copy) = code.and_then(error_detail_override) {
-                return copy.into();
-            }
-            let detail = value["message"]
-                .as_str()
-                .or_else(|| value["error"]["message"].as_str())
-                .or_else(|| value["error"].as_str());
-            if let Some(copy) = code.and_then(|code| send_error_copy(code, detail.unwrap_or(""))) {
-                return copy.to_owned();
-            }
-            match detail {
-                Some(detail) if !detail.is_empty() && detail != unwrapped => {
-                    unwrapped = detail.to_owned();
-                    continue;
-                }
-                _ => {
-                    return code
-                        .and_then(bare_error_copy)
-                        .unwrap_or("The request failed. Try again.")
-                        .into()
-                }
-            }
-        }
-        let lower = unwrapped.to_ascii_lowercase();
-        if [
-            "sqlite_",
-            "sqlite3 ",
-            "sqlite3:",
-            "unable to open database",
-            "database is locked",
-            "database disk image is malformed",
-            "no such table:",
-        ]
-        .iter()
-        .any(|p| lower.starts_with(p))
-            || lower.contains("(sqlite ")
-            || lower.contains(": no such table:")
-        {
-            return "App database is unavailable. Check the app and its data location.".into();
-        }
-        let Some((code, rest)) = unwrapped.split_once(':') else {
-            break;
-        };
-        if let Some(copy) = send_error_copy(code, rest) {
-            return copy.to_owned();
-        }
-        let label = code.starts_with(|c: char| c.is_ascii_lowercase())
-            && code
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
-        let wrapper = ["discovery rejected", "badge rejected", "error"]
-            .contains(&code.to_ascii_lowercase().as_str());
-        if !(rest.is_empty() || rest.starts_with(char::is_whitespace))
-            || !(protocol_code(code) || label || wrapper)
-        {
-            break;
-        }
-        unwrapped = rest.trim_start().to_owned();
-    }
-    // Strip protocol tokens anywhere, preserving word boundaries and URL/time colons.
-    let mut stripped = String::new();
-    let mut chars = unwrapped.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c.is_alphanumeric() || c == '_' {
-            let mut word = String::from(c);
-            while chars
-                .peek()
-                .is_some_and(|c| c.is_alphanumeric() || *c == '_')
-            {
-                word.push(chars.next().unwrap());
-            }
-            let mut after = chars.clone();
-            let http_status = !companion
-                && word.len() == 3
-                && word.bytes().all(|b| b.is_ascii_digit())
-                && stripped.ends_with(char::is_whitespace)
-                && stripped
-                    .trim_end()
-                    .strip_suffix("HTTP")
-                    .is_some_and(|prefix| {
-                        prefix
-                            .chars()
-                            .next_back()
-                            .is_none_or(|c| !c.is_alphanumeric() && c != '_')
-                    });
-            if protocol_code(&word)
-                && !http_status
-                && after.next() == Some(':')
-                && after.peek().is_none_or(|c| c.is_whitespace())
-            {
-                chars.next();
-                while chars.peek().is_some_and(|c| c.is_whitespace()) {
-                    chars.next();
-                }
-            } else {
-                stripped.push_str(&word);
-            }
-        } else {
-            stripped.push(c);
-        }
-    }
-    let mut message = stripped.as_str();
-    if let Some((prefix, suffix)) = message.rsplit_once("(os error ") {
-        if suffix
-            .strip_suffix(')')
-            .is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
-        {
-            message = prefix.trim_end();
-        }
-    }
-    if !companion && message.starts_with("The local hub must use local://") {
-        return message.into();
-    }
-    if message.starts_with("Hub URL must use") {
-        return "Enter a Hub URL using HTTP or HTTPS, without credentials, query, or fragment."
-            .into();
-    }
-    if message.starts_with("CITO_NATS_URL") {
-        return "Enter a valid Hub URL (http://ip:4291 or https://host).".into();
-    }
-    if let Some(reason) = message.strip_prefix("Cannot bind host hub listener: ") {
-        return format!("Cannot start sharing: {reason}");
-    }
-    let mut message = message.to_owned();
-    for (token, copy) in [
-        ("DISCONNECTED_RETAINED", "Temporarily offline"),
-        ("UNLISTENED", "Not listening"),
-        ("EXPIRED", "Offline"),
-        ("ACTIVE", "Active"),
-        (
-            "local://",
-            if companion {
-                "Built-in on this Mac"
-            } else {
-                "Built-in on this host"
-            },
-        ),
-        ("CITO_OIDC_ISSUER", "OIDC issuer URL"),
-        ("CITO_OIDC_CLIENT_ID", "OIDC client ID"),
-        ("CITO_OIDC_REQUIRED_ROLE", "required OIDC role"),
-        ("CITO_HUB_TOKEN", "shared access token"),
-        ("CITO_AUTH_MODE", "access mode"),
-        (" (http://127.0.0.1 is allowed for tests)", ""),
-    ] {
-        if token.bytes().all(|b| b.is_ascii_uppercase() || b == b'_') {
-            let mut replaced = String::new();
-            let mut cursor = 0;
-            for (start, _) in message.match_indices(token) {
-                let end = start + token.len();
-                let word = |c: char| c.is_alphanumeric() || c == '_';
-                if message[..start]
-                    .chars()
-                    .next_back()
-                    .is_none_or(|c| !word(c))
-                    && message[end..].chars().next().is_none_or(|c| !word(c))
-                {
-                    replaced.push_str(&message[cursor..start]);
-                    replaced.push_str(copy);
-                    cursor = end;
-                }
-            }
-            replaced.push_str(&message[cursor..]);
-            message = replaced;
-        } else {
-            message = message.replace(token, copy);
-        }
-    }
-    if companion {
-        for (start, _) in message
-            .to_ascii_lowercase()
-            .match_indices("channel inventory")
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-        {
-            let end = start + "channel inventory".len();
-            let word = |c: char| c.is_alphanumeric() || c == '_';
-            if !message[..start].chars().next_back().is_some_and(word)
-                && !message[end..].chars().next().is_some_and(word)
-            {
-                message.replace_range(start..end, "Channel list");
-            }
-        }
-    }
-    message
-}
 fn available_on(candidate: &Value, hub: &Value) -> bool {
     !candidate["listening_hubs"]
         .as_array()
@@ -1026,46 +740,6 @@ fn scope_status(payload: &mut Value, hub: &Value) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn hub_disabled(hub: &Value) -> bool {
-    hub["enabled"] == false || hub["status"] == "disabled"
-}
-
-pub(super) fn hub_auth_copy(capabilities: &Value) -> (&'static str, &'static str) {
-    match capabilities["auth_reason"].as_str() {
-        Some("oidc_sign_in") => ("Sign-in required", "Sign in to this Hub in Cito."),
-        Some("oidc_role_denied") => (
-            "Account lacks the required Hub role",
-            "Choose Switch Account in Cito.",
-        ),
-        Some("token_missing" | "token_rejected") => (
-            "Access token required",
-            "Check or replace the shared access token in Settings → Hubs & Network.",
-        ),
-        Some("anonymous_rejected") => (
-            "Authentication required",
-            "This Hub requires authentication — check Access in Settings → Hubs & Network.",
-        ),
-        _ => (
-            "Authentication required",
-            "Check Access in Settings → Hubs & Network.",
-        ),
-    }
-}
-
-pub(super) fn hub_blocked_copy(hub: &Value) -> Option<(&'static str, Option<&'static str>)> {
-    if hub_disabled(hub) {
-        return Some(("Disabled", None));
-    }
-    match hub["status"].as_str() {
-        Some("auth_required") => {
-            let (title, hint) = hub_auth_copy(&hub["capabilities"]);
-            Some((title, Some(hint)))
-        }
-        Some("disconnected") => Some(("Hub unavailable", None)),
-        _ => None,
-    }
-}
-
 fn cli_hub_hint<'a>(hub: &Value, hint: Option<&'a str>) -> Option<std::borrow::Cow<'a, str>> {
     let companion_hint = hint?;
     let name = hub["name"]
@@ -1109,20 +783,6 @@ fn cli_hub_hint<'a>(hub: &Value, hint: Option<&'a str>) -> Option<std::borrow::C
 
 fn switch_account_hint(name: &str) -> String {
     format!("Run cito login --hub {name} --switch-account.")
-}
-
-pub(super) fn format_host_name_status(host: &Value) -> String {
-    let name = |field: &str| match host[field].as_str() {
-        Some(value) => value
-            .chars()
-            .filter(|c| !c.is_control())
-            .collect::<String>(),
-        None => "(not set)".into(),
-    };
-    format!(
-        "Host name: {}\n  Configured override: {}\n  OS default: {}\n  CITO_HOST_NAME override: {}\n",
-        name("effective"), name("configured"), name("os_default"), name("environment")
-    )
 }
 
 pub fn format_status(payload: &Value) -> String {
@@ -1369,62 +1029,6 @@ pub fn format_status(payload: &Value) -> String {
     }
     text
 }
-const CONTROL_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-
-pub fn control_request(config: &NativeConfig, action: &Value) -> Result<Value, String> {
-    control_request_for(config, action, CONTROL_REQUEST_TIMEOUT)
-}
-
-pub(super) fn control_request_with_commit_receipt(
-    config: &NativeConfig,
-    action: &Value,
-) -> Result<Value, String> {
-    match request_control(config, action, CONTROL_REQUEST_TIMEOUT)? {
-        Ok(value) => Ok(value),
-        Err(rejection)
-            if rejection.receipt["ok"] == false && rejection.receipt["committed"] == true =>
-        {
-            Ok(rejection.receipt)
-        }
-        Err(rejection) => Err(rejection.error),
-    }
-}
-
-struct ControlRejection {
-    receipt: Value,
-    error: String,
-}
-
-fn control_request_for(
-    config: &NativeConfig,
-    action: &Value,
-    timeout: Duration,
-) -> Result<Value, String> {
-    request_control(config, action, timeout)?.map_err(|rejection| rejection.error)
-}
-
-fn request_control(
-    config: &NativeConfig,
-    action: &Value,
-    timeout: Duration,
-) -> Result<Result<Value, ControlRejection>, String> {
-    let response = crate::plugins::http_post_json(
-        config.daemon_port,
-        "/control",
-        &action.to_string(),
-        timeout,
-    )?;
-    let value: Value = serde_json::from_str(&response.body).map_err(|e| e.to_string())?;
-    if response.status != 200 || value["ok"] == false {
-        let error = value["error"].as_str().unwrap_or(&response.body).to_owned();
-        return Ok(Err(ControlRejection {
-            receipt: value,
-            error,
-        }));
-    }
-    Ok(Ok(value))
-}
-
 #[derive(Debug, Default, PartialEq, Eq)]
 struct LoginOptions {
     hub: Option<String>,
@@ -1473,7 +1077,7 @@ pub fn run_login(args: &[String]) -> Result<(), String> {
     let config = crate::plugins::load_native_config_only()?;
     let hub = options.hub.as_deref().unwrap_or(&config.default_hub);
     ensure_daemon(&config)?;
-    let session = crate::plugins::try_random_hex(16)?;
+    let session = crate::support::try_random_hex(16)?;
     // The daemon owns the exchange in both modes. Request a session that never
     // launches a browser there; only this process knows the caller's display and opener.
     let action = json!({"op":"hub_action","hub":hub,
@@ -2337,24 +1941,21 @@ fn select_device<'a>(devices: &'a [Value], selector: &str) -> Result<&'a Value, 
 
 fn node_matches(row: &Value, target: &str) -> bool {
     let display = string(row, "display_address");
-    let display = display
-        .strip_prefix(string(row, "hub"))
-        .and_then(|s| s.strip_prefix(':'))
-        .unwrap_or(display);
+    let display = split_scoped_id(display)
+        .filter(|(hub, _)| *hub == string(row, "hub"))
+        .map_or(display, |(_, id)| id);
     row["listener_id"] == target
         || row["scoped_id"]
             .as_str()
-            .and_then(|s| s.split_once(':'))
+            .and_then(split_scoped_id)
             .is_some_and(|(_, route)| route == target)
         || (!display.is_empty() && display == target)
 }
 
 fn cli_control(config: &NativeConfig, action: &Value) -> Result<Value, String> {
-    match request_control(config, action, CONTROL_REQUEST_TIMEOUT)? {
-        Ok(receipt) => Ok(receipt),
-        Err(rejected) if approval_required(&rejected.receipt).is_some() => Ok(rejected.receipt),
-        Err(rejected) => Err(rejected.error),
-    }
+    control_request_accepting(config, action, |receipt| {
+        approval_required(receipt).is_some()
+    })
 }
 
 fn management_request(
@@ -2366,7 +1967,7 @@ fn management_request(
     let snapshot = control_request(config, &json!({"op":"get_snapshot","read_only":true}))?;
     let explicit_hub = input["hub"].as_str();
     let target = input["target"].as_str();
-    let qualified = target.and_then(|target| target.split_once(':'));
+    let qualified = target.and_then(split_scoped_id);
     if qualified.is_some_and(|(hub, _)| explicit_hub.is_some_and(|selected| selected != hub)) {
         return Err("The target's Hub conflicts with --hub".into());
     }
@@ -3433,7 +3034,7 @@ mod tests {
             ),
         ] {
             assert_eq!(presentation_error(raw), expected);
-            assert_eq!(companion_error(raw), expected);
+            assert_eq!(super::super::presentation::companion_error(raw), expected);
         }
         for (input,expected) in [
             ("INACTIVE EXPIRED_UNSENT ACTIVE EXPIRED","INACTIVE EXPIRED_UNSENT Active Offline"),

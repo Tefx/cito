@@ -201,7 +201,7 @@ pub(crate) fn clean_interrupted_stages(parent: &Path) -> Result<(), String> {
 }
 
 fn private_stage(parent: &Path) -> Result<Candidate, String> {
-    let dir = parent.join(format!(".Cito-{}.app", crate::plugins::try_random_hex(12)?));
+    let dir = parent.join(format!(".Cito-{}.app", crate::support::try_random_hex(12)?));
     fs::DirBuilder::new()
         .mode(0o700)
         .create(&dir)
@@ -348,7 +348,7 @@ mod tests {
     };
 
     fn sandbox() -> Candidate {
-        let path = std::env::temp_dir().join(crate::plugins::random_uuid_v4());
+        let path = std::env::temp_dir().join(crate::support::random_uuid_v4());
         fs::create_dir(&path).unwrap();
         Candidate(path)
     }

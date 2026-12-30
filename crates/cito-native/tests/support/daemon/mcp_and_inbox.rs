@@ -5542,7 +5542,7 @@ fn cli_status_keeps_verified_oidc_identity_in_json_only() {
 
     let host = Fixture::new(json!({}));
     let issuer = renewable_oidc_issuer(&host);
-    let subject = cito_native::plugins::random_uuid_v4();
+    let subject = cito_native::support::random_uuid_v4();
     let principal = format!("oidc:{issuer}|{subject}");
     let accounts = [("work", true), ("personal", false)];
     let mut hubs = json!({});

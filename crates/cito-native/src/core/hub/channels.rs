@@ -461,18 +461,25 @@ impl HubEngine {
                 self.settle_fanout_acks(c, id, &candidates, &mut events, &mut ack_frames)?;
             }
             persist_service_label(c, id, &result)?;
-            cancel_pair(c,id,pid)?;
-            c.execute("INSERT INTO hub_pairing_codes(code,plugin_id,principal_id,owner_user,created_ms,expires_ms,instruction,pairing_command,pairing_url,bot_username,remote_ingress) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                &[json!(code),json!(id),caller["principal_id"].clone(),caller["owner_user"].clone(),json!(now_ms()),json!(expires),json!(instruction),result["pairing_command"].clone(),result["pairing_url"].clone(),result["bot_username"].clone(),json!(context.remote_ingress)])?;
-            Ok(())
+            cancel_pair(c, id, pid)?;
+            save_pairing_receipt(
+                c,
+                id,
+                caller,
+                &code,
+                expires,
+                &result,
+                context.remote_ingress,
+            )
         })?;
         self.publish_post_commit(events, ack_frames);
         self.emit(json!({"type":"kv"}));
-        let mut result = json!({"ok":true,"committed":true,"code":code,"instruction":instruction,"pairing_command":result["pairing_command"],"pairing_url":result["pairing_url"],"bot_username":result["bot_username"],"service_label":result_service_label(&result),"expires_at_ms":expires});
+        let mut receipt = json!({"ok":true,"committed":true,"code":code,"instruction":instruction,"pairing_command":result["pairing_command"],"pairing_url":result["pairing_url"],"service_label":result_service_label(&result),"expires_at_ms":expires});
+        project_legacy_pairing_fields(&mut receipt, &result);
         if let Err(error) = self.ensure_process(&plugin) {
-            result["maintenance_warning"] = json!(error);
+            receipt["maintenance_warning"] = json!(error);
         }
-        Ok(result)
+        Ok(receipt)
     }
     pub(super) fn channel_list(&self, caller: &Value) -> Result<Value, String> {
         let plugins = self
@@ -589,7 +596,8 @@ impl HubEngine {
                     "pairing_help_text":plugin.channel.pairing[if outbound_only {"outboundOnlyHelpText"} else {"helpText"}].as_str(),
                     "pairing_supported":pairing_supported,
                     "pairing_action_label":plugin.channel.pairing["actionLabel"].as_str().unwrap_or("Pair Account…"),
-                    "warning":warning,"delivery_unverified":delivery_unverified,"pairing_manual_disclosure":plugin.channel.pairing["manualDisclosure"]==true,"pairing_open_url_label":plugin.channel.pairing["openUrlLabel"],"pairing_pending":!pair.is_null(),"pairing_code":pair["code"],"pairing_instruction":pair["instruction"],"pairing_command":pair["pairing_command"],"pairing_url":pair["pairing_url"],"bot_username":pair["bot_username"],"fields":fs});
+                    "warning":warning,"delivery_unverified":delivery_unverified,"pairing_manual_disclosure":plugin.channel.pairing["manualDisclosure"]==true,"pairing_open_url_label":plugin.channel.pairing["openUrlLabel"],"pairing_pending":!pair.is_null(),"pairing_code":pair["code"],"pairing_instruction":pair["instruction"],"pairing_command":pair["pairing_command"],"pairing_url":pair["pairing_url"],"fields":fs});
+                project_legacy_pairing_fields(&mut channel, &pair);
                 channel["interactive_approvals"] = json!(plugin.channel.interactive_approvals);
                 for (key, label) in [
                     ("service_save_label", &plugin.channel.service_actions.save),

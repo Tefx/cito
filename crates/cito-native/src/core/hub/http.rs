@@ -685,7 +685,7 @@ mod error_tests {
     use super::*;
     #[test]
     fn expired_frames_never_start_and_remote_protocol_is_validated() {
-        let dir = TestDirectory(std::env::temp_dir().join(crate::plugins::random_uuid_v4()));
+        let dir = TestDirectory(std::env::temp_dir().join(crate::support::random_uuid_v4()));
         let engine = TestEngine(HubEngine::open(&dir).unwrap());
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
@@ -730,7 +730,7 @@ mod error_tests {
 
     #[test]
     fn shared_hub_attributes_the_writer_not_the_reader_or_claimed_origin() {
-        let dir = TestDirectory(std::env::temp_dir().join(crate::plugins::random_uuid_v4()));
+        let dir = TestDirectory(std::env::temp_dir().join(crate::support::random_uuid_v4()));
         let engine = TestEngine(HubEngine::open(&dir).unwrap());
         let server = engine
             .start_server(
@@ -798,7 +798,7 @@ mod error_tests {
 
     #[test]
     fn sqlite_failure_is_redacted_at_the_http_boundary() {
-        let dir = TestDirectory(std::env::temp_dir().join(crate::plugins::random_uuid_v4()));
+        let dir = TestDirectory(std::env::temp_dir().join(crate::support::random_uuid_v4()));
         let engine = TestEngine(HubEngine::open(&dir).unwrap());
         let auth = HubAuth::new("none", None, None, None).unwrap();
         let server = engine.start_server("127.0.0.1", 0, auth).unwrap();

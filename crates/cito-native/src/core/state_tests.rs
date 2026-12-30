@@ -11,7 +11,7 @@ impl Fixture {
     }
     fn with_harness(harness: &str) -> Result<Self, String> {
         let dir =
-            std::env::temp_dir().join(format!("cito-state-{}", crate::plugins::random_uuid_v4()));
+            std::env::temp_dir().join(format!("cito-state-{}", crate::support::random_uuid_v4()));
         let f = Self {
             state: LocalState::open(&dir)?,
             dir,

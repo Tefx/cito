@@ -3,9 +3,8 @@ use super::app_bundle::resolve_app_bundle_path;
 use super::integration::IntegrationRemoval;
 use super::login_item::remove_login_item;
 use crate::core::{
-    cli,
     config::{read_normalized_config, ConfigSnapshot},
-    http_boundary,
+    http_boundary, presentation,
     session_activity::SessionActivity,
     state::LocalState,
 };
@@ -577,7 +576,7 @@ pub(super) fn removal_action(
         .chain(result["warning"].as_str().filter(|s| *s != summary))
     {
         degraded = true;
-        let message = cli::presentation_error(warning);
+        let message = presentation::presentation_error(warning);
         if !details.contains(&message) {
             details.push(message);
         }

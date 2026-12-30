@@ -1,6 +1,6 @@
 use crate::core::{
-    cli::{companion_error, hub_blocked_copy, hub_disabled},
     identity::string,
+    presentation::{companion_error, hub_blocked_copy, hub_disabled},
     registration::distinct_label,
 };
 use serde_json::{json, Value};

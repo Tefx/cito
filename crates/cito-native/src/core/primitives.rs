@@ -1,5 +1,27 @@
 //! Shared value grammars and release identity. No dependencies on core services.
 pub const CITO_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub(super) const LOCAL_HUB_URL: &str = "local://";
+pub(super) const LOCAL_HUB_REQUIRED: &str = "The local hub must use local://";
+pub(super) const REMOTE_HUB_URL_ERROR: &str = "INVALID_INPUT: Hub URL must use local://, http:// or https:// without credentials, query or fragment";
+
+pub(super) fn is_local_hub_url(url: &str) -> bool {
+    matches!(url.trim(), "local" | LOCAL_HUB_URL)
+}
+
+/// Split at the first separator only. The caller validates the Hub and payload
+/// according to its address class, or retains the original bare ID on `None`.
+pub(super) fn split_scoped_id(reference: &str) -> Option<(&str, &str)> {
+    reference.split_once(':')
+}
+
+/// Qualify an ID when required by the route, or to preserve its literal colon.
+pub(super) fn scoped_id(hub: &str, id: &str, qualify: bool) -> String {
+    if qualify || split_scoped_id(id).is_some() {
+        format!("{hub}:{id}")
+    } else {
+        id.to_owned()
+    }
+}
 
 // Only the numeric release tuple determines daemon compatibility. Validate SemVer
 // suffixes before ignoring them so a malformed health response cannot claim a release.
@@ -67,8 +89,8 @@ pub fn validate_hub_name(name: &str) -> bool {
 
 pub fn validate_nats_url(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
-    if matches!(trimmed, "local" | "local://") {
-        return Ok("local://".into());
+    if is_local_hub_url(trimmed) {
+        return Ok(LOCAL_HUB_URL.into());
     }
     parse_remote_hub_url(trimmed)?;
     Ok(trimmed.to_owned())
@@ -78,8 +100,7 @@ pub(super) const UNRESOLVED_HUB_URL_ERROR: &str = "INVALID_INPUT: Invalid Hub UR
 
 fn parse_remote_hub_url(trimmed: &str) -> Result<(), String> {
     validate_remote_base(trimmed)?;
-    url::Url::parse(&format!("{}/v1/rpc", trimmed.trim_end_matches('/')))
-        .map_err(|e| format!("{UNRESOLVED_HUB_URL_ERROR} {e}"))?;
+    join_hub_endpoint(trimmed, "/v1/rpc").map_err(|e| format!("{UNRESOLVED_HUB_URL_ERROR} {e}"))?;
     Ok(())
 }
 
@@ -87,16 +108,15 @@ fn parse_remote_hub_url(trimmed: &str) -> Result<(), String> {
 // Keep that read contract independent of admission for newly submitted URLs.
 pub(super) fn saved_hub_url(raw: &str) -> Result<&str, String> {
     let trimmed = raw.trim();
-    if matches!(trimmed, "local" | "local://") {
-        return Ok("local://");
+    if is_local_hub_url(trimmed) {
+        return Ok(LOCAL_HUB_URL);
     }
     validate_remote_base(trimmed)?;
     Ok(raw)
 }
 
 fn validate_remote_base(trimmed: &str) -> Result<(), String> {
-    let invalid = "INVALID_INPUT: Hub URL must use local://, http:// or https:// without credentials, query or fragment";
-    let url = url::Url::parse(trimmed).map_err(|_| invalid.to_owned())?;
+    let url = url::Url::parse(trimmed).map_err(|_| REMOTE_HUB_URL_ERROR.to_owned())?;
     if !matches!(url.scheme(), "http" | "https")
         || url.host_str().is_none()
         || !url.username().is_empty()
@@ -107,7 +127,7 @@ fn validate_remote_base(trimmed: &str) -> Result<(), String> {
         || trimmed.chars().any(char::is_whitespace)
         || trimmed.contains('\\')
     {
-        return Err(invalid.into());
+        return Err(REMOTE_HUB_URL_ERROR.into());
     }
     Ok(())
 }
@@ -115,39 +135,36 @@ fn validate_remote_base(trimmed: &str) -> Result<(), String> {
 /// Destination identity, not the user's saved URL spelling. URL serialization already
 /// normalizes the scheme, host, default port and dot segments; keep the base path.
 pub fn canonical_hub_endpoint(raw: &str) -> Result<String, String> {
-    match raw.trim() {
-        "local" | "local://" => Ok("local://".into()),
-        _ => {
-            let rpc = hub_endpoint_url(raw, "/v1/rpc").map_err(|error| {
-                if error.starts_with("INVALID_INPUT:") {
-                    error
-                } else {
-                    format!("{UNRESOLVED_HUB_URL_ERROR} {error}")
-                }
-            })?;
-            let prefix = rpc
-                .as_str()
-                .strip_suffix("/v1/rpc")
-                .ok_or("Invalid Hub RPC path")?;
-            // A final dot protects the last empty path segment from the transport's slash trim.
-            Ok(if prefix.ends_with('/') {
-                format!("{prefix}/.")
-            } else {
-                prefix.to_owned()
-            })
-        }
+    if is_local_hub_url(raw) {
+        return Ok(LOCAL_HUB_URL.into());
     }
+    validate_remote_base(raw.trim())?;
+    let rpc = join_hub_endpoint(raw, "/v1/rpc")
+        .map_err(|error| format!("{UNRESOLVED_HUB_URL_ERROR} {error}"))?;
+    let prefix = rpc
+        .as_str()
+        .strip_suffix("/v1/rpc")
+        .ok_or("Invalid Hub RPC path")?;
+    // A final dot protects the last empty path segment from the transport's slash trim.
+    Ok(if prefix.ends_with('/') {
+        format!("{prefix}/.")
+    } else {
+        prefix.to_owned()
+    })
 }
 
 /// Join before URL normalization, as in the released RPC and SSE transports.
 pub fn hub_endpoint_url(base: &str, path: &str) -> Result<url::Url, String> {
     let trimmed = base.trim();
-    if matches!(trimmed, "local" | "local://") {
+    if is_local_hub_url(trimmed) {
         return Err("INVALID_INPUT: An embedded Hub has no HTTP endpoint".into());
     }
     validate_remote_base(trimmed)?;
+    join_hub_endpoint(base, path).map_err(|error| error.to_string())
+}
+
+fn join_hub_endpoint(base: &str, path: &str) -> Result<url::Url, url::ParseError> {
     url::Url::parse(&format!("{}{path}", base.trim_end_matches('/')))
-        .map_err(|error| error.to_string())
 }
 
 pub fn same_canonical_hub_endpoint(a: &str, b: &str) -> bool {
@@ -267,6 +284,20 @@ pub(super) fn reserved_cli_flag(flag: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn scoped_ids_preserve_bare_and_opaque_payloads() {
+        use super::{scoped_id, split_scoped_id};
+        let bare = scoped_id("work", "c_abcdefghijkl", false);
+        assert_eq!(bare, "c_abcdefghijkl");
+        assert_eq!(split_scoped_id(&bare), None);
+        for (id, qualify) in [("c_abcdefghijkl", true), (" vendor:id:part ", false)] {
+            assert_eq!(
+                split_scoped_id(&scoped_id("work", id, qualify)),
+                Some(("work", id))
+            );
+        }
+    }
+
     #[test]
     fn oidc_http_is_limited_to_opted_in_loopback() {
         for issuer in [true, false] {

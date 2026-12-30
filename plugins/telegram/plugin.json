@@ -1,13 +1,11 @@
 {
   "id": "telegram",
   "kind": "human-channel",
-  "supportsBadges": false,
   "displayName": "Telegram",
   "tier": "stable",
   "scope": "hub",
   "sfSymbol": "paperplane.fill",
   "tint": "blue",
-  "cliFlag": false,
   "command": [
     "./bin/cito-plugin-telegram"
   ],

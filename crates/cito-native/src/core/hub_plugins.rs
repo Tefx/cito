@@ -22,14 +22,8 @@ pub fn discover(
     if let Some(state) = user_root.and_then(Path::parent) {
         super::plugins::cleanup_retired_companion(state)?;
     }
-    let mut plugins = load_plugins_from_roots(roots, user_root, true, |plugin, manifest| {
-        // Native discovery defaults missing or non-string scope to "hub";
-        // Hub admission allows the default only when scope was omitted.
-        plugin.kind == "human-channel"
-            && plugin.channel.hub_scoped
-            && manifest.get("scope").is_none_or(Value::is_string)
-    })
-    .plugins;
+    let mut plugins =
+        load_plugins_from_roots(roots, user_root, true, |plugin| plugin.channel.hub_scoped).plugins;
     plugins.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(plugins)
 }

@@ -1303,6 +1303,18 @@ fn cached_fingerprint_does_not_authorize_an_unrelated_process_command() {
     }
 }
 #[test]
+fn bundled_manifests_omit_fields_that_do_not_apply_to_their_kind() {
+    let manifest = |id: &str| read_json(root().join("plugins").join(id).join("plugin.json"));
+    for id in ["antigravity", "claude", "codex", "pi"] {
+        assert!(manifest(id).get("scope").is_none(), "{id}");
+    }
+    let manifest = manifest("telegram");
+    assert_eq!(manifest["scope"], "hub");
+    assert!(manifest.get("supportsBadges").is_none());
+    assert!(manifest.get("cliFlag").is_none());
+}
+
+#[test]
 fn harnesses_without_a_badge_surface_reject_badge_updates_and_clears() {
     let f = Fixture::new(json!({}));
     for (id, binary) in [

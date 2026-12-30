@@ -2,9 +2,9 @@ use super::publication::{copy_dir_recursive, publish_directory, Candidate};
 use crate::core::primitives::CITO_VERSION;
 use crate::plugins::{
     self, resolve_package_root, selected_plugin_dir, stable_path, staged_plugins_dir,
-    try_random_hex, valid_plugin_command, LoadedPlugins, PluginDescriptor,
+    valid_plugin_command, LoadedPlugins, PluginDescriptor,
 };
-use crate::support::shell_quote;
+use crate::support::{shell_quote, try_random_hex};
 use std::{
     env, fs,
     os::unix::fs::PermissionsExt,

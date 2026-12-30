@@ -427,7 +427,7 @@ pub(super) fn run_login(
         }) {
             return Err(s.hub_error(&hub).map_or(
                 "Daemon did not adopt the saved credential".into(),
-                |(error, _)| error.clone(),
+                |(error, _)| error.to_owned(),
             ));
         }
         Ok(())

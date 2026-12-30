@@ -240,7 +240,7 @@ fn oversized_sse_hints_drain_without_reconnect_and_keep_following_events() {
 fn embedded_and_http_events_invalidate_after_commits_and_shutdown_cleanly() {
     for http in [false, true] {
         let dir =
-            std::env::temp_dir().join(format!("cito-events-{}", crate::plugins::random_uuid_v4()));
+            std::env::temp_dir().join(format!("cito-events-{}", crate::support::random_uuid_v4()));
         let engine = Arc::new(HubEngine::open(&dir).unwrap());
         engine.set_plugin_roots(&[]).unwrap();
         let server = http.then(|| {
@@ -1000,7 +1000,7 @@ fn close_releases_quiet_https_subscription_within_budget() {
 }
 fn fixture(bind: &str, https: bool) -> (Fixture, HubClient) {
     let dir =
-        std::env::temp_dir().join(format!("cito-backlog-{}", crate::plugins::random_uuid_v4()));
+        std::env::temp_dir().join(format!("cito-backlog-{}", crate::support::random_uuid_v4()));
     let engine = Arc::new(HubEngine::open(&dir).unwrap());
     let server = engine
         .start_server(
@@ -2008,7 +2008,7 @@ fn replacement_sse_and_local_subscriptions_bump_event_revision_when_live() {
     // Local subscription replacement: dropping a slow subscriber triggers resubscribe + bump.
     let dir = std::env::temp_dir().join(format!(
         "cito-local-resub-{}",
-        crate::plugins::random_uuid_v4()
+        crate::support::random_uuid_v4()
     ));
     let engine = Arc::new(HubEngine::open(&dir).unwrap());
     engine.set_plugin_roots(&[]).unwrap();

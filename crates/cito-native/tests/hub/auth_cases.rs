@@ -92,7 +92,7 @@ fn hub_landing_page_displays_the_advertised_name_in_an_adaptive_card() {
 
     let dir = TestDirectory(std::env::temp_dir().join(format!(
         "cito-hub-landing-{}",
-        crate::plugins::random_uuid_v4()
+        crate::support::random_uuid_v4()
     )));
     let engine = TestEngine(HubEngine::open(&dir).unwrap());
     for (mode, token, explicit, expected) in [
@@ -444,7 +444,7 @@ fn oidc_management_policy_grants_and_decisions_require_human_audience() {
         .unwrap();
     let dir = TestDirectory(std::env::temp_dir().join(format!(
         "cito-management-{}",
-        crate::plugins::random_uuid_v4()
+        crate::support::random_uuid_v4()
     )));
     let engine = TestEngine(HubEngine::open_with_auth_mode(&dir, "oidc").unwrap());
     let server = engine.start_server("127.0.0.1", 0, auth).unwrap();
@@ -628,7 +628,7 @@ fn required_oidc_roles_gate_verified_tokens_for_rpc_and_events() {
 
     let dir = TestDirectory(std::env::temp_dir().join(format!(
         "cito-oidc-roles-{}",
-        crate::plugins::random_uuid_v4()
+        crate::support::random_uuid_v4()
     )));
     let engine = TestEngine(HubEngine::open(&dir).unwrap());
     let server = engine.start_server("127.0.0.1", 0, auth).unwrap();
@@ -1370,7 +1370,7 @@ fn sse_does_not_start_for_a_token_admitted_only_by_validation_leeway() {
     };
     let dir = std::env::temp_dir().join(format!(
         "cito-sse-expiry-{}",
-        crate::plugins::random_uuid_v4()
+        crate::support::random_uuid_v4()
     ));
     let engine = crate::core::hub::HubEngine::open(&dir).unwrap();
     let server = engine.start_server("127.0.0.1", 0, auth).unwrap();
@@ -1414,7 +1414,7 @@ fn sse_valid_token_stops_before_an_event_arrives_after_expiry() {
     let principal = verifier.verify(&token).unwrap();
     let dir = std::env::temp_dir().join(format!(
         "cito-sse-transition-{}",
-        crate::plugins::random_uuid_v4()
+        crate::support::random_uuid_v4()
     ));
     let engine = crate::core::hub::HubEngine::open(&dir).unwrap();
     let server = engine

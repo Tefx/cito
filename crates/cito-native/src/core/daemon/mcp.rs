@@ -3,18 +3,19 @@ use super::{
     projection::directory_identity,
     shutdown_requested, DaemonService, HubAccess, HubWorker,
 };
+use crate::core::primitives::split_scoped_id;
 use crate::core::{
-    cli::hub_auth_copy,
     http_boundary::{coded_error, ErrorCode},
     hub::configured_auth_mode,
     identity::{
         format_signal_reference, hash, iso, listener_id, normalize_slug, sanitize_message,
         signal_reference, string, valid_raw_id, InboxAckSelector,
     },
+    presentation::hub_auth_copy,
     registration::{distinct_label, is_generic_session_label},
     state::{DetachTarget, INBOX_SIGNAL_BYTES, SINGLE_ROW_RESERVE},
 };
-use crate::plugins::{now_ms, random_uuid_v4};
+use crate::support::{now_ms, random_uuid_v4};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -454,9 +455,7 @@ impl ToolCall {
                 if name == "local" && implicit_send(args, caller.as_ref()) {
                     return true;
                 }
-                string(args, "to")
-                    .split_once(':')
-                    .map_or(hub.as_str(), |(prefix, _)| prefix)
+                split_scoped_id(string(args, "to")).map_or(hub.as_str(), |(prefix, _)| prefix)
                     == name
             }
             Self::Unlisten { hubs, .. } => hubs.iter().any(|hub| hub == name),
@@ -971,7 +970,7 @@ impl DaemonService {
 // Read only a candidate qualifier here; the reference parsers remain the
 // authority for namespace, legacy ambiguity and raw ID validation.
 fn reference_qualifier(reference: &str) -> Option<&str> {
-    let (name, _) = reference.split_once(':')?;
+    let (name, _) = split_scoped_id(reference)?;
     crate::core::primitives::validate_hub_name(name).then_some(name)
 }
 

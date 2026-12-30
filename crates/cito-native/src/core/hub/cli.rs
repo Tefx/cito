@@ -245,7 +245,7 @@ fn hub_cli(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 #[test]
 fn standalone_contention_never_opens_the_database() {
-    let dir = TestDirectory(std::env::temp_dir().join(crate::plugins::random_uuid_v4()));
+    let dir = TestDirectory(std::env::temp_dir().join(crate::support::random_uuid_v4()));
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let run = || {

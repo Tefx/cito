@@ -1,6 +1,7 @@
 //! Action admission, local edits and capture of deferred Hub work.
 use super::*;
 use crate::core::daemon::HubAccess;
+use crate::core::primitives::LOCAL_HUB_URL;
 use crate::core::state::{ActivityBulk, ActivityMutation};
 
 pub(super) fn edit_host<S: std::borrow::BorrowMut<DaemonService>>(
@@ -555,7 +556,7 @@ impl DaemonService {
                         if hub != "local" {
                             return Err("NOT_FOUND: Unknown hub".into());
                         }
-                        v["hubs"][&hub] = json!({"url":"local://"});
+                        v["hubs"][&hub] = json!({"url":LOCAL_HUB_URL});
                     }
                     set_profile_enabled(self, v, &hub, enabled)
                 })?;

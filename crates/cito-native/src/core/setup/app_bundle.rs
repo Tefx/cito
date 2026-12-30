@@ -104,7 +104,7 @@ pub(super) fn bundle_inputs(
     let roots: Vec<_> = distribution_roots(pkg_root, Some(state_dir))
         .map(|dir| (dir, true))
         .collect();
-    let shipped = load_plugins_from_roots(&roots, None, false, |_, _| true).plugins;
+    let shipped = load_plugins_from_roots(&roots, None, false, |_| true).plugins;
     for plugin in &shipped {
         if !valid_plugin_command(&plugin.plugin_dir, &plugin.command[0]) {
             return Err(format!(
@@ -141,7 +141,7 @@ pub(super) fn build_mac_app_bundle_from_root(
     // displaced daemon into staging and loses its executable on unlink.
     let parent = destination.parent().ok_or("Missing application parent")?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    let stage = parent.join(format!(".Cito-{}", crate::plugins::try_random_hex(12)?));
+    let stage = parent.join(format!(".Cito-{}", crate::support::try_random_hex(12)?));
     fs::DirBuilder::new()
         .mode(0o700)
         .create(&stage)

@@ -8,7 +8,7 @@ impl Fixture {
     pub(super) fn new() -> Self {
         let dir = std::env::temp_dir().join(format!(
             "cito-hub-regression-{}",
-            super::super::plugins::random_uuid_v4()
+            crate::support::random_uuid_v4()
         ));
         let hub = HubEngine::open(&dir).unwrap();
         hub.pause_worker();
@@ -56,7 +56,8 @@ impl Fixture {
             &self.dir,
             "sample",
             vec![],
-            json!({"serviceIdentity":{"field":"credential","separator":":"}}),
+            json!({"fields":[{"scope":"hub","key":"credential","type":"secret"}],
+                "serviceIdentity":{"field":"credential","separator":":"}}),
         )
     }
 }
@@ -98,7 +99,7 @@ fn push_admin_inspects_standalone_databases_without_modifying_them(
     use sha2::{Digest, Sha256};
     use std::{fs, os::unix::fs::PermissionsExt};
     let dir = TestDirectory(
-        std::env::temp_dir().join(format!("backup #?%{}", crate::plugins::random_uuid_v4())),
+        std::env::temp_dir().join(format!("backup #?%{}", crate::support::random_uuid_v4())),
     );
     let source = dir.join("source.sqlite");
     let backup = dir.join("backup");
@@ -172,7 +173,7 @@ fn push_admin_inspects_standalone_databases_without_modifying_them(
 fn push_list_does_not_ignore_uncheckpointed_schema_changes(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use std::{fs, os::unix::fs::PermissionsExt};
-    let dir = TestDirectory(std::env::temp_dir().join(crate::plugins::random_uuid_v4()));
+    let dir = TestDirectory(std::env::temp_dir().join(crate::support::random_uuid_v4()));
     let db = HubEngine::open_database(&dir)?;
     let backup = dir.join("backup");
     fs::create_dir(&backup)?;
@@ -231,7 +232,7 @@ fn push_list_does_not_ignore_uncheckpointed_schema_changes(
 #[test]
 fn legacy_event_schema_preserves_subscriptions_and_delivery_state(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let dir = TestDirectory(std::env::temp_dir().join(crate::plugins::random_uuid_v4()));
+    let dir = TestDirectory(std::env::temp_dir().join(crate::support::random_uuid_v4()));
     let old = Database::open(&dir.join("hub.sqlite"))?;
     assert_eq!(push_cli(&dir, PUSH_ADD).unwrap_err(), PUSH_RESTART);
     old.execute("CREATE TABLE hub_event_subscriptions(subscription_id TEXT PRIMARY KEY,principal_id TEXT NOT NULL,node_id TEXT NOT NULL,binding_generation INTEGER NOT NULL,callback_url TEXT NOT NULL,event_name TEXT NOT NULL,arguments_json TEXT NOT NULL,canonical_key TEXT NOT NULL UNIQUE,secret_b64 TEXT NOT NULL,delivery_mode TEXT NOT NULL,status TEXT NOT NULL,expires_at_ms INTEGER NOT NULL,created_at_ms INTEGER NOT NULL,updated_at_ms INTEGER NOT NULL)", &[])?;
@@ -1145,7 +1146,7 @@ mod event_push_tests {
         }
         fn with_hosts(allowed: &str, self_service: &str, timeout: Option<Duration>) -> Self {
             let peer = Peer::new();
-            let dir = TestDirectory(std::env::temp_dir().join(crate::plugins::random_uuid_v4()));
+            let dir = TestDirectory(std::env::temp_dir().join(crate::support::random_uuid_v4()));
             let mut client = peer.client();
             if let Some(timeout) = timeout {
                 client.timeout = timeout;
@@ -2100,7 +2101,7 @@ mod event_push_tests {
             ("none", "localhost", -32024),
             ("token", "localhost", -32027),
         ] {
-            let dir = TestDirectory(std::env::temp_dir().join(crate::plugins::random_uuid_v4()));
+            let dir = TestDirectory(std::env::temp_dir().join(crate::support::random_uuid_v4()));
             let hub = TestEngine(
                 HubEngine::open_configured(
                     &dir,

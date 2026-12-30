@@ -5,7 +5,8 @@ use super::{
     app_bundle::build_mac_app_bundle_from_root, publication::Candidate, removal::deferred_detach,
 };
 use crate::core::primitives::CITO_VERSION;
-use crate::plugins::{random_hex, staged_plugins_dir, LoadedPlugins};
+use crate::plugins::{staged_plugins_dir, LoadedPlugins};
+use crate::support::random_hex;
 use serde_json::{json, Value};
 use std::{
     collections::HashSet,
@@ -796,7 +797,7 @@ fn cli_uninstall_covers_state_and_home_bundles_without_duplicate_actions() {
                 fs::write(&external_config, "{}").unwrap();
                 let backup = external_config.with_file_name(format!(
                     "config.json.bak.{}",
-                    crate::plugins::random_uuid_v4()
+                    crate::support::random_uuid_v4()
                 ));
                 let lock = external_config.with_file_name("config.json.lock");
                 fs::write(&backup, "private backup").unwrap();

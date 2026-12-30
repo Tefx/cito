@@ -16,7 +16,7 @@ impl Drop for Descendant {
 fn child_exit_is_not_masked_by_a_descendants_inherited_stdout() {
     let root = crate::core::hub::TestDirectory(std::env::temp_dir().join(format!(
         "cito-child-exit-{}",
-        crate::plugins::random_uuid_v4()
+        crate::support::random_uuid_v4()
     )));
     let dir = root.join("sample");
     fs::create_dir_all(&dir).unwrap();
@@ -69,7 +69,7 @@ fn child_exit_is_not_masked_by_a_descendants_inherited_stdout() {
 fn shutdown_of_exited_child_drains_complete_receipts_before_reaping() {
     let root = crate::core::hub::TestDirectory(std::env::temp_dir().join(format!(
         "cito-exit-receipts-{}",
-        crate::plugins::random_uuid_v4()
+        crate::support::random_uuid_v4()
     )));
     let dir = root.join("sample");
     fs::create_dir_all(&dir).unwrap();
@@ -135,7 +135,7 @@ print(json.dumps({'op': 'delivered', 'delivery_id': 'truncated'}), end='')
 #[test]
 fn shutdown_after_reap_leaves_descendants_unsignaled_and_interrupts_idle_reader() {
     let root = crate::core::hub::TestDirectory(
-        std::env::temp_dir().join(format!("cito-reaped-{}", crate::plugins::random_uuid_v4())),
+        std::env::temp_dir().join(format!("cito-reaped-{}", crate::support::random_uuid_v4())),
     );
     let dir = root.join("sample");
     fs::create_dir_all(&dir).unwrap();
@@ -206,7 +206,7 @@ fn retained_stdout_prefix_counts_toward_the_frame_limit() {
 fn channel_inventory_uses_manifest_snapshot_until_plugin_roots_reload() {
     let root = crate::core::hub::TestDirectory(std::env::temp_dir().join(format!(
         "cito-channel-metadata-{}",
-        crate::plugins::random_uuid_v4()
+        crate::support::random_uuid_v4()
     )));
     let plugins = root.join("plugins");
     let dir = plugins.join("sample");
@@ -269,7 +269,7 @@ fn channel_inventory_uses_manifest_snapshot_until_plugin_roots_reload() {
 fn native_and_hub_manifests_share_validation_and_script_entrypoint_rules() {
     let root = std::env::temp_dir().join(format!(
         "cito-manifest-parity-{}",
-        crate::plugins::random_uuid_v4()
+        crate::support::random_uuid_v4()
     ));
     let roots = vec![(root.clone(), false)];
     let dir = root.join("sample");
@@ -326,7 +326,7 @@ fn native_and_hub_manifests_share_validation_and_script_entrypoint_rules() {
 fn user_root_aliases_retire_staged_copies_without_retiring_builtin_roots() {
     let dir = std::env::temp_dir().join(format!(
         "cito-hub-root-alias-{}",
-        crate::plugins::random_uuid_v4()
+        crate::support::random_uuid_v4()
     ));
     let user = dir.join("state/plugins");
     let alias = dir.join("alias");
@@ -377,7 +377,7 @@ fn user_root_aliases_retire_staged_copies_without_retiring_builtin_roots() {
 fn hub_root_subdirectories_have_deterministic_validation_order() {
     let dir = std::env::temp_dir().join(format!(
         "cito-hub-discovery-order-{}",
-        crate::plugins::random_uuid_v4()
+        crate::support::random_uuid_v4()
     ));
     for name in ["z-invalid", "a-invalid"] {
         fs::create_dir_all(dir.join(name)).unwrap();
@@ -406,7 +406,7 @@ fn hub_root_subdirectories_have_deterministic_validation_order() {
 fn packaged_channel_plugin_roots_resolve_and_preserve_override_order() {
     let dir = std::env::temp_dir().join(format!(
         "cito-plugin-roots-{}",
-        crate::plugins::random_uuid_v4()
+        crate::support::random_uuid_v4()
     ));
     struct Cleanup(PathBuf);
     impl Drop for Cleanup {
@@ -510,7 +510,7 @@ fn runnable_packaged_channel_wins_over_staged_copy_in_native_and_hub() {
 
     let root = crate::core::hub::TestDirectory(std::env::temp_dir().join(format!(
         "cito-packaged-precedence-{}",
-        crate::plugins::random_uuid_v4()
+        crate::support::random_uuid_v4()
     )));
     let contents = root.join("Cito.app/Contents");
     let worker = contents.join("MacOS/test-worker");

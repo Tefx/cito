@@ -1,6 +1,7 @@
 use super::http_client::{http_request, HttpDeadline, HTTP_TLS};
 use super::primitives;
 pub use super::primitives::validate_user;
+use crate::core::primitives::LOCAL_HUB_URL;
 use crate::oidc_constants::OIDC_DEFAULT_SCOPES;
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
@@ -107,7 +108,7 @@ pub(super) fn configured_hub_url(cfg: &Value) -> &str {
     cfg.get("url")
         .or_else(|| cfg.get("natsUrl"))
         .and_then(Value::as_str)
-        .unwrap_or("local://")
+        .unwrap_or(LOCAL_HUB_URL)
 }
 
 pub fn hub_authority_url(config: &Value) -> String {
@@ -176,11 +177,11 @@ pub fn resolve_hub_trust(
             })
             .and_then(|profile| profile.get("trust"))
     });
-    HubTrust::from_config(choice, endpoint == "local://")
+    HubTrust::from_config(choice, endpoint == LOCAL_HUB_URL)
 }
 
 fn is_embedded_url(profile: &Value) -> bool {
-    matches!(configured_hub_url(profile).trim(), "local" | "local://")
+    primitives::is_local_hub_url(configured_hub_url(profile))
 }
 
 fn complete_hub_profiles(hubs: &mut Map<String, Value>, requested: Option<&str>) -> String {
@@ -203,7 +204,7 @@ fn complete_hub_profiles(hubs: &mut Map<String, Value>, requested: Option<&str>)
             !is_embedded_url(profile) || name == embedded || !profile.is_object()
         });
         let profile = hubs.get_mut(embedded).expect("Retained embedded Hub");
-        profile["url"] = json!("local://");
+        profile["url"] = json!(LOCAL_HUB_URL);
         profile["authMode"] = json!("none");
     }
     let default = requested
@@ -222,7 +223,7 @@ fn complete_hub_profiles(hubs: &mut Map<String, Value>, requested: Option<&str>)
     if embedded.is_none() && !hubs.contains_key("local") {
         hubs.insert(
             "local".into(),
-            json!({"url":"local://", "authMode":"none", "trust":"trusted", "enabled":true}),
+            json!({"url":LOCAL_HUB_URL, "authMode":"none", "trust":"trusted", "enabled":true}),
         );
         if requested == Some("local") || !hub_enabled(&hubs[&default]) {
             return "local".into();
@@ -361,7 +362,7 @@ impl ConfigSnapshot {
         let (default, profiles, _) = self.normalized()?;
         let remote_default = profiles
             .get(&default)
-            .is_some_and(|p| hub_enabled(p) && configured_hub_url(p) != "local://");
+            .is_some_and(|p| hub_enabled(p) && configured_hub_url(p) != LOCAL_HUB_URL);
         Ok((self.raw_config()?, remote_default))
     }
 
@@ -734,7 +735,7 @@ pub(super) fn validate_default_hub_refs(config: &Map<String, Value>) -> Result<(
     let implicit_local = hubs.is_none_or(|hubs| {
         !hubs
             .values()
-            .any(|profile| configured_hub_url(profile) == "local://")
+            .any(|profile| configured_hub_url(profile) == LOCAL_HUB_URL)
     });
     for key in ["default_hub", "defaultHub"] {
         if config.get(key).is_some_and(|value| {
@@ -758,7 +759,7 @@ pub(super) fn read_normalized_config(path: &Path) -> Result<NormalizedConfig, St
 fn fresh_config() -> Map<String, Value> {
     Map::from_iter([(
         "hubs".into(),
-        json!({"local":{"url":"local://","autoListen":true}}),
+        json!({"local":{"url":LOCAL_HUB_URL,"autoListen":true}}),
     )])
 }
 
@@ -814,7 +815,7 @@ pub fn try_normalize_existing_config(raw: Option<&str>) -> Result<NormalizedConf
             Some(url) => url
                 .as_str()
                 .ok_or("INVALID_INPUT: Hub URL must be a string")?,
-            None => "local://",
+            None => LOCAL_HUB_URL,
         };
         let url = primitives::saved_hub_url(url)?.to_owned();
         if hm.get("user").is_some_and(|user| !valid_profile_user(user)) {
@@ -823,12 +824,12 @@ pub fn try_normalize_existing_config(raw: Option<&str>) -> Result<NormalizedConf
         let auth = auth?;
         validate_default_session_scope(
             hm.get("defaultSessionScope"),
-            Some(url != "local://" && auth == "oidc"),
+            Some(url != LOCAL_HUB_URL && auth == "oidc"),
         )?;
         // Older profiles may contain an empty placeholder. Keep them loadable
         // so the daemon can start and the user can repair their credentials.
         validate_hub_token(hm.get("token").filter(|value| value.as_str() != Some("")))?;
-        let trust = HubTrust::from_config(hm.get("trust"), url == "local://")?;
+        let trust = HubTrust::from_config(hm.get("trust"), url == LOCAL_HUB_URL)?;
         hm.insert("trust".into(), json!(trust.as_str()));
         hm.insert("authMode".into(), json!(auth));
         hm.remove("request_id");
@@ -998,7 +999,7 @@ pub fn merge_hub_config(base: &Value, patch: &Value) -> Result<Value, String> {
                 .ok_or("INVALID_INPUT: Hub URL must be a string")?
         )?);
     } else if base.is_object() && is_embedded_url(&base) {
-        base["url"] = json!("local://");
+        base["url"] = json!(LOCAL_HUB_URL);
     }
     let mut merged = base.as_object().cloned().unwrap_or_default();
     let endpoint_changed = patch.get("url").is_some()
@@ -1074,7 +1075,7 @@ pub(super) fn unique_hub_at_endpoint<'a>(
     patch: &Value,
 ) -> Result<Option<&'a str>, String> {
     let url = configured_hub_url(patch);
-    if url == "local://" {
+    if url == LOCAL_HUB_URL {
         return Ok(None);
     }
     let mut matching = hubs.into_iter().flatten().filter(|(_, saved)| {
@@ -1328,7 +1329,7 @@ fn probe_deadline() -> HttpDeadline<'static> {
 }
 
 pub fn probe_hub_health(base: &str, enabled: bool) -> HubProbeOutcome {
-    if !enabled || base == "local://" {
+    if !enabled || base == LOCAL_HUB_URL {
         return HubProbeOutcome::Skipped;
     }
     let url = match primitives::hub_endpoint_url(base, "/health") {
@@ -1439,7 +1440,7 @@ fn apply_hub_auth(mut config: Value, health: &HubProbeOutcome) -> Result<Value, 
     if let Some(name) = health.name() {
         config["discovered_name"] = json!(name);
     }
-    if config["url"] == "local://" {
+    if config["url"] == LOCAL_HUB_URL {
         validate_default_session_scope(config.get("defaultSessionScope"), Some(false))?;
         config["authMode"] = json!("none");
         return Ok(config);
@@ -2424,7 +2425,7 @@ mod tests {
         let dir = PathBuf::from(std::env::var("HOME").expect("isolated HOME")).join(format!(
             "cito-config-lock-{}-{}",
             std::process::id(),
-            crate::plugins::random_hex(6)
+            crate::support::random_hex(6)
         ));
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.json");
@@ -2467,7 +2468,7 @@ mod tests {
     fn process_locks_serialize_updates() {
         let dir = PathBuf::from(std::env::var("HOME").expect("isolated HOME")).join(format!(
             "cito-process-lock-{}",
-            crate::plugins::random_hex(6)
+            crate::support::random_hex(6)
         ));
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("counter");
@@ -2508,7 +2509,7 @@ mod tests {
     #[test]
     fn dry_run_lock_does_not_create_paths() {
         let path = PathBuf::from(std::env::var("HOME").expect("isolated HOME"))
-            .join(format!("cito-dry-{}", crate::plugins::random_hex(6)))
+            .join(format!("cito-dry-{}", crate::support::random_hex(6)))
             .join("config.json");
         with_config_lock_mode(&path, true, || Ok(())).unwrap();
         assert!(!path.parent().unwrap().exists());

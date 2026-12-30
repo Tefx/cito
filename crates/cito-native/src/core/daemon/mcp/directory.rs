@@ -1,6 +1,7 @@
 //! Directory flights, candidate ranking and per-Hub route selection.
 use super::super::projection::{include_local_peers, HubSample};
 use super::*;
+use crate::core::primitives::scoped_id;
 use crate::core::transport::HubClient;
 
 struct DirectoryCandidate {
@@ -201,7 +202,7 @@ impl HubAccess {
             if mru.is_empty() {
                 return usize::MAX;
             }
-            mru.get(format!("{hub}:{}", string(row, "public_id")).as_str())
+            mru.get(scoped_id(hub, string(row, "public_id"), true).as_str())
                 .copied()
                 .unwrap_or(usize::MAX)
         };
@@ -287,9 +288,11 @@ impl HubAccess {
                         }
                         let attachments = std::cell::OnceCell::new();
                         let host_matches = |term: &str| {
-                            let term = term.to_lowercase();
                             let contains = |source: &Value, key: &str| {
-                                string(source, key).to_lowercase().contains(&term)
+                                crate::core::mcp_protocol::directory_contains(
+                                    string(source, key),
+                                    term,
+                                )
                             };
                             if row["channels"].as_object().is_none_or(|c| c.is_empty()) {
                                 return contains(row, "host_name") || contains(row, "host_id");
@@ -313,9 +316,10 @@ impl HubAccess {
                             }
                             let field = if *key == "user" { "owner_user" } else { key };
                             !filter.is_empty()
-                                && !string(row, field)
-                                    .to_ascii_lowercase()
-                                    .contains(&filter.to_ascii_lowercase())
+                                && !crate::core::mcp_protocol::directory_contains(
+                                    string(row, field),
+                                    filter,
+                                )
                         }) {
                             continue;
                         }
@@ -585,7 +589,7 @@ impl HubAccess {
                         (peer.active, peer.row["hub"] == selected.row["hub"], json!({
                             "hub": name,
                             "display_address": crate::core::identity::qualify_address(name, string(&peer.row, "display_address").into()),
-                            "scoped_id": format!("{name}:{}", string(&peer.row, "public_id")),
+                            "scoped_id": scoped_id(name, string(&peer.row, "public_id"), true),
                             "trust": peer.row["trust"],
                             "availability": if peer.active { "ACTIVE" } else { "DISCONNECTED_RETAINED" }
                         }))

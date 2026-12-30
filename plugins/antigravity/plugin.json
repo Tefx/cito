@@ -6,7 +6,6 @@
   "displayName": "Antigravity",
   "tier": "stable",
   "surfaces": "agy CLI · Antigravity.app",
-  "scope": "hub",
   "sfSymbol": "sparkles",
   "tint": "indigo",
   "cliFlag": true,

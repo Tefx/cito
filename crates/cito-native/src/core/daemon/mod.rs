@@ -1,6 +1,7 @@
 use self::channels::ChannelInventory;
 use self::http_actions::{handle_http, respond, InteractiveLogin};
 use self::ui_ipc::{spawn_ui, UiChild, UiLaunch, UiMailbox};
+use crate::core::primitives::scoped_id;
 use crate::core::{
     config::{
         probe_hub_health, repair_default_hub, same_effective_hub_config,
@@ -9,9 +10,7 @@ use crate::core::{
     host_hub,
     hub::HubEngine,
     identity::{effective_host_name, format_signal_reference, os_host_name, string},
-    primitives::{
-        canonical_hub_endpoint, same_canonical_hub_endpoint, CITO_VERSION, UNRESOLVED_HUB_URL_ERROR,
-    },
+    primitives::{canonical_hub_endpoint, same_canonical_hub_endpoint, CITO_VERSION},
     receiver::poll_listener,
     registration::{self, detach_channel_expected, HostName},
     signals::{handle_daemon_sig, request_shutdown, shutdown_requested, wake_daemon, SIGNAL_PIPE},
@@ -19,8 +18,9 @@ use crate::core::{
     transport::HubClient,
     updater::{self, InstallOwnership, UpdateState},
 };
-use crate::plugins::{now_ms, random_uuid_v4, LoadedPlugins, NativeConfig};
+use crate::plugins::{now_ms, LoadedPlugins, NativeConfig};
 use crate::setup::ensure_cli_shims_native;
+use crate::support::random_uuid_v4;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -152,10 +152,27 @@ struct McpObservation {
 
 type McpResult = (String, Arc<AtomicBool>, Instant, u64, HubProbeOutcome);
 
+enum HubIssue {
+    Reported { message: String, transient: bool },
+    UnresolvedEndpoint(String),
+    ConflictingEndpoint(String),
+}
+
+impl HubIssue {
+    fn diagnostic(&self) -> (&str, bool) {
+        match self {
+            Self::Reported { message, transient } => (message, *transient),
+            Self::UnresolvedEndpoint(message) | Self::ConflictingEndpoint(message) => {
+                (message, false)
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct HubRuntime {
     control: Option<HubControl>,
-    last_error: Option<(String, bool)>,
+    last_error: Option<HubIssue>,
     channel_inventory: Option<Arc<ChannelInventory>>,
     mcp_health: Option<McpObservation>,
     observations: HashMap<HubWorker, (u64, Instant)>,
@@ -319,8 +336,6 @@ pub struct DaemonService {
     activity_hub: String,
     activity_query: String,
 }
-
-pub use super::cli::run_cli_command;
 
 impl DaemonService {
     fn open_databases(config: &NativeConfig) -> Result<(LocalState, Arc<HubEngine>), String> {
@@ -556,7 +571,7 @@ impl HubAccess {
         // Unlike a displayed address, history must stay scoped when another
         // Hub is connected or the default changes.
         self.state
-            .record_directory_reference(&format!("{hub}:{public_id}"), now_ms())
+            .record_directory_reference(&scoped_id(hub, public_id, true), now_ms())
     }
 
     fn qualify_reference(&self, hub: &str) -> bool {
@@ -570,11 +585,7 @@ impl HubAccess {
     }
 
     fn scoped(&self, hub: &str, id: &str) -> String {
-        if !self.qualify_reference(hub) && !id.contains(':') {
-            id.into()
-        } else {
-            format!("{hub}:{id}")
-        }
+        scoped_id(hub, id, self.qualify_reference(hub))
     }
 }
 impl DaemonService {

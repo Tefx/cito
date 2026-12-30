@@ -1220,7 +1220,7 @@ mod tests {
 
     #[test]
     fn admin_list_distinguishes_an_empty_database_from_a_missing_one() {
-        let dir = TestDirectory(std::env::temp_dir().join(crate::plugins::random_uuid_v4()));
+        let dir = TestDirectory(std::env::temp_dir().join(crate::support::random_uuid_v4()));
         let list = |path: &Path| {
             admin_cli(
                 &[

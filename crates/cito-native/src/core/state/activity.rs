@@ -1,6 +1,7 @@
 //! Activity persistence transitions; HTTP/UI callers only select operations and project results.
 use super::*;
 use crate::core::identity::valid_raw_id;
+use crate::core::primitives::split_scoped_id;
 use sha2::{Digest, Sha256};
 use std::{
     borrow::Cow,
@@ -185,7 +186,7 @@ fn exact_ack_ids<'a>(
         .map(|id| {
             let id = id.as_str().ok_or("INVALID_INPUT: Invalid signal ID")?;
             let pair = if hub.is_empty() {
-                id.split_once(':')
+                split_scoped_id(id)
             } else {
                 Some((hub, id))
             };

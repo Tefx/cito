@@ -1,5 +1,6 @@
 //! Discovery demand, available sessions and automatic enrollment policy.
 use super::*;
+use crate::core::primitives::LOCAL_HUB_URL;
 
 fn dead_active_endpoint(prior: &Value, candidate: &Value) -> bool {
     prior["status"] == "ACTIVE"
@@ -65,7 +66,7 @@ impl DaemonService {
                     return Err("STALE_GENERATION: Hub configuration changed; retry".into());
                 }
                 if v["hubs"][hub].is_null() && hub == "local" {
-                    v["hubs"][hub] = json!({"url":"local://"});
+                    v["hubs"][hub] = json!({"url":LOCAL_HUB_URL});
                 }
                 v["hubs"][hub]["autoListen"] = json!(enabled);
                 Ok(())

@@ -13,6 +13,7 @@ use std::sync::mpsc;
 use crate::core::{
     auth::HubAuth,
     hub::{TestDirectory, TestEngine},
+    primitives::UNRESOLVED_HUB_URL_ERROR,
 };
 
 impl DaemonService {
@@ -425,7 +426,7 @@ fn login_request_rejection_preserves_existing_hub_diagnostic() -> Result<(), Str
         assert!(error.starts_with(code), "{error}");
         assert_eq!(
             service.lock().unwrap().hub_error(hub),
-            Some(&("Existing diagnostic".into(), false))
+            Some(("Existing diagnostic", false))
         );
     }
     Ok(())
@@ -1624,7 +1625,7 @@ fn unjoinable_saved_hub_is_isolated_without_mutating_bindings() -> Result<(), St
         assert_eq!(
             service
                 .hub_error("work")
-                .map(|(e, transient)| (e.starts_with(UNRESOLVED_HUB_URL_ERROR), *transient)),
+                .map(|(e, transient)| (e.starts_with(UNRESOLVED_HUB_URL_ERROR), transient)),
             enabled.then_some((true, false))
         );
         for hub in ["local", "personal"] {
@@ -4512,10 +4513,23 @@ fn session_id_search_is_directory_only_before_and_after_registration() -> Result
     let candidate = &before["local_candidates"][0];
     assert_eq!(candidate["session_id"], "session-1");
     assert_eq!(before["peers"], json!([]));
-    let enrolled = s.listen("local", &json!({"about":"Available for review"}), candidate)?;
+    let mut caller = candidate.clone();
+    caller["repo"] = json!("acme/Überblick");
+    let enrolled = s.listen("local", &json!({"about":"Available for review"}), &caller)?;
     let after = s.action(&query)?;
     assert_eq!(after["peers"][0]["scoped_id"], enrolled["listener_id"]);
     assert_eq!(after["local_candidates"], json!([]));
+    for filters in [
+        json!({"repo":"überblick"}),
+        json!({"query":"repo:ÜBERBLICK"}),
+    ] {
+        let found = s.tool("cito_find", &filters, &json!({}))?;
+        assert_eq!(found["matched_count"], 1);
+        assert_eq!(
+            found["listeners"][0]["listener_id"],
+            enrolled["canonical_listener_id"]
+        );
+    }
     assert_eq!(
         s.tool(
             "cito_find",
@@ -4861,7 +4875,7 @@ fn startup_heals_only_active_non_pid_bound_endpoint_corruption() -> Result<(), S
     let config = profile_config(&dir, json!({}));
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
     let mut plugins =
-        crate::plugins::load_plugins_from_roots(&[(root, true)], None, false, |_, _| true);
+        crate::plugins::load_plugins_from_roots(&[(root, true)], None, false, |_| true);
     plugins
         .plugins
         .retain(|plugin| matches!(plugin.id.as_str(), "claude" | "codex"));
@@ -8459,7 +8473,7 @@ fn reload_fences_existing_aliases_and_skips_competing_slots() -> Result<(), Stri
             ("work", host_hub::duplicate_hub_error("primary")),
         ] {
             assert!(!service.slots.contains_key(name));
-            assert_eq!(service.hub_error(name), Some(&(error, false)));
+            assert_eq!(service.hub_error(name), Some((error.as_str(), false)));
             let id = string(
                 active.iter().find(|r| r["hub"] == name).unwrap(),
                 "listener_id",
@@ -8743,7 +8757,10 @@ fn config_mutation_rejects_non_objects_under_lock() -> Result<(), String> {
                 &json!({"op":"setup_save_hub","name":"user","name_explicit":true,"url":"https://user.example.com","enabled":false}),
             )?;
             assert!(service.action(&json!({"op":"setup_save_hub","edit":true,"original_name":"user","name":"user","url":"http://"})).is_err());
-            let user_error = service.hub_error("user").unwrap().clone();
+            let user_error = service
+                .hub_error("user")
+                .map(|(error, transient)| (error.to_owned(), transient))
+                .unwrap();
             for requested in ["!!!", "local", "Local", "LOCAL", "acme-cloud"] {
                 let before = fs::read(&config.config_path).map_err(|e| e.to_string())?;
                 assert!(service.action(&json!({"op":"setup_save_hub","name":requested,"name_explicit":true,"url":"https://different.example.com","enabled":false,"authMode":"none"})).is_err());
@@ -8752,9 +8769,15 @@ fn config_mutation_rejects_non_objects_under_lock() -> Result<(), String> {
                     before
                 );
             }
-            assert_eq!(service.hub_error("user").unwrap(), &user_error);
+            assert_eq!(
+                service.hub_error("user").unwrap(),
+                (user_error.0.as_str(), user_error.1)
+            );
             assert!(service.action(&json!({"op":"setup_save_hub","edit":true,"original_name":"work","name":"work","url":"http://"})).is_err());
-            let work_error = service.hub_error("work").unwrap().clone();
+            let work_error = service
+                .hub_error("work")
+                .map(|(error, transient)| (error.to_owned(), transient))
+                .unwrap();
             for (op, requested, canonical, url) in [
                 (
                     "setup_save_hub",
@@ -8798,7 +8821,10 @@ fn config_mutation_rejects_non_objects_under_lock() -> Result<(), String> {
                     .unwrap()["error"]
                     .is_null());
                 assert!(service.hub_error(canonical).is_none());
-                assert_eq!(service.hub_error("work").unwrap(), &work_error);
+                assert_eq!(
+                    service.hub_error("work").unwrap(),
+                    (work_error.0.as_str(), work_error.1)
+                );
             }
             service.action(&json!({"op":"setup_save_hub","edit":true,"original_name":"Acme-Cloud","name":"Acme Cloud","url":"https://updated.example.com","enabled":false,"authMode":"none"}))?;
             assert_eq!(
@@ -13526,7 +13552,7 @@ fn check_remote_scope_projection(mut mode_fields: Value, auth_mode: &str) -> Res
     let oidc = auth_mode == "oidc";
     let dir = TestDirectory(std::env::temp_dir().join(format!(
         "cito-projection-{}",
-        crate::plugins::random_uuid_v4()
+        crate::support::random_uuid_v4()
     )));
     fs::create_dir_all(dir.join("home")).map_err(|e| e.to_string())?;
     let config = test_config(&dir);

@@ -1,5 +1,6 @@
 //! Inbox selection, local acknowledgements and Hub delivery.
 use super::*;
+use crate::core::primitives::scoped_id;
 
 pub(in crate::core::daemon) struct AckRetry {
     authority: Arc<str>,
@@ -179,7 +180,7 @@ impl DaemonService {
             let route = super::super::projection::sender_route(hub, row["from_listener_id"].as_str());
             let mut route_omitted = false;
             if let Some(route) = route {
-                let reply = json!(format!("{hub}:{route}"));
+                let reply = json!(scoped_id(hub, &route, true));
                 if write!(budget, ",\"reply_address\":{reply}").is_ok() {
                     signal["from"]["reply_address"] = reply;
                 } else if !signals.is_empty() {

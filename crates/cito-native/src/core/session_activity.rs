@@ -1236,7 +1236,7 @@ fn check_running(stopping: &AtomicBool) -> Result<(), String> {
     }
 }
 fn endpoint_pid(row: &Value) -> Option<u64> {
-    row["endpoint_pid"].as_u64().filter(|pid| *pid > 0)
+    super::registration::endpoint_pid(row).map(u64::from)
 }
 fn badge_request(state_dir: &std::path::Path, env: &Value, intent: &Intent) -> Value {
     json!({"op":"update_badge","endpoint_pid":intent.endpoint_pid,"session_id":intent.session_id,
@@ -1403,7 +1403,7 @@ print(json.dumps(response), flush=True)
         fn new() -> Result<Self, String> {
             let dir = std::env::temp_dir().join(format!(
                 "cito-session-activity-{}",
-                crate::plugins::random_uuid_v4()
+                crate::support::random_uuid_v4()
             ));
             fs::create_dir_all(dir.join("home")).map_err(|e| e.to_string())?;
             fs::write(dir.join("config.json"), "{}").map_err(|e| e.to_string())?;

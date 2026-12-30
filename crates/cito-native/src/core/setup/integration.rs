@@ -204,7 +204,7 @@ pub fn inspect_setup_json(
             Ok(inspection) => inspection,
             Err(error) => {
                 harnesses.push(json!({"id":p.id,"displayName":p.display_name,"tier":p.tier,
-                    "installed":null,"configured":null,"paths":[],"status":"error","error":crate::core::cli::presentation_error(&error)}));
+                    "installed":null,"configured":null,"paths":[],"status":"error","error":crate::core::presentation::presentation_error(&error)}));
                 continue;
             }
         };

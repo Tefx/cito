@@ -88,7 +88,7 @@ impl UiMailbox {
         }
     }
     pub(super) fn reopen(&self, request_id: Option<&Value>, deadline: std::time::Instant) -> bool {
-        let Ok(id) = crate::plugins::try_random_hex(16) else {
+        let Ok(id) = crate::support::try_random_hex(16) else {
             return false;
         };
         let (tx, rx) = mpsc::channel();

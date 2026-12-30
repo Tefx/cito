@@ -6,7 +6,6 @@
   "displayName": "Codex",
   "tier": "stable",
   "surfaces": "codex CLI · Codex.app · ChatGPT.app (local threads)",
-  "scope": "hub",
   "sfSymbol": "terminal.fill",
   "tint": "blue",
   "cliFlag": true,

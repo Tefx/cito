@@ -6,7 +6,6 @@
   "displayName": "Pi",
   "tier": "stable",
   "surfaces": "pi CLI",
-  "scope": "hub",
   "sfSymbol": "terminal.fill",
   "tint": "amber",
   "cliFlag": true,

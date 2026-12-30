@@ -3069,7 +3069,8 @@ fn chat_started_verifies_all_matching_bindings_and_silently_deduplicates() {
             &dir,
             "fixture",
             vec![],
-            json!({"pairing":{"privateIdentityField":"address"}}),
+            json!({"fields":[{"scope":"user","key":"address","type":"string"}],
+                "pairing":{"privateIdentityField":"address"}}),
         ));
     e.inner.db.transaction(|c| {
         c.execute("INSERT INTO hub_plugin_services(plugin_id,service_state_json) VALUES('fixture','{\"reply_floor\":10}')", &[])?;

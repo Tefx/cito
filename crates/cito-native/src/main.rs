@@ -575,7 +575,7 @@ fn main() {
         ) => {
             let (config, plugins) = plugins::load_native_config_readonly()
                 .unwrap_or_else(|e| cli::exit_cli_error("cito", &e));
-            daemon::run_cli_command(&args[1], &args[2..], &config, &plugins);
+            cli::run_cli_command(&args[1], &args[2..], &config, &plugins);
         }
         Some("mcp-stdio") | None => {
             if argv0 == "Cito" && args.get(1).is_none() {

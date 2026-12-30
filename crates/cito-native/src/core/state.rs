@@ -9,6 +9,8 @@ use super::{
     },
     mcp_protocol::{format_wake_payload, trust_label},
 };
+use crate::core::primitives::split_scoped_id;
+use crate::core::primitives::LOCAL_HUB_URL;
 use crate::support::now_ms;
 use serde_json::{json, Value};
 use std::{
@@ -197,7 +199,7 @@ fn migrate_signal_keys(c: &Connection) -> Result<(), String> {
 /// The route policy is the receiving remote profile's trust or, on the embedded
 /// route, the local host's policy for HTTP and unknown-origin signals.
 pub fn effective_trust(url: &str, remote_ingress: Option<i64>, route_trust: HubTrust) -> HubTrust {
-    if url == "local://" && remote_ingress == Some(0) {
+    if url == LOCAL_HUB_URL && remote_ingress == Some(0) {
         HubTrust::Trusted
     } else {
         route_trust
@@ -1569,7 +1571,9 @@ fn format_sender(signal: &Value) -> String {
 
 fn format_wake_metadata(signal: &Value, hub: &str, qualify_ids: bool) -> String {
     let raw_id = string(signal, "from_listener_id");
-    let clean_id = raw_id.strip_prefix(&format!("{hub}:")).unwrap_or(raw_id);
+    let clean_id = split_scoped_id(raw_id)
+        .filter(|(prefix, _)| *prefix == hub)
+        .map_or(raw_id, |(_, id)| id);
     let mut parts = Vec::new();
     // A return route is explicit even when this Hub renders bare signal IDs.
     if !clean_id.is_empty() {

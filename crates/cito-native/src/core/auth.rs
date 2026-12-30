@@ -622,7 +622,7 @@ mod tests {
                 .unwrap()
                 .with_jwks_uri(format!("{issuer}/keys")),
         );
-        let dir = std::env::temp_dir().join(crate::plugins::random_uuid_v4());
+        let dir = std::env::temp_dir().join(crate::support::random_uuid_v4());
         let hub = crate::hub::HubEngine::open(&dir).unwrap();
         let server = hub.start_server("127.0.0.1", 0, auth).unwrap();
         let (_, signer) = key_material(Algorithm::RS256);

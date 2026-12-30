@@ -1,6 +1,7 @@
 //! Hub invite review, profile edits, rename history and teardown.
 use super::*;
 use crate::core::config::PendingHubRename;
+use crate::core::primitives::{LOCAL_HUB_REQUIRED, LOCAL_HUB_URL};
 
 const HUB_TABLES: &[&str] = &[
     "local_signals",
@@ -82,7 +83,7 @@ pub(super) fn preview_hub_invite(
                     &json!(text),
                     editing.map_or(HubNameUse::Automatic, HubNameUse::Rename),
                 );
-                if endpoint == "local://" {
+                if endpoint == LOCAL_HUB_URL {
                     json!({"url":endpoint,"endpoint":endpoint,"resolved_name":name,"trust":"trusted","auth_mode":"none"})
                 } else {
                     let trust = resolve_hub_trust(raw["hubs"].get(&name), &endpoint, None)?;
@@ -148,7 +149,8 @@ impl HubSaveTarget {
         let reset_name = reset_requested
             && original.as_ref().is_some_and(|old| {
                 old != "local"
-                    && (replay.is_some() || configured_hub_url(&before["hubs"][old]) != "local://")
+                    && (replay.is_some()
+                        || configured_hub_url(&before["hubs"][old]) != LOCAL_HUB_URL)
             });
         let requested = string(action, "name").trim();
         let cfg = &action["config"];
@@ -173,8 +175,8 @@ impl HubSaveTarget {
                     .map_or(HubNameUse::Automatic, HubNameUse::Rename),
             )
         };
-        if name == "local" && cfg["url"] != "local://" {
-            return Err("INVALID_INPUT: The local hub must use local://".into());
+        if name == "local" && cfg["url"] != LOCAL_HUB_URL {
+            return Err(format!("INVALID_INPUT: {LOCAL_HUB_REQUIRED}"));
         }
         Ok(Self {
             name,
@@ -221,7 +223,7 @@ pub(super) fn save_hub_base(
             .clone();
         crate::core::config::canonicalize_hub_aliases(&mut patch);
         let url = configured_hub_url(&patch);
-        if url != "local://" && patch["url"].is_string() {
+        if url != LOCAL_HUB_URL && patch["url"].is_string() {
             *rejoin = if action["name_explicit"] == true {
                 resolve_explicit_hub_name(string(action, "name")).filter(|name| {
                     hubs.get(name).is_some_and(|profile| {
@@ -240,7 +242,7 @@ pub(super) fn save_hub_base(
         return checked(source);
     }
     if original == "local" {
-        return checked(&json!({"url":"local://"}));
+        return checked(&json!({"url":LOCAL_HUB_URL}));
     }
 
     // The rename pre-image, not a profile guessed from its endpoint, supplies
@@ -482,7 +484,7 @@ impl DaemonService {
             if v["hubs"].is_null()
                 || (original == "local" && before_profile.is_some() && source_profile.is_null())
             {
-                v["hubs"]["local"] = json!({"url":"local://"});
+                v["hubs"]["local"] = json!({"url":LOCAL_HUB_URL});
             }
             let hubs = v["hubs"]
                 .as_object()
