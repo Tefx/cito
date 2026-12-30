@@ -175,6 +175,46 @@ esac
 }
 
 #[test]
+fn shared_activity_recovery_keeps_config_and_nonregular_collisions() {
+    use std::os::unix::fs::symlink;
+
+    let (root, plugins) = fixture();
+    let _cleanup = Candidate(root.clone());
+    let live = root.join("activity/sample");
+    let saved = root.join("activity.cito-preserved-1234567890abcdef12345678/sample");
+    for dir in [&live, &saved] {
+        fs::create_dir_all(dir.join("nested")).unwrap();
+    }
+    let config_name = format!("{}.json", "a".repeat(64));
+    // A config alias present only in the interrupted tree has to be restored
+    // before computing keep, even when the config file itself collides.
+    let config = live.join("settings.json");
+    symlink(&config_name, saved.join("settings.json")).unwrap();
+    fs::write(live.join(&config_name), b"live config").unwrap();
+    fs::write(saved.join(&config_name), b"saved config").unwrap();
+    let linked_name = format!("{}.wake.lock", "b".repeat(64));
+    let external = root.join("personal");
+    fs::write(&external, b"personal").unwrap();
+    symlink(&external, live.join(&linked_name)).unwrap();
+    symlink(&external, saved.join(&linked_name)).unwrap();
+    let nested = Path::new("nested").join(&config_name);
+    fs::write(live.join(&nested), b"live nested").unwrap();
+    fs::write(saved.join(&nested), b"saved nested").unwrap();
+    let actions = remove_plugin_setup(&plugins.plugins[0], &root, &config, &root).unwrap();
+    assert!(actions
+        .iter()
+        .any(|action| action.status == "warning"
+            && action.detail.contains("Preserved Activity entries")));
+    assert_eq!(fs::read(config).unwrap(), b"live config");
+    assert_eq!(fs::read(saved.join(config_name)).unwrap(), b"saved config");
+    assert_eq!(fs::read_link(live.join(&linked_name)).unwrap(), external);
+    assert_eq!(fs::read_link(saved.join(&linked_name)).unwrap(), external);
+    assert_eq!(fs::read(external).unwrap(), b"personal");
+    assert_eq!(fs::read(live.join(&nested)).unwrap(), b"live nested");
+    assert_eq!(fs::read(saved.join(&nested)).unwrap(), b"saved nested");
+}
+
+#[test]
 fn validated_plugin_and_shim_generations_preserve_working_files_on_failure() {
     let (root, mut plugins) = fixture();
     plugins.plugins[0].is_builtin = true;

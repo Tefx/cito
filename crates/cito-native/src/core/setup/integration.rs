@@ -250,11 +250,26 @@ fn protect_activity<T>(
     // A retry must not restore Activity into another removal's live sweep.
     let _lock = super::publication::lock_destination(&root)?;
     let activity = root.join("activity");
-    reconcile_activity(&root, &activity)?;
+    // Restore vacant entries before resolving the kept paths: a config alias
+    // may itself have been in the interrupted generation. Conflicts can stay
+    // in recovery while the live tree is protected, so defer any deletion.
+    let conflicts = reconcile_activity(&root, &activity, &|_, _| false)?;
     if plugins.is_empty() {
-        return Ok((remove(), Vec::new()));
+        return Ok((remove(), conflicts));
     }
     let keep = crate::support::profile_keep(config, &root)?;
+    let runtimes: Vec<_> = plugins
+        .iter()
+        .map(|plugin| Path::new("activity").join(&plugin.id))
+        .collect();
+    let discard_collision = |source: &Path, target: &Path| {
+        !keep.iter().any(|path| path == source || path == target)
+            && runtimes.iter().any(|runtime| {
+                target.strip_prefix(root.join(runtime)).is_ok_and(|entry| {
+                    crate::support::is_owned_activity_runtime_file(runtime, entry)
+                })
+            })
+    };
     // Legacy drivers unregister using the real profile paths and can recursively
     // sweep Activity. Move it aside without copying or following symlinks.
     let saved = match fs::symlink_metadata(&activity) {
@@ -272,7 +287,7 @@ fn protect_activity<T>(
     let restored = (|| {
         if let Some(saved) = saved {
             // Prefer the original generation; a driver's new entries can then
-            // merge into it. Keep both copies of any conflicting entry.
+            // merge into it without replacing personal files.
             let replace = match fs::symlink_metadata(&activity) {
                 Ok(_) => true,
                 Err(error) if error.kind() == ErrorKind::NotFound => false,
@@ -287,22 +302,32 @@ fn protect_activity<T>(
                 |error| format!("Cannot restore Activity from {}: {error}", saved.display()),
             )?;
         }
-        reconcile_activity(&root, &activity)
+        reconcile_activity(&root, &activity, &discard_collision)
     })();
-    if let Err(error) = restored {
-        warnings.push(cleanup_warning("cito", &activity, &error));
-    } else {
-        for plugin in plugins {
-            if let Err(error) = crate::support::remove_shared_activity(&root, &plugin.id, &keep) {
-                warnings.push(cleanup_warning(&plugin.id, &activity, &error));
+    match restored {
+        Ok(conflicts) => {
+            warnings.extend(conflicts);
+            for plugin in plugins {
+                if let Err(error) = crate::support::remove_shared_activity(&root, &plugin.id, &keep)
+                {
+                    warnings.push(cleanup_warning(&plugin.id, &activity, &error));
+                }
             }
+        }
+        Err(error) => {
+            warnings.extend(conflicts);
+            warnings.push(cleanup_warning("cito", &activity, &error));
         }
     }
     Ok((result, warnings))
 }
 
-fn reconcile_activity(root: &Path, activity: &Path) -> Result<(), String> {
-    let mut errors = Vec::new();
+fn reconcile_activity(
+    root: &Path,
+    activity: &Path,
+    discard_collision: &impl Fn(&Path, &Path) -> bool,
+) -> Result<Vec<SetupAction>, String> {
+    let mut conflicts = Vec::new();
     for entry in fs::read_dir(root).map_err(|error| {
         format!(
             "Cannot find preserved Activity in {}: {error}",
@@ -327,46 +352,56 @@ fn reconcile_activity(root: &Path, activity: &Path) -> Result<(), String> {
             })
         {
             let path = entry.path();
-            match merge_activity(&path, activity) {
-                Ok(true) => (),
-                Ok(false) => errors.push(format!(
-                    "Preserved Activity entries at {} conflict with existing entries",
-                    path.display()
-                )),
-                Err(error) => errors.push(format!(
-                    "Cannot restore Activity from {}: {error}",
-                    path.display()
-                )),
+            if !merge_activity(&path, activity, discard_collision).map_err(|error| {
+                format!("Cannot restore Activity from {}: {error}", path.display())
+            })? {
+                conflicts.push(cleanup_warning(
+                    "cito",
+                    &path,
+                    &format!(
+                        "Preserved Activity entries at {} conflict with existing entries",
+                        path.display()
+                    ),
+                ));
             }
         }
     }
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(errors.join("; "))
-    }
+    Ok(conflicts)
 }
 
-// Move vacant entries atomically, merging real directories only. A collision
-// keeps its source at the named recovery path; no symlink target is traversed.
-fn merge_activity(source: &Path, target: &Path) -> Result<bool, String> {
+// Move vacant entries atomically, merging real directories only. Preserve
+// both sides of a collision unless both are regular files owned by a removed
+// integration. A symlink is never followed or discarded as an owned file.
+fn merge_activity(
+    source: &Path,
+    target: &Path,
+    discard_collision: &impl Fn(&Path, &Path) -> bool,
+) -> Result<bool, String> {
     match fs::symlink_metadata(target) {
         Err(error) if error.kind() == ErrorKind::NotFound => {
             super::publication::publish_directory_generation(source, target, false)?;
             return Ok(true);
         }
         Err(error) => return Err(error.to_string()),
-        Ok(meta)
-            if meta.is_dir()
-                && fs::symlink_metadata(source)
-                    .map_err(|e| e.to_string())?
-                    .is_dir() => {}
-        Ok(_) => return Ok(false),
+        Ok(meta) => {
+            let from = fs::symlink_metadata(source).map_err(|error| error.to_string())?;
+            if meta.is_file() && from.is_file() && discard_collision(source, target) {
+                fs::remove_file(source).map_err(|error| error.to_string())?;
+                return Ok(true);
+            }
+            if !meta.is_dir() || !from.is_dir() {
+                return Ok(false);
+            }
+        }
     }
     let mut settled = true;
     for entry in fs::read_dir(source).map_err(|error| error.to_string())? {
         let entry = entry.map_err(|error| error.to_string())?;
-        settled &= merge_activity(&entry.path(), &target.join(entry.file_name()))?;
+        settled &= merge_activity(
+            &entry.path(),
+            &target.join(entry.file_name()),
+            discard_collision,
+        )?;
     }
     if settled {
         fs::remove_dir(source).map_err(|error| error.to_string())?;

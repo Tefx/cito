@@ -304,20 +304,36 @@ pub(crate) fn remove_shared_activity(root: &Path, id: &str, keep: &[PathBuf]) ->
     }
 }
 
-fn remove_activity_ledgers(dir: &Path, keep: &[PathBuf]) -> Result<()> {
-    remove_runtime_files(dir, keep, |name| {
-        name.strip_suffix(".json")
+/// Match producer-owned files relative to a plugin's Activity directory.
+pub(crate) fn is_owned_activity_runtime_file(runtime: &Path, entry: &Path) -> bool {
+    if runtime.parent() != Some(Path::new("activity")) {
+        return false;
+    }
+    let Some(name) = entry.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    match entry.parent() {
+        Some(parent) if parent.as_os_str().is_empty() => name
+            .strip_suffix(".json")
             .or_else(|| name.strip_suffix(".wake.lock"))
             .is_some_and(|hash| {
                 hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-            })
-    })
+            }),
+        Some(parent)
+            if runtime == Path::new("activity/antigravity") && parent == Path::new("endpoints") =>
+        {
+            name == ".lock" || name.strip_suffix(".json").is_some_and(runtime_pid)
+        }
+        _ => false,
+    }
 }
 
 /// Only producer-owned names are eligible. Shared subtrees are never swept.
 fn remove_shared_runtime(root: &Path, runtime: &Path, keep: &[PathBuf]) -> Result<()> {
-    if runtime.starts_with("activity") {
-        remove_activity_ledgers(&root.join(runtime), keep)?;
+    if runtime.parent() == Some(Path::new("activity")) {
+        remove_runtime_files(&root.join(runtime), keep, |name| {
+            is_owned_activity_runtime_file(runtime, Path::new(name))
+        })?;
     }
     let endpoints = runtime.join("endpoints");
     if matches!(
@@ -327,12 +343,17 @@ fn remove_shared_runtime(root: &Path, runtime: &Path, keep: &[PathBuf]) -> Resul
     {
         let dir = root.join(endpoints);
         remove_runtime_files(&dir, keep, |name| {
-            name.strip_suffix(".json").is_some_and(runtime_pid)
-                || (runtime == Path::new("pi")
-                    && name
-                        .strip_prefix("pi-pid-")
-                        .and_then(|name| name.strip_suffix(".watch"))
-                        .is_some_and(runtime_pid))
+            if runtime == Path::new("activity/antigravity") {
+                name != ".lock"
+                    && is_owned_activity_runtime_file(runtime, &Path::new("endpoints").join(name))
+            } else {
+                name.strip_suffix(".json").is_some_and(runtime_pid)
+                    || (runtime == Path::new("pi")
+                        && name
+                            .strip_prefix("pi-pid-")
+                            .and_then(|name| name.strip_suffix(".watch"))
+                            .is_some_and(runtime_pid))
+            }
         })?;
         // Antigravity's setup removal holds the endpoint writer lock. Remove
         // that lock and its empty directory only if no unrelated entries remain.
@@ -342,7 +363,9 @@ fn remove_shared_runtime(root: &Path, runtime: &Path, keep: &[PathBuf]) -> Resul
                 .map_err(|e| e.to_string())?
                 .all(|entry| entry.is_ok_and(|entry| entry.path() == lock));
             if only_lock && !keep.iter().any(|path| path.starts_with(&dir)) {
-                remove_runtime_files(&dir, keep, |name| name == ".lock")?;
+                remove_runtime_files(&dir, keep, |name| {
+                    lock.file_name().is_some_and(|lock| lock == name)
+                })?;
                 match fs::remove_dir(dir) {
                     Ok(()) => (),
                     Err(error) if error.kind() == std::io::ErrorKind::DirectoryNotEmpty => (),

@@ -1292,15 +1292,27 @@ fn shared_root_removals_preserve_activity_with_packaged_and_current_drivers() {
 }
 
 #[test]
-fn shared_root_uninstall_retry_recovers_interrupted_activity() {
-    use std::{os::unix::process::ExitStatusExt, time::Duration};
+fn shared_root_removal_retry_recovers_interrupted_activity() {
+    use std::{os::unix::process::ExitStatusExt, path::Path, time::Duration};
 
-    let f = fixture_at_state(json!({}), |f| f.home.clone());
-    let driver = f.dir.join("driver");
-    script(
-        &driver,
-        r#"#!/bin/sh
-read -r request
+    let packaged = root().join("plugins/codex/bin/cito-plugin-codex");
+    let codex = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        packaged.to_str().unwrap()
+    } else {
+        CODEX
+    };
+    for (operation, foreign_conflict) in [
+        ("--uninstall", false),
+        ("--disconnect-all", false),
+        ("setup_remove_app", false),
+        ("setup_remove_app", true),
+    ] {
+        let f = fixture_at_state(json!({}), |f| f.home.clone());
+        let driver = f.dir.join("driver");
+        script(
+            &driver,
+            r#"#!/bin/sh
+IFS= read -r request
 case "$request" in
     *'"op":"setup_remove"'*'"dry_run":false'*|*'"dry_run":false'*'"op":"setup_remove"'*)
         if [ -f "$HOME/interrupt" ] && [ ! -e "$HOME/activity" ]; then
@@ -1309,56 +1321,186 @@ case "$request" in
             exit
         fi ;;
 esac
-echo '{"ok":true,"actions":[]}'
+exec "$1" <<EOF
+$request
+EOF
 "#,
-    );
-    install_builtin_override(
-        &f,
-        "fixture",
-        json!({"id":"fixture","kind":"agent-harness","displayName":"Fixture","command":[driver]}),
-    );
-    let activity = f.state.join("activity/fixture");
-    fs::create_dir_all(&activity).unwrap();
-    fs::write(activity.join("thread.json"), b"original").unwrap();
-    fs::write(f.home.join("interrupt"), "").unwrap();
-    let args = ["setup", "--uninstall", "--purge-data", "--json"];
-    let child = f.spawn(NATIVE, &args, &[]);
-    assert_eq!(
-        f.wait_for_exit(child, Duration::from_secs(15)).signal(),
-        Some(libc::SIGKILL)
-    );
-    assert!(!activity.exists());
-    let preserved: Vec<_> = fs::read_dir(&f.state)
-        .unwrap()
-        .map(|entry| entry.unwrap())
-        .filter(|entry| {
-            entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with("activity.cito-preserved-")
-        })
-        .map(|entry| entry.path())
-        .collect();
-    assert_eq!(preserved.len(), 1);
-    assert_eq!(
-        fs::read(preserved[0].join("fixture/thread.json")).unwrap(),
-        b"original"
-    );
+        );
+        install_provider_command(&f, "codex", json!([driver, codex]));
+        let config = f.home.join(".codex/config.toml");
+        fs::create_dir(config.parent().unwrap()).unwrap();
+        fs::write(
+            &config,
+            "[mcp_servers.cito]\ncommand = 'cito-mcp'\n\n[mcp_servers.other]\ncommand = 'other'\n",
+        )
+        .unwrap();
+        let source =
+            cito_native::database::Database::open(&config.with_file_name("state_5.sqlite"))
+                .unwrap();
+        source
+            .execute(
+                "CREATE TABLE threads(id TEXT, cwd TEXT, source TEXT, git_branch TEXT)",
+                &[],
+            )
+            .unwrap();
+        let session = "retry-thread";
+        source
+            .execute(
+                "INSERT INTO threads VALUES(?, ?, 'cli', NULL)",
+                &[json!(session), json!(f.home)],
+            )
+            .unwrap();
+        let lookup = || {
+            let reply = f.plugin(
+                codex,
+                json!({"op":"resolve_caller","explicit_session_id":session,"require_open":false}),
+            );
+            assert_eq!(reply["caller"]["session_id"], session, "{reply}");
+        };
+        let ledger = cito_native::support::activity_ledger_path(
+            &json!({"state_dir":f.state}),
+            "codex",
+            session,
+        );
+        let activity = ledger.parent().unwrap();
+        let wake_lock = ledger.with_extension("wake.lock");
+        lookup();
+        drop(cito_native::support::FileLock::acquire(&wake_lock).unwrap());
+        assert_eq!(read_json(&ledger)["cli"], true);
+        fs::write(activity.join("old-notes.json"), b"original notes").unwrap();
+        let other_ledger = Path::new("pi").join(ledger.file_name().unwrap());
+        if foreign_conflict {
+            fs::write(activity.join("thread.json"), b"original thread").unwrap();
+            fs::create_dir(f.state.join("activity/pi")).unwrap();
+            fs::write(
+                f.state.join("activity").join(&other_ledger),
+                b"old Pi ledger",
+            )
+            .unwrap();
+        }
+        fs::write(f.home.join("interrupt"), "").unwrap();
+        let child = f.spawn(
+            NATIVE,
+            &["setup", "--uninstall", "--purge-data", "--json"],
+            &[],
+        );
+        assert_eq!(
+            f.wait_for_exit(child, Duration::from_secs(15)).signal(),
+            Some(libc::SIGKILL)
+        );
+        assert!(!activity.exists());
+        assert!(fs::read_to_string(&config)
+            .unwrap()
+            .contains("mcp_servers.cito"));
+        let preserved: Vec<_> = fs::read_dir(&f.state)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("activity.cito-preserved-")
+            })
+            .map(|entry| entry.path())
+            .collect();
+        assert_eq!(preserved.len(), 1);
+        let saved = &preserved[0];
+        let saved_ledger = saved.join("codex").join(ledger.file_name().unwrap());
+        let saved_wake_lock = saved_ledger.with_extension("wake.lock");
+        assert_eq!(read_json(&saved_ledger)["cli"], true);
+        assert!(saved_wake_lock.is_file());
 
-    fs::create_dir_all(&activity).unwrap();
-    fs::write(activity.join("notes.json"), b"created after interruption").unwrap();
-    let (ok, out, err) = f.command(NATIVE, &args, "");
-    assert!(ok, "{out} {err}");
-    assert!(
-        !out.contains("Preserved Activity") && !out.contains("Cannot restore Activity"),
-        "{out}"
-    );
-    assert_eq!(fs::read(activity.join("thread.json")).unwrap(), b"original");
-    assert_eq!(
-        fs::read(activity.join("notes.json")).unwrap(),
-        b"created after interruption"
-    );
-    assert!(!preserved[0].exists());
+        source
+            .execute("UPDATE threads SET source='vscode'", &[])
+            .unwrap();
+        lookup();
+        drop(cito_native::support::FileLock::acquire(&wake_lock).unwrap());
+        assert_eq!(read_json(&ledger)["cli"], false);
+        // Cursor lock inodes are deliberately outside the purge allowlist.
+        let cursor_locks = [
+            ledger.with_extension("lock"),
+            saved_ledger.with_extension("lock"),
+        ];
+        let cursor_conflict = cursor_locks.iter().all(|path| path.is_file());
+        fs::write(activity.join("notes.json"), b"new notes").unwrap();
+        if foreign_conflict {
+            fs::write(activity.join("thread.json"), b"new thread").unwrap();
+            fs::create_dir(f.state.join("activity/pi")).unwrap();
+            fs::write(
+                f.state.join("activity").join(&other_ledger),
+                b"new Pi ledger",
+            )
+            .unwrap();
+        }
+        let receipt: Value = if operation == "setup_remove_app" {
+            f.daemon(&[]);
+            let (status, receipt) = f
+                .daemon_client()
+                .http("/control", &json!({"op":operation,"harness":"codex"}));
+            assert_eq!(status, 200, "{receipt}");
+            assert_eq!(receipt["committed"], true, "{receipt}");
+            receipt
+        } else {
+            let (ok, out, err) =
+                f.command(NATIVE, &["setup", operation, "--purge-data", "--json"], "");
+            assert!(ok, "{operation}: {out} {err}");
+            serde_json::from_str(&out).unwrap()
+        };
+        assert_eq!(receipt["ok"], true, "{operation}: {receipt}");
+        let registration = fs::read_to_string(&config).unwrap();
+        assert!(
+            !registration.contains("mcp_servers.cito"),
+            "{operation}: {receipt}"
+        );
+        assert!(registration.contains("mcp_servers.other"));
+        for path in [&ledger, &saved_ledger, &wake_lock, &saved_wake_lock] {
+            assert_eq!(
+                fs::symlink_metadata(path).unwrap_err().kind(),
+                std::io::ErrorKind::NotFound
+            );
+        }
+        assert_eq!(
+            fs::read(activity.join("old-notes.json")).unwrap(),
+            b"original notes"
+        );
+        assert_eq!(fs::read(activity.join("notes.json")).unwrap(), b"new notes");
+        if foreign_conflict {
+            assert!(
+                receipt["warning"]
+                    .as_str()
+                    .is_some_and(|warning| warning.contains("Preserved Activity entries")),
+                "{receipt}"
+            );
+            assert_eq!(
+                fs::read(activity.join("thread.json")).unwrap(),
+                b"new thread"
+            );
+            assert_eq!(
+                fs::read(saved.join("codex/thread.json")).unwrap(),
+                b"original thread"
+            );
+            assert_eq!(
+                fs::read(f.state.join("activity").join(&other_ledger)).unwrap(),
+                b"new Pi ledger"
+            );
+            assert_eq!(
+                fs::read(saved.join(&other_ledger)).unwrap(),
+                b"old Pi ledger"
+            );
+        }
+        if cursor_conflict {
+            assert!(
+                cursor_locks.iter().all(|path| path.is_file()),
+                "{operation}: {receipt}"
+            );
+        } else if !foreign_conflict {
+            assert!(!saved.exists(), "{operation}: {receipt}");
+            assert!(
+                !receipt.to_string().contains("Preserved Activity"),
+                "{operation}: {receipt}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -1378,6 +1520,13 @@ fn shared_root_uninstall_removes_antigravity_endpoint_receipts() {
     fs::write(endpoints.join("123.json"), b"{}").unwrap();
     fs::write(endpoints.join(".lock"), b"").unwrap();
     fs::write(activity.join("notes.json"), b"foreign").unwrap();
+    let saved = f
+        .state
+        .join("activity.cito-preserved-1234567890abcdef12345678");
+    fs::rename(f.state.join("activity"), &saved).unwrap();
+    fs::create_dir_all(&endpoints).unwrap();
+    fs::write(endpoints.join("123.json"), b"{\"new\":true}").unwrap();
+    fs::write(endpoints.join(".lock"), b"").unwrap();
     let (ok, out, err) = f.command(
         NATIVE,
         &["setup", "--uninstall", "--purge-data", "--json"],
@@ -1394,6 +1543,7 @@ fn shared_root_uninstall_removes_antigravity_endpoint_receipts() {
         "{out}"
     );
     assert!(!endpoints.exists(), "{out}");
+    assert!(!saved.exists(), "{out}");
     assert_eq!(fs::read(activity.join("notes.json")).unwrap(), b"foreign");
 }
 
