@@ -118720,7 +118720,7 @@ phases:
       matrix.'
 - id: v138
   name: V138 Build/CI Guardrails, Upward-Inversion Removal & Shared-Core De-bloat
-  status: in_progress
+  status: done
   gate: All v138 ledger items ([V138-BUILD-REL], [V138-TEST-UPG], [V138-CI-GATES],
     [V138-SCRIPTS-HERMETIC], [V138-LAYER-INV], [V138-SPLIT-MONO], [V138-DAEMON-STATE],
     [V138-SHARED-PRIMS]) closed cleanly on merged HEAD; KEEP_TOGETHER modules (core/hub/management.rs,
@@ -119261,7 +119261,7 @@ phases:
       --dry-run (12 ops, 36 scenarios), Node site checks 42/42 passed.'
   - id: v138.gate
     name: Independent PHASE_GATE / FULL Audit for Phase v138
-    status: claimed
+    status: done
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent PHASE_GATE / FULL audit over d14e1bbb..HEAD certifying complete\
       \ closure of every item in the v138 Admitted Finding Ledger with zero unapproved\
@@ -119319,6 +119319,22 @@ phases:
     agent: gate-reviewer
     claimed_by: gate-reviewer
     claimed_at: '2026-12-30T12:52:07.983206Z'
+    done_at: '2026-12-30T13:07:35.413664+00:00'
+    evidence: 'Independent PHASE_GATE / FULL PASS at fc00530cdf0f296f508b4b1d17a98f46aa7bc76e
+      (validated report: /tmp/cito-v138-bindings-r3/gate.report.json; valid=true,
+      binding_checked=true, kind=gate, schema_version=gate.report.v2, evidence_disposition=POSITIVE_GATE_EVIDENCE,
+      errors=[]). All 9/9 requirements PROVEN across d14e1bbb..fc00530c (153 non-plan
+      files) with 0 blocking findings and 0 unapproved exclusions. Rerun directly
+      at fc00530c: targeted rollback test, full --lib (962 passed, 7 ignored), full
+      native suite (382 passed, 4 skipped), debug & release Clippy -D warnings, release
+      native test compilation, v0.24.0 upgrade (schema 7->8, history preserved), external
+      cito_native::core::cli::control_request import, live shim/MCP/occupied-port
+      checks (first native attempt hit macOS Unix socket path limit in audit scratch
+      dir; clean rerun passed using runner default path). Carried forward from unchanged
+      R1 inputs: headless Swift (450 cases), Dockerfile Buildx + Linux CI wiring,
+      Python packaging & fixture validation, Node/browser checks. Residual UNPROVEN:
+      hosted CI, foreground Swift/WindowServer, external release jobs. Version remains
+      0.39.0; no tags, live ~/.cito/, or Cito.app touched.'
   - id: v138.r1-repair
     name: Close 3 v138.gate FULL Findings (Shim Dispatch, cli::control_request Visibility,
       Structured Bind-Failure Reason)
