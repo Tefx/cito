@@ -119943,7 +119943,7 @@ phases:
   - id: v139.daemon-read-economy
     name: 'Wave 2: Daemon Read-Path Economy (DNS Dedup, Directory & Passive Activity
       Rebuild Guard)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [V139-READ-ECONOMY] (Daemon, DNS & Activity projection paths) core/daemon/http_actions.rs,\
       \ core/daemon/host_server.rs, core/host_hub.rs, core/daemon/http_actions/directory.rs,\
@@ -119991,6 +119991,18 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-30T13:47:41.483064Z'
+    done_at: '2026-12-30T14:06:23.389378+00:00'
+    evidence: 'Rebased cleanly and fast-forwarded onto main as 37a52f93fca10d36c956c084344434de00da59d4
+      (original commit 15652e3f; 6 files, +182/-37; worktree removed; codegraph synced
+      6 files / 402 nodes). Closed [V139-READ-ECONOMY] daemon/DNS/Activity half: profile
+      save calls resolve_hosts once for saved config (resolving only a new candidate
+      endpoint separately); directory publication reuses its computed revision; passive
+      updates reuse stored first Activity page when storage/authority/filters are
+      unchanged while keeping reply permissions, unread badges, and continuation snapshots
+      live. Verified: clippy --all-targets -D warnings PASS, focused --lib suite 13
+      passed, core::daemon::tests 184 passed, supplemental state/daemon event suites
+      109 passed (one transient RemoteDisconnected on transferred-connection test
+      passed in isolation and in full daemon rerun).'
   - id: v139.hub-delivery-clock
     name: 'Wave 3: Signal Expiry Permit, Single-Clock Reply-Parent ACK & Cross-Binding
       Quote Pruning'
