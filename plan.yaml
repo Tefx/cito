@@ -120333,7 +120333,7 @@ phases:
       remains 0.39.0; no tags or live state touched.'
   - id: v139.blind-verify
     name: 'Terminal Peer Verification: Clean-Room Black-Box CLI/HTTP/MCP Surface Probe'
-    status: pending
+    status: claimed
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Clean-room Mode A black-box verification of the public CLI, HTTP/SSE/RPC,\
       \ and MCP surfaces modified in v139 against compiled binaries in isolated temp\
@@ -120365,9 +120365,11 @@ phases:
     - v139.r1-reply-profile
     - v139.r1-webhook-economy
     agent: blind-tester
+    claimed_by: blind-tester
+    claimed_at: '2026-12-30T16:31:54.961299Z'
   - id: v139.gate
     name: 'Phase Gate: Independent PHASE_GATE / FULL Sign-Off for v139'
-    status: pending
+    status: claimed
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent PHASE_GATE / FULL acceptance review for Phase v139 covering all\
       \ 15 admitted families ([V139-SEC-PURGE] through [V139-READ-ECONOMY]) across\
@@ -120409,6 +120411,8 @@ phases:
     - v139.r1-reply-profile
     - v139.r1-webhook-economy
     agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-30T16:31:54.961879Z'
   - id: v139.r1-purge
     name: 'R1 Repair: Shared-Root Purge Foreign Shim & Older-Plugin Activity Compatibility
       (v139)'
