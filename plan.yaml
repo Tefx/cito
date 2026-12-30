@@ -120361,6 +120361,9 @@ phases:
     - docs/DESIGN.md
     depends_on:
     - v139.consolidate
+    - v139.r1-purge
+    - v139.r1-reply-profile
+    - v139.r1-webhook-economy
     agent: blind-tester
   - id: v139.gate
     name: 'Phase Gate: Independent PHASE_GATE / FULL Sign-Off for v139'
@@ -120402,4 +120405,201 @@ phases:
     - crates/cito-native/src/core/login.rs
     depends_on:
     - v139.consolidate
+    - v139.r1-purge
+    - v139.r1-reply-profile
+    - v139.r1-webhook-economy
     agent: gate-reviewer
+  - id: v139.r1-purge
+    name: 'R1 Repair: Shared-Root Purge Foreign Shim & Older-Plugin Activity Compatibility
+      (v139)'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [purge-foreign-shim / V139-SEC-PURGE] crates/cito-native/src/core/setup/removal.rs\
+      \ & crates/cito-native/src/core/setup/staging.rs: on shared-root uninstall/purge\
+      \ (e.g., CITO_STATE_DIR == $HOME), positively identify Cito-managed shims before\
+      \ unlinking both candidate shim paths (`bin/cito` and `bin/cito-mcp`); remove\
+      \ genuinely Cito-owned shims while leaving any foreign/user-owned file at either\
+      \ path untouched. Verify through real `setup --uninstall --purge-data` in tests/support/daemon/discovery_and_setup.rs.\n\
+      - [purge-plugin-compat / V139-SEC-PURGE] crates/cito-native/src/core/setup/removal.rs,\
+      \ crates/cito-native/src/core/setup/integration.rs & crates/cito-native/src/plugin_support/files.rs:\
+      \ under default plugin discovery (including when an older compatible pre-v139\
+      \ plugin binary such as `plugins/codex/bin/cito-plugin-codex` is selected without\
+      \ modifying forbidden `plugins/*/bin/**`), core shared-root purge must preserve\
+      \ unrelated non-Cito Activity documents (e.g., `activity/codex/thread.json`\
+      \ containing arbitrary JSON without Cito ledger ownership) while still removing\
+      \ genuinely Cito-owned 64-hex Activity ledgers. Add real Producer->Consumer\
+      \ regression coverage in setup/tests.rs and discovery_and_setup.rs.\n\nImplementation\
+      \ Notes (Non-Binding):\n- R1 counterexamples at 470167cade02a832cfee814abf11c17d532679cd:\
+      \ (1) removal.rs:468-474 unlinked `bin/cito` and `bin/cito-mcp` by filename\
+      \ alone, deleting a pre-existing user launcher on a shared root; compare against\
+      \ shim structure staged in staging.rs:214-236. (2) removal.rs:395 and integration.rs:125-161\
+      \ trusted plugin cleanup under default discovery, allowing an older staged Codex\
+      \ plugin binary to delete unrelated `activity/codex/thread.json` even though\
+      \ plugin_support/files.rs:226-231,288-296 was tightened in source. Enforce ownership\
+      \ protection in core before/around plugin cleanup so compatibility with older\
+      \ plugin binaries does not cause data loss.\n\nBoundary:\n  scope:\n    allowed_paths:\n\
+      \      - crates/cito-native/src/core/setup/removal.rs\n      - crates/cito-native/src/core/setup/staging.rs\n\
+      \      - crates/cito-native/src/core/setup/integration.rs\n      - crates/cito-native/src/core/setup/tests.rs\n\
+      \      - crates/cito-native/src/plugin_support/files.rs\n      - crates/cito-native/tests/support/daemon/discovery_and_setup.rs\n\
+      \    blocked_paths:\n      - plan.yaml\n      - crates/cito-native/Cargo.toml\n\
+      \      - Cargo.lock\n      - bin/**\n      - plugins/*/bin/**\n  non_goals:\
+      \ No version bump, no Git tag, no live ~/.cito or Cito.app mutation, and no\
+      \ rebuild/mutation of staged binaries under bin/** or plugins/*/bin/**.\n\n\
+      Admit:\n- Both shared-root purge counterexamples (`bin/cito` + `bin/cito-mcp`\
+      \ foreign files and `activity/codex/thread.json` under default/older-plugin\
+      \ discovery) are proven preserved while genuinely Cito-owned shims and 64-hex\
+      \ Activity ledgers are removed; targeted lib/native tests and clippy (-D warnings)\
+      \ pass.\n\nRecovery:\n- Clean up all temporary test sandboxes on failure; revert\
+      \ worktree changes on irreconcilable regression; do not widen allowed_paths\
+      \ into sibling steps."
+    verification: 'cargo clippy --locked --all-targets -- -D warnings && cargo test
+      --locked --lib -- setup:: files:: && cargo nextest run --locked --test native
+      -E ''test(/discovery_and_setup|purge|uninstall|removal/)'''
+    evidence_template: Commands + pass counts for targeted setup/purge lib & native
+      tests and cargo clippy (-D warnings); proof that foreign bin/cito, bin/cito-mcp,
+      and activity/codex/thread.json survive shared-root setup --uninstall --purge-data
+      while owned shims and 64-hex ledgers are removed.
+    refs:
+    - crates/cito-native/src/core/setup/removal.rs
+    - crates/cito-native/src/core/setup/staging.rs
+    - crates/cito-native/src/core/setup/integration.rs
+    - crates/cito-native/src/core/setup/tests.rs
+    - crates/cito-native/src/plugin_support/files.rs
+    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs
+    depends_on:
+    - v139.consolidate
+    agent: software-engineer
+  - id: v139.r1-reply-profile
+    name: 'R1 Repair: Public Exact-Reply Round Trip, Profile-Save Durability & DNS
+      Count Coverage (v139)'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [public-exact-reply / V139-RETRY-INTENT] crates/cito-native/src/core/hub/streams.rs,\
+      \ core/hub/mcp.rs, core/daemon/mcp/send.rs, core/daemon/tools.json & core/mcp_protocol.rs:\
+      \ allow legitimate exact MCP replies carrying `parent_seq` across public token/non-scoped\
+      \ routes on both daemon and hosted MCP surfaces (`Producer -> Inbox -> exact\
+      \ reply` round trip), while continuing to reject unproven/altered `parent_seq`\
+      \ or wire bytes on ordinary publications. Add real Producer->Inbox->exact-reply\
+      \ and rejection regression tests in hub/regression_tests.rs and tests/support/daemon/mcp_and_inbox.rs.\n\
+      - [profile-save-durability / V139-DURABILITY-LEGACY] crates/cito-native/src/core/daemon/http_actions/profiles.rs,\
+      \ core/daemon/http_actions.rs & core/daemon/http_actions/receipts.rs: on Hub\
+      \ profile save, distinguish post-rename directory-sync failure from local refresh\
+      \ failure by returning structured `committed: true, durability: \"unverified\"\
+      ` (consistent with `set_host_name`), retaining rename replay safety. Test real\
+      \ Hub save receipts under pre-rename failure, post-rename dir-fsync failure,\
+      \ and success in tests/support/daemon/config_and_hubs.rs.\n- [read-economy-coverage\
+      \ / V139-READ-ECONOMY (profile-save DNS half)] crates/cito-native/src/core/daemon/http_actions.rs\
+      \ & tests/support/daemon/config_and_hubs.rs: add a regression test observing\
+      \ actual `resolve_hosts` call count on the Hub profile-save path, proving bounded\
+      \ single-resolution behavior for same-input saves and expected re-resolution\
+      \ on changed-endpoint saves.\n\nImplementation Notes (Non-Binding):\n- R1 counterexamples\
+      \ at 470167cade02a832cfee814abf11c17d532679cd: (1) streams.rs:459-464, daemon/mcp/send.rs:1297-1305,\
+      \ hub/mcp.rs:1024-1067, tools.json:23-29, and mcp_protocol.rs:141 caused both\
+      \ daemon and hosted token MCP to reject exact replies using the parent_seq returned\
+      \ by Inbox as INVALID_INPUT unless parent_seq was stripped. (2) profiles.rs:721-748,\
+      \ http_actions.rs:847-889, and receipts.rs:49-68 flattened post-rename dir-fsync\
+      \ failure into HTTP 200 `{ ok: true, committed: true }` with no `durability`\
+      \ field and a misleading `\"local refresh failed\"` warning. (3) http_actions.rs:789-800\
+      \ performs profile-save host resolution without a test asserting resolver call\
+      \ count; keep any minimal test seam within this step's allowed_paths so v139.r1-webhook-economy\
+      \ stays strictly file-disjoint.\n\nBoundary:\n  scope:\n    allowed_paths:\n\
+      \      - crates/cito-native/src/core/hub/streams.rs\n      - crates/cito-native/src/core/hub/mcp.rs\n\
+      \      - crates/cito-native/src/core/hub/regression_tests.rs\n      - crates/cito-native/src/core/daemon/mcp/send.rs\n\
+      \      - crates/cito-native/src/core/daemon/tools.json\n      - crates/cito-native/src/core/mcp_protocol.rs\n\
+      \      - crates/cito-native/src/core/daemon/http_actions/profiles.rs\n     \
+      \ - crates/cito-native/src/core/daemon/http_actions.rs\n      - crates/cito-native/src/core/daemon/http_actions/receipts.rs\n\
+      \      - crates/cito-native/tests/support/daemon/config_and_hubs.rs\n      -\
+      \ crates/cito-native/tests/support/daemon/mcp_and_inbox.rs\n    blocked_paths:\n\
+      \      - plan.yaml\n      - crates/cito-native/Cargo.toml\n      - Cargo.lock\n\
+      \      - bin/**\n      - plugins/*/bin/**\n  non_goals: No version bump, no\
+      \ Git tag, no live ~/.cito or Cito.app mutation; preserve backward compatibility\
+      \ with existing configs and rename journals.\n\nAdmit:\n- Public token/non-scoped\
+      \ Producer->Inbox->exact-reply succeeds on both daemon and hosted MCP while\
+      \ unproven/altered parent_seq/wire bytes stay rejected; Hub profile save returns\
+      \ structured committed:true/durability:\"unverified\" on post-rename dir-fsync\
+      \ failure with pre-rename/post-rename/success tests; profile-save resolve_hosts\
+      \ call-count regression passes for same-input and changed-endpoint saves; targeted\
+      \ tests and clippy (-D warnings) pass.\n\nRecovery:\n- Clean up all temporary\
+      \ test sandboxes on failure; revert worktree changes on irreconcilable regression;\
+      \ do not widen allowed_paths into sibling steps."
+    verification: 'cargo clippy --locked --all-targets -- -D warnings && cargo test
+      --locked --lib -- hub::regression_tests:: daemon::http_actions:: && cargo nextest
+      run --locked --test native -E ''test(/config_and_hubs|mcp_and_inbox/)'''
+    evidence_template: Commands + pass counts for targeted hub/daemon lib & native
+      tests and cargo clippy (-D warnings); receipts proving daemon + hosted exact-reply
+      round trips and rejection control, profile-save pre-rename/post-rename-durability/success
+      outcomes, and same-input vs changed-endpoint resolve_hosts call counts.
+    refs:
+    - crates/cito-native/src/core/hub/streams.rs
+    - crates/cito-native/src/core/hub/mcp.rs
+    - crates/cito-native/src/core/hub/regression_tests.rs
+    - crates/cito-native/src/core/daemon/mcp/send.rs
+    - crates/cito-native/src/core/daemon/tools.json
+    - crates/cito-native/src/core/mcp_protocol.rs
+    - crates/cito-native/src/core/daemon/http_actions/profiles.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/http_actions/receipts.rs
+    - crates/cito-native/tests/support/daemon/config_and_hubs.rs
+    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
+    depends_on:
+    - v139.consolidate
+    agent: software-engineer
+  - id: v139.r1-webhook-economy
+    name: 'R1 Repair: Webhook Final-Attempt Pre-Send Rotation & Passive Activity Producer
+      Test (v139)'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [webhook-final-reservation / V139-SEC-WEBHOOK-EPOCH] crates/cito-native/src/core/hub/event_push.rs\
+      \ & crates/cito-native/src/core/hub/storage.rs: when webhook credentials rotate\
+      \ after reserving the final (5th / MAX_ATTEMPTS) delivery attempt and before\
+      \ any bytes are transmitted, allow the unsent reservation to refund/requeue\
+      \ under the new credential epoch instead of being permanently marked `failed`,\
+      \ while preserving existing settlement behavior for genuinely exhausted and\
+      \ already-transmitted reservations. Add a 5th-attempt pre-send credential-rotation\
+      \ regression test (plus exhausted/transmitted boundary controls).\n- [read-economy-coverage\
+      \ / V139-READ-ECONOMY (passive Activity producer half)] crates/cito-native/src/core/daemon/tests.rs,\
+      \ core/daemon/mod.rs & core/daemon/poll.rs: replace direct assignment of private\
+      \ `discovery.revision` in daemon/tests.rs:9090-9146 with a real Producer->Consumer\
+      \ regression driving an actual passive discovery revision producer; assert Activity\
+      \ page reuse when no relevant state changes and correct visible frame/Activity\
+      \ updates when a real passive discovery revision occurs.\n\nImplementation Notes\
+      \ (Non-Binding):\n- R1 counterexamples at 470167cade02a832cfee814abf11c17d532679cd:\
+      \ (1) event_push.rs:575-615,928-963,1250-1260 and storage.rs:153-169 increment\
+      \ attempts on reservation before dequeue/TLS, and the credential-change SQLite\
+      \ trigger marks every `in_flight` row at `MAX_ATTEMPTS` as `failed`, preventing\
+      \ pre-send refund/requeue because due/reserved predicates exclude `failed` rows.\
+      \ Ensure schema/trigger updates remain compatible with existing SQLite databases.\
+      \ (2) daemon/tests.rs:9090-9146 mutated private `discovery.revision` directly\
+      \ instead of driving the real passive revision producer wired via daemon/mod.rs:308-312\
+      \ and daemon/poll.rs:286. (The profile-save `resolve_hosts` call-count half\
+      \ of Finding #6 is owned by sibling step `v139.r1-reply-profile`.)\n\nBoundary:\n\
+      \  scope:\n    allowed_paths:\n      - crates/cito-native/src/core/hub/event_push.rs\n\
+      \      - crates/cito-native/src/core/hub/storage.rs\n      - crates/cito-native/src/core/daemon/mod.rs\n\
+      \      - crates/cito-native/src/core/daemon/poll.rs\n      - crates/cito-native/src/core/daemon/tests.rs\n\
+      \    blocked_paths:\n      - plan.yaml\n      - crates/cito-native/Cargo.toml\n\
+      \      - Cargo.lock\n      - bin/**\n      - plugins/*/bin/**\n  non_goals:\
+      \ No version bump, no Git tag, no live ~/.cito or Cito.app mutation; preserve\
+      \ backward compatibility with existing persisted Hub SQLite databases.\n\nAdmit:\n\
+      - 5th-attempt pre-send webhook rotation requeues and succeeds under the new\
+      \ epoch while genuinely exhausted and already-transmitted reservations retain\
+      \ existing settlement; passive Activity regression drives a real passive discovery\
+      \ revision producer (no private `discovery.revision` field assignment) and proves\
+      \ both cache reuse and visible updates; targeted lib tests and clippy (-D warnings)\
+      \ pass.\n\nRecovery:\n- Clean up all temporary test sandboxes on failure; revert\
+      \ worktree changes on irreconcilable regression; do not widen allowed_paths\
+      \ into sibling steps."
+    verification: 'cargo clippy --locked --all-targets -- -D warnings && cargo test
+      --locked --lib -- event_push:: daemon::tests::'
+    evidence_template: Commands + pass counts for targeted event_push and daemon lib
+      tests and cargo clippy (-D warnings); receipts proving 5th-attempt pre-send
+      rotation requeue vs exhausted/transmitted controls and real passive-producer
+      Activity reuse + update without direct discovery.revision assignment.
+    refs:
+    - crates/cito-native/src/core/hub/event_push.rs
+    - crates/cito-native/src/core/hub/storage.rs
+    - crates/cito-native/src/core/daemon/mod.rs
+    - crates/cito-native/src/core/daemon/poll.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    depends_on:
+    - v139.consolidate
+    agent: software-engineer
