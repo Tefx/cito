@@ -8,7 +8,7 @@ use crate::plugins::{
     resolve_state_and_config_paths, selected_plugin_dir, LoadedPlugins, PluginDescriptor,
 };
 use serde_json::{json, Map, Value};
-use std::{collections::HashSet, path::Path};
+use std::{collections::HashSet, fs, io::ErrorKind, path::Path};
 
 fn setup_request(
     plugin: &PluginDescriptor,
@@ -17,7 +17,17 @@ fn setup_request(
     dry_run: bool,
 ) -> Result<Value, String> {
     let (state_dir, _, _) = resolve_state_and_config_paths()?;
-    let plugin_dir = selected_plugin_dir(&state_dir, plugin);
+    setup_request_at(plugin, op, force, dry_run, &state_dir)
+}
+
+fn setup_request_at(
+    plugin: &PluginDescriptor,
+    op: &str,
+    force: bool,
+    dry_run: bool,
+    state_dir: &Path,
+) -> Result<Value, String> {
+    let plugin_dir = selected_plugin_dir(state_dir, plugin);
     crate::plugins::plugin_request(
         plugin,
         &json!({
@@ -63,7 +73,10 @@ pub(super) fn plugin_setup_actions(
     force: bool,
     dry_run: bool,
 ) -> Result<Vec<SetupAction>, String> {
-    let response = setup_request(plugin, op, force, dry_run)?;
+    setup_actions(setup_request(plugin, op, force, dry_run)?)
+}
+
+fn setup_actions(response: Value) -> Result<Vec<SetupAction>, String> {
     if response.get("ok").and_then(Value::as_bool) != Some(true) {
         return Err(crate::support::response_diagnostic(
             &response,
@@ -160,8 +173,63 @@ impl<'a> IntegrationRemoval<'a> {
     }
 
     pub(in crate::core) fn apply(mut self) -> Vec<SetupAction> {
-        for (plugin, _) in self.ready {
-            match remove_plugin_setup(plugin) {
+        match resolve_state_and_config_paths() {
+            Ok((state, config, home)) => self.apply_for_profile(&state, &config, &home),
+            Err(error) => {
+                self.actions
+                    .push(cleanup_warning("cito", Path::new(""), &error));
+                self.actions
+            }
+        }
+    }
+
+    pub(super) fn apply_for_profile(
+        mut self,
+        state: &Path,
+        config: &Path,
+        home: &Path,
+    ) -> Vec<SetupAction> {
+        let result = self.apply_protected(state, config, home);
+        if let Err(error) = result {
+            self.actions.push(cleanup_warning("cito", state, &error));
+        }
+        self.actions
+    }
+
+    fn apply_protected(&mut self, state: &Path, config: &Path, home: &Path) -> Result<(), String> {
+        if self.ready.is_empty() {
+            return Ok(());
+        }
+        let (root, dedicated) = crate::support::removal_root(state, Some(home))?;
+        let activity = root.join("activity");
+        let keep = if dedicated {
+            Vec::new()
+        } else {
+            crate::support::profile_keep(config, &root)?
+        };
+        // Legacy drivers bundle a recursive runtime sweep with config unregistration.
+        // Keep the real registration paths but put the pre-existing Activity tree
+        // beyond that sweep, without copying, following links, or re-creating files.
+        let saved = if dedicated {
+            None
+        } else {
+            match fs::symlink_metadata(&activity) {
+                Ok(_) => {
+                    let name = crate::support::try_random_hex(12)?;
+                    let saved = root.join(format!("activity.cito-preserved-{name}"));
+                    super::publication::publish_directory_generation(&activity, &saved, false)?;
+                    Some(saved)
+                }
+                Err(error) if error.kind() == ErrorKind::NotFound => None,
+                Err(error) => return Err(error.to_string()),
+            }
+        };
+        let ready = std::mem::take(&mut self.ready);
+        for (plugin, _) in &ready {
+            let result = setup_request_at(plugin, "setup_remove", false, false, state)
+                .and_then(setup_actions)
+                .and_then(check_removal_actions);
+            match result {
                 Ok(removed) => self.actions.extend(removed),
                 Err(error) => {
                     self.actions
@@ -169,7 +237,44 @@ impl<'a> IntegrationRemoval<'a> {
                 }
             }
         }
-        self.actions
+        if let Some(saved) = saved {
+            // A driver can re-create Activity during unregistration. Exchange it
+            // back without discarding any new contents. A crash or restore error
+            // also leaves the original at an explicitly named sibling, never in
+            // a temporary directory whose destructor recursively deletes it.
+            let restore = match fs::symlink_metadata(&activity) {
+                Ok(_) => super::publication::publish_directory_generation(&saved, &activity, true),
+                Err(error) if error.kind() == ErrorKind::NotFound => {
+                    super::publication::publish_directory_generation(&saved, &activity, false)
+                }
+                Err(error) => Err(error.to_string()),
+            };
+            restore.map_err(|error| {
+                format!(
+                    "Could not restore Activity; original entries are at {}: {error}",
+                    saved.display()
+                )
+            })?;
+            if let Err(error) = fs::remove_dir(&saved) {
+                if error.kind() != ErrorKind::NotFound {
+                    self.actions.push(cleanup_warning(
+                        "cito",
+                        &saved,
+                        "Preserved Activity entries created during integration removal",
+                    ));
+                }
+            }
+        }
+        if !dedicated {
+            for (plugin, _) in ready {
+                if let Err(error) = crate::support::remove_shared_activity(&root, &plugin.id, &keep)
+                {
+                    self.actions
+                        .push(cleanup_warning(&plugin.id, &activity, &error));
+                }
+            }
+        }
+        Ok(())
     }
 }
 

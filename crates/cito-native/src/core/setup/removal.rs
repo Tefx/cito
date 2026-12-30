@@ -287,7 +287,11 @@ pub(super) fn disconnect_offline(
         } else {
             retire_offline(config, &plugins)?
         };
-        actions.extend(IntegrationRemoval::preflight(&plugins).apply());
+        actions.extend(IntegrationRemoval::preflight(&plugins).apply_for_profile(
+            &config.state_dir,
+            &config.config_path,
+            &config.home_dir,
+        ));
         let warnings: Vec<_> = actions
             .iter()
             .filter(|action| action.status == "warning")
@@ -392,7 +396,11 @@ pub fn uninstall_setup_native(
         if !purge_data {
             actions.extend(retire_offline(&config, plugins)?);
         }
-        actions.extend(IntegrationRemoval::preflight(plugins).apply());
+        actions.extend(IntegrationRemoval::preflight(plugins).apply_for_profile(
+            state_dir,
+            config_path,
+            home_dir,
+        ));
 
         // Keep paths use physical parent directories, but retain symlink leaves.
         #[cfg(target_os = "macos")]
@@ -466,10 +474,21 @@ pub fn uninstall_setup_native(
                 }
             }
         } else if removal_subdir(&state, Path::new("bin"))? {
-            for name in ["cito", "cito-mcp"] {
+            for (name, script) in super::staging::cli_shims(&state)? {
                 let path = state.join("bin").join(name);
-                if !keep.contains(&path) {
-                    unlink(&path)?;
+                if keep.contains(&path) {
+                    continue;
+                }
+                match fs::symlink_metadata(&path) {
+                    Ok(meta) if super::staging::matches_cli_shim(&path, &meta, &script) => {
+                        unlink(&path)?;
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                    _ => actions.push(cleanup_warning(
+                        "cito",
+                        &path,
+                        "Preserved unverified CLI shim on a shared state directory",
+                    )),
                 }
             }
         }

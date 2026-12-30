@@ -1130,6 +1130,151 @@ fn incomplete_update_work_cleanup_preserves_unknown_contents_but_settles_the_pur
 }
 
 #[test]
+fn shared_root_uninstall_distinguishes_foreign_files_from_generated_cli_shims() {
+    use std::{
+        os::unix::fs::{MetadataExt, PermissionsExt},
+        path::Path,
+    };
+
+    for managed in [false, true] {
+        let f = fixture_at_state(json!({}), |f| f.home.clone());
+        let bin = f.state.join("bin");
+        let paths = [bin.join("cito"), bin.join("cito-mcp")];
+        if managed {
+            let (ok, out, err) = f.command(NATIVE, &["setup", "--host-name", "fixture"], "");
+            assert!(ok, "{out} {err}");
+            assert!(paths.iter().all(|path| path.is_file()));
+        } else {
+            fs::create_dir(&bin).unwrap();
+            for path in &paths {
+                fs::write(
+                    path,
+                    format!("#!/bin/sh\n# User-owned {}\n", path.display()),
+                )
+                .unwrap();
+                fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        let snapshot = |path: &Path| {
+            let m = fs::symlink_metadata(path).unwrap();
+            (
+                fs::read(path).unwrap(),
+                m.dev(),
+                m.ino(),
+                m.mode(),
+                m.modified().unwrap(),
+            )
+        };
+        let before = paths.each_ref().map(|path| snapshot(path));
+        let (ok, out, err) = f.command(
+            NATIVE,
+            &["setup", "--uninstall", "--purge-data", "--json"],
+            "",
+        );
+        assert!(ok, "{out} {err}");
+        let receipt: Value = serde_json::from_str(&out).unwrap();
+        let actions = receipt["actions"].as_array().unwrap();
+        for (path, before) in paths.iter().zip(before) {
+            if managed {
+                assert_eq!(
+                    fs::symlink_metadata(path).unwrap_err().kind(),
+                    std::io::ErrorKind::NotFound
+                );
+            } else {
+                assert_eq!(snapshot(path), before, "{}", path.display());
+                assert!(
+                    actions.iter().any(|action| {
+                        action["status"] == "warning"
+                            && action["path"].as_str().is_some_and(|p| {
+                                Path::new(p).ends_with(path.strip_prefix(&f.state).unwrap())
+                            })
+                            && action["detail"]
+                                .as_str()
+                                .is_some_and(|text| text.contains("unverified CLI shim"))
+                    }),
+                    "{out}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn shared_root_uninstall_preserves_activity_with_packaged_and_current_drivers() {
+    // The checked-in executable is an arm64 macOS build; elsewhere exercise the
+    // current driver without attempting to run an incompatible binary.
+    for packaged in [false, true] {
+        if packaged && !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            continue;
+        }
+        let mut f = fixture_at_state(json!({}), |f| f.home.clone());
+        f.env.remove("CITO_BUILTIN_PLUGINS_DIR");
+        let packaged_plugin = root().join("plugins/codex");
+        if packaged {
+            assert!(packaged_plugin.join("bin/cito-plugin-codex").is_file());
+        } else {
+            let source = f.dir.join("builtins");
+            let plugin = source.join("codex");
+            fs::create_dir_all(plugin.join("bin")).unwrap();
+            fs::copy(CODEX, plugin.join("bin/cito-plugin-codex")).unwrap();
+            fs::copy(
+                packaged_plugin.join("plugin.json"),
+                plugin.join("plugin.json"),
+            )
+            .unwrap();
+            f.env.insert(
+                "CITO_BUILTIN_PLUGINS_DIR".into(),
+                source.display().to_string(),
+            );
+        }
+        let codex = f.home.join(".codex");
+        fs::create_dir(&codex).unwrap();
+        let config = codex.join("config.toml");
+        fs::write(
+            &config,
+            "[mcp_servers.cito]\ncommand = 'cito-mcp'\n\n[mcp_servers.other]\ncommand = 'other'\n",
+        )
+        .unwrap();
+        let activity = f.state.join("activity/codex");
+        fs::create_dir_all(&activity).unwrap();
+        let document = activity.join("thread.json");
+        fs::write(&document, b"unrelated document, not a Cito ledger").unwrap();
+        let owned = [".json", ".wake.lock"]
+            .map(|suffix| activity.join(format!("{}{suffix}", "a".repeat(64))));
+        for path in &owned {
+            fs::write(path, b"{}").unwrap();
+        }
+        let (ok, out, err) = f.command(
+            NATIVE,
+            &["setup", "--uninstall", "--purge-data", "--json"],
+            "",
+        );
+        assert!(ok, "packaged={packaged}: {out} {err}");
+        assert_eq!(
+            fs::read(&document).unwrap_or_else(|e| panic!("packaged={packaged}: {e}; {out}")),
+            b"unrelated document, not a Cito ledger"
+        );
+        for path in owned {
+            assert_eq!(
+                fs::symlink_metadata(path).unwrap_err().kind(),
+                std::io::ErrorKind::NotFound
+            );
+        }
+        let config = fs::read_to_string(config).unwrap();
+        assert!(
+            !config.contains("mcp_servers.cito"),
+            "packaged={packaged}: {out}"
+        );
+        assert!(config.contains("mcp_servers.other"));
+        assert!(!fs::read_dir(&f.state).unwrap().any(|entry| entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("activity.cito-preserved-")));
+    }
+}
+
+#[test]
 fn shared_root_purge_preserves_unrelated_files_online_and_offline() {
     use std::os::unix::fs::symlink;
     for scenario in ["uninstall", "disconnect-live", "disconnect-offline"] {

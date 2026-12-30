@@ -211,7 +211,7 @@ fn ensure_plugins_staged<'a>(
     Ok(written)
 }
 
-fn cli_shims(state_dir: &Path) -> Result<[(&'static str, String); 2], String> {
+pub(super) fn cli_shims(state_dir: &Path) -> Result<[(&'static str, String); 2], String> {
     let exe = stable_path(&env::current_exe().map_err(|e| e.to_string())?);
     let exe = shell_quote(&exe.to_string_lossy());
     // A detached distribution (e.g. a container) may not live beside the binary.
@@ -235,6 +235,13 @@ fn cli_shims(state_dir: &Path) -> Result<[(&'static str, String); 2], String> {
     }))
 }
 
+pub(super) fn matches_cli_shim(path: &Path, meta: &fs::Metadata, script: &str) -> bool {
+    meta.is_file()
+        && meta.permissions().mode() & 0o7777 == 0o755
+        && meta.len() == script.len() as u64
+        && fs::read(path).is_ok_and(|bytes| bytes == script.as_bytes())
+}
+
 fn stage_shims(
     bin: &Path,
     candidate: &Path,
@@ -244,11 +251,7 @@ fn stage_shims(
         .is_ok_and(|meta| meta.is_dir() && meta.permissions().mode() & 0o7777 == 0o700)
         && shims.iter().all(|(name, script)| {
             let path = bin.join(name);
-            fs::symlink_metadata(&path).is_ok_and(|meta| {
-                meta.is_file()
-                    && meta.permissions().mode() & 0o7777 == 0o755
-                    && meta.len() == script.len() as u64
-            }) && fs::read(path).is_ok_and(|bytes| bytes == script.as_bytes())
+            fs::symlink_metadata(&path).is_ok_and(|meta| matches_cli_shim(&path, &meta, script))
         })
     {
         return Ok(None);

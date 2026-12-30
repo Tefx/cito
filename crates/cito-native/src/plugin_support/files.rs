@@ -284,16 +284,32 @@ fn remove_runtime_files(
     Ok(())
 }
 
+pub(crate) fn remove_shared_activity(root: &Path, id: &str, keep: &[PathBuf]) -> Result<()> {
+    let runtime = Path::new("activity").join(id);
+    if !removal_subdir(root, &runtime)? {
+        return Ok(());
+    }
+    match lock_runtime(&root.join(&runtime), false) {
+        Ok(_drain) => remove_activity_ledgers(&root.join(runtime), keep),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn remove_activity_ledgers(dir: &Path, keep: &[PathBuf]) -> Result<()> {
+    remove_runtime_files(dir, keep, |name| {
+        name.strip_suffix(".json")
+            .or_else(|| name.strip_suffix(".wake.lock"))
+            .is_some_and(|hash| {
+                hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            })
+    })
+}
+
 /// Only producer-owned names are eligible. Shared subtrees are never swept.
 fn remove_shared_runtime(root: &Path, runtime: &Path, keep: &[PathBuf]) -> Result<()> {
     if runtime.starts_with("activity") {
-        remove_runtime_files(&root.join(runtime), keep, |name| {
-            name.strip_suffix(".json")
-                .or_else(|| name.strip_suffix(".wake.lock"))
-                .is_some_and(|hash| {
-                    hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-                })
-        })?;
+        remove_activity_ledgers(&root.join(runtime), keep)?;
     }
     let endpoints = runtime.join("endpoints");
     if matches!(

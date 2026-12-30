@@ -104,6 +104,58 @@ fn setup_status_reports_inspection_errors_instead_of_false_absence() {
     fs::remove_dir_all(root).unwrap();
 }
 #[test]
+fn shared_uninstall_restores_activity_after_a_driver_error_without_discarding_new_entries() {
+    let (root, plugins) = fixture();
+    let _cleanup = Candidate(root.clone());
+    let endpoint = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    fs::write(
+        root.join("config.json"),
+        json!({"daemonPort":endpoint.local_addr().unwrap().port()}).to_string(),
+    )
+    .unwrap();
+    drop(endpoint);
+    let activity = root.join("activity/sample");
+    fs::create_dir_all(&activity).unwrap();
+    fs::write(activity.join("thread.json"), "original").unwrap();
+    fs::write(
+        plugins.plugins[0].plugin_dir.join("bin/sample"),
+        r#"#!/bin/sh
+read -r request
+case "$request" in
+    *'"dry_run":true'*) echo '{"ok":true,"actions":[]}' ;;
+    *)
+        mkdir -p "$CITO_STATE_DIR/activity/sample"
+        echo 'new' > "$CITO_STATE_DIR/activity/sample/thread.json"
+        echo '{"ok":false,"error":"Configuration removal failed"}'
+        ;;
+esac
+"#,
+    )
+    .unwrap();
+
+    let result = cli_child(&root, &root, &["--uninstall", "--purge-data"]);
+    let output = String::from_utf8_lossy(&result.stdout);
+    assert!(result.status.success(), "{result:?}");
+    assert!(output.contains("Configuration removal failed"), "{output}");
+    assert!(output.contains("Preserved Activity entries"), "{output}");
+    assert_eq!(fs::read(activity.join("thread.json")).unwrap(), b"original");
+    let saved = fs::read_dir(&root)
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .find(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("activity.cito-preserved-")
+        })
+        .unwrap();
+    assert_eq!(
+        fs::read(saved.path().join("sample/thread.json")).unwrap(),
+        b"new\n"
+    );
+}
+
+#[test]
 fn validated_plugin_and_shim_generations_preserve_working_files_on_failure() {
     let (root, mut plugins) = fixture();
     plugins.plugins[0].is_builtin = true;
