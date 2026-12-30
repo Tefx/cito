@@ -119470,3 +119470,730 @@ phases:
       -p cito-native --lib core::daemon::tests::invalid_host_hub_reload_preserves_running_server
       passed (1 passed, 0.24s); cargo clippy --locked -p cito-native --all-targets
       -- -D warnings passed (8.88s).'
+- id: v139
+  name: V139 Security, Privacy, Hub Delivery/ACK Integrity & Read-Path Economy
+  status: pending
+  gate: All 15 admitted families ([V139-SEC-PURGE] through [V139-READ-ECONOMY]) closed
+    with real Producer->Consumer regression tests; debug and release cargo clippy
+    (-D warnings), release native test compile, cargo test --locked --lib, cargo nextest
+    run --locked --test native, and tests/macos/run_swift_tests.sh --headless pass;
+    independent v139.blind-verify and v139.gate (PHASE_GATE / FULL) PASS with zero
+    unapproved exclusions, zero Cargo.toml version bump, no Git tag, and no mutation
+    of live ~/.cito or Cito.app.
+  depends_on:
+  - v138
+  steps:
+  - id: v139.sec-purge-durability
+    name: 'Wave 1: Shared-Root Purge Guard & Structural Atomic-Write Durability'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [V139-SEC-PURGE] core/setup/removal.rs & plugin_support/files.rs:\
+      \ Validate resolved root ownership before stopping daemons or mutating disk.\
+      \ Under any shared root (such as $HOME or a non-dedicated directory), remove\
+      \ only explicitly enumerated Cito-owned artifacts; allow whole-tree sweep strictly\
+      \ on a dedicated Cito state directory. Ensure disconnect purge does not delete\
+      \ broad prefixes or recursive activity trees. Add regression tests placing unrelated\
+      \ sentinel files in a shared root (state == home) and verifying they survive\
+      \ untouched.\n- [V139-DURABILITY-LEGACY] (part a) plugin_support/files.rs, core/daemon/http_actions.rs,\
+      \ core/daemon/http_actions/receipts.rs: Distinguish pre-rename write failure\
+      \ from post-rename parent-directory fsync failure structurally so callers and\
+      \ HTTP action receipts report published-but-unverified durability honestly rather\
+      \ than falsely claiming nothing changed. Expose a reusable parent-directory\
+      \ fsync helper in plugin_support/files.rs for downstream rename flows.\n\nImplementation\
+      \ Notes (Non-Binding):\n- Keep existing atomic_write / atomic_write_with_mode\
+      \ / atomic_write_checked signatures backward-compatible (or add a structured\
+      \ durability-reporting variant such as atomic_write_durable_with_mode / AtomicWriteOutcome)\
+      \ so unrelated callers across crates/cito-native/src/ continue compiling cleanly.\n\
+      - Check canonical/symlink-resolved equality against $HOME and parent directories\
+      \ before any daemon stop or unlink in removal.rs.\n\nBoundary:\n  scope:\n \
+      \   allowed_paths:\n      - crates/cito-native/src/core/setup/removal.rs\n \
+      \     - crates/cito-native/src/plugin_support/files.rs\n      - crates/cito-native/src/core/daemon/http_actions.rs\n\
+      \      - crates/cito-native/src/core/daemon/http_actions/receipts.rs\n     \
+      \ - crates/cito-native/src/core/setup/tests.rs\n      - crates/cito-native/tests/support/daemon/discovery_and_setup.rs\n\
+      \    blocked_paths:\n      - plan.yaml\n      - crates/cito-native/Cargo.toml\n\
+      \      - Cargo.lock\n      - bin/**\n      - plugins/*/bin/**\n  non_goals:\
+      \ No version bump, no Git tag, no live ~/.cito or Cito.app mutation.\n\nAdmit:\n\
+      - Unit and daemon integration regression tests pass for shared-root sentinel\
+      \ preservation and published-but-unverified durability receipts; Clippy passes\
+      \ cleanly.\n\nRecovery:\n- Revert worktree changes on irreconcilable regression;\
+      \ do not widen allowed_paths into sibling steps."
+    verification: 'cargo clippy --locked --all-targets -- -D warnings && cargo test
+      --locked --lib -- setup:: removal files:: && cargo nextest run --locked --test
+      native -E ''test(/purge|removal|disconnect|setup|receipt/)'''
+    evidence_template: commands_run + pass_counts + shared_root_sentinel_test + durability_receipt_test
+      + clippy_result
+    refs:
+    - crates/cito-native/src/core/setup/removal.rs
+    - crates/cito-native/src/plugin_support/files.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/http_actions/receipts.rs
+    - crates/cito-native/src/core/setup/tests.rs
+    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs
+    agent: software-engineer
+  - id: v139.sec-entropy-http
+    name: 'Wave 1: Fail-Closed UUID Entropy, Strict HTTP Framing & Pre-Auth RPC 413
+      Cap'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [V139-SEC-ENTROPY-HTTP] (a) plugin_support/request.rs & core/registration.rs:\
+      \ Provide a fallible try_random_uuid_v4() -> Result<String> that fails closed\
+      \ on OS entropy errors (matching try_random_hex) and use it for owner_token\
+      \ and security tokens in registration so registration aborts rather than falling\
+      \ back to time+PID.\n- [V139-SEC-ENTROPY-HTTP] (b) core/http_client.rs: Enforce\
+      \ strict HTTP response framing: digits-only Content-Length rejecting leading\
+      \ '+' or whitespace tricks, strict CRLF line endings, valid RFC header names,\
+      \ and validated chunk trailers.\n- [V139-SEC-ENTROPY-HTTP] (c) core/hub/http.rs:\
+      \ Enforce Hub RPC body size caps before authentication (including management-audience\
+      \ fallback) so oversized unauthenticated requests fail closed with HTTP 413\
+      \ prior to auth work.\n\nImplementation Notes (Non-Binding):\n- Preserve best-effort\
+      \ random_uuid_v4() for non-secret test/temp-path callers so unrelated test modules\
+      \ stay untouched; add fail-closed try_random_uuid_v4() and export it via plugin_support::request\
+      \ (re-exported by plugin_support.rs).\n- Add targeted unit and Hub HTTP/auth\
+      \ regression tests covering entropy failure propagation, malformed HTTP framing\
+      \ variants, and unauthenticated oversized RPC 413 rejection before auth checks.\n\
+      \nBoundary:\n  scope:\n    allowed_paths:\n      - crates/cito-native/src/plugin_support/request.rs\n\
+      \      - crates/cito-native/src/core/registration.rs\n      - crates/cito-native/src/core/http_client.rs\n\
+      \      - crates/cito-native/src/core/hub/http.rs\n      - crates/cito-native/tests/hub/auth_cases.rs\n\
+      \    blocked_paths:\n      - plan.yaml\n      - crates/cito-native/Cargo.toml\n\
+      \      - Cargo.lock\n      - bin/**\n      - plugins/*/bin/**\n  non_goals:\
+      \ No version bump, no Git tag, no live ~/.cito or Cito.app mutation.\n\nAdmit:\n\
+      - Targeted tests verify fail-closed UUID entropy, strict HTTP framing rejections,\
+      \ and pre-auth 413 enforcement; Clippy passes cleanly.\n\nRecovery:\n- Revert\
+      \ worktree changes on irreconcilable failure; keep changes strictly within allowed_paths."
+    verification: 'cargo clippy --locked --all-targets -- -D warnings && cargo test
+      --locked --lib -- request:: http_client:: registration:: hub::http:: && cargo
+      nextest run --locked --test native -E ''test(/auth|413|framing|http/)'''
+    evidence_template: commands_run + pass_counts + entropy_test + http_framing_tests
+      + pre_auth_413_test + clippy_result
+    refs:
+    - crates/cito-native/src/plugin_support/request.rs
+    - crates/cito-native/src/core/registration.rs
+    - crates/cito-native/src/core/http_client.rs
+    - crates/cito-native/src/core/hub/http.rs
+    - crates/cito-native/tests/hub/auth_cases.rs
+    agent: software-engineer
+  - id: v139.webhook-and-channels
+    name: 'Wave 1: Webhook Credential-Epoch Fencing & Channel Test Timeout/Retirement'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [V139-SEC-WEBHOOK-EPOCH] core/hub/event_push.rs: Fence webhook dequeue,\
+      \ pre-POST cancellation, and settlement by credential epoch so deliveries not\
+      \ yet transmitted either use the current valid epoch or requeue cleanly without\
+      \ ever transmitting revoked or rotated credentials across queueing, DNS, or\
+      \ TLS transitions.\n- [V139-CHAN-TEST] core/hub/channels.rs, core/hub_plugins.rs,\
+      \ core/hub/worker.rs: Preserve effect_unknown on partial stdin writes after\
+      \ send start and on post-submission timeouts during channel test requests rather\
+      \ than collapsing them to plain pre-send errors. Retire and terminate any channel\
+      \ plugin child process that times out on response so ensure_process never reuses\
+      \ a live-but-hung channel worker.\n\nImplementation Notes (Non-Binding):\n-\
+      \ Verify both reservation-to-dequeue credential rotation and in-flight pre-POST\
+      \ cancellation in event_push.rs unit/integration tests.\n- Ensure process teardown\
+      \ on timeout in hub_plugins.rs / worker.rs reaps/settles child state cleanly\
+      \ without leaving orphan processes or stale cached handles.\n\nBoundary:\n \
+      \ scope:\n    allowed_paths:\n      - crates/cito-native/src/core/hub/event_push.rs\n\
+      \      - crates/cito-native/src/core/hub/channels.rs\n      - crates/cito-native/src/core/hub_plugins.rs\n\
+      \      - crates/cito-native/src/core/hub/worker.rs\n      - crates/cito-native/tests/hub/hub_plugin_cases.rs\n\
+      \      - crates/cito-native/tests/support/daemon/human_and_channels.rs\n   \
+      \ blocked_paths:\n      - plan.yaml\n      - crates/cito-native/Cargo.toml\n\
+      \      - Cargo.lock\n      - bin/**\n      - plugins/*/bin/**\n  non_goals:\
+      \ No version bump, no Git tag, no live ~/.cito or Cito.app mutation.\n\nAdmit:\n\
+      - Regression tests prove rotated webhook secrets are never sent post-rotation,\
+      \ channel test timeouts/partial-writes preserve effect_unknown, and timed-out\
+      \ channel children are retired rather than reused; Clippy passes cleanly.\n\n\
+      Recovery:\n- Revert worktree changes on failure; do not modify sibling Hub files\
+      \ outside allowed_paths."
+    verification: 'cargo clippy --locked --all-targets -- -D warnings && cargo test
+      --locked --lib -- event_push:: channels:: hub_plugins:: && cargo nextest run
+      --locked --test native -E ''test(/event_push|webhook|hub_plugin|channel/)'''
+    evidence_template: commands_run + pass_counts + webhook_epoch_tests + channel_effect_unknown_and_retire_tests
+      + clippy_result
+    refs:
+    - crates/cito-native/src/core/hub/event_push.rs
+    - crates/cito-native/src/core/hub/channels.rs
+    - crates/cito-native/src/core/hub_plugins.rs
+    - crates/cito-native/src/core/hub/worker.rs
+    - crates/cito-native/tests/hub/hub_plugin_cases.rs
+    - crates/cito-native/tests/support/daemon/human_and_channels.rs
+    agent: software-engineer
+  - id: v139.ack-and-inbox-oversized
+    name: 'Wave 1: Exact-Seq ACK Closure & Oversized Inbox Unblocking (Hosted + Local
+      MCP)'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [V139-ACK-EXACT] core/state.rs, core/daemon/mcp/inbox.rs, core/hub/mcp.rs,\
+      \ core/hub/streams.rs:\n  (a) Migrated v7 outbox entries whose exact publication\
+      \ seq cannot be proven must not emit bare signal_ids ACKs that could mark newer\
+      \ reused-ID signals read on the Hub.\n  (b) Hosted MCP page ACKs retain and\
+      \ settle the exact seq values selected for the current page rather than dropping\
+      \ seq and issuing bare-ID updates.\n  (c) LocalState::acknowledge resolves bare\
+      \ IDs without arbitrarily taking rows.first() on ambiguity—rejecting ambiguous\
+      \ bare IDs consistently with local MCP explicit-ID handling.\n- [V139-INBOX-OVERSIZED]\
+      \ core/hub/mcp.rs, core/hub/mcp_node.rs, core/daemon/mcp/inbox.rs, core/daemon/tools.json,\
+      \ core/identity.rs, core/mcp_protocol.rs:\n  (a) In both hosted MCP and local\
+      \ daemon MCP, an oversized legacy first unread row cannot block newer messages\
+      \ or abort independent explicit ack_ids settlement—explicitly report blocked\
+      \ oversized items without implicit ACK, and allow explicit ack_ids to acknowledge\
+      \ both off-page items and the blocked oversized item itself.\n  (b) Support\
+      \ sequence-exact acknowledgement selectors in local daemon MCP ack_ids (matching\
+      \ hosted exactness when signal IDs collide), updating InboxAckSelector, MCP\
+      \ input validation, and bundled tools.json schema/tests coherently.\n\nImplementation\
+      \ Notes (Non-Binding):\n- Keep backward compatibility for existing signal/<hub>:<id>,\
+      \ batch/<hub>:<id>, and legacy bare ack_ids selectors while adding seq-exact\
+      \ selector parsing/validation in core/identity.rs, core/mcp_protocol.rs, and\
+      \ core/daemon/tools.json.\n- Verify real Producer->Consumer round-trips in core/state_tests.rs,\
+      \ core/daemon/tests.rs (tools.json schema tests), and tests/support/daemon/mcp_and_inbox.rs.\n\
+      \nBoundary:\n  scope:\n    allowed_paths:\n      - crates/cito-native/src/core/state.rs\n\
+      \      - crates/cito-native/src/core/identity.rs\n      - crates/cito-native/src/core/mcp_protocol.rs\n\
+      \      - crates/cito-native/src/core/daemon/mcp/inbox.rs\n      - crates/cito-native/src/core/daemon/tools.json\n\
+      \      - crates/cito-native/src/core/hub/mcp.rs\n      - crates/cito-native/src/core/hub/mcp_node.rs\n\
+      \      - crates/cito-native/src/core/hub/streams.rs\n      - crates/cito-native/src/core/state_tests.rs\n\
+      \      - crates/cito-native/src/core/daemon/tests.rs\n      - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs\n\
+      \    blocked_paths:\n      - plan.yaml\n      - crates/cito-native/Cargo.toml\n\
+      \      - Cargo.lock\n      - bin/**\n      - plugins/*/bin/**\n  non_goals:\
+      \ No version bump, no Git tag, no live ~/.cito or Cito.app mutation.\n\nAdmit:\n\
+      - Regression tests prove v7 unproven-seq safety, hosted exact-seq page ACK,\
+      \ ambiguous bare-ID rejection, oversized head-row unblocking in both hosted\
+      \ and local MCP, and seq-exact local ack_ids; Clippy passes cleanly.\n\nRecovery:\n\
+      - Revert worktree changes on irreconcilable conflict; do not weaken existing\
+      \ ack_ids schema or compatibility tests."
+    verification: 'cargo clippy --locked --all-targets -- -D warnings && cargo test
+      --locked --lib -- state_tests:: identity:: mcp_protocol:: hub::mcp:: && cargo
+      nextest run --locked --test native -E ''test(/inbox|ack|oversized/)'''
+    evidence_template: commands_run + pass_counts + ack_exact_tests + oversized_inbox_hosted_and_local_tests
+      + seq_exact_local_ack_tests + clippy_result
+    refs:
+    - crates/cito-native/src/core/state.rs
+    - crates/cito-native/src/core/identity.rs
+    - crates/cito-native/src/core/mcp_protocol.rs
+    - crates/cito-native/src/core/daemon/mcp/inbox.rs
+    - crates/cito-native/src/core/daemon/tools.json
+    - crates/cito-native/src/core/hub/mcp.rs
+    - crates/cito-native/src/core/hub/mcp_node.rs
+    - crates/cito-native/src/core/hub/streams.rs
+    - crates/cito-native/src/core/state_tests.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
+    agent: software-engineer
+  - id: v139.oidc-url-and-legacy-hub
+    name: 'Wave 2: OIDC Canonical-URL Cache Binding, Rename Dir-fsync & 33-Char Legacy
+      Hub Migration'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [V139-SEC-OIDC-URL] core/login.rs, core/daemon/slots.rs, core/transport.rs,\
+      \ core/config.rs: Bind OIDC token cache admission to the canonical Hub endpoint\
+      \ URL (preserving equivalent URL spellings and same-endpoint profile renames,\
+      \ while rejecting/invalidating cached tokens when the canonical target URL changes\
+      \ so an old endpoint's bearer token is never sent on RPC/SSE to a retargeted\
+      \ Hub).\n- [V139-DURABILITY-LEGACY] (parts b & c) core/daemon/http_actions/profiles.rs,\
+      \ core/config.rs, core/login.rs, core/primitives.rs:\n  (b) fsync the OIDC cache\
+      \ parent directory in complete_hub_rename before clearing the rename journal\
+      \ (covering separate config vs state directories using the dir-fsync helper\
+      \ from v139.sec-purge-durability).\n  (c) Eliminate the legacy 33-character\
+      \ Hub name dead-end: allow existing loaded legacy Hub names to be losslessly\
+      \ renamed/migrated (and routed consistently until renamed) without failing validation\
+      \ in profile save/rename or OIDC cache lookup.\n\nImplementation Notes (Non-Binding):\n\
+      - Preserve backward compatibility with existing valid OIDC cache files where\
+      \ possible or fail closed cleanly when URL binding mismatches; verify equivalent\
+      \ URL canonicalization (default port, trailing slash, case-normalized host).\n\
+      - Keep new-Hub-creation Hub-name bounds intact while decoupling persisted-legacy-Hub\
+      \ load/routing/rename admission per cross-epoch duality.\n\nBoundary:\n  scope:\n\
+      \    allowed_paths:\n      - crates/cito-native/src/core/primitives.rs\n   \
+      \   - crates/cito-native/src/core/config.rs\n      - crates/cito-native/src/core/login.rs\n\
+      \      - crates/cito-native/src/core/daemon/http_actions/profiles.rs\n     \
+      \ - crates/cito-native/src/core/daemon/slots.rs\n      - crates/cito-native/src/core/transport.rs\n\
+      \      - crates/cito-native/src/core/transport_tests.rs\n      - crates/cito-native/tests/hub/login_cases.rs\n\
+      \      - crates/cito-native/tests/support/daemon/config_and_hubs.rs\n    blocked_paths:\n\
+      \      - plan.yaml\n      - crates/cito-native/Cargo.toml\n      - Cargo.lock\n\
+      \      - bin/**\n      - plugins/*/bin/**\n  non_goals: No version bump, no\
+      \ Git tag, no live ~/.cito or Cito.app mutation.\n\nAdmit:\n- Regression tests\
+      \ prove OIDC cache rejects retargeted canonical URLs while preserving same-endpoint\
+      \ renames/spellings, complete_hub_rename fsyncs OIDC cache parent dir, and 33-char\
+      \ legacy Hub names load, route, and rename cleanly; Clippy passes cleanly.\n\
+      \nRecovery:\n- Revert worktree changes on irreconcilable regression; preserve\
+      \ existing config migration invariants."
+    verification: 'cargo clippy --locked --all-targets -- -D warnings && cargo test
+      --locked --lib -- login:: config:: primitives:: transport_tests:: && cargo nextest
+      run --locked --test native -E ''test(/login|oidc|rename|legacy|hub_name|config/)'''
+    evidence_template: commands_run + pass_counts + oidc_url_retarget_tests + rename_dir_fsync_test
+      + legacy_33char_hub_tests + clippy_result
+    refs:
+    - crates/cito-native/src/core/primitives.rs
+    - crates/cito-native/src/core/config.rs
+    - crates/cito-native/src/core/login.rs
+    - crates/cito-native/src/core/daemon/http_actions/profiles.rs
+    - crates/cito-native/src/core/daemon/slots.rs
+    - crates/cito-native/src/core/transport.rs
+    - crates/cito-native/src/core/transport_tests.rs
+    - crates/cito-native/tests/hub/login_cases.rs
+    - crates/cito-native/tests/support/daemon/config_and_hubs.rs
+    depends_on:
+    - v139.sec-purge-durability
+    agent: software-engineer
+  - id: v139.sec-owner-token
+    name: 'Wave 2: Shared Cross-Principal owner_token Redaction (KV, Snapshot Fallback
+      & SSE)'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [V139-SEC-OWNER-TOKEN] core/hub.rs, core/hub/{rpc,directory,streams,http}.rs,\
+      \ core/registration.rs: Route every cross-principal workspace read path—kv_get,\
+      \ kv_snapshot, the kv_snapshot first-entry budget fallback, and SSE registration\
+      \ event frames—through one shared redaction projection that strips node and\
+      \ attachment owner_token values for non-owner principals, while preserving owner\
+      \ read-back and non-registration opaque KV bytes completely untouched. Add cross-principal\
+      \ regression tests covering all four paths.\n\nImplementation Notes (Non-Binding):\n\
+      - Verify principal equality using the Hub's canonical principal comparison so\
+      \ same-principal owner reads retain owner_token required by core/registration.rs\
+      \ lifecycle checks, while another principal on the same workspace never receives\
+      \ node or channel/attachment owner_token in any of the four paths.\n- Keep opaque\
+      \ non-registration KV values byte-identical (no spurious JSON re-serialization\
+      \ on non-registration blobs).\n\nBoundary:\n  scope:\n    allowed_paths:\n \
+      \     - crates/cito-native/src/core/hub.rs\n      - crates/cito-native/src/core/hub/rpc.rs\n\
+      \      - crates/cito-native/src/core/hub/directory.rs\n      - crates/cito-native/src/core/hub/streams.rs\n\
+      \      - crates/cito-native/src/core/hub/http.rs\n      - crates/cito-native/src/core/registration.rs\n\
+      \      - crates/cito-native/src/core/hub/regression_tests.rs\n    blocked_paths:\n\
+      \      - plan.yaml\n      - crates/cito-native/Cargo.toml\n      - Cargo.lock\n\
+      \      - bin/**\n      - plugins/*/bin/**\n  non_goals: No version bump, no\
+      \ Git tag, no live ~/.cito or Cito.app mutation.\n\nAdmit:\n- Cross-principal\
+      \ tests assert owner_token absence across kv_get, kv_snapshot, first-entry fallback,\
+      \ and SSE registration frames, plus owner read-back and non-registration KV\
+      \ preservation; Clippy passes cleanly.\n\nRecovery:\n- Revert worktree changes\
+      \ on failure; do not loosen principal isolation or owner lifecycle checks."
+    verification: 'cargo clippy --locked --all-targets -- -D warnings && cargo test
+      --locked --lib -- hub::regression_tests:: registration:: hub::http::'
+    evidence_template: commands_run + pass_counts + kv_get_kv_snapshot_fallback_sse_redaction_tests
+      + owner_readback_test + clippy_result
+    refs:
+    - crates/cito-native/src/core/hub.rs
+    - crates/cito-native/src/core/hub/rpc.rs
+    - crates/cito-native/src/core/hub/directory.rs
+    - crates/cito-native/src/core/hub/streams.rs
+    - crates/cito-native/src/core/hub/http.rs
+    - crates/cito-native/src/core/registration.rs
+    - crates/cito-native/src/core/hub/regression_tests.rs
+    depends_on:
+    - v139.sec-entropy-http
+    - v139.ack-and-inbox-oversized
+    agent: software-engineer
+  - id: v139.alias-parity
+    name: 'Wave 2: Unified 12-Char Legacy Node Alias Precedence Across Daemon, Hosted
+      MCP & Management'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [V139-ALIAS-PARITY] core/identity.rs, core/mcp_protocol.rs, core/daemon/mcp.rs,\
+      \ core/daemon/mcp/{send,directory,manage}.rs, core/hub/mcp.rs, core/hub/management.rs:\
+      \ Share one deterministic Node alias resolution precedence helper within each\
+      \ surface's authorized candidate set so an exact 12-char legacy Node ID colliding\
+      \ with a longer ID prefix resolves identically across Daemon Find/Send/Manage,\
+      \ Hosted MCP, and Hub Management.\n\nImplementation Notes (Non-Binding):\n-\
+      \ Define the single precedence rule in core/identity.rs (or core/mcp_protocol.rs)\
+      \ and call it from every sibling surface rather than keeping divergent prefix/exact\
+      \ branches.\n- Preserve each surface's existing authorization/candidate scoping—only\
+      \ unify the matching precedence within the authorized candidates.\n- Add parity\
+      \ regression tests constructing an exact 12-char legacy Node ID colliding with\
+      \ a longer Node ID sharing that 12-char prefix and exercising Daemon Find/Send/Manage,\
+      \ Hosted MCP, and Hub Management.\n\nBoundary:\n  scope:\n    allowed_paths:\n\
+      \      - crates/cito-native/src/core/identity.rs\n      - crates/cito-native/src/core/mcp_protocol.rs\n\
+      \      - crates/cito-native/src/core/daemon/mcp.rs\n      - crates/cito-native/src/core/daemon/mcp/send.rs\n\
+      \      - crates/cito-native/src/core/daemon/mcp/directory.rs\n      - crates/cito-native/src/core/daemon/mcp/manage.rs\n\
+      \      - crates/cito-native/src/core/hub/mcp.rs\n      - crates/cito-native/src/core/hub/management.rs\n\
+      \      - crates/cito-native/tests/hub/cases.rs\n    blocked_paths:\n      -\
+      \ plan.yaml\n      - crates/cito-native/Cargo.toml\n      - Cargo.lock\n   \
+      \   - bin/**\n      - plugins/*/bin/**\n  non_goals: No version bump, no Git\
+      \ tag, no live ~/.cito or Cito.app mutation.\n\nAdmit:\n- Cross-surface regression\
+      \ tests confirm identical resolution precedence on colliding exact 12-char legacy\
+      \ Node ID vs longer prefix across Daemon, Hosted MCP, and Management; Clippy\
+      \ passes cleanly.\n\nRecovery:\n- Revert worktree changes on failure; do not\
+      \ relax authorization filtering on any surface."
+    verification: 'cargo clippy --locked --all-targets -- -D warnings && cargo test
+      --locked --lib -- identity:: mcp_protocol:: hub::mcp:: && cargo nextest run
+      --locked --test native -E ''test(/alias|legacy|find|manage/)'''
+    evidence_template: commands_run + pass_counts + alias_parity_daemon_hosted_management_tests
+      + clippy_result
+    refs:
+    - crates/cito-native/src/core/identity.rs
+    - crates/cito-native/src/core/mcp_protocol.rs
+    - crates/cito-native/src/core/daemon/mcp.rs
+    - crates/cito-native/src/core/daemon/mcp/send.rs
+    - crates/cito-native/src/core/daemon/mcp/directory.rs
+    - crates/cito-native/src/core/daemon/mcp/manage.rs
+    - crates/cito-native/src/core/hub/mcp.rs
+    - crates/cito-native/src/core/hub/management.rs
+    - crates/cito-native/tests/hub/cases.rs
+    depends_on:
+    - v139.ack-and-inbox-oversized
+    agent: software-engineer
+  - id: v139.daemon-read-economy
+    name: 'Wave 2: Daemon Read-Path Economy (DNS Dedup, Directory & Passive Activity
+      Rebuild Guard)'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [V139-READ-ECONOMY] (Daemon, DNS & Activity projection paths) core/daemon/http_actions.rs,\
+      \ core/daemon/host_server.rs, core/host_hub.rs, core/daemon/http_actions/directory.rs,\
+      \ core/daemon/projection/{activity,frames}.rs, core/state/activity.rs:\n  (a)\
+      \ Eliminate calling resolve_hosts twice on identical inputs during profile save\
+      \ while preserving independent live vs candidate resolution when inputs or listener\
+      \ addresses differ.\n  (b) Eliminate redundant directory/activity work and avoid\
+      \ full Activity page rebuilds when passive revisions leave the scoped page unchanged,\
+      \ while keeping active/relevant mutations immediately reflected.\n\nImplementation\
+      \ Notes (Non-Binding):\n- Inspect core/daemon/http_actions.rs around resolve_hosts(&before,\
+      \ address) and share/clone the resolved base map before merging candidate-only\
+      \ host lookups.\n- Verify Activity revision/fingerprint gating covers all filter/scope\
+      \ coordinates (hub, tab/sent-vs-inbox, search/filter, cursor) so genuine page\
+      \ changes are never suppressed.\n- Add regression tests verifying single resolve_hosts\
+      \ invocation on identical inputs and skipped Activity page rebuild on unrelated\
+      \ passive revisions alongside immediate rebuild on relevant mutations.\n\nBoundary:\n\
+      \  scope:\n    allowed_paths:\n      - crates/cito-native/src/core/daemon/http_actions.rs\n\
+      \      - crates/cito-native/src/core/daemon/host_server.rs\n      - crates/cito-native/src/core/host_hub.rs\n\
+      \      - crates/cito-native/src/core/daemon/http_actions/directory.rs\n    \
+      \  - crates/cito-native/src/core/daemon/projection/activity.rs\n      - crates/cito-native/src/core/daemon/projection/frames.rs\n\
+      \      - crates/cito-native/src/core/state/activity.rs\n      - crates/cito-native/src/core/daemon/tests.rs\n\
+      \    blocked_paths:\n      - plan.yaml\n      - crates/cito-native/Cargo.toml\n\
+      \      - Cargo.lock\n      - bin/**\n      - plugins/*/bin/**\n  non_goals:\
+      \ No version bump, no Git tag, no live ~/.cito or Cito.app mutation.\n\nAdmit:\n\
+      - Regression tests verify deduplicated resolve_hosts on profile save and passive-revision\
+      \ Activity rebuild avoidance without stale projections; Clippy passes cleanly.\n\
+      \nRecovery:\n- Revert worktree changes on failure; do not alter unrelated daemon\
+      \ UI projection semantics."
+    verification: 'cargo clippy --locked --all-targets -- -D warnings && cargo test
+      --locked --lib -- daemon::tests:: state::activity:: host_hub::'
+    evidence_template: commands_run + pass_counts + resolve_hosts_dedup_test + activity_passive_revision_test
+      + clippy_result
+    refs:
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/host_server.rs
+    - crates/cito-native/src/core/host_hub.rs
+    - crates/cito-native/src/core/daemon/http_actions/directory.rs
+    - crates/cito-native/src/core/daemon/projection/activity.rs
+    - crates/cito-native/src/core/daemon/projection/frames.rs
+    - crates/cito-native/src/core/state/activity.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    depends_on:
+    - v139.sec-purge-durability
+    - v139.ack-and-inbox-oversized
+    agent: software-engineer
+  - id: v139.hub-delivery-clock
+    name: 'Wave 3: Signal Expiry Permit, Single-Clock Reply-Parent ACK & Cross-Binding
+      Quote Pruning'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [V139-DELIVERY-CLOCK] core/hub/{delivery,worker,replies,streams,storage}.rs,\
+      \ core/daemon/mcp/send.rs, core/state.rs:\n  (a) delivery_allowed (the final\
+      \ delivery permit used by delivery_check and handoff) enforces the same retention/expiry\
+      \ cutoff as reservation so expired unpruned signals are never permitted for\
+      \ outbound send.\n  (b) Reply parent selection and ack_with_audit share a single\
+      \ authoritative transaction clock/cutoff and return honest ACK settlement so\
+      \ a committed reply cannot leave the parent unread with a null ACK timestamp\
+      \ that daemon local fallback skips.\n  (c) Cross-binding quote pruning preserves\
+      \ ambiguity across ALL bindings sharing the external chat/user coordinate (not\
+      \ only same-principal siblings) so deleting one expired mapping never turns\
+      \ an ambiguous quote into a misrouted reply to another principal.\n\nImplementation\
+      \ Notes (Non-Binding):\n- Keep delivery_allowed and reserve referencing the\
+      \ exact same retention cutoff derivation in core/hub/delivery.rs and pass the\
+      \ authoritative clock through core/hub/worker.rs if needed.\n- Verify daemon\
+      \ send.rs + state.rs handling of reply ACK settlement when a reply succeeds\
+      \ with honest parent ACK timestamp/outcome.\n- Add regression tests for expired-unpruned\
+      \ delivery_check rejection, single-clock reply+parent ACK settlement, and cross-principal\
+      \ quote pruning ambiguity preservation.\n\nBoundary:\n  scope:\n    allowed_paths:\n\
+      \      - crates/cito-native/src/core/hub/delivery.rs\n      - crates/cito-native/src/core/hub/worker.rs\n\
+      \      - crates/cito-native/src/core/hub/replies.rs\n      - crates/cito-native/src/core/hub/streams.rs\n\
+      \      - crates/cito-native/src/core/hub/storage.rs\n      - crates/cito-native/src/core/daemon/mcp/send.rs\n\
+      \      - crates/cito-native/src/core/state.rs\n      - crates/cito-native/src/core/hub/regression_tests.rs\n\
+      \      - crates/cito-native/src/core/state_tests.rs\n    blocked_paths:\n  \
+      \    - plan.yaml\n      - crates/cito-native/Cargo.toml\n      - Cargo.lock\n\
+      \      - bin/**\n      - plugins/*/bin/**\n  non_goals: No version bump, no\
+      \ Git tag, no live ~/.cito or Cito.app mutation.\n\nAdmit:\n- Regression tests\
+      \ prove expired unpruned signal denial, single-clock reply-parent ACK consistency,\
+      \ and cross-principal quote ambiguity preservation; Clippy passes cleanly.\n\
+      \nRecovery:\n- Revert worktree changes on failure; preserve existing SQLite\
+      \ schema compatibility."
+    verification: 'cargo clippy --locked --all-targets -- -D warnings && cargo test
+      --locked --lib -- hub::regression_tests:: state_tests::'
+    evidence_template: commands_run + pass_counts + expired_delivery_permit_test +
+      reply_single_clock_ack_test + cross_binding_quote_prune_test + clippy_result
+    refs:
+    - crates/cito-native/src/core/hub/delivery.rs
+    - crates/cito-native/src/core/hub/worker.rs
+    - crates/cito-native/src/core/hub/replies.rs
+    - crates/cito-native/src/core/hub/streams.rs
+    - crates/cito-native/src/core/hub/storage.rs
+    - crates/cito-native/src/core/daemon/mcp/send.rs
+    - crates/cito-native/src/core/state.rs
+    - crates/cito-native/src/core/hub/regression_tests.rs
+    - crates/cito-native/src/core/state_tests.rs
+    depends_on:
+    - v139.webhook-and-channels
+    - v139.sec-owner-token
+    - v139.alias-parity
+    agent: software-engineer
+  - id: v139.cursor-fence-and-hub-reads
+    name: 'Wave 3: Consumer Cursor Preservation, Embedded RPC Retirement Gate & Hub
+      Read-Path Economy'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [V139-CURSOR-FENCE] core/hub/rpc.rs, core/transport.rs, core/daemon/slots.rs:\n\
+      \  (a) Re-adding an existing unchanged owned durable consumer via consumer_add\
+      \ preserves its current cursor_seq instead of rewinding it to start_seq / 1.\n\
+      \  (b) Embedded Hub RPC commits execute inside the slot commit_gate retirement\
+      \ fence so close_and_drain drains in-flight commits and rejects new writes deterministically.\n\
+      - [V139-READ-ECONOMY] (Hub SQLite & JSON paths) core/hub/{rpc,management,directory,mcp}.rs,\
+      \ core/database.rs:\n  (a) Route pure read RPCs (stream_info, kv_keys, device_control_get,\
+      \ attachment_control_get, approval reads, etc.) through read-only SQLite transactions\
+      \ rather than BEGIN IMMEDIATE + maintain.\n  (b) Eliminate duplicate JSON parse/re-encode\
+      \ passes in kv_snapshot and hosted Find overlays while preserving owner_token\
+      \ redaction and non-registration KV byte identity from v139.sec-owner-token.\n\
+      \nImplementation Notes (Non-Binding):\n- Verify read-only SQLite transactions\
+      \ never trigger write-lock contention or silent maintain mutations; confirm\
+      \ every pure read RPC in rpc.rs and management.rs is classified accurately while\
+      \ mutating RPCs remain on write transactions.\n- Ensure embedded RPC retirement\
+      \ fence in transport.rs / slots.rs avoids lock-order inversions with registration\
+      \ or drain paths.\n- Add regression tests for consumer_add cursor preservation,\
+      \ close_and_drain in-flight embedded RPC fencing, pure read RPCs running on\
+      \ read transactions without BEGIN IMMEDIATE, and kv_snapshot / hosted Find redaction\
+      \ + single-pass behavior.\n\nBoundary:\n  scope:\n    allowed_paths:\n     \
+      \ - crates/cito-native/src/core/hub/rpc.rs\n      - crates/cito-native/src/core/transport.rs\n\
+      \      - crates/cito-native/src/core/daemon/slots.rs\n      - crates/cito-native/src/core/hub/management.rs\n\
+      \      - crates/cito-native/src/core/hub/directory.rs\n      - crates/cito-native/src/core/hub/mcp.rs\n\
+      \      - crates/cito-native/src/core/database.rs\n      - crates/cito-native/src/core/transport_tests.rs\n\
+      \      - crates/cito-native/tests/hub/cases.rs\n    blocked_paths:\n      -\
+      \ plan.yaml\n      - crates/cito-native/Cargo.toml\n      - Cargo.lock\n   \
+      \   - bin/**\n      - plugins/*/bin/**\n  non_goals: No version bump, no Git\
+      \ tag, no live ~/.cito or Cito.app mutation.\n\nAdmit:\n- Regression tests verify\
+      \ consumer_add cursor preservation, embedded commit_gate retirement fencing,\
+      \ read-only SQLite routing for pure Hub reads, and kv_snapshot/Find JSON dedup;\
+      \ Clippy passes cleanly.\n\nRecovery:\n- Revert worktree changes on failure;\
+      \ do not disturb owner_token redaction or alias parity landed in Wave 2."
+    verification: 'cargo clippy --locked --all-targets -- -D warnings && cargo test
+      --locked --lib -- transport_tests:: database:: hub::mcp:: && cargo nextest run
+      --locked --test native -E ''test(/consumer_add|close_and_drain|kv_snapshot|stream_info|device_control|approval/)'''
+    evidence_template: commands_run + pass_counts + consumer_cursor_test + embedded_commit_gate_test
+      + read_only_rpc_tests + clippy_result
+    refs:
+    - crates/cito-native/src/core/hub/rpc.rs
+    - crates/cito-native/src/core/transport.rs
+    - crates/cito-native/src/core/daemon/slots.rs
+    - crates/cito-native/src/core/hub/management.rs
+    - crates/cito-native/src/core/hub/directory.rs
+    - crates/cito-native/src/core/hub/mcp.rs
+    - crates/cito-native/src/core/database.rs
+    - crates/cito-native/src/core/transport_tests.rs
+    - crates/cito-native/tests/hub/cases.rs
+    depends_on:
+    - v139.oidc-url-and-legacy-hub
+    - v139.sec-owner-token
+    - v139.alias-parity
+    agent: software-engineer
+  - id: v139.retry-intent
+    name: 'Wave 4: Send/Wake Receipt Retention Alignment & Byte-Exact Idempotent Retry'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [V139-RETRY-INTENT] core/daemon/mcp/send.rs, plugin_support/receipts.rs,\
+      \ core/hub/{streams,replies,rpc}.rs:\n  (a) Align daemon send/wake deduplication\
+      \ evidence against Hub retention/duplicate windows (or surface explicit unknown\
+      \ outcome when absence cannot be proven) so an uncertain retry cannot cause\
+      \ duplicate publication or wake after a 30-minute timer mismatch.\n  (b) Tighten\
+      \ Hub idempotent retry same_intent checking so mutated wire bytes (including\
+      \ non-identical raw payloads) and unproven/altered parent_seq on ordinary publications\
+      \ are rejected consistently rather than masked by loose JSON equivalence.\n\n\
+      Implementation Notes (Non-Binding):\n- Verify both exact byte-equality on retried\
+      \ payloads and parent_seq consistency across ordinary js_publish/stream_publish\
+      \ and reply paths in hub/streams.rs, hub/replies.rs, and hub/rpc.rs.\n- Ensure\
+      \ daemon send/wake receipt retention window matches or conservatively bounds\
+      \ the Hub duplicate-detection window and surfaces explicit unknown outcome rather\
+      \ than blindly re-publishing when evidence has aged out.\n- Add real Producer->Consumer\
+      \ regression tests covering mutated-byte retry rejection, altered/unproven parent_seq\
+      \ rejection, and retention-boundary unknown-outcome handling.\n\nBoundary:\n\
+      \  scope:\n    allowed_paths:\n      - crates/cito-native/src/core/daemon/mcp/send.rs\n\
+      \      - crates/cito-native/src/plugin_support/receipts.rs\n      - crates/cito-native/src/core/hub/streams.rs\n\
+      \      - crates/cito-native/src/core/hub/replies.rs\n      - crates/cito-native/src/core/hub/rpc.rs\n\
+      \      - crates/cito-native/src/core/hub/regression_tests.rs\n      - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs\n\
+      \    blocked_paths:\n      - plan.yaml\n      - crates/cito-native/Cargo.toml\n\
+      \      - Cargo.lock\n      - bin/**\n      - plugins/*/bin/**\n  non_goals:\
+      \ No version bump, no Git tag, no live ~/.cito or Cito.app mutation.\n\nAdmit:\n\
+      - Regression tests verify send/wake deduplication retention alignment / unknown-outcome\
+      \ surfacing and byte-exact + parent_seq-exact idempotent retry checking; Clippy\
+      \ passes cleanly.\n\nRecovery:\n- Revert worktree changes on failure; preserve\
+      \ Wave 3 delivery-clock and cursor-fence behavior."
+    verification: 'cargo clippy --locked --all-targets -- -D warnings && cargo test
+      --locked --lib -- receipts:: hub::regression_tests:: && cargo nextest run --locked
+      --test native -E ''test(/idempoten|retry|send|receipt/)'''
+    evidence_template: commands_run + pass_counts + send_wake_receipt_retention_tests
+      + byte_exact_same_intent_tests + parent_seq_retry_tests + clippy_result
+    refs:
+    - crates/cito-native/src/core/daemon/mcp/send.rs
+    - crates/cito-native/src/plugin_support/receipts.rs
+    - crates/cito-native/src/core/hub/streams.rs
+    - crates/cito-native/src/core/hub/replies.rs
+    - crates/cito-native/src/core/hub/rpc.rs
+    - crates/cito-native/src/core/hub/regression_tests.rs
+    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
+    depends_on:
+    - v139.hub-delivery-clock
+    - v139.cursor-fence-and-hub-reads
+    agent: software-engineer
+  - id: v139.hub-liveness
+    name: 'Wave 4: Dedicated /health Admission, Worker Quiescence Isolation & Off-Page
+      Inbox SQL'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [V139-HUB-LIVENESS] core/hub/{http,worker,mcp}.rs, core/database.rs:\n\
+      \  (a) Route /health through a dedicated bounded admission slot/fast-path in\
+      \ core/hub/http.rs so saturating the 256-worker RPC/SSE pool cannot starve liveness\
+      \ probes.\n  (b) In core/hub/worker.rs, isolate failures in dispatch_due so\
+      \ tick_channels (including inactive-channel quiescence and stop) still settles\
+      \ on every tick.\n  (c) In core/hub/mcp.rs and core/database.rs, ensure hosted\
+      \ MCP inbox queries avoid pulling and copying full off-page message bodies from\
+      \ SQLite under the DB lock when only counting/filtering or scanning for explicit\
+      \ off-page ack_ids.\n\nImplementation Notes (Non-Binding):\n- Keep the /health\
+      \ admission path bounded (so /health itself cannot spawn unbounded threads)\
+      \ and lock-free with respect to the saturated RPC/SSE pool.\n- Keep pre-auth\
+      \ 413 cap and owner_token redaction in core/hub/http.rs intact, and keep Wave\
+      \ 1/2/3 hosted MCP oversized-head and read-only SQLite improvements intact.\n\
+      - Add regression tests verifying /health responds promptly under saturated RPC/SSE\
+      \ worker pool, tick_channels quiesces even when dispatch_due errors, and hosted\
+      \ MCP off-page counting/ack_ids avoids fetching off-page payload bodies.\n\n\
+      Boundary:\n  scope:\n    allowed_paths:\n      - crates/cito-native/src/core/hub/http.rs\n\
+      \      - crates/cito-native/src/core/hub/worker.rs\n      - crates/cito-native/src/core/hub/mcp.rs\n\
+      \      - crates/cito-native/src/core/database.rs\n      - crates/cito-native/src/core/hub/resilience_tests.rs\n\
+      \      - crates/cito-native/tests/hub/cases.rs\n    blocked_paths:\n      -\
+      \ plan.yaml\n      - crates/cito-native/Cargo.toml\n      - Cargo.lock\n   \
+      \   - bin/**\n      - plugins/*/bin/**\n  non_goals: No version bump, no Git\
+      \ tag, no live ~/.cito or Cito.app mutation.\n\nAdmit:\n- Regression tests verify\
+      \ saturated-pool /health liveness, worker dispatch_due error isolation, and\
+      \ metadata-only off-page hosted inbox SQL; Clippy passes cleanly.\n\nRecovery:\n\
+      - Revert worktree changes on failure; do not weaken HTTP body caps or DB lock\
+      \ invariants."
+    verification: 'cargo clippy --locked --all-targets -- -D warnings && cargo test
+      --locked --lib -- hub::http:: hub::resilience_tests:: hub::mcp:: database::
+      && cargo nextest run --locked --test native -E ''test(/health|liveness|inbox|ack/)'''
+    evidence_template: commands_run + pass_counts + health_under_saturation_test +
+      worker_tick_isolation_test + off_page_inbox_sql_test + clippy_result
+    refs:
+    - crates/cito-native/src/core/hub/http.rs
+    - crates/cito-native/src/core/hub/worker.rs
+    - crates/cito-native/src/core/hub/mcp.rs
+    - crates/cito-native/src/core/database.rs
+    - crates/cito-native/src/core/hub/resilience_tests.rs
+    - crates/cito-native/tests/hub/cases.rs
+    depends_on:
+    - v139.hub-delivery-clock
+    - v139.cursor-fence-and-hub-reads
+    agent: software-engineer
+  - id: v139.consolidate
+    name: 'Consolidation: Cross-Seam Closure & Full Native/Release/Swift Verification
+      Barrier'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- Cross-branch consolidation across all 15 admitted families ([V139-SEC-PURGE]\
+      \ through [V139-READ-ECONOMY]): resolve any [DEFER_TO_CONSOLIDATE] seam items,\
+      \ verify every security-token UUID caller (including core/state.rs dispatcher_token\
+      \ if still using best-effort random_uuid_v4) uses fail-closed try_random_uuid_v4,\
+      \ and verify every family has real Producer->Consumer regression coverage without\
+      \ synthetic seam mocking.\n- Run the full required verification suite cleanly\
+      \ on the consolidated tree and confirm hard non-goals (zero Cargo.toml version\
+      \ bump, no Git tag, no live ~/.cito or Cito.app mutation).\n\nImplementation\
+      \ Notes (Non-Binding):\n- Run heavy suites in the foreground with explicit stage\
+      \ markers and timeouts; keep target/ warm.\n- If any cross-wave interaction\
+      \ surfaces between Waves 1-4 (for example between owner_token redaction, kv_snapshot\
+      \ single-pass JSON, and read-only SQLite transactions, or between seq-exact\
+      \ ack_ids and off-page inbox SQL), resolve cleanly here and add a cross-seam\
+      \ regression test.\n\nBoundary:\n  scope:\n    allowed_paths:\n      - crates/cito-native/src/**\n\
+      \      - crates/cito-native/tests/**\n    blocked_paths:\n      - plan.yaml\n\
+      \      - crates/cito-native/Cargo.toml\n      - Cargo.lock\n      - bin/**\n\
+      \      - plugins/*/bin/**\n  non_goals: No version bump, no Git tag, no release\
+      \ publication, no live ~/.cito or Cito.app mutation.\n\nAdmit:\n- All 6 required\
+      \ checks pass with 0 warnings and 0 failures:\n  1. cargo clippy --locked --all-targets\
+      \ -- -D warnings\n  2. cargo clippy --locked --release --all-targets -- -D warnings\n\
+      \  3. cargo test --locked --release --no-run --test native\n  4. cargo test\
+      \ --locked --lib\n  5. cargo nextest run --locked --test native\n  6. tests/macos/run_swift_tests.sh\
+      \ --headless\n\nRecovery:\n- Fix root causes rather than skipping or weakening\
+      \ assertions; report any genuine contract conflict rather than bypassing checks."
+    verification: cargo clippy --locked --all-targets -- -D warnings && cargo clippy
+      --locked --release --all-targets -- -D warnings && cargo test --locked --release
+      --no-run --test native && cargo test --locked --lib && cargo nextest run --locked
+      --test native && tests/macos/run_swift_tests.sh --headless
+    evidence_template: clippy_debug + clippy_release + release_test_build + lib_tests
+      + nextest_native + swift_headless + 15_family_test_matrix + non_goal_check
+    refs:
+    - crates/cito-native/src/core/hub/rpc.rs
+    - crates/cito-native/src/core/hub/mcp.rs
+    - crates/cito-native/src/core/hub/streams.rs
+    - crates/cito-native/src/core/daemon/mcp/inbox.rs
+    - crates/cito-native/src/core/state.rs
+    - tests/macos/run_swift_tests.sh
+    depends_on:
+    - v139.daemon-read-economy
+    - v139.retry-intent
+    - v139.hub-liveness
+    agent: software-engineer
+  - id: v139.blind-verify
+    name: 'Terminal Peer Verification: Clean-Room Black-Box CLI/HTTP/MCP Surface Probe'
+    status: pending
+    description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
+      Deliver:\n- Clean-room Mode A black-box verification of the public CLI, HTTP/SSE/RPC,\
+      \ and MCP surfaces modified in v139 against compiled binaries in isolated temp\
+      \ sandboxes (never touching live ~/.cito or Cito.app):\n  - Shared-root --purge-data\
+      \ sentinel survival when state_dir == $HOME.\n  - Pre-auth HTTP 413 on oversized\
+      \ unauthenticated Hub RPC requests & /health liveness under concurrent RPC/SSE\
+      \ saturation.\n  - Cross-principal workspace KV (kv_get, kv_snapshot) & SSE\
+      \ owner_token absence.\n  - MCP tools/list discoverability for seq-exact ack_ids,\
+      \ oversized unread head-row unblocking + explicit ACK, consumer_add cursor preservation,\
+      \ and exact 12-char legacy Node alias resolution parity.\n\nImplementation Notes\
+      \ (Non-Binding):\n- Test purely via public CLI/HTTP/MCP interfaces and compiled\
+      \ artifacts without src/** white-box assumptions.\n- Clean up all temporary\
+      \ sandbox directories and spawned test daemons/hubs in try/finally teardown.\n\
+      \nBoundary:\n- Read-only repo verification (no_repo_change); strictly isolated\
+      \ temp sandboxes; never touch live ~/.cito or installed Cito.app.\n\nAdmit:\n\
+      - Every exercised public surface behaves per contract with concrete command/response\
+      \ receipts, or exact reproducible black-box counterexamples are returned.\n\n\
+      Recovery:\n- Report reproducible black-box failures cleanly for peer terminal\
+      \ deferral; never mutate repo files."
+    verification: Black-box CLI/HTTP/MCP probes against compiled cito-native binary
+      in isolated temp sandboxes (0 repo changes).
+    evidence_template: blackbox_cases_executed + pass_fail_per_surface + sandbox_cleanup_confirmed
+    refs:
+    - crates/cito-native/src/core/daemon/tools.json
+    - docs/DESIGN.md
+    depends_on:
+    - v139.consolidate
+    agent: blind-tester
+  - id: v139.gate
+    name: 'Phase Gate: Independent PHASE_GATE / FULL Sign-Off for v139'
+    status: pending
+    description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
+      - Independent PHASE_GATE / FULL acceptance review for Phase v139 covering all\
+      \ 15 admitted families ([V139-SEC-PURGE] through [V139-READ-ECONOMY]) across\
+      \ U x {D, S, E}:\n  - Verify every family has faithful implementation and real\
+      \ Producer->Consumer regression tests (no synthetic seam mocking, no weakened\
+      \ assertions, no unapproved exclusions).\n  - Verify all required checks passed\
+      \ on consolidated HEAD: debug & release cargo clippy (-D warnings), cargo test\
+      \ --locked --release --no-run --test native, cargo test --locked --lib, cargo\
+      \ nextest run --locked --test native, and tests/macos/run_swift_tests.sh --headless.\n\
+      \  - Verify hard non-goals: Cargo.toml version unchanged (v0.39.0), no Git tag\
+      \ created, backward compatibility with persisted SQLite databases & valid legacy\
+      \ configs preserved, no live ~/.cito or Cito.app mutation.\n  - Confirm readiness\
+      \ for push to origin/main and codegraph sync on main.\n\nImplementation Notes\
+      \ (Non-Binding):\n- Inspect full git diff from baseline 202887d6153488ab87a5a906adeb203ffca2ce19..HEAD\
+      \ alongside v139.consolidate and peer v139.blind-verify evidence.\n- Hold peer\
+      \ terminal acceptance barrier until both v139.blind-verify and v139.gate pass\
+      \ on the identical HEAD.\n\nBoundary:\n- Read-only gate (no_repo_change); no\
+      \ code edits, no version bumps, no tagging.\n\nAdmit:\n- Independent PHASE_GATE\
+      \ / FULL verdict (PASS with complete 15-family evidence table, or actionable\
+      \ counterexample ledger on FAIL).\n\nRecovery:\n- On FAIL, emit precise file:symbol\
+      \ counterexamples so Orchestrator defers peer terminal steps and routes bounded\
+      \ repair."
+    verification: Independent PHASE_GATE / FULL diff + test-evidence + non-goal audit
+      across 202887d6153488ab87a5a906adeb203ffca2ce19..HEAD (0 repo changes).
+    evidence_template: verdict + baseline_to_head_sha + 15_family_audit_matrix + verification_receipts
+      + non_goal_verification
+    refs:
+    - crates/cito-native/Cargo.toml
+    - crates/cito-native/src/core/setup/removal.rs
+    - crates/cito-native/src/core/hub/rpc.rs
+    - crates/cito-native/src/core/hub/mcp.rs
+    - crates/cito-native/src/core/hub/streams.rs
+    - crates/cito-native/src/core/hub/http.rs
+    - crates/cito-native/src/core/state.rs
+    - crates/cito-native/src/core/login.rs
+    depends_on:
+    - v139.consolidate
+    agent: gate-reviewer
