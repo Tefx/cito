@@ -120412,7 +120412,7 @@ phases:
   - id: v139.r1-purge
     name: 'R1 Repair: Shared-Root Purge Foreign Shim & Older-Plugin Activity Compatibility
       (v139)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [purge-foreign-shim / V139-SEC-PURGE] crates/cito-native/src/core/setup/removal.rs\
       \ & crates/cito-native/src/core/setup/staging.rs: on shared-root uninstall/purge\
@@ -120471,6 +120471,17 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-30T16:11:56.042896Z'
+    done_at: '2026-12-30T16:31:29.220863+00:00'
+    evidence: 'Integrated commit d9cc866f66ba9f0007d051e17905a24a0512ae90 onto local
+      main (worktree removed, branch deleted). Closed purge-foreign-shim (shared-root
+      uninstall reuses staging::cli_shims + matches_cli_shim to preserve unverified
+      bin/cito and bin/cito-mcp) and purge-plugin-compat (IntegrationRemoval preserves
+      activity/ across external plugin setup_remove via atomic publish_directory_generation
+      + remove_shared_activity without rebuilding blocked plugins/*/bin/**). Verified
+      by owner with CARGO_BUILD_JOBS=2: clippy --all-targets -D warnings PASS, lib
+      setup/plugin_support 61 passed/1 ignored, native discovery_and_setup 59 passed
+      (both unchanged tracked Codex binary and Cargo-built driver), support::files::tests
+      10 passed. Logs: /tmp/cito-r1-purge.qTcEWo/.'
   - id: v139.r1-reply-profile
     name: 'R1 Repair: Public Exact-Reply Round Trip, Profile-Save Durability & DNS
       Count Coverage (v139)'
