@@ -120073,7 +120073,7 @@ phases:
   - id: v139.cursor-fence-and-hub-reads
     name: 'Wave 3: Consumer Cursor Preservation, Embedded RPC Retirement Gate & Hub
       Read-Path Economy'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [V139-CURSOR-FENCE] core/hub/rpc.rs, core/transport.rs, core/daemon/slots.rs:\n\
       \  (a) Re-adding an existing unchanged owned durable consumer via consumer_add\
@@ -120129,6 +120129,20 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-30T14:06:30.392848Z'
+    done_at: '2026-12-30T14:29:11.369618+00:00'
+    evidence: 'Rebased cleanly and fast-forwarded onto main as 1d72d999d27a8268366ce41f17541a0cd4a8406f
+      (original commit f9556f18; 9 files, +507/-129; worktree removed; codegraph synced
+      10 files / 602 nodes). Closed [V139-CURSOR-FENCE] and [V139-READ-ECONOMY] Hub
+      half: unchanged durable consumer_add preserves cursor_seq; embedded Hub RPC
+      commits execute inside slot commit_gate so close_and_drain drains in-flight
+      commits and rejects new writes; pure Hub RPC & hosted MCP reads run in deferred
+      query-only SQLite transactions without maintain; snapshot & hosted Find overlays
+      share parsed registration while preserving cross-principal owner_token redaction.
+      Note: kv_get/kv_snapshot remain write-capable for lazy registration reconciliation;
+      legacy human_channels_list (hub/channels.rs, outside allowed_paths) logged for
+      v139.consolidate check. Verified: clippy --all-targets -D warnings PASS (2m10s),
+      --lib cone 59 passed, --test hub 4 passed, additional cursor/redaction/slot
+      lifecycle regressions 14 passed.'
   - id: v139.retry-intent
     name: 'Wave 4: Send/Wake Receipt Retention Alignment & Byte-Exact Idempotent Retry'
     status: pending
