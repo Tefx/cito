@@ -118392,7 +118392,7 @@ phases:
   - id: v137.r5-repair
     name: Post-Gate Repair Round 5 (M4/S2 expected_auth_mode CAS Fence for Automatic
       Add Hub & Invite Saves)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - crates/cito-native/src/core/daemon/http_actions.rs\n\
       \    - crates/cito-native/src/core/daemon/tests.rs\n    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs\n\
@@ -118460,3 +118460,16 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-30T00:46:29.842415Z'
+    done_at: '2026-12-30T01:06:12.781272+00:00'
+    evidence: 'Fast-forwarded onto main as 627b6c8399a38acdfa53748ea663e8ec44339f7c
+      (6 files changed, 203 insertions, 27 deletions; worktree removed; codegraph
+      synced). Closed M4/S2 TOCTOU CAS fence: Manual setup and Invite review bind
+      reviewed access mode via expected_auth_mode; daemon requires matching live health
+      before writing, returning STALE_GENERATION with committed:false on mismatch
+      or unavailable health; Swift invalidates stale preview and requires re-review
+      without auto-committing. Real Hub restart regression verified all 6 cross-mode
+      transitions and 3 offline transitions for both paths with unchanged config.json
+      contents and inode. Verified: Clippy -D warnings PASS, daemon:: 237, discovery_and_setup
+      51, ui:: 14, Swift macOS 13 typecheck PASS, Swift 466 core/store + 24 rendered
+      passed (WindowServer blocked by host SecurityAgent foreground). Version 0.38.0,
+      schema 8, blocked paths unchanged.'
