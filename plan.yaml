@@ -119261,7 +119261,7 @@ phases:
       --dry-run (12 ops, 36 scenarios), Node site checks 42/42 passed.'
   - id: v138.gate
     name: Independent PHASE_GATE / FULL Audit for Phase v138
-    status: pending
+    status: claimed
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent PHASE_GATE / FULL audit over d14e1bbb..HEAD certifying complete\
       \ closure of every item in the v138 Admitted Finding Ledger with zero unapproved\
@@ -119317,6 +119317,8 @@ phases:
     - v138.r1-repair
     - v138.r2-repair
     agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-30T12:52:07.983206Z'
   - id: v138.r1-repair
     name: Close 3 v138.gate FULL Findings (Shim Dispatch, cli::control_request Visibility,
       Structured Bind-Failure Reason)
