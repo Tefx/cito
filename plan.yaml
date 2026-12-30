@@ -120738,7 +120738,7 @@ phases:
   - id: v139.r3-repair
     name: 'R3 Repair: Interrupted Shared-Root Activity Reconciliation for Regenerated
       Owned Ledgers (v139)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [interrupted-cleanup-blocked-by-regenerated-owned-ledger / V139-SEC-PURGE]\
       \ crates/cito-native/src/core/setup/integration.rs:213-375, crates/cito-native/src/plugin_support/files.rs:287-350,\
@@ -120788,3 +120788,15 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-30T17:29:58.467689Z'
+    done_at: '2026-12-30T17:43:23.767092+00:00'
+    evidence: 'Integrated commit d0d25fd045a7d732e0bd0f8a66cd6692786fa95a onto local
+      main (worktree removed, branch deleted, reclaimed 2,575 MB, codegraph synced).
+      Closed interrupted-cleanup-blocked-by-regenerated-owned-ledger: extracted shared
+      is_owned_activity_runtime_file in plugin_support/files.rs; protect_activity
+      restores vacant entries before resolving keep, discards only colliding non-symlink
+      non-kept regular files owned by a removed integration, proceeds to unregister
+      and remove owned ledgers on the first retry, and preserves personal and other-plugin
+      collisions with warnings. Regressions exercise CLI uninstall, CLI disconnect-all,
+      and POST /control setup_remove_app with the real packaged Codex driver. Verification:
+      debug Clippy --all-targets -D warnings PASS, lib setup/plugin_support 62 passed/0
+      failed/1 ignored, native discovery_and_setup 61 passed/0 failed.'
