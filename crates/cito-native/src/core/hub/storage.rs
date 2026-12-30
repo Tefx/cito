@@ -150,8 +150,9 @@ impl HubEngine {
                     UPDATE hub_plugin_services SET config_generation=lower(hex(randomblob(16)))", &[])?;
             }
             // The released local admin writer shares this WAL without writing
-            // either bookkeeping column. Replace the earlier epoch-only trigger.
+            // either bookkeeping column. Replace the trigger on existing databases too.
             let max_attempts = event_push::MAX_ATTEMPTS;
+            let rotation_retired = event_push::ROTATION_RETIRED;
             c.execute(&format!("DROP TRIGGER IF EXISTS hub_event_credential_rotated;
                 CREATE TRIGGER hub_event_credential_rotated
                 AFTER UPDATE OF secret_b64,delivery_mode,expires_at_ms,status,updated_at_ms ON hub_event_subscriptions
@@ -164,7 +165,9 @@ impl HubEngine {
                             WHEN NEW.secret_b64!=OLD.secret_b64 OR NEW.delivery_mode!=OLD.delivery_mode OR OLD.status!='active' THEN 1
                             ELSE 0 END
                     WHERE subscription_id=NEW.subscription_id;
-                    UPDATE hub_event_deliveries SET status='failed',updated_at_ms=NEW.updated_at_ms
+                    UPDATE hub_event_deliveries SET status='failed',updated_at_ms=NEW.updated_at_ms,
+                        last_error=CASE WHEN status='in_flight' AND OLD.status='active' AND NEW.status='active'
+                            THEN '{rotation_retired}' ELSE last_error END
                     WHERE subscription_id=NEW.subscription_id AND status IN ('pending','in_flight') AND attempts>={max_attempts}
                       AND (SELECT credential_epoch FROM hub_event_subscriptions WHERE subscription_id=NEW.subscription_id)!=OLD.credential_epoch;
                 END"), &[])?;

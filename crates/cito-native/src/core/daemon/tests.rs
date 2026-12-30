@@ -9078,43 +9078,96 @@ fn ui_acknowledgements_preserve_other_hubs_with_colliding_signal_ids() -> Result
 
 fn activity_pair() -> Result<(TestDirectory, TestService), String> {
     let (dir, service) = TestService::local()?;
-    let state = service.state.clone();
+    seed_activity_pair(&service.state)?;
+    Ok((dir, service))
+}
+
+fn seed_activity_pair(state: &LocalState) -> Result<(), String> {
     state.db.execute("INSERT INTO local_listeners(hub,listener_id,principal_id,hub_url,owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status) VALUES('local','node','none#alice','local://','alice','host','host','human','s','','Target','','self','ACTIVE')", &[])?;
     for (id, message) in [("matching", "review ready"), ("unmatched", "build passed")] {
         state.db.execute("INSERT INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_title,message,created_at,expires_at_ms,state,hub_url,principal_id) VALUES('local',?,'node',2,1,'alice','host','',?,'now',?,'RECEIVED','local://','none#alice')", &[json!(id),json!(message),json!(now_ms()+60_000)])?;
     }
-    Ok((dir, service))
+    Ok(())
 }
 
 #[test]
 fn passive_revision_reuses_activity_head_until_scoped_state_changes() -> Result<(), String> {
-    let (_dir, mut service) = activity_pair()?;
+    let mut fixture = event_tests::Fixture::new()?;
+    let service = &mut fixture.service;
     let state = service.state.clone();
+    seed_activity_pair(&state)?;
+    service.refresh_available()?;
+    // Initial Hub reconciliation may write local state. Finish it before taking
+    // the baseline so the next poll isolates a discovery-only change.
+    service.poll()?;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while service
+        .hub_workers
+        .workers
+        .values()
+        .any(|worker| !worker.is_finished())
+    {
+        assert!(
+            Instant::now() < deadline,
+            "Initial Hub reconciliation did not finish"
+        );
+        thread::sleep(Duration::from_millis(2));
+    }
     let mailbox = Arc::new(UiMailbox::default());
     service.set_ui(mailbox.clone());
-    let next_frame = || serde_json::from_slice::<Value>(&mailbox.next().unwrap()).unwrap();
-    next_frame();
+    assert_eq!(
+        take_state_frame(&mailbox)["available"][0]["session_id"],
+        "initial"
+    );
     let action = json!({"op":"query_directory","mode":"activity","hub":"local","query":"review"});
     service.action(&action)?;
-    let first = next_frame();
-    assert_eq!(first["op"], "directory");
+    let first = mailbox
+        .pending
+        .lock()
+        .unwrap()
+        .drain(..)
+        .map(|(_, bytes)| serde_json::from_slice::<Value>(&bytes).unwrap())
+        .rfind(|frame| frame["op"] == "directory")
+        .expect("Missing Activity Directory frame");
     assert_eq!(first["activity_total"], 1);
     assert_eq!(first["unread_count"], 2);
     let head = || state.query_activity_page("all", "local", "review", None);
     let before = head()?;
-    // The Directory action may also emit a state frame. Drain it before the poll.
-    while !mailbox.pending.lock().unwrap().is_empty() {
-        next_frame();
+    let initial_revision = service.ui_revision(None)?;
+    let root = service.config.config_path.parent().unwrap();
+    fs::write(root.join("session"), "new-session").map_err(|error| error.to_string())?;
+    state.invalidate_discovery("agent")?;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let polled_revision = loop {
+        let activity = service.discovery.session_activity.as_ref().unwrap();
+        let observed = activity.completion_revision();
+        service.poll()?;
+        let revision = service.ui_revision(None)?;
+        if revision["activity_revision"] != initial_revision["activity_revision"] {
+            break revision;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Passive discovery did not change"
+        );
+        service
+            .discovery
+            .session_activity
+            .as_ref()
+            .unwrap()
+            .wait_for_completion(observed, deadline);
+    };
+    for field in ["db_changes", "db_data_version", "profiles"] {
+        assert_eq!(polled_revision[field], initial_revision[field], "{field}");
     }
-
-    service.discovery.revision = service.discovery.revision.wrapping_add(1);
-    service.push_ui();
-    let passive = next_frame();
-    assert_eq!(passive["op"], "state");
+    let passive = take_state_frame(&mailbox);
+    assert_eq!(passive["available"][0]["session_id"], "new-session");
     for field in [
         "activity",
         "activity_snapshot",
         "activity_bulk",
+        "activity_total",
+        "activity_unread_count",
         "unread_count",
     ] {
         assert_eq!(passive[field], first[field], "{field}");
@@ -9128,7 +9181,7 @@ fn passive_revision_reuses_activity_head_until_scoped_state_changes() -> Result<
         &[],
     )?;
     service.push_ui();
-    let changed = next_frame();
+    let changed = take_state_frame(&mailbox);
     assert_eq!(changed["activity"][0]["unread"], false);
     assert_eq!(changed["activity_total"], 1);
     assert_eq!(changed["activity_unread_count"], 0);

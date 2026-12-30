@@ -15,6 +15,8 @@ const PREVIEW: usize = 16 * 1024;
 const MESSAGE: usize = 64 * 1024;
 const BODY_LIMIT: usize = 256 * 1024;
 pub(super) const MAX_ATTEMPTS: i64 = 5;
+pub(super) const ROTATION_RETIRED: &str = "credential_rotation_retired_reservation";
+const RESERVATION_MS: i64 = 15_000;
 const MAX_CONSECUTIVE_FAILURES: i64 = 5;
 const SIGNED: &str = "StandardMcpEvent";
 const ADMIN_SIGNED: &str = "OperatorStandardMcpEvent";
@@ -569,14 +571,19 @@ fn payload_schema() -> Value {
     })
 }
 
-// Both the reservation and its timer use precisely the same eligibility predicates.
-const DUE: &str = "FROM hub_event_deliveries d
+const ELIGIBLE: &str = "FROM hub_event_deliveries d
     JOIN hub_event_subscriptions s USING(subscription_id)
     JOIN hub_signals g ON g.signal_id=d.signal_id AND g.subject='cito.signal.'||s.node_id
-    WHERE d.status IN ('pending','in_flight') AND s.status='active'
-    AND s.expires_at_ms>? AND g.created_ms>=?";
-const RESERVED: &str = "AND d.event_id=? AND d.status='in_flight' AND d.attempts=?
+    WHERE s.status='active' AND s.expires_at_ms>? AND g.created_ms>=?";
+// Both the reservation and its timer use precisely the same eligibility predicates.
+const DUE: &str = "AND d.status IN ('pending','in_flight')";
+const LEASE: &str = "AND d.event_id=? AND d.attempts=?
     AND d.next_retry_ms=? AND s.node_id=? AND s.binding_generation=?";
+// Only the original worker can use a rotation-retired lease, and only as proof
+// for a pre-send refund. It is neither schedulable nor eligible for a receipt.
+fn refundable_lease() -> String {
+    format!("{ELIGIBLE} {LEASE} AND (d.status='in_flight' OR (d.status='failed' AND d.last_error='{ROTATION_RETIRED}'))")
+}
 
 fn reservation_params(c: &Connection, job: &Value) -> Result<[Value; 7], String> {
     let now = now_ms();
@@ -594,7 +601,7 @@ fn reservation_params(c: &Connection, job: &Value) -> Result<[Value; 7], String>
 fn reserve(c: &Connection, slots: usize) -> Result<(Vec<Value>, Vec<Value>), String> {
     let now = now_ms();
     let cutoff = signal_cutoff(&stream_config(c, SIGNALS)?, now);
-    let rows = c.query(&format!("SELECT s.subscription_id,s.node_id,s.binding_generation,s.principal_id,s.credential_epoch,d.event_id,d.attempts,d.updated_at_ms {DUE} AND d.next_retry_ms<=? ORDER BY d.next_retry_ms LIMIT ?"), &[json!(now),json!(cutoff),json!(now),json!(slots)])?;
+    let rows = c.query(&format!("SELECT s.subscription_id,s.node_id,s.binding_generation,s.principal_id,s.credential_epoch,d.event_id,d.attempts,d.updated_at_ms {ELIGIBLE} {DUE} AND d.next_retry_ms<=? ORDER BY d.next_retry_ms LIMIT ?"), &[json!(now),json!(cutoff),json!(now),json!(slots)])?;
     let mut reserved = Vec::new();
     let mut frames = Vec::new();
     for mut row in rows {
@@ -610,7 +617,7 @@ fn reserve(c: &Connection, slots: usize) -> Result<(Vec<Value>, Vec<Value>), Str
         // Refunding a reservation can reuse its attempt number within the
         // same millisecond. Give its replacement a strictly newer lease.
         let reserved_at = now.max(n(&row, "updated_at_ms") + 1);
-        row["next_retry_ms"] = json!(reserved_at + 15_000);
+        row["next_retry_ms"] = json!(reserved_at + RESERVATION_MS);
         let changed = c.execute("UPDATE hub_event_deliveries SET status='in_flight',attempts=?,updated_at_ms=?,next_retry_ms=? WHERE event_id=? AND status IN ('pending','in_flight')", &[row["attempts"].clone(),json!(reserved_at),row["next_retry_ms"].clone(),row["event_id"].clone()])?;
         if changed > 0 {
             reserved.push(row);
@@ -626,7 +633,7 @@ impl Push {
         }
         Ok(one(
             c,
-            &format!("SELECT MIN(next_retry_ms) AS due {DUE}"),
+            &format!("SELECT MIN(next_retry_ms) AS due {ELIGIBLE} {DUE}"),
             &[
                 json!(now),
                 json!(signal_cutoff(&stream_config(c, SIGNALS)?, now)),
@@ -788,13 +795,15 @@ fn post_event(
     // connect or TLS handshake. Unlisten/removal cascades it away even when issued
     // by a different database connection. No DB guard survives the predicate.
     let reader = Connection::open_readonly(&hub.inner.data_dir.join("hub.sqlite"))?;
-    let check = format!("SELECT s.credential_epoch {DUE} {RESERVED}");
+    let check = format!("SELECT s.credential_epoch {}", refundable_lease());
     let live_reservation =
         || reservation_params(&reader, job).and_then(|args| one(&reader, &check, &args));
     let cancelled =
         || hub.inner.closed.load(Ordering::Acquire) || !matches!(live_reservation(), Ok(Some(_)));
-    // Only a pre-send observation establishes that refunding the attempt is safe.
-    // Once transmission starts, still read the receipt even if the epoch changes.
+    // Keep a rotation-retired lease visible to this guard: transport checks
+    // `cancelled` first, so hiding it there would skip the pre-send observation.
+    // After transmission starts, this guard is no longer called and a retired
+    // attempt cannot settle a receipt.
     let rotated_before_send = std::cell::Cell::new(false);
     let pre_send_cancelled = || match live_reservation() {
         Ok(Some(active)) if active["credential_epoch"] == job["credential_epoch"] => false,
@@ -923,16 +932,23 @@ fn event_body(hub: &str, row: &Value, node: &Value, from: Value, signal: &Value)
     body.to_string()
 }
 
-// Only refund a lease we still own and know was not sent. A rotation that
-// already retired an exhausted delivery must not resurrect it here.
+// Only refund the exact lease we still own and know was not sent.
 fn requeue_rotated(db: &Database, job: &Value) -> Result<(), String> {
     db.transaction(|c| {
         let mut args = Vec::from(reservation_params(c, job)?);
         args.push(job["credential_epoch"].clone());
         args.push(json!(now_ms()));
-        c.execute(&format!("WITH rotated AS (SELECT d.event_id {DUE} {RESERVED} AND s.credential_epoch!=?8)
-            UPDATE hub_event_deliveries SET status='pending',attempts=attempts-1,next_retry_ms=?9,updated_at_ms=MAX(updated_at_ms,?9)
-            WHERE event_id=(SELECT event_id FROM rotated)"), &args)?;
+        c.execute(
+            &format!(
+                "WITH rotated AS (SELECT d.event_id {} AND s.credential_epoch!=?8)
+            UPDATE hub_event_deliveries SET status='pending',attempts=attempts-1,next_retry_ms=?9,
+                updated_at_ms=MAX(updated_at_ms,?9,?5-{RESERVATION_MS}),
+                last_error=CASE WHEN status='failed' THEN NULL ELSE last_error END
+            WHERE event_id=(SELECT event_id FROM rotated)",
+                refundable_lease()
+            ),
+            &args,
+        )?;
         Ok(())
     })
 }
@@ -942,7 +958,7 @@ fn deliver(hub: &HubEngine, job: &Value) -> Result<(), String> {
     let snap = db.read(|c| {
         let mut args = Vec::from(reservation_params(c, job)?);
         args.push(job["credential_epoch"].clone());
-        let Some(row) = one(c,&format!("SELECT s.*,d.signal_id,g.seq,g.sender_principal_id,g.created_ms AS signal_created_ms,CAST(g.data AS TEXT) AS data,strftime('%Y-%m-%dT%H:%M:%fZ',g.created_ms/1000.0,'unixepoch') AS timestamp {DUE} {RESERVED} AND s.credential_epoch=?"), &args)? else { return Ok(None) };
+        let Some(row) = one(c,&format!("SELECT s.*,d.signal_id,g.seq,g.sender_principal_id,g.created_ms AS signal_created_ms,CAST(g.data AS TEXT) AS data,strftime('%Y-%m-%dT%H:%M:%fZ',g.created_ms/1000.0,'unixepoch') AS timestamp {ELIGIBLE} {LEASE} AND d.status='in_flight' AND s.credential_epoch=?"), &args)? else { return Ok(None) };
         let Some(node) = current_node(c, &row)? else { return Ok(None) };
         let signal = parse(&row, "data");
         if !mcp_node::matches_generation(&signal, &row) {
@@ -1026,7 +1042,11 @@ fn settle_terminal_failure(
             "UPDATE hub_event_subscriptions SET status='inactive' WHERE subscription_id=?",
             std::slice::from_ref(&row["subscription_id"]),
         )?;
-        c.execute("UPDATE hub_event_deliveries SET status='failed',updated_at_ms=? WHERE subscription_id=? AND status IN ('pending','in_flight')", &[json!(now), row["subscription_id"].clone()])?;
+        c.execute(&format!("UPDATE hub_event_deliveries SET status='failed',
+            updated_at_ms=CASE WHEN status='failed' THEN updated_at_ms ELSE ? END,
+            last_error=CASE WHEN status='failed' THEN NULL ELSE last_error END
+            WHERE subscription_id=? AND (status IN ('pending','in_flight') OR (status='failed' AND last_error='{ROTATION_RETIRED}'))"),
+            &[json!(now), row["subscription_id"].clone()])?;
         return detach(c, row);
     }
     Ok(None)
@@ -1249,15 +1269,22 @@ mod tests {
 
     #[test]
     fn rotation_between_reservation_and_dequeue_refunds_the_unsent_attempt() {
-        check_rotation_before_post(false);
+        for attempt in [1, MAX_ATTEMPTS] {
+            check_rotation_before_post(false, attempt);
+        }
     }
 
     #[test]
     fn rotation_during_tls_refunds_the_unsent_attempt_and_retries_with_new_credentials() {
-        check_rotation_before_post(true);
+        check_rotation_before_post(true, 1);
     }
 
-    fn check_rotation_before_post(during_tls: bool) {
+    #[test]
+    fn rotation_during_final_tls_attempt_refunds_and_retries_with_new_credentials() {
+        check_rotation_before_post(true, MAX_ATTEMPTS);
+    }
+
+    fn check_rotation_before_post(during_tls: bool, attempt: i64) {
         use crate::core::http_boundary::{accept_test_client, read_head};
         use std::io::{BufReader, Read, Write};
 
@@ -1333,7 +1360,6 @@ mod tests {
         assert_eq!(sent["delivery_hint"], "push_queued");
         let db = &hub.inner.db;
         let reserve_one = || db.transaction(|c| Ok(reserve(c, 1)?.0.remove(0))).unwrap();
-        let stale = reserve_one();
         let accept = || {
             let socket = accept_test_client(&peer).unwrap();
             socket.set_nonblocking(false).unwrap();
@@ -1345,6 +1371,60 @@ mod tests {
                 .unwrap();
             socket
         };
+        let receive = |event: &Value, token: &str| {
+            let mut stream = rustls::StreamOwned::new(
+                rustls::ServerConnection::new(server.clone()).unwrap(),
+                accept(),
+            );
+            let mut reader = BufReader::new(&mut stream);
+            let head = read_head(&mut reader, 8192).unwrap();
+            assert_eq!(head.method, "POST");
+            assert_eq!(head.headers["authorization"], format!("Bearer {token}"));
+            let mut body = vec![0; head.length];
+            reader.read_exact(&mut body).unwrap();
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(&body["eventId"], event);
+            stream
+        };
+        let respond = |mut stream: rustls::StreamOwned<_, _>, status: &str| {
+            write!(stream, "HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n")?;
+            stream.flush()
+        };
+        let reply = |event: &Value, token: &str, status| {
+            respond(receive(event, token), status).unwrap();
+        };
+        let delivery = |event: &Value| {
+            db.query(
+                "SELECT status,attempts,last_status FROM hub_event_deliveries WHERE signal_id=?",
+                std::slice::from_ref(event),
+            )
+            .unwrap()
+            .remove(0)
+        };
+        let exhaust_retries = |event: &Value, token: &str| {
+            for used in 1..attempt {
+                let job = reserve_one();
+                assert_eq!(job["attempts"], used);
+                thread::scope(|scope| {
+                    let worker = scope.spawn(|| deliver(&hub, &job));
+                    reply(event, token, "503 Service Unavailable");
+                    worker.join().unwrap().unwrap();
+                });
+                assert_eq!(
+                    delivery(event),
+                    json!({"status":"pending","attempts":used,"last_status":503})
+                );
+                // Advance only the retry timer; the attempts came from real POSTs.
+                db.execute(
+                    "UPDATE hub_event_deliveries SET next_retry_ms=0 WHERE signal_id=?",
+                    std::slice::from_ref(event),
+                )
+                .unwrap();
+            }
+        };
+        exhaust_retries(&sent["signal_id"], "old-token");
+        let stale = reserve_one();
+        assert_eq!(stale["attempts"], attempt);
         if during_tls {
             thread::scope(|scope| {
                 let job = scope.spawn(|| deliver(&hub, &stale));
@@ -1380,13 +1460,14 @@ mod tests {
                 "Stale job reached egress"
             );
         }
+        let last_status = if attempt == 1 {
+            Value::Null
+        } else {
+            json!(503)
+        };
         assert_eq!(
-            db.query(
-                "SELECT status,attempts,last_status FROM hub_event_deliveries",
-                &[]
-            )
-            .unwrap(),
-            [json!({"status":"pending","attempts":0,"last_status":null})]
+            delivery(&sent["signal_id"]),
+            json!({"status":"pending","attempts":attempt-1,"last_status":last_status})
         );
         let fresh = reserve_one();
         assert_eq!(fresh["event_id"], stale["event_id"]);
@@ -1399,34 +1480,56 @@ mod tests {
         // A stale owner cannot refund the replacement's reservation.
         deliver(&hub, &stale).unwrap();
         assert_eq!(
-            db.query("SELECT status,attempts FROM hub_event_deliveries", &[])
-                .unwrap(),
-            [json!({"status":"in_flight","attempts":1})]
+            delivery(&sent["signal_id"]),
+            json!({"status":"in_flight","attempts":attempt,"last_status":last_status})
         );
 
         thread::scope(|scope| {
             let job = scope.spawn(|| deliver(&hub, &fresh));
-            let mut stream =
-                rustls::StreamOwned::new(rustls::ServerConnection::new(server).unwrap(), accept());
-            let mut reader = BufReader::new(&mut stream);
-            let head = read_head(&mut reader, 8192).unwrap();
-            assert_eq!(head.method, "POST");
-            assert_eq!(head.headers["authorization"], "Bearer new-token");
-            let mut body = vec![0; head.length];
-            reader.read_exact(&mut body).unwrap();
-            let body: Value = serde_json::from_slice(&body).unwrap();
-            assert_eq!(body["eventId"], sent["signal_id"]);
-            stream
-                .write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
-                .unwrap();
-            stream.flush().unwrap();
+            reply(&sent["signal_id"], "new-token", "204 No Content");
             job.join().unwrap().unwrap();
         });
         assert_eq!(
-            db.query("SELECT status,attempts FROM hub_event_deliveries", &[])
-                .unwrap(),
-            [json!({"status":"delivered","attempts":1})]
+            delivery(&sent["signal_id"]),
+            json!({"status":"delivered","attempts":attempt,"last_status":null})
         );
+
+        if during_tls && attempt == MAX_ATTEMPTS {
+            for (token, next_token, rotate_after_post) in [
+                ("new-token", "third-token", false),
+                ("third-token", "fourth-token", true),
+            ] {
+                let exhausted = tool(
+                    &principal("bob"),
+                    "cito_send",
+                    json!({"to":node["scoped_id"],"message":"Exhaust retries"}),
+                )["signal_id"]
+                    .clone();
+                exhaust_retries(&exhausted, token);
+                let final_job = reserve_one();
+                assert_eq!(final_job["attempts"], MAX_ATTEMPTS);
+                let terminal = json!({"status":"failed","attempts":MAX_ATTEMPTS,"last_status":503});
+                thread::scope(|scope| {
+                    let worker = scope.spawn(|| deliver(&hub, &final_job));
+                    let stream = receive(&exhausted, token);
+                    if rotate_after_post {
+                        assert_eq!(subscribe(next_token), id);
+                        assert_eq!(delivery(&exhausted), terminal);
+                        // A stale success must not settle the retired final attempt.
+                        let _ = respond(stream, "204 No Content");
+                    } else {
+                        respond(stream, "503 Service Unavailable").unwrap();
+                    }
+                    worker.join().unwrap().unwrap();
+                });
+                assert_eq!(delivery(&exhausted), terminal);
+                if !rotate_after_post {
+                    assert_eq!(subscribe(next_token), id);
+                }
+                assert!(db.transaction(|c| Ok(reserve(c, 1)?.0.is_empty())).unwrap());
+                assert_eq!(delivery(&exhausted), terminal);
+            }
+        }
     }
 
     #[test]
