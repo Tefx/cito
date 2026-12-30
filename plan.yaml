@@ -118281,7 +118281,7 @@ phases:
   - id: v137.r4-repair
     name: Post-Gate Repair Round 4 (SPEC.md:140 Pre-Commit Automatic Auto-Listen Checkbox
       & SPEC.md:182 Redacted Token Invite Access Token Field)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - crates/cito-native/src/core/daemon/http_actions.rs\n\
       \    - crates/cito-native/src/core/daemon/http_actions/prepare.rs\n    - crates/cito-native/src/core/daemon/http_actions/profiles.rs\n\
@@ -118367,3 +118367,20 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-30T00:13:17.169034Z'
+    done_at: '2026-12-30T00:37:20.139998+00:00'
+    evidence: 'Fast-forwarded onto main as 4beb79cc7df93f70e26e2c517486db26fdbc016e
+      (10 files changed, 422 insertions, 94 deletions; worktree removed; codegraph
+      synced). Closed both exact SPEC.md gaps: (1) SPEC.md:140 — Automatic access
+      requests unauthenticated health preview outside daemon lock, Manual setup and
+      invite review show concrete Auto-listen checkbox before submission (checked
+      for Token/No Auth, unchecked for OIDC), unresolved access blocks submission,
+      URL edits invalidate preview, UI sends explicit boolean, direct daemon callers
+      retain save-time fallback; docs/DESIGN.md and docs/UI_CONTRACT.md synced verbatim;
+      (2) SPEC.md:182 — redacted Token invites display empty secure Access Token field
+      and block submission until validated, binding token through changes.token and
+      token_url with fresh local review revision before save while leaving token-bearing
+      invites untouched. Verified: Clippy -D warnings PASS, daemon:: 236, discovery_and_setup
+      51, ui:: 14 (including live CLI redacted export -> edited review -> Token Hub
+      save -> companion replay), Swift macOS 13 typecheck PASS, Swift 466 core/store
+      + 24 rendered passed, 6 native post-change renders inspected (WindowServer focus
+      blocked by host SecurityAgent foreground).'
