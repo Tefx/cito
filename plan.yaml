@@ -119129,7 +119129,7 @@ phases:
   - id: v138.daemon-state-and-projection-split
     name: DaemonService Subsystem State & core/daemon/projection.rs Split ([V138-DAEMON-STATE],
       [V138-SPLIT-MONO] Projection)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [V138-DAEMON-STATE] (#42-rust, strictly behavior-preserving) crates/cito-native/src/core/daemon/mod.rs:278-319\
       \ — Group DaemonService's 38+ flat mutable fields into cohesive subsystem structs\
@@ -119168,6 +119168,17 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-30T11:02:34.768134Z'
+    done_at: '2026-12-30T11:18:37.523598+00:00'
+    evidence: 'Rebased cleanly and fast-forwarded onto main as 4a7bdb7065a0f5c0dbee4b2e05a6b6317e278472
+      (original commit 9d685427; 32 files changed, 3848 insertions, 3427 deletions;
+      worktree removed; codegraph synced 62 files / 1,926 nodes). Grouped DaemonService
+      mutable fields into HubWorkers, DiscoveryState, CompanionState, HostServerState,
+      and SetupState; replaced closing/purging booleans with DaemonLifecycle (Running,
+      Purging, Closing, ClosingWithPurgeDrain) with regression test; split projection.rs
+      into lean mod.rs (28 lines) + 8 submodules (activity, addresses, directory,
+      fleet, frames, sample, sessions, settings) preserving all 91 routines. Verified:
+      clippy --all-targets -D warnings PASS (11.02s), cargo test --lib -- daemon 246
+      passed / 0 failed / 1 ignored.'
   - id: v138.consolidate
     name: Phase v138 Cross-Track Consolidation & Full Verification Suite
     status: pending
