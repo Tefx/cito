@@ -117800,7 +117800,7 @@ phases:
       (30 contrast checks across 20 pixel pairs, min 6.16:1).'
   - id: v137.verify-runtime
     name: Runtime & Acceptance Matrix Verification (SPEC §3, Container/MCP/Webhook/CLI/Fences)
-    status: claimed
+    status: pending
     description: "step_type: verification\nrepo_change_policy: no_repo_change\nscope:\n\
       \  blocked_paths:\n    - plan.yaml\n\nSpec Authority: /tmp/cito-v039-spec/SPEC.md\
       \ (§3 Acceptance & Verification Matrix).\n\nDeliver:\n- Independently verify\
@@ -117851,8 +117851,6 @@ phases:
     - v137.r6-repair
     - v137.r7-repair
     agent: integration-verifier
-    claimed_by: integration-verifier
-    claimed_at: '2026-12-30T02:07:41.111007Z'
   - id: v137.blind-verify
     name: Black-Box Public Surface Verification (Mode A CLI, MCP tools/list & Error
       Contracts)
