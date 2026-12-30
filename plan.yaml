@@ -120365,6 +120365,7 @@ phases:
     - v139.r1-reply-profile
     - v139.r1-webhook-economy
     - v139.r2-repair
+    - v139.r3-repair
     agent: blind-tester
   - id: v139.gate
     name: 'Phase Gate: Independent PHASE_GATE / FULL Sign-Off for v139'
@@ -120410,6 +120411,7 @@ phases:
     - v139.r1-reply-profile
     - v139.r1-webhook-economy
     - v139.r2-repair
+    - v139.r3-repair
     agent: gate-reviewer
   - id: v139.r1-purge
     name: 'R1 Repair: Shared-Root Purge Foreign Shim & Older-Plugin Activity Compatibility
@@ -120733,3 +120735,54 @@ phases:
       ignored, native nextest 395 passed/0 failed/4 skipped (prior transient UI-launch
       timing failure saved at /tmp/cito-r2-repair-native-ui-overlap-failure.log; full
       rerun passed unchanged), hub 4 passed/0 failed. Logs: /tmp/cito-r2-repair-*.log.'
+  - id: v139.r3-repair
+    name: 'R3 Repair: Interrupted Shared-Root Activity Reconciliation for Regenerated
+      Owned Ledgers (v139)'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [interrupted-cleanup-blocked-by-regenerated-owned-ledger / V139-SEC-PURGE]\
+      \ crates/cito-native/src/core/setup/integration.rs:213-375, crates/cito-native/src/plugin_support/files.rs:287-350,\
+      \ crates/cito-native/tests/support/daemon/discovery_and_setup.rs:1295-1363:\n\
+      \  - Settle collisions on Cito-owned runtime files between preserved activity.cito-preserved-<24hex>\
+      \ and live activity/ cleanly during shared-root reconcile_activity / protect_activity\
+      \ by sharing the exact Cito-owned runtime predicate from plugin_support/files.rs\
+      \ (64-hex *.json and *.wake.lock ledgers under activity/<plugin>/, plus owned\
+      \ Antigravity numeric <pid>.json and .lock under activity/antigravity/endpoints/),\
+      \ so a regenerated Cito-owned ledger after an interrupted uninstall/removal\
+      \ never wedges unregistration or leaves duplicate ledgers or stale activity.cito-preserved-*\
+      \ directories behind.\n  - Preserve strict non-clobbering conflict behavior\
+      \ for genuine user-owned or unrelated files/symlinks (e.g., thread.json, notes.json):\
+      \ keep both copies intact and surface the conflict warning.\n  - Ensure closure\
+      \ across both bulk uninstall/disconnect (IntegrationRemoval::apply_for_profile)\
+      \ and single-app removal (remove_plugin_setup / setup_remove_app) entrypoints,\
+      \ with real Producer->Consumer unit and native integration regressions covering\
+      \ interrupted removal + regenerated owned ledger retry (both bulk and single-app)\
+      \ and preserved user-document collisions.\n\nImplementation Notes (Non-Binding):\n\
+      - R3 counterexample at 5c8c3fb8dde88051a7791cd88b15c3257b6a1d18 (/tmp/cito-v139-bindings-r3/gate.report.json).\n\
+      - Extract or share the owned-file classification helper from plugin_support/files.rs\
+      \ (remove_activity_ledgers / remove_shared_runtime) so integration.rs and files.rs\
+      \ cannot drift on owned-file recognition, and avoid following symlinks when\
+      \ inspecting or settling colliding entries.\n\nBoundary:\n  scope:\n    allowed_paths:\n\
+      \      - crates/cito-native/src/core/setup/integration.rs\n      - crates/cito-native/src/core/setup/tests.rs\n\
+      \      - crates/cito-native/src/plugin_support/files.rs\n      - crates/cito-native/tests/support/daemon/discovery_and_setup.rs\n\
+      \    blocked_paths:\n      - plan.yaml\n      - crates/cito-native/Cargo.toml\n\
+      \      - Cargo.lock\n      - bin/**\n      - plugins/*/bin/**\n  non_goals:\
+      \ No version bump, no Git tag, no live ~/.cito or Cito.app mutation, and no\
+      \ rebuild/mutation of staged binaries under bin/** or plugins/*/bin/**.\n\n\
+      Admit:\n- interrupted-cleanup-blocked-by-regenerated-owned-ledger closed for\
+      \ both bulk uninstall/disconnect and single-app setup_remove_app with real Producer->Consumer\
+      \ regressions; clippy (-D warnings) and targeted lib/native test cones pass.\n\
+      \nRecovery:\n- Clean up all temporary test sandboxes on failure; revert worktree\
+      \ changes on irreconcilable regression; do not widen allowed_paths into blocked\
+      \ paths."
+    verification: 'cargo clippy --locked --all-targets -- -D warnings && cargo test
+      --locked --lib -- setup:: files:: && cargo nextest run --locked --test native
+      -E ''test(/discovery_and_setup|purge|uninstall|removal|setup_remove_app|activity/)'''
+    refs:
+    - crates/cito-native/src/core/setup/integration.rs
+    - crates/cito-native/src/core/setup/tests.rs
+    - crates/cito-native/src/plugin_support/files.rs
+    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs
+    depends_on:
+    - v139.r2-repair
+    agent: software-engineer
