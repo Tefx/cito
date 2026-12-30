@@ -118828,7 +118828,7 @@ phases:
   - id: v138.plugin-telegram-split
     name: Behavior-Preserving Split of plugins/telegram/native.rs ([V138-SPLIT-MONO]
       Telegram)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [V138-SPLIT-MONO] (#40b, Monolith D, strictly behavior-preserving)\
       \ plugins/telegram/native.rs (5,031 lines) — Split plugins/telegram/native.rs\
@@ -118862,6 +118862,15 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-30T10:32:43.198957Z'
+    done_at: '2026-12-30T10:48:23.814904+00:00'
+    evidence: 'Fast-forwarded onto main as cb9913586a34b93436253c52d67b943e65b0b3a4
+      (18 files changed, 5165 insertions, 5008 deletions; worktree removed). Split
+      plugins/telegram/native.rs into a 40-line module root with domain-cohesive submodules
+      (api, approvals, control, delivery, formatting, formatting/math, inbound, outbound,
+      runtime, test_support, tests/*); binary entrypoint cito-plugin-telegram.rs unchanged.
+      Verified: clippy --bin cito-plugin-telegram --tests -- -D warnings PASS (3.41s),
+      cargo test --bin cito-plugin-telegram 41 passed / 0 failed, cargo test --test
+      native -- telegram 12 passed / 0 failed.'
   - id: v138.plugin-support-and-harnesses
     name: Plugin Support & Harness Entrypoint Cleanup ([V138-SHARED-PRIMS](f))
     status: claimed
