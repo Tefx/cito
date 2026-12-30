@@ -120485,7 +120485,7 @@ phases:
   - id: v139.r1-reply-profile
     name: 'R1 Repair: Public Exact-Reply Round Trip, Profile-Save Durability & DNS
       Count Coverage (v139)'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [public-exact-reply / V139-RETRY-INTENT] crates/cito-native/src/core/hub/streams.rs,\
       \ core/hub/mcp.rs, core/daemon/mcp/send.rs, core/daemon/tools.json & core/mcp_protocol.rs:\
@@ -120559,6 +120559,15 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-30T16:11:56.043504Z'
+    done_at: '2026-12-30T16:31:36.142004+00:00'
+    evidence: 'Integrated rebased commit c40e9bd5 (from 95a2c7335edf26d20ac388772aa13c8b404f4064)
+      onto local main (worktree removed, branch deleted). Closed public-exact-reply
+      (admit_public_exact_reply in hub/streams.rs + send.rs/hub/mcp.rs exact reply
+      round trips on daemon and hosted token MCP), profile-save-durability (HubSave::Durable
+      vs HubSave::Unverified + forwarding durability in receipts.rs), and resolve_hosts
+      call-count regression. Verified by owner with CARGO_BUILD_JOBS=2: clippy --all-targets
+      -D warnings PASS, lib 94 passed, native 152 passed/1 ignored (v0.24.0 tag),
+      concurrency regression 1 passed.'
   - id: v139.r1-webhook-economy
     name: 'R1 Repair: Webhook Final-Attempt Pre-Send Rotation & Passive Activity Producer
       Test (v139)'
