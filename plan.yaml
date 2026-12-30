@@ -119979,7 +119979,7 @@ phases:
   - id: v139.hub-delivery-clock
     name: 'Wave 3: Signal Expiry Permit, Single-Clock Reply-Parent ACK & Cross-Binding
       Quote Pruning'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [V139-DELIVERY-CLOCK] core/hub/{delivery,worker,replies,streams,storage}.rs,\
       \ core/daemon/mcp/send.rs, core/state.rs:\n  (a) delivery_allowed (the final\
@@ -120030,6 +120030,8 @@ phases:
     - v139.sec-owner-token
     - v139.alias-parity
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-30T14:05:11.894876Z'
   - id: v139.cursor-fence-and-hub-reads
     name: 'Wave 3: Consumer Cursor Preservation, Embedded RPC Retirement Gate & Hub
       Read-Path Economy'
