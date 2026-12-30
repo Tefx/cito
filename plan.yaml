@@ -120364,6 +120364,7 @@ phases:
     - v139.r1-purge
     - v139.r1-reply-profile
     - v139.r1-webhook-economy
+    - v139.r2-repair
     agent: blind-tester
   - id: v139.gate
     name: 'Phase Gate: Independent PHASE_GATE / FULL Sign-Off for v139'
@@ -120408,6 +120409,7 @@ phases:
     - v139.r1-purge
     - v139.r1-reply-profile
     - v139.r1-webhook-economy
+    - v139.r2-repair
     agent: gate-reviewer
   - id: v139.r1-purge
     name: 'R1 Repair: Shared-Root Purge Foreign Shim & Older-Plugin Activity Compatibility
@@ -120640,3 +120642,75 @@ phases:
       rebuild). Verified by owner with CARGO_BUILD_JOBS=2: clippy --all-targets -D
       warnings PASS, lib 189 passed, hub integration 4 passed, additional webhook/legacy-trigger
       regressions 21 passed. Logs: /tmp/cito-r1-{clippy,lib,integration,epoch-regressions}.log.'
+  - id: v139.r2-repair
+    name: 'R2 Repair: Shared-Root Single-App/Quarantine/Endpoint Closure, Malformed-Config
+      Shim Fixture & Preflight Receipt Parity (v139)'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [purge-preservation-bypassed-by-single-app-removal / V139-SEC-PURGE]\
+      \ crates/cito-native/src/core/daemon/mcp.rs:581-594, core/setup/integration.rs:125-140,199-272:\
+      \ sink shared-root Activity preservation into remove_plugin_setup / shared removal\
+      \ helper so ALL callers (POST /control setup_remove_app, bulk uninstall, bulk\
+      \ disconnect) unregister the app, delete owned ledgers, and leave unrelated\
+      \ Activity files (e.g., activity/codex/thread.json) intact under default/older-plugin\
+      \ discovery.\n- [shared-activity-quarantine-does-not-settle / V139-SEC-PURGE]\
+      \ core/setup/integration.rs:199-272, core/setup/removal.rs:399-403, plugin_support/files.rs:287-350:\
+      \ reconcile any pre-existing activity.cito-preserved-* quarantine back to activity/\
+      \ on entry/retry without clobbering newer files so interrupted shared-root removal\
+      \ + retry restores unrelated entries at their original paths; reuse shared-runtime\
+      \ cleanup rules from plugin_support/files.rs so shared-root uninstall/disconnect\
+      \ removes both owned 64-hex ledgers and owned Antigravity numeric endpoint receipts\
+      \ (activity/antigravity/endpoints/<pid>.json + .lock when empty) while preserving\
+      \ unrelated files (thread.json, notes.json). Verify success, error, and interrupted+retry\
+      \ lifecycles via public entrypoints.\n- [malformed-config-owned-shim-regression-fixture\
+      \ / V139-SEC-PURGE] tests/support/plugins/mod.rs:2651-2673: use the real setup\
+      \ producer for the owned-shim deletion branch, keep a separate foreign-file\
+      \ (\"shim\") preservation assertion, and retain non-purge and --purge-data malformed-config\
+      \ assertions.\n- [profile-preflight-receipt-parity / V139-DURABILITY-LEGACY]\
+      \ core/daemon/http_actions/receipts.rs:7-71, core/daemon/tests.rs:3451-3510,\
+      \ tests/support/daemon/discovery_and_setup.rs:1836-1871, config_and_hubs.rs:4427-4505:\
+      \ reconcile HTTP 400 preflight validation error receipts across setup_save_hub\
+      \ and paste_hub_invite (preview vs save) and their lib/native assertions while\
+      \ preserving write-failed committed:false, published-but-unverified committed:true/durability:unverified,\
+      \ and all validation/filtering/no-write checks.\n\nImplementation Notes (Non-Binding):\n\
+      - R2 counterexamples at cd591f60b5e6ff245fe4461f2a161bd30e4e9524 (/tmp/cito-v139-bindings-r2/gate.report.json).\n\
+      - Read-only references (outside allowed_paths): plugins/antigravity/native.rs:885-918\
+      \ for owned Antigravity endpoint cleanup layout; crates/cito-native/src/core/setup/staging.rs:214-244\
+      \ for real shim staging.\n- Ensure previously failing lib test (case-folded\
+      \ duplicate Hub name) and both failing native tests (malformed_config shim fixture\
+      \ and malformed invite preview vs save) pass without weakening assertions.\n\
+      \nBoundary:\n  scope:\n    allowed_paths:\n      - crates/cito-native/src/core/setup/integration.rs\n\
+      \      - crates/cito-native/src/core/setup/removal.rs\n      - crates/cito-native/src/core/setup/tests.rs\n\
+      \      - crates/cito-native/src/core/daemon/mcp.rs\n      - crates/cito-native/src/core/daemon/http_actions/receipts.rs\n\
+      \      - crates/cito-native/src/core/daemon/tests.rs\n      - crates/cito-native/src/plugin_support/files.rs\n\
+      \      - crates/cito-native/tests/support/plugins/mod.rs\n      - crates/cito-native/tests/support/daemon/discovery_and_setup.rs\n\
+      \      - crates/cito-native/tests/support/daemon/config_and_hubs.rs\n    blocked_paths:\n\
+      \      - plan.yaml\n      - crates/cito-native/Cargo.toml\n      - Cargo.lock\n\
+      \      - bin/**\n      - plugins/*/bin/**\n  non_goals: No version bump, no\
+      \ Git tag, no live ~/.cito or Cito.app mutation, and no rebuild/mutation of\
+      \ staged binaries under bin/** or plugins/*/bin/**.\n\nAdmit:\n- All 4 R2 findings\
+      \ closed with real Producer->Consumer regressions across single-app/bulk/interrupted\
+      \ shared-root removal, Antigravity endpoint cleanup, malformed-config owned/foreign\
+      \ shim fixture, and profile/invite preflight receipt parity; clippy (-D warnings)\
+      \ and targeted lib/native test cones pass.\n\nRecovery:\n- Clean up all temporary\
+      \ test sandboxes on failure; revert worktree changes on irreconcilable regression;\
+      \ do not widen allowed_paths into blocked paths."
+    verification: 'cargo clippy --locked --all-targets -- -D warnings && cargo test
+      --locked --lib -- setup:: files:: daemon::tests:: && cargo nextest run --locked
+      --test native -E ''test(/discovery_and_setup|config_and_hubs|malformed_config|purge|uninstall|removal|setup_remove_app|paste_hub_invite/)'''
+    refs:
+    - crates/cito-native/src/core/setup/integration.rs
+    - crates/cito-native/src/core/setup/removal.rs
+    - crates/cito-native/src/core/setup/tests.rs
+    - crates/cito-native/src/core/daemon/mcp.rs
+    - crates/cito-native/src/core/daemon/http_actions/receipts.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - crates/cito-native/src/plugin_support/files.rs
+    - crates/cito-native/tests/support/plugins/mod.rs
+    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs
+    - crates/cito-native/tests/support/daemon/config_and_hubs.rs
+    depends_on:
+    - v139.r1-purge
+    - v139.r1-reply-profile
+    - v139.r1-webhook-economy
+    agent: software-engineer
