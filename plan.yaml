@@ -120370,7 +120370,7 @@ phases:
     claimed_at: '2026-12-30T17:11:31.921736Z'
   - id: v139.gate
     name: 'Phase Gate: Independent PHASE_GATE / FULL Sign-Off for v139'
-    status: claimed
+    status: pending
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Independent PHASE_GATE / FULL acceptance review for Phase v139 covering all\
       \ 15 admitted families ([V139-SEC-PURGE] through [V139-READ-ECONOMY]) across\
@@ -120413,8 +120413,6 @@ phases:
     - v139.r1-webhook-economy
     - v139.r2-repair
     agent: gate-reviewer
-    claimed_by: gate-reviewer
-    claimed_at: '2026-12-30T17:11:31.922290Z'
   - id: v139.r1-purge
     name: 'R1 Repair: Shared-Root Purge Foreign Shim & Older-Plugin Activity Compatibility
       (v139)'
