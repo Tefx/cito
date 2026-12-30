@@ -418,6 +418,27 @@ impl Database {
         let conn = self.connection.lock().map_err(|_| "SQLite lock poisoned")?;
         action(conn.as_ref().ok_or("Database closed")?)
     }
+    /// Hold one SQLite snapshot without reserving the writer or permitting DML.
+    pub(super) fn read_transaction<T>(
+        &self,
+        action: impl FnOnce(&Connection) -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.read(|conn| {
+            let setting = conn.query("PRAGMA query_only", &[])?;
+            let already_read_only =
+                setting.first().ok_or("Missing SQLite query_only setting")?["query_only"] == 1;
+            if !already_read_only {
+                conn.execute("PRAGMA query_only=ON", &[])?;
+            }
+            let result = Self::in_transaction(conn, "BEGIN DEFERRED", action);
+            if !already_read_only {
+                let restored = conn.execute("PRAGMA query_only=OFF", &[]);
+                return result.and_then(|value| restored.map(|_| value));
+            }
+            result
+        })
+    }
+
     pub fn transaction<T>(
         &self,
         action: impl FnOnce(&Connection) -> Result<T, String>,
@@ -440,7 +461,22 @@ impl Database {
         let conn = guard.as_ref().ok_or("Database closed")?;
         // SAFETY: the connection lock keeps the SQLite handle exclusively owned.
         let before = unsafe { sqlite3_total_changes(conn.raw) };
-        conn.execute("BEGIN IMMEDIATE", &[])?;
+        let result = Self::in_transaction(conn, "BEGIN IMMEDIATE", action)?;
+        // SAFETY: the connection lock keeps the SQLite handle exclusively owned.
+        let changed = unsafe { sqlite3_total_changes(conn.raw) } != before;
+        drop(guard);
+        if changed && notify {
+            self.notify_committed();
+        }
+        Ok(result)
+    }
+
+    fn in_transaction<T>(
+        conn: &Connection,
+        begin: &str,
+        action: impl FnOnce(&Connection) -> Result<T, String>,
+    ) -> Result<T, String> {
+        conn.execute(begin, &[])?;
         struct Rollback<'a>(&'a Connection, bool);
         impl Drop for Rollback<'_> {
             fn drop(&mut self) {
@@ -453,12 +489,6 @@ impl Database {
         let result = action(conn)?;
         conn.execute("COMMIT", &[])?;
         rollback.1 = true;
-        let changed = unsafe { sqlite3_total_changes(conn.raw) } != before;
-        drop(rollback);
-        drop(guard);
-        if changed && notify {
-            self.notify_committed();
-        }
         Ok(result)
     }
 }
@@ -607,6 +637,36 @@ mod tests {
             conn.query("SELECT 'ok' AS value", &[])?,
             [json!({"value":"ok"})]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn deferred_read_transaction_holds_a_snapshot_and_rejects_writes() -> Result<(), String> {
+        let dir = crate::core::hub::TestDirectory(std::env::temp_dir().join(format!(
+            "cito-read-snapshot-{}",
+            crate::support::random_uuid_v4()
+        )));
+        let path = dir.join("state.sqlite");
+        let reader = Database::open(&path)?;
+        let writer = Database::open_existing(&path)?;
+        reader.execute(
+            "CREATE TABLE probe (value INTEGER); INSERT INTO probe VALUES (1)",
+            &[],
+        )?;
+        writer.execute("BEGIN IMMEDIATE; UPDATE probe SET value=2", &[])?;
+        let read = |conn: &Connection| conn.query("SELECT value FROM probe", &[]);
+        reader.read_transaction(|conn| {
+            assert_eq!(read(conn)?, [json!({"value":1})]);
+            writer.execute("COMMIT", &[])?;
+            assert_eq!(read(conn)?, [json!({"value":1})]);
+            Ok(())
+        })?;
+        assert_eq!(reader.read(read)?, [json!({"value":2})]);
+        let rejected =
+            reader.read_transaction(|conn| conn.execute("UPDATE probe SET value=3", &[]));
+        assert!(rejected.unwrap_err().contains("readonly"));
+        reader.transaction(|conn| conn.execute("UPDATE probe SET value=4", &[]))?;
+        assert_eq!(reader.read(read)?, [json!({"value":4})]);
         Ok(())
     }
 

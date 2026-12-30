@@ -22,13 +22,8 @@ pub(super) fn is_registration(value: &Value) -> bool {
     .any(|key| value.get(key).is_some())
 }
 
-// Project only at the read boundary: raw KV, reconciliation, and write-side
-// fencing still need the complete image. Use the envelope's owner, not the body.
-pub(super) fn project_kv_read(
-    wire: &mut Value,
-    owner: &str,
-    caller: Option<&Value>,
-) -> Result<(), String> {
+// Project only at the read boundary. Use the envelope's owner, not the body.
+fn redact_registration(reg: &mut Value, owner: &str, caller: Option<&Value>) -> bool {
     fn strip(value: &mut Value) -> bool {
         let mut removed = false;
         match value {
@@ -48,15 +43,41 @@ pub(super) fn project_kv_read(
         removed
     }
 
+    !owns_principal(owner, caller) && is_registration(reg) && strip(reg)
+}
+
+pub(super) fn project_kv_read(
+    wire: &mut Value,
+    owner: &str,
+    caller: Option<&Value>,
+) -> Result<(), String> {
     let payload = s(wire, "value_b64");
     if !payload.is_empty() && !owns_principal(owner, caller) {
         let raw = B64.decode(payload).map_err(|e| e.to_string())?;
-        let mut registration = payload_metadata(&raw);
-        if is_registration(&registration) && strip(&mut registration) {
-            wire["value_b64"] = json!(encoded(&registration));
+        let mut reg = payload_metadata(&raw);
+        if redact_registration(&mut reg, owner, caller) {
+            wire["value_b64"] = json!(encoded(&reg));
         }
     }
     Ok(())
+}
+
+pub(super) fn projected_kv_wire(
+    row: &Value,
+    reg: &mut Value,
+    caller: Option<&Value>,
+    overlaid: bool,
+) -> Result<Value, String> {
+    if redact_registration(reg, s(row, "principal_id"), caller) || overlaid {
+        Ok(kv_entry(
+            s(row, "key"),
+            n(row, "revision"),
+            n(row, "created_ms"),
+            reg.to_string().as_bytes(),
+        ))
+    } else {
+        kv_wire(row)
+    }
 }
 
 pub(super) fn effective_device_host_name<'a>(
@@ -131,19 +152,19 @@ impl<'a> ReportedDeviceNames<'a> {
 
 // Overlay only read-side directory records. kv_get and registration writes
 // retain the original reported names. Caller-specific redaction is separate.
-pub(super) fn directory_wire(
+pub(super) fn overlay_directory_names(
     c: &Connection,
     row: &Value,
+    reg: &mut Value,
     names: &mut std::collections::BTreeMap<(String, String), Option<String>>,
-) -> Result<Value, String> {
-    let mut reg = parse(row, "value");
+) -> Result<bool, String> {
     let owner = s(row, "principal_id");
     if owner.is_empty()
-        || !principal_ids_equal(s(&reg, "principal_id"), owner)
+        || !principal_ids_equal(s(reg, "principal_id"), owner)
         || reg["listener_id"] != row["key"]
-        || s(&reg, "harness").is_empty()
+        || s(reg, "harness").is_empty()
     {
-        return kv_wire(row);
+        return Ok(false);
     }
     let pid = management::canonical(owner);
     let mut name_for = |route: &Value| -> Result<Option<_>, String> {
@@ -163,7 +184,7 @@ pub(super) fn directory_wire(
                 entry.insert(value)
             }
         };
-        let reported = ReportedDeviceNames::read(&reg, route);
+        let reported = ReportedDeviceNames::read(reg, route);
         let custom = custom.as_deref().filter(|name| !name.is_empty());
         // Baseline fields already carry the report. Legacy Human routes are
         // cleaned by lease::attachments, rather than losing their raw name here.
@@ -177,7 +198,7 @@ pub(super) fn directory_wire(
             .effective(custom)
             .map(|name| (json!(name), json!(reported.host), json!(reported.display))))
     };
-    let summary = name_for(&reg)?;
+    let summary = name_for(reg)?;
     let mut channels = Vec::new();
     if let Some(routes) = reg["channels"].as_object() {
         for (id, route) in routes {
@@ -187,7 +208,7 @@ pub(super) fn directory_wire(
         }
     }
     if summary.is_none() && channels.is_empty() {
-        return kv_wire(row);
+        return Ok(false);
     }
     let overlay = |route: &mut Value, (name, raw, display): (Value, Value, Value)| {
         route["host_name"] = name;
@@ -195,19 +216,14 @@ pub(super) fn directory_wire(
         route["reported_display_host_name"] = display;
     };
     if let Some(names) = summary {
-        overlay(&mut reg, names);
+        overlay(reg, names);
     }
     for (id, names) in channels {
         let channel = &mut reg["channels"][&id];
         channel["display_name"] = names.0.clone();
         overlay(channel, names);
     }
-    Ok(kv_entry(
-        s(row, "key"),
-        n(row, "revision"),
-        n(row, "created_ms"),
-        reg.to_string().as_bytes(),
-    ))
+    Ok(true)
 }
 
 fn kv_entry(key: &str, revision: i64, now: i64, raw: &[u8]) -> Value {
@@ -215,8 +231,24 @@ fn kv_entry(key: &str, revision: i64, now: i64, raw: &[u8]) -> Value {
 }
 // Reserve the last key for next_cursor, but charge only entries to the running total.
 pub(super) fn snapshot_page_bytes(used: usize, entry: &Value) -> Option<usize> {
-    let total = used + entry.to_string().len() + 1;
-    (total + entry["key"].to_string().len() <= MAX_SNAPSHOT_BYTES).then_some(total)
+    snapshot_page_size(used, entry.to_string().len(), &entry["key"])
+}
+
+// Bound the candidate batch before reconciliation, without materializing a
+// base64 envelope that will be replaced by the final read projection.
+pub(super) fn stored_snapshot_page_bytes(used: usize, row: &Value) -> Option<usize> {
+    let base64_bytes = (s(row, "value_hex").len() / 2).div_ceil(3) * 4;
+    let envelope = kv_entry(s(row, "key"), n(row, "revision"), n(row, "created_ms"), &[]);
+    snapshot_page_size(
+        used,
+        envelope.to_string().len() + base64_bytes,
+        &envelope["key"],
+    )
+}
+
+fn snapshot_page_size(used: usize, entry_size: usize, key: &Value) -> Option<usize> {
+    let total = used + entry_size + 1;
+    (total + key.to_string().len() <= MAX_SNAPSHOT_BYTES).then_some(total)
 }
 
 fn check_entry_budget(entry: &Value) -> Result<(), String> {
@@ -306,13 +338,19 @@ fn normalize_agent_scope(reg: &mut Value, owner: &Value, default_scope: &str, no
         && reg["harness"] != "human"
         && !oidc(Some(reg))
         && !oidc(Some(owner))
-        && authoritative_lease(reg, now.max(0) as u64) == "ACTIVE"
     {
-        reg["scope"] = json!(default_scope);
-        true
-    } else {
-        false
+        let stamp = reg
+            .as_object_mut()
+            .and_then(|fields| fields.remove("server_now_ms"));
+        if crate::core::lease::evaluate_node_lease(reg, now.max(0) as u64) == "ACTIVE" {
+            reg["scope"] = json!(default_scope);
+            return true;
+        }
+        if let Some(stamp) = stamp {
+            reg["server_now_ms"] = stamp;
+        }
     }
+    false
 }
 
 pub(super) fn validate_client_registration(
@@ -379,7 +417,7 @@ pub(super) fn reconcile_directory_row(
     row: Value,
     default_scope: &str,
     events: &mut Vec<Value>,
-) -> Result<Value, String> {
+) -> Result<(Value, Value), String> {
     let mut reg = parse(&row, "value");
     let key = s(&row, "key");
     if reg["harness"] != "human" {
@@ -393,13 +431,14 @@ pub(super) fn reconcile_directory_row(
                 &row["principal_id"],
                 &reg["scope"],
             )?);
-            return kv_row(c, key)?.ok_or_else(|| "STATE_ERROR: Agent record disappeared".into());
+            let row = kv_row(c, key)?.ok_or("STATE_ERROR: Agent record disappeared")?;
+            return Ok((row, reg));
         }
-        return Ok(row);
+        return Ok((row, reg));
     }
     // Opaque or malformed legacy records remain readable, without a Human write-back.
     if validate_human(&row, &reg, &row).is_err() {
-        return Ok(row);
+        return Ok((row, reg));
     }
     let before = reg.clone();
     if reg["human_control_revision"].is_null() {
@@ -409,10 +448,10 @@ pub(super) fn reconcile_directory_row(
     crate::core::lease::reconcile_registration_state(&mut reg, now.max(0) as u64);
     if reg != before {
         events.push(save_registration(c, key, &mut reg, now)?);
-        return kv_row(c, s(&row, "key"))?
-            .ok_or_else(|| "STATE_ERROR: Human record disappeared".into());
+        let row = kv_row(c, key)?.ok_or("STATE_ERROR: Human record disappeared")?;
+        return Ok((row, reg));
     }
-    Ok(row)
+    Ok((row, reg))
 }
 
 /// Each operation owns one explicit write set under the Hub database transaction.

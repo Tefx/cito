@@ -234,10 +234,12 @@ impl DaemonService {
     // same-engine swap does not briefly take the embedded channels offline.
     fn retire_slot(&mut self, name: &str) -> Result<(), String> {
         let slot = self.slots.remove(name);
-        if slot.is_some() {
-            self.sync_activity_authorities()?;
-        }
         let closed = slot.as_ref().map_or(Ok(()), HubClient::close_and_drain);
+        let synced = if slot.is_some() {
+            self.sync_activity_authorities()
+        } else {
+            Ok(())
+        };
         if let Some(hub) = self.hub_workers.hubs.get_mut(name) {
             hub.channel_inventory = None;
             hub.mcp_health = None;
@@ -257,7 +259,7 @@ impl DaemonService {
                 .events
                 .extend(self.hub_workers.workers.remove(&key));
         }
-        closed
+        closed.and(synced)
     }
 
     fn reject_slot_authority(&mut self, name: &str, error: String) -> Result<(), String> {
@@ -880,6 +882,7 @@ impl DaemonService {
             // the replacement's lifetime so a further switch or shutdown reaps it.
             if let Some(mut cleanup) = previous.clone().filter(|_| !retired_rows.is_empty()) {
                 cleanup.closed = client.closed.clone();
+                cleanup.commit_gate = client.commit_gate.clone();
                 let host = self.host_id.clone();
                 match spawn_worker(move || {
                     for row in retired_rows {
@@ -899,8 +902,8 @@ impl DaemonService {
                     Err(error) => eprintln!("cito retired binding cleanup: {error}"),
                 }
             }
-            // Old writers check the close fence inside their SQLite transaction.
-            // This query observes any commit admitted before close.
+            // Retirement drained old commits before this query. Retained slots
+            // still share the same live authority and commit fence.
             // Disabled profiles have no previous slot. Durable binding identity must
             // still be checked before any receiver can use the replacement client.
             let activity_profile = Self::activity_profile(&client, None);

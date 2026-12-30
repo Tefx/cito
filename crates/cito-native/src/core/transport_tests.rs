@@ -237,6 +237,75 @@ fn oversized_sse_hints_drain_without_reconnect_and_keep_following_events() {
 }
 
 #[test]
+fn close_and_drain_drains_embedded_rpc_and_rejects_new_writes() -> Result<(), String> {
+    use crate::core::hub::{TestDirectory, TestEngine};
+    let dir = TestDirectory(std::env::temp_dir().join(format!(
+        "cito-embedded-fence-{}",
+        crate::support::random_uuid_v4()
+    )));
+    let engine = TestEngine(HubEngine::open_with_channels(&dir, "none", false)?);
+    let client = HubClient::new(
+        "local".into(),
+        json!({"url":"local://"}),
+        "alice",
+        Some(Arc::new(engine.0.clone())),
+    );
+    let blocker = crate::database::Database::open_existing(&dir.join("hub.sqlite"))?;
+    thread::scope(|scope| {
+        let (finished, drained) = mpsc::channel();
+        let writer = blocker.transaction(|_| {
+            let writer =
+                scope.spawn(|| client.rpc("kv_put", &json!({"key":"admitted","data":"committed"})));
+            let wait = |ready: &dyn Fn() -> bool| {
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while !ready() {
+                    assert!(
+                        Instant::now() < deadline,
+                        "Embedded RPC fence did not reach the expected state"
+                    );
+                    thread::sleep(Duration::from_millis(1));
+                }
+            };
+            wait(&|| {
+                matches!(
+                    client.commit_gate.try_lock(),
+                    Err(std::sync::TryLockError::WouldBlock)
+                )
+            });
+            let closing = &client;
+            scope.spawn(move || {
+                let result = closing.close_and_drain();
+                finished.send(result).unwrap();
+            });
+            wait(&|| client.closed.load(Ordering::Acquire));
+            assert!(client
+                .rpc(
+                    "kv_put",
+                    &json!({"key":"rejected","data":"never committed"})
+                )
+                .is_err());
+            assert!(
+                matches!(
+                    drained.recv_timeout(Duration::from_millis(50)),
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                ),
+                "Retirement settled while the admitted RPC was blocked by SQLite"
+            );
+            Ok(writer)
+        })?;
+        drained
+            .recv_timeout(Duration::from_secs(2))
+            .map_err(|err| err.to_string())??;
+        assert_eq!(
+            blocker.query("SELECT key FROM hub_kv ORDER BY key", &[])?,
+            [json!({"key":"admitted"})]
+        );
+        writer.join().unwrap()?;
+        Ok(())
+    })
+}
+
+#[test]
 fn embedded_and_http_events_invalidate_after_commits_and_shutdown_cleanly() {
     for http in [false, true] {
         let dir =

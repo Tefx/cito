@@ -3934,6 +3934,189 @@ fn stream_and_consumer_configs_fit_their_read_responses() {
 }
 
 #[test]
+fn consumer_add_preserves_cursor_on_unchanged_owned_readd() -> Result<(), String> {
+    let dir = temp();
+    let hub = test_engine(&dir);
+    let owner = principal("alice");
+    let rpc = |op, params| hub.rpc(op, &params, Some(&owner));
+    put(&hub, "target", "none#alice", "workspace");
+    let published = |id| {
+        rpc(
+            "js_publish",
+            json!({"subject":"cito.signal.target","data":{"signal_id":id}}),
+        )
+    };
+    let first = published("first")?["seq"].clone();
+    let second = published("second")?["seq"].clone();
+    let third = published("third")?["seq"].clone();
+    let mut request = json!({"config":{"durable_name":"sample","filter_subject":"cito.signal.target",
+        "deliver_policy":"by_start_sequence","opt_start_seq":second}});
+    rpc("consumer_add", request.clone())?;
+    let next = || rpc("consumer_next", json!({"name":"sample"}));
+    assert_eq!(next()?["seq"], second);
+    rpc("consumer_add", request.clone())?;
+    assert_eq!(next()?["seq"], third);
+    assert!(next()?.is_null());
+    request["config"]["opt_start_seq"] = first.clone();
+    rpc("consumer_add", request)?;
+    assert_eq!(
+        next()?["seq"],
+        first,
+        "changing the start sequence still resets the cursor"
+    );
+    Ok(())
+}
+
+#[test]
+fn pure_hub_rpcs_do_not_require_a_writer_or_run_maintenance() -> Result<(), String> {
+    let dir = temp();
+    let hub = test_engine(&dir);
+    let owner = principal("alice");
+    let rpc = |op, params| hub.rpc(op, &params, Some(&owner));
+    rpc("kv_put", json!({"key":"target","data":"opaque"}))?;
+    rpc("consumer_add", json!({"config":{"durable_name":"sample"}}))?;
+    let seq = rpc(
+        "js_publish",
+        json!({"subject":"cito.signal.target","data":{"signal_id":"sample"}}),
+    )?["seq"]
+        .clone();
+    hub.inner.db.execute(
+        "UPDATE hub_meta SET int_val=0 WHERE key='last_maintenance_ms'; PRAGMA query_only=ON",
+        &[],
+    )?;
+    let since = hub.inner.db.mutation_revision()?;
+    for (op, params, field, expected) in [
+        (
+            "stream_info",
+            json!({"stream":SIGNALS}),
+            "/config/name",
+            json!(SIGNALS),
+        ),
+        (
+            "stream_get_message",
+            json!({"stream":SIGNALS,"seq":seq}),
+            "/seq",
+            seq.clone(),
+        ),
+        ("sent_receipt", json!({"signal_id":"sample"}), "/seq", seq.clone()),
+        ("kv_keys", json!({}), "/keys", json!(["target"])),
+        (
+            "nc_subscribe_check",
+            json!({"subject":"cito.signal.target"}),
+            "/ok",
+            json!(true),
+        ),
+        (
+            "consumer_backlog",
+            json!({"name":"sample"}),
+            "/backlog/0/seq",
+            seq,
+        ),
+        ("account_info", json!({}), "/consumers", json!(1)),
+        (
+            "device_control_get",
+            json!({"host_id":"desk"}),
+            "/host_id",
+            json!("desk"),
+        ),
+        (
+            "attachment_control_get",
+            json!({"host_id":"desk","harness":"agent","session_id":"work"}),
+            "",
+            Value::Null,
+        ),
+        ("approvals", json!({}), "/approvals", json!([])),
+        ("agent_inventory", json!({}), "/devices", json!([])),
+        ("management_policy", json!({}), "/policy", json!("allow")),
+        ("session_grants", json!({}), "/grants", json!([])),
+    ] {
+        assert_eq!(rpc(op, params)?.pointer(field), Some(&expected), "{op}");
+    }
+    assert_eq!(hub.inner.db.mutation_revision()?, since);
+    assert_eq!(
+        hub.inner.db.query(
+            "SELECT int_val FROM hub_meta WHERE key='last_maintenance_ms'",
+            &[]
+        )?,
+        [json!({"int_val":0})]
+    );
+    assert!(rpc("management_policy", json!({"policy":"ask"})).is_err());
+    hub.inner.db.execute("PRAGMA query_only=OFF", &[])?;
+    assert_eq!(
+        rpc("management_policy", json!({"policy":"ask"}))?["policy"],
+        "ask"
+    );
+    Ok(())
+}
+
+#[test]
+fn directory_overlay_preserves_cross_principal_kv_redaction() -> Result<(), String> {
+    let dir = temp();
+    let hub = test_engine(&dir);
+    let owner = principal("alice");
+    let peer = principal("bob");
+    let id = listener_id("none#alice", "agent", "work");
+    hub.rpc(
+        "kv_put",
+        &json!({"key":id,"data":{
+            "principal_id":"none#alice","owner_user":"alice","listener_id":id,"harness":"agent",
+            "scope":"workspace","session_id":"work","owner_token":"node-proof","state":"ACTIVE",
+            "host_id":"desk","host_name":"Reported","display_host_name":"Office",
+            "channels":{"desk:agent":{"host_id":"desk","state":"ACTIVE","owner_token":"route-proof",
+                "labels":[{"owner_token":"nested-proof","name":"retained"}]}}
+        }}),
+        Some(&owner),
+    )?;
+    for op in ["kv_get", "kv_snapshot"] {
+        let read = |principal| -> Result<Value, String> {
+            let result = hub.rpc(op, &json!({"key":id}), Some(principal))?;
+            let row = if op == "kv_snapshot" {
+                &result["entries"][0]
+            } else {
+                &result
+            };
+            let bytes = B64
+                .decode(s(row, "value_b64"))
+                .map_err(|err| err.to_string())?;
+            serde_json::from_slice(&bytes).map_err(|err| err.to_string())
+        };
+        let owned = read(&owner)?;
+        let shared = read(&peer)?;
+        assert_eq!(owned["owner_token"], "node-proof");
+        assert_eq!(
+            owned["channels"]["desk:agent"]["owner_token"],
+            "route-proof"
+        );
+        assert_eq!(
+            owned["channels"]["desk:agent"]["labels"][0]["owner_token"],
+            "nested-proof"
+        );
+        assert!(shared.get("owner_token").is_none());
+        let route = &shared["channels"]["desk:agent"];
+        assert!(route.get("owner_token").is_none());
+        assert_eq!(route["labels"], json!([{"name":"retained"}]));
+        assert_eq!(
+            shared["host_name"],
+            if op == "kv_snapshot" {
+                "Office"
+            } else {
+                "Reported"
+            }
+        );
+    }
+    let auth = HubAuth::new("none", None, None, None)?;
+    let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+        "name":"cito_find","arguments":{"query":"","host":"Office"}}});
+    let found = mcp::dispatch(&hub, &auth, &peer, call.to_string().as_bytes(), None).unwrap();
+    let node = &found["result"]["structuredContent"]["listeners"][0];
+    assert_eq!(node["listener_id"], id);
+    assert_eq!(node["host_name"], "Office");
+    assert_eq!(node["attachments"][0]["display_name"], "Office");
+    assert!(!found.to_string().contains("proof"));
+    Ok(())
+}
+
+#[test]
 fn consumer_operations_validate_requested_and_persisted_streams_and_limit_id_batches() {
     let dir = temp();
     let hub = test_engine(&dir);

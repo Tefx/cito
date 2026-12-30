@@ -1626,6 +1626,15 @@ pub(super) fn is_management_rpc(op: &str) -> bool {
                 | "attachment_control_get"
         )
 }
+pub(super) fn is_read_rpc(op: &str, params: &Value) -> bool {
+    match op {
+        "agent_inventory" | "approvals" | "device_control_get" | "attachment_control_get" => true,
+        "management_policy" => params.get("policy").is_none(),
+        "session_grants" => params.get("revoke_grant_id").is_none(),
+        _ => false,
+    }
+}
+
 // Walk only this account's authoritative records, including the older OIDC key.
 fn visit_owned(
     c: &Connection,
@@ -1936,9 +1945,9 @@ impl HubEngine {
     pub(in crate::core) fn management_summary(&self, principal: &Value) -> Result<Value, String> {
         human(&Value::Null, principal)?;
         let pid = canonical(required(principal, "principal_id")?);
-        self.inner
-            .db
-            .read(|c| management_summary(c, &pid, self.inner.management_default, now_ms()))
+        self.inner.db.read_transaction(|c| {
+            management_summary(c, &pid, self.inner.management_default, now_ms())
+        })
     }
 
     pub(super) fn management_rpc(

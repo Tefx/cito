@@ -538,7 +538,7 @@ fn tool_call(
         Ok(result)
     };
     let result = if matches!(name, "cito_status" | "cito_find" | "cito_devices") {
-        engine.inner.db.read(run)
+        engine.inner.db.read_transaction(run)
     } else {
         engine.inner.db.transaction(|c| {
             maintain(c)?;
@@ -718,26 +718,31 @@ fn update_node(
 }
 
 // Use the authoritative row key and scope, not client-supplied routing metadata.
+fn directory_visible(row: &Value, principal: &Value) -> bool {
+    identity::canonical_node_id(s(row, "key")).is_ok()
+        && (row["scope"] != "self" || principal_matches(s(row, "principal_id"), principal))
+}
+
 fn readable_registration(row: &Value, principal: &Value) -> Option<Value> {
-    let id = s(row, "key");
-    if identity::canonical_node_id(id).is_err()
-        || row["scope"] == "self" && !principal_matches(s(row, "principal_id"), principal)
-    {
-        return None;
-    }
-    directory_registration(row)
+    directory_visible(row, principal)
+        .then(|| directory_registration(row))
+        .flatten()
 }
 
 fn directory_registration(row: &Value) -> Option<Value> {
-    let id = s(row, "key");
     let mut reg = parse(row, "value");
     if !reg.is_object() {
         return None;
     }
+    normalize_directory_identity(row, &mut reg);
+    Some(reg)
+}
+
+fn normalize_directory_identity(row: &Value, reg: &mut Value) {
+    let id = s(row, "key");
     reg["listener_id"] = json!(id);
     reg["principal_id"] = row["principal_id"].clone();
-    reg["public_id"] = json!(identity::public_listener_id(s(&reg, "owner_user"), id));
-    Some(reg)
+    reg["public_id"] = json!(identity::public_listener_id(s(reg, "owner_user"), id));
 }
 
 fn visit_directory(
@@ -746,14 +751,19 @@ fn visit_directory(
     now: i64,
     mut visit: impl FnMut(&Value, Value) -> Result<(), String>,
 ) -> Result<(), String> {
-    c.query_while(&format!("{KV_SELECT} ORDER BY key"), &[], |row| {
-        if let Some(mut reg) = readable_registration(&row, principal) {
-            if available(authoritative_lease(&mut reg, now as u64)) {
-                visit(&row, reg)?;
+    c.query_while(
+        "SELECT key,CAST(value AS TEXT) AS value,principal_id,scope FROM hub_kv ORDER BY key",
+        &[],
+        |row| {
+            if directory_visible(&row, principal) {
+                let mut reg = parse(&row, "value");
+                if reg.is_object() && available(authoritative_lease(&mut reg, now as u64)) {
+                    visit(&row, reg)?;
+                }
             }
-        }
-        Ok(true)
-    })
+            Ok(true)
+        },
+    )
 }
 
 fn find(
@@ -776,20 +786,10 @@ fn find(
     let mut humans = Vec::new();
     let mut best = (false, None);
     let mut device_names = BTreeMap::new();
-    visit_directory(c, principal, now, |row, reg| {
-        // Use exactly the same read-side overlay as kv_snapshot, on the
-        // original row before normalizing its identity for MCP.
-        let wire = super::directory::directory_wire(c, row, &mut device_names)?;
-        let bytes = B64
-            .decode(s(&wire, "value_b64"))
-            .map_err(|e| e.to_string())?;
-        let mut projected: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-        let mut reg = reg;
-        for key in ["host_name", "channels"] {
-            if let Some(value) = projected.get_mut(key) {
-                reg[key] = value.take();
-            }
-        }
+    visit_directory(c, principal, now, |row, mut reg| {
+        // The overlay must verify the original identity before MCP normalizes it.
+        overlay_directory_names(c, row, &mut reg, &mut device_names)?;
+        normalize_directory_identity(row, &mut reg);
         if reg["harness"] == "human" {
             humans.push(json!({"listener_id":reg["listener_id"],"owner_user":reg["owner_user"],"harness":"human","principal_id":reg["principal_id"]}));
         }
@@ -929,7 +929,8 @@ fn send(
         let mut found = None;
         let mut best = None;
         let mut tied = false;
-        visit_directory(c, principal, now, |_, row| {
+        visit_directory(c, principal, now, |envelope, mut row| {
+            normalize_directory_identity(envelope, &mut row);
             let rank = match &address {
                 protocol::NodeAddress::Human(handle) => identity::match_human_handle(
                     handle,

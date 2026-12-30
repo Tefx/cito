@@ -9,6 +9,20 @@ fn caller_is_mcp(principal: Option<&Value>) -> bool {
 }
 
 impl HubEngine {
+    pub(in crate::core) fn is_read_rpc(op: &str, params: &Value) -> bool {
+        // kv_get and kv_snapshot can persist lazy registration reconciliation.
+        matches!(
+            op,
+            "stream_info"
+                | "stream_get_message"
+                | "kv_keys"
+                | "nc_subscribe_check"
+                | "consumer_backlog"
+                | "account_info"
+                | "sent_receipt"
+        ) || management::is_read_rpc(op, params)
+    }
+
     pub fn rpc(
         &self,
         op: &str,
@@ -38,32 +52,20 @@ impl HubEngine {
         if caller_is_mcp(principal) && !management::is_management_rpc(op) {
             return Err("FORBIDDEN: MCP audience is not authorized for legacy Hub RPCs".into());
         }
-        if op == "agent_inventory" {
-            return self
-                .inner
-                .db
-                .read(|c| self.management_rpc(c, op, params, principal, &mut Vec::new()));
-        }
         if op.starts_with("human_channel") {
             return self.human_rpc(op, params, context);
         }
-        if op == "sent_receipt" {
-            let id = required(params, "signal_id")?;
-            if id.len() > 128 {
-                return Err("INVALID_INPUT: signal_id exceeds 128 bytes".into());
-            }
-            return self.inner.db.read(|c| {
-                let row = one(c, "SELECT signal_id,seq,sender_principal_id FROM hub_signals WHERE signal_id=? AND created_ms>=? ORDER BY seq LIMIT 1", &[json!(id),json!(signal_cutoff(&stream_config(c,SIGNALS)?,now_ms()))])?;
-                Ok(row.filter(|r| owns_principal(s(r, "sender_principal_id"), principal))
-                    .map(|r| json!({"signal_id":r["signal_id"],"seq":r["seq"]}))
-                    .unwrap_or(Value::Null))
-            });
-        }
         let mut events = Vec::new();
-        let (result, ack_request) = self
-            .inner
-            .db
-            .transaction(|c| self.rpc_conn(c, op, params, context, &mut events))?;
+        let (result, ack_request) = if Self::is_read_rpc(op, params) {
+            self.inner
+                .db
+                .read_transaction(|c| self.rpc_conn(c, op, params, context, &mut events))
+        } else {
+            self.inner.db.transaction(|c| {
+                maintain(c)?;
+                self.rpc_conn(c, op, params, context, &mut events)
+            })
+        }?;
         for event in events {
             self.emit(event)
         }
@@ -91,7 +93,6 @@ impl HubEngine {
         events: &mut Vec<Value>,
     ) -> Result<(Value, Option<Value>), String> {
         let caller = context.principal;
-        maintain(c)?;
         if matches!(
             op,
             "consumer_add"
@@ -170,6 +171,17 @@ impl HubEngine {
                     &json!({"revision":revision,"scope":scope}),
                 )?;
                 Ok(json!({"ok":true,"revision":revision,"scope":scope}))
+            }
+            "sent_receipt" => {
+                let id = required(p, "signal_id")?;
+                if id.len() > 128 {
+                    return Err("INVALID_INPUT: signal_id exceeds 128 bytes".into());
+                }
+                let row = one(c, "SELECT signal_id,seq,sender_principal_id FROM hub_signals WHERE signal_id=? AND created_ms>=? ORDER BY seq LIMIT 1", &[json!(id),json!(signal_cutoff(&stream_config(c,SIGNALS)?,now_ms()))])?;
+                Ok(row
+                    .filter(|r| owns_principal(s(r, "sender_principal_id"), caller))
+                    .map(|r| json!({"signal_id":r["signal_id"],"seq":r["seq"]}))
+                    .unwrap_or(Value::Null))
             }
             "stream_info" => stream_info(c, required(p, "stream")?),
             "stream_add" | "stream_update" => {
@@ -304,9 +316,9 @@ impl HubEngine {
                 if !visible(&row, caller) {
                     return Ok((json!({"forbidden_scope":true}), None));
                 }
-                let row = reconcile_directory_row(c, row, self.inner.default_human_scope, events)?;
-                let mut wire = kv_wire(&row)?;
-                project_kv_read(&mut wire, s(&row, "principal_id"), caller)?;
+                let (row, mut reg) =
+                    reconcile_directory_row(c, row, self.inner.default_human_scope, events)?;
+                let mut wire = projected_kv_wire(&row, &mut reg, caller, false)?;
                 wire["server_now_ms"] = json!(now_ms());
                 Ok(wire)
             }
@@ -355,7 +367,7 @@ impl HubEngine {
                             more = true;
                             return Ok(false);
                         }
-                        let Some(total) = snapshot_page_bytes(bytes, &kv_wire(&row)?) else {
+                        let Some(total) = stored_snapshot_page_bytes(bytes, &row) else {
                             more = true;
                             return Ok(false);
                         };
@@ -369,22 +381,21 @@ impl HubEngine {
                     let mut names = std::collections::BTreeMap::new();
                     bytes = PAGE_OVERHEAD;
                     for row in rows {
-                        let row = reconcile_directory_row(
+                        let (row, mut reg) = reconcile_directory_row(
                             c,
                             row,
                             self.inner.default_human_scope,
                             events,
                         )?;
-                        let owner = s(&row, "principal_id");
-                        let mut wire = directory_wire(c, &row, &mut names)?;
-                        project_kv_read(&mut wire, owner, caller)?;
+                        let overlaid = overlay_directory_names(c, &row, &mut reg, &mut names)?;
+                        let mut wire = projected_kv_wire(&row, &mut reg, caller, overlaid)?;
                         let mut total = snapshot_page_bytes(bytes, &wire);
                         // Only a projection too large for an empty page may fall back
                         // to reported names, never to unredacted credentials. Otherwise
                         // defer to the next page to keep effective device names.
-                        if entries.is_empty() && total.is_none() {
+                        if entries.is_empty() && total.is_none() && overlaid {
                             wire = kv_wire(&row)?;
-                            project_kv_read(&mut wire, owner, caller)?;
+                            project_kv_read(&mut wire, s(&row, "principal_id"), caller)?;
                             total = snapshot_page_bytes(bytes, &wire);
                         }
                         let Some(total) = total else {
@@ -739,7 +750,7 @@ impl HubEngine {
                     1
                 };
                 let stream = SIGNALS;
-                c.execute("INSERT INTO hub_consumers(name,stream,filter_subject,start_seq,cursor_seq,principal_id) VALUES(?,?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET stream=excluded.stream,filter_subject=excluded.filter_subject,start_seq=excluded.start_seq,cursor_seq=excluded.cursor_seq",&[json!(name),json!(stream),json!(filter),json!(start),json!(start),caller.map(|p|p["principal_id"].clone()).unwrap_or(Value::Null)])?;
+                c.execute("INSERT INTO hub_consumers(name,stream,filter_subject,start_seq,cursor_seq,principal_id) VALUES(?,?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET stream=excluded.stream,filter_subject=excluded.filter_subject,start_seq=excluded.start_seq,cursor_seq=excluded.cursor_seq WHERE hub_consumers.stream IS NOT excluded.stream OR hub_consumers.filter_subject IS NOT excluded.filter_subject OR hub_consumers.start_seq IS NOT excluded.start_seq",&[json!(name),json!(stream),json!(filter),json!(start),json!(start),caller.map(|p|p["principal_id"].clone()).unwrap_or(Value::Null)])?;
                 let row = consumer(c, &name, caller)?;
                 let mut result = json!({"name":name,"stream_name":stream,"config":cfg,"backlog":[],"server_now_ms":now_ms()});
                 let budget = MAX_RPC_BYTES - PAGE_OVERHEAD - result.to_string().len();

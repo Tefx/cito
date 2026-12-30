@@ -287,9 +287,8 @@ pub struct HubClient {
     pub(super) commit_gate: Arc<Mutex<()>>,
     tls: Arc<rustls::ClientConfig>,
 }
-// LocalState operations such as admit and finish_wake_batch own their SQLite
-// transactions. Fence those short commits against slot retirement without ever
-// draining the network registration lock.
+// Fence LocalState commits and write-capable embedded RPCs against slot
+// retirement without ever draining the network registration lock.
 impl HubClient {
     pub(super) fn with_current<T>(
         &self,
@@ -465,9 +464,13 @@ impl HubClient {
             return Err("HUB_UNAVAILABLE: Hub disconnected".to_owned().into());
         }
         if let Some(local) = &self.local {
-            return local
-                .rpc(op, params, Some(&self.identity))
-                .map_err(RpcError::from_legacy);
+            let run = || local.rpc(op, params, Some(&self.identity));
+            let result = if HubEngine::is_read_rpc(op, params) {
+                run()
+            } else {
+                self.with_current(run)
+            };
+            return result.map_err(RpcError::from_legacy);
         }
         let bearer = {
             let credential = self
