@@ -119485,7 +119485,7 @@ phases:
   steps:
   - id: v139.sec-purge-durability
     name: 'Wave 1: Shared-Root Purge Guard & Structural Atomic-Write Durability'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [V139-SEC-PURGE] core/setup/removal.rs & plugin_support/files.rs:\
       \ Validate resolved root ownership before stopping daemons or mutating disk.\
@@ -119532,6 +119532,23 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-30T13:20:52.798287Z'
+    done_at: '2026-12-30T13:47:35.027063+00:00'
+    evidence: 'Rebased cleanly and fast-forwarded onto main as d8f86fba24b7254e4732db3b6c7e5132e4f7d367
+      (original commit b2c9fbed; 7 files, +840/-202; worktree removed; codegraph synced
+      8 files / 358 nodes). Closed [V139-SEC-PURGE] and [V139-DURABILITY-LEGACY](a):
+      uninstall validates resolved state root before writer locks/stopping daemon;
+      only physical $HOME/.cito qualifies for whole-tree sweep; shared-root tests
+      cover $HOME and symlinked .cito (live uninstall + online/offline disconnect);
+      authorized minimal update to tests/support/plugins/mod.rs::setup_remove_dry_run_preserves_live_plugin_runtime.
+      Added reusable plugin_support::files::fsync_dir and atomic_write_target_outcome
+      returning AtomicWriteError (distinguishing pre-rename vs post-rename dir-fsync
+      failure; hostname receipt reports committed: true, durability: "unverified").
+      Remaining legacy string-returning config publishers outside scope (core/config.rs,
+      http_actions/profiles.rs -> Wave 2 oidc-url-and-legacy-hub; daemon/mod.rs, http_actions/prepare.rs
+      -> v139.consolidate) recorded. Verified: clippy --all-targets -D warnings PASS
+      (12.31s), --lib setup/plugin_support/daemon::http_actions 64 passed / 1 ignored,
+      support::files::tests 10 passed, --test native discovery_and_setup 57 passed,
+      updated plugin dry-run + Antigravity disconnect regressions 2 passed.'
   - id: v139.sec-entropy-http
     name: 'Wave 1: Fail-Closed UUID Entropy, Strict HTTP Framing & Pre-Auth RPC 413
       Cap'
