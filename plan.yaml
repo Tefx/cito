@@ -118481,7 +118481,7 @@ phases:
   - id: v137.r6-repair
     name: Post-Gate Repair Round 6 (expected_auth_mode CAS Boundary for Automatic
       Rejoin & Disabled Invites)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - crates/cito-native/src/core/daemon/http_actions.rs\n\
       \    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs\n    -\
@@ -118546,3 +118546,5 @@ phases:
     depends_on:
     - v137.r5-repair
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-30T01:16:01.799726Z'
