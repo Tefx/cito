@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="application-version" content="0.38.0" />
+  <meta name="application-version" content="0.39.0" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Getting Started Guide — Cito Documentation</title>
   <meta name="description" content="Install Cito on macOS or try the Linux CLI, connect an agent app, and send a signal on a local or shared Hub." />
@@ -168,7 +168,7 @@
       <p>Open Cito normally from Applications, Spotlight, or the Dock after an upgrade. Opening either the installed app or its companion through macOS brings Cito back through the installed launcher. The saved <strong>Start Cito at Login</strong> preference carries forward; reopening restores a missing login item if you enabled it.</p>
 
       <h3 id="linux-cli">Linux CLI and Windows L2 (WSL2)<a class="heading-anchor" href="#linux-cli" aria-label="Link to Linux CLI and Windows L2 (WSL2)">#</a></h3>
-      <p>Windows L2 runs the official Linux package <strong>inside a WSL2 distribution</strong>, not in PowerShell or WSL1. Install Pi inside the same distribution if you need local agent wakes. The tarballs bundle only the <code>cito</code> CLI/daemon (with the <code>cito-mcp</code> shim), the Pi integration, and the Telegram Hub channel. The Claude Code, Codex, and Antigravity plugins are <strong>not</strong> bundled. There is no native Windows daemon, Linux GUI, auto-updater, or Homebrew Cask. For an app running on Windows itself, use <a class="text-link" href="#cloud-chat">Windows L1 over HTTPS</a>.</p>
+      <p>Windows L2 runs the official Linux package <strong>inside a WSL2 distribution</strong>, not in PowerShell or WSL1. Install Pi inside the same distribution if you need local agent wakes. The tarballs bundle only the <code>cito</code> CLI/daemon (with the <code>cito-mcp</code> shim), the Pi integration, and the Telegram Hub channel. The Claude Code, Codex, and Antigravity plugins are <strong>not</strong> bundled. Native Windows support is <strong>experimental</strong>: no Windows binary is provided in GitHub Releases or on the website. To build and test from source on Windows, visit the <a class="text-link" href="https://github.com/Tefx/cito" target="_blank" rel="noopener noreferrer">source repository on GitHub</a>. There is no Linux GUI, auto-updater, or Homebrew Cask. For a prebuilt path with apps running on Windows itself, use <a class="text-link" href="#cloud-chat">Windows L1 over HTTPS</a>.</p>
       <ol class="docs-steps">
         <li>Use Linux kernel <strong>5.3 or newer</strong> with <code>pidfd_open</code> available and <strong>glibc 2.35 or newer</strong> for the standard build (an artifact built against 2.36 may require <strong>glibc 2.36</strong>). Install the runtime library <code>libsqlite3.so.0</code>; SQLite development headers are not needed.</li>
         <li>In the Linux shell, use <code>uname -m</code> to choose <code>cito-linux-x86_64.tar.gz</code> or <code>cito-linux-aarch64.tar.gz</code> from the <a class="text-link" href="https://github.com/Tefx/cito/releases" target="_blank" rel="noopener noreferrer">official release</a>. Verify the archive with its matching <code>.sha256</code> sidecar before extracting. Extract it to a user-owned Linux prefix such as <code>~/.local/cito</code> (inside the distribution, not under <code>/mnt/c</code>) and add its <code>bin</code> directory to <code>PATH</code>. The prefix can move before setup. After setup has written installed paths, rerun setup from the new location if you move it.</li>
@@ -349,7 +349,7 @@
       </ul>
       <p>Inbox and Quick Search surface auth recovery for affected Hubs; Pi shows the corresponding hint in its footer. Use the <strong>ATTENTION</strong> section in <code>cito status</code> for recovery commands and private OIDC Inbox notices. Run <code>cito whoami --hub work</code> (add <code>--json</code> for automation) for the verified subject, principal, current admin status, and both visibility settings without credentials. An unknown admin status is not a denial.</p>
       <h3 id="cloud-chat">Windows L1 and cloud connectors<a class="heading-anchor" href="#cloud-chat" aria-label="Link to Windows L1 and cloud connectors">#</a></h3>
-      <p><strong>L1 needs no local Cito install.</strong> The app or connector calls the Hub over HTTPS. A web connector runs on the provider’s infrastructure; a Windows executable connects from its own network and can reach private endpoints if it has network access and trusts their TLS certificates. Neither uses a native Windows Cito daemon.</p>
+      <p><strong>L1 needs no local Cito install.</strong> The app or connector calls the Hub over HTTPS. A web connector runs on the provider’s infrastructure; a Windows executable connects from its own network and can reach private endpoints if it has network access and trusts their TLS certificates. Neither requires a local Windows daemon. Native Windows support is <strong>experimental</strong>, and no Windows binary is provided in GitHub Releases or on the website; if you want to test a native build, build from source in the <a class="text-link" href="https://github.com/Tefx/cito" target="_blank" rel="noopener noreferrer">GitHub repository</a>.</p>
       <div class="docs-table-wrap" role="region" aria-label="Remote MCP client authentication" tabindex="0">
         <table class="docs-table">
           <thead><tr><th scope="col">Client</th><th scope="col">Runs on</th><th scope="col">Token Hub (static bearer)</th><th scope="col">OIDC Hub (MCP OAuth)</th></tr></thead>
@@ -484,7 +484,7 @@ enabled = true</code></pre>
   </div>
 
   <footer class="site-footer">
-    <strong>Cito v0.38.0</strong>
+    <strong>Cito v0.39.0</strong>
     <nav class="footer-links" aria-label="Footer">
       <a href="../index.html">Overview</a>
       <a href="./guide.html">Docs</a>

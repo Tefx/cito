@@ -9,7 +9,7 @@ Requires **Apple Silicon and macOS Ventura 13 or later**. Install with Homebrew 
 ```sh
 brew install --cask tefx/tap/cito
 cito --version
-# -> cito v0.38.0
+# -> cito v0.39.0
 ```
 
 On first launch, Cito opens **Settings → Agent Apps** once if inspection confirms no configured apps and you have not already navigated. Auto-Listen defaults on for the built-in `local://` Hub only when there was no `config.json`; existing profiles keep their behavior (off unless previously enabled), including when they omit the built-in Hub.
@@ -40,7 +40,7 @@ Before `brew uninstall --cask tefx/tap/cito`, use **Settings → Agent Apps → 
 
 ## Linux CLI and Windows access
 
-There is no native Windows daemon. Choose the connection that fits the app:
+Native Windows support is **experimental**: no Windows binary is included in GitHub Releases or website downloads. If you want to test building and running Cito natively on Windows, inspect the source repository and build from source at [github.com/Tefx/cito](https://github.com/Tefx/cito). For prebuilt installs today, choose the connection that fits the app:
 
 | Path | Where it runs | Messages and wakes |
 |---|---|---|
