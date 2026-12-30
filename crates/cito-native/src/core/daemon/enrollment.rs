@@ -243,8 +243,9 @@ impl HubAccess {
                             raw["hubs"][&slot.name]["autoListen"] = json!(enabled);
                             Ok(())
                         },
-                        || slot.check_current(),
-                    )?;
+                        |_| slot.check_current(),
+                    )?
+                    .map_err(|error| error.to_string())?;
                     auto = enabled;
                 }
                 if !enabled {

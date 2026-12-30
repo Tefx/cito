@@ -311,14 +311,20 @@ fn new_stream_publications_require_usable_parent_sequences() {
             .unwrap_err()
             .starts_with("INVALID_INPUT:"));
     }
-    for (expected, seq) in [(1, Value::Null), (2, json!(i64::MAX))] {
-        let receipt = publish(
+    assert_eq!(
+        publish(
             "js_publish",
-            json!({"in_reply_to":"thread:one","parent_seq":seq}),
+            json!({"in_reply_to":"thread:one","parent_seq":i64::MAX}),
         )
-        .unwrap();
-        assert_eq!(receipt["seq"], expected);
-    }
+        .unwrap_err(),
+        "INVALID_INPUT: parent_seq requires an exact reply operation"
+    );
+    let receipt = publish(
+        "js_publish",
+        json!({"in_reply_to":"thread:one","parent_seq":null}),
+    )
+    .unwrap();
+    assert_eq!(receipt["seq"], 1);
 }
 
 #[test]
@@ -3980,6 +3986,7 @@ fn pure_hub_rpcs_do_not_require_a_writer_or_run_maintenance() -> Result<(), Stri
         json!({"subject":"cito.signal.target","data":{"signal_id":"sample"}}),
     )?["seq"]
         .clone();
+    let inventory = rpc("human_channels_list", json!({}))?;
     hub.inner.db.execute(
         "UPDATE hub_meta SET int_val=0 WHERE key='last_maintenance_ms'; PRAGMA query_only=ON",
         &[],
@@ -4029,6 +4036,7 @@ fn pure_hub_rpcs_do_not_require_a_writer_or_run_maintenance() -> Result<(), Stri
         ("agent_inventory", json!({}), "/devices", json!([])),
         ("management_policy", json!({}), "/policy", json!("allow")),
         ("session_grants", json!({}), "/grants", json!([])),
+        ("human_channels_list", json!({}), "", inventory),
     ] {
         assert_eq!(rpc(op, params)?.pointer(field), Some(&expected), "{op}");
     }

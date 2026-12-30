@@ -498,7 +498,7 @@ impl HubEngine {
             .map_err(|_| "Registry lock poisoned")?
             .clone();
         let is_admin = admin(Some(caller)).is_ok();
-        self.inner.db.transaction(|c| {
+        self.inner.db.read_transaction(|c| {
             let inbox_paused = find_human(c,caller)?.1.is_some_and(|reg| reg["human_paused"] == true);
             let account = crate::core::auth::account_status(caller,is_admin);
             let mut channels=Vec::new();

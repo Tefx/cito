@@ -4,7 +4,7 @@ use crate::core::config::PendingHubRename;
 use crate::core::primitives::{
     valid_saved_hub_name, validate_hub_name, LOCAL_HUB_REQUIRED, LOCAL_HUB_URL,
 };
-use crate::support::{atomic_write_target_outcome, fsync_dir, AtomicWriteError};
+use crate::support::{fsync_dir, AtomicWriteError};
 
 const HUB_TABLES: &[&str] = &[
     "local_signals",
@@ -470,24 +470,6 @@ impl DaemonService {
         Ok(())
     }
 
-    fn publish_hub_config(
-        &self,
-        action: impl FnOnce(&mut Value) -> Result<(), String>,
-        before_rename: impl FnOnce(&Path) -> Result<(), String>,
-    ) -> Result<Result<(), AtomicWriteError>, String> {
-        self.mutate_config_with_publisher(action, |target, bytes| {
-            let _publication = crate::core::login::ACCOUNT_PUBLICATION
-                .lock()
-                .map_err(|_| "Login lock poisoned")?;
-            Ok(atomic_write_target_outcome(
-                target,
-                bytes,
-                Some(0o600),
-                || before_rename(target),
-            ))
-        })
-    }
-
     pub(super) fn save_hub(
         &mut self,
         action: &Value,
@@ -736,7 +718,7 @@ impl DaemonService {
             *raw = candidate;
             Ok(())
         };
-        let publication = self.publish_hub_config(commit, |_| {
+        let publication = self.mutate_config_checked(commit, |_| {
             if editing && original != target.name && source_profile.is_object() {
                 let token = crate::core::login::cache_path(&self.config.state_dir, &target.name)?;
                 match fs::symlink_metadata(token) {
@@ -834,7 +816,7 @@ impl DaemonService {
         let new_token = crate::core::login::cache_path(&self.config.state_dir, name)?;
         // Keep the marker durable through both commits. An interrupted cleanup
         // replays the same keyed updates and never overwrites a second credential.
-        let publication = self.publish_hub_config(|raw| {
+        let publication = self.mutate_config_checked(|raw| {
             if raw != before { return Err("STALE_GENERATION: Configuration changed during Hub rename".into()); }
             raw.as_object_mut().unwrap().remove("pending_hub_rename");
             Ok(())

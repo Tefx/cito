@@ -297,7 +297,8 @@ impl DaemonService {
                     }
                 }
                 // From the first retirement onward, no failure may bypass settlement.
-                let mut durable_commit = !outcomes.is_empty();
+                let mut any_commit = !outcomes.is_empty();
+                let mut durability_unverified = false;
                 for name in targets {
                     match self.state.db.execute(
                         "UPDATE local_listeners SET user_stopped=1,retirement_reason=NULL
@@ -305,7 +306,7 @@ impl DaemonService {
                            AND (user_stopped!=1 OR retirement_reason IS NOT NULL)",
                         &[json!(name)],
                     ) {
-                        Ok(rows) => durable_commit |= rows > 0,
+                        Ok(rows) => any_commit |= rows > 0,
                         Err(error) => local_errors.push(format!("{name}: {error}")),
                     }
                     // A damaged profile cannot safely receive a policy patch. Keep
@@ -320,8 +321,12 @@ impl DaemonService {
                         .auto_listen_profile(&name)
                         .and_then(|profile| self.publish_auto_listen_locked(&name, false, &profile))
                     {
-                        Ok(()) => {
-                            durable_commit = true;
+                        Ok(publication) => {
+                            any_commit = true;
+                            if let Err(error) = publication {
+                                durability_unverified = true;
+                                policy_errors.push(format!("{name}: {error}"));
+                            }
                             if let Some(runtime) = self.hub_workers.hubs.get_mut(&name) {
                                 runtime.observations.remove(&HubWorker::Directory);
                             }
@@ -334,10 +339,13 @@ impl DaemonService {
                     policy_errors.push(format!("config.json: {error}"));
                 }
                 let incomplete = !local_errors.is_empty() || !policy_errors.is_empty();
-                let committed = durable_commit || !incomplete;
+                let committed = any_commit || !incomplete;
                 let mut value = json!({"ok":committed,"committed":committed,"removed":outcomes.len(),
                     "outcomes":outcomes,"detach_status":"complete","warnings":[],
                     "local_errors":local_errors,"policy_errors":policy_errors});
+                if durability_unverified {
+                    value["durability"] = json!("unverified");
+                }
                 if incomplete {
                     let diagnostic = if committed { "warning" } else { "error" };
                     value[diagnostic] = if committed {
@@ -432,9 +440,9 @@ impl DaemonService {
                     .ok_or("INVALID_INPUT: enabled must be a boolean")?;
                 let expected =
                     expected_profile.ok_or("STATE_ERROR: Auto-listen profile missing")?;
-                let projection =
+                let receipt =
                     self.set_auto_listen_locked(&hub, enabled, expected, &mut detaches)?;
-                Ok(detaches.settle(committed_projection(json!({"ok":true}), projection), false))
+                Ok(detaches.settle(receipt, false))
             }
             _ => Err(format!("INVALID_INPUT: Unknown registration edit: {op}")),
         }

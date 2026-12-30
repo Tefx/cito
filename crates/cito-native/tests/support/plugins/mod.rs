@@ -2524,8 +2524,13 @@ s=socketserver.TCPServer(('127.0.0.1',int(os.environ['CITO_DAEMON_PORT'])),Handl
 
 #[test]
 fn uninstall_preserves_nested_profile_and_backups_including_plugin_runtime() {
-    for sub in ["runtime/private", "pi/private"] {
-        let mut f = Fixture::new(json!({}));
+    for (fixture, sub, remove_scratch) in [
+        (Fixture::new_dedicated as fn(Value) -> Fixture, "runtime/private", true),
+        (Fixture::new_dedicated, "pi/private", true),
+        (Fixture::new, "runtime/private", false),
+        (Fixture::new, "pi/private", false),
+    ] {
+        let mut f = fixture(json!({}));
         install_provider_command(&f, "pi", json!([PI]));
         let dir = f.state.join(sub);
         fs::create_dir_all(&dir).unwrap();
@@ -2550,7 +2555,7 @@ fn uninstall_preserves_nested_profile_and_backups_including_plugin_runtime() {
             fs::read(dir.join("custom.json.bak.older")).unwrap(),
             b"backup"
         );
-        assert!(!dir.join("scratch").exists());
+        assert_eq!(dir.join("scratch").exists(), !remove_scratch);
     }
 }
 #[test]
@@ -2859,7 +2864,7 @@ fn purge_waits_for_config_and_staging_writers_and_preserves_lock_inodes() {
         ("config.json.lock", "config.json"),
         ("runtime/staging.lock", "runtime/staged"),
     ] {
-        let f = Fixture::new(json!({}));
+        let f = Fixture::new_dedicated(json!({}));
         // Purge locks both config targets in path order. The first lockfile's
         // creation proves the child passed daemon ownership without probing it.
         let active = f.state.join("active.json");

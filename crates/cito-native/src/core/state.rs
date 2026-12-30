@@ -931,7 +931,7 @@ impl LocalState {
                 let card_trust = json!(trust(first).as_str());
                 (rows, batch, expires, card, card_trust)
             };
-            let token = json!(crate::support::random_uuid_v4());
+            let token = json!(crate::support::try_random_uuid_v4()?);
             c.execute("UPDATE local_listeners SET dispatcher_token=?,lease_until_ms=?,wake_child_pid=NULL,wake_child_start=NULL WHERE hub=? AND listener_id=?", &[token.clone(), json!(now+WAKE_LEASE_MS), json!(hub), json!(id)])?;
             for row in &rows {
                 c.execute("UPDATE local_signals SET state='DISPATCHING',batch_id=?,batch_card=?,card_trust=?,batch_expires_at_ms=?,dispatcher_token=? WHERE hub=? AND signal_id=? AND seq=?", &[batch.clone(), json!(card), card_trust.clone(), json!(expires), token.clone(), json!(hub), row["signal_id"].clone(), row["seq"].clone()])?;

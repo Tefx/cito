@@ -108,7 +108,7 @@ fn cli_hub_hint<'a>(hub: &Value, hint: Option<&'a str>) -> Option<std::borrow::C
     let companion_hint = hint?;
     let name = hub["name"]
         .as_str()
-        .filter(|name| crate::core::primitives::validate_hub_name(name));
+        .filter(|name| crate::core::primitives::valid_saved_hub_name(name));
     let reason = hub["capabilities"]["auth_reason"]
         .as_str()
         .or_else(|| hub["auth_reason"].as_str());
@@ -152,7 +152,7 @@ pub fn format_status(payload: &Value) -> String {
     for hub in snapshot_rows(payload, "hubs").filter(|hub| !hub_disabled(hub)) {
         let Some(name) = hub["name"]
             .as_str()
-            .filter(|name| crate::core::primitives::validate_hub_name(name))
+            .filter(|name| crate::core::primitives::valid_saved_hub_name(name))
         else {
             continue;
         };

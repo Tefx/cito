@@ -355,14 +355,17 @@ pub struct Fixture {
 }
 impl Fixture {
     pub fn new(config: Value) -> Self {
-        Self::new_with_port(config, port())
+        Self::with_state(config, port(), "state")
+    }
+    pub fn new_dedicated(config: Value) -> Self {
+        Self::with_state(config, port(), "home/.cito")
     }
     pub fn new_with_endpoint(config: Value) -> (Self, TcpListener) {
         let endpoint = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = endpoint.local_addr().unwrap().port();
-        (Self::new_with_port(config, port), endpoint)
+        (Self::with_state(config, port, "state"), endpoint)
     }
-    fn new_with_port(config: Value, port: u16) -> Self {
+    fn with_state(config: Value, port: u16, state_relative: &str) -> Self {
         let scratch = ["CITO_TEST_SCRATCH_DIR", "TMPDIR"]
             .into_iter()
             .filter_map(std::env::var_os)
@@ -374,7 +377,7 @@ impl Fixture {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         let home = dir.join("home");
-        let state = dir.join("state");
+        let state = dir.join(state_relative);
         let path = state.join("config.json");
         fs::create_dir_all(&home).unwrap();
         fs::create_dir_all(&state).unwrap();

@@ -887,7 +887,7 @@ pub fn run_setup_cli(args: &[String]) {
             .chain(disable_hubs.iter())
             .chain(remove_hubs.iter())
         {
-            if !validate_hub_name(n) {
+            if !existing_hubs.contains_key(n) && !validate_hub_name(n) {
                 return Err(format!("Invalid hub name: {n}"));
             }
         }
@@ -900,8 +900,13 @@ pub fn run_setup_cli(args: &[String]) {
         let explicit_name = hub_name
             .as_deref()
             .map(|name| {
-                identity::resolve_explicit_hub_name(name)
-                    .ok_or_else(|| format!("Invalid hub name: {name}"))
+                let name = name.trim();
+                if existing_hubs.contains_key(name) {
+                    Ok(name.to_owned())
+                } else {
+                    identity::resolve_explicit_hub_name(name)
+                        .ok_or_else(|| format!("Invalid hub name: {name}"))
+                }
             })
             .transpose()?;
         let url = hub_url.as_deref().map(validate_nats_url).transpose()?;

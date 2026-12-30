@@ -58,9 +58,9 @@ impl DaemonService {
         hub: &str,
         enabled: bool,
         expected: &Value,
-    ) -> Result<(), String> {
+    ) -> Result<Result<(), crate::support::AtomicWriteError>, String> {
         // Compare before changing the shape of the implicit local profile.
-        self.mutate_config_checked(
+        let publication = self.mutate_config_checked(
             |v| {
                 if self.normalized_hub_profile(v, hub)?.as_ref() != Some(expected) {
                     return Err("STALE_GENERATION: Hub configuration changed; retry".into());
@@ -71,7 +71,7 @@ impl DaemonService {
                 v["hubs"][hub]["autoListen"] = json!(enabled);
                 Ok(())
             },
-            || {
+            |_| {
                 // Stage the authority-bound CAS before publishing either local action.
                 if let Some(slot) = self.slots.get(hub) {
                     self.queue_device_policy(slot, enabled)?;
@@ -85,19 +85,17 @@ impl DaemonService {
         if !enabled {
             self.stop_discovery(hub);
         }
-        Ok(())
+        Ok(publication)
     }
 
-    // The outer result owns the config commit; the inner result owns only its
-    // secondary local projection, which cannot turn a confirmed save into failure.
     pub(super) fn set_auto_listen_locked(
         &mut self,
         hub: &str,
         enabled: bool,
         expected: &Value,
         detaches: &mut mcp::Detaches,
-    ) -> Result<Result<(), String>, String> {
-        self.publish_auto_listen_locked(hub, enabled, expected)?;
+    ) -> Result<Value, String> {
+        let publication = self.publish_auto_listen_locked(hub, enabled, expected)?;
         self.hub_workers
             .hubs
             .entry(hub.into())
@@ -105,16 +103,18 @@ impl DaemonService {
             .observations
             .remove(&HubWorker::Directory);
         wake_daemon();
-        if !enabled {
-            return Ok(self.retire_auto_listeners(hub, detaches));
-        }
-        if let Some(activity) = self.discovery.session_activity.as_mut() {
-            for plugin in self.access.plugins.agent_plugins() {
-                activity.mark_stale(&plugin.id);
+        super::http_actions::settle_publication(publication, || {
+            if !enabled {
+                return self.retire_auto_listeners(hub, detaches);
             }
-            activity.refresh_discovery();
-        }
-        Ok(Ok(()))
+            if let Some(activity) = self.discovery.session_activity.as_mut() {
+                for plugin in self.access.plugins.agent_plugins() {
+                    activity.mark_stale(&plugin.id);
+                }
+                activity.refresh_discovery();
+            }
+            Ok(())
+        })
     }
 
     pub(super) fn retire_auto_listeners(

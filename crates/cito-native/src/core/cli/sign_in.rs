@@ -21,7 +21,7 @@ fn parse_login(args: &[String]) -> Result<LoginOptions, String> {
         match arg.as_str() {
             "--hub" if options.hub.is_none() => {
                 let hub = read_value(args, &mut i, "--hub")?;
-                if !crate::core::primitives::validate_hub_name(&hub) {
+                if !crate::core::primitives::valid_saved_hub_name(&hub) {
                     return Err("Invalid Hub name".into());
                 }
                 options.hub = Some(hub);

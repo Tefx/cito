@@ -699,21 +699,30 @@ impl DaemonService {
 }
 
 impl HubAccess {
+    #[cfg(test)]
     fn mutate_config(
         &self,
         action: impl FnOnce(&mut Value) -> Result<(), String>,
     ) -> Result<(), String> {
-        self.mutate_config_checked(action, || Ok(()))
+        self.mutate_config_outcome(action)?
+            .map_err(|error| error.to_string())
     }
 
     fn mutate_config_checked(
         &self,
         action: impl FnOnce(&mut Value) -> Result<(), String>,
-        before_publish: impl FnOnce() -> Result<(), String>,
-    ) -> Result<(), String> {
+        before_publish: impl FnOnce(&Path) -> Result<(), String>,
+    ) -> Result<Result<(), crate::support::AtomicWriteError>, String> {
         self.mutate_config_with_publisher(action, |target, bytes| {
             Self::publish_config(target, bytes, before_publish)
         })
+    }
+
+    fn mutate_config_outcome(
+        &self,
+        action: impl FnOnce(&mut Value) -> Result<(), String>,
+    ) -> Result<Result<(), crate::support::AtomicWriteError>, String> {
+        self.mutate_config_checked(action, |_| Ok(()))
     }
 
     fn mutate_config_with_publisher<T>(
@@ -770,15 +779,18 @@ impl HubAccess {
     fn publish_config(
         target: &Path,
         bytes: &[u8],
-        before_publish: impl FnOnce() -> Result<(), String>,
-    ) -> Result<(), String> {
+        before_publish: impl FnOnce(&Path) -> Result<(), String>,
+    ) -> Result<Result<(), crate::support::AtomicWriteError>, String> {
         // Take the account fence last: validation can resolve endpoints. Neither
         // DNS nor post-commit cancellation/drain may hold this mutex.
         let _publication = crate::core::login::ACCOUNT_PUBLICATION
             .lock()
             .map_err(|_| "Login lock poisoned")?;
-        before_publish()?;
-        crate::support::atomic_write_with_mode(target, bytes, Some(0o600))
+        use crate::support::{atomic_write_target_outcome, AtomicWriteError};
+        match atomic_write_target_outcome(target, bytes, Some(0o600), || before_publish(target)) {
+            Err(AtomicWriteError::NotPublished(error)) => Err(error),
+            publication => Ok(publication),
+        }
     }
 }
 

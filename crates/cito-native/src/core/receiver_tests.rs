@@ -317,9 +317,10 @@ fn poll_keeps_predecessor_replies_unread_after_transport_ack() -> Result<(), Str
         )?,
         1
     );
-    let replay = publish(&reply)?;
-    assert_eq!(replay["duplicate"], true);
-    assert_eq!(replay["seq"], seq);
+    assert_eq!(
+        publish(&reply).unwrap_err(),
+        "INVALID_INPUT: parent_seq requires an exact reply operation"
+    );
     let mut control = reply.clone();
     control["signal_id"] = json!("control");
     control["message"] = json!("Next");
@@ -2118,8 +2119,11 @@ fn human_ack_converges_across_devices_even_after_prune_and_id_reuse() -> Result<
         c.execute("DELETE FROM hub_meta WHERE key='last_maintenance_ms'", &[])?;
         Ok(())
     })?;
-    f.client
-        .rpc("stream_info", &json!({"stream":"CITO_SIGNALS"}))?;
+    // Read-only queries no longer run maintenance. Use a legitimate write.
+    f.client.rpc(
+        "stream_update",
+        &json!({"stream":"CITO_SIGNALS","patch":{}}),
+    )?;
     assert!(hub_db.query("SELECT 1 FROM hub_signals", &[])?.is_empty());
     let new_seq = publish("reused")?["seq"].clone();
     assert_ne!(outside, new_seq);

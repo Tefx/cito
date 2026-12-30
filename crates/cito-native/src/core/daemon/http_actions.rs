@@ -36,6 +36,7 @@ mod login;
 mod prepare;
 mod profiles;
 mod receipts;
+pub(super) use receipts::settle_publication;
 mod registration;
 use directory::run_directory_action;
 pub(super) use login::{login_authority_current, InteractiveLogin, LoginRequest};
@@ -1169,27 +1170,14 @@ impl DaemonService {
 
     fn set_host_name(&mut self, value: &Value) -> Result<Value, String> {
         let name = crate::core::config::validate_host_name(value)?;
-        let publication = self.mutate_config_with_publisher(
-            |raw| {
-                if let Some(name) = name {
-                    raw["host_name"] = json!(name);
-                } else if let Some(fields) = raw.as_object_mut() {
-                    fields.remove("host_name");
-                }
-                Ok(())
-            },
-            |target, bytes| {
-                let _publication = crate::core::login::ACCOUNT_PUBLICATION
-                    .lock()
-                    .map_err(|_| "Login lock poisoned")?;
-                Ok(crate::support::atomic_write_target_outcome(
-                    target,
-                    bytes,
-                    Some(0o600),
-                    || Ok(()),
-                ))
-            },
-        )?;
+        let publication = self.mutate_config_outcome(|raw| {
+            if let Some(name) = name {
+                raw["host_name"] = json!(name);
+            } else if let Some(fields) = raw.as_object_mut() {
+                fields.remove("host_name");
+            }
+            Ok(())
+        })?;
         receipts::settle_publication(publication, || self.sync_local_host_name(name))
     }
 
@@ -1201,7 +1189,7 @@ impl DaemonService {
             .ok_or("INVALID_INPUT: scoped_id must be a string")?;
         let (hub, public_id) =
             split_scoped_id(scoped_id).unwrap_or((&self.config.default_hub, scoped_id));
-        if !matches!(resolve_explicit_hub_name(hub), Some(name) if name == hub) {
+        if !crate::core::primitives::valid_saved_hub_name(hub) {
             return Err("INVALID_INPUT: Invalid Hub name in scoped_id".into());
         }
         crate::core::identity::canonical_node_id(public_id)?;

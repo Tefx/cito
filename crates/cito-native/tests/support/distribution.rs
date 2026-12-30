@@ -74,7 +74,7 @@ fn cli_diagnostics_round_trip_daemon_identity_and_invite_exports() {
     let cache = f.state.join("oidc-token-work.json");
     fs::write(
         &cache,
-        json!({"id_token":token,"issuer":issuer,"client_id":"client",
+        json!({"id_token":token,"issuer":issuer,"client_id":"client","hub_endpoint":endpoint,
         "expires_at":now+600,"verified_user":"alice","verified_principal_id":principal,
         "token_sha256":cito_native::core::identity::hash(&token)})
         .to_string(),

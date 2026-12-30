@@ -1067,17 +1067,16 @@ fn same_name_oidc_switch_fences_in_flight_pair_test_and_save_but_keeps_the_servi
     let mut header = Header::new(Algorithm::RS256);
     header.kid = Some("fixture".into());
     for op in ["channel_pair", "channel_test", "channel_save"] {
-        let mut f = Fixture::new(
-            json!({"hubs":{"work":{"url":format!("http://127.0.0.1:{proxy}"),
-            "authMode":"oidc","issuer":issuer,"clientId":"client","redirectPort":0,"autoListen":false}},"default_hub":"local"}),
-        );
+        let endpoint = format!("http://127.0.0.1:{proxy}");
+        let mut f = Fixture::new(json!({"hubs":{"work":{"url":endpoint,
+            "authMode":"oidc","issuer":issuer,"clientId":"client","redirectPort":0,"autoListen":false}},"default_hub":"local"}));
         // Both the daemon and the standalone Hub verify this first identity
         // against the same signing key as the interactive replacement login.
         let now = cito_native::plugins::now_ms() / 1000;
         let token = encode(&header, &json!({"iss":issuer,"sub":op,"aud":"client","iat":now,"exp":now+600,"preferred_username":"alice"}), &key).unwrap();
         let old = format!("oidc:{issuer}|{op}");
         let cache = f.state.join("oidc-token-work.json");
-        fs::write(&cache, json!({"id_token":token,"issuer":issuer,"client_id":"client","expires_at":now+600,
+        fs::write(&cache, json!({"id_token":token,"issuer":issuer,"client_id":"client","hub_endpoint":endpoint,"expires_at":now+600,
             "verified_user":"alice","verified_principal_id":old,"token_sha256":cito_native::core::identity::hash(&token)}).to_string()).unwrap();
         fs::set_permissions(cache, fs::Permissions::from_mode(0o600)).unwrap();
         let browser = f.dir.join("browser");

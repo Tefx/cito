@@ -8,7 +8,7 @@ use crate::core::config::{
 use crate::core::hub::configured_auth_mode;
 use crate::core::primitives::{
     parse_redirect_port, same_canonical_hub_endpoint, saved_hub_url, valid_client_id,
-    validate_hub_name, validate_nats_url, validate_oidc_url, validate_user, LOCAL_HUB_URL,
+    valid_saved_hub_name, validate_nats_url, validate_oidc_url, validate_user, LOCAL_HUB_URL,
 };
 use crate::support::random_uuid_v4;
 use serde_json::{json, Value};
@@ -324,7 +324,7 @@ pub fn load_native_config_only() -> Result<NativeConfig, String> {
     let selected_hub = env::var("CITO_HUB").ok().filter(|h| !h.trim().is_empty());
     if selected_hub
         .as_deref()
-        .is_some_and(|h| !validate_hub_name(h))
+        .is_some_and(|h| !valid_saved_hub_name(h))
     {
         return Err("default_hub must be a valid hub name".into());
     }
@@ -399,8 +399,14 @@ pub fn load_native_config_only() -> Result<NativeConfig, String> {
         }
     } else if env::var_os("CITO_CONFIG_PATH").is_some() {
         return Err(missing());
-    } else if !validate_user(&user) {
-        return Err("Invalid user for hub local".into());
+    } else {
+        // Without saved configuration there is no legacy profile to select.
+        if !crate::core::primitives::validate_hub_name(&default_hub) {
+            return Err("Invalid defaultHub".into());
+        }
+        if !validate_user(&user) {
+            return Err("Invalid user for hub local".into());
+        }
     }
 
     let daemon_port = crate::support::resolve_daemon_port(

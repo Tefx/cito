@@ -263,11 +263,14 @@ pub(super) fn run_login(
             );
         } else {
             // The companion's explicit Sign In action also enables the Hub.
-            s.mutate_config(|raw| {
+            let publication = s.mutate_config_outcome(|raw| {
                 s.check_profile_generation(action, raw, &hub)?;
                 check_profile()?;
                 set_profile_enabled(&s, raw, &hub, true)
             })?;
+            if publication.is_err() {
+                return super::receipts::settle_publication(publication, || s.reload_current());
+            }
         }
         s.reload_current()?;
         if !same_profile_authority(config, &s.slot(&hub)?.config) {

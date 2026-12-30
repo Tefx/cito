@@ -1,7 +1,7 @@
 //! Pure MCP protocol primitives shared by the daemon and Hub.
 use crate::core::primitives::split_scoped_id;
 
-use super::primitives::{validate_harness_id, validate_hub_name};
+use super::primitives::{valid_saved_hub_name, validate_harness_id};
 use super::{
     config::HubTrust,
     identity::{
@@ -260,7 +260,7 @@ pub fn validate_tool_input(name: &str, args: &Value) -> Result<(), String> {
         };
         let (prefix, address) =
             split_scoped_id(to).map_or((None, to), |(hub, address)| (Some(hub), address));
-        if prefix.is_some_and(|hub| !validate_hub_name(hub)) {
+        if prefix.is_some_and(|hub| !valid_saved_hub_name(hub)) {
             return Err("INVALID_INPUT: Invalid scoped Hub".into());
         }
         if address.starts_with('@') {
@@ -277,7 +277,7 @@ pub fn validate_tool_input(name: &str, args: &Value) -> Result<(), String> {
         sanitize_message(message)?;
     }
     if let Some(hub) = args["hub"].as_str() {
-        if !validate_hub_name(hub) {
+        if !valid_saved_hub_name(hub) {
             return Err("INVALID_INPUT: Invalid hub".into());
         }
     }
@@ -577,7 +577,7 @@ impl<'a> DirectoryToken<'a> {
             };
             // A pasted address wins on a configured Hub named after an operator.
             // Consult membership only where it can affect tokenization.
-            if validate_hub_name(hub) {
+            if valid_saved_hub_name(hub) {
                 if let Some(address) = NodeAddress::parse(value) {
                     if facet.is_none() || known_hub(hub) {
                         return Self::Address(Some(hub), address);
@@ -721,7 +721,7 @@ pub(super) fn directory_route<'a>(
             membership.exact.insert(requested.to_owned());
         } else {
             let key = requested.to_ascii_lowercase();
-            if validate_hub_name(&key) {
+            if valid_saved_hub_name(&key) {
                 membership.folded.insert(key);
             }
         }

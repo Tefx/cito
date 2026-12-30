@@ -1975,7 +1975,8 @@ fn background_oidc_recovery_does_not_block_health_or_a_healthy_hub() {
 }
 #[test]
 fn gui_purge_removes_credentials_idempotency_hub_history_and_personal_profile_data() {
-    let f = Fixture::new(json!({"launch_at_login":true,"global_shortcut":"disabled"}));
+    // Recursive Activity cleanup is reserved for the dedicated state root.
+    let f = Fixture::new_dedicated(json!({"launch_at_login":true,"global_shortcut":"disabled"}));
     let meta = f.provider("delivered");
     f.daemon(&[]);
     let human = f
@@ -4395,6 +4396,31 @@ fn profile_preferences_survive_daemon_config_writes_and_restart() {
         );
         f.stop(daemon);
     }
+}
+
+#[test]
+fn profile_preference_receipt_distinguishes_visible_write_from_durability() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut f = Fixture::new(json!({}));
+    let config_dir = f.dir.join("config");
+    fs::create_dir(&config_dir).unwrap();
+    let config = config_dir.join("config.json");
+    fs::rename(&f.config, &config).unwrap();
+    f.config = config;
+    f.env
+        .insert("CITO_CONFIG_PATH".into(), f.config.display().to_string());
+    f.daemon(&[]);
+
+    // Search and write allow the rename; opening the directory for fsync fails.
+    let mode = fs::metadata(&config_dir).unwrap().permissions();
+    fs::set_permissions(&config_dir, fs::Permissions::from_mode(0o300)).unwrap();
+    let receipt = f.action(json!({"op":"set_global_shortcut","global_shortcut":"disabled"}));
+    fs::set_permissions(&config_dir, mode).unwrap();
+    assert_eq!(receipt.0, 400, "{receipt:?}");
+    assert_eq!(receipt.1["committed"], true, "{receipt:?}");
+    assert_eq!(receipt.1["durability"], "unverified", "{receipt:?}");
+    assert_eq!(read_json(&f.config)["global_shortcut"], "disabled");
 }
 
 #[test]

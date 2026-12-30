@@ -1330,8 +1330,8 @@ fn http_response_deadline_applies_to_progressing_headers_and_body() {
 fn http_response_bounds_and_malformed_framing_are_errors() {
     for (response, error) in [
         ("", "Connection closed by peer before HTTP response"),
-        ("HTTP/1.1 200", "Truncated or oversized HTTP headers"),
-        ("HTTP/1.1 200 OK\r\n", "Truncated or oversized HTTP headers"),
+        ("HTTP/1.1 200", "Invalid HTTP framing line"),
+        ("HTTP/1.1 200 OK\r\n", "Invalid HTTP framing line"),
     ] {
         assert_eq!(
             read_http_response(&mut response.as_bytes())

@@ -1061,7 +1061,7 @@ fn daemon_mcp_alias_precedence_stays_within_visible_and_owned_targets() -> Resul
 // authority for namespace, legacy ambiguity and raw ID validation.
 fn reference_qualifier(reference: &str) -> Option<&str> {
     let (name, _) = split_scoped_id(reference)?;
-    crate::core::primitives::validate_hub_name(name).then_some(name)
+    crate::core::primitives::valid_saved_hub_name(name).then_some(name)
 }
 
 enum QualifierResolution {

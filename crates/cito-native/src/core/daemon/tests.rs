@@ -3042,8 +3042,9 @@ fn invite_confirmation_tracks_the_verified_oidc_subject_through_discovery() -> R
             Ok(())
         })?;
         let cache = service.config.state_dir.join("oidc-token-work.json");
+        let endpoint = url.clone();
         let publish = move |subject: &str, user: &str, token: &str| {
-            let record = json!({"id_token":token,"token_sha256":crate::core::identity::hash(token),
+            let record = json!({"id_token":token,"hub_endpoint":endpoint,"token_sha256":crate::core::identity::hash(token),
                 "expires_at":1,"issuer":issuer,"client_id":"client","verified_user":user,
                 "verified_principal_id":format!("oidc:{issuer}|{subject}")});
             crate::support::atomic_write_with_mode(
@@ -3158,7 +3159,12 @@ fn edited_rejoin_guards_only_the_saved_oidc_account_before_and_during_discovery(
                     }
                     return Ok(());
                 };
-                let record = json!({"id_token":subject,"token_sha256":crate::core::identity::hash(subject),
+                let endpoint = if hub == "personal" {
+                    format!("{url}/personal")
+                } else {
+                    url.clone()
+                };
+                let record = json!({"id_token":subject,"hub_endpoint":endpoint,"token_sha256":crate::core::identity::hash(subject),
                     "expires_at":1,"issuer":issuer,"client_id":"client","verified_user":"alice",
                     "verified_principal_id":format!("oidc:{issuer}|{subject}")});
                 crate::support::atomic_write_with_mode(
@@ -3363,12 +3369,9 @@ fn reviewed_join_resolves_before_account_publication_and_rechecks_the_subject() 
             serde_json::from_slice::<Value>(&published).unwrap()["id_token"],
             token
         );
-        // Switch work from Bob to the newly verified Alice before DNS returns.
-        crate::support::atomic_write_with_mode(
-            &config.state_dir.join("oidc-token-work.json"),
-            &published,
-            Some(0o600),
-        )?;
+        // Simulate a separately established account on work. A cache for
+        // personal cannot establish identity on work, even for the same issuer.
+        seed_oidc_refresh(&config, &issuer, "work", "alice")?;
         pending
             .send([192, 0, 2, 1].into())
             .expect("publication waited for DNS");
@@ -4390,6 +4393,7 @@ fn staged_restart_requires_the_attached_generation_and_a_single_use_decision() -
                 version: "0.30.1".into(),
                 confirm_major: false,
                 verifying,
+                restart_id: "restart-approval".into(),
             },
             request: Some((generation, json!("install"))),
             worker,
@@ -5480,7 +5484,7 @@ fn oidc_admission_preserves_rpc_observations_and_defers_due_workers() -> Result<
         Ok(())
     })?;
     // Preserve the verified offline identity on both sides of credential loss.
-    let cache = json!({"id_token":"sample-token","issuer":"http://127.0.0.1:1","client_id":"client","token_sha256":super::super::identity::hash("sample-token"),"expires_at":1,"verified_user":"alice","verified_principal_id":"oidc:http://127.0.0.1:1|alice"});
+    let cache = json!({"id_token":"sample-token","hub_endpoint":url,"issuer":"http://127.0.0.1:1","client_id":"client","token_sha256":super::super::identity::hash("sample-token"),"expires_at":1,"verified_user":"alice","verified_principal_id":"oidc:http://127.0.0.1:1|alice"});
     crate::support::atomic_write_with_mode(
         &service.config.state_dir.join("oidc-token-work.json"),
         cache.to_string().as_bytes(),
@@ -6570,7 +6574,12 @@ fn seed_oidc_refresh(
 ) -> Result<(), String> {
     let expired_at = now_ms() / 1000 - 60;
     let expired = sign_oidc_token(issuer, subject, expired_at);
-    let cache = json!({"id_token":expired,"refresh_token":"refresh","issuer":issuer,"client_id":"client","token_sha256":super::super::identity::hash(&expired),"expires_at":expired_at as f64 + 0.5,"verified_user":subject,"verified_principal_id":format!("oidc:{issuer}|{subject}")});
+    let (_, hubs, _) = crate::core::config::read_normalized_config(&config.config_path)?;
+    let profile = hubs.get(hub).ok_or("Missing OIDC fixture Hub")?;
+    let endpoint = crate::core::primitives::canonical_hub_endpoint(
+        crate::core::config::configured_hub_url(profile),
+    )?;
+    let cache = json!({"id_token":expired,"hub_endpoint":endpoint,"refresh_token":"refresh","issuer":issuer,"client_id":"client","token_sha256":super::super::identity::hash(&expired),"expires_at":expired_at as f64 + 0.5,"verified_user":subject,"verified_principal_id":format!("oidc:{issuer}|{subject}")});
     crate::support::atomic_write_with_mode(
         &crate::core::login::cache_path(&config.state_dir, hub)?,
         cache.to_string().as_bytes(),
@@ -10788,13 +10797,26 @@ fn outbound_activity_attributes_agent_cli_and_human_inbox_independently() -> Res
     let human = registration::local_node(&sender.state, slot, "human", "default")?
         .ok_or("Missing Human receiver")?;
     let human_id = string(&human, "listener_id");
-    // A real Hub publication can claim this host and principal. The local
+    // A retained Hub publication can claim this host and principal. The local
     // ledger must not treat either assertion as proof of Human authorship.
-    slot.rpc("js_publish", &json!({"subject":format!("cito.signal.{human_id}"),"data":{
-        "to":human_id,"signal_id":"spoof","message":"Spoofed reply","from":{
-            "principal_id":slot.identity["principal_id"],"host_name":"desk","host_id":sender.host_id,"harness":"human","user":"alice"
-        },"in_reply_to":agent_remote["signal_id"],"parent_seq":agent_remote["seq"],
-    }}))?;
+    let mut data = json!({"to":human_id,"signal_id":"spoof","message":"Spoofed reply","from":{
+        "principal_id":slot.identity["principal_id"],"host_name":"desk","host_id":sender.host_id,"harness":"human","user":"alice"
+    },"in_reply_to":agent_remote["signal_id"]});
+    let spoof_seq = slot.rpc(
+        "js_publish",
+        &json!({"subject":format!("cito.signal.{human_id}"),"data":data}),
+    )?["seq"]
+        .clone();
+    // Restore the predecessor wire payload; ordinary publishes no longer accept parent_seq.
+    data["parent_seq"] = agent_remote["seq"].clone();
+    let hub = crate::core::database::Database::open(&sender.config.state_dir.join("hub.sqlite"))?;
+    assert_eq!(
+        hub.execute(
+            "UPDATE hub_signals SET data=CAST(? AS BLOB) WHERE seq=?",
+            &[json!(data.to_string()), spoof_seq],
+        )?,
+        1
+    );
     poll_listener(
         &sender.state,
         slot,
@@ -10868,7 +10890,6 @@ fn outbound_activity_attributes_agent_cli_and_human_inbox_independently() -> Res
 
     // Once the Hub has pruned the first publication, the raw ID can be
     // reused. The exact preview must still find the original Agent ledger row.
-    let hub = crate::core::database::Database::open(&sender.config.state_dir.join("hub.sqlite"))?;
     assert_eq!(
         hub.execute(
             "DELETE FROM hub_signals WHERE seq=?",
@@ -11583,7 +11604,7 @@ fn oidc_activity_requires_an_established_subject_and_scopes_reply_previews() -> 
         assert_eq!(work["enabled"], false);
         assert_eq!(work["established"], false);
         if let Some(owner) = account {
-            let record = json!({"id_token":"fixture-token","issuer":issuer,"client_id":"client","token_sha256":super::super::identity::hash("fixture-token"),"expires_at":1,"verified_user":"alice","verified_principal_id":owner});
+            let record = json!({"id_token":"fixture-token","hub_endpoint":issuer,"issuer":issuer,"client_id":"client","token_sha256":super::super::identity::hash("fixture-token"),"expires_at":1,"verified_user":"alice","verified_principal_id":owner});
             crate::support::atomic_write_with_mode(
                 &cache,
                 record.to_string().as_bytes(),
@@ -14144,7 +14165,7 @@ fn mcp_reference_schema_patterns_match_ascii_and_expose_utf8_limit() {
         property("cito_send", "in_reply_to"),
         property("cito_inbox", "ack_ids")["items"]["oneOf"][0],
     ]);
-    let max = format!("signal/{}:batch_{}", "w".repeat(32), "x".repeat(122));
+    let max = format!("signal/{}:batch_{}", "w".repeat(33), "x".repeat(122));
     let utf8 = "é".repeat(64);
     let probes = [
         (String::new(), [false, false], [false, false]),
@@ -14188,7 +14209,7 @@ const [schemas, probes] = JSON.parse(process.argv[1]);
 for (const [id, expected] of probes) {
     const length = [...id].length;
     for (const [index, schema] of schemas.entries()) {
-        const admitted = length >= schema.minLength && length <= schema.maxLength &&
+        const admitted = length >= schema.minLength && length <= (schema.maxLength ?? Infinity) &&
             schema.anyOf.some(branch => length <= (branch.maxLength ?? Infinity) &&
                 new RegExp(branch.pattern, 'u').test(id));
         if (admitted !== expected[index]) throw Error(`${index}: ${JSON.stringify(id)}`);

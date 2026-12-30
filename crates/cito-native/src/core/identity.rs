@@ -395,7 +395,7 @@ pub(super) fn valid_raw_id(id: &str) -> bool {
 }
 
 fn split_hub(reference: &str) -> Option<(&str, &str)> {
-    split_scoped_id(reference).filter(|(hub, _)| crate::core::primitives::validate_hub_name(hub))
+    split_scoped_id(reference).filter(|(hub, _)| crate::core::primitives::valid_saved_hub_name(hub))
 }
 
 /// Distinguishes an invalid marked ID from a reference that is not marked.

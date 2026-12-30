@@ -5446,8 +5446,9 @@ fn oidc_local_agent_and_human_reply_to_hidden_sender_by_exact_parent() {
     });
     let key =
         EncodingKey::from_rsa_pem(include_bytes!("../../hub/fixtures/rsa-private.pem")).unwrap();
+    let hub = "a".repeat(33);
     let start = |user, scope| {
-        let f = Fixture::new(json!({"default_hub":"work","hubs":{"work":{
+        let f = Fixture::new(json!({"default_hub":hub,"hubs":{&hub:{
             "url":url,"authMode":"oidc","issuer":issuer,"clientId":"client","autoListen":false,
             "defaultSessionScope":scope
         }}}));
@@ -5461,8 +5462,8 @@ fn oidc_local_agent_and_human_reply_to_hidden_sender_by_exact_parent() {
             &key,
         )
         .unwrap();
-        let cache = f.state.join("oidc-token-work.json");
-        fs::write(&cache, json!({"id_token":token,"issuer":issuer,"client_id":"client",
+        let cache = cito_native::core::login::cache_path(&f.state, &hub).unwrap();
+        fs::write(&cache, json!({"id_token":token,"issuer":issuer,"client_id":"client","hub_endpoint":url,
             "expires_at":now+600,"verified_user":user,"verified_principal_id":format!("oidc:{issuer}|{user}"),
             "token_sha256":cito_native::core::identity::hash(&token)}).to_string()).unwrap();
         fs::set_permissions(cache, fs::Permissions::from_mode(0o600)).unwrap();
@@ -5472,14 +5473,14 @@ fn oidc_local_agent_and_human_reply_to_hidden_sender_by_exact_parent() {
         } else {
             f.daemon(&[]);
         }
-        wait_oidc(&f, "work");
+        wait_oidc(&f, &hub);
         (f, meta)
     };
     let (alice, alice_meta) = start("alice", "self");
     let (bob, bob_meta) = start("bob", "workspace");
     let a_wire = alice.tool_result(
         "cito_listen",
-        json!({"hub":"work","about":"Private agent"}),
+        json!({"hub":hub,"about":"Private agent"}),
         alice_meta.clone(),
     );
     assert_eq!(a_wire["isError"], false, "{a_wire}");
@@ -5487,7 +5488,7 @@ fn oidc_local_agent_and_human_reply_to_hidden_sender_by_exact_parent() {
     assert_eq!(a["scope"], "self");
     assert!(a["warnings"][0].as_str().unwrap().contains("Only Me"));
     let a_id = &a["listener_id"];
-    let hidden = bob.tool("cito_find", json!({"hub":"work","query":a_id}), json!({}));
+    let hidden = bob.tool("cito_find", json!({"hub":hub,"query":a_id}), json!({}));
     assert_eq!(hidden["shown_count"], 0, "{hidden}");
     for request in [
         json!({"to":a_id,"message":"New chat"}),
@@ -5500,17 +5501,24 @@ fn oidc_local_agent_and_human_reply_to_hidden_sender_by_exact_parent() {
             "{denied}"
         );
         assert!(bob
-            .rows("SELECT * FROM local_listeners WHERE hub='work' AND harness='fixture'")
+            .rows("SELECT * FROM local_listeners WHERE harness='fixture'")
             .is_empty());
     }
 
     let b = bob.tool(
         "cito_listen",
-        json!({"hub":"work","about":"Discoverable agent"}),
+        json!({"hub":hub,"about":"Discoverable agent"}),
         bob_meta.clone(),
     );
     assert_eq!(b["scope"], "workspace");
     assert!(b["warnings"].is_null());
+    let (ok, stdout, stderr) = bob.command(NATIVE, &["status", "--hub", &hub, "--json"], "");
+    assert!(ok, "{stdout} {stderr}");
+    assert_eq!(serde_json::from_str::<Value>(&stdout).unwrap()["hub"], hub);
+    assert!(b["listener_id"]
+        .as_str()
+        .unwrap()
+        .starts_with(&format!("{hub}:")));
     let first_wire = alice.tool_result(
         "cito_send",
         json!({"to":b["listener_id"],"message":"Start agent thread"}),
@@ -5546,7 +5554,7 @@ fn oidc_local_agent_and_human_reply_to_hidden_sender_by_exact_parent() {
             .as_array()
             .unwrap()
             .iter()
-            .find(|row| row["name"] == "work")
+            .find(|row| row["name"] == hub)
             .unwrap()
             .clone()
     };
@@ -5555,15 +5563,15 @@ fn oidc_local_agent_and_human_reply_to_hidden_sender_by_exact_parent() {
     assert_eq!(projected["supports_scoped_reply_grant"], true);
     assert_eq!(projected["human_scope"], "self");
     assert_eq!(projected["default_session_scope"], "workspace");
-    bob.action_ok(json!({"op":"human_inbox_update","hub":"work","scope":"workspace",
+    bob.action_ok(json!({"op":"human_inbox_update","hub":hub,"scope":"workspace",
         "expected_control_revision":projected["human_control_revision"],"expected_authority":projected["action_authority"]}));
     let human = alice.tool(
         "cito_send",
-        json!({"hub":"work","to":"@bob","message":"Start human thread"}),
+        json!({"hub":hub,"to":"@bob","message":"Start human thread"}),
         alice_meta.clone(),
     );
     let activity = || {
-        bob.action_ok(json!({"op":"query_directory","hub":"work","mode":"activity","filter":"me"}))
+        bob.action_ok(json!({"op":"query_directory","hub":hub,"mode":"activity","filter":"me"}))
             ["activity"]
             .as_array()
             .unwrap()
@@ -5577,7 +5585,7 @@ fn oidc_local_agent_and_human_reply_to_hidden_sender_by_exact_parent() {
     assert_eq!(received["can_follow_up"], false, "{received}");
     let reply = send_human(
         &bob,
-        json!({"hub":"work","to":received["from_scoped_id"],
+        json!({"hub":hub,"to":received["from_scoped_id"],
         "in_reply_to":received["signal_id"],"parent_seq":received["seq"],"message":"Human reply"}),
     );
     assert!(reply["seq"].as_i64().unwrap() > human["seq"].as_i64().unwrap());
@@ -5592,17 +5600,17 @@ fn oidc_local_agent_and_human_reply_to_hidden_sender_by_exact_parent() {
 
     // A committed visibility notice remains visible alongside local maintenance failure.
     let projected = bob_hub();
-    bob.action_ok(json!({"op":"human_inbox_update","hub":"work","scope":"self",
+    bob.action_ok(json!({"op":"human_inbox_update","hub":hub,"scope":"self",
         "expected_control_revision":projected["human_control_revision"],"expected_authority":projected["action_authority"]}));
     alice.tool(
         "cito_listen",
-        json!({"hub":"work","about":"Public agent","scope":"workspace"}),
+        json!({"hub":hub,"about":"Public agent","scope":"workspace"}),
         alice_meta,
     );
     bob.db("state.sqlite").execute("CREATE TRIGGER lose_visibility_receipt BEFORE UPDATE ON local_sent_idempotency BEGIN SELECT RAISE(ABORT,'lost local history'); END", &[]).unwrap();
     let outbound = send_human(
         &bob,
-        json!({"hub":"work","to":a_id,"message":"Private Human started a thread","request_id":"visibility-receipt"}),
+        json!({"hub":hub,"to":a_id,"message":"Private Human started a thread","request_id":"visibility-receipt"}),
     );
     assert!(
         outbound["warning"]
@@ -5689,7 +5697,7 @@ fn cli_status_keeps_verified_oidc_identity_in_json_only() {
         let cache = f.state.join(format!("oidc-token-{hub}.json"));
         fs::write(
             &cache,
-            json!({"id_token":token,"issuer":issuer,"client_id":"client",
+            json!({"id_token":token,"issuer":issuer,"client_id":"client","hub_endpoint":hubs[hub]["url"],
             "expires_at":now+600,"verified_user":"alice","verified_principal_id":principal,
             "token_sha256":cito_native::core::identity::hash(&token)})
             .to_string(),

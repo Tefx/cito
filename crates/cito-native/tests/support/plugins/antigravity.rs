@@ -290,7 +290,8 @@ fn antigravity_offline_setup_preserves_denies_ownership_and_permissions() {
         f.plugin(ANTIGRAVITY, json!({"op":"setup_remove"}))["ok"],
         true
     );
-    assert!(!activity.exists() && !plugin.exists() && !hooks.exists());
+    assert!(activity.exists(), "Shared root must retain unowned directories");
+    assert!(!plugin.exists() && !hooks.exists());
     denied["userSettings"]["globalPermissionGrants"]["allow"] = json!(["unrelated"]);
     assert_eq!(cito_native::support::read_json(&config).unwrap(), denied);
 }

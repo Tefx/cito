@@ -46,7 +46,7 @@ impl ActionReply {
     }
 }
 
-pub(super) fn settle_publication(
+pub(in crate::core::daemon) fn settle_publication(
     published: Result<(), crate::support::AtomicWriteError>,
     project: impl FnOnce() -> Result<(), String>,
 ) -> Result<Value, String> {

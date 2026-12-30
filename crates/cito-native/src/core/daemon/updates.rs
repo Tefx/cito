@@ -16,6 +16,7 @@ pub(super) enum UpdateCommand {
         version: String,
         confirm_major: bool,
         verifying: Arc<AtomicBool>,
+        restart_id: String,
     },
 }
 
@@ -130,6 +131,7 @@ impl DaemonUpdates {
                 version,
                 confirm_major,
                 verifying,
+                ..
             } => Some((version.clone(), *confirm_major, verifying.clone())),
         };
         let worker = thread::Builder::new()
@@ -237,8 +239,11 @@ impl DaemonService {
                     let pending = if !current || self.lifecycle.is_closing() {
                         None // Dropping the pipe without confirmation cancels staging.
                     } else if self.companion.mailbox.is_some() {
+                        let UpdateCommand::Install { restart_id, .. } = command else {
+                            return Err("Unexpected update install outcome".into());
+                        };
                         Some(RestartRequest {
-                            id: random_uuid_v4(),
+                            id: restart_id,
                             input,
                             expires: Instant::now() + Duration::from_secs(600),
                         })
@@ -361,6 +366,8 @@ impl DaemonService {
                     })
                     .transpose()?
                     .unwrap_or(false),
+                // Entropy refusal must happen before spawning the install helper.
+                restart_id: crate::support::try_random_uuid_v4()?,
             }
         };
         self.updates.start(

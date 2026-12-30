@@ -29,7 +29,7 @@ fn edit_host_with_resolver<S: std::borrow::BorrowMut<DaemonService>>(
         && ["bind", "port", "token", "auth_mode", "trust"]
             .iter()
             .all(|key| action.get(*key).is_none());
-    let change = if stop {
+    if stop {
         // Stopping does not provision a listener or validate dormant settings.
         // Do not overwrite unreadable JSON just to clear a single preference.
         let saved = crate::support::publication_target(&s.config.config_path).and_then(|target| {
@@ -54,7 +54,7 @@ fn edit_host_with_resolver<S: std::borrow::BorrowMut<DaemonService>>(
                 HubAccess::publish_config(
                     &target,
                     &serde_json::to_vec_pretty(&raw).map_err(|e| e.to_string())?,
-                    || Ok(()),
+                    |_| Ok(()),
                 )
             })
         });
@@ -62,13 +62,14 @@ fn edit_host_with_resolver<S: std::borrow::BorrowMut<DaemonService>>(
         s.host.error = None;
         guard = HostChange::Replace(None).apply(owner, guard)?;
         let s = (*guard).borrow_mut();
-        return Ok(match saved {
-            Ok(()) => committed_projection(json!({"ok":true}), s.reload_current()),
-            Err(error) => {
-                json!({"ok":false,"committed":true,"error":format!("Sharing stopped, but the preference could not be saved: {error}")})
-            }
-        });
-    } else {
+        return match saved {
+            Ok(publication) => settle_publication(publication, || s.reload_current()),
+            Err(error) => Ok(
+                json!({"ok":false,"committed":true,"error":format!("Sharing stopped, but the preference could not be saved: {error}")}),
+            ),
+        };
+    }
+    let (change, publication) = {
         let before = s.raw_config()?;
         let (_, _, rest) =
             crate::core::config::try_normalize_existing_config(Some(&before.to_string()))?;
@@ -91,7 +92,7 @@ fn edit_host_with_resolver<S: std::borrow::BorrowMut<DaemonService>>(
         if old_listener != s.host_listener_authority() {
             return Err("STALE_GENERATION: Shared Hub changed during discovery; retry".into());
         }
-        s.mutate_config(|raw| {
+        let publication = s.mutate_config_outcome(|raw| {
             if raw != &before {
                 return Err(
                     "STALE_GENERATION: Configuration changed during discovery; retry".into(),
@@ -104,13 +105,12 @@ fn edit_host_with_resolver<S: std::borrow::BorrowMut<DaemonService>>(
         s.host.checks = checks;
         s.host.applied_config = Some(host);
         s.host.error = None;
-        change
+        (change, publication)
     };
-    guard = change.apply(owner, guard)?;
-    Ok(committed_projection(
-        json!({"ok":true}),
-        (*guard).borrow_mut().reload_current(),
-    ))
+    settle_publication(publication, || {
+        guard = change.apply(owner, guard)?;
+        (*guard).borrow_mut().reload_current()
+    })
 }
 
 fn human_send_args(action: &Value) -> Result<(Value, SendMode), String> {
@@ -546,7 +546,7 @@ impl DaemonService {
                 } else {
                     string(action, "action") != "disconnect"
                 };
-                self.mutate_config(|v| {
+                let publication = self.mutate_config_outcome(|v| {
                     self.check_profile_generation(action, v, &hub)?;
                     if !enabled {
                         check_last_enabled_hub(v, &hub)?;
@@ -574,10 +574,8 @@ impl DaemonService {
                     Ok(())
                 };
                 let reload = self.reload_current();
-                return Ok(ToolCall::Ready(committed_projection(
-                    json!({"ok":true}),
-                    maintenance.and(reload),
-                )));
+                return settle_publication(publication, || maintenance.and(reload))
+                    .map(ToolCall::Ready);
             }
             "setup_remove_hub" => {
                 let hub = action_hub(action)?.to_owned();
@@ -585,7 +583,7 @@ impl DaemonService {
                     return Err("INVALID_INPUT: Cannot remove the local hub".into());
                 }
                 let target = crate::support::publication_target(&self.config.config_path)?;
-                if let Some(backup) = removed_from {
+                let publication = if let Some(backup) = removed_from {
                     let backup = backup
                         .as_str()
                         .filter(|path| {
@@ -604,8 +602,9 @@ impl DaemonService {
                     {
                         return Err("NOT_FOUND: Unknown hub".into());
                     }
+                    Ok(()) // The CLI already published the removal.
                 } else {
-                    self.mutate_config(|v| {
+                    self.mutate_config_outcome(|v| {
                         self.check_profile_generation(action, v, &hub)?;
                         if v["hubs"].get(&hub).is_none() {
                             return Err("NOT_FOUND: Unknown hub".into());
@@ -619,8 +618,8 @@ impl DaemonService {
                         }
                         repair_default_hub(v);
                         Ok(())
-                    })?;
-                }
+                    })?
+                };
                 // A later setup may have reused the name. Pin the current file
                 // through teardown, never deleting the replacement or its token.
                 let purge = crate::core::config::with_config_lock(&target, || {
@@ -650,14 +649,11 @@ impl DaemonService {
                     (Err(e), Ok(())) | (Ok(()), Err(e)) => Err(e),
                     (Err(e1), Err(e2)) => Err(format!("{e1}; {e2}")),
                 };
-                return Ok(ToolCall::Ready(committed_projection(
-                    json!({"ok":true}),
-                    projection,
-                )));
+                return settle_publication(publication, || projection).map(ToolCall::Ready);
             }
             "setup_reorder_hub" | "setup_set_default_hub" => {
                 let hub = action_hub(action)?;
-                self.mutate_config(|v| {
+                let publication = self.mutate_config_outcome(|v| {
                     self.check_profile_generation(action, v, hub)?;
                     let (_, hubs, _) =
                         crate::core::config::try_normalize_existing_config(Some(&v.to_string()))?;
@@ -690,6 +686,8 @@ impl DaemonService {
                     v["hub_order"] = json!(order);
                     Ok(())
                 })?;
+                return settle_publication(publication, || self.reload_current())
+                    .map(ToolCall::Ready);
             }
             "copy_activity_message" | "read_activity_message" => {
                 let row = self.state.activity_message(&hub, action)?;
@@ -782,19 +780,19 @@ impl DaemonService {
                 let shortcut = crate::core::config::GlobalShortcut::from_config(
                     (value != "default").then_some(value),
                 )?;
-                self.mutate_config(|raw| {
+                let publication = self.mutate_config_outcome(|raw| {
                     if action["if_default"] == true && raw.get("global_shortcut").is_some() {
                         return Ok(());
                     }
                     shortcut.write_to(raw.as_object_mut().unwrap())
                 })?;
-                return Ok(ToolCall::Ready(
-                    json!({"ok":true,"request_id":action["request_id"]}),
-                ));
+                let mut receipt = settle_publication(publication, || Ok(()))?;
+                receipt["request_id"] = action["request_id"].clone();
+                return Ok(ToolCall::Ready(receipt));
             }
             "set_launch_at_login" => {
                 let enabled = action["enabled"] == true;
-                let ((), update) = self.mutate_config_with_publisher(
+                let (publication, update) = self.mutate_config_with_publisher(
                     |raw| {
                         crate::core::config::write_launch_at_login(
                             raw.as_object_mut().ok_or("Config must be an object")?,
@@ -809,16 +807,16 @@ impl DaemonService {
                             &self.config.config_path,
                             &self.config.home_dir,
                             &self.plugins,
-                            || HubAccess::publish_config(target, bytes, || Ok(())),
+                            || HubAccess::publish_config(target, bytes, |_| Ok(())),
                         )
                     },
                 )?;
-                return Ok(ToolCall::Ready(committed_projection(
-                    json!({"ok":true}),
+                return settle_publication(publication, || {
                     update
                         .map(drop)
-                        .map_err(|error| format!("Login item update failed: {error}")),
-                )));
+                        .map_err(|error| format!("Login item update failed: {error}"))
+                })
+                .map(ToolCall::Ready);
             }
             "refresh_available" => {
                 self.refresh_available()?;
@@ -830,13 +828,6 @@ impl DaemonService {
                 }
             }
             _ => return Err(format!("INVALID_INPUT: Unknown UI action: {op}")),
-        }
-        if matches!(op, "setup_set_default_hub" | "setup_reorder_hub") {
-            let reload = self.reload_current();
-            return Ok(ToolCall::Ready(committed_projection(
-                json!({"ok":true}),
-                reload,
-            )));
         }
         if !mutating_action(action) {
             self.push_ui_result(Some(action));

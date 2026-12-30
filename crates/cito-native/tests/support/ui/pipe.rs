@@ -730,7 +730,7 @@ fn companion_round_trips_hub_visibility_and_private_reply_advisory() {
         let path = f.state.join("oidc-token-work.json");
         fs::write(
             &path,
-            json!({"id_token":token,"issuer":issuer,"client_id":"client","expires_at":now+600,
+            json!({"id_token":token,"issuer":issuer,"client_id":"client","hub_endpoint":url,"expires_at":now+600,
             "verified_user":user,"verified_principal_id":format!("oidc:{issuer}|{user}"),
             "token_sha256":cito_native::core::identity::hash(&token)})
             .to_string(),
