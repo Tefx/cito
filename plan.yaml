@@ -119319,7 +119319,7 @@ phases:
   - id: v138.r1-repair
     name: Close 3 v138.gate FULL Findings (Shim Dispatch, cli::control_request Visibility,
       Structured Bind-Failure Reason)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [V138-SCRIPTS-HERMETIC] bin/cito, crates/cito-native/tests/support/distribution.rs:\
       \ Resolve dispatch from the repository shim actually reached through arbitrary\
@@ -119389,3 +119389,18 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-30T12:20:28.424017Z'
+    done_at: '2026-12-30T12:31:53.466858+00:00'
+    evidence: 'Fast-forwarded onto main as 1a313040c618aedac1dc32e1008039c5a72d8cb8
+      (10 files changed, 162 insertions, 37 deletions; worktree removed; codegraph
+      synced 9 files / 262 nodes). Closed all 3 v138.gate FULL findings: (1) bin/cito
+      follows the repository shim reached by the link chain (with regression tests
+      for cross-named outer links, direct shims, neutral aliases, and cito-mcp 0-arg/explicit-arg);
+      (2) restored pub visibility of cito_native::core::cli::control_request with
+      original signature (public API diff vs d14e1bbb: removed=[] added=[] signature
+      changes=[]; rustc external import exit 0); (3) emitted structured HOST_HUB_BIND_FAILED
+      from hub/http.rs and rendered structurally in presentation.rs (English-prefix
+      decoder isolated to legacy compatibility only; live occupied-port check exited
+      1 printing Cannot start sharing: Address already in use). Verified: clippy --all-targets
+      -D warnings PASS, --lib cli/control_client/presentation/hub::http 62 passed
+      / 1 ignored, --test native distribution/discovery_and_setup 68 passed / 1 ignored,
+      occupied-port rollback test 1 passed.'
