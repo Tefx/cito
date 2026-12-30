@@ -119472,7 +119472,7 @@ phases:
       -- -D warnings passed (8.88s).'
 - id: v139
   name: V139 Security, Privacy, Hub Delivery/ACK Integrity & Read-Path Economy
-  status: pending
+  status: in_progress
   gate: All 15 admitted families ([V139-SEC-PURGE] through [V139-READ-ECONOMY]) closed
     with real Producer->Consumer regression tests; debug and release cargo clippy
     (-D warnings), release native test compile, cargo test --locked --lib, cargo nextest
@@ -119485,7 +119485,7 @@ phases:
   steps:
   - id: v139.sec-purge-durability
     name: 'Wave 1: Shared-Root Purge Guard & Structural Atomic-Write Durability'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [V139-SEC-PURGE] core/setup/removal.rs & plugin_support/files.rs:\
       \ Validate resolved root ownership before stopping daemons or mutating disk.\
@@ -119530,10 +119530,12 @@ phases:
     - crates/cito-native/src/core/setup/tests.rs
     - crates/cito-native/tests/support/daemon/discovery_and_setup.rs
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-30T13:20:52.798287Z'
   - id: v139.sec-entropy-http
     name: 'Wave 1: Fail-Closed UUID Entropy, Strict HTTP Framing & Pre-Auth RPC 413
       Cap'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [V139-SEC-ENTROPY-HTTP] (a) plugin_support/request.rs & core/registration.rs:\
       \ Provide a fallible try_random_uuid_v4() -> Result<String> that fails closed\
@@ -119572,9 +119574,11 @@ phases:
     - crates/cito-native/src/core/hub/http.rs
     - crates/cito-native/tests/hub/auth_cases.rs
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-30T13:20:52.798846Z'
   - id: v139.webhook-and-channels
     name: 'Wave 1: Webhook Credential-Epoch Fencing & Channel Test Timeout/Retirement'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [V139-SEC-WEBHOOK-EPOCH] core/hub/event_push.rs: Fence webhook dequeue,\
       \ pre-POST cancellation, and settlement by credential epoch so deliveries not\
@@ -119615,10 +119619,12 @@ phases:
     - crates/cito-native/tests/hub/hub_plugin_cases.rs
     - crates/cito-native/tests/support/daemon/human_and_channels.rs
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-30T13:20:52.799333Z'
   - id: v139.ack-and-inbox-oversized
     name: 'Wave 1: Exact-Seq ACK Closure & Oversized Inbox Unblocking (Hosted + Local
       MCP)'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [V139-ACK-EXACT] core/state.rs, core/daemon/mcp/inbox.rs, core/hub/mcp.rs,\
       \ core/hub/streams.rs:\n  (a) Migrated v7 outbox entries whose exact publication\
@@ -119674,6 +119680,8 @@ phases:
     - crates/cito-native/src/core/daemon/tests.rs
     - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-30T13:20:52.799810Z'
   - id: v139.oidc-url-and-legacy-hub
     name: 'Wave 2: OIDC Canonical-URL Cache Binding, Rename Dir-fsync & 33-Char Legacy
       Hub Migration'
