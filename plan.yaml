@@ -119181,7 +119181,7 @@ phases:
       passed / 0 failed / 1 ignored.'
   - id: v138.consolidate
     name: Phase v138 Cross-Track Consolidation & Full Verification Suite
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- Post-merge cross-track integration verification and cleanup across\
       \ all merged v138 tracks (resolving any cross-branch clippy/import/test friction\
@@ -119244,6 +119244,21 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-30T11:18:44.667589Z'
+    done_at: '2026-12-30T11:48:27.322955+00:00'
+    evidence: 'Fast-forwarded onto main as f761fc12c4217610073faa07f80f8892d3b4a783
+      (4 files changed, 24 insertions, 18 deletions; worktree removed; codegraph synced).
+      Fixed two cross-track regressions: invalid Hub URL guidance in core/presentation.rs
+      and site-clipboard.mjs reading core/cli/usage.rs after the CLI split (plus 2
+      doc path refs). All structural invariants verified: zero production core::daemon/core::setup
+      -> core::cli imports, KEEP_TOGETHER modules intact, zero developer-local paths
+      in site-visual-audit.mjs, pages.yml workflow_dispatch-only, version 0.39.0,
+      zero random_* re-exports or dead manifest fields, docker buildx build --check
+      no warnings. All 9 verification stages PASSED: release native compile, debug
+      clippy (8.27s), release clippy (1m50s), headless Swift 450 cases (1.064s), --lib
+      962 passed / 0 failed / 7 ignored, --test hub 4 passed, --bin cito-plugin-telegram
+      41 passed, full native nextest 381 passed / 0 failed / 4 skipped (105.972s),
+      test_release.py 84 OK (skipped=2), py_compile exit 0, capture_screenshots --validate-fixture
+      --dry-run (12 ops, 36 scenarios), Node site checks 42/42 passed.'
   - id: v138.gate
     name: Independent PHASE_GATE / FULL Audit for Phase v138
     status: pending
