@@ -118392,7 +118392,7 @@ phases:
   - id: v137.r5-repair
     name: Post-Gate Repair Round 5 (M4/S2 expected_auth_mode CAS Fence for Automatic
       Add Hub & Invite Saves)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\nscope:\n\
       \  allowed_paths:\n    - crates/cito-native/src/core/daemon/http_actions.rs\n\
       \    - crates/cito-native/src/core/daemon/tests.rs\n    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs\n\
@@ -118458,3 +118458,5 @@ phases:
     depends_on:
     - v137.r4-repair
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-30T00:46:29.842415Z'
