@@ -75,9 +75,14 @@ pub fn validate_harness_id(id: &str) -> bool {
 }
 
 pub fn validate_hub_name(name: &str) -> bool {
+    name.len() <= 32 && valid_saved_hub_name(name)
+}
+
+// Existing profiles can retain longer identifiers. They must still be safe
+// path components; this is not admission for a newly submitted name.
+pub(super) fn valid_saved_hub_name(name: &str) -> bool {
     name == "local"
         || (!name.eq_ignore_ascii_case("local")
-            && name.len() <= 32
             && name
                 .as_bytes()
                 .first()

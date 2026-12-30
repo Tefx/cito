@@ -1,7 +1,10 @@
 //! Hub invite review, profile edits, rename history and teardown.
 use super::*;
 use crate::core::config::PendingHubRename;
-use crate::core::primitives::{LOCAL_HUB_REQUIRED, LOCAL_HUB_URL};
+use crate::core::primitives::{
+    valid_saved_hub_name, validate_hub_name, LOCAL_HUB_REQUIRED, LOCAL_HUB_URL,
+};
+use crate::support::{atomic_write_target_outcome, fsync_dir, AtomicWriteError};
 
 const HUB_TABLES: &[&str] = &[
     "local_signals",
@@ -21,7 +24,14 @@ pub(super) fn edited_hub(action: &Value) -> Option<String> {
         .as_str()
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
-        .or_else(|| resolve_explicit_hub_name(string(action, "name")))
+        .or_else(|| {
+            let name = string(action, "name").trim();
+            if valid_saved_hub_name(name) {
+                Some(name.to_owned())
+            } else {
+                resolve_explicit_hub_name(name)
+            }
+        })
 }
 
 pub(super) fn preview_hub_invite(
@@ -160,7 +170,14 @@ impl HubSaveTarget {
             && (original.is_some() || action["name_explicit"] == true)
             && !requested.is_empty()
         {
-            resolve_explicit_hub_name(requested).ok_or("INVALID_INPUT: Invalid hub name")?
+            if original.as_deref() == Some(requested)
+                && valid_saved_hub_name(requested)
+                && before["hubs"][requested].is_object()
+            {
+                requested.to_owned()
+            } else {
+                resolve_explicit_hub_name(requested).ok_or("INVALID_INPUT: Invalid hub name")?
+            }
         } else if let Some(replay) = replay {
             replay.to_owned()
         } else if let Some(old) = original.as_ref().filter(|_| !reset_name) {
@@ -453,6 +470,24 @@ impl DaemonService {
         Ok(())
     }
 
+    fn publish_hub_config(
+        &self,
+        action: impl FnOnce(&mut Value) -> Result<(), String>,
+        before_rename: impl FnOnce(&Path) -> Result<(), String>,
+    ) -> Result<Result<(), AtomicWriteError>, String> {
+        self.mutate_config_with_publisher(action, |target, bytes| {
+            let _publication = crate::core::login::ACCOUNT_PUBLICATION
+                .lock()
+                .map_err(|_| "Login lock poisoned")?;
+            Ok(atomic_write_target_outcome(
+                target,
+                bytes,
+                Some(0o600),
+                || before_rename(target),
+            ))
+        })
+    }
+
     pub(super) fn save_hub(
         &mut self,
         action: &Value,
@@ -491,7 +526,8 @@ impl DaemonService {
                 .ok_or("INVALID_INPUT: Hubs must be an object")?;
             let source_exists = hubs.get(&original).is_some_and(Value::is_object);
             let name = target.name.clone();
-            if !crate::core::primitives::validate_hub_name(&name) {
+            let retaining_saved = source_exists && editing && name == original;
+            if !(validate_hub_name(&name) || retaining_saved && valid_saved_hub_name(&name)) {
                 return Err("INVALID_INPUT: Invalid hub name".into());
             }
             if editing && original == "local" && name != "local" {
@@ -700,7 +736,7 @@ impl DaemonService {
             *raw = candidate;
             Ok(())
         };
-        self.mutate_config_checked(commit, || {
+        let publication = self.publish_hub_config(commit, |_| {
             if editing && original != target.name && source_profile.is_object() {
                 let token = crate::core::login::cache_path(&self.config.state_dir, &target.name)?;
                 match fs::symlink_metadata(token) {
@@ -722,6 +758,13 @@ impl DaemonService {
             }
             Ok(())
         })?;
+        match publication {
+            Ok(()) => (),
+            Err(AtomicWriteError::NotPublished(error)) => return Err(error),
+            Err(error @ AtomicWriteError::Published { .. }) => {
+                return Ok(Err(error.to_string()));
+            }
+        }
         if editing && original != "local" && !source_profile.is_object() {
             return Ok(Ok(())); // The committed rename was verified above; no runtime work to repeat.
         }
@@ -791,11 +834,15 @@ impl DaemonService {
         let new_token = crate::core::login::cache_path(&self.config.state_dir, name)?;
         // Keep the marker durable through both commits. An interrupted cleanup
         // replays the same keyed updates and never overwrites a second credential.
-        self.mutate_config_checked(|raw| {
+        let publication = self.publish_hub_config(|raw| {
             if raw != before { return Err("STALE_GENERATION: Configuration changed during Hub rename".into()); }
             raw.as_object_mut().unwrap().remove("pending_hub_rename");
             Ok(())
-        }, || {
+        }, |target| {
+            // The journal may be visible after an earlier publication whose
+            // directory sync failed. Make it durable before moving any state.
+            let config_dir = target.parent().ok_or("Missing config directory")?;
+            fsync_dir(config_dir).map_err(|e| format!("Cannot sync Hub rename journal: {e}"))?;
             self.state.db.transaction(|db| {
                 for table in HUB_TABLES {
                     db.execute(
@@ -832,12 +879,18 @@ impl DaemonService {
                         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
                         Err(e) => return Err(e.to_string()),
                     }
-                    fs::rename(&old_token, &new_token).map_err(|e| e.to_string())
+                    fs::rename(&old_token, &new_token).map_err(|e| e.to_string())?;
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(e) => Err(e.to_string()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e.to_string()),
             }
+            // Also sync on replay, when the old entry may already be gone.
+            fsync_dir(&self.config.state_dir)
+                .map_err(|e| format!("Cannot sync Hub credential directory: {e}"))
         })?;
+        if let Err(AtomicWriteError::NotPublished(error)) = publication {
+            return Err(error);
+        }
         if let Some(previous) = self
             .hub_workers
             .hubs
@@ -849,6 +902,6 @@ impl DaemonService {
         if self.companion.activity_hub == *original {
             self.companion.activity_hub.clone_from(name);
         }
-        Ok(())
+        publication.map_err(|error| error.to_string())
     }
 }

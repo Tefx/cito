@@ -249,11 +249,11 @@ impl Provider {
         }
     }
     fn config(&self) -> Value {
-        json!({"issuer":self.issuer,"clientId":"client","redirectPort":0})
+        json!({"url":"https://hub.example.com/team","issuer":self.issuer,"clientId":"client","redirectPort":0})
     }
     fn seed(&self, dir: &Path, expires: u64) -> String {
         let token = sign(&self.issuer, "subject", Some(""), 600, false);
-        let cache = json!({"issuer":self.issuer,"client_id":"client","id_token":token,"refresh_token":"refresh-old","token_sha256":hash(&token),"expires_at":expires,"verified_principal_id":format!("{}#subject",self.issuer),"verified_user":"alice"});
+        let cache = json!({"hub_endpoint":"https://hub.example.com/team","issuer":self.issuer,"client_id":"client","id_token":token,"refresh_token":"refresh-old","token_sha256":hash(&token),"expires_at":expires,"verified_principal_id":format!("{}#subject",self.issuer),"verified_user":"alice"});
         crate::support::atomic_write_with_mode(
             &cache_path(dir, "work").unwrap(),
             cache.to_string().as_bytes(),
@@ -386,7 +386,8 @@ fn login_worker() {
         cancelled: &cancelled,
     };
     let rejected = std::env::var("CITO_LOGIN_TEST_REJECTED").ok();
-    let current = read_cache(&cache_path(&dir, "work").unwrap(), &settings)
+    let hub_endpoint = Settings::cache_endpoint(&config).unwrap();
+    let current = read_cache(&cache_path(&dir, "work").unwrap(), &settings, &hub_endpoint)
         .ok()
         .flatten();
     let hash = if config["reuse_fresh"] == true {
@@ -401,7 +402,7 @@ fn login_worker() {
     let outcome = recover_inner(
         &dir,
         "work",
-        &settings,
+        (&settings, &hub_endpoint),
         hash,
         true,
         config["force_account_select"] == true,
@@ -426,14 +427,16 @@ fn headless_login_races_callbacks_and_still_checks_pkce_and_nonce() {
         let provider = Provider::new();
         provider.state.lock().unwrap().bad_nonce = bad_nonce;
         let callback = HeadlessCallback::new().unwrap();
-        let settings = Settings::new(&provider.config()).unwrap();
+        let config = provider.config();
+        let settings = Settings::new(&config).unwrap();
+        let hub_endpoint = Settings::cache_endpoint(&config).unwrap();
         let deadline = Instant::now() + Duration::from_secs(4);
         std::thread::scope(|scope| {
             let worker = scope.spawn(|| {
                 super::recover_inner(
                     &dir.0,
                     "work",
-                    &settings,
+                    (&settings, &hub_endpoint),
                     None,
                     LoginMode::Headless(&callback),
                     true,
@@ -1005,6 +1008,34 @@ fn invalid_signature_nonce_and_missing_openid_never_publish() {
     }
 }
 #[test]
+fn cache_binding_reuses_equivalent_urls_but_rejects_repoints_and_unbound_records() {
+    let dir = Temp::new();
+    let provider = Provider::new();
+    let token = provider.seed(&dir.0, crate::support::now_ms() / 1000 + 600);
+    let mut config = provider.config();
+    config["url"] = json!("HTTPS://HUB.EXAMPLE.COM:443/team/");
+    assert_eq!(refresh(&dir.0, &config, None).unwrap().0, token);
+    assert!(offline_identity(&dir.0, "work", &config).is_some());
+
+    let seeded = read(&dir.0);
+    config["url"] = json!("https://hub.example.com/other-team");
+    assert!(offline_identity(&dir.0, "work", &config).is_none());
+    assert!(refresh(&dir.0, &config, None)
+        .unwrap_err()
+        .contains("login required"));
+    assert_eq!(read(&dir.0), seeded);
+    let mut unbound = seeded;
+    unbound.as_object_mut().unwrap().remove("hub_endpoint");
+    fs::write(cache_path(&dir.0, "work").unwrap(), unbound.to_string()).unwrap();
+    let original = provider.config();
+    assert!(offline_identity(&dir.0, "work", &original).is_none());
+    assert!(refresh(&dir.0, &original, None)
+        .unwrap_err()
+        .contains("login required"));
+    assert_eq!(provider.state.lock().unwrap().refresh_requests, 0);
+}
+
+#[test]
 fn scopes_and_cache_identity_validation_are_hub_local() {
     let dir = Temp::new();
     let provider = Provider::new();
@@ -1027,7 +1058,7 @@ fn scopes_and_cache_identity_validation_are_hub_local() {
     assert!(offline_identity(
         &dir.0,
         "work",
-        &json!({"issuer":provider.issuer,"clientId":"other"})
+        &json!({"url":config["url"],"issuer":provider.issuer,"clientId":"other"})
     )
     .is_none());
     let mut cache = read(&dir.0);

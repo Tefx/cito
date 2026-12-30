@@ -185,7 +185,7 @@ impl Drop for BrowserGuard {
 }
 
 pub fn cache_path(dir: &Path, hub: &str) -> Result<PathBuf, String> {
-    if !crate::core::primitives::validate_hub_name(hub) {
+    if !crate::core::primitives::valid_saved_hub_name(hub) {
         return Err("INVALID_INPUT: Invalid hub name".into());
     }
     // Keep lowercase profile paths compatible. A dot cannot appear in a hub
@@ -212,7 +212,7 @@ pub fn migrate_legacy_cache_names(dir: &Path) -> Result<(), String> {
             .and_then(|s| s.strip_suffix(".json"))
             .filter(|s| {
                 s.bytes().any(|b| b.is_ascii_uppercase())
-                    && crate::core::primitives::validate_hub_name(s)
+                    && crate::core::primitives::valid_saved_hub_name(s)
             })
         else {
             continue;
@@ -229,7 +229,7 @@ pub fn migrate_legacy_cache_names(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn read_cache(path: &Path, settings: &Settings) -> std::io::Result<Option<Value>> {
+fn read_cache(path: &Path, settings: &Settings, endpoint: &str) -> std::io::Result<Option<Value>> {
     let file = match OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
@@ -258,7 +258,9 @@ fn read_cache(path: &Path, settings: &Settings) -> std::io::Result<Option<Value>
     else {
         return Ok(None);
     };
-    if cache["issuer"] != settings.issuer
+    // The current config cannot prove the origin of pre-binding records.
+    if cache["hub_endpoint"] != endpoint
+        || cache["issuer"] != settings.issuer
         || cache["client_id"] != settings.client
         || cache["token_sha256"] != hash(token)
         || cache["expires_at"].as_f64().is_none()
@@ -307,7 +309,8 @@ fn verify_cache(
 
 pub(super) fn configured_cache(dir: &Path, hub: &str, config: &Value) -> Option<Value> {
     let settings = Settings::new(config).ok()?;
-    read_cache(&cache_path(dir, hub).ok()?, &settings).ok()?
+    let endpoint = Settings::cache_endpoint(config).ok()?;
+    read_cache(&cache_path(dir, hub).ok()?, &settings, &endpoint).ok()?
 }
 
 pub fn offline_identity(dir: &Path, hub: &str, config: &Value) -> Option<Value> {
@@ -508,7 +511,7 @@ pub(super) fn recover(
     recover_inner(
         dir,
         hub,
-        &Settings::new(config)?,
+        (&Settings::new(config)?, &Settings::cache_endpoint(config)?),
         rejected_hash,
         mode,
         force_account_select,
@@ -542,7 +545,7 @@ fn authorization_url(
 fn recover_inner(
     dir: &Path,
     hub: &str,
-    settings: &Settings,
+    (settings, hub_endpoint): (&Settings, &str),
     rejected: Option<&str>,
     mode: LoginMode<'_>,
     force_account_select: bool,
@@ -557,7 +560,7 @@ fn recover_inner(
     let reuse_credentials = !force_account_select && headless.is_none();
     let path = cache_path(dir, hub)?;
     let lock_path = path.with_extension("json.lock");
-    let read = || match read_cache(&path, settings) {
+    let read = || match read_cache(&path, settings, hub_endpoint) {
         Ok(cache) => Ok(cache),
         Err(e) if interactive && e.kind() == io::ErrorKind::PermissionDenied => Ok(None),
         Err(e) => Err(format!("AUTH_UNAVAILABLE: Cannot read OIDC cache: {e}")),
@@ -784,7 +787,7 @@ fn recover_inner(
             carried,
         )
     };
-    let mut cache = json!({"issuer":settings.issuer,"client_id":settings.client,"id_token":token,"refresh_token":refresh,"token_sha256":hash(token),"expires_at":claims["exp"],"verified_principal_id":identity["principal_id"],"verified_user":identity["owner_user"]});
+    let mut cache = json!({"hub_endpoint":hub_endpoint,"issuer":settings.issuer,"client_id":settings.client,"id_token":token,"refresh_token":refresh,"token_sha256":hash(token),"expires_at":claims["exp"],"verified_principal_id":identity["principal_id"],"verified_user":identity["owner_user"]});
     if let Some(nonce) = carried_nonce {
         cache["original_nonce"] = json!(nonce);
     }
@@ -1151,7 +1154,7 @@ mod tests {
     fn recover_inner(
         dir: &Path,
         hub: &str,
-        settings: &Settings,
+        settings: (&Settings, &str),
         rejected: Option<&str>,
         interactive: bool,
         select: bool,
@@ -1260,7 +1263,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let issuer = format!("http://{}", listener.local_addr().unwrap());
         let config = json!({"issuer":issuer,"clientId":"client"});
-        let mut cache = json!({"issuer":issuer,"client_id":"client","id_token":"previous","refresh_token":"old","token_sha256":hash("previous"),"expires_at":0,"verified_principal_id":"subject","verified_user":"alice"});
+        let mut cache = json!({"hub_endpoint":"local://","issuer":issuer,"client_id":"client","id_token":"previous","refresh_token":"old","token_sha256":hash("previous"),"expires_at":0,"verified_principal_id":"subject","verified_user":"alice"});
         crate::support::atomic_write_with_mode(
             &cache_path(&dir.0, "work").unwrap(),
             cache.to_string().as_bytes(),

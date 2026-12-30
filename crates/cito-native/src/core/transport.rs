@@ -478,7 +478,7 @@ impl HubClient {
             credential.bearer.clone()
         };
         let auth = authorization(bearer.as_deref()).map_err(|e| format!("INVALID_INPUT: {e}"))?;
-        let url = crate::core::primitives::hub_endpoint_url(string(&self.config, "url"), "/v1/rpc")
+        let url = crate::core::primitives::hub_endpoint_url(self.endpoint(), "/v1/rpc")
             .map_err(|e| self.disconnected(e))?;
         let mut headers = vec![
             ("Content-Type", "application/json"),
@@ -1107,9 +1107,7 @@ impl HubClient {
                 .map_err(|e| eprintln!("Cannot start local event worker: {e}"))
                 .ok();
         }
-        let url =
-            crate::core::primitives::hub_endpoint_url(string(&self.config, "url"), "/v1/events")
-                .ok()?;
+        let url = crate::core::primitives::hub_endpoint_url(self.endpoint(), "/v1/events").ok()?;
         let client = self.clone();
         thread::Builder::new()
             .name("cito-remote-events".into())

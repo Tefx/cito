@@ -1699,6 +1699,150 @@ fn same_endpoint_auth_mode_change_resets_rpc_observation() {
 }
 
 #[test]
+fn legacy_oidc_hub_renames_durably_without_forwarding_its_bearer_to_a_repoint() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+
+    let mut f = Fixture::new(json!({}));
+    f.config = f.dir.join("config.json");
+    f.env
+        .insert("CITO_CONFIG_PATH".into(), f.config.display().to_string());
+    let legacy = "a".repeat(33);
+    let issuer = renewable_oidc_issuer(&f);
+    let remote = f.spawn("python3", &["-u", "-c", r#"
+import http.server,json,sys
+issuer=sys.argv[1]
+class Hub(http.server.BaseHTTPRequestHandler):
+ def log_message(self,*args): pass
+ def reply(self,status,mime,body):
+  self.send_response(status); self.send_header('Content-Type',mime); self.send_header('Content-Length',str(len(body))); self.end_headers(); self.wfile.write(body)
+ def route(self):
+  bearer=self.headers.get('Authorization')
+  print(json.dumps(dict(path=self.path,bearer=bearer)),flush=True)
+  if self.path.endswith('/health'):
+   self.reply(200,'application/json',json.dumps(dict(ok=True,auth_mode='oidc',oidc=dict(issuer=issuer,client_id='client'))).encode())
+  elif not bearer:
+   self.reply(401,'application/json',b'{"ok":false,"error":{"code":"UNAUTHORIZED"}}')
+  elif self.path.endswith('/v1/events'):
+   self.reply(200,'text/event-stream',b'data: ready\n\n')
+  else:
+   self.reply(200,'application/json',b'{"ok":true,"result":{"sub":"shared"}}')
+ def do_GET(self): self.route()
+ def do_POST(self): self.rfile.read(int(self.headers['Content-Length'])); self.route()
+s=http.server.ThreadingHTTPServer(('127.0.0.1',0),Hub)
+print(json.dumps('http://127.0.0.1:'+str(s.server_port)),flush=True)
+s.serve_forever()
+"#, &issuer], &[]);
+    wait(|| !f.frames(remote).is_empty());
+    let base = f.frames(remote)[0].as_str().unwrap().to_owned();
+    let original_url = format!("{base}/original");
+    let new_url = format!("{base}/replacement");
+    fs::write(&f.config, json!({"default_hub":legacy,"hubs":{&legacy:{"url":original_url,
+        "authMode":"oidc","issuer":issuer,"clientId":"client","redirectPort":0,"autoListen":false}}}).to_string()).unwrap();
+    let opener = f.dir.join("browser");
+    script(&opener, "#!/usr/bin/env python3\nimport sys, urllib.parse as u, urllib.request as r\np=u.parse_qs(u.urlparse(sys.argv[1]).query)\nr.urlopen(p['redirect_uri'][0]+'?'+u.urlencode({'state':p['state'][0], 'code':p['nonce'][0]}), timeout=5).read()\n");
+    let start = || f.daemon(&[("CITO_BROWSER_BIN", opener.to_str().unwrap())]);
+    let login =
+        |hub: &str| f.action_ok(json!({"op":"hub_action","action":"switch_account","hub":hub}));
+    let who = || f.action(json!({"op":"whoami"})).1;
+    let cache = |name| cito_native::core::login::cache_path(&f.state, name).unwrap();
+    let observed = |from, prefix: &str, bearer: &str| {
+        let frames = f.frames(remote);
+        ["/v1/rpc", "/v1/events"].into_iter().all(|suffix| {
+            frames
+                .iter()
+                .skip(from)
+                .any(|row| row["path"] == format!("{prefix}{suffix}") && row["bearer"] == bearer)
+        })
+    };
+    let daemon = start();
+    login(&legacy);
+    let seeded = read_json(cache(&legacy));
+    let bearer = format!("Bearer {}", seeded["id_token"].as_str().unwrap());
+    assert_eq!(seeded["hub_endpoint"], original_url);
+    wait(|| who()["subject"] == "shared" && observed(0, "/original", &bearer));
+    assert_eq!(who()["hub"], legacy);
+    f.stop(daemon);
+
+    // Restart on a different spelling so a warm slot cannot hide a cache miss.
+    let mut config = read_json(&f.config);
+    config["hubs"][&legacy]["url"] = json!(format!("{original_url}/"));
+    fs::write(&f.config, config.to_string()).unwrap();
+    let from = f.frames(remote).len();
+    let daemon = start();
+    wait(|| who()["subject"] == "shared" && observed(from, "/original", &bearer));
+    f.action_ok(json!({"op":"setup_save_hub","edit":true,"name":legacy}));
+
+    // Search/write permission permits rename(2), but not the directory open
+    // needed for fsync. A separate config directory remains writable.
+    let mode = fs::metadata(&f.state).unwrap().permissions();
+    fs::set_permissions(&f.state, fs::Permissions::from_mode(0o300)).unwrap();
+    let renamed =
+        f.action(json!({"op":"setup_save_hub","edit":true,"original_name":legacy,"name":"work"}));
+    fs::set_permissions(&f.state, mode).unwrap();
+    assert_eq!(renamed.1["committed"], true, "{renamed:?}");
+    assert!(
+        renamed.1["warning"]
+            .as_str()
+            .is_some_and(|w| w.contains("Cannot sync Hub credential directory")),
+        "{renamed:?}"
+    );
+    assert_eq!(read_json(&f.config)["pending_hub_rename"]["from"], legacy);
+    assert!(!cache(&legacy).exists());
+    assert_eq!(read_json(cache("work")), seeded);
+    f.stop(daemon);
+    let from = f.frames(remote).len();
+    let daemon = start();
+    wait(|| who()["subject"] == "shared" && observed(from, "/original", &bearer));
+    assert_eq!(who()["hub"], "work");
+    assert!(read_json(&f.config).get("pending_hub_rename").is_none());
+    let bad = f.action(json!({"op":"setup_save_hub","name":legacy,"name_explicit":true,"url":new_url,"authMode":"oidc","issuer":issuer,"clientId":"client"}));
+    assert_eq!(bad.0, 400, "{bad:?}");
+    assert!(
+        bad.1["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("Invalid hub name")),
+        "{bad:?}"
+    );
+
+    let recovery_lock = cache("work").with_extension("json.lock");
+    assert!(
+        !recovery_lock.exists(),
+        "A fresh cache should not need the exchange lock"
+    );
+    f.action_ok(
+        json!({"op":"setup_save_hub","edit":true,"original_name":"work","name":"work",
+        "url":new_url,"authMode":"oidc","issuer":issuer,"clientId":"client","redirectPort":0}),
+    );
+    f.stop(daemon);
+    let _daemon = start();
+    // The changed URL must not acquire the cached identity during recovery.
+    // Exercise RPC admission while watching both receiver paths for the old bearer.
+    // Background recovery takes this lock only after it has failed to reuse
+    // a fresh credential. Wait for that path before starting an explicit login.
+    wait_for(Duration::from_secs(5), || {
+        recovery_lock.exists() && who()["status"] == "auth_required"
+    });
+    assert_eq!(who()["subject"], Value::Null);
+    assert_eq!(read_json(cache("work")), seeded);
+    login("work");
+    let fresh = read_json(cache("work"));
+    assert_eq!(fresh["hub_endpoint"], new_url);
+    assert_ne!(fresh["id_token"], seeded["id_token"]);
+    let new_bearer = format!("Bearer {}", fresh["id_token"].as_str().unwrap());
+    wait(|| who()["subject"] == "shared" && observed(0, "/replacement", &new_bearer));
+    assert!(
+        f.frames(remote).iter().all(|row| {
+            !row["path"]
+                .as_str()
+                .is_some_and(|path| path.starts_with("/replacement/"))
+                || row["bearer"] != bearer
+        }),
+        "The previous Hub bearer reached the replacement endpoint"
+    );
+}
+
+#[test]
 fn shared_endpoint_oidc_profiles_accept_either_login_order_until_subjects_collide() {
     for [first, second] in [["personal", "work"], ["work", "personal"]] {
         let f = Fixture::new(json!({}));

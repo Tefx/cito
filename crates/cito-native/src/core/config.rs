@@ -39,13 +39,14 @@ pub fn pending_hub_rename(config: &Map<String, Value>) -> Result<Option<PendingH
         return Ok(None);
     };
     const INVALID: &str = "INVALID_INPUT: Invalid pending Hub rename";
-    let name = |key: &str| {
-        intent[key]
-            .as_str()
-            .filter(|n| *n != "local" && primitives::validate_hub_name(n))
-            .ok_or(INVALID)
-    };
-    let (from, to) = (name("from")?, name("to")?);
+    let from = intent["from"]
+        .as_str()
+        .filter(|n| *n != "local" && primitives::valid_saved_hub_name(n))
+        .ok_or(INVALID)?;
+    let to = intent["to"]
+        .as_str()
+        .filter(|n| *n != "local" && primitives::validate_hub_name(n))
+        .ok_or(INVALID)?;
     let hubs = config
         .get("hubs")
         .and_then(Value::as_object)
@@ -699,6 +700,12 @@ impl OidcSettings {
             scopes,
         })
     }
+    // Keep this admission separate from settings validation so a saved but
+    // unresolved URL remains loadable for repair without admitting credentials.
+    pub(super) fn cache_endpoint(config: &Value) -> Result<String, String> {
+        primitives::canonical_hub_endpoint(configured_hub_url(config))
+    }
+
     pub(super) fn scopes(&self, discovery: &Value) -> Result<String, String> {
         let supported = discovery
             .get("scopes_supported")
