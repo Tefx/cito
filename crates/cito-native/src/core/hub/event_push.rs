@@ -757,26 +757,32 @@ impl Outcome {
         }
     }
 }
-fn post_event(hub: &HubEngine, row: &Value, job: &Value, body: &[u8]) -> Result<Outcome, String> {
+// None means the reserved credential was rotated before any HTTP bytes were sent.
+fn post_event(
+    hub: &HubEngine,
+    row: &Value,
+    job: &Value,
+    body: &[u8],
+) -> Result<Option<Outcome>, String> {
     let push = &hub.inner.push;
     let message_id = s(job, "event_id");
     let Some(url) = Url::parse(s(row, "callback_url"))
         .ok()
         .filter(|url| push.permits(url))
     else {
-        return Ok(Outcome::Failed(None));
+        return Ok(Some(Outcome::Failed(None)));
     };
     let secret = B64
         .decode(s(row, "secret_b64"))
         .map_err(|_| "Invalid stored event credential")?;
     if body.len() > BODY_LIMIT {
-        return Ok(Outcome::Failed(None));
+        return Ok(Some(Outcome::Failed(None)));
     }
     if let Some(delay) = push
         .rate_delay(s(row, "principal_id"), url.host_str().unwrap_or(""))
         .map_err(|_| "Push rate state unavailable")?
     {
-        return Ok(Outcome::Throttled(now_ms() + delay));
+        return Ok(Some(Outcome::Throttled(now_ms() + delay)));
     }
     // Check the reservation at transport cancellation points, including a stalled
     // connect or TLS handshake. Unlisten/removal cascades it away even when issued
@@ -787,30 +793,36 @@ fn post_event(hub: &HubEngine, row: &Value, job: &Value, body: &[u8]) -> Result<
         || reservation_params(&reader, job).and_then(|args| one(&reader, &check, &args));
     let cancelled =
         || hub.inner.closed.load(Ordering::Acquire) || !matches!(live_reservation(), Ok(Some(_)));
+    // Only a pre-send observation establishes that refunding the attempt is safe.
+    // Once transmission starts, still read the receipt even if the epoch changes.
+    let rotated_before_send = std::cell::Cell::new(false);
+    let pre_send_cancelled = || match live_reservation() {
+        Ok(Some(active)) if active["credential_epoch"] == job["credential_epoch"] => false,
+        Ok(Some(_)) => {
+            rotated_before_send.set(true);
+            true
+        }
+        _ => true,
+    };
+    let post = |headers: &[(&str, &str)]| {
+        push.client
+            .post_status_with_pre_send(&url, headers, body, &cancelled, &pre_send_cancelled)
+    };
     let response = match s(row, "delivery_mode") {
-        SIGNED | ADMIN_SIGNED => signed_post(
-            &secret,
-            s(row, "subscription_id"),
-            message_id,
-            body,
-            |headers| push.client.post_status(&url, headers, body, &cancelled),
-        ),
+        SIGNED | ADMIN_SIGNED => {
+            signed_post(&secret, s(row, "subscription_id"), message_id, body, post)
+        }
         BEARER | SELF_BEARER => {
             let token =
                 std::str::from_utf8(&secret).map_err(|_| "Invalid stored event credential")?;
-            push.client.post_status(
-                &url,
-                &[
-                    ("Content-Type", "application/json"),
-                    ("Authorization", &format!("Bearer {token}")),
-                ],
-                body,
-                &cancelled,
-            )
+            post(&[
+                ("Content-Type", "application/json"),
+                ("Authorization", &format!("Bearer {token}")),
+            ])
         }
-        _ => return Ok(Outcome::Failed(None)),
+        _ => return Ok(Some(Outcome::Failed(None))),
     };
-    Ok(Outcome::from_http(response))
+    Ok((!rotated_before_send.get()).then(|| Outcome::from_http(response)))
 }
 // Measure the encoded contents (excluding the quotes) exactly as serde_json writes them.
 fn fit_json_string(raw: &str, max_raw: usize, max_json: usize) -> &str {
@@ -947,6 +959,9 @@ fn deliver(hub: &HubEngine, job: &Value) -> Result<(), String> {
     if hub.inner.closed.load(Ordering::Acquire) {
         return Ok(());
     }
+    let Some(outcome) = outcome else {
+        return requeue_rotated(db, job);
+    };
     let frame = db.transaction(|c| {
         if current_node(c, &row)?.is_none() { return Ok(None); }
         let now = now_ms();
@@ -1234,6 +1249,40 @@ mod tests {
 
     #[test]
     fn rotation_between_reservation_and_dequeue_refunds_the_unsent_attempt() {
+        check_rotation_before_post(false);
+    }
+
+    #[test]
+    fn rotation_during_tls_refunds_the_unsent_attempt_and_retries_with_new_credentials() {
+        check_rotation_before_post(true);
+    }
+
+    fn check_rotation_before_post(during_tls: bool) {
+        use crate::core::http_boundary::{accept_test_client, read_head};
+        use std::io::{BufReader, Read, Write};
+
+        let cert = rustls::pki_types::CertificateDer::from(
+            include_bytes!("../../../tests/hub/fixtures/localhost-cert.der").to_vec(),
+        );
+        let pem = include_str!("../../../tests/hub/fixtures/localhost-key.pem")
+            .lines()
+            .filter(|s| !s.starts_with("---"))
+            .collect::<String>();
+        let key = rustls::pki_types::PrivatePkcs8KeyDer::from(B64.decode(pem).unwrap());
+        let server = Arc::new(
+            rustls::ServerConfig::builder()
+                .with_no_client_auth()
+                .with_single_cert(vec![cert.clone()], key.into())
+                .unwrap(),
+        );
+        let mut trust = rustls::RootCertStore::empty();
+        trust.add(cert).unwrap();
+        let client = EgressClient::for_loopback_tests(Arc::new(
+            rustls::ClientConfig::builder()
+                .with_root_certificates(trust)
+                .with_no_client_auth(),
+        ));
+
         let dir = TestDirectory(std::env::temp_dir().join(crate::support::random_uuid_v4()));
         let peer = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         peer.set_nonblocking(true).unwrap();
@@ -1245,7 +1294,7 @@ mod tests {
                 "token",
                 false,
                 auth.advertised_name(),
-                Push::with_self_service("token", "localhost", "localhost", EgressClient::default()),
+                Push::with_self_service("token", "localhost", "localhost", client),
             )
             .unwrap(),
         );
@@ -1285,15 +1334,52 @@ mod tests {
         let db = &hub.inner.db;
         let reserve_one = || db.transaction(|c| Ok(reserve(c, 1)?.0.remove(0))).unwrap();
         let stale = reserve_one();
-        assert_eq!(subscribe("new-token"), id);
-        let rates = hub.inner.push.rates.lock().unwrap().clone();
-        deliver(&hub, &stale).unwrap();
-        assert_eq!(peer.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
-        assert_eq!(
-            *hub.inner.push.rates.lock().unwrap(),
-            rates,
-            "Stale job reached egress"
-        );
+        let accept = || {
+            let socket = accept_test_client(&peer).unwrap();
+            socket.set_nonblocking(false).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            socket
+                .set_write_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            socket
+        };
+        if during_tls {
+            thread::scope(|scope| {
+                let job = scope.spawn(|| deliver(&hub, &stale));
+                let mut socket = accept();
+                let mut tls = rustls::ServerConnection::new(server.clone()).unwrap();
+                // Read ClientHello without sending any TLS response. The worker
+                // already captured the old credential, but cannot have sent HTTP.
+                assert!(tls.read_tls(&mut socket).unwrap() > 0);
+                tls.process_new_packets().unwrap();
+                assert_eq!(subscribe("new-token"), id);
+                let mut stream = rustls::Stream::new(&mut tls, &mut socket);
+                match stream.read(&mut [0; 1]) {
+                    Ok(0) => (),
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::UnexpectedEof
+                                | io::ErrorKind::ConnectionReset
+                                | io::ErrorKind::BrokenPipe
+                        ) => {}
+                    result => panic!("Expected connection closure before POST: {result:?}"),
+                }
+                job.join().unwrap().unwrap();
+            });
+        } else {
+            assert_eq!(subscribe("new-token"), id);
+            let rates = hub.inner.push.rates.lock().unwrap().clone();
+            deliver(&hub, &stale).unwrap();
+            assert_eq!(peer.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            assert_eq!(
+                *hub.inner.push.rates.lock().unwrap(),
+                rates,
+                "Stale job reached egress"
+            );
+        }
         assert_eq!(
             db.query(
                 "SELECT status,attempts,last_status FROM hub_event_deliveries",
@@ -1316,6 +1402,30 @@ mod tests {
             db.query("SELECT status,attempts FROM hub_event_deliveries", &[])
                 .unwrap(),
             [json!({"status":"in_flight","attempts":1})]
+        );
+
+        thread::scope(|scope| {
+            let job = scope.spawn(|| deliver(&hub, &fresh));
+            let mut stream =
+                rustls::StreamOwned::new(rustls::ServerConnection::new(server).unwrap(), accept());
+            let mut reader = BufReader::new(&mut stream);
+            let head = read_head(&mut reader, 8192).unwrap();
+            assert_eq!(head.method, "POST");
+            assert_eq!(head.headers["authorization"], "Bearer new-token");
+            let mut body = vec![0; head.length];
+            reader.read_exact(&mut body).unwrap();
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["eventId"], sent["signal_id"]);
+            stream
+                .write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
+                .unwrap();
+            stream.flush().unwrap();
+            job.join().unwrap().unwrap();
+        });
+        assert_eq!(
+            db.query("SELECT status,attempts FROM hub_event_deliveries", &[])
+                .unwrap(),
+            [json!({"status":"delivered","attempts":1})]
         );
     }
 

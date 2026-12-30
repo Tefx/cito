@@ -916,24 +916,8 @@ impl EgressClient {
         })
     }
 
-    /// Settle on the final status and headers without consuming a success body.
-    pub(super) fn post_status(
-        &self,
-        url: &url::Url,
-        headers: &[(&str, &str)],
-        body: &[u8],
-        cancelled: &dyn Fn() -> bool,
-    ) -> io::Result<EgressResponse> {
-        self.post_with_options(url, headers, body, (Some(cancelled), None), false, |d| {
-            resolve(url, d)
-        })
-    }
-
-    /// Like `post_status`, with an additional guard that ends when HTTP transmission starts.
-    #[allow(
-        dead_code,
-        reason = "Webhook epoch integration lands in a sibling change"
-    )]
+    /// Settle on the final status and headers without consuming the response body.
+    /// The additional pre-send guard ends when HTTP transmission starts.
     pub(super) fn post_status_with_pre_send(
         &self,
         url: &url::Url,
