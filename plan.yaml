@@ -119750,7 +119750,7 @@ phases:
   - id: v139.oidc-url-and-legacy-hub
     name: 'Wave 2: OIDC Canonical-URL Cache Binding, Rename Dir-fsync & 33-Char Legacy
       Hub Migration'
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [V139-SEC-OIDC-URL] core/login.rs, core/daemon/slots.rs, core/transport.rs,\
       \ core/config.rs: Bind OIDC token cache admission to the canonical Hub endpoint\
@@ -119804,6 +119804,21 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-30T13:47:41.482497Z'
+    done_at: '2026-12-30T14:06:11.911046+00:00'
+    evidence: 'Rebased cleanly and fast-forwarded onto main as e1d01ca86988b700342774009b986d89c5e942c0
+      (original commit 82abde9e; 7 files, +282/-41; worktree removed; codegraph synced
+      7 files / 542 nodes). Closed [V139-SEC-OIDC-URL] and [V139-DURABILITY-LEGACY](b,c):
+      OIDC caches now require matching canonical Hub URL (equivalent spellings & same-endpoint
+      renames preserve token; repointing rejects before RPC/SSE; unbound legacy cache
+      requires sign-in); complete_hub_rename fsyncs OIDC cache parent dir before clearing
+      journal (failed dir-sync leaves journal intact for replay); loaded 33-char legacy
+      Hub name routes and renames cleanly while brand-new 33-char names remain rejected.
+      Verified: clippy --all-targets -D warnings PASS, --lib primitives/config/login/slots/transport
+      151 passed / 2 ignored, --test hub 4 passed, --test native config_and_hubs 61
+      passed / 1 pre-existing base failure (`gui_purge_removes_credentials_idempotency_hub_history_and_personal_profile_data`
+      failing on base a5564313 at `!f.state.join("activity").exists()` — logged for
+      v139.consolidate alongside legacy 33-char CLI/MCP selectors, unbound OIDC cache
+      test fixtures, and daemon/mod.rs + http_actions/prepare.rs publishers).'
   - id: v139.sec-owner-token
     name: 'Wave 2: Shared Cross-Principal owner_token Redaction (KV, Snapshot Fallback
       & SSE)'
