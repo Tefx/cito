@@ -119315,6 +119315,7 @@ phases:
     depends_on:
     - v138.consolidate
     - v138.r1-repair
+    - v138.r2-repair
     agent: gate-reviewer
   - id: v138.r1-repair
     name: Close 3 v138.gate FULL Findings (Shim Dispatch, cli::control_request Visibility,
@@ -119404,3 +119405,32 @@ phases:
       -D warnings PASS, --lib cli/control_client/presentation/hub::http 62 passed
       / 1 ignored, --test native distribution/discovery_and_setup 68 passed / 1 ignored,
       occupied-port rollback test 1 passed.'
+  - id: v138.r2-repair
+    name: Update Stale HOST_HUB_BIND_FAILED Assertions in core/daemon/tests.rs
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [V138-SHARED-PRIMS] crates/cito-native/src/core/daemon/tests.rs:invalid_host_hub_reload_preserves_running_server:\
+      \ Update the reload error assertion (`:12110`) and `set_host_hub` action error\
+      \ assertion (`:12137`) so the occupied-port bind-failure case (`(\"port\", json!(occupied_port))`)\
+      \ asserts the structured `HOST_HUB_BIND_FAILED:` prefix introduced by `v138.r1-repair`,\
+      \ while preserving `INVALID_INPUT:` assertions for the malformed config inputs\
+      \ (`auth_mode`, `token`, out-of-range `port`, invalid `bind`) and keeping all\
+      \ running-server/rollback preservation assertions intact.\n\nImplementation\
+      \ Notes (Non-Binding):\n- Witness: `crates/cito-native/src/core/daemon/tests.rs:12090-12142`\
+      \ (`invalid_host_hub_reload_preserves_running_server`), lines `12110` and `12137`.\n\
+      \nBoundary:\nOwner: software-engineer. Local repository test-file edit only;\
+      \ zero Cargo.toml version bump, zero Git tags/releases, zero live ~/.cito/ or\
+      \ Cito.app mutations.\nscope:\n  allowed_paths:\n    - \"crates/cito-native/src/core/daemon/tests.rs\"\
+      \n  blocked_paths:\n    - \"plan.yaml\"\n    - \"crates/cito-native/Cargo.toml\"\
+      \n    - \"bin/cito-native-darwin-arm64\"\n    - \"bin/cito-ui-darwin-arm64\"\
+      \n    - \"plugins/*/bin/**\"\n\nAdmit:\nTargeted unit test `core::daemon::tests::invalid_host_hub_reload_preserves_running_server`\
+      \ and Clippy pass with zero warnings; zero edits outside `allowed_paths`.\n\n\
+      Recovery:\nIf an unexpected failure requires changes outside `allowed_paths`,\
+      \ stop and report exact path:line rather than editing out-of-scope files."
+    verification: cargo test --locked -p cito-native --lib core::daemon::tests::invalid_host_hub_reload_preserves_running_server
+      && cargo clippy --locked -p cito-native --all-targets -- -D warnings
+    refs:
+    - crates/cito-native/src/core/daemon/tests.rs
+    depends_on:
+    - v138.r1-repair
+    agent: software-engineer
