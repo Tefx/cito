@@ -306,24 +306,9 @@ pub(super) fn copy_grant_receipt(
     Ok(())
 }
 
-// A retry may propose a new signal ID. Everything else, including opaque payload
-// bytes, remains part of the original intent.
-fn same_intent(row: &Value, data: &Value, bytes: &[u8]) -> Result<bool, String> {
-    let original = stored_bytes(row, "data")?;
-    if original == bytes {
-        return Ok(true);
-    }
-    if !data["signal_id"].is_string() || !row["signal_id"].is_string() {
-        return Ok(false);
-    }
-    let Ok(mut saved) = serde_json::from_slice::<Value>(&original) else {
-        return Ok(false);
-    };
-    if !saved.is_object() {
-        return Ok(false);
-    }
-    saved["signal_id"] = data["signal_id"].clone();
-    Ok(saved == *data)
+// Compare the submitted bytes, not parsed JSON or the Hub's delivery projection.
+fn same_intent(row: &Value, bytes: &[u8]) -> Result<bool, String> {
+    Ok(stored_bytes(row, "data")? == bytes)
 }
 
 pub(super) fn copy_delivery_hint(receipt: &mut Value, source: &Value) {
@@ -471,6 +456,12 @@ pub(super) fn publish(
             }
         }
     }
+    // Ordinary wire publications have no exact-parent authority. Reject the
+    // selector before either replay lookup, including for pre-upgrade rows.
+    // The Human reply writer supplies its own source selection and ACK logic.
+    if raw.is_some() && !scoped_reply && !data["parent_seq"].is_null() {
+        return Err("INVALID_INPUT: parent_seq requires an exact reply operation".into());
+    }
     let signal_id = data["signal_id"].as_str();
     let sender = caller
         .map(|p| s(p, "principal_id"))
@@ -485,7 +476,7 @@ pub(super) fn publish(
             if row["subject"] != subject || row["sender_principal_id"] != json!(sender) && !owns_principal(s(&row,"sender_principal_id"),caller) {
                 return Err(IDEMPOTENCY_CONFLICT.into());
             }
-            if (n(&row,"scoped") != 0) != scoped_reply || !same_intent(&row,data,&bytes)? {
+            if (n(&row,"scoped") != 0) != scoped_reply || !same_intent(&row,&bytes)? {
                 if signal_id.is_some() && row["signal_id"] == data["signal_id"] {
                     return Err("INVALID_INPUT: signal_id already belongs to a different publication".into());
                 }
@@ -500,7 +491,7 @@ pub(super) fn publish(
     // BEGIN IMMEDIATE serializes admission across all writers, including upgraded databases.
     if let Some(id) = signal_id {
         if let Some(row) = one(c,"SELECT seq,subject,sender_principal_id,delivery_hint, scoped_reply_intent IS NOT NULL AS scoped, hex(COALESCE(scoped_reply_intent,data)) AS data_hex FROM hub_signals WHERE signal_id=? ORDER BY seq LIMIT 1", &[json!(id)])? {
-            if row["subject"] != subject || (n(&row,"scoped") != 0) != scoped_reply || stored_bytes(&row,"data")? != bytes.as_ref() || oidc(caller) && !owns_principal(s(&row,"sender_principal_id"),caller) {
+            if row["subject"] != subject || (n(&row,"scoped") != 0) != scoped_reply || !same_intent(&row,&bytes)? || oidc(caller) && !owns_principal(s(&row,"sender_principal_id"),caller) {
                 return Err("INVALID_INPUT: signal_id already belongs to a different publication".into());
             }
             let mut receipt = json!({"stream":SIGNALS,"seq":row["seq"],"duplicate":true});
@@ -532,8 +523,7 @@ pub(super) fn publish(
             granted_parent_seq = Some(admit_scoped_reply(c, row, reg, data, caller, now)?);
         }
     }
-    // Older publications can still be replayed above, but new replies must
-    // not supply an unusable exact reference.
+    // Scoped and Human replies cannot publish an unusable exact reference.
     if data.get("parent_seq").is_some_and(|seq| {
         (scoped_reply || !seq.is_null()) && (!data["in_reply_to"].is_string() || !valid_seq(seq))
     }) {

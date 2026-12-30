@@ -639,6 +639,9 @@ impl HubEngine {
                         None,
                     ));
                 }
+                if p.get("parent_seq").is_some() {
+                    return Err("INVALID_INPUT: parent_seq belongs in the reply payload".into());
+                }
                 let data = if scoped_reply {
                     serde_json::from_slice::<Value>(&raw)
                         .map_err(|_| "INVALID_INPUT: scoped_reply requires a JSON signal")?

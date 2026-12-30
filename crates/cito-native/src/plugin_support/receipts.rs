@@ -2,7 +2,6 @@ use super::{now_ms, Result};
 use serde_json::{json, Value};
 
 pub const MAX_WAKE_RECEIPTS: usize = 128;
-const WAKE_RESERVATION_TTL_MS: u64 = 1_800_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WakeReceipt {
@@ -37,7 +36,8 @@ impl WakeReceipt {
 
 #[derive(Clone, Copy, Debug)]
 enum StoredWakeReceipt {
-    // Legacy reservations have no timestamp; their age cannot be inferred.
+    // Preserve the optional timestamp on disk, but never use age as proof
+    // that submission did not happen.
     InFlight(Option<u64>),
     Confirmed,
 }
@@ -65,15 +65,9 @@ impl StoredWakeReceipt {
             Self::Confirmed => None,
         }
     }
-
-    fn is_stale(self, now: u64) -> bool {
-        self.reserved_at()
-            .is_some_and(|at| now.saturating_sub(at) > WAKE_RESERVATION_TTL_MS)
-    }
 }
 
-// Only confirmed receipts are evicted for rollback. Stale reservations expire
-// independently and aren't restored by a rejected submission.
+// Only confirmed receipts can be evicted.
 #[derive(Debug, PartialEq, Eq)]
 pub struct EvictedWakeReceipt {
     index: usize,
@@ -88,17 +82,13 @@ pub struct WakeReceiptLedger {
 
 impl WakeReceiptLedger {
     pub fn lookup(&self, batch_id: &str) -> Option<WakeReceipt> {
-        self.lookup_at(batch_id, now_ms())
-    }
-
-    fn lookup_at(&self, batch_id: &str, now: u64) -> Option<WakeReceipt> {
         self.entries
             .iter()
-            .find(|(id, receipt)| id == batch_id && !receipt.is_stale(now))
+            .find(|(id, _)| id == batch_id)
             .map(|(_, receipt)| receipt.status())
     }
 
-    /// Reserve a new ID after reclaiming stale entries. Use `lookup` to handle replays first.
+    /// Reserve a new ID. Use `lookup` to handle replays first.
     /// `ledger_name` names the ledger in diagnostics (e.g. "Sample wake receipt ledger").
     pub fn reserve(
         &mut self,
@@ -114,10 +104,9 @@ impl WakeReceiptLedger {
         ledger_name: &str,
         now: u64,
     ) -> Result<Option<EvictedWakeReceipt>> {
-        if self.lookup_at(batch_id, now).is_some() {
+        if self.lookup(batch_id).is_some() {
             return Err(format!("{ledger_name} already contains this batch"));
         }
-        self.entries.retain(|(_, receipt)| !receipt.is_stale(now));
         let evicted = if self.entries.len() == MAX_WAKE_RECEIPTS {
             let index = self
                 .entries
@@ -361,10 +350,7 @@ mod tests {
             WakeReceiptLedger::from_ordered_object(&ordered),
         ] {
             let ledger = ledger.unwrap();
-            assert_eq!(
-                ledger.lookup_at(" z ", u64::MAX),
-                Some(WakeReceipt::InFlight)
-            );
+            assert_eq!(ledger.lookup(" z "), Some(WakeReceipt::InFlight));
             assert_eq!(ledger.lookup("a"), Some(WakeReceipt::Confirmed));
             assert_eq!(ledger.to_string_rows(), strings);
             assert_eq!(ledger.to_bool_rows(), flags);
@@ -384,18 +370,11 @@ mod tests {
     }
 
     #[test]
-    fn wake_receipt_reservation_reclaims_stale_entries_after_reload() -> Result<()> {
+    fn uncertain_wake_still_fences_submission_after_thirty_minutes_and_reload() -> Result<()> {
         let name = "Sample wake receipt ledger";
         let now = 2_000_000;
-        let cutoff = now - 1_800_000;
         let mut ledger = WakeReceiptLedger::default();
-        assert_eq!(ledger.reserve_at("confirmed", name, cutoff - 1)?, None);
-        assert!(ledger.confirm("confirmed"));
-        assert_eq!(ledger.reserve_at("stale", name, cutoff - 1)?, None);
-        assert_eq!(ledger.reserve_at("boundary", name, cutoff)?, None);
-        for i in 3..MAX_WAKE_RECEIPTS {
-            assert_eq!(ledger.reserve_at(&i.to_string(), name, cutoff + 1)?, None);
-        }
+        assert_eq!(ledger.reserve_at("uncertain", name, now - 1_800_001)?, None);
         let mut object = serde_json::Map::new();
         ledger.write_ordered_object(&mut object);
         for reloaded in [
@@ -404,28 +383,13 @@ mod tests {
             WakeReceiptLedger::from_ordered_object(&Value::Object(object)),
         ] {
             let mut reloaded = reloaded.unwrap();
-            assert_eq!(reloaded.lookup_at("stale", now), None);
-            assert_eq!(reloaded.lookup_at("stale", 0), Some(WakeReceipt::InFlight));
-            assert_eq!(
-                reloaded.lookup_at("boundary", now),
-                Some(WakeReceipt::InFlight)
-            );
-            assert!(reloaded.reserve_at("boundary", name, now).is_err());
+            assert_eq!(reloaded.lookup("uncertain"), Some(WakeReceipt::InFlight));
+            assert!(reloaded.reserve_at("uncertain", name, now).is_err());
             assert_eq!(reloaded.reserve_at("new", name, now)?, None);
-            assert_eq!(
-                reloaded.lookup_at("confirmed", now),
-                Some(WakeReceipt::Confirmed)
-            );
-            assert!(reloaded.rollback("new", None));
-            assert!(!reloaded.confirm("stale"));
-            assert_eq!(reloaded.reserve_at("stale", name, now)?, None);
-            assert_eq!(
-                reloaded.lookup_at("stale", now),
-                Some(WakeReceipt::InFlight)
-            );
+            assert_eq!(reloaded.lookup("uncertain"), Some(WakeReceipt::InFlight));
+            assert!(reloaded.confirm("uncertain"));
+            assert_eq!(reloaded.lookup("uncertain"), Some(WakeReceipt::Confirmed));
         }
-        assert_eq!(ledger.reserve_at("stale", name, now)?, None);
-        assert_eq!(ledger.lookup_at("stale", now), Some(WakeReceipt::InFlight));
         Ok(())
     }
 

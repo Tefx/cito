@@ -106,7 +106,6 @@ fn sent_reservation(
     db: &crate::core::database::Connection,
     hub: &str,
     target: Option<&str>,
-    now: u64,
     slot: &crate::core::transport::HubClient,
     scoped_key: impl Fn(&str, &str, &str) -> String,
 ) -> Result<Option<Value>, String> {
@@ -115,9 +114,10 @@ fn sent_reservation(
     let find = |id: &str| {
         let lookup = |url| {
             db.query(
-            "SELECT * FROM local_sent_idempotency WHERE hub=? AND dedup_id=? AND expires_at_ms>?",
-            &[json!(hub), json!(scoped_key(principal, url, id)), json!(now)],
-        ).map(|mut rows| rows.pop())
+                "SELECT * FROM local_sent_idempotency WHERE hub=? AND dedup_id=?",
+                &[json!(hub), json!(scoped_key(principal, url, id))],
+            )
+            .map(|mut rows| rows.pop())
         };
         let endpoint = slot.endpoint();
         let raw = string(&slot.config, "url");
@@ -150,8 +150,8 @@ fn sent_reservation(
     }
     let mut old = None;
     db.query_while(
-        "SELECT DISTINCT to_listener_id FROM local_sent_idempotency WHERE hub=? AND expires_at_ms>? AND to_listener_id IS NOT ?",
-        &[json!(hub), json!(now), json!(target)],
+        "SELECT DISTINCT to_listener_id FROM local_sent_idempotency WHERE hub=? AND to_listener_id IS NOT ?",
+        &[json!(hub), json!(target)],
         |row| {
             old = find(string(&row, "to_listener_id"))?;
             if old.is_some() && target.is_some() {
@@ -216,6 +216,9 @@ struct OutboundSendContext {
     cross_principal: bool,
     #[serde(default)]
     reply_grant: Option<ReplyGrantReceipt>,
+    // Legacy rows may have been keyed; only positively unkeyed rows can expire.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unkeyed: bool,
     host_name: String,
     target_harness: String,
     target_title: String,
@@ -320,6 +323,7 @@ impl OutboundSendContext {
                     &slot.identity,
                 ),
             reply_grant: None,
+            unkeyed: false,
             target_user: string(target, "owner_user").into(),
             target_harness: string(target, "harness").into(),
             target_title: string(target, "title").into(),
@@ -763,14 +767,13 @@ impl HubAccess {
         };
         let reserved = |db: &crate::core::database::Connection,
                         hub: &str,
-                        target: Option<&str>,
-                        now|
+                        target: Option<&str>|
          -> Result<Option<Value>, String> {
             if requested_key.is_none() {
                 return Ok(None);
             }
             let slot = self.slot(hub)?;
-            let old = sent_reservation(db, hub, target, now, slot, scoped_key)?;
+            let old = sent_reservation(db, hub, target, slot, scoped_key)?;
             if let Some(row) = &old {
                 check_payload(row, hub)?;
             }
@@ -780,8 +783,8 @@ impl HubAccess {
             Some(NodeAddress::Canonical(id)) => Some(id),
             _ => None,
         };
-        let guard_fallback = |db: &crate::core::database::Connection, error: &str, now| {
-            if reserved(db, hub, id.as_deref(), now)?.is_some() {
+        let guard_fallback = |db: &crate::core::database::Connection, error: &str| {
+            if reserved(db, hub, id.as_deref())?.is_some() {
                 Err(error.to_owned())
             } else {
                 Ok(())
@@ -805,14 +808,14 @@ impl HubAccess {
             scoped_key(string(&slot.identity, "principal_id"), endpoint, endpoint)
         });
         let legacy_principals = std::cell::OnceCell::new();
-        let local_reservation = |db: &crate::core::database::Connection, now| {
+        let local_reservation = |db: &crate::core::database::Connection| {
             let Some((slot, key)) = route_slot.zip(fallback_key.as_ref()) else {
                 return Ok(None);
             };
             let lookup = |key: &str| {
                 db.query(
-                    "SELECT * FROM local_sent_idempotency WHERE fallback_key=? AND expires_at_ms>?",
-                    &[json!(key), json!(now)],
+                    "SELECT * FROM local_sent_idempotency WHERE fallback_key=?",
+                    &[json!(key)],
                 )
                 .map(|mut rows| rows.pop())
             };
@@ -847,8 +850,8 @@ impl HubAccess {
             }
             if old.is_none() {
                 db.query_while(
-                    "SELECT * FROM local_sent_idempotency WHERE hub='local' AND fallback_key IS NULL AND expires_at_ms>?",
-                    &[json!(now)],
+                    "SELECT * FROM local_sent_idempotency WHERE hub='local' AND fallback_key IS NULL",
+                    &[],
                     |row| {
                         let principals = legacy_principals.get_or_init(|| -> Result<Vec<Value>, String> {
                             if let Some(slot) = local_slot {
@@ -902,19 +905,19 @@ impl HubAccess {
             Ok::<_, ToolError>((target, from_id))
         };
         let local = if fallback_key.is_some() {
-            self.state.db.read(|db| local_reservation(db, now_ms()))?
+            self.state.db.read(local_reservation)?
         } else {
             None
         };
-        let direct_reservation = |db: &crate::core::database::Connection, now| {
+        let direct_reservation = |db: &crate::core::database::Connection| {
             if requested_key.is_some() && self.slot(hub).is_ok_and(|slot| slot.auth_valid()) {
-                reserved(db, hub, id.as_deref(), now)
+                reserved(db, hub, id.as_deref())
             } else {
                 Ok(None)
             }
         };
         let direct = if local.is_none() && requested_key.is_some() {
-            self.state.db.read(|db| direct_reservation(db, now_ms()))?
+            self.state.db.read(direct_reservation)?
         } else {
             None
         };
@@ -943,9 +946,7 @@ impl HubAccess {
                         if local_slot.is_some()
                             && legacy_code(&error) == Some(ErrorCode::HubUnavailable) =>
                     {
-                        self.state
-                            .db
-                            .read(|db| guard_fallback(db, &error, now_ms()))?;
+                        self.state.db.read(|db| guard_fallback(db, &error))?;
                         ("local", prepare("local", Some(&error))?, Some(error))
                     }
                     Err(error) => return Err(error),
@@ -960,16 +961,17 @@ impl HubAccess {
                 )?;
                 context.scoped_reply = prepared.0.scoped_reply;
                 context.parent_seq = parent_seq;
+                context.unkeyed = requested_key.is_none();
                 Ok((route, prepared, fallback_error, context))
             })();
             self.state.db.transaction(|c| {
                 let now = now_ms();
                 // Preparation can race publication or retirement. An existing
                 // reservation owns the outcome, even if preparation failed.
-                if let Some(old) = local_reservation(c, now)? {
+                if let Some(old) = local_reservation(c)? {
                     return Ok(Ok((old, None)));
                 }
-                if let Some(old) = direct_reservation(c, now)? {
+                if let Some(old) = direct_reservation(c)? {
                     return Ok(Ok((old, None)));
                 }
                 let (hub, prepared, fallback_error, mut context) = match preparation {
@@ -981,9 +983,11 @@ impl HubAccess {
                     return Err(STALE_HUB.into());
                 }
                 if let Some(error) = &fallback_error {
-                    guard_fallback(c, error, now)?;
+                    guard_fallback(c, error)?;
                 }
-                c.execute("DELETE FROM local_sent_idempotency WHERE expires_at_ms<=?", &[json!(now)])?;
+                // Age is not evidence of non-publication. A caller-supplied key
+                // must keep its receipt (or its fence) even after Hub history expires.
+                c.execute("DELETE FROM local_sent_idempotency WHERE expires_at_ms<=? AND CASE WHEN json_valid(human_context) THEN json_type(human_context,'$.unkeyed')='true' END", &[json!(now)])?;
                 let canonical = string(&prepared.0.row, "listener_id");
                 if let Some((from_id, parent)) = human.and(context.from_id.as_deref()).zip(reply_to.as_str())
                     .filter(|_| !context.scoped_reply || parent_seq.is_some())
@@ -1037,7 +1041,7 @@ impl HubAccess {
             None
         };
         if authority_unavailable && reservation["status"] == "PENDING_PUBLISH" {
-            return Err("HUB_UNAVAILABLE: Local fallback publication is still pending".into());
+            return Err(format!("HUB_UNAVAILABLE: {UNKNOWN}").into());
         }
         let outbound_context = |slot: &crate::core::transport::HubClient,
                                 row: &Value,
@@ -1109,23 +1113,21 @@ impl HubAccess {
         if prepared.is_none() && reservation["status"] == "PENDING_PUBLISH" {
             let slot = self.slot(string(&reservation, "hub"))?;
             let signal_id = string(&reservation, "signal_id");
-            if let Some(seq) = slot.sent_sequence(signal_id)? {
-                // sent_receipt proves publication but carries no read timestamp or delivery hint.
-                if reservation["expires_at_ms"]
-                    .as_u64()
-                    .is_none_or(|expiry| expiry <= now_ms())
-                {
-                    return Err(UNKNOWN.into());
-                }
-                if outbound_context(slot, &reservation, None)
-                    .and_then(|context| settle(slot, &reservation, signal_id, seq, &context, None))
-                    .is_err()
-                {
-                    maintenance_warning = Some(HISTORY_WARNING);
-                }
-                reservation["seq"] = json!(seq);
-                reservation["status"] = json!("wake_accepted");
+            // A missing receipt cannot distinguish an uncommitted send from
+            // one whose Hub row was pruned (or whose Hub cannot prove it).
+            let seq = slot
+                .sent_sequence(signal_id)
+                .map_err(|error| format!("{error}. {UNKNOWN}"))?
+                .ok_or(UNKNOWN)?;
+            // sent_receipt proves publication but carries no read timestamp or delivery hint.
+            if outbound_context(slot, &reservation, None)
+                .and_then(|context| settle(slot, &reservation, signal_id, seq, &context, None))
+                .is_err()
+            {
+                maintenance_warning = Some(HISTORY_WARNING);
             }
+            reservation["seq"] = json!(seq);
+            reservation["status"] = json!("wake_accepted");
         }
         let hub = string(&reservation, "hub");
         let receipt = |public_id: &str,
@@ -1171,22 +1173,16 @@ impl HubAccess {
                 scoped_signal_id: format_signal_reference(hub, signal_id, true),
             }
         };
-        let pending = reservation["status"] == "PENDING_PUBLISH";
         if mode == SendMode::ReconcileOnly {
-            // sent_sequence can return None (including on older Hubs), or the
-            // reservation may expire during that RPC. Neither permits a send.
             let slot = self.slot(hub)?;
             if reservation["status"] != "wake_accepted"
                 || !slot.auth_valid()
                 || slot.closed.load(Ordering::Acquire)
-                || reservation["expires_at_ms"]
-                    .as_u64()
-                    .is_none_or(|expiry| expiry <= now_ms())
             {
                 return Err(UNKNOWN.into());
             }
         }
-        if !pending {
+        let Some((target, from_id)) = prepared else {
             let (signal_id, seq) = publication_receipt(&reservation, None)?;
             let slot = if authority_unavailable {
                 if !reservation["fallback_public_id"].is_string() {
@@ -1266,37 +1262,9 @@ impl HubAccess {
                 &reservation,
                 context.as_ref(),
             ));
-        }
-        let slot = self.slot(hub)?;
-        let (target, from_id) = match prepared {
-            Some(prepared) => prepared,
-            None => {
-                let context = reservation["human_context"]
-                    .as_str()
-                    .map(serde_json::from_str::<OutboundSendContext>)
-                    .transpose()
-                    .map_err(|e| e.to_string())?;
-                let canonical = string(&reservation, "to_listener_id");
-                if let Some(context) = context.filter(|context| context.scoped_reply) {
-                    (exact_target(slot, canonical), context.from_id)
-                } else {
-                    let target = match verified_alias {
-                        Some(target) => target,
-                        None => {
-                            self.resolve_send_target(hub, to, None, Some(canonical), exact_reply)?
-                        }
-                    };
-                    if target.scoped_reply {
-                        return Err(
-                            "FORBIDDEN_TARGET_SCOPE: Original publication was not a scoped reply"
-                                .into(),
-                        );
-                    }
-                    let from_id = self.admit_send(hub, &target, sender)?;
-                    (target, from_id)
-                }
-            }
         };
+        // Only the caller that created the reservation may publish it.
+        let slot = self.slot(hub)?;
         let canonical = string(&target.row, "listener_id");
         let dedup = string(&reservation, "dedup_id");
         let endpoint = json!([slot.identity["principal_id"], host, harness, session]).to_string();
@@ -1316,9 +1284,9 @@ impl HubAccess {
                 // distinct operation fails before publication there; never retry
                 // an exact request through the legacy operation.
                 request["parent_seq"] = json!(parent_seq);
-                slot.rpc("send_exact_reply_from_human", &request)?
+                slot.rpc("send_exact_reply_from_human", &request)
             } else {
-                slot.rpc("send_reply_from_human", &request)?
+                slot.rpc("send_reply_from_human", &request)
             }
         } else {
             let local_sender = match context.from_id.as_deref() {
@@ -1330,10 +1298,26 @@ impl HubAccess {
                 signal["parent_seq"] = json!(seq);
             }
             if context.scoped_reply {
-                slot.publish_scoped_reply(canonical, &signal, dedup)?
+                slot.publish_scoped_reply(canonical, &signal, dedup)
             } else {
                 signal["target_generation"] = target.row["binding_generation"].clone();
-                slot.rpc("js_publish",&json!({"subject":format!("cito.signal.{canonical}"),"data_b64":STANDARD.encode(serde_json::to_vec(&signal).map_err(|e|e.to_string())?),"opts":{"msgID":dedup}}))?
+                slot.rpc("js_publish",&json!({"subject":format!("cito.signal.{canonical}"),"data_b64":STANDARD.encode(serde_json::to_vec(&signal).map_err(|e|e.to_string())?),"opts":{"msgID":dedup}}))
+            }
+        };
+        let published = match published {
+            Ok(receipt) => receipt,
+            Err(error) => {
+                // Embedded RPC errors come from before commit, not from a
+                // lost transport receipt. Release only this rejected attempt.
+                if slot.local.is_some() {
+                    if let Err(cleanup) = self.state.db.execute(
+                        "DELETE FROM local_sent_idempotency WHERE hub=? AND dedup_id=? AND signal_id=? AND status='PENDING_PUBLISH'",
+                        &[json!(hub), json!(dedup), json!(signal_id)],
+                    ) {
+                        eprintln!("Could not release rejected send reservation: {cleanup}");
+                    }
+                }
+                return Err(error.into());
             }
         };
         context.reply_grant = Some(

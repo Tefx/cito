@@ -374,7 +374,10 @@ pub(super) fn publish_human_reply_at(
     if let Some(mid) = msg_id.as_deref().or(supplied_sig) {
         if let Some(row) = one(c,"SELECT seq,signal_id,subject,sender_principal_id,delivery_hint,CAST(COALESCE(scoped_reply_intent,data) AS TEXT) AS data FROM hub_signals WHERE msg_id=? AND created_ms>=?",&[json!(mid), json!(duplicate_cutoff(&stream,now))])? {
             let stored = parse(&row,"data");
-            if !principal_matches(s(&row,"sender_principal_id"),sender) || row["subject"] != format!("cito.signal.{key}") || stored["from"]["host_id"] != host_id || stored["from"]["harness"] != "human" || stored["message"] != text || stored["in_reply_to"] != json!(in_reply_to) || stored["parent_seq"] != json!(parent_seq) {
+            // This RPC supplies structured reply arguments rather than a payload
+            // blob. Match the caller-controlled payload fields; generated node
+            // metadata and an omitted signal ID come from the original receipt.
+            if !principal_matches(s(&row,"sender_principal_id"),sender) || row["subject"] != format!("cito.signal.{key}") || stored["from"]["host_id"] != host_id || stored["from"]["host_name"] != host_name || stored["from"]["harness"] != "human" || stored["message"] != text || stored["in_reply_to"] != json!(in_reply_to) || stored["parent_seq"] != json!(parent_seq) || supplied_sig.is_some_and(|sig| row["signal_id"] != sig) {
                 return Err("IDEMPOTENCY_CONFLICT: reply payload differs".into());
             }
             let mut receipt = json!({"ok":true,"seq":row["seq"],"signal_id":row["signal_id"],"acked_at_ms":null,"error":null});

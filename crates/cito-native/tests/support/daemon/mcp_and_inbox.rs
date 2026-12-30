@@ -3232,7 +3232,7 @@ fn inbox_peek_references_ack_only_their_own_published_signal() {
 }
 
 #[test]
-fn pending_publish_constraint_failure_recovers_exact_id_and_dedup_sequence() {
+fn rejected_embedded_publish_releases_its_key_and_retry_commits_once() {
     let f = Fixture::new(json!({}));
     let meta = f.provider("delivered_unconfirmed");
     f.daemon(&[]);
@@ -3241,14 +3241,19 @@ fn pending_publish_constraint_failure_recovers_exact_id_and_dedup_sequence() {
     db.execute("CREATE TRIGGER reject_publish BEFORE INSERT ON hub_signals BEGIN SELECT RAISE(ABORT,'injected failure'); END",&[]).unwrap();
     let args = json!({"to":target["listener_id"],"message":"Recovery","idempotency_key":"same"});
     assert_eq!(send_human_result(&f, args.clone())["http_status"], 400);
-    let row = f.rows("SELECT * FROM local_sent_idempotency")[0].clone();
+    assert!(f.rows("SELECT 1 FROM local_sent_idempotency").is_empty());
+    assert!(db
+        .query("SELECT seq FROM hub_signals", &[])
+        .unwrap()
+        .is_empty());
+    db.execute("DROP TRIGGER reject_publish", &[]).unwrap();
+    let recovered = send_human(&f, args.clone());
+    let row = &f.rows("SELECT request_hash,status,signal_id,seq FROM local_sent_idempotency")[0];
     assert_eq!(
         row["request_hash"],
         cito_native::core::identity::hash(&json!(["Recovery", Value::Null]).to_string())
     );
-    assert_eq!(row["status"], "PENDING_PUBLISH");
-    db.execute("DROP TRIGGER reject_publish", &[]).unwrap();
-    let recovered = send_human(&f, args.clone());
+    assert_eq!(row["status"], "wake_accepted");
     assert_eq!(recovered["signal_id"], row["signal_id"]);
     assert_eq!(send_human(&f, args)["seq"], recovered["seq"]);
     assert_eq!(
@@ -6556,6 +6561,77 @@ fn mcp_inbox_fences_retained_authority_and_send_replays_after_revocation() {
             .unwrap(),
         vec![json!({"signal_id":id})]
     );
+}
+
+#[test]
+fn mcp_uncertain_send_after_thirty_minutes_recovers_or_reports_unknown_without_waking_again() {
+    let f = Fixture::new(json!({}));
+    let meta = f.provider("delivered");
+    f.daemon(&[]);
+    let target = enroll(&f, meta);
+    let mut args = json!({"to":target["canonical_listener_id"],"message":"Original wake","idempotency_key":"original"});
+    let send = |args: &Value| f.tool("cito_send", args.clone(), json!({}));
+    let wakes = || {
+        fs::read_to_string(f.state.join("plugins/fixture/calls.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|call| call["op"] == "wake")
+            .count()
+    };
+    let db = f.db("state.sqlite");
+    db.execute("CREATE TRIGGER lose_receipt BEFORE UPDATE OF status ON local_sent_idempotency BEGIN SELECT RAISE(ABORT,'lost receipt'); END", &[]).unwrap();
+    let original = send(&args);
+    assert!(original["maintenance_warning"].is_string());
+    wait(|| wakes() == 1);
+
+    let now = cito_native::plugins::now_ms();
+    db.execute("UPDATE local_sent_idempotency SET expires_at_ms=?, expires_at_iso=? WHERE signal_id=? AND status='PENDING_PUBLISH'", &[json!(now-1),json!(cito_native::core::identity::iso(now-1)),original["signal_id"].clone()]).unwrap();
+    let hub = f.db("hub.sqlite");
+    hub.transaction(|c| {
+        c.execute("INSERT INTO hub_meta(key,json_val) VALUES('stream:CITO_SIGNALS',?) ON CONFLICT(key) DO UPDATE SET json_val=excluded.json_val", &[json!(json!({"max_age":3_600_000_000_000i64,"duplicate_window":1_800_000_000_000i64}).to_string())])?;
+        c.execute("UPDATE hub_signals SET created_ms=?,msg_id=NULL WHERE seq=?", &[json!(now-1_800_001),original["seq"].clone()])?;
+        Ok(())
+    }).unwrap();
+    let recovered = send(&args);
+    assert_eq!(recovered["seq"], original["seq"]);
+    assert_eq!(recovered["signal_id"], original["signal_id"]);
+    assert_eq!(wakes(), 1);
+
+    // Restore ordinary stream retention; the next Hub write prunes the aged
+    // original. A control send proves the target can still publish and wake.
+    hub.execute(
+        "DELETE FROM hub_meta WHERE key IN ('stream:CITO_SIGNALS','last_maintenance_ms')",
+        &[],
+    )
+    .unwrap();
+    db.execute("DROP TRIGGER lose_receipt", &[]).unwrap();
+    let mut control = args.clone();
+    control["message"] = json!("Control wake");
+    control["idempotency_key"] = json!("control");
+    let control = send(&control);
+    wait(|| wakes() == 2);
+    let rows = || {
+        hub.query("SELECT seq,signal_id FROM hub_signals", &[])
+            .unwrap()
+    };
+    let expected = vec![json!({"seq":control["seq"],"signal_id":control["signal_id"]})];
+    assert_eq!(rows(), expected);
+    for _ in 0..2 {
+        let outcome = f.tool_result("cito_send", args.clone(), json!({}));
+        assert_eq!(outcome["isError"], true, "{outcome}");
+        assert!(
+            outcome.to_string().contains("Send outcome unknown"),
+            "{outcome}"
+        );
+    }
+    args["message"] = json!("Mutated retry");
+    assert!(f
+        .tool_result("cito_send", args, json!({}))
+        .to_string()
+        .contains("IDEMPOTENCY_KEY_CONFLICT"));
+    assert_eq!(rows(), expected);
+    assert_eq!(wakes(), 2);
 }
 
 #[test]

@@ -3447,6 +3447,11 @@ fn reply_acks_a_parent_at_the_transaction_retention_boundary() -> Result<(), Str
             let mut request = json!({"to":"sender","in_reply_to":parent,"parent_seq":seq,"message":"Answer","pruned_parent_receipt":true,"reply_signal_id":format!("reply-{parent}"),"msg_id":parent});
             let (receipt, acked) = reply(&request)?;
             assert_eq!(reply(&request)?, (receipt.clone(), None));
+            for (field, value) in [("parent_seq",json!(seq + 1)), ("host_name",json!("other")), ("reply_signal_id",json!("other"))] {
+                let mut altered = request.clone();
+                altered[field] = value;
+                assert!(reply(&altered).unwrap_err().starts_with("IDEMPOTENCY_CONFLICT:"));
+            }
             request["msg_id"] = json!(format!("retry-{parent}"));
             assert_eq!(reply(&request)?, (receipt.clone(), None));
             Ok((seq, now, receipt, acked))
@@ -5730,6 +5735,69 @@ fn reset_or_replacement_retires_receipts_even_across_a_legacy_clock_tie() -> Res
 }
 
 #[test]
+fn stream_retries_require_exact_bytes_and_no_unproven_parent() -> Result<(), String> {
+    let f = Fixture::new();
+    let request = |bytes: &[u8]| json!({"subject":"cito.signal.target","data_b64":B64.encode(bytes),"msg_id":"once"});
+    let original = br#"{"signal_id":"original","message":"Hello","count":1}"#;
+    let first = f.hub.rpc("js_publish", &request(original), None)?;
+    let replay = f.hub.rpc("js_publish", &request(original), None)?;
+    let mut expected = first.clone();
+    expected["duplicate"] = json!(true);
+    assert_eq!(replay, expected);
+    for altered in [
+        br#"{ "signal_id": "original", "message": "Hello", "count": 1 }"#.as_slice(),
+        br#"{"message":"Hello","signal_id":"original","count":1}"#,
+        br#"{"signal_id":"original","message":"\u0048ello","count":1}"#,
+        br#"{"signal_id":"original","message":"Hello","count":"1"}"#,
+        br#"{"signal_id":"original","message":"Hello","count":1.0}"#,
+        br#"{"signal_id":"other","message":"Hello","count":1}"#,
+    ] {
+        assert!(
+            f.hub.rpc("js_publish", &request(altered), None).is_err(),
+            "{altered:?}"
+        );
+    }
+    let mut ignored_selector = request(original);
+    ignored_selector["parent_seq"] = json!(1);
+    assert!(f.hub.rpc("js_publish", &ignored_selector, None).is_err());
+    let parent = br#"{"signal_id":"old-reply","in_reply_to":"missing","parent_seq":1}"#;
+    for op in ["js_publish", "stream_publish", "nc_publish"] {
+        let mut fresh = request(parent);
+        fresh["msg_id"] = json!("fresh");
+        assert!(f
+            .hub
+            .rpc(op, &fresh, None)
+            .unwrap_err()
+            .contains("exact reply operation"));
+    }
+    // Model a row admitted by an older writer. Its exact bytes still cannot
+    // authorize the ordinary publication's unproven selector on replay.
+    f.hub.inner.db.execute(
+        &format!(
+            "UPDATE hub_signals SET signal_id='old-reply',data={}",
+            blob_literal(parent)
+        ),
+        &[],
+    )?;
+    for keyed in [true, false] {
+        let mut replay = request(parent);
+        if !keyed {
+            replay.as_object_mut().unwrap().remove("msg_id");
+        }
+        assert!(f
+            .hub
+            .rpc("js_publish", &replay, None)
+            .unwrap_err()
+            .contains("exact reply operation"));
+    }
+    assert_eq!(
+        f.hub.inner.db.query("SELECT seq FROM hub_signals", &[])?,
+        [json!({"seq":first["seq"]})]
+    );
+    Ok(())
+}
+
+#[test]
 fn authenticated_receipts_precede_fresh_validation_and_bind_intent() -> Result<(), String> {
     let f = Fixture::new();
     let a = principal("alice");
@@ -5743,12 +5811,14 @@ fn authenticated_receipts_precede_fresh_validation_and_bind_intent() -> Result<(
     };
     let first = send(&a, "target", "first", "hello", 1)?;
     save(2)?;
-    let replay = send(&a, "target", "candidate", "hello", 1)?;
+    let replay = send(&a, "target", "first", "hello", 1)?;
     assert_eq!(replay["seq"], first["seq"]);
     assert_eq!(replay["signal_id"], "first");
-    assert!(send(&a, "target", "candidate", "other", 1)
-        .unwrap_err()
-        .starts_with("IDEMPOTENCY_CONFLICT:"));
+    for message in ["hello", "other"] {
+        assert!(send(&a, "target", "candidate", message, 1)
+            .unwrap_err()
+            .starts_with("IDEMPOTENCY_CONFLICT:"));
+    }
     assert_eq!(
         send(&b, "target", "second", "hello", 2)?["duplicate"],
         false
