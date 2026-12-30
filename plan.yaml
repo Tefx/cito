@@ -120738,7 +120738,7 @@ phases:
   - id: v139.r3-repair
     name: 'R3 Repair: Interrupted Shared-Root Activity Reconciliation for Regenerated
       Owned Ledgers (v139)'
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [interrupted-cleanup-blocked-by-regenerated-owned-ledger / V139-SEC-PURGE]\
       \ crates/cito-native/src/core/setup/integration.rs:213-375, crates/cito-native/src/plugin_support/files.rs:287-350,\
@@ -120786,3 +120786,5 @@ phases:
     depends_on:
     - v139.r2-repair
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-30T17:29:58.467689Z'
