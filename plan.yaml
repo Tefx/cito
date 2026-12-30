@@ -117808,7 +117808,7 @@ phases:
       (30 contrast checks across 20 pixel pairs, min 6.16:1).'
   - id: v137.verify-runtime
     name: Runtime & Acceptance Matrix Verification (SPEC §3, Container/MCP/Webhook/CLI/Fences)
-    status: pending
+    status: claimed
     description: "step_type: verification\nrepo_change_policy: no_repo_change\nscope:\n\
       \  blocked_paths:\n    - plan.yaml\n\nSpec Authority: /tmp/cito-v039-spec/SPEC.md\
       \ (§3 Acceptance & Verification Matrix).\n\nDeliver:\n- Independently verify\
@@ -117859,10 +117859,12 @@ phases:
     - v137.r6-repair
     - v137.r7-repair
     agent: integration-verifier
+    claimed_by: integration-verifier
+    claimed_at: '2026-12-30T03:21:04.379217Z'
   - id: v137.blind-verify
     name: Black-Box Public Surface Verification (Mode A CLI, MCP tools/list & Error
       Contracts)
-    status: pending
+    status: claimed
     description: "step_type: verification\nrepo_change_policy: no_repo_change\nscope:\n\
       \  blocked_paths:\n    - plan.yaml\n\nSpec Authority: /tmp/cito-v039-spec/SPEC.md\
       \ (M1.1, M2, M3, M5 public CLI/MCP/HTTP contracts).\n\nDeliver:\n- Mode A black-box\
@@ -117901,10 +117903,12 @@ phases:
     - v137.r6-repair
     - v137.r7-repair
     agent: blind-tester
+    claimed_by: blind-tester
+    claimed_at: '2026-12-30T03:21:04.379806Z'
   - id: v137.uiux-audit
     name: Blind Multimodal UI/UX Audit (Dark & Light Actuals on Visum vs v2 Approved
       Plates)
-    status: pending
+    status: claimed
     description: "step_type: review\nrepo_change_policy: no_repo_change\nscope:\n\
       \  blocked_paths:\n    - plan.yaml\n\n[REQUIRES_SKILL: ui-craft]\n\nSpec Authority:\
       \ docs/UI_CONTRACT.md (binding text wins over plates where annotated) and all\
@@ -117952,10 +117956,12 @@ phases:
     - v137.r6-repair
     - v137.r7-repair
     agent: uiux-auditor
+    claimed_by: uiux-auditor
+    claimed_at: '2026-12-30T03:21:04.380284Z'
   - id: v137.doc-parity
     name: Documentation & Website Parity Review (S1 Windows L1+L2 & S2 Baseline Docs
       Sync)
-    status: pending
+    status: claimed
     description: "step_type: review\nrepo_change_policy: no_repo_change\nscope:\n\
       \  blocked_paths:\n    - plan.yaml\n\nSpec Authority: /tmp/cito-v039-spec/SPEC.md\
       \ (S1, S2.1–S2.5, M5.6-doc) and AGENTS.md Language & Neutral Examples Policy.\n\
@@ -117999,10 +118005,12 @@ phases:
     - v137.r6-repair
     - v137.r7-repair
     agent: doc-reviewer
+    claimed_by: doc-reviewer
+    claimed_at: '2026-12-30T03:21:04.380768Z'
   - id: v137.gate
     name: Independent MILESTONE_GATE / FULL Acceptance Gate (v0.39.0 Unified Feature
       & UX Milestone)
-    status: pending
+    status: claimed
     description: "step_type: gate\nrepo_change_policy: no_repo_change\nscope:\n  blocked_paths:\n\
       \    - plan.yaml\n\nGate Scope: MILESTONE_GATE / FULL for Phase v137 (`33a686433694a112ff5f2f39f49bc706cec6c2af..HEAD`)\
       \ against `/tmp/cito-v039-spec/SPEC.md`, `/tmp/cito-v039-spec/UI_CONTRACT_DELTA.md`,\
@@ -118055,6 +118063,8 @@ phases:
     - v137.r6-repair
     - v137.r7-repair
     agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-30T03:21:04.381379Z'
   - id: v137.r1-repair
     name: Post-Verification Repair Round 1 (Inbox Button Treatment, WCAG Harness +
       Visum v4, 9 Doc Parity Fixes, Whoami is_admin Race)
