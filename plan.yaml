@@ -119087,7 +119087,7 @@ phases:
       warnings PASS (25.01s), cargo test --lib -- cli 54 passed / 0 failed / 1 ignored.'
   - id: v138.split-core-plugins
     name: Behavior-Preserving Split of core/plugins.rs ([V138-SPLIT-MONO] Plugins)
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [V138-SPLIT-MONO] (#40b, Monolith B, strictly behavior-preserving)\
       \ crates/cito-native/src/core/plugins.rs (3,302 lines) — Split core/plugins.rs\
@@ -119118,6 +119118,14 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-30T11:02:34.767609Z'
+    done_at: '2026-12-30T11:16:15.787244+00:00'
+    evidence: 'Rebased cleanly and fast-forwarded onto main as e8a6a3e66b8fd6a077b9c37f599882959f720f9c
+      (original commit fb2b1e5d; 8 files changed, 3480 insertions, 3395 deletions;
+      worktree removed). Split core/plugins.rs into lean mod.rs (52 lines) + manifest,
+      discovery, profile, runtime, daemon, and tests submodules preserving all 55
+      public exports (without restoring random_* re-exports), tightened manifest admission
+      rules, and all 39 original test names. Verified: clippy --all-targets -D warnings
+      PASS (10.03s), cargo test --lib -- plugins 52 passed / 0 failed / 3 ignored.'
   - id: v138.daemon-state-and-projection-split
     name: DaemonService Subsystem State & core/daemon/projection.rs Split ([V138-DAEMON-STATE],
       [V138-SPLIT-MONO] Projection)
