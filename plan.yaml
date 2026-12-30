@@ -119033,7 +119033,7 @@ phases:
       4 passed, --test native plugins/mcp_and_inbox 215 passed / 0 failed / 1 ignored.'
   - id: v138.split-core-cli
     name: Behavior-Preserving Split of core/cli.rs ([V138-SPLIT-MONO] CLI)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [V138-SPLIT-MONO] (#40b, Monolith A, strictly behavior-preserving)\
       \ crates/cito-native/src/core/cli.rs (3,987 lines) — Split core/cli.rs into\
@@ -119061,9 +119061,11 @@ phases:
     depends_on:
     - v138.core-shared-prims-and-layer
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-30T11:02:34.767023Z'
   - id: v138.split-core-plugins
     name: Behavior-Preserving Split of core/plugins.rs ([V138-SPLIT-MONO] Plugins)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [V138-SPLIT-MONO] (#40b, Monolith B, strictly behavior-preserving)\
       \ crates/cito-native/src/core/plugins.rs (3,302 lines) — Split core/plugins.rs\
@@ -119092,10 +119094,12 @@ phases:
     depends_on:
     - v138.core-shared-prims-and-layer
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-30T11:02:34.767609Z'
   - id: v138.daemon-state-and-projection-split
     name: DaemonService Subsystem State & core/daemon/projection.rs Split ([V138-DAEMON-STATE],
       [V138-SPLIT-MONO] Projection)
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
       Deliver:\n- [V138-DAEMON-STATE] (#42-rust, strictly behavior-preserving) crates/cito-native/src/core/daemon/mod.rs:278-319\
       \ — Group DaemonService's 38+ flat mutable fields into cohesive subsystem structs\
@@ -119132,6 +119136,8 @@ phases:
     depends_on:
     - v138.core-shared-prims-and-layer
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-30T11:02:34.768134Z'
   - id: v138.consolidate
     name: Phase v138 Cross-Track Consolidation & Full Verification Suite
     status: pending
