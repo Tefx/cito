@@ -51,6 +51,38 @@ impl Drop for Fixture {
     }
 }
 #[test]
+fn committed_human_reply_falls_back_to_local_read_without_claiming_a_hub_ack() -> Result<(), String>
+{
+    let f = Fixture::with_harness("human")?;
+    let db = &f.state.db;
+    for (seq, receipt, expected_at) in [
+        (1, Some(json!({"parent_seq":1,"acked_at_ms":null})), None),
+        (2, Some(json!({"acked_at_ms":20})), Some(20)),
+        (3, None, None),
+    ] {
+        f.seed("parent", seq)?;
+        let row = f.rows()?.pop().unwrap();
+        if seq == 1 {
+            db.transaction(|c| {
+                settle_human_reply_parent(c, &row, Some(&json!({"parent_seq":2,"acked_at_ms":10})))
+            })?;
+            assert!(f.rows()?.last().unwrap()["acknowledged_at_ms"].is_null());
+        }
+        db.transaction(|c| settle_human_reply_parent(c, &row, receipt.as_ref()))?;
+        let row = f.rows()?.pop().unwrap();
+        let at = row["acknowledged_at_ms"].as_i64().unwrap();
+        assert!(at > 0);
+        if let Some(expected) = expected_at {
+            assert_eq!(at, expected);
+        }
+        assert!(row["hub_ack_source"].is_null());
+        assert_eq!(row["state"], "STORED_PASSIVE");
+    }
+    assert!(db.query("SELECT 1 FROM pending_hub_acks", &[])?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn passive_restore_and_claim_fence_foreign_rows_before_freezing_a_card() -> Result<(), String> {
     let f = Fixture::new()?;
     let l = f.listener()?;

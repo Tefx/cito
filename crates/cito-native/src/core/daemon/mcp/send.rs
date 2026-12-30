@@ -7,32 +7,6 @@ fn target_visible(row: &Value, own_principal: bool) -> bool {
     row["scope"] == "workspace" || own_principal
 }
 
-// Older Hubs use acked_at_ms for both retained and pruned parents. Newer
-// Hubs distinguish them on request. Neither receipt queues another ACK.
-fn human_reply_read_time(result: &Value) -> Option<i64> {
-    ["acked_at_ms", "parent_pruned_at_ms"]
-        .into_iter()
-        .find_map(|key| result[key].as_i64().filter(|&at| at > 0))
-}
-
-#[cfg(test)]
-#[test]
-fn human_reply_read_time_accepts_both_hub_receipt_generations() {
-    assert_eq!(human_reply_read_time(&json!({"acked_at_ms":10})), Some(10));
-    assert_eq!(
-        human_reply_read_time(&json!({"acked_at_ms":null,"parent_pruned_at_ms":20})),
-        Some(20)
-    );
-    assert_eq!(
-        human_reply_read_time(&json!({"acked_at_ms":10,"parent_pruned_at_ms":20})),
-        Some(10)
-    );
-    assert_eq!(
-        human_reply_read_time(&json!({"acked_at_ms":null,"parent_pruned_at_ms":"invalid"})),
-        None
-    );
-}
-
 /// Stream ACKs identify the submitted signal by sequence; Human replies also
 /// return the canonical signal ID, which can differ on idempotent replay.
 fn publication_receipt(result: &Value, submitted: Option<&Value>) -> Result<(String, u64), String> {
@@ -1118,12 +1092,7 @@ impl HubAccess {
                 }))?;
                 if let Some(((from_id, parent), parent_seq)) = human.and(context.from_id.as_deref()).zip(reply_to.as_str()).zip(parent_seq) {
                     if let Some(row) = local_reply_parent(c, slot, from_id, parent, canonical, (Some(parent_seq), None))? {
-                        if let Some(remote) = published.filter(|r| r["parent_seq"] == parent_seq) {
-                            crate::core::state::apply_hub_ack(c, &row, &json!({"seq":parent_seq,"signal_id":parent,"acked_at_ms":remote["acked_at_ms"]}))?;
-                        } else if let Some(at) = published.map_or_else(|| Some(now_ms() as i64), human_reply_read_time) {
-                            // An explicit reply is local read intent even when the Hub had no live parent.
-                            crate::core::state::mark_signal_acknowledged(c, &row, &json!(at))?;
-                        }
+                        crate::core::state::settle_human_reply_parent(c, &row, published)?;
                         crate::core::state::reconcile_wake_retry(c, hub, from_id)?;
                     }
                 }

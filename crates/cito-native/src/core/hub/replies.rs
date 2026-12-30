@@ -141,10 +141,11 @@ impl HubEngine {
         }
         let chat=required(f,"external_chat_id")?;
         let user=required(f,"external_user_id")?;
-        let (binding, target) = channel_return(c, id, chat, user, thread, now_ms())?;
+        let now = now_ms();
+        let (binding, target) = channel_return(c, id, chat, user, thread, now)?;
         let request=json!({"to":required(&target,"from_listener_id")?,"message":required(f,"text")?,"in_reply_to":target["signal_id"],"in_reply_to_is_raw":true,"pruned_parent_receipt":true});
         let context = Caller { principal: Some(&binding), remote_ingress: stored_remote_ingress(&binding) };
-        let (reply, request)=publish_human_reply(c,context,id,&request,Some(n(&target,"seq")),&mut events)?;
+        let (reply, request)=publish_human_reply_at(c,context,id,&request,Some(n(&target,"seq")),now,&mut events)?;
         if let Some(request)=request { ack_frames=Self::ack_frames(c,&request)?; }
         record_processed_reply(c, id, update)?;
         Ok(json!({"op":"reply_ack","update_id":update,"ok":true,"signal_id":reply["signal_id"],"error":null}))
@@ -162,14 +163,10 @@ pub(super) fn channel_return(
     quote: Option<&str>,
     now: i64,
 ) -> Result<(Value, Value), String> {
-    let mut bindings = c.query(
-        "SELECT * FROM hub_human_channels WHERE plugin_id=?",
-        &[json!(plugin)],
+    let bindings = c.query(
+        &format!("SELECT * FROM ({EXTERNAL_BINDINGS}) WHERE plugin_id=? AND chat=? AND user=?"),
+        &[json!(plugin), json!(chat), json!(user)],
     )?;
-    bindings.retain(|binding| {
-        let config = parse(binding, "user_config_json");
-        s(&config, "_external_chat_id") == chat && s(&config, "_external_user_id") == user
-    });
     if bindings.is_empty() {
         return Err("FORBIDDEN: external account is not bound".into());
     }
@@ -179,7 +176,8 @@ pub(super) fn channel_return(
             "LISTENER_NOT_FOUND: Message reference expired; reply to a recent message";
         let mut mapped = None;
         for binding in bindings {
-            // A stale or broken mapping must not select a different delivery.
+            // Count orphaned mappings retained by prune before checking eligibility.
+            // Otherwise a stale quote could select a different binding's delivery.
             let parts = c.query(
                 "SELECT m.seq,m.signal_id,m.from_listener_id,d.from_listener_id AS delivery_sender,
                         d.status,d.outcome_ms
@@ -240,6 +238,18 @@ pub(super) fn publish_human_reply(
     channel: &str,
     p: &Value,
     parent_seq: Option<i64>,
+    events: &mut Vec<Value>,
+) -> Result<(Value, Option<Value>), String> {
+    publish_human_reply_at(c, context, channel, p, parent_seq, now_ms(), events)
+}
+
+pub(super) fn publish_human_reply_at(
+    c: &Connection,
+    context: Caller<'_>,
+    channel: &str,
+    p: &Value,
+    parent_seq: Option<i64>,
+    now: i64,
     events: &mut Vec<Value>,
 ) -> Result<(Value, Option<Value>), String> {
     let sender = context
@@ -332,12 +342,37 @@ pub(super) fn publish_human_reply(
     {
         return Err("FORBIDDEN: Reserved Hub message ID".into());
     }
-    let now = now_ms();
     let stream = stream_config(c, SIGNALS)?;
     let cutoff = signal_cutoff(&stream, now);
-    // Receipt lookup must not depend on the current route or re-ack a reused parent ID.
+    let pruned_field = if p["pruned_parent_receipt"] == true {
+        "parent_pruned_at_ms"
+    } else {
+        "acked_at_ms"
+    };
+    // A replay reports existing settlement without ACKing a reused parent ID.
+    let replay_parent = |receipt: &mut Value| -> Result<(), String> {
+        let Some(parent) = in_reply_to else {
+            return Ok(());
+        };
+        let (human, _) = find_human(c, sender)?;
+        let row = one(c, "SELECT reply.created_ms, source.seq, source.acked_at_ms
+            FROM hub_signals reply LEFT JOIN hub_signals source
+              ON source.signal_id=?1 AND source.subject=?2 AND source.seq<reply.seq AND source.created_ms>=?3
+              AND source.seq=COALESCE(CASE WHEN json_valid(CAST(reply.data AS TEXT)) THEN json_extract(CAST(reply.data AS TEXT),'$.parent_seq') END,?4,source.seq)
+            WHERE reply.seq=?5 ORDER BY source.seq LIMIT 1",
+            &[json!(parent),json!(format!("cito.signal.{human}")),json!(cutoff),json!(parent_seq),receipt["seq"].clone()])?
+            .ok_or("STATE_ERROR: Committed reply receipt is missing")?;
+        if row["seq"].is_null() {
+            receipt[pruned_field] = row["created_ms"].clone();
+        } else {
+            receipt["parent_seq"] = row["seq"].clone();
+            receipt["acked_at_ms"] = row["acked_at_ms"].clone();
+        }
+        Ok(())
+    };
+    // Receipt lookup must not depend on the current route.
     if let Some(mid) = msg_id.as_deref().or(supplied_sig) {
-        if let Some(row) = one(c,"SELECT seq,signal_id,subject,created_ms,sender_principal_id,delivery_hint,CAST(COALESCE(scoped_reply_intent,data) AS TEXT) AS data,CASE WHEN json_valid(CAST(data AS TEXT)) THEN json_extract(CAST(data AS TEXT),'$.parent_seq') END AS effective_parent_seq FROM hub_signals WHERE msg_id=? AND created_ms>=?",&[json!(mid), json!(duplicate_cutoff(&stream,now))])? {
+        if let Some(row) = one(c,"SELECT seq,signal_id,subject,sender_principal_id,delivery_hint,CAST(COALESCE(scoped_reply_intent,data) AS TEXT) AS data FROM hub_signals WHERE msg_id=? AND created_ms>=?",&[json!(mid), json!(duplicate_cutoff(&stream,now))])? {
             let stored = parse(&row,"data");
             if !principal_matches(s(&row,"sender_principal_id"),sender) || row["subject"] != format!("cito.signal.{key}") || stored["from"]["host_id"] != host_id || stored["from"]["harness"] != "human" || stored["message"] != text || stored["in_reply_to"] != json!(in_reply_to) || stored["parent_seq"] != json!(parent_seq) {
                 return Err("IDEMPOTENCY_CONFLICT: reply payload differs".into());
@@ -345,15 +380,7 @@ pub(super) fn publish_human_reply(
             let mut receipt = json!({"ok":true,"seq":row["seq"],"signal_id":row["signal_id"],"acked_at_ms":null,"error":null});
             super::streams::copy_delivery_hint(&mut receipt, &row);
             copy_grant_receipt(c, &mut receipt, now)?;
-            if let Some(parent) = in_reply_to {
-                let (human,_) = find_human(c,sender)?;
-                if let Some(source) = one(c,"SELECT seq,acked_at_ms FROM hub_signals WHERE signal_id=?1 AND subject=?2 AND seq<?3 AND created_ms>=?4 AND acked_at_ms IS NOT NULL AND (?5 IS NULL OR seq=?5)",&[json!(parent),json!(format!("cito.signal.{human}")),row["seq"].clone(),json!(cutoff),json!(row["effective_parent_seq"].as_i64().or(parent_seq))])? {
-                    receipt["acked_at_ms"] = source["acked_at_ms"].clone();
-                    receipt["parent_seq"] = source["seq"].clone();
-                } else {
-                    receipt[if p["pruned_parent_receipt"] == true {"parent_pruned_at_ms"} else {"acked_at_ms"}] = row["created_ms"].clone();
-                }
-            }
+            replay_parent(&mut receipt)?;
             return Ok((receipt,None));
         }
     }
@@ -439,11 +466,14 @@ pub(super) fn publish_human_reply(
     let published = published.receipt;
     let signal_id = &published["signal_id"];
     let (ack_request, acked_at_ms) = if let Some((source, seq)) = in_reply_to.zip(retained_seq) {
-        // The retained source was already checked against this human inbox and target.
+        // Use the selection clock through settlement. A missing live ACK for
+        // this exact retained parent must roll back the reply, not report success.
         let request = json!({"node_id":human,"signal_ids":[source],"seq":seq,"channel_id":format!("{host_id}:{channel}")});
-        let acked = ack_with_audit(c, &request, None, pid, events)?;
-        let at = acked["acked_at_ms"].clone();
-        (Some(acked), at)
+        let acked = ack_with_audit(c, &request, None, pid, (now, cutoff), events)?;
+        let at = acked["acked_at_ms"]
+            .as_i64()
+            .ok_or("STATE_ERROR: Retained reply parent acknowledgment did not settle")?;
+        (Some(acked), json!(at))
     } else {
         (None, Value::Null)
     };
@@ -452,17 +482,13 @@ pub(super) fn publish_human_reply(
     if let Some(expires) = published.get("reply_grant_expires_at_ms") {
         receipt["reply_grant_expires_at_ms"] = expires.clone();
     }
-    if let Some(seq) = retained_seq {
+    if published["duplicate"] == true {
+        replay_parent(&mut receipt)?;
+    } else if let Some(seq) = retained_seq {
         receipt["parent_seq"] = json!(seq);
     } else if in_reply_to.is_some() {
-        // Both wire formats let a matching local copy converge. The legacy
-        // field is a compatibility timestamp, not a Hub ACK for a missing row.
-        let field = if p["pruned_parent_receipt"] == true {
-            "parent_pruned_at_ms"
-        } else {
-            "acked_at_ms"
-        };
-        receipt[field] = json!(now_ms());
+        // The legacy field is a compatibility timestamp, not a Hub ACK.
+        receipt[pruned_field] = json!(now);
     }
     Ok((receipt, ack_request))
 }

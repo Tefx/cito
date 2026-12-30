@@ -4,6 +4,15 @@ use super::*;
 const DELIVERY_MSG_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS hub_channel_delivery_msgs(plugin_id TEXT NOT NULL,principal_id TEXT NOT NULL,external_msg_id TEXT NOT NULL,signal_id TEXT NOT NULL,from_listener_id TEXT NOT NULL,seq INTEGER NOT NULL,PRIMARY KEY(plugin_id,principal_id,external_msg_id,seq,signal_id))";
 pub(super) const ACK_RETENTION_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
+// Lookup and retention must group quotes by the same external coordinates.
+pub(super) const EXTERNAL_BINDINGS: &str =
+    "SELECT plugin_id,principal_id,owner_user,enabled,remote_ingress,
+    json_extract(config,'$._external_chat_id') AS chat,
+    json_extract(config,'$._external_user_id') AS user
+    FROM (SELECT plugin_id,principal_id,owner_user,enabled,remote_ingress,
+                 CASE WHEN json_valid(user_config_json) THEN user_config_json END AS config
+          FROM hub_human_channels)";
+
 pub(super) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS hub_meta(key TEXT PRIMARY KEY,int_val INTEGER NOT NULL DEFAULT 0,json_val TEXT);
 CREATE TABLE IF NOT EXISTS hub_kv(key TEXT PRIMARY KEY,revision INTEGER NOT NULL,created_ms INTEGER NOT NULL,value BLOB NOT NULL,principal_id TEXT,scope TEXT);
@@ -290,16 +299,24 @@ pub(super) fn prune(c: &Connection) -> Result<(), String> {
         "DELETE FROM hub_channel_deliveries WHERE COALESCE(outcome_ms,delivered_ms)<? AND NOT EXISTS(SELECT 1 FROM hub_signals s WHERE s.seq=hub_channel_deliveries.seq AND s.signal_id=hub_channel_deliveries.signal_id)",
         &[json!(now - REPLY_WINDOW_MS)],
     )?;
-    // Do not turn an ambiguous quote into a reply to its surviving sibling when
-    // maintenance removes only one of the owning deliveries.
-    c.execute("DELETE FROM hub_channel_delivery_msgs AS m WHERE NOT EXISTS (
+    // Keep an orphaned quote mapping as long as a surviving delivery could
+    // otherwise win the lookup, including across principals at the same address.
+    c.execute(&format!("WITH bindings AS ({EXTERNAL_BINDINGS})
+               DELETE FROM hub_channel_delivery_msgs AS m WHERE NOT EXISTS (
                    SELECT 1 FROM hub_channel_deliveries d
                    WHERE d.plugin_id=m.plugin_id AND d.principal_id=m.principal_id AND d.seq=m.seq AND d.signal_id=m.signal_id
                ) AND NOT EXISTS (
                    SELECT 1 FROM hub_channel_delivery_msgs other JOIN hub_channel_deliveries d
                    USING (plugin_id,principal_id,seq,signal_id)
-                   WHERE other.plugin_id=m.plugin_id AND other.principal_id=m.principal_id AND other.external_msg_id=m.external_msg_id
-               )", &[])?;
+                   WHERE other.plugin_id=m.plugin_id AND other.external_msg_id=m.external_msg_id
+                     AND (other.principal_id=m.principal_id OR EXISTS (
+                         SELECT 1 FROM bindings a JOIN bindings b
+                           ON b.plugin_id=a.plugin_id AND b.chat=a.chat AND b.user=a.user
+                         WHERE a.plugin_id=m.plugin_id AND a.principal_id=m.principal_id
+                           AND b.principal_id=other.principal_id
+                           AND typeof(a.chat)='text' AND typeof(a.user)='text'
+                     ))
+               )"), &[])?;
     c.execute(
         "DELETE FROM hub_event_subscriptions WHERE expires_at_ms<=?",
         &[json!(now)],

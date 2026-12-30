@@ -9,7 +9,8 @@ impl HubEngine {
         id: &str,
         frame: &Value,
     ) -> Result<bool, String> {
-        let Some(current) = one(c, "SELECT s.subject,s.sender_principal_id,s.scoped_reply_recipient,b.principal_id FROM hub_channel_deliveries d JOIN hub_signals s ON s.seq=d.seq JOIN hub_human_channels b ON b.plugin_id=d.plugin_id AND b.principal_id=d.principal_id WHERE d.plugin_id=? AND d.reservation_id=? AND d.status='in_flight' AND b.enabled=1 AND b.binding_generation=? AND s.acked_at_ms IS NULL", &[json!(id),frame["delivery_id"].clone(),frame["binding_generation"].clone()])? else { return Ok(false); };
+        let cutoff = signal_cutoff(&stream_config(c, SIGNALS)?, now_ms());
+        let Some(current) = one(c, "SELECT s.subject,s.sender_principal_id,s.scoped_reply_recipient,b.principal_id FROM hub_channel_deliveries d JOIN hub_signals s ON s.seq=d.seq AND s.signal_id=d.signal_id JOIN hub_human_channels b ON b.plugin_id=d.plugin_id AND b.principal_id=d.principal_id WHERE d.plugin_id=? AND d.reservation_id=? AND d.status='in_flight' AND b.enabled=1 AND b.binding_generation=? AND s.acked_at_ms IS NULL AND s.created_ms>=?", &[json!(id),frame["delivery_id"].clone(),frame["binding_generation"].clone(),json!(cutoff)])? else { return Ok(false); };
         let node = subject_target(s(&current, "subject")).ok_or("Invalid delivery subject")?;
         Ok(kv_row(c, node)?.is_none_or(|row| {
             let reg = parse(&row, "value");

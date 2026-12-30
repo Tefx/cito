@@ -1462,6 +1462,41 @@ pub(super) fn apply_hub_ack(
     Ok(update_signal_ack(c, signal, at, Some(source))?.is_some())
 }
 
+// The daemon has matched this exact local parent to a committed reply. A
+// pruned parent, legacy receipt or sequence-only recovery is local read intent
+// but not proof of a live Hub ACK. None of these paths queues a second ACK.
+pub(super) fn settle_human_reply_parent(
+    c: &Connection,
+    signal: &Value,
+    published: Option<&Value>,
+) -> Result<(), String> {
+    let mut local_at = None;
+    if let Some(receipt) = published {
+        if !receipt["parent_seq"].is_null() && receipt["parent_seq"] != signal["seq"] {
+            return Ok(());
+        }
+        let ack_at = receipt["acked_at_ms"].as_i64().filter(|&at| at >= 0);
+        if receipt["parent_seq"] == signal["seq"] {
+            if let Some(at) = ack_at {
+                apply_hub_ack(
+                    c,
+                    signal,
+                    &json!({"seq":signal["seq"],"signal_id":signal["signal_id"],"acked_at_ms":at}),
+                )?;
+                return Ok(());
+            }
+        }
+        local_at = ack_at.or_else(|| {
+            receipt["parent_pruned_at_ms"]
+                .as_i64()
+                .filter(|&at| at >= 0)
+        });
+    }
+    let at = local_at.map_or_else(|| json!(now_ms()), |at| json!(at));
+    mark_signal_acknowledged(c, signal, &at)?;
+    Ok(())
+}
+
 fn update_signal_ack(
     c: &Connection,
     signal: &Value,

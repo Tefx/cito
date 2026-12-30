@@ -3388,6 +3388,155 @@ fn delivery_permits_expire_on_personal_edits_and_local_deferral_preserves_attemp
 }
 
 #[test]
+fn delivery_permit_rejects_expired_unpruned_signal() -> Result<(), String> {
+    let f = Fixture::new();
+    let owner = principal("alice");
+    f.load_channels(&["sample"])?;
+    f.bind("sample", &owner, "primary")?;
+    let node = listener_id(s(&owner, "principal_id"), "human", "default");
+    f.publish(&node, "queued")?;
+    let plugin = f.hub.plugin("sample")?;
+    let mut send = f.hub.reserve_deliveries(&plugin)?.remove(0);
+    f.hub.set_channels_active(true);
+    send["op"] = json!("delivery_check");
+    let permit = || f.hub.plugin_frame("sample", &send).unwrap()["allowed"].clone();
+    assert_eq!(permit(), true);
+
+    let db = &f.hub.inner.db;
+    db.execute(
+        "UPDATE hub_signals SET created_ms=1 WHERE seq=?",
+        &[send["seq"].clone()],
+    )?;
+    assert!(f.acked_at(&node, "queued")?.is_null());
+    assert!(!db.read(|c| HubEngine::delivery_allowed(c, "sample", &send))?);
+    assert_eq!(permit(), false);
+    Ok(())
+}
+
+#[test]
+fn reply_acks_a_parent_at_the_transaction_retention_boundary() -> Result<(), String> {
+    let f = Fixture::new();
+    let owner = principal("alice");
+    f.load_channels(&["sample"])?;
+    f.bind("sample", &owner, "primary")?;
+    f.hub.rpc(
+        "kv_put",
+        &json!({"key":"sender","data":{"state":"ACTIVE","binding_generation":1}}),
+        None,
+    )?;
+    let node = listener_id(s(&owner, "principal_id"), "human", "default");
+    let db = &f.hub.inner.db;
+    let local = crate::core::state::LocalState::open(&f.dir)?;
+    for (parent, elapsed_past_boundary) in [("at-cutoff", 0), ("expired", 1)] {
+        f.publish(&node, parent)?;
+        let (seq, now, receipt, acked) = db.transaction(|c| {
+            let seq = max_seq(c)?;
+            // A fresh clock read during ACK would see even the boundary parent as expired.
+            let now = now_ms() - 100;
+            let cutoff = signal_cutoff(&stream_config(c, SIGNALS)?, now);
+            c.execute("UPDATE hub_signals SET created_ms=? WHERE seq=?", &[json!(cutoff - elapsed_past_boundary), json!(seq)])?;
+            let reply = |request: &Value| publish_human_reply_at(
+                c,
+                Caller { principal: Some(&owner), remote_ingress: None },
+                "human",
+                request,
+                None,
+                now,
+                &mut Vec::new(),
+            );
+            let mut request = json!({"to":"sender","in_reply_to":parent,"parent_seq":seq,"message":"Answer","pruned_parent_receipt":true,"reply_signal_id":format!("reply-{parent}"),"msg_id":parent});
+            let (receipt, acked) = reply(&request)?;
+            assert_eq!(reply(&request)?, (receipt.clone(), None));
+            request["msg_id"] = json!(format!("retry-{parent}"));
+            assert_eq!(reply(&request)?, (receipt.clone(), None));
+            Ok((seq, now, receipt, acked))
+        })?;
+        let source = if elapsed_past_boundary == 0 {
+            assert_eq!(receipt["parent_seq"], seq);
+            assert_eq!(receipt["acked_at_ms"], now);
+            assert!(receipt.get("parent_pruned_at_ms").is_none());
+            assert_eq!(acked.unwrap()["seqs"], json!([seq]));
+            assert_eq!(f.acked_at(&node, parent)?, now);
+            json!("live")
+        } else {
+            assert!(receipt["parent_seq"].is_null());
+            assert!(receipt["acked_at_ms"].is_null());
+            assert_eq!(receipt["parent_pruned_at_ms"], now);
+            assert!(acked.is_none());
+            assert!(f.acked_at(&node, parent)?.is_null());
+            Value::Null
+        };
+        // Feed the committed Hub receipt to the same local settlement path as the daemon.
+        local.db.transaction(|c| {
+            c.execute("INSERT INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_title,message,created_at,expires_at_ms,state,hub_url,principal_id) VALUES('local',?,?,?,1,'bob','host','','Parent','2026-01-01T00:00:00.000Z',?,'RECEIVED','local://','none#alice')", &[json!(parent), json!(node), json!(seq), json!(now + 60_000)])?;
+            let row = one(c, "SELECT * FROM local_signals WHERE seq=?", &[json!(seq)])?.ok_or("Missing local fixture parent")?;
+            crate::core::state::settle_human_reply_parent(c, &row, Some(&receipt))?;
+            let settled = one(c, "SELECT acknowledged_at_ms,hub_ack_source FROM local_signals WHERE seq=?", &[json!(seq)])?;
+            assert_eq!(settled, Some(json!({"acknowledged_at_ms":now,"hub_ack_source":source})));
+            assert!(c.query("SELECT 1 FROM pending_hub_acks", &[])?.is_empty());
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn prune_keeps_quotes_ambiguous_across_principals_at_the_same_coordinate() -> Result<(), String> {
+    let f = Fixture::new();
+    f.load_channels(&["sample"])?;
+    let db = &f.hub.inner.db;
+    for who in ["alice", "bob", "carol"] {
+        let owner = principal(who);
+        f.bind("sample", &owner, "primary")?;
+        let chat = if who == "carol" { "other-room" } else { "room" };
+        db.execute("UPDATE hub_human_channels SET user_config_json=json_set(user_config_json,'$._external_chat_id',?,'$._external_user_id','user') WHERE principal_id=?", &[json!(chat),owner["principal_id"].clone()])?;
+        f.publish(
+            &listener_id(s(&owner, "principal_id"), "human", "default"),
+            who,
+        )?;
+        f.hub.delivery_result(
+            "sample",
+            &json!({"delivery_id":f.reserve("sample")?,"ok":true,"external_msg_id":"shared-quote"}),
+        )?;
+    }
+    let route = |chat, user| {
+        db.read(|c| channel_return(c, "sample", chat, user, Some("shared-quote"), now_ms()))
+    };
+    assert!(route("room", "user")
+        .unwrap_err()
+        .starts_with("AMBIGUOUS_REPLY:"));
+    assert_eq!(route("other-room", "user")?.0["principal_id"], "none#carol");
+    db.execute("UPDATE hub_signals SET created_ms=1 WHERE signal_id IN ('alice','carol'); UPDATE hub_channel_deliveries SET outcome_ms=1 WHERE signal_id IN ('alice','carol')", &[])?;
+    db.transaction(prune)?;
+    assert_eq!(
+        db.query("SELECT principal_id FROM hub_channel_deliveries", &[])?,
+        [json!({"principal_id":"none#bob"})]
+    );
+    assert!(route("room", "user")
+        .unwrap_err()
+        .starts_with("AMBIGUOUS_REPLY:"));
+    assert!(route("other-room", "user")
+        .unwrap_err()
+        .starts_with("LISTENER_NOT_FOUND:"));
+    assert!(db
+        .query(
+            "SELECT 1 FROM hub_channel_delivery_msgs WHERE principal_id='none#carol'",
+            &[]
+        )?
+        .is_empty());
+
+    db.execute(
+        "UPDATE hub_signals SET created_ms=1; UPDATE hub_channel_deliveries SET outcome_ms=1",
+        &[],
+    )?;
+    db.transaction(prune)?;
+    assert!(db
+        .query("SELECT 1 FROM hub_channel_delivery_msgs", &[])?
+        .is_empty());
+    Ok(())
+}
+
+#[test]
 fn storage_contention_is_not_a_terminal_reply_rejection() -> Result<(), String> {
     let f = Fixture::new();
     let frame = json!({"op":"inbound_reply","update_id":"42","external_chat_id":"room","external_user_id":"user","text":"Hello"});

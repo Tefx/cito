@@ -859,17 +859,7 @@ pub(super) fn ack(
     caller: Option<&Value>,
     events: &mut Vec<Value>,
 ) -> Result<Value, String> {
-    ack_with_audit(c, p, caller, principal_id(caller), events)
-}
-
-pub(super) fn ack_with_audit(
-    c: &Connection,
-    p: &Value,
-    caller: Option<&Value>,
-    audit_pid: &str,
-    events: &mut Vec<Value>,
-) -> Result<Value, String> {
-    ack_at(c, p, caller, audit_pid, now_ms(), events)
+    ack_at(c, p, caller, principal_id(caller), now_ms(), events)
 }
 
 pub(super) fn ack_at(
@@ -878,6 +868,18 @@ pub(super) fn ack_at(
     caller: Option<&Value>,
     audit_pid: &str,
     now: i64,
+    events: &mut Vec<Value>,
+) -> Result<Value, String> {
+    let cutoff = signal_cutoff(&stream_config(c, SIGNALS)?, now);
+    ack_with_audit(c, p, caller, audit_pid, (now, cutoff), events)
+}
+
+pub(super) fn ack_with_audit(
+    c: &Connection,
+    p: &Value,
+    caller: Option<&Value>,
+    audit_pid: &str,
+    (now, cutoff): (i64, i64),
     events: &mut Vec<Value>,
 ) -> Result<Value, String> {
     let node = required(p, "node_id")?;
@@ -889,7 +891,7 @@ pub(super) fn ack_at(
     };
     let subject = json!(format!("cito.signal.{node}"));
     let targets = json!(targets.to_string());
-    let cutoff = json!(signal_cutoff(&stream_config(c, SIGNALS)?, now));
+    let cutoff = json!(cutoff);
     let rows = c.query(&format!("UPDATE hub_signals SET acked_at_ms=COALESCE(acked_at_ms,?1),claimed_by_channel=NULL,claim_until_ms=NULL WHERE subject=?2 AND {selector} AND created_ms>=?4 RETURNING seq,signal_id,acked_at_ms"),
         &[json!(now),subject.clone(),targets.clone(),cutoff.clone()])?;
     let mut groups = std::collections::BTreeMap::<i64, Vec<&Value>>::new();
