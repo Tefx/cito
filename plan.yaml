@@ -117923,7 +117923,7 @@ phases:
   - id: v137.uiux-audit
     name: Blind Multimodal UI/UX Audit (Dark & Light Actuals on Visum vs v2 Approved
       Plates)
-    status: claimed
+    status: done
     description: "step_type: review\nrepo_change_policy: no_repo_change\nscope:\n\
       \  blocked_paths:\n    - plan.yaml\n\n[REQUIRES_SKILL: ui-craft]\n\nSpec Authority:\
       \ docs/UI_CONTRACT.md (binding text wins over plates where annotated) and all\
@@ -117973,6 +117973,12 @@ phases:
     agent: uiux-auditor
     claimed_by: uiux-auditor
     claimed_at: '2026-12-30T03:21:04.380284Z'
+    done_at: '2026-12-30T03:23:02.897195+00:00'
+    evidence: Carried forward validated uiux-audit POSITIVE_EVIDENCE (Visum cito-onboarding-ux
+      v4, 6/6 PROVEN, 44/44 contrast checks in /tmp/cito-v137-bindings-r2/uiux-audit.report.json)
+      plus 6 native post-change r4 renders inspected by gate-reviewer, with macOS
+      foreground focus explicitly excluded as UNPROVEN by user authorization; gate-reviewer
+      PASS at d60ac2c8 (/tmp/cito-v137-bindings-r9/gate.report.json, POSITIVE_GATE_EVIDENCE).
   - id: v137.doc-parity
     name: Documentation & Website Parity Review (S1 Windows L1+L2 & S2 Baseline Docs
       Sync)
