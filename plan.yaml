@@ -118718,3 +118718,496 @@ phases:
       disabled Automatic OIDC through enablement, pinned rejoins online/offline/mode-drift/disabled,
       unpinned legacy rejoins, explicit pinned fresh disabled invites, and Swift 2x3x2x2
       matrix.'
+- id: v138
+  name: V138 Build/CI Guardrails, Upward-Inversion Removal & Shared-Core De-bloat
+  status: pending
+  gate: All v138 ledger items ([V138-BUILD-REL], [V138-TEST-UPG], [V138-CI-GATES],
+    [V138-SCRIPTS-HERMETIC], [V138-LAYER-INV], [V138-SPLIT-MONO], [V138-DAEMON-STATE],
+    [V138-SHARED-PRIMS]) closed cleanly on merged HEAD; KEEP_TOGETHER modules (core/hub/management.rs,
+    core/config.rs, core/session_activity.rs, packaging/release.py) intact; zero version
+    bump, Git tags, releases, or ~/.cito/ / Cito.app mutations; pages.yml remains
+    workflow_dispatch-only; full required release-build, clippy, headless Swift, Rust
+    lib+nextest, Python, and Node suites pass; independent gate-reviewer PHASE_GATE
+    / FULL PASS with zero unapproved exclusions.
+  depends_on:
+  - v137
+  steps:
+  - id: v138.build-ci-scripts
+    name: Build/Release Compile, Upgrade Test, CI Gates & Hermetic Scripts ([V138-BUILD-REL],
+      [V138-TEST-UPG], [V138-CI-GATES], [V138-SCRIPTS-HERMETIC])
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [V138-BUILD-REL] (#38a) crates/cito-native/build.rs:34-39, crates/cito-native/tests/native.rs:7-9,\
+      \ crates/cito-native/tests/support/ui/mod.rs:10-12 — Make tests/native.rs compile\
+      \ cleanly in both debug and release profiles on macOS without regressing debug\
+      \ UI pipe tests (eliminate unconditional env!(\"CITO_TEST_BUILT_UI\") failure\
+      \ under --release via option_env! with explicit runtime error or unified built-UI\
+      \ path export).\n- [V138-TEST-UPG] (#38b) crates/cito-native/tests/support/daemon/config_and_hubs.rs:2112-2177\
+      \ (release_v024_persisted_history_survives_daemon_upgrade) — Assert PRAGMA user_version\
+      \ == 7 on the stopped v0.24.0 seed DB prior to launching the current daemon,\
+      \ then assert user_version == 8 and intact persisted history after upgrade startup.\n\
+      - [V138-CI-GATES] (#39) .github/workflows/{ci,release,pages}.yml, tests/macos/run_swift_tests.sh:1-18,\
+      \ site/scripts/site-ui.js, crates/cito-native/tests/support/site-clipboard.mjs,\
+      \ crates/cito-native/tests/support/distribution.rs:229-240, tools/capture_screenshots.py,\
+      \ deploy/hub/Dockerfile:1-21:\n  (a) Add --headless Layer 1 mode flag to tests/macos/run_swift_tests.sh\
+      \ (model/store/Markdown/foundation Swift unit tests without WindowServer-only\
+      \ modes) and invoke it in ci.yml (macos-15) and release.yml rebuild paths.\n\
+      \  (b) Add automated Node DOM/behavior tests for site/scripts/site-ui.js (theme\
+      \ toggle, 3-step workflow stepper, reply demo, docs TOC scrollspy) executed\
+      \ by both distribution.rs (ci.yml) and pages.yml. Keep pages.yml strictly workflow_dispatch-only.\n\
+      \  (c) Run python3 -m py_compile tools/*.py and tools/capture_screenshots.py\
+      \ --validate-fixture --dry-run in ci.yml (ensure combined --validate-fixture\
+      \ --dry-run executes cleanly without argparse error).\n  (d) Bring deploy/hub/Dockerfile\
+      \ into parity with deploy/hub/Dockerfile.release (HEALTHCHECK, VOLUME [\"/data\"\
+      ]) and add a Linux CI check verifying deploy/hub/Dockerfile builds or validates\
+      \ cleanly in the CI Docker environment.\n- [V138-SCRIPTS-HERMETIC] (#43-scripts)\
+      \ crates/cito-native/tests/support/site-visual-audit.mjs:13,18,20, bin/cito,\
+      \ bin/cito-daemon, bin/cito-hub, bin/cito-mcp, crates/cito-native/tests/support/distribution.rs:\n\
+      \  (a) Sanitize/relocate site-visual-audit.mjs so zero developer-local paths\
+      \ (~/.pi/agent/cache/..., ~/Library/Caches/ms-playwright/..., /tmp/cito-v134-signoff/final)\
+      \ remain in the repo (use standard module resolution, env overrides, and os.tmpdir()).\n\
+      \  (b) Eliminate 4x duplicated symlink/env boilerplate across bin/cito* (delete\
+      \ unused bin/cito-daemon and bin/cito-hub if no packaging/doc contract requires\
+      \ them and update distribution.rs, or delegate subcommand shims to bin/cito).\n\
+      \nImplementation Notes (Non-Binding):\n- tools/capture_screenshots.py:1094-1096\
+      \ currently defines --dry-run and --validate-fixture in a mutually_exclusive_group();\
+      \ relax that pair so combining --validate-fixture --dry-run runs validate()\
+      \ plus dry-run gallery listing and exits 0 while preserving standalone --validate-fixture\
+      \ and --dry-run behavior.\n- Keep packaging/release.py untouched (KEEP_TOGETHER)\
+      \ and verify packaging/test_release.py still passes if bin/ shims change.\n\n\
+      Boundary:\nOwner: software-engineer. Effects: build/CI/test/script/Dockerfile\
+      \ updates only; zero version bumps, Git tags, releases, or live ~/.cito/ / Cito.app\
+      \ mutations.\nscope:\n  allowed_paths:\n    - crates/cito-native/build.rs\n\
+      \    - crates/cito-native/tests/native.rs\n    - crates/cito-native/tests/support/ui/mod.rs\n\
+      \    - crates/cito-native/tests/support/daemon/config_and_hubs.rs\n    - .github/workflows/ci.yml\n\
+      \    - .github/workflows/release.yml\n    - .github/workflows/pages.yml\n  \
+      \  - tests/macos/run_swift_tests.sh\n    - site/scripts/site-ui.js\n    - crates/cito-native/tests/support/site-clipboard.mjs\n\
+      \    - crates/cito-native/tests/support/site-ui.test.mjs\n    - crates/cito-native/tests/support/site-visual-audit.mjs\n\
+      \    - crates/cito-native/tests/support/distribution.rs\n    - tools/capture_screenshots.py\n\
+      \    - deploy/hub/Dockerfile\n    - bin/cito\n    - bin/cito-daemon\n    - bin/cito-hub\n\
+      \    - bin/cito-mcp\n  blocked_paths:\n    - plan.yaml\n    - crates/cito-native/Cargo.toml\n\
+      \    - bin/cito-native-darwin-arm64\n    - bin/cito-ui-darwin-arm64\n    - plugins/*/bin/**\n\
+      \nAdmit:\nTargeted release-profile compile + clippy, headless Swift run, Node\
+      \ DOM + clipboard tests, Python compile + capture_screenshots --validate-fixture\
+      \ --dry-run, and targeted native tests for distribution and upgrade history\
+      \ pass with zero warnings.\n\nRecovery:\nRevert worktree changes cleanly if\
+      \ blocked; do not touch out-of-scope src/ or plugins/ files."
+    verification: cargo test --locked --release --no-run --test native && cargo clippy
+      --locked --release --all-targets -- -D warnings && tests/macos/run_swift_tests.sh
+      --headless && node --test crates/cito-native/tests/support/site-clipboard.mjs
+      && python3 -m py_compile tools/*.py && python3 tools/capture_screenshots.py
+      --validate-fixture --dry-run && cargo test --locked --test native -- distribution
+      release_v024_persisted_history_survives_daemon_upgrade
+    evidence_template: Commands + pass counts for release --no-run --test native,
+      release clippy, run_swift_tests.sh --headless, node --test site tests, py_compile
+      + capture_screenshots, and targeted distribution/upgrade tests; summary of bin/cito*
+      + site-visual-audit.mjs sanitization.
+    refs:
+    - crates/cito-native/build.rs
+    - crates/cito-native/tests/native.rs
+    - crates/cito-native/tests/support/ui/mod.rs
+    - crates/cito-native/tests/support/daemon/config_and_hubs.rs
+    - .github/workflows/ci.yml
+    - .github/workflows/release.yml
+    - .github/workflows/pages.yml
+    - tests/macos/run_swift_tests.sh
+    - site/scripts/site-ui.js
+    - crates/cito-native/tests/support/site-clipboard.mjs
+    - crates/cito-native/tests/support/site-visual-audit.mjs
+    - crates/cito-native/tests/support/distribution.rs
+    - tools/capture_screenshots.py
+    - deploy/hub/Dockerfile
+    - deploy/hub/Dockerfile.release
+    - bin/cito
+    - bin/cito-daemon
+    - bin/cito-hub
+    - bin/cito-mcp
+    agent: software-engineer
+  - id: v138.plugin-telegram-split
+    name: Behavior-Preserving Split of plugins/telegram/native.rs ([V138-SPLIT-MONO]
+      Telegram)
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [V138-SPLIT-MONO] (#40b, Monolith D, strictly behavior-preserving)\
+      \ plugins/telegram/native.rs (5,031 lines) — Split plugins/telegram/native.rs\
+      \ into clean domain-cohesive submodules under plugins/telegram/ while preserving\
+      \ single-binary compilation via crates/cito-native/src/bin/cito-plugin-telegram.rs,\
+      \ all exported/internal entrypoints, and identical Telegram protocol, pairing,\
+      \ polling, delivery, and CLI/IPC behavior.\n\nImplementation Notes (Non-Binding):\n\
+      - Organize submodules by coherent domain responsibility (e.g., api/transport,\
+      \ config/state, pairing, inbound/polling, outbound/formatting, protocol/dispatch,\
+      \ tests) while keeping plugins/telegram/native.rs as the thin entrypoint included\
+      \ via #[path] from crates/cito-native/src/bin/cito-plugin-telegram.rs (or adjusting\
+      \ the single #[path] include if using mod layout).\n- Do NOT modify plugins/telegram/plugin.json\
+      \ (owned by v138.core-shared-prims-and-layer).\n\nBoundary:\nOwner: software-engineer.\
+      \ Strictly behavior-preserving refactor; zero runtime semantic changes or staged\
+      \ binary mutations.\nscope:\n  allowed_paths:\n    - plugins/telegram/native.rs\n\
+      \    - plugins/telegram/**/*.rs\n    - crates/cito-native/src/bin/cito-plugin-telegram.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - plugins/telegram/plugin.json\n   \
+      \ - plugins/telegram/bin/**\n    - bin/cito-native-darwin-arm64\n    - bin/cito-ui-darwin-arm64\n\
+      \nAdmit:\ncito-plugin-telegram compiles warning-free under clippy -D warnings,\
+      \ and all Telegram unit and native plugin integration tests pass.\n\nRecovery:\n\
+      Revert worktree changes cleanly on failure; do not edit core/ or other plugins."
+    verification: cargo clippy --locked --bin cito-plugin-telegram --tests -- -D warnings
+      && cargo test --locked --bin cito-plugin-telegram && cargo test --locked --test
+      native -- telegram
+    evidence_template: Submodule layout created under plugins/telegram/, clippy -D
+      warnings receipt, and pass counts for telegram bin/unit + native telegram integration
+      tests.
+    refs:
+    - plugins/telegram/native.rs
+    - crates/cito-native/src/bin/cito-plugin-telegram.rs
+    agent: software-engineer
+  - id: v138.plugin-support-and-harnesses
+    name: Plugin Support & Harness Entrypoint Cleanup ([V138-SHARED-PRIMS](f))
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [V138-SHARED-PRIMS] (#43-core, sub-item f — plugin_support & agent\
+      \ harness entrypoints):\n  1. Delete dead socket_call_with_timeout in crates/cito-native/src/plugin_support/ipc.rs:140-153.\n\
+      \  2. Delete orphan Antigravity \"activity\" op in plugins/antigravity/native.rs:1896-1925\
+      \ and update crates/cito-native/tests/support/plugins/antigravity.rs:1675 to\
+      \ exercise discover_sessions.\n  3. Extract shared low-level Unix socket connect\
+      \ helper from plugins/claude/native.rs:1068-1114 into crates/cito-native/src/plugin_support/ipc.rs\
+      \ and route claude through it.\n  4. Extract shared remaining_budget(deadline)\
+      \ helper into crates/cito-native/src/plugin_support/time.rs and reuse it across\
+      \ plugins/codex/native.rs and plugins/antigravity/native.rs.\n  5. Enforce admit_plugin_request\
+      \ uniformly in claude::handle (plugins/claude/native.rs:1550-1560).\n  6. Add\
+      \ shared plugin_support::caller helpers (crates/cito-native/src/plugin_support/caller.rs\
+      \ re-exported from crates/cito-native/src/plugin_support.rs) providing a canonical\
+      \ same_workspace path comparator and shared caller-metadata/env collector ready\
+      \ for Phase v140 plugin fixes, with unit tests covering canonical path equivalence,\
+      \ symlinks/non-existent paths, and caller env extraction.\n\nImplementation\
+      \ Notes (Non-Binding):\n- Do NOT touch crates/cito-native/src/core/session_activity.rs\
+      \ or any plugins/*/plugin.json (both owned by v138.core-shared-prims-and-layer).\n\
+      - Ensure crates/cito-native/src/lib.rs's include!(\"plugin_support.rs\") exports\
+      \ the new caller module/helpers cleanly to plugin binaries and unit tests without\
+      \ dead_code warnings under clippy -D warnings (cross-phase consumer: Phase v140\
+      \ plugin fixes).\n\nBoundary:\nOwner: software-engineer. Preserve all existing\
+      \ plugin wire contracts except the explicitly deleted orphan Antigravity \"\
+      activity\" op.\nscope:\n  allowed_paths:\n    - crates/cito-native/src/plugin_support.rs\n\
+      \    - crates/cito-native/src/plugin_support/**\n    - plugins/antigravity/native.rs\n\
+      \    - plugins/claude/native.rs\n    - plugins/codex/native.rs\n    - crates/cito-native/tests/support/plugins/antigravity.rs\n\
+      \    - crates/cito-native/tests/support/plugins/claude.rs\n    - crates/cito-native/tests/support/plugins/codex.rs\n\
+      \  blocked_paths:\n    - plan.yaml\n    - plugins/*/plugin.json\n    - plugins/*/bin/**\n\
+      \    - bin/cito-native-darwin-arm64\n    - bin/cito-ui-darwin-arm64\n\nAdmit:\n\
+      clippy --all-targets -D warnings passes; plugin_support unit tests and native\
+      \ plugin tests for antigravity, claude, and codex pass.\n\nRecovery:\nRevert\
+      \ worktree cleanly on failure; do not modify crates/cito-native/src/core/**."
+    verification: cargo clippy --locked --all-targets -- -D warnings && cargo test
+      --locked --lib -- support && cargo test --locked --test native -- antigravity
+      claude codex
+    evidence_template: Summary of deleted dead code, extracted helpers (ipc, time::remaining_budget,
+      caller::same_workspace + caller collector), claude admit_plugin_request enforcement,
+      clippy -D warnings receipt, and targeted lib + native plugin test results.
+    refs:
+    - crates/cito-native/src/plugin_support.rs
+    - crates/cito-native/src/plugin_support/ipc.rs
+    - crates/cito-native/src/plugin_support/time.rs
+    - plugins/antigravity/native.rs
+    - plugins/claude/native.rs
+    - plugins/codex/native.rs
+    - crates/cito-native/tests/support/plugins/antigravity.rs
+    agent: software-engineer
+  - id: v138.core-shared-prims-and-layer
+    name: Layer-Inversion Removal, Shared Core Primitives & Manifest Admission ([V138-LAYER-INV],
+      [V138-SHARED-PRIMS](a-e, f-core))
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [V138-LAYER-INV] (#40a) crates/cito-native/src/core/daemon/channels.rs:726,\
+      \ crates/cito-native/src/core/daemon/mod.rs:323, crates/cito-native/src/core/setup/integration.rs:207,\
+      \ crates/cito-native/src/core/setup/action.rs:1, crates/cito-native/src/main.rs:578\
+      \ — Achieve zero production imports or calls from core::daemon or core::setup\
+      \ into core::cli by sinking shared presentation strings and daemon control-client\
+      \ helpers downward into lower core module(s) and routing main.rs directly to\
+      \ core::cli::run_cli_command.\n- [V138-SHARED-PRIMS] (#43-core, #27a):\n  (a)\
+      \ Define canonical LOCAL_HUB_URL / is_local_hub_url helper in core/primitives.rs;\
+      \ eliminate scattered \"local://\" literals and English error-prefix string\
+      \ matching in core/.\n  (b) Define canonical scoped_id codec helper for Hub-qualified\
+      \ vs bare IDs without assuming every ID contains ':' and migrate core/ call\
+      \ sites.\n  (c) Unify cito_find case-folding rules across core/daemon/mcp/directory.rs:312-319,\
+      \ core/hub/mcp.rs:818-828, and core/mcp_protocol.rs:572-573.\n  (d) Isolate\
+      \ bot_username in core/hub/channel_config.rs (and callers in core/hub/channels.rs,\
+      \ core/hub/storage.rs) strictly to a compatibility boundary rather than core\
+      \ channel logic.\n  (e) Tighten plugin manifest admission in core/plugins.rs\
+      \ and unify scope parsing with core/hub_plugins.rs: validate channelEnv via\
+      \ env_identifier(), validate pairing.privateIdentityField and serviceIdentity.field\
+      \ against declared fields of matching scope (#27a), remove dead scope: \"hub\"\
+      \ from the 4 agent-harness plugin.json manifests (plugins/{antigravity,claude,codex,pi}/plugin.json)\
+      \ and dead supportsBadges/cliFlag from plugins/telegram/plugin.json, and remove\
+      \ redundant core/plugins.rs:243 re-exports (random_hex, random_uuid_v4, try_random_hex),\
+      \ updating all caller imports across src/ and tests/ to crate::support::* /\
+      \ cito_native::support::*.\n  (f-core) Unify endpoint_pid upper bound to i32::MAX\
+      \ in core/session_activity.rs:1238-1244.\n\nImplementation Notes (Non-Binding):\n\
+      - KEEP_TOGETHER: Keep core/hub/management.rs, core/config.rs, and core/session_activity.rs\
+      \ intact as cohesive modules (only targeted constant/import/bound updates, no\
+      \ splitting).\n- Do NOT split core/cli.rs, core/plugins.rs, core/daemon/projection.rs,\
+      \ or refactor DaemonService fields in this step (Wave 2 steps depend on this\
+      \ step landing first).\n- Update reverse-dependency callers of removed plugins::random_*\
+      \ re-exports across crates/cito-native/src/** and crates/cito-native/tests/{hub/**,support/daemon/mcp_and_inbox.rs}\
+      \ and verify crates/cito-native/tests/support/plugins/mod.rs manifest assertions\
+      \ match the cleaned manifests.\n\nBoundary:\nOwner: software-engineer. Authorized\
+      \ to grep and update broken random_hex/random_uuid_v4/try_random_hex import\
+      \ paths in uncontested src/core/** and listed tests/** files.\nscope:\n  allowed_paths:\n\
+      \    - crates/cito-native/src/core/**\n    - crates/cito-native/src/main.rs\n\
+      \    - plugins/antigravity/plugin.json\n    - plugins/claude/plugin.json\n \
+      \   - plugins/codex/plugin.json\n    - plugins/pi/plugin.json\n    - plugins/telegram/plugin.json\n\
+      \    - crates/cito-native/tests/hub/**\n    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs\n\
+      \    - crates/cito-native/tests/support/plugins/mod.rs\n  blocked_paths:\n \
+      \   - plan.yaml\n    - crates/cito-native/Cargo.toml\n    - bin/cito-native-darwin-arm64\n\
+      \    - bin/cito-ui-darwin-arm64\n    - plugins/*/bin/**\n\nAdmit:\ngrep confirms\
+      \ zero production core::daemon / core::setup imports of core::cli, zero redundant\
+      \ plugins::random_* re-exports, manifest admission unit tests prove #27a rejection\
+      \ & valid acceptance, clippy --all-targets -D warnings passes, and cargo test\
+      \ --locked --lib + targeted native tests pass.\n\nRecovery:\nRevert worktree\
+      \ cleanly on failure; do not alter build.rs, CI workflows, plugin_support/,\
+      \ or plugins/*/native.rs."
+    verification: cargo clippy --locked --all-targets -- -D warnings && cargo test
+      --locked --lib && cargo test --locked --test hub && cargo test --locked --test
+      native -- plugins mcp_and_inbox
+    evidence_template: Grep proof of zero core::daemon/setup -> core::cli imports
+      and removed plugins::random_* re-exports; summary of LOCAL_HUB_URL, scoped_id,
+      cito_find case-folding, bot_username isolation, manifest admission (#27a) tests,
+      endpoint_pid i32::MAX; clippy -D warnings and cargo test --lib / targeted native
+      test pass counts.
+    refs:
+    - crates/cito-native/src/core/mod.rs
+    - crates/cito-native/src/core/primitives.rs
+    - crates/cito-native/src/core/daemon/channels.rs
+    - crates/cito-native/src/core/daemon/mod.rs
+    - crates/cito-native/src/core/setup/integration.rs
+    - crates/cito-native/src/core/setup/action.rs
+    - crates/cito-native/src/core/daemon/mcp/directory.rs
+    - crates/cito-native/src/core/hub/mcp.rs
+    - crates/cito-native/src/core/mcp_protocol.rs
+    - crates/cito-native/src/core/hub/channel_config.rs
+    - crates/cito-native/src/core/plugins.rs
+    - crates/cito-native/src/core/hub_plugins.rs
+    - crates/cito-native/src/core/session_activity.rs
+    - crates/cito-native/src/main.rs
+    - plugins/antigravity/plugin.json
+    - plugins/claude/plugin.json
+    - plugins/codex/plugin.json
+    - plugins/pi/plugin.json
+    - plugins/telegram/plugin.json
+    - crates/cito-native/tests/support/plugins/mod.rs
+    agent: software-engineer
+  - id: v138.split-core-cli
+    name: Behavior-Preserving Split of core/cli.rs ([V138-SPLIT-MONO] CLI)
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [V138-SPLIT-MONO] (#40b, Monolith A, strictly behavior-preserving)\
+      \ crates/cito-native/src/core/cli.rs (3,987 lines) — Split core/cli.rs into\
+      \ clean domain-cohesive submodules under crates/cito-native/src/core/cli/ (with\
+      \ mod.rs preserving all public symbols, re-exports, CLI argument parsing, output\
+      \ formatting, MCP/wire behavior, and zero upward dependencies).\n\nImplementation\
+      \ Notes (Non-Binding):\n- Decompose by domain responsibility (e.g., dispatch/parse,\
+      \ status/projection, send/inbox/directory, hubs/auth/profiles, sessions/listen,\
+      \ setup/diagnostics, tests) keeping mod.rs as a lean coordinator and preserving\
+      \ every pub fn / pub struct signature used by main.rs, core, and integration\
+      \ tests.\n\nBoundary:\nOwner: software-engineer. Strictly behavior-preserving\
+      \ refactor; do not touch other core/ modules.\nscope:\n  allowed_paths:\n  \
+      \  - crates/cito-native/src/core/cli.rs\n    - crates/cito-native/src/core/cli/**\n\
+      \  blocked_paths:\n    - plan.yaml\n    - crates/cito-native/Cargo.toml\n  \
+      \  - bin/cito-native-darwin-arm64\n    - bin/cito-ui-darwin-arm64\n    - plugins/*/bin/**\n\
+      \nAdmit:\ncargo clippy --locked --all-targets -- -D warnings passes and cargo\
+      \ test --locked --lib -- cli passes with zero behavioral regressions.\n\nRecovery:\n\
+      Revert worktree cleanly on failure."
+    verification: cargo clippy --locked --all-targets -- -D warnings && cargo test
+      --locked --lib -- cli
+    evidence_template: Submodule layout under crates/cito-native/src/core/cli/, clippy
+      --all-targets -D warnings receipt, and cargo test --lib -- cli pass counts.
+    refs:
+    - crates/cito-native/src/core/cli.rs
+    depends_on:
+    - v138.core-shared-prims-and-layer
+    agent: software-engineer
+  - id: v138.split-core-plugins
+    name: Behavior-Preserving Split of core/plugins.rs ([V138-SPLIT-MONO] Plugins)
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [V138-SPLIT-MONO] (#40b, Monolith B, strictly behavior-preserving)\
+      \ crates/cito-native/src/core/plugins.rs (3,302 lines) — Split core/plugins.rs\
+      \ into clean domain-cohesive submodules under crates/cito-native/src/core/plugins/\
+      \ (with mod.rs preserving all public symbols, manifest admission tightened in\
+      \ v138.core-shared-prims-and-layer, plugin discovery/loading, subprocess invocation,\
+      \ and runtime behavior).\n\nImplementation Notes (Non-Binding):\n- Decompose\
+      \ by domain responsibility (e.g., types/manifest, admission/validation, discovery/loading,\
+      \ config/env, runtime/subprocess, http/version, tests) preserving every public\
+      \ export on crate::core::plugins / crate::plugins (without reintroducing the\
+      \ removed random_* re-exports).\n\nBoundary:\nOwner: software-engineer. Strictly\
+      \ behavior-preserving refactor; do not touch other core/ modules.\nscope:\n\
+      \  allowed_paths:\n    - crates/cito-native/src/core/plugins.rs\n    - crates/cito-native/src/core/plugins/**\n\
+      \  blocked_paths:\n    - plan.yaml\n    - crates/cito-native/Cargo.toml\n  \
+      \  - bin/cito-native-darwin-arm64\n    - bin/cito-ui-darwin-arm64\n    - plugins/*/bin/**\n\
+      \nAdmit:\ncargo clippy --locked --all-targets -- -D warnings passes and cargo\
+      \ test --locked --lib -- plugins passes with zero behavioral regressions.\n\n\
+      Recovery:\nRevert worktree cleanly on failure."
+    verification: cargo clippy --locked --all-targets -- -D warnings && cargo test
+      --locked --lib -- plugins
+    evidence_template: Submodule layout under crates/cito-native/src/core/plugins/,
+      clippy --all-targets -D warnings receipt, and cargo test --lib -- plugins pass
+      counts.
+    refs:
+    - crates/cito-native/src/core/plugins.rs
+    depends_on:
+    - v138.core-shared-prims-and-layer
+    agent: software-engineer
+  - id: v138.daemon-state-and-projection-split
+    name: DaemonService Subsystem State & core/daemon/projection.rs Split ([V138-DAEMON-STATE],
+      [V138-SPLIT-MONO] Projection)
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [V138-DAEMON-STATE] (#42-rust, strictly behavior-preserving) crates/cito-native/src/core/daemon/mod.rs:278-319\
+      \ — Group DaemonService's 38+ flat mutable fields into cohesive subsystem structs\
+      \ (e.g., hub/worker runtime, UI/projection state, host-server state, discovery/directory\
+      \ state, setup/auth coordination) and replace parallel closing/purging booleans\
+      \ with an explicit lifecycle enum, updating all impl DaemonService accesses\
+      \ across crates/cito-native/src/core/daemon/** while preserving all runtime\
+      \ semantics and invariants.\n- [V138-SPLIT-MONO] (#40b, Monolith C, strictly\
+      \ behavior-preserving) crates/cito-native/src/core/daemon/projection.rs (2,932\
+      \ lines) — Split core/daemon/projection.rs into clean domain-cohesive submodules\
+      \ under crates/cito-native/src/core/daemon/projection/ (with mod.rs preserving\
+      \ all public/crate symbols and exact companion/CLI/MCP projection output).\n\
+      \nImplementation Notes (Non-Binding):\n- Executing DaemonService field grouping\
+      \ and projection.rs splitting in one worktree eliminates merge conflicts across\
+      \ the 4 impl DaemonService blocks inside projection.rs and sibling daemon submodules.\n\
+      - Ensure the lifecycle enum makes invalid concurrent closing/purging combinations\
+      \ unrepresentable while keeping exact shutdown/purge transition behavior and\
+      \ unit test coverage.\n\nBoundary:\nOwner: software-engineer. Strictly behavior-preserving\
+      \ refactor; do not touch modules outside crates/cito-native/src/core/daemon/**.\n\
+      scope:\n  allowed_paths:\n    - crates/cito-native/src/core/daemon/**\n  blocked_paths:\n\
+      \    - plan.yaml\n    - crates/cito-native/Cargo.toml\n    - bin/cito-native-darwin-arm64\n\
+      \    - bin/cito-ui-darwin-arm64\n    - plugins/*/bin/**\n\nAdmit:\ncargo clippy\
+      \ --locked --all-targets -- -D warnings passes and cargo test --locked --lib\
+      \ -- daemon passes with zero behavioral regressions.\n\nRecovery:\nRevert worktree\
+      \ cleanly on failure."
+    verification: cargo clippy --locked --all-targets -- -D warnings && cargo test
+      --locked --lib -- daemon
+    evidence_template: DaemonService subsystem struct + lifecycle enum summary, projection/
+      submodule layout, clippy --all-targets -D warnings receipt, and cargo test --lib
+      -- daemon pass counts.
+    refs:
+    - crates/cito-native/src/core/daemon/mod.rs
+    - crates/cito-native/src/core/daemon/projection.rs
+    depends_on:
+    - v138.core-shared-prims-and-layer
+    agent: software-engineer
+  - id: v138.consolidate
+    name: Phase v138 Cross-Track Consolidation & Full Verification Suite
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- Post-merge cross-track integration verification and cleanup across\
+      \ all merged v138 tracks (resolving any cross-branch clippy/import/test friction\
+      \ while keeping all structural refactors strictly behavior-preserving).\n- Confirm\
+      \ all v138 structural & non-goal invariants on merged HEAD:\n  1. Zero production\
+      \ imports/calls from core::daemon or core::setup into core::cli.\n  2. KEEP_TOGETHER\
+      \ modules (core/hub/management.rs, core/config.rs, core/session_activity.rs,\
+      \ packaging/release.py) remain intact as single cohesive modules.\n  3. Zero\
+      \ developer-local paths remain in site-visual-audit.mjs; pages.yml remains strictly\
+      \ workflow_dispatch-only.\n  4. Zero version bump in crates/cito-native/Cargo.toml,\
+      \ zero Git tags/releases created, zero mutation to live ~/.cito/ or installed\
+      \ Cito.app.\n- Run and capture receipts for the COMPLETE required v138 verification\
+      \ suite on merged HEAD:\n  - cargo test --locked --release --no-run --test native\n\
+      \  - cargo clippy --locked --all-targets -- -D warnings\n  - cargo clippy --locked\
+      \ --release --all-targets -- -D warnings\n  - tests/macos/run_swift_tests.sh\
+      \ --headless (plus full tests/macos/run_swift_tests.sh if WindowServer is available)\n\
+      \  - cargo test --locked --lib\n  - cargo nextest run --locked --test native\n\
+      \  - Python 3.11+ unittest packaging/test_release.py (resolve python3.11+ if\
+      \ /usr/bin/python3 is 3.9), python3 -m py_compile tools/*.py, python3 tools/capture_screenshots.py\
+      \ --validate-fixture --dry-run, node --test crates/cito-native/tests/support/site-clipboard.mjs\
+      \ (plus any added site-ui DOM test).\n\nImplementation Notes (Non-Binding):\n\
+      - Do NOT collect failures with -x on the consolidation barrier; ensure every\
+      \ single required suite passes 100% cleanly on the final commit.\n- If no code\
+      \ fixups are needed after merges, record clean verification receipts with zero\
+      \ unnecessary diffs.\n\nBoundary:\nOwner: software-engineer. Cross-track merge\
+      \ verification and cleanups only; no version bump, tag, release, or staged binary\
+      \ mutation.\nscope:\n  allowed_paths:\n    - crates/cito-native/**\n    - plugins/**\n\
+      \    - .github/workflows/**\n    - tests/macos/run_swift_tests.sh\n    - site/scripts/site-ui.js\n\
+      \    - tools/capture_screenshots.py\n    - deploy/hub/Dockerfile\n    - bin/cito\n\
+      \    - bin/cito-daemon\n    - bin/cito-hub\n    - bin/cito-mcp\n  blocked_paths:\n\
+      \    - plan.yaml\n    - crates/cito-native/Cargo.toml\n    - bin/cito-native-darwin-arm64\n\
+      \    - bin/cito-ui-darwin-arm64\n    - plugins/*/bin/**\n\nAdmit:\nEvery required\
+      \ v138 verification command passes with zero compiler/clippy warnings and zero\
+      \ test failures on merged HEAD.\n\nRecovery:\nFix cross-track integration issues\
+      \ cleanly in scope; escalate if a genuine contract contradiction surfaces."
+    verification: cargo test --locked --release --no-run --test native && cargo clippy
+      --locked --all-targets -- -D warnings && cargo clippy --locked --release --all-targets
+      -- -D warnings && tests/macos/run_swift_tests.sh --headless && cargo test --locked
+      --lib && cargo nextest run --locked --test native && python3 -m py_compile tools/*.py
+      && python3 tools/capture_screenshots.py --validate-fixture --dry-run && node
+      --test crates/cito-native/tests/support/site-clipboard.mjs
+    evidence_template: Exact commands, exit codes, durations, and pass counts for
+      all required v138 verification suites (release compile, debug+release clippy,
+      headless+local Swift, cargo test --lib, cargo nextest native, Python 3.11+ test_release
+      + py_compile + capture_screenshots, Node site tests) plus non-goal invariant
+      grep checks.
+    refs:
+    - crates/cito-native/Cargo.toml
+    - packaging/test_release.py
+    - .github/workflows/ci.yml
+    - .github/workflows/pages.yml
+    - tests/macos/run_swift_tests.sh
+    depends_on:
+    - v138.build-ci-scripts
+    - v138.plugin-telegram-split
+    - v138.plugin-support-and-harnesses
+    - v138.split-core-cli
+    - v138.split-core-plugins
+    - v138.daemon-state-and-projection-split
+    agent: software-engineer
+  - id: v138.gate
+    name: Independent PHASE_GATE / FULL Audit for Phase v138
+    status: pending
+    description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
+      - Independent PHASE_GATE / FULL audit over d14e1bbb..HEAD certifying complete\
+      \ closure of every item in the v138 Admitted Finding Ledger with zero unapproved\
+      \ exclusions:\n  1. [V138-BUILD-REL] (#38a): macOS debug and release test/clippy\
+      \ compilation clean without regressing debug UI pipe tests.\n  2. [V138-TEST-UPG]\
+      \ (#38b): release_v024_persisted_history_survives_daemon_upgrade asserts user_version\
+      \ == 7 pre-startup and user_version == 8 + intact history post-upgrade.\n  3.\
+      \ [V138-CI-GATES] (#39 a-d): headless Swift Layer 1 mode wired into ci.yml &\
+      \ release.yml; automated Node DOM tests for site-ui.js wired into distribution.rs\
+      \ & pages.yml (pages.yml strictly workflow_dispatch-only); py_compile + capture_screenshots\
+      \ validation in ci.yml; deploy/hub/Dockerfile parity (HEALTHCHECK, VOLUME [\"\
+      /data\"]) + Linux CI check.\n  4. [V138-SCRIPTS-HERMETIC] (#43-scripts a-b):\
+      \ zero developer-local paths in site-visual-audit.mjs; 4x bin/cito* duplication\
+      \ eliminated cleanly with synced distribution.rs tests.\n  5. [V138-LAYER-INV]\
+      \ (#40a): zero production imports/calls from core::daemon or core::setup into\
+      \ core::cli.\n  6. [V138-SPLIT-MONO] (#40b): behavior-preserving submodule splits\
+      \ of core/cli.rs, core/plugins.rs, core/daemon/projection.rs, and plugins/telegram/native.rs;\
+      \ KEEP_TOGETHER modules (core/hub/management.rs, core/config.rs, core/session_activity.rs,\
+      \ packaging/release.py) preserved intact.\n  7. [V138-DAEMON-STATE] (#42-rust):\
+      \ DaemonService flat fields grouped into cohesive subsystem structs and closing/purging\
+      \ booleans replaced with an explicit lifecycle enum.\n  8. [V138-SHARED-PRIMS]\
+      \ (#43-core, #27a): canonical LOCAL_HUB_URL/is_local_hub_url, canonical scoped_id\
+      \ codec, unified cito_find case-folding, bot_username compatibility isolation,\
+      \ tightened plugin manifest admission (#27a) + cleaned manifests + removed core/plugins\
+      \ random_* re-exports, and plugin_support/harness cleanup (dead socket_call_with_timeout\
+      \ + Antigravity activity op deleted, endpoint_pid i32::MAX, shared unix connect\
+      \ + remaining_budget, uniform claude admit_plugin_request, plugin_support::caller\
+      \ helpers).\n- Verify hard non-goals: zero Cargo.toml version bump, zero Git\
+      \ tags/releases, zero live ~/.cito/ or Cito.app mutation, and complete verification\
+      \ receipts from v138.consolidate.\n\nBoundary:\nStrictly read-only gate review\
+      \ (no_repo_change).\nscope:\n  allowed_paths: []\n  blocked_paths:\n    - \"\
+      **\"\n\nAdmit:\ngate.report.v2 verdict PASS with zero unapproved exclusions\
+      \ and verified receipts for every required check on current HEAD.\n\nRecovery:\n\
+      On FAIL, emit structured finding batch anchored to exact path:line for bounded\
+      \ DELTA repair planning."
+    verification: Independent read-only audit of git diff d14e1bbb..HEAD and all v138.consolidate
+      verification receipts; confirm zero unapproved exclusions and all 8 ledger families
+      closed.
+    evidence_template: gate.report.v2 PHASE_GATE / FULL verdict (PASS/FAIL), item-by-item
+      checklist for all 8 v138 ledger families, KEEP_TOGETHER + non-goal verification,
+      and verified receipt references for all required checks on HEAD.
+    refs:
+    - crates/cito-native/Cargo.toml
+    - .github/workflows/ci.yml
+    - .github/workflows/pages.yml
+    - crates/cito-native/src/core/daemon/mod.rs
+    - crates/cito-native/src/core/hub/management.rs
+    - crates/cito-native/src/core/config.rs
+    - crates/cito-native/src/core/session_activity.rs
+    - packaging/release.py
+    depends_on:
+    - v138.consolidate
+    agent: gate-reviewer
