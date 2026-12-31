@@ -123065,7 +123065,7 @@ phases:
       remain unproven here. No release, push or live state effect.'
   - id: v141.swift-settings-model
     name: Align Swift wire models and Settings transactions with captured authority
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -123124,6 +123124,8 @@ phases:
     - v141.directory-authority
     - v141.settings-authority
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-31T11:34:33.852203Z'
   - id: v141.swift-settings-views
     name: Restore Settings controls, warnings and drafts without redesign
     status: pending
