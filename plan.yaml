@@ -122802,7 +122802,7 @@ phases:
       separate v141.baseline-live. No new build/VM/desktop action.
   - id: v141.daemon-dispatch
     name: Compile the shared companion ingress, routing and settlement seam
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -122847,6 +122847,30 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-31T09:54:39.921809Z'
+    done_at: '2026-12-31T10:51:21.622106+00:00'
+    evidence: 'Product commit 26e754113ae59e1a846733dc6a7102c9ebd13f7a fast-forwarded
+      from owner 5170837cfe82d95d62b246feac7e354a3ace5d98; rebase onto disjoint Reader/plan
+      commits, exact crates/cito-native source/tests unchanged, 10 allowlisted files,
+      git diff --check clean. Pinned Rust 1.93.1, locked/offline, two workers: 64
+      targeted lib PASS, separately focused legacy/held companion Find PASS, native
+      Nextest 0ce601f7-7e04-489d-b7df-fef4cfa45609 7 PASS, scoped Clippy -D warnings
+      exit 0. Logs /tmp/cito-v141-dispatch.9SEecr/{lib-targeted.log,directory-lib.log,native-targeted.log,clippy.log,swift-clock.log}.
+      Real daemon/Hub pipe verified separate wrong-generation and expired Reopen ACKs,
+      blocked Quit after correct boot-clock deadline (no false reject/accept; /health
+      + recovered reopen), delivered Quit receipt plus real daemon EOF/exit, Settings
+      slow-Hub/Directory interleave, reviewed local Stop (sibling Hub/device untouched)
+      and first-commit/second-failure/third-untouched Disconnect All with pending
+      detach warning. Review checked changed receipt/correlation/generation/registration
+      source. Downstream deliverables retained: explicit Activity selector replaces
+      guarded temporary projection bridge in consolidate, preserving exact legacy
+      Activity continuation and companion inbox/Find. Settings owner preserves typed
+      numeric/string failed-channel diagnostics through real producer and refresh.
+      Swift consumer handles typed receipt/deadline/generation/Quit uncertainty. Baseline
+      shipped Swift cannot decode numeric legacy IDs; guest-only exact-candidate tracer
+      ui::v141_built_swift_typed_reopen_tracer must be run explicitly --ignored --exact
+      with pinned toolchain (require 1 PASS, same PID numeric 9 vs string "9"), plus
+      release-profile real WindowServer acceptance. These are still unproven, no host
+      desktop run/isolation waiver.'
   - id: v141.directory-authority
     name: Fence Directory membership and selected-attachment controls in Rust
     status: pending
