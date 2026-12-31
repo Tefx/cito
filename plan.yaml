@@ -123545,41 +123545,47 @@ phases:
 
       Deliver: Close the unresolved portion of V141-BASELINE-NATIVE-MODALITY from
       /tmp/cito-v141-baseline.kuLCIB/baseline.report.json, using the bounded witnesses
-      in symptom-ledger.tsv, window-actions.log and settlement-check.log. In the single
-      authorized disposable macOS VM, drive actual signed Swift companion ↔ real fixture
-      daemon/Hub stdio and actual guest WindowServer actions at immutable b12ab677db51459cee709493a17639a3ebe0b56f,
-      0.39.0. Require exact fully staged release-profile signed fixture bundle and
-      matching daemon; recorded debug binaries are not enough. Verify artifact hashes,
-      nested signatures and exact source tree before running; if unavailable, rebuild
-      only that immutable revision using installed pinned Cargo/rustc 1.93.1 --locked
-      and Swift 6.4 arm64/macOS 13 target in an isolated staging checkout. Local ad-hoc
-      test signature is not publication/notarization. Retain actual PID-bound popover,
-      Directory, Inbox/Reader, Settings, focus/reopen/minimize, sheets, shortcut and
-      Copy observations; bind original full Light/Dark baseline PNG manifest, guest
-      configuration and same-workload capture recipe for final, separate from actual
-      guest action proofs. Keep proven headless evidence and distinguish defect/control/unavailable,
-      not host-physical proof or final candidate evidence.
+      in symptom-ledger.tsv, window-actions.log and settlement-check.log. Consume
+      the advance release-profile signed fixture from v141.baseline-package, separate
+      from the final candidate. Independently verify exact b12ab677db51459cee709493a17639a3ebe0b56f
+      source/tree, 0.39.0 version/build, manifest and profile provenance, bundle/daemon/companion/executable
+      hashes and nested signatures before use, including staged guest readback. Never
+      rebuild here or accept retained debug binaries. In the single authorized disposable
+      macOS VM with confirmed guest readiness, use that exact signed Swift companion
+      ↔ matching fixture daemon/real Hub stdio and actual guest WindowServer, before
+      any final candidate runtime. Retain PID-bound popover, Directory, Inbox/Reader,
+      Settings, focus/reopen/minimize, sheets, shortcut and Copy observations. Bind
+      original full Light/Dark baseline PNG manifest, guest configuration and same-workload
+      capture recipe for final, separate from actual guest action proofs. Keep proven
+      headless evidence; distinguish defect/control/unavailable, not host-physical
+      proof or final candidate evidence.
 
 
       Boundary: scope.allowed_paths: []; scope.blocked_paths: ["**"]. Only the verified
       VM and task-owned staging/data, with a bounded exclusive loan from v141.vm-fixture
       owner. No host Cito, second client, user/account switch, host permissions, installs,
       real credentials/data or push. Only guest console/approved narrow guest observation,
-      offline where practical, with any opt-in curated transfer per VM policy. No
-      actual test or proof claim until verified guest disposition.
+      offline where practical, with any opt-in curated transfer per VM policy. Packaging
+      does not establish guest readiness and grants no dispatch or operator authority.
 
 
-      Admit/Evidence: independent verifier.report.v2 bound to claim/original report/exact
-      baseline and guest build; staged bundle/daemon digests/signature, action/PID/receipts,
-      full paired manifest paths/digests and per-witness outcome with virtualization
-      limits. Export and recheck sanitized evidence, remove own scratch/readbacks,
-      return powered-off scoped handoff or request unconditional teardown from VM
-      owner. Recovery: on denied isolation, failure or cancel, stop, export minimum
-      evidence and invoke owner settlement; keep original gap intact if unobserved.'
-    verification: Confirm VM boot/WindowServer and exclusive authority; verify exact
-      release-profile signed staged baseline, exercise PID-bound native daemon/Hub
-      and guest actions, retain same-workload comparison manifest and verify export/teardown
-      or safe bounded handoff.
+      Admit/Evidence: independent verifier.report.v2 ties the original report and
+      preparation receipt to independently observed exact bundle/daemon/companion
+      hashes, version/build and signature, guest build, PID/action receipts and full
+      paired manifest paths/digests with per-witness outcome and virtualization limits.
+      Keep preparation and observed runtime as distinct evidence stages. Export and
+      recheck sanitized evidence; clear own scratch/readbacks, give artifact custodian
+      the readback/last-use disposition, and return powered-off scoped handoff or
+      request unconditional VM owner teardown. Recovery: on missing/mismatched package,
+      refer to its prep owner; on denied isolation, failure or cancel stop, export
+      minimum evidence and invoke owner settlement. Keep original gaps intact if unobserved.'
+    verification: Independently recheck the advance exact release-profile signed baseline
+      provenance, metadata, hash manifest and nested signatures before use and match
+      staged guest readback. Confirm actual guest boot/WindowServer and exclusive
+      authority; exercise PID-bound signed companion/daemon/Hub and real guest actions
+      before final candidate runtime. Retain same-workload baseline manifest and distinct
+      sanitized preparation/runtime receipts; check export/teardown or safe bounded
+      handoff.
     refs:
     - crates/cito-native/tests/support/ui
     - tests/macos/AppShellWindowTests.swift
@@ -123590,6 +123596,7 @@ phases:
     - Cargo.lock
     depends_on:
     - v141.baseline
+    - v141.baseline-package
     - v141.vm-fixture
     agent: integration-verifier
   - id: v141.vm-fixture
@@ -123669,3 +123676,58 @@ phases:
     agent: devops-engineer
     claimed_by: devops-engineer
     claimed_at: '2026-12-31T09:54:39.922863Z'
+  - id: v141.baseline-package
+    name: Stage the immutable signed baseline fixture before guest attendance
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: runtime_state_only
+
+
+      Deliver: Under Personal:sig_36982f10e9e645749d530c5ef314bfbe, prepare the exact
+      immutable b12ab677db51459cee709493a17639a3ebe0b56f (0.39.0) macOS arm64 release-profile
+      test bundle, matching daemon and Swift companion, all locally ad hoc signed
+      as applicable. Use that revision''s existing build/staging path, installed Cargo/rustc
+      1.93.1 --locked and Swift 6.4/macOS 13 target. Keep this package separate from
+      consolidate''s final candidate. Complete without guest, canary, operator attendance
+      or product-runtime proof; retained debug executables are ineligible.
+
+      Boundary: scope.allowed_paths: []; scope.blocked_paths: ["**"] in the managed
+      repo. Orchestrator assigns one exclusive bounded heavy-build slot and an owned
+      writable staging checkout outside managed repo/worktrees, with owned output
+      and isolated build HOME/state/cache writes. Check out exactly the immutable
+      source; do not edit source/manifests even in the staging checkout; existing
+      build-generated binaries/staging outputs there are allowed. Only local build/packaging
+      and file verification, no companion/daemon runtime, VM effects or operator actions,
+      live state/data/credentials, installs, keychain access, distribution, notarization,
+      CI, tag/version changes or push. If the slot, inputs or disk/resource reserve
+      cannot be admitted, report blocked rather than touch existing state.
+
+      Admit/Evidence: Publish a sanitized preparation receipt with source commit/tree
+      and manifest/lockfile fingerprints verified before build, exact toolchains/profile,
+      architecture/target and bundle version/build metadata, complete bundle manifest
+      plus SHA-256 of package, daemon, Swift companion and each executable, strict
+      nested signature verification and local ad-hoc identity. Record owned evidence/artifact
+      paths and named custodian/expiry acknowledged by Orchestrator for the independent
+      v141.baseline-live verifier; no readiness or product-action PASS.
+
+      Recovery: Reap owned build processes and remove temporary checkout/build/partial
+      outputs on success, failure or cancel. Preserve only verified minimal artifact
+      and evidence for the bounded handoff; Orchestrator owns removal after consumer
+      readback/last use, cancellation or expiry and preserves the sanitized receipt.
+      Report removal/residual disposition; never remove shared data or substitute
+      the candidate.'
+    verification: Confirm exact frozen source/tree and manifest/lockfile, installed
+      locked toolchains and release arm64/macOS 13 build, staged metadata and nested
+      ad hoc signatures; read back bundle manifest and SHA-256 for package, daemon,
+      companion and executables. Verify protected paths unchanged, owned cleanup and
+      bounded artifact handoff. No runtime or guest test in this step.
+    refs:
+    - docs/RELEASING.md
+    - packaging/release.py
+    - rust-toolchain.toml
+    - Cargo.lock
+    - crates/cito-native/Cargo.toml
+    depends_on:
+    - v141.baseline
+    agent: devops-engineer
