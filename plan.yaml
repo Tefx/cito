@@ -123598,20 +123598,27 @@ phases:
       crates/cito-native/tests/support/daemon/mcp_and_inbox.rs, tools/offscreen_gallery.swift,
       tools/capture_screenshots.py, tools/screenshot_fixture.py, tools/README.md,
       docs/DESIGN.md, docs/EXPERIENCE.md, crates/cito-native/src/core/daemon/tests.rs,
-      crates/cito-native/tests/support/ui/mod.rs, crates/cito-native/tests/support/pi-bridge.mjs].
-      scope.blocked_paths: [plan.yaml, docs/UI_CONTRACT.md, ''docs/design/**'', Cargo.lock,
-      rust-toolchain.toml, crates/cito-native/Cargo.toml, ''bin/**'', ''plugins/*/bin/**''].
-      Production authorization is only for the Activity cut-set after daemon-dispatch,
-      reader and directory-authority have landed. Of the added owners, daemon/mod.rs
-      is limited to Activity/Directory selector ownership state, initialization and
-      companion disconnect/attachment; http_actions/prepare.rs to Activity ingress
-      and close_directory; http_actions.rs to Directory ingress eligibility/capture
-      and legacy Directory delivery settlement across close or replacement. Do not
-      change unrelated dispatch/settlement, public wire or user-visible behavior.
-      The companion Directory request Arc continues to mean a real Find; no sentinel
-      or shadow projector. In daemon/tests.rs, only the existing typed Channel Test
-      capture/fixture seam (near :7209) may change, and only if necessary to hand
-      actual raw producer bytes to Swift via the existing runner. In tests/support/ui/mod.rs,
+      crates/cito-native/tests/support/ui/mod.rs, crates/cito-native/tests/support/pi-bridge.mjs,
+      src/macos/WorkspaceStore.swift]. scope.blocked_paths: [plan.yaml, docs/UI_CONTRACT.md,
+      ''docs/design/**'', Cargo.lock, rust-toolchain.toml, crates/cito-native/Cargo.toml,
+      ''bin/**'', ''plugins/*/bin/**'']. Production authorization is only for the
+      Activity cut-set after daemon-dispatch, reader and directory-authority have
+      landed, plus the exact WorkspaceStore hunk below after both producer handoffs.
+      Of the added owners, daemon/mod.rs is limited to Activity/Directory selector
+      ownership state, initialization and companion disconnect/attachment; http_actions/prepare.rs
+      to Activity ingress and close_directory; http_actions.rs to Directory ingress
+      eligibility/capture and legacy Directory delivery settlement across close or
+      replacement. Do not change unrelated dispatch/settlement, public wire or user-visible
+      behavior. The companion Directory request Arc continues to mean a real Find;
+      no sentinel or shadow projector. In daemon/tests.rs, the existing typed Channel
+      Test capture/fixture seam (near :7209) may change only if necessary to hand
+      actual raw producer bytes to Swift via the existing runner. The sole other exception,
+      still exclusive to this owner, is the assertion hunk in fleet_splits_owned_devices_and_keeps_local_controls_in_passive_frames:
+      keep exact initial/passive travel attachment equality, adding listen_mode:auto
+      and exact control_review:travel_review independently derived via HubEngine::directory_node_review
+      with Some("travel"), using the real post-save Hub registration and the appropriate
+      Hub observation clock, never the projected frame. Preserve no local binding
+      or secret, local sibling, MRU, retention and expiry checks. In tests/support/ui/mod.rs,
       fold the duplicate reopen cases into spawn_ui_and_reopen_over_the_daemon_owned_pipe
       using its existing ClosedLoop and remove the duplicate test and guest-only ignore
       marker; also fix only the existing replay_daemon_frames synchronization barrier
@@ -123628,6 +123635,29 @@ phases:
       formal packager, custom sandbox, environment preflight, downloads, installation,
       release or push. Foreground action gaps do not block consolidation or other
       independent checks.
+
+
+      [36g] src/macos/WorkspaceStore.swift:applySnapshot — only its existing Directory
+      resolver watch and invalidation hunk may change. When the enabled Hub set differs
+      from the set proven by the matched All Hubs reply, the retained resolver no
+      longer authorizes Last Sent for that search. Stale copy and an already opened
+      confirmation must fail closed during refresh and a failed refresh without compatible
+      proof; only compatible correlated evidence restores them. Cover additions, removals
+      and equal-cardinality substitutions; preserve normal order-only, row-token and
+      heartbeat refresh with unchanged authority copyable, constrained unrelated-Hub
+      behavior, empty-search fallback and unrelated Inbox/Activity behavior. No Swift
+      parser, Rust/wire change, shadow resolver, grant expansion, blanket publication
+      veto, changes to Activity or constrained resolver logic, or other Workspace
+      hunks. Report a different runtime scope before editing it. Witness: mcp_protocol.rs:570–734
+      interprets user:@alice as a user filter until Hub user is enabled, then routes
+      only to that Hub; applySnapshot:697–723 currently invalidates rows but keeps
+      the All Hubs proof that visiblePublication:1920–1931 uses for the old Local
+      reference. The All Hubs reply has all_hubs:true and no membership payload; its
+      scope.hubs proves the enabled set, while directory_invalidation supplies actual
+      enabled names in revision.order. Non-binding implementation note: compare these
+      sets without order and reuse resolver=nil/invalidatePage. /tmp/cito-v141-consolidate.Rnm7Ze/swift-headless-5.log
+      records 1/114 failing and the Directory refresh-pending assertion; the precise
+      failing subcase is not yet logged.
 
 
       Pi fixture scope only: In crates/cito-native/tests/support/pi-bridge.mjs, use
@@ -123696,7 +123726,16 @@ phases:
       close/disconnect/replacement so legacy-only eligibility recovers without late
       legacy or stale Find delivery to the wrong owner. Capture/review affected original
       paired PNGs via existing Option C offscreen gallery in a clean output dir; do
-      not claim actions from the gallery.'
+      not claim actions from the gallery.
+
+
+      Before the integrated full run, pass the exact locked lib fleet_splits_owned_devices_and_keeps_local_controls_in_passive_frames.
+      Confirm the failing Last Sent branch with the existing targeted headless case
+      if feasible, without weakening assertions; prove enabled Hub add/remove/equal-size
+      substitution, order/row-only and heartbeat stability, unchanged constrained
+      unrelated Hub and empty-search/Inbox behavior, blocked stale copy and open confirmation
+      through pending/error, and recovery only on compatible correlated proof. Carry
+      both focused outcomes into the existing final suites and exact candidate evidence.'
     refs:
     - tests/macos/run_swift_tests.sh
     - tests/macos/StoreTests.swift
@@ -123717,11 +123756,14 @@ phases:
     - crates/cito-native/src/core/daemon/http_actions/prepare.rs
     - crates/cito-native/src/core/daemon/http_actions.rs
     - crates/cito-native/tests/support/pi-bridge.mjs
+    - src/macos/WorkspaceStore.swift
     depends_on:
     - v141.swift-settings-views
     - v141.swift-lifecycle
     - v141.swift-menu
     - v141.reader
+    - v141.settings-legacy-identity
+    - v141.directory-projection-parity
     agent: software-engineer
   - id: v141.integration
     name: Independently verify the exact candidate on fixture stdio and observe remaining
