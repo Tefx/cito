@@ -123077,7 +123077,7 @@ phases:
       remain unproven here. No release, push or live state effect.'
   - id: v141.swift-settings-model
     name: Align Swift wire models and Settings transactions with captured authority
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -123151,6 +123151,25 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-31T11:58:07.953992Z'
+    done_at: '2026-12-31T11:58:45.747996+00:00'
+    evidence: Integrated source 3db73f1cc92c6264bd09dc275f019c579911a0a0 from terminal
+      owner 6acd855f0de557574e267b26ad1bbebb4d795d1d; whole product tree identical
+      after Plan-only rebase. Diff confined to WireModels.swift, IncomingFrame.swift,
+      SettingsStore.swift; git diff --check clean. Final owner command `/usr/bin/swiftc
+      -O -warnings-as-errors -target arm64-apple-macos13.0 -typecheck src/macos/*.swift`
+      exit 0, zero diagnostics. v141.settings-authority real daemon fixture extracts
+      `/private/tmp/cito-v141-settings.kmP7D3/lib-retry.log:14–15` retain numeric
+      9 vs string "9" through Test, Settings failure diagnostic, and revision; extracts
+      are not raw Swift runtime observations. Model separates exact typed request
+      from native string lookup, provisional preview from final Settings, Rust endpoint
+      equivalence, and structured App/Channel outcomes. Lifecycle receives AppStore/ReceiptTracker
+      routing and chord plus Binding codec; Views owns Delivery Mode draft and honest
+      state, Workspace/Menu reviewed attachment/node facts. Consolidation must migrate
+      StoreTests.swift:3815–3859 and :4438 and prove both same-typed and crossed real
+      raw daemon mailbox pairs in Swift with actual production frames (not those excerpts).
+      No shared-suite, GUI or end-to-end closure claimed. Current frontier will apply
+      user urgent simplicity/necessity review before accepting affected downstream
+      behavior.
   - id: v141.swift-settings-views
     name: Restore Settings controls, warnings and drafts without redesign
     status: pending
