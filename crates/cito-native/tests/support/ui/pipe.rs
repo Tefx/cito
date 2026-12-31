@@ -2,6 +2,7 @@ use super::*;
 use std::{
     io::Write,
     os::fd::AsRawFd,
+    path::Path,
     process::{Child, Stdio},
 };
 
@@ -680,15 +681,8 @@ fn correlated_frame(f: &Fixture, request: &str, op: &str) -> Value {
     result.unwrap()
 }
 
-#[test]
-fn companion_round_trips_hub_visibility_and_private_reply_advisory() {
-    use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
-    use std::os::unix::fs::PermissionsExt;
-
-    let host = Fixture::new(json!({}));
-    let issuer = renewable_oidc_issuer(&host);
+fn spawn_oidc_hub(host: &Fixture, issuer: &str, data_dir: &Path) -> (usize, String) {
     let hub_port = port();
-    let url = format!("http://127.0.0.1:{hub_port}");
     let hub = host.spawn(
         NATIVE,
         &[
@@ -698,11 +692,11 @@ fn companion_round_trips_hub_visibility_and_private_reply_advisory() {
             "--port",
             &hub_port.to_string(),
             "--data-dir",
-            host.state.join("hub").to_str().unwrap(),
+            data_dir.to_str().unwrap(),
             "--auth",
             "oidc",
             "--issuer",
-            &issuer,
+            issuer,
             "--client-id",
             "client",
         ],
@@ -712,6 +706,17 @@ fn companion_round_trips_hub_visibility_and_private_reply_advisory() {
         assert!(!host.exited(hub), "OIDC test Hub exited");
         std::net::TcpStream::connect(("127.0.0.1", hub_port)).is_ok()
     });
+    (hub, format!("http://127.0.0.1:{hub_port}"))
+}
+
+#[test]
+fn companion_round_trips_hub_visibility_and_private_reply_advisory() {
+    use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
+    use std::os::unix::fs::PermissionsExt;
+
+    let host = Fixture::new(json!({}));
+    let issuer = renewable_oidc_issuer(&host);
+    let (_, url) = spawn_oidc_hub(&host, &issuer, &host.state.join("hub"));
     let signing_key =
         EncodingKey::from_rsa_pem(include_bytes!("../../hub/fixtures/rsa-private.pem")).unwrap();
     let client = |user: &str| {
@@ -956,18 +961,20 @@ fn companion_round_trips_disabled_automatic_and_offline_pinned_invites() {
         assert_eq!(profile["autoListen"], listen);
         frame
     };
+    // Bind all three endpoints before taking the pinned Hub offline so its
+    // port cannot be reused by either automatic profile.
+    let automatic = [("work", false), ("studio", true)].map(|(name, listen)| {
+        let (hub, endpoint) = spawn_oidc_hub(&host, &issuer, &host.state.join(name));
+        (name, listen, hub, endpoint)
+    });
     public.shutdown();
     let rejoined = join("personal", &url, "none", true, false);
     assert!(rejoined["warning"]
         .as_str()
         .unwrap()
         .contains("Cito will retry automatically"));
-    for (name, listen) in [("work", false), ("studio", true)] {
-        let auth = HubAuth::new("oidc", None, Some(issuer.clone()), Some("client".into())).unwrap();
-        let server = engine.start_server("127.0.0.1", 0, auth).unwrap();
-        let invite =
-            json!({"name":name,"url":format!("http://127.0.0.1:{}",server.port()),"enabled":false})
-                .to_string();
+    for (name, listen, hub, endpoint) in automatic {
+        let invite = json!({"name":name,"url":endpoint,"enabled":false}).to_string();
         let saved = join(name, &invite, "oidc", false, listen);
         assert!(saved["warning"].is_null());
         assert_eq!(read_json(&f.config)["hubs"][name]["enabled"], false);
@@ -987,6 +994,7 @@ fn companion_round_trips_disabled_automatic_and_offline_pinned_invites() {
         assert_eq!(row["auth_mode"], "oidc");
         assert_eq!(row["auto_listen"], listen);
         assert_eq!(read_json(&f.config)["hubs"][name]["authMode"], "oidc");
+        host.stop(hub);
     }
     f.signal(daemon, libc::SIGTERM);
     assert!(f.wait_for_exit(daemon, REOPEN_TIMEOUT).success());
