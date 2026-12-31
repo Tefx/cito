@@ -381,6 +381,7 @@ private func verifyAppShellWindowServerActivation(_ app: NSApplication) async th
             defer { if guide.sheetParent === target { target.endSheet(guide) } }
             try await waitForKey(guide)
             try expect(!shell.windowShouldClose(target))
+            try expect(!guide.preventsApplicationTerminationWhenModal, "The attached Guide must allow native Quit")
             target.endSheet(guide)
             await nextTurn()
             try await waitForKey(target, after: "overview dismissal")

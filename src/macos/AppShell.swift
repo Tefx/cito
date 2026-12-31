@@ -620,6 +620,8 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
         })
         host.sizingOptions = []
         let sheet = NSWindow(contentViewController: host)
+        // The read-only guide stays modal to its parent without vetoing native Quit.
+        sheet.preventsApplicationTerminationWhenModal = false
         sheet.backgroundColor = CitoPalette.canvas
         sheet.setContentSize(CitoContentSizing.fittedSize(of: host, width: HowCitoWorksView.width, maxHeight: .infinity))
         return sheet
