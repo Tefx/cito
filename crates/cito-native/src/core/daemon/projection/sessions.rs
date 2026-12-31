@@ -256,7 +256,7 @@ impl HubAccess {
                 if selected_host == Some(host) {
                     selected_mode = mode;
                 }
-                if let Some(mode) = mode {
+                if let Some(mode) = mode.filter(|_| agent) {
                     attachment["listen_mode"] = json!(mode);
                 }
                 if let Some(checked) = checked {

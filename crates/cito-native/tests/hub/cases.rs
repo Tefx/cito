@@ -6185,6 +6185,7 @@ fn mcp_set_scope_preserves_registration_and_fences_writes() -> Result<(), String
     let initial = get(&owner)?;
     let mut expected = stored_record(&initial);
     assert_eq!(expected["scope"], "self");
+    assert!(expected.get("node_control_revision").is_none());
     let human = engine.rpc(
         "human_inbox_update",
         &json!({"expected_control_revision":1}),
@@ -6212,7 +6213,14 @@ fn mcp_set_scope_preserves_registration_and_fences_writes() -> Result<(), String
         .unwrap_err(),
         "FORBIDDEN: Expected a Hub MCP listener"
     );
+    let still_private = get(&owner)?;
+    assert_eq!(still_private["revision"], initial["revision"]);
+    assert_eq!(still_private["value_b64"], initial["value_b64"]);
     assert_eq!(get(&peer)?, json!({"forbidden_scope":true}));
+    assert!(matches!(
+        observer.try_recv(),
+        Err(mpsc::TryRecvError::Empty)
+    ));
 
     let widened = set(&widen, Some(&owner))?;
     let visible = get(&peer)?;
@@ -6221,9 +6229,13 @@ fn mcp_set_scope_preserves_registration_and_fences_writes() -> Result<(), String
         json!({"ok":true,"scope":"workspace","revision":visible["revision"]})
     );
     assert_ne!(visible["revision"], initial["revision"]);
+    let visible_record = stored_record(&visible);
+    let widened_control_revision = visible_record["node_control_revision"].as_u64().unwrap();
+    assert!(widened_control_revision > 0);
     expected["scope"] = json!("workspace");
     expected["scope_explicit"] = json!(true);
-    assert_eq!(stored_record(&visible), expected);
+    expected["node_control_revision"] = json!(widened_control_revision);
+    assert_eq!(visible_record, expected);
     assert_eq!(
         observer.try_recv().unwrap()["revision"],
         visible["revision"]
@@ -6255,7 +6267,7 @@ fn mcp_set_scope_preserves_registration_and_fences_writes() -> Result<(), String
     );
     let still_visible = get(&peer)?;
     assert_eq!(still_visible["revision"], visible["revision"]);
-    assert_eq!(stored_record(&still_visible), expected);
+    assert_eq!(still_visible["value_b64"], visible["value_b64"]);
     assert!(matches!(
         observer.try_recv(),
         Err(mpsc::TryRecvError::Empty)
@@ -6268,8 +6280,12 @@ fn mcp_set_scope_preserves_registration_and_fences_writes() -> Result<(), String
         json!({"ok":true,"scope":"self","revision":private["revision"]})
     );
     assert_ne!(private["revision"], visible["revision"]);
+    let private_record = stored_record(&private);
+    let narrowed_control_revision = private_record["node_control_revision"].as_u64().unwrap();
+    assert!(narrowed_control_revision > widened_control_revision);
     expected["scope"] = json!("self");
-    assert_eq!(stored_record(&private), expected);
+    expected["node_control_revision"] = json!(narrowed_control_revision);
+    assert_eq!(private_record, expected);
     assert_eq!(get(&peer)?, json!({"forbidden_scope":true}));
     assert_eq!(observer.try_recv().unwrap(), json!({"type":"kv"}));
     assert!(matches!(

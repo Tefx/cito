@@ -409,7 +409,17 @@ fn directory_device_names_match_for_ordinary_and_raw_snapshot_routes() -> Result
                     }
                     assert_eq!(row["host_name"], effective);
                     if row["listener_id"] == historical {
-                        assert!(attachments.is_empty());
+                        assert_eq!(
+                            row["attachments"],
+                            json!([{"channel_id":"desk:agent","location":"device",
+                                "host_id":"desk","host_name":effective,"display_name":effective,
+                                "availability":"ACTIVE","is_local":false}])
+                        );
+                        assert!(row.get("local_binding").is_none());
+                        assert_eq!(row["rename_review"], Value::Null);
+                        for control in ["can_pin", "can_rename", "can_stop"] {
+                            assert_eq!(row[control], false);
+                        }
                         continue;
                     }
                     assert_eq!(attachments.len(), 2);
