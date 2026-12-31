@@ -1240,6 +1240,137 @@ private func directoryStore() throws {
     try expect(workspace.visiblePeers.isEmpty && workspace.selectedDeviceScope == .device(id))
     workspace.selectDeviceScope(.all)
     try expect(workspace.visiblePeers.map(\.session_id) == ["unrelated"])
+
+    let app = f.app, menu = app.menu
+    func renameRow(_ number: Int, binding: Int, title: String) -> [String: Any] {
+        storeFleet(number, local: true, host: "desktop").merging([
+            "title": title, "can_rename": true,
+            "local_binding": ["listener_id": "listener-\(number)", "generation": binding,
+                              "status": "ACTIVE", "revision": "binding-\(binding)"]
+        ]) { _, new in new }
+    }
+    func fleetRow(_ listener: String) throws -> FleetEntry {
+        try menu.devices.flatMap(\.sessions).first { $0.listener_id == listener }.unwrap("Missing Fleet row \(listener)")
+    }
+    func takeRename(_ generation: Int, title: String, principal: String = "alice") throws -> (id: String, action: [String: Any]) {
+        let action = try f.action(.renameSession)
+        let binding = action["expected_binding"] as? [String: Any]
+        let authority = action["expected_authority"] as? [String: Any]
+        let id = try (action["request_id"] as? String).unwrap("Missing rename request ID")
+        try expect(action["hub"] as? String == "work" && action["listener_id"] as? String == "listener-1" &&
+                   action["session_id"] as? String == "session-1" && action["harness"] as? String == "agent" &&
+                   binding?["generation"] as? Int == generation && binding?["listener_id"] as? String == "listener-1" &&
+                   authority?["principal_id"] as? String == principal && action["title"] as? String == title &&
+                   app.isPending(id) && f.written.isEmpty, "Rename did not use the reviewed row, binding, and authority")
+        return (id, action)
+    }
+    func refuse(_ request: (id: String, action: [String: Any]), _ detail: String, stale: Bool = false) throws {
+        let target = request.action.filter { ["hub", "listener_id", "session_id", "harness"].contains($0.key) }
+        let authority = try request.action["expected_authority"].unwrap("Missing rename authority")
+        try f.receive(.error, ["request_id": request.id, "source_op": "rename_session", "ok": false,
+                              "committed": false, "receipt_authority": authority, "target": target,
+                              "error_code": stale ? "STALE_GENERATION" : "INVALID_INPUT", "error": detail])
+    }
+
+    let sibling = renameRow(2, binding: 1, title: "Sibling title")
+    var row = renameRow(1, binding: 1, title: "Original title")
+    try f.snapshot(fields: ["fleet": [row, sibling]])
+    let fleet = try fleetRow("listener-1"), otherFleet = try fleetRow("listener-2")
+    menu.beginRename(fleet)
+    menu.editRename("Fleet draft")
+    menu.submitRename()
+    let fleetRefusal = try takeRename(1, title: "Fleet draft")
+    let fleetDraft = try app.drafts[.rename].unwrap("Missing Fleet draft")
+    try expect(menu.sessionRename?.saving == true && menu.isEditingSession(fleet) && !menu.isEditingSession(otherFleet))
+    try refuse(fleetRefusal, "Fleet rename refused")
+    try expect(!app.isPending(fleetRefusal.id) && menu.sessionRename?.saving == false &&
+               menu.renameFeedback(for: fleet) == "Fleet rename refused" && menu.canSubmitRename(fleet) &&
+               !menu.canSubmitRename(otherFleet) && app.drafts[.rename] == fleetDraft && app.alert == nil)
+    try expect(try fleetRow("listener-1").title == "Original title" && fleetRow("listener-2").title == "Sibling title")
+    menu.submitRename()
+    let staleFleet = try takeRename(1, title: "Fleet draft")
+    row = renameRow(1, binding: 2, title: "Replacement title")
+    try f.snapshot(fields: ["fleet": [row, sibling]])
+    let replacement = try fleetRow("listener-1")
+    try expect(!app.isPending(staleFleet.id) && menu.sessionRename?.saving == false &&
+               menu.sessionRename?.feedback?.contains("Your draft was kept") == true && menu.canCancelRename &&
+               !menu.isEditingSession(replacement) && !menu.canSubmitRename(replacement) && app.drafts[.rename] == fleetDraft)
+    menu.cancelRename()
+    try expect(menu.sessionRename == nil && app.drafts[.rename] == nil)
+
+    let renameQuery = workspace.query
+    workspace.refresh()
+    try f.directory(f.action(.queryDirectory), fields: ["peers": [row, sibling]])
+    let inspector = try workspace.peers.first.unwrap("Missing Inspector row")
+    let otherPeer = try workspace.peers.last.unwrap("Missing Inspector sibling")
+    let selection = WorkspaceStore.DirectorySelection.peer(.init(wrappedValue: inspector.routeID))
+    let otherSelection = WorkspaceStore.DirectorySelection.peer(.init(wrappedValue: otherPeer.routeID))
+    workspace.selectDirectory(selection)
+    workspace.beginInspectorRename(inspector)
+    workspace.editInspectorRename("Inspector draft", peer: inspector)
+    workspace.saveInspectorRename(inspector)
+    let inspectorRefusal = try takeRename(2, title: "Inspector draft")
+    let inspectorDraft = try workspace.inspectorRenameText(for: inspector).unwrap("Missing Inspector draft")
+    try refuse(staleFleet, "Old Fleet binding", stale: true)
+    try expect(workspace.inspectorRename?.pending == true && workspace.inspectorRename?.failure == nil &&
+               workspace.inspectorRenameText(for: inspector) == inspectorDraft && menu.sessionRename == nil)
+
+    var onlySibling = renameQuery
+    onlySibling.text = .init(wrappedValue: "Sibling")
+    workspace.changeQuery(onlySibling)
+    try f.directory(f.action(.queryDirectory), fields: ["peers": [sibling]])
+    workspace.selectDirectory(otherSelection)
+    try expect(workspace.inspectorRename?.pending == true && workspace.directoryActionPeer == otherPeer)
+    try refuse(inspectorRefusal, "Inspector rename refused")
+    try expect(!app.isPending(inspectorRefusal.id) && workspace.inspectorRename?.pending == false &&
+               workspace.inspectorRename?.failure == "Inspector rename refused" && workspace.directoryActionPeer == otherPeer &&
+               workspace.inspectorRenameText(for: otherPeer) == nil && app.drafts[.rename] == inspectorDraft && app.alert == nil)
+    workspace.changeQuery(renameQuery)
+    try f.directory(f.action(.queryDirectory), fields: ["peers": [row, sibling]])
+    workspace.selectDirectory(selection)
+    try expect(workspace.directoryActionPeer == inspector && workspace.inspectorRenameText(for: inspector) == inspectorDraft &&
+               workspace.canSaveInspectorRename(inspector))
+    workspace.saveInspectorRename(inspector)
+    let staleInspector = try takeRename(2, title: "Inspector draft")
+    let reboundRow = renameRow(1, binding: 3, title: "Rebound title")
+    workspace.refresh()
+    try f.directory(f.action(.queryDirectory), fields: ["peers": [reboundRow, sibling]])
+    try expect(workspace.directoryActionPeer?.local_binding?.generation == 3 && app.isPending(staleInspector.id) &&
+               workspace.inspectorRename?.pending == true && workspace.inspectorRenameText(for: otherPeer) == nil)
+
+    let replacementAuthority = storeAuthority().merging(["principal_id": "bob", "epoch": 8]) { _, new in new }
+    let replacementHub = storeHub("work", ["user": "bob", "principal_id": "bob", "authority_epoch": 8,
+                                            "action_authority": replacementAuthority])
+    let newRow = renameRow(1, binding: 4, title: "Other account title").merging(["user": "bob"]) { _, new in new }
+    try f.snapshot(hubs: [replacementHub], fields: ["fleet": [newRow]])
+    try expect(!app.isPending(staleInspector.id) && workspace.inspectorRename == nil &&
+               app.drafts[.rename] == nil && workspace.hasParkedDrafts)
+    try f.directory(f.action(.queryDirectory), fields: ["peers": [newRow]])
+    let newPeer = try workspace.peers.first.unwrap("Missing replacement account's row")
+    workspace.selectDirectory(selection)
+    workspace.beginInspectorRename(newPeer)
+    workspace.editInspectorRename("Other account draft", peer: newPeer)
+    workspace.saveInspectorRename(newPeer)
+    let newSave = try takeRename(4, title: "Other account draft", principal: "bob")
+    let newDraft = try workspace.inspectorRenameText(for: newPeer).unwrap("Missing replacement account's draft")
+    try refuse(staleInspector, "Old Inspector binding", stale: true)
+    try expect(app.isPending(newSave.id) && workspace.inspectorRename?.pending == true &&
+               workspace.inspectorRename?.failure == nil && workspace.inspectorRenameText(for: newPeer) == newDraft &&
+               workspace.directoryActionPeer == newPeer && newDraft.generation != inspectorDraft.generation)
+    try refuse(newSave, "Replacement rename refused")
+    try expect(!app.isPending(newSave.id) && workspace.inspectorRename?.pending == false &&
+               workspace.inspectorRename?.failure == "Replacement rename refused" && workspace.inspectorRenameText(for: newPeer) == newDraft)
+    try expect(workspace.cancelInspectorRename())
+
+    try f.snapshot(fields: ["fleet": [row, sibling]])
+    try f.directory(f.action(.queryDirectory), fields: ["peers": [row, sibling]])
+    workspace.selectDirectory(selection)
+    let restored = try workspace.inspectorRenameText(for: inspector).unwrap("Original owner lost their parked draft")
+    try expect(restored.text == inspectorDraft.text && restored.original == inspectorDraft.original &&
+               workspace.inspectorRename?.pending == false && workspace.inspectorRename?.failure?.contains("could not be confirmed") == true &&
+               workspace.canSaveInspectorRename(inspector) && !workspace.hasParkedDrafts && workspace.inspectorRenameText(for: otherPeer) == nil)
+    try expect(workspace.cancelInspectorRename())
+    try expect(app.drafts[.rename] == nil && workspace.inspectorRename == nil && f.written.isEmpty)
 }
 
 @MainActor
@@ -2464,6 +2595,67 @@ private func independentDirectoryAndInbox() throws {
     try expect(inbox.activity == nil && inbox.selectedActivity == nil && inbox.selectedMessageBody == nil && directory.directoryActionsAvailable)
     let search = try f.action(.queryDirectory)
     try f.activity(search, rows: [])
+
+    func takeQuery(_ mode: DirectoryMode, _ text: String) throws -> (id: String, action: [String: Any]) {
+        let action = try f.action(.queryDirectory)
+        let id = try (action["request_id"] as? String).unwrap("Missing query request ID")
+        try expect(action["mode"] as? String == mode.rawValue && action["query"] as? String == text &&
+                   app.isPending(id) && f.written.isEmpty, "Wrong owner or extra request for \(mode): \(text)")
+        return (id, action)
+    }
+    func loseProjection(_ id: String) throws {
+        try f.receive(.directory, ["request_id": id]) // Correlated reply with neither page, not a successful empty page.
+        try expect(!app.isPending(id))
+    }
+    directory.refresh()
+    let lostFind = try takeQuery(.directory, "")
+    inbox.refresh()
+    try expect(inbox.queryPending && f.written.isEmpty)
+    try loseProjection(lostFind.id)
+    let retryFind = try takeQuery(.directory, "")
+    try expect(retryFind.id != lostFind.id && directory.queryPending && inbox.queryPending && inbox.activity != nil)
+    try loseProjection(retryFind.id)
+    let lostActivity = try takeQuery(.activity, query.text.wrappedValue)
+    let findFailure = try directory.error.unwrap("Directory did not report exhausted recovery")
+    try expect(!directory.queryPending && directory.directory == nil && directory.directorySelection == nil && inbox.queryPending)
+
+    directory.refresh() // Queue the exhausted Directory scope behind Inbox.
+    try expect(directory.queryPending && f.written.isEmpty)
+    try loseProjection(lostActivity.id)
+    let retryActivity = try takeQuery(.activity, query.text.wrappedValue)
+    try expect(retryActivity.id != lostActivity.id && inbox.queryPending && directory.error == findFailure)
+    try loseProjection(retryActivity.id)
+    let sameFind = try takeQuery(.directory, "")
+    let activityFailure = try inbox.error.unwrap("Inbox did not report exhausted recovery")
+    try expect(!inbox.queryPending && inbox.activityRows.isEmpty && inbox.selectedActivity == nil)
+    inbox.refresh()
+    try expect(inbox.queryPending && f.written.isEmpty)
+    try loseProjection(sameFind.id)
+    let sameActivity = try takeQuery(.activity, query.text.wrappedValue)
+    try loseProjection(sameActivity.id)
+    try expect(!directory.queryPending && !inbox.queryPending && directory.error == findFailure && inbox.error == activityFailure &&
+               f.written.isEmpty, "Manual refresh must not replenish either exhausted scope's automatic budget")
+
+    var newFind = directory.query
+    newFind.text = .init(wrappedValue: "target")
+    directory.changeQuery(newFind)
+    let freshFind = try takeQuery(.directory, newFind.text.wrappedValue)
+    query.text = .init(wrappedValue: "Raw")
+    inbox.changeQuery(query)
+    try expect(inbox.queryPending && f.written.isEmpty)
+    try loseProjection(freshFind.id)
+    let recoveredFind = try takeQuery(.directory, newFind.text.wrappedValue)
+    try f.directory(retryFind.action, fields: ["peers": [storePeer("stale")]])
+    try expect(directory.queryPending && directory.peers.isEmpty && app.isPending(recoveredFind.id))
+    try f.directory(recoveredFind.action, fields: ["peers": [peer]])
+    let freshActivity = try takeQuery(.activity, query.text.wrappedValue)
+    try loseProjection(freshActivity.id)
+    let recoveredActivity = try takeQuery(.activity, query.text.wrappedValue)
+    try f.activity(retryActivity.action, rows: [storeRow("stale")])
+    try expect(inbox.queryPending && inbox.activityRows.isEmpty && app.isPending(recoveredActivity.id))
+    try f.activity(recoveredActivity.action, rows: [raw])
+    try expect(directory.directoryActionsAvailable && directory.error == nil && directory.peers.map(\.session_id) == ["target"] &&
+               !inbox.queryPending && inbox.error == nil && inbox.activityRows.map(\.signal_id) == ["parent"] && f.written.isEmpty)
     inbox.close()
     try expect(directory.isOpen && f.written.isEmpty, "Closing Inbox must not close the shared daemon subscription")
 }
