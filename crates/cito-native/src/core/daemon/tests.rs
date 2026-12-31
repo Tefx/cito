@@ -14183,6 +14183,9 @@ fn fleet_splits_owned_devices_and_keeps_local_controls_in_passive_frames() -> Re
     // Save through the real Hub; aging a new channel before the write would be
     // ineffective because Hub renewal stamps changed attachments on admission.
     slot.kv_save(id, &row, Some(revision))?;
+    let (saved, _) = slot.kv_get(id)?.ok_or("Missing saved enrollment")?;
+    let travel_review = HubEngine::directory_node_review(&saved, Some("travel"), slot.server_now())
+        .ok_or("Missing review for the saved travel attachment")?;
     slot.directory()?;
     let ui = Arc::new(UiMailbox::default());
     service.companion.mailbox = Some(ui.clone());
@@ -14236,7 +14239,8 @@ fn fleet_splits_owned_devices_and_keeps_local_controls_in_passive_frames() -> Re
         assert_eq!(
             travel["attachments"],
             json!([{"channel_id":"travel:fixture","location":"device",
-            "host_id":"travel","host_name":"Travel laptop","display_name":"Travel laptop","availability":"ACTIVE","is_local":false}])
+            "host_id":"travel","host_name":"Travel laptop","display_name":"Travel laptop","availability":"ACTIVE","is_local":false,
+            "listen_mode":"auto","control_review":travel_review}])
         );
         for entry in entries {
             assert_eq!(entry["scoped_id"], scoped);

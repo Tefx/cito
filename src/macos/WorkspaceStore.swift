@@ -709,6 +709,11 @@ final class WorkspaceStore: ObservableObject {
                 changedRevision = resolver.scope.hubs.contains { old?.by_hub[$0] != new.by_hub[$0] }
             } else if let resolver, resolver.scope.all_hubs != true {
                 changedRevision = resolver.scope.hubs.contains { old?.by_hub[$0] != new.by_hub[$0] }
+            } else if let resolver {
+                // An unchanged search can acquire a different meaning when a Hub name appears or disappears.
+                membershipChanged = Set(resolver.scope.hubs.map(OpaqueString.init(wrappedValue:))) !=
+                    Set(new.order.map(OpaqueString.init(wrappedValue:)))
+                changedRevision = old != new
             } else if query.mode == .activity, !query.hub.isEmpty {
                 changedRevision = old?.by_hub[query.hub] != new.by_hub[query.hub]
             } else {

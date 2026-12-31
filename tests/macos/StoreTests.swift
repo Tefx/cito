@@ -3227,13 +3227,14 @@ private func committedSendAdvisory() throws {
         try project(f.action(.queryDirectory))
         try expectHidden(pending: false)
         try restoreOriginal()
-        for text in reply ? ["HUB:personal", "hub:local hub:personal"] : ["HUB:personal", "hub:local hub:personal", "different search text"] {
+        for text in ["HUB:personal", "hub:local hub:personal", "different search text"] {
             var query = original
             query.text = .init(wrappedValue: text)
             workspace.changeQuery(query)
-            try expectHidden(pending: true)
+            let visible = reply && text == "different search text"
+            if visible { try expectRetainedWhileRefreshing() } else { try expectHidden(pending: true) }
             try failQuery(f.action(.queryDirectory))
-            try expectHidden(pending: false)
+            if visible { try expectCopyable() } else { try expectHidden(pending: false) }
             try restoreOriginal()
         }
         if reply {
@@ -3341,7 +3342,100 @@ private func committedSendAdvisory() throws {
         workspace.refresh()
         try project(f.action(.queryDirectory))
         try expectHidden(pending: false)
-        try expect(workspace.draft?.pin == (reply ? pin : nil) && f.written.isEmpty)
+        try expect(workspace.draft == nil && workspace.hasParkedDrafts == reply && f.written.isEmpty)
+        if reply {
+            // The unsent draft belongs to Personal's original account, not the
+            // replacement account. Restore only that draft, never the old send.
+            try f.snapshot(hubs: wireHubs)
+            try expect(workspace.draft?.pin.editor == pin?.editor && workspace.draft?.text == "New unsent draft" && !workspace.hasParkedDrafts)
+            try expectHidden(pending: true)
+            try project(f.action(.queryDirectory))
+            try expectHidden(pending: false)
+        }
+    }
+}
+
+@MainActor
+private func allHubPublicationMembership() throws {
+    let local = "local", personal = "personal", user = "user"
+    for (enabled, replacement) in [([local, personal], [local, personal, user]),
+                                   ([local, personal, user], [local, personal]),
+                                   ([local, personal], [local, user])] {
+        let f = StoreFixture(), store = f.app.workspace
+        let signal = "local:sent"
+        let queryText = enabled.contains(user) ? "Review" : "user:@alice"
+        func snapshot(_ names: [String], localRevision: String = "1") throws {
+            let revisions = Dictionary(uniqueKeysWithValues: names.map { ($0, $0 == local ? localRevision : "1") })
+            try f.snapshot(hubs: names.map { storeHub($0) }, fields: ["directory_revision": ["order": names, "by_hub": revisions]])
+        }
+        func page(_ action: [String: Any], _ names: [String]) throws {
+            try f.directory(action, fields: ["effective_scope": ["constraint": "resolved", "all_hubs": true, "hubs": names, "searched_hubs": names]])
+        }
+        var copied: [String] = []
+        store.copyText = { copied.append($0); return true }
+        func copyReference() throws {
+            try expect(store.lastSent?.scopedID == signal)
+            store.reviewLastSent()
+            let review = try f.app.confirmation.unwrap("Missing copy confirmation")
+            f.app.resolveConfirmation(review.id, accepted: true)
+            try expect(copied == [signal])
+            copied.removeAll()
+        }
+        try snapshot(enabled)
+        var query = store.query
+        query.text = .init(wrappedValue: queryText)
+        store.changeQuery(query)
+        store.open()
+        try page(f.action(.openDirectory), enabled)
+        try expect(store.openComposer(hub: local, target: "local:peer", display: "Peer"))
+        store.editComposer("Keep this reference")
+        store.sendComposer()
+        let send = try f.action(.sendSignal)
+        try f.receive(.composerResult, ["request_id": send["request_id"]!, "ok": true, "committed": true,
+                                       "hub": local, "signal_id": signal, "receipt_authority": storeAuthority(local)])
+        try copyReference()
+        try snapshot(enabled.reversed())
+        let ordered = try f.action(.queryDirectory)
+        try copyReference()
+        try page(ordered, Array(enabled.reversed()))
+        try snapshot(enabled.reversed(), localRevision: "2")
+        let pending = try f.action(.queryDirectory)
+        try copyReference()
+        try snapshot(enabled.reversed(), localRevision: "2")
+        try expect(store.queryPending && f.written.isEmpty)
+        store.reviewLastSent()
+        let stale = try f.app.confirmation.unwrap("Missing review before membership change")
+        try snapshot(replacement)
+        let refresh = try f.action(.queryDirectory)
+        try page(pending, enabled)
+        try expect(store.queryPending && store.lastSent == nil && !stale.isCurrent())
+        f.app.resolveConfirmation(stale.id, accepted: true)
+        try expect(copied.isEmpty && f.written.isEmpty)
+        try f.receive(.error, ["request_id": refresh["request_id"]!, "source_op": "query_directory", "error": "Refresh failed"])
+        store.reviewLastSent()
+        try expect(!store.queryPending && store.error == "Refresh failed" && store.lastSent == nil && f.app.confirmation == nil)
+        store.refresh()
+        let recovered = try f.action(.queryDirectory)
+        if replacement.contains(user) {
+            try f.directory(recovered, fields: ["effective_scope": ["constraint": "resolved", "hubs": [user], "searched_hubs": [user]],
+                                                "directory_membership": ["exact": [user], "folded": [String]()]])
+            try expect(store.lastSent == nil)
+            // Remove the conflicting name so the original selector can resolve to All Hubs again.
+            try snapshot(enabled)
+            try page(f.action(.queryDirectory), enabled)
+        } else {
+            try page(recovered, replacement)
+        }
+        try copyReference()
+        try expect(!store.queryPending && f.written.isEmpty)
+        // An empty search can still use the live publishing Hub authority,
+        // even before a new resolver is established or if its readback fails.
+        query.text = .init(wrappedValue: "")
+        store.changeQuery(query)
+        let empty = try f.action(.queryDirectory)
+        try copyReference()
+        try f.receive(.error, ["request_id": empty["request_id"]!, "source_op": "query_directory", "error": "Refresh failed"])
+        try copyReference()
     }
 }
 
@@ -5971,6 +6065,7 @@ func storeTests(headless: Bool) -> [(String, @MainActor () throws -> Void)] {
      ("Store explicit Prompt Guard upgrade binds to the reviewed URL", upgradePromptGuard),
      ("Store Listen refusal, duplicate guard, and confirmed compose handoff", enrollmentStore),
      ("Store committed send and reply advisories outlive their editors", committedSendAdvisory),
+     ("All Hubs membership, not order or row revisions, revokes the old copy proof", allHubPublicationMembership),
      ("Store exact Remove fences, cancellation, and sibling preservation", removeActivityMessage),
      ("Store sharing Access and Prompt Guard preserve a pending port", sharingChoices),
      ("Store Activity identity, explicit read, bulk proof, and paging", { try activityStore(headless: headless) }),

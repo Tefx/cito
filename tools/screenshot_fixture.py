@@ -31,14 +31,20 @@ HUBS = [
 
 
 def session(ident, title, host, hostname, repo, branch, harness="pi", online=True):
+    local = host == "this-mac"
+    availability = "ACTIVE" if online else "OFFLINE"
+    authority = dict(local_binding=dict(listener_id=ident, generation=1, status=availability, revision=f"gallery-{ident}"),
+                     attachments=[dict(channel_id=f"{host}:{harness}", location="device", host_id=host,
+                                       display_name=hostname, availability=availability, is_local=True,
+                                       listen_mode="manual")]) if local else dict(attachments=[])
     return dict(hub="personal", listener_id=ident, session_id=ident,
                 scoped_id=f"personal:{ident}", display_address=f"{harness}:alice#{ident}",
                 display_title=title, title=title, user="alice", about="Release verification",
                 host_id=host, host_name=hostname, repo=repo, branch=branch,
                 cwd=f"/Users/alice/{repo}", harness=harness, custom_title=True,
-                listen_mode="manual", scope="workspace", availability="ACTIVE" if online else "OFFLINE",
-                is_local=host == "this-mac", is_self_principal=True, can_message=online,
-                can_pin=online, can_rename=online, can_stop=online, can_set_scope=False, attachments=[])
+                listen_mode="manual", scope="workspace", availability=availability,
+                is_local=local, is_self_principal=True, can_message=online,
+                can_pin=online, can_rename=online, can_stop=online, can_set_scope=False, **authority)
 
 
 FLEET = [
@@ -478,7 +484,7 @@ def directory(request, *, include_history=False, retained_ids=(), shot=None):
     return dict(op="directory", **selector, peers=peers, local_candidates=candidates,
                 local_candidate_total=len(candidates), matched_count=len(peers), online_count=len(peers), shown_count=len(peers),
                 effective_scope=dict(constraint="resolved", all_hubs=not hub, hubs=scoped, searched_hubs=scoped),
-                directory_membership=dict(exact=[h["name"] for h in HUBS], folded=[h["name"] for h in HUBS]),
+                **({"directory_membership": dict(exact=[hub], folded=[])} if hub else {}),
                 query_outcome=dict(status=("auth_required" if hub else "partial") if blocked else "ok"),
                 hub_outcomes=[dict(hub=name, status="auth_required" if blocked and name == "work" else "ok") for name in scoped],
                 warnings=["Work Hub requires sign-in."] if blocked else [],
