@@ -1298,6 +1298,49 @@ private func directoryStore() throws {
     menu.cancelRename()
     try expect(menu.sessionRename == nil && app.drafts[.rename] == nil)
 
+    func renameReadback(_ request: (id: String, action: [String: Any]),
+                        fleet: [[String: Any]], target overrides: [String: Any] = [:]) throws {
+        let target = request.action.filter { ["hub", "listener_id", "session_id", "harness", "host_id"].contains($0.key) }
+        let authority = try request.action["expected_authority"].unwrap("Missing rename authority")
+        try f.receive(.state, ["request_id": request.id, "source_op": "rename_session", "ok": true, "committed": true,
+                              "receipt_authority": authority, "target": target.merging(overrides) { _, latest in latest },
+                              "hubs": [storeHub()], "listeners": [], "fleet": fleet])
+    }
+    menu.beginRename(replacement)
+    menu.editRename("Unconfirmed draft")
+    menu.submitRename()
+    let timedOut = try takeRename(2, title: "Unconfirmed draft")
+    let kept = try app.drafts[.rename].unwrap("Missing submitted Fleet draft")
+    let lateRows = [renameRow(1, binding: 2, title: "Unconfirmed draft"), renameRow(2, binding: 1, title: "Stale sibling title")]
+    // Advancing the existing fixture clock makes the public receipt path retire
+    // this attempt as unknown, rather than apply the late matching commit.
+    f.now += ReceiptTracker.timeout
+    try renameReadback(timedOut, fleet: lateRows)
+    try expect(!app.isPending(timedOut.id) && menu.sessionRename?.saving == false &&
+               menu.renameFeedback(for: replacement)?.contains("could not confirm the rename") == true &&
+               menu.canCancelRename && !menu.canSubmitRename(replacement) && app.drafts[.rename] == kept && app.alert == nil,
+               "Timeout must leave the same draft available for review, not settle as a commit")
+    try expect(try fleetRow("listener-1") == replacement && fleetRow("listener-2") == otherFleet)
+
+    menu.cancelRename()
+    menu.beginRename(replacement)
+    menu.editRename("Reviewed title")
+    menu.submitRename()
+    let retry = try takeRename(2, title: "Reviewed title")
+    let retryDraft = try app.drafts[.rename].unwrap("Missing replacement Fleet draft")
+    try expect(retry.id != timedOut.id && retryDraft.generation != kept.generation)
+    for (request, target) in [(timedOut, [:]), (retry, ["listener_id": "listener-2", "session_id": "session-2"])] {
+        try renameReadback(request, fleet: lateRows, target: target)
+        try expect(app.isPending(retry.id) && menu.sessionRename?.saving == true && menu.isEditingSession(replacement) &&
+                   !menu.isEditingSession(otherFleet) && app.drafts[.rename] == retryDraft && app.alert == nil,
+                   "Old ID or wrong target settled the replacement Fleet attempt")
+        try expect(try fleetRow("listener-1") == replacement && fleetRow("listener-2") == otherFleet)
+    }
+    row = renameRow(1, binding: 2, title: "Reviewed title")
+    try renameReadback(retry, fleet: [row, sibling])
+    try expect(!app.isPending(retry.id) && menu.sessionRename == nil && app.drafts[.rename] == nil && app.alert == nil)
+    try expect(try fleetRow("listener-1").title == "Reviewed title" && fleetRow("listener-2") == otherFleet)
+
     let renameQuery = workspace.query
     workspace.refresh()
     try f.directory(f.action(.queryDirectory), fields: ["peers": [row, sibling]])

@@ -323,7 +323,7 @@ private func transportReopenBackpressure() throws {
     }
 
     func runUntil(_ stage: String, _ ready: () throws -> Bool) throws {
-        let limit = DispatchTime.now() + .seconds(3)
+        let limit = DispatchTime.now() + .milliseconds(900)
         while DispatchTime.now() < limit {
             if try ready() { return }
             _ = RunLoop.main.run(mode: .default, before: Date() + 0.005)
@@ -350,15 +350,14 @@ private func transportReopenBackpressure() throws {
     let expected = try ack + line(["op": "open_menu", "request_id": barrierID])
     let transport = Transport(output: outputWriter)
     let app = AppStore(transport: transport)
-    var reopens = 0, exits: [Bool] = []
-    app.onReopen = { _ in reopens += 1 }
+    var reopenDeadlines: [DispatchTime] = [], exits: [Bool] = []
+    app.onReopen = { reopenDeadlines.append($0) }
     app.onExit = { exits.append($0) }
     app.start(fd: inputReader.fileDescriptor)
 
-    do {
-        let liveUntil = DispatchTime.now() + .seconds(15)
+    func sendReopen(_ id: String, generation: UInt64, before deadline: DispatchTime) throws {
         let frame = try line(["op": "reopen_ui", "reopen_id": id, "ui_generation": generation,
-                              "deadline_uptime_ns": liveUntil.uptimeNanoseconds])
+                              "deadline_uptime_ns": deadline.uptimeNanoseconds])
         var sent = 0
         try runUntil("write reopen frame to stdin") {
             let n = frame.withUnsafeBytes { Darwin.write(inFD, $0.baseAddress! + sent, $0.count - sent) }
@@ -366,6 +365,8 @@ private func transportReopenBackpressure() throws {
             else { try expect(n < 0 && (errno == EAGAIN || errno == EINTR), "Reopen input write failed") }
             return sent == frame.count
         }
+    }
+    func partialACK(_ prefix: Data, ackSize: Int) throws -> (Data, Int) {
         try runUntil("partial reopen ACK") { try queuedBytes() > prefix.count }
         // Read only enough to identify the ACK. POLLOUT must still be absent:
         // Darwin cannot accept a PIPE_BUF write, let alone this ACK's remainder.
@@ -374,21 +375,13 @@ private func transportReopenBackpressure() throws {
         try expect(n == prefix.count && observed == prefix, "Queued output was not the distinguished reopen ACK")
         let queued = try queuedBytes()
         var writer = pollfd(fd: outputWriter.fileDescriptor, events: Int16(POLLOUT), revents: 0)
-        try expect(poll(&writer, 1, 0) == 0 && queued > 0 && prefix.count + queued + Int(PIPE_BUF) < ack.count,
-                   "The ACK must be incomplete and unable to fit before EOF")
-        try expect(exits.isEmpty && reopens == 0 && DispatchTime.now() < liveUntil)
-        try inputWriter.close()
-        try runUntil("EOF with ACK still blocked") { !exits.isEmpty }
-        let atEOF = try queuedBytes()
-        try expect(exits == [false] && reopens == 0 && atEOF >= queued && prefix.count + atEOF < ack.count,
-                   "EOF must exit once without reopening or draining the ACK")
-
-        // A later real write on the serial writer queue posts its main-loop
-        // callback after the ACK's callback. Wait for it before the ACK expires.
-        var barrierWritten = false
-        transport.write(barrier, onWritten: { barrierWritten = true })
-        var chunk = [UInt8](repeating: 0, count: 8192)
-        try runUntil("drain ACK and settle writer on the main run loop") {
+        try expect(poll(&writer, 1, 0) == 0 && queued > 0 && prefix.count + queued + Int(PIPE_BUF) < ackSize,
+                   "The ACK must be incomplete and unable to fit")
+        return (observed, queued)
+    }
+    var chunk = [UInt8](repeating: 0, count: 8192)
+    func drain(_ observed: inout Data, expected: Data, stage: String, settled: () -> Bool) throws {
+        try runUntil(stage) {
             while observed.count <= expected.count {
                 let length = min(chunk.count, expected.count + 1 - observed.count)
                 let n = Darwin.read(outFD, &chunk, length)
@@ -400,14 +393,66 @@ private func transportReopenBackpressure() throws {
                 }
             }
             try expect(observed.count <= expected.count, "Unexpected extra output after ACK")
-            return observed.count == expected.count && barrierWritten
+            return observed.count == expected.count && settled()
         }
+    }
+
+    do {
+        let expiryMarker = "blocked-expiry-ack-"
+        let expiryID = expiryMarker + String(repeating: "x", count: OutboundRequest.requestLimit / 2)
+        let expiryAck = try line(["op": "reopen_ack", "reopen_id": expiryID, "ui_generation": generation])
+        let expiryPrefix = Data("{\"op\":\"reopen_ack\",\"reopen_id\":\"\(expiryMarker)".utf8)
+        let barrierBytes = try line(["op": "open_menu", "request_id": barrierID])
+        let expires = DispatchTime.now() + .milliseconds(500)
+        try sendReopen(expiryID, generation: generation, before: expires)
+        var expiredOutput = try partialACK(expiryPrefix, ackSize: expiryAck.count).0
+        try expect(DispatchTime.now() < expires && exits.isEmpty && reopenDeadlines.isEmpty,
+                   "The ACK must start while eligible without reopening before the write completes")
+        try runUntil("reopen expiry with the input pipe still open") { DispatchTime.now() >= expires }
+        let bufferedAtExpiry = try queuedBytes()
+        try expect(exits.isEmpty && reopenDeadlines.isEmpty && bufferedAtExpiry > 0 &&
+                   expiredOutput.count + bufferedAtExpiry < expiryAck.count, "The ACK must still be blocked at expiry, without EOF")
+
+        var expiryBarrierWritten = false
+        transport.write(barrier, onWritten: { expiryBarrierWritten = true })
+        let expiredExpected = expiryAck + barrierBytes
+        try drain(&expiredOutput, expected: expiredExpected, stage: "drain expired ACK and writer barrier") { expiryBarrierWritten }
+        try expect(expiredOutput == expiredExpected && exits.isEmpty && reopenDeadlines.isEmpty,
+                   "Completing the ACK after expiry must not reopen or close the connection")
+
+        let freshID = "fresh-after-expiry"
+        let freshGeneration = generation + 1
+        let freshAck = try line(["op": "reopen_ack", "reopen_id": freshID, "ui_generation": freshGeneration])
+        let freshUntil = DispatchTime.now() + .milliseconds(900)
+        try sendReopen(freshID, generation: freshGeneration, before: freshUntil)
+        var freshOutput = Data()
+        try drain(&freshOutput, expected: freshAck, stage: "fresh reopen on the same connection") { !reopenDeadlines.isEmpty }
+        try expect(freshOutput == freshAck && exits.isEmpty && reopenDeadlines == [freshUntil],
+                   "Only the fresh request may reopen on this connection")
+        print("ACK partial at expiry: \(expiryPrefix.count + bufferedAtExpiry)/\(expiryAck.count) bytes; full ACK drained without reopening; fresh ACK and reopen verified on the same connection")
+
+        let liveUntil = DispatchTime.now() + .seconds(15)
+        try sendReopen(id, generation: generation, before: liveUntil)
+        let (initialOutput, queued) = try partialACK(prefix, ackSize: ack.count)
+        var observed = initialOutput
+        try expect(exits.isEmpty && reopenDeadlines == [freshUntil] && DispatchTime.now() < liveUntil)
+        try inputWriter.close()
+        try runUntil("EOF with ACK still blocked") { !exits.isEmpty }
+        let atEOF = try queuedBytes()
+        try expect(exits == [false] && reopenDeadlines == [freshUntil] && atEOF >= queued && prefix.count + atEOF < ack.count,
+                   "EOF must exit once without reopening or draining the ACK")
+
+        // A later real write on the serial writer queue posts its main-loop
+        // callback after the ACK's callback. Wait for it before the ACK expires.
+        var barrierWritten = false
+        transport.write(barrier, onWritten: { barrierWritten = true })
+        try drain(&observed, expected: expected, stage: "drain ACK and settle writer on the main run loop") { barrierWritten }
         try expect(DispatchTime.now() < liveUntil, "Writer barrier must give the reopen callback a chance before expiry")
-        try expect(exits == [false] && reopens == 0, "Late writer completion reopened or exited again")
+        try expect(exits == [false] && reopenDeadlines == [freshUntil], "Late writer completion reopened or exited again")
         try expect(observed == expected, "Wrong ACK bytes, ID, generation, or writer barrier")
         try outputWriter.close()
         try expect(Darwin.read(outFD, &chunk, 1) == 0, "Expected clean output EOF")
-        print("ACK partial at EOF: \(prefix.count + atEOF)/\(ack.count) bytes (\(prefix.count) read); full ACK verified, generation \(generation), exits \(exits.count), reopens \(reopens), writer barrier before expiry")
+        print("ACK partial at EOF: \(prefix.count + atEOF)/\(ack.count) bytes (\(prefix.count) read); full ACK verified, generation \(generation), exits \(exits.count), no additional reopen, writer barrier before expiry")
     } catch {
         // Release a stuck read/write without leaving an in-process worker behind.
         try? inputWriter.close()
