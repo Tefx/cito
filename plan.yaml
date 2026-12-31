@@ -122802,7 +122802,7 @@ phases:
       separate v141.baseline-live. No new build/VM/desktop action.
   - id: v141.daemon-dispatch
     name: Compile the shared companion ingress, routing and settlement seam
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -122845,6 +122845,8 @@ phases:
     depends_on:
     - v141.baseline
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-31T09:54:39.921809Z'
   - id: v141.directory-authority
     name: Fence Directory membership and selected-attachment controls in Rust
     status: pending
@@ -123166,7 +123168,7 @@ phases:
     agent: frontend-engineer
   - id: v141.reader
     name: Keep the native Reader fast, faithful and safe across preview/Original
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -123209,6 +123211,8 @@ phases:
     depends_on:
     - v141.baseline
     agent: senior-engineer
+    claimed_by: senior-engineer
+    claimed_at: '2026-12-31T09:54:39.922364Z'
   - id: v141.consolidate
     name: Integrate shared regressions and verify the exact candidate
     status: pending
@@ -123512,7 +123516,7 @@ phases:
     agent: integration-verifier
   - id: v141.vm-fixture
     name: Prepare and own one isolated macOS VM; prove guest readiness and settlement
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: runtime_state_only
@@ -123585,3 +123589,5 @@ phases:
     - rust-toolchain.toml
     - docs/UI_CONTRACT.md
     agent: devops-engineer
+    claimed_by: devops-engineer
+    claimed_at: '2026-12-31T09:54:39.922863Z'
