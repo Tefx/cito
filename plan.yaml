@@ -122694,7 +122694,7 @@ phases:
       DLT or live state change.'
 - id: v141
   name: V141 Final macOS Correctness Remediation (Option C, no release)
-  status: pending
+  status: in_progress
   gate: 'Architect authorization Personal:sig_b0fbdf4658de4f01b1133dfb03ebae07; predecessor
     v140 sign-off Personal:sig_52e4d6f93f0243c894b0d330b1ebace2. Immutable baseline
     b12ab677db51459cee709493a17639a3ebe0b56f; dispatch origin/main 202887d6153488ab87a5a906adeb203ffca2ce19.
@@ -122715,7 +122715,7 @@ phases:
   steps:
   - id: v141.baseline
     name: Pin native symptom evidence and exact macOS baseline renders
-    status: pending
+    status: claimed
     description: 'step_type: verification
 
       repo_change_policy: no_repo_change
@@ -122762,6 +122762,8 @@ phases:
     - docs/design/v038-approved/settings-channels-dark.png
     - docs/design/v038-approved/settings-hubs-dark.png
     agent: integration-verifier
+    claimed_by: integration-verifier
+    claimed_at: '2026-12-31T09:21:13.418368Z'
   - id: v141.daemon-dispatch
     name: Compile the shared companion ingress, routing and settlement seam
     status: pending
