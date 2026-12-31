@@ -123172,7 +123172,7 @@ phases:
       behavior.
   - id: v141.swift-settings-views
     name: Restore Settings controls, warnings and drafts without redesign
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -123225,6 +123225,26 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-31T11:59:21.519192Z'
+    done_at: '2026-12-31T12:15:27.434240+00:00'
+    evidence: 'Merged locally 7247d9cfdd7235631456f74d65ea0c0b0b1a818c (terminal frontend-engineer
+      3e4a9af915158afeb28af581e8164b9da412a16a, full non-Plan tree identical after
+      rebase, exact five allowed files, git diff --check clean). Final `/usr/bin/swiftc
+      -O -warnings-as-errors -target arm64-apple-macos13.0 -typecheck src/macos/*.swift`
+      exit 0; independent gallery-source typecheck and validate-fixture passed. Existing
+      Option C paired captures/readback at /Users/tefx/Projects/cito/target/v141-settings-views.xySh07/gallery:
+      all 22 Settings shots passed; d18/d19/d20/d23/d25/d26/d27 paired original PNGs
+      byte-identical to frozen gallery; d17 both appearances reviewed as repair wording
+      delta. Entire gallery captured and then returned 1 solely on inherited outbound-sent-dark
+      4.3452:1 antialias-edge sample (separate baseline glyph-stem evidence retained);
+      not a whole-gallery PASS. d23 exercised locked Manage Service backing action
+      and no write, not editable Delivery Mode, live confirmation, or settlement.
+      Shared Swift suite blocked by deleted equivalence and view/API tests StoreTests.swift:3815–3859/:4438/:4482/:4588
+      plus separate Workspace migrations; migrate and run canonical runner at consolidate.
+      AppStore now planned provisional matched message routing in Lifecycle; verify
+      genuine rejected/unknown Test using actual typed producer frames. Inventory
+      freshness and App effect_unknown potential mismatch are follow-through questions
+      to confirm against real producer; not claimed proven. No foreground, push, or
+      product-state changes.'
   - id: v141.swift-lifecycle
     name: Settle Swift companion lifecycle, native windows, badges and hotkeys
     status: claimed
