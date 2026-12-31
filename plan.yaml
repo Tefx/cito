@@ -123425,7 +123425,7 @@ phases:
       No live effects or push.'
   - id: v141.swift-menu
     name: Restore This Mac Stop All, row Rename and Message in the popover
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -123473,6 +123473,22 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-31T12:23:04.627719Z'
+    done_at: '2026-12-31T12:37:11.921337+00:00'
+    evidence: Integrated exact terminal worker commit b633f5d6cae9e1d849a1c62f41ea2e4977a97415,
+      clean diff/check and two authorized files. Reviewed local Stop All captures
+      exact hub/host/Auto Listen/active local binding preimage before native Cancel-default
+      confirmation; acceptance rechecks owner and set and sends existing expected_stop;
+      reviewed row rename is single owner-bound draft/request lifecycle; Message refuses
+      without Directory presentation or modifying existing draft/Last Sent. Worker
+      `swiftc -O -warnings-as-errors -target arm64-apple-macos13.0 -typecheck src/macos/*.swift`
+      exit 0 and real-declarations driver-generated AppShellWindowTests primary-file
+      typecheck exit 0; observed commands/results in child activity. Prior unchanged
+      Rust worker tests covered stale reviewed enrollment and other device/Hub preservation;
+      not evidence of current popover action. Consolidation must migrate StoreTests/gallery
+      removed API users and exercise eligibility changing while confirmation open,
+      rename passive/current/wrong-target/reject/timeout and Message refusal; offscreen
+      parity, keyboard/VoiceOver and real native UI/daemon end-to-end unfinished.
+      No push/live state changes.
   - id: v141.reader
     name: Keep the native Reader fast, faithful and safe across preview/Original
     status: done
