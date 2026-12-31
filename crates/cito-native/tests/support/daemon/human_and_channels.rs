@@ -339,16 +339,40 @@ fn disabled_hub_retirement_reaches_durable_agent_and_human_bindings() {
         }
         match route {
             "disconnect-apps" | "disconnect-and-delete" | "disconnect-unreachable" => {
+                let eligible = f.rows("SELECT hub, listener_id, harness FROM local_listeners WHERE status='ACTIVE' ORDER BY hub, listener_id");
+                let key = |row: &Value| (row["hub"].as_str().unwrap().to_owned(), row["listener_id"].as_str().unwrap().to_owned());
+                let expected: std::collections::BTreeSet<_> = eligible.iter()
+                    .filter(|row| purge || row["harness"] != "human")
+                    .map(key).collect();
+                assert!(expected.contains(&("work".into(), id.into())), "{route}: missing enrolled Work binding");
                 let (status, result) =
                     f.action(json!({"op":"setup_disconnect_all","purge_data":purge}));
-                assert_eq!(status, 200, "{result}");
-                assert_eq!(result["committed"], true, "{result}");
-                assert!(
-                    result["warning"]
-                        .as_str()
-                        .is_some_and(|warning| warning.contains("DETACH_PENDING")),
-                    "{result}"
-                );
+                assert_eq!(status, 200, "{route}: {result}");
+                assert_eq!(result["ok"], true, "{route}: {result}");
+                assert_eq!(result["committed"], true, "{route}: {result}");
+                assert_eq!(result["detach_status"], "pending", "{route}: {result}");
+                assert_eq!(result["local_errors"], json!([]), "{route}: {result}");
+                assert!(result.get("failed_target").is_none(), "{route}: {result}");
+                let outcomes = result["outcomes"].as_array().unwrap();
+                assert_eq!(result["removed"], expected.len(), "{route}: {result}");
+                assert_eq!(outcomes.len(), expected.len(), "{route}: {result}");
+                assert_eq!(outcomes.iter().map(key).collect::<std::collections::BTreeSet<_>>(), expected, "{route}: {result}");
+                let mut warnings = Vec::new();
+                for outcome in outcomes {
+                    let (hub, listener) = key(outcome);
+                    if hub == "local" {
+                        assert_eq!(*outcome, json!({"hub":hub,"listener_id":listener,"removed":true,"detach_status":"complete"}), "{route}");
+                    } else {
+                        assert_eq!(hub, "work", "{route}");
+                        let detail = outcome["error"].as_str().unwrap_or_default();
+                        let code = if route == "disconnect-unreachable" { "HUB_UNAVAILABLE" } else { "INVALID_INPUT" };
+                        assert!(detail.split_once(':').is_some_and(|(reason, message)| reason == code && !message.trim().is_empty()), "{route}: {result}");
+                        assert_eq!(*outcome, json!({"hub":hub,"listener_id":listener,"removed":true,"detach_status":"pending","error":detail}), "{route}");
+                        warnings.push(format!("{hub} ({listener}): {detail}"));
+                    }
+                }
+                assert_eq!(result["warnings"], json!(warnings), "{route}: {result}");
+                assert!(result["warning"].as_str().is_some_and(|warning| !warning.trim().is_empty()), "{route}: {result}");
                 assert!(f.state.join("plugins/fixture/disconnected").is_file());
                 let config: Value = read_json(&f.config);
                 assert_eq!(config["hubs"].get("work").is_none(), purge);
