@@ -124036,7 +124036,7 @@ phases:
       effects.'
   - id: v141.directory-projection-parity
     name: Restore Human Find parity and align Directory authority assertions
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -124092,3 +124092,20 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-31T13:34:18.131820Z'
+    done_at: '2026-12-31T13:44:33.858554+00:00'
+    evidence: 'Integrated 9ff012b17246aeeae3d4f4a6e60f242ceb91ff82, exact patch match
+      with owner 5449090fb5d43a389e3de499db4b953ad55f8218 per git range-diff. Intervening
+      Settings channel-identity producer and service-test changes plus plan are disjoint
+      from Directory projector and named fixture routes; no retest required for reuse
+      of targeted observations. Parent reviewed exact three authorized hunks. Human
+      attachment no longer gains agent `listen_mode`, top-level/parity unchanged;
+      legacy historical display-only attachment, bytes/cache/role guards and scope
+      revision/CAS/no-event on rejection verified. `/tmp/cito-v141-directory-parity.LpchVr/`:
+      five named locked lib commands on Cargo/rustc 1.93.1 (each exit 0, logs end
+      1/1), including unchanged CLI/Find Human parity and real reviewed remote attachment/stop.
+      Scoped format had no new differences; four pre-existing ones kept; git diff
+      --check clean. Fleet exact initial/passive travel attachment expectation remains
+      known red, neither edited nor run; pass required in final consolidation after
+      sole writer scoped hunk, derive exact travel review from Hub post-save real
+      record/clock and keep sibling/redaction fixtures. No separate candidate/baseline/full
+      suite/live/release/push.'
