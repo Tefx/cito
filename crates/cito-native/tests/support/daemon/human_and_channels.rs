@@ -1023,7 +1023,7 @@ fn lifecycle_remote_only_channel_schema_and_selected_settings_hub() {
     let f = Fixture::new(
         json!({"hubs":{"local":{"url":"local://"},"shared":{"url":format!("http://127.0.0.1:{port}"),"autoListen":false}},"default_hub":"local"}),
     );
-    f.daemon(&[]);
+    f.recording_daemon();
     f.action_ok(json!({"op":"set_human_device","hub":"shared","attach":true}));
     f.action_ok(json!({"op":"set_human_device","hub":"shared","attach":false}));
     assert!(!f.state.join("plugins/remote-channel").exists());
@@ -1101,6 +1101,8 @@ fn lifecycle_remote_only_channel_schema_and_selected_settings_hub() {
         action["channel_id"] = json!("remote-channel");
         action["expected_authority"] = channel["channel_authority"].clone();
         action["expected_service_identity"] = channel["service_identity"].clone();
+        action["expected_channel_binding"] = channel["channel_binding_revision"].clone();
+        action["expected_service_config_generation"] = channel["service_config_generation"].clone();
         action
     };
     assert_eq!(ch["channel_authority"]["endpoint"], projected["endpoint"]);
@@ -1181,9 +1183,36 @@ fn lifecycle_remote_only_channel_schema_and_selected_settings_hub() {
         f.action_ok(capture(json!({"op":"channel_unpair"})))["channels"][0]["status"],
         "hub_ready"
     );
-    let paired =
-        f.action(json!({"op":"channel_pair","hub":"shared","channel_id":"remote-channel"}));
+    let paired = f.action(json!({"op":"channel_pair","hub":"shared","channel_id":"remote-channel","request_id":"pair-for-restore"}));
     assert_eq!(paired.0, 200, "{paired:?}");
+    let pair_frames = || {
+        ui_frames(&f)
+            .into_iter()
+            .filter(|frame| frame["request_id"] == "pair-for-restore")
+            .collect::<Vec<_>>()
+    };
+    wait(|| pair_frames().len() >= 2);
+    let frames = pair_frames();
+    assert_eq!(
+        frames
+            .iter()
+            .map(|frame| frame["op"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["pair_code", "settings"]
+    );
+    assert_eq!(frames[0]["pairing_phase"], "preview");
+    assert_eq!(frames[1]["pairing_phase"], "final");
+    for frame in &frames {
+        assert_eq!(frame["scope"], "user");
+        assert_eq!(frame["hub"], "shared");
+        assert_eq!(frame["channel_id"], "remote-channel");
+        assert_eq!(frame["committed"], true);
+    }
+    assert_eq!(
+        frames[0]["code"],
+        frames[1]["settings"]["channels"][0]["pairing_code"]
+    );
+    assert!(frames[1].get("code").is_none());
     assert_eq!(
         f.snapshot()["settings"]["channels"][0]["status"],
         "pairing_pending"
@@ -1210,43 +1239,93 @@ fn lifecycle_remote_only_channel_schema_and_selected_settings_hub() {
         .is_empty()
     });
     wait(|| f.snapshot()["settings"]["channels"][0]["status"] == "ready");
-    let personal = db
-        .query("SELECT user_config_json FROM hub_human_channels", &[])
-        .unwrap();
-    let reset = json!({"op":"disconnect_human_channel","reset_hub":true,"reset_user":false});
-    let stale = capture(reset.clone());
-    f.action_ok(json!({"op":"save_hub_service","hub":"shared","channel_id":"remote-channel","values":{"credential":"replacement:saved"}}));
-    let services = db.query("SELECT * FROM hub_plugin_services", &[]).unwrap();
-    let (status, denied) = f.action(stale);
-    assert_eq!(status, 409, "{denied}");
-    assert_eq!(denied["error_code"], "CHANNEL_AUTHORITY_MISMATCH");
-    assert_eq!(denied["committed"], false);
-    assert_eq!(
-        db.query("SELECT * FROM hub_plugin_services", &[]).unwrap(),
-        services
+    let as_peer = |op, params: Value| -> Value {
+        ureq::post(&format!("http://127.0.0.1:{port}/v1/rpc"))
+            .timeout(std::time::Duration::from_secs(5))
+            .set("X-Cito-User", "bob")
+            .send_json(json!({"op":op,"params":params}))
+            .unwrap()
+            .into_json()
+            .unwrap()
+    };
+    let peer_setup = as_peer(
+        "human_channels_configure",
+        json!({"plugin_id":"remote-channel","enabled":true,"user_config":{"address":"peer-room"}}),
     );
-    f.action_ok(capture(reset));
+    assert_eq!(peer_setup["ok"], true);
+    assert_eq!(peer_setup["result"]["channels"][0]["status"], "ready");
+    let personal = || {
+        db.query("SELECT principal_id, enabled, user_config_json, binding_generation FROM hub_human_channels ORDER BY principal_id", &[]).unwrap()
+    };
+    let before_clear = personal();
+    assert_eq!(before_clear.len(), 2);
+    let reset =
+        json!({"op":"disconnect_human_channel","scope":"hub","reset_hub":true,"reset_user":false});
+    let save = |credential| json!({"op":"save_hub_service","scope":"hub","values":{"credential":credential}});
+    let stale_clear = capture(reset.clone());
+    let stale_save = capture(save("unexpected:saved"));
+    // Rotate only the secret: public service identity stays the same, but the reviewed generation must fail.
+    f.action_ok(capture(save("initial:rotated")));
+    let services = || {
+        db.query(
+            "SELECT config_json,config_generation FROM hub_plugin_services",
+            &[],
+        )
+        .unwrap()
+    };
+    let before_stale = services();
+    let mut wrong_identity = capture(save("unexpected:saved"));
+    wrong_identity["expected_service_identity"] = json!("different");
+    for stale in [stale_clear, stale_save, wrong_identity] {
+        let (status, denied) = f.action(stale);
+        assert_eq!(status, 409, "{denied}");
+        assert_eq!(denied["error_code"], "CHANNEL_AUTHORITY_MISMATCH");
+        assert_eq!(denied["committed"], false);
+        assert_eq!(services(), before_stale);
+        assert_eq!(personal(), before_clear);
+    }
+    let cleared = f.action_ok(capture(reset));
+    assert_eq!(cleared["channels"][0]["hub_ready"], false);
     assert_eq!(
-        db.query("SELECT user_config_json FROM hub_human_channels", &[])
-            .unwrap(),
-        personal,
-        "Clearing service credentials must preserve personal destinations"
+        as_peer("human_channels_list", json!({}))["result"]["channels"][0]["hub_ready"],
+        false
     );
-    assert_eq!(f.action(json!({"op":"save_hub_service","hub":"shared","channel_id":"remote-channel","values":{"credential":"replacement"}})).1["channels"][0]["status"],"ready");
-    f.action_ok(capture(
-        json!({"op":"disconnect_human_channel","reset_hub":true,"reset_user":true}),
+    assert_eq!(personal(), before_clear);
+    assert_eq!(
+        f.action_ok(capture(save("initial:restored")))["channels"][0]["status"],
+        "ready"
+    );
+    assert_eq!(
+        as_peer("human_channels_list", json!({}))["result"]["channels"][0]["status"],
+        "ready"
+    );
+    assert_eq!(personal(), before_clear);
+    assert_eq!(
+        f.action_ok(json!({"op":"channel_test","hub":"shared","channel_id":"remote-channel"}))
+            ["ok"],
+        true
+    );
+    assert_eq!(
+        as_peer("human_channels_test", json!({"plugin_id":"remote-channel"}))["result"]["ok"],
+        true
+    );
+    let delivered_tests: Vec<Value> = fs::read_to_string(plugin.join("frames.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .filter(|frame: &Value| {
+            frame["op"] == "test" && frame["hub_config"]["credential"] == "initial:restored"
+        })
+        .collect();
+    assert_eq!(delivered_tests.len(), 2, "{delivered_tests:?}");
+    assert_eq!(delivered_tests[0]["user_config"]["address"], "paired-room");
+    assert_eq!(delivered_tests[1]["user_config"]["address"], "peer-room");
+    let legacy = f.action_ok(capture(
+        json!({"op":"disconnect_human_channel","reset_hub":true}),
     ));
-    assert_eq!(
-        db.query("SELECT user_config_json FROM hub_human_channels", &[])
-            .unwrap()[0]["user_config_json"],
-        "{}"
-    );
-    assert_eq!(
-        f.action_ok(capture(
-            json!({"op":"disconnect_human_channel","reset_hub":true})
-        ))["channels"][0]["status"],
-        "not_configured"
-    );
+    assert_eq!(legacy["channels"][0]["status"], "not_configured");
+    assert_eq!(personal()[0]["user_config_json"], "{}");
+    assert_eq!(personal()[1], before_clear[1]);
 }
 #[test]
 fn same_name_oidc_switch_fences_in_flight_pair_test_and_save_but_keeps_the_service() {

@@ -497,8 +497,8 @@ const REQUIRED_SHORTCUT_MODIFIERS: u32 = COMMAND | OPTION | CONTROL;
 const SHORTCUT_MODIFIERS: u32 = REQUIRED_SHORTCUT_MODIFIERS | SHIFT;
 
 /// A missing `global_shortcut` uses the default; `"disabled"` explicitly opts out.
-/// Custom settings persist only Carbon registration coordinates, not display text.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Custom settings may retain the native layout label independently of the Carbon chord.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum GlobalShortcut {
     #[default]
     Default,
@@ -506,6 +506,7 @@ pub enum GlobalShortcut {
     Custom {
         key_code: u16,
         modifiers: u32,
+        key_label: Option<String>,
     },
 }
 
@@ -514,7 +515,9 @@ impl GlobalShortcut {
         match value {
             None => Ok(Self::Default),
             Some(Value::String(state)) if state == "disabled" => Ok(Self::Disabled),
-            Some(Value::Object(binding)) if binding.len() == 2 => {
+            Some(Value::Object(binding)) if binding.keys().all(|key| {
+                matches!(key.as_str(), "key_code" | "modifiers" | "key_label")
+            }) => {
                 let key_code = binding
                     .get("key_code")
                     .and_then(Value::as_u64)
@@ -525,26 +528,31 @@ impl GlobalShortcut {
                     .and_then(Value::as_u64)
                     .and_then(|n| u32::try_from(n).ok())
                     .ok_or("INVALID_INPUT: global_shortcut modifiers must be a 32-bit unsigned integer")?;
-                Self::validate_binding(key_code, modifiers)?;
-                Ok(Self::Custom { key_code, modifiers })
+                let key_label = binding.get("key_label").map(|label| {
+                    label.as_str().filter(|label| Self::valid_label(label)).map(str::to_owned)
+                        .ok_or("INVALID_INPUT: global_shortcut key_label must be short display text")
+                }).transpose()?;
+                Self::validate_binding(key_code, modifiers, key_label.as_deref())?;
+                Ok(Self::Custom { key_code, modifiers, key_label })
             }
             Some(_) => Err("INVALID_INPUT: global_shortcut must be disabled or an object with key_code and modifiers".into()),
         }
     }
 
-    pub fn effective_binding(self) -> Option<(u16, u32)> {
+    pub fn effective_binding(&self) -> Option<(u16, u32)> {
         match self {
             Self::Default => Some((ANSI_K, CONTROL | OPTION)),
             Self::Disabled => None,
             Self::Custom {
                 key_code,
                 modifiers,
-            } => Some((key_code, modifiers)),
+                ..
+            } => Some((*key_code, *modifiers)),
         }
     }
 
     /// Edit the candidate config before the caller's existing publication transaction.
-    pub fn write_to(self, config: &mut Map<String, Value>) -> Result<(), String> {
+    pub fn write_to(&self, config: &mut Map<String, Value>) -> Result<(), String> {
         let value = match self {
             Self::Default => {
                 config.remove("global_shortcut");
@@ -554,20 +562,36 @@ impl GlobalShortcut {
             Self::Custom {
                 key_code,
                 modifiers,
+                key_label,
             } => {
-                Self::validate_binding(key_code, modifiers)?;
-                json!({"key_code": key_code, "modifiers": modifiers})
+                Self::validate_binding(*key_code, *modifiers, key_label.as_deref())?;
+                let mut chord = json!({"key_code": key_code, "modifiers": modifiers});
+                if let Some(label) = key_label {
+                    chord["key_label"] = json!(label);
+                }
+                chord
             }
         };
         config.insert("global_shortcut".into(), value);
         Ok(())
     }
 
-    fn validate_binding(key_code: u16, modifiers: u32) -> Result<(), String> {
+    fn valid_label(label: &str) -> bool {
+        !label.trim().is_empty() && label.len() <= 32 && !label.chars().any(char::is_control)
+    }
+
+    fn validate_binding(key_code: u16, modifiers: u32, label: Option<&str>) -> Result<(), String> {
+        if label.is_some_and(|label| !Self::valid_label(label)) {
+            return Err(
+                "INVALID_INPUT: global_shortcut key_label must be short display text".into(),
+            );
+        }
         if modifiers & REQUIRED_SHORTCUT_MODIFIERS == 0 || modifiers & !SHORTCUT_MODIFIERS != 0 {
             return Err("INVALID_INPUT: global_shortcut requires Command, Option, or Control with only supported modifiers".into());
         }
-        if key_code == ANSI_K && modifiers == COMMAND {
+        if modifiers == COMMAND
+            && (key_code == ANSI_K || label.is_some_and(|key| key.eq_ignore_ascii_case("k")))
+        {
             return Err("INVALID_INPUT: ⌘K is reserved for Directory in Cito.".into());
         }
         Ok(())
@@ -1065,6 +1089,9 @@ pub fn merge_hub_config(base: &Value, patch: &Value) -> Result<Value, String> {
             "redirectPort",
             "scopes",
             "token",
+            "clientSecret",
+            "client_secret",
+            "oidcClientSecret",
             "defaultSessionScope",
         ] {
             merged.remove(key);
@@ -1289,6 +1316,46 @@ pub(super) fn admit_hub_config(
         config["autoListen"] = json!(false);
     }
     Ok((config, warning, health))
+}
+
+/// Explicit Automatic uses a reviewed observation, not the mode inherited
+/// from the saved profile. Only a submitted credential can cross a mode change.
+/// `merge_hub_config` already fences credentials on endpoint changes.
+pub(super) fn apply_reviewed_automatic_auth(
+    draft: &mut Value,
+    patch: &Value,
+    mode: &str,
+) -> Result<(), String> {
+    let saved_mode = normalize_saved_hub_auth(&mut draft.clone()).ok();
+    if saved_mode.as_deref() != Some(mode) {
+        let fields = draft
+            .as_object_mut()
+            .ok_or("INVALID_INPUT: Hub must be an object")?;
+        for key in [
+            "token",
+            "issuer",
+            "clientId",
+            "redirectPort",
+            "scopes",
+            "clientSecret",
+            "client_secret",
+            "oidcClientSecret",
+            "defaultSessionScope",
+        ] {
+            if !patch.get(key).is_some_and(|value| match value {
+                Value::Null => false,
+                Value::String(value) => !value.is_empty(),
+                _ => true,
+            }) {
+                fields.remove(key);
+            }
+        }
+        if mode == "oidc" && !patch["autoListen"].is_boolean() {
+            fields.insert("autoListen".into(), json!(false));
+        }
+    }
+    draft["authMode"] = json!(mode);
+    Ok(())
 }
 
 pub(super) fn discover_validated_hub(
@@ -1666,6 +1733,7 @@ mod tests {
                 GlobalShortcut::Custom {
                     key_code: 49,
                     modifiers: CONTROL,
+                    key_label: None,
                 },
                 Some(json!({"key_code": 49, "modifiers": 4096})),
                 Some((49, 4096)),
@@ -1674,9 +1742,19 @@ mod tests {
                 GlobalShortcut::Custom {
                     key_code: ANSI_K,
                     modifiers: COMMAND | SHIFT,
+                    key_label: None,
                 },
                 Some(json!({"key_code": 40, "modifiers": 768})),
                 Some((40, 768)),
+            ),
+            (
+                GlobalShortcut::Custom {
+                    key_code: 10,
+                    modifiers: OPTION,
+                    key_label: Some("É".into()),
+                },
+                Some(json!({"key_code": 10, "modifiers": 2048, "key_label":"É"})),
+                Some((10, 2048)),
             ),
         ] {
             let mut config = json!({"global_shortcut":"disabled", "other":7});
@@ -1710,6 +1788,9 @@ mod tests {
             json!({"key_code": 49}),
             json!({"modifiers": CONTROL}),
             json!({"key_code": 49, "modifiers": CONTROL, "title": "Space"}),
+            json!({"key_code": 49, "modifiers": CONTROL, "key_label": null}),
+            json!({"key_code": 49, "modifiers": CONTROL, "key_label": "\n"}),
+            json!({"key_code": 10, "modifiers": COMMAND, "key_label": "K"}),
             json!({"key_code": -1, "modifiers": CONTROL}),
             json!({"key_code": 65536, "modifiers": CONTROL}),
             json!({"key_code": 1.0, "modifiers": CONTROL}),
@@ -1727,6 +1808,7 @@ mod tests {
             let error = GlobalShortcut::Custom {
                 key_code,
                 modifiers,
+                key_label: None,
             }
             .write_to(config.as_object_mut().unwrap())
             .unwrap_err();

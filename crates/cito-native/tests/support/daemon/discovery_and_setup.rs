@@ -2620,6 +2620,99 @@ fn rejected_save(f: &Fixture, save: &Value) -> Value {
 }
 
 #[test]
+fn settings_automatic_edit_rediscovery_and_reviewed_endpoint_spelling() {
+    let p = port();
+    let url = format!("http://127.0.0.1:{p}");
+    let alternate = format!("http://127.1:{p}/discard/..");
+    let f = Fixture::new(json!({"hubs":{"local":{"url":"local://"},"work":{
+        "url":url,"authMode":"token","token":"fixture-token","trust":"trusted","autoListen":false}}}));
+    let engine = HubEngine::open(&f.dir.join("remote")).unwrap();
+    let token_hub = serve_access(&engine, p, "token");
+    f.daemon(&[]);
+    let preview = |candidate: &str, comparison: Option<&str>| {
+        let mut action = json!({"op":"paste_hub_invite","parse_only":true,"invite":candidate,"original_name":"work"});
+        if let Some(url) = comparison {
+            action["comparison_url"] = json!(url);
+        }
+        f.action_ok(action)["config"].clone()
+    };
+    assert_eq!(preview(&alternate, None)["same_endpoint"], true);
+    assert_eq!(preview(&alternate, None)["trust"], "trusted");
+    assert_eq!(
+        preview(&format!("{url}/changed"), None)["same_endpoint"],
+        false
+    );
+    assert_eq!(
+        preview("http://[0:0:0:0:0:0:0:1]/ignored/..", Some("http://[::1]"))["same_endpoint"],
+        true
+    );
+    assert_eq!(
+        preview("http://[::2]", Some("http://[::1]"))["same_endpoint"],
+        false
+    );
+    let spelling = |name, mode| {
+        let snapshot = f.snapshot();
+        let profile = snapshot["settings"]["hubs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "work")
+            .unwrap();
+        json!({"op":"setup_save_hub","edit":true,"name":name,"original_name":"work","expected_url":profile["url"],
+            "expected_profile_generation":profile["profile_generation"],"rediscover_auth":true,"expected_auth_mode":mode})
+    };
+    let discovery = f.action_ok(
+        json!({"op":"paste_hub_invite","parse_only":true,"invite":alternate,
+        "resolve_auth":true,"original_name":"work"}),
+    );
+    assert_eq!(discovery["config"]["auth_mode"], "token");
+    assert!(!discovery.to_string().contains("fixture-token"));
+    assert_eq!(f.action_ok(spelling("work", "token"))["committed"], true);
+    assert_eq!(
+        read_json(&f.config)["hubs"]["work"]["token"],
+        "fixture-token"
+    );
+    let invite =
+        json!({"name":"work","url":url,"token":"fixture-token","auth_mode":"token"}).to_string();
+    let mut reviewed = reviewed_save(&f, &invite, "token", true, true, true);
+    reviewed["auto_listen"] = json!(false);
+    reviewed["reviewed_url"] = json!(format!("{url}/changed"));
+    assert_eq!(
+        rejected_save(&f, &reviewed)["error_code"],
+        "STALE_GENERATION"
+    );
+    reviewed["reviewed_url"] = json!(alternate);
+    assert_eq!(f.action_ok(reviewed)["committed"], true);
+    let saved = read_json(&f.config);
+    assert_eq!(saved["hubs"]["work"]["url"], alternate);
+    assert_eq!(saved["hubs"]["work"]["token"], "fixture-token");
+    assert_eq!(saved["hubs"]["work"]["trust"], "trusted");
+    let stale_access = spelling("work", "token");
+    token_hub.shutdown();
+    let _none_hub = serve_access(&engine, p, "none");
+    assert_eq!(
+        rejected_save(&f, &stale_access)["error_code"],
+        "STALE_GENERATION"
+    );
+    let mut retain = spelling("work", "token");
+    retain.as_object_mut().unwrap().remove("expected_auth_mode");
+    retain.as_object_mut().unwrap().remove("rediscover_auth");
+    assert_eq!(f.action_ok(retain)["committed"], true);
+    assert_eq!(read_json(&f.config)["hubs"]["work"]["authMode"], "token");
+    let discovery = f.action_ok(
+        json!({"op":"paste_hub_invite","parse_only":true,"invite":alternate,
+        "resolve_auth":true,"original_name":"work"}),
+    );
+    assert_eq!(discovery["config"]["auth_mode"], "none");
+    assert_eq!(f.action_ok(spelling("work", "none"))["committed"], true);
+    let saved = read_json(&f.config);
+    assert_eq!(saved["hubs"]["work"]["authMode"], "none");
+    assert_eq!(saved["hubs"]["work"]["trust"], "trusted");
+    assert!(saved["hubs"]["work"].get("token").is_none());
+    engine.shutdown();
+}
+
+#[test]
 fn reviewed_access_fences_legacy_rejoins_and_disabled_invites() {
     let port = port();
     let url = format!("http://127.0.0.1:{port}");
@@ -3536,6 +3629,65 @@ fn directory_reports_the_filtered_local_total_beyond_its_display_cap() {
         .unwrap()
         .iter()
         .any(|warning| warning["hub"] == "offline"));
+}
+
+#[test]
+fn settings_app_setup_projects_safe_partial_and_unknown_outcomes() {
+    let f = Fixture::new(json!({}));
+    f.provider("delivered");
+    let dir = f.state.join("plugins/fixture");
+    fs::write(dir.join("driver.py"), r#"import json, pathlib, sys
+root = pathlib.Path(__file__).parent
+request = json.loads(sys.stdin.readline())
+if request['op'] != 'setup_apply':
+    print(json.dumps(dict(ok=True, installed=True, configured=False, paths=[], sessions=[])))
+else:
+    mode = (root/'mode').read_text()
+    if mode != 'conflict': (root/mode).write_text('installed')
+    if mode == 'unknown': sys.exit(1)
+    def action(target, status):
+        return dict(target=target, status=status, path='/private/setup-config', backupPath='/private/setup-backup', detail='Driver diagnostic with /private/setup-config')
+    actions = [action('settings', 'conflict')]
+    if mode == 'partial': actions.insert(0, action('registration', 'created'))
+    print(json.dumps(dict(ok=mode == 'conflict', actions=actions)))
+"#).unwrap();
+    f.recording_daemon();
+    for mode in ["conflict", "partial", "unknown"] {
+        fs::write(dir.join("mode"), mode).unwrap();
+        let (status, receipt) =
+            f.action(json!({"op":"setup_apply","harness":"fixture","request_id":mode}));
+        assert_eq!(status, 400, "{receipt}");
+        assert_eq!(receipt["ok"], false);
+        assert_eq!(dir.join(mode).exists(), mode != "conflict");
+        let readback = || {
+            ui_frames(&f)
+                .into_iter()
+                .find(|frame| frame["request_id"] == mode && frame["op"] == "settings")
+        };
+        wait(|| readback().is_some());
+        let frame = readback().unwrap();
+        assert_eq!(frame["source_op"], "setup_apply");
+        assert_eq!(frame["target"], json!({"harness":"fixture"}));
+        for wire in [&receipt, &frame] {
+            assert!(!wire.to_string().contains("/private/setup"));
+            assert!(!wire.to_string().contains("Driver diagnostic"));
+            if mode == "unknown" {
+                assert_eq!(wire["outcome_unknown"], true);
+                assert!(wire.get("committed").is_none());
+                assert_eq!(wire["app_outcomes"], json!([]));
+            } else {
+                assert_eq!(wire["committed"], mode == "partial");
+                assert_eq!(wire["error_code"], "SETUP_CONFLICT");
+                let mut expected = vec![
+                    json!({"target":"settings","status":"conflict","detail":"Existing configuration conflicts with setup."}),
+                ];
+                if mode == "partial" {
+                    expected.insert(0, json!({"target":"registration","status":"created","detail":"Integration created."}));
+                }
+                assert_eq!(wire["app_outcomes"], json!(expected));
+            }
+        }
+    }
 }
 
 #[test]

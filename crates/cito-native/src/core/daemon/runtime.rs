@@ -81,12 +81,9 @@ pub(super) fn run_daemon_inner(
     #[cfg(target_os = "macos")]
     drop(bundle_gate);
     match handover {
-        Ok(Some(receipt)) => service.updates.phase = UpdatePhase::Staged(receipt, None),
+        Ok(Some(receipt)) => service.updates.observe_restart_recovery(receipt),
         Ok(None) => (),
-        Err(error) => {
-            service.updates.phase = UpdatePhase::Failed(error);
-            service.updates.next_check = Instant::now() + DaemonUpdates::INTERVAL;
-        }
+        Err(error) => service.updates.fail_restart_recovery(error),
     }
     let ui_demand = service.companion.launch.clone();
     let service = Arc::new(Mutex::new(service));
@@ -329,11 +326,8 @@ pub(super) fn run_daemon_inner(
     // Set closing before draining calls, then close the final host server after drain.
     let directory_worker = service.lock().ok().and_then(|mut s| {
         s.lifecycle.begin_shutdown();
-        if let UpdatePhase::Staged(_, pending) = &mut s.updates.phase {
-            // EOF cancels unapproved staging. Never join an approved helper
-            // here: it is waiting for this daemon to finish shutting down.
-            pending.take();
-        }
+        // Never join an approved helper here: it waits for daemon exit.
+        s.updates.cancel_staged_restart();
         s.companion.launch.attached.notify_all();
         s.companion.directory_pending = None;
         s.cancel_logins();

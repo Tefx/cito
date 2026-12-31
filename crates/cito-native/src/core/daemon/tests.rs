@@ -4389,14 +4389,15 @@ fn staged_helper_exit_releases_update_admission_and_preserves_the_diagnostic() -
     for detail in [Some("Handover identity changed"), None] {
         let child = Command::new("/bin/sh").current_dir(&work).args(["-c", "echo staged; read detail; if [ -n \"$detail\" ]; then printf %s \"$detail\" > handover-error; fi; exit 1"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let (mut resume, worker) = updater::track_staged(&dir, child, || {})?;
-        s.updates.phase = UpdatePhase::Staged(worker, None);
+        s.updates.observe_restart_recovery(worker);
+        assert_eq!(s.updates.projection()["restart_status"], "recovering");
         assert!(s.check_update_reset().is_err());
         assert!(s.retire_update_check().is_none());
         s.poll_updates();
         assert_eq!(s.updates.projection()["progress"], "staged");
         writeln!(resume, "{}", detail.unwrap_or_default()).unwrap();
         let deadline = Instant::now() + Duration::from_secs(3);
-        while matches!(s.updates.phase, UpdatePhase::Staged(..)) {
+        while matches!(s.updates.phase, UpdatePhase::Recovering(_)) {
             assert!(Instant::now() < deadline);
             s.poll_updates();
             thread::yield_now();
@@ -4404,6 +4405,7 @@ fn staged_helper_exit_releases_update_admission_and_preserves_the_diagnostic() -
         assert!(s.retire_update_check().is_none());
         let update = s.updates.projection();
         assert_eq!(update["progress"], "failed");
+        assert_eq!(update["restart_status"], "failed");
         assert!(update["error"]
             .as_str()
             .unwrap()
@@ -4419,7 +4421,14 @@ fn staged_restart_requires_the_attached_generation_and_a_single_use_decision() -
 {
     use std::process::{Command, Stdio};
     use std::sync::mpsc;
-    for mode in ["confirm", "cancel", "replaced", "disconnected", "headless"] {
+    for mode in [
+        "confirm",
+        "cancel",
+        "replaced",
+        "disconnected",
+        "headless",
+        "expired",
+    ] {
         let (_root, mut s) = TestService::local()?;
         s.updates.next_check = Instant::now() + DaemonUpdates::INTERVAL;
         if mode != "headless" {
@@ -4475,34 +4484,50 @@ fn staged_restart_requires_the_attached_generation_and_a_single_use_decision() -
         if !matches!(mode, "headless" | "replaced") {
             assert!(!marker.exists());
             assert!(staged["restart_request"].is_string());
-            let reply = json!({"op":"confirm_staged_restart", "restart_request":staged["restart_request"], "confirm":mode == "confirm"});
+            assert_eq!(staged["restart_status"], "awaiting_confirmation");
+            let reply = json!({"op":"confirm_staged_restart", "restart_request":staged["restart_request"], "confirm":mode == "confirm", "request_id":9});
             assert!(s.confirm_staged_restart(&reply, None).is_err());
             assert!(s
                 .confirm_staged_restart(&reply, Some(generation + 1))
                 .is_err());
             if mode == "disconnected" {
                 s.disconnect_ui();
+            } else if mode == "expired" {
+                s.updates
+                    .expire_restart_offer(Instant::now() + Duration::from_secs(600));
             } else {
-                s.confirm_staged_restart(&reply, Some(generation))?;
+                let receipt = s.confirm_staged_restart(&reply, Some(generation))?;
+                assert_eq!(receipt["request_id"], 9);
+                assert_eq!(receipt["committed"], mode == "confirm");
+                assert_eq!(receipt["update"], s.ui_revision(None)?["update"]);
+                if mode == "confirm" {
+                    s.disconnect_ui(); // Closing the companion cannot cancel the confirmed helper.
+                }
             }
             assert!(s.confirm_staged_restart(&reply, Some(generation)).is_err());
         } else {
             assert!(staged["restart_request"].is_null());
         }
+        let confirmed = matches!(mode, "headless" | "confirm");
+        assert_eq!(
+            s.updates.projection()["restart_status"],
+            if confirmed { "confirmed" } else { "cancelling" }
+        );
         let deadline = Instant::now() + Duration::from_secs(3);
-        while matches!(s.updates.phase, UpdatePhase::Staged(..)) {
+        while matches!(s.updates.phase, UpdatePhase::Restarting(..)) {
             assert!(Instant::now() < deadline);
             s.poll_updates();
             thread::yield_now();
         }
         assert_eq!(
             fs::read_to_string(marker).unwrap(),
-            if matches!(mode, "headless" | "confirm") {
-                "restart"
-            } else {
-                ""
-            }
+            if confirmed { "restart" } else { "" }
         );
+        assert_eq!(
+            s.updates.projection()["restart_status"],
+            if confirmed { "completed" } else { "cancelled" }
+        );
+        assert!(s.check_update_reset().is_ok());
     }
     Ok(())
 }
@@ -4888,6 +4913,7 @@ fn shortcut_and_login_controls_publish_the_saved_preferences() -> Result<(), Str
     for choice in [
         json!("disabled"),
         json!({"key_code":18,"modifiers":256}),
+        json!({"key_code":10,"modifiers":2048,"key_label":"É"}),
         json!("default"),
     ] {
         s.action(
@@ -7176,6 +7202,111 @@ fn local_channel_activity_follows_slot_and_host_lifetimes_before_reload() -> Res
     assert_eq!(test()?["ok"], true);
     service.install_host_server(None);
     assert!(test().unwrap_err().starts_with("HUB_DISABLED:"));
+    Ok(())
+}
+
+#[test]
+fn channel_test_failed_readback_keeps_both_typed_request_ids() -> Result<(), String> {
+    use crate::core::{auth::HubAuth, database::Database};
+    let dir =
+        TestDirectory(std::env::temp_dir().join(format!("cito-channel-test-{}", random_uuid_v4())));
+    let remote = dir.join("hub");
+    let engine = TestEngine(HubEngine::open(&remote)?);
+    install_inventory_channel(&dir, &engine)?;
+    let auth = Arc::new(HubAuth::new("none", None, None, None)?);
+    let server = engine.start_server("127.0.0.1", 0, auth)?;
+    let config = profile_config(
+        &dir,
+        json!({"user":"alice","default_hub":"work","hubs":{
+        "work":{"url":format!("http://{}", server.address),"autoListen":false}}}),
+    );
+    let service = Arc::new(Mutex::new(
+        TestService::open(&config, &test_plugins(vec![]))?.into_inner(),
+    ));
+    let _cleanup = ServiceCleanup {
+        service: service.clone(),
+    };
+    let mailbox = Arc::new(UiMailbox::default());
+    service.lock().unwrap().set_ui(mailbox.clone());
+    let run = |action| http_actions::dispatch_action(&service, &action, None);
+    run(
+        json!({"op":"channel_save","hub":"work","channel_id":"fixture","enabled":true,
+        "values":{"credential":"fixture:secret","destination":"room"}}),
+    )?;
+    run(json!({"op":"open_settings","hub":"work"}))?;
+    let db = Database::open(&remote.join("hub.sqlite"))?;
+    db.execute(
+        "ALTER TABLE hub_pairing_codes RENAME COLUMN instruction TO fixture_instruction",
+        &[],
+    )?;
+    let ids = [json!(9), json!("9")];
+    for (id, other) in ids.iter().zip(ids.iter().rev()) {
+        mailbox.pending.lock().unwrap().clear();
+        let receipt =
+            run(json!({"op":"channel_test","hub":"work","channel_id":"fixture","request_id":id}))?;
+        assert_eq!(receipt["request_id"], *id);
+        assert_eq!(receipt["ok"], true);
+        assert_eq!(receipt["committed"], true);
+        assert!(receipt["pid"].is_number()); // Actual persistent Human Channel driver.
+        assert_eq!(receipt["channel_inventory_test_request_id"], *id);
+        let service = service.lock().unwrap();
+        let revision = service.ui_revision(Some("work"))?;
+        let observation = &revision["inventories"]["work"];
+        assert_eq!(observation[0], "error");
+        assert_eq!(observation[4], *id);
+        assert_ne!(observation[4], *other);
+        assert_eq!(
+            service.settings_for_hub("work")["channel_inventory_test_request_id"],
+            *id
+        );
+        let frames: Vec<Value> = mailbox
+            .pending
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, frame)| serde_json::from_slice(frame).unwrap())
+            .filter(|frame: &Value| frame["operation"] == "channel_test")
+            .collect();
+        assert_eq!(frames.len(), 2, "{frames:?}");
+        assert_eq!(frames[0]["op"], "channel_test_result");
+        assert_eq!(frames[1]["op"], "settings");
+        let settings = &frames[1]["settings"];
+        for frame in &frames {
+            assert_eq!(frame["request_id"], *id);
+            assert_ne!(frame["request_id"], *other);
+            assert_eq!(frame["committed"], true);
+            assert_eq!(frame["channel_inventory_test_request_id"], *id);
+            assert_eq!(
+                frame["channel_inventory_error"],
+                settings["channel_inventory_error"]
+            );
+            assert_eq!(frame["hub"], "work");
+            assert_eq!(frame["channel_id"], "fixture");
+        }
+        assert_eq!(settings["channel_inventory_status"], "error");
+        assert_eq!(settings["channel_inventory_test_request_id"], *id);
+        // The remote Hub must not expose the deliberately broken SQL column.
+        assert_eq!(settings["channel_inventory_error"], "Hub internal error");
+        assert_eq!(settings["channels"][0]["configured"], true);
+        assert_eq!(settings["channels"][0]["can_test"], false);
+        assert!(settings["channels"][0]["channel_binding_revision"].is_null());
+        eprintln!(
+            "settings Test readback: {}",
+            json!({"revision":observation,"receipt":{"op":frames[0]["op"],"request_id":id,
+            "ok":true,"committed":true,"hub":"work","channel_id":"fixture"},"diagnostic":{"op":frames[1]["op"],
+            "request_id":frames[1]["request_id"],"channel_inventory_test_request_id":settings["channel_inventory_test_request_id"],
+            "channel_inventory_status":settings["channel_inventory_status"],"channel_inventory_error":settings["channel_inventory_error"]}})
+        );
+    }
+    db.execute(
+        "ALTER TABLE hub_pairing_codes RENAME COLUMN fixture_instruction TO instruction",
+        &[],
+    )?;
+    run(json!({"op":"open_settings","hub":"work"}))?;
+    let recovered = service.lock().unwrap().settings_for_hub("work");
+    assert_eq!(recovered["channel_inventory_status"], "current");
+    assert!(recovered["channel_inventory_test_request_id"].is_null());
+    assert_eq!(recovered["channels"][0]["can_test"], true);
     Ok(())
 }
 

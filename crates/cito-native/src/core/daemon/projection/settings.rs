@@ -621,7 +621,7 @@ impl DaemonService {
                 test_request: Some(request),
             } = status
             {
-                settings["channel_inventory_test_request_id"] = json!(request);
+                settings["channel_inventory_test_request_id"] = request;
             }
         }
         let raw = self.raw_config().unwrap_or_default();

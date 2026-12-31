@@ -24,7 +24,7 @@ use crate::core::{
     identity::{resolve_explicit_hub_name, string},
 };
 use crate::plugins::{apply_hub_url_override, now_ms};
-use crate::setup::{apply_plugin_setup, ensure_single_plugin_staged};
+use crate::setup::{ensure_single_plugin_staged, SetupAction};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 use std::fs;
@@ -45,8 +45,8 @@ use directory::{run_directory_action, DirectoryDelivery};
 pub(super) use login::{login_authority_current, InteractiveLogin, LoginRequest};
 use login::{login_profile, login_session, run_login};
 use profiles::{
-    check_last_enabled_hub, edited_hub, preview_hub_invite, save_hub_base, set_profile_enabled,
-    HubSave, HubSaveTarget,
+    apply_reviewed_endpoint_spelling, check_last_enabled_hub, edited_hub, preview_hub_invite,
+    save_hub_base, set_profile_enabled, HubSave, HubSaveTarget,
 };
 pub(super) use profiles::{
     prune_hub_aliases, remove_hub_alias_owner, repoint_hub_aliases, retire_reused_aliases,
@@ -192,16 +192,6 @@ fn action_hub(action: &Value) -> Result<&str, String> {
 pub(super) fn interactive_login(action: &Value) -> bool {
     action["op"] == "hub_action"
         && matches!(action["action"].as_str(), Some("login" | "switch_account"))
-}
-
-fn check_setup_actions(actions: Vec<crate::setup::SetupAction>) -> Result<(), String> {
-    if let Some(action) = actions.into_iter().find(|a| a.status == "conflict") {
-        return Err(format!(
-            "SETUP_CONFLICT: {}: {}",
-            action.path, action.detail
-        ));
-    }
-    Ok(())
 }
 
 fn refreshes_setup(action: &Value) -> bool {
@@ -448,14 +438,44 @@ fn dispatch_action_inner(
             let _ = worker.join();
         }
         let descriptor = descriptor.ok_or("UNSUPPORTED_HARNESS: Staged harness unavailable")?;
-        let result = apply_plugin_setup(&descriptor, true, false);
+        let result = SetupAction::apply_for_settings(&descriptor);
         let mut s = service.lock().map_err(|_| "Daemon lock poisoned")?;
         s.invalidate_setup(id);
-        check_setup_actions(result?)?;
-        return Ok(committed_projection(
-            json!({"ok":true,"committed":true,"harness":id,"post_setup_hint":descriptor.post_setup_hint}),
-            s.refresh_available(),
-        ));
+        let mut receipt = match result {
+            Ok((reported_ok, actions)) => {
+                let conflict = actions.iter().any(|action| action.status == "conflict");
+                let ok = reported_ok && !conflict;
+                let committed = ok || actions.iter().any(SetupAction::changed_integration);
+                let outcomes: Vec<_> = actions
+                    .iter()
+                    .map(|action| action.settings_outcome(id))
+                    .collect();
+                let mut receipt = json!({"ok":ok,"committed":committed,"harness":id,"app_outcomes":outcomes,
+                    "post_setup_hint":descriptor.post_setup_hint});
+                if conflict {
+                    receipt["error_code"] = json!("SETUP_CONFLICT");
+                    receipt["error"] = json!("Existing configuration conflicts with setup.");
+                } else if !reported_ok {
+                    receipt["error"] = json!("Setup did not complete.");
+                }
+                if actions.iter().any(|action| action.status == "warning") {
+                    receipt["warning"] = json!("Additional setup work could not be verified.");
+                }
+                receipt
+            }
+            // The legacy driver transport cannot tell us whether it failed
+            // before writing any files or after applying a prefix.
+            Err(_) => json!({"ok":false,"outcome_unknown":true,"harness":id,"app_outcomes":[],
+                "error":"Setup did not report its outcome. Review the App configuration before trying again."}),
+        };
+        if s.refresh_available().is_err() {
+            add_warning(
+                &mut receipt,
+                "warning",
+                "App status could not be refreshed.",
+            );
+        }
+        return Ok(receipt);
     }
     if let Some(kind) = channel_action_kind(action) {
         return dispatch_channel_action(service, action, kind, ui_generation);
@@ -735,8 +755,8 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
     }
     if matches!(op, "setup_save_hub" | "paste_hub_invite") {
         use crate::core::config::{
-            admit_hub_config, canonicalize_hub_aliases, discover_validated_hub, merge_hub_config,
-            probe_hub_health, validate_hub_draft,
+            admit_hub_config, apply_reviewed_automatic_auth, canonicalize_hub_aliases,
+            discover_validated_hub, merge_hub_config, probe_hub_health, validate_hub_draft,
         };
         let mut invited = None;
         let mut replay = None;
@@ -745,6 +765,13 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
         // Only the local action may supply an enrollment choice, never invite bytes.
         let mut auto_listen = None;
         let mut expected_auth_mode = None;
+        let rediscover_auth = if let Some(value) = action.get("rediscover_auth") {
+            value
+                .as_bool()
+                .ok_or("INVALID_INPUT: rediscover_auth must be a boolean")?
+        } else {
+            false
+        };
         if op == "setup_save_hub" {
             if let Some(value) = action.get("expected_auth_mode") {
                 let Some(mode @ ("none" | "token" | "oidc")) = value.as_str() else {
@@ -772,6 +799,14 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
                     return Err("INVALID_INPUT: Conflicting Auto-listen choices".into());
                 }
             }
+        }
+        if rediscover_auth
+            && (op != "setup_save_hub" || review.is_some() || expected_auth_mode.is_none())
+        {
+            return Err("INVALID_INPUT: Automatic access requires a reviewed access mode on a manual Hub profile".into());
+        }
+        if action.get("reviewed_url").is_some() && (op != "setup_save_hub" || review.is_none()) {
+            return Err("INVALID_INPUT: reviewed_url requires a reviewed invite".into());
         }
         let state_dir = s.config.state_dir.clone();
         let (before, base) = if op == "paste_hub_invite" || review.is_some() {
@@ -864,7 +899,8 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             if let Some(expected) = expected_auth_mode {
                 // Discovery keeps a supplied or inherited mode in preference to health.
                 if !matches!(&health, super::HubProbeOutcome::Healthy { auth_mode, .. } if auth_mode == expected)
-                    || draft.get("authMode").is_some_and(|mode| mode != expected)
+                    || (!rediscover_auth
+                        && draft.get("authMode").is_some_and(|mode| mode != expected))
                 {
                     return Err("STALE_GENERATION: The Hub's access mode changed or could not be confirmed. Review it again before adding.".into());
                 }
@@ -884,6 +920,13 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
                 canonicalize_hub_aliases(&mut patch);
                 let fields = patch.as_object_mut().unwrap();
                 fields.remove("expected_auth_mode");
+                fields.remove("rediscover_auth");
+                if rediscover_auth && fields.contains_key("authMode") {
+                    return Err(
+                        "INVALID_INPUT: Automatic and manual access choices cannot be combined"
+                            .into(),
+                    );
+                }
                 if let Some(enabled) = auto_listen {
                     fields.remove("auto_listen");
                     fields.insert("autoListen".into(), json!(enabled));
@@ -933,6 +976,9 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
                     validate_hub_draft(&mut merged)?;
                 }
                 let health = probe(&merged, false)?;
+                if let Some(mode) = expected_auth_mode.filter(|_| rediscover_auth) {
+                    apply_reviewed_automatic_auth(&mut merged, &patch, mode)?;
+                }
                 admit_hub_config(
                     &base,
                     merged,
@@ -953,6 +999,9 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             let (invite, trust_choice) = if let Some(intent) = review {
                 let mut invite = admit_invite_review(intent, &before)?;
                 invite.check_review(intent, &before, &state_dir)?;
+                if let Some(url) = action.get("reviewed_url") {
+                    apply_reviewed_endpoint_spelling(&mut invite.draft, url)?;
+                }
                 // Default and Prompt Guard are also local choices.
                 invite.patch["set_default"] = json!(action["set_default"]
                     .as_bool()

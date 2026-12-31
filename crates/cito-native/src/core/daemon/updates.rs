@@ -41,7 +41,23 @@ pub(super) enum UpdatePhase {
         request: Option<(u64, Value)>,
         worker: thread::JoinHandle<UpdateOutcome>,
     },
-    Staged(updater::Handover, Option<RestartRequest>),
+    Staged(updater::Handover, RestartRequest),
+    Recovering(updater::Handover),
+    Restarting(updater::Handover, RestartDecision),
+    RestartSettled(RestartResolution),
+    Failed(String),
+}
+
+pub(super) enum RestartDecision {
+    Confirmed,
+    Cancelled,
+    SendFailed(String),
+}
+
+pub(super) enum RestartResolution {
+    Completed,
+    Cancelled,
+    Recovered,
     Failed(String),
 }
 
@@ -49,6 +65,18 @@ pub(super) struct RestartRequest {
     id: String,
     input: std::process::ChildStdin,
     expires: Instant,
+}
+
+impl RestartDecision {
+    fn send(input: &mut std::process::ChildStdin) -> (Self, Result<(), String>) {
+        match std::io::Write::write_all(input, b"restart\n") {
+            Ok(()) => (Self::Confirmed, Ok(())),
+            Err(error) => {
+                let error = error.to_string();
+                (Self::SendFailed(error.clone()), Err(error))
+            }
+        }
+    }
 }
 
 impl DaemonUpdates {
@@ -80,7 +108,12 @@ impl DaemonUpdates {
             (_, Some(UpdateState::Unmanaged) | None) => ("unchecked", None),
         };
         let (progress, error) = match &self.phase {
-            UpdatePhase::Idle => ("idle", None),
+            UpdatePhase::Idle
+            | UpdatePhase::RestartSettled(
+                RestartResolution::Completed
+                | RestartResolution::Cancelled
+                | RestartResolution::Recovered,
+            ) => ("idle", None),
             UpdatePhase::Running {
                 command: UpdateCommand::Check,
                 ..
@@ -90,17 +123,31 @@ impl DaemonUpdates {
                 ..
             } if verifying.load(Ordering::Acquire) => ("verifying", None),
             UpdatePhase::Running { .. } => ("installing", None),
-            UpdatePhase::Staged(..) => ("staged", None),
-            UpdatePhase::Failed(error) => ("failed", Some(error)),
+            UpdatePhase::Staged(..)
+            | UpdatePhase::Recovering(_)
+            | UpdatePhase::Restarting(_, RestartDecision::Confirmed | RestartDecision::Cancelled) => {
+                ("staged", None)
+            }
+            UpdatePhase::Restarting(_, RestartDecision::SendFailed(error))
+            | UpdatePhase::RestartSettled(RestartResolution::Failed(error))
+            | UpdatePhase::Failed(error) => ("failed", Some(error)),
         };
         fn major(s: &str) -> Option<(usize, &str)> {
             crate::core::primitives::parse_semver(s).map(|v| v[0])
         }
-        let restart_request = match &self.phase {
-            UpdatePhase::Staged(_, Some(request)) => Some(&request.id),
-            _ => None,
+        let (restart_status, restart_request) = match &self.phase {
+            UpdatePhase::Staged(_, request) => (Some("awaiting_confirmation"), Some(&request.id)),
+            UpdatePhase::Recovering(_) => (Some("recovering"), None),
+            UpdatePhase::Restarting(_, RestartDecision::Confirmed) => (Some("confirmed"), None),
+            UpdatePhase::Restarting(_, RestartDecision::Cancelled) => (Some("cancelling"), None),
+            UpdatePhase::Restarting(_, RestartDecision::SendFailed(_))
+            | UpdatePhase::RestartSettled(RestartResolution::Failed(_)) => (Some("failed"), None),
+            UpdatePhase::RestartSettled(RestartResolution::Cancelled) => (Some("cancelled"), None),
+            UpdatePhase::RestartSettled(RestartResolution::Completed) => (Some("completed"), None),
+            UpdatePhase::RestartSettled(RestartResolution::Recovered) => (Some("recovered"), None),
+            _ => (None, None),
         };
-        let mut update = json!({"restart_request":restart_request,"install_ownership":owner,"current_version":CITO_VERSION,"state":availability,"progress":progress,"error":error,
+        let mut update = json!({"restart_status":restart_status,"restart_request":restart_request,"install_ownership":owner,"current_version":CITO_VERSION,"state":availability,"progress":progress,"error":error,
             "latest_version":release.map(|r| &r.latest_version), "release_url":release.map(|r| &r.release_url),
             "major_jump":release.is_some_and(|r| major(&r.latest_version) > major(CITO_VERSION))});
         if let Some(reason) = unmanaged_reason {
@@ -113,6 +160,76 @@ impl DaemonUpdates {
         update
     }
 
+    pub(super) fn observe_restart_recovery(&mut self, worker: updater::Handover) {
+        self.phase = UpdatePhase::Recovering(worker);
+    }
+
+    pub(super) fn fail_restart_recovery(&mut self, error: String) {
+        self.phase = UpdatePhase::RestartSettled(RestartResolution::Failed(error));
+        self.next_check = Instant::now() + Self::INTERVAL;
+    }
+
+    /// Withdraw only an unconfirmed offer. A confirmed helper must outlive
+    /// the old daemon; an observing replacement owns no approval pipe.
+    pub(super) fn cancel_staged_restart(&mut self) {
+        if matches!(&self.phase, UpdatePhase::Staged(..)) {
+            if let UpdatePhase::Staged(worker, pending) =
+                std::mem::replace(&mut self.phase, UpdatePhase::Idle)
+            {
+                drop(pending);
+                self.phase = UpdatePhase::Restarting(worker, RestartDecision::Cancelled);
+            }
+        }
+    }
+
+    pub(super) fn expire_restart_offer(&mut self, now: Instant) {
+        if matches!(&self.phase, UpdatePhase::Staged(_, request) if now >= request.expires) {
+            self.cancel_staged_restart();
+        }
+    }
+
+    pub(super) fn drain_cancelled_restart(&mut self) {
+        self.cancel_staged_restart();
+        if matches!(
+            self.phase,
+            UpdatePhase::Restarting(
+                _,
+                RestartDecision::Cancelled | RestartDecision::SendFailed(_)
+            )
+        ) {
+            self.settle_restart();
+        }
+    }
+
+    fn settle_restart(&mut self) {
+        let (worker, success) = match std::mem::replace(&mut self.phase, UpdatePhase::Idle) {
+            UpdatePhase::Recovering(worker) => (worker, RestartResolution::Recovered),
+            UpdatePhase::Staged(worker, _) => (
+                worker,
+                RestartResolution::Failed(
+                    "Update helper exited before restart confirmation".into(),
+                ),
+            ),
+            UpdatePhase::Restarting(worker, RestartDecision::Confirmed) => {
+                (worker, RestartResolution::Completed)
+            }
+            UpdatePhase::Restarting(worker, RestartDecision::Cancelled) => {
+                (worker, RestartResolution::Cancelled)
+            }
+            UpdatePhase::Restarting(worker, RestartDecision::SendFailed(error)) => {
+                (worker, RestartResolution::Failed(error))
+            }
+            _ => unreachable!(),
+        };
+        let settled = match (worker.join(), success) {
+            (Ok(Ok(())), success) => success,
+            (Ok(Err(error)), _) => RestartResolution::Failed(error),
+            (Err(_), _) => RestartResolution::Failed("Update helper waiter stopped".into()),
+        };
+        self.phase = UpdatePhase::RestartSettled(settled);
+        self.next_check = Instant::now() + Self::INTERVAL;
+    }
+
     fn start(
         &mut self,
         command: UpdateCommand,
@@ -121,7 +238,10 @@ impl DaemonUpdates {
     ) -> Result<(), String> {
         if matches!(
             self.phase,
-            UpdatePhase::Running { .. } | UpdatePhase::Staged(..)
+            UpdatePhase::Running { .. }
+                | UpdatePhase::Staged(..)
+                | UpdatePhase::Restarting(..)
+                | UpdatePhase::Recovering(_)
         ) {
             return Err("Update already in progress".into());
         }
@@ -173,32 +293,15 @@ impl DaemonService {
         {
             self.finish_update();
         }
-        if let UpdatePhase::Staged(_, pending) = &mut self.updates.phase {
-            if pending
-                .as_ref()
-                .is_some_and(|r| Instant::now() >= r.expires)
-            {
-                pending.take();
-            }
-        }
-        if matches!(&self.updates.phase, UpdatePhase::Staged(worker, _) if worker.is_finished()) {
-            let UpdatePhase::Staged(worker, _) =
-                std::mem::replace(&mut self.updates.phase, UpdatePhase::Idle)
-            else {
-                unreachable!()
-            };
-            if let Err(error) = worker
-                .join()
-                .unwrap_or_else(|_| Err("Update helper waiter stopped".into()))
-            {
-                self.updates.phase = UpdatePhase::Failed(error);
-                self.updates.next_check = Instant::now() + DaemonUpdates::INTERVAL;
-            }
+        self.updates.expire_restart_offer(Instant::now());
+        if matches!(&self.updates.phase, UpdatePhase::Staged(worker, _) | UpdatePhase::Restarting(worker, _) | UpdatePhase::Recovering(worker) if worker.is_finished())
+        {
+            self.updates.settle_restart();
         }
         if self.updates.next_check <= Instant::now()
             && matches!(
                 self.updates.phase,
-                UpdatePhase::Idle | UpdatePhase::Failed(_)
+                UpdatePhase::Idle | UpdatePhase::Failed(_) | UpdatePhase::RestartSettled(_)
             )
         {
             if let Err(error) = self.updates.start(
@@ -236,23 +339,34 @@ impl DaemonService {
                     let current = request
                         .as_ref()
                         .is_some_and(|(g, _)| *g == self.companion.generation);
-                    let pending = if !current || self.lifecycle.is_closing() {
-                        None // Dropping the pipe without confirmation cancels staging.
+                    if !current
+                        || self.lifecycle.is_closing()
+                        || self
+                            .companion
+                            .mailbox
+                            .as_ref()
+                            .is_some_and(|ui| ui.closed.load(Ordering::Acquire))
+                    {
+                        drop(input);
+                        self.updates.phase =
+                            UpdatePhase::Restarting(helper, RestartDecision::Cancelled);
                     } else if self.companion.mailbox.is_some() {
                         let UpdateCommand::Install { restart_id, .. } = command else {
                             return Err("Unexpected update install outcome".into());
                         };
-                        Some(RestartRequest {
-                            id: restart_id,
-                            input,
-                            expires: Instant::now() + Duration::from_secs(600),
-                        })
+                        self.updates.phase = UpdatePhase::Staged(
+                            helper,
+                            RestartRequest {
+                                id: restart_id,
+                                input,
+                                expires: Instant::now() + Duration::from_secs(600),
+                            },
+                        );
                     } else {
-                        std::io::Write::write_all(&mut input, b"restart\n")
-                            .map_err(|e| e.to_string())?;
-                        None
-                    };
-                    self.updates.phase = UpdatePhase::Staged(helper, pending);
+                        let (decision, sent) = RestartDecision::send(&mut input);
+                        self.updates.phase = UpdatePhase::Restarting(helper, decision);
+                        sent?;
+                    }
                     receipt["committed"] = json!(true);
                     Ok(())
                 })
@@ -264,7 +378,9 @@ impl DaemonService {
             receipt["op"] = json!("error");
             receipt["error"] = json!(error);
             self.updates.next_check = Instant::now() + DaemonUpdates::INTERVAL;
-            self.updates.phase = UpdatePhase::Failed(error);
+            if !matches!(self.updates.phase, UpdatePhase::Restarting(..)) {
+                self.updates.phase = UpdatePhase::Failed(error);
+            }
         }
         if let Some((_, id)) =
             request.filter(|(generation, _)| *generation == self.companion.generation)
@@ -309,6 +425,8 @@ impl DaemonService {
                 command: UpdateCommand::Install { .. },
                 ..
             } | UpdatePhase::Staged(..)
+                | UpdatePhase::Restarting(..)
+                | UpdatePhase::Recovering(_)
         ) {
             Err("Update in progress; wait before deleting local data".into())
         } else {
@@ -324,7 +442,7 @@ impl DaemonService {
         let accept = action["confirm"]
             .as_bool()
             .ok_or("INVALID_INPUT: confirm must be boolean")?;
-        let UpdatePhase::Staged(_, pending) = &mut self.updates.phase else {
+        let UpdatePhase::Staged(_, request) = &self.updates.phase else {
             return Err("No staged update".into());
         };
         if generation != Some(self.companion.generation)
@@ -333,18 +451,29 @@ impl DaemonService {
                 .mailbox
                 .as_ref()
                 .is_none_or(|ui| ui.closed.load(Ordering::SeqCst))
-            || !pending
-                .as_ref()
-                .is_some_and(|r| action["restart_request"] == r.id && Instant::now() < r.expires)
+            || action["restart_request"] != request.id
+            || Instant::now() >= request.expires
         {
             return Err("Stale restart confirmation".into());
         }
-        let mut request = pending.take().unwrap();
         if accept {
-            std::io::Write::write_all(&mut request.input, b"restart\n")
-                .map_err(|e| e.to_string())?;
+            let UpdatePhase::Staged(worker, mut request) =
+                std::mem::replace(&mut self.updates.phase, UpdatePhase::Idle)
+            else {
+                unreachable!();
+            };
+            let (decision, sent) = RestartDecision::send(&mut request.input);
+            self.updates.phase = UpdatePhase::Restarting(worker, decision);
+            sent?;
+        } else {
+            self.updates.cancel_staged_restart();
         }
-        Ok(json!({"ok":true}))
+        let mut receipt = json!({"op":"state","source_op":"confirm_staged_restart",
+            "ok":true,"committed":accept,"request_id":action["request_id"],
+            "restart_request":action["restart_request"],"update":self.updates.projection()});
+        super::companion_projection::correlate_receipt(&mut receipt, action, None, Value::Null);
+        self.emit(receipt.clone());
+        Ok(receipt)
     }
 
     pub(super) fn request_update(&mut self, action: &Value) -> Result<Value, String> {

@@ -85,6 +85,13 @@ fn setup_actions(plugin: &PluginDescriptor, response: Value) -> Result<Vec<Setup
             "Plugin setup failed",
         ));
     }
+    setup_action_rows(plugin, &response)
+}
+
+fn setup_action_rows(
+    plugin: &PluginDescriptor,
+    response: &Value,
+) -> Result<Vec<SetupAction>, String> {
     let actions = response
         .get("actions")
         .and_then(Value::as_array)
@@ -123,6 +130,43 @@ fn setup_actions(plugin: &PluginDescriptor, response: Value) -> Result<Vec<Setup
         actions.push(cleanup_warning(&plugin.id, &plugin.plugin_dir, warning));
     }
     Ok(actions)
+}
+
+impl SetupAction {
+    pub(in crate::core) fn apply_for_settings(
+        plugin: &PluginDescriptor,
+    ) -> Result<(bool, Vec<Self>), String> {
+        let response = setup_request(plugin, "setup_apply", true, false)?;
+        let ok = response["ok"]
+            .as_bool()
+            .ok_or("Plugin setup returned no status")?;
+        Ok((ok, setup_action_rows(plugin, &response)?))
+    }
+
+    pub(in crate::core) fn changed_integration(&self) -> bool {
+        matches!(self.status.as_str(), "created" | "updated" | "removed")
+    }
+
+    /// Settings needs the action semantics, not plugin-owned paths or prose
+    /// (which can include an install location, backup, or original diagnostic).
+    pub(in crate::core) fn settings_outcome(&self, harness: &str) -> Value {
+        let target = &self.target;
+        let safe_target = !target.is_empty()
+            && target.len() <= 64
+            && target
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b));
+        let detail = match self.status.as_str() {
+            "created" => "Integration created.",
+            "updated" => "Integration updated.",
+            "removed" => "Integration removed.",
+            "unchanged" => "Integration already up to date.",
+            "missing" => "Integration not found.",
+            "conflict" => "Existing configuration conflicts with setup.",
+            _ => "Additional setup work could not be verified.",
+        };
+        json!({"status":self.status,"target":if safe_target {target.as_str()} else {harness},"detail":detail})
+    }
 }
 
 pub fn apply_plugin_setup(

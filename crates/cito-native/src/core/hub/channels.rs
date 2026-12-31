@@ -83,6 +83,12 @@ impl HubEngine {
         }
         let id = required(p, "plugin_id")?;
         let plugin = self.plugin(id)?;
+        if ["reset_hub", "reset_user"]
+            .iter()
+            .any(|key| p.get(key).is_some_and(|value| !value.is_boolean()))
+        {
+            return Err("INVALID_INPUT: Channel reset flags must be boolean".into());
+        }
         let reset_hub = p["reset_hub"] == true;
         let hub_patch = hub_patch_guard(p, caller, reset_hub)?;
         // Serialize configuration and supervisor work; never hold this lock in child callbacks.
@@ -238,7 +244,7 @@ impl HubEngine {
                 Ok((config, serialized, display_label.clone().unwrap_or(label)))
             };
             let check_identity = |expected: &Value, cfg: &Value| -> Result<(), String> {
-                if destructive {
+                if destructive || hub_patch || mode.is_some() || p["scope"] == "hub" {
                     return if public_service_identity(&plugin, cfg) == *expected {
                         Ok(())
                     } else {

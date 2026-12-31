@@ -758,9 +758,7 @@ impl DaemonService {
     }
 
     fn disconnect_ui(&mut self) {
-        if let UpdatePhase::Staged(_, pending) = &mut self.updates.phase {
-            pending.take();
-        }
+        self.updates.cancel_staged_restart();
         self.companion.generation += 1;
         if let Some(mailbox) = self.companion.mailbox.take() {
             mailbox.close();
@@ -925,6 +923,7 @@ impl DaemonService {
         if matches!(self.updates.phase, UpdatePhase::Running { .. }) {
             self.finish_update();
         }
+        self.updates.drain_cancelled_restart();
         self.cancel_logins();
         for entry in self.setup.inspections.values_mut() {
             if let Some((_, worker)) = entry.worker.take() {

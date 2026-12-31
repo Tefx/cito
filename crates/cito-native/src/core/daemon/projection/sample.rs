@@ -38,11 +38,13 @@ impl InventorySample {
     ) -> Self {
         Self {
             value: cached.value.clone(),
-            status: InventoryStatus::observe(
-                &cached.value,
-                cached.validity_at(slot, now) == super::super::channels::InventoryValidity::Current,
-                cached.failed_test_refresh.clone(),
-            ),
+            status: match cached.validity_at(slot, now) {
+                super::super::channels::InventoryValidity::Current => InventoryStatus::Current,
+                super::super::channels::InventoryValidity::Failed => InventoryStatus::Error {
+                    test_request: cached.failed_test_refresh.clone(),
+                },
+                _ => InventoryStatus::unverified(&cached.value),
+            },
         }
     }
 }
@@ -305,7 +307,7 @@ pub(in crate::core::daemon) enum InventoryStatus {
     Stale,
     Current,
     Error {
-        test_request: Option<String>,
+        test_request: Option<Value>,
     },
 }
 
@@ -319,15 +321,11 @@ impl InventoryStatus {
         }
     }
 
-    fn observe(inventory: &Value, current: bool, test_request: Option<String>) -> Self {
-        if inventory["status"] == "error" {
-            Self::Error { test_request }
-        } else if !inventory["channels"].is_array() {
-            Self::Unfetched
-        } else if current {
-            Self::Current
-        } else {
+    fn unverified(inventory: &Value) -> Self {
+        if inventory["channels"].is_array() {
             Self::Stale
+        } else {
+            Self::Unfetched
         }
     }
 }
@@ -354,30 +352,49 @@ impl DaemonService {
 
     pub(super) fn settings_channel_inventory(&self, hub: &str) -> InventorySample {
         let inventory = match self.slots.get(hub) {
-            Some(slot) if slot.local.is_some() => slot
-                .observe_channels()
-                .unwrap_or_else(|e| json!({"status":"error","detail":e})),
-            Some(slot) => {
-                return self
-                    .hub_workers
-                    .hubs
-                    .get(hub)
-                    .and_then(|runtime| runtime.channel_inventory.as_ref())
-                    .filter(|entry| entry.authority == slot.authority_id)
-                    .and_then(|entry| {
-                        let cached = entry.cached.lock().ok()?;
-                        Some(InventorySample::cached(&cached, slot, Instant::now()))
-                    })
-                    .unwrap_or_default()
-            }
+            Some(slot) if slot.local.is_some() => match slot.observe_channels() {
+                Ok(inventory) => inventory,
+                Err(error) => {
+                    // Local reads are live; recover with the same retained failure
+                    // observation as remote reads while that diagnostic still applies.
+                    if let Some(sample) = self.cached_channel_sample(slot).filter(|sample| {
+                        matches!(sample.status, InventoryStatus::Error { .. })
+                            && sample.value["detail"] == error
+                    }) {
+                        return sample;
+                    }
+                    json!({"status":"error","detail":error})
+                }
+            },
+            Some(slot) => return self.cached_channel_sample(slot).unwrap_or_default(),
             None if hub == "local" => self.builtin_channel_inventory(),
             None => Value::Null,
         };
-        let status = InventoryStatus::observe(&inventory, true, None);
+        let status = if inventory["status"] == "error" {
+            InventoryStatus::Error { test_request: None }
+        } else if inventory["channels"].is_array() {
+            InventoryStatus::Current
+        } else {
+            InventoryStatus::Unfetched
+        };
         InventorySample {
             value: Arc::new(inventory),
             status,
         }
+    }
+
+    fn cached_channel_sample(&self, slot: &HubClient) -> Option<InventorySample> {
+        let inventory = self
+            .hub_workers
+            .hubs
+            .get(&slot.name)?
+            .channel_inventory
+            .as_ref()?;
+        if inventory.authority != slot.authority_id {
+            return None;
+        }
+        let cached = inventory.cached.lock().ok()?;
+        Some(InventorySample::cached(&cached, slot, Instant::now()))
     }
 
     pub(super) fn builtin_channel_inventory(&self) -> Value {

@@ -4630,6 +4630,15 @@ fn profile_preferences_survive_daemon_config_writes_and_restart() {
             GlobalShortcut::Custom {
                 key_code: 49,
                 modifiers: 2048,
+                key_label: None,
+            },
+            Some(true),
+        ),
+        (
+            GlobalShortcut::Custom {
+                key_code: 10,
+                modifiers: 2048,
+                key_label: Some("É".into()),
             },
             Some(true),
         ),
@@ -4640,6 +4649,13 @@ fn profile_preferences_survive_daemon_config_writes_and_restart() {
         write_launch_at_login(root, login);
         let f = Fixture::new(config.clone());
         let daemon = f.daemon(&[]);
+        if let Some(binding) = config
+            .get("global_shortcut")
+            .filter(|v| v.get("key_label").is_some())
+        {
+            f.action_ok(json!({"op":"set_global_shortcut","global_shortcut":"disabled"}));
+            f.action_ok(json!({"op":"set_global_shortcut","global_shortcut":binding}));
+        }
         f.action_ok(json!({"op":"setup_reorder_hub","hub":"personal","direction":"up"}));
         f.stop(daemon);
         let saved = read_json(&f.config);
@@ -4651,6 +4667,13 @@ fn profile_preferences_survive_daemon_config_writes_and_restart() {
         let (status, snapshot) = f.action(json!({"op":"get_snapshot"}));
         assert_eq!(status, 200, "{snapshot}");
         assert_eq!(snapshot["hub"], "personal");
+        assert_eq!(
+            snapshot["settings"]["global_shortcut"],
+            config
+                .get("global_shortcut")
+                .cloned()
+                .unwrap_or(json!("default"))
+        );
         let persisted = read_json(&f.config);
         assert_eq!(
             GlobalShortcut::from_config(persisted.get("global_shortcut")),

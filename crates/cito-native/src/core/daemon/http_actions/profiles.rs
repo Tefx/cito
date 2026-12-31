@@ -96,15 +96,52 @@ pub(super) fn preview_hub_invite(
                 if endpoint == LOCAL_HUB_URL {
                     json!({"url":endpoint,"endpoint":endpoint,"resolved_name":name,"trust":"trusted","auth_mode":"none"})
                 } else {
-                    let trust = resolve_hub_trust(raw["hubs"].get(&name), &endpoint, None)?;
+                    let trust = resolve_hub_trust(
+                        raw["hubs"].get(editing.unwrap_or(&name)),
+                        &endpoint,
+                        None,
+                    )?;
                     json!({"url":text,"endpoint":endpoint,"resolved_name":name,"trust":trust.as_str(),"auth_mode":"auto"})
                 }
             }
             Err(_) => json!({"url":text,"endpoint":""}),
         }
     };
+    let saved_url = action["original_name"]
+        .as_str()
+        .and_then(|name| raw["hubs"].get(name))
+        .map(configured_hub_url);
+    if let Some(comparison) = action.get("comparison_url") {
+        let comparison = comparison
+            .as_str()
+            .ok_or("INVALID_INPUT: comparison_url must be a string")?;
+        preview["same_endpoint"] = json!(same_canonical_hub_endpoint(
+            comparison,
+            string(&preview, "url")
+        ));
+    } else if let Some(saved_url) = saved_url {
+        preview["same_endpoint"] = json!(same_canonical_hub_endpoint(
+            saved_url,
+            string(&preview, "url")
+        ));
+    }
     preview["has_enabled_remote_default"] = json!(remote_default);
     Ok(preview)
+}
+
+pub(super) fn apply_reviewed_endpoint_spelling(
+    draft: &mut Value,
+    url: &Value,
+) -> Result<(), String> {
+    let url = url
+        .as_str()
+        .ok_or("INVALID_INPUT: reviewed_url must be a string")?;
+    let validated = crate::core::primitives::validate_nats_url(url)?;
+    if !same_canonical_hub_endpoint(configured_hub_url(draft), validated.as_str()) {
+        return Err("STALE_GENERATION: Hub destination changed. Review the invite for the new URL before joining.".into());
+    }
+    draft["url"] = json!(validated);
+    Ok(())
 }
 
 pub(super) fn check_last_enabled_hub(raw: &Value, replaced: &str) -> Result<(), String> {
@@ -841,6 +878,8 @@ impl DaemonService {
                     "expected_name",
                     "trust_url",
                     "token_url",
+                    "rediscover_auth",
+                    "reviewed_url",
                 ] {
                     m.remove(k);
                 }

@@ -12,7 +12,9 @@ impl ActionReply {
     pub(super) fn encode(action: &Value, result: Result<Value, String>) -> Self {
         match result {
             Ok(body) => {
-                let status = if committed_failure(&body) {
+                let status = if committed_failure(&body)
+                    || (action["op"] == "setup_apply" && body["ok"] == false)
+                {
                     400
                 } else if body["ok"] == false
                     && matches!(
@@ -79,7 +81,7 @@ pub(in crate::core::daemon) fn settle_publication(
 }
 
 fn project_receipt(mut value: Value, projection: Result<(), String>) -> Value {
-    if value["committed"] == false {
+    if value["committed"] == false || value["outcome_unknown"] == true {
         if let Err(error) = projection {
             add_warning(
                 &mut value,
@@ -91,10 +93,6 @@ fn project_receipt(mut value: Value, projection: Result<(), String>) -> Value {
     } else {
         committed_projection(value, projection)
     }
-}
-
-fn integration_changed(action: &crate::setup::SetupAction) -> bool {
-    matches!(action.status.as_str(), "created" | "updated" | "removed")
 }
 
 pub(super) fn fail_after_prefix(
@@ -131,7 +129,9 @@ pub(super) fn remove_app<S: std::borrow::BorrowMut<DaemonService>>(
         &access.config.home_dir,
     );
     let actions = removal.as_deref().unwrap_or_default();
-    let committed = actions.iter().any(integration_changed);
+    let committed = actions
+        .iter()
+        .any(crate::setup::SetupAction::changed_integration);
     let warnings: Vec<_> = actions
         .iter()
         .filter(|a| a.status == "warning")
@@ -258,7 +258,7 @@ pub(super) fn settle_action(
                     true
                 }),
             "set_host_hub" => true,
-            "setup_disconnect_all" => {
+            "setup_disconnect_all" | "setup_apply" => {
                 s.emit_settings_receipt(action, &result, None);
                 true
             }
@@ -427,7 +427,11 @@ impl DaemonService {
             }
             match removed.map(|actions| {
                 if let Ok(value) = &mut result {
-                    if purge || actions.iter().any(integration_changed) {
+                    if purge
+                        || actions
+                            .iter()
+                            .any(crate::setup::SetupAction::changed_integration)
+                    {
                         value["committed"] = json!(true);
                     }
                     let warnings = actions
@@ -642,8 +646,14 @@ impl DaemonService {
                     }
                 }
                 if action["op"] == "setup_apply" {
-                    frame["harness"] = action["harness"].clone();
-                    frame["post_setup_hint"] = value["post_setup_hint"].clone();
+                    if value["outcome_unknown"] == true && value.get("committed").is_none() {
+                        frame.as_object_mut().unwrap().remove("committed");
+                    }
+                    for key in ["post_setup_hint", "app_outcomes", "error_code"] {
+                        if let Some(field) = value.get(key) {
+                            frame[key] = field.clone();
+                        }
+                    }
                 }
                 if let Some(name) = saved_hub {
                     frame["hub"] = json!(name);
@@ -652,6 +662,9 @@ impl DaemonService {
                 }
             }
             Err(error) => frame["error"] = json!(error),
+        }
+        if action["op"] == "setup_apply" {
+            frame["harness"] = action["harness"].clone();
         }
         let hub = saved_hub
             .or_else(|| (action["op"] == "set_host_hub").then_some("local"))

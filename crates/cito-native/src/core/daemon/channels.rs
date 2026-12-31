@@ -15,7 +15,7 @@ pub(super) struct ChannelInventory {
 pub(super) struct CachedChannelInventory {
     pub(super) value: Arc<Value>,
     pub(super) completed_gen: u64,
-    pub(super) failed_test_refresh: Option<String>,
+    pub(super) failed_test_refresh: Option<Value>,
     refreshed_at: Instant,
     revalidation_revision: u64,
     authority_revision: (u64, u64),
@@ -37,6 +37,8 @@ impl CachedChannelInventory {
         use InventoryValidity::*;
         if !slot.auth_valid() {
             Revoked
+        } else if self.authority_revision.1 != slot.channel_authority_revision().1 {
+            AuthorityChanged
         } else if self.value["status"] == "error" {
             Failed
         } else if !self.value["channels"].is_array() {
@@ -101,7 +103,10 @@ impl ChannelInventory {
             return Ok(());
         }
         if current == observed_gen {
-            self.fetch_locked(slot, None)?;
+            let result = self.fetch_locked(slot, None);
+            if slot.auth_valid() {
+                result?;
+            }
         }
         Ok(())
     }
@@ -119,16 +124,25 @@ impl ChannelInventory {
         let mut result = run_channel_action(slot, plugins, action, source)?;
         // A Hub result (including a delivered test failure) can change inventory.
         // Preflight and admission errors never reach this post-operation read.
-        let test_request = action["request_id"]
-            .as_str()
-            .filter(|_| action["op"] == "channel_test" && result["ok"] != false);
+        let test_request = (action["op"] == "channel_test"
+            && result["ok"] == true
+            && super::action::has_request_id(action))
+        .then(|| &action["request_id"]);
         if let Err(error) = self.fetch_locked(slot, test_request) {
+            if let Some(fields) = result.as_object_mut() {
+                fields.remove("channels");
+            }
+            if let Some(request) = test_request {
+                result["channel_inventory_test_request_id"] = request.clone();
+                result["channel_inventory_error"] =
+                    json!(super::companion_projection::diagnostic(&error, None));
+            }
             super::action::add_warning(&mut result, "maintenance_warning", &error);
         }
         Ok(result)
     }
     // Both callers hold serial; cached is never held across remote I/O.
-    fn fetch_locked(&self, slot: &HubClient, test_request: Option<&str>) -> Result<(), String> {
+    fn fetch_locked(&self, slot: &HubClient, test_request: Option<&Value>) -> Result<(), String> {
         if slot.closed.load(Ordering::SeqCst) || shutdown_requested() {
             return Err("HUB_UNAVAILABLE: Channel request cancelled".into());
         }
@@ -140,19 +154,31 @@ impl ChannelInventory {
             return Err("HUB_UNAVAILABLE: Channel request cancelled".into());
         }
         let mut cached = self.cached.lock().map_err(|e| e.to_string())?;
+        // Never publish a response under credentials that changed in flight. A
+        // failed observation can change connection state; it still diagnoses this Test.
+        let current_revision = slot.channel_authority_revision();
+        if !slot.auth_valid() || authority_revision.1 != current_revision.1 {
+            return Err(result.err().unwrap_or_else(|| "CHANNEL_AUTHORITY_MISMATCH: Channel authorization changed during inventory refresh".into()));
+        }
+        let result = result.and_then(|value| {
+            if authority_revision != current_revision || !slot.channel_rpc_current() {
+                Err("HUB_UNAVAILABLE: Channel inventory changed during refresh".into())
+            } else if value["status"] == "error" {
+                Err(value["detail"]
+                    .as_str()
+                    .unwrap_or("Channel inventory could not be read")
+                    .into())
+            } else {
+                Ok(value)
+            }
+        });
         cached.completed_gen = cached
             .completed_gen
             .checked_add(1)
             .ok_or("Channel inventory generation exhausted")?;
-        // Authorization belongs to Hub readiness, not the channel inventory. Keep
-        // the last inventory; the credential revision makes its bindings stale.
-        if result.is_err() && !slot.auth_valid() {
-            return Ok(());
-        }
-        // These stamps describe the refresh attempt. Successful Inbox evidence
-        // belongs to the slot, never to rows retained after a failed attempt.
+        // Successful Inbox evidence belongs to the slot, never to retained rows.
         let refresh_error = result.as_ref().err().cloned();
-        cached.failed_test_refresh = refresh_error.as_ref().and(test_request).map(str::to_owned);
+        cached.failed_test_refresh = refresh_error.as_ref().and(test_request).cloned();
         cached.value = Arc::new(match result {
             Ok(value) => value,
             Err(error) => {
@@ -281,8 +307,12 @@ fn channel_rpc(action: &Value) -> Result<&'static str, String> {
     let op = string(action, "op");
     let scope = action["scope"].as_str();
     if scope.is_some_and(|scope| !matches!(scope, "hub" | "user"))
-        || (scope == Some("hub") && !matches!(op, "save_hub_service" | "channel_save"))
-        || (scope == Some("user") && op == "save_hub_service")
+        || (scope == Some("hub")
+            && !matches!(
+                op,
+                "save_hub_service" | "channel_save" | "disconnect_human_channel"
+            ))
+        || (scope == Some("user") && (op == "save_hub_service" || action["reset_hub"] == true))
     {
         return Err("INVALID_INPUT: Channel scope is incompatible with operation".into());
     }
@@ -414,20 +444,30 @@ fn run_channel_action(
     if op == "channel_unpair" || (op == "disconnect_human_channel" && action["reset_hub"] != true) {
         params["reset_user"] = json!(true);
     }
-    if op == "save_hub_service" || action["scope"] == "hub" {
+    // An explicitly scoped Clear Service cannot alter the caller's personal
+    // destination. Unscoped legacy disconnects retain their omitted-flag meaning.
+    if op == "disconnect_human_channel"
+        && (action["scope"] == "hub"
+            || (action["reset_hub"] == true && action["reset_user"] == false))
+    {
+        if action["reset_hub"] != true || action["reset_user"] == true {
+            return Err("INVALID_INPUT: Clear Service must reset only the Hub service".into());
+        }
+        params = json!({"plugin_id":id,"reset_hub":true,"reset_user":false,
+            "expected_authority":action["expected_authority"],
+            "expected_service_identity":action["expected_service_identity"]});
+    } else if op == "save_hub_service" || (op == "channel_save" && action["scope"] == "hub") {
         // Hub-only saves cannot create, edit, or resume a personal binding.
         let hub_config = params
             .get("hub_config")
             .cloned()
             .unwrap_or_else(|| json!({}));
-        params = json!({"plugin_id":id,"hub_config":hub_config});
+        params = json!({"plugin_id":id,"scope":"hub","hub_config":hub_config});
         if let Some(expected) = action.get("expected_authority") {
             params["expected_authority"] = expected.clone();
         }
-        if op == "channel_save" {
-            if let Some(expected) = action.get("expected_service_identity") {
-                params["expected_service_identity"] = expected.clone();
-            }
+        if let Some(expected) = action.get("expected_service_identity") {
+            params["expected_service_identity"] = expected.clone();
         }
         if let Some(mode) = action.get("inbound_mode") {
             params["inbound_mode"] = mode.clone();
@@ -495,6 +535,12 @@ pub(super) fn dispatch_channel_action(
             );
             if kind == ChannelActionKind::Mutation {
                 channel_id(action)?;
+                if ["reset_hub", "reset_user"]
+                    .iter()
+                    .any(|key| action.get(key).is_some_and(|value| !value.is_boolean()))
+                {
+                    return Err("INVALID_INPUT: Channel reset flags must be boolean".into());
+                }
                 if destructive {
                     if action
                         .get("expected_authority")
@@ -598,7 +644,9 @@ pub(super) fn dispatch_channel_action(
             }
         }
         let mut s = service.lock().map_err(|_| "Daemon lock poisoned")?;
-        s.validate_ui_generation(ui_generation)?;
+        if let Err(error) = s.validate_ui_generation(ui_generation) {
+            return after_channel_action(result, kind, error);
+        }
         if s.lifecycle.is_closing() || shutdown_requested() {
             return after_channel_action(
                 result,
@@ -625,6 +673,11 @@ pub(super) fn dispatch_channel_action(
                 .unwrap_or_else(|| "Hub authority changed after channel request committed".into());
             let result = after_channel_action(result, kind, warning).map(|mut value| {
                 value["authority_changed"] = json!(authority_changed);
+                if let Some(fields) = value.as_object_mut() {
+                    fields.remove("channels");
+                    fields.remove("channel_inventory_test_request_id");
+                    fields.remove("channel_inventory_error");
+                }
                 value
             });
             if kind == ChannelActionKind::Mutation {
@@ -709,6 +762,20 @@ impl DaemonService {
     ) {
         let id = channel_id(action).unwrap_or_default();
         let op = string(action, "op");
+        let scope = action["scope"].as_str().or(match op {
+            "save_hub_service" => Some("hub"),
+            "disconnect_human_channel"
+                if action["reset_hub"] == true && action["reset_user"] == false =>
+            {
+                Some("hub")
+            }
+            "channel_pair"
+            | "channel_cancel_pair"
+            | "channel_unpair"
+            | "channel_test"
+            | "channel_toggle" => Some("user"),
+            _ => None,
+        });
         match result {
             _ if authority_changed => {}
             Ok(result) if matches!(op, "channel_pair" | "channel_test") => {
@@ -720,6 +787,10 @@ impl DaemonService {
                     "channel_test_result"
                 });
                 frame["channel_id"] = json!(id);
+                frame["scope"] = json!(scope);
+                if op == "channel_pair" {
+                    frame["pairing_phase"] = json!("preview");
+                }
                 frame["hub"] = json!(hub);
                 frame["source_op"] = action["op"].clone();
                 frame["request_id"] = action["request_id"].clone();
@@ -739,7 +810,7 @@ impl DaemonService {
                 self.emit(frame);
             }
             Err(error) if op == "channel_test" => {
-                let mut frame = json!({"op":"channel_test_result","channel_id":id,"hub":hub,"action":action["op"],"source_op":action["op"],"request_id":action["request_id"],"ok":false,"error":error});
+                let mut frame = json!({"op":"channel_test_result","channel_id":id,"hub":hub,"scope":scope,"action":action["op"],"source_op":action["op"],"request_id":action["request_id"],"ok":false,"error":error});
                 super::companion_projection::correlate_receipt(
                     &mut frame,
                     action,
@@ -751,7 +822,10 @@ impl DaemonService {
             _ => {}
         }
         let ok = result.as_ref().is_ok_and(|value| value["ok"] != false);
-        let mut settlement = json!({"op":"settings","hub":hub,"channel_id":id,"action":action["op"],"ok":ok,"source_op":action["op"],"request_id":action["request_id"],"authority_changed":authority_changed});
+        let mut settlement = json!({"op":"settings","hub":hub,"channel_id":id,"scope":scope,"action":action["op"],"ok":ok,"source_op":action["op"],"request_id":action["request_id"],"authority_changed":authority_changed});
+        if op == "channel_pair" {
+            settlement["pairing_phase"] = json!("final");
+        }
         if !authority_changed {
             match result {
                 Err(error) => {
@@ -763,9 +837,16 @@ impl DaemonService {
             }
         }
         if let Ok(value) = result {
-            settlement["committed"] = json!(ok);
-            if let Some(warning) = value.get("maintenance_warning") {
-                settlement["maintenance_warning"] = warning.clone();
+            settlement["committed"] = json!(value["committed"] == true);
+            for key in [
+                "maintenance_warning",
+                "effect_unknown",
+                "channel_inventory_test_request_id",
+                "channel_inventory_error",
+            ] {
+                if let Some(field) = value.get(key) {
+                    settlement[key] = field.clone();
+                }
             }
         }
         if let Some(warning) = settlement.get("maintenance_warning").cloned() {
