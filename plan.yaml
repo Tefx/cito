@@ -122692,3 +122692,695 @@ phases:
       gate and remains outstanding; #28 dual real-manager verification lacks approved
       isolated targets and remains UNPROVEN. No push, tag, release, version, v141,
       DLT or live state change.'
+- id: v141
+  name: V141 Final macOS Correctness Remediation (Option C, no release)
+  status: pending
+  gate: 'Architect authorization Personal:sig_b0fbdf4658de4f01b1133dfb03ebae07; predecessor
+    v140 sign-off Personal:sig_52e4d6f93f0243c894b0d330b1ebace2. Immutable baseline
+    b12ab677db51459cee709493a17639a3ebe0b56f; dispatch origin/main 202887d6153488ab87a5a906adeb203ffca2ce19.
+    Independent FULL covers 35 obligations: 4a–b, 33, 34a–c, 35a–b, 36a–j, 37a–m,
+    42a–d, zero unapproved exclusions. Consume exact-product consolidated results
+    and independent live integration, clean-room and PNG-first verification; record
+    original full paired Light/Dark PNG paths, SHA-256, immutable Visum versions if
+    used and separate isolated WindowServer action evidence. Preserve Option C, UI_CONTRACT
+    and approved plates, direct Copy Address, compact collapse, trust/confirmation,
+    English, macOS 13+, v138–140 behaviors and version 0.39.0. Use only isolated macOS
+    fixtures; no live apps/daemons/sessions/config/state/credentials/pairings/data,
+    VMs, Linux #28 rerun, install, tag/bump/release/deploy or push. CodeGraph synced,
+    clean main and no stray worktrees. Report binding/product/main refs and coverage
+    limits. Upstream verifies FULL and key-state renders before coordinating one origin/main
+    push.'
+  depends_on:
+  - v140
+  steps:
+  - id: v141.baseline
+    name: Pin native symptom evidence and exact macOS baseline renders
+    status: pending
+    description: 'step_type: verification
+
+      repo_change_policy: no_repo_change
+
+      [REQUIRES_SKILL: dse-closure] [REQUIRES_SKILL: ui-craft] (Apple native profile)
+
+
+      Deliver: Before behavioral edits, build exactly b12ab677db51459cee709493a17639a3ebe0b56f
+      in an isolated checkout. Capture original full Light/Dark PNGs of calm/dense/collapsed
+      popover, Directory inspector/pinned composer, held Inbox/Reader, Settings Apps/Channels/Hubs/Add
+      Hub and reachable recovery/confirmation/draft states, using realistic duplicate/long
+      rows and multi-device/account fixtures. Bind fixture recipe for exact final
+      recapture. Witness each issue in native modality (real daemon/Hub and shipped-equivalent
+      companion stdio, actual WindowServer action, same-workload reader numbers);
+      distinguish reproduced/control/unknown, surface contradictions without silent
+      exclusions.
+
+      Boundary: scope.allowed_paths: []; scope.blocked_paths: ["**"]. Isolated Apple
+      arm64 fixture desktop/processes/state; no real app/data, OS prompts or installs.
+      Select installed Cargo AND rustc 1.93.1 per rust-toolchain.toml with --locked;
+      host PATH Cargo 1.95.0 is not the pin. Swift 6.4 -O -warnings-as-errors -target
+      arm64-apple-macos13.0; record macOS build and Node 26.15.0 if used.
+
+      Admit/Evidence: baseline product/binary refs and SHA-256, toolchain and lockfile,
+      per-ID native observations/gaps, workloads, original PNG manifest paths/digests,
+      and actual action traces separate from renders. Recovery: block dependent work
+      only on concrete missing authorized access; clean owned fixtures.'
+    verification: Existing Option C gallery, native stdio/real Hub checks, isolated
+      WindowServer screenshots/actions and reader same-workload comparison; verify
+      provenance and per-state digest manifest.
+    refs:
+    - docs/UI_CONTRACT.md
+    - tools/README.md
+    - tests/macos/run_swift_tests.sh
+    - crates/cito-native/tests/support/ui
+    - rust-toolchain.toml
+    - Cargo.lock
+    - docs/design/v038-approved/directory-pinned-composer-dark.png
+    - docs/design/v038-approved/inbox-held-dark.png
+    - docs/design/v038-approved/inbox-held-light.png
+    - docs/design/v038-approved/menu-popover-dark.png
+    - docs/design/v038-approved/settings-add-hub-sheet-dark.png
+    - docs/design/v038-approved/settings-apps-dark.png
+    - docs/design/v038-approved/settings-channels-dark.png
+    - docs/design/v038-approved/settings-hubs-dark.png
+    agent: integration-verifier
+  - id: v141.daemon-dispatch
+    name: Compile the shared companion ingress, routing and settlement seam
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure] [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver: [37a,b,d,f,g] Preserve numeric/string correlation without collisions
+      or independent-frame loss; bind reopen validity, ACK and Quit to monotonic deadline,
+      transport and generation; isolate slow open_settings from unrelated commands
+      and reject stale publication. Preserve v140 EOF/liveness/caps/receipt honesty.
+      [36d] Separate legacy HTTP Directory from companion Find so it cannot supersede
+      pending or lose correlated receipts. [34a,36j] Bind local Stop All to reviewed
+      eligible targets only; expose true committed prefix/warnings/errors on Disconnect
+      All, preserve legacy paths. Land executable shared admission/settlement and
+      one live daemon→built Swift stdio tracer, preserving baseline consumer compilation
+      until later leaves close stricter behavior.
+
+      Boundary: sole shared Rust dispatcher owner. scope.allowed_paths: [crates/cito-native/src/core/daemon/ui_ipc.rs,
+      crates/cito-native/src/core/daemon/mod.rs, crates/cito-native/src/core/daemon/action.rs,
+      crates/cito-native/src/core/daemon/companion_projection.rs, crates/cito-native/src/core/daemon/http_actions.rs,
+      crates/cito-native/src/core/daemon/http_actions/directory.rs, crates/cito-native/src/core/daemon/http_actions/prepare.rs,
+      crates/cito-native/src/core/daemon/http_actions/receipts.rs, crates/cito-native/src/core/daemon/http_actions/registration.rs,
+      crates/cito-native/tests/support/ui/mod.rs]. scope.blocked_paths: [plan.yaml,
+      Cargo.lock, rust-toolchain.toml, crates/cito-native/Cargo.toml, ''bin/**'',
+      ''plugins/*/bin/**'']. Isolated fixtures only; no release or push.
+
+      Admit/Evidence: live tracer, compatible envelope and dispatch promises, exact
+      selectors and handoff to downstream Rust/Swift consumers. Recovery: fail closed;
+      reap owned workers and reconcile unknown/partial effects before retry.'
+    verification: Pinned cargo test --locked --lib filtered to reopen/dispatcher/registration;
+      native nextest support::ui targeted tests, locked Clippy. Exercise slow inventory/interleaved
+      HTTP-Find, delayed ACK/EOF and reviewed local scope; distinguish final Swift
+      assertions.
+    refs:
+    - crates/cito-native/src/core/daemon/ui_ipc.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/http_actions/directory.rs
+    - crates/cito-native/tests/support/ui/mod.rs
+    depends_on:
+    - v141.baseline
+    agent: software-engineer
+  - id: v141.directory-authority
+    name: Fence Directory membership and selected-attachment controls in Rust
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure] [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver: [33,34a] Stop/Pin/Unpin use reviewed attachment/device and Rename uses
+      correct Hub/target capability; no summary-host guess. Refuse ambiguous, wrong-host
+      or changed-after-review controls. Preserve allowed remote operations while this
+      Mac is detached and valid local-only paths; preserve unrelated devices during
+      reviewed This Mac Stop All. [36a,b] Permission, ownership, scope and default-Hub
+      address changes invalidate relevant projections/control; heartbeat-only KV churn
+      does not revoke intent. Project exact/folded resolver membership; unrelated
+      Hub/account changes do not reset scoped state, actual membership changes do.
+      Witnesses, not prescribed mechanisms: heartbeat_agent, scope_generation, Hub
+      control validation and Directory projection.
+
+      Boundary: scope.allowed_paths: [crates/cito-native/src/core/daemon/hub_control.rs,
+      crates/cito-native/src/core/daemon/poll.rs, crates/cito-native/src/core/daemon/slots.rs,
+      crates/cito-native/src/core/daemon/projection/directory.rs, crates/cito-native/src/core/daemon/projection/sessions.rs,
+      crates/cito-native/src/core/daemon/projection/fleet.rs, crates/cito-native/src/core/daemon/projection/addresses.rs,
+      crates/cito-native/src/core/daemon/projection/frames.rs, crates/cito-native/src/core/hub/management.rs,
+      crates/cito-native/src/core/daemon/event_tests.rs]. scope.blocked_paths: [plan.yaml,
+      Cargo.lock, ''bin/**'', ''plugins/*/bin/**'']. Isolated Hub/daemon only.
+
+      Admit/Evidence: real two-device positive, wrong-host/stale/ambiguous negative,
+      generation and membership cross-epoch tests, terminal state and wire handoff.
+      Recovery: reconcile uncertain mutation to original authority before retry.'
+    verification: Pinned cargo test --locked --lib selected daemon event and Hub management
+      tests; real fixture detached/local/remote actions, heartbeat versus genuine
+      permission/default/scope, exact/folded and unrelated/member-change controls;
+      affected native pipe cone.
+    refs:
+    - crates/cito-native/src/core/daemon/projection/directory.rs
+    - crates/cito-native/src/core/daemon/projection/sessions.rs
+    - crates/cito-native/src/core/daemon/hub_control.rs
+    - crates/cito-native/src/core/daemon/poll.rs
+    depends_on:
+    - v141.daemon-dispatch
+    agent: software-engineer
+  - id: v141.settings-authority
+    name: Bind Hub Service, Settings discovery, restart and shortcut producers
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure] [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver: [4a,b] Clear Service conveys explicit reset_hub=true/reset_user=false
+      to Hub; administrator and other personal bindings survive and work again after
+      restoring service without re-pairing. Preserve legacy omitted flag and personal
+      Unpair. Save and Clear honor reviewed service identity and config generation;
+      reject stale pre-effect. [36h–j,37c,g,42c,d] Emit scoped and structured pairing
+      preview/final and Channel/App/partial outcomes, forbid stale inventory publication,
+      honor Automatic rediscovery even same URL, preserve reviewed invites and credential
+      trust. Rust alone determines endpoint equivalence. [35a,37j] Expose definitive
+      staged-confirmed handover vs cancellation/failure/recovery through the restart
+      lifecycle, and round-trip native non-ANSI key label compatibly.
+
+      Boundary: scope.allowed_paths: [crates/cito-native/src/core/daemon/channels.rs,
+      crates/cito-native/src/core/hub/channels.rs, crates/cito-native/src/core/hub/channel_config.rs,
+      crates/cito-native/src/core/hub/regression_tests.rs, crates/cito-native/src/core/daemon/projection/settings.rs,
+      crates/cito-native/src/core/daemon/http_actions/profiles.rs, crates/cito-native/src/core/daemon/updates.rs,
+      crates/cito-native/src/core/config.rs, crates/cito-native/src/core/setup/integration.rs,
+      crates/cito-native/src/core/daemon/tests.rs, crates/cito-native/tests/support/daemon/human_and_channels.rs,
+      crates/cito-native/tests/support/daemon/discovery_and_setup.rs]. scope.blocked_paths:
+      [plan.yaml, Cargo.lock, ''bin/**'', ''plugins/*/bin/**'']. Preserve v140 redaction/login/rollback.
+      Only fixture processes, Hub, synthetic keys/pairings and safe staged restart.
+
+      Admit/Evidence: both bindings before/after clear and restored operation, legacy/stale
+      negatives and exact producer→consumer contracts for Swift. Recovery: distinguish
+      committed effect from readback/warning; settle owned workers.'
+    verification: Pinned cargo test --locked --lib selected channel, invite/Automatic,
+      config/hotkey and restart cases; nextest native human_and_channels/discovery_and_setup
+      selectors; include dot-segments, IPv4/IPv6, changed endpoint/authority and partial
+      disconnect.
+    refs:
+    - crates/cito-native/src/core/daemon/channels.rs
+    - crates/cito-native/src/core/hub/channels.rs
+    - crates/cito-native/src/core/daemon/http_actions/profiles.rs
+    - crates/cito-native/src/core/daemon/projection/settings.rs
+    - crates/cito-native/src/core/daemon/updates.rs
+    - crates/cito-native/src/core/config.rs
+    depends_on:
+    - v141.daemon-dispatch
+    agent: software-engineer
+  - id: v141.swift-settings-model
+    name: Align Swift wire models and Settings transactions with captured authority
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure] [REQUIRES_SKILL: contract-and-simplicity] [REQUIRES_SKILL:
+      ui-craft] (Apple native profile)
+
+
+      Deliver: [4a,b,35b,36h–j] Send reviewed service fences and explicit flags. Delivery
+      Mode participates in matching leave/save/discard/restart draft guards. Settle
+      channel/app/Hub work after tab/Hub switches or close against its original authority;
+      report honest exclusivity and committed partial outcomes. Same-URL Automatic
+      rediscovery preserves reviewed invite/credential trust. [37a,c,36a,b] Decode
+      typed identities, independent receipt and projection, pairing preview/final
+      and projected scope/attachment facts without dropping valid frames. [42c,d]
+      Remove unused setupTitle after caller census; remove handwritten canonicalIPv4/endpoint
+      equivalence in favor of authoritative Rust verdict including dot-segments, IPv4/IPv6,
+      changed endpoints. Use structured Channel/App details, not business logic driven
+      by prose.
+
+      Boundary: scope.allowed_paths: [src/macos/WireModels.swift, src/macos/IncomingFrame.swift,
+      src/macos/SettingsStore.swift]. scope.blocked_paths: [plan.yaml, Cargo.lock,
+      ''bin/**'', ''plugins/*/bin/**'', ''docs/design/**'']. Work on complete affected
+      units inside these large files; no redesign. Hand off precise removed-symbol
+      and fixture caller migration to single shared-test owner; production remains
+      compilable. No live state.
+
+      Admit/Evidence: modeled owner/correlation contract, real daemon frame proof
+      and migration notes for lifecycle, UI, Workspace and regressions. Recovery:
+      fail closed on unknown/stale authority, preserve owner draft and retire stale
+      waiter.'
+    verification: Optimized macOS 13+ production Swift typecheck and live daemon frame
+      decode; verify reviewed flags, strict numeric correlation, transient preview
+      vs final, matching drafts, invite equivalence and owner switches.
+    refs:
+    - src/macos/WireModels.swift
+    - src/macos/IncomingFrame.swift
+    - src/macos/SettingsStore.swift
+    - docs/UI_CONTRACT.md
+    - docs/design/v038-approved/settings-add-hub-sheet-dark.png
+    - docs/design/v038-approved/settings-apps-dark.png
+    - docs/design/v038-approved/settings-channels-dark.png
+    - docs/design/v038-approved/settings-hubs-dark.png
+    depends_on:
+    - v141.directory-authority
+    - v141.settings-authority
+    agent: frontend-engineer
+  - id: v141.swift-settings-views
+    name: Restore Settings controls, warnings and drafts without redesign
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure] [REQUIRES_SKILL: contract-and-simplicity] [REQUIRES_SKILL:
+      ui-craft] (Apple native profile)
+
+
+      Deliver: [4a,b,35b,36h–j,42c] Existing Settings controls apply safe Clear Service
+      vs Unpair, Delivery Mode draft protection, correct tab/Hub/dismissed origin
+      settlement, same-URL Automatic and reviewed invite behavior, honest exclusivity
+      and partial Disconnect All. Present warnings/labels from structured semantics;
+      render observed update recovery where applicable. Preserve English, Option C
+      and all confirmation/credential/trust controls.
+
+      Boundary: scope.allowed_paths: [src/macos/SettingsAppsView.swift, src/macos/SettingsChannelsView.swift,
+      src/macos/SettingsHubsView.swift, src/macos/SettingsHubSheets.swift, src/macos/SettingsAndUpdateView.swift].
+      scope.blocked_paths: [plan.yaml, Cargo.lock, ''bin/**'', ''plugins/*/bin/**'',
+      ''docs/design/**'']. Isolated fixtures; no visual redesign.
+
+      Admit/Evidence: full original paired Light/Dark self-inspection against baseline/approved
+      plates and separate real actions with actual outcomes. Recovery: show correct
+      owner and honest pending/unknown/partial outcome; preserve recoverable draft.'
+    verification: Swift macOS 13+ production typecheck and isolated native Settings
+      clicks for stale review, tab/Hub/close, committed prefix, errors, recovery and
+      unsaved Delivery Mode.
+    refs:
+    - docs/UI_CONTRACT.md
+    - docs/design/v038-approved/settings-add-hub-sheet-dark.png
+    - docs/design/v038-approved/settings-apps-dark.png
+    - docs/design/v038-approved/settings-channels-dark.png
+    - docs/design/v038-approved/settings-hubs-dark.png
+    - src/macos/SettingsAppsView.swift
+    - src/macos/SettingsChannelsView.swift
+    - src/macos/SettingsHubSheets.swift
+    depends_on:
+    - v141.swift-settings-model
+    agent: frontend-engineer
+  - id: v141.swift-lifecycle
+    name: Settle Swift companion lifecycle, native windows, badges and hotkeys
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure] [REQUIRES_SKILL: contract-and-simplicity] [REQUIRES_SKILL:
+      ui-craft] (Apple native profile)
+
+
+      Deliver: [35a,37a–f,42b] Confirmed restart stays protected through staged handover
+      or definitive cancel/fail/recovery; no stuck latch. Align typed IDs, do not
+      consume final pairing on transient/malformed preview, and expose monotonic unknown
+      outcomes. Expired reopen never activates from delayed delivery, blocked ACK,
+      or deferred presentation. Bounded recoverable Quit under stalled pipe instead
+      of blind 1.5s success; hidden-window approval badges expire without busy timers.
+      Consolidate AppStore.started into lifecycle. [37h–j] Directory miniaturizes;
+      reopen restores minimized Inbox, not Settings; observable updateFailure reaches
+      recovery. Equivalent attached/active/fallback-parent/termination fences for
+      confirmation, notice, How Cito Works and update. Retain non-ANSI shortcut label
+      across capture, persistence and reload, with legacy support.
+
+      Boundary: scope.allowed_paths: [src/macos/AppStore.swift, src/macos/AppShell.swift,
+      src/macos/ReceiptTracker.swift, src/macos/Transport.swift, src/macos/GlobalHotKey.swift,
+      src/macos/UpdateSheetView.swift, src/macos/HowCitoWorksView.swift, src/macos/RelocationAlert.swift,
+      tests/macos/AppShellWindowTests.swift]. scope.blocked_paths: [plan.yaml, Cargo.lock,
+      ''bin/**'', ''plugins/*/bin/**'', ''docs/design/**'']. Do not write shared Settings
+      or Workspace stores; isolate real native windows and test-only restart. Admit/Evidence:
+      actual stdio and WindowServer order, deadline/ACK/fate, expiry, shortcut readback.
+      Recovery: bounded teardown/settlement, visible unknown and reconcile before
+      retry.'
+    verification: Swift native typecheck, affected AppShellWindowTests/WindowServer
+      runner, nextest shipped companion reopen, delayed inventory, stalled pipe/ACK
+      and restart selectors; real AppKit sheets, focus, hidden badges and fallback-parent
+      checks.
+    refs:
+    - src/macos/AppStore.swift
+    - src/macos/AppShell.swift
+    - src/macos/ReceiptTracker.swift
+    - src/macos/Transport.swift
+    - src/macos/GlobalHotKey.swift
+    - tests/macos/AppShellWindowTests.swift
+    - docs/UI_CONTRACT.md
+    - docs/design/v038-approved/directory-pinned-composer-dark.png
+    - docs/design/v038-approved/inbox-held-dark.png
+    - docs/design/v038-approved/inbox-held-light.png
+    - docs/design/v038-approved/menu-popover-dark.png
+    - docs/design/v038-approved/settings-add-hub-sheet-dark.png
+    depends_on:
+    - v141.swift-settings-model
+    agent: frontend-engineer
+  - id: v141.swift-workspace
+    name: Restore Directory/Inbox controls, scoped retries and owner-bound drafts
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure] [REQUIRES_SKILL: contract-and-simplicity] [REQUIRES_SKILL:
+      ui-craft] (Apple native profile)
+
+
+      Deliver: [33,36a,b] Use chosen attachment/device, correct Hub and capabilities;
+      honor detached-Mac remote and valid local actions; refuse absent/ambiguous/stale
+      authority. Invalidate only effective address, permission, ownership, scope and
+      exact/folded resolver membership changes, not heartbeat noise/global sibling
+      churn. [36c–g] Independent Directory/Inbox retry ownership and budgets; legacy
+      HTTP cannot displace Swift Find/receipts; Inspector Rename settles by matching
+      receipt across page/filter/close. Switch accounts without any prior-owner visible/editable
+      draft; retain recoverable draft for its owner. Background refresh must not hide
+      valid Last Sent Message, genuine authority change must. [34c,42a] Preserve draft
+      on actual Menu composer refusal; remove DeviceFilter in favor of DeviceScope;
+      derive queryPending from real request/deferred state without semantic loss.
+
+      Boundary: scope.allowed_paths: [src/macos/WorkspaceStore.swift, src/macos/ComposerAttempts.swift,
+      src/macos/QuickSearchView.swift, src/macos/QuickSearchInspector.swift, src/macos/QuickSearchComposer.swift,
+      src/macos/InboxView.swift]. scope.blocked_paths: [plan.yaml, Cargo.lock, ''bin/**'',
+      ''plugins/*/bin/**'', ''docs/design/**'']. Keep direct Copy Address and Option
+      C; no actual account data. Hand off composer outcome contract to Menu, shared
+      tool/test callers to consolidation. Admit/Evidence: producer-origin frames,
+      real action/settlement and no-mutation negative witnesses. Recovery: retain
+      owner-specific draft and honest retry/failure.'
+    verification: Swift production typecheck, real companion Find and control traces;
+      isolated Directory/Inbox WindowServer actions; shared regression cone for dual
+      devices/accounts, stale retries, matching receipts, Last Sent and removed filter
+      API.
+    refs:
+    - src/macos/WorkspaceStore.swift
+    - src/macos/QuickSearchInspector.swift
+    - src/macos/QuickSearchComposer.swift
+    - src/macos/InboxView.swift
+    - docs/UI_CONTRACT.md
+    - docs/design/v038-approved/directory-pinned-composer-dark.png
+    - docs/design/v038-approved/inbox-held-dark.png
+    - docs/design/v038-approved/inbox-held-light.png
+    depends_on:
+    - v141.swift-settings-model
+    agent: frontend-engineer
+  - id: v141.swift-menu
+    name: Restore This Mac Stop All, row Rename and Message in the popover
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure] [REQUIRES_SKILL: contract-and-simplicity] [REQUIRES_SKILL:
+      ui-craft] (Apple native profile)
+
+
+      Deliver: [34a] Working confirmed This Mac Stop All… targets reviewed eligible
+      set only, preserving unrelated devices and rejecting changed review. [34b,42b]
+      Consolidate rename state and bind draft/request to row and authority; settle
+      reject, timeout, supersession and late wrong-target results. [34c] Message…
+      respects actual composer refusal, explains existing draft, never shows wrong
+      target or overwrites work. Preserve direct Copy Address and compact collapsible
+      groups.
+
+      Boundary: scope.allowed_paths: [src/macos/MenuStore.swift, src/macos/MenuPopoverView.swift].
+      scope.blocked_paths: [plan.yaml, Cargo.lock, ''bin/**'', ''plugins/*/bin/**'',
+      ''docs/design/**'']. Isolated real Hub/companion/desktop only. Admit/Evidence:
+      real popover actions and Hub readback/negative effects, matching/stale row receipts,
+      untouched draft and original paired PNGs. Recovery: reconcile unknown effect
+      before retry; retain row-owned draft.'
+    verification: Swift macOS 13+ production profile; real WindowServer popover and
+      native daemon stdio/Hub Stop All, rename races and refused Message…; original
+      realistic calm/dense/collapsed Light/Dark renders.
+    refs:
+    - src/macos/MenuStore.swift
+    - src/macos/MenuPopoverView.swift
+    - docs/UI_CONTRACT.md
+    - docs/design/v038-approved/menu-popover-dark.png
+    - docs/design/v038-approved/directory-pinned-composer-dark.png
+    depends_on:
+    - v141.swift-workspace
+    agent: frontend-engineer
+  - id: v141.reader
+    name: Keep the native Reader fast, faithful and safe across preview/Original
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure] [REQUIRES_SKILL: contract-and-simplicity] [REQUIRES_SKILL:
+      ui-craft] (Apple native profile)
+
+
+      Deliver: [37k–m] Remove repeated whole-document reparsing per block/link with
+      same-workload scaling and faithful Markdown/raw fallback. Through real Rust
+      preview, distinguish generated suffix from literal ellipsis and load Original
+      without blank flash. Remap multiple selected ranges onto valid UTF-16 boundaries,
+      including synthetic prefixes; preserve original and Copy semantics. One safe
+      rendering/opening policy, no credential-bearing actionable URLs. Keep Option
+      C reading geometry.
+
+      Boundary: scope.allowed_paths: [src/macos/MarkdownCore.swift, src/macos/NativeBridges.swift,
+      src/macos/InboxReader.swift, crates/cito-native/src/core/daemon/projection/activity.rs,
+      tests/macos/MarkdownTests.swift, tests/macos/MarkdownCorpus.json]. scope.blocked_paths:
+      [plan.yaml, Cargo.lock, ''bin/**'', ''plugins/*/bin/**'', ''docs/design/**''].
+      Use existing preview contract (`message_truncated` and generated marker) unless
+      evidence requires evolved wire; if so coordinate exclusively with Swift wire
+      owner before consumers. Inert links and isolated fixtures only.
+
+      Admit/Evidence: exact before/after workloads, timing samples, original/selected/copied
+      equality and native action trace; actual emitted preview, not a hand-built proxy.
+      Recovery: faithful raw fallback; never open unsafe URL.'
+    verification: Rust Activity projection tests; optimized Swift Markdown corpus/scaling/multi-range;
+      native Activity stdio preview and isolated WindowServer Load Original, Copy
+      and link behavior; realistic dense link/Unicode workloads.
+    refs:
+    - src/macos/MarkdownCore.swift
+    - src/macos/NativeBridges.swift
+    - src/macos/InboxReader.swift
+    - crates/cito-native/src/core/daemon/projection/activity.rs
+    - tests/macos/MarkdownTests.swift
+    - docs/UI_CONTRACT.md
+    - docs/design/v038-approved/inbox-held-dark.png
+    - docs/design/v038-approved/inbox-held-light.png
+    depends_on:
+    - v141.baseline
+    agent: senior-engineer
+  - id: v141.consolidate
+    name: Integrate shared regressions and verify the exact candidate
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: dse-closure] [REQUIRES_SKILL: contract-and-simplicity] [REQUIRES_SKILL:
+      ui-craft] (Apple native profile)
+
+
+      Deliver: Close shared StoreTests/stdout pipe/gallery caller migrations and add
+      discriminating races/stale/failure/recovery assertions without weakening them.
+      Bind all 35 IDs to executable evidence including real producers/consumers, full
+      native barrier and affected UI. Update behavior/verification docs, not frozen
+      Option C. Handoff exact assembled product/main/Plan refs, binary SHA-256 and
+      fixture manifest for independent final Light/Dark recapture. Return any production
+      repair to its owning slice.
+
+      Boundary: scope.allowed_paths: [tests/macos/StoreTests.swift, tests/macos/CoreFoundationTests.swift,
+      tests/macos/DaemonProjections.json, tests/macos/DirectoryCoverage.json, tests/macos/Enrollment.json,
+      tests/macos/ActivityRefusals.json, tests/macos/ComposerResult.json, tests/macos/run_swift_tests.sh,
+      crates/cito-native/tests/support/ui/pipe.rs, crates/cito-native/tests/support/daemon/config_and_hubs.rs,
+      crates/cito-native/tests/support/daemon/mcp_and_inbox.rs, tools/offscreen_gallery.swift,
+      tools/capture_screenshots.py, tools/screenshot_fixture.py, tools/README.md,
+      docs/DESIGN.md, docs/EXPERIENCE.md]. scope.blocked_paths: [plan.yaml, docs/UI_CONTRACT.md,
+      ''docs/design/**'', Cargo.lock, rust-toolchain.toml, crates/cito-native/Cargo.toml,
+      ''bin/**'', ''plugins/*/bin/**'']. Pinned installed Cargo/rustc 1.93.1; --locked.
+      Release-mode verification in disposable staging to avoid tracked outputs. No
+      live state or release; Orchestrator syncs CodeGraph/settles worktrees after
+      merges.
+
+      Admit/Evidence: product and binary fingerprints, per-ID witnesses/limits, command
+      exit/count/logs and protected diff; no proxy substitutes. Recovery: fail the
+      candidate on gaps; rebind evidence after fixes.'
+    verification: Affected Swift arm64 macOS 13+ profiles and tests/macos/run_swift_tests.sh
+      --headless; cargo clippy --locked --all-targets -- -D warnings; cargo clippy
+      --locked --release --all-targets -- -D warnings; cargo test --locked --release
+      --no-run --test native; cargo test --locked --lib; cargo nextest run --locked
+      --test native; affected native production-backed UI, real Hub/stdout pipe; git
+      diff --check.
+    refs:
+    - tests/macos/run_swift_tests.sh
+    - tests/macos/StoreTests.swift
+    - tests/macos/CoreFoundationTests.swift
+    - crates/cito-native/tests/support/ui/pipe.rs
+    - tools/README.md
+    - docs/DESIGN.md
+    - docs/UI_CONTRACT.md
+    - rust-toolchain.toml
+    - Cargo.lock
+    depends_on:
+    - v141.swift-settings-views
+    - v141.swift-lifecycle
+    - v141.swift-menu
+    - v141.reader
+    agent: software-engineer
+  - id: v141.integration
+    name: Independently drive real Hub, native stdio and WindowServer; capture final
+      PNGs
+    status: pending
+    description: 'step_type: verification
+
+      repo_change_policy: no_repo_change
+
+      [REQUIRES_SKILL: dse-closure] [REQUIRES_SKILL: ui-craft] (Apple native profile)
+
+
+      Deliver: On the exact frozen shipped-equivalent product, independently drive
+      daemon↔Swift stdio and real isolated Hub: #4 two personal bindings survive clear/restore
+      without re-pair and stale save/clear refuse; #33/#34 target/device/control/rename/refusal;
+      #35/#36 restart, drafts, Find/HTTP, partial results and owner switches; #37
+      WindowServer focus/reopen including stale ACK/deferred, minimize, fallback sheet/termination,
+      hidden badge, popover, hotkey and Reader original/selection/Copy. Prove real
+      actions and terminal effects under success/stale/failure/recovery; fixture renders
+      and HTTP alone cannot substitute. Recapture paired baseline manifest key states
+      in original full Light/Dark realistic PNGs, including changed recovery and draft
+      states, plus separate dynamic traces for Visual and Gate.
+
+      Boundary: scope.allowed_paths: []; scope.blocked_paths: ["**"]. Isolated macOS
+      desktop with exclusive fixture scheduling; no live credentials/apps/sessions/config/state
+      or installation. Artifacts outside repo.
+
+      Admit/Evidence: verifier.report.v2 with exact candidate/main/binary refs, real
+      action/receipt/effect cases, PNG paths and SHA-256/Visum refs, native coverage
+      limits and teardown. Recovery: stop on scope or candidate drift; no fixture-only
+      pass.'
+    verification: Production companion and daemon, real fixture Hub with two personal
+      bindings/devices, isolated WindowServer actual action and paired original capture;
+      verify final digest and state-manifest parity.
+    refs:
+    - tools/README.md
+    - docs/UI_CONTRACT.md
+    - crates/cito-native/tests/support/ui
+    - tests/macos/AppShellWindowTests.swift
+    depends_on:
+    - v141.consolidate
+    agent: integration-verifier
+  - id: v141.blind
+    name: Independently verify public controls, protocol and recovery in clean room
+    status: pending
+    description: 'step_type: verification
+
+      repo_change_policy: no_repo_change
+
+      [REQUIRES_SKILL: dse-closure]
+
+
+      Deliver: Mode A, no src inspection. Exercise documented UI/entrypoints and real
+      fixture Hub/protocol on frozen candidate: service-only vs personal/legacy reset,
+      stale review, wrong host and detached local/remote capability, reviewed Stop
+      All and refused composer, staged restart and draft recovery, legacy HTTP vs
+      Find, origin/settlement/Automatic/partial outcomes, numeric/string IDs and malformed-preview-then-final,
+      expired/blocked reopen, stalled Quit and independent slow Settings. Include
+      preserved public behavior/version. Verify actual effect and correlation, not
+      status or render alone.
+
+      Boundary: scope.allowed_paths: []; scope.blocked_paths: ["**"]. Isolated fixture
+      data/processes, no live activity or real accounts. Admit/Evidence: clean-room
+      verifier.report.v2 with exact candidate/executable digests, public inputs/observations,
+      scope and limits. Recovery: report unknown and reconcile isolated effect; stop
+      on drift.'
+    verification: Independent documented-API and real native/Hub fixture probes covering
+      positive, legacy, stale, interference, malformed and recovery paths; no private-source
+      oracle.
+    refs:
+    - docs/DESIGN.md
+    - docs/UI_CONTRACT.md
+    - tools/README.md
+    depends_on:
+    - v141.consolidate
+    agent: blind-tester
+  - id: v141.visual
+    name: Blind PNG-first Option C comparison on baseline, approved plates and final
+    status: pending
+    description: 'step_type: review
+
+      repo_change_policy: no_repo_change
+
+      [REQUIRES_SKILL: ui-craft] (Apple native profile)
+
+
+      Deliver: Inspect original full Light/Dark PNGs before source; compare immutable
+      b12ab677 baseline, approved Option C plates and final exact candidate side by
+      side for compact calm/dense popover, Directory pinned composer, held Inbox/Reader,
+      Apps/Channels/Hubs/Add Hub and changed recovery/drafts/sheets. Check direct
+      Copy Address, collapse, hierarchy, English/trust guidance, no clipping/occlusion
+      or redesign. Inspect separate dynamic evidence for real focus/attachment, flow,
+      reflow and Reader flash.
+
+      Boundary: scope.allowed_paths: []; scope.blocked_paths: ["**"]. Receive final
+      manifest from integration peer within shared terminal barrier; withhold verdict
+      until original files and runtime receipts exist. Admit/Evidence: exact candidate,
+      per-state original PNG paths/digests, immutable Visum refs if used, approval
+      plate refs, coverage limits and dynamic-evidence links. Recovery: report exact
+      blocking states, not fixture substitution.'
+    verification: PNG-first approved + actual baseline + actual final comparison,
+      original-pixel inspection and independent dynamic evidence; no screenshot-only
+      action claim.
+    refs:
+    - docs/UI_CONTRACT.md
+    - docs/design/v038-approved/directory-pinned-composer-dark.png
+    - docs/design/v038-approved/inbox-held-dark.png
+    - docs/design/v038-approved/inbox-held-light.png
+    - docs/design/v038-approved/menu-popover-dark.png
+    - docs/design/v038-approved/settings-add-hub-sheet-dark.png
+    - docs/design/v038-approved/settings-apps-dark.png
+    - docs/design/v038-approved/settings-channels-dark.png
+    - docs/design/v038-approved/settings-hubs-dark.png
+    depends_on:
+    - v141.consolidate
+    agent: uiux-auditor
+  - id: v141.gate
+    name: Independent V141 FULL acceptance on all 35 obligations
+    status: pending
+    description: 'step_type: gate
+
+      repo_change_policy: no_repo_change
+
+      [REQUIRES_SKILL: contract-and-simplicity] [REQUIRES_SKILL: dse-closure] [REQUIRES_SKILL:
+      ui-craft] (Apple native profile)
+
+
+      Deliver: Independent PHASE_GATE / FULL gate.report.v2, 35 exact rows: 4a reset/restore,
+      b reviewed save/clear; 33 attachment/Hub; 34a Stop All, b Rename, c Message;
+      35a restart, b Delivery Mode; 36a permission/address/generation, b membership,
+      c retry, d HTTP/Find, e Inspector rename, f draft owner, g Last Sent, h channel
+      settle, i Automatic/invites, j partial/exclusivity; 37a IDs, b reopen expiry,
+      c pairing preview, d monotonic/unknown, e badges, f Quit, g slow Settings, h
+      minimize/reopen, i recovery/sheets, j hotkey, k Markdown scale/fidelity, l expansion/selection/Copy,
+      m links; 42a DeviceScope/query, b rename/start lifecycle, c setupTitle/structured
+      details, d Rust equivalence. No unapproved exclusions. Consolidation, independent
+      integration, clean-room and PNG-first receipts are peer inputs; wait within
+      shared barrier for same-product receipts before final verdict/settlement.
+
+      Boundary: scope.allowed_paths: []; scope.blocked_paths: ["**"]. Record binding/predecessor/baseline,
+      exact product tree and main/Plan refs; version/protected constraints, clean
+      main, CodeGraph and sole worktree. No deployment or push. Admit/Evidence: exact
+      original before/after PNG paths and SHA-256/Visum, native action/command receipts
+      and limits for upstream pre-push. Recovery: withhold peer settlement on gaps,
+      return to correct owner, rebind final proofs and preserve v140 history.'
+    verification: Check 35/35 row bindings including races/negative/recovery, real
+      Hub/stdio/WindowServer and full Rust/Swift commands; independent receipts on
+      same exact final product, protected diff and provenance/cleanup.
+    refs:
+    - docs/UI_CONTRACT.md
+    - docs/DESIGN.md
+    - tools/README.md
+    - rust-toolchain.toml
+    - Cargo.lock
+    depends_on:
+    - v141.consolidate
+    agent: gate-reviewer
