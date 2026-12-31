@@ -29,9 +29,11 @@ extension GlobalHotKey.Binding {
             | (flags.contains(.shift) ? UInt32(shiftKey) : 0)
             | (flags.contains(.command) ? UInt32(cmdKey) : 0)
         let characters = layoutCharacters(for: event.keyCode)
-        guard shortcutKeyLabel(keyCode: event.keyCode, layoutCharacters: characters) != nil else { throw .invalidKey }
-        try self.init(keyCode: UInt32(event.keyCode), modifiers: modifiers, layoutCharacters: characters,
-                      charactersIgnoringModifiers: event.charactersIgnoringModifiers)
+        guard let label = shortcutKeyLabel(keyCode: event.keyCode, layoutCharacters: characters) else { throw .invalidKey }
+        let fallback = shortcutKeyLabel(keyCode: event.keyCode, layoutCharacters: nil)
+        try self.init(keyCode: UInt32(event.keyCode), modifiers: modifiers,
+                      keyLabel: label == fallback ? nil : label,
+                      charactersIgnoringModifiers: characters?.lowercased() == "k" ? characters : event.charactersIgnoringModifiers)
     }
 }
 

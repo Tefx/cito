@@ -157,14 +157,13 @@ struct UpdateSheetView: View {
         case .installing: ProgressView("Downloading and installing…")
         case .verifying: ProgressView("Verifying the update…")
         case .staged:
-            TimelineView(.periodic(from: .now, by: 1)) { _ in
-                if app.restartIsOffered {
-                    Text("Update staged. Waiting for restart approval. The request expires after 10 minutes.")
-                } else if app.capturedRestartDrafts != nil {
-                    Text("Restart confirmed. Editing is paused while Cito restarts.")
-                } else {
-                    Text("Update staged. Restart approval is no longer pending.")
-                }
+            if app.restartIsOffered {
+                Text("Update staged. Waiting for restart approval. The request expires after 10 minutes.")
+            } else if app.draftEditFenceActive {
+                Text(app.restartHandoverInProgress ? "Editing is paused while Cito restarts." :
+                    "Waiting for restart confirmation. Editing is paused.")
+            } else {
+                Text("Update staged. Restart approval is no longer pending.")
             }
         case .failed:
             if diagnostic == nil && (update.error?.isEmpty ?? true) {

@@ -80,48 +80,61 @@ struct ControlFence: Equatable {
 
 // One bounded retry on projection loss within the same Directory visit/scope.
 struct DirectoryQueryAttempt {
-    struct Scope: Equatable { let visit: Int, revision: Int }
-    private enum Phase {
-        case idle, waiting(request: String, retries: Int), failed(retries: Int), current(request: String)
-    }
-    private var phase = Phase.idle
-    private(set) var querySeq: UInt64 = 0
-    var nextQuerySeq: UInt64 { querySeq + 1 }
-    private var scope: Scope?
+    struct Scope: Equatable {
+        enum Surface: Hashable { case directory, inbox }
+        let visit: Int, revision: Int
+        let surface: Surface
 
-    @discardableResult
-    mutating func start(_ request: String, in scope: Scope) -> String? {
-        let retries: Int
-        let superseded: String?
-        switch phase {
-        case .waiting(let request, let count): retries = count; superseded = request
-        case .failed(let count): retries = count; superseded = nil
-        default: retries = 0; superseded = nil
+        init(visit: Int, revision: Int, surface: Surface = .directory) {
+            self.visit = visit
+            self.revision = revision
+            self.surface = surface
         }
-        querySeq = nextQuerySeq
-        phase = .waiting(request: request, retries: self.scope == scope ? retries : 0)
-        self.scope = scope
-        return superseded
     }
 
-    func isPending(_ request: String) -> Bool {
-        if case .waiting(let current, _) = phase { return current == request }
-        return false
+    private enum Phase {
+        case waiting(OpaqueString, retried: Bool), failed(retried: Bool), current(OpaqueString)
     }
+    private var visits: [Scope.Surface: (scope: Scope, phase: Phase)] = [:]
+    private(set) var querySeq: UInt64 = 0
+
+    private var waiting: (scope: Scope, id: OpaqueString, retried: Bool)? {
+        for (scope, phase) in visits.values {
+            if case .waiting(let id, let retried) = phase { return (scope, id, retried) }
+        }
+        return nil
+    }
+
+    mutating func start(_ request: OpaqueString, in scope: Scope) -> OpaqueString? {
+        let old = waiting
+        if let old { visits[old.scope.surface]?.phase = .failed(retried: old.retried) }
+        let retried: Bool
+        if let previous = visits[scope.surface], previous.scope == scope, case .failed(let spent) = previous.phase {
+            retried = spent
+        } else { retried = false }
+        querySeq += 1
+        visits[scope.surface] = (scope, .waiting(request, retried: retried))
+        return old?.id
+    }
+
+    func isPending(_ request: OpaqueString) -> Bool { waiting?.id == request }
 
     func canProject(_ request: String) -> Bool {
-        if case .current(let current) = phase { return current == request }
-        return isPending(request)
+        let id = OpaqueString(wrappedValue: request)
+        return isPending(id) || visits.values.contains {
+            if case .current(let current) = $0.phase { return current == id }
+            return false
+        }
     }
 
-    mutating func succeed(_ request: String) {
-        if isPending(request) { phase = .current(request: request) }
+    mutating func succeed(_ request: OpaqueString) {
+        if let current = waiting, current.id == request { visits[current.scope.surface]?.phase = .current(request) }
     }
 
-    mutating func fail(_ request: String, retryable: Bool) -> Bool {
-        guard case .waiting(let current, let retries) = phase, current == request else { return false }
-        let retry = retryable && retries == 0
-        phase = .failed(retries: retry ? retries + 1 : retries)
+    mutating func fail(_ request: OpaqueString, retryable: Bool) -> Bool {
+        guard let current = waiting, current.id == request else { return false }
+        let retry = retryable && !current.retried
+        visits[current.scope.surface]?.phase = .failed(retried: current.retried || retry)
         return retry
     }
 }
@@ -146,23 +159,24 @@ final class ReceiptTracker {
         let target: ReceiptTarget
         let fence: ControlFence?
         let requiresWireAuthority: Bool
-        let deadline: Date
+        let deadline: TimeInterval
         let directory: DirectoryQueryAttempt.Scope?
         let directoryActivity: Bool
         let settingsReceiptAlias: Bool
         var signIn: Bool { op == .hubAction && ["login", "sign_in", "switch_account"].contains(target.action ?? "") }
     }
 
-    private let now: () -> Date
+    private let clock: () -> TimeInterval
     private let onExpiry: (([Settlement]) -> Void)?
     private var timer: Timer?
-    private var pending: [String: Pending] = [:]
+    private var pending: [OpaqueString: Pending] = [:]
     private(set) var directoryAttempt = DirectoryQueryAttempt()
 
     // Pure consumers can advance an injected clock and call expire explicitly.
     // A shell providing an observer gets one wakeup at the next receipt deadline.
-    init(now: @escaping () -> Date = Date.init, onExpiry: (([Settlement]) -> Void)? = nil) {
-        self.now = now
+    init(now: (() -> Date)? = nil, onExpiry: (([Settlement]) -> Void)? = nil) {
+        clock = now.map { clock in { clock().timeIntervalSinceReferenceDate } }
+            ?? { Double(DispatchTime.now().uptimeNanoseconds) / 1e9 }
         self.onExpiry = onExpiry
     }
 
@@ -172,7 +186,7 @@ final class ReceiptTracker {
         timer?.invalidate()
         timer = nil
         guard let onExpiry, let deadline = nextDeadline else { return }
-        let next = Timer(timeInterval: max(0, deadline.timeIntervalSince(now())), repeats: false) { [weak self] _ in
+        let next = Timer(timeInterval: max(0, deadline - clock()), repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 let expired = self.expire()
@@ -187,7 +201,8 @@ final class ReceiptTracker {
     func prepare(_ action: OutboundRequest, fence: ControlFence? = nil,
                  directory scope: DirectoryQueryAttempt.Scope? = nil) throws -> OutboundRequest.Prepared {
         let prepared = try action.prepare()
-        guard let id = prepared.requestID, !id.isEmpty else { throw AdmissionError.missingID }
+        guard let requestID = prepared.requestID, !requestID.isEmpty else { throw AdmissionError.missingID }
+        let id = OpaqueString(wrappedValue: requestID)
         guard pending[id] == nil else { throw AdmissionError.duplicateID }
         if action.op.isDirectoryQuery && scope == nil { throw AdmissionError.missingDirectoryScope }
         let requiresWireAuthority = action.fields["expected_authority"] != nil
@@ -196,32 +211,33 @@ final class ReceiptTracker {
         var target = ReceiptTarget(action: action.fields)
         target.hub = fence?.hub ?? target.hub
         pending[id] = .init(op: action.op, hub: target.hub, target: target, fence: fence,
-                            requiresWireAuthority: requiresWireAuthority, deadline: now().addingTimeInterval(Self.timeout), directory: scope,
+                            requiresWireAuthority: requiresWireAuthority, deadline: clock() + Self.timeout, directory: scope,
                             directoryActivity: action.fields["mode"] as? String == "activity",
                             settingsReceiptAlias: action.op == .setHostHub && action.fields["port"] != nil)
         scheduleExpiry()
         return prepared
     }
 
-    func isPending(_ id: String) -> Bool { pending[id] != nil }
-    var nextDeadline: Date? { pending.values.lazy.map(\.deadline).min() }
+    func isPending(_ id: String) -> Bool { pending[.init(wrappedValue: id)] != nil }
+    var nextDeadline: TimeInterval? { pending.values.lazy.map(\.deadline).min() }
 
     @discardableResult
     func loseTransport(for id: String) -> Settlement? {
-        let settlement = retireWithoutReceipt(id)
+        let settlement = retireWithoutReceipt(.init(wrappedValue: id))
         if settlement != nil { scheduleExpiry() }
         return settlement
     }
 
-    private func retireWithoutReceipt(_ id: String) -> Settlement? {
+    private func retireWithoutReceipt(_ id: OpaqueString) -> Settlement? {
         guard let value = pending.removeValue(forKey: id) else { return nil }
         _ = directoryAttempt.fail(id, retryable: false)
-        return .init(requestID: id, op: value.op, outcome: .unknown, receipt: nil, followUp: .none)
+        return .init(requestID: id.wrappedValue, op: value.op, outcome: .unknown, receipt: nil, followUp: .none)
     }
 
     func expire() -> [Settlement] {
-        let instant = now()
-        let expired = pending.compactMap { $0.value.deadline <= instant ? $0.key : nil }.sorted()
+        let instant = clock()
+        let expired = pending.compactMap { $0.value.deadline <= instant ? $0.key : nil }
+            .sorted { $0.wrappedValue.utf8.lexicographicallyPrecedes($1.wrappedValue.utf8) }
         let settlements = expired.compactMap { retireWithoutReceipt($0) }
         scheduleExpiry()
         return settlements
@@ -233,8 +249,10 @@ final class ReceiptTracker {
     func receive(_ envelope: IncomingFrame.Envelope, currentFence: ControlFence? = nil,
                  currentDirectory: DirectoryQueryAttempt.Scope? = nil) -> Settlement? {
         let receipt = envelope.receipt
-        guard let id = receipt.request_id, let value = pending[id] else { return nil }
-        if now() >= value.deadline { return loseTransport(for: id) }
+        guard let requestID = receipt.requestIdentity?.string else { return nil }
+        let id = OpaqueString(wrappedValue: requestID)
+        guard let value = pending[id] else { return nil }
+        if clock() >= value.deadline { return loseTransport(for: requestID) }
         guard matches(envelope, pending: value, current: currentFence) else { return nil }
         let outcome: Outcome
         var followUp = FollowUp.none
@@ -252,12 +270,12 @@ final class ReceiptTracker {
             outcome = lost ? .unknown : Self.outcome(receipt, acceptedPayload: projected)
         } else {
             outcome = Self.outcome(receipt, acceptedPayload: envelope.frame != nil &&
-                                  (["activity_message", "activity_message_body", "hub_invite", "channel_test_result"].contains(receipt.op) ||
+                                  (["activity_message", "activity_message_body", "hub_invite"].contains(receipt.op) ||
                                    (value.op == .openSettings && receipt.op == "settings")))
         }
         pending[id] = nil
         scheduleExpiry()
-        return .init(requestID: id, op: value.op, outcome: outcome, receipt: receipt, followUp: followUp)
+        return .init(requestID: requestID, op: value.op, outcome: outcome, receipt: receipt, followUp: followUp)
     }
 
     private static func outcome(_ receipt: ReceiptEnvelope, acceptedPayload: Bool) -> Outcome {
@@ -272,13 +290,12 @@ final class ReceiptTracker {
         let receipt = envelope.receipt
         // An ordinary state refresh is never publication or settlement proof.
         if receipt.op == "state", receipt.operation == nil || pending.op == .sendSignal { return false }
-        // Pairing instructions are provisional; Settings carries final settlement.
-        if receipt.op == "pair_code", envelope.frame != nil, receipt.authority_changed != true { return false }
-        if receipt.op == "reopen_ui" { return false }
+        // Preview opcodes remain provisional even when their payload is malformed
+        // or reports an error. The daemon follows them with a Settings receipt.
+        if ["pair_code", "channel_test_result", "reopen_ui"].contains(receipt.op) { return false }
+        if pending.op == .channelPair, receipt.pairing_phase == .preview { return false }
         if let operation = receipt.operation, operation != pending.op.rawValue { return false }
         let implied: OutboundOp? = switch receipt.op {
-        case "pair_code": .channelPair
-        case "channel_test_result": .channelTest
         case "composer_result": .sendSignal
         case "activity_message": .copyActivityMessage
         case "activity_message_body": .readActivityMessage

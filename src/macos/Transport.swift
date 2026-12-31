@@ -128,43 +128,88 @@ final class Transport {
     }
 
     func write(_ request: OutboundRequest.Prepared, before deadline: DispatchTime? = nil,
+               onWritten: (@MainActor @Sendable () -> Void)? = nil,
                onFailure: (@MainActor @Sendable (String?) -> Void)? = nil) {
         outputQueue.async { [output] in
             do {
                 if let deadline, DispatchTime.now() >= deadline { throw WriteFailure.expired }
                 try output.write(contentsOf: request.bytes)
+                if let onWritten {
+                    Self.deliverOnMain {
+                        if deadline.map({ DispatchTime.now() < $0 }) ?? true { onWritten() }
+                    }
+                }
             } catch {
                 diagnostic("Could not write UI action.")
-                if let onFailure { DispatchQueue.main.async { onFailure(request.requestID) } }
+                if let onFailure { Self.deliverOnMain { onFailure(request.requestID) } }
             }
         }
     }
 
     private enum WriteFailure: Error { case expired }
 
+    // Transport-only fields travel with the decoded frame, not the application projection.
+    enum LifecycleFrame: Sendable {
+        case reopen(id: String, generation: UInt64, deadline: DispatchTime)
+        case quitAccepted(id: String, deadline: DispatchTime)
+        case quitRejected(id: String, detail: String?)
+    }
+
+    private struct Delivery: Decodable {
+        let envelope: IncomingFrame.Envelope
+        let control: LifecycleFrame?
+
+        private enum Key: String, CodingKey { case ui_generation, deadline_uptime_ns, quit_status }
+
+        init(from decoder: Decoder) throws {
+            envelope = try .init(from: decoder)
+            let receipt = envelope.receipt
+            let fields = try decoder.container(keyedBy: Key.self)
+            func deadline() -> DispatchTime? {
+                guard let raw = try? fields.decode(UInt64.self, forKey: .deadline_uptime_ns), raw < UInt64(Int64.max) else { return nil }
+                return DispatchTime(uptimeNanoseconds: raw)
+            }
+            if case .reopenUI(let id) = envelope.frame, !id.isEmpty,
+               let generation = try? fields.decode(UInt64.self, forKey: .ui_generation), let deadline = deadline() {
+                control = .reopen(id: id, generation: generation, deadline: deadline)
+            } else if receipt.operation == OutboundOp.quit.rawValue, let id = receipt.requestIdentity?.string {
+                if receipt.op == "state", receipt.ok == true,
+                   (try? fields.decode(String.self, forKey: .quit_status)) == "accepted", let deadline = deadline() {
+                    control = .quitAccepted(id: id, deadline: deadline)
+                } else if receipt.failed { control = .quitRejected(id: id, detail: receipt.error) }
+                else { control = nil }
+            } else { control = nil }
+        }
+    }
+
+    private static func deliverOnMain(_ action: @escaping @MainActor @Sendable () -> Void) {
+        RunLoop.main.perform(inModes: [.common, .eventTracking]) { MainActor.assumeIsolated { action() } }
+        CFRunLoopWakeUp(CFRunLoopGetMain())
+    }
+
     typealias Receiver = @MainActor @Sendable (IncomingFrame.Envelope, DispatchTime) -> Void
 
     func start(fd: Int32 = STDIN_FILENO, receive: @escaping Receiver,
+               onControl: (@MainActor @Sendable (LifecycleFrame) -> Void)? = nil,
                onEOF: @escaping @MainActor @Sendable () -> Void) {
         DispatchQueue.global().async {
             var buffer = Data()
             var bytes = [UInt8](repeating: 0, count: 8192)
             let delivered = DispatchSemaphore(value: 0)
             let decoder = JSONDecoder()
-            var lines: [(IncomingFrame.Envelope, DispatchTime)] = []
-            let modes: [RunLoop.Mode] = [.common, .eventTracking]
+            var lines: [(Delivery, DispatchTime)] = []
             // Keep one bounded batch in flight. The pipe supplies backpressure.
             func deliver() {
                 guard !lines.isEmpty else { return }
                 let batch = lines
                 lines.removeAll(keepingCapacity: true)
-                RunLoop.main.perform(inModes: modes) {
+                Self.deliverOnMain {
                     defer { delivered.signal() }
-                    MainActor.assumeIsolated {
-                        for (frame, receivedAt) in batch { receive(frame, receivedAt) }
+                    for (frame, receivedAt) in batch {
+                        if let control = frame.control, let onControl { onControl(control) }
+                        else { receive(frame.envelope, receivedAt) }
                     }
                 }
-                CFRunLoopWakeUp(CFRunLoopGetMain())
                 delivered.wait()
             }
             while true {
@@ -172,8 +217,7 @@ final class Transport {
                 if n < 0 && errno == EINTR { continue }
                 if n <= 0 {
                     if n < 0 { diagnostic("Could not read daemon frames.") }
-                    RunLoop.main.perform(inModes: modes) { MainActor.assumeIsolated { onEOF() } }
-                    CFRunLoopWakeUp(CFRunLoopGetMain())
+                    Self.deliverOnMain(onEOF)
                     return
                 }
                 let receivedAt = DispatchTime.now()
@@ -181,8 +225,8 @@ final class Transport {
                 for end in 0..<n where bytes[end] == 10 {
                     buffer.append(contentsOf: bytes[start..<end])
                     do {
-                        let frame = try decoder.decode(IncomingFrame.Envelope.self, from: buffer)
-                        if frame.frame == nil { diagnostic("Invalid daemon frame projection.") }
+                        let frame = try decoder.decode(Delivery.self, from: buffer)
+                        if frame.envelope.frame == nil && frame.control == nil { diagnostic("Invalid daemon frame projection.") }
                         lines.append((frame, receivedAt))
                     } catch { diagnostic("Invalid daemon frame envelope.") }
                     buffer = Data()

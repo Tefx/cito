@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import SwiftUI
 
 @MainActor
@@ -9,6 +10,7 @@ func appShellWindowTests() -> [(String, @MainActor () throws -> Void)] {
             let window = shell.window(for: .directory)
             guard let panel = window as? NSPanel else { throw TestFailure(description: "Directory must be a panel") }
             try expect(panel.level == .floating, "Directory must stack above normal windows")
+            try expect(panel.styleMask.contains(.miniaturizable), "Directory must offer native minimization")
             try expect(!panel.hidesOnDeactivate && panel.collectionBehavior == [.moveToActiveSpace, .fullScreenAuxiliary])
             try expectSurfaceSize(panel, width: 760, height: 510)
         }),
@@ -24,12 +26,159 @@ func appShellWindowTests() -> [(String, @MainActor () throws -> Void)] {
             try expect(window.level == .normal)
             try expectSurfaceSize(window, width: 800, height: 600)
         }),
+        ("Lifecycle stdio requires a live reopen deadline and distinguishes Quit acceptance from EOF", lifecycleStdio),
+        ("Lifecycle tracks final Channel receipts, typed identity, and restart handover", lifecycleReceipts),
+        ("Shortcut codec preserves the native label without changing the physical chord", shortcutReadback),
         ("First run opens Agent Apps once after definitive inspection, without taking over explicit navigation", firstRunAgentApps),
         ("Software Update fits the real hosted content in waiting and available states", updateSheetFit),
         ("Software Update explains unmanaged installs from daemon state", unmanagedUpdateDetail),
         ("How Cito Works fits a small screen without scrolling in Light and Dark", howCitoWorksFit),
         ("C-relay template, status button, and Dock badge stay in sync", statusItemBadge)
     ]
+}
+
+@MainActor
+private func lifecycleStdio() throws {
+    let input = Pipe(), output = Pipe()
+    let app = AppStore(transport: Transport(output: output.fileHandleForWriting))
+    var activations = 0
+    var exits: [Bool] = []
+    app.onReopen = { _ in activations += 1 }
+    app.onExit = { exits.append($0) }
+    app.start(fd: input.fileHandleForReading.fileDescriptor)
+    defer { try? input.fileHandleForWriting.close() }
+
+    func send(_ fields: [String: Any]) throws {
+        var data = try JSONSerialization.data(withJSONObject: fields)
+        data.append(10)
+        try input.fileHandleForWriting.write(contentsOf: data)
+    }
+    func receive() throws -> [String: Any] {
+        let reader = output.fileHandleForReading
+        var descriptor = pollfd(fd: reader.fileDescriptor, events: Int16(POLLIN), revents: 0)
+        guard poll(&descriptor, 1, 1_000) == 1,
+              let object = try JSONSerialization.jsonObject(with: reader.availableData) as? [String: Any] else {
+            throw TestFailure(description: "Missing outbound lifecycle frame")
+        }
+        return object
+    }
+    func runUntil(_ check: () -> Bool) throws {
+        let deadline = Date() + 1
+        while !check(), Date() < deadline { _ = RunLoop.main.run(mode: .default, before: min(deadline, Date() + 0.01)) }
+        try expect(check(), "Lifecycle frame did not settle")
+    }
+
+    try send(["op": "reopen_ui", "reopen_id": "expired", "ui_generation": 7, "deadline_uptime_ns": DispatchTime.now().uptimeNanoseconds])
+    try send(["op": "reopen_ui", "reopen_id": "current", "request_id": 9, "ui_generation": 7,
+              "deadline_uptime_ns": (DispatchTime.now() + .seconds(1)).uptimeNanoseconds])
+    try runUntil { activations == 1 }
+    let ack = try receive()
+    try expect(ack["op"] as? String == "reopen_ack" && ack["reopen_id"] as? String == "current" && ack["ui_generation"] as? Int == 7)
+
+    app.quit()
+    let rejected = try receive()
+    guard let rejectedID = rejected["request_id"] as? String else { throw TestFailure(description: "Quit must carry a request ID") }
+    try send(["op": "error", "source_op": "quit", "request_id": rejectedID, "ok": false, "error": "Test refusal"])
+    try runUntil { app.alert?.detail.contains("Test refusal") == true }
+    try expect(exits.isEmpty)
+
+    app.quit()
+    let quit = try receive()
+    guard let id = quit["request_id"] as? String, let deadline = quit["deadline_uptime_ns"] as? UInt64 else {
+        throw TestFailure(description: "Quit must carry its request ID and monotonic deadline")
+    }
+    try expect(id != rejectedID && deadline > DispatchTime.now().uptimeNanoseconds)
+    try send(["op": "state", "operation": "quit", "request_id": id, "ui_generation": 7,
+              "deadline_uptime_ns": deadline, "ok": true, "quit_status": "accepted"])
+    try send(["op": "state", "unread_count": 2])
+    try runUntil { app.unreadCount == 2 }
+    try expect(exits.isEmpty && !app.emit(.init(.openMenu)), "Acceptance alone must not exit or reopen the request gate")
+    try input.fileHandleForWriting.close()
+    try runUntil { exits == [true] }
+}
+
+@MainActor
+private func lifecycleReceipts() throws {
+    var clock = Date()
+    var lastRequestID: String?
+    let app = AppStore(now: { clock }, writer: { request, _, _ in lastRequestID = request.requestID })
+    func receive(_ fields: [String: Any]) throws { app.receive(try decode(IncomingFrame.Envelope.self, fields)) }
+    try receive(["op": "state", "unread_count": 3])
+    try receive(["op": "state", "request_id": 9, "unread_count": 0])
+    try receive(["op": "error", "request_id": 9, "error": "Not a passive alert"])
+    try expect(app.unreadCount == 3 && app.alert == nil)
+
+    let authority: [String: Any] = ["hub": "work", "endpoint": "https://work.example.com", "auth_mode": "none",
+        "epoch": 7, "principal_id": "alice", "instance": "slot"]
+    let hubs: [[String: Any]] = [["name": "work", "url": "https://work.example.com", "enabled": true, "is_default": true,
+        "status": "connected", "auth_mode": "none", "action_authority": authority]]
+    try receive(["op": "state", "hubs": hubs, "listeners": []])
+    let settings = app.settings
+    settings.open(tab: .channels, hub: "work")
+    guard let open = lastRequestID else { throw TestFailure(description: "Missing Open Settings request") }
+    let channel: [String: Any] = ["id": "inbox", "display_name": "Inbox", "sf_symbol": "tray", "tint": "teal",
+        "enabled": false, "configured": false, "status": "hub_ready", "detail": "", "hub_provided": true, "hub_ready": true,
+        "fields": [], "can_test": true, "can_pair": true, "channel_authority": authority, "channel_binding_revision": "binding"]
+    try receive(["op": "settings", "request_id": open, "source_op": "open_settings", "hub": "work", "ok": true,
+        "settings": ["apps": [], "hubs": hubs, "launch_at_login": false, "settings_hub": "work", "channels": [channel],
+                     "channel_inventory_status": "current", "host_hub": ["enabled": false, "running": false, "port": 4310,
+                        "endpoint_url": "", "token": "", "invite_command": ""]] as [String: Any]])
+    guard let displayed = settings.channels(.personal).first else { throw TestFailure(description: "Missing reviewed Channel") }
+    let target = SettingsStore.ChannelTarget(hub: "work", channel: "inbox")
+    for (intent, op, preview, payload) in [(SettingsStore.ChannelAction.pair, OutboundOp.channelPair, "pair_code", "code"),
+                                            (.test, .channelTest, "channel_test_result", "detail")] {
+        settings.actOnChannel(intent, scope: .personal, displayed: displayed)
+        guard let id = lastRequestID, app.isPending(id) else { throw TestFailure(description: "Missing Channel waiter") }
+        var reply: [String: Any] = ["request_id": id, "hub": "work", "channel_id": "inbox", "scope": "user",
+            "receipt_authority": authority, "op": preview, "source_op": op.rawValue, "ok": intent == .pair]
+        reply[payload] = 42 // A broken preview cannot consume the final Settings receipt.
+        try receive(reply)
+        try expect(app.isPending(id) && settings.pendingActionByChannel[target] == intent)
+        reply[payload] = "Preview"
+        try receive(reply)
+        try expect(app.isPending(id) && settings.pendingActionByChannel[target] == intent)
+        if intent == .pair { try expect(settings.pairCodeByChannel[target]?.code == "Preview") }
+        else { try expect(settings.testResultByChannel[target]?.outcome == .rejected) }
+        reply["op"] = "settings"
+        reply["request_id"] = 9
+        try receive(reply)
+        try expect(app.isPending(id))
+        reply["request_id"] = id
+        try receive(reply)
+        try expect(!app.isPending(id) && settings.pendingActionByChannel[target] == nil)
+    }
+
+    let stage: [String: Any] = ["install_ownership": "standalone_managed", "state": "available", "current_version": "0.39.0",
+        "latest_version": "0.39.1", "major_jump": false, "progress": "staged"]
+    try expect(app.edit(.composer, text: "Unsaved"))
+    try receive(["op": "state", "update": stage.merging(["restart_status": "awaiting_confirmation", "restart_request": "restart"]) { _, new in new }])
+    guard let review = app.confirmation else { throw TestFailure(description: "Unsaved draft must require review") }
+    app.resolveConfirmation(review.id, accepted: true)
+    try receive(["op": "state", "request_id": "restart", "source_op": "confirm_staged_restart", "committed": true, "ok": true,
+                 "update": stage.merging(["restart_status": "confirmed"]) { _, new in new }])
+    clock += 600
+    app.expireRestart()
+    try expect(app.draftEditFenceActive && !app.edit(.composer, text: "New"))
+    try receive(["op": "state", "update": stage.merging(["restart_status": "recovered", "progress": "idle"]) { _, new in new }])
+    try expect(!app.draftEditFenceActive && app.drafts[.composer]?.text.wrappedValue == "Unsaved")
+}
+
+@MainActor
+private func shortcutReadback() throws {
+    let chord = try GlobalHotKey.Binding(keyCode: 10, modifiers: 2048, keyLabel: "É")
+    let preference = GlobalHotKey.Preference.custom(chord)
+    guard let fields = preference.wireValue as? [String: Any] else { throw TestFailure(description: "Custom shortcut must carry chord coordinates") }
+    let readback = try decode(GlobalHotKey.Preference.self, fields)
+    try expect(readback == preference && readback.title == "⌥É" && readback.binding?.keyCode == 10 && readback.binding?.modifiers == 2048)
+    let stored = try JSONDecoder().decode(GlobalHotKey.Binding.self, from: JSONEncoder().encode(chord))
+    try expect(stored == chord)
+    let legacy = try decode(GlobalHotKey.Preference.self, ["key_code": 10, "modifiers": 2048])
+    try expect(legacy.binding?.keyLabel == nil && legacy.binding?.keyCode == 10 && legacy.binding?.modifiers == 2048)
+    for invalid: [String: Any] in [["key_code": 65_536, "modifiers": 2048], ["key_code": 10, "modifiers": 0],
+                                 ["key_code": 10, "modifiers": 256, "key_label": "K"],
+                                 ["key_code": 10, "modifiers": 2048, "key_label": NSNull()]] {
+        try expect((try? decode(GlobalHotKey.Preference.self, invalid)) == nil)
+    }
 }
 
 @MainActor
@@ -295,6 +444,17 @@ private func verifyAppShellWindowServerActivation(_ app: NSApplication) async th
     await nextTurn()
     try await waitForKey(inbox, after: "superseding Directory")
     try expect(panel.isVisible && !observed.keys.contains(ObjectIdentifier(panel)), "Never reactivate the superseded surface")
+
+    panel.close()
+    shell.show(.settings)
+    shell.show(.inbox)
+    try await waitForKey(inbox)
+    inbox.miniaturize(nil)
+    try await wait("Inbox must be minimized") { inbox.isMiniaturized }
+    observed.keys.removeAll()
+    _ = shell.applicationShouldHandleReopen(app, hasVisibleWindows: true)
+    try await waitForKey(inbox, after: "reopen of minimized Inbox")
+    try expect(!inbox.isMiniaturized)
 
     shell.show(.directory)
     normal.makeKeyAndOrderFront(nil)

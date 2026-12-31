@@ -21,7 +21,8 @@ struct UpdateCandidate: Equatable {
     var installsFromMenu: Bool { !homebrew && !major }
 }
 
-struct AppAlert: Equatable {
+struct AppAlert: Identifiable {
+    let id = UUID()
     let title: String
     let detail: String
 }
@@ -67,33 +68,45 @@ final class AppStore: ObservableObject {
     }
 
     private struct Restart {
-        enum Phase { case offered, decided(confirm: Bool, drafts: [Editor: Draft]) }
+        enum Phase { case offered, submitted([Editor: Draft]?), handingOver([Editor: Draft]?) }
         let token: OpaqueString
-        let deadline: Date
-        let wireDeadline: DispatchTime?
+        let deadline: DispatchTime
+        let fixtureDeadline: Date?
         var phase: Phase
     }
 
-    private enum Lifecycle { case running, quitting, finished }
+    private enum Lifecycle {
+        struct Quit {
+            enum Phase { case awaitingAcceptance, accepted }
+            let id: String
+            let admissionDeadline: DispatchTime
+            let wasStarted: Bool
+            var phase: Phase = .awaitingAcceptance
+        }
+        case unstarted, running, quitting(Quit), finished
+    }
     typealias Writer = @MainActor (OutboundRequest.Prepared, DispatchTime?, (@MainActor @Sendable (String?) -> Void)?) -> Void
     private let transport: Transport
     private let write: Writer
     let now: () -> Date
-    private var lifecycle = Lifecycle.running
-    private var started = false
+    private let fixtureClock: (() -> Date)?
+    private var lifecycle = Lifecycle.unstarted
+    private var canOperate: Bool {
+        switch lifecycle { case .unstarted, .running: true; case .quitting, .finished: false }
+    }
     private var firstRunPending = true
     private(set) var localPreferences: UserDefaults?
     private static let firstRunKey = "agentAppsFirstRunHandled"
-    private var restart: Restart?
+    @Published private var restart: Restart?
     private var expiredRestart: OpaqueString?
     private var restartTimer: Timer?
-    private var quitWork: DispatchWorkItem?
+    private var quitTimer: Timer?
     private var queue: [ConfirmationRequest] = []
     private var completionInProgress = false
-    private var fences: [String: () -> ControlFence?] = [:]
-    private var approvalRequests: [String: ManagementApproval] = [:]
+    private var fences: [OpaqueString: () -> ControlFence?] = [:]
+    private var approvalRequests: [OpaqueString: ManagementApproval] = [:]
     @Published private var approvalFailures: [ManagementApproval.ID: (review: ManagementApproval, message: String)] = [:]
-    private lazy var receipts = ReceiptTracker(now: now) { [weak self] settlements in
+    private lazy var receipts = ReceiptTracker(now: fixtureClock) { [weak self] settlements in
         for settlement in settlements { self?.settle(settlement, frame: nil) }
     }
 
@@ -101,7 +114,7 @@ final class AppStore: ObservableObject {
     let workspace = WorkspaceStore()
     let inbox = WorkspaceStore()
     private weak var queryOwner: WorkspaceStore?
-    private var queryRequestID: String?
+    private var queryRequestID: OpaqueString?
     let settings = SettingsStore()
     let copyFeedback = CopyFeedback()
     @Published private(set) var statusItemPresentation = StatusItemPresentation()
@@ -110,17 +123,18 @@ final class AppStore: ObservableObject {
     @Published private(set) var deviceInventory: [DeviceKey: DeviceInventoryRow] = [:]
     enum UpdateFailure { case check, install, unspecified }
     @Published private(set) var update: UpdateState?
-    private(set) var updateFailure: UpdateFailure?
+    @Published private(set) var updateFailure: UpdateFailure?
     @Published private(set) var alert: AppAlert?
     @Published private(set) var confirmation: ConfirmationRequest?
     @Published private(set) var drafts: [Editor: Draft] = [:]
-    @Published private(set) var draftEditFenceActive = false
+    var draftEditFenceActive: Bool { capturedRestartDrafts != nil }
     @Published private(set) var approvals = ApprovalProjection()
     @Published private(set) var approvalClock = Date()
     @Published private(set) var shortcut: GlobalHotKey.Preference?
 
     var captureEditors: () -> Bool = { true }
-    var onReopen: () -> Void = {}
+    var onReopen: (DispatchTime) -> Void = { _ in }
+    var onQuitCancelled: () -> Void = {}
     var onReviewApproval: () -> Void = {}
     var onShowSettings: () -> Void = {}
     var onFirstRunSettings: (() -> Void)?
@@ -142,16 +156,23 @@ final class AppStore: ObservableObject {
     }
     var restartIsOffered: Bool {
         guard let restart, case .offered = restart.phase else { return false }
-        return now() < restart.deadline
+        return !restartExpired(restart)
+    }
+    var restartHandoverInProgress: Bool {
+        if case .handingOver = restart?.phase { return true }
+        return false
     }
     var capturedRestartDrafts: [Editor: Draft]? {
-        guard let restart, case .decided(true, let captured) = restart.phase else { return nil }
-        return captured
+        switch restart?.phase {
+        case .submitted(let drafts), .handingOver(let drafts): drafts
+        case .offered, nil: nil
+        }
     }
 
-    init(transport: Transport = Transport(), now: @escaping () -> Date = Date.init, writer: Writer? = nil) {
+    init(transport: Transport = Transport(), now: (() -> Date)? = nil, writer: Writer? = nil) {
         self.transport = transport
-        self.now = now
+        fixtureClock = now
+        self.now = now ?? Date.init
         write = writer ?? { transport.write($0, before: $1, onFailure: $2) }
         menu.app = self
         workspace.app = self
@@ -173,34 +194,95 @@ final class AppStore: ObservableObject {
     }
 
     func considerFirstRunSettings() {
-        guard firstRunPending, lifecycle == .running, let onFirstRunSettings,
+        guard firstRunPending, canOperate, let onFirstRunSettings,
               let count = settings.inspectedConfiguredAppCount else { return }
         noteExplicitNavigation()
         if count == 0 { onFirstRunSettings() }
     }
 
     func start(fd: Int32 = STDIN_FILENO) {
-        guard !started else { return }
-        started = true
+        guard case .unstarted = lifecycle else { return }
+        lifecycle = .running
         transport.start(fd: fd, receive: { [weak self] in self?.receive($0, receivedAt: $1) },
-                        onEOF: { [weak self] in self?.finish() })
+                        onControl: { [weak self] in self?.receive($0) }, onEOF: { [weak self] in self?.finish() })
     }
 
     func quit() {
-        guard lifecycle == .running else { return }
-        lifecycle = .quitting
-        if let request = try? OutboundRequest(.quit).prepare() { write(request, nil, nil) }
-        let work = DispatchWorkItem { [weak self] in self?.finish() }
-        quitWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
+        guard canOperate else { return }
+        let wasStarted: Bool
+        if case .running = lifecycle { wasStarted = true } else { wasStarted = false }
+        let quit = Lifecycle.Quit(id: UUID().uuidString, admissionDeadline: .now() + .seconds(4), wasStarted: wasStarted)
+        lifecycle = .quitting(quit)
+        guard let request = try? OutboundRequest(.quit, fields: ["request_id": quit.id,
+            "deadline_uptime_ns": quit.admissionDeadline.uptimeNanoseconds]).prepare() else {
+            recoverQuit("The quit request could not be sent.")
+            return
+        }
+        armQuitTimeout(quit.admissionDeadline)
+        write(request, quit.admissionDeadline) { [weak self] id in
+            guard let self, case .quitting(let current) = lifecycle, id == current.id,
+                  current.phase == .awaitingAcceptance else { return }
+            recoverQuit("Cito could not confirm that the quit request reached the background service.")
+        }
+    }
+
+    private func armQuitTimeout(_ deadline: DispatchTime) {
+        quitTimer?.invalidate()
+        let timer = Timer(timeInterval: Self.remaining(until: deadline), repeats: false) { [weak self] fired in
+            MainActor.assumeIsolated {
+                guard let self, self.quitTimer === fired, case .quitting(let quit) = self.lifecycle else { return }
+                if DispatchTime.now() < deadline { self.armQuitTimeout(deadline); return }
+                let detail = quit.phase == .accepted
+                    ? "The background service accepted Quit but has not disconnected."
+                    : "The background service did not confirm Quit. The outcome is unknown."
+                self.recoverQuit(detail)
+            }
+        }
+        quitTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+        RunLoop.main.add(timer, forMode: .eventTracking)
+    }
+
+    private func recoverQuit(_ detail: String) {
+        guard case .quitting(let quit) = lifecycle else { return }
+        quitTimer?.invalidate()
+        quitTimer = nil
+        lifecycle = quit.wasStarted ? .running : .unstarted
+        onQuitCancelled()
+        notice("Cito did not finish quitting", detail + " If Cito stays open, wait for the service to respond before trying again.")
+        resumeQueries()
+    }
+
+    private func receive(_ control: Transport.LifecycleFrame) {
+        switch control {
+        case .reopen(let id, let generation, let deadline):
+            guard canOperate, DispatchTime.now() < deadline,
+                  let ack = try? OutboundRequest(.reopenAck, fields: ["reopen_id": id, "ui_generation": generation]).prepare() else { return }
+            transport.write(ack, before: deadline, onWritten: { [weak self] in
+                guard let self, canOperate, DispatchTime.now() < deadline else { return }
+                onReopen(deadline)
+            })
+        case .quitAccepted(let id, let deadline):
+            guard case .quitting(var quit) = lifecycle, quit.id == id, quit.phase == .awaitingAcceptance,
+                  quit.admissionDeadline == deadline, DispatchTime.now() < deadline else { return }
+            quit.phase = .accepted
+            lifecycle = .quitting(quit)
+            // This proves acceptance, not EOF. Allow teardown its own bounded interval.
+            armQuitTimeout(.now() + .seconds(4))
+        case .quitRejected(let id, let detail):
+            guard case .quitting(let quit) = lifecycle, quit.id == id, quit.phase == .awaitingAcceptance else { return }
+            recoverQuit(detail ?? "The background service rejected the quit request.")
+        }
     }
 
     private func finish() {
-        guard lifecycle != .finished else { return }
-        let nativeQuit = lifecycle == .quitting
+        if case .finished = lifecycle { return }
+        let nativeQuit: Bool
+        if case .quitting = lifecycle { nativeQuit = true } else { nativeQuit = false }
         lifecycle = .finished
-        quitWork?.cancel()
-        restartTimer?.invalidate()
+        quitTimer?.invalidate()
+        quitTimer = nil
+        retireRestart()
         workspace.resetActivityMutations()
         inbox.resetActivityMutations()
         workspace.stopComposerReconciliation()
@@ -262,7 +344,7 @@ final class AppStore: ObservableObject {
 
     @discardableResult
     func emit(_ request: OutboundRequest, deadline: DispatchTime? = nil) -> Bool {
-        guard lifecycle == .running, let prepared = try? request.prepare() else { return false }
+        guard canOperate, let prepared = try? request.prepare() else { return false }
         write(prepared, deadline, nil)
         return true
     }
@@ -270,7 +352,7 @@ final class AppStore: ObservableObject {
     @discardableResult
     func submit(_ request: OutboundRequest, fence: (() -> ControlFence?)? = nil,
                 directory: DirectoryQueryAttempt.Scope? = nil, deadline: DispatchTime? = nil) -> String? {
-        guard lifecycle == .running else { return nil }
+        guard canOperate else { return nil }
         let current = fence?()
         guard fence == nil || current != nil else { return nil }
         var action = request
@@ -278,7 +360,7 @@ final class AppStore: ObservableObject {
         do {
             let prepared = try receipts.prepare(action, fence: current, directory: directory)
             guard let id = prepared.requestID else { return nil }
-            fences[id] = fence
+            fences[.init(wrappedValue: id)] = fence
             write(prepared, deadline) { [weak self] id in
                 guard let self, let id, let settlement = receipts.loseTransport(for: id) else { return }
                 settle(settlement, frame: nil)
@@ -294,13 +376,15 @@ final class AppStore: ObservableObject {
     // not cancel a Find still owned by the other window.
     func canDispatchQuery(from surface: WorkspaceStore) -> Bool { queryOwner == nil || queryOwner === surface }
 
+    func querySurface(for store: WorkspaceStore) -> DirectoryQueryAttempt.Scope.Surface { store === inbox ? .inbox : .directory }
+
     func ownQuery(_ request: String, for surface: WorkspaceStore) {
         queryOwner = surface
-        queryRequestID = request
+        queryRequestID = .init(wrappedValue: request)
     }
 
     private func resumeQueries() {
-        guard queryOwner == nil else { return }
+        guard canOperate, queryOwner == nil else { return }
         inbox.resumeQuery()
         if queryOwner == nil { workspace.resumeQuery() }
     }
@@ -311,17 +395,17 @@ final class AppStore: ObservableObject {
     }
 
     private func releaseQuery(_ request: String) {
-        if queryRequestID == request { queryOwner = nil; queryRequestID = nil }
+        if queryRequestID == OpaqueString(wrappedValue: request) { queryOwner = nil; queryRequestID = nil }
     }
 
     func retire(_ request: String) {
         releaseQuery(request)
-        fences[request] = nil
+        fences[.init(wrappedValue: request)] = nil
         receipts.loseTransport(for: request)
     }
 
     func publishComposer(_ prepared: OutboundRequest.Prepared, before deadline: DispatchTime? = nil) -> Bool {
-        guard lifecycle == .running, !draftEditFenceActive else { return false }
+        guard canOperate, !draftEditFenceActive else { return false }
         write(prepared, deadline) { [weak self] id in
             if let id {
                 self?.workspace.composerTransportLost(id)
@@ -332,17 +416,12 @@ final class AppStore: ObservableObject {
     }
 
     func receive(_ envelope: IncomingFrame.Envelope, receivedAt: DispatchTime = .now()) {
-        guard lifecycle == .running else { return }
+        if case .finished = lifecycle { return }
         let receipt = envelope.receipt
         let frame = envelope.frame
-        if case .reopenUI(let id) = frame {
-            let deadline = receivedAt + .seconds(5)
-            guard !id.isEmpty, DispatchTime.now() < deadline else { return }
-            emit(.init(.reopenAck, fields: ["reopen_id": id]), deadline: deadline)
-            onReopen()
-            return
-        }
-        let settlement = receipts.receive(envelope, currentFence: receipt.request_id.flatMap { fences[$0]?() },
+        if receipt.op == "reopen_ui" || receipt.operation == OutboundOp.quit.rawValue { return }
+        let passive = receipt.requestIdentity == nil
+        let settlement = receipts.receive(envelope, currentFence: receipt.request_id.flatMap { fences[.init(wrappedValue: $0)]?() },
                                           currentDirectory: queryOwner?.queryScope ?? workspace.queryScope)
         let matched = settlement?.receipt != nil
         let accepted = matched && !receipt.failed && (settlement?.outcome == .committed ||
@@ -352,7 +431,7 @@ final class AppStore: ObservableObject {
         case .state(let state):
             // An identified state receipt is not a passive refresh; don't apply
             // a stale action's readback to the current authority or editor.
-            if receipt.request_id == nil || accepted {
+            if passive || accepted {
                 observeUnread(state.activity.unread_count)
                 settings.observeOutboundActivity(state.activity)
                 if let snapshot = state.snapshot { apply(snapshot, activity: state.activity) }
@@ -377,7 +456,7 @@ final class AppStore: ObservableObject {
                 settings.observeOutboundActivity(page.activity)
             }
         case .settings(let frame):
-            if accepted || receipt.request_id == nil {
+            if accepted || passive {
                 if let payload = frame.settings { settings.apply(payload, receipt: receipt) }
                 if let preference = frame.global_shortcut ?? frame.settings?.global_shortcut, shortcut != preference { shortcut = preference }
                 if let update = frame.update ?? frame.settings?.update { applyUpdate(update, receivedAt: receivedAt) }
@@ -388,9 +467,10 @@ final class AppStore: ObservableObject {
             if accepted { settings.applyInvite(invite, request: receipt.request_id) }
         case .exportHubInvite(let invite):
             if accepted { settings.applyInviteExport(invite, request: receipt.request_id) }
-        case .pairCode(let pair): settings.applyPairCode(pair, receipt: receipt)
+        case .pairCode(let pair):
+            if let id = receipt.request_id, isPending(id) { settings.applyPairCode(pair, receipt: receipt) }
         case .channelTestResult(let result):
-            if accepted { settings.applyTestResult(result, receipt: receipt) }
+            if let id = receipt.request_id, isPending(id) { settings.applyTestResult(result, receipt: receipt) }
         case .composerResult:
             workspace.receiveComposer(receipt)
             inbox.receiveComposer(receipt)
@@ -411,11 +491,11 @@ final class AppStore: ObservableObject {
             }
             workspace.receiveComposer(receipt)
             inbox.receiveComposer(receipt)
-            if receipt.request_id == nil, let error = receipt.error { notice("Daemon error", error) }
+            if passive, let error = receipt.error { notice("Daemon error", error) }
         case nil:
             workspace.receiveComposer(receipt)
             inbox.receiveComposer(receipt)
-            if receipt.request_id == nil, let error = receipt.error { notice("Daemon error", error) }
+            if passive, let error = receipt.error { notice("Daemon error", error) }
         case .reopenUI: break
         }
         if let settlement { settle(settlement, frame: frame) }
@@ -426,15 +506,11 @@ final class AppStore: ObservableObject {
     }
 
     private func settle(_ settlement: ReceiptTracker.Settlement, frame: IncomingFrame?) {
-        let restoreActivitySelector = queryRequestID == settlement.requestID && queryOwner === workspace &&
-            workspace.query.mode == .directory && inbox.isOpen
+        let id = OpaqueString(wrappedValue: settlement.requestID)
         releaseQuery(settlement.requestID)
-        defer {
-            if restoreActivitySelector { inbox.restoreActivitySelector() }
-            resumeQueries()
-        }
-        fences[settlement.requestID] = nil
-        if let review = approvalRequests.removeValue(forKey: settlement.requestID) {
+        defer { resumeQueries() }
+        fences[id] = nil
+        if let review = approvalRequests.removeValue(forKey: id) {
             if let status = settlement.receipt?.settlement, status.isTerminalDecision, settlement.outcome == .committed {
                 approvals.settle(status, authority: review.id.authority)
             } else {
@@ -474,10 +550,16 @@ final class AppStore: ObservableObject {
             }
         }
         menu.settle(settlement)
-        if settlement.op == .confirmStagedRestart,
-           settlement.outcome == .failed || settlement.outcome == .authorityChanged {
-            retireRestart()
-            notice("Could not restart", settlement.receipt?.error ?? "The restart request is no longer valid.")
+        if settlement.op == .confirmStagedRestart, restart?.token == id {
+            switch settlement.outcome {
+            case .committed: observeHandover()
+            case .accepted: break // A declined offer is not a definitive end to helper teardown.
+            case .failed, .authorityChanged:
+                retireRestart()
+                notice("Could not restart", settlement.receipt?.error ?? "The restart request is no longer valid.")
+            case .unknown:
+                notice("Restart outcome unknown", "Cito did not receive a restart confirmation. Wait for the update status to settle before trying again.")
+            }
         }
         if settlement.op == .control, settlement.outcome != .committed, let error = settlement.receipt?.error {
             notice("Control action failed", error)
@@ -562,7 +644,7 @@ final class AppStore: ObservableObject {
                                     "approval_id": approval.settlement.approval_id, "decision": decision.rawValue]
         if let request = submit(.init(.approvalDecide, fields: fields), fence: { [weak self] in
             self?.hub(approval.hub).flatMap { $0.action_authority == approval.hub_authority ? ControlFence($0) : nil }
-        }) { approvalRequests[request] = approval }
+        }) { approvalRequests[.init(wrappedValue: request)] = approval }
         else { approvals.clearSubmit(id: approval.id) }
         refreshApprovals()
     }
@@ -582,7 +664,8 @@ final class AppStore: ObservableObject {
         }))
     }
 
-    func applyUpdate(_ state: UpdateState, receivedAt: DispatchTime? = nil, failedOperation: UpdateFailure? = nil) {
+    func applyUpdate(_ state: UpdateState, receivedAt: DispatchTime = .now(), failedOperation: UpdateFailure? = nil) {
+        let failure: UpdateFailure?
         if state.progress == .failed {
             let observed: UpdateFailure = switch update?.progress {
             case .checking: .check
@@ -590,28 +673,32 @@ final class AppStore: ObservableObject {
             case .failed where update == state: updateFailure ?? .unspecified
             default: .unspecified
             }
-            updateFailure = failedOperation ?? observed
-        } else { updateFailure = nil }
+            failure = failedOperation ?? observed
+        } else { failure = nil }
+        if updateFailure != failure { updateFailure = failure }
         if update != state { update = state }
-        guard state.progress == .staged, state.install_ownership == .standaloneManaged,
-              let id = state.restart_request, !id.isEmpty else { retireRestart(); return }
+        switch state.restart_status {
+        case .confirmed, .recovering: observeHandover(); return
+        case .cancelling: return // Not a definitive teardown result.
+        case .cancelled, .completed, .recovered, .failed: retireRestart(); return
+        case nil where restartHandoverInProgress: return // An ordinary refresh is not a handover result.
+        case .awaitingConfirmation, nil: break
+        }
+        guard state.progress == .staged, state.install_ownership == .standaloneManaged else { retireRestart(); return }
+        // A staged frame without a token cannot replace/clear an admitted offer.
+        guard let id = state.restart_request, !id.isEmpty else { return }
         let token = OpaqueString(wrappedValue: id)
         guard token != restart?.token, token != expiredRestart else { return }
         retireRestart()
-        let deadline = receivedAt.map { $0 + .seconds(600) }
-        let remaining = deadline.map { end -> TimeInterval in
-            let current = DispatchTime.now().uptimeNanoseconds
-            return end.uptimeNanoseconds > current ? Double(end.uptimeNanoseconds - current) / 1e9 : 0
-        } ?? 600
-        restart = .init(token: token, deadline: now().addingTimeInterval(remaining), wireDeadline: deadline, phase: .offered)
-        let timer = Timer(timeInterval: remaining, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated { self?.expireRestart() }
-        }
-        restartTimer = timer
-        RunLoop.main.add(timer, forMode: .common)
-        RunLoop.main.add(timer, forMode: .eventTracking)
+        let deadline = receivedAt + .seconds(600)
+        restart = .init(token: token, deadline: deadline,
+                        fixtureDeadline: fixtureClock?().addingTimeInterval(Self.remaining(until: deadline)), phase: .offered)
         guard restartIsOffered else { retireRestart(); return }
-        if captureEditors(), !drafts.values.contains(where: \.dirty) { decideRestart(token, confirm: true); return }
+        armRestartExpiry(deadline)
+        if captureEditors(), !drafts.values.contains(where: \.dirty), !workspace.hasParkedDrafts, !inbox.hasParkedDrafts {
+            decideRestart(token, confirm: true)
+            return
+        }
         enqueue(.init(surface: .settings, title: "Restart Cito to finish updating?",
                       detail: "Unsaved drafts will be lost when Cito restarts.", acceptTitle: "Restart",
                       defaultAction: .cancel, destructive: true,
@@ -619,32 +706,66 @@ final class AppStore: ObservableObject {
                       complete: { [weak self] in self?.decideRestart(token, confirm: $0) }))
     }
 
-    func expireRestart() {
-        if let restart, now() >= restart.deadline || restart.wireDeadline.map({ DispatchTime.now() >= $0 }) == true {
-            retireRestart()
+    private static func remaining(until deadline: DispatchTime) -> TimeInterval {
+        let current = DispatchTime.now().uptimeNanoseconds
+        let end = deadline.uptimeNanoseconds
+        return end > current ? Double(end - current) / 1e9 : 0
+    }
+
+    private func restartExpired(_ offer: Restart) -> Bool {
+        if let deadline = offer.fixtureDeadline { return now() >= deadline }
+        return DispatchTime.now() >= offer.deadline
+    }
+
+    private func armRestartExpiry(_ deadline: DispatchTime) {
+        restartTimer?.invalidate()
+        let timer = Timer(timeInterval: Self.remaining(until: deadline), repeats: false) { [weak self] fired in
+            MainActor.assumeIsolated {
+                guard let self, self.restartTimer === fired else { return }
+                if DispatchTime.now() < deadline { self.armRestartExpiry(deadline); return }
+                self.expireRestart()
+            }
         }
+        restartTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+        RunLoop.main.add(timer, forMode: .eventTracking)
+    }
+
+    func expireRestart() {
+        guard let restart, restartExpired(restart), !restartHandoverInProgress else { return }
+        if capturedRestartDrafts != nil {
+            notice("Restart outcome unknown", "Restart was not confirmed before the request expired. Review the update status before trying again.")
+        }
+        retireRestart()
+    }
+
+    private func observeHandover() {
+        guard let restart, case .submitted(let captured) = restart.phase else { return }
+        self.restart?.phase = .handingOver(captured)
+        restartTimer?.invalidate()
+        restartTimer = nil
     }
 
     private func retireRestart() {
-        if let restart { expiredRestart = restart.token; retire(restart.token.wrappedValue) }
+        guard let restart else { return }
+        expiredRestart = restart.token
+        retire(restart.token.wrappedValue)
         restartTimer?.invalidate()
         restartTimer = nil
-        restart = nil
-        draftEditFenceActive = false
+        self.restart = nil
     }
 
     private func decideRestart(_ token: OpaqueString, confirm: Bool) {
         expireRestart()
-        guard let current = restart, current.token == token, case .offered = current.phase else { return }
+        guard canOperate, let current = restart, current.token == token, case .offered = current.phase else { return }
         if confirm && !captureEditors() {
             notice("Finish editing first", "Commit the current text composition before restarting.")
             decideRestart(token, confirm: false)
             return
         }
         let id = token.wrappedValue
-        restart?.phase = .decided(confirm: confirm, drafts: confirm ? drafts : [:])
-        draftEditFenceActive = confirm
+        restart?.phase = .submitted(confirm ? drafts : nil)
         if submit(.init(.confirmStagedRestart, fields: ["restart_request": id, "request_id": id, "confirm": confirm]),
-                  deadline: current.wireDeadline) == nil { retireRestart() }
+                  deadline: current.deadline) == nil { retireRestart() }
     }
 }

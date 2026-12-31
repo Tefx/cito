@@ -98,7 +98,7 @@ enum GlobalHotKey {
     struct Binding: Codable, Equatable {
         let keyCode: UInt32
         let modifiers: UInt32
-        let title: String
+        let keyLabel: String?
 
         private static let requiredModifiers = UInt32(cmdKey | optionKey | controlKey)
         private static let supportedModifiers = requiredModifiers | UInt32(shiftKey)
@@ -109,37 +109,43 @@ enum GlobalHotKey {
             case reservedDirectoryShortcut = "⌘K is reserved for Directory in Cito."
         }
 
-        private static func validate(keyCode: UInt32, modifiers: UInt32, logicalK: Bool = false) throws(Rejection) {
-            guard keyCode <= UInt32(UInt16.max), modifiers & requiredModifiers != 0,
-                  modifiers & ~supportedModifiers == 0 else { throw .invalidKey }
-            // Both the physical and logical in-app Directory equivalents are reserved.
-            if modifiers == UInt32(cmdKey), keyCode == UInt32(kVK_ANSI_K) || logicalK {
-                throw .reservedDirectoryShortcut
-            }
-        }
-
-        private init(validatedKeyCode keyCode: UInt32, modifiers: UInt32, label: String? = nil) {
+        private init(validatedKeyCode keyCode: UInt32, modifiers: UInt32, keyLabel: String? = nil) {
             self.keyCode = keyCode
             self.modifiers = modifiers
-            let key = UInt16(keyCode)
-            let keyLabel = label ?? shortcutKeyLabel(keyCode: key, layoutCharacters: nil) ?? "Key \(keyCode)"
-            title = (modifiers & UInt32(controlKey) != 0 ? "⌃" : "") + (modifiers & UInt32(optionKey) != 0 ? "⌥" : "")
-                + (modifiers & UInt32(shiftKey) != 0 ? "⇧" : "") + (modifiers & UInt32(cmdKey) != 0 ? "⌘" : "") + keyLabel
+            self.keyLabel = keyLabel
         }
 
-        init(keyCode: UInt32, modifiers: UInt32, layoutCharacters: String? = nil,
+        var title: String {
+            let label = keyLabel ?? shortcutKeyLabel(keyCode: UInt16(keyCode), layoutCharacters: nil) ?? "Key \(keyCode)"
+            return (modifiers & UInt32(controlKey) != 0 ? "⌃" : "") + (modifiers & UInt32(optionKey) != 0 ? "⌥" : "")
+                + (modifiers & UInt32(shiftKey) != 0 ? "⇧" : "") + (modifiers & UInt32(cmdKey) != 0 ? "⌘" : "") + label
+        }
+
+        init(keyCode: UInt32, modifiers: UInt32, keyLabel: String?,
              charactersIgnoringModifiers: String? = nil) throws(Rejection) {
-            let logicalK = layoutCharacters?.lowercased() == "k" || charactersIgnoringModifiers?.lowercased() == "k"
-            try Self.validate(keyCode: keyCode, modifiers: modifiers, logicalK: logicalK)
-            self.init(validatedKeyCode: keyCode, modifiers: modifiers,
-                      label: shortcutKeyLabel(keyCode: UInt16(keyCode), layoutCharacters: layoutCharacters))
+            guard keyCode <= UInt32(UInt16.max), modifiers & Self.requiredModifiers != 0,
+                  modifiers & ~Self.supportedModifiers == 0 else { throw .invalidKey }
+            if let keyLabel {
+                guard !keyLabel.trimmedWhitespace.isEmpty, keyLabel.utf8.count <= 32,
+                      !keyLabel.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) else { throw .invalidKey }
+            }
+            // Check both stored and live logical equivalents, as well as the physical one.
+            if modifiers == UInt32(cmdKey), keyCode == UInt32(kVK_ANSI_K) || keyLabel?.lowercased() == "k" ||
+                charactersIgnoringModifiers?.lowercased() == "k" { throw .reservedDirectoryShortcut }
+            self.init(validatedKeyCode: keyCode, modifiers: modifiers, keyLabel: keyLabel)
         }
 
-        private enum CodingKeys: String, CodingKey { case keyCode, modifiers, title }
+        init(keyCode: UInt32, modifiers: UInt32, charactersIgnoringModifiers: String? = nil) throws(Rejection) {
+            try self.init(keyCode: keyCode, modifiers: modifiers, keyLabel: nil,
+                          charactersIgnoringModifiers: charactersIgnoringModifiers)
+        }
+
+        private enum CodingKeys: String, CodingKey { case keyCode, modifiers, keyLabel }
         init(from decoder: Decoder) throws {
             let fields = try decoder.container(keyedBy: CodingKeys.self)
             try self.init(keyCode: fields.decode(UInt32.self, forKey: .keyCode),
-                          modifiers: fields.decode(UInt32.self, forKey: .modifiers))
+                          modifiers: fields.decode(UInt32.self, forKey: .modifiers),
+                          keyLabel: fields.contains(.keyLabel) ? fields.decode(String.self, forKey: .keyLabel) : nil)
         }
     }
 }

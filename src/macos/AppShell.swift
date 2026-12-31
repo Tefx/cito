@@ -66,26 +66,29 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
     private var directoryVisit = DirectoryVisit<NSRunningApplication>()
     private var subscriptions = Set<AnyCancellable>()
     private var activeSheet: ActiveSheet?
-    private enum ActiveSheet { case confirmation, update(NSWindow), guide(NSWindow), notice }
-    private var confirmationKeyMonitor: Any?
-    private var reopenPending = false
+    private enum ActiveSheet { case confirmation, update(NSWindow), guide(NSWindow), notice, dismissing }
+    private var reopenPending: DispatchTime?
     private var activationRequest = UUID()
     private var activateAfterPopover: (() -> Void)?
     private var terminating = false
     private var exitingFromEOF = false
-    private var dismissalPending = false
 
     init(store: AppStore) {
         self.store = store
         super.init()
-        store.onReopen = { [weak self] in
-            guard let self else { return }
-            if dismissalPending { reopenPending = true }
-            else { _ = applicationShouldHandleReopen(NSApp, hasVisibleWindows: false) }
+        store.onReopen = { [weak self] deadline in self?.reopen(before: deadline) }
+        store.onQuitCancelled = { [weak self] in
+            guard let self, terminating, !exitingFromEOF else { return }
+            NSApp.reply(toApplicationShouldTerminate: false)
+            terminating = false
+            updateApprovalTimer()
+            presentNextConfirmation()
         }
         store.onExit = { [weak self] nativeQuit in
             guard let self else { exit(EXIT_SUCCESS) }
+            terminating = true
             exitingFromEOF = true
+            updateApprovalTimer()
             if nativeQuit { NSApp.reply(toApplicationShouldTerminate: true) }
             else { NSApp.terminate(nil) }
         }
@@ -124,6 +127,10 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
         NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification).sink { [weak self] note in
             guard let self, let window = note.object as? NSWindow, window === popoverHost?.view.window else { return }
             updateApprovalTimer()
+        }.store(in: &subscriptions)
+        NotificationCenter.default.publisher(for: NSWindow.didEndSheetNotification).sink { [weak self] note in
+            guard let self, let parent = note.object as? NSWindow, windows.values.contains(where: { $0 === parent }) else { return }
+            DispatchQueue.main.async { self.presentNextConfirmation() }
         }.store(in: &subscriptions)
         store.$approvals.sink { [weak self] _ in
             DispatchQueue.main.async { self?.updateApprovalTimer() }
@@ -255,6 +262,7 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
     private var settingsIsKey: Bool { windows[.settings]?.isKeyWindow == true }
 
     @objc private func openInboxShortcut() {
+        guard !terminating else { return }
         if settingsIsKey { store.settings.open(tab: .channels) }
         else { openInbox() }
     }
@@ -268,7 +276,8 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
 
     private func openDirectory(device: MenuStore.DirectoryDevice? = nil, returnTo: NSRunningApplication? = nil) {
         guard !terminating else { return }
-        directoryVisit.open(reusing: windows[.directory]?.isVisible == true, returnTo: returnTo)
+        let existing = windows[.directory]
+        directoryVisit.open(reusing: existing?.isVisible == true || existing?.isMiniaturized == true, returnTo: returnTo)
         if let device { store.workspace.openDeviceDirectory(device) }
         show(.directory)
         store.workspace.focusSearch()
@@ -288,11 +297,12 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
         if restoringCaller, previous?.isTerminated == false { previous?.activate(options: [.activateIgnoringOtherApps]) }
     }
 
-    func show(_ surface: ConfirmationRequest.Surface, settingsTab: SettingsStore.Tab? = nil) {
-        guard !terminating else { return }
-        store.noteExplicitNavigation()
+    func show(_ surface: ConfirmationRequest.Surface, settingsTab: SettingsStore.Tab? = nil, before deadline: DispatchTime? = nil) {
+        guard canPresent(before: deadline) else { return }
         let window = window(for: surface)
-        if !window.isVisible, let screen = activeScreen() {
+        guard canPresent(before: deadline) else { return }
+        store.noteExplicitNavigation()
+        if !window.isVisible, !window.isMiniaturized, let screen = activeScreen() {
             window.setFrame(upperThirdWindowFrame(size: window.frame.size, visibleFrame: screen.visibleFrame), display: false)
         }
         switch surface {
@@ -300,11 +310,16 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
         case .inbox: store.inbox.open(mode: .activity)
         case .settings: store.settings.open(tab: settingsTab)
         }
-        activateSurface(window)
+        activateSurface(window, before: deadline)
         updateApprovalTimer()
     }
 
-    private func activateSurface(_ window: NSWindow) {
+    private func canPresent(before deadline: DispatchTime?) -> Bool {
+        !terminating && (deadline.map { DispatchTime.now() < $0 } ?? true)
+    }
+
+    private func activateSurface(_ window: NSWindow, before deadline: DispatchTime? = nil) {
+        guard canPresent(before: deadline) else { return }
         let request = UUID()
         activationRequest = request
         NSApp.setActivationPolicy(.regular)
@@ -314,7 +329,7 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
         let deferActivation = { [weak self, weak window] in
             DispatchQueue.main.async {
                 // Only the latest, still-visible surface may take focus back.
-                guard let self, let window, self.activationRequest == request, !self.terminating,
+                guard let self, let window, self.activationRequest == request, self.canPresent(before: deadline),
                       window.isVisible, !window.isMiniaturized, !NSApp.isHidden else { return }
                 let target = window.attachedSheet ?? window
                 if !NSApp.isActive || NSApp.keyWindow !== target || !target.isKeyWindow {
@@ -327,7 +342,7 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
             activateAfterPopover = deferActivation
             popover.close()
         } else { deferActivation() }
-        Self.makeSurfaceKey(window)
+        if canPresent(before: deadline) { Self.makeSurfaceKey(window) }
     }
 
     private static func makeSurfaceKey(_ window: NSWindow) {
@@ -353,7 +368,7 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
         case .directory:
             let size = NSSize(width: 760, height: 510)
             let panel = DirectoryPanel(contentRect: .init(origin: .zero, size: size),
-                                       styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: true)
+                                       styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: true)
             panel.level = .floating
             panel.hidesOnDeactivate = false
             panel.title = "Directory"
@@ -399,7 +414,7 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
-        guard let window = notification.object as? NSWindow else { return }
+        guard !terminating, let window = notification.object as? NSWindow else { return }
         if window === windows[.directory] { store.workspace.open(mode: .directory) }
         else if window === windows[.inbox] { store.inbox.open(mode: .activity) }
     }
@@ -414,12 +429,13 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
         if window === windows[.directory] {
             directoryVisit.close()
             store.workspace.close()
-            store.inbox.restoreActivitySelector()
         }
         if window === windows[.inbox] { store.inbox.close() }
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            if !windows.values.contains(where: \.isVisible) { NSApp.setActivationPolicy(.accessory) }
+            if !terminating, !windows.values.contains(where: { $0.isVisible || $0.isMiniaturized }) {
+                NSApp.setActivationPolicy(.accessory)
+            }
             updateApprovalTimer()
         }
     }
@@ -431,19 +447,20 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
     }
 
     private func updateApprovalTimer() {
-        let visible = !terminating && (windows.values.contains { $0.occlusionState.contains(.visible) } || popover.isShown)
-        guard Self.needsApprovalTimer(visible: visible, approvals: store.approvals, now: store.now()) else {
-            if approvalTimer != nil { store.refreshApprovals() }
-            approvalTimer?.invalidate()
-            approvalTimer = nil
-            return
-        }
-        guard approvalTimer == nil else { return }
-        store.refreshApprovals()
-        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] timer in
+        if !terminating { store.refreshApprovals() }
+        let instant = store.now()
+        let expiry = terminating ? nil : store.approvals.offers.lazy.map(\.settlement.expiresAt).filter { $0 > instant }.min()
+        let visible = windows.values.contains { !$0.isMiniaturized && $0.occlusionState.contains(.visible) } || popover.isShown
+        let wake = expiry.map { visible ? min($0, instant + 1) : $0 }
+        if let wake, let current = approvalTimer?.fireDate, visible ? current <= wake : current == wake { return }
+        approvalTimer?.invalidate()
+        approvalTimer = nil
+        guard let wake else { return }
+        // Visible clocks need ticks; background badges need only the next real expiry.
+        let timer = Timer(fire: wake, interval: 0, repeats: false) { [weak self] timer in
             MainActor.assumeIsolated {
-                guard let self else { timer.invalidate(); return }
-                self.store.refreshApprovals()
+                guard let self, self.approvalTimer === timer else { return }
+                self.approvalTimer = nil
                 self.updateApprovalTimer()
             }
         }
@@ -463,16 +480,41 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
         return true
     }
 
+    private var canPresentSheet: Bool { !terminating && activeSheet == nil }
+
+    private var frontSurface: NSWindow? {
+        let ordered = [NSApp.keyWindow?.sheetParent ?? NSApp.keyWindow].compactMap { $0 } + NSApp.orderedWindows
+        return ordered.first { window in
+            window.isVisible && !window.isMiniaturized && windows.values.contains { $0 === window }
+        }
+    }
+
+    private func sheetParent(fallback: ConfirmationRequest.Surface) -> NSWindow? {
+        guard canPresentSheet else { return nil }
+        if let parent = frontSurface {
+            guard parent.attachedSheet == nil else { return nil }
+            activateSurface(parent)
+            return parent
+        }
+        return showSheetParent(fallback)
+    }
+
+    private func showSheetParent(_ surface: ConfirmationRequest.Surface) -> NSWindow? {
+        let parent = window(for: surface)
+        guard canPresentSheet, parent.attachedSheet == nil else { return nil }
+        show(surface)
+        return parent.isVisible && !parent.isMiniaturized && parent.attachedSheet == nil ? parent : nil
+    }
+
     private func presentNextConfirmation() {
-        guard !terminating, activeSheet == nil, !dismissalPending else { return }
+        guard canPresentSheet else { return }
         guard let request = store.confirmation else { presentNotice(); return }
         guard request.isCurrent() else { store.resolveConfirmation(request.id, accepted: false); return }
-        show(request.surface)
-        let parent = window(for: request.surface)
+        guard let parent = showSheetParent(request.surface) else { return }
         let (alert, primary, cancel) = Self.makeConfirmationAlert(request)
         let responder = parent.firstResponder
         activeSheet = .confirmation
-        confirmationKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak alert, weak cancel] event in
+        let confirmationKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak alert, weak cancel] event in
             guard let alert, event.window === alert.window, event.keyCode == 53,
                   event.modifierFlags.intersection([.shift, .option, .command, .control]).isEmpty else { return event }
             cancel?.performClick(nil)
@@ -481,16 +523,14 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
         let acceptResponse: NSApplication.ModalResponse = request.defaultAction == .accept ? .alertFirstButtonReturn : .alertSecondButtonReturn
         alert.beginSheetModal(for: parent) { [weak self, weak parent, weak responder] result in
             MainActor.assumeIsolated {
-                guard let self else { return }
-                if let monitor = self.confirmationKeyMonitor { NSEvent.removeMonitor(monitor) }
-                self.confirmationKeyMonitor = nil
-                self.dismissalPending = true
-                self.activeSheet = nil
-                DispatchQueue.main.async {
-                    if let parent, let responder, parent.isVisible { parent.makeFirstResponder(responder) }
-                    self.dismissalPending = false
-                    self.store.resolveConfirmation(request.id, accepted: result == acceptResponse)
-                    self.finishSheetPresentation()
+                if let confirmationKeyMonitor { NSEvent.removeMonitor(confirmationKeyMonitor) }
+                self?.finishSheetPresentation { shell in
+                    guard !shell.terminating else { return }
+                    if let parent, let responder, parent.isVisible, !parent.isMiniaturized, parent.attachedSheet == nil {
+                        parent.makeFirstResponder(responder)
+                    }
+                    let canAccept = parent?.isVisible == true && parent?.isMiniaturized == false && parent?.attachedSheet == nil
+                    shell.store.resolveConfirmation(request.id, accepted: result == acceptResponse && canAccept)
                 }
             }
         }
@@ -533,47 +573,28 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
     }
 
     private func presentNotice() {
-        guard let notice = store.alert else { return }
-        let parent: NSWindow
-        if let key = NSApp.keyWindow, windows.values.contains(where: { $0 === key }) { parent = key }
-        else { show(.settings); parent = window(for: .settings) }
+        guard let notice = store.alert, let parent = sheetParent(fallback: .settings) else { return }
         let alert = NSAlert()
         alert.messageText = notice.title
         Self.attachDetail(notice.detail, to: alert)
         alert.addButton(withTitle: "OK")
         activeSheet = .notice
         alert.beginSheetModal(for: parent) { [weak self] _ in
-            DispatchQueue.main.async {
-                guard let self else { return }
-                if self.store.alert == notice { self.store.dismissAlert() }
-                self.activeSheet = nil
-                self.finishSheetPresentation()
+            MainActor.assumeIsolated {
+                self?.finishSheetPresentation { shell in
+                    if shell.store.alert?.id == notice.id { shell.store.dismissAlert() }
+                }
             }
         }
     }
 
     @objc func openHowCitoWorks() {
-        guard !terminating, activeSheet == nil, !dismissalPending, store.confirmation == nil else { return }
+        guard store.confirmation == nil, let parent = sheetParent(fallback: .settings) else { return }
         store.noteExplicitNavigation()
-        let parent: NSWindow
-        let ordered = [NSApp.keyWindow].compactMap { $0 } + NSApp.orderedWindows
-        if let current = ordered.first(where: { window in
-            window.isVisible && !window.isMiniaturized && windows.values.contains { $0 === window }
-        }) {
-            guard current.attachedSheet == nil else { return }
-            parent = current
-            activateSurface(parent)
-        } else {
-            show(.settings)
-            parent = window(for: .settings)
-        }
         let sheet = makeHowCitoWorksSheet()
         activeSheet = .guide(sheet)
         parent.beginSheet(sheet) { [weak self] _ in
-            DispatchQueue.main.async {
-                self?.activeSheet = nil
-                self?.finishSheetPresentation()
-            }
+            MainActor.assumeIsolated { self?.finishSheetPresentation() }
         }
     }
 
@@ -589,16 +610,14 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
     }
 
     private func openUpdateSheet() {
-        guard activeSheet == nil, store.confirmation == nil, !dismissalPending else { return }
-        let parent = window(for: .settings)
+        guard canPresentSheet, store.confirmation == nil, let parent = windows[.settings],
+              parent.isVisible, !parent.isMiniaturized, parent.attachedSheet == nil else { return }
         let sheet = makeUpdateSheet()
         activeSheet = .update(sheet)
         let owner = store.settings.openDiagnosticSheet(.updates)
         parent.beginSheet(sheet) { [weak self] _ in
-            DispatchQueue.main.async {
-                self?.store.settings.dismissDiagnosticSheet(owner)
-                self?.activeSheet = nil
-                self?.finishSheetPresentation()
+            MainActor.assumeIsolated {
+                self?.finishSheetPresentation { $0.store.settings.dismissDiagnosticSheet(owner) }
             }
         }
     }
@@ -618,25 +637,43 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
         if case .update(let sheet) = activeSheet { sheet.sheetParent?.endSheet(sheet) }
     }
 
-    private func finishSheetPresentation() {
-        if reopenPending {
-            reopenPending = false
-            _ = applicationShouldHandleReopen(NSApp, hasVisibleWindows: false)
+    private func finishSheetPresentation(_ settle: @escaping (AppShell) -> Void = { _ in }) {
+        activeSheet = .dismissing
+        // AppKit restores the parent responder as part of closing a sheet.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            settle(self)
+            activeSheet = nil
+            if let deadline = reopenPending {
+                reopenPending = nil
+                reopen(before: deadline)
+            }
+            presentNextConfirmation()
         }
-        presentNextConfirmation()
     }
 
     private var lastSentWorkspace: WorkspaceStore {
         windows[.inbox]?.isKeyWindow == true ? store.inbox : store.workspace
     }
 
-    @objc private func showLastSent() { lastSentWorkspace.reviewLastSent() }
+    @objc private func showLastSent() { if !terminating { lastSentWorkspace.reviewLastSent() } }
+
+    private func reopen(before deadline: DispatchTime? = nil) {
+        guard canPresent(before: deadline) else { return }
+        if case .dismissing = activeSheet, let deadline {
+            reopenPending = deadline
+            return
+        }
+        let visible = frontSurface
+        if let visible, visible !== windows[.settings] { activateSurface(visible, before: deadline) }
+        else if let inbox = windows[.inbox], inbox.isMiniaturized { activateSurface(inbox, before: deadline) }
+        else if let visible { activateSurface(visible, before: deadline) }
+        else if let directory = windows[.directory], directory.isMiniaturized { activateSurface(directory, before: deadline) }
+        else { show(.settings, before: deadline) }
+    }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        guard !terminating else { return false }
-        if let existing = sender.orderedWindows.first(where: { window in windows.values.contains { $0 === window } && window.isVisible }) {
-            activateSurface(existing)
-        } else { openSettings() }
+        reopen()
         return false
     }
 
@@ -646,6 +683,9 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
         if exitingFromEOF { return .terminateNow }
         if !terminating {
             terminating = true
+            reopenPending = nil
+            activationRequest = UUID()
+            activateAfterPopover = nil
             updateApprovalTimer()
             popover.close()
             store.quit()

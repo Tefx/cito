@@ -407,7 +407,18 @@ struct DirectoryCandidate: Decodable, Equatable {
 }
 
 extension GlobalHotKey.Preference: Decodable {
-    private struct Chord: Decodable { let key_code: UInt32, modifiers: UInt32 }
+    private struct Chord: Decodable {
+        let key_code: UInt32, modifiers: UInt32
+        let key_label: String?
+
+        private enum CodingKeys: String, CodingKey { case key_code, modifiers, key_label }
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            key_code = try fields.decode(UInt32.self, forKey: .key_code)
+            modifiers = try fields.decode(UInt32.self, forKey: .modifiers)
+            key_label = try fields.contains(.key_label) ? fields.decode(String.self, forKey: .key_label) : nil
+        }
+    }
 
     init(from decoder: Decoder) throws {
         let value = try decoder.singleValueContainer()
@@ -419,7 +430,7 @@ extension GlobalHotKey.Preference: Decodable {
             }
         } else {
             let chord = try value.decode(Chord.self)
-            self = .custom(try .init(keyCode: chord.key_code, modifiers: chord.modifiers))
+            self = .custom(try .init(keyCode: chord.key_code, modifiers: chord.modifiers, keyLabel: chord.key_label))
         }
     }
 
@@ -427,7 +438,10 @@ extension GlobalHotKey.Preference: Decodable {
         switch self {
         case .default: return "default"
         case .disabled: return "disabled"
-        case .custom(let binding): return ["key_code": binding.keyCode, "modifiers": binding.modifiers]
+        case .custom(let binding):
+            var chord: [String: Any] = ["key_code": binding.keyCode, "modifiers": binding.modifiers]
+            chord["key_label"] = binding.keyLabel
+            return chord
         }
     }
 }
