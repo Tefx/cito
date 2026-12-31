@@ -123425,7 +123425,7 @@ phases:
       No live effects or push.'
   - id: v141.swift-menu
     name: Restore This Mac Stop All, row Rename and Message in the popover
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -123471,6 +123471,8 @@ phases:
     depends_on:
     - v141.swift-workspace
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-31T12:23:04.627719Z'
   - id: v141.reader
     name: Keep the native Reader fast, faithful and safe across preview/Original
     status: done
