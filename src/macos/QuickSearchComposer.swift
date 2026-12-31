@@ -31,7 +31,9 @@ struct QuickSearchComposer: View {
     private var sending: Bool { store.composerStatus == .sending }
     private var verificationNotice: String? { store.composerVerificationNotice }
     private var connected: Bool { app.hub(draft.pin.authority.hub)?.readiness == .connected }
-    private var editable: Bool { !app.draftEditFenceActive && !sending && (verificationNotice == nil || store.sendProtectionExpired) }
+    private var editable: Bool {
+        store.draft?.pin == draft.pin && !app.draftEditFenceActive && !sending && (verificationNotice == nil || store.sendProtectionExpired)
+    }
     private var canSubmit: Bool {
         guard !app.draftEditFenceActive, connected, verificationNotice == nil,
               let live = store.draft, live.pin == draft.pin, !live.text.trimmedWhitespace.isEmpty else { return false }
@@ -49,7 +51,7 @@ struct QuickSearchComposer: View {
         VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
             destinationBar
             ComposerField(editor: draft.pin.editor, text: Binding(get: {
-                guard let live = store.draft, live.pin == draft.pin else { return draft.text }
+                guard let live = store.draft, live.pin == draft.pin else { return "" }
                 return live.text
             }, set: { text in
                 guard store.draft?.pin == draft.pin, editable else { return }
@@ -145,7 +147,7 @@ struct QuickSearchComposer: View {
         return VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
             HStack(spacing: CitoTokens.Spacing.small) {
                 destinationLine(Text("\(prefix) \(target)"), help: "\(destinationPrefix) \(label)")
-                if directory || browsingAway {
+                if browsingAway {
                     let shape = Capsule(style: .circular)
                     Text("Draft target").font(CitoTokens.meta.weight(.semibold))
                         .foregroundStyle(CitoTokens.foreground(.muted))
@@ -155,7 +157,7 @@ struct QuickSearchComposer: View {
                         .fixedSize()
                 }
             }
-            if directory {
+            if directory && browsingAway {
                 destinationLine(Text(verbatim: address).font(CitoTokens.opaqueValue)
                     .foregroundColor(CitoTokens.foreground(.muted)), help: address)
                     .padding(.leading, CitoTokens.Spacing.page)

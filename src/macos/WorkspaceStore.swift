@@ -106,8 +106,6 @@ final class WorkspaceStore: ObservableObject {
         var canSetEveryone: Bool { inbox?.canSetScope == true }
     }
 
-    // Kept for the exhaustive switch in the Wave 1 Quick Search view.
-    enum DeviceFilter: Hashable { case all, device(OpaqueString) }
     enum DeviceScope: Hashable { case all, device(OpaqueString), cloudRemoteMCP }
     enum DirectoryType: Hashable { case all, people, harness(String) }
 
@@ -168,9 +166,9 @@ final class WorkspaceStore: ObservableObject {
         let offset: UInt64?
         let snapshot: String?
         let restoreOffset: UInt64?
-        let selection: DirectorySelection?
+        var selection: DirectorySelection?
     }
-    private var deferredQuery: QueryIntent?
+    @Published private var deferredQuery: QueryIntent?
 
     private struct QueryRequest {
         let id: String
@@ -198,6 +196,38 @@ final class WorkspaceStore: ObservableObject {
     enum DirectorySelection: Equatable {
         case peer(OpaqueString), candidate(hub: String, harness: String, session: OpaqueString)
     }
+    enum DirectoryControl: Equatable {
+        case rename, visibility, listenMode, stop
+    }
+
+    fileprivate struct DirectoryControlTarget: Equatable {
+        enum Route: Equatable {
+            case reviewed(NodeControlReview)
+            case local(LocalBinding, session: OpaqueString)
+            case visibility(OpaqueString, binding: LocalBinding?, scope: String?)
+        }
+        let hub: ChannelAuthority
+        let listener: OpaqueString
+        let route: Route
+        var host: OpaqueString?
+        var mode: ChannelAttachment.ListenMode?
+    }
+
+    struct InspectorRename {
+        let peer: RemotePeer
+        fileprivate var generation: UUID
+        fileprivate let owner: ComposerAttempts.Owner
+        fileprivate let target: DirectoryControlTarget
+        fileprivate var submission: (id: String, draft: AppStore.Draft)?
+        var pending: Bool { submission != nil }
+        var failure: String?
+
+        func owns(_ row: RemotePeer) -> Bool {
+            peer.hub == row.hub && peer.routeID.utf8.elementsEqual(row.routeID.utf8) &&
+                peer.listener_id.utf8.elementsEqual(row.listener_id.utf8)
+        }
+    }
+
     private enum ActivityValidity: Equatable {
         case current
         case revoked(incomingSnapshot: OpaqueString?)
@@ -223,15 +253,12 @@ final class WorkspaceStore: ObservableObject {
     @Published private(set) var isOpen = false
     @Published private(set) var directory: DirectoryFrame.Page?
     @Published private(set) var directoryCoverage: DirectoryFrame.Page.Coverage?
-    @Published private(set) var queryPending = false
+    var queryPending: Bool { request != nil || deferredQuery != nil }
     @Published private(set) var error: String?
     @Published private(set) var selectedDeviceScope = DeviceScope.all
-    var selectedDeviceFilter: DeviceFilter {
-        if case .device(let id) = selectedDeviceScope { return .device(id) }
-        return .all
-    }
     private(set) var deviceHandoff: MenuStore.DirectoryDevice?
     @Published private(set) var directorySelection: DirectorySelection?
+    @Published private(set) var inspectorRename: InspectorRename?
     @Published private(set) var selectedActivity: ActivityRowID?
     @Published private(set) var activity: ActivityPage?
     @Published private var supportsSent = false
@@ -249,7 +276,15 @@ final class WorkspaceStore: ObservableObject {
     var unreadCount: Int? { app?.unreadCount }
     var scopedUnreadCount: Int? { activity?.activity_unread_count }
     @Published private(set) var approvalReview: ApprovalReview?
-    @Published private(set) var draft: ComposerAttempts.Draft?
+    @Published private var activeDraft: ComposerAttempts.Draft?
+    private(set) var draft: ComposerAttempts.Draft? {
+        get {
+            guard let activeDraft, let owner = ComposerAttempts.Owner(activeDraft.pin.authority),
+                  currentDraftAuthority(owner.hub).flatMap(ComposerAttempts.Owner.init) == owner else { return nil }
+            return activeDraft
+        }
+        set { activeDraft = newValue }
+    }
     @Published private(set) var composerStatus = ComposerStatus.ready
     @Published private(set) var authRecoveryBanner: AuthRecoveryBanner?
     @Published private(set) var composerDisplayTarget: String?
@@ -262,11 +297,8 @@ final class WorkspaceStore: ObservableObject {
     private var visit = 0
     private var revision = 0
     private var directoryRevision: DirectoryRevision?
-    // The last resolver scope can still watch revisions while no rows are displayed.
-    private var revisionScopeHubs: (selector: Query, hubs: [String])?
-    // Membership for the current visit and selector, not coverage of the refreshed rows.
-    private var publicationHubs: Set<String> = []
-    private var request: QueryRequest?
+    private var resolver: (scope: DirectoryCoverage.Scope, membership: DirectoryCoverage.Membership?)?
+    @Published private var request: QueryRequest?
     @Published private var enrollment: Enrollment?
     @Published private(set) var enrollmentFeedback: EnrollmentFeedback?
     var enrollmentPending: Bool { enrollment != nil }
@@ -288,7 +320,20 @@ final class WorkspaceStore: ObservableObject {
     private var replyReviews: [String: ReplyReview] = [:]
     private var deferredReplyReads: [ActivityRowID: ReplyReview] = [:]
     private static let activityMutationLimit = 128
-    private var replySource: (row: ActivityItem, scope: DirectoryQueryAttempt.Scope)?
+    private typealias ReplySource = (row: ActivityItem, scope: DirectoryQueryAttempt.Scope)
+    private struct ParkedDraft {
+        var draft: ComposerAttempts.Draft
+        let display: String?
+    }
+    private var replySource: ReplySource?
+    private var parkedDrafts: [ComposerAttempts.Owner: ParkedDraft] = [:]
+    private var parkedRenames: [ComposerAttempts.Owner: (rename: InspectorRename, draft: AppStore.Draft)] = [:]
+    var hasParkedDrafts: Bool { !parkedDrafts.isEmpty || !parkedRenames.isEmpty }
+
+    private func currentDraftAuthority(_ hub: String) -> ControlFence? {
+        guard let row = app?.hub(hub), row.hasEstablishedAuthority else { return nil }
+        return ControlFence(row)
+    }
     private var supportsLookup = false
     private var composerTimer: Timer?
     private var authorityByHub: [String: ControlFence] = [:]
@@ -466,13 +511,6 @@ final class WorkspaceStore: ObservableObject {
         }
     }
 
-    func selectDevice(_ filter: DeviceFilter) {
-        switch filter {
-        case .all: selectDeviceScope(.all)
-        case .device(let id): selectDeviceScope(.device(id))
-        }
-    }
-
     func selectDeviceScope(_ scope: DeviceScope) {
         switch scope {
         case .device(let id) where !deviceIDs.contains(id): return
@@ -507,9 +545,9 @@ final class WorkspaceStore: ObservableObject {
     func close() {
         guard isOpen else { return }
         isOpen = false
-        revisionScopeHubs = nil
+        resolver = nil
         // Closing the view does not cancel writes already issued to the daemon.
-        selectDevice(.all)
+        selectDeviceScope(.all)
         invalidatePage()
         app?.closeWorkspaceSubscriptionIfIdle()
     }
@@ -518,8 +556,8 @@ final class WorkspaceStore: ObservableObject {
         var next = requested
         if next.filter == .sent && !supportsSent { next.filter = .me }
         guard query != next else { return }
-        if next.hub != query.hub || next.mode != query.mode { selectDevice(.all) }
-        revisionScopeHubs = nil
+        if next.hub != query.hub || next.mode != query.mode { selectDeviceScope(.all) }
+        resolver = nil
         query = next
         revision += 1
         invalidatePage()
@@ -533,7 +571,6 @@ final class WorkspaceStore: ObservableObject {
 
     func resumeQuery() {
         guard let intent = deferredQuery else { return }
-        deferredQuery = nil
         sendQuery(intent.op, offset: intent.offset, snapshot: intent.snapshot,
                   restoreOffset: intent.restoreOffset, restoring: intent.selection)
     }
@@ -561,10 +598,11 @@ final class WorkspaceStore: ObservableObject {
         guard let app, let scope = queryScope else { return }
         if !app.canDispatchQuery(from: self) {
             let verb = deferredQuery?.op == .openDirectory ? .openDirectory : op
-            deferredQuery = .init(op: verb, offset: offset, snapshot: snapshot, restoreOffset: restoreOffset, selection: selection)
-            if !queryPending { queryPending = true }
+            deferredQuery = .init(op: verb, offset: offset, snapshot: snapshot, restoreOffset: restoreOffset,
+                                  selection: selection)
             return
         }
+        deferredQuery = nil
         var fields: [String: Any] = ["hub": query.hub, "query": query.text.wrappedValue, "mode": query.mode.rawValue,
                                     "scope": query.scope.rawValue, "filter": query.filter.rawValue,
                                     "harness": query.harness, "harness_mode": query.harnessMode]
@@ -581,10 +619,10 @@ final class WorkspaceStore: ObservableObject {
             request = .init(id: id, selector: query, scope: scope, offset: fields["activity_offset"] as? UInt64,
                             restoreOffset: restoreOffset, selection: restoredSelection)
             app.ownQuery(id, for: self)
-            if !queryPending { queryPending = true }
             if error != nil { error = nil }
-        } else if queryPending {
-            queryPending = false
+        } else {
+            retireQuery()
+            error = "Could not load the requested page. Refresh to try again."
         }
     }
 
@@ -596,7 +634,6 @@ final class WorkspaceStore: ObservableObject {
 
     private func invalidatePage() {
         retireEnrollment()
-        publicationHubs.removeAll()
         clearPage()
     }
 
@@ -604,7 +641,6 @@ final class WorkspaceStore: ObservableObject {
         if let request { app?.retire(request.id) }
         request = nil
         deferredQuery = nil
-        if queryPending { queryPending = false }
     }
 
     private func clearPage() {
@@ -652,29 +688,40 @@ final class WorkspaceStore: ObservableObject {
             scheduleComposerExpiry()
         }
         if let publication, changed.contains(publication.authority.hub) { self.publication = nil }
+        if let activeDraft, draft == nil, app?.draftEditFenceActive == false { parkComposer(activeDraft) }
+        synchronizeInspectorRename()
         if let draft, changed.contains(draft.pin.authority.hub) {
             composerStatus = .blocked("The Hub or account changed. Your draft is preserved.")
         }
+        if activeDraft == nil {
+            let owners = parkedDrafts.keys.filter { currentDraftAuthority($0.hub).flatMap(ComposerAttempts.Owner.init) == $0 }
+            if owners.count == 1, let owner = owners.first { restoreComposer(owner) }
+        }
         let added = next.keys.filter { authorityByHub[$0] == nil }
-        let scopeAuthorityChanged = !changed.isEmpty || !added.isEmpty
-        if scopeAuthorityChanged { revisionScopeHubs = nil }
+        let scopeAuthorityChanged = (changed + added).contains(where: observesHub)
         if let enrollment, next[enrollment.authority.hub] != enrollment.authority { retireEnrollment() }
         authorityByHub = next
         attempts.didReceiveLiveState()
         var changedRevision = false
+        var membershipChanged = false
         if let new = snapshot.directory_revision {
             let old = directoryRevision
             directoryRevision = new
-            if !query.hub.isEmpty {
+            if let resolver, let membership = resolver.membership {
+                membershipChanged = Set((old?.order ?? []).filter(membership.includes).map(OpaqueString.init(wrappedValue:))) !=
+                    Set(new.order.filter(membership.includes).map(OpaqueString.init(wrappedValue:)))
+                changedRevision = resolver.scope.hubs.contains { old?.by_hub[$0] != new.by_hub[$0] }
+            } else if let resolver, resolver.scope.all_hubs != true {
+                changedRevision = resolver.scope.hubs.contains { old?.by_hub[$0] != new.by_hub[$0] }
+            } else if query.mode == .activity, !query.hub.isEmpty {
                 changedRevision = old?.by_hub[query.hub] != new.by_hub[query.hub]
-            } else if let watch = revisionScopeHubs, watch.selector == query {
-                changedRevision = watch.hubs.contains { old?.by_hub[$0] != new.by_hub[$0] }
             } else {
                 changedRevision = old != new
             }
         }
         guard acceptActivityCapability(page) else { return }
-        if isOpen && scopeAuthorityChanged {
+        if isOpen && (scopeAuthorityChanged || membershipChanged) {
+            if membershipChanged { resolver = nil }
             revision += 1
             invalidatePage()
             sendQuery(.queryDirectory)
@@ -693,9 +740,15 @@ final class WorkspaceStore: ObservableObject {
         }
     }
 
-    private func updateRevisionScope(_ scope: DirectoryCoverage.Scope?, for selector: Query) {
-        guard selector == query, selector.mode == .directory, let scope else { return }
-        revisionScopeHubs = scope.all_hubs == true ? nil : (selector, scope.hubs)
+    private func observesHub(_ name: String) -> Bool {
+        if query.mode == .activity { return query.hub.isEmpty || query.hub == name }
+        guard let resolver, resolver.scope.all_hubs != true else { return true }
+        return resolver.scope.constraint == .resolved && resolver.scope.hubs.contains(name)
+    }
+
+    private func updateResolver(_ scope: DirectoryCoverage.Scope?, membership: DirectoryCoverage.Membership?) {
+        guard query.mode == .directory, let scope else { return }
+        resolver = (scope, membership)
     }
 
     func applyDirectory(_ page: DirectoryFrame, request id: String) {
@@ -703,9 +756,7 @@ final class WorkspaceStore: ObservableObject {
         guard acceptActivityCapability(page.activity) else { return }
         if query.mode == .activity {
             guard activityMatches(page.activity), (page.activity.activity_offset ?? 0) == (request.offset ?? 0) else {
-                publicationHubs.removeAll()
                 if activityValidity != .current { clearActivityPage() }
-                queryPending = false
                 error = "Activity changed. Refresh to review the latest page."
                 return
             }
@@ -723,11 +774,10 @@ final class WorkspaceStore: ObservableObject {
             guard page.selector.query.map(OpaqueString.init(wrappedValue:)) == query.text,
                   page.selector.scope == query.scope.rawValue, page.selector.harness == query.harness,
                   page.selector.harness_mode == nil || page.selector.harness_mode == query.harnessMode else {
-                publicationHubs.removeAll()
+                resolver = nil
                 deviceTitleIndex.removeAll()
                 if directory != nil { directory = nil }
                 if directorySelection != nil { directorySelection = nil }
-                queryPending = false
                 error = "The Directory reply did not match this search. Refresh to try again."
                 return
             }
@@ -737,7 +787,7 @@ final class WorkspaceStore: ObservableObject {
             }
             let coverage = page.directory?.coverage(for: query.hub)
             if directoryCoverage != coverage { directoryCoverage = coverage }
-            updateRevisionScope(page.directory?.effective_scope, for: request.selector)
+            updateResolver(page.directory?.effective_scope, membership: page.directory?.directory_membership)
             let selection = directorySelection ?? request.selection
             switch selection {
             case .peer(let id) where visiblePeers.contains(where: { $0.routeID.utf8.elementsEqual(id.wrappedValue.utf8) }):
@@ -750,8 +800,6 @@ final class WorkspaceStore: ObservableObject {
                 if directorySelection != nil { directorySelection = nil }
             }
         }
-        publicationHubs = publicationMembership(page.directory?.effective_scope)
-        queryPending = false
     }
 
     func applyPassiveActivity(_ page: ActivityPage) {
@@ -821,22 +869,17 @@ final class WorkspaceStore: ObservableObject {
             case .failed, .unknown, .authorityChanged:
                 if result.outcome == .authorityChanged {
                     retireEnrollment()
-                    publicationHubs.removeAll()
-                    revisionScopeHubs = nil
+                    resolver = nil
                     if query.mode == .activity { clearActivityPage() }
                 } else {
-                    updateRevisionScope(failure?.effective_scope, for: current.selector)
+                    updateResolver(failure?.effective_scope, membership: failure?.directory_membership)
                 }
                 if let offset = current.offset, receipt?.error_code == .staleGeneration {
                     sendQuery(.queryDirectory, restoreOffset: offset)
                 } else if result.followUp == .retryDirectory(current.scope) {
-                    sendQuery(.queryDirectory, offset: current.offset, restoreOffset: current.restoreOffset, restoring: current.selection)
+                    sendQuery(.queryDirectory, offset: current.offset, restoreOffset: current.restoreOffset,
+                              restoring: current.selection)
                 } else {
-                    if let scope = failure?.effective_scope, result.outcome != .authorityChanged {
-                        let membership = publicationMembership(scope)
-                        if query.mode == .directory { publicationHubs = membership }
-                        else { publicationHubs.formIntersection(membership) }
-                    }
                     if query.mode == .directory {
                         deviceTitleIndex.removeAll()
                         if directory != nil { directory = nil }
@@ -852,10 +895,9 @@ final class WorkspaceStore: ObservableObject {
             }
             // A decoded matching page restores validity in applyActivity. Only
             // an outstanding retry may keep a revoked page on screen otherwise.
-            if request == nil, deferredQuery == nil, activityValidity != .current { clearActivityPage() }
-            let pending = request != nil || deferredQuery != nil
-            if queryPending != pending { queryPending = pending }
+            if !queryPending, activityValidity != .current { clearActivityPage() }
         }
+        settleInspectorRename(result)
         if let enrollment, result.requestID == enrollment.id {
             self.enrollment = nil
             // A matching refresh may no longer list the candidate (it may now be a peer).
@@ -1052,6 +1094,7 @@ final class WorkspaceStore: ObservableObject {
         guard selection != directorySelection else { return }
         if enrollment?.composeOnCommit == true { enrollment?.composeOnCommit = false }
         request?.selection = selection
+        deferredQuery?.selection = selection
         directorySelection = selection
     }
 
@@ -1076,6 +1119,231 @@ final class WorkspaceStore: ObservableObject {
               app.copyFeedback.perform(Self.addressCopyKey(live.routeID), copy: { copyText(live.directoryCopyAddress) }) else { return false }
         app.emit(.init(.recordDirectoryReference, fields: ["scoped_id": live.routeID]))
         return true
+    }
+
+    private func attachment(for peer: RemotePeer) -> ChannelAttachment? {
+        let host: OpaqueString
+        switch selectedDeviceScope {
+        case .cloudRemoteMCP: return nil
+        case .device(let selected): host = selected
+        case .all:
+            let placements = Set(peer.placements)
+            guard placements.count == 1, let only = placements.first?.deviceID else { return nil }
+            host = only
+        }
+        let matches = (peer.attachments ?? []).filter { $0.placement?.deviceID == host }
+        guard matches.count == 1 else { return nil }
+        return matches.first
+    }
+
+    func directoryListenMode(_ peer: RemotePeer) -> ChannelAttachment.ListenMode? {
+        attachment(for: peer)?.listenMode
+    }
+
+    private func controlTarget(_ control: DirectoryControl, for peer: RemotePeer) -> DirectoryControlTarget? {
+        guard peer.is_self_principal == true, !peer.listener_id.isEmpty, let name = peer.hub,
+              let hub = app?.hub(name), let authority = hub.action_authority, authority.hub == name,
+              authority.instance?.isEmpty == false else { return nil }
+        let listener = OpaqueString(wrappedValue: peer.listener_id)
+        let local: DirectoryControlTarget.Route? = {
+            guard let binding = peer.local_binding, binding.status == "ACTIVE",
+                  binding.listener_id.utf8.elementsEqual(peer.listener_id.utf8),
+                  let session = peer.session_id, !session.isEmpty else { return nil }
+            return .local(binding, session: .init(wrappedValue: session))
+        }()
+        switch control {
+        case .visibility:
+            guard hub.readiness == .connected, hub.supportsSessionVisibility, peer.can_set_scope == true,
+                  let generation = peer.scopeGeneration, !generation.wrappedValue.isEmpty else { return nil }
+            return .init(hub: authority, listener: listener, route: .visibility(generation, binding: peer.local_binding, scope: peer.scope))
+        case .rename:
+            guard hub.readiness == .connected, peer.can_rename == true else { return nil }
+            guard let route = peer.nodeRenameReview.map(DirectoryControlTarget.Route.reviewed) ?? local else { return nil }
+            return .init(hub: authority, listener: listener, route: route)
+        case .listenMode, .stop:
+            guard peer.harness != "human", (control == .stop ? peer.can_stop : peer.can_pin) == true,
+                  let attachment = attachment(for: peer), let host = attachment.placement?.deviceID,
+                  control == .stop || attachment.listenMode != nil else { return nil }
+            let route: DirectoryControlTarget.Route
+            if hub.readiness == .connected, let review = attachment.attachmentReview { route = .reviewed(review) }
+            else if attachment.is_local, let local { route = local }
+            else { return nil }
+            return .init(hub: authority, listener: listener, route: route, host: host,
+                         mode: control == .listenMode ? attachment.listenMode : nil)
+        }
+    }
+
+    private func currentControl(_ control: DirectoryControl, for peer: RemotePeer) -> DirectoryControlTarget? {
+        guard directoryActionsAvailable, app?.draftEditFenceActive == false,
+              let target = controlTarget(control, for: peer) else { return nil }
+        let matches = visiblePeers.filter { $0.hub == peer.hub && $0.routeID.utf8.elementsEqual(peer.routeID.utf8) }
+        guard matches.count == 1, let live = matches.first, controlTarget(control, for: live) == target else { return nil }
+        return target
+    }
+
+    func canControl(_ control: DirectoryControl, peer: RemotePeer) -> Bool {
+        currentControl(control, for: peer) != nil
+    }
+
+    private func submitControl(_ target: DirectoryControlTarget, peer: RemotePeer,
+                               title: String? = nil, visibility: SessionVisibility? = nil) -> String? {
+        guard let app, let name = target.hub.hub, let hub = app.hub(name),
+              hub.action_authority == target.hub,
+              directorySelection == .peer(.init(wrappedValue: peer.routeID)) else { return nil }
+        let listener = target.listener.wrappedValue
+        let verb: ControlCommand.AttachmentAction = target.mode.map { $0 == .manual ? .unpin : .pin } ?? .stop
+        var fields: [String: Any] = ["hub": name, "listener_id": listener, "expected_authority": target.hub.wireValue]
+        let op: OutboundOp
+        switch target.route {
+        case .reviewed(let review):
+            let command: ControlCommand
+            if let host = target.host { command = .attachment(listenerID: listener, hostID: host.wrappedValue, action: verb) }
+            else if let title { command = .node(listenerID: listener, action: .rename(title: title)) }
+            else { return nil }
+            guard let data = try? JSONEncoder().encode(command),
+                  let wire = try? JSONSerialization.jsonObject(with: data) else { return nil }
+            fields["command"] = wire
+            fields["expected_node_control"] = review.wireValue
+            op = .control
+        case .local(let binding, let session):
+            fields["expected_binding"] = binding.wireValue
+            fields["harness"] = peer.harness
+            fields["session_id"] = session.wrappedValue
+            fields["host_id"] = target.host?.wrappedValue
+            if let title { fields["title"] = title; op = .renameSession }
+            else if verb == .stop { op = .unlistenSession }
+            else { fields["listen_mode"] = verb == .pin ? "manual" : "auto"; op = .setListenMode }
+        case .visibility(let generation, let binding, let scope):
+            guard let visibility, visibility.rawValue != scope else { return nil }
+            fields["scope"] = visibility.rawValue
+            fields["expected_scope_generation"] = generation.wrappedValue
+            fields["expected_binding"] = binding?.wireValue as Any? ?? NSNull()
+            op = .setScope
+        }
+        // The daemon reviews the submitted Node/binding. Presentation can move
+        // off this row while the write is in flight; correlate against its Hub.
+        let fence = ControlFence(hub)
+        return app.submit(.init(op, fields: fields), fence: { [weak app] in
+            app?.hub(name)?.action_authority == target.hub ? fence : nil
+        })
+    }
+
+    func changeDirectoryVisibility(_ visibility: SessionVisibility, peer: RemotePeer) {
+        guard let target = currentControl(.visibility, for: peer) else { return }
+        _ = submitControl(target, peer: peer, visibility: visibility)
+    }
+
+    func toggleDirectoryListenMode(_ peer: RemotePeer) {
+        guard let target = currentControl(.listenMode, for: peer) else { return }
+        _ = submitControl(target, peer: peer)
+    }
+
+    func requestDirectoryStop(_ peer: RemotePeer, title: String) {
+        guard let app, let target = currentControl(.stop, for: peer), let scope = queryScope else { return }
+        let current = { [weak self] in
+            self?.queryScope?.visit == scope.visit && self?.directorySelection == .peer(.init(wrappedValue: peer.routeID)) &&
+                self?.currentControl(.stop, for: peer) == target
+        }
+        app.enqueue(.init(surface: .directory, title: "Stop this session?",
+                          detail: "\(title) will stop listening on \(deviceName(for: peer)).", acceptTitle: "Stop Session",
+                          defaultAction: .cancel, destructive: true, isCurrent: current,
+                          complete: { [weak self] in if $0 && current() { _ = self?.submitControl(target, peer: peer) } }))
+    }
+
+    func beginInspectorRename(_ peer: RemotePeer) {
+        synchronizeInspectorRename()
+        guard let app, inspectorRename == nil, app.drafts[.rename] == nil,
+              let target = currentControl(.rename, for: peer),
+              let owner = peer.hub.flatMap(currentDraftAuthority).flatMap(ComposerAttempts.Owner.init),
+              directorySelection == .peer(.init(wrappedValue: peer.routeID)) else { return }
+        if let parked = parkedRenames[owner] {
+            if parked.rename.owns(peer) { restoreInspectorRename(owner) }
+            return
+        }
+        guard app.edit(.rename, text: peer.title ?? "", original: peer.title ?? ""),
+              let draft = app.drafts[.rename] else { return }
+        inspectorRename = .init(peer: peer, generation: draft.generation, owner: owner, target: target)
+    }
+
+    func inspectorRenameText(for peer: RemotePeer) -> AppStore.Draft? {
+        guard let rename = inspectorRename, rename.owns(peer), let app,
+              currentDraftAuthority(rename.owner.hub).flatMap(ComposerAttempts.Owner.init) == rename.owner,
+              let draft = app.drafts[.rename], draft.generation == rename.generation else { return nil }
+        return draft
+    }
+
+    func editInspectorRename(_ value: String, peer: RemotePeer) {
+        guard inspectorRename?.pending == false, inspectorRenameText(for: peer) != nil else { return }
+        if app?.edit(.rename, text: value) == true { inspectorRename?.failure = nil }
+    }
+
+    private func inspectorRenameTarget(for peer: RemotePeer) -> DirectoryControlTarget? {
+        guard let rename = inspectorRename, let target = currentControl(.rename, for: peer),
+              target.listener == rename.target.listener, target.route == rename.target.route,
+              peer.title.map(OpaqueString.init(wrappedValue:)) == rename.peer.title.map(OpaqueString.init(wrappedValue:)) else { return nil }
+        return target
+    }
+
+    func canSaveInspectorRename(_ peer: RemotePeer) -> Bool {
+        guard inspectorRename?.pending == false, let text = inspectorRenameText(for: peer), text.dirty,
+              inspectorRenameTarget(for: peer) != nil else { return false }
+        return !text.text.wrappedValue.trimmedWhitespace.isEmpty && text.text.wrappedValue.unicodeScalars.count <= 128
+    }
+
+    func saveInspectorRename(_ peer: RemotePeer) {
+        guard canSaveInspectorRename(peer), let target = inspectorRenameTarget(for: peer), let draft = inspectorRenameText(for: peer),
+              let id = submitControl(target, peer: peer, title: draft.text.wrappedValue) else { return }
+        inspectorRename?.failure = nil
+        inspectorRename?.submission = (id, draft)
+    }
+
+    @discardableResult
+    func cancelInspectorRename() -> Bool {
+        guard let app, !app.draftEditFenceActive, let rename = inspectorRename, !rename.pending,
+              inspectorRenameText(for: rename.peer) != nil else { return false }
+        app.discard(.rename)
+        inspectorRename = nil
+        return true
+    }
+
+    private func synchronizeInspectorRename() {
+        guard let app, !app.draftEditFenceActive else { return }
+        if var rename = inspectorRename, inspectorRenameText(for: rename.peer) == nil {
+            if let draft = app.drafts[.rename], draft.generation == rename.generation {
+                if let submission = rename.submission {
+                    app.retire(submission.id)
+                    rename.submission = nil
+                    rename.failure = "Rename could not be confirmed. Refresh before trying again."
+                }
+                if draft.dirty { parkedRenames[rename.owner] = (rename, draft) }
+                app.discard(.rename)
+            }
+            inspectorRename = nil
+        }
+        let owners = parkedRenames.keys.filter { currentDraftAuthority($0.hub).flatMap(ComposerAttempts.Owner.init) == $0 }
+        if owners.count == 1, let owner = owners.first { restoreInspectorRename(owner) }
+    }
+
+    private func restoreInspectorRename(_ owner: ComposerAttempts.Owner) {
+        guard inspectorRename == nil, let app, app.drafts[.rename] == nil, var parked = parkedRenames[owner],
+              app.edit(.rename, text: parked.draft.text.wrappedValue, original: parked.draft.original.wrappedValue),
+              let draft = app.drafts[.rename] else { return }
+        parked.rename.generation = draft.generation
+        inspectorRename = parked.rename
+        parkedRenames[owner] = nil
+    }
+
+    private func settleInspectorRename(_ result: ReceiptTracker.Settlement) {
+        guard let rename = inspectorRename, let submission = rename.submission, submission.id == result.requestID else { return }
+        inspectorRename?.submission = nil
+        if result.outcome == .committed, let receipt = result.receipt,
+           receipt.target?.hub == rename.peer.hub,
+           receipt.target?.listener_id?.utf8.elementsEqual(rename.target.listener.wrappedValue.utf8) == true {
+            app?.commit(.rename, submitted: submission.draft)
+            if app?.drafts[.rename]?.generation != rename.generation { inspectorRename = nil }
+        } else {
+            inspectorRename?.failure = result.receipt?.error ?? "Rename could not be confirmed. Refresh before trying again."
+        }
     }
 
     func canListen(_ candidate: DirectoryCandidate) -> Bool {
@@ -1399,14 +1667,20 @@ final class WorkspaceStore: ObservableObject {
 
     private func pinComposer(hub: String, target: String, display: String, origin: ComposerAttempts.Pin.Origin,
                              recipient: ComposerAttempts.Pin.Recipient? = nil,
-                             replySource source: (row: ActivityItem, scope: DirectoryQueryAttempt.Scope)? = nil) -> Bool {
-        guard let app, !app.draftEditFenceActive, !target.isEmpty, let authority = app.hub(hub) else { return false }
+                             replySource source: ReplySource? = nil) -> Bool {
+        guard let app, !app.draftEditFenceActive, !target.isEmpty, app.hub(hub)?.readiness == .connected,
+              let authority = currentDraftAuthority(hub), let owner = ComposerAttempts.Owner(authority) else { return false }
+        if let activeDraft, draft == nil { parkComposer(activeDraft) }
+        if activeDraft == nil, let parked = parkedDrafts[owner] {
+            guard parked.draft.pin.target.utf8.elementsEqual(target.utf8), parked.draft.pin.origin == origin else { return false }
+            restoreComposer(owner)
+        }
         if let draft {
             if draft.pin.authority.hub == hub && draft.pin.target.utf8.elementsEqual(target.utf8) && draft.pin.origin == origin { return true }
             guard draft.text.isEmpty, attempts.pending == nil else { return false }
             app.discard(draft.pin.origin.mode == .directory ? .composer : .reply)
         }
-        draft = .init(pin: .init(editor: UUID(), authority: .init(authority), target: target, origin: origin, recipient: recipient))
+        draft = .init(pin: .init(editor: UUID(), authority: authority, target: target, origin: origin, recipient: recipient))
         replySource = source
         composerDisplayTarget = display
         composerStatus = .ready
@@ -1444,6 +1718,30 @@ final class WorkspaceStore: ObservableObject {
         }
         if !opened { app?.notice("Draft in progress", "Finish or cancel the pinned draft before starting another message.") }
         return opened
+    }
+
+    private func parkComposer(_ draft: ComposerAttempts.Draft) {
+        if let owner = ComposerAttempts.Owner(draft.pin.authority), !draft.text.isEmpty || draft.protectionDeadline != nil {
+            parkedDrafts[owner] = .init(draft: draft, display: composerDisplayTarget)
+        }
+        app?.discard(draft.pin.origin.mode == .directory ? .composer : .reply)
+        activeDraft = nil
+        replySource = nil
+        composerDisplayTarget = nil
+        composerStatus = .ready
+    }
+
+    private func restoreComposer(_ owner: ComposerAttempts.Owner) {
+        guard let app, activeDraft == nil, var parked = parkedDrafts[owner],
+              let authority = currentDraftAuthority(owner.hub), ComposerAttempts.Owner(authority) == owner,
+              app.edit(parked.draft.pin.origin.mode == .directory ? .composer : .reply, text: parked.draft.text) else { return }
+        parked.draft.restore(for: authority)
+        parkedDrafts[owner] = nil
+        draft = parked.draft
+        // An old parent observation is not a current read/ACK pre-image.
+        replySource = nil
+        composerDisplayTarget = parked.display
+        composerStatus = parked.draft.protectionDeadline == nil ? .ready : .checkSendStatus
     }
 
     func editComposer(_ text: String) {
@@ -1585,10 +1883,11 @@ final class WorkspaceStore: ObservableObject {
 
     func receiveComposer(_ receipt: ReceiptEnvelope) {
         var draft = draft
+        let wasVisible = draft != nil
         let hub = receipt.request_id.flatMap(attempts.hub(for:))
         let fence = hub.flatMap { app?.hub($0) }.map { ControlFence($0) }
         guard let result = attempts.receive(receipt, current: fence, draft: &draft) else { return }
-        self.draft = draft
+        if wasVisible { self.draft = draft }
         if receipt.committed == true, result.outcome == .accepted,
            let review = replyReviews.removeValue(forKey: result.firstRequest) {
             // Repeated committed replies to one parent need at most one queued ACK.
@@ -1623,19 +1922,17 @@ final class WorkspaceStore: ObservableObject {
     }
 
     private var visiblePublication: ComposerAttempts.Publication? {
-        guard isOpen, !queryPending, let publication, publication.mode == query.mode,
-              publicationHubs.contains(publication.authority.hub) else { return nil }
-        return publication
-    }
-
-    private func publicationMembership(_ scope: DirectoryCoverage.Scope?) -> Set<String> {
-        if let scope, scope.constraint != .resolved { return [] }
-        if query.mode == .directory, scope == nil, !query.text.wrappedValue.isEmpty { return [] }
-        let allowed = scope.map { Set($0.hubs) }
-        return Set(authorityByHub.keys.filter { hub in
-            (query.hub.isEmpty || query.hub == hub) && allowed?.contains(hub) != false &&
-                (query.mode != .activity || activitySearchIncludes(hub))
-        })
+        guard isOpen, let publication, publication.mode == query.mode,
+              let authority = authorityByHub[publication.authority.hub],
+              authority.sharesDraftAuthority(with: publication.authority) else { return nil }
+        let hub = publication.authority.hub
+        if query.mode == .directory, let resolver {
+            return resolver.scope.constraint == .resolved && resolver.scope.hubs.contains(hub) ? publication : nil
+        }
+        // A missing resolver cannot prove membership in a new Directory search.
+        guard query.hub.isEmpty || query.hub == hub else { return nil }
+        if query.mode == .directory { return query.text.wrappedValue.isEmpty ? publication : nil }
+        return activitySearchIncludes(hub) ? publication : nil
     }
 
     private func activitySearchIncludes(_ hub: String) -> Bool {

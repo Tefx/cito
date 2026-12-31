@@ -34,7 +34,10 @@ private struct QuickSearchContent: View {
     @State private var composerFocusRequest: UUID?
     @State private var composerRecipient: (editor: UUID, label: String)?
     @State private var actionError: (selection: WorkspaceStore.DirectorySelection, text: String)?
-    @State private var rename: QuickSearchInspector.Rename?
+    private var rename: WorkspaceStore.InspectorRename? {
+        guard let rename = store.inspectorRename, store.inspectorRenameText(for: rename.peer) != nil else { return nil }
+        return rename
+    }
 
     private var hubs: [Hub] { app.hubs.filter(\.enabled) }
     private var active: Bool { store.isOpen && store.query.mode == .directory }
@@ -125,14 +128,7 @@ private struct QuickSearchContent: View {
             if actionError?.selection != id { actionError = nil }
         }
         .onChange(of: store.query) { _ in inspecting = false; actionError = nil }
-        .onChange(of: store.peers) { peers in
-            rememberComposerRecipient()
-            guard let rename, let submitted = rename.submitted,
-                  let hub = rename.peer.hub.flatMap(app.hub), rename.fence.sharesProfileAuthority(with: ControlFence(hub)),
-                  peers.contains(where: { rename.owns($0) && $0.title?.utf8.elementsEqual(submitted.text.wrappedValue.utf8) == true }) else { return }
-            app.commit(.rename, submitted: submitted)
-            if app.drafts[.rename]?.dirty != true { self.rename = nil }
-        }
+        .onChange(of: store.peers) { _ in rememberComposerRecipient() }
         .onMoveCommand { direction in
             guard searches else { return }
             if direction == .down { move(by: 1) }
@@ -324,9 +320,7 @@ private struct QuickSearchContent: View {
             .contextMenu(forSelectionType: WorkspaceStore.DirectorySelection.self) { items in
                 if let id = items.first, items.count == 1 {
                     if let peer = store.visiblePeers.first(where: { peerID($0) == id }) {
-                        peerInspector(peer).rowActions(activate: {
-                            store.visiblePeers.contains(peer) && selectResult(id)
-                        }, inspect: inspectSelection)
+                        peerInspector(peer).rowActions(activate: { selectResult(id) }, inspect: inspectSelection)
                     } else if let candidate = candidates.first(where: { candidateID($0) == id }) {
                         Button("Inspect…") { if selectResult(id) { inspectSelection() } }.disabled(!actionsAvailable)
                         if candidate.listenReadiness == .ready {
@@ -405,26 +399,18 @@ private struct QuickSearchContent: View {
     }
 
     private func peerInspector(_ peer: RemotePeer) -> QuickSearchInspector {
-        QuickSearchInspector(store: store, app: app, peer: peer, title: displayTitle(peer), rename: $rename,
+        QuickSearchInspector(store: store, app: app, peer: peer, title: displayTitle(peer),
                              message: { compose(to: peer) }, copy: copyAddress)
     }
 
     private func escape(split: Bool) {
         if store.handleDirectoryEscape(searchFocused: searches, cancelRename: {
-            guard rename != nil else { return false }
-            cancelRename()
-            return true
+            rename != nil && store.cancelInspectorRename()
         }) { return }
         if !split && inspecting { back() } else { close() }
     }
 
-    private func cancelRename() {
-        guard let rename, !app.draftEditFenceActive, rename.request.map(app.isPending) != true else { return }
-        if app.drafts[.rename]?.generation == rename.generation { app.discard(.rename) }
-        self.rename = nil
-    }
-
-    private func strayRename(_ rename: QuickSearchInspector.Rename, compact: Bool) -> some View {
+    private func strayRename(_ rename: WorkspaceStore.InspectorRename, compact: Bool) -> some View {
         let layout = compact ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
         let destination = store.visiblePeers.first(where: rename.owns)
         return layout {
@@ -435,8 +421,8 @@ private struct QuickSearchContent: View {
                 Button("Return to Session") {
                     if let destination { store.selectDirectory(peerID(destination)); inspecting = true }
                 }.disabled(destination == nil)
-                Button("Cancel Rename", action: cancelRename)
-                    .disabled(app.draftEditFenceActive || rename.request.map(app.isPending) == true)
+                Button("Cancel Rename") { store.cancelInspectorRename() }
+                    .disabled(app.draftEditFenceActive || rename.pending)
             }.fixedSize()
         }.font(CitoTokens.secondary).controlSize(.small).padding(CitoTokens.Spacing.small)
     }
@@ -517,9 +503,7 @@ private struct QuickSearchContent: View {
     private var actionablePeer: RemotePeer? { store.directoryActionPeer }
 
     private func listenEnabled(_ candidate: DirectoryCandidate) -> Bool {
-        guard actionsAvailable, !store.enrollmentPending, !app.draftEditFenceActive,
-              candidate.listenReadiness == .ready, let hub = app.hub(candidate.hub) else { return false }
-        return hub.readiness == .connected && hub.action_authority != nil
+        !store.enrollmentPending && store.canListen(candidate)
     }
 
     private func listen(_ candidate: DirectoryCandidate) {

@@ -2,41 +2,26 @@ import SwiftUI
 
 @MainActor
 struct QuickSearchInspector: View {
-    struct Rename {
-        let peer: RemotePeer
-        let fence: ControlFence
-        let generation: UUID
-        var request: String?
-        var submitted: AppStore.Draft?
-
-        func owns(_ row: RemotePeer) -> Bool {
-            peer.hub == row.hub && peer.routeID.utf8.elementsEqual(row.routeID.utf8) &&
-                peer.listener_id.utf8.elementsEqual(row.listener_id.utf8) &&
-                peer.local_binding == row.local_binding &&
-                peer.session_id.map(OpaqueString.init(wrappedValue:)) == row.session_id.map(OpaqueString.init(wrappedValue:))
-        }
-    }
-
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var app: AppStore
     let peer: RemotePeer
     let title: String
-    @Binding var rename: Rename?
     let message: () -> Void
     let copy: (RemotePeer) -> Bool
     @FocusState private var titleFocused: Bool
 
     private var hub: Hub? { peer.hub.flatMap(app.hub) }
     private var live: Bool { store.directoryActionsAvailable }
-    private var manage: Bool { live && peer.is_self_principal == true && hub?.readiness == .connected && !app.draftEditFenceActive }
-    private var pinned: Bool { peer.listen_mode == "manual" }
-    private var editing: Bool { rename?.owns(peer) == true && app.drafts[.rename]?.generation == rename?.generation }
-    private var renamePending: Bool { rename?.request.map(app.isPending) == true }
-    private var canRename: Bool { manage && rename == nil && app.drafts[.rename] == nil }
-    private var canSetVisibility: Bool { peer.can_set_scope == true && hub?.supportsSessionVisibility == true }
+    private var mode: ChannelAttachment.ListenMode? { store.directoryListenMode(peer) }
+    private var pinned: Bool { mode == .manual }
+    private var editing: Bool { store.inspectorRenameText(for: peer) != nil }
+    private var renamePending: Bool { store.inspectorRename?.pending == true }
+    private var hasRename: Bool { store.canControl(.rename, peer: peer) }
+    private var canRename: Bool { hasRename && store.inspectorRename == nil && app.drafts[.rename] == nil }
+    private var canSetVisibility: Bool { store.canControl(.visibility, peer: peer) }
     private var canCompose: Bool { peer.canMessage && hub?.readiness == .connected }
-    private var ownsPeer: Bool { peer.is_self_principal == true }
-    private var canStop: Bool { ownsPeer && peer.can_stop == true }
+    private var canStop: Bool { store.canControl(.stop, peer: peer) }
+    private var canToggleMode: Bool { store.canControl(.listenMode, peer: peer) }
 
     var body: some View {
         ScrollView {
@@ -55,29 +40,27 @@ struct QuickSearchInspector: View {
             Button("Message…") { if activate() { message() } }.disabled(!live || app.draftEditFenceActive)
         }
         Button("Inspect…") { if activate() { inspect() } }.disabled(!live)
-        if ownsPeer {
-            if peer.can_rename == true {
-                Button("Rename…") { if activate() { beginRename(); inspect() } }.disabled(!canRename)
+        if hasRename {
+            Button("Rename…") { if activate() { beginRename(); inspect() } }.disabled(!canRename)
+        }
+        if canToggleMode {
+            Button(pinned ? "Unpin" : "Pin") {
+                if activate() { store.toggleDirectoryListenMode(peer) }
             }
-            if peer.can_pin == true {
-                Button(pinned ? "Unpin" : "Pin") {
-                    if activate() { submit(.attachment(pinned ? .unpin : .pin)) }
-                }.disabled(!manage)
+        }
+        if canSetVisibility {
+            Menu("Visibility") {
+                ForEach(SessionVisibility.allCases, id: \.self) { choice in
+                    Button { if activate() { setVisibility(choice) } } label: {
+                        if peer.scope == choice.rawValue { Label(choice.title, systemImage: "checkmark") }
+                        else { Text(choice.title) }
+                    }.disabled(peer.scope == choice.rawValue)
+                }
             }
-            if canSetVisibility {
-                Menu("Visibility") {
-                    ForEach(SessionVisibility.allCases, id: \.self) { choice in
-                        Button { if activate() { submit(.visibility(choice)) } } label: {
-                            if peer.scope == choice.rawValue { Label(choice.title, systemImage: "checkmark") }
-                            else { Text(choice.title) }
-                        }.disabled(peer.scope == choice.rawValue)
-                    }
-                }.disabled(!manage)
-            }
-            if canStop {
-                Divider()
-                Button("Stop Session…", role: .destructive) { if activate() { requestStop() } }.disabled(!manage)
-            }
+        }
+        if canStop {
+            Divider()
+            Button("Stop Session…", role: .destructive) { if activate() { requestStop() } }
         }
     }
 
@@ -89,7 +72,7 @@ struct QuickSearchInspector: View {
             Text(verbatim: title).font(CitoTokens.title).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
-            if peer.can_rename == true && ownsPeer && !editing {
+            if hasRename && !editing {
                 Button(action: beginRename) { Image(systemName: "pencil") }
                     .buttonStyle(CitoGhostActionStyle()).accessibilityLabel("Rename").help("Rename")
                     .disabled(!canRename)
@@ -99,15 +82,15 @@ struct QuickSearchInspector: View {
 
     @ViewBuilder private var fields: some View {
         if editing {
-            TextField("Session title", text: Binding(get: { app.drafts[.rename]?.text.wrappedValue ?? "" }, set: { value in
-                guard editing, let rename else { return }
-                app.edit(.rename, text: value, original: rename.peer.title ?? "")
-            })).focused($titleFocused).onAppear { titleFocused = true }.onSubmit(saveRename)
+            TextField("Session title", text: Binding(get: { store.inspectorRenameText(for: peer)?.text.wrappedValue ?? "" },
+                                                     set: { store.editInspectorRename($0, peer: peer) }))
+                .focused($titleFocused).onAppear { titleFocused = true }.onSubmit(saveRename)
                 .disabled(app.draftEditFenceActive || renamePending)
             HStack {
-                Button("Cancel", action: cancelRename).disabled(app.draftEditFenceActive || renamePending)
-                Button("Save", action: saveRename).disabled(!canSave)
+                Button("Cancel") { store.cancelInspectorRename() }.disabled(app.draftEditFenceActive || renamePending)
+                Button("Save", action: saveRename).disabled(!store.canSaveInspectorRename(peer))
             }
+            if let failure = store.inspectorRename?.failure { fact(singleLineDisplayText(failure)) }
         }
         if !peer.directoryCopyAddress.isEmpty {
             DirectoryAddress(value: peer.directoryCopyAddress, key: WorkspaceStore.addressCopyKey(peer.routeID),
@@ -118,19 +101,19 @@ struct QuickSearchInspector: View {
                               branch: peer.branch, directory: peer.cwd,
                               device: store.deviceName(for: peer))
         let scope = peer.scope.flatMap(SessionVisibility.init(rawValue:))
-        if let scope, ownsPeer && canSetVisibility {
+        if let scope, canSetVisibility {
             CitoInlineRow(title: SessionVisibility.label, trailing: {
                 CitoSegmentedPicker(label: SessionVisibility.label, options: SessionVisibility.allCases,
-                                    selection: Binding(get: { scope }, set: { submit(.visibility($0)) }),
-                                    title: \.title).fixedSize().disabled(!manage)
+                                    selection: Binding(get: { scope }, set: setVisibility),
+                                    title: \.title).fixedSize()
             })
         } else {
             CitoInlineRow(title: SessionVisibility.label, trailing: { fact(scope?.title ?? "Unknown") })
         }
         CitoInlineRow(title: "Listen Mode", trailing: {
-            fact(pinned ? "Pinned" : (peer.listen_mode == "auto" ? "Automatic" : "Unknown"))
-            if ownsPeer && peer.can_pin == true {
-                Button(pinned ? "Unpin" : "Pin") { submit(.attachment(pinned ? .unpin : .pin)) }.disabled(!manage)
+            fact(pinned ? "Pinned" : (mode == .auto ? "Automatic" : "Unknown"))
+            if canToggleMode {
+                Button(pinned ? "Unpin" : "Pin") { store.toggleDirectoryListenMode(peer) }
             }
         })
         if canCompose || canStop {
@@ -145,7 +128,7 @@ struct QuickSearchInspector: View {
             } trailing: {
                 if canStop {
                     Button("Stop Session…", role: .destructive, action: requestStop)
-                        .buttonStyle(CitoGhostActionStyle(tone: .danger)).disabled(!manage)
+                        .buttonStyle(CitoGhostActionStyle(tone: .danger))
                 }
             }
         }
@@ -155,113 +138,16 @@ struct QuickSearchInspector: View {
         Text(verbatim: value).font(CitoTokens.secondary).foregroundStyle(CitoTokens.foreground(.muted))
     }
 
-    private func beginRename() {
-        guard canRename, peer.can_rename == true, let hub,
-              app.edit(.rename, text: peer.title ?? "", original: peer.title ?? ""), let draft = app.drafts[.rename] else { return }
-        rename = .init(peer: peer, fence: ControlFence(hub), generation: draft.generation)
-    }
-
-    private var canSave: Bool {
-        guard manage, editing, !renamePending, let rename, let hub, rename.fence == ControlFence(hub),
-              let draft = app.drafts[.rename], draft.dirty, peer.can_rename == true else { return false }
-        let text = draft.text.wrappedValue
-        return !text.trimmedWhitespace.isEmpty && text.unicodeScalars.count <= 128
-    }
+    private func beginRename() { store.beginInspectorRename(peer) }
 
     private func saveRename() {
-        guard canSave, (NSApp.keyWindow?.firstResponder as? NSTextInputClient)?.hasMarkedText() != true,
-              let draft = app.drafts[.rename], let id = submit(.rename(draft.text.wrappedValue)) else { return }
-        rename?.request = id
-        rename?.submitted = draft
+        guard (NSApp.keyWindow?.firstResponder as? NSTextInputClient)?.hasMarkedText() != true else { return }
+        store.saveInspectorRename(peer)
     }
 
-    private func cancelRename() {
-        guard editing, !app.draftEditFenceActive, !renamePending else { return }
-        app.discard(.rename)
-        rename = nil
-    }
+    private func requestStop() { store.requestDirectoryStop(peer, title: title) }
 
-    private func requestStop() {
-        guard manage, canStop, let hub, let scope = store.queryScope else { return }
-        let fence = ControlFence(hub)
-        let isCurrent = {
-            manage && store.queryScope == scope && store.directorySelection == .peer(.init(wrappedValue: peer.routeID)) &&
-                store.visiblePeers.contains(peer) && self.hub.map { ControlFence($0) } == fence
-        }
-        app.enqueue(.init(surface: .directory, title: "Stop this session?",
-                          detail: "\(title) will stop listening on its device.", acceptTitle: "Stop Session",
-                          defaultAction: .cancel, destructive: true, isCurrent: isCurrent,
-                          complete: { if $0 && isCurrent() { submit(.attachment(.stop)) } }))
-    }
-
-    private enum Action {
-        case visibility(SessionVisibility), rename(String), attachment(ControlCommand.AttachmentAction)
-    }
-
-    /// Port the Directory action's wire pre-image, rather than changing the Menu's selected Hub.
-    @discardableResult
-    private func submit(_ action: Action) -> String? {
-        guard manage, let hub, let scope = store.queryScope,
-              store.directorySelection == .peer(.init(wrappedValue: peer.routeID)),
-              store.visiblePeers.contains(peer) else { return nil }
-        var fields: [String: Any] = ["hub": hub.name, "listener_id": peer.listener_id,
-                                    "expected_binding": peer.local_binding?.wireValue as Any? ?? NSNull()]
-        fields["expected_authority"] = hub.action_authority?.wireValue
-        let op: OutboundOp
-        var command: ControlCommand?
-        switch action {
-        case .visibility(let visibility):
-            guard peer.can_set_scope == true, hub.supportsSessionVisibility else { return nil }
-            fields["scope"] = visibility.rawValue
-            fields["expected_scope_generation"] = peer.scope_generation
-            op = .setScope
-        case .rename(let text):
-            guard canSave else { return nil }
-            if hub.supports_remote_management == true, hub.action_authority != nil {
-                command = .node(listenerID: peer.listener_id, action: .rename(title: text))
-                op = .control
-            } else {
-                guard let id = peer.session_id, hub.action_authority == nil || peer.local_binding != nil else { return nil }
-                fields["harness"] = peer.harness; fields["session_id"] = id; fields["title"] = text
-                op = .renameSession
-            }
-        case .attachment(let verb):
-            guard verb == .stop ? peer.can_stop == true : peer.can_pin == true else { return nil }
-            if hub.supports_remote_management == true, hub.action_authority != nil {
-                guard let host = peer.host_id, !host.isEmpty else { return nil }
-                command = .attachment(listenerID: peer.listener_id, hostID: host, action: verb)
-                op = .control
-            } else if verb == .stop {
-                guard let id = peer.session_id else { return nil }
-                fields["harness"] = peer.harness; fields["session_id"] = id
-                op = .unlistenSession
-            } else {
-                fields["listen_mode"] = verb == .pin ? "manual" : "auto"
-                op = .setListenMode
-            }
-        }
-        if let command {
-            guard let data = try? JSONEncoder().encode(command), let wire = try? JSONSerialization.jsonObject(with: data) else { return nil }
-            fields["command"] = wire
-        }
-        let key = OpaqueString(wrappedValue: peer.routeID)
-        let listener = OpaqueString(wrappedValue: peer.listener_id)
-        let binding = peer.local_binding
-        let session = peer.session_id.map(OpaqueString.init(wrappedValue:))
-        let host = peer.host_id.map(OpaqueString.init(wrappedValue:))
-        return app.submit(.init(op, fields: fields), fence: { [weak app, weak store] in
-            guard store?.queryScope == scope, let liveHub = app?.hub(hub.name), let current = store?.peers.first(where: {
-                $0.hub == hub.name && $0.routeID.utf8.elementsEqual(key.wrappedValue.utf8) &&
-                    $0.listener_id.utf8.elementsEqual(listener.wrappedValue.utf8) &&
-                    $0.host_id.map(OpaqueString.init(wrappedValue:)) == host &&
-                    $0.session_id.map(OpaqueString.init(wrappedValue:)) == session && $0.local_binding == binding
-            }) else { return nil }
-            var target = ControlFence.Target()
-            target.listener = listener
-            target.binding = current.local_binding.map(ControlFence.Target.Binding.present) ?? .notApplicable
-            return ControlFence(liveHub, target: target)
-        })
-    }
+    private func setVisibility(_ visibility: SessionVisibility) { store.changeDirectoryVisibility(visibility, peer: peer) }
 }
 
 struct DirectorySessionFacts: View {

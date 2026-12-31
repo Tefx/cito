@@ -8,6 +8,26 @@ struct ComposerAttempts {
     private static let requestsPerIntent = 64
     private static let lookupInterval: TimeInterval = 30
 
+    // Ownership survives a return to the same account; an in-flight send's
+    // ControlFence does not. Never use this key as publication authority.
+    struct Owner: Hashable {
+        let hub: String
+        let endpoint: String
+        let authMode: String
+        let account: OpaqueString?
+        let usesPrincipal: Bool
+
+        init?(_ fence: ControlFence) {
+            let account = fence.principal ?? fence.legacyUser
+            guard account?.isEmpty == false || (fence.authMode == "none" && account == nil) else { return nil }
+            hub = fence.hub
+            endpoint = fence.endpoint
+            authMode = fence.authMode
+            self.account = account.map(OpaqueString.init(wrappedValue:))
+            usesPrincipal = fence.principal != nil
+        }
+    }
+
     struct Pin: Equatable {
         let editor: UUID
         let authority: ControlFence
@@ -56,12 +76,20 @@ struct ComposerAttempts {
     }
 
     struct Draft {
-        let pin: Pin
+        private(set) var pin: Pin
         private(set) var text = ""
         fileprivate var intent = Intent()
         var protectionDeadline: Date? { intent.protectionDeadline }
 
         init(pin: Pin) { self.pin = pin }
+
+        mutating func restore(for authority: ControlFence) {
+            // Keep the original UUID and authority for receipt ownership while
+            // the same send can still reconcile. A new epoch can only authorize
+            // a fresh payload; the old protection deadline must survive.
+            guard !pin.authority.sharesDraftAuthority(with: authority) else { return }
+            pin = .init(editor: UUID(), authority: authority, target: pin.target, origin: pin.origin, recipient: pin.recipient)
+        }
 
         fileprivate mutating func edit(_ text: String, restoring recovered: Intent?) {
             if !self.text.trimmedWhitespace.utf8.elementsEqual(text.trimmedWhitespace.utf8) {
