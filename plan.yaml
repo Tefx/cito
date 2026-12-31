@@ -123172,7 +123172,7 @@ phases:
       behavior.
   - id: v141.swift-settings-views
     name: Restore Settings controls, warnings and drafts without redesign
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -123223,9 +123223,11 @@ phases:
     depends_on:
     - v141.swift-settings-model
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-31T11:59:21.519192Z'
   - id: v141.swift-lifecycle
     name: Settle Swift companion lifecycle, native windows, badges and hotkeys
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -123299,9 +123301,11 @@ phases:
     depends_on:
     - v141.swift-settings-model
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-31T11:59:21.518628Z'
   - id: v141.swift-workspace
     name: Restore Directory/Inbox controls, scoped retries and owner-bound drafts
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -123355,6 +123359,8 @@ phases:
     depends_on:
     - v141.swift-settings-model
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-31T11:59:21.519704Z'
   - id: v141.swift-menu
     name: Restore This Mac Stop All, row Rename and Message in the popover
     status: pending
