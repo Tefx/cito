@@ -123557,7 +123557,7 @@ phases:
       opener/policy or replay is not real WindowServer evidence.'
   - id: v141.consolidate
     name: Integrate shared regressions and verify the exact candidate
-    status: claimed
+    status: pending
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -123675,8 +123675,6 @@ phases:
     - v141.swift-menu
     - v141.reader
     agent: software-engineer
-    claimed_by: software-engineer
-    claimed_at: '2026-12-31T12:45:12.242266Z'
   - id: v141.integration
     name: Independently verify the exact candidate on fixture stdio and observe remaining
       native actions
