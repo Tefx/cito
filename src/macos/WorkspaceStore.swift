@@ -341,7 +341,9 @@ final class WorkspaceStore: ObservableObject {
     var showSettings: () -> Void = {}
     var copyText: (String) -> Bool = { _ in false }
     var clipboardRevision: () -> Int = { 0 }
-    var queryScope: DirectoryQueryAttempt.Scope? { isOpen ? .init(visit: visit, revision: revision) : nil }
+    var queryScope: DirectoryQueryAttempt.Scope? {
+        isOpen ? .init(visit: visit, revision: revision, surface: app?.querySurface(for: self) ?? .directory) : nil
+    }
     var peers: [RemotePeer] { directory?.peers ?? [] }
     var activityRows: [ActivityItem] { activity?.activity ?? [] }
     var recipientDiscriminators: [ActivityRowID: String] { ActivityItem.recipientDiscriminators(in: activityRows) }
@@ -575,12 +577,6 @@ final class WorkspaceStore: ObservableObject {
                   restoreOffset: intent.restoreOffset, restoring: intent.selection)
     }
 
-    // A Find also sets the daemon's passive Activity filter. Restore the
-    // Inbox selector only after Find has settled, without clearing either view.
-    func restoreActivitySelector() {
-        guard isOpen, query.mode == .activity, !queryPending else { return }
-        refresh()
-    }
     func moveActivityPage(forward: Bool) {
         guard query.mode == .activity, let activity, !queryPending, activityValidity == .current else { return }
         let offset = activity.activity_offset ?? 0
