@@ -44,7 +44,7 @@ final class MenuStore: ObservableObject {
         case otherHubs([String])
     }
     enum SessionAction: Equatable {
-        case message, copyAddress, rename(String), visibility(SessionVisibility), attachment(ControlCommand.AttachmentAction)
+        case copyAddress, visibility(SessionVisibility), attachment(ControlCommand.AttachmentAction)
     }
     struct DiscoveryGroup: Identifiable, Equatable {
         let id: String
@@ -52,10 +52,44 @@ final class MenuStore: ObservableObject {
         let total: Int
     }
     private struct GroupKey: Hashable { let hub: String; let device: DeviceID }
-    private struct RenameContext {
-        let row: FleetEntry
-        let authority: ControlFence
+    struct LocalStopReview: Equatable {
+        fileprivate let authority: ChannelAuthority
+        fileprivate let fence: ControlFence
+        fileprivate let host: OpaqueString
+        fileprivate let autoListen: Bool
+        fileprivate let bindings: [OpaqueString: LocalBinding]
     }
+
+    fileprivate struct RenameTarget: Equatable {
+        enum Route: Equatable { case reviewed(NodeControlReview), local }
+        let row: MenuSessionID
+        let binding: LocalBinding?
+        let authority: ControlFence
+        let route: Route
+    }
+
+    struct SessionRename {
+        fileprivate let target: RenameTarget
+        let id: UUID
+        fileprivate var phase: Phase = .editing()
+
+        fileprivate enum Phase {
+            case editing(failure: String? = nil)
+            case saving(id: String, draft: AppStore.Draft)
+            case blocked(String)
+        }
+
+        var saving: Bool { if case .saving = phase { true } else { false } }
+        var feedback: String? {
+            switch phase {
+            case .editing(let failure): failure
+            case .saving: nil
+            case .blocked(let message): message
+            }
+        }
+    }
+
+    enum MessageOpening { case opened, refused, unavailable }
 
     struct DeviceRename {
         let key: DeviceKey
@@ -104,7 +138,8 @@ final class MenuStore: ObservableObject {
         return "Turn Auto on above to listen automatically, or choose Listen below."
     }
     @Published private(set) var expandedDevices = Set<DeviceID>()
-    @Published private(set) var renaming: FleetEntry?
+    @Published private(set) var sessionRename: SessionRename?
+    @Published private(set) var localStopReview: LocalStopReview?
     @Published private(set) var deviceRename: DeviceRename?
     @Published private(set) var harnesses: [HarnessMeta] = []
     private(set) var harnessByID: [String: HarnessMeta] = [:]
@@ -116,8 +151,7 @@ final class MenuStore: ObservableObject {
     private var availabilityOverrides: [String: Bool] = [:]
     private var fleet: [FleetEntry] = []
     private var discovered: [Candidate] = []
-    private var renameContext: RenameContext?
-    private var renameRequests: [String: AppStore.Draft] = [:]
+    private var localListeners: [Listener] = []
 
     var currentHub: Hub? { selectedHub.flatMap { app?.hub($0) } ?? app?.defaultHub }
     var activeSessionCount: Int { fleetGroups.reduce(0) { $0 + $1.activeCount } }
@@ -251,6 +285,7 @@ final class MenuStore: ObservableObject {
 
     func apply(_ snapshot: StateFrame.Snapshot, previousHubs: [Hub]) {
         if let count = snapshot.directory_online_count { networkOnlineCount = count }
+        localListeners = snapshot.listeners
         if let rows = snapshot.fleet { fleet = rows }
         else {
             // A partial snapshot cannot transfer cached identities to a replacement authority.
@@ -289,6 +324,7 @@ final class MenuStore: ObservableObject {
 
     func project() {
         refreshInboxVisibilityGuide()
+        reconcileSessionRename()
         if let edit = deviceRename, edit.failure != .authorityChanged,
            app?.hub(edit.key.hub).map({ ControlFence($0) }) != edit.authority {
             if let pending = edit.pending { app?.retire(pending.id) }
@@ -300,6 +336,7 @@ final class MenuStore: ObservableObject {
             projectedHub = currentHub?.name
         }
         guard let hub = currentHub else {
+            if localStopReview != nil { localStopReview = nil }
             if !fleetGroups.isEmpty { fleetGroups = [] }
             if !available.isEmpty { available = [] }
             if !expandedDevices.isEmpty { expandedDevices = [] }
@@ -356,6 +393,8 @@ final class MenuStore: ObservableObject {
             let lhs = $0.title.lowercased(), rhs = $1.title.lowercased()
             return lhs == rhs ? ($0.hostID?.wrappedValue ?? "").utf8.lexicographicallyPrecedes(($1.hostID?.wrappedValue ?? "").utf8) : lhs < rhs
         }
+        let review = reviewLocalStop(thisMac, hub: hub)
+        if localStopReview != review { localStopReview = review }
         let nextDevices = [thisMac] + remoteDevices
         let cloudSessions = hosted.filter { $0.harness != "human" }
         let cloud = cloudSessions.isEmpty ? [] : [Device(id: .cloudRemoteMCP, key: nil, name: nil, renameAuthority: nil,
@@ -452,6 +491,62 @@ final class MenuStore: ObservableObject {
     func deny(_ approval: ManagementApproval) { app?.decideApproval(approval, decision: .deny) }
     func approveOnce(_ approval: ManagementApproval) { app?.decideApproval(approval, decision: .approve) }
 
+    private func reviewLocalStop(_ device: Device, hub: Hub) -> LocalStopReview? {
+        guard let authority = hub.action_authority, authority.hub == hub.name,
+              authority.instance?.isEmpty == false, let host = device.hostID, !host.wrappedValue.isEmpty,
+              let autoListen = device.autoListen else { return nil }
+        // The producer uses active local bindings, not Fleet reachability or
+        // the current device filter. Do not offer a partial review.
+        var bindings: [OpaqueString: LocalBinding] = [:]
+        for row in localListeners where row.hub == hub.name && row.harness != "human" &&
+            row.is_self_principal == true && row.host_id.map(OpaqueString.init(wrappedValue:)) == host {
+            let id = OpaqueString(wrappedValue: row.listener_id)
+            guard let binding = row.local_binding, !row.listener_id.isEmpty,
+                  binding.listener_id.utf8.elementsEqual(row.listener_id.utf8), binding.status == "ACTIVE",
+                  bindings.updateValue(binding, forKey: id) == nil else { return nil }
+        }
+        guard autoListen || !bindings.isEmpty else { return nil }
+        return .init(authority: authority, fence: ControlFence(hub), host: host, autoListen: autoListen, bindings: bindings)
+    }
+
+    func requestLocalStop(_ reviewed: LocalStopReview) {
+        guard let app, !app.draftEditFenceActive else { return }
+        let isCurrent = { [weak self, weak app] in
+            app?.draftEditFenceActive == false && self?.localStopReview == reviewed &&
+                self?.currentHub.map { ControlFence($0) } == reviewed.fence
+        }
+        guard isCurrent() else {
+            app.notice("Review expired", "This Mac’s listening settings or sessions changed. Review Stop All again before continuing.")
+            return
+        }
+        let count = reviewed.bindings.count
+        let consequence = switch (count, reviewed.autoListen) {
+        case (0, _): "Turn off Auto Listen. There are no sessions to stop."
+        case (1, false): "Stop listening to the 1 reviewed session."
+        case (1, true): "Turn off Auto Listen and stop listening to the 1 reviewed session."
+        case (_, false): "Stop listening to the \(count) reviewed sessions."
+        case (_, true): "Turn off Auto Listen and stop listening to the \(count) reviewed sessions."
+        }
+        let hubName = reviewed.fence.hub
+        let detail = "On This Mac for \(singleLineDisplayText(hubName)): \(consequence) Other devices and Hubs are unchanged."
+        app.enqueue(.init(surface: .directory, title: "Stop all sessions on This Mac?", detail: detail,
+                          acceptTitle: "Stop All", defaultAction: .cancel, destructive: true, isCurrent: isCurrent,
+                          complete: { [weak app] accepted in
+            guard accepted, isCurrent(), let app, let hub = app.hub(hubName) else { return }
+            let receiptFence = ControlFence(hub, target: .init(device: reviewed.host))
+            let bindings = reviewed.bindings.sorted { $0.key.wrappedValue.utf8.lexicographicallyPrecedes($1.key.wrappedValue.utf8) }
+            app.submit(.init(.unlistenAll, fields: [
+                "hub": hubName, "expected_authority": reviewed.authority.wireValue,
+                "expected_stop": ["host_id": reviewed.host.wrappedValue, "auto_listen": reviewed.autoListen,
+                                  "bindings": bindings.map(\.value.wireValue)],
+            ]), fence: { [weak app] in
+                // Even the profile generation can change when Auto Listen is
+                // turned off. Correlate on the same wire authority and host.
+                app?.hub(hubName)?.action_authority == reviewed.authority ? receiptFence : nil
+            })
+        }))
+    }
+
     func stopSnapshot(host: String) -> DeviceStopSnapshot? {
         guard let hub = currentHub, hub.readiness == .connected, let stamp = hub.action_authority,
               stamp.hub == hub.name, let device = devices.first(where: { $0.hostID?.wrappedValue.utf8.elementsEqual(host.utf8) == true }),
@@ -461,8 +556,8 @@ final class MenuStore: ObservableObject {
 
     func setAutoListen(_ device: Device, enabled: Bool) {
         guard let app, !app.draftEditFenceActive, let hub = currentHub,
-              let live = devices.first(where: { $0.id == device.id }), live.canManage, live.hostID == device.hostID,
-              live.autoListen == device.autoListen else { return }
+              let live = devices.first(where: { $0.id == device.id }), live.canManage, live.key == device.key,
+              live.renameAuthority == device.renameAuthority, live.autoListen == device.autoListen else { return }
         if live.id == .thisMac {
             if let previous = live.autoListen, previous != enabled { send(.setAutoListen, hub: hub, fields: ["enabled": enabled]) }
             return
@@ -480,40 +575,197 @@ final class MenuStore: ObservableObject {
 
     private func session(_ displayed: FleetEntry) -> FleetEntry? {
         guard currentHub?.name == displayed.hub else { return nil }
-        return fleet.first {
-            $0.hub == displayed.hub && $0.is_self_principal && $0.harness != "human" && $0.is_local == displayed.is_local &&
-                $0.listener_id.utf8.elementsEqual(displayed.listener_id.utf8) && $0.host_id.utf8.elementsEqual(displayed.host_id.utf8) &&
-                $0.local_binding == displayed.local_binding &&
-                $0.session_id.map(OpaqueString.init(wrappedValue:)) == displayed.session_id.map(OpaqueString.init(wrappedValue:)) &&
-                $0.scope_generation.map(OpaqueString.init(wrappedValue:)) == displayed.scope_generation.map(OpaqueString.init(wrappedValue:))
+        return session(displayed.menuRowID, binding: displayed.local_binding).flatMap { live in
+            live.scope_generation.map(OpaqueString.init(wrappedValue:)) ==
+                displayed.scope_generation.map(OpaqueString.init(wrappedValue:)) ? live : nil
         }
     }
 
-    func beginRename(_ row: FleetEntry) {
-        guard let app, !app.draftEditFenceActive, let live = session(row), live.can_rename, let hub = currentHub,
-              app.drafts[.rename]?.dirty != true else { return }
-        renaming = live
-        renameContext = .init(row: live, authority: .init(hub))
-        let title = live.title ?? ""
-        app.edit(.rename, text: title, original: title)
+    private func session(_ id: MenuSessionID, binding: LocalBinding?) -> FleetEntry? {
+        fleet.first { $0.menuRowID == id && $0.is_self_principal && $0.harness != "human" && $0.local_binding == binding }
     }
 
+    private func renameTarget(_ row: FleetEntry, hub: Hub) -> RenameTarget? {
+        guard row.can_rename, !row.listener_id.isEmpty, hub.readiness == .connected,
+              let stamp = hub.action_authority, stamp.hub == hub.name, stamp.instance?.isEmpty == false else { return nil }
+        let route: RenameTarget.Route
+        if let review = row.nodeRenameReview { route = .reviewed(review) }
+        else if row.is_local, let binding = row.local_binding, binding.status == "ACTIVE",
+                binding.listener_id.utf8.elementsEqual(row.listener_id.utf8), row.session_id?.isEmpty == false { route = .local }
+        else { return nil }
+        return .init(row: row.menuRowID, binding: row.local_binding, authority: .init(hub), route: route)
+    }
+
+    func canBeginRename(_ row: FleetEntry) -> Bool {
+        guard sessionRename == nil, let app, app.drafts[.rename] == nil, !app.draftEditFenceActive,
+              let hub = currentHub, hub.name == row.hub else { return false }
+        return renameTarget(row, hub: hub) != nil
+    }
+
+    func beginRename(_ displayed: FleetEntry) {
+        guard canBeginRename(displayed), let app, let hub = currentHub,
+              let row = session(displayed), let target = renameTarget(row, hub: hub),
+              target == renameTarget(displayed, hub: hub),
+              OpaqueString(wrappedValue: row.title ?? "") == OpaqueString(wrappedValue: displayed.title ?? ""),
+              app.edit(.rename, text: row.title ?? "", original: row.title ?? ""),
+              let draft = app.drafts[.rename] else { return }
+        sessionRename = .init(target: target, id: draft.generation)
+    }
+
+    private func renameDraft(_ edit: SessionRename) -> AppStore.Draft? {
+        guard let draft = app?.drafts[.rename], draft.generation == edit.id else { return nil }
+        return draft
+    }
+
+    func isEditingSession(_ row: FleetEntry) -> Bool {
+        guard let edit = sessionRename, let hub = currentHub else { return false }
+        return row.menuRowID == edit.target.row && row.local_binding == edit.target.binding &&
+            ControlFence(hub) == edit.target.authority && renameDraft(edit) != nil
+    }
+
+    var sessionRenameText: String { sessionRename.flatMap(renameDraft)?.text.wrappedValue ?? "" }
+
     func editRename(_ value: String) {
-        guard let row = renaming else { return }
-        app?.edit(.rename, text: value, original: row.title ?? "")
+        guard let edit = sessionRename, let row = session(edit.target.row, binding: edit.target.binding),
+              isEditingSession(row), app?.edit(.rename, text: value) == true else { return }
+        if case .editing(let failure) = edit.phase, failure != nil { sessionRename?.phase = .editing() }
+    }
+
+    var canCancelRename: Bool {
+        sessionRename?.saving == false && app?.draftEditFenceActive == false
     }
 
     func cancelRename() {
-        guard app?.draftEditFenceActive != true else { return }
-        app?.discard(.rename)
-        renaming = nil
-        renameContext = nil
+        guard canCancelRename, let edit = sessionRename else { return }
+        if renameDraft(edit) != nil { app?.discard(.rename) }
+        sessionRename = nil
+    }
+
+    private func renameFence(_ target: RenameTarget) -> ControlFence? {
+        guard let hub = app?.hub(target.row.hub), ControlFence(hub) == target.authority,
+              session(target.row, binding: target.binding) != nil else { return nil }
+        return .init(hub, target: .init(binding: target.binding.map(ControlFence.Target.Binding.present) ?? .notApplicable,
+                                       listener: target.row.listener, session: target.row.session, device: target.row.host))
+    }
+
+    func renameFeedback(for row: FleetEntry) -> String? {
+        guard let edit = sessionRename, let draft = renameDraft(edit) else { return nil }
+        if edit.saving { return nil }
+        if case .blocked(let message) = edit.phase { return message }
+        guard reviewedRename(row, edit: edit, draft: draft) != nil else {
+            return "This conversation changed. Copy your draft if needed, then reopen Rename to review the current title."
+        }
+        if draft.text.wrappedValue.unicodeScalars.count > 128 { return "Use 128 characters or fewer." }
+        return edit.feedback
+    }
+
+    private func reviewedRename(_ row: FleetEntry, edit: SessionRename, draft: AppStore.Draft) -> Hub? {
+        guard let hub = currentHub, hub.name == row.hub, renameTarget(row, hub: hub) == edit.target,
+              OpaqueString(wrappedValue: row.title ?? "") == draft.original else { return nil }
+        return hub
+    }
+
+    private func editedRenameDraft(_ edit: SessionRename) -> AppStore.Draft? {
+        guard case .editing = edit.phase, let draft = renameDraft(edit), draft.dirty,
+              app?.draftEditFenceActive == false, !draft.text.wrappedValue.trimmedWhitespace.isEmpty,
+              draft.text.wrappedValue.unicodeScalars.count <= 128 else { return nil }
+        return draft
+    }
+
+    func canSubmitRename(_ row: FleetEntry) -> Bool {
+        guard let edit = sessionRename, let draft = editedRenameDraft(edit) else { return false }
+        return reviewedRename(row, edit: edit, draft: draft) != nil
     }
 
     func submitRename() {
-        guard let app, let context = renameContext, let hub = currentHub, ControlFence(hub) == context.authority,
-              let draft = app.drafts[.rename], draft.dirty, let id = perform(.rename(draft.text.wrappedValue), on: context.row) else { return }
-        renameRequests[id] = draft
+        guard let app, let edit = sessionRename, let draft = editedRenameDraft(edit),
+              let row = session(edit.target.row, binding: edit.target.binding),
+              let hub = reviewedRename(row, edit: edit, draft: draft), let stamp = hub.action_authority else { return }
+        let requestID = UUID().uuidString
+        let target = edit.target
+        var fields: [String: Any] = ["request_id": requestID, "hub": hub.name, "listener_id": row.listener_id,
+                                     "expected_authority": stamp.wireValue, "harness": row.harness]
+        fields["session_id"] = row.session_id
+        let title = draft.text.wrappedValue
+        let op: OutboundOp
+        switch target.route {
+        case .reviewed(let review):
+            op = .control
+            guard let command = controlWire(.node(listenerID: row.listener_id, action: .rename(title: title))) else { return }
+            fields["command"] = command
+            fields["expected_node_control"] = review.wireValue
+        case .local:
+            op = .renameSession
+            fields["expected_binding"] = target.binding?.wireValue
+            fields["host_id"] = row.host_id
+            fields["title"] = title
+        }
+        sessionRename?.phase = .saving(id: requestID, draft: draft)
+        if app.submit(.init(op, fields: fields), fence: { [weak self] in self?.renameFence(target) }) == nil {
+            sessionRename?.phase = .editing(failure: "The rename could not be sent. Try again.")
+        }
+    }
+
+    private func reconcileSessionRename() {
+        guard let edit = sessionRename else { return }
+        if renameDraft(edit) == nil {
+            if case .saving(let id, _) = edit.phase { app?.retire(id) }
+            sessionRename = nil
+        } else if renameFence(edit.target) == nil {
+            switch edit.phase {
+            case .saving(let id, _):
+                app?.retire(id)
+                sessionRename?.phase = .blocked("The conversation or account changed before the rename could be confirmed. Your draft was kept.")
+            case .editing:
+                sessionRename?.phase = .blocked("The conversation or account changed. Your draft was kept.")
+            case .blocked: break
+            }
+        }
+    }
+
+    private func settleSessionRename(_ result: ReceiptTracker.Settlement) {
+        guard let app, let edit = sessionRename, case .saving(let id, let submitted) = edit.phase, id == result.requestID,
+              renameDraft(edit) != nil else { return }
+        let target = edit.target
+        let receipt = result.receipt
+        let expectedOp: OutboundOp = target.route == .local ? .renameSession : .control
+        let observed = receipt?.target
+        let matches = result.op == expectedOp && receipt?.operation == expectedOp.rawValue && observed?.hub == target.row.hub &&
+            observed?.listener_id.map(OpaqueString.init(wrappedValue:)) == target.row.listener &&
+            observed?.harness == target.row.harness && observed?.session_id.map(OpaqueString.init(wrappedValue:)) == target.row.session &&
+            (expectedOp == .renameSession || (observed?.kind == "node" && observed?.action == "rename"))
+        if result.outcome == .authorityChanged || renameFence(target) == nil || (matches &&
+            (receipt?.error_code == .staleGeneration || receipt?.settlement?.execution_status == .superseded)) {
+            sessionRename?.phase = .blocked("The conversation or account changed. Check the current title before trying again. Your draft was kept.")
+        } else if matches, result.outcome == .committed, receipt?.ok == true, receipt?.failed == false, receipt?.effect_unknown != true {
+            app.commit(.rename, submitted: submitted)
+            if renameDraft(edit) == nil { sessionRename = nil }
+            else if !app.draftEditFenceActive, let hub = app.hub(target.row.hub),
+                    let row = session(target.row, binding: target.binding), let live = renameTarget(row, hub: hub),
+                    OpaqueString(wrappedValue: row.title ?? "") == submitted.text {
+                // Rebase newer typing only on a readback of this committed title.
+                sessionRename = .init(target: live, id: edit.id)
+            } else {
+                sessionRename?.phase = .blocked("The rename was confirmed. Check the current title before saving another change. Your draft was kept.")
+            }
+        } else if matches, let receipt, receipt.effect_unknown != true,
+                  (result.outcome == .failed && receipt.committed == false) ||
+                  (receipt.settlement?.execution_status == .notExecuted &&
+                   receipt.settlement?.isTerminalDecision == true) {
+            let detail = receipt.error.map(singleLineDisplayText) ?? ""
+            sessionRename?.phase = .editing(failure: detail.isEmpty ? "The Hub rejected the rename. Your draft was kept." : detail)
+        } else {
+            let detail = matches ? receipt?.error.map(singleLineDisplayText) : nil
+            let explanation = detail.map { $0.isEmpty ? "" : " \($0)" } ?? ""
+            sessionRename?.phase = .blocked("Cito could not confirm the rename.\(explanation) Check the current title before trying again. Your draft was kept.")
+        }
+    }
+
+    func openMessage(_ displayed: FleetEntry, authority: ControlFence?) -> MessageOpening {
+        guard let app, !app.draftEditFenceActive, let row = session(displayed), row.can_message, !row.routeID.isEmpty,
+              row.routeID.utf8.elementsEqual(displayed.routeID.utf8), let hub = currentHub,
+              hub.readiness == .connected, hub.hasEstablishedAuthority, ControlFence(hub) == authority else { return .unavailable }
+        return app.workspace.openComposer(hub: hub.name, target: row.routeID, display: row.display_address) ? .opened : .refused
     }
 
     func isEditingDevice(_ device: Device) -> Bool {
@@ -605,9 +857,21 @@ final class MenuStore: ObservableObject {
 
     func settle(_ result: ReceiptTracker.Settlement) {
         if result.op == .setDeviceHostName { settleDeviceRename(result); return }
-        guard let submitted = renameRequests.removeValue(forKey: result.requestID), result.outcome == .committed else { return }
-        app?.commit(.rename, submitted: submitted)
-        if app?.drafts[.rename]?.dirty != true { cancelRename() }
+        if result.op == .unlistenAll {
+            guard let app else { return }
+            let receipt = result.receipt
+            if result.outcome == .committed, receipt?.ok == true, receipt?.effect_unknown != true {
+                if let warning = receipt?.advisoryText { app.notice("Stop All completed locally", warning) }
+            } else if receipt?.error_code == .staleGeneration, receipt?.committed == false,
+                      receipt?.effect_unknown != true, receipt?.outcome_unknown != true {
+                app.notice("Review expired", "This Mac’s listening settings or sessions changed. Review Stop All again before continuing.")
+            } else {
+                let detail = receipt?.error.map(singleLineDisplayText) ?? "Cito could not verify the result."
+                app.notice("Stop All not confirmed", "\(detail) Check This Mac’s sessions and Auto Listen before trying again.")
+            }
+            return
+        }
+        settleSessionRename(result)
     }
 
     @discardableResult
@@ -621,11 +885,7 @@ final class MenuStore: ObservableObject {
             }) else { return nil }
             app.emit(.init(.recordDirectoryReference, fields: ["scoped_id": row.routeID]))
             return nil
-        case .message:
-            guard row.can_message else { return nil }
-            app.workspace.openComposer(hub: hub.name, target: row.routeID, display: row.display_address)
-            return nil
-        case .rename, .visibility, .attachment: break
+        case .visibility, .attachment: break
         }
         guard !app.draftEditFenceActive else { return nil }
         let binding = row.local_binding
@@ -633,21 +893,19 @@ final class MenuStore: ObservableObject {
         fields["expected_binding"] = binding?.wireValue
         if row.is_local && (hub.action_authority != nil) != (binding != nil) { return nil }
         switch action {
-        case .rename(let title) where row.can_rename:
-            guard !title.trimmedWhitespace.isEmpty else { return nil }
-            if !row.is_local { return sendControl(.node(listenerID: row.listener_id, action: .rename(title: title)), hub: hub) }
-            guard let id = row.session_id else { return nil }
-            fields["harness"] = row.harness; fields["session_id"] = id; fields["title"] = title
-            return send(.renameSession, hub: hub, fields: fields, row: row)
         case .visibility(let visibility) where row.can_set_scope && hub.supportsSessionVisibility:
-            if !row.is_local { return sendControl(.node(listenerID: row.listener_id, action: .setVisibility(visibility)), hub: hub) }
+            guard row.scope == displayed.scope, row.scope != visibility.rawValue,
+                  row.is_local || row.scope_generation?.isEmpty == false else { return nil }
+            fields["expected_scope_generation"] = row.scope_generation
+            fields["expected_binding"] = binding?.wireValue as Any? ?? NSNull()
             fields["scope"] = visibility.rawValue
             return send(.setScope, hub: hub, fields: fields, row: row)
         case .attachment(let intent) where intent == .stop ? row.can_stop : row.can_pin:
+            guard intent == .stop || row.listen_mode == displayed.listen_mode else { return nil }
             if !row.is_local {
-                guard !row.host_id.isEmpty else { return nil }
+                guard let review = attachmentReview(row), review == attachmentReview(displayed) else { return nil }
                 return sendControl(.attachment(listenerID: row.listener_id, hostID: row.host_id, action: intent), hub: hub,
-                                   extra: binding.map { ["expected_binding": $0.wireValue] } ?? [:])
+                                   extra: ["expected_node_control": review.wireValue])
             }
             if intent == .stop {
                 guard let id = row.session_id else { return nil }
@@ -658,6 +916,12 @@ final class MenuStore: ObservableObject {
             return send(.setListenMode, hub: hub, fields: fields, row: row)
         default: return nil
         }
+    }
+
+    private func attachmentReview(_ row: FleetEntry) -> NodeControlReview? {
+        let host = OpaqueString(wrappedValue: row.host_id)
+        let matches = row.attachments.filter { $0.placement?.deviceID == host }
+        return matches.count == 1 ? matches[0].attachmentReview : nil
     }
 
     @discardableResult
@@ -677,12 +941,32 @@ final class MenuStore: ObservableObject {
         })
     }
 
+    private func controlWire(_ command: ControlCommand) -> [String: Any]? {
+        guard let data = try? JSONEncoder().encode(command) else { return nil }
+        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    }
+
     @discardableResult
     private func sendControl(_ command: ControlCommand, hub: Hub, extra: [String: Any] = [:]) -> String? {
-        guard hub.action_authority?.instance != nil, let data = try? JSONEncoder().encode(command),
-              let wire = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        guard hub.action_authority?.instance != nil, let wire = controlWire(command) else { return nil }
         var fields = extra
         fields["command"] = wire
         return send(.control, hub: hub, fields: fields)
+    }
+}
+
+struct MenuSessionID: Hashable {
+    let hub: String
+    let host: OpaqueString
+    let listener: OpaqueString
+    let session: OpaqueString?
+    let harness: String
+    let isLocal: Bool
+}
+
+extension FleetEntry {
+    var menuRowID: MenuSessionID {
+        .init(hub: hub, host: .init(wrappedValue: host_id), listener: .init(wrappedValue: listener_id),
+              session: session_id.map(OpaqueString.init(wrappedValue:)), harness: harness, isLocal: is_local)
     }
 }

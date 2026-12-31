@@ -39,6 +39,7 @@ private struct MenuPopoverContent: View {
     @FocusState private var renameFocused: Bool
     @FocusState private var deviceRenameFocused: Bool
     @State private var revealCloud = false
+    @State private var messageFailure: String?
 
     var body: some View {
         CitoFittedHeightLayout {
@@ -50,6 +51,11 @@ private struct MenuPopoverContent: View {
             }
             ForEach(Array(store.alertStrips.enumerated()), id: \.offset) { _, strip in
                 alertStrip(strip).frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, CitoTokens.Spacing.medium).padding(.top, CitoTokens.Spacing.tiny)
+            }
+            if let messageFailure {
+                CitoBanner(tone: .warning, message: messageFailure,
+                           secondary: .init(title: "Dismiss", perform: { self.messageFailure = nil }))
                     .padding(.horizontal, CitoTokens.Spacing.medium).padding(.top, CitoTokens.Spacing.tiny)
             }
             CitoFittedHeightLayout.flexible(
@@ -68,6 +74,7 @@ private struct MenuPopoverContent: View {
             Divider()
             footer
         }
+        .onChange(of: store.currentHub?.name) { _ in messageFailure = nil }
     }
 
     private var fleet: some View {
@@ -81,7 +88,13 @@ private struct MenuPopoverContent: View {
         let disambiguations = SessionPresentation.disambiguations(labels)
         let descriptions = Dictionary(zip(devices.flatMap(\.sessions).map(\.menuRowID), zip(labels, disambiguations)),
                                       uniquingKeysWith: { first, _ in first })
+        let visibleSessions = devices.lazy.filter { store.expandedDevices.contains($0.id) }.flatMap(\.sessions)
         return VStack(alignment: .leading, spacing: 10) {
+            if let edit = store.sessionRename, !visibleSessions.contains(where: store.isEditingSession) {
+                CitoBanner(tone: .warning, message: edit.feedback ?? (edit.saving ? "Saving conversation title…" :
+                    "The conversation with your rename draft is not in this view."),
+                           secondary: store.canCancelRename ? .init(title: "Discard Draft", perform: store.cancelRename) : nil)
+            }
             if let edit = store.deviceRename, !devices.contains(where: store.isEditingDevice) {
                 CitoBanner(tone: .warning, message: edit.failure?.message ?? "The device with your rename draft is not in this view.",
                            secondary: store.canCancelDeviceRename ? .init(title: "Discard Draft", perform: store.cancelDeviceRename) : nil)
@@ -370,7 +383,11 @@ private struct MenuPopoverContent: View {
                     Button("Filter in Quick Search…") {
                         if let filter = store.directoryDevice(device) { openDirectory(filter) }
                     }
-                    if let id = device.hostID, let stop = store.stopSnapshot(host: id.wrappedValue) {
+                    if device.id == .thisMac, let stop = store.localStopReview {
+                        Divider()
+                        Button("Stop All…", role: .destructive) { store.requestLocalStop(stop) }
+                            .disabled(app.draftEditFenceActive)
+                    } else if let id = device.hostID, let stop = store.stopSnapshot(host: id.wrappedValue) {
                         Divider()
                         Button("Stop All…", role: .destructive) { app.stopDevice(stop) }
                             .disabled(app.draftEditFenceActive)
@@ -442,17 +459,8 @@ private struct MenuPopoverContent: View {
     @ViewBuilder private func sessionRow(_ row: FleetEntry, title: String, detail: String?, device: MenuStore.Device, showsSeparator: Bool) -> some View {
         let meta = store.harness(row.harness)
         let canSee = row.can_set_scope && store.currentHub?.supportsSessionVisibility == true
-        if store.renaming?.menuRowID == row.menuRowID {
-            HStack(spacing: CitoTokens.Spacing.small) {
-                entityIcon(meta)
-                TextField("Conversation title", text: Binding(get: { app.drafts[.rename]?.text.wrappedValue ?? "" },
-                                                              set: { store.editRename($0) }), prompt: CitoTokens.fieldPrompt("Conversation title"))
-                    .focused($renameFocused).onAppear { renameFocused = true }
-                    .onSubmit(store.submitRename).onExitCommand(perform: store.cancelRename)
-                    .disabled(app.draftEditFenceActive)
-                Button("Cancel", action: store.cancelRename).disabled(app.draftEditFenceActive)
-                Button("Save", action: store.submitRename).disabled(app.draftEditFenceActive || app.drafts[.rename]?.dirty != true)
-            }.controlSize(.small).frame(height: 38)
+        if store.isEditingSession(row), let edit = store.sessionRename {
+            sessionRenameEditor(edit, row: row, meta: meta).id(edit.id)
         } else {
             let location = workspaceLocation(repo: row.repo, branch: row.branch, cwd: row.cwd)
             let branchInLocation = !location.isEmpty && row.branch.map(singleLineDisplayText) == detail && row.branch != nil
@@ -497,6 +505,33 @@ private struct MenuPopoverContent: View {
         }
     }
 
+    private func sessionRenameEditor(_ edit: MenuStore.SessionRename, row: FleetEntry, meta: HarnessMeta?) -> some View {
+        let current = { store.sessionRename?.id == edit.id && store.isEditingSession(row) }
+        let cancel = { if current() { store.cancelRename() } }
+        let save = {
+            guard current(), (NSApp.keyWindow?.firstResponder as? NSTextInputClient)?.hasMarkedText() != true else { return }
+            store.submitRename()
+        }
+        return VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
+            HStack(spacing: CitoTokens.Spacing.small) {
+                entityIcon(meta)
+                TextField("Conversation title", text: Binding(get: { current() ? store.sessionRenameText : "" },
+                    set: { if current() { store.editRename($0) } }), prompt: CitoTokens.fieldPrompt("Conversation title"))
+                    .focused($renameFocused).onAppear { renameFocused = true }
+                    .onSubmit(save).onExitCommand(perform: cancel)
+                    .disabled(app.draftEditFenceActive)
+                Button("Cancel", action: cancel).disabled(!store.canCancelRename)
+                Button("Save", action: save).disabled(!store.canSubmitRename(row))
+            }.controlSize(.small).frame(height: 38)
+            if edit.saving {
+                Text("Saving conversation title…").font(CitoTokens.secondary).foregroundStyle(CitoTokens.foreground(.muted))
+                    .padding(.bottom, CitoTokens.Spacing.tiny)
+            } else if let message = store.renameFeedback(for: row) {
+                CitoBanner(tone: .warning, message: message).padding(.bottom, CitoTokens.Spacing.tiny)
+            }
+        }
+    }
+
     private func copyButton(_ row: FleetEntry) -> some View {
         SessionAddressCopyButton(style: .icon, key: WorkspaceStore.addressCopyKey(row.routeID), feedback: feedback) {
             store.perform(.copyAddress, on: row)
@@ -504,17 +539,27 @@ private struct MenuPopoverContent: View {
     }
 
     private func sessionActions(_ row: FleetEntry, title: String, canSee: Bool) -> some View {
-        CitoOverflowMenu(label: "Actions for \(title)") {
-            if row.can_message { Button("Message…") { message(row) }.disabled(app.draftEditFenceActive) }
+        let authority = store.currentHub.map { ControlFence($0) }
+        return CitoOverflowMenu(label: "Actions for \(title)") {
+            if row.can_message { Button("Message…") { message(row, authority: authority) }.disabled(app.draftEditFenceActive) }
             if !row.display_address.isEmpty { Button("Copy Address") { store.perform(.copyAddress, on: row) } }
-            if row.can_rename { Button("Rename…") { store.beginRename(row) }.disabled(app.draftEditFenceActive) }
+            if row.can_rename {
+                Button("Rename…") {
+                    guard store.currentHub.map({ ControlFence($0) }) == authority else { return }
+                    store.beginRename(row)
+                }.disabled(!store.canBeginRename(row))
+            }
             if row.can_pin {
                 let pinned = row.listen_mode == "manual"
                 Button(pinned ? "Unpin" : "Pin") { store.perform(.attachment(pinned ? .unpin : .pin), on: row) }
                     .disabled(app.draftEditFenceActive)
                     .help(pinned ? "Return this session to automatic listening rules." : "Keep this session listening even when Auto is off.")
             }
-            if canSee {
+            if canSee && !row.is_local && row.scope_generation?.isEmpty != false {
+                // Fleet does not always carry the generation required for a
+                // reviewed remote visibility change. Directory does.
+                Button("Visibility in Quick Search…") { openDirectory(nil) }
+            } else if canSee {
                 Menu("Visibility") {
                     ForEach(SessionVisibility.allCases, id: \.self) { visibility in
                         Button { store.perform(.visibility(visibility), on: row) } label: {
@@ -679,9 +724,16 @@ private struct MenuPopoverContent: View {
             .padding(.horizontal, CitoTokens.Spacing.large)
     }
 
-    private func message(_ row: FleetEntry) {
-        store.perform(.message, on: row)
-        if workspace.draft != nil { openDirectory(nil) }
+    private func message(_ row: FleetEntry, authority: ControlFence?) {
+        switch store.openMessage(row, authority: authority) {
+        case .opened:
+            messageFailure = nil
+            openDirectory(nil)
+        case .refused:
+            messageFailure = "Could not start a new message. If you have a draft in Directory, finish or close it before trying again."
+        case .unavailable:
+            messageFailure = "This conversation is no longer available for messaging."
+        }
     }
 
     private func navigate(_ tab: SettingsStore.Tab, hub: String? = nil) {
@@ -755,21 +807,6 @@ private struct MenuPopoverContent: View {
             app?.hub(hub.name).map { ControlFence($0) }
         })
     }
-}
-
-private struct SessionRowID: Hashable {
-    let hub: String
-    let host: OpaqueString
-    let listener: OpaqueString
-    let session: OpaqueString?
-}
-
-private extension FleetEntry {
-    var menuRowID: SessionRowID {
-        .init(hub: hub, host: .init(wrappedValue: host_id), listener: .init(wrappedValue: listener_id),
-              session: session_id.map(OpaqueString.init(wrappedValue:)))
-    }
-
 }
 
 private extension Candidate { var opaqueSessionID: OpaqueString { .init(wrappedValue: session_id) } }
