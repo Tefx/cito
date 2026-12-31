@@ -54,7 +54,7 @@ private func storeAuthority(_ name: String = "work") -> [String: Any] {
     ["hub": name, "endpoint": "https://\(name).example.com", "auth_mode": "oidc", "epoch": 7, "principal_id": "alice", "instance": "slot"]
 }
 
-private func storeHub(_ name: String = "work", _ extra: [String: Any] = [:]) -> [String: Any] {
+func storeHub(_ name: String = "work", _ extra: [String: Any] = [:]) -> [String: Any] {
     ["name": name, "enabled": true, "is_default": name == "work", "status": "connected", "url": "https://\(name).example.com",
      "auth_mode": "oidc", "user": "alice", "principal_id": "alice", "authority_epoch": 7, "can_manage_trust": true,
      "profile_generation": "profile-\(name)", "action_authority": storeAuthority(name)].merging(extra) { _, new in new }
@@ -432,11 +432,15 @@ private func restartStore() throws {
 
 @MainActor
 private func storeApproval(_ f: StoreFixture, id: String, hub: String = "personal", expires: TimeInterval = 60) -> [String: Any] {
+    storeApproval(id: id, hub: hub, expiresAt: f.now + expires)
+}
+
+func storeApproval(id: String, hub: String, expiresAt: Date) -> [String: Any] {
     ["hub": hub, "hub_authority": storeAuthority(hub), "command": ["kind": "node", "action": "rename", "title": "Review", "listener_id": "session"],
      "target": ["kind": "node", "listener_id": "session", "revision": 3], "consequence": "Rename session",
      "reason": "Untrusted\nNote", "requester_title": "Requester",
      "settlement": ["approval_id": id, "decision_status": "pending", "execution_status": "not_executed", "grant_status": "unchanged",
-                    "expires_at_ms": Int64((f.now.timeIntervalSince1970 + expires) * 1000)]]
+                    "expires_at_ms": Int64(expiresAt.timeIntervalSince1970 * 1000)]]
 }
 
 @MainActor

@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Darwin
 import SwiftUI
 
@@ -271,11 +272,13 @@ private func verifyAppShellWindowServerActivation(_ app: NSApplication) async th
     let originalPolicy = app.activationPolicy()
     let caller = NSWorkspace.shared.frontmostApplication
     let ownPID = ProcessInfo.processInfo.processIdentifier
-    let shell = AppShell(store: AppStore(writer: { _, _, _ in }))
+    var writes = 0
+    let shell = AppShell(store: AppStore(writer: { _, _, _ in writes += 1 }))
     // Exercise the quit fence without letting the store's quit timeout exit the test process.
     shell.store.onExit = { _ in }
     let panel = shell.window(for: .directory)
     let inbox = shell.window(for: .inbox)
+    let settings = shell.window(for: .settings)
     let normal = NSWindow(contentRect: .init(x: 0, y: 0, width: 480, height: 300),
                           styleMask: .titled, backing: .buffered, defer: false)
     normal.isReleasedWhenClosed = false
@@ -323,25 +326,96 @@ private func verifyAppShellWindowServerActivation(_ app: NSApplication) async th
         guard let a = ids.firstIndex(of: front.windowNumber), let b = ids.firstIndex(of: back.windowNumber) else { return false }
         return a < b
     }
-    func wait(_ message: String, until condition: () -> Bool) async throws {
+    func wait(_ message: @autoclosure () -> String, timeout: Duration = .seconds(3), until condition: () throws -> Bool) async throws {
         let clock = ContinuousClock()
-        let deadline = clock.now + .seconds(3)
+        let deadline = clock.now + timeout
         while true {
             try requireUnlockedDesktop()
             if let front = NSWorkspace.shared.frontmostApplication?.processIdentifier,
                front != ownPID, front != caller?.processIdentifier {
                 throw TestFailure(description: "Another app took the foreground; yielding the desktop")
             }
-            if condition() { return }
+            if try condition() { return }
             if clock.now >= deadline { break }
             try await Task.sleep(for: .milliseconds(10))
         }
-        throw TestFailure(description: "\(message); app active: \(app.isActive), key: \(app.keyWindow?.title ?? "none")")
+        throw TestFailure(description: "\(message()); app active: \(app.isActive), key: \(app.keyWindow?.title ?? "none")")
     }
     func waitForKey(_ window: NSWindow, after transition: String = "opening") async throws {
         try await wait("Expected new key focus for \(window.title) after \(transition)") {
             app.isActive && app.keyWindow === window && window.isKeyWindow && observed.keys.contains(ObjectIdentifier(window))
         }
+    }
+
+    // Run before the other scenarios can leave a window visible or animating.
+    do {
+        let store = shell.store
+        let native = StatusItemObservation()
+        defer { native.restore() }
+        // Observe emitted values and render them directly. The launch-installed
+        // AppShell subscription is intentionally not part of this test.
+        var presentations: [StatusItemPresentation] = []
+        let status = store.$statusItemPresentation.dropFirst().sink { presentation in
+            presentations.append(presentation)
+            CitoStatusIcon.apply(presentation, to: native.item, dockTile: app.dockTile)
+        }
+        var samples: [Date] = []
+        let clock = store.$approvalClock.dropFirst().sink { samples.append($0) }
+        defer { status.cancel(); clock.cancel() }
+        store.receive(try decode(IncomingFrame.Envelope.self, [
+            "op": "state", "hubs": [storeHub("work")], "listeners": [], "unread_count": 0,
+            "pending_approvals": [storeApproval(id: "offer", hub: "work", expiresAt: Date() + 5)]
+        ]))
+        guard let offer = store.pendingApprovals.first, let warning = presentations.last else {
+            throw TestFailure(description: "The approval fixture must publish a pending offer")
+        }
+        let expiry = offer.settlement.expiresAt
+        try expect(warning.visualState == .warning && warning.tooltip.contains("1 approval pending"))
+        try native.expectPresentation(warning)
+
+        shell.show(.directory)
+        try await waitForKey(panel)
+        try await wait("Directory must be visible to the WindowServer before closing") { panel.occlusionState.contains(.visible) }
+        let visibleSamples = samples.count
+        try await wait("A visible Directory must publish a countdown tick") { samples.count > visibleSamples }
+        try expect(app.activationPolicy() == .regular && panel.occlusionState.contains(.visible))
+        panel.close()
+        await nextTurn()
+        let windows = [panel, inbox, settings, normal]
+        func allHidden() -> Bool {
+            windows.allSatisfy { !$0.isVisible && !$0.isMiniaturized && $0.attachedSheet == nil } && observed.popover?.isShown != true
+        }
+        try await wait("Closing Directory must hide the last surface and restore accessory policy; " +
+                       "visible: \(windows.filter(\.isVisible).map(\.title)), " +
+                       "minimized: \(windows.filter(\.isMiniaturized).map(\.title)), policy: \(app.activationPolicy())") {
+            allHidden() && app.activationPolicy() == .accessory && app.keyWindow == nil
+        }
+        let hiddenAt = Date()
+        let hiddenSamples = samples.count, hiddenPresentations = presentations.count, hiddenWrites = writes
+        let foreground = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let wasActive = app.isActive
+        observed.keys.removeAll()
+        try expect(expiry.timeIntervalSince(hiddenAt) > 2 && presentations.last == warning,
+                   "Directory must close with more than two seconds of pending approval time remaining")
+        try await wait("A hidden approval must expire without a fresh snapshot", timeout: .seconds(6)) {
+            try expect(allHidden() && app.keyWindow == nil && observed.keys.isEmpty &&
+                       (!app.isActive || wasActive) && NSWorkspace.shared.frontmostApplication?.processIdentifier == foreground,
+                       "An approval expiry must not show or focus a surface or change the foreground app")
+            try expect(writes == hiddenWrites, "Hidden expiry must not send any request")
+            let newSamples = samples.dropFirst(hiddenSamples)
+            try expect(newSamples.count <= 1 && newSamples.allSatisfy { $0 >= expiry },
+                       "Hidden countdown published before expiry or more than once: \(newSamples.map { $0.timeIntervalSince(expiry) }) seconds relative to expiry")
+            return presentations.count > hiddenPresentations
+        }
+        guard let settled = presentations.last, let expiredAt = samples.last else {
+            throw TestFailure(description: "No published clock or presentation at hidden expiry")
+        }
+        try expect(samples.count == hiddenSamples + 1 && presentations.count == hiddenPresentations + 1 &&
+                   settled.visualState == .idle && !settled.tooltip.contains("approval") && store.pendingApprovals.isEmpty &&
+                   store.approvals.offers == [offer], "The clock alone must settle the published warning; the offer stays in the snapshot")
+        try native.expectPresentation(settled)
+        print(String(format: "PASS native close → hidden approval expiry: %.3f s hidden, clock %.3f s after expiry, one hidden clock sample, no writes or focus change",
+                     expiredAt.timeIntervalSince(hiddenAt), expiredAt.timeIntervalSince(expiry)))
     }
 
     // Anchor the production transient popover to a fixture in this process,
@@ -486,7 +560,6 @@ private func verifyAppShellWindowServerActivation(_ app: NSApplication) async th
     inbox.miniaturize(nil)
     try await wait("Inbox must be minimized") { inbox.isMiniaturized }
     observed.keys.removeAll()
-    let settings = shell.window(for: .settings)
     func reopenWhileDismissing(_ guide: NSWindow, expire: Bool) throws {
         settings.endSheet(guide)
         let deadline = DispatchTime.now() + (expire ? .milliseconds(100) : .seconds(3))
@@ -740,16 +813,39 @@ private func scrollViews(_ view: NSView) -> [NSScrollView] {
 }
 
 @MainActor
-private func statusItemBadge() throws {
-    let app = NSApplication.shared
-    let bar = NSStatusBar.system
-    let item = bar.statusItem(withLength: 0)
-    item.isVisible = false
-    let before = app.dockTile.badgeLabel
-    defer {
-        app.dockTile.badgeLabel = before
+private struct StatusItemObservation {
+    private let bar = NSStatusBar.system
+    private let dockTile = NSApplication.shared.dockTile
+    private let originalBadge: String?
+    let item: NSStatusItem
+
+    init() {
+        originalBadge = dockTile.badgeLabel
+        item = bar.statusItem(withLength: 0)
+        item.isVisible = false
+    }
+
+    func restore() {
+        dockTile.badgeLabel = originalBadge
         bar.removeStatusItem(item)
     }
+
+    func expectPresentation(_ presentation: StatusItemPresentation) throws {
+        guard let button = item.button else { throw TestFailure(description: "Missing native status button") }
+        let badge = presentation.badgeText
+        try expect(dockTile.badgeLabel == presentation.dockBadgeLabel && button.attributedTitle.string == (badge.map { " \($0)" } ?? ""))
+        try expect(button.image === CitoStatusIcon.image(presentation.visualState) && button.toolTip == presentation.tooltip)
+        try expect(button.accessibilityLabel() == presentation.accessibilityLabel)
+        try expect(button.imagePosition == (badge == nil ? .imageOnly : .imageLeading))
+    }
+}
+
+@MainActor
+private func statusItemBadge() throws {
+    let app = NSApplication.shared
+    let native = StatusItemObservation()
+    defer { native.restore() }
+    let item = native.item
     guard let button = item.button else { throw TestFailure(description: "Missing native status button") }
     for state in StatusItemPresentation.VisualState.allCases {
         let image = CitoStatusIcon.image(state)
@@ -786,10 +882,7 @@ private func statusItemBadge() throws {
         try expect(presentation.visualState == (unread == 100 ? .warning : unread > 0 ? .active : .idle))
         try expect(presentation.badgeText == badge && presentation.dockBadgeLabel == badge)
         CitoStatusIcon.apply(presentation, to: item, dockTile: app.dockTile)
-        try expect(app.dockTile.badgeLabel == badge && button.attributedTitle.string == (badge.map { " \($0)" } ?? ""))
-        try expect(button.image === CitoStatusIcon.image(presentation.visualState) && button.toolTip == presentation.tooltip)
-        try expect(button.accessibilityLabel() == presentation.accessibilityLabel)
-        try expect(button.imagePosition == (badge == nil ? .imageOnly : .imageLeading))
+        try native.expectPresentation(presentation)
         if badge != nil {
             let font = button.attributedTitle.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
             try expect(font == .monospacedDigitSystemFont(ofSize: 12, weight: .semibold))
