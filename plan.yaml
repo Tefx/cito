@@ -123678,7 +123678,7 @@ phases:
     claimed_at: '2026-12-31T09:54:39.922863Z'
   - id: v141.baseline-package
     name: Stage the immutable signed baseline fixture before guest attendance
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: runtime_state_only
@@ -123731,3 +123731,5 @@ phases:
     depends_on:
     - v141.baseline
     agent: devops-engineer
+    claimed_by: devops-engineer
+    claimed_at: '2026-12-31T10:56:05.636333Z'
