@@ -122908,27 +122908,36 @@ phases:
       reject stale pre-effect. [36h–j,37c,g,42c,d] Emit scoped and structured pairing
       preview/final and Channel/App/partial outcomes, forbid stale inventory publication,
       honor Automatic rediscovery even same URL, preserve reviewed invites and credential
-      trust. Rust alone determines endpoint equivalence. [35a,37j] Expose definitive
-      staged-confirmed handover vs cancellation/failure/recovery through the restart
-      lifecycle, and round-trip native non-ANSI key label compatibly.
+      trust. Rust alone determines endpoint equivalence. [36h,37a,c,g] Preserve the
+      exact typed string or legacy numeric Test request ID through failed post-Test
+      inventory refresh, sample.rs status, revision JSON and the matching Settings
+      diagnostic; never stringify, conflate same-digit IDs or drop valid numeric IDs.
+      [35a,37j] Expose definitive staged-confirmed handover vs cancellation/failure/recovery
+      through the restart lifecycle, and round-trip native non-ANSI key label compatibly.
 
       Boundary: scope.allowed_paths: [crates/cito-native/src/core/daemon/channels.rs,
       crates/cito-native/src/core/hub/channels.rs, crates/cito-native/src/core/hub/channel_config.rs,
       crates/cito-native/src/core/hub/regression_tests.rs, crates/cito-native/src/core/daemon/projection/settings.rs,
-      crates/cito-native/src/core/daemon/http_actions/profiles.rs, crates/cito-native/src/core/daemon/updates.rs,
-      crates/cito-native/src/core/config.rs, crates/cito-native/src/core/setup/integration.rs,
-      crates/cito-native/src/core/daemon/tests.rs, crates/cito-native/tests/support/daemon/human_and_channels.rs,
-      crates/cito-native/tests/support/daemon/discovery_and_setup.rs]. scope.blocked_paths:
-      [plan.yaml, Cargo.lock, ''bin/**'', ''plugins/*/bin/**'']. Preserve v140 redaction/login/rollback.
-      Only fixture processes, Hub, synthetic keys/pairings and safe staged restart.
+      crates/cito-native/src/core/daemon/projection/sample.rs, crates/cito-native/src/core/daemon/http_actions/profiles.rs,
+      crates/cito-native/src/core/daemon/updates.rs, crates/cito-native/src/core/config.rs,
+      crates/cito-native/src/core/setup/integration.rs, crates/cito-native/src/core/daemon/tests.rs,
+      crates/cito-native/tests/support/daemon/human_and_channels.rs, crates/cito-native/tests/support/daemon/discovery_and_setup.rs].
+      scope.blocked_paths: [plan.yaml, Cargo.lock, ''bin/**'', ''plugins/*/bin/**''].
+      Preserve v140 redaction/login/rollback. Only fixture processes, Hub, synthetic
+      keys/pairings and safe staged restart.
 
       Admit/Evidence: both bindings before/after clear and restored operation, legacy/stale
-      negatives and exact producer→consumer contracts for Swift. Recovery: distinguish
-      committed effect from readback/warning; settle owned workers.'
+      negatives and exact producer→consumer contracts for Swift. Hand off real Test
+      receipt and failed-refresh diagnostic/readback witnesses for both ID types to
+      v141.swift-settings-model. Revision JSON already serializes the status value
+      generically; no frames.rs write authority here. Recovery: distinguish committed
+      effect from readback/warning; settle owned workers.'
     verification: Pinned cargo test --locked --lib selected channel, invite/Automatic,
       config/hotkey and restart cases; nextest native human_and_channels/discovery_and_setup
       selectors; include dot-segments, IPv4/IPv6, changed endpoint/authority and partial
-      disconnect.
+      disconnect. Drive a real successful Channel Test followed by inventory refresh
+      failure for the same digits as a string and a number; assert separate receipt,
+      typed revision/readback and the matching diagnostic, not receipt alone.
     refs:
     - crates/cito-native/src/core/daemon/channels.rs
     - crates/cito-native/src/core/hub/channels.rs
@@ -122936,6 +122945,8 @@ phases:
     - crates/cito-native/src/core/daemon/projection/settings.rs
     - crates/cito-native/src/core/daemon/updates.rs
     - crates/cito-native/src/core/config.rs
+    - crates/cito-native/src/core/daemon/projection/sample.rs
+    - crates/cito-native/src/core/daemon/tests.rs
     depends_on:
     - v141.daemon-dispatch
     agent: software-engineer
@@ -122956,8 +122967,10 @@ phases:
       report honest exclusivity and committed partial outcomes. Same-URL Automatic
       rediscovery preserves reviewed invite/credential trust. [37a,c,36a,b] Decode
       typed identities, independent receipt and projection, pairing preview/final
-      and projected scope/attachment facts without dropping valid frames. [42c,d]
-      Remove unused setupTitle after caller census; remove handwritten canonicalIPv4/endpoint
+      and projected scope/attachment facts without dropping valid frames. Match Channel
+      Test inventory-refresh diagnostics using the exact typed ID emitted by Rust;
+      numeric and string values with the same digits are distinct. [42c,d] Remove
+      unused setupTitle after caller census; remove handwritten canonicalIPv4/endpoint
       equivalence in favor of authoritative Rust verdict including dot-segments, IPv4/IPv6,
       changed endpoints. Use structured Channel/App details, not business logic driven
       by prose.
@@ -122970,12 +122983,14 @@ phases:
       compilable. No live state.
 
       Admit/Evidence: modeled owner/correlation contract, real daemon frame proof
-      and migration notes for lifecycle, UI, Workspace and regressions. Recovery:
-      fail closed on unknown/stale authority, preserve owner draft and retire stale
-      waiter.'
+      and migration notes for lifecycle, UI, Workspace and regressions. Consume v141.settings-authority
+      Test/refresh-failure witnesses for both ID forms. Recovery: fail closed on unknown/stale
+      authority, preserve owner draft and retire stale waiter.'
     verification: Optimized macOS 13+ production Swift typecheck and live daemon frame
       decode; verify reviewed flags, strict numeric correlation, transient preview
-      vs final, matching drafts, invite equivalence and owner switches.
+      vs final, matching drafts, invite equivalence and owner switches. Decode both
+      real Channel Test/failed-refresh diagnostic pairs, verify matching by typed
+      ID and reject cross-type matching even for the same digits.
     refs:
     - src/macos/WireModels.swift
     - src/macos/IncomingFrame.swift
@@ -123226,28 +123241,37 @@ phases:
 
       Deliver: Close shared StoreTests/stdout pipe/gallery caller migrations and add
       discriminating races/stale/failure/recovery assertions without weakening them.
-      Bind all 35 IDs to executable evidence including real producers/consumers, full
-      native barrier and affected UI. Update behavior/verification docs, not frozen
-      Option C. Stage and verify an exact release-profile signed test bundle with
-      daemon and Swift companion, no publication; hand off exact assembled product/main/Plan
+      [36d] Remove any legacy HTTP selector save/restore bridge. The single canonical
+      Activity projector takes an explicit selector: legacy HTTP passes its request
+      selector, companion frames pass the companion''s own selector. Preserve the
+      exact legacy payload (rows, scoped counts, role/bulk envelopes and continuation)
+      without transient or lasting Inbox selector mutation, or perturbing the correlated
+      Find receipt. Bind all 35 IDs to executable evidence including real producers/consumers,
+      full native barrier and affected UI. Update behavior/verification docs, not
+      frozen Option C. Stage and verify an exact release-profile signed test bundle
+      with daemon and Swift companion, no publication; hand off exact assembled product/main/Plan
       refs, bundle and executable SHA-256/signatures and fixture manifest for independent
-      final Light/Dark recapture. Return any production repair to its owning slice.
+      final Light/Dark recapture. Return production repairs outside this cut-set to
+      their owning slices.
 
       Boundary: scope.allowed_paths: [tests/macos/StoreTests.swift, tests/macos/CoreFoundationTests.swift,
       tests/macos/DaemonProjections.json, tests/macos/DirectoryCoverage.json, tests/macos/Enrollment.json,
       tests/macos/ActivityRefusals.json, tests/macos/ComposerResult.json, tests/macos/run_swift_tests.sh,
-      crates/cito-native/tests/support/ui/pipe.rs, crates/cito-native/tests/support/daemon/config_and_hubs.rs,
-      crates/cito-native/tests/support/daemon/mcp_and_inbox.rs, tools/offscreen_gallery.swift,
-      tools/capture_screenshots.py, tools/screenshot_fixture.py, tools/README.md,
-      docs/DESIGN.md, docs/EXPERIENCE.md]. scope.blocked_paths: [plan.yaml, docs/UI_CONTRACT.md,
-      ''docs/design/**'', Cargo.lock, rust-toolchain.toml, crates/cito-native/Cargo.toml,
-      ''bin/**'', ''plugins/*/bin/**'']. Pinned installed Cargo/rustc 1.93.1; --locked.
-      Release-mode verification in disposable staging to avoid tracked outputs; no
-      host install, live state or release. Continue non-VM tests and build independently
-      of setup. Anything requiring foreground native app interaction runs only on
-      the authorized VM with an owner-scheduled exclusive loan; split actual suite
-      evidence without dropping cases or claiming host-window coverage. Orchestrator
-      syncs CodeGraph/settles worktrees after merges.
+      crates/cito-native/src/core/daemon/http_actions/directory.rs, crates/cito-native/src/core/daemon/projection/activity.rs,
+      crates/cito-native/src/core/daemon/projection/frames.rs, crates/cito-native/tests/support/ui/pipe.rs,
+      crates/cito-native/tests/support/daemon/config_and_hubs.rs, crates/cito-native/tests/support/daemon/mcp_and_inbox.rs,
+      tools/offscreen_gallery.swift, tools/capture_screenshots.py, tools/screenshot_fixture.py,
+      tools/README.md, docs/DESIGN.md, docs/EXPERIENCE.md]. scope.blocked_paths: [plan.yaml,
+      docs/UI_CONTRACT.md, ''docs/design/**'', Cargo.lock, rust-toolchain.toml, crates/cito-native/Cargo.toml,
+      ''bin/**'', ''plugins/*/bin/**'']. Three production files are authorized only
+      for the Activity cut-set after daemon-dispatch, reader and directory-authority
+      have landed. Pinned installed Cargo/rustc 1.93.1; --locked. Release-mode verification
+      in disposable staging to avoid tracked outputs; no host install, live state
+      or release. Continue non-VM tests and build independently of setup. Anything
+      requiring foreground native app interaction runs only on the authorized VM with
+      an owner-scheduled exclusive loan; split actual suite evidence without dropping
+      cases or claiming host-window coverage. Orchestrator syncs CodeGraph/settles
+      worktrees after merges.
 
       Admit/Evidence: product/bundle/binary fingerprints, per-ID witnesses/limits,
       command exit/count/logs and protected diff; no proxy substitutes. Export retained
@@ -123259,7 +123283,10 @@ phases:
       --locked --release --all-targets -- -D warnings; cargo test --locked --release
       --no-run --test native; cargo test --locked --lib; cargo nextest run --locked
       --test native; affected native production-backed UI, real Hub/stdout pipe; git
-      diff --check.
+      diff --check. In the existing pipe/Activity fixtures, interleave legacy HTTP
+      Activity with a different selector (including continuation) and pending companion
+      Find; verify legacy payload and tokens, unchanged companion Inbox selector/page/unread
+      state, and delivery of the original correlated Find outcome.
     refs:
     - tests/macos/run_swift_tests.sh
     - tests/macos/StoreTests.swift
@@ -123270,6 +123297,10 @@ phases:
     - docs/UI_CONTRACT.md
     - rust-toolchain.toml
     - Cargo.lock
+    - crates/cito-native/src/core/daemon/http_actions/directory.rs
+    - crates/cito-native/src/core/daemon/projection/activity.rs
+    - crates/cito-native/src/core/daemon/projection/frames.rs
+    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
     depends_on:
     - v141.swift-settings-views
     - v141.swift-lifecycle
