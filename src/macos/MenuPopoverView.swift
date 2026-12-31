@@ -676,7 +676,9 @@ private struct MenuPopoverContent: View {
                     }
                 }
                 if total > 8 {
-                    Button("More in Quick Search…") { openDirectory(nil) }.buttonStyle(.borderless)
+                    Button("More in Quick Search…") { openDirectory(nil) }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(CitoTokens.foreground(.muted))
                 }
             }
         }
