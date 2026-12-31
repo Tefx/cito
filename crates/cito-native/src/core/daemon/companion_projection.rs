@@ -56,8 +56,16 @@ pub(super) fn correlate_receipt(
                 target.insert(key.into(), json!(value));
             }
         }
-    } else if action["op"] == "set_device_host_name" {
-        if let Some(host) = action["host_id"].as_str() {
+    } else if matches!(
+        action["op"].as_str(),
+        Some("set_device_host_name" | "unlisten_all")
+    ) {
+        let host = if action["op"] == "unlisten_all" {
+            &action["expected_stop"]["host_id"]
+        } else {
+            &action["host_id"]
+        };
+        if let Some(host) = host.as_str() {
             target.insert("host_id".into(), json!(host));
         }
     } else if action["op"] == "approval_decide" {

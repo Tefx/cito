@@ -1,5 +1,135 @@
 //! Authority-bound local registration edits.
 use super::*;
+use crate::core::{auth::principal_matches, registration::binding_stamp};
+use std::collections::BTreeMap;
+
+struct LocalStopReview<'a> {
+    host: &'a str,
+    auto_listen: bool,
+    bindings: BTreeMap<&'a str, &'a Value>,
+}
+
+impl<'a> LocalStopReview<'a> {
+    fn parse(action: &'a Value) -> Result<Self, String> {
+        const INVALID: &str =
+            "INVALID_INPUT: This Mac Stop All requires the reviewed device, policy and bindings";
+        let review = &action["expected_stop"];
+        let host = review["host_id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or(INVALID)?;
+        let auto_listen = review["auto_listen"].as_bool().ok_or(INVALID)?;
+        let mut bindings = BTreeMap::new();
+        for binding in review["bindings"].as_array().ok_or(INVALID)? {
+            let id = binding["listener_id"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .ok_or(INVALID)?;
+            if binding["status"] != "ACTIVE"
+                || !binding["generation"].is_u64()
+                || !binding["revision"].is_string()
+                || bindings.insert(id, binding).is_some()
+            {
+                return Err(INVALID.into());
+            }
+        }
+        if bindings.is_empty() && !auto_listen {
+            return Err(INVALID.into());
+        }
+        Ok(Self {
+            host,
+            auto_listen,
+            bindings,
+        })
+    }
+}
+
+/// Local retirement commits under the registration guards; remote drain is a
+/// separate outcome which may remain pending even after the prefix committed.
+fn retire_prefix(
+    service: &DaemonService,
+    rows: impl Iterator<Item = Value>,
+    detaches: &mut Detaches,
+    reason: &str,
+    best_effort: bool,
+) -> Value {
+    let mut outcomes = Vec::new();
+    let mut errors = Vec::new();
+    let mut warnings = Vec::new();
+    let mut failed_target = None;
+    let mut outcome_unknown = false;
+    for row in rows {
+        let hub = string(&row, "hub");
+        let id = string(&row, "listener_id");
+        let mut outcome =
+            json!({"hub":hub,"listener_id":id,"removed":true,"detach_status":"complete"});
+        match detaches.retire(service, hub, id, reason) {
+            Ok(true) => outcomes.push(outcome),
+            Ok(false) => {}
+            Err(error) => {
+                // The shared retirer may fail invalidating discovery after
+                // the listener and detach journal have already committed.
+                let observed = service
+                    .state
+                    .listener(hub, id)
+                    .ok()
+                    .flatten()
+                    .filter(|current| {
+                        row["status"] == "ACTIVE"
+                            && row["binding_generation"].is_u64()
+                            && row["owner_token"]
+                                .as_str()
+                                .is_some_and(|token| !token.is_empty())
+                            && [
+                                "binding_generation",
+                                "owner_token",
+                                "host_id",
+                                "principal_id",
+                            ]
+                            .into_iter()
+                            .all(|field| row[field] == current[field])
+                    });
+                if observed.as_ref().is_some_and(|current| {
+                    current["status"] == "UNLISTENED"
+                        && (row["harness"] == "human" || current["retirement_reason"] == reason)
+                }) {
+                    outcome["detach_status"] = json!("pending");
+                    outcome["warning"] = json!(error);
+                    warnings.push(format!("{hub} ({id}): {error}"));
+                    outcomes.push(outcome);
+                    continue;
+                }
+                outcome_unknown |= observed.is_none_or(|current| current["status"] != "ACTIVE");
+                failed_target.get_or_insert_with(|| json!({"hub":hub,"listener_id":id}));
+                errors.push(format!("{hub} ({id}): {error}"));
+                if !best_effort {
+                    break;
+                }
+            }
+        }
+    }
+    let ok = errors.is_empty() || best_effort;
+    let pending = outcomes.iter().any(|row| row["detach_status"] == "pending");
+    let mut result = json!({"ok":ok,"committed":!outcomes.is_empty(),"removed":outcomes.len(),
+        "outcomes":outcomes,"local_errors":errors,"warnings":warnings,
+        "detach_status":if pending {"pending"} else {"complete"}});
+    if let Some(target) = failed_target {
+        result["failed_target"] = target;
+        result["outcome_unknown"] = json!(outcome_unknown);
+    }
+    if !errors.is_empty() {
+        if ok {
+            warnings.extend(errors);
+        } else {
+            result["error"] = json!(errors.join("; "));
+        }
+    }
+    if !warnings.is_empty() {
+        result["warning"] = json!(warnings.join("; "));
+        result["warnings"] = json!(warnings);
+    }
+    result
+}
 
 impl DaemonService {
     fn validate_configured_hub(&self, hub: &str, allow_disabled: bool) -> Result<(), String> {
@@ -42,6 +172,9 @@ impl DaemonService {
             return Ok(());
         }
         let op = string(action, "op");
+        if op == "unlisten_all" && action.get("expected_stop").is_none() {
+            return Err("INVALID_INPUT: This Mac Stop All requires a review".into());
+        }
         let expected = &action["expected_authority"];
         if !action["hub"].is_string()
             || !expected["instance"].is_string()
@@ -255,8 +388,72 @@ impl DaemonService {
                 }
                 Ok(detaches.settle(result, false))
             }
+            "unlisten_all" if action.get("expected_stop").is_some() => {
+                self.check_action(None)?;
+                let review = LocalStopReview::parse(action)?;
+                let slot = self.slot(&hub)?;
+                if review.host != self.host_id
+                    || action["hub"] != hub
+                    || !self.hub_authority_matches(slot, &action["expected_authority"])
+                {
+                    return Err(STALE_HUB.into());
+                }
+                let profile = self.auto_listen_profile(&hub)?;
+                if review.auto_listen != profile["autoListen"].as_bool().unwrap_or(false) {
+                    return Err(STALE_HUB.into());
+                }
+                let rows: Vec<_> = self
+                    .state
+                    .active()?
+                    .into_iter()
+                    .filter(|row| {
+                        row["hub"] == hub
+                            && row["host_id"] == self.host_id
+                            && row["harness"] != "human"
+                            && slot.matches_endpoint(string(row, "hub_url"))
+                            && principal_matches(string(row, "principal_id"), &slot.identity)
+                    })
+                    .collect();
+                if rows.len() != review.bindings.len()
+                    || rows.iter().any(|row| {
+                        review
+                            .bindings
+                            .get(string(row, "listener_id"))
+                            .is_none_or(|binding| **binding != binding_stamp(Some(row)))
+                    })
+                {
+                    return Err(
+                        "STALE_GENERATION: This Mac enrollments changed after review".into(),
+                    );
+                }
+                let mut result =
+                    retire_prefix(self, rows.into_iter(), &mut detaches, "user", false);
+                if result["ok"] == true && review.auto_listen {
+                    let policy = self
+                        .publish_auto_listen_locked(&hub, false, &profile)
+                        .and_then(|publication| settle_publication(publication, || Ok(())));
+                    match policy {
+                        Ok(policy) if policy["ok"] == true => {
+                            result["committed"] = json!(true);
+                            result["auto_listen_disabled"] = json!(true);
+                        }
+                        Ok(policy) => {
+                            result["ok"] = json!(false);
+                            result["committed"] = json!(true);
+                            result["durability"] = policy["durability"].clone();
+                            result["error"] = policy["error"].clone();
+                        }
+                        Err(error) => {
+                            result["ok"] = json!(false);
+                            result["error"] = json!(error);
+                        }
+                    }
+                }
+                wake_daemon();
+                Ok(detaches.settle(result, false))
+            }
             "unlisten_all" => {
-                // Bulk stop owns Hub policy even when no listener is active.
+                // Legacy bulk stop owns Hub policy even when no listener is active.
                 let selected_hub = action.get("hub").filter(|hub| !hub.is_null());
                 let (targets, damaged_error) = match configured_hubs(&self.config_snapshot()?) {
                     Ok(configured) => (
@@ -404,38 +601,27 @@ impl DaemonService {
                 Ok(ToolCall::Ready(json!({"ok":true,"committed":true})))
             }
             "setup_disconnect_all" => {
-                let mut result = json!({"ok":true,"committed":false});
+                self.check_action(None)?;
                 let purge = action["purge_data"] == true;
                 let rows = match self.state.active() {
                     Ok(rows) => rows,
                     Err(error) if purge => {
-                        add_warning(
-                            &mut result,
-                            "warning",
-                            &format!("Cannot read bindings for detach: {error}"),
-                        );
-                        return Ok(ToolCall::Ready(result));
+                        let warning = format!("Cannot read bindings for detach: {error}");
+                        return Ok(ToolCall::Ready(
+                            json!({"ok":true,"committed":false,"removed":0,
+                            "outcomes":[],"warning":warning,"warnings":[warning],"local_errors":[error]}),
+                        ));
                     }
                     Err(error) => return Err(error),
                 };
-                for row in rows
-                    .into_iter()
-                    .filter(|row| purge || row["harness"] != "human")
-                {
-                    let hub = string(&row, "hub");
-                    match detaches.retire(self, hub, string(&row, "listener_id"), "disconnected") {
-                        Ok(true) => result["committed"] = json!(true),
-                        Ok(false) => {}
-                        Err(error) if !purge => {
-                            result["ok"] = json!(false);
-                            result["error"] = json!(format!("{hub}: {error}"));
-                            break;
-                        }
-                        Err(error) => {
-                            add_warning(&mut result, "warning", &format!("{hub}: {error}"))
-                        }
-                    }
-                }
+                let result = retire_prefix(
+                    self,
+                    rows.into_iter()
+                        .filter(|row| purge || row["harness"] != "human"),
+                    &mut detaches,
+                    "disconnected",
+                    purge,
+                );
                 Ok(detaches.settle(result, false))
             }
             "set_auto_listen" => {

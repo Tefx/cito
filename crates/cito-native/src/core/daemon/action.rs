@@ -7,6 +7,18 @@ use serde_json::{json, Value};
 
 pub(super) const STALE_HUB: &str = "STALE_GENERATION: Request authority changed";
 
+pub(super) fn has_request_id(action: &Value) -> bool {
+    action["request_id"].is_string() || action["request_id"].is_number()
+}
+
+pub(super) fn validate_request_id(action: &Value) -> Result<(), String> {
+    if action["request_id"].is_null() || has_request_id(action) {
+        Ok(())
+    } else {
+        Err("INVALID_INPUT: request_id must be a string or number".into())
+    }
+}
+
 // Decode the legacy String error interface once before making tool decisions.
 pub(super) fn legacy_code(error: &str) -> Option<ErrorCode> {
     ErrorCode::from_wire(coded_error(error).0)

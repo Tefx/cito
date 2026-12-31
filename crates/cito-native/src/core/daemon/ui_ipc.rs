@@ -10,6 +10,67 @@ use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
+use std::time::Duration;
+
+/// Absolute boot-clock nanoseconds, in the same timebase as macOS DispatchTime.
+#[derive(Clone, Copy)]
+pub(super) struct UiDeadline(u64);
+
+impl UiDeadline {
+    fn now() -> Option<u64> {
+        #[cfg(target_os = "macos")]
+        let clock = libc::CLOCK_UPTIME_RAW;
+        #[cfg(not(target_os = "macos"))]
+        let clock = libc::CLOCK_MONOTONIC;
+        let mut stamp = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: the pointer references one live, uniquely borrowed timespec;
+        // clock_gettime writes to it only for the duration of the call.
+        if unsafe { libc::clock_gettime(clock, &mut stamp) } != 0 {
+            return None;
+        }
+        u64::try_from(stamp.tv_sec)
+            .ok()?
+            .checked_mul(1_000_000_000)?
+            .checked_add(u64::try_from(stamp.tv_nsec).ok()?)
+    }
+
+    pub(super) fn after(budget: Duration) -> Option<Self> {
+        Some(Self(
+            Self::now()?.checked_add(budget.as_nanos().try_into().ok()?)?,
+        ))
+    }
+
+    pub(super) fn remaining(self) -> Duration {
+        Duration::from_nanos(Self::now().map_or(0, |now| self.0.saturating_sub(now)))
+    }
+}
+
+pub(super) enum Delivery {
+    Ordinary,
+    Passive(String, String),
+    Reopen(UiDeadline),
+    Quit(UiDeadline),
+}
+
+impl Delivery {
+    fn expired(&self) -> bool {
+        match self {
+            Self::Reopen(deadline) | Self::Quit(deadline) => deadline.remaining().is_zero(),
+            Self::Ordinary | Self::Passive(..) => false,
+        }
+    }
+}
+
+type Pending = (Delivery, Vec<u8>);
+
+struct Reopen {
+    deadline: UiDeadline,
+    generation: u64,
+    ack: mpsc::Sender<()>,
+}
 
 // The daemon loop owns process creation. Reopen workers can expedite an existing
 // retry and sleep on the service's actual mailbox predicate without holding it.
@@ -21,27 +82,32 @@ pub(super) struct UiLaunch {
 
 #[derive(Default)]
 pub(super) struct UiMailbox {
-    pub(super) pending: Mutex<std::collections::VecDeque<(Option<String>, Vec<u8>)>>,
+    pub(super) pending: Mutex<std::collections::VecDeque<Pending>>,
     ready: std::sync::Condvar,
-    reopens: Mutex<HashMap<String, mpsc::Sender<()>>>,
+    reopens: Mutex<HashMap<String, Reopen>>,
     pub(super) closed: AtomicBool,
 }
 
 impl UiMailbox {
     pub(super) fn emit(&self, frame: Value) -> bool {
         // Passive snapshots coalesce; correlated command results stay ordered.
-        let key = if frame["request_id"].is_null()
+        let delivery = if frame["request_id"].is_null()
+            && frame["committed"].is_null()
+            && frame["operation"].is_null()
             && string(&frame, "source_op").is_empty()
             && matches!(string(&frame, "op"), "state" | "settings" | "directory")
         {
-            Some(format!(
-                "{}:{}",
-                string(&frame, "op"),
-                string(&frame, "hub")
-            ))
+            Delivery::Passive(
+                string(&frame, "op").to_owned(),
+                string(&frame, "hub").to_owned(),
+            )
         } else {
-            None
+            Delivery::Ordinary
         };
+        self.enqueue(frame, delivery)
+    }
+
+    fn enqueue(&self, frame: Value, delivery: Delivery) -> bool {
         let mut bytes = match serde_json::to_vec(&frame) {
             Ok(bytes) => bytes,
             Err(error) => {
@@ -58,9 +124,12 @@ impl UiMailbox {
         if self.closed.load(Ordering::SeqCst) {
             return false;
         }
-        if let Some(key) = key.as_ref() {
-            pending.retain(|(old, _)| old.as_ref() != Some(key));
-        }
+        pending.retain(|(old, _)| {
+            !old.expired()
+                && !matches!((old, &delivery),
+                (Delivery::Passive(op, hub), Delivery::Passive(next_op, next_hub))
+                    if op == next_op && hub == next_hub)
+        });
         // Do not evict receipts or block under service. A stalled UI must
         // reconnect and resynchronize rather than continue after a lost result.
         if pending.len() >= 256
@@ -71,44 +140,77 @@ impl UiMailbox {
             wake_daemon();
             return false;
         }
-        pending.push_back((key, bytes));
+        pending.push_back((delivery, bytes));
         self.ready.notify_one();
         true
     }
-    pub(super) fn next(&self) -> Option<Vec<u8>> {
+    fn next_delivery(&self) -> Option<(Vec<u8>, Delivery)> {
         let mut pending = self.pending.lock().ok()?;
         loop {
-            if self.closed.load(Ordering::SeqCst) {
+            if self.closed.load(Ordering::Acquire) {
                 return None;
             }
-            if let Some((_, bytes)) = pending.pop_front() {
-                return Some(bytes);
+            if let Some((delivery, bytes)) = pending.pop_front() {
+                if !delivery.expired() {
+                    return Some((bytes, delivery));
+                }
+                continue;
             }
             pending = self.ready.wait(pending).ok()?;
         }
     }
-    pub(super) fn reopen(&self, request_id: Option<&Value>, deadline: std::time::Instant) -> bool {
+
+    #[cfg(test)]
+    pub(super) fn next(&self) -> Option<Vec<u8>> {
+        self.next_delivery().map(|(bytes, _)| bytes)
+    }
+
+    pub(super) fn reopen(
+        &self,
+        request_id: Option<&Value>,
+        generation: u64,
+        deadline: UiDeadline,
+    ) -> bool {
         let Ok(id) = crate::support::try_random_hex(16) else {
             return false;
         };
-        let (tx, rx) = mpsc::channel();
-        self.reopens.lock().unwrap().insert(id.clone(), tx);
-        let mut frame = json!({"op":"reopen_ui", "reopen_id":id});
+        let (ack, rx) = mpsc::channel();
+        self.reopens.lock().unwrap().insert(
+            id.clone(),
+            Reopen {
+                deadline,
+                generation,
+                ack,
+            },
+        );
+        let mut frame = json!({"op":"reopen_ui", "reopen_id":id,
+            "ui_generation":generation, "deadline_uptime_ns":deadline.0});
         if let Some(value) = request_id {
             frame["request_id"] = value.clone();
         }
-        let handled = self.emit(frame)
-            && rx
-                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
-                .is_ok();
+        let handled = self.enqueue(frame, Delivery::Reopen(deadline))
+            && rx.recv_timeout(deadline.remaining()).is_ok();
         self.reopens.lock().unwrap().remove(&id);
         handled
     }
 
-    pub(super) fn acknowledge_reopen(&self, id: &str) {
-        if let Some(waiter) = self.reopens.lock().unwrap().remove(id) {
-            let _ = waiter.send(());
+    fn settle_reopen(&self, id: &str, generation: Option<u64>) {
+        let mut pending = self.reopens.lock().unwrap();
+        if pending.get(id).is_some_and(|waiter| {
+            generation.is_none_or(|generation| generation == waiter.generation)
+                && !waiter.deadline.remaining().is_zero()
+                && !self.closed.load(Ordering::Acquire)
+        }) {
+            // The nonce is only sent on this pipe; its ACK proves frame delivery.
+            if let Some(waiter) = pending.remove(id) {
+                let _ = waiter.ack.send(());
+            }
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn acknowledge_reopen(&self, id: &str) {
+        self.settle_reopen(id, None);
     }
 
     pub(super) fn close(&self) {
@@ -122,6 +224,46 @@ impl UiMailbox {
         self.reopens.lock().unwrap().clear();
         self.ready.notify_all();
     }
+}
+
+enum QuitAdmission {
+    Legacy,
+    AwaitDelivery,
+}
+
+fn admit_quit(
+    service: &Mutex<DaemonService>,
+    mailbox: &UiMailbox,
+    generation: u64,
+    action: &Value,
+) -> Result<QuitAdmission, String> {
+    let s = service.lock().map_err(|_| "Daemon lock poisoned")?;
+    s.check_action(Some(generation))?;
+    if action["request_id"].is_null() && action.get("deadline_uptime_ns").is_none() {
+        super::request_shutdown();
+        return Ok(QuitAdmission::Legacy);
+    }
+    if action["request_id"].is_null() {
+        return Err("INVALID_INPUT: Quit requires a request ID".into());
+    }
+    let deadline = UiDeadline(
+        action["deadline_uptime_ns"]
+            .as_u64()
+            .ok_or("INVALID_INPUT: Quit requires a monotonic deadline")?,
+    );
+    let remaining = deadline.remaining();
+    if remaining.is_zero() || remaining > Duration::from_secs(5) {
+        return Err("INVALID_INPUT: Quit deadline expired or out of range".into());
+    }
+    if !mailbox.enqueue(
+        json!({"op":"state","source_op":"quit","operation":"quit",
+        "request_id":action["request_id"],"ui_generation":generation,
+        "deadline_uptime_ns":deadline.0,"ok":true,"quit_status":"accepted"}),
+        Delivery::Quit(deadline),
+    ) {
+        return Err("UNAVAILABLE: Quit receipt could not be delivered".into());
+    }
+    Ok(QuitAdmission::AwaitDelivery)
 }
 
 pub(super) struct UiChild {
@@ -173,12 +315,28 @@ pub(super) fn spawn_ui_binary(
     let output = child.stdout.take()?;
     let mailbox = Arc::new(UiMailbox::default());
     let output_mailbox = mailbox.clone();
+    let writer_service = Arc::clone(&service);
     let writer = super::spawn_worker(move || {
-        while let Some(bytes) = output_mailbox.next() {
+        while let Some((bytes, delivery)) = output_mailbox.next_delivery() {
             if input.write_all(&bytes).and_then(|_| input.flush()).is_err() {
                 output_mailbox.close();
                 wake_daemon();
                 break;
+            }
+            if let Delivery::Quit(deadline) = delivery {
+                if let Ok(s) = writer_service.lock() {
+                    if !deadline.remaining().is_zero()
+                        && !output_mailbox.closed.load(Ordering::Acquire)
+                        && s.companion
+                            .mailbox
+                            .as_ref()
+                            .is_some_and(|active| Arc::ptr_eq(active, &output_mailbox))
+                        && s.check_action(None).is_ok()
+                    {
+                        super::request_shutdown();
+                        break;
+                    }
+                }
             }
         }
     });
@@ -247,8 +405,31 @@ pub(super) fn spawn_ui_binary(
             }
             if let Ok(action) = serde_json::from_slice::<Value>(&line) {
                 if action["op"] == "reopen_ack" {
-                    mailbox.acknowledge_reopen(string(&action, "reopen_id"));
+                    // Missing generation is the shipped consumer's ACK. It is
+                    // still tied to this particular mailbox and unpredictable nonce.
+                    if action.get("ui_generation").is_none_or(Value::is_u64) {
+                        mailbox.settle_reopen(
+                            string(&action, "reopen_id"),
+                            action["ui_generation"].as_u64(),
+                        );
+                    }
                     continue;
+                }
+                if let Err(error) = super::action::validate_request_id(&action) {
+                    mailbox.emit(json!({"op":"error","ok":false,"committed":false,
+                        "error_code":"INVALID_INPUT","error":error,"source_op":action["op"]}));
+                    continue;
+                }
+                if action["op"] == "quit" {
+                    match admit_quit(&service, &mailbox, ui_generation, &action) {
+                        Ok(QuitAdmission::Legacy) => break,
+                        Ok(QuitAdmission::AwaitDelivery) => continue,
+                        Err(error) => {
+                            mailbox.emit(json!({"op":"error","ok":false,"committed":false,
+                                "source_op":"quit","request_id":action["request_id"],"error":error}));
+                            continue;
+                        }
+                    }
                 }
                 if let (true, Some(hub)) = (
                     interactive_login(&action),
@@ -292,12 +473,7 @@ pub(super) fn spawn_ui_binary(
                         .lock()
                         .map_err(|_| "Daemon lock poisoned".to_owned())
                         .and_then(|s| {
-                            s.validate_ui_generation(Some(ui_generation))?;
-                            if action["op"] == "quit" {
-                                // EOF revokes ordinary queued actions. An admitted Quit is
-                                // terminal even while the dispatcher is reading Settings.
-                                super::request_shutdown();
-                            }
+                            s.check_action(Some(ui_generation))?;
                             s.validate_companion_action(&action)
                         });
                     if let Err(error) = bound {
@@ -310,7 +486,7 @@ pub(super) fn spawn_ui_binary(
                             action["expected_authority"].clone(),
                         );
                         mailbox.emit(frame);
-                    } else if action["op"] == "quit" || actions.try_send(action).is_err() {
+                    } else if actions.try_send(action).is_err() {
                         break;
                     }
                 }
@@ -318,6 +494,7 @@ pub(super) fn spawn_ui_binary(
                 mailbox.emit(json!({"op":"error","ok":false,"committed":false,"error_code":"INVALID_INPUT","error":"Invalid companion request"}));
             }
         }
+        mailbox.close();
         if let Ok(mut s) = service.lock() {
             // An old reader must never clear demand belonging to its replacement.
             if s.companion

@@ -230,6 +230,12 @@ pub(super) fn settle_action(
     };
     if let Some(error) = failure {
         let op = string(action, "op");
+        if ui_generation.is_none()
+            && matches!(op, "open_directory" | "query_directory")
+            && s.companion.directory_request.is_some()
+        {
+            return result;
+        }
         let has_receipt = match op {
             "open_settings" => s
                 .companion
@@ -252,6 +258,10 @@ pub(super) fn settle_action(
                     true
                 }),
             "set_host_hub" => true,
+            "setup_disconnect_all" => {
+                s.emit_settings_receipt(action, &result, None);
+                true
+            }
             "setup_save_hub" => {
                 // The companion correlates the receipt to the current form, or
                 // presents it as a standalone error if no form owns the request.
@@ -317,6 +327,31 @@ pub(super) fn settle_action(
 }
 
 impl DaemonService {
+    /// A companion open admits a subscription, not a synchronous Hub read.
+    /// The existing poll owner refreshes the currently selected slot, then
+    /// projects only the live Settings subscription and its current authority.
+    pub(super) fn subscribe_settings(&mut self, action: &Value) -> Result<Value, String> {
+        let hub = action
+            .get("hub")
+            .map_or(Ok(self.config.default_hub.as_str()), |value| {
+                value
+                    .as_str()
+                    .filter(|hub| !hub.trim().is_empty())
+                    .ok_or("INVALID_INPUT: hub must be a non-empty string")
+            })?
+            .to_owned();
+        self.companion.active_settings_hub = Some(hub.clone());
+        let result = json!({"ok":true,"hub":hub,"source_op":"open_settings","request_id":action["request_id"]});
+        let mut frame = result.clone();
+        frame["op"] = json!("settings");
+        frame["settings"] = self.settings_for_hub(&hub);
+        correlate_receipt(&mut frame, action, Some(&hub), Value::Null);
+        if !self.emit(frame) {
+            return Err("UNAVAILABLE: Settings subscription receipt could not be delivered".into());
+        }
+        Ok(result)
+    }
+
     pub(super) fn finish_action<'a, S: std::borrow::BorrowMut<DaemonService>>(
         owner: &'a Mutex<S>,
         mut guard: std::sync::MutexGuard<'a, S>,
@@ -395,15 +430,15 @@ impl DaemonService {
                     if purge || actions.iter().any(integration_changed) {
                         value["committed"] = json!(true);
                     }
-                    for action in actions
+                    let warnings = actions
                         .into_iter()
                         .filter(|a| matches!(a.status.as_str(), "warning" | "conflict"))
-                    {
-                        add_warning(
-                            value,
-                            "warning",
-                            &format!("{}: {}", action.target, action.detail),
-                        );
+                        .map(|action| format!("{}: {}", action.target, action.detail));
+                    for warning in warnings {
+                        add_warning(value, "warning", &warning);
+                        if let Some(items) = value["warnings"].as_array_mut() {
+                            items.push(json!(warning));
+                        }
                     }
                 }
                 s.begin_disconnect(purge)
@@ -542,6 +577,10 @@ impl DaemonService {
                     "outcomes",
                     "local_errors",
                     "policy_errors",
+                    "failed_target",
+                    "outcome_unknown",
+                    "auto_listen_disabled",
+                    "durability",
                     "settlement",
                     "device_name",
                     "policy",
@@ -585,7 +624,19 @@ impl DaemonService {
         match result {
             Ok(value) => {
                 frame["committed"] = json!(value["committed"] == true);
-                for key in ["warning", "maintenance_warning", "error", "durability"] {
+                for key in [
+                    "warning",
+                    "warnings",
+                    "maintenance_warning",
+                    "error",
+                    "durability",
+                    "removed",
+                    "outcomes",
+                    "detach_status",
+                    "local_errors",
+                    "failed_target",
+                    "outcome_unknown",
+                ] {
                     if let Some(field) = value.get(key) {
                         frame[key] = field.clone();
                     }
@@ -614,7 +665,7 @@ impl DaemonService {
     }
 
     fn composer_owns_action(&self, action: &Value) -> bool {
-        self.companion.directory_open && action["request_id"].is_string()
+        self.companion.directory_open && super::super::action::has_request_id(action)
     }
 
     pub(super) fn composer_authority_current(&self, action: &Value) -> bool {
@@ -635,7 +686,7 @@ impl DaemonService {
     ) {
         let mut frame =
             json!({"op":"composer_result","request_id":action["request_id"],"ok":result.is_ok()});
-        if action["request_id"].is_string() {
+        if super::super::action::has_request_id(action) {
             frame["source_op"] = json!("send_signal");
             // A failed lookup or transport error does not establish non-publication.
             if let Err(error) = result {

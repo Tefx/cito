@@ -362,8 +362,8 @@ struct CompanionState {
     active_settings_hub: Option<String>,
     menu_open: bool,
     directory_open: bool,
-    directory_request: u64,
-    directory_pending: Option<(u64, u64, Value)>,
+    directory_request: Option<Arc<()>>,
+    directory_pending: Option<http_actions::DirectoryRequest>,
     directory_worker: Option<thread::JoinHandle<()>>,
     last_revision: Mutex<Option<Value>>,
     last_frame: Mutex<Option<Value>>,
@@ -557,7 +557,7 @@ impl DaemonService {
                 active_settings_hub: None,
                 menu_open: false,
                 directory_open: false,
-                directory_request: 0,
+                directory_request: None,
                 directory_pending: None,
                 directory_worker: None,
                 last_revision: Mutex::new(None),
@@ -744,7 +744,14 @@ impl DaemonService {
     }
 
     fn validate_ui_generation(&self, generation: Option<u64>) -> Result<(), String> {
-        if generation.is_some_and(|generation| generation != self.companion.generation) {
+        if generation.is_some_and(|generation| {
+            generation != self.companion.generation
+                || self
+                    .companion
+                    .mailbox
+                    .as_ref()
+                    .is_some_and(|mailbox| mailbox.closed.load(Ordering::Acquire))
+        }) {
             return Err("UI connection replaced".into());
         }
         Ok(())
@@ -760,6 +767,7 @@ impl DaemonService {
         }
         self.companion.menu_open = false;
         self.companion.directory_open = false;
+        self.companion.directory_request = None;
         self.companion.directory_pending = None;
         self.companion.active_settings_hub = None;
         self.update_discovery_demand();

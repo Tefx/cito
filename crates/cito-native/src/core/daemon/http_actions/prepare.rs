@@ -348,27 +348,23 @@ impl DaemonService {
                 }
             }
             "open_directory" | "query_directory" if action["mode"] == "activity" => {
-                let hub = Self::directory_hub(action)?;
-                self.set_activity_selector(action, hub)?;
-                // Supersede queued/in-flight Directory work before publishing local Activity.
-                self.begin_directory_request(action);
                 return self
-                    .directory_result(
-                        action,
-                        None,
-                        None,
-                        Ok(json!({"listeners":[],"matched_count":0,"online_count":0})),
-                    )
+                    .activity_directory_result(action, ui_generation.is_some())
                     .map(ToolCall::Ready);
             }
             "quit" | "close_settings" | "close_directory" | "close_menu" => {
                 match op {
                     "quit" => request_shutdown(),
                     "close_settings" => self.companion.active_settings_hub = None,
-                    "close_directory" => {
+                    "close_directory"
+                        if ui_generation.is_some()
+                            || self.companion.directory_request.is_none() =>
+                    {
                         self.companion.directory_open = false;
+                        self.companion.directory_request = None;
                         self.companion.directory_pending = None;
                     }
+                    "close_directory" => {}
                     _ => self.companion.menu_open = false,
                 }
                 return Ok(ToolCall::Ready(json!({"ok":true})));

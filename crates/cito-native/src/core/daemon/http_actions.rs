@@ -40,7 +40,8 @@ mod profiles;
 mod receipts;
 pub(super) use receipts::settle_publication;
 mod registration;
-use directory::run_directory_action;
+pub(super) use directory::DirectoryRequest;
+use directory::{run_directory_action, DirectoryDelivery};
 pub(super) use login::{login_authority_current, InteractiveLogin, LoginRequest};
 use login::{login_profile, login_session, run_login};
 use profiles::{
@@ -253,16 +254,35 @@ pub(super) fn dispatch_action(
     action: &Value,
     ui_generation: Option<u64>,
 ) -> Result<Value, String> {
+    super::action::validate_request_id(action)?;
+    if action["op"] == "open_settings" && ui_generation.is_some() {
+        let mut s = service.lock().map_err(|_| "Daemon lock poisoned")?;
+        s.validate_ui_generation(ui_generation)?;
+        let result = s
+            .check_action(ui_generation)
+            .and_then(|()| s.subscribe_settings(action));
+        drop(s);
+        return match result {
+            Ok(value) => {
+                wake_daemon();
+                Ok(value)
+            }
+            Err(error) => settle_action(service, action, ui_generation, Err(error), None),
+        };
+    }
     if let Some(generation) = ui_generation.filter(|_| {
         matches!(string(action, "op"), "open_directory" | "query_directory")
             && action["mode"] != "activity"
     }) {
         let mut s = service.lock().map_err(|_| "Daemon lock poisoned")?;
-        if let Err(error) = s.check_action(ui_generation) {
-            s.emit(json!({"op":"error","error":error,"source_op":action["op"],"request_id":action["request_id"],"hub":action["hub"]}));
+        s.validate_ui_generation(ui_generation)?;
+        if let Err(error) = s
+            .check_action(ui_generation)
+            .and_then(|()| s.queue_directory_request(generation, action))
+        {
+            s.emit(json!({"op":"error","ok":false,"committed":false,"error":error,"source_op":action["op"],"request_id":action["request_id"],"hub":action["hub"],"directory_origin":"companion"}));
             return Err(error);
         }
-        s.queue_directory_request(generation, action);
         if s.companion
             .directory_worker
             .as_ref()
@@ -271,20 +291,19 @@ pub(super) fn dispatch_action(
             let service = Arc::clone(service);
             let worker = super::spawn_worker(move || {
                 while let Ok(mut guard) = service.lock() {
-                    let Some((generation, request, action)) =
-                        guard.companion.directory_pending.take()
-                    else {
+                    let Some(request) = guard.companion.directory_pending.take() else {
                         guard.companion.directory_worker.take();
                         break;
                     };
                     drop(guard);
-                    run_directory_action(&service, &action, Some(generation), request);
+                    run_directory_action(&service, &request);
                 }
             });
             match worker {
                 Ok(worker) => s.companion.directory_worker = Some(worker),
                 Err(error) => {
                     s.companion.directory_pending = None;
+                    s.companion.directory_request = None;
                     s.emit(json!({"op":"error","error":error,"source_op":action["op"],"request_id":action["request_id"],"hub":action["hub"]}));
                     return Err(error);
                 }
@@ -451,24 +470,27 @@ pub(super) fn reopen_ui<S: std::borrow::BorrowMut<DaemonService>>(
     wait: Option<Duration>,
 ) -> Result<Value, String> {
     const UNAVAILABLE: &str = "UNAVAILABLE: UI is not connected";
-    let deadline = wait.map(|budget| Instant::now() + budget);
+    let deadline = wait.and_then(super::ui_ipc::UiDeadline::after);
     let mut guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
     let launch = (*guard).borrow_mut().companion.launch.clone();
     loop {
         let service = (*guard).borrow_mut();
         service.check_action(generation)?;
         let deadline = deadline.ok_or(UNAVAILABLE)?;
-        let remaining = deadline.saturating_duration_since(Instant::now());
+        let remaining = deadline.remaining();
         if remaining.is_zero() {
             return Err(UNAVAILABLE.into());
         }
         if let Some(mailbox) = service.companion.mailbox.clone() {
+            let attached_generation = service.companion.generation;
             drop(guard);
-            let handled = mailbox.reopen(request_id, deadline);
+            let handled = mailbox.reopen(request_id, attached_generation, deadline);
             let mut guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
             let service = (*guard).borrow_mut();
             service.check_action(generation)?;
             return if handled
+                && !deadline.remaining().is_zero()
+                && service.companion.generation == attached_generation
                 && !mailbox.closed.load(Ordering::Acquire)
                 && service
                     .companion
@@ -498,6 +520,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
     action: &Value,
     ui: Option<u64>,
 ) -> Result<Value, String> {
+    super::action::validate_request_id(action)?;
     let op = string(action, "op");
     if matches!(
         op,
@@ -1219,7 +1242,10 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
     let prepared =
         if matches!(op, "open_directory" | "query_directory") && action["mode"] != "activity" {
             s.reload_current().and_then(|()| {
-                s.begin_directory_request(action);
+                if s.companion.directory_request.is_none() {
+                    s.companion.directory_open = true;
+                }
+                s.refresh_directory_discovery(action);
                 s.prepare_directory_call(action)
                     .map(|(work, scope)| (work, Some(scope)))
             })
@@ -1258,7 +1284,11 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
                 .and_then(|hub| s.slots.get(hub))
                 .map_or(Value::Null, |slot| s.hub_authority(slot));
             let access = s.access.clone();
-            let request = s.companion.directory_request;
+            let legacy_directory = s
+                .companion
+                .directory_request
+                .is_none()
+                .then_some(s.companion.generation);
             drop(guard);
             // UI sends publish exactly once; MCP's recovery and poll are specific to tool calls.
             let mut result = if send || matches!(work, ToolCall::HubControl { .. }) {
@@ -1293,13 +1323,18 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
                     }
                 }
                 if let (ToolCall::Find { harness, .. }, Some(scope)) = (&work, directory_scope) {
-                    if stale
-                        || !s.companion.directory_open
-                        || request != s.companion.directory_request
-                    {
-                        break 'settle Err("STALE_GENERATION: Directory query superseded".into());
+                    if stale {
+                        break 'settle Err(STALE_HUB.into());
                     }
-                    s.directory_result(action, harness.as_deref(), Some(&scope), result)
+                    let publish = legacy_directory == Some(s.companion.generation)
+                        && s.companion.directory_request.is_none();
+                    s.find_result(
+                        action,
+                        harness.as_deref(),
+                        &scope,
+                        result,
+                        DirectoryDelivery::Legacy { publish },
+                    )
                 } else if stale && send && result.is_err() {
                     // Retirement after dispatch does not turn a transport failure
                     // into a pre-publication rejection.
@@ -1585,7 +1620,7 @@ fn authority_bound_action(action: &Value) -> bool {
 }
 
 impl DaemonService {
-    fn check_action(&self, ui: Option<u64>) -> Result<(), String> {
+    pub(super) fn check_action(&self, ui: Option<u64>) -> Result<(), String> {
         self.validate_ui_generation(ui)?;
         if self.host.draining {
             return Err("UNAVAILABLE: Shared Hub is restarting".into());
