@@ -900,6 +900,7 @@ with (home / 'ui-frames').open('x') as log:
 fn companion_round_trips_disabled_automatic_and_offline_pinned_invites() {
     use cito_native::core::{auth::HubAuth, hub::HubEngine};
     let host = Fixture::new(json!({}));
+    let issuer = renewable_oidc_issuer(&host);
     let engine = HubEngine::open(&host.dir.join("remote")).unwrap();
     let public = engine
         .start_server(
@@ -953,13 +954,7 @@ fn companion_round_trips_disabled_automatic_and_offline_pinned_invites() {
         .unwrap()
         .contains("Cito will retry automatically"));
     for (name, listen) in [("work", false), ("studio", true)] {
-        let auth = HubAuth::new(
-            "oidc",
-            None,
-            Some("https://id.example.com".into()),
-            Some("client".into()),
-        )
-        .unwrap();
+        let auth = HubAuth::new("oidc", None, Some(issuer.clone()), Some("client".into())).unwrap();
         let server = engine.start_server("127.0.0.1", 0, auth).unwrap();
         let invite =
             json!({"name":name,"url":format!("http://127.0.0.1:{}",server.port()),"enabled":false})
