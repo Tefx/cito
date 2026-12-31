@@ -228,6 +228,16 @@ private func firstRunAgentApps() throws {
 
 @MainActor
 func appShellWindowServerActivation() throws {
+    let lockPath = "/tmp/cito-native-test-desktop-\(geteuid()).lock"
+    let lock = open(lockPath, O_CREAT | O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0o600)
+    try expect(lock >= 0, "Cannot open the cross-process desktop test lock")
+    defer { close(lock) }
+    try expect(flock(lock, LOCK_EX | LOCK_NB) == 0, "Desktop test lock is unavailable; yielding the desktop")
+    var held = stat(), current = stat()
+    try expect(fstat(lock, &held) == 0 && lstat(lockPath, &current) == 0 &&
+               held.st_mode & S_IFMT == S_IFREG && held.st_dev == current.st_dev && held.st_ino == current.st_ino,
+               "The desktop lock path changed; yielding the desktop")
+    try requireUnlockedDesktop()
     let app = NSApplication.shared
     var result: Result<Void, Error>?
     Task { @MainActor in
@@ -247,10 +257,20 @@ func appShellWindowServerActivation() throws {
     try result.get()
 }
 
+private func requireUnlockedDesktop() throws {
+    guard let session = CGSessionCopyCurrentDictionary() as? [String: Any],
+          session[kCGSessionOnConsoleKey as String] as? Bool == true,
+          session[kCGSessionLoginDoneKey as String] as? Bool == true,
+          session["CGSSessionScreenIsLocked"] as? Bool != true else {
+        throw TestFailure(description: "Desktop is locked or unavailable; yielding the desktop")
+    }
+}
+
 @MainActor
 private func verifyAppShellWindowServerActivation(_ app: NSApplication) async throws {
     let originalPolicy = app.activationPolicy()
     let caller = NSWorkspace.shared.frontmostApplication
+    let ownPID = ProcessInfo.processInfo.processIdentifier
     let shell = AppShell(store: AppStore(writer: { _, _, _ in }))
     // Exercise the quit fence without letting the store's quit timeout exit the test process.
     shell.store.onExit = { _ in }
@@ -275,16 +295,20 @@ private func verifyAppShellWindowServerActivation(_ app: NSApplication) async th
     let closed = center.addObserver(forName: NSPopover.didCloseNotification, object: nil, queue: .main) { _ in
         MainActor.assumeIsolated { observed.closed += 1 }
     }
+    let restoredInbox = center.addObserver(forName: NSWindow.didDeminiaturizeNotification, object: inbox, queue: .main) { _ in
+        MainActor.assumeIsolated { observed.inboxRestorations += 1 }
+    }
     defer {
-        [key, willShow, shown, closed].forEach(center.removeObserver)
+        [key, willShow, shown, closed, restoredInbox].forEach(center.removeObserver)
         observed.popover?.close()
         for surface in [ConfirmationRequest.Surface.directory, .inbox, .settings] {
             shell.window(for: surface).close()
         }
         normal.close()
         app.setActivationPolicy(originalPolicy)
-        if caller?.processIdentifier != ProcessInfo.processInfo.processIdentifier {
-            caller?.activate(options: [.activateIgnoringOtherApps])
+        if (try? requireUnlockedDesktop()) != nil, NSWorkspace.shared.frontmostApplication?.processIdentifier == ownPID,
+           let caller, caller.processIdentifier != ownPID {
+            caller.activate(options: [.activateIgnoringOtherApps])
         }
     }
     func nextTurn() async {
@@ -302,8 +326,17 @@ private func verifyAppShellWindowServerActivation(_ app: NSApplication) async th
     func wait(_ message: String, until condition: () -> Bool) async throws {
         let clock = ContinuousClock()
         let deadline = clock.now + .seconds(3)
-        while !condition() && clock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
-        try expect(condition(), "\(message); app active: \(app.isActive), key: \(app.keyWindow?.title ?? "none")")
+        while true {
+            try requireUnlockedDesktop()
+            if let front = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+               front != ownPID, front != caller?.processIdentifier {
+                throw TestFailure(description: "Another app took the foreground; yielding the desktop")
+            }
+            if condition() { return }
+            if clock.now >= deadline { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        throw TestFailure(description: "\(message); app active: \(app.isActive), key: \(app.keyWindow?.title ?? "none")")
     }
     func waitForKey(_ window: NSWindow, after transition: String = "opening") async throws {
         try await wait("Expected new key focus for \(window.title) after \(transition)") {
@@ -453,17 +486,90 @@ private func verifyAppShellWindowServerActivation(_ app: NSApplication) async th
     inbox.miniaturize(nil)
     try await wait("Inbox must be minimized") { inbox.isMiniaturized }
     observed.keys.removeAll()
+    let settings = shell.window(for: .settings)
+    func reopenWhileDismissing(_ guide: NSWindow, expire: Bool) throws {
+        settings.endSheet(guide)
+        let deadline = DispatchTime.now() + (expire ? .milliseconds(100) : .seconds(3))
+        shell.store.onReopen(deadline)
+        try expect(DispatchTime.now() < deadline && inbox.isMiniaturized,
+                   "Reopen must be live at admission and must not immediately restore Inbox during sheet dismissal")
+        // No event-loop turn can run the deferred dismissal callback until
+        // after the negative case has crossed its actual monotonic deadline.
+        var now = DispatchTime.now()
+        while expire && now < deadline {
+            Thread.sleep(forTimeInterval: Double(deadline.uptimeNanoseconds - now.uptimeNanoseconds) / 1e9)
+            now = .now()
+        }
+    }
+    for expire in [true, false] {
+        try expect(inbox.isMiniaturized, "Inbox must remain minimized until a still-live Reopen is released")
+        shell.show(.settings)
+        // Miniaturizing Inbox can already have handed key focus to Settings.
+        try await wait("Settings must be key before opening Overview") { app.isActive && settings.isKeyWindow }
+        shell.openHowCitoWorks()
+        guard let guide = settings.attachedSheet else { throw TestFailure(description: "Overview must attach before testing deferred Reopen") }
+        defer { if guide.sheetParent === settings { settings.endSheet(guide) } }
+        try await waitForKey(guide)
+        observed.keys.removeAll()
+        try reopenWhileDismissing(guide, expire: expire)
+        await nextTurn()
+        if expire {
+            try await waitForKey(settings, after: "dismissing Overview with an expired Reopen")
+            try expect(inbox.isMiniaturized && !observed.keys.contains(ObjectIdentifier(inbox)),
+                       "An expired deferred Reopen must not restore Inbox or make it key")
+        } else {
+            try await waitForKey(inbox, after: "dismissing Overview with a still-live Reopen")
+            try expect(!inbox.isMiniaturized)
+        }
+    }
+    print("PASS sheet-deferred Reopen expiry and live control")
+
+    shell.show(.settings)
+    try await waitForKey(settings)
+    observed.keys.removeAll()
+    // The mounted Settings view handles this navigation and invokes the same
+    // sheet-opening action as the footer. This does not synthesize a click.
+    let preferenceTab = shell.store.settings.tab
+    shell.store.settings.open(tab: .updates)
+    try await wait("Updates did not attach its sheet to Settings") { settings.attachedSheet != nil }
+    guard let updates = settings.attachedSheet else { throw TestFailure(description: "Software Update sheet disappeared") }
+    do {
+        defer { if updates.sheetParent === settings { settings.endSheet(updates) } }
+        try await waitForKey(updates, after: "navigating to Updates")
+        try expect(updates.contentViewController is NSHostingController<UpdateSheetView> &&
+                   shell.store.settings.tab == preferenceTab && shell.store.settings.diagnosticOwner.sheet == .updates &&
+                   !shell.windowShouldClose(settings))
+        observed.keys.removeAll()
+        settings.endSheet(updates)
+        try await wait("Dismissing Software Update did not settle its Settings diagnostic owner") {
+            settings.attachedSheet == nil && shell.store.settings.diagnosticOwner.sheet == nil
+        }
+        try await waitForKey(settings, after: "dismissing Software Update")
+    }
+    print("PASS mounted Settings Updates navigation and native dismissal")
+
+    try await wait("The earlier Inbox restore must finish before minimizing it again") { observed.inboxRestorations == 1 }
+    shell.show(.inbox)
+    try await waitForKey(inbox)
+    inbox.miniaturize(nil)
+    try await wait("Inbox must be minimized") { inbox.isMiniaturized }
+    observed.keys.removeAll()
     _ = shell.applicationShouldHandleReopen(app, hasVisibleWindows: true)
     try await waitForKey(inbox, after: "reopen of minimized Inbox")
     try expect(!inbox.isMiniaturized)
+    try await wait("Inbox deminiaturization must settle before the Quit focus test") { observed.inboxRestorations == 2 }
+    inbox.close()
+    await nextTurn()
 
     shell.show(.directory)
     normal.makeKeyAndOrderFront(nil)
+    normal.makeMain()
+    try expect(app.keyWindow === normal && normal.isKeyWindow, "The fixture must have key focus before Quit")
     observed.keys.removeAll()
     try expect(shell.applicationShouldTerminate(app) == .terminateLater)
     await nextTurn()
     try expect(panel.isVisible && normal.isKeyWindow && !observed.keys.contains(ObjectIdentifier(panel)),
-               "Do not take key focus during termination")
+               "Do not take key focus during termination; Directory visible: \(panel.isVisible), fixture key: \(normal.isKeyWindow), Directory became key: \(observed.keys.contains(ObjectIdentifier(panel)))")
 }
 
 @MainActor
@@ -472,6 +578,7 @@ private final class ActivationEvents {
     var popover: NSPopover?
     var initialPopoverSize: NSSize?
     var closed = 0
+    var inboxRestorations = 0
 }
 
 @MainActor
