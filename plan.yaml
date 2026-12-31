@@ -123599,23 +123599,24 @@ phases:
       tools/capture_screenshots.py, tools/screenshot_fixture.py, tools/README.md,
       docs/DESIGN.md, docs/EXPERIENCE.md, crates/cito-native/src/core/daemon/tests.rs,
       crates/cito-native/tests/support/ui/mod.rs, crates/cito-native/tests/support/pi-bridge.mjs,
-      src/macos/WorkspaceStore.swift]. scope.blocked_paths: [plan.yaml, docs/UI_CONTRACT.md,
-      ''docs/design/**'', Cargo.lock, rust-toolchain.toml, crates/cito-native/Cargo.toml,
-      ''bin/**'', ''plugins/*/bin/**'']. Production authorization is only for the
-      Activity cut-set after daemon-dispatch, reader and directory-authority have
-      landed, plus the exact WorkspaceStore hunk below after both producer handoffs.
-      Of the added owners, daemon/mod.rs is limited to Activity/Directory selector
-      ownership state, initialization and companion disconnect/attachment; http_actions/prepare.rs
-      to Activity ingress and close_directory; http_actions.rs to Directory ingress
-      eligibility/capture and legacy Directory delivery settlement across close or
-      replacement. Do not change unrelated dispatch/settlement, public wire or user-visible
-      behavior. The companion Directory request Arc continues to mean a real Find;
-      no sentinel or shadow projector. In daemon/tests.rs, the existing typed Channel
-      Test capture/fixture seam (near :7209) may change only if necessary to hand
-      actual raw producer bytes to Swift via the existing runner. The sole other exception,
-      still exclusive to this owner, is the assertion hunk in fleet_splits_owned_devices_and_keeps_local_controls_in_passive_frames:
-      keep exact initial/passive travel attachment equality, adding listen_mode:auto
-      and exact control_review:travel_review independently derived via HubEngine::directory_node_review
+      src/macos/WorkspaceStore.swift, crates/cito-native/tests/support/daemon/human_and_channels.rs].
+      scope.blocked_paths: [plan.yaml, docs/UI_CONTRACT.md, ''docs/design/**'', Cargo.lock,
+      rust-toolchain.toml, crates/cito-native/Cargo.toml, ''bin/**'', ''plugins/*/bin/**''].
+      Production authorization is only for the Activity cut-set after daemon-dispatch,
+      reader and directory-authority have landed, plus the exact WorkspaceStore hunk
+      below after both producer handoffs. Of the added owners, daemon/mod.rs is limited
+      to Activity/Directory selector ownership state, initialization and companion
+      disconnect/attachment; http_actions/prepare.rs to Activity ingress and close_directory;
+      http_actions.rs to Directory ingress eligibility/capture and legacy Directory
+      delivery settlement across close or replacement. Do not change unrelated dispatch/settlement,
+      public wire or user-visible behavior. The companion Directory request Arc continues
+      to mean a real Find; no sentinel or shadow projector. In daemon/tests.rs, the
+      existing typed Channel Test capture/fixture seam (near :7209) may change only
+      if necessary to hand actual raw producer bytes to Swift via the existing runner.
+      The sole other exception, still exclusive to this owner, is the assertion hunk
+      in fleet_splits_owned_devices_and_keeps_local_controls_in_passive_frames: keep
+      exact initial/passive travel attachment equality, adding listen_mode:auto and
+      exact control_review:travel_review independently derived via HubEngine::directory_node_review
       with Some("travel"), using the real post-save Hub registration and the appropriate
       Hub observation clock, never the projected frame. Preserve no local binding
       or secret, local sibling, MRU, retention and expiry checks. In tests/support/ui/mod.rs,
@@ -123658,6 +123659,27 @@ phases:
       sets without order and reuse resolver=nil/invalidatePage. /tmp/cito-v141-consolidate.Rnm7Ze/swift-headless-5.log
       records 1/114 failing and the Directory refresh-pending assertion; the precise
       failing subcase is not yet logged.
+
+
+      Native assertion scope only, same consolidation owner: [36] tests/support/daemon/config_and_hubs.rs:lifecycle_hub_edit_keeps_disabled_state_default_and_host_error_rollback
+      — only the post-repoint expectation hunk (checkpoint line 2751). Assert that
+      all accepted old secret spellings (clientSecret, client_secret, oidcClientSecret)
+      are absent after the loopback port changes from 1 to 2 with a blank new secret,
+      and verify the replacement endpoint and token. Keep the byte-exact rejected-edit
+      guard, disabled/default/rename identity and later host rollback checks. [36]
+      tests/support/daemon/human_and_channels.rs:disabled_hub_retirement_reaches_durable_agent_and_human_bindings
+      — only the receipt assertion hunk in the combined Disconnect Apps/Delete/unreachable
+      branch (lines 340–351). Replace the aggregate DETACH_PENDING string predicate
+      with the actual structured receipt: HTTP success, ok and committed, aggregate
+      detach_status pending, and the exact work/listener outcome removed with detach_status
+      pending and nonempty reason/error; retain nonempty cleanup warning and assigned-error
+      detection. Distinguish disabled Hub from unreachable cleanup without matching
+      arbitrary message prose. Preserve standalone MCP/CLI/HTTP DETACH_PENDING and
+      rejection, registered target/isolation, purge, local Human, remote-active and
+      pending-journal assertions. Witnesses: /tmp/cito-v141-consolidate.Rnm7Ze/native-final.log:48–52
+      and :183–184, merge_hub_config, and docs/DESIGN.md:610. No transient fixture
+      secret in evidence. No new authority for production, runner, helpers, other
+      test hunks or exclusions; report a different failure without widening scope.
 
 
       Pi fixture scope only: In crates/cito-native/tests/support/pi-bridge.mjs, use
@@ -123735,7 +123757,18 @@ phases:
       substitution, order/row-only and heartbeat stability, unchanged constrained
       unrelated Hub and empty-search/Inbox behavior, blocked stale copy and open confirmation
       through pending/error, and recovery only on compatible correlated proof. Carry
-      both focused outcomes into the existing final suites and exact candidate evidence.'
+      both focused outcomes into the existing final suites and exact candidate evidence.
+
+
+      After the two native assertion changes, run the exact locked native lifecycle_hub_edit_keeps_disabled_state_default_and_host_error_rollback
+      and disabled_hub_retirement_reaches_durable_agent_and_human_bindings on final
+      source using the existing target, including every iteration. Reuse the 415 unmodified
+      eligible passes only after verifying product, helper, filter and build-input
+      sameness. Retain the inherited full log (415 passed, two failed) and bind the
+      two fresh exact passes separately to final source as merge evidence, not as
+      a single all-green command. No needless full replay or new exclusions; rerun
+      affected required checks when inputs demand, including the exact-candidate handoff.
+      Report other failures without expanding scope.'
     refs:
     - tests/macos/run_swift_tests.sh
     - tests/macos/StoreTests.swift
@@ -123757,6 +123790,7 @@ phases:
     - crates/cito-native/src/core/daemon/http_actions.rs
     - crates/cito-native/tests/support/pi-bridge.mjs
     - src/macos/WorkspaceStore.swift
+    - crates/cito-native/tests/support/daemon/human_and_channels.rs
     depends_on:
     - v141.swift-settings-views
     - v141.swift-lifecycle
