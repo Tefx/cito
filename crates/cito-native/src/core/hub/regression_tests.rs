@@ -2798,11 +2798,30 @@ for line in sys.stdin:
     let live = &inventory["channels"][0];
     assert_eq!(live["display_label"], "Manual");
     assert_eq!(live["service_identity"], "second");
+    let config = || f.hub.inner.db.read(|c| Ok(service(c, "sample")?.0));
+    assert_eq!(config()?["credential"], "second:secret");
     let matched = configure(
         json!({"plugin_id":"sample","expected_service_identity":live["service_identity"],"display_label":"Linked"}),
     )?;
     assert_eq!(matched["committed"], true);
     assert_eq!(matched["channels"][0]["display_label"], "Linked");
+
+    let mut scoped = json!({"plugin_id":"sample","scope":"hub","hub_config":{"credential":"second:renewed"},"expected_service_identity":" second "});
+    assert_eq!(
+        configure(scoped.clone()).unwrap_err(),
+        "CONFLICT: Channel service identity changed before Link completed; refresh and try again."
+    );
+    assert_eq!(config()?["credential"], "second:secret");
+    scoped["expected_service_identity"] = json!("second");
+    assert_eq!(configure(scoped.clone())?["committed"], true);
+    assert_eq!(config()?["credential"], "second:renewed");
+    scoped
+        .as_object_mut()
+        .unwrap()
+        .remove("expected_service_identity");
+    scoped["hub_config"]["credential"] = json!("second:manual");
+    assert_eq!(configure(scoped)?["committed"], true);
+    assert_eq!(config()?["credential"], "second:manual");
     Ok(())
 }
 
@@ -3183,6 +3202,48 @@ fn service_clear_fences_credential_rotation_and_manual_saves_preserve_pause() ->
         f.hub.channel_list(&owner)?["channels"][0]["hub_ready"],
         false
     );
+
+    configure(json!({"plugin_id":"sample","enabled":false,"user_config":{"address":"kept"}}))?;
+    let reviewed = |mut request: Value| -> Result<Value, String> {
+        let inventory = f.hub.channel_list(&owner)?;
+        let row = &inventory["channels"][0];
+        request["plugin_id"] = json!("sample");
+        request["expected_authority"] = owner.clone();
+        request["expected_service_identity"] = row["service_identity"].clone();
+        request["expected_channel_binding"] = row["channel_binding_revision"].clone();
+        request["expected_service_config_generation"] = row["service_config_generation"].clone();
+        Ok(request)
+    };
+    let save = || reviewed(json!({"scope":"hub","hub_config":{"credential":"restored"}}));
+    let first_save = save()?;
+    assert_eq!(first_save["expected_service_identity"], Value::Null);
+    assert_eq!(configure(first_save)?["committed"], true);
+    let cleared = f.hub.rpc(
+        "human_channel_disconnect",
+        &reviewed(json!({"reset_hub":true,"reset_user":false}))?,
+        Some(&owner),
+    )?;
+    assert_eq!(cleared["committed"], true);
+    let row = &cleared["channels"][0];
+    assert_eq!(row["hub_ready"], false);
+    assert_eq!(row["enabled"], false);
+    assert_eq!(row["fields"][1]["value"], "kept");
+    let restored = configure(save()?)?;
+    let unpaired = f.hub.rpc(
+        "human_channel_disconnect",
+        &json!({"plugin_id":"sample","reset_user":true,"expected_authority":owner,
+            "expected_service_identity":restored["channels"][0]["service_identity"],
+            "expected_channel_binding":restored["channels"][0]["channel_binding_revision"]}),
+        Some(&owner),
+    )?;
+    assert_eq!(unpaired["committed"], true);
+    let row = &unpaired["channels"][0];
+    assert_eq!(row["hub_ready"], true);
+    assert_eq!(row["fields"][1]["value"], "");
+    assert_eq!(
+        row["service_config_generation"],
+        restored["channels"][0]["service_config_generation"]
+    );
     Ok(())
 }
 
@@ -3226,6 +3287,63 @@ fn stale_channel_revision_keeps_the_live_reader_across_admin_operations() -> Res
         let error = f.hub.rpc(op, &params, Some(&owner)).unwrap_err();
         assert!(error.starts_with("CHANNEL_AUTHORITY_MISMATCH:"), "{error}");
         assert!(process.alive(), "{op} stopped the worker");
+    }
+
+    let current = f.hub.channel_list(&owner)?["channels"][0].clone();
+    let generation = &current["service_config_generation"];
+    assert!(current["service_identity"].is_null());
+    let persisted = || {
+        f.hub.inner.db.read(|c| {
+            Ok((
+                service(c, "sample")?,
+                service_config_generation(c, "sample")?,
+                channel_binding(c, "sample", s(&owner, "principal_id"))?,
+            ))
+        })
+    };
+    let before = persisted()?;
+    for (mut params, prefix) in [
+        (
+            json!({"hub_config":{"credential":"replacement"}}),
+            "CONFLICT:",
+        ),
+        (json!({"inbound_mode":"outbound_only"}), "CONFLICT:"),
+        (json!({"scope":"hub"}), "CONFLICT:"),
+        (
+            json!({"scope":"hub","expected_authority":owner,"expected_channel_binding":current["channel_binding_revision"]}),
+            "CONFLICT:",
+        ),
+        (
+            json!({"scope":"hub","expected_service_config_generation":generation}),
+            "CONFLICT:",
+        ),
+        (
+            json!({"expected_authority":owner,"expected_service_config_generation":17}),
+            "CHANNEL_AUTHORITY_MISMATCH:",
+        ),
+        (
+            json!({"expected_authority":null,"expected_service_config_generation":generation}),
+            "CHANNEL_AUTHORITY_MISMATCH:",
+        ),
+        (
+            json!({"hub_config":{"credential":"replacement"},"expected_authority":owner,
+                "expected_channel_binding":current["channel_binding_revision"],
+                "expected_service_config_generation":generation,"expected_service_identity":"different"}),
+            "CHANNEL_AUTHORITY_MISMATCH:",
+        ),
+    ] {
+        params["plugin_id"] = json!("sample");
+        params["display_label"] = json!("Not written");
+        if params.get("expected_service_identity").is_none() {
+            params["expected_service_identity"] = Value::Null;
+        }
+        let error = f
+            .hub
+            .rpc("human_channels_configure", &params, Some(&owner))
+            .unwrap_err();
+        assert!(error.starts_with(prefix), "{params}: {error}");
+        assert!(process.alive(), "{params} stopped the worker");
+        assert_eq!(persisted()?, before, "{params} changed persisted state");
     }
     Ok(())
 }

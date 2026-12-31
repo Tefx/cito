@@ -243,8 +243,14 @@ impl HubEngine {
                 let serialized = channel_config_json(&config)?;
                 Ok((config, serialized, display_label.clone().unwrap_or(label)))
             };
+            // Disconnect has its own confirmation requirements. Service Save
+            // carries both captured authority and generation, checked above and
+            // by check_binding; scope, mode and patches only describe the edit.
+            let reviewed_service = destructive
+                || (p.get("expected_authority").is_some()
+                    && p.get("expected_service_config_generation").is_some());
             let check_identity = |expected: &Value, cfg: &Value| -> Result<(), String> {
-                if destructive || hub_patch || mode.is_some() || p["scope"] == "hub" {
+                if reviewed_service {
                     return if public_service_identity(&plugin, cfg) == *expected {
                         Ok(())
                     } else {
