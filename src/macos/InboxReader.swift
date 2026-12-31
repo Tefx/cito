@@ -93,7 +93,8 @@ struct InboxReader: View {
                         Text("Message preview").font(CitoTokens.meta.weight(.semibold))
                             .foregroundStyle(CitoTokens.foreground(.muted))
                     }
-                    SelectableAttributedText(source: source, truncated: preview, canCopyRaw: canCopy, onCopyRaw: copyRaw)
+                    SelectableAttributedText(source: source, truncated: preview, target: .init(item),
+                                             canCopyRaw: canCopy, onCopyRaw: copyRaw)
                         .frame(maxWidth: CitoTokens.readingMeasure, maxHeight: .infinity, alignment: .leading)
                 }
             }

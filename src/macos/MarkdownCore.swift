@@ -2,10 +2,25 @@ import AppKit
 
 // Rendering only. The caller owns view state and retains source for Copy.
 enum MarkdownCore {
+    static func actionableLink(_ url: URL) -> URL? {
+        guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
+              let host = url.host, !host.isEmpty, !host.contains("@"), url.user == nil, url.password == nil else { return nil }
+        return url
+    }
+
     struct Rendered {
         /// Copy and Details use the original bytes, not the display string.
         let rawSource: String
         let text: NSAttributedString
+
+        // Only a truncated Activity DTO carries a generated final scalar. A
+        // preceding literal ellipsis (or part of a grapheme) belongs to the body.
+        func expandedPrefix(in original: String, truncated: Bool) -> String? {
+            guard truncated, rawSource.unicodeScalars.last == "…" else { return nil }
+            let prefix = String(rawSource.unicodeScalars.dropLast())
+            guard !prefix.isEmpty, original.utf8.starts(with: prefix.utf8) else { return nil }
+            return prefix
+        }
     }
 
     struct Document: Sendable {
@@ -16,10 +31,60 @@ enum MarkdownCore {
             }
             let value: String
             let style: Style
+            var sourceStart: String.Index? = nil
         }
         let rawSource: String
         let segments: [Segment]
         var string: String { segments.map(\.value).joined() }
+
+        // The preview is literal, so its offsets are source offsets. Match
+        // within that prefix only, starting each run at Foundation's source
+        // coordinate (a URL or markup can repeat the selected label). Track
+        // both sides in UTF-16, snapping partial clusters outwards on selection.
+        func selections(_ ranges: [NSRange], from prefix: String, in display: String) -> [NSRange] {
+            let raw = rawSource as NSString
+            let limit = prefix.utf16.count
+            let visible = display as NSString
+            var cursor = 0, output = 0
+            var spans: [(source: NSRange, display: NSRange)] = []
+            for (index, segment) in segments.enumerated() {
+                if let start = segment.sourceStart { cursor = max(cursor, start.utf16Offset(in: rawSource)) }
+                guard cursor < limit else { break }
+                // Renumbering 9., 1. as 9., 10. can widen a prefix. Never
+                // consume even one character belonging to the next run.
+                let next = index + 1 < segments.count ? segments[index + 1].sourceStart : nil
+                let boundary = min(limit, next?.utf16Offset(in: rawSource) ?? limit)
+                for character in segment.value {
+                    guard cursor < limit else { break }
+                    guard cursor < boundary else { output += character.utf16.count; continue }
+                    let range = NSRange(location: output, length: character.utf16.count)
+                    output = NSMaxRange(range)
+                    let available = NSRange(location: cursor, length: boundary - cursor)
+                    let match: NSRange
+                    switch segment.style {
+                    case .prefix: match = raw.rangeOfComposedCharacterSequence(at: cursor)
+                    case .lineBreak: match = raw.rangeOfCharacter(from: .newlines, range: available)
+                    default: match = raw.range(of: String(character), options: .literal, range: available)
+                    }
+                    // Decoded entities, rules and clusters cut by the producer
+                    // may have no exact counterpart in the literal prefix.
+                    let source = raw.rangeOfComposedCharacterSequences(for: match.location == NSNotFound
+                        ? NSRange(location: cursor, length: 1) : match)
+                    spans.append((source, visible.rangeOfComposedCharacterSequences(for: range)))
+                    cursor = NSMaxRange(source)
+                }
+            }
+            var result: [NSRange] = []
+            for range in ranges {
+                let start = spans.first { min(limit, NSMaxRange($0.source)) > range.location }?.display.location ?? output
+                let end = spans.last { $0.source.location < NSMaxRange(range) }.map { NSMaxRange($0.display) } ?? start
+                let selection = NSRange(location: start, length: range.length == 0 ? 0 : max(0, end - start))
+                if let last = result.last, NSMaxRange(last) > start || last.location == start {
+                    result[result.count - 1] = NSUnionRange(last, selection)
+                } else { result.append(selection) }
+            }
+            return result
+        }
     }
 
     static func render(_ source: String, truncated: Bool = false) -> Rendered {
@@ -53,11 +118,11 @@ enum MarkdownCore {
         return .init(rawSource: document.rawSource, text: text)
     }
 
-    static func parseOffMain(_ source: String, truncated: Bool = false) async -> Document? {
+    static func parseOffMain(_ source: String) async -> Document? {
         let task = Task.detached(priority: .userInitiated) { () -> Document? in
             guard !Task.isCancelled else { return nil }
             dispatchPrecondition(condition: .notOnQueue(.main))
-            return parse(source, truncated: truncated)
+            return parse(source)
         }
         return await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
     }
@@ -209,7 +274,9 @@ enum MarkdownCore {
                         candidate = (physicalLine..<max(physicalLine, upper)).first { lines[$0].contains(urlText) }.map { $0 + 1 }
                     }
                     guard !urlText.isEmpty, !urlText.contains(where: \.isNewline), let line = candidate,
-                          lines.indices.contains(line - 1), lines[line - 1].contains(urlText) else {
+                          lines.indices.contains(line - 1), lines[line - 1].contains(urlText),
+                          // A presumed bare URL may instead be a multiline label.
+                          line <= physicalLine + 1 || !lines[line - 2].contains("[") else {
                         markUnbounded(positionedIntent)
                         continue
                     }
@@ -286,90 +353,64 @@ enum MarkdownCore {
             physicalLine = end
             positions[index] = start...end
         }
-        // Foundation alone decides whether a boundary splits Markdown syntax.
-        var fastOptions = options
-        fastOptions.appliesSourcePositionAttributes = false
-        var fenceToken = "<!--cito-fence-->"
-        var suffix = 0
-        // Signatures see decoded text, including entities and escaped punctuation.
-        // Scalar matching also covers run boundaries inside a grapheme cluster.
-        while source.utf8.contains(fenceToken.utf8) || parsed.unicodeScalars.contains(fenceToken.unicodeScalars) {
-            suffix += 1
-            fenceToken = "<!--cito-fence-\(suffix)-->"
+        // Foundation elides empty link labels and gives empty image placeholders
+        // no coordinates. Name all such labels in ONE auxiliary parse. Only labels
+        // returned by the parser (not lookalikes in titles, HTML or code) count.
+        var emptyImages: [(url: URL, start: String.Index, line: Int)?] = []
+        var emptyLinks = IndexSet()
+        if source.contains("[]") {
+            var tag = "citoEmpty"
+            while source.contains(tag) || parsed.unicodeScalars.contains(tag.unicodeScalars) { tag += tag }
+            var probe = ""
+            var cursor = source.startIndex
+            var labels: [String: (index: String.Index, line: Int)] = [:]
+            for (index, line) in lines.enumerated() {
+                for pair in line.ranges(of: "[]") {
+                    let name = tag + String(labels.count)
+                    labels[name] = (pair.lowerBound, index + 1)
+                    probe += source[cursor..<pair.lowerBound] + "[\(name)]"
+                    cursor = pair.upperBound
+                }
+            }
+            probe += source[cursor...]
+            if let check = try? AttributedString(markdown: probe, options: options) {
+                for run in check.runs {
+                    let value = String(String.UnicodeScalarView(check[run.range].unicodeScalars))
+                    if let image = run.imageURL {
+                        if let label = labels[value], label.index > source.startIndex {
+                            emptyImages.append((image, source.index(before: label.index), label.line))
+                        } else if run.markdownSourcePosition == nil {
+                            emptyImages.append(contentsOf: repeatElement(nil, count: value.unicodeScalars.count))
+                        }
+                    } else if let label = labels[value],
+                              (run.inlinePresentationIntent ?? []).intersection([.code, .inlineHTML, .blockHTML]).isEmpty {
+                        emptyLinks.insert(label.line)
+                    }
+                }
+            }
         }
-        func quoteDepth(_ intent: PresentationIntent?) -> Int {
-            intent?.components.count { $0.kind == .blockQuote } ?? 0
+        // Identical adjacent placeholders can coalesce into a single run.
+        var imageStarts = [Int: String.Index]()
+        var emptyIndex = 0
+        for (index, run) in runs.enumerated() where run.imageURL != nil && run.markdownSourcePosition == nil {
+            let end = emptyIndex + parsed[run.range].unicodeScalars.count
+            defer { emptyIndex = end }
+            guard end <= emptyImages.count, let image = emptyImages[emptyIndex],
+                  emptyImages[emptyIndex..<end].allSatisfy({ $0?.url == run.imageURL && $0?.line == image.line }) else {
+                markUnbounded(run.presentationIntent)
+                continue
+            }
+            imageStarts[index] = image.start
+            positions[index] = image.line...image.line
         }
-        func fenceInsertion(depth: Int) -> String {
-            let q = String(repeating: "> ", count: depth)
-            return "\n\(q)\n\(q)\(fenceToken)\n\(q)\n"
-        }
-        func fenceProbe(afterLine k: Int, quoteDepth: Int) -> AttributedString? {
-            var probe = source
-            probe.insert(contentsOf: fenceInsertion(depth: quoteDepth), at: lines[k - 1].endIndex)
-            return try? AttributedString(markdown: probe, options: fastOptions)
-        }
-        // Positionless runs cannot claim lines owned by a later block.
-        typealias Boundary = (line: Int, index: Int, intent: PresentationIntent?)
-        var nextPositioned: Boundary?
-        var following = [Boundary?](repeating: nil, count: runs.count)
+        var following = [Int](repeating: lines.count + 1, count: runs.count)
+        var nextLine = lines.count + 1
         for index in positions.indices.reversed() {
-            following[index] = nextPositioned
-            if let p = positions[index] { nextPositioned = (p.lowerBound, index, runs[index].presentationIntent) }
+            following[index] = nextLine
+            if let p = positions[index] { nextLine = p.lowerBound }
         }
-        func hasBreak(between first: Int, and second: Int) -> Bool {
-            runs[(first + 1)..<second].contains {
-                !($0.inlinePresentationIntent ?? []).intersection([.softBreak, .lineBreak]).isEmpty
-            }
-        }
-        // Dropping positions coalesces adjacent runs just as fastOptions does.
-        // Equal destinations can share a run, so losing a placeholder need not
-        // change the run count.
-        lazy var normalized: AttributedString = {
-            var value = parsed
-            value.markdownSourcePosition = nil
-            return value
-        }()
-        lazy var images = normalized.runs.filter { $0.imageURL != nil }
-        func sameImage(_ check: AttributedString, _ probe: AttributedString.Runs.Run,
-                       _ original: AttributedString.Runs.Run) -> Bool {
-            probe.imageURL == original.imageURL &&
-                check[probe.range].unicodeScalars.elementsEqual(normalized[original.range].unicodeScalars)
-        }
-        var provenImageFences: [Int: Int] = [:]
-        func preservesImages(after line: Int, depth: Int) -> Bool {
-            if line == 0 || line == lines.count || provenImageFences[line] == depth { return true }
-            guard let check = fenceProbe(afterLine: line, quoteDepth: depth) else { return false }
-            let matches = check.runs.lazy.filter { $0.imageURL != nil }.elementsEqual(images) { probe, original in
-                sameImage(check, probe, original)
-            }
-            if matches { provenImageFences[line] = depth }
-            return matches
-        }
-        lazy var hasLinks = runs.contains { $0.link != nil }
-        func nonImageContent(_ text: AttributedString) -> (scalars: [Unicode.Scalar], links: [(URL, [Unicode.Scalar])]) {
-            var scalars: [Unicode.Scalar] = []
-            var links: [(URL, [Unicode.Scalar])] = []
-            for run in text.runs where run.imageURL == nil {
-                let value = text[run.range].unicodeScalars
-                scalars.append(contentsOf: value)
-                if let link = run.link { links.append((link, Array(value))) }
-            }
-            return (scalars, links)
-        }
-        lazy var originalContent = nonImageContent(parsed)
-        // Preserve emphasis delimiter flanking. Omitting images can join
-        // previously separate text into a token, so check that stream too.
-        lazy var imageToken: String = {
-            var suffix = 0
-            var token = ",citoimg0,"
-            while source.contains(token) || parsed.unicodeScalars.contains(token.unicodeScalars) ||
-                  originalContent.scalars.contains(token.unicodeScalars) {
-                suffix += 1
-                token = ",citoimg\(suffix),"
-            }
-            return token
-        }()
+        // The image label starts immediately after ![. Use the actual source
+        // column, or the named placeholder above, never a title's nested ![.
         func imageSlice(_ group: ClosedRange<Int>, line: Substring, gap: Substring,
                         correction: Int, after: AttributedString.Runs.Run?) -> String? {
             guard let end = gap.lastIndex(where: { $0 == ")" || $0 == "]" }),
@@ -379,63 +420,26 @@ enum MarkdownCore {
                           ((after?.inlinePresentationIntent ?? []).contains(.code) && $0 == "`")
                   }) else { return nil }
             let first = runs[group.lowerBound]
-            let alt = first.markdownSourcePosition.map { $0.startColumn - 1 + correction } ?? line.utf8.count
-            // Each image run needs at least one opener, even when several
-            // identical empty images were coalesced into a single run.
-            for start in gap[..<end].ranges(of: "![").reversed().dropFirst(group.count - 1) {
-                guard line.utf8.distance(from: line.startIndex, to: start.upperBound) <= alt else { continue }
-                let candidate = gap[start.lowerBound...end]
-                // Complete inline images need no document reparse. A group
-                // ending in one may still start with a reference image.
-                if !candidate.hasSuffix("]"), candidate.startIndex == gap.startIndex,
-                   candidate.endIndex == gap.endIndex, !hasLinks {
-                    let expected = normalized[first.range.lowerBound..<runs[group.upperBound].range.upperBound].runs
-                    if let check = try? AttributedString(markdown: String(candidate), options: fastOptions),
-                       check.runs.elementsEqual(expected, by: { sameImage(check, $0, $1) }) {
-                        return String(candidate)
-                    }
-                }
-                // Only the full document resolves references and determines which
-                // syntax belongs to a neighboring link. Retain source positions
-                // so adjacent images with equal destinations stay distinct.
-                var probe = source
-                probe.replaceSubrange(candidate.startIndex..<candidate.endIndex, with: imageToken)
-                let remaining = runs.indices.lazy.filter { !group.contains($0) && runs[$0].imageURL != nil }
-                guard let check = try? AttributedString(markdown: probe, options: options),
-                      check.runs.lazy.filter({ $0.imageURL != nil }).elementsEqual(remaining, by: {
-                          sameImage(check, $0, runs[$1])
-                      }) else { continue }
-                var content = nonImageContent(check)
-                guard content.links.elementsEqual(originalContent.links, by: ==),
-                      let token = content.scalars.firstRange(of: imageToken.unicodeScalars) else { continue }
-                content.scalars.removeSubrange(token)
-                guard content.scalars == originalContent.scalars else { continue }
-                return String(candidate)
-            }
-            return nil
+            let alt = first.markdownSourcePosition.map { $0.startColumn - 1 + correction }
+            guard let start = gap[..<end].ranges(of: "![").first(where: { opener in
+                if let alt { return line.utf8.distance(from: line.startIndex, to: opener.upperBound) == alt }
+                return imageStarts[group.lowerBound] == opener.lowerBound
+            }) else { return nil }
+            return String(gap[start.lowerBound...end])
         }
         // Keep whole source lines when the parser doesn't give us boundaries.
         var imageLines = IndexSet()
-        var checkedImageGap: (range: Range<Int>, depth: Int, bounded: Bool)?
-        var preceding: Boundary?
         var idx = 0
         while idx < runs.count {
             let intent = runs[idx].presentationIntent
             var endIdx = idx
-            defer {
-                for k in idx...endIdx {
-                    if let position = positions[k] { preceding = (position.upperBound, k, intent) }
-                }
-                idx = endIdx + 1
-            }
+            defer { idx = endIdx + 1 }
             guard runs[idx].imageURL != nil, !literalBlocks.contains(intent) else { continue }
             // Adjacent images share one source slice. A positioned space, like
             // any other non-image run, bounds two independent slices.
             while endIdx + 1 < runs.count, runs[endIdx + 1].imageURL != nil,
                   runs[endIdx + 1].presentationIntent == intent { endIdx += 1 }
             let group = idx...endIdx
-            let hasEmptyAlt = group.contains { positions[$0] == nil }
-            let depth = quoteDepth(intent)
             let before = idx > 0 ? runs[idx - 1] : nil
             let after = endIdx + 1 < runs.count ? runs[endIdx + 1] : nil
             let leftLine = before.flatMap { $0.presentationIntent == intent ? positions[idx - 1]?.upperBound : nil }
@@ -443,7 +447,7 @@ enum MarkdownCore {
             if let line = leftLine ?? rightLine, rightLine == nil || rightLine == line,
                group.allSatisfy({ k in
                    guard let position = positions[k] else { return true }
-                   return position == line...line && (runs[k].markdownSourcePosition?.startLine == line || hardBreakColumns[line] != nil)
+                   return position == line...line && (imageStarts[k] != nil || runs[k].markdownSourcePosition?.startLine == line || hardBreakColumns[line] != nil)
                }) {
                 let bytes = lines[line - 1].utf8
                 // Foundation columns are one-based UTF-8 byte columns, and
@@ -455,8 +459,6 @@ enum MarkdownCore {
                 if lower >= 0, lower < upper, upper <= bytes.count,
                    let start = String.Index(bytes.index(bytes.startIndex, offsetBy: lower), within: raw),
                    let end = String.Index(bytes.index(bytes.startIndex, offsetBy: upper), within: raw),
-                   !hasEmptyAlt || (preservesImages(after: line, depth: depth) &&
-                       (leftLine == line || preservesImages(after: line - 1, depth: depth))),
                    let slice = imageSlice(group, line: raw, gap: raw[start..<end], correction: correction,
                                           after: rightLine == line ? after : nil) {
                     literalRuns[idx] = slice
@@ -468,25 +470,6 @@ enum MarkdownCore {
                 }
             }
             for case let position? in positions[group] { imageLines.insert(integersIn: position) }
-            if hasEmptyAlt {
-                // A parser break excludes the positioned endpoint. Without a
-                // break, a multiline image can still share either endpoint.
-                let next = following[endIdx]
-                let leftSep = preceding.map { $0.intent != intent || hasBreak(between: $0.index, and: idx) } ?? true
-                let rightSep = next.map { $0.intent != intent || hasBreak(between: endIdx, and: $0.index) } ?? true
-                let lower = preceding.map { $0.line - (leftSep ? 0 : 1) } ?? 0
-                let upper = next.map { $0.line - (rightSep ? 1 : 0) } ?? lines.count
-                let gap = lower..<max(lower, upper)
-                if checkedImageGap?.range != gap || checkedImageGap?.depth != depth {
-                    let candidates = gap.filter { lines[$0].contains("![") }
-                    for line in candidates { imageLines.insert(line + 1) }
-                    let bounded = !candidates.isEmpty && candidates.allSatisfy { line in
-                        lines[line].contains("![]") && preservesImages(after: line + 1, depth: depth)
-                    }
-                    checkedImageGap = (gap, depth, bounded)
-                }
-                if checkedImageGap?.bounded != true { markUnbounded(intent) }
-            }
         }
         // If a literal image shares a folded span whose columns are no
         // longer reliable, do not mix raw and rendered text on those lines.
@@ -543,138 +526,20 @@ enum MarkdownCore {
             }
             return count >= 3
         }
-        struct Signature: Equatable {
-            let block: Int
-            let kind: PresentationIntent.Kind?
-            let text: String
-            let inline: InlinePresentationIntent
-            let link, image: URL?
-        }
-        func signature(_ run: AttributedString.Runs.Run, block: Int, text: String) -> Signature {
-            Signature(block: block, kind: run.presentationIntent?.components.first?.kind, text: text,
-                      inline: run.inlinePresentationIntent ?? [], link: run.link, image: run.imageURL)
-        }
-        func signatures(of attr: AttributedString, throughBlock limit: Int, beforeFence: Bool = false) -> [Signature] {
-            var result: [Signature] = []
-            var previous: PresentationIntent?
-            var ordinal = 0
-            for run in attr.runs {
-                let text = String(String.UnicodeScalarView(attr[run.range].unicodeScalars))
-                if text.contains(fenceToken) {
-                    // A URL in an elided definition can precede the actual autolink.
-                    // An upper fence must not count runs beyond that candidate.
-                    if beforeFence { break }
-                    continue
-                }
-                if ordinal == 0 || previous != run.presentationIntent {
-                    ordinal += 1
-                    if ordinal > limit { break }
-                    previous = run.presentationIntent
-                }
-                result.append(signature(run, block: ordinal, text: text))
-            }
-            return result
-        }
-        lazy var baseline = signatures(of: normalized, throughBlock: .max)
-        // Foundation can fold an elided multiline title into one logical line.
-        // Probe that block individually, including any shared fence at the
-        // suspect endpoint, without disqualifying unrelated blocks.
-        var invalidBlocks = Set<PresentationIntent?>()
-        var invalidLines = Set<Int>()
-        for (run, extent) in zip(runs, positions) {
-            guard let position = run.markdownSourcePosition else { continue }
-            if !lines.indices.contains(position.endLine - 1) || position.endColumn > lines[position.endLine - 1].utf8.count {
-                invalidBlocks.insert(run.presentationIntent)
-                invalidLines.insert(position.endLine)
-                if let extent { invalidLines.insert(extent.upperBound) }
-            }
-        }
-        struct Fence: Hashable {
-            let line, block, depth: Int
-        }
-        func verifies(_ fences: ArraySlice<Fence>) -> Bool {
-            var probe = String()
-            var start = source.startIndex
-            for fence in fences {
-                let end = lines[fence.line - 1].endIndex
-                probe += source[start..<end]
-                probe += fenceInsertion(depth: fence.depth)
-                start = end
-            }
-            probe += source[start...]
-            guard let check = try? AttributedString(markdown: probe, options: fastOptions) else { return false }
-            var fenceIndex = fences.startIndex
-            var runIndex = 0
-            var ordinal = 0
-            var previous: PresentationIntent?
-            for run in check.runs {
-                var text = String(String.UnicodeScalarView(check[run.range].unicodeScalars))
-                if run.inlinePresentationIntent?.contains(.blockHTML) == true && text.contains(fenceToken) {
-                    // Foundation coalesces adjacent HTML blocks. Strip only whole
-                    // marker lines, retaining every original LF (even blank lines).
-                    guard text.last == "\n" else { return false }
-                    var original = ""
-                    for line in text.dropLast().split(separator: "\n", omittingEmptySubsequences: false) {
-                        if line == fenceToken {
-                            guard fenceIndex < fences.endIndex, fences[fenceIndex].block == ordinal else { return false }
-                            fenceIndex += 1
-                        } else {
-                            original += line
-                            original += "\n"
-                        }
-                    }
-                    if original.isEmpty { continue }
-                    text = original
-                }
-                if ordinal == 0 || previous != run.presentationIntent {
-                    ordinal += 1
-                    previous = run.presentationIntent
-                }
-                guard runIndex < baseline.count, signature(run, block: ordinal, text: text) == baseline[runIndex] else { return false }
-                runIndex += 1
-            }
-            return fenceIndex == fences.endIndex && runIndex == baseline.count
-        }
-        func plainScalars(_ attr: AttributedString) -> Int {
-            attr.runs.reduce(0) { count, run in
-                let inline = run.inlinePresentationIntent ?? []
-                return inline.intersection([.code, .inlineHTML, .blockHTML]).isEmpty
-                    ? count + attr[run.range].unicodeScalars.count : count
-            }
-        }
-        lazy var originalScalars = plainScalars(parsed)
-        func hasElidedLink(in span: Substring) -> Bool {
-            func escaped(_ index: String.Index) -> Bool {
-                !span[..<index].reversed().prefix { $0 == "\\" }.count.isMultiple(of: 2)
-            }
-            var probe = source
-            for match in span.ranges(of: "[]").reversed() {
-                let start = match.lowerBound
-                if escaped(start) { continue }
-                if start > span.startIndex, span[span.index(before: start)] == "!", !escaped(span.index(before: start)) { continue }
-                probe.insert("\\", at: start)
-            }
-            guard probe.utf8.count > source.utf8.count,
-                  let check = try? AttributedString(markdown: probe, options: fastOptions) else { return false }
-            return plainScalars(check) > originalScalars
-        }
+        // A title may span more physical lines than the source positions claim.
+        // Split all uncertain boundaries together, then compare only the block
+        // at each inserted line. A failed split cannot poison the next block or
+        // force a document reparse for each list item, link, or malformed title.
+        var checks = [Int: Range<Int>]()
+        var splitBefore = IndexSet()
         // Only a fully bounded block may release later lines to a positionless rule.
         var blockOpeningLine: [PresentationIntent?: Int] = [:]
         var literalBlockEndLine: [PresentationIntent?: Int] = [:]
-        struct BlockCheck {
-            let intent: PresentationIntent
-            let ordinal, closeLine: Int
-            let span: Substring
-            let upper, lower: Fence?
-        }
-        var checks: [BlockCheck] = []
-        var ordinal = 0
         var first = 0
         while first < runs.count {
             let intent = runs[first].presentationIntent
             let end = runs[(first + 1)...].firstIndex { $0.presentationIntent != intent } ?? runs.count
             defer { first = end }
-            ordinal += 1
             let extent = positions[first..<end].lazy.compactMap { $0 }
             guard !unboundedLiteralBlocks.contains(intent), let openLine = extent.first?.lowerBound,
                   let maxEnd = extent.map(\.upperBound).max() else { continue }
@@ -683,70 +548,68 @@ enum MarkdownCore {
             if let intent {
                 switch intent.components.first?.kind {
                 case .paragraph, .header:
-                    let span = source[lines[openLine - 1].startIndex..<lines[closeLine - 1].endIndex]
-                    if span.contains("[") || runs[first..<end].contains(where: { $0.link != nil || $0.imageURL != nil }) {
-                        let depth = quoteDepth(intent)
-                        let upper = closeLine < lines.count ? Fence(line: closeLine, block: ordinal, depth: depth) : nil
-                        let lower = runs[first].markdownSourcePosition == nil && openLine > 1
-                            ? Fence(line: openLine - 1, block: ordinal - 1, depth: depth) : nil
-                        checks.append(BlockCheck(intent: intent, ordinal: ordinal, closeLine: closeLine, span: span,
-                                                 upper: upper, lower: lower))
-                        continue
+                    if emptyLinks.intersects(integersIn: openLine...closeLine) { literalBlocks.insert(intent) }
+                    let provisional = runs[first].markdownSourcePosition == nil && runs[first].link != nil
+                    let gap = closeLine < lines.count && !blank(lines[closeLine]) && following[end - 1] > closeLine + 1
+                    if provisional || (gap && (lines[openLine - 1..<closeLine].contains { $0.contains("[") } ||
+                        runs[first..<end].contains { $0.link != nil || $0.imageURL != nil })) {
+                        // Isolate the next block from a preceding broken title;
+                        // otherwise its tail can swallow a non-1 list opener.
+                        if openLine > 1 { splitBefore.insert(openLine - 1) }
+                        checks[closeLine] = first..<end
                     }
                 default: break
                 }
             }
             if literalBlocks.contains(intent) { literalBlockEndLine[intent] = closeLine }
         }
-        lazy var provenBatchFences: Set<Fence> = {
-            // Physical line order, excluding uncertain or conflicting placements.
-            var candidates = [Set<Fence>](repeating: [], count: lines.count)
-            for block in checks where !invalidBlocks.contains(block.intent) &&
-                block.intent.components.dropFirst().allSatisfy({ $0.kind == .blockQuote }) {
-                if let upper = block.upper, !invalidLines.contains(upper.line) { candidates[upper.line].insert(upper) }
-                if let lower = block.lower, !invalidLines.contains(lower.line) { candidates[lower.line].insert(lower) }
+        if !checks.isEmpty {
+            var probe = ""
+            var pending = [Int: Range<Int>]()
+            var addedLines = 0
+            // Normalize breaks only in the probe so CR + inserted LF cannot
+            // coalesce into a single line and shift later coordinates.
+            for (line, raw) in lines.enumerated() {
+                if line > 0 { probe += "\n" }
+                if splitBefore.contains(line) { probe += "\n"; addedLines += 1 }
+                probe += raw
+                guard let block = checks[line + 1] else { continue }
+                pending[line + 3 + addedLines] = block
+                probe += "\n\n<!--boundary-->\n"
+                addedLines += 3
             }
-            let fences = candidates.compactMap { $0.count == 1 ? $0.first : nil }
-            let maxProbes = 32
-            var probes = 0
-            var proven = Set<Fence>()
-            func certify(_ batch: ArraySlice<Fence>) {
-                guard !batch.isEmpty, probes < maxProbes else { return }
-                probes += 1
-                if verifies(batch) {
-                    proven.formUnion(batch)
-                } else if batch.count > 1 && probes < maxProbes {
-                    let mid = batch.startIndex + batch.count / 2
-                    certify(batch[..<mid])
-                    certify(batch[mid...])
+            if let check = try? AttributedString(markdown: probe, options: options) {
+                let observed = Array(check.runs)
+                var blockStart = 0
+                for index in observed.indices {
+                    let run = observed[index]
+                    guard index > 0, observed[index - 1].presentationIntent != run.presentationIntent else { continue }
+                    defer { blockStart = index }
+                    guard run.inlinePresentationIntent?.contains(.blockHTML) == true,
+                          let line = run.markdownSourcePosition?.startLine, let block = pending[line],
+                          observed[blockStart..<index].elementsEqual(runs[block], by: { a, b in
+                              a.presentationIntent?.components.first?.kind == b.presentationIntent?.components.first?.kind &&
+                              a.inlinePresentationIntent == b.inlinePresentationIntent && a.link == b.link && a.imageURL == b.imageURL &&
+                              check[a.range].unicodeScalars.elementsEqual(parsed[b.range].unicodeScalars)
+                          }) else { continue }
+                    pending[line] = nil
                 }
             }
-            certify(fences[...])
-            return proven
-        }()
-        for block in checks {
-            func preservesBlock(_ fence: Fence?) -> Bool {
-                guard let fence, invalidBlocks.contains(block.intent) || !provenBatchFences.contains(fence) else { return true }
-                guard let check = fenceProbe(afterLine: fence.line, quoteDepth: fence.depth) else { return false }
-                return signatures(of: check, throughBlock: block.ordinal, beforeFence: fence.line == block.closeLine)
-                    .elementsEqual(baseline.prefix { $0.block <= block.ordinal })
+            for block in pending.values {
+                let intent = runs[block.lowerBound].presentationIntent
+                markUnbounded(intent)
+                literalBlockEndLine[intent] = nil
             }
-            guard preservesBlock(block.upper), preservesBlock(block.lower) else {
-                markUnbounded(block.intent)
-                continue
-            }
-            if !literalBlocks.contains(block.intent), block.span.contains("[]"), hasElidedLink(in: block.span) {
-                literalBlocks.insert(block.intent)
-            }
-            if literalBlocks.contains(block.intent) { literalBlockEndLine[block.intent] = block.closeLine }
         }
-        func appendLiteral(_ value: String) {
-            result.append(.init(value: value, style: .literal))
+        func appendLiteral(_ value: String, at start: String.Index? = nil) {
+            result.append(.init(value: value, style: .literal, sourceStart: start))
         }
-        let lineBreak = Document.Segment(value: "\n", style: .lineBreak)
         var previous: PresentationIntent?
         var lastLine = 0
         var unboundedLiteralPending = false
+        var lineBreak: Document.Segment {
+            .init(value: "\n", style: .lineBreak, sourceStart: lines[lastLine - 1].endIndex)
+        }
         // Emit unclaimed source, including parser-elided reference definitions.
         // Keep physical line breaks, but not empty block quote markers.
         func advance(to line: Int, quoted: Bool = false) {
@@ -754,7 +617,7 @@ enum MarkdownCore {
             while lastLine < min(line, lines.count + 1) - 1 {
                 if lastLine > 0 { result.append(lineBreak) }
                 let raw = lines[lastLine]
-                if unboundedLiteralPending || !quoted || !raw.allSatisfy({ $0.isWhitespace || $0 == ">" }) { appendLiteral(String(raw)) }
+                if unboundedLiteralPending || !quoted || !raw.allSatisfy({ $0.isWhitespace || $0 == ">" }) { appendLiteral(String(raw), at: raw.startIndex) }
                 lastLine += 1
             }
         }
@@ -801,55 +664,58 @@ enum MarkdownCore {
                 if case .listItem = component.kind { openedListItems.insert(component.identity) }
             }
         }
-        func ruleStart(_ line: Substring, _ containers: ArraySlice<PresentationIntent.IntentType>,
-                       mustOpenNested: Bool = false) -> String.Index? {
+        func matchesRule(_ line: Substring, _ containers: ArraySlice<PresentationIntent.IntentType>,
+                         mustOpenNested: Bool = false) -> Bool {
             let content = line.drop { $0 == " " || $0 == "\t" }
-            guard let first = content.first else { return nil }
-            guard let container = containers.first else {
-                return ruleMarker(content) ? content.startIndex : nil
-            }
+            guard let first = content.first else { return false }
+            guard let container = containers.first else { return ruleMarker(content) }
             let rest = containers.dropFirst()
             switch container.kind {
             case .blockQuote:
-                guard first == ">" else { return nil }
-                return ruleStart(content.dropFirst(), rest, mustOpenNested: mustOpenNested)
+                return first == ">" && matchesRule(content.dropFirst(), rest, mustOpenNested: mustOpenNested)
             case .unorderedList, .orderedList:
-                guard let item = rest.first, case .listItem = item.kind else { return nil }
+                guard let item = rest.first, case .listItem = item.kind else { return false }
                 let nested = rest.dropFirst()
                 // A continuation may follow an elided opening. Once a marker is
                 // consumed, all deeper items must also open on this line.
-                if !mustOpenNested, let start = ruleStart(content, nested) { return start }
+                if !mustOpenNested, matchesRule(content, nested) { return true }
                 guard !openedListItems.contains(item.identity),
-                      let tail = listTail(content, ordered: container.kind == .orderedList) else { return nil }
-                return ruleStart(tail, nested, mustOpenNested: true)
-            default: return nil
+                      let tail = listTail(content, ordered: container.kind == .orderedList) else { return false }
+                return matchesRule(tail, nested, mustOpenNested: true)
+            default: return false
             }
         }
-        func ruleCount(_ text: AttributedString) -> Int {
-            text.runs.count { $0.presentationIntent?.components.first?.kind == .thematicBreak }
-        }
-        let totalRules = ruleCount(parsed)
+        // A rule-shaped line inside an elided reference title does not produce
+        // a block. Give candidate markers source positions in one Foundation
+        // pass; only consult this when an opener precedes the candidate.
+        lazy var standaloneMarkers: IndexSet = {
+            var probe = ""
+            var cursor = source.startIndex
+            var marked = IndexSet()
+            for (index, line) in lines.enumerated() {
+                guard let marker = line.last(where: { !$0.isWhitespace }), "-*_".contains(marker) else { continue }
+                let start = line.lastIndex(where: { !$0.isWhitespace && $0 != marker }).map { line.index(after: $0) } ?? line.startIndex
+                let tail = line[start...].drop(while: \.isWhitespace)
+                guard ruleMarker(tail) else { continue }
+                probe += source[cursor..<tail.startIndex]
+                probe += "<!--rule-->"
+                cursor = line.endIndex
+                marked.insert(index)
+            }
+            probe += source[cursor...]
+            guard let check = try? AttributedString(markdown: probe, options: options) else { return [] }
+            return IndexSet(check.runs.compactMap { run in
+                guard run.inlinePresentationIntent?.contains(.blockHTML) == true,
+                      let line = run.markdownSourcePosition?.startLine, marked.contains(line - 1) else { return nil }
+                return line - 1
+            })
+        }()
         func provenRule(before end: Int, containers: ArraySlice<PresentationIntent.IntentType>) -> Int? {
             guard !unboundedLiteralPending, lastLine < end else { return nil }
-            // A top-level marker at the first unclaimed nonblank line has
-            // no intervening reference opener. Do not rescan a run of rules.
-            if containers.isEmpty, !invalidLines.contains(lastLine),
-               let next = (lastLine..<end).first(where: { !blank(lines[$0]) }), !invalidLines.contains(next + 1) {
-                let raw = lines[next]
-                let indent = raw.prefix { $0 == " " }
-                if indent.count <= 3, ruleMarker(raw[indent.endIndex...]) { return next }
-            }
-            let candidates = (lastLine..<end).compactMap { index in
-                ruleStart(lines[index], containers).map { (index, $0) }
-            }
-            guard let first = candidates.first else { return nil }
-            if candidates.count == 1, !lines[lastLine..<first.0].contains(where: { $0.contains("[") }) { return first.0 }
-            // A marker inside an elided title is not a rule. Ask Foundation
-            // with only the candidate marker removed, preserving its containers.
-            for (index, start) in candidates {
-                var probe = source
-                probe.replaceSubrange(start..<lines[index].endIndex, with: fenceToken)
-                if let check = try? AttributedString(markdown: probe, options: options), ruleCount(check) < totalRules { return index }
+            var ambiguous = false
+            for index in lastLine..<end {
+                if lines[index].contains("[") { ambiguous = true }
+                if matchesRule(lines[index], containers), !ambiguous || standaloneMarkers.contains(index) { return index }
             }
             return nil
         }
@@ -866,6 +732,9 @@ enum MarkdownCore {
             }
             let endsBlock = index + 1 == runs.count || runs[index + 1].presentationIntent != intent
             let literalRun = literalRuns[index]
+            // A named placeholder proves the opener, not a new paragraph or
+            // a physical closer. Emit its unclaimed source with the next line.
+            if imageStarts[index] != nil && literalRun == nil { continue }
             let position = positions[index]
             let inline = run.inlinePresentationIntent ?? []
             let quoted = intent?.components.contains { $0.kind == .blockQuote } == true
@@ -875,11 +744,11 @@ enum MarkdownCore {
             var value = literalRun ?? String(String.UnicodeScalarView(parsed[run.range].unicodeScalars))
 
             if let intent, intent.components.first?.kind == .thematicBreak {
-                let end = next.map { $0.line - 1 } ?? lines.count
+                let end = next - 1
                 let containers = Array(intent.components.dropFirst().reversed())[...]
                 if let index = provenRule(before: end, containers: containers) {
                     beginLine(index + 1, quoted: quoted)
-                    appendLiteral(value)
+                    appendLiteral(value, at: lines[index].startIndex)
                     lastLine = index + 1
                     recordListItems(intent, at: lastLine)
                 }
@@ -906,6 +775,7 @@ enum MarkdownCore {
                 }
             }
             guard run.imageURL == nil || literalRun != nil, let intent, let block = intent.components.first else { continue }
+            var codeStart: String.Index?
             var size = CitoTokens.readerSize
             var bold = inline.contains(.stronglyEmphasized)
             var code = inline.contains(.code)
@@ -924,6 +794,7 @@ enum MarkdownCore {
                 if var start = fenceContent(opening, in: intent, recordOpeners: false) {
                     start.indent(upTo: start.column + 3)
                     if let fence = start.fence {
+                        if opening < closing { codeStart = lines[opening].startIndex }
                         var end = fenceContent(closing, in: intent, recordOpeners: false)
                         if let column = end?.column { end?.indent(upTo: column + 3) }
                         guard closing > opening, let closer = end?.fence, closer.marker == fence.marker,
@@ -952,7 +823,7 @@ enum MarkdownCore {
                     else { prefix += list.kind == .orderedList ? "\(ordinal). " : "• " }
                 }
                 if !excerpt && !prefix.isEmpty {
-                    result.append(.init(value: prefix, style: .prefix))
+                    result.append(.init(value: prefix, style: .prefix, sourceStart: position.map { lines[$0.lowerBound - 1].startIndex }))
                 }
                 previous = intent
             }
@@ -977,12 +848,16 @@ enum MarkdownCore {
                 appendLiteral(value)
                 continue
             }
-            let link = run.link.flatMap { url -> URL? in
-                guard let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme), url.host?.isEmpty == false else { return nil }
-                return url
+            let start = codeStart ?? position.flatMap { extent -> String.Index? in
+                let line = lines[extent.lowerBound - 1].utf8
+                guard let coordinate = run.markdownSourcePosition, coordinate.startLine == extent.lowerBound,
+                      coordinate.startColumn > 0 else { return nil }
+                return line.index(line.startIndex, offsetBy: coordinate.startColumn - 1, limitedBy: line.endIndex)
+                    .flatMap { String.Index($0, within: source) }
             }
             result.append(.init(value: value, style: .markdown(size: size, bold: bold, code: code,
-                italic: inline.contains(.emphasized), quote: quoted, strike: inline.contains(.strikethrough), link: link)))
+                italic: inline.contains(.emphasized), quote: quoted, strike: inline.contains(.strikethrough),
+                link: run.link.flatMap(actionableLink)), sourceStart: start))
         }
         advance(to: lines.count + 1)
         return result.contains { !$0.value.isEmpty } ? .init(rawSource: source, segments: result) : literal()

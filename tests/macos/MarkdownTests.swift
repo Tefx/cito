@@ -11,6 +11,9 @@ private struct MarkdownCase: Decodable {
         let text: String, size: Int, bold: Int, mono: Int, mode: Mode, count: Int
     }
     let source: String, rendered: String?, excerpt: String?, links: [Link]?, styles: [Style]?
+    // Required DTO fields and original bodies captured from the daemon's
+    // query_directory / read_activity_message frames on an isolated local Hub.
+    let activity: ActivityItem?
 }
 
 private struct Run {
@@ -48,6 +51,22 @@ func markdownCorpus(path: String) throws -> Int {
     var excerpt = ActivityExcerpt()
     for (index, row) in corpus.enumerated() {
         let label = "Markdown corpus case \(index + 1): \(row.source.debugDescription)"
+        if let item = row.activity {
+            let truncated = item.message_truncated == true
+            let preview = MarkdownCore.render(item.message, truncated: truncated)
+            try expect(preview.text.string.utf8.elementsEqual(item.message.utf8), label + " (literal preview)")
+            try expect(runs(preview.text).allSatisfy { $0.link == nil && !$0.attachment })
+            let prefix = preview.expandedPrefix(in: row.source, truncated: truncated)
+            let original = MarkdownCore.render(row.source)
+            try expect(original.rawSource.utf8.elementsEqual(row.source.utf8))
+            if item.message.utf8.elementsEqual(row.source.utf8) {
+                try expect(!truncated && prefix == nil && original.text.string.hasSuffix("…"))
+            } else {
+                try expect(truncated && item.message.utf8.count == 512 && prefix?.hasSuffix("…> ") == true)
+                try expect(original.text.string.hasSuffix("…> Docs\n\nFull text retained."))
+                try expect(runs(original.text).compactMap(\.link).map(\.absoluteString) == ["https://docs.example.com/review"])
+            }
+        }
         if let rendered = row.rendered {
             let result = MarkdownCore.render(row.source)
             try expect(result.rawSource.utf8.elementsEqual(row.source.utf8), label + " (raw source)")
@@ -80,7 +99,7 @@ func markdownCorpus(path: String) throws -> Int {
             try expect(excerpt.display(row.source).utf8.elementsEqual(expected.utf8), label + " (excerpt)")
         }
     }
-    print("PASS \(corpus.count) baseline Markdown corpus cases")
+    print("PASS \(corpus.count) Markdown corpus cases (\(corpus.compactMap(\.activity).count) captured Activity previews)")
     return corpus.count
 }
 
@@ -103,6 +122,45 @@ func markdownPreviews() throws {
     try expect(inline.contains { $0.strike && $0.text == "strike" })
     try expect(inline.contains { $0.mono && $0.text == "code" })
     try expect(inline.contains { $0.link?.scheme == "http" && $0.text == "http" })
+
+    let targets = ["https://id.example.com/review", "HTTP://id.example.com/@alice", "https://@id.example.com",
+                   "http://alice@id.example.com", "https://:@id.example.com", "https://alice%40id.example.com",
+                   "https:/relative", "mailto:alice@example.com", "file:///review"]
+    for (index, target) in targets.enumerated() {
+        let url = URL(string: target)!
+        let expected = index < 2 ? url : nil
+        let label = MarkdownCore.render("[Review](\(target))")
+        try expect(label.text.string == "Review" && runs(label.text).map(\.link) == [expected], "Rendered URL \(index)")
+        try expect(MarkdownCore.actionableLink(url) == expected, "Opened URL \(index)")
+    }
+    let prefix = "> - **Review** 👩‍💻 [Docs](https://id.example.com)\r\n\r\n9. one\n1. e\u{301} two…"
+    let original = prefix + " followed by more text"
+    let marked = MarkdownCore.render(prefix + "…", truncated: true)
+    try expect(marked.expandedPrefix(in: original, truncated: true)?.utf8.elementsEqual(prefix.utf8) == true)
+    try expect(marked.expandedPrefix(in: "different", truncated: true) == nil)
+    try expect(MarkdownCore.render(prefix).expandedPrefix(in: original, truncated: false) == nil)
+    let document = MarkdownCore.parse(original)
+    let visible = document.string
+    let parts = [">", "-", "Review", "👩‍💻", "Docs", "one", "e\u{301}", "two…"]
+    var selections = parts.map { (prefix as NSString).range(of: $0) }
+    selections[3] = NSRange(location: selections[3].location + 1, length: 1)
+    selections[6].length = 1
+    selections[7].length += 1 // Selection extends across the generated suffix.
+    let mapped = document.selections(selections, from: prefix, in: visible)
+    try expect(mapped.allSatisfy { Range($0, in: visible) != nil })
+    try expect(mapped.map { (visible as NSString).substring(with: $0) } == ["▎", "•"] + Array(parts.dropFirst(2)),
+               "Preview selections in \(visible.debugDescription): \(mapped)")
+    try expect(MarkdownCore.render(document).rawSource.utf8.elementsEqual(original.utf8))
+
+    let cut = "**One** 👩"
+    let joined = MarkdownCore.parse(cut + "‍💻 done")
+    let partial = NSRange(location: cut.utf16.count - 2, length: 2)
+    let marker = NSRange(location: cut.utf16.count, length: 1)
+    let moved = joined.selections([partial, marker], from: cut, in: joined.string)
+    try expect(moved == [(joined.string as NSString).range(of: "👩‍💻"), NSRange(location: 9, length: 0)])
+    let bare = "https://id.example.com/1\r\rhttps://id.example.com/2\r\r***"
+    let result = MarkdownCore.render(bare)
+    try expect(result.text.string.hasSuffix("\n\n⸻") && runs(result.text).compactMap(\.link).count == 2)
 }
 
 func activityHeldReasons() throws {
@@ -170,7 +228,28 @@ func markdownScaling() throws -> Int {
         guard let result = results.withLock({ $0[index] }) else { throw TestFailure(description: "Missing scaling result") }
         print(try result.get())
     }
-    return families.count
+    // The original families use batch-friendly links. Also exercise the
+    // previously quadratic list, image, empty-link, rule and title paths.
+    let link = "[Docs](https://id.example.com)"
+    let folded = "[Docs](https://id.example.com \"a\n    ***\nb\")"
+    let source = ["- \(link)", "\(link)![](x)", "\(link)[]()", "> ***", "> ***", folded].joined(separator: "\n\n")
+    let display = ["• Docs", "Docs![](x)", "\(link)[]()", "⸻", "⸻", folded].joined(separator: "\n\n")
+    var samples: [Double] = []
+    for count in [16, 128] {
+        let input = Array(repeating: source, count: count).joined(separator: "\n\n")
+        let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        let result = MarkdownCore.render(input)
+        samples.append(Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1e6)
+        try expect(result.rawSource.utf8.elementsEqual(input.utf8))
+        try expect(result.text.string == Array(repeating: display, count: count).joined(separator: "\n\n"), "Mixed blocks \(count)")
+        let styled = runs(result.text)
+        try expect(!styled.contains(where: \.attachment) && styled.compactMap(\.link).map(\.absoluteString) ==
+                   Array(repeating: "https://id.example.com", count: 2 * count))
+    }
+    let report = String(format: "Markdown mixed blocks CPU 16/128: %.3f / %.3f ms", samples[0], samples[1])
+    try expect(samples[1] < 16 * samples[0], report)
+    print("PASS " + report)
+    return families.count + 1
 }
 
 private func measure(_ family: ScalingFamily, c5: String, c5Rendered: String) throws -> String {

@@ -148,6 +148,7 @@ private func textScrollView(_ text: NSTextView) -> NSScrollView {
 struct SelectableAttributedText: NSViewRepresentable {
     let source: String
     var truncated = false
+    let target: WorkspaceStore.ActivityBodyTarget
     var pasteboard: NSPasteboard = .general
     var canCopyRaw = true
     var onCopyRaw: (() -> Void)?
@@ -156,6 +157,7 @@ struct SelectableAttributedText: NSViewRepresentable {
         var rendered: MarkdownCore.Rendered?
         var renderTask: Task<Void, Never>?
         var requested: OpaqueString?
+        var target: WorkspaceStore.ActivityBodyTarget?
         var truncated = false
         var pasteboard: NSPasteboard?
         var canCopyRaw = true
@@ -171,7 +173,7 @@ struct SelectableAttributedText: NSViewRepresentable {
             let menu = NSMenu()
             let selection = menu.addItem(withTitle: "Copy Selection", action: #selector(copy(_:)), keyEquivalent: "")
             selection.target = self
-            selection.isEnabled = canCopyRaw && selectedRange().length > 0
+            selection.isEnabled = canCopyRaw && selectedRanges.contains { $0.rangeValue.length > 0 }
             let raw = menu.addItem(withTitle: "Copy Raw Message", action: #selector(copyRaw(_:)), keyEquivalent: "")
             raw.target = self
             raw.isEnabled = canCopyRaw && (!truncated || onCopyRaw != nil)
@@ -191,18 +193,19 @@ struct SelectableAttributedText: NSViewRepresentable {
 
         override func copy(_ sender: Any?) {
             guard canCopyRaw else { return }
-            if selectedRange().length == 0 { copyRaw(sender) }
+            let ranges = selectedRanges.map(\.rangeValue).filter { $0.length > 0 }
+            if ranges.isEmpty { copyRaw(sender) }
             else if let pasteboard {
-                copyToPasteboard((string as NSString).substring(with: selectedRange()), using: pasteboard)
+                let visible = string as NSString
+                copyToPasteboard(ranges.map { visible.substring(with: $0) }.joined(separator: "\n"), using: pasteboard)
             }
         }
 
+        var openLink: (URL) -> Void = { NSWorkspace.shared.open($0) }
+
         func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
             let url = link as? URL ?? (link as? String).flatMap { URL(string: $0) }
-            if let url, let scheme = url.scheme?.lowercased(), ["https", "http"].contains(scheme),
-               url.host?.isEmpty == false, url.user == nil, url.password == nil {
-                NSWorkspace.shared.open(url)
-            }
+            if let safe = url.flatMap(MarkdownCore.actionableLink) { openLink(safe) }
             // Never pass an unreviewed URL on to NSTextView's default handler.
             return true
         }
@@ -230,20 +233,27 @@ struct SelectableAttributedText: NSViewRepresentable {
         text.canCopyRaw = canCopyRaw
         text.onCopyRaw = onCopyRaw
         let requested = OpaqueString(wrappedValue: source)
-        guard text.requested != requested || text.truncated != truncated else { return }
+        guard text.requested != requested || text.truncated != truncated || text.target != target else { return }
         text.renderTask?.cancel()
-        let expandingPreview = text.truncated && !truncated && text.rendered.map { source.utf8.starts(with: $0.rawSource.utf8) } == true
+        let prefix = !truncated && text.target == target
+            ? text.rendered?.expandedPrefix(in: source, truncated: text.truncated) : nil
         text.requested = requested
         text.truncated = truncated
-        if !expandingPreview, text.rendered != nil {
+        text.target = target
+        if truncated {
+            // The bounded literal preview needs no parser or worker turn.
+            text.renderTask = nil
+            Self.commit(MarkdownCore.parse(source, truncated: true), to: text, scroll: scroll, prefix: nil)
+            return
+        }
+        if prefix == nil, text.rendered != nil {
             text.rendered = nil
             text.textStorage?.setAttributedString(NSAttributedString(string: ""))
         }
-        let truncated = truncated
         text.renderTask = Task { [weak scroll, weak text] in
-            guard let document = await MarkdownCore.parseOffMain(source, truncated: truncated), !Task.isCancelled,
+            guard let document = await MarkdownCore.parseOffMain(source), !Task.isCancelled,
                   let text, let scroll else { return }
-            Self.commit(MarkdownCore.render(document), to: text, scroll: scroll)
+            Self.commit(document, to: text, scroll: scroll, prefix: prefix)
             text.renderTask = nil
         }
     }
@@ -252,9 +262,10 @@ struct SelectableAttributedText: NSViewRepresentable {
         (scroll.documentView as? TextView)?.renderTask?.cancel()
     }
 
-    private static func commit(_ rendered: MarkdownCore.Rendered, to text: TextView, scroll: NSScrollView) {
-        let ranges = text.selectedRanges.map(\.rangeValue)
-        let origin = scroll.contentView.bounds.origin
+    private static func commit(_ document: MarkdownCore.Document, to text: TextView, scroll: NSScrollView, prefix: String?) {
+        let rendered = MarkdownCore.render(document)
+        let ranges = prefix.map { document.selections(text.selectedRanges.map(\.rangeValue), from: $0, in: rendered.text.string) }
+        let origin = prefix == nil ? .zero : scroll.contentView.bounds.origin
         text.rendered = rendered
         if let storage = text.textStorage {
             storage.beginEditing()
@@ -263,11 +274,7 @@ struct SelectableAttributedText: NSViewRepresentable {
             storage.addAttribute(.paragraphStyle, value: Self.readingParagraph, range: NSRange(location: 0, length: storage.length))
             storage.endEditing()
         }
-        text.selectedRanges = ranges.map { range in
-            let length = rendered.text.length
-            let start = min(range.location, length)
-            return NSValue(range: .init(location: start, length: min(range.length, length - start)))
-        }
+        text.selectedRanges = (ranges ?? [NSRange(location: 0, length: 0)]).map(NSValue.init(range:))
         if let container = text.textContainer { text.layoutManager?.ensureLayout(for: container) }
         let clip = scroll.contentView
         var bounds = clip.bounds
