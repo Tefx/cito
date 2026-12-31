@@ -122728,7 +122728,7 @@ phases:
   steps:
   - id: v141.baseline
     name: Rebind frozen macOS baseline evidence for remediation
-    status: claimed
+    status: done
     description: 'step_type: verification
 
       repo_change_policy: no_repo_change
@@ -122785,6 +122785,21 @@ phases:
     agent: integration-verifier
     claimed_by: integration-verifier
     claimed_at: '2026-12-31T09:48:24.299355Z'
+    done_at: '2026-12-31T09:54:28.336379+00:00'
+    evidence: Independent retained-only rebind 4/4 PROVEN on claim git:addea5aa8cbf5c21da650e833805791d56570cde;
+      new VM Plan commit differs only in plan.yaml. Frozen product b12ab677db51459cee709493a17639a3ebe0b56f
+      version 0.39.0, Cargo/rustc 1.93.1 and Swift 6.4. shasum -a 256 -c and exact
+      verifier validator passed for /tmp/cito-v141-baseline.kuLCIB/baseline-retained.report.json
+      SHA-256 454e4bc16979ba1701137b88b1c17594cb3e4dac86e3bae7dda3f02f14bb9678, POSITIVE_EVIDENCE,
+      valid=true/binding_checked=true. Original report SHA f015c270cafbc12f2b8888d31242a8cbe8f6a52dfb4e9737fda95b3ed7b31e76
+      remains MISSING_OBSERVATION and unchanged. Provenance and approved references,
+      retained binary hashes, 110 PNGs incl. 47 paired modes and exact recipe, 35
+      original ledger grades (26 controls, 9 unknown), Reader (320 cases/45 measurements)
+      and real isolated daemon/Hub/raw stdio verified without rerun. Original contrast
+      4.3452:1 preserved; independent original-ICC pixel recheck contrast-follow-up-original.json
+      establishes 4.9509:1 in nine solid-glyph pixels, threshold 4.5 unchanged. Signed
+      Swift companion stdio and live WindowServer remain UNPROVEN and required in
+      separate v141.baseline-live. No new build/VM/desktop action.
   - id: v141.daemon-dispatch
     name: Compile the shared companion ingress, routing and settlement seam
     status: pending
