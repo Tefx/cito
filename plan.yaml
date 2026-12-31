@@ -122696,19 +122696,32 @@ phases:
   name: V141 Final macOS Correctness Remediation (Option C, no release)
   status: in_progress
   gate: 'Architect authorization Personal:sig_b0fbdf4658de4f01b1133dfb03ebae07; predecessor
-    v140 sign-off Personal:sig_52e4d6f93f0243c894b0d330b1ebace2. Immutable baseline
-    b12ab677db51459cee709493a17639a3ebe0b56f; dispatch origin/main 202887d6153488ab87a5a906adeb203ffca2ce19.
-    Independent FULL covers 35 obligations: 4a–b, 33, 34a–c, 35a–b, 36a–j, 37a–m,
-    42a–d, zero unapproved exclusions. Consume exact-product consolidated results
-    and independent live integration, clean-room and PNG-first verification; record
-    original full paired Light/Dark PNG paths, SHA-256, immutable Visum versions if
-    used and separate isolated WindowServer action evidence. Preserve Option C, UI_CONTRACT
-    and approved plates, direct Copy Address, compact collapse, trust/confirmation,
-    English, macOS 13+, v138–140 behaviors and version 0.39.0. Use only isolated macOS
-    fixtures; no live apps/daemons/sessions/config/state/credentials/pairings/data,
-    VMs, Linux #28 rerun, install, tag/bump/release/deploy or push. CodeGraph synced,
-    clean main and no stray worktrees. Report binding/product/main refs and coverage
-    limits. Upstream verifies FULL and key-state renders before coordinating one origin/main
+    v140 sign-off Personal:sig_52e4d6f93f0243c894b0d330b1ebace2. Personal:sig_e19ab73244944f9b85cb5f41c7cab142
+    authorizes one task-owned disposable macOS VM on the same personal Pro, superseding
+    only the no-VM restriction in Personal:sig_2bd1983a31eb421ca84be1dc975b0db7; no
+    second client, host user switch, host account/permissions change or wait for a
+    separate host account. Personal:sig_533b4889e7234f34ab2a4206e9312b9d requires
+    before/after and unconditional owned cleanup while preserving other files/services
+    and formal evidence. Prep/verification only. Immutable baseline b12ab677db51459cee709493a17639a3ebe0b56f;
+    dispatch origin/main 202887d6153488ab87a5a906adeb203ffca2ce19. Independent FULL
+    covers 35 obligations: 4a–b, 33, 34a–c, 35a–b, 36a–j, 37a–m, 42a–d, zero unapproved
+    exclusions. Consume exact-product consolidated results and independent live integration,
+    clean-room and PNG-first verification; record individual exact staged release-profile
+    signed baseline/final product and binary IDs, original full paired Light/Dark
+    PNG paths, SHA-256, immutable Visum versions if used and separate actual guest
+    WindowServer action evidence. VM proof is real guest macOS, not physical-host
+    proof. Runtime verification must use exclusive fixture windows; execute independent
+    non-VM software work without a VM dependency. Preserve Option C, UI_CONTRACT and
+    approved plates, direct Copy Address, compact collapse, trust/confirmation, English,
+    macOS 13+, v138–140 behaviors and version 0.39.0. No physical host Cito/live apps,
+    daemons, sessions, config, state, credentials, pairings/data, host permissions/installation,
+    Linux #28 rerun, notarization, tag/bump/release/deploy or push. Export and re-read
+    sanitized minimum evidence before removing owned artifacts; the VM owner and Orchestrator
+    settle success, failure or cancellation independently of gate or verification
+    success. FULL consumes actual ownership/teardown, before/after free-space and
+    residual disposition receipts; CodeGraph synced, clean main, accepted task worktrees
+    removed, no stray worktrees. Report binding/product/main refs and coverage limits.
+    Upstream verifies FULL and key-state renders before coordinating one origin/main
     push.'
   depends_on:
   - v140
@@ -123196,9 +123209,10 @@ phases:
       discriminating races/stale/failure/recovery assertions without weakening them.
       Bind all 35 IDs to executable evidence including real producers/consumers, full
       native barrier and affected UI. Update behavior/verification docs, not frozen
-      Option C. Handoff exact assembled product/main/Plan refs, binary SHA-256 and
-      fixture manifest for independent final Light/Dark recapture. Return any production
-      repair to its owning slice.
+      Option C. Stage and verify an exact release-profile signed test bundle with
+      daemon and Swift companion, no publication; hand off exact assembled product/main/Plan
+      refs, bundle and executable SHA-256/signatures and fixture manifest for independent
+      final Light/Dark recapture. Return any production repair to its owning slice.
 
       Boundary: scope.allowed_paths: [tests/macos/StoreTests.swift, tests/macos/CoreFoundationTests.swift,
       tests/macos/DaemonProjections.json, tests/macos/DirectoryCoverage.json, tests/macos/Enrollment.json,
@@ -123209,13 +123223,18 @@ phases:
       docs/DESIGN.md, docs/EXPERIENCE.md]. scope.blocked_paths: [plan.yaml, docs/UI_CONTRACT.md,
       ''docs/design/**'', Cargo.lock, rust-toolchain.toml, crates/cito-native/Cargo.toml,
       ''bin/**'', ''plugins/*/bin/**'']. Pinned installed Cargo/rustc 1.93.1; --locked.
-      Release-mode verification in disposable staging to avoid tracked outputs. No
-      live state or release; Orchestrator syncs CodeGraph/settles worktrees after
-      merges.
+      Release-mode verification in disposable staging to avoid tracked outputs; no
+      host install, live state or release. Continue non-VM tests and build independently
+      of setup. Anything requiring foreground native app interaction runs only on
+      the authorized VM with an owner-scheduled exclusive loan; split actual suite
+      evidence without dropping cases or claiming host-window coverage. Orchestrator
+      syncs CodeGraph/settles worktrees after merges.
 
-      Admit/Evidence: product and binary fingerprints, per-ID witnesses/limits, command
-      exit/count/logs and protected diff; no proxy substitutes. Recovery: fail the
-      candidate on gaps; rebind evidence after fixes.'
+      Admit/Evidence: product/bundle/binary fingerprints, per-ID witnesses/limits,
+      command exit/count/logs and protected diff; no proxy substitutes. Export retained
+      evidence and remove owned temporary staging/build/fixture state as authorized;
+      do not delete shared caches or handoff artifacts. Recovery: fail candidate on
+      gaps; rebind evidence after fixes; owned cleanup on all exits.'
     verification: Affected Swift arm64 macOS 13+ profiles and tests/macos/run_swift_tests.sh
       --headless; cargo clippy --locked --all-targets -- -D warnings; cargo clippy
       --locked --release --all-targets -- -D warnings; cargo test --locked --release
@@ -123249,28 +123268,33 @@ phases:
       [REQUIRES_SKILL: dse-closure] [REQUIRES_SKILL: ui-craft] (Apple native profile)
 
 
-      Deliver: On the exact frozen shipped-equivalent product, independently drive
-      daemon↔Swift stdio and real isolated Hub: #4 two personal bindings survive clear/restore
-      without re-pair and stale save/clear refuse; #33/#34 target/device/control/rename/refusal;
-      #35/#36 restart, drafts, Find/HTTP, partial results and owner switches; #37
-      WindowServer focus/reopen including stale ACK/deferred, minimize, fallback sheet/termination,
-      hidden badge, popover, hotkey and Reader original/selection/Copy. Prove real
-      actions and terminal effects under success/stale/failure/recovery; fixture renders
-      and HTTP alone cannot substitute. Recapture paired baseline manifest key states
-      in original full Light/Dark realistic PNGs, including changed recovery and draft
-      states, plus separate dynamic traces for Visual and Gate.
+      Deliver: Independently drive exact frozen release-profile signed Swift companion
+      ↔ matching daemon/real fixture Hub in the authorized macOS VM: #4 two personal
+      bindings survive clear/restore without re-pair and stale save/clear refuse;
+      #33/#34 target/device/control/rename/refusal; #35/#36 restart, drafts, Find/HTTP,
+      partial results and owner switches; #37 actual guest WindowServer focus/reopen
+      including stale ACK/deferred, minimize, fallback sheet/termination, hidden badge,
+      popover, hotkey and Reader original/selection/Copy. Prove real actions and terminal
+      effects under success/stale/failure/recovery; fixture renders and HTTP alone
+      cannot substitute. Match baseline-live workload, guest profile and recipe; recapture
+      original full paired final Light/Dark PNGs with changed recovery/drafts and
+      separately record guest action traces. Bind exact independently observed staged
+      bundle and binaries, not distribution/notarization or physical host proof.
 
-      Boundary: scope.allowed_paths: []; scope.blocked_paths: ["**"]. Isolated macOS
-      desktop with exclusive fixture scheduling; no live credentials/apps/sessions/config/state
-      or installation. Artifacts outside repo.
-
-      Admit/Evidence: verifier.report.v2 with exact candidate/main/binary refs, real
-      action/receipt/effect cases, PNG paths and SHA-256/Visum refs, native coverage
-      limits and teardown. Recovery: stop on scope or candidate drift; no fixture-only
-      pass.'
-    verification: Production companion and daemon, real fixture Hub with two personal
-      bindings/devices, isolated WindowServer actual action and paired original capture;
-      verify final digest and state-manifest parity.
+      Boundary: scope.allowed_paths: []; scope.blocked_paths: ["**"]. One authorized
+      VM, exclusive bounded owner-scheduled loan with fresh isolated state per verifier;
+      no live credentials/apps/sessions/config/state, host permissions or install.
+      Only declared curated artifacts outside repo. Admit/Evidence: verifier.report.v2
+      exact candidate/main/staged bundle/binaries/signatures, guest build and workload,
+      real action/receipt/effect cases, baseline/final PNG paths/SHA-256/Visum refs,
+      native modality limits and loan settlement. Export/recheck sanitized evidence
+      before own cleanup and return powered-off handoff when idle. Recovery: stop
+      on drift, failure or cancel; ensure owner-triggered teardown after last consumer
+      or on aborted execution independently of terminal success. No fixture-only pass.'
+    verification: Verify exact staged release-profile signed companion and daemon,
+      exercise actual guest WindowServer and daemon-owned stdio/real Hub, paired original
+      full same-workload captures, independent receipt, sanitized export hashes and
+      loan settlement.
     refs:
     - tools/README.md
     - docs/UI_CONTRACT.md
@@ -123291,19 +123315,24 @@ phases:
 
 
       Deliver: Mode A, no src inspection. Exercise documented UI/entrypoints and real
-      fixture Hub/protocol on frozen candidate: service-only vs personal/legacy reset,
-      stale review, wrong host and detached local/remote capability, reviewed Stop
-      All and refused composer, staged restart and draft recovery, legacy HTTP vs
-      Find, origin/settlement/Automatic/partial outcomes, numeric/string IDs and malformed-preview-then-final,
-      expired/blocked reopen, stalled Quit and independent slow Settings. Include
-      preserved public behavior/version. Verify actual effect and correlation, not
-      status or render alone.
+      fixture Hub/protocol on frozen staged release-profile signed candidate: service-only
+      vs personal/legacy reset, stale review, wrong host and detached local/remote
+      capability, reviewed Stop All and refused composer, staged restart and draft
+      recovery, legacy HTTP vs Find, origin/settlement/Automatic/partial outcomes,
+      numeric/string IDs and malformed-preview-then-final, expired/blocked reopen,
+      stalled Quit and independent slow Settings. Include preserved public behavior/version.
+      Verify actual effect and correlation, not status or render alone.
 
-      Boundary: scope.allowed_paths: []; scope.blocked_paths: ["**"]. Isolated fixture
-      data/processes, no live activity or real accounts. Admit/Evidence: clean-room
-      verifier.report.v2 with exact candidate/executable digests, public inputs/observations,
-      scope and limits. Recovery: report unknown and reconcile isolated effect; stop
-      on drift.'
+      Boundary: scope.allowed_paths: []; scope.blocked_paths: ["**"]. Fresh isolated
+      fixture data/processes. Any foreground action uses a separately scheduled exclusive
+      loan of the same authorized VM, real guest WindowServer, no competing integration
+      input and no live activity, real accounts or host permissions. Admit/Evidence:
+      independent clean-room verifier.report.v2 with exact candidate/bundle/executable
+      digests, guest modality where used, public inputs/observations, scope and limits.
+      Export and re-read minimal sanitized evidence, remove own temporary data and
+      return bounded powered-off handoff, or notify owner to tear down after last
+      consumer/cancel regardless of verdict. Recovery: report unknown and reconcile
+      only isolated effect; stop on drift.'
     verification: Independent documented-API and real native/Hub fixture probes covering
       positive, legacy, stale, interference, malformed and recovery paths; no private-source
       oracle.
@@ -123333,12 +123362,14 @@ phases:
       or redesign. Inspect separate dynamic evidence for real focus/attachment, flow,
       reflow and Reader flash.
 
-      Boundary: scope.allowed_paths: []; scope.blocked_paths: ["**"]. Receive final
-      manifest from integration peer within shared terminal barrier; withhold verdict
-      until original files and runtime receipts exist. Admit/Evidence: exact candidate,
-      per-state original PNG paths/digests, immutable Visum refs if used, approval
-      plate refs, coverage limits and dynamic-evidence links. Recovery: report exact
-      blocking states, not fixture substitution.'
+      Boundary: scope.allowed_paths: []; scope.blocked_paths: ["**"]. Review exported
+      evidence without owning or keeping a running VM. Receive exact before/after
+      same-workload manifests and separate real guest WindowServer traces from baseline-live/integration
+      within terminal barrier. Disclose VM modality and keep backing-render evidence
+      distinct from guest actions; withhold verdict until original files and runtime
+      receipts exist. Admit/Evidence: exact candidate, per-state original PNG paths/digests,
+      immutable Visum refs if used, approval plate refs, coverage limits and dynamic-evidence
+      links. Recovery: report exact blocking states, not fixture substitution.'
     verification: PNG-first approved + actual baseline + actual final comparison,
       original-pixel inspection and independent dynamic evidence; no screenshot-only
       action claim.
@@ -123380,11 +123411,18 @@ phases:
       shared barrier for same-product receipts before final verdict/settlement.
 
       Boundary: scope.allowed_paths: []; scope.blocked_paths: ["**"]. Record binding/predecessor/baseline,
-      exact product tree and main/Plan refs; version/protected constraints, clean
-      main, CodeGraph and sole worktree. No deployment or push. Admit/Evidence: exact
-      original before/after PNG paths and SHA-256/Visum, native action/command receipts
-      and limits for upstream pre-push. Recovery: withhold peer settlement on gaps,
-      return to correct owner, rebind final proofs and preserve v140 history.'
+      exact product tree/main/Plan refs and staged release-profile signed baseline/final
+      bundle+binary identity. Record true WindowServer in macOS VM distinctly from
+      physical host observation. Require latest authorization, preflight/launch, sanitized
+      export/readback, unconditional teardown and before/after real free-space delta
+      and residual reasons, clean main/CodeGraph and accepted task worktrees removed.
+      Neither Gate nor a successful verifier verdict is a prerequisite for cleanup;
+      consume the owner''s exported settlement independently. No deployment or push.
+      Admit/Evidence: exact original before/after PNG paths and SHA-256/Visum, native
+      action/command receipts and limits for upstream pre-push, and ownership/cleanup
+      receipt verifying protected resources remained unchanged. Recovery: withhold
+      peer settlement on gaps, return to correct owner, rebind final proofs and preserve
+      v140 history.'
     verification: Check 35/35 row bindings including races/negative/recovery, real
       Hub/stdio/WindowServer and full Rust/Swift commands; independent receipts on
       same exact final product, protected diff and provenance/cleanup.
@@ -123399,7 +123437,7 @@ phases:
     - v141.baseline-live
     agent: gate-reviewer
   - id: v141.baseline-live
-    name: Witness frozen baseline signed companion and real isolated WindowServer
+    name: Witness frozen signed baseline and real WindowServer in the authorized VM
     status: pending
     description: 'step_type: verification
 
@@ -123408,41 +123446,43 @@ phases:
       [REQUIRES_SKILL: dse-closure] [REQUIRES_SKILL: ui-craft] (Apple native profile)
 
 
-      Deliver: Close only the unresolved live baseline portion of V141-BASELINE-NATIVE-MODALITY
-      in /tmp/cito-v141-baseline.kuLCIB/baseline.report.json, using the bounded witnesses
-      in symptom-ledger.tsv and isolation/settlement observations in window-actions.log
-      and settlement-check.log. On independently authorized disposable native macOS
-      desktop, drive actual signed Swift companion ↔ real fixture daemon/Hub stdio
-      and recorded WindowServer user actions against immutable b12ab677db51459cee709493a17639a3ebe0b56f,
-      0.39.0. Use retained cito-native/cito-ui only after verifying SHA-256 and signing
-      provenance against provenance.log; if unusable, rebuild only that immutable
-      revision with installed pinned Cargo/rustc 1.93.1 --locked plus Swift 6.4 and
-      arm64 macOS 13 deployment target, recording new fingerprints. Record actual
-      PID-bound window/action/receipt evidence for popover, Directory, Inbox/Reader,
-      Settings, focus/reopen/minimize, sheets, shortcut and Copy paths per original
-      obligation; distinguish observed defect/control/unavailable precisely. Do not
-      repeat settled backing-gallery, Reader CPU or raw-wire checks merely to acquire
-      the live proof. This receipt is baseline comparison input, not final-candidate
-      evidence.
+      Deliver: Close the unresolved portion of V141-BASELINE-NATIVE-MODALITY from
+      /tmp/cito-v141-baseline.kuLCIB/baseline.report.json, using the bounded witnesses
+      in symptom-ledger.tsv, window-actions.log and settlement-check.log. In the single
+      authorized disposable macOS VM, drive actual signed Swift companion ↔ real fixture
+      daemon/Hub stdio and actual guest WindowServer actions at immutable b12ab677db51459cee709493a17639a3ebe0b56f,
+      0.39.0. Require exact fully staged release-profile signed fixture bundle and
+      matching daemon; recorded debug binaries are not enough. Verify artifact hashes,
+      nested signatures and exact source tree before running; if unavailable, rebuild
+      only that immutable revision using installed pinned Cargo/rustc 1.93.1 --locked
+      and Swift 6.4 arm64/macOS 13 target in an isolated staging checkout. Local ad-hoc
+      test signature is not publication/notarization. Retain actual PID-bound popover,
+      Directory, Inbox/Reader, Settings, focus/reopen/minimize, sheets, shortcut and
+      Copy observations; bind original full Light/Dark baseline PNG manifest, guest
+      configuration and same-workload capture recipe for final, separate from actual
+      guest action proofs. Keep proven headless evidence and distinguish defect/control/unavailable,
+      not host-physical proof or final candidate evidence.
 
-      Boundary: scope.allowed_paths: []; scope.blocked_paths: ["**"]. Before any launch
-      or input, require parent-confirmed disposable native desktop with isolated runtime
-      state and verified noncompeting status/shortcut namespace and preauthorized
-      capture/input, no protected login interference. Fresh HOME or PID-0 Screen Recording
-      alone is insufficient. No VM, OS prompts, installation, credential changes,
-      real accounts/apps/state, or push. Any staging/rebuild belongs to an authorized
-      fixture checkout, never the current product or live user workspace.
 
-      Admit/Evidence: independent verifier.report.v2 bound to new claim, original
-      report and exact immutable baseline; product/signature/binary IDs, exercised
-      commands, action/PID/receipt and original WindowServer artifact paths/digests,
-      per-witness results and teardown. Recovery: no launch if fixture access or isolation
-      is unproven; return blocked with the original gap intact and no exclusions.'
-    verification: Verify exact baseline artifact digest/signature or rebuild exact
-      immutable product in fixture; obtain actual signed Swift daemon-owned stdio
-      and WindowServer actions using existing native harness and window capture on
-      approved isolated desktop. Verify owned teardown and retain raw evidence separately
-      from gallery PNGs.
+      Boundary: scope.allowed_paths: []; scope.blocked_paths: ["**"]. Only the verified
+      VM and task-owned staging/data, with a bounded exclusive loan from v141.vm-fixture
+      owner. No host Cito, second client, user/account switch, host permissions, installs,
+      real credentials/data or push. Only guest console/approved narrow guest observation,
+      offline where practical, with any opt-in curated transfer per VM policy. No
+      actual test or proof claim until verified guest disposition.
+
+
+      Admit/Evidence: independent verifier.report.v2 bound to claim/original report/exact
+      baseline and guest build; staged bundle/daemon digests/signature, action/PID/receipts,
+      full paired manifest paths/digests and per-witness outcome with virtualization
+      limits. Export and recheck sanitized evidence, remove own scratch/readbacks,
+      return powered-off scoped handoff or request unconditional teardown from VM
+      owner. Recovery: on denied isolation, failure or cancel, stop, export minimum
+      evidence and invoke owner settlement; keep original gap intact if unobserved.'
+    verification: Confirm VM boot/WindowServer and exclusive authority; verify exact
+      release-profile signed staged baseline, exercise PID-bound native daemon/Hub
+      and guest actions, retain same-workload comparison manifest and verify export/teardown
+      or safe bounded handoff.
     refs:
     - crates/cito-native/tests/support/ui
     - tests/macos/AppShellWindowTests.swift
@@ -123453,4 +123493,80 @@ phases:
     - Cargo.lock
     depends_on:
     - v141.baseline
+    - v141.vm-fixture
     agent: integration-verifier
+  - id: v141.vm-fixture
+    name: Prepare and own one isolated macOS VM; prove guest readiness and settlement
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: runtime_state_only
+
+      [REQUIRES_SKILL: dse-closure] [REQUIRES_SKILL: contract-and-simplicity] [REQUIRES_SKILL:
+      ui-craft] (Apple native profile)
+
+
+      Deliver: Establish one authorized disposable macOS guest on the same personal
+      Pro with a live guest WindowServer, verified console and isolated throwaway
+      state. Prefer exact, provenance-verified compatible reusable source cloned without
+      altering the original; otherwise use authenticated official Apple-signed compatible
+      arm64 restore media read back through installed Virtualization.framework/native
+      runtime. Record preflight and actual restore/boot/WindowServer disposition separately.
+      Prior v140 source and settlement in /tmp/cito-v140-bindings-final.RVJENl are
+      references, not reusable proof: restore was canceled at the disk floor before
+      boot, and macos-fixture-owner.swift explicitly activates host AppKit. Independently
+      review host focus, launch, stop, share and input paths; no silent reuse, host
+      activation or synthetic host input. Console first, optionally operator-initiated
+      focus on fixture console only; guest-only narrowly scoped preauthorized observation/input
+      where necessary, no host permissions. Do not claim live proof from framework
+      availability, restore progress or boot alone.
+
+
+      Boundary: scope.allowed_paths: []; scope.blocked_paths: ["**"]. Non-repo effects
+      only: one task-owned root/VM on the authorized Pro, local scratch support if
+      existing primitives cannot suffice, no install, paid tools, external account/credential,
+      host Desktop/security change, real HOME/share, or protected apps/services. Default
+      guest offline and without shares, remote login, ports or forwards. Only explicit
+      opt-in read-only curated staged input and separately bounded evidence output
+      if needed; never expose host personal dirs, shared caches or secrets. Before
+      acquisition/allocation/start and during use, recheck filesystem capacity and
+      reserve (media, worst-case allocated disk, stage/output, rollback), memory pressure/swap,
+      load, existing VM/resource conflicts and supported image minima; use smallest
+      supported useful guest, bounded time/CPU/RAM/disk with supported orderly cancellation
+      on threshold crossing. No effect if safe budget or authorized isolation is unproven.
+
+
+      Admit/Evidence: Before first effect record authorization, host/volume/resource
+      and protected-neighbor census, exact source origin/digest/support and planned
+      owned roles/paths/IDs; track only actual created paths, processes, clone/VM
+      identity, outlets/mounts/ports, and outcome, guest version/build and a real
+      guest WindowServer canary. Bind sole named operator and Orchestrator fallback,
+      scope, expiry and stop/remove procedure before retaining anything. Report actual
+      stops and readiness; on a successful bounded handoff power off and retain only
+      an inventoried guest at a time with no live idle resource; revalidate exclusive
+      loan, resources and a bounded next use before restart. No product action PASS
+      in this prep receipt.
+
+
+      Recovery: This owner''s teardown is an unconditional duty, not another step
+      or a dependency on any successful claim, gate or verdict. On no-go, success
+      after last live consumer, failure, cancel or expired handoff, preserve/verify
+      only minimal sanitized formal outputs and evidence, gracefully stop owned guest,
+      bounded native stop fallback with identity recheck, then remove only known task-owned
+      VM/clones/snapshots, dedicated IPSW, mounts, shares, configs, guest state, helpers/intermediates,
+      owned PID/ports/forwards; do not delete unknown or shared resources. Orchestrator
+      ensures cancellation fallback and removes accepted task worktrees without discarding
+      unreconciled changes. Verify before/after census, stop/removal, unchanged protected
+      neighbors, filesystem free-space delta and every residual with owner/reason.
+      Never erase evidence to obtain zero residuals; report leaks accurately.'
+    verification: Fresh held-resource preflight (including high recent swap) and source/signature
+      checks; capture real guest readiness through scoped console, not product proof.
+      Validate unchanged host boundaries, stop/expiry ownership handoff, minimal export
+      digest readback and before/after cleanup; attach final settlement for Gate independently
+      of outcome.
+    refs:
+    - tools/README.md
+    - tools/window_snapshot.swift
+    - rust-toolchain.toml
+    - docs/UI_CONTRACT.md
+    agent: devops-engineer
