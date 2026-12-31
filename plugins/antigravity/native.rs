@@ -75,6 +75,7 @@ struct Hub {
     port: u16,
     token: String,
     desktop: Option<DesktopRecord>,
+    cli: Option<(PathBuf, CliEndpointFence)>,
     agent: ureq::Agent,
 }
 
@@ -110,8 +111,16 @@ impl ConfigError {
 impl Hub {
     fn is_live(&self) -> bool {
         own_process(self.pid)
-            && process_start(self.pid).as_ref() == Some(&self.started_at)
+            && process_instance_matches(self.pid, &self.started_at)
             && self.desktop.as_ref().is_none_or(DesktopRecord::unchanged)
+            && self.cli.as_ref().is_none_or(|(path, expected)| {
+                endpoint_record(path)
+                    .and_then(|(metadata, record)| {
+                        CliEndpointFence::from_record(&metadata, &record)
+                    })
+                    .as_ref()
+                    == Some(expected)
+            })
     }
 
     fn request(
@@ -334,7 +343,7 @@ fn stale_endpoint(pid: u32, started_at: &str) -> bool {
     !alive(pid) || process_start(pid).is_some_and(|current| current != started_at)
 }
 
-fn find_endpoints(req: &Value) -> Vec<Hub> {
+fn find_endpoints(req: &Value, prune_stale: bool) -> Vec<Hub> {
     // The shared enumerator applies both same-user and launcher scope fences.
     let Ok(scoped) = user_processes() else {
         return vec![];
@@ -374,13 +383,15 @@ fn find_endpoints(req: &Value) -> Vec<Hub> {
                 }
                 if stale_endpoint(pid, started_at) {
                     // Serialize with the hook and re-read before unlinking.
-                    if let Ok(_lock) = FileLock::acquire(&dir.join(".lock")) {
-                        if endpoint_record(&path).is_some_and(|(_, current)| {
-                            current["pid"].as_u64() == Some(u64::from(pid))
-                                && raw_str_at(&current, "started_at")
-                                    .is_some_and(|start| stale_endpoint(pid, start))
-                        }) {
-                            let _ = fs::remove_file(&path);
+                    if prune_stale {
+                        if let Ok(_lock) = FileLock::acquire(&dir.join(".lock")) {
+                            if endpoint_record(&path).is_some_and(|(_, current)| {
+                                current["pid"].as_u64() == Some(u64::from(pid))
+                                    && raw_str_at(&current, "started_at")
+                                        .is_some_and(|start| stale_endpoint(pid, start))
+                            }) {
+                                let _ = fs::remove_file(&path);
+                            }
                         }
                     }
                     return None;
@@ -409,6 +420,14 @@ fn find_endpoints(req: &Value) -> Vec<Hub> {
                 .filter(|p| *p != 0)?;
             let token = raw_str_at(&record, if desktop { "csrfToken" } else { "token" })
                 .filter(|s| valid_token(s))?;
+            let cli = if desktop {
+                None
+            } else {
+                Some((
+                    path.clone(),
+                    CliEndpointFence::from_record(&metadata, &record)?,
+                ))
+            };
             let desktop = desktop.then(|| DesktopRecord {
                 path: path.clone(),
                 mtime,
@@ -423,6 +442,7 @@ fn find_endpoints(req: &Value) -> Vec<Hub> {
                     port,
                     token: token.to_owned(),
                     desktop,
+                    cli,
                     agent: agent.clone(),
                 },
             ))
@@ -551,14 +571,19 @@ fn publish_setup(
 ) -> Result<Value> {
     let exists = path.try_exists().map_err(|e| e.to_string())?;
     let status = if old == new
-        && (mode.is_none()
-            || !exists
-            || fs::metadata(path).is_ok_and(|m| m.permissions().mode() & 0o777 == 0o600))
-    {
+        && (!exists
+            || mode.is_none_or(|mode| {
+                fs::metadata(path).is_ok_and(|m| m.permissions().mode() & 0o7777 == mode)
+            })) {
         "unchanged"
     } else {
         if !dry_run {
-            atomic_write_with_mode(path, new.to_string().as_bytes(), mode)?;
+            let contents = if old == new {
+                read_optional(path)?.ok_or("Antigravity configuration disappeared")?
+            } else {
+                new.to_string()
+            };
+            atomic_write_with_mode(path, contents.as_bytes(), mode)?;
         }
         if exists {
             "updated"
@@ -666,15 +691,16 @@ fn setup_config<'a>(
     for (hub, reply) in endpoints.iter().zip(replies) {
         match reply {
             Ok(config) if hub.is_live() => return Ok((Some(hub), config)),
-            // A timed-out endpoint or superseded Desktop registration cannot
-            // authorize an offline write. CLI hosts that don't implement Jetbox
-            // continue to use disk configuration.
-            reply if hub.desktop.is_some() || matches!(reply, Err(ConfigError::Timeout)) => {
+            // A timed-out or superseded registration cannot authorize an
+            // offline write. Current CLI hosts without Jetbox can use disk.
+            reply
+                if hub.desktop.is_some()
+                    || !hub.is_live()
+                    || matches!(reply, Err(ConfigError::Timeout)) =>
+            {
                 live_error.get_or_insert_with(|| {
                     reply.err().unwrap_or_else(|| {
-                        ConfigError::Other(
-                            "Antigravity desktop endpoint changed during setup".into(),
-                        )
+                        ConfigError::Other("Antigravity endpoint changed during setup".into())
                     })
                 });
             }
@@ -774,8 +800,12 @@ fn inspect_setup(req: &Value, endpoints: &[Hub], deadline: Instant) -> Result<Se
 
 fn setup(req: &Value) -> Result<Value> {
     if req["op"] == "setup_inspect" {
-        return inspect_setup(req, &find_endpoints(req), Instant::now() + RPC_TIMEOUT)
-            .map(SetupInspection::reply);
+        return inspect_setup(
+            req,
+            &find_endpoints(req, false),
+            Instant::now() + RPC_TIMEOUT,
+        )
+        .map(SetupInspection::reply);
     }
     let config_dir = root(req).join("config");
     let dir = config_dir.join("plugins/cito");
@@ -796,11 +826,12 @@ fn setup(req: &Value) -> Result<Value> {
             "Antigravity Cito plugin path is a symbolic link",
         ));
     }
+    let manifest_exists = manifest_path.exists();
     let manifest = read_json(&manifest_path)?;
     let mcp = read_json(&mcp_path)?;
     let entry = &mcp["mcpServers"]["cito"];
     let mcp_owned = owns_mcp_entry(entry, command);
-    if !force && manifest_path.exists() && manifest["name"] != "cito" {
+    if !force && manifest_exists && manifest["name"] != "cito" {
         return Ok(conflict(
             &manifest_path,
             "Antigravity Cito plugin directory belongs to another plugin",
@@ -823,8 +854,9 @@ fn setup(req: &Value) -> Result<Value> {
     } else {
         Some((read_json(&hooks_path)?, desired_hooks(req)?))
     };
-    let mut endpoints = find_endpoints(req);
-    // Inspect before taking the offline lock: a conflict and a preview must not create files.
+    let mut endpoints = find_endpoints(req, false);
+    // A conflict and a preview must not create files. Re-read state under the
+    // configuration lock before committing any live or offline change.
     let (mut hub, mut old) = setup_config(&endpoints, &config_path, Instant::now() + RPC_TIMEOUT)
         .map_err(ConfigError::message)?;
     let change = |old: &Value| -> Result<std::result::Result<Value, Value>> {
@@ -842,39 +874,58 @@ fn setup(req: &Value) -> Result<Value> {
         Ok(next) => next,
         Err(conflict) => return Ok(conflict),
     };
-    let lock = if !dry_run && hub.is_none() {
+    let lock = if !dry_run {
         let lock = FileLock::acquire(&config_dir.join("config.json.lock"))?;
-        endpoints = find_endpoints(req);
+        if hub.is_none() {
+            endpoints = find_endpoints(req, false);
+        }
         (hub, old) = setup_config(&endpoints, &config_path, Instant::now() + RPC_TIMEOUT)
             .map_err(ConfigError::message)?;
         next = match change(&old)? {
             Ok(next) => next,
             Err(conflict) => return Ok(conflict),
         };
+        if plugin_symlink([&dir, &manifest_path, &mcp_path, &hooks_path])?.is_some()
+            || manifest_path.exists() != manifest_exists
+            || read_json(&manifest_path)? != manifest
+            || read_json(&mcp_path)? != mcp
+        {
+            return Err("Antigravity plugin settings changed during setup".into());
+        }
+        if let Some((old_hooks, _)) = &hooks {
+            if read_json(&hooks_path)? != *old_hooks {
+                return Err("Antigravity hooks changed during setup".into());
+            }
+        }
         Some(lock)
     } else {
         None
     };
-    let config_action = if let Some(hub) = &hub {
-        if !dry_run && next != old {
-            hub.unary(
-                LS,
-                "JetboxWriteState",
-                json!({"userConfig":next}),
-                Instant::now() + RPC_TIMEOUT,
-            )
-            .map_err(|_| "Antigravity state write failed; local configuration was not written")?;
+    let commit_grants = || -> Result<Value> {
+        if let Some(hub) = hub {
+            if !dry_run && next != old {
+                hub.unary(
+                    LS,
+                    "JetboxWriteState",
+                    json!({"userConfig":next}),
+                    Instant::now() + RPC_TIMEOUT,
+                )
+                .map_err(|_| {
+                    "Antigravity state write failed; local configuration was not written"
+                })?;
+            }
+            Ok(action(
+                &config_path,
+                if next == old { "unchanged" } else { "updated" },
+                "Antigravity permission grants",
+            ))
+        } else {
+            publish_setup(&config_path, &old, &next, dry_run, Some(0o600))
         }
-        action(
-            &config_path,
-            if next == old { "unchanged" } else { "updated" },
-            "Antigravity permission grants",
-        )
-    } else {
-        publish_setup(&config_path, &old, &next, dry_run, Some(0o600))?
     };
-    let mut actions = vec![config_action];
+    let mut actions = Vec::new();
     if remove {
+        actions.push(commit_grants()?);
         let manifest_owned = manifest["name"] == "cito";
         let owned = manifest_owned || mcp_owned;
         // A registration that has already checked the hook must finish before
@@ -926,6 +977,9 @@ fn setup(req: &Value) -> Result<Value> {
         )?);
         actions.push(publish_setup(&mcp_path, &mcp, &desired_mcp, dry_run, None)?);
         actions.push(publish_setup(&hooks_path, &hooks, &desired, dry_run, None)?);
+        // A local publication failure must never grant permissions. If a live
+        // write loses its receipt, keep the files: the host may have committed.
+        actions.insert(0, commit_grants()?);
     }
     drop(lock);
     if !dry_run {
@@ -1252,7 +1306,7 @@ fn lookup<'a>(req: &Value, endpoints: &'a [Hub], sid: &str, deadline: Instant) -
     }
     if all_missing {
         // A replaced or newly registered endpoint has not answered this lookup.
-        let current = find_endpoints(req);
+        let current = find_endpoints(req, false);
         result.not_found = endpoints.len() == current.len()
             && endpoints.iter().all(|hub| {
                 current.iter().any(|now| {
@@ -1261,6 +1315,7 @@ fn lookup<'a>(req: &Value, endpoints: &'a [Hub], sid: &str, deadline: Instant) -
                         && now.started_at == hub.started_at
                         && now.token == hub.token
                         && now.desktop == hub.desktop
+                        && now.cli == hub.cli
                         && now.is_live()
                 })
             });
@@ -1549,6 +1604,9 @@ fn activity(req: &Value, sid: &str, c: &Conversation) -> Result<Value> {
 fn metadata_id(req: &Value) -> Result<Option<String>> {
     let mut id = None;
     let mut claim = |value: &Value| -> Result<()> {
+        if value.is_null() {
+            return Ok(());
+        }
         let next = validate_session(value.as_str().ok_or("Invalid session identifier")?)?;
         if id.as_ref().is_some_and(|current| current != &next) {
             return Err("Conflicting caller metadata".into());
@@ -1568,19 +1626,17 @@ fn metadata_id(req: &Value) -> Result<Option<String>> {
             }
         }
     }
+    claim(&req["explicit_session_id"])?;
+    // The forwarded provider environment is another claim, not a fallback.
+    let env = &req["env"];
+    if raw_str_at(env, "ANTIGRAVITY_CONVERSATION_ID").is_some() {
+        claim(&env["ANTIGRAVITY_CONVERSATION_ID"])?;
+    }
     Ok(id)
 }
 
 fn resolve(req: &Value) -> Result<Value> {
-    let claims = (|| -> Result<_> {
-        let explicit = match metadata_id(req)? {
-            Some(id) => Some(id),
-            None => raw_str_at(&req["env"], "ANTIGRAVITY_CONVERSATION_ID")
-                .map(validate_session)
-                .transpose()?,
-        };
-        Ok((explicit, caller_supplied_pid(req)?))
-    })();
+    let claims = metadata_id(req).and_then(|id| Ok((id, caller_supplied_pid(req)?)));
     let (explicit, caller_pid) = match claims {
         Ok(claims) => claims,
         Err(e) => return Ok(error("INVALID_INPUT", e)),
@@ -1611,7 +1667,7 @@ fn resolve(req: &Value) -> Result<Value> {
         return binding("Antigravity conversation metadata is required");
     }
     let deadline = Instant::now() + QUERY_BUDGET;
-    let endpoints = find_endpoints(req);
+    let endpoints = find_endpoints(req, true);
     let cli_workspace = || {
         req["cli_cmd"].as_str()?;
         fs::canonicalize(raw_str_at(req, "cwd")?).ok()
@@ -1670,7 +1726,7 @@ fn resolve(req: &Value) -> Result<Value> {
 fn probe(req: &Value) -> Result<Value> {
     let deadline = Instant::now() + QUERY_BUDGET;
     let sid = session_id(req)?;
-    let endpoints = find_endpoints(req);
+    let endpoints = find_endpoints(req, true);
     let status = |status, reason: &str| {
         Ok(json!({"ok":true,"status":status,"current_session_id":sid,"reason":reason}))
     };
@@ -1791,7 +1847,7 @@ fn wake(req: &Value) -> Result<Value> {
             json!({"ok":true,"outcome":"driver_unavailable","queue_written":false,"queue_confirmed":false,"reason":reason}),
         )
     };
-    let endpoints = find_endpoints(req);
+    let endpoints = find_endpoints(req, true);
     if endpoints.is_empty() {
         return unavailable("Antigravity Hub is not running");
     }
@@ -1889,7 +1945,7 @@ fn handle(req: &Value) -> Result<Value> {
         )),
         "discover_sessions" => {
             let deadline = Instant::now() + QUERY_BUDGET;
-            let endpoints = find_endpoints(req);
+            let endpoints = find_endpoints(req, true);
             let rows = discover(req, &endpoints, false, deadline)?;
             let mut sessions = rows
                 .iter()
@@ -1900,7 +1956,18 @@ fn handle(req: &Value) -> Result<Value> {
                 })
                 .collect::<Vec<_>>();
             sessions.sort_by_key(|session| std::cmp::Reverse(session["updated_at_ms"].as_u64()));
-            Ok(json!({"ok":true,"sessions":sessions}))
+            let response = json!({"ok":true,"sessions":sessions});
+            // Include one_shot's newline; an error preserves the daemon's last
+            // complete inventory instead of implying omitted sessions closed.
+            if serde_json::to_vec(&response)
+                .map_err(|e| e.to_string())?
+                .len()
+                + 1
+                >= 1_048_576
+            {
+                return Err("Antigravity discovery response exceeds its output budget".into());
+            }
+            Ok(response)
         }
         _ => Ok(error(
             "INVALID_INPUT",
@@ -2188,6 +2255,7 @@ mod tests {
             port,
             token: "test-token".into(),
             desktop: None,
+            cli: None,
             agent: ureq::AgentBuilder::new().try_proxy_from_env(false).build(),
         };
         let endpoints = [hub];
@@ -2264,18 +2332,20 @@ mod tests {
     #[test]
     fn provider_metadata_requires_exact_valid_nonconflicting_ids() {
         for envelope in ["meta", "_meta"] {
-            let req = json!({envelope:{META_ID:"hello-01","expected_harness":ID,"expected_session_id":"hello-01"},"env":{"ANTIGRAVITY_CONVERSATION_ID":"ignore"}});
+            let req = json!({envelope:{META_ID:"hello-01","expected_harness":ID,"expected_session_id":"hello-01"},"env":{"ANTIGRAVITY_CONVERSATION_ID":"hello-01"}});
             assert_eq!(metadata_id(&req).unwrap().as_deref(), Some("hello-01"));
             let mut bad = req.clone();
             bad[envelope]["expected_session_id"] = json!("other");
             assert!(metadata_id(&bad).is_err());
+            let mut bad = req.clone();
             bad[envelope][META_ID] = json!("../invalid");
             assert!(metadata_id(&bad).is_err());
+            let mut bad = req;
+            bad["env"]["ANTIGRAVITY_CONVERSATION_ID"] = json!("other");
+            assert!(metadata_id(&bad).is_err());
         }
-        assert_eq!(
-            metadata_id(&json!({"env":{"ANTIGRAVITY_CONVERSATION_ID":"ignore"}})).unwrap(),
-            None
-        );
+        let env_only = json!({"env":{"ANTIGRAVITY_CONVERSATION_ID":"open"}});
+        assert_eq!(metadata_id(&env_only).unwrap().as_deref(), Some("open"));
     }
 
     #[test]

@@ -38,7 +38,9 @@ fn expired_claim_precedes_table_rendering_and_reference_links_have_a_budget() {
         "x".repeat(65536),
         "|c|d|\n".repeat(150)
     );
-    assert!(render_bounded("sender", &body).is_none());
+    let (plain, entities) = render_bounded("sender", &body).unwrap();
+    assert_eq!(plain, format!("sender\n\n{}", body.trim_end()));
+    assert_eq!(spans(&plain, &entities), [("bold", "sender".to_owned())]);
     let mut req = mock_delivery(&body);
     req["claim_until_ms"] = json!(0);
     assert_eq!(
@@ -265,6 +267,11 @@ fn transpiles_tex_symbols_alphabets_and_all_or_nothing_scripts() {
 #[test]
 fn renders_display_math_separately_and_preserves_complex_tex() {
     let matrix = r"\begin{bmatrix}1 & 2 \\ 3 & 4\end{bmatrix}";
+    assert_eq!(unicode_math(r"\frac{a}{b}c").as_deref(), Some("(a/b)c"));
+    assert_eq!(
+        unicode_math(r"{\frac{a}{b}}\alpha").as_deref(),
+        Some("(a/b)α")
+    );
     let nested = r"\frac{\frac{1}{2}}{3}";
     let (text, entities) = render_message(
         "Cito · sender",

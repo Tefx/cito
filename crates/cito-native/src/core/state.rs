@@ -78,6 +78,7 @@ const ADDED_SIGNAL_COLUMNS: &[(&str, &str)] = &[
     ("retired_signal_id", "TEXT"),
     ("retired_hub_url", "TEXT"),
     ("delivered_at_ms", "INTEGER"),
+    ("wake_not_before_ms", "INTEGER NOT NULL DEFAULT 0"),
     ("hub_url", "TEXT"),
     ("principal_id", "TEXT"),
     (
@@ -282,19 +283,20 @@ enum WakeSettlement {
     Preserve,
     RebatchUnread,
     RejectedBeforeEffect,
+    LostClaim,
 }
 
-enum DispatchCheck {
+enum DispatchCheck<'a> {
     Unread,
     InFlight,
-    Submit(HubTrust, u32),
+    Submit(HubTrust, u32, &'a str),
 }
 
-// The child leads a dedicated group. Do not confuse PID reuse with the old
-// invocation or a departed leader with a still-running helper in its group.
-fn wake_child_live(row: &Value) -> Result<bool, String> {
+// A child reserves its dispatch slot until the group is gone or the original
+// generation can be safely reclaimed. The lease deadline survives restart.
+fn wake_child_released(row: &Value, expired: bool) -> Result<bool, String> {
     if row["wake_child_pid"].is_null() && row["wake_child_start"].is_null() {
-        return Ok(false);
+        return Ok(true);
     }
     let pid = row["wake_child_pid"]
         .as_u64()
@@ -304,13 +306,42 @@ fn wake_child_live(row: &Value) -> Result<bool, String> {
         .as_str()
         .filter(|s| !s.is_empty())
         .ok_or("STATE_ERROR: Invalid wake child start time")?;
-    if let Some(current) = crate::support::process_start(pid) {
-        return Ok(current == started);
+    crate::support::reclaim_process_group(pid, started, expired)
+}
+
+/// Whether a verified live candidate can replace a previous endpoint whose
+/// process is gone or whose PID was demonstrably reused (including same-PID
+/// takeover). Listener/session authority must be checked separately.
+pub fn endpoint_takeover_allowed(previous: &Value, candidate: &Value) -> bool {
+    let pid = |row: &Value| {
+        row["endpoint_pid"]
+            .as_u64()
+            .and_then(|p| u32::try_from(p).ok())
+            .filter(|p| (1..=i32::MAX as u32).contains(p))
+    };
+    let start = |row: &Value| {
+        let identity = &row["process_identity"];
+        if let Some(encoded) = identity.as_str() {
+            serde_json::from_str::<Value>(encoded)
+                .ok()
+                .and_then(|value| value["started_at"].as_str().map(str::to_owned))
+        } else {
+            identity["started_at"].as_str().map(str::to_owned)
+        }
+    };
+    let (Some(old), Some(new), Some(next)) = (pid(previous), pid(candidate), start(candidate))
+    else {
+        return false;
+    };
+    let same = crate::support::same_process_instance;
+    if !crate::support::process_instance_matches(new, &next) {
+        return false;
     }
-    // SAFETY: signal zero checks group existence without signalling any process.
-    Ok(crate::support::alive(pid)
-        || unsafe { libc::kill(-(pid as i32), 0) } == 0
-        || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH))
+    !crate::support::alive(old)
+        || start(previous).is_some_and(|old_start| {
+            crate::support::process_start(old)
+                .is_some_and(|live| same(old, &old_start, old, &live) == Some(false))
+        })
 }
 
 /// Identity of one committed local detach, not all work on its Hub.
@@ -801,12 +832,16 @@ impl LocalState {
     /// Ordinary opens leave active leases intact, including independent DB handles.
     pub fn recover_dispatch_leases(&self) -> Result<(), String> {
         self.db.transaction(|c| {
-            // Stop the old dispatcher, but keep its identity fence until a later
-            // claim observes exit. Never block startup or kill a recycled PID.
-            c.execute("UPDATE local_listeners SET lease_until_ms=0 WHERE lease_until_ms<>0", &[])?;
-            for row in c.query("SELECT hub,listener_id,wake_child_pid,wake_child_start FROM local_listeners WHERE dispatcher_token IS NOT NULL OR wake_child_pid IS NOT NULL", &[])? {
-                if !wake_child_live(&row)? {
-                    c.execute("UPDATE local_listeners SET dispatcher_token=NULL,wake_child_pid=NULL,wake_child_start=NULL WHERE hub=? AND listener_id=?", &[row["hub"].clone(),row["listener_id"].clone()])?;
+            // The exclusive daemon lock disproves an old dispatcher without a
+            // child. Preserve a surviving child's actual expiry for reclamation.
+            let now = now_ms();
+            for row in c.query("SELECT hub,listener_id,lease_until_ms,wake_child_pid,wake_child_start FROM local_listeners WHERE dispatcher_token IS NOT NULL OR lease_until_ms<>0 OR wake_child_pid IS NOT NULL OR wake_child_start IS NOT NULL", &[])? {
+                // Attempt expired orphans even on inactive listeners. A failed
+                // OS operation leaves the persisted fence in place; an active
+                // listener reports/retries that failure on claim.
+                let expired = row["lease_until_ms"].as_u64().unwrap_or(0) <= now;
+                if wake_child_released(&row, false)? || (expired && wake_child_released(&row, true).unwrap_or(false)) {
+                    c.execute("UPDATE local_listeners SET dispatcher_token=NULL,lease_until_ms=0,wake_child_pid=NULL,wake_child_start=NULL WHERE hub=? AND listener_id=?", &[row["hub"].clone(),row["listener_id"].clone()])?;
                 }
             }
             Ok(())
@@ -854,9 +889,13 @@ impl LocalState {
             let listener = current_listener(c, hub, id)?;
             check_listener(&listener, captured)?;
             let now = now_ms();
-            if (!listener["dispatcher_token"].is_null() && listener["lease_until_ms"].as_u64().unwrap_or(0) > now) || wake_child_live(&listener)? {
+            let expired = listener["lease_until_ms"].as_u64().unwrap_or(0) <= now;
+            if (!expired && !listener["dispatcher_token"].is_null()) || !wake_child_released(&listener, expired)? {
                 reconcile_wake_retry(c, hub, id)?;
                 return Ok(Vec::new());
+            }
+            if !listener["dispatcher_token"].is_null() || !listener["wake_child_pid"].is_null() || listener["lease_until_ms"] != 0 {
+                c.execute("UPDATE local_listeners SET dispatcher_token=NULL,lease_until_ms=0,wake_child_pid=NULL,wake_child_start=NULL WHERE hub=? AND listener_id=?", &[json!(hub),json!(id)])?;
             }
             let trust = |row: &Value| effective_trust(string(&listener, "hub_url"), row["remote_ingress"].as_i64(), route_trust);
             // A rollback writer can insert legacy rows even after schema migration.
@@ -871,9 +910,9 @@ impl LocalState {
             // claim only unread IDs but retain the plugin's original ID and bytes.
             c.execute("UPDATE local_signals SET state='STORED_PASSIVE',dispatcher_token=NULL WHERE hub=? AND listener_id=? AND state='DISPATCHING' AND acknowledged_at_ms IS NOT NULL", &[json!(hub), json!(id)])?;
             c.execute("UPDATE local_signals SET state='RECEIVED',batch_id=NULL,batch_card=NULL,card_trust=NULL,batch_expires_at_ms=NULL,dispatcher_token=NULL WHERE hub=? AND listener_id=? AND batch_submitted=0 AND queue_written=0 AND state IN ('RECEIVED','DISPATCHING') AND acknowledged_at_ms IS NULL AND batch_id IN (SELECT batch_id FROM local_signals WHERE hub=? AND listener_id=? AND acknowledged_at_ms IS NOT NULL)", &[json!(hub), json!(id), json!(hub), json!(id)])?;
-            let old = c.query("SELECT * FROM local_signals WHERE hub=? AND listener_id=? AND binding_generation=? AND state IN ('DISPATCHING','RECEIVED') AND batch_id IS NOT NULL AND acknowledged_at_ms IS NULL AND held_reason IS NULL ORDER BY seq LIMIT 1", &[json!(hub), json!(id), listener["binding_generation"].clone()])?.into_iter().next();
+            let old = c.query("SELECT * FROM local_signals WHERE hub=? AND listener_id=? AND binding_generation=? AND state IN ('DISPATCHING','RECEIVED') AND batch_id IS NOT NULL AND acknowledged_at_ms IS NULL AND held_reason IS NULL AND wake_not_before_ms<=? ORDER BY seq LIMIT 1", &[json!(hub), json!(id), listener["binding_generation"].clone(), json!(now)])?.into_iter().next();
             let recovered = if let Some(old) = old {
-                let rows = c.query("SELECT * FROM local_signals WHERE hub=? AND listener_id=? AND batch_id=? AND state IN ('DISPATCHING','RECEIVED') AND held_reason IS NULL AND acknowledged_at_ms IS NULL ORDER BY seq", &[json!(hub), json!(id), old["batch_id"].clone()])?;
+                let rows = c.query("SELECT * FROM local_signals WHERE hub=? AND listener_id=? AND batch_id=? AND state IN ('DISPATCHING','RECEIVED') AND held_reason IS NULL AND acknowledged_at_ms IS NULL AND wake_not_before_ms<=? ORDER BY seq", &[json!(hub), json!(id), old["batch_id"].clone(), json!(now)])?;
                 if rows.iter().all(|r| r["batch_submitted"] == 0 && r["queue_written"] == 0)
                     && (rows.iter().any(|r| r["card_trust"] != old["card_trust"] || old["card_trust"] != trust(r).as_str())
                         // Old writers may have frozen different bytes at the same trust level.
@@ -893,7 +932,7 @@ impl LocalState {
                 let mut rows: Vec<Value> = Vec::new();
                 let mut oversized = Vec::new();
                 let mut card = String::new();
-                c.query_while("SELECT * FROM local_signals WHERE hub=? AND listener_id=? AND binding_generation=? AND state='RECEIVED' AND batch_id IS NULL AND acknowledged_at_ms IS NULL AND held_reason IS NULL AND expires_at_ms>? ORDER BY seq LIMIT 50", &[json!(hub), json!(id), listener["binding_generation"].clone(), json!(now)], |row| {
+                c.query_while("SELECT * FROM local_signals WHERE hub=? AND listener_id=? AND binding_generation=? AND state='RECEIVED' AND batch_id IS NULL AND acknowledged_at_ms IS NULL AND held_reason IS NULL AND expires_at_ms>?4 AND wake_not_before_ms<=?4 ORDER BY seq LIMIT 50", &[json!(hub), json!(id), listener["binding_generation"].clone(), json!(now)], |row| {
                     // A plugin request has one insertion checkpoint for the whole batch.
                     if rows.first().is_some_and(|r| r["queue_written"] != row["queue_written"] || r["queue_confirmed"] != row["queue_confirmed"] || trust(r) != trust(&row)) { return Ok(true); }
                     let card_trust = trust(&row);
@@ -911,9 +950,6 @@ impl LocalState {
                     c.execute("UPDATE local_signals SET state='STORED_PASSIVE',held_reason='card_oversize' WHERE hub=? AND signal_id=? AND seq=?", &[json!(hub),signal_id,seq])?;
                 }
                 let Some(first) = rows.first() else {
-                    if !listener["dispatcher_token"].is_null() {
-                        c.execute("UPDATE local_listeners SET dispatcher_token=NULL,lease_until_ms=0 WHERE hub=? AND listener_id=?", &[json!(hub),json!(id)])?;
-                    }
                     reconcile_wake_retry(c, hub, id)?;
                     return Ok(Vec::new());
                 };
@@ -954,14 +990,48 @@ impl LocalState {
         batch: &Value,
         route_trust: HubTrust,
         pid: u32,
-    ) -> Result<(), String> {
+    ) -> Result<String, String> {
+        let start = crate::support::process_start(pid)
+            .ok_or("DISPATCH_STOPPED: Cannot identify wake child")?;
         self.check_dispatch_state(
             listener,
             batch,
             false,
-            DispatchCheck::Submit(route_trust, pid),
-        )
+            DispatchCheck::Submit(route_trust, pid, &start),
+        )?;
+        Ok(start)
     }
+
+    /// Run after the owned subprocess runner returns (and has reaped its
+    /// child), including after a listener or slot revocation cleared the token.
+    pub(super) fn clear_reaped_wake_child(
+        &self,
+        listener: &Value,
+        pid: u32,
+        start: &str,
+    ) -> Result<(), String> {
+        let key = [
+            json!(pid),
+            json!(start),
+            listener["hub"].clone(),
+            listener["listener_id"].clone(),
+        ];
+        if self.db.execute("UPDATE local_listeners SET wake_child_pid=NULL,wake_child_start=NULL WHERE wake_child_pid=? AND wake_child_start=? AND hub=? AND listener_id=?", &key)? == 0 {
+            // A Hub rename can move the row, but cannot transfer child ownership.
+            self.db.execute("UPDATE local_listeners SET wake_child_pid=NULL,wake_child_start=NULL WHERE wake_child_pid=? AND wake_child_start=?", &key[..2])?;
+        }
+        Ok(())
+    }
+
+    /// Resource cleanup is not a delivery commit. A retired Hub slot can
+    /// release its exact lease but may not mutate any signal or successor.
+    pub(super) fn release_wake_lease(&self, batch: &Value) -> Result<(), String> {
+        // The lease UUID identifies the acquired resource even after a Hub
+        // rename. A successor dispatch always acquires a new UUID.
+        self.db.execute("UPDATE local_listeners SET dispatcher_token=NULL,lease_until_ms=0,wake_child_pid=NULL,wake_child_start=NULL WHERE dispatcher_token=?", &[batch["dispatcher_token"].clone()])?;
+        Ok(())
+    }
+
     /// A business ack may race a single already-submitted effect's completion.
     /// Preserve that completion; ownership loss, expiry and remote renewal loss
     /// still cancel the child. A separate effect needs a fresh unread preflight.
@@ -978,7 +1048,7 @@ impl LocalState {
         listener: &Value,
         batch: &Value,
         renew: bool,
-        check: DispatchCheck,
+        check: DispatchCheck<'_>,
     ) -> Result<(), String> {
         self.db.transaction(|c| {
             let hub = string(listener, "hub");
@@ -997,12 +1067,11 @@ impl LocalState {
                 reconcile_wake_retry(c, hub, string(listener,"listener_id"))?;
                 return Ok(false);
             }
-            if let DispatchCheck::Submit(policy, pid) = check {
+            if let DispatchCheck::Submit(policy, pid, started) = check {
                 let rows = c.query("SELECT remote_ingress,card_trust FROM local_signals WHERE hub=? AND batch_id=? AND dispatcher_token=? AND batch_submitted=0 AND queue_written=0", &claimed)?;
                 if rows.iter().any(|r| r["card_trust"] != batch["card_trust"] || batch["card_trust"] != effective_trust(string(&current, "hub_url"), r["remote_ingress"].as_i64(), policy).as_str()) {
                     return Err("DISPATCH_STOPPED: Trust changed before submission".into());
                 }
-                let started = crate::support::process_start(pid).ok_or("DISPATCH_STOPPED: Cannot identify wake child")?;
                 c.execute("UPDATE local_listeners SET wake_child_pid=?,wake_child_start=? WHERE hub=? AND listener_id=?", &[json!(pid),json!(started),json!(hub),listener["listener_id"].clone()])?;
                 c.execute("UPDATE local_signals SET batch_submitted=1 WHERE hub=? AND batch_id=? AND dispatcher_token=?", &claimed)?;
             }
@@ -1046,6 +1115,23 @@ impl LocalState {
             } else {
                 WakeSettlement::Preserve
             },
+        )
+    }
+
+    pub(super) fn defer_lost_wake_claim(
+        &self,
+        listener: &Value,
+        batch: &Value,
+    ) -> Result<bool, String> {
+        self.settle_wake_batch(
+            listener,
+            batch,
+            "STORED_PASSIVE",
+            None,
+            false,
+            false,
+            false,
+            WakeSettlement::LostClaim,
         )
     }
 
@@ -1094,7 +1180,9 @@ impl LocalState {
             if matches!(settlement, WakeSettlement::RejectedBeforeEffect) {
                 c.execute("UPDATE local_signals SET batch_submitted=0 WHERE hub=? AND batch_id=? AND dispatcher_token=? AND state='DISPATCHING' AND queue_written=0", &[json!(hub), batch["batch_id"].clone(), batch["dispatcher_token"].clone()])?;
             }
-            c.execute("UPDATE local_signals SET state=CASE WHEN batch_expires_at_ms<=? AND ?<>'DISPATCHED' THEN 'EXPIRED_UNSENT' WHEN acknowledged_at_ms IS NOT NULL AND ?<>'DISPATCHED' THEN 'STORED_PASSIVE' ELSE ? END,held_reason=?,queue_written=MAX(queue_written,?),queue_confirmed=MAX(queue_confirmed,?),acknowledged_at_ms=CASE WHEN ? THEN COALESCE(acknowledged_at_ms,?) ELSE acknowledged_at_ms END,dispatcher_token=NULL WHERE hub=? AND batch_id=? AND dispatcher_token=? AND state='DISPATCHING'", &[json!(now_ms()), json!(state), json!(state), json!(state), json!(reason), json!(queue_written), json!(queue_confirmed), json!(delivered), json!(now_ms()), json!(hub), batch["batch_id"].clone(), batch["dispatcher_token"].clone()])?;
+            let now = now_ms();
+            let not_before = if matches!(settlement, WakeSettlement::LostClaim) { now + WAKE_LEASE_MS + 500 } else { 0 };
+            c.execute("UPDATE local_signals SET state=CASE WHEN batch_expires_at_ms<=?1 AND ?2<>'DISPATCHED' THEN 'EXPIRED_UNSENT' WHEN acknowledged_at_ms IS NOT NULL AND ?2<>'DISPATCHED' THEN 'STORED_PASSIVE' ELSE ?2 END,held_reason=?,queue_written=MAX(queue_written,?),queue_confirmed=MAX(queue_confirmed,?),acknowledged_at_ms=CASE WHEN ? THEN COALESCE(acknowledged_at_ms,?1) ELSE acknowledged_at_ms END,wake_not_before_ms=?,dispatcher_token=NULL WHERE hub=? AND batch_id=? AND dispatcher_token=? AND state='DISPATCHING'", &[json!(now), json!(state), json!(reason), json!(queue_written), json!(queue_confirmed), json!(delivered), json!(not_before), json!(hub), batch["batch_id"].clone(), batch["dispatcher_token"].clone()])?;
             if state == "DISPATCHED" {
                 // COALESCE makes post-delivery grace a one-time credit per signal.
                 c.execute("UPDATE local_signals SET delivered_at_ms=COALESCE(delivered_at_ms,?) WHERE hub=? AND batch_id=? AND state='DISPATCHED'", &[json!(now_ms()),json!(hub),batch["batch_id"].clone()])?;
@@ -1146,15 +1234,14 @@ impl LocalState {
         let current = current_listener(c,hub,string(listener,"listener_id"))?;
         check_listener(&current,listener)?;
         isolate_foreign_work(c,&current)?;
-        c.execute("UPDATE local_signals SET state='RECEIVED',held_reason=NULL WHERE hub=? AND listener_id=? AND binding_generation=? AND state='STORED_PASSIVE' AND acknowledged_at_ms IS NULL AND (COALESCE(held_reason,'')='' OR (held_reason='driver_unavailable' AND NOT EXISTS(SELECT 1 FROM wake_retries w WHERE w.hub=local_signals.hub AND w.listener_id=local_signals.listener_id AND w.retry_at_ms>?))) AND EXISTS(SELECT 1 FROM local_listeners WHERE hub=? AND listener_id=? AND status='ACTIVE' AND binding_generation=? AND owner_token=?)", &[json!(hub), listener["listener_id"].clone(), listener["binding_generation"].clone(), json!(now_ms()), json!(hub), listener["listener_id"].clone(), listener["binding_generation"].clone(), listener["owner_token"].clone()])?;
+        c.execute("UPDATE local_signals SET state='RECEIVED',held_reason=NULL WHERE hub=? AND listener_id=? AND binding_generation=? AND state='STORED_PASSIVE' AND acknowledged_at_ms IS NULL AND wake_not_before_ms<=?4 AND (COALESCE(held_reason,'')='' OR (held_reason='driver_unavailable' AND NOT EXISTS(SELECT 1 FROM wake_retries w WHERE w.hub=local_signals.hub AND w.listener_id=local_signals.listener_id AND w.retry_at_ms>?4))) AND EXISTS(SELECT 1 FROM local_listeners WHERE hub=? AND listener_id=? AND status='ACTIVE' AND binding_generation=? AND owner_token=?)", &[json!(hub), listener["listener_id"].clone(), listener["binding_generation"].clone(), json!(now_ms()), json!(hub), listener["listener_id"].clone(), listener["binding_generation"].clone(), listener["owner_token"].clone()])?;
         Ok(())
         })
     }
     pub fn schedule_wake_retry_for(&self, listener: &Value, delay: u64) -> Result<(), String> {
         self.db.transaction(|c| {
-            if reconcile_wake_retry(c, string(listener, "hub"), string(listener, "listener_id"))? {
-                c.execute("INSERT INTO wake_retries(hub,listener_id,retry_at_ms) SELECT hub,listener_id,? FROM local_listeners WHERE hub=? AND listener_id=? AND status='ACTIVE' AND harness<>'human' AND binding_generation=? AND owner_token=? ON CONFLICT(hub,listener_id) DO UPDATE SET retry_at_ms=excluded.retry_at_ms", &[json!(now_ms()+delay), listener["hub"].clone(), listener["listener_id"].clone(), listener["binding_generation"].clone(), listener["owner_token"].clone()])?;
-            }
+            c.execute("INSERT INTO wake_retries(hub,listener_id,retry_at_ms) SELECT hub,listener_id,? FROM local_listeners WHERE hub=? AND listener_id=? AND status='ACTIVE' AND harness<>'human' AND binding_generation=? AND owner_token=? ON CONFLICT(hub,listener_id) DO UPDATE SET retry_at_ms=excluded.retry_at_ms", &[json!(now_ms()+delay), listener["hub"].clone(), listener["listener_id"].clone(), listener["binding_generation"].clone(), listener["owner_token"].clone()])?;
+            reconcile_wake_retry(c, string(listener, "hub"), string(listener, "listener_id"))?;
             Ok(())
         })
     }
@@ -1253,6 +1340,43 @@ impl LocalState {
     }
 }
 
+/// Transfer unread confirmed insertion checkpoints during an authorized
+/// endpoint handoff. Call in the transaction that installs `next`, with
+/// `previous` captured before replacement, after fencing the old dispatcher.
+/// Keep the immutable batch and queue facts so the next wake never reinserts it.
+pub fn handoff_confirmed_dispatch(
+    c: &Connection,
+    previous: &Value,
+    next: &Value,
+) -> Result<usize, String> {
+    let hub = string(next, "hub");
+    let id = string(next, "listener_id");
+    let current = current_listener(c, hub, id)?;
+    check_listener(&current, next)?;
+    if previous["hub"] != next["hub"]
+        || previous["listener_id"] != next["listener_id"]
+        || previous["status"] != "ACTIVE"
+        || previous["binding_generation"].as_u64().is_none_or(|old| {
+            next["binding_generation"]
+                .as_u64()
+                .is_none_or(|new| new < old)
+        })
+        || !signal_matches_listener(previous, &current)
+    {
+        return Err("STALE_GENERATION: Handoff listener authority changed".into());
+    }
+    let now = json!(now_ms());
+    let rows = c.query("SELECT signal_id,seq,hub_url,principal_id FROM local_signals WHERE hub=? AND listener_id=? AND binding_generation<=? AND state='DISPATCHING' AND queue_confirmed=1 AND acknowledged_at_ms IS NULL AND expires_at_ms>?4 AND batch_expires_at_ms>?4 AND batch_id IS NOT NULL AND batch_card IS NOT NULL", &[json!(hub), json!(id), previous["binding_generation"].clone(), now])?;
+    let mut changed = 0;
+    for row in rows
+        .iter()
+        .filter(|row| signal_matches_listener(row, previous))
+    {
+        changed += c.execute("UPDATE local_signals SET binding_generation=?,state='RECEIVED',held_reason=NULL,dispatcher_token=NULL WHERE hub=? AND signal_id=? AND seq=?", &[next["binding_generation"].clone(), json!(hub), row["signal_id"].clone(), row["seq"].clone()])?;
+    }
+    Ok(changed)
+}
+
 /// Settle plugin queue batches locally when the daemon cannot confirm ACKs.
 /// Each batch is checked and committed against one listener-authority snapshot.
 pub fn acknowledge_queued_batches<'a>(
@@ -1300,24 +1424,33 @@ pub(super) fn reconcile_wake_retry(c: &Connection, hub: &str, id: &str) -> Resul
         )?
         .into_iter()
         .next();
-    let mut retryable = false;
+    let mut earliest = None;
     if let Some(listener) =
         listener.filter(|row| row["status"] == "ACTIVE" && row["harness"] != "human")
     {
-        let now = json!(now_ms());
-        c.query_while("SELECT hub_url,principal_id FROM local_signals WHERE hub=? AND listener_id=? AND binding_generation=? AND acknowledged_at_ms IS NULL AND state IN ('RECEIVED','DISPATCHING','STORED_PASSIVE') AND COALESCE(held_reason,'') IN ('','driver_unavailable') AND expires_at_ms>?4 AND (batch_expires_at_ms IS NULL OR batch_expires_at_ms>?4)",
-            &[json!(hub), json!(id), listener["binding_generation"].clone(), now], |signal| {
-                retryable = signal_matches_listener(&signal, &listener);
-                Ok(!retryable)
+        let now = now_ms();
+        c.query_while("SELECT hub_url,principal_id,wake_not_before_ms FROM local_signals WHERE hub=? AND listener_id=? AND binding_generation=? AND acknowledged_at_ms IS NULL AND state IN ('RECEIVED','DISPATCHING','STORED_PASSIVE') AND COALESCE(held_reason,'') IN ('','driver_unavailable') AND expires_at_ms>?4 AND (batch_expires_at_ms IS NULL OR batch_expires_at_ms>?4)",
+            &[json!(hub), json!(id), listener["binding_generation"].clone(), json!(now)], |signal| {
+                if signal_matches_listener(&signal, &listener) {
+                    let at = signal["wake_not_before_ms"].as_u64().unwrap_or(0);
+                    earliest = Some(earliest.map_or(at, |previous: u64| previous.min(at)));
+                    return Ok(at > now);
+                }
+                Ok(true)
             })?;
+        // This row is only a listener scheduling hint. When all work is
+        // deferred, project the first eligible batch instead of spinning.
+        if let Some(at) = earliest.filter(|&at| at > now) {
+            c.execute("INSERT INTO wake_retries(hub,listener_id,retry_at_ms) VALUES(?,?,?) ON CONFLICT(hub,listener_id) DO UPDATE SET retry_at_ms=excluded.retry_at_ms", &[json!(hub), json!(id), json!(at)])?;
+        }
     }
-    if !retryable {
+    if earliest.is_none() {
         c.execute(
             "DELETE FROM wake_retries WHERE hub=? AND listener_id=?",
             &[json!(hub), json!(id)],
         )?;
     }
-    Ok(retryable)
+    Ok(earliest.is_some())
 }
 
 // Keep the superseded record under its Hub for profile rename and purge.

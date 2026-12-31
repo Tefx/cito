@@ -151,6 +151,7 @@ fn purge_update(dir: &Path, dedicated: bool) -> Result<(), String> {
 fn retire_offline(
     config: &crate::plugins::NativeConfig,
     plugins: &LoadedPlugins,
+    stop_policy: bool,
 ) -> Result<Vec<SetupAction>, String> {
     let dir = &config.state_dir;
     if !dir
@@ -178,6 +179,11 @@ fn retire_offline(
                                 ORDER BY binding_generation DESC,hub,listener_id", &[])?;
         db.execute("UPDATE local_listeners SET status='UNLISTENED',updated_at=?,retirement_reason='disconnected',dispatcher_token=NULL,lease_until_ms=0
                     WHERE status='ACTIVE' AND harness<>'human'", &[json!(crate::plugins::now_ms())])?;
+        if stop_policy {
+            db.execute("UPDATE local_listeners SET user_stopped=1,retirement_reason=NULL
+                        WHERE harness<>'human' AND status NOT IN ('FENCED_INACTIVE','ACTIVE')
+                          AND (user_stopped!=1 OR retirement_reason IS NOT NULL)", &[])?;
+        }
         Ok(retired)
     })?;
     if retired.is_empty() {
@@ -197,6 +203,28 @@ fn retire_offline(
         ));
     }
     Ok(warnings)
+}
+
+// Match unlisten_all's local policy even when there is no daemon or no active
+// binding. Keep the raw profile fields intact, including credentials and aliases.
+fn stop_auto_listen(before: &ConfigSnapshot, target: &Path) -> Result<(), String> {
+    let (_, configured, _) = before.normalized()?;
+    let mut enabled = configured
+        .iter()
+        .filter(|(_, hub)| hub["autoListen"] == true)
+        .peekable();
+    if enabled.peek().is_none() {
+        return Ok(());
+    }
+    let mut raw = before.raw_config()?;
+    let saved = raw.as_object().ok_or("Expected config object")?;
+    crate::plugins::validate_saved_profile_for_mutation(&configured, saved)?;
+    for (name, _) in enabled {
+        raw["hubs"][name]["autoListen"] = json!(false);
+    }
+    let bytes = serde_json::to_vec_pretty(&raw).map_err(|error| error.to_string())?;
+    crate::support::atomic_write_target(target, &bytes, Some(0o600), || Ok(()))?;
+    Ok(())
 }
 
 pub(in crate::core) fn validate_purge_target(
@@ -239,7 +267,27 @@ pub(in crate::core) fn reset_purge_config(
         let _publication = crate::core::login::ACCOUNT_PUBLICATION
             .lock()
             .map_err(|_| "Login lock poisoned")?;
-        before.reset_hubs_locked(&config.config_path, target)?;
+        let mut recovered = before.recovery_object();
+        let invalid_user = recovered.get("user").is_some_and(|user| {
+            !user.is_null()
+                && !user
+                    .as_str()
+                    .is_some_and(crate::core::config::validate_user)
+        });
+        if invalid_user {
+            // The canonical reset retains profile-wide settings. Repair only the
+            // invalid identity it would otherwise copy into the reset config.
+            before.check_current(&config.config_path)?;
+            if crate::support::publication_target(&config.config_path)? != target {
+                return Err("STALE_GENERATION: Configuration target changed during reset".into());
+            }
+            recovered.remove("user");
+            let bytes = serde_json::to_vec_pretty(&recovered).map_err(|error| error.to_string())?;
+            crate::support::atomic_write_target(target, &bytes, Some(0o600), || Ok(()))?;
+            ConfigSnapshot::Read(bytes).reset_hubs_locked(&config.config_path, target)?;
+        } else {
+            before.reset_hubs_locked(&config.config_path, target)?;
+        }
     }
     Ok(remove_login_item(
         &config.state_dir,
@@ -285,7 +333,7 @@ pub(super) fn disconnect_offline(
                 .into_iter()
                 .collect()
         } else {
-            retire_offline(config, &plugins)?
+            retire_offline(config, &plugins, false)?
         };
         actions.extend(IntegrationRemoval::preflight(&plugins).apply_for_profile(
             &config.state_dir,
@@ -344,8 +392,7 @@ pub fn uninstall_setup_native(
                 "Hub detach was not confirmed before data purge",
             ));
         } else {
-            let response = crate::plugins::http_post_json(
-                config.daemon_port,
+            let response = config.post_json(
                 "/control",
                 r#"{"op":"unlisten_all"}"#,
                 Duration::from_millis(5000),
@@ -394,7 +441,14 @@ pub fn uninstall_setup_native(
             keep.extend([resolved_config.clone(), state.join("activity")]);
         }
         if !purge_data {
-            actions.extend(retire_offline(&config, plugins)?);
+            actions.extend(retire_offline(&config, plugins, true)?);
+            if let Err(error) = stop_auto_listen(&before, &resolved_config) {
+                actions.push(cleanup_warning(
+                    "cito",
+                    config_path,
+                    &format!("Auto-Listen could not be turned off: {error}"),
+                ));
+            }
         }
         actions.extend(IntegrationRemoval::preflight(plugins).apply_for_profile(
             state_dir,
@@ -640,6 +694,43 @@ fn uninstall_paths(
     Ok((targets, staging, keep))
 }
 
+impl ConfigSnapshot {
+    /// Durable CLI removal intents, stored atomically with the absence of the
+    /// profile: { "exact saved Hub name": "generation (32 lowercase hex digits)" }.
+    /// Consumers must hold the config lock and check that the Hub is still
+    /// absent (also not the source of a pending rename) before touching its state.
+    pub(in crate::core) const PENDING_HUB_REMOVALS: &str = "pending_hub_removals";
+
+    pub(in crate::core) fn complete_hub_removal_locked(
+        &self,
+        path: &Path,
+        target: &Path,
+        hub: &str,
+        generation: &str,
+    ) -> Result<(), String> {
+        self.check_current(path)?;
+        if crate::support::publication_target(path)? != target {
+            return Err("STALE_GENERATION: Configuration target changed during Hub cleanup".into());
+        }
+        let mut raw = self.raw_config()?;
+        let key = Self::PENDING_HUB_REMOVALS;
+        if raw[key][hub].as_str() != Some(generation) {
+            return Ok(());
+        }
+        let pending = raw[key]
+            .as_object_mut()
+            .ok_or("Invalid pending Hub removals")?;
+        pending.remove(hub);
+        if pending.is_empty() {
+            raw.as_object_mut()
+                .ok_or("Expected config object")?
+                .remove(key);
+        }
+        let bytes = serde_json::to_vec_pretty(&raw).map_err(|error| error.to_string())?;
+        crate::support::atomic_write_target(target, &bytes, Some(0o600), || Ok(()))
+    }
+}
+
 pub(super) fn deferred_detach(status: u16, receipt: &Value) -> Option<&str> {
     // /control serializes the daemon's legacy coded diagnostic as an error string.
     let error = receipt["error"].as_str()?;
@@ -670,6 +761,7 @@ pub(super) fn removal_action(
     for warning in warnings
         .into_iter()
         .chain(result["warning"].as_str().filter(|s| *s != summary))
+        .chain(result["maintenance_warning"].as_str())
     {
         degraded = true;
         let message = presentation::presentation_error(warning);

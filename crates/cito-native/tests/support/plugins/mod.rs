@@ -126,6 +126,35 @@ fn assert_clients_ready(f: &Fixture, callers: [usize; 2]) {
     }
 }
 
+// Read only the caller's children. Enumerating the whole user process table
+// can burn the child's health deadline on a busy host.
+fn startup_child(parent: u32) -> Option<u32> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut child: libc::pid_t = 0;
+        let bytes = std::mem::size_of_val(&child) as libc::c_int;
+        // SAFETY: The kernel receives a writable slot of exactly `bytes` bytes.
+        let count = unsafe {
+            libc::proc_listchildpids(
+                parent as libc::pid_t,
+                (&mut child as *mut libc::pid_t).cast(),
+                bytes,
+            )
+        };
+        (count > 0 && child > 0).then_some(child as u32)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        // The stdio caller starts its losing daemon on the main thread.
+        fs::read_to_string(format!("/proc/{parent}/task/{parent}/children"))
+            .ok()?
+            .split_ascii_whitespace()
+            .next()?
+            .parse()
+            .ok()
+    }
+}
+
 #[test]
 fn cold_start_client_waits_for_peer_after_its_daemon_loses_the_owner_lock() {
     use std::os::fd::AsRawFd;
@@ -133,24 +162,21 @@ fn cold_start_client_waits_for_peer_after_its_daemon_loses_the_owner_lock() {
     let lock = fs::File::create(f.state.join("daemon.lock")).unwrap();
     let caller = f.spawn(NATIVE, &["mcp-stdio"], &[]);
     reply_health(health_probe(&endpoint), &Value::Null);
-    // The client and its daemon now both have an outstanding probe. Observe
-    // the actual child's exit before allowing the real peer to take the lock.
-    let pending = [health_probe(&endpoint), health_probe(&endpoint)];
+    // Capture the child as soon as it starts, while the health listener is
+    // still withholding replies. Waiting for both probes first can consume
+    // the child's entire health deadline under parallel test load.
+    let parent = f.pid(caller);
+    let mut exited = None;
+    wait(|| {
+        exited =
+            startup_child(parent).and_then(|pid| cito_native::support::child_exit_fd(pid).ok());
+        exited.is_some()
+    });
+    let exited = exited.unwrap();
     // Acquire after the client's owner preflight but before the daemon's own attempt.
     lock.try_lock().unwrap();
-    let child = f
-        .command_builder("pgrep", &["-P", &f.pid(caller).to_string()])
-        .output()
-        .unwrap();
-    assert!(child.status.success());
-    let pid = std::str::from_utf8(&child.stdout)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    let exited = cito_native::support::child_exit_fd(pid).unwrap();
-    for stream in pending {
-        reply_health(stream, &Value::Null);
+    for _ in 0..2 {
+        reply_health(health_probe(&endpoint), &Value::Null);
     }
     assert!(cito_native::support::poll_until(
         &mut [libc::pollfd {
@@ -671,7 +697,7 @@ fn bridge_deadline_bounds_a_trickling_response() {
     assert_eq!(result.unwrap_err(), "Socket request timed out");
 }
 #[test]
-fn socket_discovery_retains_verified_sessions_across_750ms_timeouts() {
+fn socket_discovery_distinguishes_claude_binding_from_pi_timeout() {
     let f = Fixture::new(json!({}));
     fs::create_dir_all(f.state.join("sockets")).unwrap();
     for (id, bin) in [("pi", PI), ("claude", CLAUDE)] {
@@ -725,17 +751,20 @@ fn socket_discovery_retains_verified_sessions_across_750ms_timeouts() {
         let slow = f.plugin(bin, json!({"op":"discover_sessions"}));
         release_tx.send(()).unwrap();
         assert_eq!(slow["ok"], true, "{id}: {slow}");
-        assert_eq!(slow["sessions"][0]["session_id"], published, "{id}: {slow}");
-        assert_eq!(slow["sessions"][0]["updated_at_ms"], 1000);
-        assert_ne!(slow["sessions"][0]["needs_reload"], true);
         if id == "pi" {
+            assert_eq!(slow["sessions"], json!([]), "No fresh Pi identity: {slow}");
             let probe = f.plugin(
                 bin,
                 json!({"op":"probe","endpoint_pid":pid,"session_id":published}),
             );
             release_tx.send(()).unwrap();
-            assert_eq!(probe["status"], "alive", "{probe}");
-            assert_eq!(probe["current_session_id"], published);
+            assert_eq!(probe["status"], "transient_error", "{probe}");
+            assert_eq!(probe["reason"], "Socket request timed out");
+            assert!(probe.get("current_session_id").is_none(), "{probe}");
+        } else {
+            assert_eq!(slow["sessions"][0]["session_id"], published, "{id}: {slow}");
+            assert_eq!(slow["sessions"][0]["updated_at_ms"], 1000);
+            assert_ne!(slow["sessions"][0]["needs_reload"], true);
         }
         let rejected = f.plugin(bin, json!({"op":"discover_sessions"}));
         assert_eq!(
@@ -754,7 +783,7 @@ fn socket_discovery_retains_verified_sessions_across_750ms_timeouts() {
 }
 
 #[test]
-fn pi_legacy_endpoint_timeout_recovers_about_without_changing_identity() {
+fn pi_legacy_endpoint_timeout_cannot_authorize_cached_session() {
     let f = Fixture::new(json!({}));
     let script = f.dir.join("pi.mjs");
     fs::write(&script, "console.log('ready'); process.stdin.resume();").unwrap();
@@ -779,38 +808,19 @@ fn pi_legacy_endpoint_timeout_recovers_about_without_changing_identity() {
     legacy_both["session"]["about_version"] = json!(2);
     let historical = [legacy, legacy_outer, legacy_both];
     let ops = ["resolve_caller", "verify"];
-    let write_transcript = |name: &str, id: &str, content: &str| {
-        fs::write(
-            sessions.join(name),
-            format!(
-                "{}\n{}\n",
-                json!({"type":"session","id":id,"cwd":"/repo","name":"Transcript title"}),
-                json!({"type":"message","message":{"role":"user","content":content}}),
-            ),
-        )
-        .unwrap();
-    };
-    let cases = [
-        (
-            "<skill> is the literal opening tag under review.\nNunc working memory (session-local)\n</skill>\nPrivate note",
-            "<skill> is the literal opening tag under review.",
+    // A matching transcript proves the historical session existed, not that
+    // the process still has it open.
+    fs::write(
+        sessions.join("active.jsonl"),
+        format!(
+            "{}\n",
+            json!({"type":"session","id":"active-session","cwd":"/repo"})
         ),
-        (
-            "<skill name=\"review\">\nNunc working memory (session-local)\n</skill>\nReview routing",
-            "Review routing",
-        ),
-        (
-            "Prompt <skill\nNunc working memory (session-local)\n</skill>\nPrivate note",
-            "Prompt <skill",
-        ),
-        (
-            "Prompt <skill> inline\nNunc working memory (session-local)\n</skill>\nPrivate note",
-            "Prompt <skill> inline",
-        ),
-    ];
+    )
+    .unwrap();
     let listener = UnixListener::bind(sockets.join(format!("pi-pid-{pid}.sock"))).unwrap();
     let (release_tx, release_rx) = std::sync::mpsc::channel();
-    let request_count = ((cases.len() + 1) * historical.len() + 1) * ops.len();
+    let request_count = historical.len() * ops.len();
     let server = std::thread::spawn(move || {
         for _ in 0..request_count {
             let (_stream, request) = bridge_request(&listener);
@@ -818,7 +828,7 @@ fn pi_legacy_endpoint_timeout_recovers_about_without_changing_identity() {
             release_rx.recv_timeout(Duration::from_secs(4)).unwrap();
         }
     });
-    let assert_summary = |cache: &Value, expected: Value| {
+    for cache in &historical {
         for op in ops {
             // Seed independently: neither operation may see a prior repair.
             fs::write(&cache_path, cache.to_string()).unwrap();
@@ -827,51 +837,17 @@ fn pi_legacy_endpoint_timeout_recovers_about_without_changing_identity() {
                 json!({"op":op,"endpoint_pid":pid,"_meta":{"expected_session_id":"active-session"}}),
             );
             release_tx.send(()).unwrap();
-            assert_eq!(result["ok"], true, "{op}: {result}");
-            let caller = &result["caller"];
-            assert_eq!(caller.get("about"), Some(&expected), "{result}");
-            assert_eq!(caller["session_id"], "active-session");
-            assert_eq!(caller["cwd"], "/repo");
-            assert_eq!(caller["title"], "Cached title");
-            assert_eq!(caller["badge"], "Waiting (2)");
-            assert_eq!(caller["process_identity"], identity);
-            let published: Value = read_json(&cache_path);
-            assert!(published.get("cache_version").is_none(), "{published}");
-            assert_eq!(published["identity"], identity);
-            assert_eq!(published["session"]["about_version"], 3);
-            assert_eq!(published["session"]["about"], expected);
-        }
-    };
-    write_transcript("other.jsonl", "other-session", "Unrelated prompt");
-    for cache in &historical {
-        assert_summary(cache, Value::Null);
-    }
-    for (content, expected) in cases {
-        write_transcript("active.jsonl", "active-session", content);
-        cito_native::support::cached_file_projection(
-            &json!({"state_dir":f.state}),
-            "pi/transcript-cache-v3/about-v3",
-            &sessions.join("active.jsonl"),
-            || Ok(json!({"session_id":"active-session","about":"Private note"})),
-        )
-        .unwrap();
-        for cache in &historical {
-            assert_summary(cache, json!(expected));
+            assert_eq!(
+                result["error_code"], "PI_BRIDGE_UNAVAILABLE",
+                "{op}: {result}"
+            );
+            assert_eq!(
+                read_json(&cache_path),
+                *cache,
+                "A timeout must not republish a cached response"
+            );
         }
     }
-    let projection = cito_native::support::cached_file_projection(
-        &json!({"state_dir":f.state}),
-        "pi/transcript-cache-v3/about-v4",
-        &sessions.join("active.jsonl"),
-        || panic!("The current transcript projection was not published"),
-    )
-    .unwrap();
-    assert_eq!(projection["about"], cases.last().unwrap().1);
-
-    let mut current = historical[2].clone();
-    current["session"]["about_version"] = json!(3);
-    current["session"]["about"] = json!("Current bridge summary");
-    assert_summary(&current, json!("Current bridge summary"));
     server.join().unwrap();
 }
 
@@ -915,8 +891,8 @@ fn pi_unversioned_identify_does_not_publish_an_unverified_about() {
         release_tx.send(()).unwrap();
         assert!(published.get("cache_version").is_none(), "{published}");
         assert_eq!(published["session"]["about_version"], 3);
-        assert_eq!(cached["ok"], true, "{cached}");
-        for session in [&live, &published["session"], &cached["caller"]] {
+        assert_eq!(cached["error_code"], "PI_BRIDGE_UNAVAILABLE", "{cached}");
+        for session in [&live, &published["session"]] {
             assert_eq!(session["session_id"], "active-session", "{session}");
             assert_eq!(session.get("about"), Some(&Value::Null), "{session}");
         }
@@ -1284,6 +1260,11 @@ fn cached_fingerprint_does_not_authorize_an_unrelated_process_command() {
             request.as_object_mut().unwrap().remove("endpoint_pid");
             request["meta"] = json!({"threadId":"session-a"});
         }
+        if id == "claude" {
+            let denied = f.plugin(bin, request.clone());
+            assert_eq!(denied["error_code"], "SESSION_NOT_OPEN", "{denied}");
+            request["require_open"] = json!(false);
+        }
         let response = f.plugin(bin, request.clone());
         assert_eq!(response["ok"], true, "{response}");
         f.send(p, json!({"op":"offline"}));
@@ -1354,6 +1335,15 @@ fn pi_badge_clear_converges_for_missing_or_departed_bridges() {
     assert_eq!(update(Value::Null), json!({"ok":true}));
     assert_eq!(update(json!("badge"))["ok"], false);
 
+    // A published bridge can lose its socket without losing its UI badge.
+    let watch = f
+        .state
+        .join(format!("pi/endpoints/pi-pid-{}.watch", f.pid(endpoint)));
+    fs::create_dir_all(watch.parent().unwrap()).unwrap();
+    fs::write(&watch, "0").unwrap();
+    assert_eq!(update(Value::Null)["ok"], false);
+    assert_eq!(fs::read_to_string(watch).unwrap(), "1");
+
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
     assert!(path.exists());
@@ -1387,7 +1377,8 @@ fn setup_unlinks_symlinked_legacy_entries_without_removing_the_target() {
     let f = Fixture::new(json!({}));
     let legacy = f.home.join(".pi/agent/extensions/cito-bridge.ts");
     fs::create_dir_all(legacy.parent().unwrap()).unwrap();
-    let target = f.dir.join("keep.txt");
+    let target = f.state.join("runtime/plugins/pi/cito-bridge.ts");
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
     fs::write(&target, "keep").unwrap();
     std::os::unix::fs::symlink(&target, &legacy).unwrap();
     let apply = |dry| f.plugin(PI, json!({"op":"setup_apply","dry_run":dry}));
@@ -1396,21 +1387,35 @@ fn setup_unlinks_symlinked_legacy_entries_without_removing_the_target() {
     assert_eq!(apply(false)["ok"], true);
     assert!(fs::symlink_metadata(&legacy).is_err());
     assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
-    let absent = target.with_extension("missing");
+    let absent = f.state.join("plugins/pi/cito-bridge.ts");
     std::os::unix::fs::symlink(&absent, &legacy).unwrap();
     let removed = f.plugin(PI, json!({"op":"setup_remove"}));
     assert_eq!(removed["ok"], true, "{removed}");
     assert!(fs::symlink_metadata(&legacy).is_err());
     assert!(!absent.exists());
 
-    // A real directory is not a legacy file (unlike a symlink to one).
+    // A symlink, directory, or regular file at the legacy name is not ownership.
+    let foreign = f.dir.join("foreign/cito-bridge.ts");
+    std::os::unix::fs::symlink(&foreign, &legacy).unwrap();
+    assert_eq!(f.plugin(PI, json!({"op":"setup_remove"}))["ok"], true);
+    assert_eq!(fs::read_link(&legacy).unwrap(), foreign);
+    fs::remove_file(&legacy).unwrap();
     fs::create_dir(&legacy).unwrap();
     fs::write(legacy.join("keep"), "keep").unwrap();
-    for dry_run in [true, false] {
-        let rejected = f.plugin(PI, json!({"op":"setup_remove","dry_run":dry_run}));
-        assert_eq!(rejected["ok"], false, "{rejected}");
-        assert_eq!(fs::read(legacy.join("keep")).unwrap(), b"keep");
-    }
+    assert_eq!(f.plugin(PI, json!({"op":"setup_remove"}))["ok"], true);
+    assert_eq!(fs::read(legacy.join("keep")).unwrap(), b"keep");
+    fs::remove_dir_all(&legacy).unwrap();
+    fs::write(&legacy, "export default function unrelated() {}").unwrap();
+    assert_eq!(apply(false)["ok"], true);
+    assert_eq!(
+        f.plugin(PI, json!({"op":"setup_inspect"}))["configured"],
+        true
+    );
+    assert_eq!(f.plugin(PI, json!({"op":"setup_remove"}))["ok"], true);
+    assert_eq!(
+        fs::read_to_string(&legacy).unwrap(),
+        "export default function unrelated() {}"
+    );
 }
 
 #[test]
@@ -1425,7 +1430,9 @@ fn pi_package_setup_preserves_unrelated_settings_and_removes_legacy_mcp() {
     let package = f.state.join("runtime/plugins/pi");
     let before = json!({"theme":"dark","packages":["npm:@tefx/cito","npm:other",f.state.join("plugins/pi")]});
     fs::write(pi.join("settings.json"), before.to_string()).unwrap();
-    fs::write(pi.join("extensions/cito-bridge.ts"), "legacy").unwrap();
+    let extension = pi.join("extensions/cito-bridge.ts");
+    let bridge_source = include_str!("../../../../../plugins/pi/cito-bridge.ts");
+    fs::write(&extension, bridge_source).unwrap();
     let foreign = json!({"mcpServers":{"cito":{"command":"/opt/other/bin/cito-mcp","args":["serve"]},"other":{"command":"keep"}},"extra":true});
     let owned = json!({"mcpServers":{"cito":{"command":"~/state/bin/cito-mcp"},"other":{"command":"keep"}},"extra":true});
     let global = pi.join("mcp/global.mcp.json");
@@ -1454,10 +1461,27 @@ fn pi_package_setup_preserves_unrelated_settings_and_removes_legacy_mcp() {
         .unwrap()
         .iter()
         .all(|a| a["status"] == "unchanged"));
+    // A corrupt legacy file cannot prove ownership or stop independent cleanup.
+    let malformed = "{\"mcpServers\": ";
+    let non_utf8 = [0xff];
+    fs::write(pi.join("mcp.json"), malformed).unwrap();
+    fs::write(&global, non_utf8).unwrap();
+    assert_eq!(
+        f.plugin(PI, json!({"op":"setup_inspect"}))["configured"],
+        true
+    );
+    assert_eq!(f.plugin(PI, json!({"op":"setup_apply"}))["ok"], true);
+    fs::write(&extension, bridge_source).unwrap();
+    let socket = f.state.join("sockets/pi-pid-42.sock");
+    fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    let _socket = UnixListener::bind(&socket).unwrap();
     assert_eq!(f.plugin(PI, json!({"op":"setup_remove"}))["ok"], true);
+    assert!(!socket.exists());
+    assert!(!extension.exists());
+    assert_eq!(fs::read_to_string(pi.join("mcp.json")).unwrap(), malformed);
     let v: Value = read_json(pi.join("settings.json"));
     assert_eq!(v, json!({"theme":"dark","packages":["npm:other"]}));
-    assert_eq!(fs::read_to_string(global).unwrap(), foreign.to_string());
+    assert_eq!(fs::read(global).unwrap(), non_utf8);
 }
 #[test]
 fn setup_uses_selected_plugin_sources_and_rejects_stale_registrations() {
@@ -1750,7 +1774,7 @@ fn harness_setup_rejects_blank_paths_before_any_write() {
     ] {
         for blank in ["", " \t "] {
             let req = json!({"op":"setup_apply", "env":{key:blank}});
-            let (ok, out, err) = f.command(bin, &[], &req.to_string());
+            let (ok, out, err) = f.command(bin, &[], &format!("{req}\n"));
             assert!(ok, "{err}");
             let reply: Value = serde_json::from_str(&out).unwrap();
             assert_eq!(reply["ok"], false, "{reply}");
@@ -1794,7 +1818,9 @@ fn setup_remove_dry_run_preserves_live_plugin_runtime() {
     }
     assert!(!queue.exists());
     let ledger = cito_native::support::activity_ledger_path(
-        &json!({"state_dir":f.state}), "codex", "thread",
+        &json!({"state_dir":f.state}),
+        "codex",
+        "thread",
     );
     let unrelated = f.state.join("activity/codex/thread.json");
     let sibling = f.state.join("activity/sample/thread.json");
@@ -1917,22 +1943,29 @@ fn mcp_stdio_reports_invalid_frames_and_reaps_its_daemon_while_idle() {
     wait(|| f.exited(mcp));
 
     f.daemon(&[]);
-    for (input, broken_output) in [
-        (vec![0xff, b'\n'], false),
-        (vec![b'x'; 1_048_577], false),
-        (b"null\n".to_vec(), true),
-    ] {
+    for input in [vec![0xff, b'\n'], vec![b'x'; 1_048_577]] {
         let mut child = f
             .command_builder(NATIVE, &["mcp-stdio"])
             .stdin(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        if broken_output {
-            drop(child.stdout.take());
-        }
         child.stdin.take().unwrap().write_all(&input).unwrap();
         assert_eq!(child.wait_with_output().unwrap().status.code(), Some(1));
     }
+    let mut child = f
+        .command_builder(NATIVE, &["mcp-stdio"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    // Retain the input writer: closed stdout, not stdin EOF, must settle the transport.
+    let _input = child.stdin.take().unwrap();
+    let status = cito_native::support::wait_child_exit(&child, Duration::from_secs(5));
+    if !matches!(status, Ok(true)) {
+        let _ = cito_native::support::teardown_child_group(&mut child);
+        panic!("MCP client did not exit on closed stdout: {status:?}");
+    }
+    assert_eq!(child.wait().unwrap().code(), Some(0));
 }
 
 #[test]
@@ -2376,94 +2409,130 @@ fn setup_reports_committed_config_after_staging_failure() {
 
 #[test]
 fn setup_cli_exposes_removal_receipts_and_post_save_reload_errors() {
+    let remote = Fixture::new(json!({}));
+    let (hub, port) = remote.hub();
     let f = Fixture::new(
-        json!({"hubs":{"local":{"url":"local://"},"work":{"url":"http://127.0.0.1:1"}}}),
+        json!({"hubs":{"local":{"url":"local://"},"work":{"url":format!("http://127.0.0.1:{port}")}}}),
     );
-    let daemon = f.spawn("python3", &["-c", r#"import http.server,json,os,socketserver,subprocess,sys
-class Handler(http.server.BaseHTTPRequestHandler):
+    let caller = f.provider("delivered_unconfirmed");
+    f.daemon(&[]);
+    let listen = f.tool(
+        "cito_listen",
+        json!({"hub":"work","about":"Review"}),
+        caller,
+    );
+    assert_eq!(listen["ok"], true, "{listen}");
+    remote.stop(hub);
+
+    // Fault injection only drops replies. The native daemon supplies health,
+    // authorization, side effects and every receipt observed by the CLI.
+    let relay = f.spawn("python3", &["-c", r#"import contextlib,http.client,http.server,json,os,sys
+class Relay(http.server.BaseHTTPRequestHandler):
  def log_message(self,*args): pass
- def reply(self,status,obj):
-  raw=json.dumps(obj).encode();self.send_response(status);self.send_header('Content-Length',str(len(raw)));self.end_headers();self.wfile.write(raw)
- def do_GET(self): self.reply(200,dict(ok=True,pid=os.getpid(),stateDir=os.environ['CITO_STATE_DIR'],version='0.0.0' if os.path.exists('stale') else sys.argv[1]))
- def do_POST(self):
-  op=json.loads(self.rfile.read(int(self.headers['Content-Length'])))['op']
-  if op=='refresh_available':
-   print(op, flush=True)
-   if os.path.exists('reject-refresh'): self.reply(503,dict(ok=False,error='Refresh refused'))
-   else: self.reply(200,dict(ok=True))
-  elif op=='setup_remove_app' and os.path.exists('reject-refresh'):
-   request=dict(op='setup_remove',state_dir=os.environ['CITO_STATE_DIR'],env=dict(os.environ))
-   result=subprocess.run([sys.argv[2]],input=json.dumps(request)+'\n',capture_output=True,text=True,check=True,timeout=5)
-   removed=json.loads(result.stdout)
-   assert removed['ok'] and removed['actions'][0]['status']=='updated', removed
-   self.reply(200,dict(ok=True,committed=True,detach_status='pending'))
-  elif op=='set_host_hub': self.reply(503,dict(ok=False,error='Reload refused'))
-  else: self.reply(200,dict(ok=True,warning=op+' incomplete',warnings=['Remote unavailable'],detach_status='pending'))
-s=socketserver.TCPServer(('127.0.0.1',int(os.environ['CITO_DAEMON_PORT'])),Handler);print('ready',flush=True);s.serve_forever()
-"#,env!("CARGO_PKG_VERSION"),CODEX], &[]);
-    wait(|| f.output(daemon, false).contains("ready"));
-    for (flag, value, op) in [
-        ("--remove-hub", "work", "setup_remove_hub"),
-        ("--disable", "pi", "setup_remove_app"),
-    ] {
-        let (ok, out, err) = f.command(NATIVE, &["setup", flag, value, "--json"], "");
-        assert!(ok, "{out} {err}");
+ def forward(self):
+  body=self.rfile.read(int(self.headers.get('Content-Length',0)))
+  op=json.loads(body)['op'] if body else None
+  with contextlib.closing(http.client.HTTPConnection('127.0.0.1',int(sys.argv[1]),timeout=15)) as peer:
+   headers={key:value for key,value in self.headers.items() if key.lower()!='host'}
+   peer.request(self.command,self.path,body,headers)
+   response=peer.getresponse()
+   raw=response.read()
+  if op:
+   print(op,flush=True)
+   if os.path.exists('lose-'+op): return
+  self.send_response(response.status)
+  self.send_header('Content-Length',str(len(raw)))
+  self.end_headers()
+  self.wfile.write(raw)
+ do_GET=do_POST=forward
+with http.server.ThreadingHTTPServer(('127.0.0.1',0),Relay) as server:
+ print(json.dumps({'op':'ready','port':server.server_port}),flush=True)
+ server.serve_forever()
+"#, &f.port.to_string()], &[]);
+    wait(|| f.frames_for(relay, "ready").next().is_some());
+    let relay_port = f.frames_for(relay, "ready").next().unwrap()["port"].to_string();
+    let setup = |args: &[&str]| {
+        let args = [&["setup"][..], args].concat();
+        let command = f.spawn(NATIVE, &args, &[("CITO_DAEMON_PORT", &relay_port)]);
+        let ok = f.wait_for_exit(command, Duration::from_secs(25)).success();
+        (ok, f.output(command, false), f.output(command, true))
+    };
+    let check_warning = |args: &[&str], target: &str, detail: &str| {
+        let (ok, out, err) = setup(args);
+        assert!(ok, "{out} {err}\n{}", f.output(relay, true));
         let receipt: Value = serde_json::from_str(&out).unwrap();
         assert!(
             receipt["actions"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|action| action["status"] == "warning"
-                    && action["detail"].as_str().is_some_and(|s| s.contains(op)
-                        && s.contains("Remote unavailable")
-                        && s.contains("Detach status: pending"))),
+                .any(|action| action["target"] == target
+                    && action["status"] == "warning"
+                    && action["detail"]
+                        .as_str()
+                        .is_some_and(|s| s.contains(detail))),
             "{receipt}"
         );
-    }
-    let (ok, out, err) = f.command(NATIVE, &["setup", "--json"], "");
-    assert!(ok, "{out} {err}");
+    };
+    check_warning(
+        &["--disable", "fixture", "--json"],
+        "fixture",
+        "Detach status: pending",
+    );
     assert_eq!(
-        f.output(daemon, false)
+        f.rows("SELECT hub FROM pending_hub_detaches WHERE hub='work'"),
+        vec![json!({"hub":"work"})]
+    );
+    assert!(f.rows("SELECT 1 FROM local_listeners WHERE hub='work' AND harness='fixture' AND status='ACTIVE'").is_empty());
+    fs::create_dir(f.state.join("oidc-token-work.json")).unwrap();
+    check_warning(
+        &["--remove-hub", "work", "--json"],
+        "work",
+        "local refresh failed",
+    );
+    let config = read_json(&f.config);
+    assert!(config["hubs"].get("work").is_none());
+    assert!(config["pending_hub_removals"]["work"].is_string());
+    fs::remove_dir(f.state.join("oidc-token-work.json")).unwrap();
+    wait(|| read_json(&f.config).get("pending_hub_removals").is_none());
+    let (ok, out, err) = setup(&["--json"]);
+    assert!(ok, "{out} {err}");
+    let refreshes = || {
+        f.output(relay, false)
             .lines()
             .filter(|line| *line == "refresh_available")
-            .count(),
-        3
-    );
-    let (ok, _, err) = f.command(
-        NATIVE,
-        &["setup", "--share-port", "3021", "--enable", "pi"],
-        "",
-    );
+            .count()
+    };
+    assert_eq!(refreshes(), 3);
+    fs::write(f.dir.join("lose-set_host_hub"), "").unwrap();
+    let share_port = port.to_string();
+    let (ok, _, err) = setup(&["--share-port", &share_port, "--enable", "pi"]);
     assert!(
         !ok && err.contains("Configuration saved; daemon update incomplete")
-            && err.contains("Hub reload: Reload refused"),
+            && err.contains("Hub reload:"),
         "{err}"
     );
-    let config: Value = read_json(&f.config);
-    assert_eq!(config["host_hub"]["port"], 3021);
+    assert_eq!(read_json(&f.config)["host_hub"]["port"], port);
     assert_eq!(
-        f.output(daemon, false)
-            .lines()
-            .filter(|line| *line == "refresh_available")
-            .count(),
+        refreshes(),
         4,
         "Hub reload failure must not skip app discovery refresh"
     );
 
-    fs::write(f.dir.join("reject-refresh"), "").unwrap();
+    // The host edit can normalize saved preferences on the next setup pass.
+    // Settle that first so the next failure is provably integration-only.
+    let (ok, out, err) = setup(&["--json"]);
+    assert!(ok, "{out} {err}");
+    fs::write(f.dir.join("lose-refresh_available"), "").unwrap();
     let before = fs::read(&f.config).unwrap();
     let codex_config = f.home.join(".codex/config.toml");
     fs::write(&codex_config, "model = \"example\"\n").unwrap();
-    for (flag, status, configured) in [
-        ("--enable", "updated", true),
-        ("--disable", "warning", false),
-    ] {
+    for (flag, configured) in [("--enable", true), ("--disable", false)] {
         let target = "codex";
-        let (ok, out, err) = f.command(NATIVE, &["setup", flag, target, "--json"], "");
+        let (ok, out, err) = setup(&[flag, target, "--json"]);
         assert!(
             !ok && err.contains("Integration changes saved; daemon update incomplete")
-                && err.contains("App discovery refresh: Refresh refused"),
+                && err.contains("App discovery refresh:"),
             "{out} {err}"
         );
         let receipt: Value = serde_json::from_str(&out).unwrap();
@@ -2473,7 +2542,7 @@ s=socketserver.TCPServer(('127.0.0.1',int(os.environ['CITO_DAEMON_PORT'])),Handl
             receipt["error"]
                 .as_str()
                 .unwrap()
-                .contains("Refresh refused"),
+                .contains("App discovery refresh:"),
             "{receipt}"
         );
         assert!(
@@ -2481,7 +2550,7 @@ s=socketserver.TCPServer(('127.0.0.1',int(os.environ['CITO_DAEMON_PORT'])),Handl
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|action| { action["target"] == target && action["status"] == status }),
+                .any(|action| action["target"] == target && action["status"] == "updated"),
             "{receipt}"
         );
         assert_eq!(fs::read(&f.config).unwrap(), before);
@@ -2492,40 +2561,55 @@ s=socketserver.TCPServer(('127.0.0.1',int(os.environ['CITO_DAEMON_PORT'])),Handl
             configured
         );
         if configured {
-            let (ok, out, err) = f.command(NATIVE, &["setup", flag, target, "--json"], "");
+            let (ok, out, err) = setup(&[flag, target, "--json"]);
             assert!(
                 !ok && out.is_empty()
-                    && err.contains("Refresh refused")
+                    && err.contains("App discovery refresh:")
                     && !err.contains("changes saved"),
                 "{out} {err}"
             );
         }
     }
-    #[cfg(target_os = "macos")]
-    {
-        fs::remove_file(f.dir.join("reject-refresh")).unwrap();
-        fs::write(f.dir.join("stale"), "").unwrap();
-        let app = f.dir.join("Apps/Cito.app");
-        let (ok, out, err) = f.command(
-            NATIVE,
-            &["setup", "--build-app", app.to_str().unwrap(), "--json"],
-            "",
-        );
-        assert!(!ok && out.is_empty(), "{out} {err}");
-        assert!(err.contains("Application built; daemon update incomplete: Cannot verify daemon process ownership and executable"), "{err}");
-        assert!(app.join("Contents/Helpers/cito-native").is_file());
-        assert!(!f.exited(daemon), "Setup signaled the Python process");
-        let (status, health) = http(f.port, "/health", None);
-        assert_eq!(status, 200);
-        assert_eq!(health["pid"], f.pid(daemon));
-        assert_eq!(health["version"], "0.0.0");
-    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn setup_rebuild_does_not_signal_an_impostor_daemon() {
+    let f = Fixture::new(json!({}));
+    let daemon = f.spawn("python3", &["-c", r#"import http.server,json,os
+class Handler(http.server.BaseHTTPRequestHandler):
+ def do_GET(self):
+  raw=json.dumps(dict(ok=True,pid=os.getpid(),stateDir=os.environ['CITO_STATE_DIR'],version='0.0.0')).encode()
+  self.send_response(200);self.send_header('Content-Length',str(len(raw)));self.end_headers();self.wfile.write(raw)
+with http.server.HTTPServer(('127.0.0.1',int(os.environ['CITO_DAEMON_PORT'])),Handler) as server:
+ print('ready',flush=True)
+ server.serve_forever()
+"#], &[]);
+    wait(|| f.output(daemon, false).contains("ready"));
+    let app = f.dir.join("Apps/Cito.app");
+    let (ok, out, err) = f.command(
+        NATIVE,
+        &["setup", "--build-app", app.to_str().unwrap(), "--json"],
+        "",
+    );
+    assert!(!ok && out.is_empty(), "{out} {err}");
+    assert!(err.contains("Application built; daemon update incomplete: Cannot verify daemon process ownership and executable"), "{err}");
+    assert!(app.join("Contents/Helpers/cito-native").is_file());
+    assert!(!f.exited(daemon), "Setup signaled the Python process");
+    let (status, health) = http(f.port, "/health", None);
+    assert_eq!(status, 200);
+    assert_eq!(health["pid"], f.pid(daemon));
+    assert_eq!(health["version"], "0.0.0");
 }
 
 #[test]
 fn uninstall_preserves_nested_profile_and_backups_including_plugin_runtime() {
     for (fixture, sub, remove_scratch) in [
-        (Fixture::new_dedicated as fn(Value) -> Fixture, "runtime/private", true),
+        (
+            Fixture::new_dedicated as fn(Value) -> Fixture,
+            "runtime/private",
+            true,
+        ),
         (Fixture::new_dedicated, "pi/private", true),
         (Fixture::new, "runtime/private", false),
         (Fixture::new, "pi/private", false),
@@ -2604,15 +2688,17 @@ fn setup_rejects_config_publication_over_owner_locks() {
 
 #[test]
 fn semantic_profile_damage_allows_removal_without_rewriting_config() {
-    for config in [
+    for mut config in [
         json!({"hubs":{"work":{"url":"not-a-url"}}}),
         json!({"hubs":{"work":{"url":"https://hub.example.org","authMode":"oidc"}}}),
         json!({"daemonPort":"broken"}),
-        json!({"default_hub":"missing","hubs":{"local":{"url":"local://"}}}),
+        json!({"default_hub":"missing"}),
         json!({"user":"invalid user"}),
     ] {
+        // Force an actual policy rewrite attempt. The fixture's CITO_USER
+        // override may admit a runtime identity but cannot repair saved data.
+        config["hubs"]["local"] = json!({"url":"local://","autoListen":true});
         let mut f = Fixture::new(config.clone());
-        f.env.remove("CITO_USER");
         if config.get("daemonPort").is_some() {
             let port = f.env.remove("CITO_DAEMON_PORT").unwrap();
             // Exercise default port selection without contacting a host service.
@@ -3672,7 +3758,29 @@ fn telegram_mixed_rollover_retry_and_restart_keep_the_new_offset() {
         first,
         json!({"op":"configure","hub_config":config,"cursor":"500","cursor_last_update_ms":cutoff}),
     );
+    let accept_rollover = |p| {
+        wait(|| {
+            f.frames_for(p, "cursor_save")
+                .any(|v| v["rollover"] == true)
+        });
+        let checkpoint = f
+            .frames_for(p, "cursor_save")
+            .find(|v| v["rollover"] == true)
+            .unwrap();
+        assert_eq!(checkpoint["cursor"], "0");
+        assert_eq!(checkpoint["cutoff_ms"], now / 1000 * 1000 - 1);
+        assert_eq!(checkpoint["legacy_cursor"], 500);
+        assert!(
+            replies(p).is_empty(),
+            "Replies must wait for the durable rollover ACK"
+        );
+        f.send(
+            p,
+            json!({"op":"cursor_ack","req_id":checkpoint["req_id"],"ok":true}),
+        );
+    };
     poll(None, messages(&[501, 10, 11, 12]));
+    accept_rollover(first);
     wait(|| replies(first).len() >= 3);
     assert_eq!(replies(first), ["10", "11", "12"]);
     for id in ["10", "11", "12"] {
@@ -3736,6 +3844,7 @@ fn telegram_mixed_rollover_retry_and_restart_keep_the_new_offset() {
             let reader = f.spawn(TELEGRAM, &[], &[]);
             f.send(reader, json!({"op":"configure","hub_config":config,"cursor":"500","cursor_last_update_ms":cutoff}));
             poll(None, vec![callback(501), message(12)]);
+            accept_rollover(reader);
             wait(|| replies(reader) == ["12"]);
             f.send(reader, json!({"op":"reply_ack","update_id":"12","ok":true}));
             reader

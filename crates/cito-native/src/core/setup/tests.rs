@@ -287,6 +287,78 @@ fn bin_plugin_is_staged_separately_from_the_cli_shims() {
 }
 
 #[test]
+fn staging_replaces_dangling_plugin_and_shim_entries() {
+    use std::os::unix::fs::symlink;
+
+    let (root, mut plugins) = fixture();
+    let _cleanup = Candidate(root.clone());
+    let source = &plugins.plugins[0].plugin_dir;
+    fs::write(
+        source.join("plugin.json"),
+        json!({"id":"sample","displayName":"Sample","command":["bin/sample"],"version":CITO_VERSION})
+            .to_string(),
+    )
+    .unwrap();
+    plugins.plugins[0] = crate::plugins::parse_manifest_dir(source, true).unwrap();
+    let state = root.join("installed");
+    let staged = staged_plugins_dir(&state).join("sample");
+    let bin = state.join("bin");
+    fs::create_dir_all(staged.parent().unwrap()).unwrap();
+    fs::create_dir_all(&bin).unwrap();
+    let missing_plugin = root.join("missing-plugin");
+    let missing_shim = root.join("missing-shim");
+    symlink(&missing_plugin, &staged).unwrap();
+    symlink(&missing_shim, bin.join("cito")).unwrap();
+    symlink(&missing_shim, bin.join("unmanaged-link")).unwrap();
+
+    ensure_cli_shims_native(&state, &plugins).unwrap();
+    assert!(fs::symlink_metadata(&staged).unwrap().is_dir());
+    assert!(fs::symlink_metadata(bin.join("cito")).unwrap().is_file());
+    assert_eq!(
+        fs::read_link(bin.join("unmanaged-link")).unwrap(),
+        missing_shim
+    );
+    assert!(!missing_plugin.exists());
+    assert!(!missing_shim.exists());
+    let installed = crate::plugins::parse_manifest_dir(&staged, true).unwrap();
+    assert_eq!(
+        crate::plugins::plugin_request(&installed, &json!({"plugin_dir":staged})).unwrap(),
+        json!({"ok":true,"actions":[]})
+    );
+    assert!(fs::read_dir(state.join("runtime"))
+        .unwrap()
+        .all(|entry| !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".staging-")));
+}
+
+#[test]
+fn agent_requests_require_a_single_response_within_the_stdout_limit() {
+    let (root, plugins) = fixture();
+    let _cleanup = Candidate(root.clone());
+    let plugin = &plugins.plugins[0];
+    let driver = plugin.plugin_dir.join("bin/sample");
+    assert_eq!(
+        crate::plugins::plugin_request(plugin, &json!({})).unwrap(),
+        json!({"ok":true,"actions":[]})
+    );
+    for (tail, error) in [
+        ("printf '%s\\n' '{}'", "more than one response line"),
+        ("/usr/bin/head -c 1048576 /dev/zero", "Output exceeds limit"),
+    ] {
+        fs::write(&driver, format!("{SAMPLE_DRIVER}{tail}\n")).unwrap();
+        let result = crate::plugins::plugin_request(plugin, &json!({})).unwrap_err();
+        assert!(
+            result.starts_with("PLUGIN_EXEC_FAILED: sample:"),
+            "{result}"
+        );
+        assert!(result.contains(error), "{result}");
+    }
+}
+
+#[test]
 fn current_shims_preserve_bin_generation_until_repair_is_needed() {
     use std::os::unix::fs::MetadataExt;
 
@@ -1615,6 +1687,47 @@ fn uninstall_only_downgrades_explicit_daemon_detach_pending_receipts() {
 }
 
 #[test]
+fn cli_pending_hub_removal_is_atomic_with_config_and_fences_stale_completion() {
+    use crate::core::config::{with_config_lock, ConfigSnapshot};
+    let (root, _) = fixture();
+    let _cleanup = Candidate(root.clone());
+    let config = root.join("config.json");
+    // Valid for setup's profile editor but not for daemon startup.
+    fs::write(
+        &config,
+        json!({"user":false,"hubs":{"local":{"url":"local://"},
+        "work":{"url":"https://hub.example.com"}}})
+        .to_string(),
+    )
+    .unwrap();
+    let before = fs::read(&config).unwrap();
+    let preview = cli_child(&root, &root, &["--remove-hub", "work", "--dry-run"]);
+    assert!(preview.status.success(), "{preview:?}");
+    assert_eq!(fs::read(&config).unwrap(), before);
+    let failed = cli_child(&root, &root, &["--remove-hub", "work", "--json"]);
+    assert!(!failed.status.success(), "{failed:?}");
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("Invalid user"));
+    let snapshot = ConfigSnapshot::read(&config).unwrap();
+    let committed = snapshot.raw_config().unwrap();
+    assert!(committed["hubs"].get("work").is_none());
+    let generation = committed[ConfigSnapshot::PENDING_HUB_REMOVALS]["work"]
+        .as_str()
+        .unwrap();
+    assert_eq!(generation.len(), 32);
+    assert!(generation.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    let target = fs::canonicalize(&config).unwrap();
+    with_config_lock(&target, || {
+        snapshot.complete_hub_removal_locked(&config, &target, "work", "old generation")?;
+        snapshot.check_current(&config)?;
+        snapshot.complete_hub_removal_locked(&config, &target, "work", generation)
+    })
+    .unwrap();
+    let cleared = ConfigSnapshot::read(&config).unwrap().raw_config().unwrap();
+    assert!(cleared.get(ConfigSnapshot::PENDING_HUB_REMOVALS).is_none());
+    assert_eq!(committed["hubs"], cleared["hubs"]);
+}
+
+#[test]
 fn uninstall_uses_configured_port_unlistens_and_waits_before_removal() {
     // Keep process-global environment immutable while other unit tests run.
     if env::var_os("CITO_UNINSTALL_TEST_WORKER").is_none() {
@@ -1921,7 +2034,7 @@ fn setup_systemd_user_unit_scopes_profiles_and_publishes_after_config() {
         default_unit.path
     );
     let default_text = default_unit
-        .render(&default.join("config.json"), None)
+        .render(&default.join("config.json"), None, None)
         .unwrap();
     assert!(default_text.contains(&format!(
         "\nExecStart={} daemon\n",
@@ -1934,6 +2047,7 @@ fn setup_systemd_user_unit_scopes_profiles_and_publishes_after_config() {
         !default_text.contains("CITO_STATE_DIR")
             && !default_text.contains("CITO_CONFIG_PATH")
             && !default_text.contains("CITO_DAEMON_PORT")
+            && !default_text.contains("CITO_PI_HOME")
     );
 
     let xdg = root.join("settings");
@@ -1957,7 +2071,10 @@ fn setup_systemd_user_unit_scopes_profiles_and_publishes_after_config() {
     assert!(hash.bytes().all(|c| c.is_ascii_hexdigit()));
     assert_eq!(unit.path.parent().unwrap(), xdg.join("systemd/user"));
     let config = root.join("profile \"work\".json");
-    let rendered = unit.render(&config, Some(54321)).unwrap();
+    let pi_home = root.join("agent %i");
+    let rendered = unit.render(&config, Some(54321), Some(&pi_home)).unwrap();
+    assert!(rendered.contains("agent %%i\"\n"));
+    assert!(rendered.contains("Environment=\"CITO_PI_HOME="));
     assert!(rendered.contains("work %%i/bin/cito\" daemon\n"));
     assert!(rendered.contains("Environment=\"CITO_STATE_DIR="));
     assert!(rendered.contains("profile \\\"work\\\".json\"\n"));
@@ -2017,32 +2134,60 @@ fn setup_systemd_linger_uses_effective_uid_independently_of_user_bus() {
         ] {
             let mut reloads = 0;
             let mut probes = 0;
+            let mut loads = 0;
+            let unit = Path::new("/example/cito-daemon.service");
             let notices: Vec<_> =
-                refresh_advice(enabled, user_bus, 1234, |program, args| match program {
-                    "systemctl" => {
-                        reloads += 1;
-                        assert_eq!(args, ["--user", "--no-ask-password", "daemon-reload"]);
-                        reload_succeeds.then(Vec::new)
-                    }
-                    "loginctl" => {
-                        probes += 1;
-                        assert_eq!(
-                            args,
-                            [
-                                "--no-ask-password",
-                                "show-user",
-                                "1234",
-                                "--property=Linger",
-                                "--value",
-                            ]
-                        );
-                        linger_output.map(<[u8]>::to_vec)
-                    }
-                    _ => panic!("unexpected program: {program}"),
-                })
+                refresh_advice(
+                    enabled,
+                    user_bus,
+                    1234,
+                    unit,
+                    |program, args| match program {
+                        "systemctl" if args.last() == Some(&"daemon-reload") => {
+                            reloads += 1;
+                            assert_eq!(args, ["--user", "--no-ask-password", "daemon-reload"]);
+                            reload_succeeds.then(Vec::new)
+                        }
+                        "systemctl" => {
+                            loads += 1;
+                            assert_eq!(
+                                args,
+                                [
+                                    "--user",
+                                    "--no-ask-password",
+                                    "show",
+                                    "--property=LoadState",
+                                    "--property=FragmentPath",
+                                    "--",
+                                    "cito-daemon.service"
+                                ]
+                            );
+                            Some(
+                                format!("LoadState=loaded\nFragmentPath={}\n", unit.display())
+                                    .into_bytes(),
+                            )
+                        }
+                        "loginctl" => {
+                            probes += 1;
+                            assert_eq!(
+                                args,
+                                [
+                                    "--no-ask-password",
+                                    "show-user",
+                                    "1234",
+                                    "--property=Linger",
+                                    "--value",
+                                ]
+                            );
+                            linger_output.map(<[u8]>::to_vec)
+                        }
+                        _ => panic!("unexpected program: {program}"),
+                    },
+                )
                 .collect();
             assert_eq!(reloads, usize::from(user_bus));
             assert_eq!(probes, usize::from(enabled));
+            assert_eq!(loads, usize::from(enabled && reload_succeeds));
             assert_eq!(
                 notices.iter().any(|msg| msg.contains("not reloaded")),
                 !reload_succeeds
@@ -2058,6 +2203,23 @@ fn setup_systemd_linger_uses_effective_uid_independently_of_user_bus() {
                 usize::from(!reload_succeeds) + usize::from(linger_unconfirmed)
             );
         }
+    }
+    let unit = Path::new("/example/cito-daemon.service");
+    for response in [
+        b"LoadState=not-found\nFragmentPath=\n".as_slice(),
+        b"LoadState=loaded\nFragmentPath=/other/cito-daemon.service\n",
+    ] {
+        let notices: Vec<_> = refresh_advice(true, true, 1234, unit, |program, args| {
+            match (program, args[2]) {
+                ("systemctl", "daemon-reload") => Some(Vec::new()),
+                ("systemctl", "show") => Some(response.to_vec()),
+                ("loginctl", _) => Some(b"yes\n".to_vec()),
+                _ => panic!("unexpected command"),
+            }
+        })
+        .collect();
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].contains("did not load the published unit"));
     }
 }
 
@@ -2100,6 +2262,8 @@ fn launch_agent_preserves_nondefault_config_path() {
         ])
         .env("HOME", &root)
         .env("CITO_CONFIG_PATH", &expected)
+        .env("CITO_DAEMON_PORT", " 54321 ")
+        .env("CITO_PI_HOME", "~/pi & agent")
         .env("CITO_SETUP_TEST_LAUNCH_CONFIG", "1")
         .env("CITO_SETUP_TEST_ARGS", "[]")
         .output()
@@ -2126,6 +2290,11 @@ fn launch_agent_preserves_nondefault_config_path() {
     assert_eq!(layout["RunAtLoad"], true);
     assert_eq!(layout["ProgramArguments"][0], "/bin/sh");
     assert_eq!(layout["ProgramArguments"][4], json!(state.join("bin/cito")));
+    assert_eq!(layout["EnvironmentVariables"]["CITO_DAEMON_PORT"], "54321");
+    assert_eq!(
+        layout["EnvironmentVariables"]["CITO_PI_HOME"],
+        json!(root.join("pi & agent"))
+    );
     let expected = expected.to_string_lossy();
     assert!(xml.contains(&format!(
         "<key>CITO_CONFIG_PATH</key><string>{}</string>",

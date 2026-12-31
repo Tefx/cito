@@ -1,5 +1,6 @@
 //! Standalone Hub command, options and shutdown signals.
 use super::*;
+use crate::core::cli::{unknown_flag, write_stdout};
 
 static HUB_STOP: AtomicBool = AtomicBool::new(false);
 static SIGNAL_WRITE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
@@ -38,7 +39,7 @@ pub(super) fn cli_options(args: &[String]) -> Result<HashMap<String, String>, St
         let setting = cli_setting(key);
         if setting == key {
             return Err(if arg.starts_with('-') {
-                format!("Unknown flag: {arg}")
+                unknown_flag(arg)
             } else {
                 format!("Unexpected argument: {arg}")
             });
@@ -95,6 +96,7 @@ fn healthcheck(args: &[String]) -> Result<(), String> {
         match flag {
             "--host" => host = crate::core::cli_value::read(args, &mut i, flag, true)?,
             "--port" => port = Some(crate::core::cli_value::read(args, &mut i, flag, true)?),
+            _ if arg.starts_with('-') => return Err(unknown_flag(arg)),
             _ => return Err(format!("Unknown healthcheck option: {flag}")),
         }
         i += 1;
@@ -151,15 +153,12 @@ fn hub_cli(args: &[String]) -> Result<(), String> {
         return healthcheck(&args[1..]);
     }
     if args.first().is_some_and(|arg| arg == "push") {
-        println!(
-            "{}",
-            event_push::admin_cli(
-                &args[1..],
-                cli_env,
-                crate::core::http_client::EgressClient::default()
-            )?
-        );
-        return Ok(());
+        let receipt = event_push::admin_cli(
+            &args[1..],
+            cli_env,
+            crate::core::http_client::EgressClient::default(),
+        )?;
+        return write_stdout(format_args!("{receipt}\n"));
     }
     let opts = cli_options(args)?;
     crate::core::plugins::env_path("CITO_PLUGIN_DIR")?;

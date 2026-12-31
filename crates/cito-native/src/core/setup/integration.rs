@@ -75,10 +75,10 @@ pub(super) fn plugin_setup_actions(
     force: bool,
     dry_run: bool,
 ) -> Result<Vec<SetupAction>, String> {
-    setup_actions(setup_request(plugin, op, force, dry_run)?)
+    setup_actions(plugin, setup_request(plugin, op, force, dry_run)?)
 }
 
-fn setup_actions(response: Value) -> Result<Vec<SetupAction>, String> {
+fn setup_actions(plugin: &PluginDescriptor, response: Value) -> Result<Vec<SetupAction>, String> {
     if response.get("ok").and_then(Value::as_bool) != Some(true) {
         return Err(crate::support::response_diagnostic(
             &response,
@@ -89,7 +89,7 @@ fn setup_actions(response: Value) -> Result<Vec<SetupAction>, String> {
         .get("actions")
         .and_then(Value::as_array)
         .ok_or("Plugin setup returned no actions")?;
-    actions
+    let mut actions = actions
         .iter()
         .map(|action| {
             let text = |key: &str| {
@@ -117,7 +117,12 @@ fn setup_actions(response: Value) -> Result<Vec<SetupAction>, String> {
                 detail: text("detail")?,
             })
         })
-        .collect()
+        .collect::<Result<Vec<_>, String>>()?;
+    // A successful driver receipt can still report post-commit cleanup trouble.
+    if let Some(warning) = response["warning"].as_str().filter(|s| !s.is_empty()) {
+        actions.push(cleanup_warning(&plugin.id, &plugin.plugin_dir, warning));
+    }
+    Ok(actions)
 }
 
 pub fn apply_plugin_setup(
@@ -153,7 +158,7 @@ pub fn remove_plugin_setup(
 
 fn remove_at(plugin: &PluginDescriptor, state: &Path) -> Result<Vec<SetupAction>, String> {
     setup_request_at(plugin, "setup_remove", false, false, state)
-        .and_then(setup_actions)
+        .and_then(|response| setup_actions(plugin, response))
         .and_then(check_removal_actions)
 }
 

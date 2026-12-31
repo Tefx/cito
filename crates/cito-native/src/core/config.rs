@@ -288,17 +288,59 @@ pub fn with_config_lock_mode<T>(
     dry_run: bool,
     operation: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
-    let path = publication_target(path)?;
     // Dry runs neither mutate configuration nor create lockfiles or directories.
-    let _lock = if dry_run {
-        None
-    } else {
-        let mut name = path.into_os_string();
-        name.push(".lock");
-        // Keep the lockfile so queued and newly arriving writers use the same inode.
-        Some(FileLock::acquire(&PathBuf::from(name))?)
-    };
+    let lock_path = config_lock_path(path)?;
+    let _lock = (!dry_run)
+        .then(|| FileLock::acquire(&lock_path))
+        .transpose()?;
     operation()
+}
+
+pub(super) fn with_config_lock_cancellable<T>(
+    path: &Path,
+    check: impl FnMut() -> Result<(), String>,
+    operation: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let _lock = FileLock::acquire_cancellable(&config_lock_path(path)?, check)?;
+    operation()
+}
+
+fn config_lock_path(path: &Path) -> Result<PathBuf, String> {
+    // Keep the lockfile so queued and newly arriving writers use the same inode.
+    let mut name = publication_target(path)?.into_os_string();
+    name.push(".lock");
+    Ok(PathBuf::from(name))
+}
+
+/// Discovery can outlive cleanup of an already-committed Hub removal. Only
+/// deletion of existing journal entries is compatible with the captured config;
+/// new or replaced intents and all user settings still fence the edit.
+pub(super) fn unchanged_since_discovery(before: &Value, current: &Value) -> bool {
+    if before == current {
+        return true;
+    }
+    let (Some(before), Some(current)) = (before.as_object(), current.as_object()) else {
+        return false;
+    };
+    let journal = ConfigSnapshot::PENDING_HUB_REMOVALS;
+    let Some(previous) = before.get(journal).and_then(Value::as_object) else {
+        return false;
+    };
+    let cleared = match current.get(journal) {
+        None => !previous.is_empty(),
+        Some(remaining) => remaining.as_object().is_some_and(|remaining| {
+            !remaining.is_empty()
+                && remaining.len() < previous.len()
+                && remaining
+                    .iter()
+                    .all(|(hub, generation)| previous.get(hub) == Some(generation))
+        }),
+    };
+    cleared
+        && before
+            .iter()
+            .filter(|(key, _)| *key != journal)
+            .eq(current.iter().filter(|(key, _)| *key != journal))
 }
 
 #[derive(PartialEq, Eq)]

@@ -1,6 +1,6 @@
 use super::*;
 use crate::plugin::runtime::permanent_poll_error;
-use crate::plugin::test_support::{mock_config, mock_method};
+use crate::plugin::test_support::{mock_config, mock_method, mock_reply};
 use std::io::Write;
 use std::net::TcpListener;
 use std::time::Instant;
@@ -77,11 +77,13 @@ fn sends_close_keep_alive_connections_but_polls_reuse_them() {
                 ("getUpdates", json!([])),
             ] {
                 for _ in 0..2 {
-                    assert_eq!(
+                    let result = if method == "getUpdates" {
+                        // Exercise the production polling agent and its connection pool.
+                        api(&config, method, json!({}))
+                    } else {
                         api_with_timeout(&config, method, json!({}), Duration::from_secs(2))
-                            .unwrap(),
-                        expected
-                    );
+                    };
+                    assert_eq!(result.unwrap(), expected);
                 }
             }
         })
@@ -164,6 +166,40 @@ fn poll_success_requires_an_updates_array() {
         api_result("getMe", json!({"ok":true,"result":bot})).unwrap(),
         bot
     );
+}
+
+#[test]
+fn updates_retry_small_malformed_batches_at_limit_one_without_changing_offset() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let config = mock_config(&listener);
+    let valid = json!([{"update_id":42,"message":{"chat":{"id":9},"text":"Hello"}}]);
+    for body in [
+        "{".to_owned(),
+        json!({"ok":true,"result":[{"update_id":42,"message":false}]}).to_string(),
+    ] {
+        std::thread::scope(|scope| {
+            let client = scope.spawn(|| {
+                api(
+                    &config,
+                    "getUpdates",
+                    json!({"offset":42,"limit":POLL_LIMIT}),
+                )
+            });
+            let (mut stream, initial) = mock_method(&listener, "getUpdates");
+            assert_eq!(initial["limit"], POLL_LIMIT);
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            drop(stream);
+            let (stream, isolated) = mock_method(&listener, "getUpdates");
+            assert_eq!(isolated, json!({"offset":42,"limit":1}));
+            mock_reply(stream, "200 OK", json!({"ok":true,"result":valid}));
+            assert_eq!(client.join().unwrap().unwrap(), valid);
+        });
+    }
 }
 
 #[test]

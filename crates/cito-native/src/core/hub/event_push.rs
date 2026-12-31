@@ -382,11 +382,16 @@ fn subscribe(
         truncated,
     } = delivery;
     let generation = reg["binding_generation"].clone();
-    push.challenges
+    #[allow(
+        deprecated,
+        reason = "Keep compatibility with the pinned Rust toolchain"
+    )]
+    let admission = push
+        .challenges
         .fetch_update(Ordering::AcqRel, Ordering::Relaxed, |n| {
             (n < WORKERS).then_some(n + 1)
-        })
-        .map_err(|_| Error::Limit)?;
+        });
+    admission.map_err(|_| Error::Limit)?;
     struct Slot<'a>(&'a AtomicUsize);
     impl Drop for Slot<'_> {
         fn drop(&mut self) {

@@ -36,9 +36,12 @@ impl DaemonService {
             .filter(|(_, worker)| worker.is_finished())
             .map(|(key, _)| key.clone())
             .collect();
-        let projection_finished = finished
-            .iter()
-            .any(|(_, kind)| matches!(kind, HubWorker::Channels | HubWorker::McpHealth));
+        let projection_finished = finished.iter().any(|(_, kind)| {
+            matches!(
+                kind,
+                HubWorker::Channels | HubWorker::McpHealth | HubWorker::Management
+            )
+        });
         for key in finished {
             if let Some(worker) = self.hub_workers.workers.remove(&key) {
                 let _ = worker.join();
@@ -77,63 +80,7 @@ impl DaemonService {
                 }
             }
         }
-        for (hub, slot) in &self.access.slots {
-            let key = (hub.clone(), HubWorker::Directory);
-            let revision = slot.event_revision();
-            let due = self
-                .hub_workers
-                .hubs
-                .get(hub)
-                .and_then(|runtime| runtime.observations.get(&HubWorker::Directory))
-                .is_none_or(|(seen, at)| *seen != revision || *at <= Instant::now());
-            if due && !self.hub_workers.workers.contains_key(&key) && slot.can_schedule_rpc() {
-                let slot = slot.clone();
-                let access = self.access.clone();
-                let state = self.state.clone();
-                let host_id = self.host_id.clone();
-                let flights = self.directory_flights.clone();
-                self.hub_workers.workers.insert(
-                    key,
-                    spawn_worker(move || {
-                        let refreshed = flights.refresh(&slot);
-                        if refreshed.is_ok() {
-                            let _ = (|| -> Result<(), String> {
-                                let registration = state.registration_lock(&slot.name)?;
-                                let _registration = registration
-                                    .lock()
-                                    .map_err(|_| "STATE_ERROR: Registration lock poisoned")?;
-                                if slot.closed.load(Ordering::Acquire) {
-                                    return Ok(());
-                                }
-                                // A Human policy write may have advanced the cache while we
-                                // waited. Project its current record, not the earlier RPC result.
-                                for remote in slot.cached_directory() {
-                                    registration::reconcile_directory_scope(
-                                        &state, &slot, &host_id, &remote,
-                                    )?;
-                                }
-                                let result = access.reconcile_management_locked(&slot);
-                                let detaches =
-                                    Self::reconcile_unlistened_locked(&state, &slot, &host_id);
-                                let names = slot.refresh_device_names();
-                                result.and(detaches).and(names)
-                            })();
-                            let _ = access.refresh_management_projection(&slot);
-                        }
-                        wake_daemon();
-                    })?,
-                );
-                self.hub_workers
-                    .hubs
-                    .entry(hub.clone())
-                    .or_default()
-                    .observations
-                    .insert(
-                        HubWorker::Directory,
-                        (revision, Instant::now() + Duration::from_secs(30)),
-                    );
-            }
-        }
+        self.schedule_hub_observations()?;
         self.schedule_probes()?;
         let active = self.state.active()?;
         let active_listeners: HashSet<(String, String)> = active
@@ -148,7 +95,7 @@ impl DaemonService {
         for (hub, runtime) in &mut self.hub_workers.hubs {
             let live_slot = self.access.slots.contains_key(hub);
             runtime.observations.retain(|kind, _| match kind {
-                HubWorker::Directory => live_slot,
+                HubWorker::Directory | HubWorker::Management => live_slot,
                 HubWorker::Listener(id) => active_listeners.contains(&(hub.clone(), id.clone())),
                 _ => false,
             });
@@ -293,6 +240,53 @@ impl DaemonService {
                 self.push_ui();
             }
             self.companion.last_push = Instant::now();
+        }
+        Ok(())
+    }
+
+    fn schedule_hub_observations(&mut self) -> Result<(), String> {
+        let now = Instant::now();
+        for (hub, slot) in &self.access.slots {
+            if !slot.can_schedule_rpc() {
+                continue;
+            }
+            let revision = slot.event_revision();
+            let management_inputs = (slot.directory_revision(), slot.reconnect_revision());
+            let runtime = self.hub_workers.hubs.entry(hub.clone()).or_default();
+            for kind in [HubWorker::Directory, HubWorker::Management] {
+                let key = (hub.clone(), kind.clone());
+                let management_changed =
+                    kind == HubWorker::Management && runtime.management_inputs != management_inputs;
+                if self.hub_workers.workers.contains_key(&key)
+                    || (!management_changed
+                        && runtime
+                            .observations
+                            .get(&kind)
+                            .is_some_and(|(seen, at)| *seen == revision && *at > now))
+                {
+                    continue;
+                }
+                let slot = slot.clone();
+                let access = self.access.clone();
+                let worker = if kind == HubWorker::Directory {
+                    spawn_worker(move || {
+                        let _ = access.refresh_directory_scope(&slot);
+                        wake_daemon();
+                    })?
+                } else {
+                    spawn_worker(move || {
+                        let _ = access.poll_management(&slot);
+                        wake_daemon();
+                    })?
+                };
+                if kind == HubWorker::Management {
+                    runtime.management_inputs = management_inputs;
+                }
+                runtime
+                    .observations
+                    .insert(kind, (revision, now + Duration::from_secs(30)));
+                self.hub_workers.workers.insert(key, worker);
+            }
         }
         Ok(())
     }
@@ -517,25 +511,24 @@ impl DaemonService {
     }
 
     pub(super) fn schedule_probes(&mut self) -> Result<(), String> {
-        let mut groups = std::collections::BTreeMap::<String, Vec<Value>>::new();
+        let mut capacity = self.setup_and_probe_capacity();
+        let mut groups = std::collections::BTreeMap::<ProbeEndpoint, Vec<Value>>::new();
         for row in self
             .state
             .active()?
             .into_iter()
             .filter(|row| row["harness"] != "human")
         {
-            let start = row["endpoint_pid"]
-                .as_u64()
-                .and_then(|pid| crate::support::process_start(pid as u32));
-            let key = json!([
-                row["harness"],
-                row["session_id"],
-                row["endpoint_pid"],
-                row["process_identity"],
-                row["cwd"],
-                start
-            ])
-            .to_string();
+            let pid = registration::endpoint_pid(&row);
+            let key = ProbeEndpoint {
+                harness: string(&row, "harness").to_owned(),
+                session: string(&row, "session_id").to_owned(),
+                cwd: string(&row, "cwd").to_owned(),
+                pid,
+                reported_identity: (!row["process_identity"].is_null())
+                    .then(|| row["process_identity"].to_string()),
+                observed_start: pid.and_then(crate::support::process_start),
+            };
             groups.entry(key).or_default().push(row);
         }
         self.discovery.probes.retain(|key, probe| {
@@ -545,14 +538,31 @@ impl DaemonService {
                     .as_ref()
                     .is_some_and(|worker| !worker.is_finished())
         });
+        // Oldest due groups go first, including groups deferred at capacity.
+        let mut groups: Vec<_> = groups.into_iter().collect();
+        let now = Instant::now();
+        groups.sort_by_key(|(key, _)| {
+            self.discovery
+                .probes
+                .get(key)
+                .map_or(now, |probe| probe.due)
+        });
         for (key, rows) in groups {
-            let bindings: Vec<String> = rows
+            let bindings: Vec<_> = rows
                 .iter()
-                .map(|row| -> Result<String,String> {
+                .map(|row| -> Result<ProbeBinding, String> {
                     let pending = !self.state.db.query("SELECT 1 FROM local_signals WHERE hub=? AND listener_id=? AND state IN ('RECEIVED','DISPATCHING') LIMIT 1", &[row["hub"].clone(),row["listener_id"].clone()])?.is_empty();
-                    Ok(json!([row["hub"], row["binding_generation"], row["owner_token"],pending]).to_string())
+                    Ok(ProbeBinding {
+                        hub: string(row, "hub").to_owned(),
+                        listener: string(row, "listener_id").to_owned(),
+                        generation: row["binding_generation"].as_u64().unwrap_or_default(),
+                        owner: string(row, "owner_token").to_owned(),
+                        pending,
+                    })
                 })
                 .collect::<Result<_,_>>()?;
+            let pid = key.pid;
+            let start = key.observed_start.clone();
             let probe = self
                 .discovery
                 .probes
@@ -560,7 +570,7 @@ impl DaemonService {
                 .or_insert_with(|| EndpointProbe {
                     due: Instant::now(),
                     calm: 0,
-                    bindings: bindings.clone(),
+                    bindings: Vec::new(),
                     worker: None,
                 });
             if probe
@@ -590,7 +600,7 @@ impl DaemonService {
                 probe.due = Instant::now();
                 probe.calm = 0;
             }
-            if probe.worker.is_some() || probe.due > Instant::now() {
+            if capacity == 0 || probe.worker.is_some() || probe.due > Instant::now() {
                 continue;
             }
             let Some(plugin) = self
@@ -628,19 +638,67 @@ impl DaemonService {
                     .as_ref()
                     .is_ok_and(|result| result["ok"] == true && result["status"] == "alive");
                 let result = result.unwrap_or_else(|error| json!({"ok":false,"error":error}));
-                let mut observation = targets[0].0.clone();
-                for field in ["badge", "unread_count"] {
-                    if let Some(value) = result.get(field) {
-                        observation[field] = value.clone();
+                let mut observation = None;
+                for (row, client) in targets {
+                    if crate::core::receiver::apply_observed_probe(
+                        &state,
+                        &client,
+                        &row,
+                        &result,
+                        pid,
+                        start.as_deref(),
+                    )
+                    .unwrap_or(false)
+                        && quiet
+                        && observation.is_none()
+                    {
+                        let mut observed = row;
+                        for field in ["badge", "unread_count"] {
+                            if let Some(value) = result.get(field) {
+                                observed[field] = value.clone();
+                            }
+                        }
+                        observation = Some(observed);
                     }
                 }
-                for (row, client) in targets {
-                    let _ = crate::core::receiver::apply_probe(&state, &client, &row, &result);
-                }
                 wake_daemon();
-                quiet.then_some(observation)
+                observation
             })?);
+            capacity -= 1;
         }
         Ok(())
+    }
+}
+
+impl HubAccess {
+    fn refresh_directory_scope(&self, slot: &HubClient) -> Result<(), String> {
+        self.directory_flights.refresh(slot)?;
+        let registration = self.state.registration_lock(&slot.name)?;
+        let _guard = registration
+            .lock()
+            .map_err(|_| "STATE_ERROR: Registration lock poisoned")?;
+        slot.check_current()?;
+        // A Human policy write may have advanced the cache while we waited.
+        for remote in slot.cached_directory() {
+            registration::reconcile_directory_scope(&self.state, slot, &self.host_id, &remote)?;
+        }
+        Ok(())
+    }
+
+    fn poll_management(&self, slot: &HubClient) -> Result<(), String> {
+        let local = (|| {
+            let registration = self.state.registration_lock(&slot.name)?;
+            let _guard = registration
+                .lock()
+                .map_err(|_| "STATE_ERROR: Registration lock poisoned")?;
+            slot.check_current()?;
+            let policy = self.reconcile_management_locked(slot);
+            let detaches =
+                DaemonService::reconcile_unlistened_locked(&self.state, slot, &self.host_id);
+            let names = slot.refresh_device_names();
+            policy.and(detaches).and(names)
+        })();
+        let projection = self.refresh_management_projection(slot);
+        local.and(projection)
     }
 }

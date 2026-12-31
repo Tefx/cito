@@ -153,6 +153,59 @@ fn scoped_reply_publish_requires_advertisement_and_never_downgrades() {
 }
 
 #[test]
+fn incomplete_sse_does_not_reset_reconnect_backoff() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = HubClient::new(
+        "work".into(),
+        json!({"url":format!("http://{}", listener.local_addr().unwrap())}),
+        "alice",
+        None,
+    );
+    let headers = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n";
+    let open = || {
+        let socket = accept_test_client(&listener).unwrap();
+        read_head(&mut BufReader::new(bounded_io(&socket)), 16_384).unwrap();
+        socket
+    };
+    let initial = client.event_revision();
+    let worker = client.start_events().unwrap();
+    for (n, fragment) in [b"data: partial".as_slice(), b"data: partial\r\n"]
+        .into_iter()
+        .enumerate()
+    {
+        let peer = open();
+        let mut socket = bounded_io(&peer);
+        socket.write_all(headers).unwrap();
+        socket.write_all(fragment).unwrap();
+        drop(peer);
+        if n == 1 {
+            let disconnected = Instant::now();
+            let third = open();
+            let elapsed = disconnected.elapsed();
+            assert_eq!(
+                client.event_revision(),
+                initial + 2,
+                "only the handshakes invalidate"
+            );
+            assert!(
+                elapsed >= Duration::from_millis(490),
+                "truncated frame reset backoff: {elapsed:?}"
+            );
+            let mut socket = bounded_io(&third);
+            socket.write_all(headers).unwrap();
+            socket.write_all(b"data: complete\r\n\r\n").unwrap();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while client.event_revision() < initial + 4 {
+                assert!(Instant::now() < deadline);
+                thread::yield_now();
+            }
+            client.close();
+        }
+    }
+    worker.join().unwrap();
+}
+
+#[test]
 fn silent_established_sse_reconnects_without_peer_eof() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let client = HubClient::new(
@@ -216,7 +269,7 @@ fn oversized_sse_hints_drain_without_reconnect_and_keep_following_events() {
     let observed = client.event_revision();
     let worker = client.start_events().unwrap();
     let deadline = Instant::now() + Duration::from_secs(2);
-    while client.event_revision() < observed + 2 {
+    while client.event_revision() < observed + 3 {
         assert!(
             Instant::now() < deadline,
             "Oversized and following hints must both invalidate"
@@ -1469,7 +1522,13 @@ fn http_rpc_response_status_and_error_envelopes() {
             200,
             json!({"ok":true}),
             Err("HUB_UNAVAILABLE: Missing Hub RPC result"),
-            "connected",
+            "disconnected",
+        ),
+        (
+            200,
+            json!({"ok":true,"result":null,"error":{"code":"CONTROL_REVISION_CONFLICT"}}),
+            Err("HUB_UNAVAILABLE: Invalid Hub RPC envelope"),
+            "disconnected",
         ),
         (
             401,
@@ -1559,6 +1618,155 @@ fn http_rpc_response_status_and_error_envelopes() {
         );
     }
 }
+#[test]
+fn rpc_redacts_credentials_and_only_authoritative_conflicts_update_human_cache() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let token = r#"echo-\"-\-private"#;
+    let client = HubClient::new(
+        "work".into(),
+        json!({"url":format!("http://{}", listener.local_addr().unwrap()),"authMode":"token","token":token}),
+        "alice",
+        None,
+    );
+    let snapshot = |title| json!({"record":{"listener_id":"node","title":title}});
+    let conflict = |message: String, snapshot: Value| {
+        json!({"ok":false,"error":{
+            "code":"CONTROL_REVISION_CONFLICT","message":message,"snapshot":snapshot
+        }})
+    };
+    let server = thread::spawn(move || {
+        for (status, response) in [
+            (200, json!({"ok":true,"result":snapshot("original")})),
+            (
+                503,
+                conflict(format!("Proxy error: {token}"), snapshot("untrusted")),
+            ),
+            (500, conflict(snapshot(token).to_string(), Value::Null)),
+            (409, conflict(format!("Stale: {token}"), snapshot(token))),
+            (
+                200,
+                json!({"ok":true,"result":{
+                    "nested":[{(token):format!("Bearer {token}")}],
+                    "warning":format!("Retry: {token}"),
+                    "maintenance_warning":format!("Maintenance: {token}"),
+                    "warnings":[format!("Warning: {token}"),{"hub":token,"message":format!("Echo: {token}")}]
+                }}),
+            ),
+            (
+                401,
+                json!({"error":{"code":"UNAUTHORIZED","message":format!("Bearer {token}")}}),
+            ),
+        ] {
+            let mut peer = accept_test_client(&listener).unwrap();
+            let mut reader = BufReader::new(bounded_io(&peer));
+            let head = read_head(&mut reader, 16_384).unwrap();
+            assert_eq!(head.headers["authorization"], format!("Bearer {token}"));
+            reader.read_exact(&mut vec![0; head.length]).unwrap();
+            crate::core::http_boundary::write_json(
+                &mut peer,
+                status,
+                response.to_string().as_bytes(),
+            )
+            .unwrap();
+        }
+    });
+    let request = || client.human_request("fixture", &json!({}));
+    request().unwrap();
+    let before = client.directory_observation();
+    for _ in 0..2 {
+        let error = request().unwrap_err();
+        assert!(error.starts_with("HUB_UNAVAILABLE:"), "{error}");
+        assert!(error.contains("[redacted]"));
+        assert!(!error.contains(token));
+        assert!(!error.contains(&json!(token).to_string()));
+        assert_eq!(client.directory_observation(), before);
+        assert_eq!(client.capabilities()["rpc_status"], "disconnected");
+    }
+    assert_eq!(
+        request().unwrap_err(),
+        "CONTROL_REVISION_CONFLICT: Stale: [redacted]"
+    );
+    assert_eq!(client.cached_directory()[0]["title"], token);
+    assert_eq!(
+        client.rpc("fixture", &json!({})).unwrap(),
+        json!({
+            "nested":[{(token):format!("Bearer {token}")}],
+            "warning":"Retry: [redacted]",
+            "maintenance_warning":"Maintenance: [redacted]",
+            "warnings":["Warning: [redacted]",{"hub":token,"message":"Echo: [redacted]"}]
+        })
+    );
+    assert_eq!(
+        client.rpc("fixture", &json!({})).unwrap_err(),
+        "UNAUTHORIZED: Bearer [redacted]"
+    );
+    server.join().unwrap();
+}
+
+#[test]
+fn successful_channel_rpc_redacts_only_operation_diagnostics() {
+    let token = "detail";
+    let captured = Some(token.to_owned());
+    let client = HubClient::new(
+        "work".into(),
+        json!({"url":"http://127.0.0.1:1","authMode":"token","token":"different-current-token"}),
+        "alice",
+        None,
+    );
+    let parse = |op: &str, result: &Value| {
+        client
+            .parse_rpc_response(
+                op,
+                200,
+                &serde_json::to_vec(&json!({"ok":true,"result":result})).unwrap(),
+                &captured,
+            )
+            .unwrap_or_else(|error| panic!("{op}: {}", error.message))
+    };
+    for ok in [true, false] {
+        let result = json!({"op":"rpc_result","req_id":token,"ok":ok,"effect_unknown":!ok,
+            "error_code":token,"error":if ok { Value::Null } else { json!("Check detail") },
+            "detail":"Delivery detail","service_label":token,"opaque": {"error":token,"detail":token}});
+        let mut expected = result.clone();
+        expected["detail"] = json!("Delivery [redacted]");
+        if !ok {
+            expected["error"] = json!("Check [redacted]");
+        }
+        assert_eq!(parse("human_channels_test", &result), expected);
+        assert_eq!(parse("kv_get", &result), result);
+    }
+    for op in [
+        "human_channels_configure",
+        "human_channel_disconnect",
+        "human_channel_pair_cancel",
+        "human_channels_list",
+    ] {
+        let mut result = json!({"channels":[
+            {"id":token,"warning":true,"error_origin":"hub","status":"ready","detail":"Poll detail","service_identity":token,"pairing_instruction":token,"fields":[{"key":token,"value":token}]},
+            {"id":"quiet","warning":false,"detail":"Connected as detail"}
+        ]});
+        if op != "human_channels_list" {
+            result["ok"] = json!(true);
+            result["committed"] = json!(true);
+            let warning = json!({"ok":true,"committed":true,"inventory_warning":"Inventory detail unavailable"});
+            assert_eq!(
+                parse(op, &warning),
+                json!({"ok":true,"committed":true,"inventory_warning":"Inventory [redacted] unavailable"}),
+                "{op}"
+            );
+        }
+        let mut expected = result.clone();
+        expected["channels"][0]["detail"] = json!("Poll [redacted]");
+        assert_eq!(parse(op, &result), expected, "{op}");
+        assert_eq!(parse("kv_snapshot", &result), result);
+    }
+    // Pairing instructions and commands are persisted and must remain exact.
+    let pair = json!({"ok":true,"committed":true,"code":token,"instruction":token,"pairing_command":token,"maintenance_warning":"Retry detail"});
+    let mut expected = pair.clone();
+    expected["maintenance_warning"] = json!("Retry [redacted]");
+    assert_eq!(parse("human_channel_pair_start", &pair), expected);
+}
+
 #[test]
 fn truncated_forbidden_directory_is_not_an_outage() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1857,6 +2065,66 @@ fn malformed_snapshot_pages_preserve_the_last_complete_observation() {
 }
 
 #[test]
+fn directory_charges_rpc_envelopes_and_wire_whitespace_before_publication() {
+    const MIB: usize = 1024 * 1024;
+    for excess in [0, 1] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = HubClient::new(
+            "work".into(),
+            json!({"url":format!("http://{}", listener.local_addr().unwrap())}),
+            "alice",
+            None,
+        );
+        let server = thread::spawn(move || {
+            let whitespace = vec![b' '; MIB];
+            for page in 0..5 {
+                let peer = accept_test_client(&listener).unwrap();
+                let mut socket = bounded_io(&peer);
+                let mut reader = BufReader::new(&mut socket);
+                let head = read_head(&mut reader, 16_384).unwrap();
+                let mut request = vec![0; head.length];
+                reader.read_exact(&mut request).unwrap();
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&request).unwrap(),
+                    json!({
+                        "op":"kv_snapshot","params":{"after_key":(page > 0).then(|| page.to_string())}
+                    })
+                );
+                let envelope =
+                    json!({"ok":true,"result":{"entries":[{"listener_id":page.to_string()}],
+                    "next_cursor":(page < 4).then(|| (page + 1).to_string())}})
+                    .to_string();
+                let bytes = if page < 4 { 7 * MIB } else { 4 * MIB + excess };
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {bytes}\r\n\r\n{envelope}"
+                )
+                .unwrap();
+                if page == 4 && excess > 0 {
+                    // The advertised length can be rejected without reading the page.
+                    break;
+                }
+                let padding = bytes - envelope.len();
+                for _ in 0..padding / MIB {
+                    socket.write_all(&whitespace).unwrap();
+                }
+                socket.write_all(&whitespace[..padding % MIB]).unwrap();
+            }
+        });
+        let result = client.directory();
+        server.join().unwrap();
+        if excess == 0 {
+            assert_eq!(result.unwrap().len(), 5);
+            assert_eq!(client.cached_directory().len(), 5);
+        } else {
+            assert_eq!(result.unwrap_err(), DIRECTORY_BUDGET_EXCEEDED);
+            assert!(client.cached_directory().is_empty());
+            assert!(!client.capability_state().observation_current);
+        }
+    }
+}
+
+#[test]
 fn directory_snapshot_pages_exceed_transport_total_budget() {
     for https in [false, true] {
         let (fixture, client) = fixture("127.0.0.1", https);
@@ -2023,6 +2291,7 @@ fn static_token_401_latch_clears_on_validated_200_and_resumes_sse() {
     oidc.reject_request(oidc.bearer().as_deref(), false);
     assert!(!oidc.auth_valid());
     let _ = oidc.parse_rpc_response(
+        "fixture",
         200,
         br#"{"ok":true,"error":null,"result":{}}"#,
         &oidc.bearer(),
@@ -2032,7 +2301,7 @@ fn static_token_401_latch_clears_on_validated_200_and_resumes_sse() {
 
 #[test]
 fn replacement_sse_and_local_subscriptions_bump_event_revision_when_live() {
-    // SSE replacement: initial 200 does not bump, replacement 200 bumps immediately without data.
+    // Both initial and replacement subscriptions invalidate immediately without data.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let client = HubClient::new(
         "work".into(),
@@ -2068,7 +2337,17 @@ fn replacement_sse_and_local_subscriptions_bump_event_revision_when_live() {
     let worker = client.start_events().unwrap();
     second_live_rx.recv_timeout(Duration::from_secs(2)).unwrap();
     client.wait_for_event(initial, Instant::now() + Duration::from_secs(2));
-    assert!(client.event_revision() > initial);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while client.event_revision() < initial + 2 {
+        client.wait_for_event(
+            client.event_revision(),
+            deadline.min(Instant::now() + Duration::from_millis(10)),
+        );
+        assert!(
+            Instant::now() < deadline,
+            "missing first or replacement catch-up"
+        );
+    }
     assert_eq!(client.reconnect_revision(), 1);
     client.close();
     worker.join().unwrap();

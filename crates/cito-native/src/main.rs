@@ -1,12 +1,9 @@
 use cito_native::{core::cli, daemon, extract_jsonrpc_from_http_body, hub, plugins, setup};
 
-use plugins::{
-    ensure_daemon, http_post_mcp_cancellable, load_native_config, load_native_config_only,
-    CITO_VERSION,
-};
+use plugins::{ensure_daemon, load_native_config, load_native_config_only, CITO_VERSION};
 use serde_json::{json, Value};
 use std::env;
-use std::io::{IsTerminal, Write};
+use std::io::{self, IsTerminal, Write};
 use std::os::fd::{AsFd, AsRawFd};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Stdio};
@@ -14,6 +11,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 use std::time::Instant;
+
+// Byte budget for the daemon HTTP request body (excluding the stdin newline).
+const DAEMON_FRAME_LIMIT: usize = 1024 * 1024;
 
 fn merge(target: &mut Value, patch: &Value) {
     if let (Some(t), Some(p)) = (target.as_object_mut(), patch.as_object()) {
@@ -31,23 +31,29 @@ fn write_frame(
     value: &Value,
     wake: &cito_native::support::WakePipe,
     deadline: Instant,
-) -> Result<(), String> {
+) -> io::Result<()> {
     let fd = out.as_raw_fd();
     // SAFETY: out owns the descriptor throughout the write. Restore the original
     // flags because stdout can share an open file description with the launcher.
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
     if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
-        return Err(std::io::Error::last_os_error().to_string());
+        return Err(io::Error::last_os_error());
     }
     let result = (|| {
         let frame = format!("{value}\n");
         let mut bytes = frame.as_bytes();
         while !bytes.is_empty() {
-            if STDIO_STOP.load(Ordering::Acquire) || Instant::now() >= deadline {
-                return Err("MCP write cancelled or timed out".into());
+            if STDIO_STOP.load(Ordering::Acquire) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            if Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "MCP write timed out",
+                ));
             }
             match out.write(bytes) {
-                Ok(0) => return Err("MCP pipe closed".into()),
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
                 Ok(n) => bytes = &bytes[n..],
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -63,28 +69,46 @@ fn write_frame(
                             revents: 0,
                         },
                     ];
-                    if !cito_native::support::poll_until(&mut fds, Some(deadline))?
-                        || fds[1].revents != 0
+                    if !cito_native::support::poll_until(&mut fds, Some(deadline))
+                        .map_err(io::Error::other)?
                     {
-                        return Err("MCP write cancelled or timed out".into());
+                        return Err(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "MCP write timed out",
+                        ));
+                    }
+                    if fds[1].revents != 0 {
+                        return Err(io::ErrorKind::Interrupted.into());
                     }
                 }
-                Err(e) => return Err(e.to_string()),
+                Err(e) => return Err(e),
             }
         }
         Ok(())
     })();
     // SAFETY: same live borrowed descriptor as above.
     if unsafe { libc::fcntl(fd, libc::F_SETFL, flags) } < 0 {
-        return Err(std::io::Error::last_os_error().to_string());
+        return Err(io::Error::last_os_error());
     }
     result
 }
 fn output(lock: &Mutex<std::fs::File>, v: &Value) -> Result<(), String> {
     let mut out = lock.lock().map_err(|_| "Output lock poisoned")?;
     let wake = STDIO_WAKE.get().ok_or("MCP transport unavailable")?;
-    write_frame(&mut *out, v, wake, Instant::now() + Duration::from_secs(10))
-        .inspect_err(|_| stdio_signal(0))
+    match write_frame(&mut *out, v, wake, Instant::now() + Duration::from_secs(10)) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let disconnected = error.kind() == io::ErrorKind::BrokenPipe
+                || (error.kind() == io::ErrorKind::Interrupted
+                    && STDIO_STOP.load(Ordering::Acquire));
+            stdio_signal(0);
+            if disconnected {
+                Ok(())
+            } else {
+                Err(error.to_string())
+            }
+        }
+    }
 }
 fn sidecar_env(keys: &[String], get: impl Fn(&str) -> Option<std::ffi::OsString>) -> Value {
     Value::Object(
@@ -124,9 +148,125 @@ extern "C" fn stdio_signal(_: libc::c_int) {
         wake.notify();
     }
 }
+// Darwin poll(2) does not report pipe HUP with an empty event mask. Its
+// edge-triggered write filter reports EV_EOF without spinning on writable pipes.
+#[cfg(target_os = "macos")]
+fn stdout_watcher(
+    out: std::fs::File,
+    wake: &'static cito_native::support::WakePipe,
+) -> Result<impl FnOnce() -> Result<(), String>, String> {
+    use std::os::fd::{FromRawFd, OwnedFd};
+
+    // SAFETY: kqueue takes no arguments and returns a new owned descriptor.
+    let fd = unsafe { libc::kqueue() };
+    if fd < 0 {
+        return Err(io::Error::last_os_error().to_string());
+    }
+    // SAFETY: fd is the successful, uniquely owned result of kqueue above.
+    let queue = unsafe { OwnedFd::from_raw_fd(fd) };
+    // SAFETY: queue owns this live descriptor. Sidecars must not inherit it.
+    if unsafe { libc::fcntl(queue.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+        return Err(io::Error::last_os_error().to_string());
+    }
+    let register = |fd, filter, flags| libc::kevent {
+        ident: fd as libc::uintptr_t,
+        filter,
+        flags,
+        fflags: 0,
+        data: 0,
+        udata: std::ptr::null_mut(),
+    };
+    let changes = [
+        register(
+            out.as_raw_fd(),
+            libc::EVFILT_WRITE,
+            libc::EV_ADD | libc::EV_CLEAR,
+        ),
+        register(wake.read_fd(), libc::EVFILT_READ, libc::EV_ADD),
+    ];
+    // SAFETY: both descriptors stay open, and kevent reads only the live change array.
+    if unsafe {
+        libc::kevent(
+            queue.as_raw_fd(),
+            changes.as_ptr(),
+            2,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null(),
+        )
+    } < 0
+    {
+        return Err(io::Error::last_os_error().to_string());
+    }
+    Ok(move || {
+        let _out = out; // Keep the watched descriptor open through kevent.
+        loop {
+            let mut event = register(0, 0, 0);
+            // SAFETY: kevent may write at most one event to the live output buffer.
+            let count = unsafe {
+                libc::kevent(
+                    queue.as_raw_fd(),
+                    std::ptr::null(),
+                    0,
+                    &mut event,
+                    1,
+                    std::ptr::null(),
+                )
+            };
+            if count < 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(error.to_string());
+            }
+            if event.filter == libc::EVFILT_READ || event.flags & libc::EV_EOF != 0 {
+                return Ok(());
+            }
+        }
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn stdout_watcher(
+    out: std::fs::File,
+    wake: &'static cito_native::support::WakePipe,
+) -> Result<impl FnOnce() -> Result<(), String>, String> {
+    Ok(move || {
+        // poll reports ERR/HUP even with no requested readiness events on Linux.
+        cito_native::support::poll_until(
+            &mut [
+                libc::pollfd {
+                    fd: out.as_raw_fd(),
+                    events: 0,
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: wake.read_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+            ],
+            None,
+        )?;
+        Ok(())
+    })
+}
+
+// Cancel outstanding writes before any error or EOF path joins sidecar readers.
+struct StopOutput(Option<std::thread::JoinHandle<()>>);
+impl Drop for StopOutput {
+    fn drop(&mut self) {
+        stdio_signal(0);
+        if let Some(watcher) = self.0.take() {
+            let _ = watcher.join();
+        }
+    }
+}
+
 fn pop_stdio_line(pending: &mut Vec<u8>) -> Result<Option<String>, String> {
     if let Some(end) = pending.iter().position(|b| *b == b'\n') {
-        if end > 1_048_576 {
+        if end > DAEMON_FRAME_LIMIT {
             return Err("MCP line exceeds 1 MiB".into());
         }
         let bytes = pending.drain(..=end).collect();
@@ -134,7 +274,7 @@ fn pop_stdio_line(pending: &mut Vec<u8>) -> Result<Option<String>, String> {
             .map(Some)
             .map_err(|e| e.to_string());
     }
-    if pending.len() > 1_048_576 {
+    if pending.len() > DAEMON_FRAME_LIMIT {
         return Err("MCP line exceeds 1 MiB".into());
     }
     Ok(None)
@@ -264,6 +404,31 @@ fn run_mcp_stdio() -> Result<(), String> {
     let generation = || std::fs::metadata(&executable).map(|m| (m.dev(), m.ino()));
     let original = generation().map_err(|e| e.to_string())?;
     let (config, plugins) = load_native_config()?;
+    let stdout = std::fs::File::from(
+        std::io::stdout()
+            .as_fd()
+            .try_clone_to_owned()
+            .map_err(|e| e.to_string())?,
+    );
+    use std::os::unix::fs::FileTypeExt;
+    let kind = stdout.metadata().map_err(|e| e.to_string())?.file_type();
+    let mut sidecars = vec![];
+    let mut stop_output = StopOutput(None);
+    if kind.is_fifo() || kind.is_socket() {
+        let watch = stdout_watcher(stdout.try_clone().map_err(|e| e.to_string())?, wake)?;
+        let failures = failures.clone();
+        stop_output.0 = Some(
+            std::thread::Builder::new()
+                .name("cito-stdout".into())
+                .spawn(move || {
+                    if let Err(error) = watch() {
+                        let _ = failures.send(format!("Cannot watch MCP stdout: {error}"));
+                    }
+                    stdio_signal(0);
+                })
+                .map_err(|e| e.to_string())?,
+        );
+    }
     ensure_daemon(&config)?;
     let endpoint = cito_native::support::enclosing_endpoint_pid_for(
         &plugins,
@@ -273,14 +438,9 @@ fn run_mcp_stdio() -> Result<(), String> {
         // SAFETY: getppid only reads the process parent.
         unsafe { libc::getppid() as u32 },
     );
-    let stdout = std::io::stdout()
-        .as_fd()
-        .try_clone_to_owned()
-        .map_err(|e| e.to_string())?;
-    let lock = Arc::new(Mutex::new(std::fs::File::from(stdout)));
+    let lock = Arc::new(Mutex::new(stdout));
     let initialized = Arc::new(AtomicBool::new(false));
     let mut capabilities = json!({});
-    let mut sidecars = vec![];
     for plugin in plugins.agent_plugins() {
         if STDIO_STOP.load(Ordering::Acquire) {
             break;
@@ -320,7 +480,7 @@ fn run_mcp_stdio() -> Result<(), String> {
                 .ok_or("Plugin stdout unavailable")?;
             let request = json!({"op":"stdio_sidecar","endpoint_pid":endpoint,"cwd":env::current_dir().ok(),"state_dir":config.state_dir,"env":sidecar_env(&plugin.caller_env, |key| env::var_os(key))});
             let mut input = input.ok_or("Plugin stdin unavailable")?;
-            write_frame(&mut input, &request, wake, deadline)?;
+            write_frame(&mut input, &request, wake, deadline).map_err(|e| e.to_string())?;
             *sidecar
                 .input
                 .lock()
@@ -337,14 +497,8 @@ fn run_mcp_stdio() -> Result<(), String> {
                     .name("cito-sidecar".into())
                     .spawn(move || {
                         let mut pending = Vec::new();
-                        let mut next = || {
-                            let line =
-                                read_stdio_line(&mut pending, stdout.as_raw_fd(), stop.read_fd())?;
-                            if line.as_ref().is_some_and(|s| s.len() > 1_048_576) {
-                                return Err("Sidecar line exceeds 1 MiB".to_string());
-                            }
-                            Ok(line)
-                        };
+                        let mut next =
+                            || read_stdio_line(&mut pending, stdout.as_raw_fd(), stop.read_fd());
                         let ready = next()
                             .map_err(|e| e.to_string())
                             .and_then(|line| {
@@ -384,8 +538,6 @@ fn run_mcp_stdio() -> Result<(), String> {
                             }
                             if let Err(error) = output(&out, &v) {
                                 let _ = failures.send(format!("MCP stdout write failed: {error}"));
-                                STDIO_STOP.store(true, Ordering::Relaxed);
-                                wake.notify();
                                 break;
                             }
                         }
@@ -423,19 +575,12 @@ fn run_mcp_stdio() -> Result<(), String> {
                 sidecars.push(child);
                 merge(&mut capabilities, &patch)
             }
+            Err(_) if STDIO_STOP.load(Ordering::Acquire) => break,
             Err(e) => eprintln!("cito-mcp sidecar {}: {e}", plugin.id),
         }
     }
     let stdio_meta = json!({"endpoint_pid":endpoint,"caller_env":plugins.capture_caller_env()});
     let mut pending = Vec::new();
-    // Interrupt sidecar output before any error or EOF path joins the readers.
-    struct StopOutput;
-    impl Drop for StopOutput {
-        fn drop(&mut self) {
-            stdio_signal(0);
-        }
-    }
-    let stop_output = StopOutput;
     while let Some(line) = read_stdio_line(&mut pending, libc::STDIN_FILENO, wake.read_fd())? {
         let mut req = match cito_native::core::mcp_protocol::parse_json_rpc(line.as_bytes()) {
             Ok(req) => req,
@@ -456,6 +601,18 @@ fn run_mcp_stdio() -> Result<(), String> {
             }
             req["params"]["_meta"]["_stdio"] = stdio_meta.clone();
         }
+        let body = req.to_string();
+        if body.len() > DAEMON_FRAME_LIMIT {
+            if let Some(id) = req.get("id") {
+                output(
+                    &lock,
+                    &json!({"jsonrpc":"2.0","id":id,"error":{
+                        "code":-32600,"message":"Request body exceeds 1 MiB"
+                    }}),
+                )?;
+            }
+            continue;
+        }
         // Probe each subsequent request before forwarding. A failed mutating
         // request is reported once and is never replayed after uncertain delivery.
         let result = load_native_config_only().and_then(|current| {
@@ -470,12 +627,9 @@ fn run_mcp_stdio() -> Result<(), String> {
             if STDIO_STOP.load(std::sync::atomic::Ordering::Relaxed) {
                 return Err("MCP transport stopped".into());
             }
-            http_post_mcp_cancellable(
-                current.daemon_port,
-                &req.to_string(),
-                Duration::from_secs(60),
-                &|| STDIO_STOP.load(Ordering::Acquire),
-            )
+            current.post_mcp_cancellable(&body, Duration::from_secs(60), &|| {
+                STDIO_STOP.load(Ordering::Acquire)
+            })
         });
         if STDIO_STOP.load(Ordering::Acquire) {
             break;
@@ -524,7 +678,11 @@ fn requested_usage(
         _ => return Ok(None),
     };
     cli::command_usage(command).map(Some).ok_or_else(|| {
-        format!("Unknown command '{command}'. Run cito help for available commands.")
+        if command.starts_with('-') {
+            cli::unknown_flag(command)
+        } else {
+            format!("Unknown command '{command}'. Run cito help for available commands.")
+        }
     })
 }
 
@@ -540,16 +698,29 @@ fn main() {
         .and_then(|s| Path::new(s).file_name())
         .and_then(|s| s.to_str())
         .unwrap_or("");
+    match &args[1..] {
+        [cmd, tail @ ..]
+            if matches!(cmd.as_str(), "--version" | "-v" | "daemon" | "mcp-stdio")
+                && !tail.is_empty()
+                && !(matches!(cmd.as_str(), "daemon" | "mcp-stdio")
+                    && matches!(tail, [help] if matches!(help.as_str(), "--help" | "-h" | "help"))) =>
+        {
+            cli::exit_cli_error("cito", &format!("Unexpected arguments for {cmd}"));
+        }
+        _ => {}
+    }
+    let print_stdout =
+        |args| cli::write_stdout(args).unwrap_or_else(|e| cli::exit_cli_error("cito", &e));
     match requested_usage(argv0, &args[1..], std::io::stdin().is_terminal()) {
         Ok(Some(usage)) => {
-            println!("{usage}");
+            print_stdout(format_args!("{usage}\n"));
             return;
         }
         Ok(None) => {}
         Err(error) => cli::exit_cli_error("cito", &error),
     }
     match args.get(1).map(String::as_str) {
-        Some("--version" | "-v") => println!("cito v{CITO_VERSION}"),
+        Some("--version" | "-v") => print_stdout(format_args!("cito v{CITO_VERSION}\n")),
         #[cfg(target_os = "macos")]
         Some("--apply-staged-update") => {
             if let Err(error) = cito_native::core::updater::apply_staged_update(&args[2..]) {
@@ -585,6 +756,9 @@ fn main() {
             } else {
                 run_mcp_stdio().unwrap_or_else(|e| cli::exit_cli_error("cito-mcp", &e))
             }
+        }
+        Some(flag) if flag.starts_with('-') => {
+            cli::exit_cli_error("cito-native", &cli::unknown_flag(flag))
         }
         Some(other) => cli::exit_cli_error("cito-native", &format!("unknown subcommand '{other}'")),
     }

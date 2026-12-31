@@ -1,4 +1,11 @@
 use super::*;
+#[cfg(debug_assertions)]
+use std::{
+    io,
+    net::TcpStream,
+    os::unix::fs::OpenOptionsExt,
+    time::{Duration, Instant},
+};
 
 #[test]
 fn opening_settings_projects_current_remote_mcp_advertisements() {
@@ -49,6 +56,206 @@ fn opening_settings_projects_current_remote_mcp_advertisements() {
     f.action_ok(json!({"op":"hub_action","action":"reconnect","hub":"work"}));
     expect(Value::Null, Value::Null);
     disabled.shutdown();
+    engine.shutdown();
+}
+
+#[test]
+fn ipv6_wildcard_sharing_advertises_an_ipv6_lan_endpoint() {
+    let f = Fixture::new(json!({}));
+    f.daemon(&[("CITO_DISABLE_TAILSCALE_PROBE", "1")]);
+    f.action_ok(
+        json!({"op":"set_host_hub","enabled":true,"bind":"::","port":0,"auth_mode":"none"}),
+    );
+    let snapshot = f.snapshot();
+    let host = &snapshot["settings"]["host_hub"];
+    assert_eq!(host["running"], true);
+    assert!(host["tailscale_url"].is_null(), "{host}");
+    let url = url::Url::parse(host["lan_url"].as_str().unwrap()).unwrap();
+    let Some(url::Host::Ipv6(address)) = url.host() else {
+        panic!("Expected IPv6: {url}")
+    };
+    assert!(
+        !address.is_unspecified() && !address.is_unicast_link_local(),
+        "{url}"
+    );
+    let socket = std::net::SocketAddr::new(address.into(), url.port().unwrap());
+    std::net::TcpStream::connect_timeout(&socket, std::time::Duration::from_secs(2)).unwrap();
+}
+
+#[cfg(debug_assertions)]
+fn assert_shared_hub_daemon_exit(f: &Fixture, daemon: usize, shared: u16, started: Instant) {
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "Shutdown took {elapsed:?}"
+    );
+    for port in [f.port, shared] {
+        let address = ([127, 0, 0, 1], port).into();
+        let error = TcpStream::connect_timeout(&address, Duration::from_millis(200)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused, "{address}");
+    }
+    let status = f.wait_for_exit(daemon, Duration::ZERO);
+    assert!(status.success(), "{status}: {}", f.output(daemon, true));
+    eprintln!(
+        "Daemon {} exited {status} in {elapsed:?}; both listeners closed",
+        f.pid(daemon)
+    );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn shared_hub_advertisement_is_idle_on_explicit_bind_and_projects_success_on_wildcard() {
+    let f = Fixture::new(
+        json!({"host_hub":{"enabled":true,"bind":"127.0.0.1","port":0,"auth_mode":"none"}}),
+    );
+    let status = f.dir.join("tailscale");
+    let called = f.home.join("status-called");
+    script(
+        &status,
+        r#"#!/bin/sh
+[ "$#" -eq 2 ] && [ "$1" = status ] && [ "$2" = --json ] || exit 1
+printf '%s\n' "$$" > "$HOME/status-called"
+printf '%s\n' '{"BackendState":"Running","Self":{"Online":true,"DNSName":"device.example.test."}}'
+"#,
+    );
+    let env = [("CITO_TEST_TAILSCALE_BIN", status.to_str().unwrap())];
+    let quit = |daemon, shared| {
+        let started = Instant::now();
+        f.action_ok(json!({"op":"quit"}));
+        wait_for(Duration::from_secs(2), || f.exited(daemon));
+        assert_shared_hub_daemon_exit(&f, daemon, shared, started);
+    };
+    let daemon = f.daemon(&env);
+    let host = f.snapshot()["settings"]["host_hub"].clone();
+    assert_eq!(host["running"], true);
+    assert!(host["tailscale_url"].is_null());
+    quit(daemon, host["port"].as_u64().unwrap() as u16);
+    assert!(!called.exists(), "Explicit bind must not start discovery");
+
+    fs::write(
+        &f.config,
+        json!({"host_hub":{"enabled":true,"bind":"0.0.0.0","port":0,"auth_mode":"none"}})
+            .to_string(),
+    )
+    .unwrap();
+    let daemon = f.daemon(&env);
+    let mut snapshot = Value::Null;
+    wait_for(Duration::from_secs(3), || {
+        snapshot = f.snapshot();
+        assert_eq!(
+            snapshot["settings"]["host_hub"]["running"], true,
+            "{}",
+            snapshot["settings"]["host_hub"]
+        );
+        snapshot["settings"]["host_hub"]["tailscale_url"].is_string()
+    });
+    let host = &snapshot["settings"]["host_hub"];
+    let shared = host["port"].as_u64().unwrap() as u16;
+    let endpoint = format!("http://device.example.test:{shared}");
+    assert_eq!(host["running"], true);
+    assert_eq!(host["endpoint_url"], endpoint);
+    assert_eq!(host["tailscale_url"], endpoint);
+    assert_eq!(host["tailscale_mcp_url"], format!("{endpoint}/mcp"));
+    let pid = fs::read_to_string(called)
+        .unwrap()
+        .trim()
+        .parse::<i32>()
+        .unwrap();
+    assert_probe_reaped(pid);
+    quit(daemon, shared);
+}
+
+#[cfg(debug_assertions)]
+fn assert_probe_reaped(pid: i32) {
+    assert!(pid > 1);
+    for target in [pid, -pid] {
+        // SAFETY: signal zero only queries existence; negative pid selects the group.
+        assert_eq!(
+            unsafe { libc::kill(target, 0) },
+            -1,
+            "Probe PID/PGID {target} still exists"
+        );
+        assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+    }
+    eprintln!("Probe PID/PGID {pid} absent before fixture cleanup");
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn shared_hub_advertisement_sigterm_reaps_blocked_status_while_remote_hub_progresses() {
+    use cito_native::core::{auth::HubAuth, hub::HubEngine};
+
+    let remote_port = port();
+    let f = Fixture::new(json!({"hubs":{"local":{"url":"local://"},"work":{
+        "url":format!("http://127.0.0.1:{remote_port}"),"authMode":"token","token":"fixture-token","autoListen":false
+    }},"host_hub":{"enabled":true,"bind":"0.0.0.0","port":0,"auth_mode":"none"}}));
+    let engine = HubEngine::open(&f.dir.join("remote")).unwrap();
+    let auth = HubAuth::new("token", Some("fixture-token".into()), None, None).unwrap();
+    let status = f.dir.join("tailscale");
+    let fifo = f.dir.join("probe.fifo");
+    let (ok, _, err) = f.command("/usr/bin/mkfifo", &[fifo.to_str().unwrap()], "");
+    assert!(ok, "{err}");
+    // Darwin and Linux allow a read/write FIFO open. Holding the sole writer
+    // keeps the helper blocked; dropping it also releases the helper on panic.
+    let gate = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&fifo)
+        .unwrap();
+    script(
+        &status,
+        r#"#!/bin/sh
+[ "$#" -eq 2 ] && [ "$1" = status ] && [ "$2" = --json ] || exit 1
+trap '' TERM
+exec 3<"$PROBE_FIFO"
+printf '%s\n' "$$" > "$HOME/status-blocked"
+read -r unused <&3
+"#,
+    );
+    let daemon = f.daemon(&[
+        ("CITO_TEST_TAILSCALE_BIN", status.to_str().unwrap()),
+        ("PROBE_FIFO", fifo.to_str().unwrap()),
+    ]);
+    let marker = f.home.join("status-blocked");
+    let mut pid = None;
+    wait_for(Duration::from_secs(3), || {
+        pid = fs::read_to_string(&marker)
+            .ok()
+            .and_then(|text| text.strip_suffix('\n')?.parse::<i32>().ok());
+        pid.is_some()
+    });
+    let pid = pid.unwrap();
+    assert!(pid > 1);
+    let connected = |snapshot: &Value| {
+        snapshot["hubs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|hub| hub["name"] == "work" && hub["status"] == "connected")
+    };
+    assert!(!connected(&f.snapshot()));
+    let remote = engine.start_server("127.0.0.1", remote_port, auth).unwrap();
+    // Only observe public snapshots; no reconnect action drives the remote Hub.
+    let mut snapshot = Value::Null;
+    wait_for(Duration::from_millis(450), || {
+        snapshot = f.snapshot();
+        connected(&snapshot)
+    });
+    let host = &snapshot["settings"]["host_hub"];
+    assert_eq!(host["running"], true);
+    assert!(host["tailscale_url"].is_null());
+    let shared = host["port"].as_u64().unwrap() as u16;
+    // SAFETY: getpgid only queries process membership. The marker came from
+    // the blocked helper; the fixture has not closed or written to its gate.
+    assert_eq!(unsafe { libc::getpgid(pid) }, pid);
+    let started = Instant::now();
+    f.signal(daemon, libc::SIGTERM);
+    wait_for(Duration::from_secs(2), || f.exited(daemon));
+    assert_probe_reaped(pid);
+    assert_shared_hub_daemon_exit(&f, daemon, shared, started);
+    drop(gate);
+    remote.shutdown();
     engine.shutdown();
 }
 
@@ -2168,7 +2375,7 @@ fn cli_partial_purge_reports_committed_reset_online_and_offline() {
 }
 
 #[test]
-fn cli_purge_config_write_failure_does_not_report_commit_or_delete_data() {
+fn cli_purge_config_write_failure_preserves_data_and_reports_the_live_detach_prefix() {
     for live in [false, true] {
         let mut f = Fixture::new(json!({"global_shortcut":"disabled"}));
         // A valid basename and .lock fit NAME_MAX; the atomic-write temp suffix does not.
@@ -2178,6 +2385,13 @@ fn cli_purge_config_write_failure_does_not_report_commit_or_delete_data() {
         f.env
             .insert("CITO_CONFIG_PATH".into(), f.config.to_str().unwrap().into());
         let _daemon = live.then(|| f.daemon(&[]));
+        if live {
+            f.action_ok(json!({"op":"set_human_device","hub":"local","attach":true}));
+            assert!(f
+                .rows("SELECT status FROM local_listeners WHERE harness='human'")
+                .iter()
+                .any(|row| row["status"] == "ACTIVE"));
+        }
         let token = f.state.join("oidc-token-keep.json");
         fs::write(&token, "keep").unwrap();
         let (ok, out, err) = f.command(
@@ -2185,7 +2399,18 @@ fn cli_purge_config_write_failure_does_not_report_commit_or_delete_data() {
             &["setup", "--disconnect-all", "--purge-data", "--json"],
             "",
         );
-        assert!(!ok && out.is_empty(), "live={live}: {out} {err}");
+        assert!(!ok, "live={live}: {out} {err}");
+        if live {
+            let receipt: Value = serde_json::from_str(&out).unwrap();
+            assert_eq!(receipt["committed"], true, "{receipt}");
+            assert_eq!(receipt["ok"], false, "{receipt}");
+            assert!(f
+                .rows("SELECT status FROM local_listeners WHERE harness='human'")
+                .iter()
+                .any(|row| row["status"] == "UNLISTENED"));
+        } else {
+            assert!(out.is_empty(), "{out}");
+        }
         assert!(err.contains("File name too long"), "{err}");
         let mut lock = f.config.as_os_str().to_owned();
         lock.push(".lock");
@@ -3186,7 +3411,22 @@ class Relay(http.server.BaseHTTPRequestHandler):
  def log_message(self, *args): pass
  def do_GET(self):
   if self.path == '/v1/events':
-   return self.reply(503, {'ok':False, 'error':'HUB_UNAVAILABLE: No event stream in fixture'})
+   if mode_file.read_text() != 'events':
+    return self.reply(503, {'ok':False, 'error':'HUB_UNAVAILABLE: No event stream in fixture'})
+   # Stream the real Hub's notifications for live lease transitions. No local
+   # wire frame is manufactured from the RPC requests or test expectations.
+   with contextlib.closing(http.client.HTTPConnection('127.0.0.1', int(sys.argv[1]), timeout=8)) as hub:
+    hub.request('GET', self.path, headers={'Accept':'text/event-stream', 'X-Cito-User':self.headers.get('X-Cito-User', 'local')})
+    response = hub.getresponse()
+    self.send_response(response.status)
+    self.send_header('Content-Type', response.getheader('Content-Type'))
+    self.end_headers()
+    try:
+     while mode_file.read_text() == 'events' and (chunk := response.read1(8192)):
+      self.wfile.write(chunk)
+    except (BrokenPipeError, ConnectionResetError, TimeoutError):
+     pass
+   return
   self.forward(None)
  def do_POST(self):
   request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
@@ -3487,8 +3727,15 @@ fn rolling_hub_replays_offline_this_mac_policy_only_with_cas() {
     f.stop(daemon);
     f.daemon(&[]);
     assert_eq!(device()["desired_revision"], 0);
-    for variant in ["no-cas", "absent-cas"] {
+    // This relay deliberately has no event stream. Model each rolling upgrade
+    // as a real RPC reconnect, not an invisible capability flip mid-connection.
+    let roll_to = |variant| {
+        mode("offline");
+        wait(|| snapshot()["connected"] == false);
         mode(variant);
+    };
+    for variant in ["no-cas", "absent-cas"] {
+        roll_to(variant);
         wait(|| {
             snapshot();
             f.frames_for(relay, "device_control_report")
@@ -3507,7 +3754,7 @@ fn rolling_hub_replays_offline_this_mac_policy_only_with_cas() {
             .frames_for(relay, "host_control")
             .any(|frame| frame["mode"] == variant));
     }
-    mode("current");
+    roll_to("current");
     wait(|| {
         snapshot();
         device()["applied_revision"].as_i64().unwrap() > 0
@@ -3579,6 +3826,8 @@ fn rolling_hub_replays_offline_this_mac_policy_only_with_cas() {
     );
     assert_eq!(pending["decision_status"], "pending");
     let legacy = || rpc(upstream, "device_control_get", json!({"host_id":"legacy"}));
+    mode("events");
+    wait(|| snapshot()["capabilities"]["sse_live"] == true);
     let mut renewal = json!({"node_id":attached["record"]["listener_id"],"channel_id":"legacy:human","host_name":"legacy.local","host_id":"legacy","owner_token":"legacy-owner","binding_generation":1});
     for op in ["human_device_attach", "human_device_heartbeat"] {
         assert_eq!(legacy()["supports_remote_management"], true);
@@ -3604,13 +3853,11 @@ fn rolling_hub_replays_offline_this_mac_policy_only_with_cas() {
             wait(|| projection("legacy")["device_can_manage"] == true);
         }
     }
-    let denied = rpc(
-        upstream,
-        "approval_decide",
-        json!({"approval_id":pending["approval_id"],"decision":"trust"}),
-    );
-    assert_eq!(denied["execution_status"], "superseded");
-    assert_eq!(denied["grant_status"], "unchanged");
+    let denied = f.action_ok(json!({"op":"approval_decide","hub":"work",
+        "approval_id":pending["approval_id"],"decision":"trust"}));
+    assert_eq!(denied["committed"], false);
+    assert_eq!(denied["settlement"]["execution_status"], "superseded");
+    assert_eq!(denied["settlement"]["grant_status"], "unchanged");
     assert_eq!(
         rpc(upstream, "session_grants", json!({}))["grants"],
         json!([])
@@ -4135,12 +4382,31 @@ fn cli_removal_purges_only_removed_hub_across_reload_and_restart() {
             1
         );
     }
+    // Force a committed CLI removal to leave a cleanup marker behind. The
+    // replacement daemon starts without any pre-removal in-memory profile.
+    let credential = f.state.join("oidc-token-work.json");
+    fs::remove_file(&credential).unwrap();
+    fs::create_dir(&credential).unwrap();
     let (ok, out, err) = f.command(
         NATIVE,
         &["setup", "--remove-hub", "work", "--no-login-item", "--json"],
         "",
     );
     assert!(ok, "{out}\n{err}");
+    let committed = read_json(&f.config);
+    assert!(committed["hubs"].get("work").is_none());
+    assert_eq!(
+        committed["pending_hub_removals"]["work"]
+            .as_str()
+            .unwrap()
+            .len(),
+        32
+    );
+    f.stop(daemon);
+    fs::remove_dir(&credential).unwrap();
+    fs::write(&credential, "credential left by interrupted cleanup").unwrap();
+    let daemon = f.daemon(&[]);
+    wait(|| read_json(&f.config).get("pending_hub_removals").is_none());
     for restart in [false, true] {
         if restart {
             f.stop(daemon);

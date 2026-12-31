@@ -2,7 +2,7 @@ use super::publication::{copy_dir_recursive, publish_directory, Candidate};
 use crate::core::primitives::CITO_VERSION;
 use crate::plugins::{
     self, resolve_package_root, selected_plugin_dir, stable_path, staged_plugins_dir,
-    valid_plugin_command, LoadedPlugins, PluginDescriptor,
+    LoadedPlugins, PluginDescriptor,
 };
 use crate::support::{shell_quote, try_random_hex};
 use std::{
@@ -33,11 +33,7 @@ fn is_plugin_dir_intact(
     if !dir.join("plugin.json").is_file() {
         return false;
     }
-    if plugin
-        .command
-        .first()
-        .is_some_and(|cmd| !valid_plugin_command(dir, cmd))
-    {
+    if !plugin.command_is_executable_in(dir) {
         return false;
     }
     !plugin.is_builtin
@@ -174,9 +170,9 @@ fn ensure_plugins_staged<'a>(
         }
         let source = bundled
             .as_ref()
-            .filter(|p| valid_plugin_command(&p.plugin_dir, &p.command[0]))
+            .filter(|p| p.command_is_executable_in(&p.plugin_dir))
             .unwrap_or(plugin);
-        if !valid_plugin_command(&source.plugin_dir, &source.command[0]) {
+        if !source.command_is_executable_in(&source.plugin_dir) {
             return Err(format!(
                 "PLUGIN_LOAD_ERROR: Invalid staged executable for {}",
                 plugin.id
@@ -188,7 +184,7 @@ fn ensure_plugins_staged<'a>(
         let staged = candidate.join("plugins").join(&plugin.id);
         copy_dir_recursive(&source.plugin_dir, &staged, plugin_source_only)?;
         let parsed = plugins::parse_manifest_dir(&staged, true)?;
-        if !valid_plugin_command(&staged, &parsed.command[0]) {
+        if !parsed.command_is_executable_in(&staged) {
             return Err(format!(
                 "PLUGIN_LOAD_ERROR: Invalid staged executable for {}",
                 plugin.id
@@ -247,18 +243,23 @@ fn stage_shims(
     candidate: &Path,
     shims: &[(&str, String)],
 ) -> Result<Option<PathBuf>, String> {
-    if fs::symlink_metadata(bin)
-        .is_ok_and(|meta| meta.is_dir() && meta.permissions().mode() & 0o7777 == 0o700)
-        && shims.iter().all(|(name, script)| {
-            let path = bin.join(name);
-            fs::symlink_metadata(&path).is_ok_and(|meta| matches_cli_shim(&path, &meta, script))
-        })
-    {
-        return Ok(None);
-    }
     let bin_dir = candidate.join("bin");
-    if bin.exists() {
-        copy_dir_recursive(bin, &bin_dir, |_, _| false)?;
+    match fs::symlink_metadata(bin) {
+        Ok(meta) if meta.is_dir() => {
+            if meta.permissions().mode() & 0o7777 == 0o700
+                && shims.iter().all(|(name, script)| {
+                    let path = bin.join(name);
+                    fs::symlink_metadata(&path)
+                        .is_ok_and(|meta| matches_cli_shim(&path, &meta, script))
+                })
+            {
+                return Ok(None);
+            }
+            copy_dir_recursive(bin, &bin_dir, |_, _| false)?;
+        }
+        Ok(_) => return Err(format!("Not a directory: {}", bin.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.to_string()),
     }
     fs::create_dir_all(&bin_dir).map_err(|e| e.to_string())?;
     fs::set_permissions(&bin_dir, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;

@@ -3,16 +3,17 @@ use super::profile::{state_dir_from_env, NativeConfig};
 use super::runtime::stdio_only_command;
 use crate::core::http_client::{http_request, HttpDeadline, HTTP_TLS, RPC_BODY_LIMIT};
 use crate::core::primitives::{parse_semver, CITO_VERSION};
-use crate::support::try_random_hex;
+use crate::support::{self, try_random_hex};
 use serde_json::Value;
 use std::env;
 use std::fs;
 #[cfg(test)]
 use std::io::Read;
-use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+#[cfg(target_os = "macos")]
+use std::process::Command;
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 pub struct HttpResponse {
@@ -90,30 +91,29 @@ pub fn read_loopback_secret(state_dir: &Path) -> Result<Option<String>, String> 
 
 fn daemon_request(
     port: u16,
-    method: &str,
     path: &str,
-    body: Option<&str>,
+    post: Option<(&Path, &str)>,
     deadline: HttpDeadline<'_>,
 ) -> Result<HttpResponse, String> {
     let url =
         url::Url::parse(&format!("http://127.0.0.1:{port}{path}")).map_err(|e| e.to_string())?;
     let mut headers = Vec::new();
     let secret;
-    if body.is_some() {
+    if let Some((state_dir, _)) = post {
         headers.extend([
             ("Content-Type", "application/json"),
             ("Accept", "application/json, text/event-stream"),
         ]);
-        secret = read_loopback_secret(&state_dir_from_env()?)?;
+        secret = read_loopback_secret(state_dir)?;
         if let Some(value) = secret.as_deref() {
             headers.push((LOOPBACK_AUTH_HEADER, value));
         }
     }
     let response = http_request(
         &url,
-        method,
+        if post.is_some() { "POST" } else { "GET" },
         &headers,
-        body.map(str::as_bytes),
+        post.map(|(_, body)| body.as_bytes()),
         deadline,
         &HTTP_TLS,
     )
@@ -127,35 +127,56 @@ pub fn http_post_mcp(port: u16, body: &str, timeout: Duration) -> Result<HttpRes
     http_post_json(port, "/mcp", body, timeout)
 }
 
-pub fn http_post_mcp_cancellable(
-    port: u16,
-    body: &str,
-    timeout: Duration,
-    cancelled: &dyn Fn() -> bool,
-) -> Result<HttpResponse, String> {
-    daemon_request(
-        port,
-        "POST",
-        "/mcp",
-        Some(body),
-        HttpDeadline {
-            cancelled: Some(cancelled),
-            ..HttpDeadline::uncancelled(Instant::now() + timeout)
-        },
-    )
-}
-
 pub fn http_post_json(
     port: u16,
     path: &str,
     body: &str,
     timeout: Duration,
 ) -> Result<HttpResponse, String> {
+    post_json_for(port, &state_dir_from_env()?, path, body, timeout)
+}
+
+impl NativeConfig {
+    /// Send a request using this profile's own credentials, independent of the
+    /// invoking process environment. Port-only callers select the ambient profile.
+    pub fn post_json(
+        &self,
+        path: &str,
+        body: &str,
+        timeout: Duration,
+    ) -> Result<HttpResponse, String> {
+        post_json_for(self.daemon_port, &self.state_dir, path, body, timeout)
+    }
+
+    pub fn post_mcp_cancellable(
+        &self,
+        body: &str,
+        timeout: Duration,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<HttpResponse, String> {
+        daemon_request(
+            self.daemon_port,
+            "/mcp",
+            Some((&self.state_dir, body)),
+            HttpDeadline {
+                cancelled: Some(cancelled),
+                ..HttpDeadline::uncancelled(Instant::now() + timeout)
+            },
+        )
+    }
+}
+
+fn post_json_for(
+    port: u16,
+    state_dir: &Path,
+    path: &str,
+    body: &str,
+    timeout: Duration,
+) -> Result<HttpResponse, String> {
     daemon_request(
         port,
-        "POST",
         path,
-        Some(body),
+        Some((state_dir, body)),
         HttpDeadline::uncancelled(Instant::now() + timeout),
     )
 }
@@ -164,6 +185,7 @@ pub fn http_post_json(
 pub struct DaemonHealth {
     pub pid: i32,
     pub version: Option<String>,
+    start: Option<String>,
 }
 
 const HEALTH_PROBE_TIMEOUT: Duration = Duration::from_millis(500);
@@ -175,7 +197,6 @@ pub fn probe_daemon_health(config: &NativeConfig) -> Option<DaemonHealth> {
 fn probe_daemon_health_until(config: &NativeConfig, deadline: Instant) -> Option<DaemonHealth> {
     let resp = daemon_request(
         config.daemon_port,
-        "GET",
         "/health",
         None,
         HttpDeadline::uncancelled(deadline),
@@ -208,12 +229,17 @@ pub(super) fn daemon_health_from_json(config: &NativeConfig, val: &Value) -> Opt
     Some(DaemonHealth {
         pid: pid as i32,
         version,
+        start: match obj.get("startIdentity") {
+            Some(value) => Some(value.as_str()?.to_owned()),
+            None => support::process_start(pid as u32),
+        },
     })
 }
 
 pub(in crate::core) const APP_BUNDLE_ID: &str = "one.tefx.cito";
 
 // The bundle name is user-selected and survives an in-place exchange under staging.
+#[cfg(target_os = "macos")]
 pub(in crate::core) fn native_app_bundle(executable: &Path) -> Option<&Path> {
     executable.ancestors().nth(3).filter(|app| {
         app.extension().is_some_and(|ext| ext == "app")
@@ -223,14 +249,21 @@ pub(in crate::core) fn native_app_bundle(executable: &Path) -> Option<&Path> {
 
 /// A matching health response alone cannot authorize signaling an arbitrary PID.
 pub fn verify_daemon_process(pid: i32) -> Result<(), String> {
-    let invalid = "Cannot verify daemon process ownership and executable";
-    if pid <= 1 || pid as u32 == std::process::id() {
-        return Err(invalid.into());
-    }
     let pid = pid as u32;
-    let started = crate::support::process_start(pid).ok_or(invalid)?;
+    let started = support::process_start(pid).ok_or(INVALID_DAEMON_PROCESS)?;
+    verify_daemon_instance(pid, &started, None)
+}
+
+const INVALID_DAEMON_PROCESS: &str = "Cannot verify daemon process ownership and executable";
+
+pub(in crate::core) fn verify_daemon_instance(
+    pid: u32,
+    started: &str,
+    _config: Option<&NativeConfig>,
+) -> Result<(), String> {
+    let invalid = INVALID_DAEMON_PROCESS;
     // Detached daemons need not descend from the caller's discovery root.
-    if !crate::support::same_user_process(pid) {
+    if pid <= 1 || pid == std::process::id() || !support::same_user_process(pid) {
         return Err(invalid.into());
     }
     let executable = crate::support::process_executable_path(pid).ok_or(invalid)?;
@@ -238,17 +271,36 @@ pub fn verify_daemon_process(pid: i32) -> Result<(), String> {
     // For another installation (including the displaced app), verify the signed
     // bundle identity and its nested helper seal. Local builds are ad-hoc signed.
     if crate::support::process_executable_path(std::process::id()).as_ref() != Some(&executable) {
-        let app = native_app_bundle(&executable).ok_or(invalid)?;
-        let verified = Command::new("/usr/bin/codesign")
-            .args(["--verify", "--deep", "--strict", "-R"])
-            .arg(format!("=identifier \"{APP_BUNDLE_ID}\""))
-            .arg(app)
-            .stderr(Stdio::null())
-            .status();
-        if !verified.is_ok_and(|status| status.success())
-            || crate::support::process_executable_path(pid).as_ref() != Some(&executable)
+        #[cfg(target_os = "macos")]
         {
-            return Err(invalid.into());
+            let app = native_app_bundle(&executable).ok_or(invalid)?;
+            let verified = Command::new("/usr/bin/codesign")
+                .args(["--verify", "--deep", "--strict", "-R"])
+                .arg(format!("=identifier \"{APP_BUNDLE_ID}\""))
+                .arg(app)
+                .stderr(Stdio::null())
+                .status();
+            if !verified.is_ok_and(|status| status.success()) {
+                return Err(invalid.into());
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            if !executable
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| {
+                    matches!(
+                        name.strip_suffix(" (deleted)").unwrap_or(name),
+                        "cito" | "cito-native"
+                    )
+                })
+            {
+                return Err(invalid.into());
+            }
+            if let Some(config) = _config {
+                verify_linux_launch_profile(pid, &config.state_dir)?;
+            }
         }
     }
     let command = crate::support::process_command(pid)?;
@@ -259,39 +311,71 @@ pub fn verify_daemon_process(pid: i32) -> Result<(), String> {
         None => launcher.is_some_and(|name| name == "Cito"),
         _ => false,
     };
-    if !daemon || crate::support::process_start(pid).as_ref() != Some(&started) {
+    if !daemon
+        || support::process_executable_path(pid).as_ref() != Some(&executable)
+        || !support::process_instance_matches(pid, started)
+    {
         return Err(invalid.into());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn verify_linux_launch_profile(pid: u32, state_dir: &Path) -> Result<(), String> {
+    // An alternate Linux executable has no bundle seal. Also check its launch
+    // profile independently of the JSON field; resolve paths in its context.
+    let [profile, home] = support::process_launch_vars(pid, ["CITO_STATE_DIR", "HOME"])?;
+    let profile = profile.as_deref().unwrap_or("~/.cito");
+    let path = if profile == "~" || profile.starts_with("~/") {
+        let home = home
+            .as_deref()
+            .filter(|home| Path::new(home).is_absolute())
+            .ok_or("Cannot verify daemon home directory")?;
+        support::expand_home_path(profile, Path::new(home))
+    } else if profile.is_empty() {
+        return Err("Cannot verify daemon state directory".into());
+    } else if Path::new(profile).is_absolute() {
+        profile.into()
+    } else {
+        Path::new(&support::process_cwd(pid)?).join(profile)
+    };
+    let canonical = fs::canonicalize(path).ok();
+    if canonical.is_none() || canonical != fs::canonicalize(state_dir).ok() {
+        return Err("Cannot verify daemon state directory".into());
     }
     Ok(())
 }
 
 pub fn stop_daemon(config: &NativeConfig, health: &DaemonHealth) -> Result<(), String> {
     let current = probe_daemon_health(config).ok_or("Daemon identity could not be revalidated")?;
-    if current.pid != health.pid || current.version != health.version {
-        return Err("Daemon identity changed before shutdown".to_string());
+    let started = health.start.as_deref().ok_or(INVALID_DAEMON_PROCESS)?;
+    if current.version != health.version
+        || current.start.as_deref().is_none_or(|actual| {
+            support::same_process_instance(health.pid as u32, started, current.pid as u32, actual)
+                != Some(true)
+        })
+    {
+        return Err("Daemon identity changed before shutdown".into());
     }
-    let exited = crate::support::child_exit_fd(health.pid as u32)?;
-    verify_daemon_process(health.pid)?;
-    // SAFETY: the profile, process generation, UID, executable and role were checked.
-    if unsafe { libc::kill(health.pid, libc::SIGTERM) } != 0 {
-        let e = std::io::Error::last_os_error();
-        if e.raw_os_error() != Some(libc::ESRCH) {
-            return Err(format!("Cannot stop daemon: {e}"));
-        }
-    }
-    let ready = crate::support::poll_until(
-        &mut [libc::pollfd {
-            fd: exited.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        }],
-        Some(Instant::now() + Duration::from_secs(5)),
-    )?;
-    if !ready {
+    let process = support::VerifiedProcess::open(health.pid as u32, started)?;
+    verify_daemon_instance(current.pid as u32, started, Some(config))?;
+    process.terminate()?;
+    if !process.wait_until(Instant::now() + Duration::from_secs(5))? {
         return Err("Daemon did not stop within 5000ms".into());
     }
     // Only the Child owner reaps. A health response does not convey waitpid ownership.
     Ok(())
+}
+
+fn compatible(config: &NativeConfig, health: Option<&DaemonHealth>) -> Result<bool, String> {
+    let Some(health) =
+        health.filter(|h| daemon_version_satisfies(h.version.as_deref(), CITO_VERSION))
+    else {
+        return Ok(false);
+    };
+    let started = health.start.as_deref().ok_or(INVALID_DAEMON_PROCESS)?;
+    verify_daemon_instance(health.pid as u32, started, Some(config))?;
+    Ok(true)
 }
 
 pub fn daemon_version_satisfies(running: Option<&str>, required: &str) -> bool {
@@ -312,18 +396,30 @@ pub(in crate::core) enum DaemonAdmission {
 pub(in crate::core) fn handover_stale_daemon(
     config: &NativeConfig,
 ) -> Result<DaemonAdmission, String> {
-    admit_daemon(config, probe_daemon_health(config))
+    #[cfg(target_os = "macos")]
+    let relocation = matches!(
+        env::var(RELOCATION_START).as_deref(),
+        Ok("launcher" | RELOCATION_DAEMON)
+    );
+    admit_daemon(
+        config,
+        probe_daemon_health(config),
+        #[cfg(target_os = "macos")]
+        relocation,
+    )
 }
 
 fn admit_daemon(
     config: &NativeConfig,
     existing: Option<DaemonHealth>,
+    #[cfg(target_os = "macos")] relocation: bool,
 ) -> Result<DaemonAdmission, String> {
-    if existing
-        .as_ref()
-        .is_some_and(|h| daemon_version_satisfies(h.version.as_deref(), CITO_VERSION))
-    {
+    if compatible(config, existing.as_ref())? {
         return Ok(DaemonAdmission::Reuse);
+    }
+    #[cfg(target_os = "macos")]
+    if relocation && existing.is_some() {
+        return Err("Another daemon started during application relocation".into());
     }
     let gate = crate::core::update_work::admit_start(&config.state_dir, CITO_VERSION)?;
     if let Some(existing) = existing {
@@ -331,19 +427,35 @@ fn admit_daemon(
             // A peer can complete the handover between either health probe and SIGTERM.
             // Never signal a replacement. An empty endpoint follows the cold-start path;
             // the daemon owner lock still arbitrates who gets to start.
-            return match probe_daemon_health(config) {
-                Some(h) if daemon_version_satisfies(h.version.as_deref(), CITO_VERSION) => {
-                    Ok(DaemonAdmission::Reuse)
-                }
-                Some(h) if h.pid == existing.pid && h.version == existing.version => Err(error),
-                _ => Ok(DaemonAdmission::Start(gate)),
+            let replacement = probe_daemon_health(config);
+            if compatible(config, replacement.as_ref())? {
+                return Ok(DaemonAdmission::Reuse);
+            }
+            return if replacement.is_some() {
+                Err(error)
+            } else {
+                Ok(DaemonAdmission::Start(gate))
             };
         }
     }
     Ok(DaemonAdmission::Start(gate))
 }
 
+#[cfg(target_os = "macos")]
+pub(in crate::core) const RELOCATION_START: &str = "CITO_RELOCATION_START";
+#[cfg(target_os = "macos")]
+pub(super) const RELOCATION_DAEMON: &str = "daemon";
+
 pub fn ensure_daemon(config: &NativeConfig) -> Result<(), String> {
+    ensure_daemon_reporting(config, |_| Ok(()))
+}
+
+pub(in crate::core) fn ensure_daemon_reporting(
+    config: &NativeConfig,
+    mut spawned: impl FnMut(u32) -> Result<(), String>,
+) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    let relocation_launcher = env::var(RELOCATION_START).as_deref() == Ok("launcher");
     let mut retry = crate::support::RetryBackoff::default();
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut child: Option<std::process::Child> = None;
@@ -361,19 +473,26 @@ pub fn ensure_daemon(config: &NativeConfig) -> Result<(), String> {
             if child.is_none() {
                 // An owner can be starting, shutting down, or doing offline maintenance.
                 // Wait for health or lock release instead of repeatedly spawning losers.
-                let DaemonAdmission::Start(gate) = admit_daemon(config, probe)? else {
+                let DaemonAdmission::Start(gate) = admit_daemon(
+                    config,
+                    probe,
+                    #[cfg(target_os = "macos")]
+                    relocation_launcher,
+                )?
+                else {
                     return Ok(());
                 };
                 if let Some(owner) = crate::support::FileLock::try_acquire_exclusive(
                     &config.state_dir.join("daemon.lock"),
                 )? {
                     drop(owner);
-                    child = Some(spawn_daemon(config)?);
+                    let running = spawn_daemon(config)?;
+                    let pid = running.id();
+                    child = Some(running);
+                    spawned(pid)?;
                 }
                 drop(gate);
-            } else if probe
-                .is_some_and(|h| daemon_version_satisfies(h.version.as_deref(), CITO_VERSION))
-            {
+            } else if compatible(config, probe.as_ref())? {
                 return Ok(());
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -427,6 +546,14 @@ fn spawn_daemon(config: &NativeConfig) -> Result<std::process::Child, String> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    #[cfg(target_os = "macos")]
+    {
+        cmd.env_remove(RELOCATION_START);
+        if env::var(RELOCATION_START).as_deref() == Ok("launcher") {
+            // This marker can only deny takeover, and survives launcher exit.
+            cmd.env(RELOCATION_START, RELOCATION_DAEMON);
+        }
+    }
     unsafe {
         cmd.pre_exec(|| {
             libc::setsid();

@@ -1,12 +1,16 @@
 //! Application bundle assembly with symlink-preserving resource copying.
-use super::publication::{copy_dir_recursive, publish_directory_generation, Candidate};
+#[cfg(not(target_os = "macos"))]
+use super::publication::publish_directory_generation;
+use super::publication::{copy_dir_recursive, Candidate};
 use super::staging::{ensure_cli_shims_native, plugin_source_only};
 use crate::core::primitives::CITO_VERSION;
 use crate::plugins::{
     distribution_roots, expand_home_dir, load_plugins_from_roots, resolve_package_root,
-    valid_plugin_command, LoadedPlugins,
+    LoadedPlugins,
 };
-use std::os::unix::fs::{symlink, DirBuilderExt, PermissionsExt};
+#[cfg(not(target_os = "macos"))]
+use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{symlink, PermissionsExt};
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -106,7 +110,7 @@ pub(super) fn bundle_inputs(
         .collect();
     let shipped = load_plugins_from_roots(&roots, None, false, |_| true).plugins;
     for plugin in &shipped {
-        if !valid_plugin_command(&plugin.plugin_dir, &plugin.command[0]) {
+        if !plugin.command_is_executable_in(&plugin.plugin_dir) {
             return Err(format!(
                 "PLUGIN_LOAD_ERROR: Invalid bundle executable for {}",
                 plugin.id
@@ -141,12 +145,19 @@ pub(super) fn build_mac_app_bundle_from_root(
     // displaced daemon into staging and loses its executable on unlink.
     let parent = destination.parent().ok_or("Missing application parent")?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    let stage = parent.join(format!(".Cito-{}", crate::support::try_random_hex(12)?));
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&stage)
-        .map_err(|e| e.to_string())?;
-    let previous = Candidate(stage);
+    #[cfg(target_os = "macos")]
+    let _lock = super::bundle_install::lock_destination(parent)?;
+    #[cfg(target_os = "macos")]
+    let previous = super::bundle_install::private_stage(parent)?;
+    #[cfg(not(target_os = "macos"))]
+    let previous = {
+        let stage = parent.join(format!(".Cito-{}", crate::support::try_random_hex(12)?));
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&stage)
+            .map_err(|e| e.to_string())?;
+        Candidate(stage)
+    };
     let app_path = previous.0.join(destination.file_name().unwrap());
     let contents_dir = app_path.join("Contents");
     let macos_dir = contents_dir.join("MacOS");
@@ -263,7 +274,7 @@ exec "$APP_CONTENTS/Helpers/cito-native" "$@"
     for plugin in shipped {
         let destination = resources_dir.join("plugins").join(&plugin.id);
         copy_dir_recursive(&plugin.plugin_dir, &destination, plugin_source_only)?;
-        if !valid_plugin_command(&destination, &plugin.command[0]) {
+        if !plugin.command_is_executable_in(&destination) {
             return Err(format!(
                 "PLUGIN_LOAD_ERROR: Invalid bundle executable for {}",
                 plugin.id
@@ -313,17 +324,22 @@ exec "$APP_CONTENTS/Helpers/cito-native" "$@"
 
     let bytes = finalize_bundle(&app_path).map_err(|e| e.to_string())?;
     #[cfg(target_os = "macos")]
-    {
-        let _lock = super::bundle_install::lock_destination(parent)?;
+    let previous = {
         if super::bundle_install::managed_target(&destination)? != selected {
             return Err("Destination changed during application build".into());
         }
-        publish_directory_generation(&app_path, &destination, selected.is_some())?;
-    }
+        let published = super::bundle_install::publish_app(previous, &destination, selected)?;
+        if let Err(error) = ensure_cli_shims_native(state_dir, plugins) {
+            return Err(published.rollback_error(format!("CLI shim update failed: {error}")));
+        }
+        published.commit()
+    };
     #[cfg(not(target_os = "macos"))]
-    publish_directory_generation(&app_path, &destination, false)?;
-    ensure_cli_shims_native(state_dir, plugins)
-        .map_err(|e| format!("Application published; CLI shim update incomplete: {e}"))?;
+    {
+        publish_directory_generation(&app_path, &destination, false)?;
+        ensure_cli_shims_native(state_dir, plugins)
+            .map_err(|e| format!("Application published; CLI shim update incomplete: {e}"))?;
+    }
     Ok((destination, bytes, previous))
 }
 

@@ -16,6 +16,35 @@ pub struct LoadedPlugins {
 }
 
 impl LoadedPlugins {
+    #[cfg(target_os = "macos")]
+    pub(in crate::core) fn preserve_search_paths(
+        cmd: &mut std::process::Command,
+    ) -> std::io::Result<()> {
+        let from_launch_dir = |path: PathBuf| {
+            // Resolve traversals such as Cito.app/../plugins while the source
+            // still exists: Finder relocation can delete that source bundle.
+            if path
+                .components()
+                .any(|part| part == std::path::Component::ParentDir)
+            {
+                path.canonicalize().unwrap_or(path)
+            } else {
+                path
+            }
+        };
+        if env::var_os("CITO_PLUGIN_PATH").is_some() {
+            let paths: Vec<_> = extra_plugin_paths().map(from_launch_dir).collect();
+            // The input uses a colon-delimited format; a cwd or HOME with a
+            // colon cannot be represented in that format after expansion.
+            let value = env::join_paths(paths).map_err(std::io::Error::other)?;
+            cmd.env("CITO_PLUGIN_PATH", value);
+        }
+        if let Ok(Some(dir)) = env_path("CITO_PLUGIN_DIR") {
+            cmd.env("CITO_PLUGIN_DIR", from_launch_dir(dir));
+        }
+        Ok(())
+    }
+
     pub fn find_by_id(&self, id: &str) -> Option<&PluginDescriptor> {
         self.plugins.iter().find(|p| p.id == id)
     }
@@ -145,21 +174,6 @@ pub(in crate::core) fn distribution_roots(
         .chain(package_plugin_roots(root))
 }
 
-pub(crate) fn valid_plugin_command(dir: &Path, cmd: &str) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    let executable = |path: &Path| {
-        fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o100 != 0)
-    };
-    if cmd.starts_with('~') {
-        return expand_home_dir(cmd, "plugin command", None).is_ok_and(|p| executable(&p));
-    }
-    if cmd.contains('/') {
-        return executable(&dir.join(cmd));
-    }
-    env::var_os("PATH")
-        .is_some_and(|path| env::split_paths(&path).any(|p| executable(&dir.join(p).join(cmd))))
-}
-
 pub(in crate::core) fn distribution_plugin(
     root: &Path,
     state: Option<&Path>,
@@ -167,7 +181,7 @@ pub(in crate::core) fn distribution_plugin(
 ) -> Option<PluginDescriptor> {
     distribution_roots(root, state)
         .filter_map(|dir| parse_manifest_dir(&dir.join(id), true).ok())
-        .min_by_key(|p| !valid_plugin_command(&p.plugin_dir, &p.command[0]))
+        .min_by_key(|p| !p.command_is_executable_in(&p.plugin_dir))
 }
 
 pub fn resolve_bundled_plugin_dir(id: &str) -> PathBuf {
@@ -208,7 +222,7 @@ fn remove_legacy_staged_plugin(
     let Some(bundled) = distribution_plugin(&resolve_package_root(), state, id) else {
         return false;
     };
-    if !valid_plugin_command(&bundled.plugin_dir, &bundled.command[0]) {
+    if !bundled.command_is_executable_in(&bundled.plugin_dir) {
         return false;
     }
     let bundled = bundled.plugin_dir;
@@ -299,22 +313,23 @@ pub fn load_plugins_readonly(state_dir: &Path) -> LoadedPlugins {
     load_plugins_with_cleanup(state_dir, false)
 }
 
+fn extra_plugin_paths() -> impl Iterator<Item = PathBuf> {
+    env::var("CITO_PLUGIN_PATH").into_iter().flat_map(|extra| {
+        let home = env::var("HOME").ok();
+        extra
+            .split(':')
+            .filter_map(|part| {
+                expand_home_dir(part.trim(), "CITO_PLUGIN_PATH", home.as_deref()).ok()
+            })
+            .collect::<Vec<_>>()
+    })
+}
+
 pub fn plugin_roots_for_executable(
     state_dir: &Path,
     executable: Option<&Path>,
 ) -> Vec<(PathBuf, bool)> {
-    let mut roots = Vec::new();
-    if let Ok(extra) = env::var("CITO_PLUGIN_PATH") {
-        for part in extra.split(':').filter(|part| !part.trim().is_empty()) {
-            if let Ok(path) = expand_home_dir(
-                part.trim(),
-                "CITO_PLUGIN_PATH",
-                env::var("HOME").ok().as_deref(),
-            ) {
-                roots.push((path, false));
-            }
-        }
-    }
+    let mut roots: Vec<_> = extra_plugin_paths().map(|path| (path, false)).collect();
     if let Ok(Some(dir)) = env_path("CITO_PLUGIN_DIR") {
         roots.push((dir, false));
     }
@@ -345,7 +360,7 @@ fn load_plugins_with_cleanup(state_dir: &Path, cleanup_legacy: bool) -> LoadedPl
         &roots,
         Some(&state_dir.join("plugins")),
         cleanup_legacy,
-        |p| valid_plugin_command(&p.plugin_dir, &p.command[0]),
+        |p| p.command_is_executable_in(&p.plugin_dir),
     )
 }
 
@@ -396,7 +411,7 @@ pub(in crate::core) fn load_plugins_from_roots(
                 Ok(accepts(&desc).then_some(desc))
             }) {
                 Ok(Some(desc)) if !seen_ids.contains(&desc.id) => {
-                    if valid_plugin_command(&desc.plugin_dir, &desc.command[0]) {
+                    if desc.command_is_executable_in(&desc.plugin_dir) {
                         launcher_env_keys.extend(desc.caller_env.iter().cloned());
                         seen_ids.insert(desc.id.clone());
                         plugins.push(desc);

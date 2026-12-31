@@ -215,8 +215,8 @@ print(json.dumps(result))
     assert_eq!(settlement["approval_id"], pending["approval_id"]);
     assert_eq!(settlement["decision_status"], "approved");
     assert_eq!(settlement["execution_status"], "superseded");
-    // The decision was recorded; its frozen command was not executed.
-    assert_eq!(decision["committed"], true);
+    // The decision was recorded; committed reports execution of the frozen command.
+    assert_eq!(decision["committed"], false, "{decision}");
     assert!(settlement["control_revision"].is_null());
     let fixture_settings = |v: &Value| {
         v["op"] == "settings"
@@ -251,7 +251,7 @@ print(json.dumps(result))
                     && v["request_id"] == "changed-target"
                     && v["target"]["approval_id"] == pending["approval_id"]
                     && v["settlement"] == *settlement
-                    && v["committed"] == true
+                    && v["committed"] == false
             })
             && frames.iter().any(fixture_settings)
             && frames.iter().any(|v| {

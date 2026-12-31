@@ -1,11 +1,11 @@
 //! Discovery demand, available sessions and automatic enrollment policy.
 use super::*;
-use crate::core::primitives::LOCAL_HUB_URL;
+use crate::core::{primitives::LOCAL_HUB_URL, registration, state::endpoint_takeover_allowed};
 
 fn dead_active_endpoint(prior: &Value, candidate: &Value) -> bool {
     prior["status"] == "ACTIVE"
         && prior["user_stopped"] != 1
-        && crate::core::registration::dead_previous_endpoint(prior, candidate)
+        && endpoint_takeover_allowed(prior, candidate)
 }
 
 fn control_ready(slot: &HubClient) -> bool {
@@ -84,6 +84,10 @@ impl DaemonService {
         }
         if !enabled {
             self.stop_discovery(hub);
+        }
+        // Directory demand and pending device-policy replay are independent.
+        if let Some(runtime) = self.hub_workers.hubs.get_mut(hub) {
+            runtime.observations.remove(&HubWorker::Management);
         }
         Ok(publication)
     }
@@ -241,38 +245,40 @@ impl DaemonService {
             }
             for (hub, slot) in &self.slots {
                 if slot.connection_status() != "connected"
-                    || !*admission.entry(hub).or_insert_with(|| {
-                        if slot.local.is_some() {
-                            // Embedded calls need no network worker. Refuse a new
-                            // enrollment until the background worker has replayed
-                            // the latest bulk stop, even before the hint is read.
-                            let Ok(device) =
-                                slot.rpc("device_control_get", &json!({"host_id":self.host_id}))
-                            else {
-                                return false;
-                            };
-                            let applied = slot
-                                .management
-                                .lock()
-                                .ok()
-                                .and_then(|cache| cache.applied_revision)
-                                .unwrap_or(0);
-                            device["stop_all_revision"]
-                                .as_i64()
-                                .is_some_and(|stop| stop <= applied)
-                                && (device["desired_auto_listen"] != false
-                                    || slot.config["autoListen"] != true)
-                        } else {
-                            control_ready(slot)
-                        }
-                    })
                     || self.hub_control(hub).is_some_and(|control| {
                         !discovered_after_stop(&candidate, &control.discovery_stop)
                     })
                 {
                     continue;
                 }
-                let prior = crate::core::registration::local_node(
+                let Some(device_auto_listen) = *admission.entry(hub).or_insert_with(|| {
+                    if slot.local.is_some() {
+                        // Embedded calls need no network worker. Refuse a new
+                        // enrollment until the background worker has replayed
+                        // the latest bulk stop, even before the hint is read.
+                        let Ok(device) =
+                            slot.rpc("device_control_get", &json!({"host_id":self.host_id}))
+                        else {
+                            return None;
+                        };
+                        let applied = slot
+                            .management
+                            .lock()
+                            .ok()
+                            .and_then(|cache| cache.applied_revision)
+                            .unwrap_or(0);
+                        device["stop_all_revision"]
+                            .as_i64()
+                            .filter(|stop| *stop <= applied)
+                            .map(|_| device["desired_auto_listen"] != false)
+                    } else {
+                        // The remote Hub authorizes each attachment write.
+                        control_ready(slot).then_some(true)
+                    }
+                }) else {
+                    continue;
+                };
+                let prior = registration::local_node(
                     &self.state,
                     slot,
                     harness,
@@ -306,7 +312,9 @@ impl DaemonService {
                     });
                 let manual =
                     restoring && prior.as_ref().is_some_and(|r| r["listen_mode"] == "manual");
-                if !manual && slot.config["autoListen"] != true {
+                // Auto-Listen gates ambient enrollment, not recovery of a pin.
+                // The bulk-stop fence above still applies to both paths.
+                if !manual && (!device_auto_listen || slot.config["autoListen"] != true) {
                     continue;
                 }
                 if restoring
@@ -378,7 +386,7 @@ impl DaemonService {
                     });
                 let mut args = json!({"about":about,"discovered_at":candidate["discovered_at"],"_auto":true,"_restore":restoring,"_expected_revision":candidate["discovery_revision"]});
                 if let Some(row) = takeover {
-                    args["_takeover_dead_pid"] = row["endpoint_pid"].clone();
+                    args["_takeover_binding"] = registration::binding_stamp(Some(row));
                 }
                 {
                     // Pass the resolved about to the same registration path as MCP Listen.
@@ -398,7 +406,10 @@ impl DaemonService {
                             &args,
                             &caller,
                         ) {
-                            Ok(_) => {
+                            Ok(result) => {
+                                if let Some(warning) = result["warning"].as_str() {
+                                    eprintln!("cito auto-listen {hub}: {warning}");
+                                }
                                 Self::reconcile_unlistened_locked(
                                     &self.state,
                                     slot,

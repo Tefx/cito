@@ -17,19 +17,80 @@ fn stat_field(bytes: &[u8], index: usize) -> Option<&str> {
         .nth(index)
 }
 
+pub(crate) use super::subprocess::{reclaim_process_group, VerifiedProcess};
+
+#[cfg(target_os = "linux")]
+fn linux_start_parts(identity: &str) -> Option<(&str, u64)> {
+    let (boot, ticks) = identity.split_once(':')?;
+    let ticks = ticks
+        .parse::<u64>()
+        .ok()
+        .filter(|n| n.to_string() == ticks)?;
+    (boot.len() == 36
+        && boot.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_digit() || (b'a'..=b'f').contains(&b),
+        }))
+    .then_some((boot, ticks))
+}
+
 pub fn process_start(pid: u32) -> Option<String> {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return None;
+    }
     #[cfg(target_os = "macos")]
     {
         process_info(pid)
             .ok()
             .map(|info| format!("{}:{}", info.pbi_start_tvsec, info.pbi_start_tvusec))
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     {
+        use std::sync::OnceLock;
+        static BOOT_ID: OnceLock<String> = OnceLock::new();
+        let boot = match BOOT_ID.get() {
+            Some(boot) => boot,
+            None => {
+                let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+                let boot = boot.trim_end();
+                linux_start_parts(&format!("{boot}:0"))?;
+                BOOT_ID.get_or_init(|| boot.to_owned())
+            }
+        };
         let bytes = fs::read(format!("/proc/{pid}/stat")).ok()?;
-        stat_field(&bytes, 19).map(str::to_owned)
+        let ticks: u64 = stat_field(&bytes, 19)?.parse().ok()?;
+        Some(format!("{boot}:{ticks}"))
     }
 }
+
+/// Compare full invocation identities. Missing or legacy Linux tick-only
+/// identities are not proof either of continuity or of replacement.
+pub fn same_process_instance(old_pid: u32, old_start: &str, pid: u32, start: &str) -> Option<bool> {
+    if [old_pid, pid]
+        .iter()
+        .any(|pid| *pid == 0 || *pid > i32::MAX as u32)
+    {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    let same_start = process_start_time(old_start)? == process_start_time(start)?;
+    #[cfg(target_os = "linux")]
+    let same_start = linux_start_parts(old_start)? == linux_start_parts(start)?;
+    Some(old_pid == pid && same_start)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn process_is_zombie(pid: u32) -> bool {
+    fs::read(format!("/proc/{pid}/stat"))
+        .is_ok_and(|stat| matches!(stat_field(&stat, 0), Some("Z" | "X")))
+}
+
+/// Verify a captured invocation against the current kernel snapshot.
+pub fn process_instance_matches(pid: u32, start: &str) -> bool {
+    process_start(pid)
+        .is_some_and(|live| same_process_instance(pid, start, pid, &live) == Some(true))
+}
+
 #[cfg(target_os = "macos")]
 pub fn process_start_time(started_at: &str) -> Option<SystemTime> {
     let (seconds, micros) = started_at.split_once(':')?;
@@ -263,6 +324,32 @@ pub fn process_command(pid: u32) -> Result<String> {
             .map_err(|_| "Cannot inspect endpoint command".into())
     }
 }
+/// Read only the requested launch variables; never expose the environment.
+#[cfg(target_os = "linux")]
+pub(crate) fn process_launch_vars<const N: usize>(
+    pid: u32,
+    names: [&str; N],
+) -> Result<[Option<String>; N]> {
+    let bytes = fs::read(format!("/proc/{pid}/environ"))
+        .map_err(|_| "Cannot inspect daemon launch environment")?;
+    let mut values = std::array::from_fn(|_| None);
+    for entry in bytes.split(|b| *b == 0) {
+        for (name, value) in names.iter().zip(&mut values) {
+            if let Some(raw) = entry
+                .strip_prefix(name.as_bytes())
+                .and_then(|s| s.strip_prefix(b"="))
+            {
+                *value = Some(
+                    std::str::from_utf8(raw)
+                        .map_err(|_| "Invalid daemon launch environment")?
+                        .to_owned(),
+                );
+            }
+        }
+    }
+    Ok(values)
+}
+
 /// Enumerate same-user processes without launching one subprocess per endpoint.
 pub(crate) fn all_user_processes() -> Result<Vec<u32>> {
     #[cfg(target_os = "macos")]
@@ -331,7 +418,7 @@ pub fn process_identity(pid: u32) -> Result<Value> {
     // a cache entry to one invocation when the replacement runs the same application.
     let started_at = process_start(pid).ok_or("Cannot inspect endpoint process")?;
     let command = process_command(pid)?;
-    if process_start(pid).as_deref() != Some(&started_at) {
+    if !process_instance_matches(pid, &started_at) {
         return Err("Endpoint process changed during inspection".into());
     }
     Ok(json!({"command":command,"started_at":started_at}))
@@ -373,6 +460,39 @@ mod tests {
         }
         let started = process_start(std::process::id()).unwrap();
         assert!(process_start_time(&started).is_some_and(|start| start <= SystemTime::now()));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_live_identity_round_trips_boot_id_and_start_ticks() {
+        let pid = std::process::id();
+        let identity = process_start(pid).unwrap();
+        let (boot, ticks) = linux_start_parts(&identity).unwrap();
+        assert_eq!(
+            boot,
+            fs::read_to_string("/proc/sys/kernel/random/boot_id")
+                .unwrap()
+                .trim_end()
+        );
+        let stat = fs::read(format!("/proc/{pid}/stat")).unwrap();
+        assert_eq!(ticks.to_string(), stat_field(&stat, 19).unwrap());
+        assert_eq!(
+            same_process_instance(pid, &identity, pid, &identity),
+            Some(true)
+        );
+        assert_eq!(
+            same_process_instance(pid, &ticks.to_string(), pid, &identity),
+            None
+        );
+        assert_eq!(
+            same_process_instance(
+                pid,
+                &format!("00000000-0000-0000-0000-000000000000:{ticks}"),
+                pid,
+                &identity
+            ),
+            Some(false)
+        );
     }
 
     #[test]

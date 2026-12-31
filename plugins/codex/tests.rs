@@ -194,6 +194,36 @@ fn implicit_threads_never_cross_workspaces() {
 }
 
 #[test]
+fn attribution_compares_both_workspace_paths_by_canonical_identity() {
+    let f = Fixture::new();
+    let real = f.0.join("repo");
+    let alias = f.0.join("alias");
+    fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &alias).unwrap();
+    let db = f.database("CREATE TABLE threads(id TEXT, cwd TEXT, git_branch TEXT)");
+    let mut req = f.request("verify");
+    req["require_open"] = json!(false);
+    for (recorded, requested) in [(&real, &alias), (&alias, &real)] {
+        db.execute("DELETE FROM threads", &[]).unwrap();
+        db.execute(
+            "INSERT INTO threads VALUES(' thread ', ?, NULL)",
+            &[json!(recorded)],
+        )
+        .unwrap();
+        req["cwd"] = json!(requested);
+        let caller = &handle(&req).unwrap()["caller"];
+        assert_eq!(caller["session_id"], " thread ");
+        assert_eq!(caller["cwd"], json!(real.canonicalize().unwrap()));
+    }
+    db.execute(
+        "INSERT INTO threads VALUES(CAST(x'ff' AS TEXT), '/other', NULL)",
+        &[],
+    )
+    .unwrap();
+    assert!(handle(&req).unwrap_err().contains("UTF-8"));
+}
+
+#[test]
 fn timestamps_order_before_menu_limit_and_use_one_revision_clock() {
     let f = Fixture::new();
     let db = f.database("CREATE TABLE threads(id TEXT, cwd TEXT, recency_at_ms INTEGER, updated_at TEXT); INSERT INTO threads VALUES('seconds','/repo',NULL,'1770000002'),('milliseconds','/repo',1770000001000,NULL)");

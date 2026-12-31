@@ -36,6 +36,14 @@ pub(super) fn run_daemon_inner(
     else {
         return Ok(());
     };
+    // Ordinary starts participate in bundle-wide admission. Only a launcher
+    // admitted by the updating profile's version permit bypasses this fence.
+    #[cfg(target_os = "macos")]
+    let bundle_gate = if gate.is_some() {
+        crate::setup::bundle_install::admit_bundle_daemon()?
+    } else {
+        None
+    };
     let _lock = crate::setup::acquire_daemon_owner(&config.state_dir)?;
     fs::set_permissions(&config.state_dir, fs::Permissions::from_mode(0o700))
         .map_err(|e| e.to_string())?;
@@ -43,16 +51,6 @@ pub(super) fn run_daemon_inner(
         TcpListener::bind(("127.0.0.1", config.daemon_port)).map_err(|e| e.to_string())?;
     crate::core::login::migrate_legacy_cache_names(&config.state_dir)?;
     let endpoint = Arc::new(http_actions::HttpEndpoint::publish(config)?);
-    // Reusing a published-version permit means this daemon is the replacement,
-    // not the owner of the helper Child. Observe its fence without blocking startup.
-    let handover = match &gate {
-        None => updater::observe_handover(&config.state_dir).map(Some),
-        Some(_) => match updater::take_handover_error(&config.state_dir) {
-            Ok(None) => Ok(None),
-            Ok(Some(error)) | Err(error) => Err(error),
-        },
-    };
-    drop(gate); // Listener and daemon owner now exclude a competing start.
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let mut pipe = [-1; 2];
     // SAFETY: pipe points at two writable descriptors; flags keep signal writes nonblocking.
@@ -68,6 +66,20 @@ pub(super) fn run_daemon_inner(
         libc::fcntl(read_pipe.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
     }
     let mut service = DaemonService::open(config, plugins)?;
+    service.record_owner()?;
+    // Do not consume an interruption receipt on a startup that fails to open.
+    // A permitted replacement observes the helper without blocking startup.
+    let handover = if gate.is_none() {
+        updater::observe_handover(&config.state_dir).map(Some)
+    } else {
+        match updater::take_handover_error(&config.state_dir) {
+            Ok(None) => Ok(None),
+            Ok(Some(error)) | Err(error) => Err(error),
+        }
+    };
+    drop(gate);
+    #[cfg(target_os = "macos")]
+    drop(bundle_gate);
     match handover {
         Ok(Some(receipt)) => service.updates.phase = UpdatePhase::Staged(receipt, None),
         Ok(None) => (),
@@ -76,7 +88,6 @@ pub(super) fn run_daemon_inner(
             service.updates.next_check = Instant::now() + DaemonUpdates::INTERVAL;
         }
     }
-    service.record_owner()?;
     let ui_demand = service.companion.launch.clone();
     let service = Arc::new(Mutex::new(service));
     crate::core::signals::start(write_pipe.as_raw_fd());
@@ -100,6 +111,8 @@ pub(super) fn run_daemon_inner(
     let mut last_poll = Instant::now();
     let mut poll_requested = true;
     let mut poll_worker: Option<thread::JoinHandle<()>> = None;
+    let mut host_worker: Option<thread::JoinHandle<Option<Instant>>> = None;
+    let mut next_advertisement = None;
     let mut ui_backoff = crate::support::RetryBackoff::default();
     let mut ui_retry = ui_launch_enabled().then(Instant::now);
     let mut ui_started = Instant::now();
@@ -144,14 +157,46 @@ pub(super) fn run_daemon_inner(
                 let _ = worker.join();
             }
         }
+        if host_worker
+            .as_ref()
+            .is_some_and(|worker| worker.is_finished())
+        {
+            if let Some(worker) = host_worker.take() {
+                next_advertisement = worker.join().ok().flatten();
+            }
+        }
         if (poll_requested || last_poll.elapsed() >= Duration::from_secs(1))
             && poll_worker.is_none()
         {
+            if host_worker.is_none() {
+                let service = Arc::clone(&service);
+                host_worker = spawn_worker(move || {
+                    if let Err(error) = host_server::refresh_host(&service) {
+                        eprintln!("cito host refresh: {error}");
+                    }
+                    http_actions::reconcile_hub_removals(&service);
+                    if next_advertisement.is_some_and(|at| at > Instant::now()) {
+                        return next_advertisement;
+                    }
+                    host_hub::refresh_tailscale_advertisement(|| {
+                        let Ok(s) = service.lock() else {
+                            return false;
+                        };
+                        if s.lifecycle.is_closing() {
+                            return false;
+                        }
+                        if let Some(server) = s.host.server.as_ref().filter(|s| s.is_running()) {
+                            return server.address.ip().is_unspecified();
+                        }
+                        let (_, _, saved) = s.hub_projection_config();
+                        host_hub::unspecified_bind(string(&saved, "bind"))
+                    })
+                })
+                .inspect_err(|error| eprintln!("cito host refresh: {error}"))
+                .ok();
+            }
             let service = Arc::clone(&service);
             poll_worker = spawn_worker(move || {
-                if let Err(error) = host_server::refresh_host(&service) {
-                    eprintln!("cito host refresh: {error}");
-                }
                 if let Ok(mut s) = service.lock() {
                     s.poll_updates();
                     if let Err(e) = s.poll() {
@@ -276,9 +321,19 @@ pub(super) fn run_daemon_inner(
     if let Some(worker) = poll_worker {
         let _ = worker.join();
     }
+    if let Some(worker) = host_worker {
+        // This worker also owns advertisement probing. The shutdown fence
+        // cancels the probe; join outside the service and advertisement locks.
+        let _ = worker.join();
+    }
     // Set closing before draining calls, then close the final host server after drain.
     let directory_worker = service.lock().ok().and_then(|mut s| {
         s.lifecycle.begin_shutdown();
+        if let UpdatePhase::Staged(_, pending) = &mut s.updates.phase {
+            // EOF cancels unapproved staging. Never join an approved helper
+            // here: it is waiting for this daemon to finish shutting down.
+            pending.take();
+        }
         s.companion.launch.attached.notify_all();
         s.companion.directory_pending = None;
         s.cancel_logins();

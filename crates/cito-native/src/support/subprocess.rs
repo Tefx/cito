@@ -1,5 +1,211 @@
 //! Deadline-aware pipe draining and owned subprocess-group cleanup.
 use super::{Duration, File, Result};
+use std::io;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::time::Instant;
+
+#[cfg(target_os = "linux")]
+fn open_pidfd(pid: u32) -> io::Result<OwnedFd> {
+    // SAFETY: pidfd_open takes a positive PID and zero flags; a successful
+    // result transfers ownership of a new close-on-exec descriptor.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } as i32;
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the successful syscall returned a new owned descriptor.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+#[cfg(target_os = "linux")]
+fn needs_numeric_group_signal(group: bool, error: &io::Error) -> bool {
+    group && matches!(error.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS))
+}
+
+/// A process selected by its OS start identity, not just a numeric PID.
+pub(crate) struct VerifiedProcess<'a> {
+    pid: u32,
+    start: &'a str,
+    watch: OwnedFd,
+    #[cfg(target_os = "linux")]
+    pollable: bool,
+}
+
+impl<'a> VerifiedProcess<'a> {
+    pub(crate) fn open(pid: u32, start: &'a str) -> Result<Self> {
+        if pid <= 1 || pid > i32::MAX as u32 || pid == std::process::id() {
+            return Err("Cannot signal this process ID".into());
+        }
+        #[cfg(target_os = "macos")]
+        let watch = child_exit_fd(pid)?;
+        #[cfg(target_os = "linux")]
+        let (watch, pollable) = match open_pidfd(pid) {
+            Ok(fd) => (fd, true),
+            // pidfd_send_signal also accepts a /proc/<pid> directory descriptor.
+            // Do not drop back to a numeric PID if neither kernel path works.
+            Err(e) if e.raw_os_error() == Some(libc::ENOSYS) => (
+                File::open(format!("/proc/{pid}"))
+                    .map_err(|e| e.to_string())?
+                    .into(),
+                false,
+            ),
+            Err(e) => return Err(e.to_string()),
+        };
+        let process = Self {
+            pid,
+            start,
+            watch,
+            #[cfg(target_os = "linux")]
+            pollable,
+        };
+        process.check_identity()?;
+        Ok(process)
+    }
+
+    fn check_identity(&self) -> Result<()> {
+        if !super::same_user_process(self.pid)
+            || !super::process_instance_matches(self.pid, self.start)
+        {
+            return Err("Process ownership or start identity changed".into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn terminate(&self) -> Result<()> {
+        self.signal(libc::SIGTERM, false)
+    }
+
+    fn signal(&self, signal: i32, group: bool) -> Result<()> {
+        if group {
+            // SAFETY: getpgid only queries the selected PID's process group.
+            if unsafe { libc::getpgid(self.pid as i32) } != self.pid as i32 {
+                return Err("Wake child no longer leads its process group".into());
+            }
+        }
+        self.check_identity()?;
+        #[cfg(target_os = "linux")]
+        // SAFETY: the live descriptor refers to the verified generation;
+        // null siginfo requests the standard kernel-generated signal info.
+        let sent = unsafe {
+            libc::syscall(
+                libc::SYS_pidfd_send_signal,
+                self.watch.as_raw_fd(),
+                signal,
+                std::ptr::null::<libc::siginfo_t>(),
+                if group {
+                    libc::PIDFD_SIGNAL_PROCESS_GROUP
+                } else {
+                    0
+                },
+            )
+        };
+        #[cfg(target_os = "macos")]
+        let sent = {
+            if self.wait_until(Instant::now())? {
+                return Err("Process exited before signaling".into());
+            }
+            let pid = self.pid as i32;
+            // SAFETY: the selected same-user generation and, for group signals,
+            // its dedicated group were checked against the kernel exit watch.
+            unsafe { libc::kill(if group { -pid } else { pid }, signal) }
+        };
+        if sent == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        #[cfg(target_os = "linux")]
+        if needs_numeric_group_signal(group, &error) {
+            return self.signal_numeric_group(signal);
+        }
+        Err(format!("Cannot signal verified process: {error}"))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn signal_numeric_group(&self, signal: i32) -> Result<()> {
+        // Linux < 6.9 supports pidfds but not signaling a group through one.
+        // Revalidate both the invocation and group at the numeric syscall boundary.
+        let pid = self.pid as i32;
+        let settle = |error: io::Error| {
+            if error.raw_os_error() == Some(libc::ESRCH)
+                && !super::process_instance_matches(self.pid, self.start)
+                && process_group_absent(pid)
+            {
+                Ok(())
+            } else {
+                Err(format!("Cannot signal verified process group: {error}"))
+            }
+        };
+        self.check_identity()?;
+        // SAFETY: getpgid queries the positive, verified process ID.
+        let pgid = unsafe { libc::getpgid(pid) };
+        if pgid == -1 {
+            return settle(io::Error::last_os_error());
+        }
+        if pgid != pid {
+            return Err("Wake child no longer leads its process group".into());
+        }
+        if self.pollable && self.wait_until(Instant::now())? {
+            return settle(io::Error::from_raw_os_error(libc::ESRCH));
+        }
+        self.check_identity()?;
+        // SAFETY: the dedicated group and same-user invocation were checked
+        // immediately above. Older kernels cannot combine these checks with kill.
+        if unsafe { libc::kill(-pgid, signal) } != 0 {
+            return settle(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn wait_until(&self, deadline: Instant) -> Result<bool> {
+        #[cfg(target_os = "linux")]
+        if !self.pollable {
+            while super::alive(self.pid)
+                && !super::process_is_zombie(self.pid)
+                && super::process_start(self.pid).is_none_or(|start| {
+                    super::same_process_instance(self.pid, self.start, self.pid, &start)
+                        != Some(false)
+                })
+            {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Ok(false);
+                }
+                std::thread::sleep(left.min(Duration::from_millis(20)));
+            }
+            return Ok(true);
+        }
+        poll_until(
+            &mut [libc::pollfd {
+                fd: self.watch.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            }],
+            Some(deadline),
+        )
+    }
+}
+
+/// At expiry, terminate a verifiably owned orphan group. Missing identity
+/// while the group still exists cannot authorize a group signal or safe reuse.
+pub(crate) fn reclaim_process_group(pid: u32, start: &str, expired: bool) -> Result<bool> {
+    if let Some(actual) = super::process_start(pid) {
+        match super::same_process_instance(pid, start, pid, &actual) {
+            Some(false) => return Ok(true),
+            Some(true) if expired => {
+                let process = VerifiedProcess::open(pid, start)?;
+                process.signal(libc::SIGKILL, true)?;
+                return process.wait_until(Instant::now() + Duration::from_millis(50));
+            }
+            _ => return Ok(false),
+        }
+    }
+    Ok(!super::alive(pid) && process_group_absent(pid as i32))
+}
+
+fn process_group_absent(pgid: i32) -> bool {
+    // SAFETY: signal zero only checks whether the group ID is occupied.
+    (unsafe { libc::kill(-pgid, 0) }) != 0
+        && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
 
 /// Observe an owned, unreaped child without releasing its PID before cleanup.
 pub fn child_exit_fd(pid: u32) -> Result<std::os::fd::OwnedFd> {
@@ -8,7 +214,6 @@ pub fn child_exit_fd(pid: u32) -> Result<std::os::fd::OwnedFd> {
 
 // For an owned, unreaped child ESRCH at registration means exit won the race.
 fn child_exit_watch(pid: u32) -> Result<Option<std::os::fd::OwnedFd>> {
-    use std::os::fd::FromRawFd;
     #[cfg(target_os = "macos")]
     {
         // SAFETY: kqueue returns a new descriptor and kevent borrows initialized data.
@@ -36,12 +241,7 @@ fn child_exit_watch(pid: u32) -> Result<Option<std::os::fd::OwnedFd>> {
     }
     #[cfg(target_os = "linux")]
     {
-        // SAFETY: pidfd_open observes a child whose PID remains reserved until wait.
-        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } as i32;
-        if fd < 0 {
-            return Err(std::io::Error::last_os_error().to_string());
-        }
-        Ok(Some(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) }))
+        open_pidfd(pid).map(Some).map_err(|e| e.to_string())
     }
 }
 
@@ -316,6 +516,22 @@ fn run(
 mod tests {
     use super::*;
     use std::process::{Command, Stdio};
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn numeric_fallback_is_only_for_unsupported_pidfd_group_signals() {
+        for (errno, unsupported) in [
+            (libc::EINVAL, true),
+            (libc::ENOSYS, true),
+            (libc::ESRCH, false),
+            (libc::EPERM, false),
+            (libc::EBADF, false),
+        ] {
+            let error = io::Error::from_raw_os_error(errno);
+            assert_eq!(needs_numeric_group_signal(true, &error), unsupported);
+            assert!(!needs_numeric_group_signal(false, &error));
+        }
+    }
 
     #[test]
     fn nested_helper_shares_the_cancelable_plugin_group() {

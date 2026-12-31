@@ -1,6 +1,7 @@
 use crate::support::*;
 use cito_native::is_valid_transcript_uuid;
 use serde_json::{json, Value};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom, Write};
@@ -188,9 +189,13 @@ fn queue(req: &Value, sid: &str) -> Result<PathBuf> {
         .join("claude/wakes")
         .join(format!("{}.jsonl", validate_session(sid)?)))
 }
+// Both queue insertion and UDS reservation take the same lock under the Claude
+// runtime directory. FileLock also holds that directory's Disconnect fence.
+fn queue_lock_path(req: &Value, sid: &str) -> Result<PathBuf> {
+    Ok(queue(req, sid)?.with_extension("lock"))
+}
 fn queue_lock(req: &Value, sid: &str) -> Result<FileLock> {
-    let path = queue(req, sid)?.with_extension("lock");
-    FileLock::acquire(&path)
+    FileLock::acquire(&queue_lock_path(req, sid)?)
 }
 fn append_wake(req: &Value, sid: &str, wake: &Value, deadline: Option<u64>) -> Result<WakeRoute> {
     let batch = str_at(wake, "batch_id").ok_or("Batch ID is required")?;
@@ -445,8 +450,15 @@ fn rewrite_wakes(
     }
     Ok(())
 }
+fn canonical_cwd(cwd: &str) -> Cow<'_, str> {
+    fs::canonicalize(cwd)
+        .ok()
+        .and_then(|path| path.into_os_string().into_string().ok())
+        .map_or(Cow::Borrowed(cwd), Cow::Owned)
+}
+
 fn transcript_dir(req: &Value, cwd: &str) -> PathBuf {
-    let slug: String = cwd
+    let slug: String = canonical_cwd(cwd)
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect();
@@ -552,9 +564,7 @@ fn hook_parent_matches(p: u32) -> bool {
             }))
 }
 fn canonical_hook_identity(binding: &Value, pid: u32) -> Option<(&str, Option<&str>)> {
-    if binding["source"] == "channel"
-        || process_start(pid).as_deref() != Some(str_at(binding, "start")?)
-    {
+    if binding["source"] == "channel" || !process_instance_matches(pid, str_at(binding, "start")?) {
         return None;
     }
     Some((
@@ -611,8 +621,10 @@ fn record_binding(req: &Value, p: u32, sid: &str, cwd: &str) -> Result<Option<Va
     let prior = previous
         .as_ref()
         .filter(|v| start.is_some() && str_at(v, "start") == start);
+    let cwd = canonical_cwd(cwd);
     let stable_channel = prior.filter(|v| {
-        channel && (v["source"] != "channel" || (v["cwd"] == cwd && v["session_id"] == sid))
+        channel
+            && (v["source"] != "channel" || (v["cwd"] == cwd.as_ref() && v["session_id"] == sid))
     });
     let sid = validate_session(sid)?;
     // Preserve canonical hook identity and cached projections on a sidecar refresh.
@@ -697,11 +709,11 @@ fn metadata_session(req: &Value, binding: Option<&(Value, String)>) -> Result<Op
 }
 // A workspace transcript has no PID. A peer without a bridge can own it too.
 fn workspace_ambiguous(cwd: &str, endpoint: Option<u32>) -> Result<bool> {
-    let canonical = fs::canonicalize(cwd).unwrap_or_else(|_| PathBuf::from(cwd));
+    let canonical = canonical_cwd(cwd);
     let mut peers = user_processes()?.into_iter().filter(|&p| {
         Some(p) != endpoint
             && process_command(p).is_ok_and(|cmd| matches_process(&cmd))
-            && process_cwd(p).is_ok_and(|dir| Path::new(&dir) == canonical)
+            && process_cwd(p).is_ok_and(|dir| canonical_cwd(&dir) == canonical)
     });
     if endpoint.is_none() {
         peers.next(); // One process can own the transcript; a second makes it ambiguous.
@@ -804,9 +816,10 @@ fn endpoint_binding(req: &Value, pid: u32, cwd: Option<&str>) -> Result<Option<(
         };
         record = native;
     }
-    if cwd.is_some_and(|cwd| record["cwd"] != cwd)
-        || raw_str_at(&record, "session_id").is_none()
-        || str_at(&record, "start").is_none_or(|start| process_start(pid).as_deref() != Some(start))
+    if cwd.is_some_and(|cwd| {
+        raw_str_at(&record, "cwd").is_none_or(|bound| canonical_cwd(bound) != canonical_cwd(cwd))
+    }) || raw_str_at(&record, "session_id").is_none()
+        || str_at(&record, "start").is_none_or(|start| !process_instance_matches(pid, start))
     {
         return Ok(None);
     }
@@ -887,7 +900,7 @@ fn resolve_session(
 }
 fn title(req: &Value, sid: &str, cwd: &str) -> Option<String> {
     let p = transcript_dir(req, cwd).join(format!("{sid}.jsonl"));
-    let value = cached_file_projection(req, "claude/transcript-title-cache", &p, || {
+    let value = cached_file_projection(req, "claude/transcript-title-cache/v2", &p, || {
         let file = fs::File::open(&p).map_err(|e| e.to_string())?;
         let size = file.metadata().map_err(|e| e.to_string())?.len();
         let mut reader = BufReader::new(file.take(size));
@@ -898,6 +911,9 @@ fn title(req: &Value, sid: &str, cwd: &str) -> Option<String> {
             .map_err(|e| e.to_string())?
             != 0
         {
+            if !line.ends_with(b"\n") {
+                break;
+            }
             if let Ok(v) = serde_json::from_slice::<Value>(&line) {
                 if let Some(s) = str_at(&v, "customTitle").filter(|_| v["type"] == "custom-title") {
                     title = Some(
@@ -931,6 +947,7 @@ fn cli_transcript_fallback_rejects_another_harness_transport() {
     use std::process::{Command, Stdio};
 
     let root = std::env::temp_dir().join(format!("cito-claude-transport-{}", random_hex(12)));
+    fs::create_dir(&root).unwrap();
     let mut req = json!({"op":"resolve_caller","http_transport":true,"cli_cmd":"send",
         "cwd":root,"state_dir":root,"env":{"CITO_CLAUDE_HOME":root}});
     let project = transcript_dir(&req, root.to_str().unwrap());
@@ -1015,7 +1032,7 @@ impl WakeRoute {
                 json!({"ok":true,"outcome":"driver_unavailable","reason":"Claude bridge delivery deadline expired"})
             }
             Self::Unknown => {
-                json!({"ok":true,"outcome":"delivered_unconfirmed","queue_written":true,"queue_confirmed":false,"insertion_unknown":true,"reason":"Claude messaging delivery could not be confirmed; not replayed"})
+                json!({"ok":true,"outcome":"unknown","queue_written":true,"queue_confirmed":false,"insertion_unknown":true,"reason":"Claude messaging delivery could not be confirmed; not replayed"})
             }
         }
     }
@@ -1083,7 +1100,7 @@ fn deliver_uds(
     let end = Instant::now()
         .checked_add(budget)
         .ok_or("Invalid Claude delivery deadline")?;
-    let lock = queue(req, sid)?.with_extension("lock");
+    let lock = queue_lock_path(req, sid)?;
     let _lock = loop {
         let remaining = end.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
@@ -1223,6 +1240,13 @@ fn bridge_call_with_timeout(
     .map_err(|_| failure)
 }
 
+fn identify_bridge(req: &Value, p: u32) -> std::result::Result<Value, BridgeFailure> {
+    let path = state(req).join(format!("sockets/claude-pid-{p}.sock"));
+    let mut response = bridge_call(&path, &json!({"op":"identify"}))?;
+    response["endpoint_pid"] = json!(p);
+    Ok(response)
+}
+
 fn bridge(req: &Value) -> std::result::Result<Value, BridgeFailure> {
     let p = pid(req).ok_or(BridgeFailure::Uncertain)?;
     let resolve = matches!(str_at(req, "op"), Some("resolve_caller" | "verify"));
@@ -1231,13 +1255,9 @@ fn bridge(req: &Value) -> std::result::Result<Value, BridgeFailure> {
         if resolve { usize::MAX } else { 0 },
         matches_process,
     ) {
-        let path = state(req).join(format!("sockets/claude-pid-{p}.sock"));
-        match bridge_call(&path, &json!({"op":"identify"})) {
-            Ok(mut response) => {
-                // A live responder's rejection is authoritative, unlike no response.
-                response["endpoint_pid"] = json!(p);
-                return Ok(response);
-            }
+        match identify_bridge(req, p) {
+            // A live responder's rejection is authoritative, unlike no response.
+            Ok(response) => return Ok(response),
             Err(failure) if !resolve => return Err(failure),
             Err(_) => continue,
         }
@@ -1408,7 +1428,7 @@ fn wake(req: &Value) -> Result<Value> {
     match bridge_call(&path, &request) {
         Ok(reply) if reply["error"] == "SESSION_NOT_OPEN" && parked() => Ok(parked_wake()),
         Ok(reply) if reply["error"] == "SESSION_MISMATCH" => Ok(switched()),
-        Ok(reply) if reply["via"] == "uds" && reply["ok"] == true => {
+        Ok(reply) if reply["ok"] == true && reply["via"] == "uds" && reply["delivered"] == true => {
             Ok(WakeRoute::Delivered.response())
         }
         Ok(reply) if reply["ok"] == true && reply["delivered"] == true => {
@@ -1428,7 +1448,7 @@ fn wake(req: &Value) -> Result<Value> {
         Ok(reply) => Ok(
             json!({"ok":true,"outcome":"driver_unavailable","reason":response_diagnostic(&reply,"Claude bridge rejected delivery")}),
         ),
-        Err(BridgeFailure::DeadSocket) => fallback(),
+        Err(BridgeFailure::DeadSocket) => dead_socket_fallback(),
         Err(BridgeFailure::Uncertain) => Ok(WakeRoute::Unknown.response()),
     }
 }
@@ -1498,6 +1518,55 @@ fn augment_discovery(req: &Value, sessions: &mut std::collections::BTreeMap<u32,
         }
     }
 }
+struct OpenCaller {
+    peer: u32,
+    started_at: String,
+    endpoint: Option<(u32, Value)>,
+}
+
+impl OpenCaller {
+    fn inspect(req: &Value) -> Result<Self> {
+        // A caller's transport can be a child of Claude; it is not itself
+        // the endpoint. Capture both invocations before bridge I/O.
+        let peer = pid(req)
+            .filter(|&p| alive(p) && same_user_process(p))
+            .ok_or("A live caller PID is required")?;
+        let started_at = process_start(peer).ok_or("Caller process identity is unavailable")?;
+        let endpoint = endpoint_pid_walk(vec![peer], usize::MAX, matches_process)
+            .into_iter()
+            .find_map(|p| {
+                if !alive(p) || !same_user_process(p) {
+                    return None;
+                }
+                let identity = process_identity(p).ok()?;
+                str_at(&identity, "command")
+                    .is_some_and(matches_process)
+                    .then_some((p, identity))
+            });
+        Ok(Self {
+            peer,
+            started_at,
+            endpoint,
+        })
+    }
+
+    fn endpoint_pid(&self) -> Option<u32> {
+        self.endpoint.as_ref().map(|(pid, _)| *pid)
+    }
+
+    fn is_current(&self, req: &Value, caller: &Value) -> bool {
+        alive(self.peer)
+            && process_instance_matches(self.peer, &self.started_at)
+            && self.endpoint.as_ref().is_none_or(|(p, identity)| {
+                alive(*p)
+                    && caller["process_identity"] == *identity
+                    && str_at(identity, "started_at")
+                        .is_some_and(|start| process_instance_matches(*p, start))
+                    && !session_is_parked(req, *p)
+            })
+    }
+}
+
 pub fn handle(req: &Value) -> Result<Value> {
     if let Err(e) = admit_plugin_request(req) {
         return Ok(error("INVALID_INPUT", e));
@@ -1565,7 +1634,42 @@ pub fn handle(req: &Value) -> Result<Value> {
             Ok(json!({"ok":true,"sessions":sessions}))
         }
         "resolve_caller" | "verify" => {
-            if pid(req).is_some_and(|p| session_is_parked(req, p)) {
+            let require_open = req["require_open"] == true;
+            let strict = if require_open {
+                match OpenCaller::inspect(req) {
+                    Ok(caller) => {
+                        if caller.endpoint.is_none() {
+                            let selected = expects_harness(req, "claude");
+                            let claimed = caller_supplied_pid(req)?.is_some();
+                            // An unrelated transport is not a Claude session that
+                            // failed to open; let another provider resolve it.
+                            if !(req["cli_cmd"].is_string()
+                                && selected
+                                && !claimed
+                                && transport_owner(caller.peer).is_none())
+                            {
+                                return Ok(error(
+                                    if selected || claimed {
+                                        "SESSION_NOT_OPEN"
+                                    } else {
+                                        "BINDING_REQUIRED"
+                                    },
+                                    "A verified Claude endpoint PID is required",
+                                ));
+                            }
+                        }
+                        Some(caller)
+                    }
+                    Err(reason) => return Ok(error("SESSION_NOT_OPEN", reason)),
+                }
+            } else {
+                None
+            };
+            if strict
+                .as_ref()
+                .map_or_else(|| pid(req), OpenCaller::endpoint_pid)
+                .is_some_and(|p| session_is_parked(req, p))
+            {
                 return Ok(error(
                     if req["require_open"] == true {
                         "SESSION_NOT_OPEN"
@@ -1575,7 +1679,12 @@ pub fn handle(req: &Value) -> Result<Value> {
                     "Endpoint session is parked",
                 ));
             }
-            let response = bridge(req).ok();
+            let response = match &strict {
+                Some(open) => open
+                    .endpoint_pid()
+                    .and_then(|p| identify_bridge(req, p).ok()),
+                None => bridge(req).ok(),
+            };
             let endpoint_responded = response.is_some();
             let rejection = response
                 .as_ref()
@@ -1600,13 +1709,18 @@ pub fn handle(req: &Value) -> Result<Value> {
                 && !req["cli_cmd"].is_string();
             let cwd_fence =
                 (live_sid.is_none() && !cached).then(|| raw_str_at(req, "cwd").unwrap_or(""));
-            let endpoint = live_endpoint.or_else(|| {
-                pid(req).filter(|&p| {
-                    // Neutral stdio and HTTP client PIDs are transport, not Claude endpoints.
-                    caller_supplied_pid(req).ok().flatten().is_some()
-                        || process_command(p).is_ok_and(|command| matches_process(&command))
-                })
-            });
+            let endpoint = strict.as_ref().map_or_else(
+                || {
+                    live_endpoint.or_else(|| {
+                        pid(req).filter(|&p| {
+                            // Neutral stdio and HTTP client PIDs are transport, not Claude endpoints.
+                            caller_supplied_pid(req).ok().flatten().is_some()
+                                || process_command(p).is_ok_and(|command| matches_process(&command))
+                        })
+                    })
+                },
+                OpenCaller::endpoint_pid,
+            );
             if endpoint.is_some_and(|p| {
                 !process_command(p).is_ok_and(|command| {
                     interactive_command_or_desktop(req, p, &command).is_some_and(|kind| {
@@ -1630,6 +1744,12 @@ pub fn handle(req: &Value) -> Result<Value> {
                 Err(_) if live_sid.is_some() => None, // A valid live response stands on its own.
                 Err(e) => return Ok(error("BINDING_REQUIRED", e)),
             };
+            if require_open && endpoint.is_some() && live_sid.is_none() && binding.is_none() {
+                return Ok(error(
+                    "SESSION_NOT_OPEN",
+                    "A verified open Claude session is required",
+                ));
+            }
             let source = binding
                 .as_ref()
                 .filter(|(_, published)| live_sid.is_none_or(|sid| sid == published));
@@ -1729,8 +1849,11 @@ pub fn handle(req: &Value) -> Result<Value> {
             if let Err(e) = verify(&c, req, hook_id) {
                 return Ok(error("INVALID_INPUT", e));
             }
-            if req["require_open"] == true && pid(req).map(|p| !alive(p)).unwrap_or(false) {
-                return Ok(error("SESSION_NOT_OPEN", "Endpoint process is closed"));
+            if strict.is_some_and(|open| !open.is_current(req, &c)) {
+                return Ok(error(
+                    "SESSION_NOT_OPEN",
+                    "Caller or endpoint process changed",
+                ));
             }
             Ok(json!({"ok":true,"caller":c}))
         }
@@ -2159,12 +2282,9 @@ pub fn hook_main() {
 }
 
 pub fn main() {
-    let mut line = String::new();
-    let req = std::io::stdin()
-        .lock()
-        .read_line(&mut line)
+    let req = read_stdin_frame(&mut std::io::stdin().lock())
         .map_err(|e| e.to_string())
-        .and_then(|_| serde_json::from_str::<Value>(&line).map_err(|e| e.to_string()));
+        .and_then(|frame| frame.ok_or_else(|| "Missing plugin request".into()));
     let req = match req {
         Ok(r) => r,
         Err(e) => {
@@ -2282,24 +2402,6 @@ fn transcript_time(path: &Path) -> Option<u64> {
             .as_millis() as u64,
     )
 }
-fn latest_transcript(req: &Value, cwd: &str) -> Option<(String, u64)> {
-    fs::read_dir(transcript_dir(req, cwd))
-        .ok()?
-        .flatten()
-        .filter_map(|entry| {
-            let name = entry
-                .file_name()
-                .to_str()?
-                .strip_suffix(".jsonl")?
-                .to_string();
-            if !is_valid_transcript_uuid(&name) {
-                return None;
-            }
-            let time = transcript_time(&entry.path())?;
-            Some((name, time))
-        })
-        .max_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)))
-}
 fn sidecar(req: Value) -> Result<()> {
     use std::os::unix::fs::MetadataExt;
     use std::sync::Arc;
@@ -2337,8 +2439,6 @@ fn sidecar(req: Value) -> Result<()> {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
     // An unhooked process cannot attribute a workspace transcript to itself.
     let fallback = format!("claude-{p}");
-    let mut alias_active = explicit.is_none();
-    let mut first_transcript: Option<String> = None;
     let mut current = explicit.clone().unwrap_or_else(|| fallback.clone());
     if !bg_spare && (env_value(&req, "CLAUDE_CODE_ENTRYPOINT").is_some() || env_socket.is_some()) {
         record_binding(&channel_req, p, &current, cwd)?;
@@ -2399,101 +2499,46 @@ fn sidecar(req: Value) -> Result<()> {
             if !interactive_candidate(&req, p) {
                 return Ok(json!({"ok":false,"error":"SESSION_NOT_OPEN"}));
             }
-            let mut next = explicit.clone();
-            let mut cwd = cwd;
-            let initial;
-            if next.is_none() {
-                initial = read_json(&binding_path(&req, p))?;
-                if let Some((sid, workspace)) = canonical_hook_identity(&initial, p) {
-                    let published = published_session(&req, sid, p)?;
-                    alias_active = published != sid;
-                    first_transcript = alias_active.then(|| sid.to_owned());
-                    next = Some(published);
-                    cwd = workspace.unwrap_or(cwd);
-                }
-            }
-            let native;
-            if next.is_none() {
-                native = process_identity(p)
+            let initial = read_json(&binding_path(&req, p))?;
+            let hook = canonical_hook_identity(&initial, p);
+            let native = if explicit.is_none() && hook.is_none() {
+                process_identity(p)
                     .ok()
-                    .and_then(|identity| native_binding(&req, p, &identity));
-                if let Some(record) = &native {
-                    next = raw_str_at(record, "session_id").map(str::to_owned);
-                    cwd = raw_str_at(record, "cwd").unwrap_or(cwd);
-                    alias_active = false;
-                    first_transcript = None;
-                }
+                    .and_then(|identity| native_binding(&req, p, &identity))
+            } else {
+                None
+            };
+            let candidate = explicit
+                .as_deref()
+                .map(|sid| (sid, None))
+                .or(hook)
+                .or_else(|| {
+                    let record = native.as_ref()?;
+                    Some((raw_str_at(record, "session_id")?, raw_str_at(record, "cwd")))
+                });
+            if candidate.is_none() && bg_spare {
+                return Ok(json!({"ok":false,"error":"SESSION_NOT_OPEN"}));
             }
-            if next.is_none() {
-                if bg_spare {
-                    return Ok(json!({"ok":false,"error":"SESSION_NOT_OPEN"}));
-                }
-                if alias_active && first_transcript.is_none() {
-                    first_transcript = alias_for_fallback(&req, &fallback);
-                }
-                let latest = latest_transcript(&req, cwd);
-                if latest.is_some() && workspace_ambiguous(cwd, Some(p))? {
-                    next = Some(fallback.clone());
-                    alias_active = false;
-                    first_transcript = None;
-                } else if let Some((sid, _)) = &latest {
-                    if alias_active && first_transcript.as_ref().is_none_or(|first| first == sid) {
-                        let path = binding_path(&req, p);
-                        let _lock = FileLock::acquire(&path.with_extension("lock"))?;
-                        // If a hook has arrived, use its identity below instead of
-                        // writing an alias from a workspace transcript.
-                        if canonical_hook_identity(&read_json(&path)?, p).is_none() {
-                            if session_alias(&req, sid)?.as_ref() == Some(&fallback) {
-                                if published_session(&req, sid, p)? == fallback {
-                                    next = Some(fallback.clone());
-                                }
-                            } else if fallback_should_alias(&req, p, sid)? {
-                                atomic_write(
-                                    &state(&req).join("claude/aliases").join(sid),
-                                    format!("{fallback}\n").as_bytes(),
-                                )?;
-                                next = Some(fallback.clone());
-                            }
-                        }
-                    }
-                    alias_active = next.is_some();
-                    first_transcript = alias_active.then(|| sid.clone());
-                    if !alias_active {
-                        next = Some(sid.clone());
-                    }
-                } else if let Some(sid) = &first_transcript {
-                    if published_session(&req, sid, p)? != fallback {
-                        first_transcript = None;
-                    }
-                }
-            }
-            let mut next = next.unwrap_or_else(|| fallback.clone());
-            let binding = record_binding(&channel_req, p, &next, cwd)?;
-            if let Some((sid, workspace)) =
-                binding.as_ref().and_then(|v| canonical_hook_identity(v, p))
-            {
-                // A hook can commit while this request waits for the leaf lock.
-                next = published_session(&req, sid, p)?;
-                alias_active = next != sid;
-                first_transcript = alias_active.then(|| sid.to_owned());
-                if let Some(workspace) = workspace.filter(|&path| path != cwd) {
-                    cwd = workspace;
-                }
-            }
+            let (sid, workspace) = candidate.unwrap_or((&fallback, None));
+            let binding = record_binding(&channel_req, p, sid, workspace.unwrap_or(cwd))?;
+            // A hook can commit while this request waits for the endpoint lock.
+            let hook = binding.as_ref().and_then(|v| canonical_hook_identity(v, p));
+            let (transcript, workspace) = hook.unwrap_or((sid, workspace));
+            let cwd = canonical_cwd(workspace.unwrap_or(cwd));
+            let next = if hook.is_some() {
+                published_session(&req, transcript, p)?
+            } else {
+                sid.to_owned()
+            };
             if next != current {
                 current = next;
                 last_active = now_ms();
-            }
-            let transcript = if alias_active {
-                first_transcript.as_deref().unwrap_or(&current)
-            } else {
-                &current
             };
             let endpoint = read_json(&binding_path(&req, p))?;
             let bound_socket = raw_str_at(&endpoint, "messaging_socket");
             if v["op"] == "identify" {
                 return Ok(
-                    json!({"ok":true,"endpoint_pid":p,"session_id":current,"cwd":cwd,"uds":env_socket.is_some() || bound_socket.is_some(),"session_name":title(&req,transcript,cwd).unwrap_or_else(||Path::new(cwd).file_name().and_then(|s|s.to_str()).unwrap_or("session").into()),"updated_at_ms":last_active.max(transcript_time(&transcript_dir(&req,cwd).join(format!("{transcript}.jsonl"))).unwrap_or(0))}),
+                    json!({"ok":true,"endpoint_pid":p,"session_id":current,"cwd":cwd,"uds":env_socket.is_some() || bound_socket.is_some(),"session_name":title(&req,transcript,&cwd).unwrap_or_else(||Path::new(cwd.as_ref()).file_name().and_then(|s|s.to_str()).unwrap_or("session").into()),"updated_at_ms":last_active.max(transcript_time(&transcript_dir(&req,&cwd).join(format!("{transcript}.jsonl"))).unwrap_or(0))}),
                 );
             }
             if v["session_id"] != current {

@@ -2,8 +2,8 @@ use crate::support::*;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs;
-use std::io::{BufRead, BufReader, ErrorKind, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 fn matches_process(command: &str) -> bool {
     agent_harness(command) == Some("pi")
@@ -40,6 +40,39 @@ fn normalize_package_path(path: &Path) -> PathBuf {
     resolved
 }
 
+fn legacy_extension_owned(path: &Path, packages: &[&Path]) -> Result<bool> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.to_string()),
+    };
+    if metadata.is_symlink() {
+        let target = fs::read_link(path).map_err(|e| e.to_string())?;
+        let target = normalize_package_path(&path.with_file_name(target));
+        return Ok(packages.iter().any(|p| target == p.join("cito-bridge.ts")));
+    }
+    if !metadata.is_file() {
+        return Ok(false);
+    }
+    // The pre-package installer copied the bridge here. Check its distinctive
+    // registration and socket protocol, not the user's chosen filename alone.
+    let mut source = Vec::new();
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .and_then(|file| file.take(128 * 1024).read_to_end(&mut source))
+        .map_err(|e| e.to_string())?;
+    let source = String::from_utf8_lossy(&source);
+    Ok(source.contains("\"cito-notification\"")
+        && source.contains("`pi-pid-${process.pid}.sock`")
+        && source.contains("CITO_STATE_DIR"))
+}
+
+fn extensions_disabled(entry: &Value) -> bool {
+    entry["extensions"].as_array().is_some_and(Vec::is_empty)
+}
+
 fn setup(req: &Value) -> Result<Value> {
     let (home, package) = paths(req);
     let settings = home.join("settings.json");
@@ -48,35 +81,49 @@ fn setup(req: &Value) -> Result<Value> {
     let legacy_package = state(req).join("plugins/pi");
     let runtime_package = state(req).join("runtime/plugins/pi");
     let op = str_at(req, "op").unwrap_or("");
-    let shim = state(req).join("bin/cito-mcp");
+    let shim = normalize_package_path(&state(req).join("bin/cito-mcp"));
     let package = normalize_package_path(&package);
     let legacy_package = normalize_package_path(&legacy_package);
     let runtime_package = normalize_package_path(&runtime_package);
     let user_home = crate::support::home(req);
     let source_path =
         |source: &str| normalize_package_path(&home.join(expand_home_path(source, &user_home)));
-    let owns_mcp = |entry: &Value| {
-        entry["command"].as_str().is_some_and(|command| {
-            is_cito_mcp_command(command, false) || expand(req, command) == shim
-        })
+    let owned_mcp = |bytes: &[u8]| {
+        let value = serde_json::from_slice::<Value>(bytes).ok()?;
+        let command = value["mcpServers"]["cito"]["command"].as_str()?;
+        (is_cito_mcp_command(command, false)
+            || normalize_package_path(&expand(req, command)) == shim)
+            .then_some(value)
     };
+    let owns_mcp_file = |path: &Path| -> Result<bool> {
+        Ok(read_optional_bytes(path)?
+            .as_deref()
+            .and_then(owned_mcp)
+            .is_some())
+    };
+    let legacy_packages = [
+        package.as_path(),
+        legacy_package.as_path(),
+        runtime_package.as_path(),
+    ];
+    let owned_legacy = || legacy_extension_owned(&legacy, &legacy_packages);
     if op == "setup_inspect" {
         let v = read_json(&settings)?;
         // Host registration survives missing staged assets; setup owns integrity checks.
-        let mut configured = v["packages"]
-            .as_array()
-            .map(|a| {
-                a.iter().filter_map(package_source).any(|source| {
+        let mut configured = v["packages"].as_array().is_some_and(|entries| {
+            entries
+                .iter()
+                .filter(|entry| !extensions_disabled(entry))
+                .filter_map(package_source)
+                .any(|source| {
                     let path = source_path(source);
                     path == package
                         || (req.get("plugin_dir").is_none_or(Value::is_null)
                             && path == legacy_package)
                 })
-            })
-            .unwrap_or(false)
-            && matches!(fs::symlink_metadata(&legacy), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+        }) && !owned_legacy()?;
         for path in &mcp_paths {
-            configured &= !owns_mcp(&read_json(path)?["mcpServers"]["cito"]);
+            configured &= !owns_mcp_file(path)?;
         }
         let mut paths = vec![settings];
         paths.extend(mcp_paths);
@@ -93,7 +140,7 @@ fn setup(req: &Value) -> Result<Value> {
             _ => return Err("Pi packages must be an array".into()),
         };
         let mut retained = false;
-        packages.retain(|entry| {
+        packages.retain_mut(|entry| {
             let Some(source) = package_source(entry) else {
                 return true;
             };
@@ -102,9 +149,14 @@ fn setup(req: &Value) -> Result<Value> {
             }
             let path = source_path(source);
             if path == package {
-                let keep = !remove && !retained;
+                if remove || retained {
+                    return false;
+                }
                 retained = true;
-                return keep;
+                if extensions_disabled(entry) {
+                    entry["extensions"] = json!(["cito-bridge.ts"]);
+                }
+                return true;
             }
             path != legacy_package && path != runtime_package
         });
@@ -119,24 +171,37 @@ fn setup(req: &Value) -> Result<Value> {
         Ok(())
     })?];
     for path in &mcp_paths {
-        actions.push(json_mutate(req, "pi", path, |v| {
-            if let Some(o) = v.get_mut("mcpServers").and_then(Value::as_object_mut) {
-                if o.get("cito").is_some_and(owns_mcp) {
-                    o.remove("cito");
-                }
-                if o.is_empty() {
-                    v.as_object_mut().map(|o| o.remove("mcpServers"));
+        // Malformed JSON (including invalid UTF-8) does not prove ownership.
+        // Leave it untouched and continue cleaning the extension and lease.
+        if !owns_mcp_file(path)? {
+            continue;
+        }
+        actions.push(mutate(req, "pi", path, |old| {
+            let Some(mut value) = old.and_then(|text| owned_mcp(text.as_bytes())) else {
+                return Ok(old.map(str::to_owned));
+            };
+            if let Some(servers) = value.get_mut("mcpServers").and_then(Value::as_object_mut) {
+                servers.remove("cito");
+                if servers.is_empty() {
+                    value.as_object_mut().map(|o| o.remove("mcpServers"));
                 }
             }
-            Ok(())
+            serde_json::to_string_pretty(&value)
+                .map(|s| Some(format!("{s}\n")))
+                .map_err(|e| e.to_string())
         })?);
     }
-    actions.push(remove_legacy_file(req, "pi", &legacy)?);
+    if owned_legacy()? {
+        actions.push(remove_legacy_file(req, "pi", &legacy)?);
+    }
     remove_setup_runtime(req, "pi", Some("pi-pid-"))?;
     Ok(json!({"ok":true,"actions":actions}))
 }
 fn socket_path(req: &Value, p: u32) -> PathBuf {
     state(req).join(format!("sockets/pi-pid-{p}.sock"))
+}
+fn watch_path(req: &Value, p: u32) -> PathBuf {
+    state(req).join(format!("pi/endpoints/pi-pid-{p}.watch"))
 }
 fn request_socket(
     req: &Value,
@@ -151,8 +216,51 @@ fn request_socket(
     }
     reply
 }
+fn set_badge(req: &Value, p: u32, command: impl FnOnce(u32) -> Result<String>) -> Result<Value> {
+    let path = socket_path(req, p);
+    let clearing = req["badge"].is_null();
+    let original = if clearing {
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_socket() => Some((meta.dev(), meta.ino())),
+            Ok(_) => None,
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                // A published lease can outlive the socket during repair. An
+                // endpoint that never published has no badge to clear.
+                if !watch_path(req, p).try_exists().map_err(|e| e.to_string())? {
+                    return Ok(json!({"ok":true}));
+                }
+                None
+            }
+            Err(error) => return Err(error.to_string()),
+        }
+    } else {
+        None
+    };
+    let frame = json!({"op":"status","session_id":req["session_id"],"badge":req["badge"],"unread_count":req["unread_count"]});
+    let mut failure = None;
+    match request_socket(req, p, &frame, &mut failure) {
+        Ok(reply) if clearing && reply["error"] == "SESSION_MISMATCH" => Ok(json!({"ok":true})),
+        Err(error) if clearing => {
+            // No live acknowledgement. A departed process or a positively
+            // identified replacement can no longer hold the Pi badge.
+            if alive(p) {
+                let command = command(p)?;
+                if process_arguments(&command).next().is_none() || matches_process(&command) {
+                    return Err(error);
+                }
+            }
+            if let Some(inode) = original.filter(|_| failure == Some(ErrorKind::ConnectionRefused))
+            {
+                remove_owned_bridge(&path, inode);
+            }
+            Ok(json!({"ok":true}))
+        }
+        reply => reply,
+    }
+}
+
 fn nudge_missing_socket(req: &Value, p: u32) {
-    let watch = state(req).join(format!("pi/endpoints/pi-pid-{p}.watch"));
+    let watch = watch_path(req, p);
     if !watch.is_file() || !process_command(p).is_ok_and(|command| matches_process(&command)) {
         return;
     }
@@ -497,7 +605,7 @@ fn endpoint_cache(req: &Value, p: u32) -> PathBuf {
     state(req).join(format!("pi/endpoints/{p}.json"))
 }
 
-fn cached_session(req: &Value, p: u32) -> Result<Value> {
+fn cached_process_session(req: &Value, p: u32) -> Result<Value> {
     let cached = read_json(&endpoint_cache(req, p))?;
     let identity = process_identity(p)?;
     if cached["identity"] != identity
@@ -506,8 +614,8 @@ fn cached_session(req: &Value, p: u32) -> Result<Value> {
         return Err("Endpoint identity changed".into());
     }
     let mut session = cached["session"].clone();
-    if !session.is_object() {
-        return Err("Invalid cached Pi session".into());
+    if !session.is_object() || session.get("ok").is_some() {
+        return Err("No process-only Pi session observation".into());
     }
     if session["about_version"] != ABOUT_VERSION {
         recover_about(req, p, Some(&identity), &mut session)?;
@@ -551,22 +659,22 @@ fn socket_candidates(req: &Value) -> Result<Vec<(u32, SocketCandidate)>> {
         if failure == Some(ErrorKind::ConnectionRefused) {
             return Some(SocketCandidate::Refused);
         }
-        let live = reply.is_ok();
-        let mut v = socket_response_or_cached(reply, p, || cached_session(req, p)).ok()?;
-        if live && v["ok"] == true {
-            let identity = process_identity(p).ok();
-            if v["about_version"] != ABOUT_VERSION {
-                recover_about(req, p, identity.as_ref(), &mut v).ok()?;
-            }
-            if let Some(identity) = identity {
-                let _ = publish_endpoint(req, p, &identity, &v);
-            }
+        let mut v = reply.ok()?;
+        if v["ok"] != true
+            || !interactive_candidate(req, p).unwrap_or(false)
+            || raw_str_at(&v, "session_id").is_none()
+            || raw_str_at(&v, "cwd").is_none()
+        {
+            return None;
         }
-        (v["ok"] == true
-            && interactive_candidate(req, p).unwrap_or(false)
-            && raw_str_at(&v, "session_id").is_some()
-            && raw_str_at(&v, "cwd").is_some())
-        .then_some(SocketCandidate::Session(v))
+        let identity = process_identity(p).ok();
+        if v["about_version"] != ABOUT_VERSION {
+            recover_about(req, p, identity.as_ref(), &mut v).ok()?;
+        }
+        if let Some(identity) = identity {
+            let _ = publish_endpoint(req, p, &identity, &v);
+        }
+        Some(SocketCandidate::Session(v))
     })
 }
 type Candidates = (Vec<(u32, Value)>, bool, Option<String>);
@@ -589,14 +697,22 @@ fn candidates(req: &Value) -> Result<Candidates> {
             if failure == Some(ErrorKind::ConnectionRefused) {
                 refused.insert(p);
             }
-            let bridge = live || (!refused.contains(&p) && socket_path(req, p).exists());
-            let response = if bridge {
-                socket_response_or_cached(reply, p, || cached_session(req, p))
-            } else if req["op"] == "probe" && allow_process_only(req) {
+            // A PID identifies an invocation, not the session it currently has
+            // open. A slow or broken bridge must not authorize its old session,
+            // even if the same PID or the caller's expected session matches.
+            if let Err(error) = &reply {
+                if !matches!(
+                    failure,
+                    Some(ErrorKind::NotFound | ErrorKind::ConnectionRefused)
+                ) {
+                    return Ok((vec![], true, Some(error.clone())));
+                }
+            }
+            let response = if !live && req["op"] == "probe" && allow_process_only(req) {
                 let mut inspection = req.clone();
                 inspection["op"] = json!("setup_inspect");
                 if setup(&inspection)?["configured"] == true {
-                    cached_session(req, p)
+                    cached_process_session(req, p)
                 } else {
                     reply
                 }
@@ -612,7 +728,7 @@ fn candidates(req: &Value) -> Result<Candidates> {
                         Some(response_diagnostic(&v, "Pi bridge rejected identification")),
                     ));
                 }
-                if (v["ok"] == true || (!bridge && v.get("ok").is_none()))
+                if (v["ok"] == true || (!live && v.get("ok").is_none()))
                     && raw_str_at(&v, "session_id").is_some()
                     && raw_str_at(&v, "cwd").is_some()
                     && v.get("pi_pid")
@@ -687,7 +803,10 @@ fn probe_fence(req: &Value) -> Result<Option<Value>> {
             json!({"ok":true,"status":"closed_definitive","reason":"Endpoint process identity changed"}),
         ));
     }
-    if prior == &current && !socket_path(req, p).exists() && !allow_process_only(req) {
+    if prior == &current
+        && !socket_path(req, p).exists()
+        && (cached["session"].get("ok").is_some() || !allow_process_only(req))
+    {
         nudge_missing_socket(req, p);
         return Ok(Some(
             json!({"ok":true,"status":"transient_error","reason":"Pi bridge is temporarily unavailable"}),
@@ -739,22 +858,11 @@ pub fn handle(req: &Value) -> Result<Value> {
             }
             if cs.is_empty() {
                 match cached_caller(req, "pi", None, None, matches_process, |_| Ok(())) {
-                    Ok(Some(c)) => {
-                        if !allow_process_only(req)
-                            && !pid(&c).is_some_and(|p| {
-                                identify(req, p, &mut None).is_ok_and(|v| {
-                                    v["ok"] == true
-                                        && raw_str_at(&v, "session_id")
-                                            == raw_str_at(&c, "session_id")
-                                })
-                            })
-                        {
-                            return Ok(error(
-                                "PI_BRIDGE_UNAVAILABLE",
-                                "Run /reload in Pi to enable 1-click listen",
-                            ));
-                        }
-                        return Ok(json!({"ok":true,"caller":c}));
+                    Ok(Some(_)) => {
+                        return Ok(error(
+                            "PI_BRIDGE_UNAVAILABLE",
+                            "Run /reload in Pi to enable 1-click listen",
+                        ));
                     }
                     Err(e) => return Ok(e),
                     Ok(None) => {}
@@ -839,13 +947,7 @@ pub fn handle(req: &Value) -> Result<Value> {
                 return Ok(error("BINDING_REQUIRED", "Endpoint PID is required"));
             };
             if op == "update_badge" {
-                return update_badge(
-                    req,
-                    &socket_path(req, p),
-                    p,
-                    raw_str_at(req, "session_id").unwrap_or(""),
-                    matches_process,
-                );
+                return set_badge(req, p, process_command);
             }
             let request = json!({"op":"deliver","session_id":req["session_id"],"batch_id":req["batch_id"],"content":req["text"],"wake":req["wake"]!=false});
             Ok(match request_socket(req, p, &request, &mut None) {
@@ -911,17 +1013,25 @@ mod tests {
         let agent = paths(&req).0;
         fs::create_dir(&agent).unwrap();
         let settings = agent.join("settings.json");
-        let selected = json!({"source":"~/s/runtime/plugins/pi","extensions":["cito-bridge.ts"]});
+        let mut selected = json!({"source":"~/s/runtime/plugins/pi","extensions":[],"skills":[]});
         let foreign = json!({"source":"~/s/runtime/plugins/pi-extra","skills":[]});
-        fs::write(&settings, json!({"packages":[selected, "../s/runtime/plugins/pi", {"source":"~/s/plugins/pi"}, foreign]}).to_string()).unwrap();
+        fs::write(
+            &settings,
+            json!({"packages":[selected, {"source":"~/s/plugins/pi","extensions":[]}, foreign]})
+                .to_string(),
+        )
+        .unwrap();
         req["op"] = json!("setup_inspect");
-        assert_eq!(setup(&req).unwrap()["configured"], true);
+        assert_eq!(setup(&req).unwrap()["configured"], false);
         req["op"] = json!("setup_apply");
         setup(&req).unwrap();
+        selected["extensions"] = json!(["cito-bridge.ts"]);
         assert_eq!(
             read_json(&settings).unwrap()["packages"],
             json!([selected, foreign])
         );
+        req["op"] = json!("setup_inspect");
+        assert_eq!(setup(&req).unwrap()["configured"], true);
         req["op"] = json!("setup_remove");
         setup(&req).unwrap();
         assert_eq!(read_json(&settings).unwrap()["packages"], json!([foreign]));
@@ -982,18 +1092,34 @@ mod tests {
         let dir = Sandbox::new();
         let mut req = dir.request();
         let script = dir.0.join("pi.mjs");
-        fs::write(&script, r#"
-import {createServer} from 'node:net';
-createServer(socket => {
-  socket.once('data', () => socket.end(JSON.stringify({ok:true, session_id:'active', cwd:'/repo', about_version:3}) + '\n'));
-}).listen(process.argv[2] + '/pi-pid-' + process.pid + '.sock');
-"#).unwrap();
-        let sockets = state(&req).join("sockets");
-        fs::create_dir_all(&sockets).unwrap();
+        fs::write(
+            &script,
+            r#"
+import {readFileSync} from 'node:fs';
+import {pathToFileURL} from 'node:url';
+const { default: bridge } = await import(pathToFileURL(process.argv[2]));
+const events = new Map();
+bridge({on:(name, fn)=>events.set(name,fn)});
+await events.get('session_start')({}, {
+  cwd:'/repo', ui:{setStatus(){}}, sessionManager:{
+    getSessionId:()=>readFileSync(process.argv[3], 'utf8'), getSessionName:()=> 'Review',
+  },
+});
+"#,
+        )
+        .unwrap();
+        let session_file = dir.0.join("session");
+        fs::write(&session_file, "active").unwrap();
         let mut bridge = Bridge(
             Command::new("node")
+                .arg("--experimental-strip-types")
                 .arg(script)
-                .arg(sockets)
+                .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/pi/cito-bridge.ts"))
+                .arg(&session_file)
+                .env("HOME", &dir.0)
+                .env("CITO_PI_HOME", paths(&req).0)
+                .env("CITO_STATE_DIR", state(&req))
+                .env("CITO_PI_ALLOW_HEADLESS_DISCOVERY", "1")
                 .stdin(Stdio::null())
                 .spawn()
                 .unwrap(),
@@ -1024,6 +1150,39 @@ createServer(socket => {
         req["op"] = json!("resolve_caller");
         assert_eq!(handle(&req).unwrap()["caller"]["session_id"], "active");
         assert_eq!(read_json(&cache).unwrap()["identity"], identity);
+        req["op"] = json!("update_badge");
+        req["badge"] = json!("◉ Cito · 2");
+        assert_eq!(handle(&req).unwrap()["ok"], true);
+        req["badge"] = Value::Null;
+        assert_eq!(
+            set_badge(&req, pid, |_| Err("Cannot inspect endpoint command".into())).unwrap()["ok"],
+            true,
+            "A live Pi receipt does not depend on process inspection"
+        );
+        fs::write(&session_file, "").unwrap();
+        assert_eq!(handle(&req).unwrap()["error"], "SESSION_NOT_READY");
+        fs::write(&session_file, "another").unwrap();
+        assert_eq!(
+            handle(&req).unwrap()["ok"],
+            true,
+            "A switched session has no old badge"
+        );
+    }
+
+    #[test]
+    fn badge_clear_preserves_refused_socket_when_command_inspection_fails() {
+        use std::os::unix::net::UnixListener;
+        let dir = Sandbox::new();
+        let req = dir.request();
+        let p = std::process::id();
+        let path = socket_path(&req, p);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        drop(UnixListener::bind(&path).unwrap());
+        assert_eq!(
+            set_badge(&req, p, |_| Err("Cannot inspect endpoint command".into())).unwrap_err(),
+            "Cannot inspect endpoint command"
+        );
+        assert!(path.exists());
     }
 
     #[test]

@@ -62,6 +62,51 @@ fn cold_reopen_waits_for_ui_without_blocking_health() {
 }
 
 #[test]
+fn cli_unknown_flag_diagnostics_never_echo_inline_values() {
+    let f = Fixture::new(json!({}));
+    let flag = "--misspelled-token=dummy-secret-val";
+    for args in [
+        &[flag][..],
+        &["find", flag],
+        &["setup", flag],
+        &["hub", flag],
+        &["hub", "healthcheck", flag],
+    ] {
+        let (ok, stdout, stderr) = f.command(NATIVE, args, "");
+        assert!(!ok, "{args:?}");
+        assert!(
+            stderr
+                .trim_end()
+                .ends_with("Unknown flag: --misspelled-token"),
+            "{stderr}"
+        );
+        assert!(!stdout.contains("dummy-secret-val"), "{stdout}");
+        assert!(!stderr.contains("dummy-secret-val"), "{stderr}");
+    }
+}
+
+#[test]
+fn cli_setup_status_preserves_exit_status_with_a_broken_stdout_pipe() {
+    let f = Fixture::new(json!({}));
+    let run = |args: &[&str], code| {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader); // No reader exists even for the first write.
+        let output = f
+            .command_builder(NATIVE, args)
+            .stdout(writer)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(code), "{args:?}: {stderr}");
+        assert!(!stderr.contains("panicked"), "{stderr}");
+    };
+    run(&["setup", "--status", "--json"], 0);
+    run(&["setup", "--status"], 0);
+    fs::write(&f.config, "not JSON").unwrap();
+    run(&["setup", "--status", "--json"], 1);
+}
+
+#[test]
 fn cli_setup_sets_and_clears_host_name_and_both_status_commands_report_precedence() {
     let mut f = Fixture::new(json!({"hubs":{"local":{"url":"local://"}}}));
     f.env.remove("CITO_HOST_NAME");
@@ -1102,6 +1147,192 @@ fn setup_purge_removes_corrupt_sqlite_without_starting_a_daemon() {
 }
 
 #[test]
+fn setup_purge_clears_invalid_user_and_preserves_valid_identity_online_and_offline() {
+    for (online, user) in [
+        (false, json!(false)),
+        (false, json!("alice")),
+        (true, json!("invalid user")),
+        (true, json!("alice")),
+    ] {
+        let mut f = Fixture::new(json!({"user":"alice"}));
+        f.env.remove("CITO_USER");
+        let daemon = online.then(|| f.daemon(&[]));
+        fs::write(
+            &f.config,
+            json!({"user":user,"futureSetting":"retained"}).to_string(),
+        )
+        .unwrap();
+        let (ok, out, err) = f.command(NATIVE, &["setup", "--disconnect-all", "--purge-data"], "");
+        assert!(ok, "online={online}, user={user}: {out} {err}");
+        let config = read_json(&f.config);
+        assert_eq!(config["futureSetting"], "retained");
+        assert_eq!(config.get("user"), (user == "alice").then_some(&user));
+        if let Some(daemon) = daemon {
+            f.signal(daemon, libc::SIGTERM);
+            wait(|| f.exited(daemon));
+        }
+        f.daemon(&[]); // Actual native config loader must admit the reset profile.
+    }
+}
+
+#[test]
+fn setup_uninstall_turns_off_auto_listen_online_and_offline_without_a_listener() {
+    for online in [false, true] {
+        let f = Fixture::new(json!({"hubs":{"local":{"url":"local://","autoListen":true},
+            "work":{"url":"https://hub.example.com","autoListen":true,"enabled":false}},
+            "futureSetting":"retained"}));
+        let daemon = online.then(|| f.daemon(&[]));
+        let (ok, out, err) = f.command(NATIVE, &["setup", "--uninstall", "--json"], "");
+        assert!(ok, "online={online}: {out} {err}");
+        if let Some(daemon) = daemon {
+            wait(|| f.exited(daemon));
+        }
+        let config = read_json(&f.config);
+        assert_eq!(config["futureSetting"], "retained");
+        assert_eq!(config["hubs"]["local"]["autoListen"], false);
+        assert_eq!(config["hubs"]["work"]["autoListen"], false);
+        assert_eq!(config["hubs"]["work"]["enabled"], false);
+    }
+}
+
+#[test]
+fn claude_setup_rejects_aliased_dangling_targets_and_removal_preserves_committed_warnings() {
+    use std::{
+        os::unix::fs::{symlink, PermissionsExt},
+        path::Path,
+    };
+    for bulk in [false, true] {
+        let f = Fixture::new(json!({}));
+        let plugin = f.state.join("plugins/claude");
+        script(
+            &plugin.join("driver"),
+            &format!("#!/bin/sh\nexec '{}'\n", CLAUDE),
+        );
+        fs::write(plugin.join("plugin.json"), json!({"id":"claude", "kind":"agent-harness", "displayName":"Claude", "command":["./driver"]}).to_string()).unwrap();
+        let claude = f.home.join(".claude");
+        fs::create_dir(&claude).unwrap();
+        let registration_alias = f.home.join(".claude.json");
+        let settings_alias = claude.join("settings.json");
+        let registration = f.home.join("registration.json");
+        let settings = f.home.join("settings.json");
+        symlink(".claude/../registration.json", &registration_alias).unwrap();
+        symlink("../registration.json", &settings_alias).unwrap();
+        let rejected = f.plugin(CLAUDE, json!({"op":"setup_apply"}));
+        assert_eq!(rejected["ok"], false, "{rejected}");
+        assert!(
+            rejected.to_string().contains("distinct targets"),
+            "{rejected}"
+        );
+        assert!(!registration.exists());
+        fs::remove_file(&settings_alias).unwrap();
+        symlink(&settings, &settings_alias).unwrap();
+        fs::write(&registration, br#"{"theme":"dark"}"#).unwrap();
+        fs::write(&settings, br#"{"theme":"dark"}"#).unwrap();
+        let applied = f.plugin(CLAUDE, json!({"op":"setup_apply"}));
+        assert_eq!(applied["ok"], true, "{applied}");
+        let backups: Vec<_> = applied["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|action| Path::new(action["backupPath"].as_str().unwrap()))
+            .collect();
+        assert_eq!(backups.len(), 2);
+        assert!(backups.iter().all(|path| path.is_file()));
+        let unrelated = settings.with_extension("json.bak.personal");
+        fs::write(&unrelated, "keep me").unwrap();
+
+        let daemon = (!bulk).then(|| f.daemon(&[]));
+        let sockets = f.state.join("sockets");
+        fs::create_dir_all(&sockets).unwrap();
+        let original = fs::metadata(&sockets).unwrap().permissions();
+        fs::set_permissions(&sockets, fs::Permissions::from_mode(0o000)).unwrap();
+        let denied = fs::read_dir(&sockets).is_err();
+        let args = if bulk {
+            vec!["setup", "--disconnect-all", "--json"]
+        } else {
+            vec!["setup", "--disable", "claude", "--json"]
+        };
+        let (ok, out, error) = f.command(NATIVE, &args, "");
+        fs::set_permissions(&sockets, original).unwrap();
+        assert!(ok, "{out} {error}");
+        let receipt: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(receipt["ok"], true, "{receipt}");
+        if denied {
+            assert!(
+                receipt.to_string().contains("runtime cleanup failed"),
+                "{receipt}"
+            );
+            if bulk {
+                assert_eq!(receipt["committed"], true);
+                assert!(receipt["warning"].is_string(), "{receipt}");
+            } else {
+                assert!(
+                    receipt["actions"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|action| action["status"] == "warning"),
+                    "{receipt}"
+                );
+                assert!(try_http(f.port, "/health", None).is_ok());
+            }
+        }
+        assert!(backups.iter().all(|path| !path.exists()));
+        assert_eq!(fs::read_to_string(&unrelated).unwrap(), "keep me");
+        for path in [&registration_alias, &settings_alias] {
+            assert!(path.is_symlink());
+            assert_eq!(read_json(path), json!({"theme":"dark"}));
+        }
+        if let Some(daemon) = daemon {
+            f.signal(daemon, libc::SIGTERM);
+            wait(|| f.exited(daemon));
+        }
+    }
+}
+
+#[test]
+fn cli_setup_retains_hub_removal_marker_until_daemon_cleanup_succeeds() {
+    for fail_cleanup in [false, true] {
+        let f = Fixture::new(json!({"hubs":{"local":{"url":"local://"},
+            "work":{"url":"https://hub.example.com","enabled":false}}}));
+        f.daemon(&[]);
+        let token = cito_native::core::login::cache_path(&f.state, "work").unwrap();
+        if fail_cleanup {
+            fs::create_dir(&token).unwrap(); // remove_file cannot remove a directory
+        } else {
+            fs::write(&token, "stale cached account").unwrap();
+        }
+        let (ok, out, err) = f.command(NATIVE, &["setup", "--remove-hub", "work", "--json"], "");
+        assert!(ok, "{out} {err}");
+        let receipt: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(receipt["ok"], true, "{receipt}");
+        let config = read_json(&f.config);
+        assert!(config["hubs"].get("work").is_none());
+        assert_eq!(token.exists(), fail_cleanup);
+        assert_eq!(
+            config["pending_hub_removals"]["work"].is_string(),
+            fail_cleanup
+        );
+        let removed = receipt["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["target"] == "work")
+            .unwrap();
+        assert_eq!(
+            removed["status"],
+            if fail_cleanup { "warning" } else { "updated" }
+        );
+        if fail_cleanup {
+            assert!(removed["detail"]
+                .as_str()
+                .unwrap()
+                .contains("local refresh failed"));
+        }
+    }
+}
+
+#[test]
 fn incomplete_update_work_cleanup_preserves_unknown_contents_but_settles_the_purge() {
     for operation in ["--disconnect-all", "--uninstall"] {
         let f = fixture_at_state(json!({"global_shortcut":"disabled"}), |f| {
@@ -1775,6 +2006,7 @@ fn setup_systemd_login_item_settles_without_user_bus_on_live_purge_and_uninstall
         .insert("PATH".into(), format!("{}:{path}", bin.display()));
     f.env
         .insert("XDG_CONFIG_HOME".into(), xdg.display().to_string());
+    f.env.insert("CITO_PI_HOME".into(), "~/pi-agent".into());
     let custom = f.home.join("custom.json");
     fs::rename(&f.config, &custom).unwrap();
     f.env
@@ -1797,6 +2029,7 @@ fn setup_systemd_login_item_settles_without_user_bus_on_live_purge_and_uninstall
             format!("Environment=CITO_STATE_DIR={}", f.state.display()),
             format!("Environment=CITO_CONFIG_PATH={}", f.config.display()),
             format!("Environment=CITO_DAEMON_PORT={}", f.port),
+            format!("Environment=CITO_PI_HOME={}/pi-agent", f.home.display()),
         ] {
             assert!(contents.lines().any(|actual| actual == line), "{contents}");
         }

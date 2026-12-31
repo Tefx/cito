@@ -6,6 +6,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 pub fn error(code: &str, message: impl ToString) -> Value {
@@ -20,14 +21,29 @@ pub fn try_emit(v: &Value) -> std::io::Result<()> {
 pub fn emit(v: &Value) {
     let _ = try_emit(v);
 }
+/// Read one JSON request. Clean EOF between frames returns `None`; EOF in a
+/// nonempty frame is an error even if its bytes happen to form valid JSON.
+pub fn read_stdin_frame(reader: &mut impl BufRead) -> io::Result<Option<Value>> {
+    let mut frame = Vec::new();
+    if reader.read_until(b'\n', &mut frame)? == 0 {
+        return Ok(None);
+    }
+    if frame.pop() != Some(b'\n') {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "Plugin input closed before newline",
+        ));
+    }
+    serde_json::from_slice(&frame)
+        .map(Some)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
 pub fn one_shot(handler: fn(&Value) -> Result<Value>) {
-    let mut line = String::new();
-    let result = std::io::stdin()
-        .lock()
-        .read_line(&mut line)
+    let result = read_stdin_frame(&mut io::stdin().lock())
         .map_err(|e| e.to_string())
-        .and_then(|_| serde_json::from_str(&line).map_err(|e| e.to_string()))
-        .and_then(|r| handler(&r));
+        .and_then(|frame| frame.ok_or_else(|| "Missing plugin request".into()))
+        .and_then(|request| handler(&request));
     emit(&result.unwrap_or_else(|e| error("PLUGIN_EXEC_FAILED", e)));
 }
 
@@ -67,28 +83,51 @@ pub fn remove_owned_bridge(path: &Path, inode: (u64, u64)) {
     }
 }
 
-// Call under the directory lock. Inodes and even ctime can be reused between
-// probes. Only an immediate refusal (never a busy listener) proves staleness.
+// Call under the directory lock. Inodes and even ctime can be reused between probes.
 fn socket_refuses_connect(path: &Path) -> bool {
     let mut refused = false;
     let _ = connect_unix_socket_inner(path, None, |kind| {
-        refused = kind == std::io::ErrorKind::ConnectionRefused
+        refused = kind == io::ErrorKind::ConnectionRefused
     });
+    #[cfg(target_os = "macos")]
+    if refused {
+        // Darwin also refuses a stream connect when the listening queue is full.
+        // A datagram connect to a live stream fails on type before considering
+        // the backlog (EPROTOTYPE); an abandoned vnode still returns ECONNREFUSED.
+        refused = std::os::unix::net::UnixDatagram::unbound()
+            .and_then(|socket| {
+                socket.set_nonblocking(true)?;
+                socket.connect(path)
+            })
+            .is_err_and(|error| error.kind() == io::ErrorKind::ConnectionRefused);
+    }
     refused
 }
 
 pub fn bind_bridge(path: &Path) -> Result<UnixListener> {
-    let _lock = socket_directory_lock(path).map_err(|e| e.to_string())?;
+    let diagnostic = |error: io::Error| {
+        format!(
+            "{error} (kind={:?}, errno={:?})",
+            error.kind(),
+            error.raw_os_error()
+        )
+    };
+    let _lock = socket_directory_lock(path).map_err(diagnostic)?;
     match UnixListener::bind(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-            let original = socket_identity(path).ok_or_else(|| e.to_string())?;
+        Err(e) if e.kind() == io::ErrorKind::AddrInUse => {
+            let Some(original) = socket_identity(path) else {
+                return Err(diagnostic(e));
+            };
             if !socket_refuses_connect(path) || socket_identity(path) != Some(original) {
-                return Err("An existing endpoint already owns the socket".into());
+                return Err(format!(
+                    "An existing endpoint already owns the socket: {}",
+                    diagnostic(e)
+                ));
             }
-            fs::remove_file(path).map_err(|e| e.to_string())?;
-            UnixListener::bind(path).map_err(|e| e.to_string())
+            fs::remove_file(path).map_err(diagnostic)?;
+            UnixListener::bind(path).map_err(diagnostic)
         }
-        result => result.map_err(|e| e.to_string()),
+        result => result.map_err(diagnostic),
     }
 }
 
@@ -314,8 +353,24 @@ pub fn inspect_socket_endpoints<T: Send + 'static>(
     prefix: &str,
     inspect: impl Fn(u32, &Path) -> Option<T> + Send + Sync + 'static,
 ) -> Result<Vec<(u32, T)>> {
-    use std::sync::{atomic::AtomicUsize, atomic::Ordering, mpsc, Arc};
-    let deadline = std::time::Instant::now() + Duration::from_millis(1100);
+    use std::hash::{BuildHasher, RandomState};
+    use std::sync::LazyLock;
+    // Discovery also runs in short-lived CLI processes. Randomize the initial
+    // position across processes and rotate subsequent scans in the same one.
+    static CURSOR: LazyLock<AtomicUsize> =
+        LazyLock::new(|| AtomicUsize::new(RandomState::new().hash_one(()) as usize));
+    inspect_socket_endpoints_rotating(req, prefix, inspect, &CURSOR, Duration::from_millis(1100))
+}
+
+fn inspect_socket_endpoints_rotating<T: Send + 'static>(
+    req: &Value,
+    prefix: &str,
+    inspect: impl Fn(u32, &Path) -> Option<T> + Send + Sync + 'static,
+    cursor: &AtomicUsize,
+    budget: Duration,
+) -> Result<Vec<(u32, T)>> {
+    use std::sync::{mpsc, Arc};
+    let deadline = Instant::now() + budget;
     let entries = match fs::read_dir(state(req).join("sockets")) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -334,7 +389,12 @@ pub fn inspect_socket_endpoints<T: Send + 'static>(
             endpoints.push((pid, entry.path()));
         }
     }
+    if endpoints.is_empty() {
+        return Ok(Vec::new());
+    }
     endpoints.sort_by_key(|(pid, _)| *pid);
+    let start = cursor.fetch_add(1, Ordering::Relaxed) % endpoints.len();
+    endpoints.rotate_left(start);
     let endpoints = Arc::new(endpoints);
     let next = Arc::new(AtomicUsize::new(0));
     let inspect = Arc::new(inspect);
@@ -347,12 +407,13 @@ pub fn inspect_socket_endpoints<T: Send + 'static>(
         std::thread::Builder::new()
             .name("endpoint-inspection".into())
             .spawn(move || {
-                while std::time::Instant::now() < deadline {
+                while Instant::now() < deadline {
                     let index = next.fetch_add(1, Ordering::Relaxed);
                     let Some((pid, path)) = endpoints.get(index) else {
                         break;
                     };
-                    if tx.send((*pid, inspect(*pid, path))).is_err() {
+                    let result = inspect(*pid, path);
+                    if Instant::now() >= deadline || tx.send((*pid, result)).is_err() {
                         break;
                     }
                 }
@@ -361,13 +422,12 @@ pub fn inspect_socket_endpoints<T: Send + 'static>(
     }
     drop(tx);
     let mut results = Vec::new();
-    while let Ok((pid, value)) =
-        rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+    while let Ok((pid, value)) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
     {
         if let Some(value) = value {
             results.push((pid, value));
         }
-        if std::time::Instant::now() >= deadline {
+        if Instant::now() >= deadline {
             break;
         }
     }
@@ -390,17 +450,21 @@ pub fn socket_response_or_cached(
 // Persistent plugins keep stdin independent of blocking network work. EOF kills all owned threads.
 pub fn stdin_events<T: Send + 'static>(tx: std::sync::mpsc::Sender<T>, wrap: fn(Value) -> T) {
     std::thread::spawn(move || {
-        for line in std::io::stdin().lock().lines() {
-            match line {
-                Ok(s) => match serde_json::from_str(&s) {
-                    Ok(v) => {
-                        if tx.send(wrap(v)).is_err() {
-                            break;
-                        }
+        let mut stdin = io::stdin().lock();
+        loop {
+            match read_stdin_frame(&mut stdin) {
+                Ok(Some(value)) => {
+                    if tx.send(wrap(value)).is_err() {
+                        break;
                     }
-                    Err(e) => eprintln!("Invalid plugin request: {e}"),
-                },
-                Err(_) => break,
+                }
+                Ok(None) => break,
+                Err(error) => {
+                    eprintln!("Invalid plugin request: {error}");
+                    if error.kind() != io::ErrorKind::InvalidData {
+                        break;
+                    }
+                }
             }
         }
         std::process::exit(0);
@@ -470,6 +534,31 @@ mod tests {
     }
 
     #[test]
+    fn stdin_rejects_final_frame_without_a_newline() {
+        for partial in ["{\"op\":\"approve\"}", "{\"op\":", " "] {
+            let (mut producer, consumer) = UnixStream::pair().unwrap();
+            let first = json!({"op":"status"});
+            writeln!(producer, "{first}").unwrap();
+            producer.write_all(partial.as_bytes()).unwrap();
+            drop(producer);
+            let mut reader = io::BufReader::new(consumer);
+            assert_eq!(read_stdin_frame(&mut reader).unwrap(), Some(first));
+            assert_eq!(
+                read_stdin_frame(&mut reader).unwrap_err().kind(),
+                io::ErrorKind::UnexpectedEof
+            );
+            assert_eq!(read_stdin_frame(&mut reader).unwrap(), None);
+        }
+        let mut input = &b"{oops}\n{}\r\n"[..];
+        assert_eq!(
+            read_stdin_frame(&mut input).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(read_stdin_frame(&mut input).unwrap(), Some(json!({})));
+        assert_eq!(read_stdin_frame(&mut input).unwrap(), None);
+    }
+
+    #[test]
     fn bridge_requires_an_object_before_mutating_endpoint_fields() {
         for frame in [
             json!(null),
@@ -508,6 +597,56 @@ mod tests {
             "Failed"
         );
         assert_eq!(bounded_diagnostic(&"x".repeat(10000), "Failed").len(), 512);
+    }
+
+    #[test]
+    fn endpoint_scan_rotates_past_a_saturated_low_pid_batch() {
+        use std::sync::{Arc, Condvar, Mutex};
+        let root = Path::new("/tmp").join(super::super::random_uuid_v4());
+        fs::create_dir_all(root.join("sockets")).unwrap();
+        let _listeners: Vec<_> = (1..=9)
+            .map(|pid| {
+                UnixListener::bind(root.join(format!("sockets/fixture-{pid}.sock"))).unwrap()
+            })
+            .collect();
+        let req = json!({"state_dir":root});
+        let cursor = AtomicUsize::new(0);
+        let run_scan = || {
+            let gate = Arc::new((Mutex::new(false), Condvar::new()));
+            let wait = Arc::clone(&gate);
+            let (finished_tx, finished_rx) = std::sync::mpsc::channel::<()>();
+            let results = inspect_socket_endpoints_rotating(
+                &req,
+                "fixture-",
+                move |pid, path| {
+                    let _worker_lifetime = &finished_tx;
+                    let _stream = UnixStream::connect(path).unwrap();
+                    if pid <= 8 {
+                        let _guard = wait
+                            .1
+                            .wait_timeout_while(
+                                wait.0.lock().unwrap(),
+                                Duration::from_secs(2),
+                                |released| !*released,
+                            )
+                            .unwrap();
+                    }
+                    Some(pid)
+                },
+                &cursor,
+                Duration::from_millis(150),
+            );
+            *gate.0.lock().unwrap() = true;
+            gate.1.notify_all();
+            assert_eq!(
+                finished_rx.recv_timeout(Duration::from_secs(3)),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+            );
+            results.unwrap()
+        };
+        assert!(run_scan().is_empty());
+        assert_eq!(run_scan(), vec![(9, 9)]);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

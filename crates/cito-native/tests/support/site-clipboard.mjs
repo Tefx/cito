@@ -814,6 +814,7 @@ const internalEnv = new Set([
   'CITO_SETUP_TEST_LAUNCH_CONFIG',
   'CITO_SETUP_TEST_LOAD_CONFIG',
   'CITO_TEST_DETACH', // Read only by the standalone bundle detachment unit test.
+  'CITO_TEST_TAILSCALE_BIN', // Debug-only override for the daemon's Tailscale probe fixture.
   'CITO_UNINSTALL_TEST_WORKER'
 ]);
 

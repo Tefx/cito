@@ -1,13 +1,14 @@
 use super::api::POLL_LIMIT;
 use super::approvals::ApprovalCallback;
 use super::formatting::clean_inline;
-use super::outbound::{Outbound, OutboundRequest, OUTBOUND_QUEUE_CAPACITY};
+use super::outbound::{Outbound, OUTBOUND_QUEUE_CAPACITY};
 use super::runtime::Event;
 use super::{bot_identity, id};
 use crate::support::{emit, now_ms, str_at, Result};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 struct Pending {
     cursor: u64,
@@ -19,6 +20,12 @@ enum UpdateOutcome {
     Done,
 }
 
+struct Rollover {
+    checkpoint: Value,
+    updates: Vec<Value>,
+    retry_at: Instant,
+}
+
 pub(super) struct Runtime {
     pub(super) outbound: Outbound,
     pub(super) config: Value,
@@ -27,6 +34,7 @@ pub(super) struct Runtime {
     last_update_ms: u64,
     cutoff_ms: Option<u64>,
     legacy_cursor: Option<u64>,
+    rollover: Option<Rollover>,
     pending: VecDeque<Pending>,
     reply_chats: HashMap<String, String>,
     pair_chats: HashMap<String, (String, String)>,
@@ -42,6 +50,7 @@ impl Runtime {
             last_update_ms: 0,
             cutoff_ms: None,
             legacy_cursor: None,
+            rollover: None,
             pending: VecDeque::new(),
             reply_chats: HashMap::new(),
             pair_chats: HashMap::new(),
@@ -51,6 +60,7 @@ impl Runtime {
     pub(super) fn can_poll(&self) -> bool {
         self.inbound_mode != "outbound_only"
             && self.pending.is_empty()
+            && self.rollover.is_none()
             // Each update can produce at most one confirmation. Reserve the full
             // next batch before polling, without blocking stdin on a full queue.
             && self.outbound.feedback_pending + POLL_LIMIT <= OUTBOUND_QUEUE_CAPACITY
@@ -64,10 +74,20 @@ impl Runtime {
             && self.last_update_ms > 0
             && now.saturating_sub(self.last_update_ms) >= 604_800_000 - 35_000
     }
-    fn save(&mut self) {
-        self.save_with_rollover(false);
+    pub(super) fn rollover_retry_at(&self) -> Option<Instant> {
+        self.rollover.as_ref().map(|r| r.retry_at)
     }
-    fn save_with_rollover(&mut self, rollover: bool) {
+    pub(super) fn retry_rollover(&mut self) {
+        if let Some(rollover) = self
+            .rollover
+            .as_mut()
+            .filter(|r| Instant::now() >= r.retry_at)
+        {
+            emit(&rollover.checkpoint);
+            rollover.retry_at = Instant::now() + Duration::from_secs(1);
+        }
+    }
+    fn save(&mut self) {
         let mut cursor = self.cursor;
         while self
             .pending
@@ -78,7 +98,7 @@ impl Runtime {
                 cursor = cursor.max(p.cursor);
             }
         }
-        if cursor > self.cursor || rollover {
+        if cursor > self.cursor {
             self.cursor = cursor;
             // Only a dated new update can cross the old floor. Commit retirement
             // with its ACK, never with an earlier prefix before a retry gap.
@@ -86,18 +106,14 @@ impl Runtime {
                 self.cutoff_ms = None;
                 self.legacy_cursor = None;
             }
-            let mut frame = json!({
+            emit(&json!({
                 "op":"cursor_save", "cursor":cursor.to_string(), "last_update_ms":self.last_update_ms,
                 "cutoff_ms":self.cutoff_ms, "legacy_cursor":self.legacy_cursor
-            });
-            if rollover {
-                frame["rollover"] = json!(true);
-            }
-            emit(&frame);
+            }));
         }
     }
     fn settle(&mut self, key: &str, ack: &Value) -> bool {
-        let retry = ack["ok"] != true && ack["duplicate"] != true && ack["retryable"] == true;
+        let retry = retryable_ack(ack);
         for p in &mut self.pending {
             if matches!(&p.outcome,UpdateOutcome::Awaiting(k) if k == key) {
                 p.outcome = if retry {
@@ -124,22 +140,11 @@ impl Runtime {
             return;
         };
         let observed = now_ms();
-        let date_ms = |u: &Value| {
-            u["message"]["date"]
-                .as_u64()
-                // A card's timestamp is only a lower bound on the callback time.
-                .or_else(|| {
-                    u["callback_query"]["message"]["date"]
-                        .as_u64()
-                        .filter(|n| *n > 0)
-                })
-                .map(|seconds| seconds.min(observed / 1000) * 1000)
-        };
         let generation_start = if rollover_probe && self.cursor > 0 && self.pending.is_empty() {
             updates
                 .iter()
                 .filter(|u| u["update_id"].as_u64().is_some_and(|n| n < self.cursor))
-                .filter_map(date_ms)
+                .filter_map(|update| update_date(update, observed))
                 .filter(|&date| date > self.last_update_ms)
                 .min()
         } else {
@@ -148,20 +153,23 @@ impl Runtime {
         if let Some(start) = generation_start {
             // The old observation may predate unread high IDs. Persist the exclusive
             // boundary just before the first new second, including ties on replay.
-            let old_cursor = self.cursor;
-            self.legacy_cursor = Some(
-                self.legacy_cursor
-                    .map_or(old_cursor, |prev| prev.min(old_cursor)),
-            );
-            self.cutoff_ms = Some(start - 1);
-            self.cursor = 0;
-            self.reply_chats.clear();
-            self.pair_chats.clear();
-            self.approval_callbacks.clear();
-            self.last_update_ms = updates.iter().filter_map(date_ms).max().unwrap_or_default();
-            // Reset the Hub deduplication floor before any reply from this batch.
-            self.save_with_rollover(true);
+            let legacy = self
+                .legacy_cursor
+                .map_or(self.cursor, |prev| prev.min(self.cursor));
+            let checkpoint = json!({"op":"cursor_save","cursor":"0","rollover":true,
+                "last_update_ms":start,"cutoff_ms":start-1,"legacy_cursor":legacy,
+                "req_id":start});
+            self.rollover = Some(Rollover {
+                checkpoint,
+                updates,
+                retry_at: Instant::now(),
+            });
+            self.retry_rollover();
+            return;
         }
+        self.apply_updates(updates, observed);
+    }
+    fn apply_updates(&mut self, updates: Vec<Value>, observed: u64) {
         let mut legacy_cursor = self.legacy_cursor;
         for u in updates {
             // api_result validated, sorted and deduplicated the entire batch.
@@ -169,7 +177,7 @@ impl Runtime {
             if n < self.cursor {
                 continue;
             }
-            let date = date_ms(&u);
+            let date = update_date(&u, observed);
             if let Some(cutoff) = self.cutoff_ms {
                 if date.is_some_and(|d| d <= cutoff) {
                     continue;
@@ -183,12 +191,20 @@ impl Runtime {
                     legacy_cursor = None;
                 }
             }
-            let seen = if u.get("callback_query").is_some() {
-                observed
-            } else {
-                date.unwrap_or(observed)
-            };
-            self.last_update_ms = self.last_update_ms.max(seen);
+            let message = &u["message"];
+            let needs_identity = private_sender(message).is_some()
+                && str_at(message, "text")
+                    .and_then(|text| text.split_whitespace().next())
+                    .and_then(|command| command.strip_prefix("/start@"))
+                    .is_some_and(valid_command_word)
+                && !self.is_current_bot_name(None);
+            if needs_identity {
+                // Keep this update in Telegram until getMe can verify its target.
+                break;
+            }
+            if let Some(date) = date {
+                self.last_update_ms = self.last_update_ms.max(date);
+            }
             let outcome = match self.update(&u, n) {
                 Ok(Some(key)) => UpdateOutcome::Awaiting(key),
                 Ok(None) => UpdateOutcome::Done,
@@ -204,6 +220,15 @@ impl Runtime {
         }
         self.save();
     }
+    fn is_current_bot_name(&self, suffix: Option<&str>) -> bool {
+        bot_identity(&self.config).is_some_and(|bot| {
+            self.outbound.state.lock().is_ok_and(|state| {
+                state
+                    .bot_username(&bot)
+                    .is_some_and(|name| suffix.is_none_or(|s| name.eq_ignore_ascii_case(s)))
+            })
+        })
+    }
     pub(super) fn update(&mut self, u: &Value, n: u64) -> Result<Option<String>> {
         if let Some(query) = u.get("callback_query") {
             let Some(callback) =
@@ -217,25 +242,19 @@ impl Runtime {
             return Ok(Some(key));
         }
         let m = &u["message"];
-        let (Some(chat), Some(user)) = (m["chat"]["id"].as_i64(), m["from"]["id"].as_i64()) else {
+        let Some(chat) = private_sender(m).map(|n| n.to_string()) else {
             return Ok(None);
         };
-        if m["chat"]["type"] != "private" || chat <= 0 || chat != user {
-            return Ok(None);
-        }
-        let (chat, user) = (chat.to_string(), user.to_string());
+        let user = &chat;
         let text_field = str_at(m, "text");
         let mut words = text_field.unwrap_or_default().split_whitespace();
         let first = words.next().unwrap_or_default();
         let (command, suffix) = first
             .split_once('@')
             .map_or((first, None), |(command, suffix)| (command, Some(suffix)));
-        let is_command_word = |word: &str| {
-            !word.is_empty() && word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        };
         if command != "/start"
-            && command.strip_prefix('/').is_some_and(is_command_word)
-            && suffix.is_none_or(is_command_word)
+            && command.strip_prefix('/').is_some_and(valid_command_word)
+            && suffix.is_none_or(valid_command_word)
         {
             self.outbound.confirm(
                 &self.config,
@@ -264,17 +283,8 @@ impl Runtime {
             })
             .transpose()?;
         if command == "/start" {
-            if let Some(suffix) = suffix {
-                let verified = bot_identity(&self.config).is_some_and(|bot| {
-                    self.outbound.state.lock().is_ok_and(|state| {
-                        state
-                            .bot_username(&bot)
-                            .is_some_and(|name| name.eq_ignore_ascii_case(suffix))
-                    })
-                });
-                if !verified {
-                    return Ok(None);
-                }
+            if suffix.is_some() && !self.is_current_bot_name(suffix) {
+                return Ok(None);
             }
             let Some(code) = words.next() else {
                 let key = n.to_string();
@@ -362,7 +372,10 @@ impl Runtime {
                     self.last_update_ms = 0;
                     self.cutoff_ms = None;
                     self.legacy_cursor = None;
-                } else if let Some(cursor) = id(&r["cursor"]).and_then(|s| s.parse().ok()) {
+                } else if let Some(cursor) = id(&r["cursor"])
+                    .and_then(|s| s.parse().ok())
+                    .filter(|_| self.rollover.is_none())
+                {
                     let update_ms = r["cursor_last_update_ms"].as_u64();
                     if cursor >= self.cursor
                         && update_ms.is_none_or(|seen| seen >= self.last_update_ms)
@@ -374,6 +387,7 @@ impl Runtime {
                     }
                 }
                 if token_changed || old_mode != self.inbound_mode {
+                    self.rollover = None;
                     self.pending.clear();
                     self.reply_chats.clear();
                     self.pair_chats.clear();
@@ -385,6 +399,28 @@ impl Runtime {
                     if let Some((_, tx)) = state.permit.take_if(|(id, _)| r["delivery_id"] == *id) {
                         let _ = tx.send(r["allowed"] == true);
                     }
+                }
+            }
+            "approval_permit" => {
+                if let Ok(mut state) = self.outbound.state.lock() {
+                    if let Some((_, tx)) =
+                        state.approval_permit.take_if(|(id, _)| r["req_id"] == *id)
+                    {
+                        let _ = tx.send(r["allowed"] == true);
+                    }
+                }
+            }
+            "cursor_ack" => {
+                if let Some(rollover) = self.rollover.take_if(|rollover| {
+                    r["ok"] == true && r["req_id"] == rollover.checkpoint["req_id"]
+                }) {
+                    self.cursor = 0;
+                    self.last_update_ms = rollover.checkpoint["last_update_ms"]
+                        .as_u64()
+                        .unwrap_or_default();
+                    self.cutoff_ms = rollover.checkpoint["cutoff_ms"].as_u64();
+                    self.legacy_cursor = rollover.checkpoint["legacy_cursor"].as_u64();
+                    self.apply_updates(rollover.updates, now_ms());
                 }
             }
             "format_pair" if self.inbound_mode == "outbound_only" => emit(&json!({
@@ -404,18 +440,16 @@ impl Runtime {
             "approval_decision_ack" => {
                 if let Some(key) = id(&r["update_id"]) {
                     if let Some(callback) = self.approval_callbacks.remove(&key) {
-                        if self.settle(&key, &r)
-                            && self
+                        if retryable_ack(&r)
+                            || self
                                 .outbound
-                                .control
-                                .try_send(OutboundRequest::ApprovalAck(
-                                    self.config.clone(),
-                                    callback,
-                                    r,
-                                ))
-                                .is_err()
+                                .answer_callback(&self.config, callback.query_id, &r)
                         {
-                            eprintln!("Telegram approval worker unavailable");
+                            self.settle(&key, &r);
+                        } else {
+                            // Re-poll without acknowledging this update. The Hub returns a
+                            // duplicate receipt if the decision was already committed.
+                            self.settle(&key, &json!({"retryable":true}));
                         }
                     }
                 }
@@ -457,6 +491,30 @@ impl Runtime {
         };
         true
     }
+}
+
+fn retryable_ack(ack: &Value) -> bool {
+    ack["ok"] != true && ack["duplicate"] != true && ack["retryable"] == true
+}
+
+fn valid_command_word(word: &str) -> bool {
+    !word.is_empty() && word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn private_sender(message: &Value) -> Option<i64> {
+    let chat = message["chat"]["id"].as_i64()?;
+    (chat > 0 && message["chat"]["type"] == "private" && message["from"]["id"] == chat)
+        .then_some(chat)
+}
+
+fn update_date(update: &Value, observed: u64) -> Option<u64> {
+    update["message"]["date"]
+        .as_u64()
+        // A card timestamp is only a lower bound. Local receipt time is not
+        // evidence of when a delayed callback reached Telegram.
+        .or_else(|| update["callback_query"]["message"]["date"].as_u64())
+        .filter(|&seconds| seconds > 0)
+        .map(|seconds| seconds.min(observed / 1000) * 1000)
 }
 
 #[cfg(test)]

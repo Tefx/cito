@@ -32,48 +32,81 @@ fn edit_host_with_resolver<S: std::borrow::BorrowMut<DaemonService>>(
     if stop {
         // Stopping does not provision a listener or validate dormant settings.
         // Do not overwrite unreadable JSON just to clear a single preference.
-        let saved = crate::support::publication_target(&s.config.config_path).and_then(|target| {
-            crate::core::config::with_config_lock(&target, || {
-                let mut raw = s.raw_config()?;
-                let fields = raw
-                    .as_object_mut()
-                    .ok_or("INVALID_INPUT: Config must be an object")?;
-                let host = if !fields.contains_key("host_hub") && fields.contains_key("hostHub") {
-                    "hostHub"
-                } else {
-                    "host_hub"
-                };
-                let settings = fields.entry(host).or_insert_with(|| json!({}));
-                if settings.is_null() {
-                    *settings = json!({});
-                }
-                settings
-                    .as_object_mut()
-                    .ok_or("INVALID_INPUT: Host hub must be an object")?
-                    .insert("enabled".into(), json!(false));
-                HubAccess::publish_config(
-                    &target,
-                    &serde_json::to_vec_pretty(&raw).map_err(|e| e.to_string())?,
-                    |_| Ok(()),
-                )
-            })
+        let path = s.config.config_path.clone();
+        let listener = s.host.server.take();
+        s.host.draining = true;
+        s.host.applied_config = Some(super::super::host_server::STOPPED_OVERRIDE);
+        s.host.checks.clear();
+        s.reconcile_local_channels_active();
+        drop(guard);
+        drop(listener);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let saved = crate::support::publication_target(&path).and_then(|target| {
+            crate::core::config::with_config_lock_cancellable(
+                &target,
+                || {
+                    if shutdown_requested() || Instant::now() >= deadline {
+                        return Err("UNAVAILABLE: Could not lock sharing preferences".into());
+                    }
+                    Ok(())
+                },
+                || {
+                    if crate::support::publication_target(&path)? != target {
+                        return Err("STALE_GENERATION: Configuration target changed".into());
+                    }
+                    let mut raw = ConfigSnapshot::read(&target)?.raw_config()?;
+                    let fields = raw
+                        .as_object_mut()
+                        .ok_or("INVALID_INPUT: Config must be an object")?;
+                    let host = if !fields.contains_key("host_hub") && fields.contains_key("hostHub")
+                    {
+                        "hostHub"
+                    } else {
+                        "host_hub"
+                    };
+                    let settings = fields.entry(host).or_insert_with(|| json!({}));
+                    if settings.is_null() {
+                        *settings = json!({});
+                    }
+                    settings
+                        .as_object_mut()
+                        .ok_or("INVALID_INPUT: Host hub must be an object")?
+                        .insert("enabled".into(), json!(false));
+                    HubAccess::publish_config(
+                        &target,
+                        &serde_json::to_vec_pretty(&raw).map_err(|e| e.to_string())?,
+                        |_| Ok(()),
+                    )
+                },
+            )
         });
-        s.host.applied_config = None;
-        s.host.error = None;
-        guard = HostChange::Replace(None).apply(owner, guard)?;
+        guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
         let s = (*guard).borrow_mut();
-        return match saved {
-            Ok(publication) => settle_publication(publication, || s.reload_current()),
-            Err(error) => Ok(
-                json!({"ok":false,"committed":true,"error":format!("Sharing stopped, but the preference could not be saved: {error}")}),
-            ),
+        s.host.draining = false;
+        let error = match saved {
+            Ok(Ok(())) => {
+                s.host.applied_config = None;
+                s.host.error = None;
+                return settle_publication(Ok(()), || s.reload_current());
+            }
+            Ok(Err(error)) => error.to_string(),
+            Err(error) => error,
         };
+        let error = format!("Sharing stopped, but the preference could not be saved: {error}");
+        s.host.error = Some(super::super::HostHubError::Action(error.clone()));
+        return Ok(json!({"ok":false,"committed":true,"error":error}));
     }
     let (change, publication) = {
         let before = s.raw_config()?;
         let (_, _, rest) =
             crate::core::config::try_normalize_existing_config(Some(&before.to_string()))?;
-        let (host, settings) = apply_host_hub_patch(&rest["host_hub"], action)?;
+        let was_stopped =
+            s.host.applied_config.as_ref() == Some(&super::super::host_server::STOPPED_OVERRIDE);
+        let mut current_host = rest["host_hub"].clone();
+        if was_stopped && action["enabled"] != true {
+            current_host["enabled"] = json!(false);
+        }
+        let (host, settings) = apply_host_hub_patch(&current_host, action)?;
         let change = if s.host_socket_unchanged(&host) {
             HostChange::Unchanged
         } else {
@@ -89,11 +122,18 @@ fn edit_host_with_resolver<S: std::borrow::BorrowMut<DaemonService>>(
         guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
         let s = (*guard).borrow_mut();
         s.check_action(ui)?;
-        if old_listener != s.host_listener_authority() {
+        if old_listener != s.host_listener_authority()
+            || was_stopped
+                != (s.host.applied_config.as_ref()
+                    == Some(&super::super::host_server::STOPPED_OVERRIDE))
+        {
             return Err("STALE_GENERATION: Shared Hub changed during discovery; retry".into());
         }
-        let publication = s.mutate_config_outcome(|raw| {
-            if raw != &before {
+        let access = s.access.clone();
+        s.host.draining = true;
+        drop(guard);
+        let publication = access.mutate_config_outcome(|raw| {
+            if !unchanged_since_discovery(&before, raw) {
                 return Err(
                     "STALE_GENERATION: Configuration changed during discovery; retry".into(),
                 );
@@ -101,10 +141,19 @@ fn edit_host_with_resolver<S: std::borrow::BorrowMut<DaemonService>>(
             raw["host_hub"] = host.clone();
             raw.as_object_mut().unwrap().remove("hostHub");
             Ok(())
-        })?;
-        s.host.checks = checks;
-        s.host.applied_config = Some(host);
-        s.host.error = None;
+        });
+        guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
+        let s = (*guard).borrow_mut();
+        s.host.draining = false;
+        let publication = publication?;
+        if !matches!(
+            publication,
+            Err(crate::support::AtomicWriteError::NotPublished(_))
+        ) {
+            s.host.checks = checks;
+            s.host.applied_config = Some(host);
+            s.host.error = None;
+        }
         (change, publication)
     };
     settle_publication(publication, || {
@@ -147,6 +196,12 @@ fn human_send_args(action: &Value) -> Result<(Value, SendMode), String> {
     Ok((args, mode))
 }
 
+pub(super) enum ActionCaller {
+    NotRequired,
+    Known(Value),
+    Resolve(Value),
+}
+
 impl DaemonService {
     fn known_rename_session(
         &self,
@@ -174,11 +229,79 @@ impl DaemonService {
             }))
     }
 
+    pub(super) fn action_caller(&self, action: &Value) -> Result<ActionCaller, String> {
+        let request = match string(action, "op") {
+            "listen_session" => {
+                if let Some(title) = action.get("title").filter(|value| !value.is_null()) {
+                    crate::core::primitives::validate_title(
+                        title
+                            .as_str()
+                            .ok_or("INVALID_INPUT: title must be a string")?,
+                    )?;
+                }
+                if action.get("tag").is_some_and(|tag| {
+                    !tag.as_str()
+                        .is_some_and(|tag| !tag.trim().is_empty() && tag.chars().count() <= 64)
+                }) {
+                    return Err("INVALID_INPUT: Invalid tag".into());
+                }
+                if action["harness"] == "human" {
+                    return Ok(ActionCaller::NotRequired);
+                }
+                let session = if action["session_id"].is_null() {
+                    json!("default")
+                } else {
+                    action["session_id"].clone()
+                };
+                let mut meta = json!({"expected_harness":action["harness"],"expected_session_id":session,"cwd":action["cwd"]});
+                if action["endpoint_pid"].is_number() {
+                    meta["endpoint_pid"] = action["endpoint_pid"].clone();
+                }
+                if !self
+                    .plugins
+                    .agent_plugins()
+                    .iter()
+                    .any(|p| p.id == string(action, "harness"))
+                {
+                    return Err("UNSUPPORTED_HARNESS: Unknown harness".into());
+                }
+                ActionCaller::Resolve(meta)
+            }
+            "rename_session"
+                if action.get("meta").is_some()
+                    && ["hub", "expected_authority", "expected_binding"]
+                        .iter()
+                        .all(|key| action.get(*key).is_none()) =>
+            {
+                let meta = &action["meta"];
+                if meta["cli_cmd"] == "rename"
+                    && super::super::mcp::validate_agent_session(
+                        string(meta, "expected_harness"),
+                        string(meta, "expected_session_id"),
+                    )
+                    .is_ok()
+                {
+                    if let Some(known) = self.known_rename_session(
+                        &meta["expected_harness"],
+                        &meta["expected_session_id"],
+                        &Value::Null,
+                    )? {
+                        return Ok(ActionCaller::Known(known));
+                    }
+                }
+                ActionCaller::Resolve(meta.clone())
+            }
+            _ => ActionCaller::NotRequired,
+        };
+        Ok(request)
+    }
+
     pub(super) fn prepare_action(
         &mut self,
         action: &Value,
         ui_generation: Option<u64>,
         recover: bool,
+        resolved_caller: Option<Value>,
     ) -> Result<ToolCall, String> {
         if !action.is_object() {
             return Err("INVALID_INPUT: Action must be an object".into());
@@ -224,9 +347,6 @@ impl DaemonService {
                     crate::core::config::validate_host_name(name)?;
                 }
             }
-            "set_launch_at_login" if !action["enabled"].is_boolean() => {
-                return Err("INVALID_INPUT: enabled must be a boolean".into())
-            }
             "open_directory" | "query_directory" if action["mode"] == "activity" => {
                 let hub = Self::directory_hub(action)?;
                 self.set_activity_selector(action, hub)?;
@@ -258,11 +378,7 @@ impl DaemonService {
         if action.get("expected_profile_generation").is_some()
             && matches!(
                 op,
-                "hub_action"
-                    | "setup_toggle_hub"
-                    | "setup_remove_hub"
-                    | "setup_reorder_hub"
-                    | "setup_set_default_hub"
+                "hub_action" | "setup_toggle_hub" | "setup_reorder_hub" | "setup_set_default_hub"
             )
         {
             self.check_profile_generation(action, &self.raw_config()?, action_hub(action)?)?;
@@ -313,12 +429,7 @@ impl DaemonService {
             )?),
             _ => None,
         };
-        // Reconcile a CLI commit before reload consumes the runtime pre-image
-        // (and turns a credential cleanup warning into an admission failure).
-        let removed_from = action
-            .get("removed_from")
-            .filter(|_| op == "setup_remove_hub");
-        if !recover && removed_from.is_none() {
+        if !recover {
             self.reload_current()?;
         }
         self.validate_action_authority(action)?;
@@ -505,28 +616,7 @@ impl DaemonService {
             }
             "rename_session" => {
                 let caller = if action.get("meta").is_some() {
-                    let meta = &action["meta"];
-                    let harness = string(meta, "expected_harness");
-                    let session = string(meta, "expected_session_id");
-                    // An explicit local title edit selects a target, not the
-                    // caller. Do not ask a provider to bind the foreign shell.
-                    let known = if meta["cli_cmd"] == "rename"
-                        && super::super::mcp::validate_agent_session(harness, session).is_ok()
-                    {
-                        self.known_rename_session(
-                            &meta["expected_harness"],
-                            &meta["expected_session_id"],
-                            &Value::Null,
-                        )?
-                    } else {
-                        None
-                    };
-                    match known {
-                        Some(row) => row,
-                        None => self
-                            .caller(meta, true)?
-                            .ok_or("BINDING_REQUIRED: Caller required")?,
-                    }
+                    resolved_caller.ok_or("BINDING_REQUIRED: Caller required")?
                 } else {
                     self.known_rename_session(
                         &action["harness"],
@@ -576,80 +666,6 @@ impl DaemonService {
                 let reload = self.reload_current();
                 return settle_publication(publication, || maintenance.and(reload))
                     .map(ToolCall::Ready);
-            }
-            "setup_remove_hub" => {
-                let hub = action_hub(action)?.to_owned();
-                if hub == "local" {
-                    return Err("INVALID_INPUT: Cannot remove the local hub".into());
-                }
-                let target = crate::support::publication_target(&self.config.config_path)?;
-                let publication = if let Some(backup) = removed_from {
-                    let backup = backup
-                        .as_str()
-                        .filter(|path| {
-                            target
-                                .to_str()
-                                .and_then(|p| path.strip_prefix(p))
-                                .is_some_and(|suffix| {
-                                    suffix.starts_with(".bak.")
-                                        && crate::support::owned_sidecar(suffix)
-                                })
-                        })
-                        .ok_or("INVALID_INPUT: Invalid Hub removal backup")?;
-                    let backup = Path::new(backup);
-                    if backup.is_symlink()
-                        || !configured_hubs(&ConfigSnapshot::read(backup)?)?.contains_key(&hub)
-                    {
-                        return Err("NOT_FOUND: Unknown hub".into());
-                    }
-                    Ok(()) // The CLI already published the removal.
-                } else {
-                    self.mutate_config_outcome(|v| {
-                        self.check_profile_generation(action, v, &hub)?;
-                        if v["hubs"].get(&hub).is_none() {
-                            return Err("NOT_FOUND: Unknown hub".into());
-                        }
-                        check_last_enabled_hub(v, &hub)?;
-                        if let Some(h) = v["hubs"].as_object_mut() {
-                            h.remove(&hub);
-                        }
-                        if let Some(order) = v.get_mut("hub_order").and_then(Value::as_array_mut) {
-                            order.retain(|entry| entry.as_str() != Some(hub.as_str()));
-                        }
-                        repair_default_hub(v);
-                        Ok(())
-                    })?
-                };
-                // A later setup may have reused the name. Pin the current file
-                // through teardown, never deleting the replacement or its token.
-                let purge = crate::core::config::with_config_lock(&target, || {
-                    if crate::support::publication_target(&self.config.config_path)? != target {
-                        return Err(
-                            "STALE_GENERATION: Configuration target changed after removal".into(),
-                        );
-                    }
-                    let raw = self.raw_config()?;
-                    let (default, remaining, _) =
-                        crate::core::config::try_normalize_existing_config(Some(&raw.to_string()))?;
-                    if !raw["hubs"].is_object()
-                        || raw["hubs"].get(&hub).is_some()
-                        || raw["pending_hub_rename"]["from"] == hub
-                    {
-                        return Err("STALE_GENERATION: Hub changed after removal".into());
-                    }
-                    let after_default = std::env::var("CITO_HUB")
-                        .ok()
-                        .filter(|h| !h.trim().is_empty())
-                        .unwrap_or(default);
-                    self.purge_hub_state(&hub, &remaining, &after_default)
-                });
-                let reload = self.reload_current();
-                let projection = match (purge, reload) {
-                    (Ok(()), Ok(())) => Ok(()),
-                    (Err(e), Ok(())) | (Ok(()), Err(e)) => Err(e),
-                    (Err(e1), Err(e2)) => Err(format!("{e1}; {e2}")),
-                };
-                return settle_publication(publication, || projection).map(ToolCall::Ready);
             }
             "setup_reorder_hub" | "setup_set_default_hub" => {
                 let hub = action_hub(action)?;
@@ -703,41 +719,12 @@ impl DaemonService {
                 // Directory candidates submit the canonical Hub. Do not fall back
                 // to a different profile if that Hub is no longer available.
                 let explicit_title = action.get("title").filter(|v| !v.is_null());
-                if let Some(title) = explicit_title {
-                    crate::core::primitives::validate_title(
-                        title
-                            .as_str()
-                            .ok_or("INVALID_INPUT: title must be a string")?,
-                    )?;
-                }
-                if let Some(tag) = action.get("tag") {
-                    if !tag
-                        .as_str()
-                        .is_some_and(|s| !s.trim().is_empty() && s.chars().count() <= 64)
-                    {
-                        return Err("INVALID_INPUT: Invalid tag".into());
-                    }
-                }
                 let mut caller = action.clone();
                 if caller["session_id"].is_null() {
                     caller["session_id"] = json!("default");
                 }
                 if caller["harness"] != "human" {
-                    if !self
-                        .plugins
-                        .agent_plugins()
-                        .iter()
-                        .any(|p| p.id == string(&caller, "harness"))
-                    {
-                        return Err("UNSUPPORTED_HARNESS: Unknown harness".into());
-                    }
-                    let mut meta = json!({"expected_harness":caller["harness"],"expected_session_id":caller["session_id"],"cwd":caller["cwd"]});
-                    if caller["endpoint_pid"].is_number() {
-                        meta["endpoint_pid"] = caller["endpoint_pid"].clone();
-                    }
-                    caller = self
-                        .caller(&meta, true)?
-                        .ok_or("BINDING_REQUIRED: Session is not open")?;
+                    caller = resolved_caller.ok_or("BINDING_REQUIRED: Session is not open")?;
                 }
                 if caller["harness"] == "human" && caller["session_id"] != "default" {
                     return Err("INVALID_INPUT: Human session must be default".into());
@@ -789,34 +776,6 @@ impl DaemonService {
                 let mut receipt = settle_publication(publication, || Ok(()))?;
                 receipt["request_id"] = action["request_id"].clone();
                 return Ok(ToolCall::Ready(receipt));
-            }
-            "set_launch_at_login" => {
-                let enabled = action["enabled"] == true;
-                let (publication, update) = self.mutate_config_with_publisher(
-                    |raw| {
-                        crate::core::config::write_launch_at_login(
-                            raw.as_object_mut().ok_or("Config must be an object")?,
-                            Some(enabled),
-                        );
-                        Ok(())
-                    },
-                    |target, bytes| {
-                        crate::setup::commit_login_item(
-                            enabled,
-                            &self.config.state_dir,
-                            &self.config.config_path,
-                            &self.config.home_dir,
-                            &self.plugins,
-                            || HubAccess::publish_config(target, bytes, |_| Ok(())),
-                        )
-                    },
-                )?;
-                return settle_publication(publication, || {
-                    update
-                        .map(drop)
-                        .map_err(|error| format!("Login item update failed: {error}"))
-                })
-                .map(ToolCall::Ready);
             }
             "refresh_available" => {
                 self.refresh_available()?;

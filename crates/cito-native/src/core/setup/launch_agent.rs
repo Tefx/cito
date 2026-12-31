@@ -134,11 +134,17 @@ pub(super) fn change_after<T>(
     let next = rendered.as_deref().map(str::as_bytes);
     let committed = commit()?;
     let changed = agent.previous.as_deref() != next;
-    let update = if changed || next.is_some() {
-        publish_login_item(&agent.path, next)
-    } else {
+    let update = (|| {
+        if changed || next.is_some() {
+            publish_login_item(&agent.path, next)?;
+        }
+        if enabled {
+            verify_job(&agent, home, changed)?;
+        }
+        // Removing the plist prevents future login launches without killing a
+        // running daemon (which may itself be handling this preference change).
         Ok(())
-    };
+    })();
     Ok((
         committed,
         update.map(|()| LoginItemUpdate {
@@ -146,6 +152,84 @@ pub(super) fn change_after<T>(
             changed,
         }),
     ))
+}
+
+#[cfg(target_os = "macos")]
+fn verify_job(agent: &Agent, home: &Path, changed: bool) -> Result<(), String> {
+    use std::{
+        process::{Command, Stdio},
+        time::Duration,
+    };
+    let run = |program: &str, args: &[&std::ffi::OsStr]| {
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        crate::support::run_piped_command(command, None, Duration::from_secs(2), [8192, 4096], None)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("{program} did not finish"))
+    };
+    // HOME is configurable; launchctl addresses the real account's GUI domain.
+    // Never bootstrap a plist from a sandbox or alternate home into that domain.
+    let account = run("/usr/bin/id", &["-P".as_ref()])?;
+    let record = std::str::from_utf8(&account.stdout).map_err(|_| "Invalid account record")?;
+    let mut fields = record.trim_end_matches('\n').split(':');
+    let uid = fields.nth(2).filter(|s| s.parse::<u32>().is_ok());
+    let account_home = fields.nth(5).map(Path::new);
+    let (Some(uid), Some(account_home)) = (uid, account_home.filter(|_| account.status.success()))
+    else {
+        return Err("Cannot resolve the LaunchAgent account".into());
+    };
+    if crate::support::profile_target(home, |_| {})?
+        != crate::support::profile_target(account_home, |_| {})?
+    {
+        return Ok(());
+    }
+    let domain = format!("gui/{uid}");
+    let service = format!("{domain}/{}", agent.label);
+    let print = || run("/bin/launchctl", &["print".as_ref(), service.as_ref()]);
+    let loaded = |output: &[u8]| {
+        let expected = crate::support::profile_target(&agent.path, |_| {})?;
+        let path = String::from_utf8_lossy(output)
+            .lines()
+            .find_map(|line| line.trim_start().strip_prefix("path = ").map(PathBuf::from));
+        if let Some(path) = path {
+            if crate::support::profile_target(&path, |_| {})? == expected {
+                return Ok(());
+            }
+        }
+        Err(format!(
+            "LaunchAgent {} was not loaded from its published plist",
+            agent.label
+        ))
+    };
+    let current = print()?;
+    if current.status.success() {
+        loaded(&current.stdout)?;
+        if changed {
+            eprintln!("cito setup: LaunchAgent updated on disk; the loaded job will pick up changes at next login.");
+        }
+        return Ok(());
+    }
+    let bootstrap = run(
+        "/bin/launchctl",
+        &[
+            "bootstrap".as_ref(),
+            domain.as_ref(),
+            agent.path.as_os_str(),
+        ],
+    )?;
+    let current = print()?;
+    if !current.status.success() {
+        return Err(format!(
+            "Cannot load LaunchAgent {}: {}",
+            agent.label,
+            String::from_utf8_lossy(&bootstrap.stderr).trim()
+        ));
+    }
+    loaded(&current.stdout)
 }
 
 #[cfg(target_os = "macos")]
@@ -171,14 +255,25 @@ exec "$app/Contents/MacOS/Cito" daemon"#;
         "{}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
         bin_dir.display()
     );
-    let config_env = if config_path != state_dir.join("config.json") {
-        format!(
-            "<key>CITO_CONFIG_PATH</key><string>{}</string>",
-            escape_xml(&config_path.to_string_lossy())
-        )
-    } else {
-        String::new()
+    let mut extra_env = String::new();
+    let mut append_env = |key, value: &str| {
+        extra_env.push_str(&format!(
+            "<key>{key}</key><string>{}</string>",
+            escape_xml(value)
+        ));
     };
+    if config_path != state_dir.join("config.json") {
+        append_env("CITO_CONFIG_PATH", &config_path.to_string_lossy());
+    }
+    if let Some(port) = super::login_item::daemon_port_override()? {
+        append_env("CITO_DAEMON_PORT", &port.to_string());
+    }
+    if let Some(pi_home) = super::login_item::pi_home_override(home_dir)? {
+        append_env(
+            "CITO_PI_HOME",
+            pi_home.to_str().ok_or("CITO_PI_HOME must be UTF-8")?,
+        );
+    }
     let xml = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
          <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
@@ -209,7 +304,7 @@ exec "$app/Contents/MacOS/Cito" daemon"#;
              <string>{}</string>\n\
              <key>CITO_STATE_DIR</key>\n\
              <string>{}</string>\n\
-             {config_env}\n\
+             {extra_env}\n\
            </dict>\n\
          </dict>\n\
          </plist>\n",

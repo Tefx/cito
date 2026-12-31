@@ -147,6 +147,12 @@ pub(super) fn format_receipt(
             };
             format!("This Human device {result} on {default_scope}\n  Inbox delivery policy was not changed.\n")
         }
+        "unlisten" if payload["status"] == "not_listening" => {
+            let scope = selected.unwrap_or("this session's Hubs");
+            format!(
+                "This agent session was not listening on {scope}.\n  Hub Auto-Listen unchanged.\n"
+            )
+        }
         "unlisten" => {
             let scope = selected.unwrap_or("this session's Hubs");
             format!("Stopped this agent session on {scope}\n  Removed: {} · Hub Auto-Listen unchanged\n  Use cito listen to pin the session again.\n", count("removed"))
@@ -393,6 +399,7 @@ pub(super) fn format_management_receipt(cmd: &str, input: &Value, payload: &Valu
         ("pin", _) => "Pinned session on the selected device.\n".into(),
         ("unpin", _) => "Unpinned session on the selected device.\n".into(),
         ("unlisten", _) if input["all"] == true => "Stop-all committed on the Hub. Auto-Listen was not changed.\n".into(),
+        ("unlisten", _) if payload["status"] == "not_listening" => "The selected session was not listening. Auto-Listen was not changed.\n".into(),
         ("unlisten", _) => "Stopped the selected session attachment. Auto-Listen was not changed.\n".into(),
         ("auto-listen", "status") => {
             let row = &payload["device"];
@@ -628,6 +635,12 @@ mod tests {
             format_receipt("find", &json!({"matched_count":1,"listeners":[]})),
             "Showing 0 of 1 listener (0 online)\n"
         );
+        let idle = json!({"ok":true,"status":"not_listening","removed":0});
+        assert!(
+            format_receipt("unlisten", &idle).starts_with("This agent session was not listening")
+        );
+        assert!(format_management_receipt("unlisten", &Value::Null, &idle)
+            .contains("was not listening"));
         let mut receipt = json!({"ok":true,"committed":true,"removed":1,"warning":"UNAVAILABLE: Reconciliation pending; Retry deferred",
             "warnings":[{"hub":"work","message":"UNAVAILABLE: Reconciliation pending"},"Retry deferred"],"maintenance_warning":"Cleanup pending"});
         assert_eq!(

@@ -1,22 +1,26 @@
 //! Finder launch only. The source grants cleanup authority, not the destination.
 use super::{
     bundle_install::{
-        checked, directory_generation, identity, lock_destination, publish_app, stage_app,
-        standalone, Generation, TrustPolicy,
+        checked, directory_generation, identity, isolated_command, lock_destination, publish_app,
+        stage_app, standalone, Generation, TrustPolicy,
     },
     removal::{acquire_daemon_owner, daemon_control_config},
 };
 use crate::{
-    plugins::{self, resolve_state_and_config_paths, RELOCATION_LOCK},
-    support::FileLock,
+    plugins::{
+        self, resolve_state_and_config_paths, NativeConfig, RELOCATION_LOCK, RELOCATION_START,
+    },
+    support::{self, FileLock, VerifiedProcess},
 };
 use std::{
     env,
     ffi::{CStr, CString, OsStr},
-    fs, io,
+    fs,
+    io::{self, Read, Seek},
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     process::Command,
+    time::{Duration, Instant},
 };
 
 #[derive(Debug, PartialEq)]
@@ -143,6 +147,71 @@ pub(super) fn intercept() -> Result<bool, String> {
     })
 }
 
+struct LaunchReceipt {
+    pid: u32,
+    start: String,
+    profile: Generation,
+}
+
+impl LaunchReceipt {
+    fn read(mut file: fs::File) -> Result<Option<Self>, String> {
+        file.rewind().map_err(|e| e.to_string())?;
+        let mut bytes = Vec::new();
+        file.take(4097)
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        if bytes.len() > 4096 || (!bytes.is_empty() && !bytes.ends_with(b"\n")) {
+            return Err("Invalid installed launcher receipt".into());
+        }
+        // A retry can replace a child that was already reaped by the launcher.
+        bytes
+            .strip_suffix(b"\n")
+            .and_then(|lines| lines.rsplit(|b| *b == b'\n').next())
+            .map(|line| {
+                serde_json::from_slice(line).map(|(pid, start, profile)| Self {
+                    pid,
+                    start,
+                    profile,
+                })
+            })
+            .transpose()
+            .map_err(|e| e.to_string())
+    }
+
+    fn live(&self) -> bool {
+        support::process_instance_matches(self.pid, &self.start)
+    }
+
+    fn settle(&self, config: &NativeConfig, executable: &Path) -> Result<(), String> {
+        let process = VerifiedProcess::open(self.pid, &self.start)?;
+        plugins::verify_daemon_instance(self.pid, &self.start, Some(config))?;
+        if support::process_executable_path(self.pid).as_deref() != Some(executable) {
+            return Err("Installed daemon executable changed before rollback".into());
+        }
+        if let Err(error) = process.terminate() {
+            if !process.wait_until(Instant::now())? {
+                return Err(error);
+            }
+        }
+        if !process.wait_until(Instant::now() + Duration::from_secs(5))? {
+            return Err("Installed daemon did not settle before rollback".into());
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn ensure_installed_daemon(config: &NativeConfig) -> Result<(), String> {
+    if env::var(RELOCATION_START).as_deref() != Ok("launcher") {
+        return plugins::ensure_daemon(config);
+    }
+    plugins::ensure_daemon_reporting(config, |pid| {
+        let start = support::process_start(pid).ok_or("Cannot identify launched daemon")?;
+        let profile = identity(&config.state_dir).map_err(|e| e.to_string())?;
+        let receipt = serde_json::to_string(&(pid, start, profile)).map_err(|e| e.to_string())?;
+        crate::core::cli::write_stdout(format_args!("{receipt}\n"))
+    })
+}
+
 /// Handle a desktop launch using the caller's system Applications directory and
 /// one-shot UI. A false result continues the ordinary in-place launch.
 pub fn handle_bundle_launch(
@@ -207,34 +276,121 @@ pub fn handle_bundle_launch(
         super::bundle_install::clean_interrupted_stages(&parent)?;
         let stage = stage_app(&parent, &app, TrustPolicy::LocalRelocation)?;
         let config = daemon_control_config(&state, &config_path, &home, None)?;
-        if let Some(daemon) = plugins::probe_daemon_health(&config) {
+        let update = crate::core::update_work::try_lock(&state)?;
+        let old = plugins::probe_daemon_health(&config);
+        let outgoing = selected.map(|_| lock_destination(&target)).transpose()?;
+        if outgoing.is_some() {
+            super::bundle_install::refuse_peer_daemons(
+                &target,
+                old.as_ref().map(|d| d.pid as u32),
+            )?;
+        }
+        if let Some(daemon) = old {
             plugins::stop_daemon(&config, &daemon)?;
         }
-        {
-            let _owner = acquire_daemon_owner(&state)?;
-            drop(publish_app(stage, &target, selected)?);
-        }
-        Ok((target, config, destination_lock))
+        let _owner = acquire_daemon_owner(&state)?;
+        let profile = identity(&state).map_err(|e| e.to_string())?;
+        let published = publish_app(stage, &target, selected)?;
+        Ok((
+            target,
+            config,
+            profile,
+            published,
+            destination_lock,
+            outgoing,
+            update,
+        ))
     };
-    let (target, config, _destination_lock) = install().inspect_err(|detail| {
-        let _ = alert("error", detail);
-    })?;
-    let launched = standalone(&target.join("Contents/MacOS/Cito"))
-        .and_then(|mut cmd| cmd.args(["setup", "--open-app"]).status());
-    if !launched.is_ok_and(|status| status.success())
-        || !plugins::probe_daemon_health(&config)
-            .and_then(|h| crate::support::process_executable_path(h.pid as u32))
-            .is_some_and(|path| {
-                target
-                    .join("Contents/Helpers/cito-native")
-                    .canonicalize()
-                    .is_ok_and(|installed| installed == path)
+    let (target, config, profile, published, _destination_lock, _outgoing, _update) = install()
+        .inspect_err(|detail| {
+            let _ = alert("error", detail);
+        })?;
+    let check_profile = || {
+        if identity(&state).ok() == Some(profile) {
+            Ok(())
+        } else {
+            Err("Profile changed during application installation".to_owned())
+        }
+    };
+    let executable = target.join("Contents/Helpers/cito-native");
+    let mut receipt_file = None;
+    let launched = (|| -> Result<(), String> {
+        published.check_current()?;
+        check_profile()?;
+        let receipt = published
+            .create_launch_receipt()
+            .map_err(|e| e.to_string())?;
+        let mut cmd =
+            isolated_command(&target.join("Contents/MacOS/Cito")).map_err(|e| e.to_string())?;
+        cmd.args(["setup", "--open-app"])
+            .env(RELOCATION_START, "launcher")
+            .stdout(receipt.try_clone().map_err(|e| e.to_string())?);
+        receipt_file = Some(receipt);
+        let output = support::run_piped_command(cmd, None, Duration::from_secs(15), [0; 2], None)
+            .map_err(|e| format!("Cannot run installed launcher: {e}"))?
+            .ok_or("Installed launcher timed out")?;
+        if !output.status.success() {
+            return Err(format!("Installed launcher failed: {}", output.status));
+        }
+        Ok(())
+    })();
+    let receipt = receipt_file.map_or(Ok(None), LaunchReceipt::read);
+    let verified = launched.and_then(|()| {
+        published.check_current()?;
+        check_profile()?;
+        if receipt
+            .as_ref()
+            .ok()
+            .and_then(Option::as_ref)
+            .is_some_and(|child| {
+                child.profile == profile
+                    && plugins::probe_daemon_health(&config)
+                        .is_some_and(|d| d.pid as u32 == child.pid)
+                    && support::process_executable_path(child.pid).as_deref() == Some(&executable)
+                    && child.live()
             })
-    {
-        let detail = installed_notice(&target);
-        let _ = alert("installed", &detail);
+        {
+            Ok(())
+        } else {
+            Err("Installed daemon health could not be confirmed".into())
+        }
+    });
+    if let Err(error) = verified {
+        // The launcher's spawn receipt, not HTTP, grants rollback stop authority.
+        // Reused or concurrently started daemons did not come from this launcher.
+        let rollback_gate = (|| {
+            let bundle = lock_destination(&target)?;
+            published.check_current()?;
+            check_profile()?;
+            let owned = receipt?.filter(LaunchReceipt::live);
+            if let Some(child) = owned.as_ref() {
+                if child.profile != profile {
+                    return Err("Installed launcher used a different profile".into());
+                }
+            }
+            super::bundle_install::refuse_peer_daemons(&target, owned.as_ref().map(|d| d.pid))?;
+            if let Some(child) = owned {
+                // The process can finish independently while we inspect it.
+                if let Err(error) = child.settle(&config, &executable) {
+                    if child.live() {
+                        return Err(error);
+                    }
+                }
+            }
+            let owner = acquire_daemon_owner(&state)?;
+            check_profile()?;
+            super::bundle_install::refuse_peer_daemons(&target, None)?;
+            // Restore only the executable bundle. Never replay a profile preimage.
+            Ok((bundle, owner))
+        })();
+        let detail = match rollback_gate {
+            Ok(_locks) => published.rollback_error(error),
+            Err(blocked) => published.retain(format!("{error}; rollback blocked: {blocked}")),
+        };
+        let _ = alert("error", &detail);
         return Err(detail);
     }
+    drop(published);
     if origin == Origin::WritableTransientFolder && identity(&app).ok() == Some(id) {
         if let Err(error) = fs::remove_dir_all(&app) {
             eprintln!("Installed Cito; could not remove the original: {error}");
@@ -243,13 +399,6 @@ pub fn handle_bundle_launch(
         unmount_after_exit(path, id);
     }
     Ok(true)
-}
-
-fn installed_notice(target: &Path) -> String {
-    format!(
-        "Cito is installed at {}. Open it there to finish setup.",
-        target.display()
-    )
 }
 
 fn destination_error(error: io::Error) -> String {
@@ -361,9 +510,6 @@ mod tests {
         fs::create_dir(&system).unwrap();
         let target = system.join("Cito.app");
         let user = dir.0.join("Applications/Cito.app");
-        for selected in [&target, &user] {
-            assert!(installed_notice(selected).contains(selected.to_str().unwrap()));
-        }
         assert!(
             !destination_error(io::Error::from_raw_os_error(libc::EROFS)).contains("authenticate")
         );

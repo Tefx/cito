@@ -56,6 +56,7 @@ struct SettingsEdit {
     path: PathBuf,
     old: Option<String>,
     next: Option<String>,
+    backup: Option<PathBuf>,
 }
 
 impl SettingsEdit {
@@ -79,10 +80,15 @@ impl SettingsEdit {
                 serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?
             ))
         };
-        Ok(Self { path, old, next })
+        Ok(Self {
+            path,
+            old,
+            next,
+            backup: None,
+        })
     }
 
-    fn action(&self, dry: bool, backup: Option<&Path>) -> Value {
+    fn action(&self, dry: bool) -> Value {
         let status = if self.old == self.next {
             "unchanged"
         } else if self.old.is_none() {
@@ -90,7 +96,7 @@ impl SettingsEdit {
         } else {
             "updated"
         };
-        json!({"target":"claude","path":self.path,"status":status,"backupPath":backup,"detail":if dry {"Planned configuration update"} else {"Configuration checked"}})
+        json!({"target":"claude","path":self.path,"status":status,"backupPath":self.backup,"detail":if dry {"Planned configuration update"} else {"Configuration checked"}})
     }
 
     fn publish(&self, rollback: bool) -> Result<()> {
@@ -141,6 +147,9 @@ fn rollback(journal: &Path, edits: &[SettingsEdit]) -> Result<()> {
         }
     }
     failure?;
+    for backup in edits.iter().filter_map(|edit| edit.backup.as_deref()) {
+        remove_backup(backup)?;
+    }
     finish(journal)
 }
 
@@ -161,11 +170,23 @@ fn recover(journal: &Path) -> Result<()> {
             Value::String(s) => Some(Some(s.clone())),
             _ => None,
         };
-        let path = PathBuf::from(row.get("path")?.as_str()?);
+        let target = row.get("path")?.as_str()?;
+        let path = PathBuf::from(target);
+        let backup = match row.get("backup") {
+            None | Some(Value::Null) => None, // An older journal has no backups to roll back.
+            Some(value) => {
+                let backup = value.as_str()?;
+                if !is_backup_suffix(backup.strip_prefix(target)?) {
+                    return None;
+                }
+                Some(PathBuf::from(backup))
+            }
+        };
         path.is_absolute().then_some(SettingsEdit {
             path,
             old: field("old")?,
             next: field("next")?,
+            backup,
         })
     };
     let [first, second] = rows.map(decode);
@@ -179,7 +200,7 @@ fn recover(journal: &Path) -> Result<()> {
 fn prepare_journal(journal: &Path, edits: &[SettingsEdit; 2]) -> Result<()> {
     let rows = edits
         .each_ref()
-        .map(|edit| json!({"path":edit.path,"old":edit.old,"next":edit.next}));
+        .map(|edit| json!({"path":edit.path,"old":edit.old,"next":edit.next,"backup":edit.backup}));
     atomic_write_with_mode(
         journal,
         &serde_json::to_vec(&rows).map_err(|e| e.to_string())?,
@@ -187,14 +208,20 @@ fn prepare_journal(journal: &Path, edits: &[SettingsEdit; 2]) -> Result<()> {
     )
 }
 
-fn commit(journal: &Path, edits: &[SettingsEdit; 2]) -> Result<()> {
+fn commit(journal: &Path, edits: &[SettingsEdit; 2]) -> Result<Option<String>> {
     if edits.iter().all(|edit| edit.old == edit.next) {
-        return Ok(());
+        return Ok(None);
     }
     prepare_journal(journal, edits)?;
     let published = edits
         .iter()
-        .try_for_each(|edit| edit.publish(false))
+        .try_for_each(|edit| {
+            if let Some((backup, old)) = edit.backup.as_ref().zip(edit.old.as_ref()) {
+                atomic_write_with_mode(backup, old.as_bytes(), Some(0o600))?;
+            }
+            Ok(())
+        })
+        .and_then(|()| edits.iter().try_for_each(|edit| edit.publish(false)))
         .and_then(|()| {
             fs::remove_file(journal)
                 .map_err(|e| format!("Cannot finalize Claude setup transaction: {e}"))
@@ -207,10 +234,104 @@ fn commit(journal: &Path, edits: &[SettingsEdit; 2]) -> Result<()> {
             )),
         };
     }
-    if let Err(error) = sync_parent(journal) {
-        eprintln!("Claude configuration committed, but the journal directory could not be synced: {error}");
+    Ok(sync_parent(journal).err().map(|error| {
+        format!(
+        "Claude configuration committed, but the journal directory could not be synced: {error}"
+    )
+    }))
+}
+
+fn is_backup_suffix(suffix: &str) -> bool {
+    suffix.strip_prefix(".bak.").is_some_and(|uuid| {
+        uuid.len() == 36
+            && uuid.as_bytes()[14] == b'4'
+            && matches!(uuid.as_bytes()[19], b'8' | b'9' | b'a' | b'b')
+            && uuid.bytes().enumerate().all(|(index, byte)| match index {
+                8 | 13 | 18 | 23 => byte == b'-',
+                _ => matches!(byte, b'0'..=b'9' | b'a'..=b'f'),
+            })
+    })
+}
+
+fn settings_target(path: &Path) -> Result<PathBuf> {
+    let target = publication_target(path)?;
+    let parent = target
+        .parent()
+        .ok_or("Missing Claude configuration directory")?;
+    let name = target
+        .file_name()
+        .ok_or("Missing Claude configuration filename")?;
+    // A dangling leaf can return a relative symlink target containing `..`.
+    // Resolve its parent even if that directory has not been created yet.
+    for ancestor in parent.ancestors() {
+        match ancestor.canonicalize() {
+            Ok(canonical) => {
+                let missing = parent.strip_prefix(ancestor).map_err(|e| e.to_string())?;
+                if !missing
+                    .components()
+                    .all(|part| matches!(part, std::path::Component::Normal(_)))
+                {
+                    return Err(
+                        "Cannot resolve Claude configuration target through a missing directory"
+                            .into(),
+                    );
+                }
+                return Ok(canonical.join(missing).join(name));
+            }
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound && !ancestor.is_symlink() => {}
+            Err(error) => return Err(error.to_string()),
+        }
     }
-    Ok(())
+    Err("Cannot resolve Claude configuration directory".into())
+}
+
+fn remove_backup(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => fs::remove_file(path)
+            .map_err(|error| format!("Cannot remove Claude backup {}: {error}", path.display())),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!(
+            "Cannot inspect Claude backup {}: {error}",
+            path.display()
+        )),
+    }
+}
+
+fn clean_backups(target: &Path) -> Result<()> {
+    let Some((parent, name)) = target
+        .parent()
+        .zip(target.file_name().and_then(|s| s.to_str()))
+    else {
+        return Ok(());
+    };
+    let entries = match fs::read_dir(parent) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.to_string()),
+    };
+    let mut errors = Vec::new();
+    for entry in entries {
+        match entry {
+            Ok(entry)
+                if entry
+                    .file_name()
+                    .to_str()
+                    .and_then(|file| file.strip_prefix(name))
+                    .is_some_and(is_backup_suffix) =>
+            {
+                errors.extend(remove_backup(&entry.path()).err());
+            }
+            Ok(_) => (),
+            Err(error) => errors.push(error.to_string()),
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
+    }
 }
 
 pub(super) fn setup(req: &Value) -> Result<Value> {
@@ -272,10 +393,7 @@ pub(super) fn setup(req: &Value) -> Result<Value> {
             json!({"ok":true,"installed":dir.exists() || registration.exists(),"configured":hooks_ok && config["mcpServers"]["cito"]==desired && !journal.exists(),"paths":[registration,settings]}),
         );
     }
-    let targets = [
-        publication_target(&registration)?,
-        publication_target(&settings)?,
-    ];
+    let targets = [settings_target(&registration)?, settings_target(&settings)?];
     if targets[0] == targets[1] {
         return Err("Claude configuration files must have distinct targets".into());
     }
@@ -372,29 +490,38 @@ pub(super) fn setup(req: &Value) -> Result<Value> {
         }
         Ok(())
     })?;
-    let edits = [server, hooks];
-    let mut actions = Vec::new();
-    for edit in &edits {
-        let mut backup = None;
-        if !dry && !remove && edit.old != edit.next {
-            if let Some(old) = &edit.old {
-                let mut name = edit.path.as_os_str().to_owned();
-                name.push(format!(".bak.{}", random_uuid_v4()));
-                let path = PathBuf::from(name);
-                atomic_write_with_mode(&path, old.as_bytes(), Some(0o600))?;
-                backup = Some(path);
+    let mut edits = [server, hooks];
+    let mut warnings = Vec::new();
+    if !dry {
+        if !remove {
+            for edit in &mut edits {
+                if edit.old.is_some() && edit.old != edit.next {
+                    let mut name = edit.path.as_os_str().to_owned();
+                    name.push(format!(".bak.{}", random_uuid_v4()));
+                    edit.backup = Some(PathBuf::from(name));
+                }
             }
         }
-        actions.push(edit.action(dry, backup.as_deref()));
+        warnings.extend(commit(&journal, &edits)?);
+        if remove {
+            for edit in &edits {
+                if let Err(error) = clean_backups(&edit.path) {
+                    warnings.push(format!(
+                        "Claude configuration removed, but backup cleanup failed: {error}"
+                    ));
+                }
+            }
+            if let Err(error) = remove_setup_runtime(req, "claude", Some("claude-pid-")) {
+                warnings.push(format!(
+                    "Claude configuration removed, but runtime cleanup failed: {error}"
+                ));
+            }
+        }
     }
-    if !dry {
-        commit(&journal, &edits)?;
-    }
+    let actions: Vec<_> = edits.iter().map(|edit| edit.action(dry)).collect();
     let mut result = json!({"ok":true,"actions":actions});
-    if let Err(error) = remove_setup_runtime(req, "claude", Some("claude-pid-")) {
-        let warning = format!("Claude configuration removed, but runtime cleanup failed: {error}");
-        eprintln!("{warning}");
-        result["warning"] = json!(warning);
+    if !warnings.is_empty() {
+        result["warning"] = json!(warnings.join("; "));
     }
     Ok(result)
 }
@@ -413,14 +540,17 @@ mod transaction_tests {
         let second = root.0.join("s".repeat(250));
         fs::write(&first, b"{}\n").unwrap();
         fs::write(&second, b"{}\n").unwrap();
-        let edits = [first.clone(), second.clone()].map(|path| {
+        let mut edits = [first.clone(), second.clone()].map(|path| {
             SettingsEdit::plan(path, |doc| {
                 doc["updated"] = json!(true);
                 Ok(())
             })
             .unwrap()
         });
+        let backup = first.with_extension(format!("json.bak.{}", random_uuid_v4()));
+        edits[0].backup = Some(backup.clone());
         assert!(commit(&journal, &edits).is_err());
+        assert!(!backup.exists());
         assert_eq!(fs::read(first).unwrap(), b"{}\n");
         assert_eq!(fs::read(second).unwrap(), b"{}\n");
         assert!(!journal.exists());

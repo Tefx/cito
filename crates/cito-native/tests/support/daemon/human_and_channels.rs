@@ -607,6 +607,236 @@ fn lifecycle_channel_test_failures_emit_results_before_configured_refresh() {
 }
 
 #[test]
+fn authenticated_channel_diagnostics_mask_the_bearer_in_receipts_and_frames() {
+    // A synthetic bearer that is also a real inventory-query column name.
+    let token = "instruction";
+    let host = Fixture::new(json!({}));
+    let plugin = host.state.join("hub/plugins/channel");
+    fs::create_dir_all(&plugin).unwrap();
+    let driver = plugin.join("driver.py");
+    fs::write(
+        &driver,
+        r#"import json, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    if req['op'] == 'shutdown':
+        break
+    if req['op'] == 'test':
+        assert req['hub_config']['credential'] == 'configured-fixture-service'
+        token = sys.argv[1]
+        print(json.dumps(dict(op='health', error=f'Polling rejected {token}; check the service')), flush=True)
+        print(json.dumps(dict(op='rpc_result', req_id=req['req_id'], ok=False, effect_unknown=True,
+            error=f'Test rejected {token}; check the destination',
+            detail=f'Delivery for {token} is unconfirmed')), flush=True)
+"#,
+    )
+    .unwrap();
+    fs::write(
+        plugin.join("plugin.json"),
+        json!({"id":"channel","kind":"human-channel","scope":"hub",
+        "displayName":"Fixture Channel","command":["python3",driver,token],"fields":[
+            {"key":"credential","scope":"hub","type":"secret","required":true},
+            {"key":"address","scope":"user","type":"string","required":true}
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    let hub_port = port();
+    let hub = host.spawn(
+        NATIVE,
+        &[
+            "hub",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            &hub_port.to_string(),
+            "--data-dir",
+            host.state.join("hub").to_str().unwrap(),
+            "--auth",
+            "token",
+        ],
+        &[("CITO_HUB_TOKEN", token)],
+    );
+    wait(|| {
+        assert!(!host.exited(hub), "{}", host.output(hub, true));
+        try_http(hub_port, "/health", None).is_ok_and(|(status, health)| {
+            status == 200 && health["pid"] == host.pid(hub) && health["auth_mode"] == "token"
+        })
+    });
+    let url = format!("http://127.0.0.1:{hub_port}");
+    let f = Fixture::new(json!({"default_hub":"shared","hubs":{"shared":{
+        "url":url,"authMode":"token","token":token,"autoListen":false
+    }}}));
+    f.recording_daemon();
+    f.action_ok(
+        json!({"op":"channel_save","hub":"shared","channel_id":"channel","enabled":true,
+        "values":{"credential":"configured-fixture-service","address":"room"}}),
+    );
+    let frames = |request, ops: &[&str]| {
+        let mut matched = Vec::new();
+        wait(|| {
+            let frames = ui_frames(&f);
+            matched = frames
+                .into_iter()
+                .filter(|frame| frame["request_id"] == request)
+                .collect();
+            matched.len() >= ops.len()
+        });
+        assert_eq!(
+            matched
+                .iter()
+                .map(|frame| frame["op"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ops
+        );
+        matched
+    };
+    let test_op = "channel_test";
+    let (test_status, test) = f.action(
+        json!({"op":test_op,"hub":"shared","channel_id":"channel","request_id":"test-diagnostic"}),
+    );
+    let tested = frames("test-diagnostic", &["channel_test_result", "settings"]);
+
+    // Break only the post-commit inventory read. The toggle has no values or
+    // binding fence that would require an inventory read before its write.
+    let db = host.db("hub/hub.sqlite");
+    db.execute(
+        "ALTER TABLE hub_pairing_codes RENAME COLUMN instruction TO fixture_instruction",
+        &[],
+    )
+    .unwrap();
+    let raw = ureq::post(&format!("{url}/v1/rpc"))
+        .timeout(std::time::Duration::from_secs(10))
+        .set("Authorization", &format!("Bearer {token}"))
+        .set("X-Cito-User", "alice")
+        .send_json(json!({"op":"human_channels_configure","params":{"plugin_id":"channel","enabled":true}}))
+        .unwrap();
+    assert_eq!(raw.status(), 200);
+    let raw: Value = raw.into_json().unwrap();
+    assert_eq!(raw["ok"], true);
+    assert_eq!(raw["result"]["committed"], true);
+    assert!(raw["result"].get("maintenance_warning").is_none());
+    let warning = raw["result"]["inventory_warning"].as_str().unwrap();
+    assert!(warning.contains("no such column: instruction"));
+    let configure_op = "channel_toggle";
+    let (configure_status, configured) = f.action(json!({"op":configure_op,"hub":"shared",
+        "channel_id":"channel","enabled":false,"request_id":"configure-diagnostic"}));
+    let settled = frames("configure-diagnostic", &["settings"]);
+    assert_eq!(
+        db.query(
+            "SELECT enabled FROM hub_human_channels WHERE plugin_id='channel'",
+            &[]
+        )
+        .unwrap(),
+        vec![json!({"enabled":0})]
+    );
+
+    // Report the observed surfaces without logging even the synthetic bearer.
+    let diagnostics = [
+        (
+            "test HTTP error",
+            &test["error"],
+            "Test rejected [redacted]; check the destination",
+        ),
+        (
+            "test HTTP detail",
+            &test["detail"],
+            "Delivery for [redacted] is unconfirmed",
+        ),
+        (
+            "test-result frame error",
+            &tested[0]["error"],
+            "Test rejected [redacted]; check the destination",
+        ),
+        (
+            "test-result frame detail",
+            &tested[0]["detail"],
+            "Delivery for [redacted] is unconfirmed",
+        ),
+        (
+            "test settings error",
+            &tested[1]["error"],
+            "Test rejected [redacted]; check the destination",
+        ),
+        (
+            "test settings channel detail",
+            &tested[1]["settings"]["channels"][0]["detail"],
+            "Polling rejected [redacted]; check the service",
+        ),
+    ];
+    let observe = |surface, diagnostic: &Value| {
+        let text = diagnostic.as_str().unwrap();
+        eprintln!(
+            "{surface}: echoed={} {}",
+            text.contains(token),
+            text.replace(token, "[redacted]")
+        );
+        text.contains(token)
+    };
+    let mut echoed = Vec::new();
+    for (surface, diagnostic, _) in diagnostics {
+        if observe(surface, diagnostic) {
+            echoed.push(surface);
+        }
+    }
+    if observe(
+        "configure HTTP inventory_warning",
+        &configured["inventory_warning"],
+    ) {
+        echoed.push("configure HTTP inventory_warning");
+    }
+    assert!(!observe(
+        "configure settings maintenance_warning",
+        &settled[0]["maintenance_warning"]
+    ));
+    assert!(!observe(
+        "configure settings channel_inventory_error",
+        &settled[0]["settings"]["channel_inventory_error"]
+    ));
+    assert_eq!(test_status, 200);
+    assert_eq!(configure_status, 200);
+    for (receipt, op, request, ok) in [
+        (&test, test_op, "test-diagnostic", false),
+        (&configured, configure_op, "configure-diagnostic", true),
+    ] {
+        assert_eq!(receipt["ok"], ok);
+        assert_eq!(receipt["action"], op);
+        assert_eq!(receipt["request_id"], request);
+        assert_eq!(receipt["authority_changed"], false);
+    }
+    for (frame, op, ok) in [
+        (&tested[0], test_op, false),
+        (&tested[1], test_op, false),
+        (&settled[0], configure_op, true),
+    ] {
+        assert_eq!(frame["operation"], op);
+        assert_eq!(frame["source_op"], op);
+        assert_eq!(
+            frame["target"],
+            json!({"hub":"shared","channel_id":"channel"})
+        );
+        assert_eq!(frame["ok"], ok);
+    }
+    assert_eq!(test["effect_unknown"], true);
+    assert_eq!(tested[0]["effect_unknown"], true);
+    assert!(test.get("committed").is_none());
+    assert_eq!(tested[1]["committed"], false);
+    assert_eq!(tested[1]["settings"]["channels"][0]["warning"], true);
+    assert_eq!(configured["committed"], true);
+    assert_eq!(settled[0]["committed"], true);
+    assert!(settled[0].get("inventory_warning").is_none());
+    assert_eq!(settled[0]["warning"], settled[0]["maintenance_warning"]);
+    assert!(echoed.is_empty(), "Bearer reached: {echoed:?}");
+    for (surface, diagnostic, expected) in diagnostics {
+        assert_eq!(diagnostic, expected, "{surface}");
+    }
+    assert_eq!(
+        configured["inventory_warning"],
+        warning.replace(token, "[redacted]")
+    );
+}
+
+#[test]
 fn channel_test_timeout_reports_unknown_and_replaces_hung_worker() {
     let f = Fixture::new(json!({}));
     let driver = f.home.join("channel.py");
@@ -1964,6 +2194,42 @@ sys.exit(worker.returncode)
 }
 
 #[test]
+fn telegram_retries_startup_identity_after_successful_primary_polling() {
+    let f = Fixture::new(json!({}));
+    let api = root().join("crates/cito-native/tests/support/telegram-api.py");
+    let server = f.spawn("python3", &[api.to_str().unwrap()], &[]);
+    wait(|| !f.frames(server).is_empty());
+    let endpoint = format!("http://127.0.0.1:{}", f.frames(server)[0]["port"]);
+    let plugin = f.spawn(TELEGRAM, &[], &[]);
+    f.send(plugin, json!({"op":"configure","hub_config":{"apiBaseUrl":endpoint,"botToken":"verify-once:fixture-secret"}}));
+    wait(|| {
+        f.frames_for(plugin, "health")
+            .any(|frame| frame["error"].is_null())
+    });
+    f.send(
+        plugin,
+        json!({"op":"pair_ack","code":"cito-abcdefghij","ok":true}),
+    );
+    f.send(plugin, json!({"op":"reply_ack","update_id":"15","ok":true}));
+    wait(|| {
+        f.frames_for(plugin, "health")
+            .any(|frame| frame["bot_username"] == "example_bot")
+    });
+    let methods = fs::read_to_string(f.home.join("api-methods.jsonl")).unwrap();
+    assert_eq!(methods.matches("getMe").count(), 2, "{methods}");
+    assert!(methods.contains("getUpdates"));
+}
+
+#[test]
+fn telegram_rejects_unterminated_stdin_frames_at_eof() {
+    let f = Fixture::new(json!({}));
+    let (ok, out, err) = f.command(TELEGRAM, &[], r#"{"op":"test","req_id":"unterminated"}"#);
+    assert!(ok);
+    assert!(out.is_empty(), "{out}");
+    assert!(err.contains("Plugin input closed before newline"), "{err}");
+}
+
+#[test]
 fn telegram_approval_cards_follow_hub_settlement_without_creating_reply_routes() {
     let f = Fixture::new(json!({}));
     let queue = |updates: Value| {
@@ -1979,7 +2245,32 @@ fn telegram_approval_cards_follow_hub_settlement_without_creating_reply_routes()
     let plugin = f.state.join("hub/plugins/telegram");
     fs::create_dir_all(&plugin).unwrap();
     let mut manifest = read_json(root().join("plugins/telegram/plugin.json"));
-    manifest["command"] = json!([TELEGRAM]);
+    // Delay just one real Hub frame on its way to the real plugin. Everything
+    // after that point, including permit request, receipt and Bot API, runs normally.
+    let relay = r#"
+import json, os, pathlib, subprocess, sys, time
+home = pathlib.Path(os.environ['HOME'])
+with subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE) as child:
+    try:
+        for line in sys.stdin.buffer:
+            frame = json.loads(line)
+            if frame['op'] == 'deliver_approval' and 'Queued before revocation' in frame['consequence']:
+                (home / 'held-approval').write_text(frame['card_id'])
+                until = time.monotonic() + 10
+                while not (home / 'release-approval').exists() and time.monotonic() < until:
+                    time.sleep(0.01)
+            if frame['op'] == 'cursor_ack' and frame['ok'] and not (home / 'dropped-cursor-ack').exists():
+                (home / 'dropped-cursor-ack').touch()
+                continue
+            child.stdin.write(line)
+            child.stdin.flush()
+            if frame['op'] == 'shutdown':
+                break
+    finally:
+        child.stdin.close()
+        child.wait(timeout=3)
+"#;
+    manifest["command"] = json!(["python3", "-c", relay, TELEGRAM]);
     manifest["fields"]
         .as_array_mut()
         .unwrap()
@@ -2242,6 +2533,35 @@ fn telegram_approval_cards_follow_hub_settlement_without_creating_reply_routes()
         [json!({"update_id":"4"}), json!({"update_id":"5"})]
     );
 
+    // A second click with a new Telegram update ID is still an idempotent
+    // receipt for the same decision, even when it presses a different button.
+    queue(json!([callback(6, "duplicate-query", &denied_card, 0)]));
+    cursor(7);
+    answered("duplicate-query", 200, "Denied");
+    assert_eq!(settlement(&denied)["decision_status"], "denied");
+
+    let queued = submit("Queued before revocation");
+    wait(|| f.home.join("held-approval").exists());
+    call(
+        "human_channels_configure",
+        json!({"plugin_id":"telegram","enabled":false}),
+    );
+    fs::write(f.home.join("release-approval"), "").unwrap();
+    // A control RPC fences consumption of the earlier frame by the same lane.
+    call("human_channels_test", json!({"plugin_id":"telegram"}));
+    assert_eq!(card_state(&queued)["sent"], 0);
+    assert!(!calls().iter().any(|c| c["body"]["text"]
+        .as_str()
+        .is_some_and(|s| s.contains("Queued before revocation"))));
+    call(
+        "approval_decide",
+        json!({"approval_id":queued,"decision":"deny"}),
+    );
+    call(
+        "human_channels_configure",
+        json!({"plugin_id":"telegram","enabled":true}),
+    );
+
     let (expired, expired_card) = card("Expiry case");
     fs::write(
         f.home.join("api-preedited-message"),
@@ -2305,7 +2625,7 @@ fn telegram_approval_cards_follow_hub_settlement_without_creating_reply_routes()
     assert_eq!(delivered["notified"], 0);
     queue(json!([]));
     f.stop(first_hub);
-    f.hub_on(port);
+    let second_hub = f.hub_on(port);
     assert_eq!(card_state(&external), delivered);
     // This is the human management RPC (not a Telegram decision).
     assert_eq!(
@@ -2442,6 +2762,48 @@ fn telegram_approval_cards_follow_hub_settlement_without_creating_reply_routes()
             .unwrap(),
         [json!({"update_id":"5"})]
     );
+
+    f.stop(second_hub);
+    let recent = cito_native::plugins::now_ms() / 1000;
+    let seen = (recent - 604_801) * 1000;
+    db.execute("UPDATE hub_plugin_services SET service_state_json=json_set(service_state_json,'$.cursor',500,'$.reply_floor',500,'$.cursor_last_update_ms',?1) WHERE plugin_id='telegram'", &[json!(seen)]).unwrap();
+    db.execute(
+        "INSERT INTO hub_processed_replies VALUES('telegram','501',?1)",
+        &[json!(cito_native::plugins::now_ms())],
+    )
+    .unwrap();
+    db.execute("CREATE TRIGGER reject_rollover BEFORE UPDATE ON hub_plugin_services WHEN json_extract(NEW.service_state_json,'$.cursor_cutoff_ms') IS NOT NULL BEGIN SELECT RAISE(ABORT,'fixture rollover blocked'); END", &[]).unwrap();
+    let mut new = message(10, "/start");
+    new["message"]["date"] = json!(recent);
+    let mut old = message(501, "Old generation");
+    old["message"]["date"] = json!(seen / 1000);
+    queue(json!([new, old]));
+    let third_hub = f.hub_on(port);
+    wait(|| {
+        f.output(third_hub, true)
+            .contains("fixture rollover blocked")
+    });
+    assert_eq!(db.query("SELECT json_extract(service_state_json,'$.cursor') AS cursor FROM hub_plugin_services WHERE plugin_id='telegram'", &[]).unwrap(), [json!({"cursor":500})]);
+    assert_eq!(
+        db.query(
+            "SELECT update_id FROM hub_processed_replies WHERE plugin_id='telegram'",
+            &[]
+        )
+        .unwrap(),
+        [json!({"update_id":"501"})]
+    );
+    db.execute("DROP TRIGGER reject_rollover", &[]).unwrap();
+    wait(|| f.home.join("dropped-cursor-ack").exists());
+    wait(|| {
+        db.query("SELECT json_extract(service_state_json,'$.cursor') AS cursor FROM hub_plugin_services WHERE plugin_id='telegram'", &[]).unwrap() == [json!({"cursor":11})]
+    });
+    assert!(db
+        .query(
+            "SELECT 1 FROM hub_processed_replies WHERE plugin_id='telegram' AND update_id='501'",
+            &[]
+        )
+        .unwrap()
+        .is_empty());
 }
 
 #[test]

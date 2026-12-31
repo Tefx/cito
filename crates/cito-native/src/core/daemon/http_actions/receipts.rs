@@ -14,7 +14,12 @@ impl ActionReply {
             Ok(body) => {
                 let status = if committed_failure(&body) {
                     400
-                } else if action["op"] == "unlisten_all" && body["ok"] == false {
+                } else if body["ok"] == false
+                    && matches!(
+                        string(action, "op"),
+                        "unlisten_all" | "setup_remove_app" | "setup_disconnect_all"
+                    )
+                {
                     500
                 } else {
                     200
@@ -73,6 +78,96 @@ pub(in crate::core::daemon) fn settle_publication(
     }
 }
 
+fn project_receipt(mut value: Value, projection: Result<(), String>) -> Value {
+    if value["committed"] == false {
+        if let Err(error) = projection {
+            add_warning(
+                &mut value,
+                "warning",
+                &format!("Local refresh failed: {error}"),
+            );
+        }
+        value
+    } else {
+        committed_projection(value, projection)
+    }
+}
+
+fn integration_changed(action: &crate::setup::SetupAction) -> bool {
+    matches!(action.status.as_str(), "created" | "updated" | "removed")
+}
+
+pub(super) fn fail_after_prefix(
+    result: Result<Value, String>,
+    error: String,
+) -> Result<Value, String> {
+    match result {
+        Ok(mut value) if value["committed"] == true => {
+            value["ok"] = json!(false);
+            add_warning(&mut value, "error", &error);
+            Ok(value)
+        }
+        Ok(value) if value["ok"] == false => Ok(value),
+        Err(primary) => Err(primary),
+        _ => Err(error),
+    }
+}
+
+pub(super) fn remove_app<S: std::borrow::BorrowMut<DaemonService>>(
+    owner: &Mutex<S>,
+    access: &HubAccess,
+    work: &ToolCall,
+    action: &Value,
+) -> Result<Value, String> {
+    let id = string(action, "harness");
+    let plugin = access
+        .plugins
+        .find_by_id(id)
+        .ok_or("UNSUPPORTED_HARNESS: Unknown harness")?;
+    let removal = crate::setup::remove_plugin_setup(
+        plugin,
+        &access.config.state_dir,
+        &access.config.config_path,
+        &access.config.home_dir,
+    );
+    let actions = removal.as_deref().unwrap_or_default();
+    let committed = actions.iter().any(integration_changed);
+    let warnings: Vec<_> = actions
+        .iter()
+        .filter(|a| a.status == "warning")
+        .map(|a| format!("{}: {}", a.target, a.detail))
+        .collect();
+    let prefix = || {
+        let mut receipt = json!({"ok":true,"committed":committed,"warnings":warnings});
+        if !warnings.is_empty() {
+            receipt["warning"] = json!(warnings.join("; "));
+        }
+        Ok(receipt)
+    };
+    match owner.lock() {
+        Ok(mut guard) => (*guard).borrow_mut().invalidate_setup(id),
+        Err(_) => {
+            return fail_after_prefix(prefix(), "Daemon lock poisoned after plugin removal".into())
+        }
+    }
+    removal?;
+    let mut result = match run_captured(owner, access.clone(), work) {
+        Ok(value) => value,
+        Err(error) => return fail_after_prefix(prefix(), error),
+    };
+    result["committed"] = json!(committed || result["committed"] == true);
+    if !warnings.is_empty() {
+        add_warning(&mut result, "warning", &warnings.join("; "));
+        let mut combined = result["warnings"]
+            .as_array_mut()
+            .map(std::mem::take)
+            .unwrap_or_default();
+        combined.extend(warnings.into_iter().map(Value::String));
+        result["warnings"] = json!(combined);
+    }
+    Ok(result)
+}
+
 // A preference reset can commit before the independent data purge fails.
 fn committed_failure(receipt: &Value) -> bool {
     receipt["ok"] == false && receipt["committed"] == true
@@ -90,10 +185,10 @@ pub(super) fn settle_action(
         let (guard, inspection) = settle_setup(service, s, ui_generation)?;
         s = guard;
         if let Err(error) = s.validate_ui_generation(ui_generation) {
-            return result.map(|value| committed_projection(value, Err(error)));
+            return result.map(|value| project_receipt(value, Err(error)));
         }
         if let Err(error) = inspection {
-            result = result.map(|value| committed_projection(value, Err(error)));
+            result = result.map(|value| project_receipt(value, Err(error)));
         }
     } else if action["op"] != "send_signal" {
         // Composer actions settle under their original guard.
@@ -127,7 +222,9 @@ pub(super) fn settle_action(
         s.record_hub_result(action, &result, None);
     }
     let failure = match &result {
-        Ok(value) if committed_failure(value) => Some(string(value, "error")),
+        Ok(value) if value["ok"] == false && value["error"].is_string() => {
+            Some(string(value, "error"))
+        }
         Err(error) => Some(error.as_str()),
         Ok(_) => None,
     };
@@ -183,8 +280,8 @@ pub(super) fn settle_action(
                 frame["authority_changed"] = json!(s.validate_action_authority(action).is_err());
             }
             correlate_receipt(&mut frame, action, hub, origin.cloned().unwrap_or_default());
-            if result.is_ok() {
-                frame["committed"] = json!(true);
+            if let Ok(value) = &result {
+                frame["committed"] = value["committed"].clone();
                 if let Some(durability) = result
                     .as_ref()
                     .ok()
@@ -231,13 +328,17 @@ impl DaemonService {
     ) -> Result<Value, String> {
         let ingress_ui = (*guard).borrow_mut().companion.generation;
         let mut result = result;
-        if let Some(before) =
-            lifecycle.filter(|_| operation["op"] == "setup_disconnect_all" && result.is_ok())
-        {
+        if let Some(before) = lifecycle.filter(|_| {
+            operation["op"] == "setup_disconnect_all"
+                && result.as_ref().is_ok_and(|value| value["ok"] != false)
+        }) {
             let s = (*guard).borrow_mut();
             let plugins = s.plugins.clone();
             let config = s.config.clone();
-            let target = crate::support::publication_target(&config.config_path)?;
+            let target = match crate::support::publication_target(&config.config_path) {
+                Ok(target) => target,
+                Err(error) => return fail_after_prefix(result, error),
+            };
             let purge = operation["purge_data"] == true;
             drop(guard);
             let removal = crate::setup::IntegrationRemoval::preflight(&plugins);
@@ -245,16 +346,24 @@ impl DaemonService {
                 .lock()
                 .map_err(|_| "Daemon lock poisoned during disconnect")?;
             let s = (*guard).borrow_mut();
-            before.check_current(&config.config_path)?;
-            s.check_action(Some(ingress_ui))?;
-            if !purge && s.state.active()?.iter().any(|r| r["harness"] != "human") {
-                return Err("STALE_GENERATION: Active bindings changed during disconnect".into());
+            let preflight = (|| {
+                before.check_current(&config.config_path)?;
+                s.check_action(Some(ingress_ui))?;
+                if !purge && s.state.active()?.iter().any(|r| r["harness"] != "human") {
+                    return Err(
+                        "STALE_GENERATION: Active bindings changed during disconnect".into(),
+                    );
+                }
+                if purge {
+                    s.check_update_reset()?;
+                }
+                Ok(())
+            })();
+            if let Err(error) = preflight {
+                return fail_after_prefix(result, error);
             }
             // Fence enrollment while applying the admitted plan. Never take the service
             // mutex under the config lock: other writers acquire them in the opposite order.
-            if purge {
-                s.check_update_reset()?;
-            }
             s.lifecycle.fence_purge();
             drop(guard);
             let removed = crate::core::config::with_config_lock(&target, || {
@@ -283,6 +392,9 @@ impl DaemonService {
             }
             match removed.map(|actions| {
                 if let Ok(value) = &mut result {
+                    if purge || actions.iter().any(integration_changed) {
+                        value["committed"] = json!(true);
+                    }
                     for action in actions
                         .into_iter()
                         .filter(|a| matches!(a.status.as_str(), "warning" | "conflict"))
@@ -296,8 +408,8 @@ impl DaemonService {
                 }
                 s.begin_disconnect(purge)
             }) {
-                Err(error) => result = Err(error),
-                Ok(Err(error)) if !purge => result = Err(error),
+                Err(error) | Ok(Err(error)) if !purge => result = fail_after_prefix(result, error),
+                Err(error) => result = fail_after_prefix(result, error),
                 Ok(Err(error)) => {
                     if let Ok(value) = &mut result {
                         crate::setup::purge_failure(
@@ -318,9 +430,7 @@ impl DaemonService {
                     if let Some(worker) = check {
                         let _ = worker.join();
                     }
-                    for worker in workers {
-                        let _ = worker.join();
-                    }
+                    workers.join();
                     engine.shutdown_before(|| drop(listener));
                     let shutdown = activity.as_mut().map(|a| a.shutdown()).transpose();
                     guard = owner
@@ -352,11 +462,14 @@ impl DaemonService {
         let s = (*guard).borrow_mut();
         let result = result
             .map(|value| match string(operation, "op") {
-                "setup_disconnect_all" => committed_projection(value, s.reload_current()),
+                "setup_disconnect_all" => project_receipt(value, s.reload_current()),
                 _ => value,
             })
             .map(|mut value| {
-                if mutating_action(action) && value["ok"] != false {
+                if mutating_action(action)
+                    && value["ok"] != false
+                    && value.get("committed").is_none()
+                {
                     value["ok"] = json!(true);
                     value["committed"] = json!(true);
                 }
@@ -371,7 +484,7 @@ impl DaemonService {
             });
         if ingress_ui != s.companion.generation {
             return result.map(|v| {
-                committed_projection(v, Err("STALE_GENERATION: UI changed during reset".into()))
+                project_receipt(v, Err("STALE_GENERATION: UI changed during reset".into()))
             });
         }
         if action["op"] == "listen_session" {
@@ -531,7 +644,8 @@ impl DaemonService {
                         || !matches!(
                             action_error_code(error),
                             Some(
-                                ErrorCode::ListenerNotFound
+                                ErrorCode::StaleGeneration
+                                    | ErrorCode::ListenerNotFound
                                     | ErrorCode::ForbiddenTargetScope
                                     | ErrorCode::SelfSendForbidden
                                     | ErrorCode::Forbidden
@@ -636,7 +750,7 @@ impl DaemonService {
     fn begin_disconnect(
         &mut self,
         purge: bool,
-    ) -> Result<Option<Vec<std::thread::JoinHandle<()>>>, String> {
+    ) -> Result<Option<super::super::HubWorkerDrain>, String> {
         self.caller_cache
             .lock()
             .map_err(|_| "Caller cache lock poisoned")?
@@ -662,11 +776,8 @@ impl DaemonService {
             for slot in self.slots.values() {
                 slot.close_and_drain()?;
             }
-            self.hub_workers
-                .events
-                .extend(self.hub_workers.workers.drain().map(|(_, worker)| worker));
             self.lifecycle.fence_purge();
-            return Ok(Some(std::mem::take(&mut self.hub_workers.events)));
+            return Ok(Some(self.take_hub_worker_drain()));
         }
         self.clear_disconnected_candidates();
         Ok(None)

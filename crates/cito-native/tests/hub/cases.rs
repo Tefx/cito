@@ -7022,6 +7022,19 @@ fn check_hosted_mcp_management(version: &str) -> Result<(), String> {
     assert_eq!(inbox["signals"].as_array().unwrap().len(), 1);
     assert!(s(&inbox["signals"][0], "message").contains("management request settled"));
     assert!(!inbox.to_string().contains(id.as_str().unwrap()));
+    let registration = |session, mode| {
+        let id = listener_id("token#hub", "agent", session);
+        json!({"key":id,"data":{"listener_id":id,"principal_id":"token#hub","owner_user":"local",
+            "harness":"agent","session_id":session,"scope":"workspace","state":"ACTIVE","binding_generation":1,
+            "channels":{"laptop-a:agent":{"host_id":"laptop-a","owner_token":"original","state":"ACTIVE","listen_mode":mode}}}})
+    };
+    for (session, mode) in [("pinned", "manual"), ("discovered", "auto")] {
+        let mut detached = registration(session, mode);
+        rpc("kv_create", detached.clone())?;
+        detached["data"]["channels"]["laptop-a:agent"]["state"] = json!("UNLISTENED");
+        detached["data"]["state"] = json!("UNLISTENED");
+        rpc("kv_put", detached)?;
+    }
     assert_eq!(
         data(tool("cito_manage_device", device("laptop-a"), caller))["status"],
         "committed"
@@ -7030,6 +7043,24 @@ fn check_hosted_mcp_management(version: &str) -> Result<(), String> {
         rpc("device_control_get", json!({"host_id":"laptop-a"}))?["desired_auto_listen"],
         false
     );
+    for (session, mode) in [
+        ("pinned", "manual"),
+        ("discovered", "auto"),
+        ("discovered", "manual"),
+        ("new", "manual"),
+    ] {
+        let mut restore = registration(session, mode);
+        restore["data"]["binding_generation"] = json!(2);
+        restore["data"]["channels"]["laptop-a:agent"]["owner_token"] = json!("replacement");
+        let result = rpc("kv_put", restore);
+        if session == "pinned" {
+            result?;
+        } else {
+            assert!(result
+                .unwrap_err()
+                .contains("Automatic listening is disabled"));
+        }
+    }
     rpc("management_policy", json!({"policy":"allow"}))?;
     assert_eq!(
         data(tool("cito_manage_device", device("laptop-b"), other_proof))["status"],

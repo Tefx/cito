@@ -1,7 +1,8 @@
 //! OIDC browser authorization and refresh. Only verified identities enter the token cache.
 use super::{
     auth::OidcVerifier,
-    config::{with_config_lock, OidcSettings as Settings},
+    config::{with_config_lock_cancellable, OidcSettings as Settings},
+    http_boundary::{coded_error, ErrorCode},
     http_client::{http_request, HttpDeadline, HttpResponse, HTTP_TLS},
     identity::hash,
 };
@@ -445,15 +446,37 @@ fn write_cache(
         return Err("AUTH_UNAVAILABLE: OIDC token cache exceeds 1 MiB".into());
     }
     // Match config writers' lock order for every mutation, including refresh-only updates.
-    with_config_lock(config_path, || {
-        let _publication = ACCOUNT_PUBLICATION
-            .lock()
-            .map_err(|_| "Login lock poisoned")?;
-        crate::support::atomic_write_checked(path, data.as_bytes(), Some(0o600), || {
-            deadline.remaining()?;
-            validate()
-        })
-    })
+    with_config_lock_cancellable(
+        config_path,
+        || deadline.remaining().map(|_| ()),
+        || {
+            let _publication = ACCOUNT_PUBLICATION
+                .lock()
+                .map_err(|_| "Login lock poisoned")?;
+            crate::support::atomic_write_checked(path, data.as_bytes(), Some(0o600), || {
+                deadline.remaining()?;
+                validate()
+            })
+        },
+    )
+}
+
+// Retain only the replacement refresh credential, never the unverified ID token.
+fn persist_rotation(
+    path: &Path,
+    config_path: &Path,
+    cache: &mut Value,
+    response: &Value,
+    deadline: &Deadline<'_>,
+) -> Result<(), String> {
+    if let Some(rotated) = response["refresh_token"]
+        .as_str()
+        .filter(|token| !token.is_empty() && cache["refresh_token"] != *token)
+    {
+        cache["refresh_token"] = json!(rotated);
+        write_cache(path, config_path, cache, deadline, || Ok(()))?;
+    }
+    Ok(())
 }
 
 /// Recover a rejected bearer generation even if its JWT has not expired. Callers must pass
@@ -630,11 +653,7 @@ fn recover_inner(
                 TokenResponse::Tokens(body) if body.get("id_token").is_none() => {
                     // OAuth rotation can retire the old credential without issuing
                     // a new ID token. Do not promote or extend the old identity.
-                    if let Some(rotated) = body["refresh_token"].as_str().filter(|s| !s.is_empty())
-                    {
-                        cache["refresh_token"] = json!(rotated);
-                        write_cache(&path, config_path, cache, deadline, || Ok(()))?;
-                    }
+                    persist_rotation(&path, config_path, cache, &body, deadline)?;
                     return Err("UNAUTHORIZED: Token exchange omitted id_token".into());
                 }
                 TokenResponse::Tokens(body) => Some(body),
@@ -751,7 +770,19 @@ fn recover_inner(
     {
         return Err("UNAUTHORIZED: Invalid refresh_token".into());
     }
-    let (identity, claims) = verifier.verify_with_deadline(token, deadline.http_deadline())?;
+    let (identity, claims) = match verifier.verify_with_deadline(token, deadline.http_deadline()) {
+        Ok(verified) => verified,
+        Err(error) => {
+            // A temporary key-fetch failure is not evidence against the refreshed
+            // identity. A code exchange, on the other hand, may be a new account.
+            if let Some(previous) = old.as_mut().filter(|_| {
+                nonce.is_none() && coded_error(&error).0 == ErrorCode::AuthUnavailable.wire()
+            }) {
+                persist_rotation(&path, config_path, previous, &body, deadline)?;
+            }
+            return Err(error);
+        }
+    };
     deadline.remaining()?;
     let (refresh, carried_nonce) = if let Some(nonce) = nonce {
         if claims["nonce"] != nonce {
@@ -1127,7 +1158,8 @@ svg {{ color:var(--accent) }}
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
+    use super::super::config::with_config_lock;
     include!("../../tests/hub/login_cases.rs");
 
     // The included fixtures keep config.json alongside their token cache.

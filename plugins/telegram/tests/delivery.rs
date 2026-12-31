@@ -70,13 +70,31 @@ fn chunk_zero_rejection_and_transport_drop_have_distinct_outcomes() {
             assert_eq!(terminal["retryable"], !unknown, "{terminal}");
             assert_eq!(terminal["retry_after"], retry_after);
             assert_eq!(terminal["external_msg_ids"], json!([]));
-            assert_eq!(state.lock().unwrap().unsettled.is_some(), unknown);
-            if unknown {
-                assert_eq!(
-                    delivery(&config, &request, Some(&state))["effect_unknown"],
-                    true
+            if !unknown {
+                // Another destination can report its own refusal while the
+                // first terminal receipt is still awaiting a Hub commit.
+                let mut other = mock_delivery("Other destination");
+                other["config"]["chatId"] = json!("987");
+                other["signal"]["signal_id"] = json!("other-signal");
+                let (config, state) = (&config, &state);
+                let other = scope.spawn(move || delivery(config, &other, Some(state)));
+                let (stream, sent) = mock_request(&listener);
+                assert_eq!(sent["chat_id"], "987");
+                mock_reply(
+                    stream,
+                    "403 Forbidden",
+                    json!({"ok":false,"error_code":403}),
                 );
-                assert!(state.lock().unwrap().unsettled.is_some());
+                assert_eq!(other.join().unwrap()["effect_unknown"], false);
+            }
+            let mut replay = request.clone();
+            replay["delivery_id"] = json!("replacement-reservation");
+            replay["unsettled_retry"] = json!(true);
+            let repeated = delivery(&config, &replay, Some(&state));
+            assert_eq!(repeated["effect_unknown"], unknown);
+            if !unknown {
+                assert_eq!(repeated["error"], terminal["error"]);
+                assert_eq!(repeated["retry_after"], retry_after);
             }
         });
         assert_no_sends(&listener);

@@ -5,7 +5,7 @@ use super::formatting::{
 use super::{bot_identity, control_budget, id};
 use crate::support::{now_ms, str_at};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -32,14 +32,23 @@ pub(super) struct OutboundState {
     cooldowns: HashMap<(String, String), Instant>,
     in_flight: HashSet<(String, String)>,
     available: Arc<std::sync::Condvar>,
-    // Only the serial delivery lane requests a permit; stdin supplies the answer.
+    // Each outbound lane is serial; stdin supplies answers to both lanes.
     pub(super) permit: Option<(String, mpsc::Sender<bool>)>,
+    pub(super) approval_permit: Option<(u64, mpsc::Sender<bool>)>,
+    next_approval_check: u64,
     active_bot: Option<(String, String)>,
     unsettled: Option<DeliverySnapshot>,
+    // A zero-part refusal does not occupy the slot for a partial/unknown send.
+    // Retain a bounded recent window across interleaved destinations.
+    refusals: VecDeque<(Instant, DeliverySnapshot)>,
 }
 impl OutboundState {
+    fn forget(&mut self, mut matches: impl FnMut(&DeliverySnapshot) -> bool) {
+        self.unsettled.take_if(|snapshot| matches(snapshot));
+        self.refusals.retain(|(_, snapshot)| !matches(snapshot));
+    }
     pub(super) fn on_delivery_settled(&mut self, config: &Value, req: &Value) {
-        if self.unsettled.as_ref().is_some_and(|snapshot| {
+        self.forget(|snapshot| {
             let key = &snapshot.delivery_key;
             bot_identity(config).as_deref() == Some(&key.bot)
                 && match req.get("delivery_id") {
@@ -52,32 +61,27 @@ impl OutboundState {
                             && req["seq"].as_u64() == key.seq
                     }
                 }
-        }) {
-            self.unsettled = None;
-        }
+        });
     }
 
     pub(super) fn on_acked(&mut self, config: &Value, req: &Value) {
-        let Some(snapshot) = &self.unsettled else {
-            return;
-        };
-        let key = &snapshot.delivery_key;
         let ids = |field: &str| req[field].as_array().into_iter().flatten().filter_map(id);
-        if bot_identity(config).as_deref() == Some(&key.bot)
-            && str_at(req, "principal_id").is_none_or(|principal| principal == key.principal)
-            && str_at(&req["user_config"], "chatId").is_none_or(|chat| chat == key.chat)
-            && match key.seq {
-                Some(seq) => req["seqs"]
-                    .as_array()
-                    .is_some_and(|seqs| seqs.contains(&json!(seq))),
-                None => {
-                    ids("signal_ids").any(|signal| signal == key.signal)
-                        || ids("external_msg_ids").any(|msg| snapshot.sent_msg_ids.contains(&msg))
+        self.forget(|snapshot| {
+            let key = &snapshot.delivery_key;
+            bot_identity(config).as_deref() == Some(&key.bot)
+                && str_at(req, "principal_id").is_none_or(|principal| principal == key.principal)
+                && str_at(&req["user_config"], "chatId").is_none_or(|chat| chat == key.chat)
+                && match key.seq {
+                    Some(seq) => req["seqs"]
+                        .as_array()
+                        .is_some_and(|seqs| seqs.contains(&json!(seq))),
+                    None => {
+                        ids("signal_ids").any(|signal| signal == key.signal)
+                            || ids("external_msg_ids")
+                                .any(|msg| snapshot.sent_msg_ids.contains(&msg))
+                    }
                 }
-            }
-        {
-            self.unsettled = None;
-        }
+        });
     }
 
     fn remaining_cooldown(&mut self, bot_id: &str, chat_id: &str) -> Option<u64> {
@@ -152,16 +156,43 @@ fn check_delivery(
     }
     Ok(())
 }
-fn send_message(
+pub(super) fn check_approval(
+    frame: &Value,
+    state: &Mutex<OutboundState>,
+    timeout: Duration,
+) -> std::result::Result<(), ApiFailure> {
+    let (tx, rx) = mpsc::channel();
+    let request = {
+        let mut guard = state.lock().map_err(|_| "Outbound state unavailable")?;
+        guard.next_approval_check += 1;
+        let id = guard.next_approval_check;
+        guard.approval_permit = Some((id, tx));
+        id
+    };
+    let check = json!({"op":"approval_check","req_id":request,
+        "approval_id":frame["approval_id"],"card_id":frame["card_id"],
+        "external_chat_id":frame["external_chat_id"],"external_user_id":frame["external_user_id"],
+        "attempt":frame["attempt"],"claim_until_ms":frame["claim_until_ms"]});
+    let allowed = crate::support::try_emit(&check).is_ok()
+        && rx.recv_timeout(timeout.min(Duration::from_secs(2))) == Ok(true);
+    state
+        .lock()
+        .map_err(|_| "Outbound state unavailable")?
+        .approval_permit = None;
+    if !allowed {
+        return Err(ApiFailure::deferred(
+            "Approval binding or attempt could not be confirmed",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn with_destination<T>(
     config: &Value,
     chat: &str,
-    text: &str,
-    entities: &[MessageEntity],
-    budget: Duration,
     state: Option<&Arc<Mutex<OutboundState>>>,
-    mut authorize: impl FnMut(Duration) -> std::result::Result<(), ApiFailure>,
-) -> std::result::Result<String, ApiFailure> {
-    let started = Instant::now();
+    action: impl FnOnce() -> std::result::Result<T, ApiFailure>,
+) -> std::result::Result<T, ApiFailure> {
     let destination = state.zip(bot_identity(config).map(|bot| (bot, chat.to_owned())));
     if let Some((state, key)) = &destination {
         let mut s = state.lock().map_err(|_| "Outbound state unavailable")?;
@@ -176,6 +207,29 @@ fn send_message(
             });
         }
     }
+    let result = action();
+    if let Some((state, key)) = destination {
+        if let Ok(mut s) = state.lock() {
+            if let Some(error) = result.as_ref().err().filter(|e| e.status == Some(429)) {
+                s.record_cooldown(&key.0, chat, error.retry_after.unwrap_or(1));
+            }
+            s.in_flight.remove(&key);
+            s.available.notify_all();
+        }
+    }
+    result
+}
+
+pub(super) fn send_message(
+    config: &Value,
+    chat: &str,
+    text: &str,
+    entities: &[MessageEntity],
+    budget: Duration,
+    state: Option<&Arc<Mutex<OutboundState>>>,
+    mut authorize: impl FnMut(Duration) -> std::result::Result<(), ApiFailure>,
+) -> std::result::Result<String, ApiFailure> {
+    let started = Instant::now();
     let plain_body = || json!({"chat_id":chat,"text":text});
     let mut body = plain_body();
     if !entities.is_empty() {
@@ -191,25 +245,20 @@ fn send_message(
         }
         api_with_timeout(config, "sendMessage", body, remaining)
     };
-    let mut result = post(body);
-    if !entities.is_empty()
-        && result
-            .as_ref()
-            .is_err_and(|error| error.status == Some(400) && error.kind == FailureKind::Rejected)
-    {
-        // Telegram rejected this request without sending it. Keep the same destination slot.
-        result = post(plain_body());
-    }
-    if let Some((state, key)) = destination {
-        if let Ok(mut s) = state.lock() {
-            if let Some(wait) = result.as_ref().err().and_then(|e| e.retry_after) {
-                s.record_cooldown(&key.0, chat, wait);
-            }
-            s.in_flight.remove(&key);
-            s.available.notify_all();
+    with_destination(config, chat, state, || {
+        let result = post(body);
+        if !entities.is_empty()
+            && result.as_ref().is_err_and(|error| {
+                error.status == Some(400) && error.kind == FailureKind::Rejected
+            })
+        {
+            // Telegram rejected the request. Keep the same destination slot.
+            post(plain_body())
+        } else {
+            result
         }
-    }
-    result.map(|r| r["message_id"].to_string())
+    })
+    .map(|r| r["message_id"].to_string())
 }
 pub(super) fn send(
     config: &Value,
@@ -298,6 +347,11 @@ pub(super) fn delivery_with_emit(
         kind: FailureKind::Unknown,
         ..ApiFailure::from(message)
     };
+    let known_refusal = |outcome: &std::result::Result<(), ApiFailure>| {
+        outcome
+            .as_ref()
+            .is_err_and(|e| e.kind != FailureKind::Unknown)
+    };
     let result = (|| -> std::result::Result<(), ApiFailure> {
         let outbound = state
             .map(|state| {
@@ -309,8 +363,15 @@ pub(super) fn delivery_with_emit(
         let snapshot = outbound.as_ref().and_then(|state| state.unsettled.as_ref());
         let same_key = snapshot.filter(|snapshot| snapshot.delivery_key == key);
         if req["unsettled_retry"] == true {
-            if let Some(snapshot) = same_key.filter(|snapshot| {
-                snapshot.pipe_reported
+            let refusal = outbound.as_ref().and_then(|state| {
+                state.refusals.iter().rev().find_map(|(stored, snapshot)| {
+                    (stored.elapsed() < Duration::from_secs(120) && snapshot.delivery_key == key)
+                        .then_some(snapshot)
+                })
+            });
+            if let Some(snapshot) = same_key.or(refusal).filter(|snapshot| {
+                (snapshot.pipe_reported
+                    || snapshot.sent_msg_ids.is_empty() && known_refusal(&snapshot.outcome))
                     && snapshot
                         .outcome
                         .as_ref()
@@ -465,15 +526,34 @@ pub(super) fn delivery_with_emit(
     let frame = delivery_frame(req, &ids, &result);
     // The delivery worker also handles acks, so neither can overtake settlement.
     let emitted = emit_frame(&frame).is_ok();
-    if retain_snapshot || ids.len() > hub_prefix_len {
-        if let Some(mut state) = state.and_then(|state| state.lock().ok()) {
-            state.unsettled = Some(DeliverySnapshot {
+    if let Some(mut state) = state.and_then(|state| state.lock().ok()) {
+        let known_zero = ids.is_empty() && known_refusal(&result);
+        state.refusals.retain(|(stored, snapshot)| {
+            stored.elapsed() < Duration::from_secs(120) && snapshot.delivery_key != key
+        });
+        if retain_snapshot || known_zero || ids.len() > hub_prefix_len {
+            let snapshot = DeliverySnapshot {
                 delivery_id: str_at(req, "delivery_id").unwrap_or_default().into(),
                 pipe_reported: emitted,
                 delivery_key: key,
                 sent_msg_ids: ids,
                 outcome: result,
-            });
+            };
+            if known_zero {
+                if state
+                    .unsettled
+                    .as_ref()
+                    .is_some_and(|old| old.delivery_key == snapshot.delivery_key)
+                {
+                    state.unsettled = None;
+                }
+                if state.refusals.len() >= 64 {
+                    state.refusals.pop_front();
+                }
+                state.refusals.push_back((Instant::now(), snapshot));
+            } else {
+                state.unsettled = Some(snapshot);
+            }
         }
     }
     frame

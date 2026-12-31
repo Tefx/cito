@@ -122,7 +122,12 @@ fn tagged(latest: &Url, location: &str) -> Result<Release, String> {
     })
 }
 
-fn discover(dir: &Path, latest: &Url, now: u64) -> Result<(Release, Duration), String> {
+fn discover(
+    dir: &Path,
+    latest: &Url,
+    now: u64,
+    deadline: std::time::Instant,
+) -> Result<(Release, Duration), String> {
     let path = dir.join(CACHE);
     if path.is_symlink() {
         return Err("Release cache must not be a symlink".into());
@@ -145,9 +150,13 @@ fn discover(dir: &Path, latest: &Url, now: u64) -> Result<(Release, Duration), S
         return Ok((release.clone(), Duration::from_millis(now - at)));
     }
     // Read the Location, not the unbounded HTML release page. No API token or quota.
+    let remaining = deadline
+        .checked_duration_since(std::time::Instant::now())
+        .filter(|remaining| !remaining.is_zero())
+        .ok_or("Update handover deadline exceeded")?;
     let agent = ureq::AgentBuilder::new()
         .redirects(0)
-        .timeout(Duration::from_secs(10))
+        .timeout(remaining.min(Duration::from_secs(10)))
         .build();
     let mut req = agent.head(latest.as_str());
     if let Some(etag) = saved.as_ref().and_then(|s| s.2) {
@@ -177,7 +186,9 @@ fn discover(dir: &Path, latest: &Url, now: u64) -> Result<(Release, Duration), S
 
 pub fn install_ownership() -> InstallOwnership {
     #[cfg(target_os = "macos")]
-    if let Some((ownership, _, _)) = mac::running() {
+    if let Some((ownership, _, _)) =
+        mac::running(std::time::Instant::now() + Duration::from_secs(10))
+    {
         return ownership;
     }
     InstallOwnership::Unmanaged(UnmanagedReason::UnsignedOrDevBuild)
@@ -190,7 +201,12 @@ pub fn check_update(dir: &Path) -> (InstallOwnership, Result<(UpdateState, Durat
             return Ok((UpdateState::Unmanaged, Duration::ZERO));
         }
         let _lock = try_lock(dir)?;
-        let (release, age) = discover(dir, &endpoint()?, now_ms())?;
+        let (release, age) = discover(
+            dir,
+            &endpoint()?,
+            now_ms(),
+            std::time::Instant::now() + Duration::from_secs(10),
+        )?;
         Ok((state(owner, release)?, age))
     };
     (owner, checked())
@@ -256,6 +272,7 @@ fn track_staged_with(
             &mut reader,
             &mut line,
             crate::core::signals::shutdown_requested,
+            None,
         )?;
         if line.trim_end() == "verifying" {
             verifying();
@@ -264,16 +281,25 @@ fn track_staged_with(
                 &mut reader,
                 &mut line,
                 crate::core::signals::shutdown_requested,
+                None,
             )?;
         }
         Ok::<(), String>(())
     })();
-    if let Err(error) = ack {
-        drop(input);
-        let _ = crate::support::teardown_child_group(&mut child);
-        return Err(error);
-    }
-    let staged = line.trim_end() == "staged";
+    let approval = match ack {
+        Ok(()) if line.trim_end() == "staged" => Ok(input),
+        Ok(()) => {
+            drop(input);
+            Err(format!("Update was not staged: {}", line.trim_end()))
+        }
+        Err(error) => {
+            // Close approval instead of killing the staging supervisor: it
+            // must reap its timed commands and detach any mounted image.
+            drop(input);
+            Err(error)
+        }
+    };
+    let staged = approval.is_ok();
     let dir = dir.to_owned();
     // Builder::spawn drops its closure on failure. Keep access to the child
     // until a reaper actually starts, so that path can still reap it.
@@ -291,7 +317,14 @@ fn track_staged_with(
         if exit.success() || !staged {
             Ok(())
         } else {
-            Err(take_handover_error(&dir)?.unwrap_or_else(|| {
+            // During shutdown this daemon can no longer report the result.
+            // Leave the receipt for the next ordinary startup in that case.
+            let recorded = if crate::core::signals::shutdown_requested() {
+                None
+            } else {
+                take_handover_error(&dir)?
+            };
+            Err(recorded.unwrap_or_else(|| {
                 if detail.trim_end().is_empty() {
                     format!("Update handover helper exited: {exit}")
                 } else {
@@ -303,7 +336,7 @@ fn track_staged_with(
     let reaper = match reaper {
         Ok(reaper) => reaper,
         Err(error) => {
-            drop(input);
+            drop(approval);
             let mut child = pending.lock().unwrap().take().unwrap();
             // Give the helper a bounded chance to discard its private candidate on EOF.
             let _ = crate::support::wait_child_exit(&child, Duration::from_secs(2));
@@ -311,20 +344,17 @@ fn track_staged_with(
             return Err(format!("Cannot start update helper reaper: {error}"));
         }
     };
-    if staged {
-        Ok((input, reaper))
-    } else {
-        Err(format!("Update was not staged: {}", line.trim_end()))
-    }
+    approval.map(|input| (input, reaper))
 }
 
 #[cfg(any(target_os = "macos", test))]
 fn read_stage_line(
-    reader: &mut std::io::BufReader<std::process::ChildStdout>,
+    reader: &mut std::io::BufReader<impl std::io::Read + std::os::fd::AsRawFd>,
     line: &mut String,
     cancelled: impl Fn() -> bool,
+    deadline: Option<std::time::Instant>,
 ) -> Result<(), String> {
-    use std::{io::BufRead, os::fd::AsRawFd, time::Instant};
+    use std::{io::BufRead, time::Instant};
     let mut fd = [libc::pollfd {
         fd: reader.get_ref().as_raw_fd(),
         events: libc::POLLIN,
@@ -335,11 +365,13 @@ fn read_stage_line(
         if cancelled() {
             return Err("Update cancelled during shutdown".into());
         }
+        let now = Instant::now();
+        if deadline.is_some_and(|at| now >= at) {
+            return Err("Update handover deadline exceeded".into());
+        }
+        let next = now + Duration::from_millis(50);
         if reader.buffer().is_empty()
-            && !crate::support::poll_until(
-                &mut fd,
-                Some(Instant::now() + Duration::from_millis(50)),
-            )?
+            && !crate::support::poll_until(&mut fd, Some(deadline.map_or(next, |at| at.min(next))))?
         {
             continue;
         }
@@ -370,18 +402,9 @@ pub(super) fn observe_handover(dir: &Path) -> Result<Handover, String> {
         .name("handover-receipt".into())
         .spawn(move || {
             gate.lock_shared().map_err(|e| e.to_string())?;
-            if let Some(error) = take_handover_error(&dir)? {
-                Err(error)
-            } else if dir
-                .join(WORK)
-                .join(START_VERSION)
-                .try_exists()
-                .map_err(|e| e.to_string())?
-            {
-                Err("Update helper exited before confirming handover".into())
-            } else {
-                Ok(())
-            }
+            let result = take_handover_error(&dir)?.map_or(Ok(()), Err);
+            crate::core::signals::wake_daemon();
+            result
         })
         .map_err(|e| e.to_string())
 }
@@ -394,10 +417,20 @@ pub(super) fn take_handover_error(dir: &Path) -> Result<Option<String>, String> 
     }
     match fs::read_to_string(&path) {
         Ok(error) => {
+            if_present(fs::remove_file(work.join(START_VERSION)))?;
             if_present(fs::remove_file(path))?;
             Ok(Some(error))
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            // Older helpers first recorded an intent after exchanging the app.
+            match fs::remove_file(work.join(START_VERSION)) {
+                Ok(()) => Ok(Some(
+                    "Update helper exited before confirming handover".into(),
+                )),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e.to_string()),
+            }
+        }
         Err(e) => Err(e.to_string()),
     }
 }
@@ -414,7 +447,7 @@ mod mac {
         plugins,
         setup::{
             self,
-            bundle_install::{self, checked, TrustPolicy},
+            bundle_install::{self, checked_before, time_left, TrustPolicy},
             Candidate,
         },
     };
@@ -424,8 +457,10 @@ mod mac {
         io::{Read, Write},
         os::unix::{ffi::OsStrExt, fs::DirBuilderExt},
         path::PathBuf,
-        process::{Command, Stdio},
+        process::{Child, Command, Stdio},
+        time::Instant,
     };
+    const UPDATE_BUDGET: Duration = Duration::from_secs(600);
     const ASSET: &str = "Cito-macos-arm64.dmg";
     const CAP: u64 = 64 * 1024 * 1024;
     const ID: &str = "one.tefx.cito";
@@ -449,7 +484,12 @@ mod mac {
             })
     }
 
-    fn ownership(app: &Path, home: &Path, casks: &[&Path], writable: bool) -> InstallOwnership {
+    fn ownership(
+        app: &Path,
+        home: &Path,
+        casks: impl IntoIterator<Item = impl AsRef<Path>>,
+        writable: bool,
+    ) -> InstallOwnership {
         if bundle_install::cask_owned(app, casks) {
             return InstallOwnership::HomebrewManaged;
         }
@@ -463,25 +503,27 @@ mod mac {
         }
     }
 
-    pub(super) fn running() -> Option<(InstallOwnership, PathBuf, String)> {
+    pub(super) fn running(deadline: Instant) -> Option<(InstallOwnership, PathBuf, String)> {
         let exe = env::current_exe().ok()?.canonicalize().ok()?;
         let app = exe.ancestors().nth(3)?;
         if exe != app.join("Contents/Helpers/cito-native") || app.file_name()? != "Cito.app" {
             return None;
         }
         // Only a verified release bundle reaches location and ownership classification.
-        let info = checked(
+        let info = checked_before(
             Command::new("/usr/bin/codesign")
                 .args(["--display", "--verbose=4"])
                 .arg(app),
+            deadline,
         )
         .ok()?;
         let team = team(std::str::from_utf8(&info.stderr).ok()?)?;
         let req = format!("=anchor apple generic and identifier \"{ID}\" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"{team}\"");
-        checked(
+        checked_before(
             Command::new("/usr/bin/codesign")
                 .args(["--verify", "--strict", "-R", &req])
                 .arg(app),
+            deadline,
         )
         .ok()?;
         let parent = CString::new(app.parent()?.as_os_str().as_bytes()).ok()?;
@@ -489,7 +531,7 @@ mod mac {
         let writable = unsafe { libc::access(parent.as_ptr(), libc::W_OK | libc::X_OK) } == 0;
         let home = PathBuf::from(env::var_os("HOME")?).canonicalize().ok()?;
         Some((
-            ownership(app, &home, &bundle_install::CASKS.map(Path::new), writable),
+            ownership(app, &home, bundle_install::cask_roots(), writable),
             app.to_owned(),
             team.into(),
         ))
@@ -524,16 +566,17 @@ mod mac {
         latest: &Url,
         release: &Release,
         team: &str,
+        deadline: Instant,
     ) -> Result<Candidate, Error> {
         let asset = latest.join(&format!("download/v{}/{ASSET}", release.latest_version))?;
         let agent = ureq::AgentBuilder::new()
-            .timeout(Duration::from_secs(120))
             .redirects(if latest.scheme() == "https" { 5 } else { 0 })
             .https_only(latest.scheme() == "https")
             .build();
         let mut sidecar = String::new();
         agent
             .get(&format!("{asset}.sha256"))
+            .timeout(time_left(deadline)?.min(Duration::from_secs(120)))
             .call()?
             .into_reader()
             .take(1025)
@@ -548,7 +591,10 @@ mod mac {
         let image = work.join("release.dmg");
         let mount = work.join("mount");
         let result = (|| -> Result<Candidate, Error> {
-            let response = agent.get(asset.as_str()).call()?;
+            let response = agent
+                .get(asset.as_str())
+                .timeout(time_left(deadline)?.min(Duration::from_secs(120)))
+                .call()?;
             if response
                 .header("Content-Length")
                 .and_then(|n| n.parse::<u64>().ok())
@@ -560,6 +606,7 @@ mod mac {
             writeln!(io::stdout().lock(), "verifying")?;
             let req =
                 format!("=anchor apple generic and certificate leaf[subject.OU] = \"{team}\"");
+            let checked = |cmd: &mut Command| checked_before(cmd, deadline);
             checked(
                 Command::new("/usr/bin/codesign")
                     .args(["--verify", "--strict", "-R", &req])
@@ -580,7 +627,7 @@ mod mac {
             )?;
             bundle_install::directory_generation(&mount.join("Cito.app"))?
                 .ok_or("DMG is missing Cito.app")?;
-            Ok(bundle_install::stage_app(
+            Ok(bundle_install::stage_app_with(
                 parent,
                 &mount.join("Cito.app"),
                 TrustPolicy::SignedRelease {
@@ -588,6 +635,7 @@ mod mac {
                     bundle_id: ID,
                     expected_version: &release.latest_version,
                 },
+                checked,
             )?)
         })();
         let cleanup = clear_work(dir);
@@ -623,15 +671,32 @@ mod mac {
     /// EOF (including daemon exit or UI cancellation) drops it without touching the live app.
     fn ready_to_publish(
         staged: Candidate,
-        mut confirmation: impl io::BufRead,
-    ) -> io::Result<Option<Candidate>> {
+        confirmation: impl Read + std::os::fd::AsRawFd,
+        deadline: Instant,
+    ) -> Result<Option<Candidate>, Error> {
+        time_left(deadline)?;
         writeln!(io::stdout().lock(), "staged")?;
         let mut decision = String::new();
-        confirmation.read_line(&mut decision)?;
-        if decision != "restart\n" {
-            return Ok(None);
-        }
-        Ok(Some(staged))
+        read_stage_line(
+            &mut io::BufReader::new(confirmation),
+            &mut decision,
+            || false,
+            Some(deadline),
+        )?;
+        Ok((decision == "restart\n").then_some(staged))
+    }
+
+    fn journal(dir: &Path, staged: &Candidate, app: &Path, version: &str) -> Result<(), String> {
+        let work = dir.join(WORK);
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&work)
+            .map_err(|e| e.to_string())?;
+        crate::support::fsync_dir(dir).map_err(|e| e.to_string())?;
+        // The receipt doubles as the write-ahead journal: until the helper
+        // commits or records a specific failure, this is the terminal report.
+        let intent = format!("Update to {version} was interrupted before confirming handover of {}. If the bundle was exchanged, the previous application may be at {}.", app.display(), staged.0.join("Cito.app").display());
+        atomic_write_with_mode(&work.join(HANDOVER_ERROR), intent.as_bytes(), Some(0o600))
     }
 
     pub(super) fn run(args: &[String]) -> Result<(), String> {
@@ -643,11 +708,12 @@ mod mac {
             [v, c] if c == "--confirm-major" => (v, true),
             _ => return Err("Expected selected update version".into()),
         };
+        let deadline = Instant::now() + UPDATE_BUDGET;
         let run = || -> Result<(), Error> {
             let (dir, _, _) = setup::resolve_state_and_config_paths()?;
             let update = try_lock(&dir)?;
             let (InstallOwnership::StandaloneManaged, app, team) =
-                running().ok_or("Unmanaged installation")?
+                running(deadline).ok_or("Unmanaged installation")?
             else {
                 return Err("Self-install unavailable".into());
             };
@@ -667,20 +733,20 @@ mod mac {
             plugins::verify_daemon_process(requester as i32)?;
             bundle_install::clean_interrupted_stages(parent)?;
             let latest = endpoint()?;
-            let (release, _) = discover(&dir, &latest, now_ms())?;
+            let (release, _) = discover(&dir, &latest, now_ms(), deadline)?;
             let release =
                 state(InstallOwnership::StandaloneManaged, release)?.admit(version, confirmed)?;
-            let staged = stage(&dir, parent, &latest, &release, &team)?;
+            let staged = stage(&dir, parent, &latest, &release, &team, deadline)?;
             let candidate = staged.0.join("Cito.app");
             let staged_exe = candidate.join("Contents/Helpers/cito-native");
             let installed_generation = bundle_install::identity(&staged_exe)?;
-            let Some(staged) = ready_to_publish(staged, io::stdin().lock())? else {
+            let Some(staged) = ready_to_publish(staged, io::stdin().lock(), deadline)? else {
                 return Ok(());
             };
             if bundle_install::directory_generation(&app)? != Some(selected)
                 || bundle_install::identity(&executable)? != generation
                 || bundle_install::identity(&staged_exe)? != installed_generation
-                || install_ownership() != InstallOwnership::StandaloneManaged
+                || !matches!(running(deadline), Some((InstallOwnership::StandaloneManaged, ref path, ref signer)) if path == &app && signer == &team)
             {
                 return Err("Running installation changed while staging".into());
             }
@@ -688,19 +754,30 @@ mod mac {
             let gate = fs::File::open(&dir)?;
             gate.try_lock()
                 .map_err(|e| format!("Daemon startup in progress: {e}"))?;
+            let _outgoing = bundle_install::lock_destination(&app)?;
+            let _incoming = bundle_install::lock_destination(&candidate)?;
+            bundle_install::refuse_peer_daemons(&app, Some(requester))?;
             let work = dir.join(WORK);
-            let old = matching_daemon(&config, &executable, CITO_VERSION, generation)?;
+            let old = matching_daemon(&config, &executable, CITO_VERSION, generation, deadline)?;
             if old.pid as u32 != requester
                 || crate::support::process_start(requester).as_ref() != Some(&started)
             {
                 return Err("Restart approval belongs to a different daemon".into());
             }
-            fs::DirBuilder::new().mode(0o700).create(&work)?;
+            journal(&dir, &staged, &app, version)?;
             // The requesting daemon may no longer exist to receive a terminal failure.
             let handover = || -> Result<(), Error> {
+                // stop_daemon owns a bounded 500ms health probe and 5s shutdown wait.
+                if time_left(deadline)? < Duration::from_secs(6) {
+                    return Err(
+                        "Insufficient time to stop the daemon before the update handover deadline"
+                            .into(),
+                    );
+                }
                 plugins::stop_daemon(&config, &old)?;
-                let handover = publish_and_start(staged, &app, selected, version, &dir, start);
-                let (_displaced, mut child) = match handover {
+                let handover =
+                    publish_and_start(staged, &app, selected, version, &dir, deadline, start);
+                let (displaced, child) = match handover {
                     Ok(pair) => pair,
                     Err(error) => {
                         let recover = || -> Result<(), Error> {
@@ -709,11 +786,20 @@ mod mac {
                             {
                                 return Err("Original installation not restored".into());
                             }
-                            fs::write(work.join(START_VERSION), CITO_VERSION)?;
-                            if !start(&app)?.wait()?.success() {
-                                return Err("Original launcher failed".into());
-                            }
-                            matching_daemon(&config, &executable, CITO_VERSION, generation)?;
+                            time_left(deadline)?;
+                            atomic_write_with_mode(
+                                &work.join(START_VERSION),
+                                CITO_VERSION.as_bytes(),
+                                Some(0o600),
+                            )?;
+                            wait_launcher(start(&app)?, deadline)?;
+                            matching_daemon(
+                                &config,
+                                &executable,
+                                CITO_VERSION,
+                                generation,
+                                deadline,
+                            )?;
                             Ok(())
                         };
                         if let Err(recovery) = recover() {
@@ -725,12 +811,23 @@ mod mac {
                     }
                 };
                 // Once setup has executed, SQLite migration may have begun. Never downgrade that state.
-                if !child.wait()?.success()
-                    || matching_daemon(&config, &executable, version, installed_generation).is_err()
-                {
-                    return Err("Installed update; new daemon health not confirmed".into());
+                let verified = (|| -> Result<(), Error> {
+                    wait_launcher(child, deadline)?;
+                    matching_daemon(
+                        &config,
+                        &executable,
+                        version,
+                        installed_generation,
+                        deadline,
+                    )?;
+                    verify_runtime(&app, &dir, deadline)
+                })();
+                if let Err(error) = verified {
+                    return Err(displaced
+                        .retain(format!("Installed update; verification failed: {error}"))
+                        .into());
                 }
-                verify_runtime(&app, &dir)
+                Ok(())
             };
             let settled = handover().and_then(|()| Ok(clear_work(&dir)?));
             if let Err(error) = &settled {
@@ -756,15 +853,26 @@ mod mac {
         exe: &Path,
         version: &str,
         generation: bundle_install::Generation,
+        deadline: Instant,
     ) -> Result<plugins::DaemonHealth, Error> {
+        // The canonical health probe has a 500ms upper bound.
+        if time_left(deadline)? < Duration::from_millis(500) {
+            return Err(
+                "Insufficient time to check daemon health before the update handover deadline"
+                    .into(),
+            );
+        }
         let health = plugins::probe_daemon_health(config).ok_or("Daemon did not become healthy")?;
         if health.version.as_deref() != Some(version)
             || crate::support::process_executable_path(health.pid as u32).as_deref() != Some(exe)
+            || !crate::support::same_user_process(health.pid as u32)
             || bundle_install::identity(exe)? != generation
         {
             return Err("Running daemon does not belong to this release".into());
         }
-        plugins::verify_daemon_process(health.pid)?;
+        // The signed candidate was verified before exchange; the health
+        // endpoint and kernel executable bind the new process to that generation.
+        time_left(deadline)?;
         Ok(health)
     }
 
@@ -774,48 +882,75 @@ mod mac {
             .spawn()
     }
 
+    fn wait_launcher(mut child: Child, deadline: Instant) -> Result<(), Error> {
+        match time_left(deadline)
+            .and_then(|remaining| crate::support::wait_child_exit(&child, remaining))
+        {
+            Ok(true) => {
+                let status = child.wait()?;
+                if status.success() {
+                    Ok(())
+                } else {
+                    Err(format!("Application launcher failed: {status}").into())
+                }
+            }
+            result => {
+                let primary = result.err().unwrap_or_else(|| {
+                    "Update handover deadline exceeded while waiting for the launcher".into()
+                });
+                crate::support::teardown_child_group(&mut child)
+                    .map_err(|e| format!("{primary}; launcher cleanup failed: {e}"))?;
+                Err(primary.into())
+            }
+        }
+    }
+
     fn publish_and_start(
         staged: Candidate,
         app: &Path,
         selected: bundle_install::Generation,
         version: &str,
         dir: &Path,
-        launch: impl FnOnce(&Path) -> io::Result<std::process::Child>,
+        deadline: Instant,
+        launch: impl FnOnce(&Path) -> io::Result<Child>,
     ) -> Result<(bundle_install::PublishedApp, std::process::Child), Error> {
+        time_left(deadline)?;
         let owner = setup::acquire_daemon_owner(dir)?;
         let published = bundle_install::publish_app(staged, app, Some(selected))?;
         let result = (|| -> Result<_, Error> {
-            let out = bundle_install::standalone(&app.join("Contents/MacOS/Cito"))?
-                .arg("--version")
-                .stdout(Stdio::piped())
-                .output()?;
-            if !out.status.success()
-                || String::from_utf8_lossy(&out.stdout).trim_end() != format!("cito v{version}")
-            {
+            let out = checked_before(
+                bundle_install::isolated_command(&app.join("Contents/MacOS/Cito"))?
+                    .arg("--version"),
+                deadline,
+            )?;
+            if String::from_utf8_lossy(&out.stdout).trim_end() != format!("cito v{version}") {
                 return Err("Published launcher version mismatch".into());
             }
-            fs::write(dir.join(WORK).join(START_VERSION), version)?;
+            time_left(deadline)?;
+            atomic_write_with_mode(
+                &dir.join(WORK).join(START_VERSION),
+                version.as_bytes(),
+                Some(0o600),
+            )?;
             drop(owner); // The directory fence still admits only the published version.
-            match launch(app) {
-                Ok(child) => Ok(child),
-                Err(error) => {
-                    fs::remove_file(dir.join(WORK).join(START_VERSION))?;
-                    Err(error.into())
-                }
-            }
+            Ok(launch(app)?)
         })();
         match result {
             Ok(child) => Ok((published, child)),
             Err(primary) => {
-                published
-                    .rollback()
-                    .map_err(|e| format!("{primary}; rollback failed: {e}"))?;
-                Err(primary)
+                let primary = match if_present(fs::remove_file(dir.join(WORK).join(START_VERSION)))
+                {
+                    Ok(()) => primary.to_string(),
+                    Err(cleanup) => {
+                        format!("{primary}; could not revoke launcher permit: {cleanup}")
+                    }
+                };
+                Err(published.rollback_error(primary).into())
             }
         }
     }
 
-    fn verify_runtime(app: &Path, dir: &Path) -> Result<(), Error> {
+    fn verify_runtime(app: &Path, dir: &Path, deadline: Instant) -> Result<(), Error> {
         // Compare against the new signed distribution, not this old helper's version constant.
         let native = app.join("Contents/Helpers/cito-native");
         let roots = plugins::plugin_roots_for_executable(dir, Some(&native));
@@ -823,6 +958,7 @@ mod mac {
             plugins::load_plugins_from_roots(&roots, Some(&dir.join("plugins")), false, |_| true);
         let staged = plugins::staged_plugins_dir(dir);
         for plugin in loaded.plugins.iter().filter(|p| p.is_builtin) {
+            time_left(deadline)?;
             let source = app.join("Contents/Resources/plugins").join(&plugin.id);
             if !setup::contains_plugin_files(&source, &staged.join(&plugin.id), true) {
                 return Err("Installed runtime plugin generation mismatch".into());
@@ -833,6 +969,7 @@ mod mac {
             crate::support::shell_quote(&native.to_string_lossy())
         );
         for name in ["cito", "cito-mcp"] {
+            time_left(deadline)?;
             if !fs::read_to_string(dir.join("bin").join(name))?
                 .lines()
                 .any(|line| line == target)
@@ -840,6 +977,7 @@ mod mac {
                 return Err("Installed CLI shim target mismatch".into());
             }
         }
+        time_left(deadline)?;
         Ok(())
     }
 
@@ -847,7 +985,156 @@ mod mac {
     mod tests {
         use super::super::tests::{sandbox, serve};
         use super::*;
-        use std::os::unix::fs::PermissionsExt;
+        use bundle_install::checked;
+        use std::os::unix::{fs::PermissionsExt, net::UnixStream};
+
+        fn deadline() -> Instant {
+            Instant::now() + Duration::from_secs(15)
+        }
+
+        fn approval(input: &[u8]) -> UnixStream {
+            let (reader, mut writer) = UnixStream::pair().unwrap();
+            writer.write_all(input).unwrap();
+            reader
+        }
+
+        #[test]
+        #[ignore = "invoked with a sandbox profile by the journal recovery test"]
+        fn journal_recovery_worker() {
+            let mut mode = String::new();
+            io::stdin().read_line(&mut mode).unwrap();
+            match mode.as_str() {
+                "publish\n" => {
+                    let (root, _, _) = plugins::resolve_state_and_config_paths().unwrap();
+                    let app = root.join("Cito.app");
+                    let stage = bundle_install::private_stage(&root).unwrap();
+                    fs::create_dir(stage.0.join("Cito.app")).unwrap();
+                    let fence = fs::File::open(&root).unwrap();
+                    fence.try_lock().unwrap();
+                    journal(&root, &stage, &app, "1.2.3").unwrap();
+                    let _displaced = bundle_install::publish_app(
+                        stage,
+                        &app,
+                        Some(bundle_install::identity(&app).unwrap()),
+                    )
+                    .unwrap();
+                    // No destructors, terminal receipt, or version-specific permit.
+                    std::process::exit(17);
+                }
+                "daemon\n" => {
+                    let (config, plugins) = plugins::load_native_config().unwrap();
+                    crate::daemon::run_daemon(&config, &plugins);
+                }
+                _ => panic!("Journal worker requires a fixture mode"),
+            }
+        }
+
+        #[test]
+        fn pre_exchange_journal_survives_publisher_exit_and_is_reported_on_cold_start() {
+            let root = sandbox();
+            let app = root.join("Cito.app");
+            fs::create_dir(&app).unwrap();
+            fs::write(app.join("original"), b"keep").unwrap();
+            let port = std::net::TcpListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port();
+            let worker = |mode: &[u8]| {
+                let mut child = Command::new(env::current_exe().unwrap())
+                    .args([
+                        "--ignored",
+                        "--exact",
+                        "core::updater::mac::tests::journal_recovery_worker",
+                    ])
+                    .env_clear()
+                    .env("PATH", "/usr/bin:/bin")
+                    .env("HOME", &*root)
+                    .env("CITO_STATE_DIR", &*root)
+                    .env("CITO_USER", "alice")
+                    .env("CITO_DISABLE_UI", "1")
+                    .env("CITO_DAEMON_PORT", port.to_string())
+                    .stdin(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                child.stdin.take().unwrap().write_all(mode).unwrap();
+                child
+            };
+            let publisher = worker(b"publish\n").wait().unwrap();
+            assert_eq!(publisher.code(), Some(17));
+            assert!(!app.join("original").exists());
+            assert!(!root.join(WORK).join(START_VERSION).exists());
+            let mut daemon = worker(b"daemon\n");
+            let state = (|| {
+                let url = format!("http://127.0.0.1:{port}/ui");
+                let deadline = deadline();
+                while Instant::now() < deadline {
+                    if let Ok(Some(secret)) = plugins::read_loopback_secret(&root) {
+                        if let Ok(response) = ureq::post(&url)
+                            .timeout(Duration::from_millis(200))
+                            .set(plugins::LOOPBACK_AUTH_HEADER, &secret)
+                            .set("Content-Type", "application/json")
+                            .send_string(r#"{"op":"get_snapshot"}"#)
+                        {
+                            return Some(serde_json::from_reader::<_, Value>(
+                                response.into_reader(),
+                            ));
+                        }
+                    }
+                    if daemon.try_wait().unwrap().is_some() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                None
+            })();
+            let _ = daemon.kill();
+            daemon.wait().unwrap();
+            let state = state
+                .expect("daemon snapshot after interrupted publication")
+                .unwrap();
+            assert_eq!(state["update"]["progress"], "failed", "{state}");
+            let error = state["update"]["error"].as_str().unwrap();
+            assert!(error.contains("Update to 1.2.3 was interrupted"), "{error}");
+            assert!(!root.join(WORK).join(HANDOVER_ERROR).exists());
+            assert!(fs::read_dir(&*root)
+                .unwrap()
+                .flatten()
+                .any(|e| e.path().join("Cito.app/original").is_file()));
+        }
+
+        #[test]
+        fn approval_preflight_and_launcher_share_one_deadline() {
+            let root = sandbox();
+            let target = root.join("Cito.app");
+            fs::create_dir(&target).unwrap();
+            fs::create_dir(root.join(WORK)).unwrap();
+            let original = bundle_install::identity(&target).unwrap();
+            let staged = bundle_install::private_stage(&root).unwrap();
+            let program = staged.0.join("Cito.app/Contents/MacOS/Cito");
+            fs::create_dir_all(program.parent().unwrap()).unwrap();
+            fs::write(&program, "#!/bin/sh\nif [ \"$1\" = --version ]; then /bin/sleep 0.5; echo 'cito v1.2.3'; else exec /bin/sleep 60; fi\n").unwrap();
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+            let (reader, mut writer) = UnixStream::pair().unwrap();
+            let started = Instant::now();
+            let deadline = started + Duration::from_secs(3);
+            let writer = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(650));
+                writer.write_all(b"restart\n").unwrap();
+            });
+            let staged = ready_to_publish(staged, reader, deadline).unwrap().unwrap();
+            writer.join().unwrap();
+            let (_displaced, child) =
+                publish_and_start(staged, &target, original, "1.2.3", &root, deadline, start)
+                    .unwrap();
+            let error = wait_launcher(child, deadline).unwrap_err();
+            assert!(error.to_string().contains("deadline exceeded"), "{error}");
+            assert!(
+                started.elapsed() < Duration::from_millis(3900),
+                "{} ms elapsed",
+                started.elapsed().as_millis()
+            );
+        }
 
         #[test]
         fn ownership_requires_signed_identity_and_tracks_install_authority() {
@@ -855,7 +1142,7 @@ mod mac {
             let home = root.canonicalize().unwrap();
             let app = home.join("Applications/Cito.app");
             let cask = home.join("Caskroom/cito");
-            let classify = |p: &Path, w| ownership(p, &home, &[&cask], w);
+            let classify = |p: &Path, w| ownership(p, &home, [&cask], w);
             assert_eq!(classify(&app, true), InstallOwnership::StandaloneManaged);
             assert_eq!(classify(&app, false), InstallOwnership::HomebrewManaged);
             assert_eq!(
@@ -920,7 +1207,8 @@ mod mac {
                 ),
             )]);
             let release = tagged(&latest, "tag/v1.2.3").unwrap();
-            let error = stage(&root, &root, &latest, &release, &"A".repeat(10)).unwrap_err();
+            let error =
+                stage(&root, &root, &latest, &release, &"A".repeat(10), deadline()).unwrap_err();
             assert!(
                 error.to_string().contains("Invalid release checksum"),
                 "{error}"
@@ -946,7 +1234,8 @@ mod mac {
                     ),
                 ]);
                 let release = tagged(&latest, "tag/v1.2.3").unwrap();
-                let error = stage(&root, &root, &latest, &release, &"A".repeat(10)).unwrap_err();
+                let error = stage(&root, &root, &latest, &release, &"A".repeat(10), deadline())
+                    .unwrap_err();
                 assert!(error.to_string().contains(message), "{error}");
                 assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
                 server.join().unwrap();
@@ -1010,7 +1299,9 @@ mod mac {
             fence.try_lock().unwrap();
             fs::create_dir(root.join(WORK)).unwrap();
             assert!(admit_start(&root, CITO_VERSION).is_err());
-            assert!(ready_to_publish(stage(), io::empty()).unwrap().is_none());
+            assert!(ready_to_publish(stage(), approval(b""), deadline())
+                .unwrap()
+                .is_none());
             assert!(!fs::read_dir(&root).unwrap().any(|e| e
                 .unwrap()
                 .file_name()
@@ -1020,10 +1311,11 @@ mod mac {
                 bundle_install::directory_generation(&target).unwrap(),
                 Some(gen)
             );
-            let staged = ready_to_publish(stage(), &b"restart\n"[..])
+            let staged = ready_to_publish(stage(), approval(b"restart\n"), deadline())
                 .unwrap()
                 .unwrap();
-            let error = publish_and_start(staged, &target, gen, "1.2.3", &root, start).unwrap_err();
+            let error = publish_and_start(staged, &target, gen, "1.2.3", &root, deadline(), start)
+                .unwrap_err();
             assert!(error.to_string().contains("version mismatch"), "{error}");
             assert_eq!(
                 bundle_install::directory_generation(&target).unwrap(),
@@ -1036,10 +1328,11 @@ mod mac {
                 .to_string_lossy()
                 .starts_with(".Cito-")));
             assert!(admit_start(&root, "1.2.2").is_err());
-            let error = publish_and_start(stage(), &target, gen, "1.2.2", &root, |_| {
-                Err(io::Error::other("launcher unavailable"))
-            })
-            .unwrap_err();
+            let error =
+                publish_and_start(stage(), &target, gen, "1.2.2", &root, deadline(), |_| {
+                    Err(io::Error::other("launcher unavailable"))
+                })
+                .unwrap_err();
             assert!(error.to_string().contains("launcher unavailable"));
             assert!(admit_start(&root, "1.2.2").is_err());
             assert_eq!(
@@ -1048,7 +1341,7 @@ mod mac {
             );
             // Force first startup before the publishing helper resumes from launch.
             let (_displaced, mut setup) =
-                publish_and_start(stage(), &target, gen, "1.2.2", &root, |app| {
+                publish_and_start(stage(), &target, gen, "1.2.2", &root, deadline(), |app| {
                     assert!(admit_start(&root, "1.2.1").is_err());
                     assert!(admit_start(&root, "1.2.2").unwrap().is_none());
                     let _first_owner = setup::acquire_daemon_owner(&root).unwrap();
@@ -1115,8 +1408,8 @@ pub(super) mod tests {
         let dir = sandbox();
         let work = dir.join(WORK);
         fs::create_dir(&work).unwrap();
-        fs::write(work.join(START_VERSION), CITO_VERSION).unwrap();
         for message in [Some("Installed runtime plugin generation mismatch"), None] {
+            fs::write(work.join(START_VERSION), CITO_VERSION).unwrap();
             let gate = fs::File::open(&*dir).unwrap();
             gate.try_lock().unwrap();
             assert!(admit_start(&dir, CITO_VERSION).unwrap().is_none());
@@ -1193,9 +1486,12 @@ pub(super) mod tests {
             .unwrap();
         let mut reader = BufReader::new(child.stdout.take().unwrap());
         let deadline = std::time::Instant::now() + Duration::from_millis(100);
-        let result = read_stage_line(&mut reader, &mut String::new(), || {
-            std::time::Instant::now() >= deadline
-        });
+        let result = read_stage_line(
+            &mut reader,
+            &mut String::new(),
+            || std::time::Instant::now() >= deadline,
+            None,
+        );
         crate::support::teardown_child_group(&mut child).unwrap();
         assert!(result.unwrap_err().contains("cancelled"));
     }
@@ -1224,7 +1520,8 @@ pub(super) mod tests {
     fn redirected_release_round_trip_and_conditional_check_at_24_hours() {
         let dir = sandbox();
         let (latest,server)=serve(vec![("HEAD /releases/latest".into(),"302 Found\r\nLocation: /releases/tag/v1.2.3\r\nETag: \"release\"\r\nContent-Length: 0\r\n\r\n".into()),("HEAD /releases/latest".into(),"304 Not Modified\r\n\r\n".into())]);
-        let (release, age) = discover(&dir, &latest, 10).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let (release, age) = discover(&dir, &latest, 10, deadline).unwrap();
         assert_eq!(age, Duration::ZERO);
         let cache = || crate::support::read_json(&dir.join(CACHE)).unwrap();
         assert_eq!(
@@ -1232,12 +1529,12 @@ pub(super) mod tests {
             json!({"checked_at_ms":10,"latest_version":"1.2.3","release_url":latest.join("tag/v1.2.3").unwrap().as_str(),"etag":"\"release\""})
         );
         assert_eq!(
-            discover(&dir, &latest, 10 + DAY_MS - 1).unwrap(),
+            discover(&dir, &latest, 10 + DAY_MS - 1, deadline).unwrap(),
             (release.clone(), Duration::from_millis(DAY_MS - 1))
         );
         assert_eq!(cache()["checked_at_ms"], 10);
         assert_eq!(
-            discover(&dir, &latest, 10 + DAY_MS).unwrap(),
+            discover(&dir, &latest, 10 + DAY_MS, deadline).unwrap(),
             (release, Duration::ZERO)
         );
         assert_eq!(cache()["checked_at_ms"], 10 + DAY_MS);

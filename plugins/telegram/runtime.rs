@@ -45,6 +45,7 @@ pub fn main() {
     let mut healthy_reported = false;
     let mut paused = false;
     let mut poll_generation = 0u64;
+    let mut label_backoff = PollBackoff::default();
     let mut label_emitted = false;
     let mut label_pending = false;
     let mut next_label = None;
@@ -54,6 +55,7 @@ pub fn main() {
             .then_some(next_poll)
             .into_iter()
             .chain(next_label.filter(|_| !label_pending))
+            .chain(runtime.rollover_retry_at())
             .min();
         let event = if let Some(wake_at) = wake_at {
             match rx.recv_timeout(wake_at.saturating_duration_since(Instant::now())) {
@@ -93,6 +95,7 @@ pub fn main() {
                     next_poll = std::time::Instant::now();
                 }
                 if config_changed {
+                    label_backoff.succeeded();
                     label_emitted = false;
                 }
                 if configured {
@@ -117,23 +120,23 @@ pub fn main() {
                                 health["delivery_unverified"] = json!(true);
                             }
                             // Credential lookup cannot prove that inbound polling is healthy.
+                            label_backoff.succeeded();
                             if runtime.inbound_mode == "outbound_only" {
-                                backoff.succeeded();
                                 health["error"] = Value::Null;
                             }
                             emit(&health);
                             label_emitted = true;
                             next_label = None;
                         }
-                        Err(error) if runtime.inbound_mode == "outbound_only" => {
-                            let (_, delay) = backoff.failed(&error, now_ms() % 500);
-                            next_label =
-                                (!permanent_poll_error(&error)).then(|| Instant::now() + delay);
-                            emit(
-                                &json!({"op":"health","error":"Could not verify the bot. Check the Bot Token and connection, then try Send Test."}),
-                            );
+                        Err(error) => {
+                            let (_, delay) = label_backoff.failed(&error, now_ms() % 500);
+                            next_label = Some(Instant::now() + delay);
+                            if runtime.inbound_mode == "outbound_only" {
+                                emit(
+                                    &json!({"op":"health","error":"Could not verify the bot. Check the Bot Token and connection, then try Send Test."}),
+                                );
+                            }
                         }
-                        Err(_) => {}
                     }
                 }
             }
@@ -174,6 +177,7 @@ pub fn main() {
             }
             None => {}
         }
+        runtime.retry_rollover();
         // Single-flight identity lookup; configure frames remain responsive even
         // when the network stalls or credentials change during a lookup.
         if !label_pending && next_label.is_some_and(|at| Instant::now() >= at) {

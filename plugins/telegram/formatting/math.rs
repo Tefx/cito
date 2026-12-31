@@ -227,12 +227,23 @@ impl<'a> Tex<'a> {
                 }
                 continue;
             }
-            if !literal && matches!(token, "^" | "_") {
+            let script = !literal && matches!(token, "^" | "_");
+            let adjacent = !literal
+                && whitespace.is_empty()
+                && (token.starts_with(char::is_alphanumeric)
+                    || token.starts_with('\\')
+                        && math_symbol(token).starts_with(char::is_alphanumeric)
+                    || matches!(
+                        token,
+                        "{" | "(" | "[" | "\\sqrt" | "\\frac" | "\\tfrac" | "\\dfrac"
+                    ));
+            if script || adjacent {
                 if let Some(start) = fraction_start {
                     out.insert(start, '(');
                     out.push(')');
                 }
-            } else {
+            }
+            if !script {
                 out.push_str(&whitespace);
             }
             whitespace.clear();

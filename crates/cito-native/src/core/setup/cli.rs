@@ -15,6 +15,7 @@ use super::removal::{
     validate_purge_target,
 };
 use super::staging::{check_staging_paths, ensure_cli_shims_native};
+use crate::core::cli::{unknown_flag, write_stdout};
 use crate::core::primitives::{LOCAL_HUB_REQUIRED, LOCAL_HUB_URL};
 use crate::core::{
     cli_value,
@@ -190,7 +191,7 @@ pub fn run_setup_cli(args: &[String]) {
                 }
                 Ok(())
             })?;
-            crate::plugins::ensure_daemon(&config)?;
+            relocation::ensure_installed_daemon(&config)?;
             if env::var("CITO_DISABLE_UI").as_deref() != Ok("1") {
                 control_client::control_request(&config, &json!({"op":"reopen_ui"}))?;
             }
@@ -400,7 +401,7 @@ pub fn run_setup_cli(args: &[String]) {
                 disable_harnesses.push(v);
                 i = next_i;
             } else if arg.starts_with('-') {
-                return Err(format!("Unknown flag: {arg}"));
+                return Err(unknown_flag(arg));
             } else {
                 return Err(format!("Unexpected argument: {arg}"));
             }
@@ -511,7 +512,7 @@ pub fn run_setup_cli(args: &[String]) {
         }
         if print_mcp_url {
             let url = setup_mcp_url(&state_dir, &config_path, &home_dir, hub_name.as_deref())?;
-            println!("{url}");
+            write_stdout(format_args!("{url}\n"))?;
             return Ok(false);
         }
         if print_invite {
@@ -525,20 +526,18 @@ pub fn run_setup_cli(args: &[String]) {
                 if !hubs.contains_key(name) {
                     return Err("Unknown Hub".into());
                 }
-                println!(
-                    "{}",
-                    json!({"ok":true,"dry_run":true,"op":"export_hub_invite",
+                let receipt = json!({"ok":true,"dry_run":true,"op":"export_hub_invite",
                     "hub":name,"configPath":config_path,"stateDir":state_dir,
-                    "detail":"Preview invite export; no credentials printed or live availability checked"})
-                );
+                    "detail":"Preview invite export; no credentials printed or live availability checked"});
+                write_stdout(format_args!("{receipt}\n"))?;
                 return Ok(false);
             }
             let receipt = setup_invite(hub_name.as_deref(), include_token)?;
             let invite = receipt["invite"].as_str().ok_or("Invite unavailable")?;
             if json_output {
-                println!("{receipt}");
+                write_stdout(format_args!("{receipt}\n"))?;
             } else {
-                println!("{invite}");
+                write_stdout(format_args!("{invite}\n"))?;
             }
             if let Some(notice) = receipt["notice"].as_str() {
                 eprintln!("{notice}");
@@ -570,7 +569,7 @@ pub fn run_setup_cli(args: &[String]) {
                     } else {
                         "Disconnect local agent integrations; retain configuration and local data"
                     });
-                    println!("{receipt}");
+                    write_stdout(format_args!("{receipt}\n"))?;
                 } else {
                     let mut receipt = json!({"ok":true,"dry_run":true,"op":action["op"],
                         "configPath":config_path,"stateDir":state_dir});
@@ -580,7 +579,7 @@ pub fn run_setup_cli(args: &[String]) {
                     receipt["config"] = admitted.summary(&raw);
                     receipt["detail"] =
                         json!("Import an invite into this profile; live availability not checked");
-                    println!("{receipt}");
+                    write_stdout(format_args!("{receipt}\n"))?;
                 }
                 return Ok(false);
             }
@@ -598,19 +597,19 @@ pub fn run_setup_cli(args: &[String]) {
                 };
                 if receipt["ok"] == false {
                     if json_output {
-                        println!("{receipt}");
+                        let _ = write_stdout(format_args!("{receipt}\n"));
                     }
                     return Err(receipt["error"]
                         .as_str()
                         .map_or_else(|| receipt.to_string(), str::to_owned));
                 }
-                println!("{receipt}");
+                write_stdout(format_args!("{receipt}\n"))?;
                 return Ok(false);
             }
             let (config, _) = crate::plugins::load_native_config()?;
             crate::plugins::ensure_daemon(&config)?;
             let result = control_client::control_request(&config, &action)?;
-            println!("{result}");
+            write_stdout(format_args!("{result}\n"))?;
             return Ok(false);
         }
         let plugins = crate::plugins::load_plugins_readonly(&state_dir);
@@ -667,14 +666,18 @@ pub fn run_setup_cli(args: &[String]) {
                 &actions,
                 json_output,
                 Ok(None),
-            );
+            )?;
             return Ok(false);
         }
 
         if status_only {
             let inspection = inspect_setup_json(&state_dir, &config_path, &home_dir, &plugins);
             if json_output {
-                println!("{}", serde_json::to_string_pretty(&inspection).unwrap());
+                let printed = write_stdout(format_args!("{inspection:#}\n"));
+                if inspection["ok"] == false {
+                    std::process::exit(1);
+                }
+                printed?;
             } else {
                 if inspection["ok"] == false {
                     return Err(inspection["error"]
@@ -687,21 +690,12 @@ pub fn run_setup_cli(args: &[String]) {
                 } else {
                     "default"
                 };
-                println!(
-                    "Cito Configuration: {} ({exists_str})",
-                    config_path.display()
-                );
-                println!(
-                    "Default Hub: {}",
-                    inspection
-                        .get("default_hub")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("local")
-                );
-                print!(
-                    "{}",
-                    presentation::format_host_name_status(&inspection["host_name"])
-                );
+                write_stdout(format_args!(
+                    "Cito Configuration: {} ({exists_str})\nDefault Hub: {}\n{}",
+                    config_path.display(),
+                    inspection["default_hub"].as_str().unwrap_or("local"),
+                    presentation::format_host_name_status(&inspection["host_name"]),
+                ))?;
                 if let Some(hubs) = inspection.get("hubs").and_then(|v| v.as_object()) {
                     for (name, h) in hubs {
                         let u = h
@@ -710,7 +704,9 @@ pub fn run_setup_cli(args: &[String]) {
                             .unwrap_or(LOCAL_HUB_URL);
                         let a = h.get("authMode").and_then(|v| v.as_str()).unwrap_or("none");
                         let e = h.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
-                        println!("  - hub {name}: {u} (auth={a}, enabled={e})");
+                        write_stdout(format_args!(
+                            "  - hub {name}: {u} (auth={a}, enabled={e})\n"
+                        ))?;
                     }
                 }
                 if let Some(hs) = inspection.get("harnesses").and_then(|v| v.as_array()) {
@@ -718,7 +714,9 @@ pub fn run_setup_cli(args: &[String]) {
                         let id = h.get("id").and_then(|v| v.as_str()).unwrap_or("");
                         let tier = h.get("tier").and_then(|v| v.as_str()).unwrap_or("stable");
                         if let Some(error) = h["error"].as_str() {
-                            println!("  - harness {id} [{tier}]: status=unknown, error={error}");
+                            write_stdout(format_args!(
+                                "  - harness {id} [{tier}]: status=unknown, error={error}\n"
+                            ))?;
                             continue;
                         }
                         let inst = h
@@ -729,12 +727,11 @@ pub fn run_setup_cli(args: &[String]) {
                             .get("configured")
                             .and_then(|v| v.as_bool())
                             .unwrap_or(false);
-                        println!("  - harness {id} [{tier}]: installed={inst}, configured={cfg}");
+                        write_stdout(format_args!(
+                            "  - harness {id} [{tier}]: installed={inst}, configured={cfg}\n"
+                        ))?;
                     }
                 }
-            }
-            if inspection["ok"] == false {
-                std::process::exit(1);
             }
             return Ok(false);
         }
@@ -744,10 +741,9 @@ pub fn run_setup_cli(args: &[String]) {
                 uninstall_setup_native(&state_dir, &config_path, &home_dir, &plugins, purge_data)
                     .inspect_err(|e| {
                     if json_output {
-                        println!(
-                            "{}",
-                            json!({"ok":false,"error":presentation::presentation_error(e)})
-                        );
+                        let receipt =
+                            json!({"ok":false,"error":presentation::presentation_error(e)});
+                        let _ = write_stdout(format_args!("{receipt}\n"));
                     }
                 })?;
             emit_setup_result(
@@ -757,7 +753,7 @@ pub fn run_setup_cli(args: &[String]) {
                 &actions,
                 json_output,
                 Ok(None),
-            );
+            )?;
             return Ok(false);
         }
         let raw_config = crate::core::config::read_config_text(&config_path)?;
@@ -834,9 +830,12 @@ pub fn run_setup_cli(args: &[String]) {
                     "appPath": app_path.to_string_lossy(),
                     "bytes": bytes,
                 });
-                println!("{}", serde_json::to_string_pretty(&out).unwrap());
+                write_stdout(format_args!("{out:#}\n"))?;
             } else {
-                println!("Built {} ({} bytes)", app_path.display(), bytes);
+                write_stdout(format_args!(
+                    "Built {} ({bytes} bytes)\n",
+                    app_path.display()
+                ))?;
             }
             return Ok(true);
         }
@@ -877,7 +876,7 @@ pub fn run_setup_cli(args: &[String]) {
                     &actions,
                     json_output,
                     report.as_ref().map(|()| None).map_err(String::as_str),
-                );
+                )?;
             }
             return report.map(|()| !dry_run);
         }
@@ -1003,7 +1002,7 @@ pub fn run_setup_cli(args: &[String]) {
                         }],
                         json_output,
                         Ok(None),
-                    );
+                    )?;
                     return Ok(false);
                 }
             }
@@ -1145,6 +1144,9 @@ pub fn run_setup_cli(args: &[String]) {
             hub_warning = warning;
         }
 
+        let removal_generation = (!dry_run && !remove_hubs.is_empty())
+            .then(|| crate::support::try_random_hex(16))
+            .transpose()?;
         let mut resolved_default_hub = "local".to_string();
         let mut transform = |existing: Option<&str>| {
             let (mut def_hub, mut hubs, mut rest) = try_normalize_existing_config(existing)?;
@@ -1156,7 +1158,21 @@ pub fn run_setup_cli(args: &[String]) {
             if (validated_hub.is_some() || metadata_target.is_some() || live_port.is_some())
                 && existing != raw_config.as_deref()
             {
-                return Err("INVALID_INPUT: Configuration changed during discovery; retry".into());
+                let compatible = raw_config
+                    .as_deref()
+                    .zip(existing)
+                    .map(|(before, current)| {
+                        let before = Value::Object(config::parse_config_object(before)?);
+                        let current = Value::Object(config::parse_config_object(current)?);
+                        Ok::<_, String>(config::unchanged_since_discovery(&before, &current))
+                    })
+                    .transpose()?
+                    .unwrap_or(false);
+                if !compatible {
+                    return Err(
+                        "INVALID_INPUT: Configuration changed during discovery; retry".into(),
+                    );
+                }
             }
             if let Some((ref hname, ref hentry)) = validated_hub {
                 hubs.insert(hname.clone(), hentry.clone());
@@ -1188,6 +1204,16 @@ pub fn run_setup_cli(args: &[String]) {
             for n in &remove_hubs {
                 if hubs.remove(n).is_none() {
                     return Err(format!("Unknown hub: {n}"));
+                }
+            }
+            if let Some(generation) = &removal_generation {
+                let pending = rest
+                    .entry(ConfigSnapshot::PENDING_HUB_REMOVALS)
+                    .or_insert_with(|| json!({}))
+                    .as_object_mut()
+                    .ok_or("Invalid pending Hub removals")?;
+                for name in &remove_hubs {
+                    pending.insert(name.clone(), json!(generation));
                 }
             }
             // Preserve an enabled Hub without blocking edits to legacy all-disabled profiles.
@@ -1351,7 +1377,7 @@ pub fn run_setup_cli(args: &[String]) {
                 "Configuration saved; login item update failed: {error}"
             )),
         }
-        if !dry_run && !remove_hubs.is_empty() {
+        if let Some(generation) = removal_generation {
             let daemon = crate::plugins::load_native_config_only()
                 .and_then(|config| crate::plugins::ensure_daemon(&config).map(|()| config));
             match daemon {
@@ -1361,12 +1387,33 @@ pub fn run_setup_cli(args: &[String]) {
                         let request =
                             json!({"op":"setup_remove_hub","hub":hub,"removed_from":removed_from});
                         match control_client::control_request(&config, &request) {
-                            Ok(result) => actions.push(removal_action(
-                                hub,
-                                &config_path,
-                                &result,
-                                "Removed hub",
-                            )),
+                            Ok(result) => {
+                                let action =
+                                    removal_action(hub, &config_path, &result, "Removed hub");
+                                if action.status != "warning"
+                                    && result["ok"] == true
+                                    && result["committed"] == true
+                                    && result["durability"] != "unverified"
+                                {
+                                    let clear = || {
+                                        let target =
+                                            crate::support::publication_target(&config_path)?;
+                                        config::with_config_lock(&target, || {
+                                            ConfigSnapshot::read(&config_path)?
+                                                .complete_hub_removal_locked(
+                                                    &config_path,
+                                                    &target,
+                                                    hub,
+                                                    &generation,
+                                                )
+                                        })
+                                    };
+                                    if let Err(error) = clear() {
+                                        failures.push(saved_error(error));
+                                    }
+                                }
+                                actions.push(action);
+                            }
                             Err(error) => failures.push(saved_error(error)),
                         }
                     }
@@ -1382,7 +1429,7 @@ pub fn run_setup_cli(args: &[String]) {
                 &actions,
                 json_output,
                 Err(&error),
-            );
+            )?;
             return Err(error);
         }
 
@@ -1480,7 +1527,7 @@ pub fn run_setup_cli(args: &[String]) {
                     .as_ref()
                     .map(|()| hub_warning)
                     .map_err(String::as_str),
-            );
+            )?;
         }
         report.map(|()| !dry_run)
     };
@@ -1502,10 +1549,10 @@ fn emit_setup_result(
     actions: &[SetupAction],
     json_output: bool,
     report: Result<Option<&str>, &str>,
-) {
+) -> Result<(), String> {
     let advisory = report.ok().flatten();
     let ok = report.is_ok() && !actions.iter().any(|a| a.status == "conflict");
-    if json_output {
+    let printed = if json_output {
         let mut out = json!({
             "ok": ok,
             "dryRun": dry_run,
@@ -1523,15 +1570,18 @@ fn emit_setup_result(
             out["committed"] = json!(true);
             out["error"] = json!(presentation::presentation_error(error));
         }
-        println!("{}", serde_json::to_string_pretty(&out).unwrap());
+        write_stdout(format_args!("{out:#}\n"))
     } else {
         if let Some(warning) = advisory {
             eprintln!("{warning}");
         }
-        for a in actions {
-            println!("[{}] {}: {} ({})", a.status, a.target, a.path, a.detail);
-        }
-    }
+        actions.iter().try_for_each(|a| {
+            write_stdout(format_args!(
+                "[{}] {}: {} ({})\n",
+                a.status, a.target, a.path, a.detail
+            ))
+        })
+    };
     if report.is_ok() && !ok {
         for conflict in actions.iter().filter(|a| a.status == "conflict") {
             eprintln!(
@@ -1540,5 +1590,11 @@ fn emit_setup_result(
             );
         }
         std::process::exit(1);
+    }
+    // The caller reports the primary operation failure, if any.
+    if report.is_err() {
+        Ok(())
+    } else {
+        printed
     }
 }

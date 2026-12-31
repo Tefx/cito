@@ -120829,3 +120829,1866 @@ phases:
       and POST /control setup_remove_app with the real packaged Codex driver. Verification:
       debug Clippy --all-targets -D warnings PASS, lib setup/plugin_support 62 passed/0
       failed/1 ignored, native discovery_and_setup 61 passed/0 failed.'
+- id: v140
+  name: V140 Daemon Lifecycle, SSE, Auth, Recovery, CLI/Setup/Updater & 5-Plugin Reliability
+  status: done
+  gate: 'All 17 V140 requirements (#5b, #6, #9b, #16-#32) verified with real Producer->Consumer
+    regression tests; cargo clippy (debug & release, -D warnings), cargo test --locked
+    --release --no-run --test native, cargo test --locked --lib, cargo nextest run
+    --locked --test native, node --test crates/cito-native/tests/support/pi-bridge.mjs,
+    tests/macos/run_swift_tests.sh --headless, and packaging tests PASS; version remains
+    0.39.0 with blocked paths untouched and no git push; blind-verify and independent
+    gate-reviewer PHASE_GATE/FULL PASS with zero unapproved exclusions.'
+  depends_on:
+  - v139
+  steps:
+  - id: v140.w1-process-state-wake
+    name: 'W1: Process Identity, State Wake-Orphan & Per-Batch Receiver Backoff Substrate'
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [V140-PROCESS-ID] (#25) `core/plugins/daemon.rs`, `core/daemon/http_actions/transport.rs`,
+      `support/subprocess.rs`, `plugin_support/process.rs`, `core/state.rs`: (a) verify
+      daemon process ownership/role on reuse & stop and resolve POST credentials from
+      the selected profile''s `state_dir`; (b) support Linux stale-daemon handover
+      across install prefixes via same-user, canonical `state_dir`, and exec/role
+      identity; (c) use Linux `pidfd_send_signal` (with safe fallback when unsupported)
+      and include `/proc/sys/kernel/random/boot_id` in Linux persisted process start
+      identity.
+
+      - [V140-WAKE-ORPHAN] (#16 a, b, state primitives for c, d) `core/state.rs`,
+      `core/receiver.rs`, `support/subprocess.rs`: (a) safely reclaim orphan wake
+      child/PGID via full process identity after deadline/lease expiry; (b) ensure
+      slot close always clears lease/child fields after reaping (no early `check_current()?`
+      skip); provide state-layer full-identity takeover comparison and `DISPATCHING`
+      handoff query/mutation with `queue_confirmed=1` for downstream registration/plugin
+      callers.
+
+      - [V140-RECEIVER-BACKOFF] (#17 a, c-core) `core/state.rs`, `core/receiver.rs`:
+      (a) isolate per-batch backoff so a new `RECEIVED` signal cannot collapse an
+      older losing-claim batch''s 30.5s backoff to 1.5s via listener-wide `MIN`; (c-core)
+      record `WakeRoute::Unknown` distinctly from confirmed `DISPATCHED` in core state/receiver.
+
+      - Real Producer->Consumer regression tests in `state_tests.rs`, `receiver_tests.rs`,
+      and `core/plugins/tests.rs` exercising real process identity, orphan reap, slot
+      close, per-batch backoff, and `WakeRoute::Unknown`.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Keep process identity comparison strictly in `plugin_support/process.rs` /
+      `support/subprocess.rs` so Wave 2 (`daemon/poll.rs`, plugins) and Wave 3 (`registration.rs`,
+      `daemon/discovery.rs`) reuse the single canonical type without shadow parsers.
+
+      - Preserve existing `http_actions/transport.rs` MCP framing behavior for Wave
+      2 `v140.w2-cli-stdio-redact`.
+
+
+      Boundary:
+
+      - scope.allowed_paths: ["crates/cito-native/src/plugin_support/process.rs",
+      "crates/cito-native/src/support/subprocess.rs", "crates/cito-native/src/core/state.rs",
+      "crates/cito-native/src/core/receiver.rs", "crates/cito-native/src/core/plugins/daemon.rs",
+      "crates/cito-native/src/core/daemon/http_actions/transport.rs", "crates/cito-native/src/core/state_tests.rs",
+      "crates/cito-native/src/core/receiver_tests.rs", "crates/cito-native/src/core/plugins/tests.rs"]
+
+      - scope.blocked_paths: ["plan.yaml", "crates/cito-native/Cargo.toml", "Cargo.lock",
+      "bin/**", "plugins/*/bin/**"]
+
+      - No live `~/.cito/` or `Cito.app` mutation; no `git push`; keep version `0.39.0`.
+
+
+      Admit:
+
+      - Targeted lib tests and Clippy pass with zero warnings; new Producer->Consumer
+      tests fail before fix and pass after.
+
+
+      Recovery:
+
+      - Revert worktree changes on irreconcilable seam conflict and report exact counterexample.'
+    verification: cargo test --locked --lib -- state_tests receiver_tests plugins::tests
+      && cargo clippy --locked --all-targets -- -D warnings
+    evidence_template: 'Commands run + pass counts (targeted cargo test --lib, cargo
+      clippy -D warnings) + summary of Producer->Consumer tests for #25, #16(a,b,state),
+      #17(a,c-core).'
+    refs:
+    - crates/cito-native/src/plugin_support/process.rs
+    - crates/cito-native/src/support/subprocess.rs
+    - crates/cito-native/src/core/state.rs
+    - crates/cito-native/src/core/receiver.rs
+    - crates/cito-native/src/core/plugins/daemon.rs
+    - crates/cito-native/src/core/daemon/http_actions/transport.rs
+    - crates/cito-native/src/core/state_tests.rs
+    - crates/cito-native/src/core/receiver_tests.rs
+    - crates/cito-native/src/core/plugins/tests.rs
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-30T18:05:49.783903Z'
+    done_at: '2026-12-30T18:39:17.040048+00:00'
+    evidence: 'Integrated commit 122ef96d1335655d9d93f03c19b63c2bf50b05c4 onto local
+      main (worktree removed, branch deleted). Closed V140-PROCESS-ID (#25), V140-WAKE-ORPHAN
+      (#16 a/b + primitives), V140-RECEIVER-BACKOFF (#17 a/c-core). Exported support::{same_process_instance,
+      process_instance_matches}, core::state::{endpoint_takeover_allowed, handoff_confirmed_dispatch},
+      NativeConfig::post_json. Verified: macOS 49 passed/3 ignored + 130 passed (state/receiver/process/uninstall),
+      Clippy --all-targets -D warnings PASS, Linux ARM64 167 passed/1 ignored (1 pre-existing
+      deprecation warning in event_push.rs). Note: port-only CLI/control/uninstall
+      callers remain to migrate in Waves 2/3.'
+  - id: v140.w1-plugin-support
+    name: 'W1: Plugin Support Substrate (Cancellable/Inode Locks, IPC EOF/Fairness,
+      Endpoint Fence & Strict SQLite IDs)'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [V140-AUTH-RESILIENCE] (#23 lock substrate) `plugin_support/files.rs`:\
+      \ provide cancellable lock acquisition primitive for final sign-in cache publication\
+      \ so waiting callers exit promptly on cancellation.\n- [V140-AGENT-PLUGINS-ATTR-DISCOVERY]\
+      \ (#31 shared lock/IPC/endpoint/SQLite substrate) `plugin_support/{files,ipc,endpoint,sqlite_reader}.rs`:\n\
+      \  - `plugin_support/files.rs`: close Disconnect directory-rename/inode lock\
+      \ race and support fencing `claude/wakes/<sid>.lock` under Disconnect;\n  -\
+      \ `plugin_support/ipc.rs`: eliminate lowest-PID starvation in discovery IPC;\n\
+      \  - `plugin_support/endpoint.rs`: support record-identity/port+token CLI endpoint\
+      \ rotation fence;\n  - `plugin_support/sqlite_reader.rs`: enforce strict SQLite\
+      \ opaque ID decoding with zero silent `from_utf8_lossy` corruption.\n- [V140-TELEGRAM-APPROVAL-RELIABILITY]\
+      \ (#32 EOF framing substrate) `plugin_support/ipc.rs`: reject unterminated EOF\
+      \ stdin frames rather than silently accepting truncated JSON lines.\n- Real\
+      \ unit & Producer->Consumer regression tests inline in `plugin_support/{files,ipc,endpoint,sqlite_reader}.rs`\
+      \ verifying cancellation, directory-rename inode fencing, fair PID discovery,\
+      \ EOF frame rejection, endpoint rotation identity, and non-UTF8 opaque ID rejection.\n\
+      \nImplementation Notes (Non-Binding):\n- Keep backward-compatible defaults for\
+      \ existing `plugin_support` callers while exposing clean typed primitives consumed\
+      \ by Wave 2 (`auth-resilience`, `telegram-hub-approvals`, `pi-reliability`,\
+      \ `claude-plugin`, `codex-antigravity-plugins`, `setup-lifecycle`).\n\nBoundary:\n\
+      - scope.allowed_paths: [\"crates/cito-native/src/plugin_support/files.rs\",\
+      \ \"crates/cito-native/src/plugin_support/ipc.rs\", \"crates/cito-native/src/plugin_support/endpoint.rs\"\
+      , \"crates/cito-native/src/plugin_support/sqlite_reader.rs\"]\n- scope.blocked_paths:\
+      \ [\"plan.yaml\", \"crates/cito-native/Cargo.toml\", \"Cargo.lock\", \"bin/**\"\
+      , \"plugins/*/bin/**\"]\n- No live `~/.cito/` or `Cito.app` mutation; no `git\
+      \ push`; keep version `0.39.0`.\n\nAdmit:\n- Targeted `plugin_support` tests\
+      \ and Clippy pass with zero warnings.\n\nRecovery:\n- Revert worktree changes\
+      \ on conflict and report exact failing invariant."
+    verification: cargo test --locked --lib -- plugin_support && cargo clippy --locked
+      --all-targets -- -D warnings
+    evidence_template: Commands run + pass counts (cargo test --lib plugin_support,
+      cargo clippy -D warnings) + summary of unit tests covering files/ipc/endpoint/sqlite_reader
+      invariants.
+    refs:
+    - crates/cito-native/src/plugin_support/files.rs
+    - crates/cito-native/src/plugin_support/ipc.rs
+    - crates/cito-native/src/plugin_support/endpoint.rs
+    - crates/cito-native/src/plugin_support/sqlite_reader.rs
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-30T18:05:49.784481Z'
+    done_at: '2026-12-30T18:39:23.647304+00:00'
+    evidence: 'Integrated rebased commit d20a9a41 (from 862abc87c1145724a3f71b2b2149e1b7ed724337)
+      onto local main (worktree removed, branch deleted). Exported FileLock::acquire_cancellable,
+      read_stdin_frame, CliEndpointFence::from_record. Closed lock cancellation, Disconnect
+      dir-rename inode fencing + claude/wakes/<sid>.lock fencing, fair PID discovery,
+      EOF unterminated frame rejection, endpoint rotation identity fence, and strict
+      SQLite opaque ID decoding. Verified: lib support:: 52 passed/0 failed, Clippy
+      --all-targets -D warnings PASS.'
+  - id: v140.w1-manifest-staging
+    name: 'W1: Plugin Manifest Identity/Exec Parity & Dangling-Symlink Staging Repair
+      (#27)'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [V140-MANIFEST-STAGING] (#27) `core/plugins/{manifest,runtime}.rs`,\
+      \ `core/hub/channel_config.rs`, `core/setup/{staging,publication}.rs`:\n  -\
+      \ (a) validate `pairing.privateIdentityField` and `serviceIdentity.field` against\
+      \ declared fields of matching scope in manifest & channel config validation;\n\
+      \  - (b) align effective executability and relative-path resolution between\
+      \ manifest validation and plugin subprocess spawn (`manifest.rs` <-> `runtime.rs`);\n\
+      \  - (c) detect and replace dangling leaf symlinks during staging repair using\
+      \ `symlink_metadata` (`staging.rs`, `publication.rs`).\n- Real Producer->Consumer\
+      \ regression tests in `crates/cito-native/tests/hub/hub_plugin_cases.rs` and\
+      \ `crates/cito-native/src/core/setup/tests.rs` exercising real manifest parsing\
+      \ -> channel config / runtime spawn parity and dangling leaf symlink staging\
+      \ repair.\n\nImplementation Notes (Non-Binding):\n- Ensure `core/plugins/runtime.rs`\
+      \ cleanly enforces bounded stdout/spawn expectations used by Wave 2 agent plugins.\n\
+      \nBoundary:\n- scope.allowed_paths: [\"crates/cito-native/src/core/plugins/manifest.rs\"\
+      , \"crates/cito-native/src/core/plugins/runtime.rs\", \"crates/cito-native/src/core/hub/channel_config.rs\"\
+      , \"crates/cito-native/src/core/setup/staging.rs\", \"crates/cito-native/src/core/setup/publication.rs\"\
+      , \"crates/cito-native/tests/hub/hub_plugin_cases.rs\", \"crates/cito-native/src/core/setup/tests.rs\"\
+      ]\n- scope.blocked_paths: [\"plan.yaml\", \"crates/cito-native/Cargo.toml\"\
+      , \"Cargo.lock\", \"bin/**\", \"plugins/*/bin/**\"]\n- No live `~/.cito/` or\
+      \ `Cito.app` mutation; no `git push`; keep version `0.39.0`.\n\nAdmit:\n- Targeted\
+      \ setup & hub_plugin_cases tests and Clippy pass with zero warnings.\n\nRecovery:\n\
+      - Revert worktree changes on irreconcilable conflict and report exact failing\
+      \ check."
+    verification: cargo test --locked --lib -- setup::tests && cargo test --locked
+      --test hub -- hub_plugin_cases && cargo clippy --locked --all-targets -- -D
+      warnings
+    evidence_template: 'Commands run + pass counts (setup::tests, hub_plugin_cases,
+      clippy -D warnings) + summary of #27 Producer->Consumer tests.'
+    refs:
+    - crates/cito-native/src/core/plugins/manifest.rs
+    - crates/cito-native/src/core/plugins/runtime.rs
+    - crates/cito-native/src/core/hub/channel_config.rs
+    - crates/cito-native/src/core/setup/staging.rs
+    - crates/cito-native/src/core/setup/publication.rs
+    - crates/cito-native/tests/hub/hub_plugin_cases.rs
+    - crates/cito-native/src/core/setup/tests.rs
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-30T18:05:49.784979Z'
+    done_at: '2026-12-30T18:39:30.151665+00:00'
+    evidence: 'Integrated rebased commit d20ad447 (from 6cd9b436e91fc8c7ce03681801a9b44680c211aa)
+      onto local main (worktree removed, branch deleted). Closed manifest identity-field
+      scope-aware validation, staging/runtime effective-executability & relative-path
+      parity, dangling leaf symlink repair, and extra-line/oversized-stdout rejection.
+      Verified: setup::tests 46 passed/1 ignored, core::hub_plugins::tests 13 passed/2
+      ignored, core::plugins::tests 38 passed/1 ignored, Clippy --all-targets -D warnings
+      PASS. Post-merge 1-line handoff recorded for v140.consolidate: replace discovery.rs:148
+      valid_plugin_command body with super::manifest::valid_plugin_command_in(dir,
+      cmd).'
+  - id: v140.w1-updater-rollback
+    name: 'W1: Updater Multi-Profile Handover Journal, Caskroom Detection, Bundle
+      Rollback & Absolutized Plugin Paths (#26)'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [V140-UPDATER-ROLLBACK] (#26) `core/updater.rs`, `core/daemon/runtime.rs`,\
+      \ `core/setup/{bundle_install,app_bundle,relocation}.rs`, `core/plugins/discovery.rs`:\n\
+      \  - (a) coordinate/surface multi-profile impact during bundle swap, write a\
+      \ crash-detectable handover journal before bundle exchange, and enforce a single\
+      \ end-to-end deadline across the update flow;\n  - (b) dynamically detect Homebrew\
+      \ Caskroom supporting custom `HOMEBREW_PREFIX` and symlinked Caskroom paths;\n\
+      \  - (c) roll back the displaced app bundle on post-publish shim repair failure\
+      \ (`app_bundle.rs`) or launcher/health failure (`relocation.rs`);\n  - (d) absolutize\
+      \ `CITO_PLUGIN_PATH` and `CITO_PLUGIN_DIR` before detached `chdir(\"/\")` (`plugins/discovery.rs`).\n\
+      - Real Producer->Consumer regression tests in `crates/cito-native/tests/support/distribution.rs`\
+      \ (and inline module tests) covering handover journal crash recovery, multi-profile\
+      \ reporting, custom `HOMEBREW_PREFIX`/symlinked Caskroom, displaced-bundle rollback\
+      \ on shim & relocation failures, and relative plugin env absolutization.\n\n\
+      Implementation Notes (Non-Binding):\n- Keep `daemon/runtime.rs` changes strictly\
+      \ scoped to handover journal/shutdown coordination so Wave 3 `v140.w3-http-actions-host`\
+      \ merges cleanly on top.\n\nBoundary:\n- scope.allowed_paths: [\"crates/cito-native/src/core/updater.rs\"\
+      , \"crates/cito-native/src/core/daemon/runtime.rs\", \"crates/cito-native/src/core/setup/bundle_install.rs\"\
+      , \"crates/cito-native/src/core/setup/app_bundle.rs\", \"crates/cito-native/src/core/setup/relocation.rs\"\
+      , \"crates/cito-native/src/core/plugins/discovery.rs\", \"crates/cito-native/tests/support/distribution.rs\"\
+      ]\n- scope.blocked_paths: [\"plan.yaml\", \"crates/cito-native/Cargo.toml\"\
+      , \"Cargo.lock\", \"bin/**\", \"plugins/*/bin/**\"]\n- No live `~/.cito/` or\
+      \ `Cito.app` mutation; no `git push`; keep version `0.39.0`.\n\nAdmit:\n- Targeted\
+      \ distribution & updater tests and Clippy pass with zero warnings.\n\nRecovery:\n\
+      - Revert worktree changes on conflict and report exact failing test."
+    verification: 'cargo test --locked --lib -- updater && cargo test --locked --test
+      native -- distribution:: && cargo clippy --locked --all-targets -- -D warnings'
+    evidence_template: 'Commands run + pass counts (updater/distribution tests, clippy
+      -D warnings) + summary of #26 rollback, handover journal, Caskroom, and plugin-path
+      tests.'
+    refs:
+    - crates/cito-native/src/core/updater.rs
+    - crates/cito-native/src/core/daemon/runtime.rs
+    - crates/cito-native/src/core/setup/bundle_install.rs
+    - crates/cito-native/src/core/setup/app_bundle.rs
+    - crates/cito-native/src/core/setup/relocation.rs
+    - crates/cito-native/src/core/plugins/discovery.rs
+    - crates/cito-native/tests/support/distribution.rs
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-30T18:05:49.785468Z'
+    done_at: '2026-12-30T18:39:37.817689+00:00'
+    evidence: 'Integrated rebased commit c525b184e37020d929971761493c42eae88c7975
+      (from c09f6858aafcd417477f232fd8b95e6836b25a56) onto local main (worktree removed,
+      branch deleted). Closed shared-bundle multi-profile blocking PID check, pre-exchange
+      durable handover journal, single end-to-end deadline, displaced-bundle rollback
+      on shim/relocation failures, dynamic Homebrew Caskroom detection, and absolutized
+      plugin env paths. Verified: updater 15 passed/1 ignored, distribution:: 14 passed/1
+      ignored, Clippy --all-targets -D warnings PASS.'
+  - id: v140.w2-transport-poll
+    name: 'W2: Transport Redaction, SSE/RPC Envelope & 32MiB Wire Budget, Stale Probe
+      Recheck & Poll Isolation (#6,#17b,#18,#21)'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [V140-CLI-REDACT] (#6 response boundary) `core/transport.rs`: redact\
+      \ known request credentials/bearers at the HTTP/RPC response boundary before\
+      \ they enter errors, warnings, receipts, or CLI stdout/stderr.\n- [V140-SSE-TRANSPORT]\
+      \ (#18) `core/transport.rs`, `core/daemon/poll.rs`:\n  - (a) trigger catch-up\
+      \ refresh on the first successful SSE connection;\n  - (b) reset SSE reconnect\
+      \ backoff only after a complete valid event (or minimum healthy stream duration),\
+      \ never on a single partial `data:` line;\n  - (c) validate complete RPC `200`\
+      \ envelope (including required `result`) before marking `Connected`, and never\
+      \ mutate local caches with revision-conflict snapshots from `5xx` error bodies;\n\
+      \  - (d) account for actual wire response bytes (including RPC envelope) under\
+      \ the 32 MiB Directory budget.\n- [V140-RECEIVER-BACKOFF] (#17 b) `core/daemon/poll.rs`:\
+      \ recheck probed process start identity / observation generation before retiring\
+      \ a probe (using Wave 1 full process identity).\n- [V140-POLL-ISOLATION] (#21\
+      \ a, b, purge-drain hook) `core/daemon/poll.rs`, `core/daemon/enrollment.rs`,\
+      \ `core/daemon/mod.rs`, `core/daemon/projection/{directory,fleet,sessions,settings,activity,addresses,mod}.rs`:\n\
+      \  - (a) decouple device-policy reconcile, pending unregister replay, and approval\
+      \ collection from unrelated Directory refresh or single peer-device lookup failures;\n\
+      \  - (b) cap aggregate concurrent worker count across setup and probe schedulers;\n\
+      \  - (c-substrate) expose daemon-level drain of in-flight `probes` alongside\
+      \ `workers` and `events` in `core/daemon/mod.rs` for Wave 3 DB purge (`http_actions/receipts.rs`).\n\
+      - Real Producer->Consumer regression tests in `transport_tests.rs` and `daemon/event_tests.rs`.\n\
+      \nImplementation Notes (Non-Binding):\n- Keep `daemon/projection/frames.rs`\
+      \ untouched here (owned by Wave 3 `v140.w3-reg-discovery-mcp`).\n\nBoundary:\n\
+      - scope.allowed_paths: [\"crates/cito-native/src/core/transport.rs\", \"crates/cito-native/src/core/daemon/poll.rs\"\
+      , \"crates/cito-native/src/core/daemon/enrollment.rs\", \"crates/cito-native/src/core/daemon/mod.rs\"\
+      , \"crates/cito-native/src/core/daemon/projection/directory.rs\", \"crates/cito-native/src/core/daemon/projection/fleet.rs\"\
+      , \"crates/cito-native/src/core/daemon/projection/sessions.rs\", \"crates/cito-native/src/core/daemon/projection/settings.rs\"\
+      , \"crates/cito-native/src/core/daemon/projection/activity.rs\", \"crates/cito-native/src/core/daemon/projection/addresses.rs\"\
+      , \"crates/cito-native/src/core/daemon/projection/mod.rs\", \"crates/cito-native/src/core/transport_tests.rs\"\
+      , \"crates/cito-native/src/core/daemon/event_tests.rs\"]\n- scope.blocked_paths:\
+      \ [\"plan.yaml\", \"crates/cito-native/Cargo.toml\", \"Cargo.lock\", \"bin/**\"\
+      , \"plugins/*/bin/**\"]\n- No live `~/.cito/` or `Cito.app` mutation; no `git\
+      \ push`; keep version `0.39.0`.\n\nAdmit:\n- Targeted transport/poll/event tests\
+      \ and Clippy pass with zero warnings.\n\nRecovery:\n- Revert worktree changes\
+      \ on conflict and report exact counterexample."
+    verification: cargo test --locked --lib -- transport_tests daemon::event_tests
+      && cargo clippy --locked --all-targets -- -D warnings
+    evidence_template: 'Commands run + pass counts (transport_tests, daemon::event_tests,
+      clippy -D warnings) + summary of Producer->Consumer tests for #6(transport),
+      #17(b), #18, #21(a,b,drain-hook).'
+    refs:
+    - crates/cito-native/src/core/transport.rs
+    - crates/cito-native/src/core/daemon/poll.rs
+    - crates/cito-native/src/core/daemon/enrollment.rs
+    - crates/cito-native/src/core/daemon/mod.rs
+    - crates/cito-native/src/core/daemon/projection/directory.rs
+    - crates/cito-native/src/core/transport_tests.rs
+    - crates/cito-native/src/core/daemon/event_tests.rs
+    depends_on:
+    - v140.w1-process-state-wake
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-30T18:39:46.268626Z'
+    done_at: '2026-12-30T19:05:15.351091+00:00'
+    evidence: 'Integrated commit df7a5378a7d5efdf08b6fc124e5c91e9490acfec onto local
+      main (worktree removed, branch deleted). Closed transport credential redaction,
+      first-SSE catch-up, event-gated backoff reset, RPC 200 envelope & 5xx cache
+      gates, 32 MiB wire-byte Directory budget, probe process-identity recheck, isolated
+      poll passes, 8-worker aggregate cap, and exported DaemonService::take_hub_worker_drain()
+      -> HubWorkerDrain::join() for Wave 3 DB purge. Verified: 40 passed + 49 passed
+      (core::transport::tests + daemon tests), Clippy --all-targets -D warnings PASS.'
+  - id: v140.w2-cli-stdio-redact
+    name: 'W2: CLI Flag Redaction, SIGQUIT Echo Restore, mcp-stdio Closed-Stdout/Frame
+      Cap & CLI Exit/Pipe Fixes (#6,#29)'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [V140-CLI-REDACT] (#6 CLI surface) `core/cli/{args,mod,output}.rs`:\
+      \ unknown-flag diagnostics print only the flag name (never `=value`), and CLI\
+      \ diagnostics/stdout/stderr never echo credential flag values.\n- [V140-CLI-STDIO]\
+      \ (#29) `core/cli/{args,mod,output,sign_in,terminal}.rs`, `main.rs`, `core/daemon/mcp/directory.rs`,\
+      \ `core/daemon/http_actions/transport.rs`:\n  - (a) restore terminal echo on\
+      \ `SIGQUIT` in addition to `SIGINT`/`SIGTERM`/`SIGHUP`;\n  - (b) `mcp-stdio`\
+      \ exits and reaps sidecars on closed stdout (including while idle) and enforces\
+      \ the 1 MiB frame budget *after* `_meta._stdio` injection;\n  - (c) `cito find\
+      \ --hub <unknown>` exits non-zero; `--version`, `daemon`, and `mcp-stdio` reject\
+      \ trailing operands; plain stdout writes handle broken pipe cleanly without\
+      \ panic; `cito unlisten` prints accurate wording when `status == \"not_listening\"\
+      `.\n- Real Producer->Consumer CLI/stdio regression tests in `crates/cito-native/tests/support/daemon/mcp_and_inbox.rs`\
+      \ and inline `core/cli/*.rs` tests invoking real CLI / `mcp-stdio` child processes.\n\
+      \nImplementation Notes (Non-Binding):\n- Preserve Wave 1 `/health` process verification\
+      \ and profile-aligned POST credential handling in `http_actions/transport.rs`.\n\
+      \nBoundary:\n- scope.allowed_paths: [\"crates/cito-native/src/core/cli/args.rs\"\
+      , \"crates/cito-native/src/core/cli/mod.rs\", \"crates/cito-native/src/core/cli/output.rs\"\
+      , \"crates/cito-native/src/core/cli/sign_in.rs\", \"crates/cito-native/src/core/cli/terminal.rs\"\
+      , \"crates/cito-native/src/main.rs\", \"crates/cito-native/src/core/daemon/mcp/directory.rs\"\
+      , \"crates/cito-native/src/core/daemon/http_actions/transport.rs\", \"crates/cito-native/tests/support/daemon/mcp_and_inbox.rs\"\
+      ]\n- scope.blocked_paths: [\"plan.yaml\", \"crates/cito-native/Cargo.toml\"\
+      , \"Cargo.lock\", \"bin/**\", \"plugins/*/bin/**\"]\n- No live `~/.cito/` or\
+      \ `Cito.app` mutation; no `git push`; keep version `0.39.0`.\n\nAdmit:\n- Targeted\
+      \ CLI and `mcp_and_inbox` tests and Clippy pass with zero warnings.\n\nRecovery:\n\
+      - Revert worktree changes on conflict and report exact failing check."
+    verification: 'cargo test --locked --lib -- cli:: && cargo test --locked --test
+      native -- mcp_and_inbox:: && cargo clippy --locked --all-targets -- -D warnings'
+    evidence_template: 'Commands run + pass counts (cli unit tests, mcp_and_inbox
+      tests, clippy -D warnings) + summary of #6(CLI) and #29 subprocess/stdio tests.'
+    refs:
+    - crates/cito-native/src/core/cli/args.rs
+    - crates/cito-native/src/core/cli/mod.rs
+    - crates/cito-native/src/core/cli/output.rs
+    - crates/cito-native/src/core/cli/sign_in.rs
+    - crates/cito-native/src/core/cli/terminal.rs
+    - crates/cito-native/src/main.rs
+    - crates/cito-native/src/core/daemon/mcp/directory.rs
+    - crates/cito-native/src/core/daemon/http_actions/transport.rs
+    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
+    depends_on:
+    - v140.w1-process-state-wake
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-30T18:39:46.269298Z'
+    done_at: '2026-12-30T19:05:23.653493+00:00'
+    evidence: 'Integrated rebased commit 84e7e733 (from c9420b3d906f6735d0914be1b775556555b4d77e)
+      onto local main (worktree removed, branch deleted). Closed unknown-flag =value
+      redaction, trailing-arg rejection, broken-pipe safety, unlisten not_listening
+      wording, SIGQUIT terminal echo restore, mcp-stdio idle closed-stdout exit/sidecar
+      reap + post-_meta._stdio 1 MiB frame cap, and confirmed find --hub <unknown>
+      non-zero exit. Verified: cli:: 30 passed, mcp_and_inbox:: 94 passed, binary
+      tests 10/10, Clippy --all-targets -D warnings PASS. Recorded core/cli/request.rs:334
+      port-only caller for v140.consolidate.'
+  - id: v140.w2-auth-resilience
+    name: 'W2: Auth Refresh-Token Persistence, Cancellable Sign-In Config Lock & Login
+      Mailbox Fencing (#23,#22e)'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [V140-AUTH-RESILIENCE] (#23) `core/login.rs`, `core/config.rs`,\
+      \ `core/daemon/http_actions/login.rs`:\n  - (a) persist rotated `refresh_token`\
+      \ before returning on transient JWKS verification failure so refresh-token rotation\
+      \ is never lost;\n  - (b) make final sign-in cache publication lock acquisition\
+      \ cancellable (using Wave 1 `plugin_support/files.rs`) and never hold the service\
+      \ mutex across config-lock preflight waits.\n- [V140-RECEIPT-HONESTY] (#22 e)\
+      \ `core/daemon/http_actions/login.rs`:\n  - queued Switch Account failure after\
+      \ successful token refresh preserves/reports the refresh outcome accurately;\n\
+      \  - `run_login` fences receipt emission by UI generation before pushing to\
+      \ the mailbox so stale login completions cannot corrupt a newer UI generation.\n\
+      - Real Producer->Consumer regression tests in `crates/cito-native/tests/hub/login_cases.rs`,\
+      \ `crates/cito-native/tests/hub/auth_cases.rs`, and inline module tests covering\
+      \ rotated refresh-token persistence on JWKS failure, lock cancellation, unlocked\
+      \ preflight wait, Switch Account post-refresh failure reporting, and UI-generation\
+      \ mailbox fencing.\n\nImplementation Notes (Non-Binding):\n- Verify both direct\
+      \ `login.rs` OIDC refresh paths and daemon `http_actions/login.rs` sign-in/switch-account\
+      \ paths share the same persistence and cancellation discipline.\n\nBoundary:\n\
+      - scope.allowed_paths: [\"crates/cito-native/src/core/login.rs\", \"crates/cito-native/src/core/config.rs\"\
+      , \"crates/cito-native/src/core/daemon/http_actions/login.rs\", \"crates/cito-native/tests/hub/login_cases.rs\"\
+      , \"crates/cito-native/tests/hub/auth_cases.rs\"]\n- scope.blocked_paths: [\"\
+      plan.yaml\", \"crates/cito-native/Cargo.toml\", \"Cargo.lock\", \"bin/**\",\
+      \ \"plugins/*/bin/**\"]\n- No live `~/.cito/` or `Cito.app` mutation; no `git\
+      \ push`; keep version `0.39.0`.\n\nAdmit:\n- Targeted login/auth tests and Clippy\
+      \ pass with zero warnings.\n\nRecovery:\n- Revert worktree changes on conflict\
+      \ and report exact failing test."
+    verification: cargo test --locked --lib -- login config && cargo test --locked
+      --test hub -- login_cases auth_cases && cargo clippy --locked --all-targets
+      -- -D warnings
+    evidence_template: 'Commands run + pass counts (hub login_cases + auth_cases,
+      lib login/config tests, clippy -D warnings) + summary of #23 and #22(e) tests.'
+    refs:
+    - crates/cito-native/src/core/login.rs
+    - crates/cito-native/src/core/config.rs
+    - crates/cito-native/src/core/daemon/http_actions/login.rs
+    - crates/cito-native/tests/hub/login_cases.rs
+    - crates/cito-native/tests/hub/auth_cases.rs
+    depends_on:
+    - v140.w1-plugin-support
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-30T18:39:46.270028Z'
+    done_at: '2026-12-30T19:05:30.681549+00:00'
+    evidence: 'Integrated rebased commit 5f301ade (from dcc5089ea4fb4bb6fedfb782f24c6e8ebf6a16de)
+      onto local main (worktree removed, branch deleted). Closed JWKS-failure rotated
+      refresh-token persistence, cancellable sign-in config lock, unlocked login preflight
+      waits, Switch Account post-refresh failure reporting, and UI-generation mailbox
+      fencing. Verified: login config 111 passed/2 ignored, core::auth::tests 26 passed,
+      hub 4 passed, Clippy --all-targets -D warnings PASS.'
+  - id: v140.w2-setup-lifecycle
+    name: 'W2: Setup Lifecycle, Login-Item Verification, Cask Uninstall Cleanup, Claude
+      Setup & Durable Hub-Removal Marker (#28,#31-claude-setup)'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [V140-SETUP-LIFECYCLE] (#28 a, b, c, d, e-setup) `core/setup/{login_item,systemd,launch_agent,publication,removal,integration,cli}.rs`,\
+      \ `packaging/homebrew/cito.rb`, `plugins/claude/setup.rs`:\n  - (a) preserve\
+      \ explicit `CITO_DAEMON_PORT` (LaunchAgent) and `CITO_PI_HOME` (both LaunchAgent\
+      \ & systemd) and verify actual job load/health after publish;\n  - (b) update\
+      \ `packaging/homebrew/cito.rb` uninstall to clean hashed profile LaunchAgents\
+      \ as well as the legacy plist/label;\n  - (c) `--purge-data` repairs/resets\
+      \ invalid top-level `user` in config rather than failing;\n  - (d) align offline\
+      \ vs online non-purge uninstall policy, preserve Claude post-commit runtime\
+      \ warnings from `plugins/claude/setup.rs` through `core/setup/integration.rs`,\
+      \ and keep warning vs error semantics consistent between single-app and bulk\
+      \ removal;\n  - (e-setup) write/expose a durable pending-removal cleanup marker\
+      \ when CLI Hub removal commits config before daemon cleanup completes (consumed\
+      \ by Wave 3 daemon profile/registration cleanup).\n- [V140-AGENT-PLUGINS-ATTR-DISCOVERY]\
+      \ (#31 Claude setup) `plugins/claude/setup.rs`: canonicalize dangling symlink\
+      \ targets before distinct-target checks and clean `.bak` files on rollback/removal.\n\
+      - Real Producer->Consumer regression tests in `core/setup/tests.rs`, `packaging/test_release.py`,\
+      \ and `tests/support/daemon/discovery_and_setup.rs`.\n\nImplementation Notes\
+      \ (Non-Binding):\n- Keep `core/setup/publication.rs` Wave 1 dangling-symlink\
+      \ repair intact.\n- Keep `plugins/claude/native.rs` untouched (owned by parallel\
+      \ `v140.w2-claude-plugin`).\n\nBoundary:\n- scope.allowed_paths: [\"crates/cito-native/src/core/setup/login_item.rs\"\
+      , \"crates/cito-native/src/core/setup/systemd.rs\", \"crates/cito-native/src/core/setup/launch_agent.rs\"\
+      , \"crates/cito-native/src/core/setup/publication.rs\", \"crates/cito-native/src/core/setup/removal.rs\"\
+      , \"crates/cito-native/src/core/setup/integration.rs\", \"crates/cito-native/src/core/setup/cli.rs\"\
+      , \"packaging/homebrew/cito.rb\", \"plugins/claude/setup.rs\", \"crates/cito-native/src/core/setup/tests.rs\"\
+      , \"packaging/test_release.py\", \"crates/cito-native/tests/support/daemon/discovery_and_setup.rs\"\
+      ]\n- scope.blocked_paths: [\"plan.yaml\", \"crates/cito-native/Cargo.toml\"\
+      , \"Cargo.lock\", \"bin/**\", \"plugins/*/bin/**\"]\n- No live `~/.cito/`, LaunchAgents,\
+      \ or `Cito.app` mutation; no `git push`; keep version `0.39.0`.\n\nAdmit:\n\
+      - Targeted setup, discovery_and_setup, packaging (`unittest` + `ruby -c`), and\
+      \ Clippy checks pass with zero warnings.\n\nRecovery:\n- Revert worktree changes\
+      \ on conflict and report exact failing invariant."
+    verification: 'cargo test --locked --lib -- setup::tests && cargo test --locked
+      --test native -- discovery_and_setup:: && python3 -m unittest packaging/test_release.py
+      && ruby -c packaging/homebrew/cito.rb && cargo clippy --locked --all-targets
+      -- -D warnings'
+    evidence_template: 'Commands run + pass counts (setup::tests, discovery_and_setup::,
+      packaging/test_release.py, ruby -c, clippy -D warnings) + summary of #28 and
+      Claude setup #31 tests.'
+    refs:
+    - crates/cito-native/src/core/setup/login_item.rs
+    - crates/cito-native/src/core/setup/systemd.rs
+    - crates/cito-native/src/core/setup/launch_agent.rs
+    - crates/cito-native/src/core/setup/publication.rs
+    - crates/cito-native/src/core/setup/removal.rs
+    - crates/cito-native/src/core/setup/integration.rs
+    - crates/cito-native/src/core/setup/cli.rs
+    - packaging/homebrew/cito.rb
+    - plugins/claude/setup.rs
+    - crates/cito-native/src/core/setup/tests.rs
+    - packaging/test_release.py
+    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs
+    depends_on:
+    - v140.w1-manifest-staging
+    - v140.w1-plugin-support
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-30T18:39:46.270591Z'
+    done_at: '2026-12-30T19:05:39.693372+00:00'
+    evidence: 'Integrated rebased commit f84f46d644576f6152c9c9d63b836f0b8a3ac0f9
+      (from 1962e5d0a454d214afc2e0bb6083a045933dadf9) onto local main (worktree removed,
+      branch deleted). Closed login-item env preservation & load verification, Cask
+      hashed LaunchAgent uninstall, --purge-data invalid user repair, online/offline
+      Auto-Listen parity, Claude warning preservation & setup symlink/backup cleanup,
+      and exported pending_hub_removals + ConfigSnapshot::complete_hub_removal_locked
+      for Wave 3. Verified: setup::tests 47 passed/1 ignored, discovery_and_setup::
+      65 passed, Claude tx 2 passed, packaging/test_release.py 84 OK (skipped=2),
+      ruby -c Syntax OK, Clippy --all-targets -D warnings PASS.'
+  - id: v140.w2-telegram-hub-approvals
+    name: 'W2: Telegram Approval Permit, Poller/Callback/429/Formatter Fixes & Hub
+      Pinned-Restore Admission (#5b,#32,#19b-hub)'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [V140-TELEGRAM-APPROVAL-RELIABILITY] (#5b, #32) `core/hub/{management,channels,worker}.rs`,\
+      \ `plugins/telegram/{api,approvals,control,delivery,formatting,formatting/math,inbound,outbound,runtime}.rs`:\n\
+      \  - (a) require a fresh Hub binding/attempt permit before posting any queued\
+      \ Telegram approval card;\n  - (b) never advance/reset rollover cursor or drop\
+      \ pre-cutoff updates until Hub commit is ACKed, and never advance `last_update_ms`\
+      \ from local receipt time on delayed callbacks;\n  - (c) isolate malformed JSON\
+      \ / invalid parsed batches under 1 MiB via `limit=1` fallback, and retry startup\
+      \ `getMe` independently;\n  - (d) return idempotent duplicate receipts on duplicate\
+      \ approval callbacks, and settle callback cursor only after queuing `answerCallbackQuery`\
+      \ with reliable retry/backpressure;\n  - (e) use shared `429` cooldown for approvals\
+      \ without stalling unrelated chats, and align `ureq` connect timeout with request\
+      \ timeout;\n  - (f) retain fresh known zero-part refusals, use plain-text fallback\
+      \ for wide tables, render TeX `\\frac{a}{b}c` -> `(a/b)c`, and verify Wave 1\
+      \ EOF stdin frame rejection end-to-end.\n- [V140-AUTOLISTEN-PIN] (#19 b-hub)\
+      \ `core/hub/management.rs`: admit pinned manual session restore after hard exit\
+      \ even when Hub Auto-Listen is off.\n- Real Producer->Consumer regression tests\
+      \ in `plugins/telegram/tests/*.rs`, `crates/cito-native/tests/hub/cases.rs`,\
+      \ and `crates/cito-native/tests/support/daemon/human_and_channels.rs`.\n\nImplementation\
+      \ Notes (Non-Binding):\n- Verify Hub->Telegram approval permit seam through\
+      \ real `HubEngine` + `plugins/telegram` worker loops rather than hand-typed\
+      \ synthetic permit JSON.\n\nBoundary:\n- scope.allowed_paths: [\"crates/cito-native/src/core/hub/management.rs\"\
+      , \"crates/cito-native/src/core/hub/channels.rs\", \"crates/cito-native/src/core/hub/worker.rs\"\
+      , \"plugins/telegram/api.rs\", \"plugins/telegram/approvals.rs\", \"plugins/telegram/control.rs\"\
+      , \"plugins/telegram/delivery.rs\", \"plugins/telegram/formatting.rs\", \"plugins/telegram/formatting/math.rs\"\
+      , \"plugins/telegram/inbound.rs\", \"plugins/telegram/outbound.rs\", \"plugins/telegram/runtime.rs\"\
+      , \"plugins/telegram/tests/api.rs\", \"plugins/telegram/tests/approvals.rs\"\
+      , \"plugins/telegram/tests/control.rs\", \"plugins/telegram/tests/delivery.rs\"\
+      , \"plugins/telegram/tests/formatting.rs\", \"plugins/telegram/tests/inbound.rs\"\
+      , \"plugins/telegram/tests/runtime.rs\", \"crates/cito-native/tests/hub/cases.rs\"\
+      , \"crates/cito-native/tests/support/daemon/human_and_channels.rs\"]\n- scope.blocked_paths:\
+      \ [\"plan.yaml\", \"crates/cito-native/Cargo.toml\", \"Cargo.lock\", \"bin/**\"\
+      , \"plugins/*/bin/**\"]\n- No live `~/.cito/` or external network calls; no\
+      \ `git push`; keep version `0.39.0`.\n\nAdmit:\n- Telegram plugin tests, Hub\
+      \ cases, human_and_channels tests, and Clippy pass with zero warnings.\n\nRecovery:\n\
+      - Revert worktree changes on conflict and report exact failing case."
+    verification: 'cargo test --locked --bin cito-plugin-telegram && cargo test --locked
+      --test hub -- cases && cargo test --locked --test native -- human_and_channels::
+      && cargo clippy --locked --all-targets -- -D warnings'
+    evidence_template: 'Commands run + pass counts (telegram bin/unit tests, hub cases,
+      human_and_channels::, clippy -D warnings) + summary of #5b, #32, and #19(b-hub)
+      tests.'
+    refs:
+    - crates/cito-native/src/core/hub/management.rs
+    - crates/cito-native/src/core/hub/channels.rs
+    - crates/cito-native/src/core/hub/worker.rs
+    - plugins/telegram/api.rs
+    - plugins/telegram/approvals.rs
+    - plugins/telegram/control.rs
+    - plugins/telegram/delivery.rs
+    - plugins/telegram/formatting.rs
+    - plugins/telegram/formatting/math.rs
+    - plugins/telegram/inbound.rs
+    - plugins/telegram/outbound.rs
+    - plugins/telegram/runtime.rs
+    - crates/cito-native/tests/hub/cases.rs
+    - crates/cito-native/tests/support/daemon/human_and_channels.rs
+    depends_on:
+    - v140.w1-plugin-support
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-30T19:05:51.652673Z'
+    done_at: '2026-12-30T19:33:47.010585+00:00'
+    evidence: 'Integrated commit 141aa93678ee5971eebeaccad26af0d7a747884a onto local
+      main (worktree removed, branch deleted). Closed fresh Hub approval permit before
+      Telegram post, rollover commit-ACKed cursor & callback timestamp discipline,
+      limit=1 malformed batch isolation, independent getMe retry, idempotent duplicate
+      callbacks & answerCallbackQuery settlement, shared 429 cooldown & connect timeout
+      alignment, zero-part refusal replay, wide-table/TeX fallbacks, EOF stdin rejection,
+      and Hub pinned manual restore with Auto-Listen off. Verified: cito-plugin-telegram
+      45 passed, core::hub::tests:: 114 passed/1 ignored, human_and_channels:: 27
+      passed, Clippy --all-targets -D warnings PASS. Note 3 cross-wave worker-resilience
+      test expectations (No such file vs Plugin command is not executable) queued
+      for v140.consolidate.'
+  - id: v140.w2-pi-reliability
+    name: 'W2: Pi Bridge Double-Turn Fence, Identify Freshness, Cross-Hub Badge Ordering
+      & Setup Ownership (#9b,#30,#31)'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [V140-PI-RELIABILITY] (#9b, #30, #31) `plugins/pi/cito-bridge.ts`,\
+      \ `plugins/pi/native.rs`, `core/session_activity.rs`:\n  - (a) fence pending\
+      \ wake injection until `agent_settled` or entry confirmation so double-turn\
+      \ races cannot occur (`cito-bridge.ts`);\n  - (b) never authorize a timed-out\
+      \ `identify` cache entry without session freshness (`pi/native.rs`, `cito-bridge.ts`);\n\
+      \  - (c) enforce global comparable cross-Hub badge winner ordering (`core/session_activity.rs`,\
+      \ `pi/native.rs`, `cito-bridge.ts`) and never report fake clear success when\
+      \ cmdline read fails (`pi/native.rs`);\n  - (d) make Pi setup/removal tolerate\
+      \ malformed legacy MCP JSON, exclude empty `extensions: []` (except bridge),\
+      \ and verify actual Cito command/package ownership rather than bare name/filename\
+      \ (`pi/native.rs`).\n- Real Producer->Consumer regression tests in `crates/cito-native/tests/support/pi-bridge.mjs`\
+      \ and `crates/cito-native/tests/support/plugins/mod.rs` (plus `cito-plugin-pi`\
+      \ unit tests) driving real TS bridge <-> Rust plugin interactions.\n\nImplementation\
+      \ Notes (Non-Binding):\n- Keep `plugins/pi/cito-bridge.ts` dependency-free and\
+      \ compatible with Node native type stripping (`node --test crates/cito-native/tests/support/pi-bridge.mjs`).\n\
+      \nBoundary:\n- scope.allowed_paths: [\"plugins/pi/cito-bridge.ts\", \"plugins/pi/native.rs\"\
+      , \"crates/cito-native/src/core/session_activity.rs\", \"crates/cito-native/tests/support/pi-bridge.mjs\"\
+      , \"crates/cito-native/tests/support/plugins/mod.rs\"]\n- scope.blocked_paths:\
+      \ [\"plan.yaml\", \"crates/cito-native/Cargo.toml\", \"Cargo.lock\", \"bin/**\"\
+      , \"plugins/*/bin/**\"]\n- No live `~/.cito/` or `~/.pi/` mutation; no `git\
+      \ push`; keep version `0.39.0`.\n\nAdmit:\n- `node --test crates/cito-native/tests/support/pi-bridge.mjs`,\
+      \ `cito-plugin-pi` tests, `session_activity` tests, and Clippy pass with zero\
+      \ warnings.\n\nRecovery:\n- Revert worktree changes on conflict and report exact\
+      \ failing test."
+    verification: node --test crates/cito-native/tests/support/pi-bridge.mjs && cargo
+      test --locked --bin cito-plugin-pi && cargo test --locked --lib -- session_activity
+      && cargo clippy --locked --all-targets -- -D warnings
+    evidence_template: 'Commands run + pass counts (pi-bridge.mjs, cito-plugin-pi
+      tests, session_activity tests, native plugins::pi tests, clippy -D warnings)
+      + summary of #9b/#30/#31 Pi tests.'
+    refs:
+    - plugins/pi/cito-bridge.ts
+    - plugins/pi/native.rs
+    - crates/cito-native/src/core/session_activity.rs
+    - crates/cito-native/tests/support/pi-bridge.mjs
+    - crates/cito-native/tests/support/plugins/mod.rs
+    depends_on:
+    - v140.w1-plugin-support
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-30T19:05:51.653231Z'
+    done_at: '2026-12-30T19:33:54.274070+00:00'
+    evidence: 'Integrated rebased commit 15b2095a (from 3663ba81e284e1d4a384718a6364173b30730c88)
+      onto local main (worktree removed, branch deleted). Closed Pi agent_settled/entry
+      double-turn fence, timed-out identify freshness guard, global local-registration-time
+      cross-Hub badge ordering, retryable cmdline-failure clears, and setup malformed-JSON/ownership
+      cleanup. Verified: node --test pi-bridge.mjs 9/9, cito-plugin-pi 8 passed, session_activity
+      26 passed, 11 Pi integration tests + cached-PID test PASS, Clippy --all-targets
+      -D warnings PASS. Recorded cross-wave failure setup_cli_exposes_removal_receipts_and_post_save_reload_errors
+      (Cannot verify daemon process ownership and executable) for v140.consolidate.'
+  - id: v140.w2-claude-plugin
+    name: 'W2: Claude Plugin Attribution, WakeRoute::Unknown, Disconnect Wake-Lock
+      Fence & EOF JSONL Safety (#17c,#30,#31)'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [V140-RECEIVER-BACKOFF] (#17 c) `plugins/claude/native.rs`: emit\
+      \ `WakeRoute::Unknown` distinctly from confirmed `DISPATCHED` so core receiver/state\
+      \ tracks uncertain delivery accurately.\n- [V140-AGENT-PLUGINS-ATTR-DISCOVERY]\
+      \ (#30, #31 Claude runtime) `plugins/claude/native.rs`:\n  - Attribution (#30):\
+      \ enforce peer PID/liveness check for `require_open: true`, remove unhooked\
+      \ sidecar newest-`mtime` guessing, and canonicalize symlinked `cwd`;\n  - Locks\
+      \ (#31): include `claude/wakes/<sid>.lock` under the Wave 1 Disconnect fence;\n\
+      \  - Correctness (#31): route dead-socket final `deliver` through the binding-aware\
+      \ switch fence, and make the title parser ignore unterminated EOF JSONL lines.\n\
+      - Real Producer->Consumer regression tests in `plugins/claude/tests.rs` and\
+      \ `crates/cito-native/tests/support/plugins/claude.rs` exercising real Claude\
+      \ plugin protocol, peer PID liveness, symlink `cwd`, Disconnect lock fence,\
+      \ dead-socket final deliver, EOF JSONL title parsing, and `WakeRoute::Unknown`.\n\
+      \nImplementation Notes (Non-Binding):\n- Keep `plugins/claude/setup.rs` untouched\
+      \ here (owned by parallel `v140.w2-setup-lifecycle`).\n\nBoundary:\n- scope.allowed_paths:\
+      \ [\"plugins/claude/native.rs\", \"plugins/claude/tests.rs\", \"crates/cito-native/tests/support/plugins/claude.rs\"\
+      ]\n- scope.blocked_paths: [\"plan.yaml\", \"crates/cito-native/Cargo.toml\"\
+      , \"Cargo.lock\", \"bin/**\", \"plugins/*/bin/**\"]\n- No live `~/.cito/` or\
+      \ `~/.claude/` mutation; no `git push`; keep version `0.39.0`.\n\nAdmit:\n-\
+      \ `cito-plugin-claude` unit tests, native `plugins::claude::` integration tests,\
+      \ and Clippy pass with zero warnings.\n\nRecovery:\n- Revert worktree changes\
+      \ on conflict and report exact failing test."
+    verification: 'cargo test --locked --bin cito-plugin-claude && cargo test --locked
+      --test native -- plugins::claude:: && cargo clippy --locked --all-targets --
+      -D warnings'
+    evidence_template: 'Commands run + pass counts (cito-plugin-claude tests, native
+      plugins::claude::, clippy -D warnings) + summary of #17(c) and #30/#31 Claude
+      tests.'
+    refs:
+    - plugins/claude/native.rs
+    - plugins/claude/tests.rs
+    - crates/cito-native/tests/support/plugins/claude.rs
+    depends_on:
+    - v140.w1-process-state-wake
+    - v140.w1-plugin-support
+    - v140.w1-manifest-staging
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-30T19:05:51.653734Z'
+    done_at: '2026-12-30T19:34:01.330779+00:00'
+    evidence: 'Integrated rebased commit f37fb3d8 (from 5f1df95dcaf5051757efc580858ac4cf108713fd)
+      onto local main (worktree removed, branch deleted). Closed Claude WakeRoute::Unknown,
+      peer PID/liveness attribution, sidecar mtime guess removal, symlink cwd canonicalization,
+      Disconnect wake-lock fencing, dead-socket binding-aware final deliver, and unterminated
+      EOF JSONL title parsing. Verified: cito-plugin-claude 18 passed, plugins::claude::
+      37 passed, Clippy --all-targets -D warnings PASS.'
+  - id: v140.w2-codex-antigravity-plugins
+    name: 'W2: Codex & Antigravity Attribution, 1MiB Discovery Cap, Atomic Setup,
+      Marketplace Disconnect & Rotation Fence (#16d,#30,#31)'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [V140-WAKE-ORPHAN] (#16 d) `plugins/codex/native.rs`: emit/support\
+      \ `queue_confirmed=1` semantics for Codex wake dispatch so dead-endpoint handoff\
+      \ transfers confirmed `DISPATCHING` rows cleanly.\n- [V140-AGENT-PLUGINS-ATTR-DISCOVERY]\
+      \ (#30, #31 Codex & Antigravity) `plugins/codex/native.rs`, `plugins/antigravity/native.rs`:\n\
+      \  - Attribution (#30): canonicalize symlinked `cwd` in Codex; in Antigravity\
+      \ treat `null` metadata as absent, honor `explicit_session_id` candidate, and\
+      \ run `ANTIGRAVITY_CONVERSATION_ID` conflict check even when metadata is present;\n\
+      \  - Discovery & SQLite (#31): bound Codex & Antigravity discovery stdout under\
+      \ the 1 MiB cap and consume Wave 1 strict SQLite opaque ID decoding (zero lossy\
+      \ UTF-8 IDs);\n  - Codex Disconnect (#31): disable/remove marketplace config\
+      \ alongside `mcp_servers.cito`;\n  - Antigravity Correctness (#31): publish\
+      \ plugin files before committing grants (or atomic rollback), hold `config.json.lock`\
+      \ during live setup, enforce full mode check (`0o7777`) on backups/pretty JSON,\
+      \ keep `inspect` strictly side-effect-free, and apply Wave 1 record-identity/port+token\
+      \ CLI endpoint rotation fence.\n- Real Producer->Consumer regression tests in\
+      \ `plugins/codex/tests.rs`, `crates/cito-native/tests/support/plugins/codex.rs`,\
+      \ and `crates/cito-native/tests/support/plugins/antigravity.rs`.\n\nImplementation\
+      \ Notes (Non-Binding):\n- Verify both Codex and Antigravity discovery bounds\
+      \ against real subprocess output exceeding 1 MiB.\n\nBoundary:\n- scope.allowed_paths:\
+      \ [\"plugins/codex/native.rs\", \"plugins/antigravity/native.rs\", \"plugins/codex/tests.rs\"\
+      , \"crates/cito-native/tests/support/plugins/codex.rs\", \"crates/cito-native/tests/support/plugins/antigravity.rs\"\
+      ]\n- scope.blocked_paths: [\"plan.yaml\", \"crates/cito-native/Cargo.toml\"\
+      , \"Cargo.lock\", \"bin/**\", \"plugins/*/bin/**\"]\n- No live `~/.cito/` mutation;\
+      \ no `git push`; keep version `0.39.0`.\n\nAdmit:\n- Codex & Antigravity unit/integration\
+      \ tests and Clippy pass with zero warnings.\n\nRecovery:\n- Revert worktree\
+      \ changes on conflict and report exact failing case."
+    verification: 'cargo test --locked --bin cito-plugin-codex && cargo test --locked
+      --bin cito-plugin-antigravity && cargo test --locked --test native -- plugins::codex::
+      && cargo test --locked --test native -- plugins::antigravity:: && cargo clippy
+      --locked --all-targets -- -D warnings'
+    evidence_template: 'Commands run + pass counts (cito-plugin-codex, cito-plugin-antigravity,
+      native plugins::codex:: + plugins::antigravity::, clippy -D warnings) + summary
+      of #16(d) and #30/#31 tests.'
+    refs:
+    - plugins/codex/native.rs
+    - plugins/antigravity/native.rs
+    - plugins/codex/tests.rs
+    - crates/cito-native/tests/support/plugins/codex.rs
+    - crates/cito-native/tests/support/plugins/antigravity.rs
+    depends_on:
+    - v140.w1-process-state-wake
+    - v140.w1-plugin-support
+    - v140.w1-manifest-staging
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-30T19:05:51.654230Z'
+    done_at: '2026-12-30T19:34:12.420226+00:00'
+    evidence: 'Integrated rebased commit 931162533e07034d4b803e7d6892fdb3b0b1f1d0
+      (from 11dcf5dd601614de292470779fc8304f46559a51) onto local main (worktree removed,
+      branch deleted). Closed Codex queue_confirmed=1 receipt/handoff support, symlink
+      cwd canonicalization, marketplace disable on disconnect, Antigravity null metadata/explicit_session_id/env
+      conflict checks, 1 MiB discovery stdout caps, strict SQLite IDs, config.json.lock
+      atomic publish, 0o7777 mode checks, side-effect-free inspect, and CliEndpointFence
+      rotation fence. Verified: Codex 13+20 passed, Antigravity 17+16 passed, Clippy
+      --all-targets -D warnings PASS. Production registration.rs:979 handoff wiring
+      queued in Wave 3 v140.w3-reg-discovery-mcp.'
+  - id: v140.w3-reg-discovery-mcp
+    name: 'W3: Registration Takeover/Handoff, Pinned Manual Restore, cito_listen Winning
+      Title & cito_manage 8MiB Budget (#16cd,#19b,#22df,#28)'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [V140-WAKE-ORPHAN] (#16 c, d-daemon) `core/registration.rs`, `core/daemon/discovery.rs`:\
+      \ (c) compare full process identity (PID + start identity) on dead-endpoint\
+      \ takeover; (d) transfer `DISPATCHING` rows with `queue_confirmed=1` during\
+      \ dead-endpoint handoff.\n- [V140-AUTOLISTEN-PIN] (#19 b-daemon) `core/daemon/discovery.rs`:\
+      \ admit pinned manual session restore after hard exit even when Hub Auto-Listen\
+      \ is off (matching Wave 2 `core/hub/management.rs`).\n- [V140-RECEIPT-HONESTY]\
+      \ (#22 d, f, MCP receipts) `core/registration.rs`, `core/daemon/mcp.rs`, `core/daemon/mcp/{send,sessions,manage}.rs`,\
+      \ `core/daemon/projection/frames.rs`:\n  - (d) `cito_listen` propagates the\
+      \ committed winning title returned by registration rather than the raw requested\
+      \ title;\n  - (f) `cito_manage` budgets escaped MCP text within the 8 MiB frame\
+      \ cap (`mcp/manage.rs`, `projection/frames.rs`);\n  - preserve honest receipt\
+      \ status/commit envelopes across `mcp.rs` and `mcp/send.rs`.\n- [V140-SETUP-LIFECYCLE]\
+      \ (#28 d-mcp) `core/daemon/mcp.rs`: align MCP `remove_plugin_setup` warning\
+      \ vs error handling with Wave 2 `core/setup/integration.rs`.\n- Real Producer->Consumer\
+      \ regression tests in `crates/cito-native/tests/support/daemon/mcp_and_inbox.rs`\
+      \ and `crates/cito-native/src/core/daemon/event_tests.rs`.\n\nImplementation\
+      \ Notes (Non-Binding):\n- Verify dead-endpoint takeover against simulated PID\
+      \ reuse with mismatched start identity so live unrelated processes are never\
+      \ displaced.\n\nBoundary:\n- scope.allowed_paths: [\"crates/cito-native/src/core/registration.rs\"\
+      , \"crates/cito-native/src/core/daemon/discovery.rs\", \"crates/cito-native/src/core/daemon/mcp.rs\"\
+      , \"crates/cito-native/src/core/daemon/mcp/send.rs\", \"crates/cito-native/src/core/daemon/mcp/sessions.rs\"\
+      , \"crates/cito-native/src/core/daemon/mcp/manage.rs\", \"crates/cito-native/src/core/daemon/projection/frames.rs\"\
+      , \"crates/cito-native/tests/support/daemon/mcp_and_inbox.rs\", \"crates/cito-native/src/core/daemon/event_tests.rs\"\
+      ]\n- scope.blocked_paths: [\"plan.yaml\", \"crates/cito-native/Cargo.toml\"\
+      , \"Cargo.lock\", \"bin/**\", \"plugins/*/bin/**\"]\n- No live `~/.cito/` mutation;\
+      \ no `git push`; keep version `0.39.0`.\n\nAdmit:\n- Targeted event_tests, `mcp_and_inbox`,\
+      \ and Clippy pass with zero warnings.\n\nRecovery:\n- Revert worktree changes\
+      \ on conflict and report exact failing invariant."
+    verification: 'cargo test --locked --lib -- daemon::event_tests && cargo test
+      --locked --test native -- mcp_and_inbox:: && cargo clippy --locked --all-targets
+      -- -D warnings'
+    evidence_template: 'Commands run + pass counts (daemon::event_tests, mcp_and_inbox::,
+      clippy -D warnings) + summary of #16(c,d), #19(b), #22(d,f), #28(mcp) tests.'
+    refs:
+    - crates/cito-native/src/core/registration.rs
+    - crates/cito-native/src/core/daemon/discovery.rs
+    - crates/cito-native/src/core/daemon/mcp.rs
+    - crates/cito-native/src/core/daemon/mcp/send.rs
+    - crates/cito-native/src/core/daemon/mcp/sessions.rs
+    - crates/cito-native/src/core/daemon/mcp/manage.rs
+    - crates/cito-native/src/core/daemon/projection/frames.rs
+    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
+    - crates/cito-native/src/core/daemon/event_tests.rs
+    depends_on:
+    - v140.w1-process-state-wake
+    - v140.w2-cli-stdio-redact
+    - v140.w2-transport-poll
+    - v140.w2-telegram-hub-approvals
+    - v140.w2-setup-lifecycle
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-30T19:34:20.952754Z'
+    done_at: '2026-12-30T20:26:47.041791+00:00'
+    evidence: 'Integrated commit f80f01f92100c8e1365a03cd58e619ba5f160d6c onto local
+      main (worktree removed, branch deleted). Closed PID+start identity takeover,
+      production registration.rs handoff_confirmed_dispatch, pinned manual restore
+      with Auto-Listen off, cito_listen committed winning title, cito_manage escaped
+      8 MiB frame budget, and MCP remove_plugin_setup warning parity. Verified: daemon::event_tests
+      43 passed, Clippy --all-targets -D warnings PASS, mcp_and_inbox:: 94 passed/2
+      failed (both reproduced on base cca12f0f and queued for v140.consolidate alongside
+      discovery_rebinds_dead_endpoints_but_mcp_listen_must_replace_live_ones).'
+  - id: v140.w3-http-actions-host
+    name: 'W3: Shared-Hub DNS/Stop/IPv6, Auto-Listen Sync, Purge Probe Drain, HTTP
+      Action Receipt Honesty & Removal Cleanup (#19a,#20,#21c,#22abcg,#28)'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [V140-SHARE-HOST] (#20) `core/host_hub.rs`, `core/daemon/host_server.rs`,\
+      \ `core/daemon/runtime.rs`, `core/daemon/http_actions/prepare.rs`:\n  - (a)\
+      \ shared-Hub DNS never blocks the sole daemon poll worker or hangs shutdown\
+      \ indefinitely;\n  - (b) failed Stop sharing config save retains an explicit\
+      \ runtime stopped override;\n  - (c) IPv6-only host without Tailscale enumerates\
+      \ usable IPv6 addresses rather than falling back to `127.0.0.1`.\n- [V140-AUTOLISTEN-PIN]\
+      \ (#19 a) `core/daemon/http_actions.rs`, `core/daemon/http_actions/profiles.rs`:\
+      \ Hub profile save toggling Auto-Listen stages `queue_device_policy`.\n- [V140-POLL-ISOLATION]\
+      \ (#21 c) `core/daemon/http_actions/receipts.rs`: DB purge drains in-flight\
+      \ `probes` alongside `workers` and `events` (invoking Wave 2 `daemon/mod.rs`\
+      \ drain).\n- [V140-RECEIPT-HONESTY] (#22 a, b, c, g) `core/daemon/hub_control.rs`,\
+      \ `core/daemon/http_actions.rs`, `core/daemon/http_actions/{receipts,registration,prepare}.rs`:\n\
+      \  - (a) denied/uncommitted control approvals preserve `committed: false`;\n\
+      \  - (b) pre-publication `STALE_GENERATION` reports clean failure rather than\
+      \ `outcome_unknown`;\n  - (c) partial disconnect/uninstall surfaces the already-committed\
+      \ prefix honestly;\n  - (g) release the service mutex across slow external preparation.\n\
+      - [V140-SETUP-LIFECYCLE] (#28 d-http, e-daemon) `core/daemon/http_actions/{registration,prepare,profiles}.rs`:\
+      \ wire consistent single-app vs bulk warning/error semantics and reconcile Wave\
+      \ 2 durable pending-removal cleanup markers when CLI Hub removal committed config\
+      \ before daemon cleanup completed.\n- Real Producer->Consumer regression tests\
+      \ in `crates/cito-native/src/core/daemon/tests.rs` and `crates/cito-native/tests/support/daemon/config_and_hubs.rs`.\n\
+      \nImplementation Notes (Non-Binding):\n- Preserve Wave 1 handover journal logic\
+      \ in `core/daemon/runtime.rs`.\n\nBoundary:\n- scope.allowed_paths: [\"crates/cito-native/src/core/host_hub.rs\"\
+      , \"crates/cito-native/src/core/daemon/host_server.rs\", \"crates/cito-native/src/core/daemon/runtime.rs\"\
+      , \"crates/cito-native/src/core/daemon/hub_control.rs\", \"crates/cito-native/src/core/daemon/http_actions.rs\"\
+      , \"crates/cito-native/src/core/daemon/http_actions/profiles.rs\", \"crates/cito-native/src/core/daemon/http_actions/prepare.rs\"\
+      , \"crates/cito-native/src/core/daemon/http_actions/receipts.rs\", \"crates/cito-native/src/core/daemon/http_actions/registration.rs\"\
+      , \"crates/cito-native/src/core/daemon/tests.rs\", \"crates/cito-native/tests/support/daemon/config_and_hubs.rs\"\
+      ]\n- scope.blocked_paths: [\"plan.yaml\", \"crates/cito-native/Cargo.toml\"\
+      , \"Cargo.lock\", \"bin/**\", \"plugins/*/bin/**\"]\n- No live `~/.cito/` mutation;\
+      \ no `git push`; keep version `0.39.0`.\n\nAdmit:\n- Targeted daemon unit tests,\
+      \ `config_and_hubs` tests, and Clippy pass with zero warnings.\n\nRecovery:\n\
+      - Revert worktree changes on conflict and report exact failing case."
+    verification: 'cargo test --locked --lib -- daemon::tests && cargo test --locked
+      --test native -- config_and_hubs:: && cargo clippy --locked --all-targets --
+      -D warnings'
+    evidence_template: 'Commands run + pass counts (daemon::tests, config_and_hubs::,
+      clippy -D warnings) + summary of #19(a), #20, #21(c), #22(a,b,c,g), #28(http)
+      tests.'
+    refs:
+    - crates/cito-native/src/core/host_hub.rs
+    - crates/cito-native/src/core/daemon/host_server.rs
+    - crates/cito-native/src/core/daemon/runtime.rs
+    - crates/cito-native/src/core/daemon/hub_control.rs
+    - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/src/core/daemon/http_actions/profiles.rs
+    - crates/cito-native/src/core/daemon/http_actions/prepare.rs
+    - crates/cito-native/src/core/daemon/http_actions/receipts.rs
+    - crates/cito-native/src/core/daemon/http_actions/registration.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - crates/cito-native/tests/support/daemon/config_and_hubs.rs
+    depends_on:
+    - v140.w1-updater-rollback
+    - v140.w2-transport-poll
+    - v140.w2-auth-resilience
+    - v140.w2-setup-lifecycle
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-30T19:34:20.953316Z'
+    done_at: '2026-12-30T20:26:54.363048+00:00'
+    evidence: 'Integrated rebased commit b5c606021a398de4be8a03df9ba1daefdc4daa1d
+      (from bda2a9661c2b0c4368766822638a88a7d37d1e1e) onto local main (worktree removed,
+      branch deleted). Closed shared-Hub off-poll DNS, failed-Stop runtime override,
+      IPv6-only wildcard advertisement, profile-save Auto-Listen policy queue, DB
+      purge take_hub_worker_drain(), HTTP receipt honesty/mutex release, and pending_hub_removals
+      durable cleanup. Verified: Clippy --all-targets -D warnings PASS, daemon::tests
+      189 passed/1 failed, config_and_hubs:: 63 passed/2 failed/1 ignored (all 3 reproduced
+      on base cca12f0f and queued for v140.consolidate). Logs: /tmp/cito-w3-{lib,native,clippy}.log.'
+  - id: v140.consolidate
+    name: 'W4: Cross-Wave Seam Consolidation, Simplicity Pass & Full Phase Verification
+      Barrier'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\nDeliver:\n- Cross-wave seam closure & Law II downward-projection\
+      \ (`contract-and-simplicity` `TRIM_AND_WIRE`) across the complete `a19189ca92f37742ed789b78ef19382c6d56bff4..HEAD`\
+      \ diff:\n  - Resolve any `[DEFER_TO_CONSOLIDATE]` items, duplicate helpers,\
+      \ or cross-wave Producer->Consumer mismatches across all 17 V140 requirements\
+      \ (`#5b, #6, #9b, #16-#32`);\n  - Verify end-to-end integration across `core/transport`\
+      \ + `core/cli` redaction (`#6`), `state`/`receiver`/`registration`/`discovery`\
+      \ + `codex`/`claude` (`#16`, `#17`), `hub/management` + `daemon` + `telegram`\
+      \ (`#5b`, `#19`, `#32`), `setup` + `daemon` + `claude/setup` (`#27`, `#28`,\
+      \ `#31`), and `pi` bridge + `session_activity` (`#9b`, `#30`, `#31`);\n  - Confirm\
+      \ version remains `0.39.0`, blocked paths are untouched, `git diff --check`\
+      \ is clean, and zero synthetic Producer-bypassing stubs remain in new tests.\n\
+      - Run and record the full phase verification barrier:\n  1. `cargo clippy --locked\
+      \ --all-targets -- -D warnings`\n  2. `cargo clippy --locked --release --all-targets\
+      \ -- -D warnings`\n  3. `cargo test --locked --release --no-run --test native`\n\
+      \  4. `cargo test --locked --lib`\n  5. `cargo nextest run --locked --test native`\n\
+      \  6. `node --test crates/cito-native/tests/support/pi-bridge.mjs`\n  7. `tests/macos/run_swift_tests.sh\
+      \ --headless`\n  8. `python3 -m unittest packaging/test_release.py && ruby -c\
+      \ packaging/homebrew/cito.rb`\n\nImplementation Notes (Non-Binding):\n- Run\
+      \ `cargo fmt` only on touched Rust files (never mutate blocked paths or stage\
+      \ release binaries into `bin/` or `plugins/*/bin/`).\n- Use `cargo nextest run\
+      \ --locked --test native` for the native integration barrier; avoid `CARGO_BUILD_JOBS`\
+      \ throttling or `--test-threads=1`.\n\nBoundary:\n- scope.allowed_paths: [\"\
+      crates/cito-native/src/**\", \"crates/cito-native/tests/**\", \"plugins/pi/cito-bridge.ts\"\
+      , \"plugins/pi/native.rs\", \"plugins/claude/*.rs\", \"plugins/codex/*.rs\"\
+      , \"plugins/antigravity/*.rs\", \"plugins/telegram/**/*.rs\", \"packaging/homebrew/cito.rb\"\
+      , \"packaging/test_release.py\"]\n- scope.blocked_paths: [\"plan.yaml\", \"\
+      crates/cito-native/Cargo.toml\", \"Cargo.lock\", \"bin/**\", \"plugins/*/bin/**\"\
+      ]\n- Do NOT `git push origin main`; keep version `0.39.0`; zero tags; zero live\
+      \ `~/.cito/` or `Cito.app` mutation.\n\nAdmit:\n- All 8 verification commands\
+      \ pass cleanly with zero warnings and zero skipped/weakened assertions.\n\n\
+      Recovery:\n- Fix any cross-wave regression in place within allowed_paths; escalate\
+      \ only if a hard contract contradiction emerges."
+    verification: cargo clippy --locked --all-targets -- -D warnings && cargo clippy
+      --locked --release --all-targets -- -D warnings && cargo test --locked --release
+      --no-run --test native && cargo test --locked --lib && cargo nextest run --locked
+      --test native && node --test crates/cito-native/tests/support/pi-bridge.mjs
+      && tests/macos/run_swift_tests.sh --headless && python3 -m unittest packaging/test_release.py
+      && ruby -c packaging/homebrew/cito.rb
+    evidence_template: Exact commands, exit codes, and pass counts for all 8 required
+      verification commands + git diff --stat check confirming blocked paths untouched
+      and version 0.39.0.
+    refs:
+    - crates/cito-native/tests/support/pi-bridge.mjs
+    - tests/macos/run_swift_tests.sh
+    - packaging/homebrew/cito.rb
+    - packaging/test_release.py
+    depends_on:
+    - v140.w2-pi-reliability
+    - v140.w2-claude-plugin
+    - v140.w2-codex-antigravity-plugins
+    - v140.w3-reg-discovery-mcp
+    - v140.w3-http-actions-host
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-30T20:27:02.331854Z'
+    done_at: '2026-12-30T21:44:31.595418+00:00'
+    evidence: 'Integrated d4eeaa5e + 3a7b1ff056fc41fee9a6358b972f1cf8181fba92 onto
+      local main (worktree removed, branch deleted, disk +4,618 MB, 73 GB free, codegraph
+      synced 34 files/1,754 nodes, git diff --check a19189ca..3a7b1ff0 clean). Closed
+      PluginDescriptor command consolidation, selected-profile POST transport, management
+      observation refresh, app removal warning/commit repair, offline strict mutation
+      validation, profile publication lock-order-safe waiting across daemon contention,
+      removal-journal clearing without invalidating unrelated edits, and test hygiene
+      (framing budget helper direct test, explicit MCP sidecar supervision scope,
+      caller-scoped cold-start wait). Full 9/9 barrier passed on exact commit 3a7b1ff0:
+      debug Clippy 0 warnings, release Clippy 0 warnings, release native build ok,
+      lib 1,038 passed/8 ignored, native nextest 419 passed/4 skipped, bins 129 passed
+      (standalone; first concurrent run under release load had one unverified Claude
+      abandoned-socket failure), Pi bridge 9/9, Swift headless 450/450, packaging
+      82 passed/2 skipped + Ruby Syntax OK. Logs: /tmp/cito-v140-final-0{1..9}-*.log.'
+  - id: v140.blind-verify
+    name: 'W5: Clean-Room Black-Box Public Surface Verification (CLI/MCP-Stdio/HTTP/Plugins)'
+    status: done
+    description: 'step_type: verification
+
+      repo_change_policy: no_repo_change
+
+
+      Deliver:
+
+      - Independent clean-room Mode A `verifier.report.v2` on the identical post-`v140.r5-website-env-inventory`
+      HEAD as `v140.gate`. Use only public behavior and black-box fixtures, not internal
+      `src/` implementation. This is peer evidence for `PHASE_GATE` / `FULL` acceptance
+      of all 17 V140 obligations, not a second requirement audit or a substitute for
+      the gate.
+
+      - Cover the existing CLI/MCP/HTTP, Hub/Telegram and Pi bridge scope. CLI (#6/#29):
+      flag-value redaction and broken-pipe settlement across main/setup/hub; missing
+      Hub exits non-zero; version/daemon/mcp-stdio reject trailing operands; `unlisten`
+      reports `not_listening` accurately. MCP (#22/#29): idle closed stdout reaps
+      sidecars, 1 MiB after metadata injection, winning title and 8 MiB manage frame
+      cap. Public daemon/setup/plugin seams (#19/#20/#22/#25/#28/#30/#31): selected-profile
+      health/version, honest commit/stale/partial receipts, invalid-user purge repair,
+      JSON key collision safety and Pi bridge. Verify credential-free real `/ui` receipts
+      and companion frames. Keep Shared Hub in-flight shutdown (child/group, listeners
+      and unrelated Hub progress), advertisement including IPv6-only, Stop and projection
+      controls, and real Telegram worker/API interruption within the original black-box
+      scope.
+
+      - Independently re-observe affected public launcher/setup and daemon handover
+      behavior using signed disposable black-box relocation and real Linux cross-prefix
+      correct/wrong-profile controls.
+
+      - #28 requires both platforms at exact product `d8580936dbe1254849720e70877cd87cec0a2d6f`
+      (Cito 0.39.0, Rust 1.93.1). `Personal:sig_0a3d6c4c72a5483c81e178e3c5d6411e`
+      supersedes `Personal:sig_cbfd1594bb964ecd93f0ceccd992ce7b` for the remaining
+      macOS route only: ONE narrowly owned native observation on `tefx-mbp-personal`
+      in the already logged-in UID 501 `gui/501` domain with HOME matching the local
+      account registration; no VM. Retain the two separate positive Linux raw receipts
+      for actual PAM normal-HOME publication and automatic startup, and for explicit
+      stop followed by product `setup --no-login-item`, respectively; no Linux rerun.
+      Retain the cancelled/reaped macOS VZ history without claiming LaunchAgent proof;
+      reconcile cleanup of the current known owned fixture resources before proceeding
+      or accepting.
+
+      - For the native observation, use only the untouched signed standalone native
+      CLI from the existing verified ad-hoc ZIP (`macos-fixture-candidate.zip`, SHA-256
+      `64a097a6443532809fabfc45f8c92da59eaded94bdbde5a6113dd1664441fe59`) under a
+      task-only root. Use short isolated state/config/Pi HOME paths, a reserved loopback
+      port, clean environment and local-only operation (no listen, sharing or integrations).
+      No candidate app install, registration or UI. Verify the native CLI and its
+      shim are executable within the test root before publication, route to that native
+      binary, and remain available through stop and unpublish; no production fallback.
+
+      - Read-only preflight must establish available `gui/501`, matching registered
+      HOME, no concurrent setup, and absence at both the exact scoped and legacy plist
+      slots and target job identities. If occupied, drifted or ownership uncertain,
+      fail closed without touching any other job or file. Actual product `setup --login-item`
+      must publish the expected plist with `RunAtLoad` and result in its real manager
+      load/start; no observer bootstrap or kickstart. Verify the exact loaded job/plist
+      path and live native executable, PID and start identity matching auth-independent
+      loopback `/health` for PID, start identity, profile and version.
+
+      - Stop with explicit observer bootout of only the positively owned job after
+      revalidating path/profile and PID/generation, then run product `setup --no-login-item`;
+      record these as distinct operations. Verify scoped original baseline restored
+      and no test-owned job, plist, process, listener or fixture files remain, with
+      no protected live-state or UI effects. No production app/state/UI/daemon, account
+      changes, logon/logout, network beyond the reserved loopback health path, Hub,
+      or global `launchctl` settings. Existing evidence does not prove the new native
+      run. Missing proof or unresolved owned cleanup keeps #28 UNPROVEN; no substitutes
+      or exclusions.
+
+
+      Implementation Notes (Non-Binding):
+
+      - R5 `/tmp/cito-v140-bindings-r5.6zhDqv/{blind-verify.report.json,blind-verify.binding.json}`
+      at `0ce315e2d32e260bbffe4534880ec346f602a131` (product `8fb6f979e181b7d408a89cdd75d41d03d42d520a`)
+      validated INCONCLUSIVE: 9 PROVEN, #28 UNPROVEN. Its Linux container lacked systemctl
+      and user bus; alternate-HOME macOS skipped launchctl. Shared Hub public runtime
+      leaves were positive; the gate''s website inventory contradiction is separate,
+      and the exact-target full native Nextest remains the gate''s responsibility.
+
+      - For exact current product, `/tmp/cito-v140-bindings-final.RVJENl/cito-v140-28-linux-receipt.txt`
+      proves normal-HOME recognition (`LoadState`/`FragmentPath`) and automatic PAM
+      startup before explicit start, not teardown; `cito-v140-28-linux-teardown-receipt.txt`
+      in the same directory separately proves owned stop and unpublish, not automatic
+      startup. Both are historical and need no rerun. `macos-fixture-settlement.log`
+      records cancelled/reaped VZ, not native service proof; `macos-fixture-provenance.txt`
+      binds the verified ZIP.
+
+      - R4 `/tmp/cito-v140-bindings-r4.aNJcj8/blind-verify.report.json` at `ba6f7accece3b25257265df1ab046db0fb2f4fda`
+      (product `f02b59d2`) is 9/9 positive only in its original scope; the peer FULL
+      gate on that target failed. R3 verifier at `cb49901ee742731e1c34933628f7a10335235b14`
+      was a contradiction (8/9). Retain only individually PROVEN leaves with original
+      target, exact input closure and unchanged-input proof, including applicable
+      Pi bridge and Shared Hub/Telegram receipts. Re-observe affected behavior subject
+      to the explicit #28 scope above; explicit-loopback macOS is not wildcard discovery
+      proof. Do not retry or reroute the previously provider-filtered probe.
+
+
+      Boundary:
+
+      - scope.allowed_paths: []
+
+      - scope.blocked_paths: ["plan.yaml", "crates/cito-native/Cargo.toml", "Cargo.lock",
+      "bin/**", "plugins/*/bin/**"]
+
+      - Read-only repo; disposable authorized fixtures only. No live `~/.cito`, installed
+      app, host daemon or service-manager mutation except the single positively owned
+      `gui/501` fixture job and plist operations explicitly authorized above. No credential
+      handoff, push, tag, release, version change or DLT. v140 and v141 retain separate
+      independent PHASE_GATE / FULL passes; no push before v141 FULL PASS.
+
+
+      Admit:
+
+      - Validate a new binding and verifier PASS in its applicable scope on the identical
+      post-R5 repair HEAD as the independent `PHASE_GATE` / `FULL` 17/17 PASS. Give
+      an independent clean-room assessment of #28 using the public observations and
+      raw receipts from the single Mac run, not a second run or a full gate audit.
+      Identify the exact product SHA and document the Plan-only lifecycle delta from
+      previous binding `878b16fd26e4a6abc5c3cf30f672191af8ffc1c2`; keep historical
+      reports on their original targets. No exclusions, unexplained failures or missing
+      required observations. Bind both receipts before settling either step; the verifier
+      does not certify unprobed obligations.
+
+
+      Recovery:
+
+      - Report exact black-box reproduction, observed vs expected outcome and any
+      isolation prerequisite; no edits. Hold peer acceptance on FAIL/UNPROVEN or target
+      drift.'
+    verification: 'Run affected disposable black-box launcher/rollback, Linux profile/handover
+      and authorized installed-manager lifecycle observers; re-observe affected existing
+      public probes. Run `node --test crates/cito-native/tests/support/pi-bridge.mjs`
+      or cite a matching unchanged-input receipt. Report precise #28 prerequisite
+      if unavailable; validate binding on the identical post-R5 repair HEAD as v140.gate.'
+    evidence_template: 'Validated review.report.binding.v1 + verifier.report.v2 on
+      identical post-R5 repair HEAD as v140.gate (peer PHASE_GATE / FULL, all 17 obligations,
+      zero exclusions). State exact product SHA, scope, commands, sandbox/platform,
+      stdout/stderr/exit and per-surface verdicts. Separate fresh runtime from original-target
+      unchanged-input positive leaves and from #28 if UNPROVEN.'
+    refs:
+    - crates/cito-native/tests/support/pi-bridge.mjs
+    - docs/DESIGN.md
+    - packaging/homebrew/cito.rb
+    - packaging/test_release.py
+    depends_on:
+    - v140.consolidate
+    - v140.r1-gate-fixes
+    - v140.r2-channel-redaction
+    - v140.r3-share-probe-shutdown
+    - v140.r4-relocation-rollback
+    - v140.r5-website-env-inventory
+    agent: blind-tester
+    claimed_by: blind-tester
+    claimed_at: '2026-12-31T08:07:19.175757Z'
+    done_at: '2026-12-31T09:04:35.492516+00:00'
+    evidence: 'Independent blind-tester completed 10/10 PROVEN (0 unproven, 0 disproven,
+      no findings) on git:d541adf0b188ec11f3174b99ed67219f46319551; exact tested product
+      d8580936dbe1254849720e70877cd87cec0a2d6f (git diff shows only plan.yaml). /tmp/cito-v140-native-readiness.z8BuPE/blind-verify.report.json
+      SHA-256 b4bec3d8c32e2398332ffb2f3ee738cd4b5c470deb727e4d8376bdce6cff5d44; shasum
+      -a 256 -c OK and review_report_validator.py --kind verifier --binding blind-verify.binding.json
+      returned valid=true, binding_checked=true, POSITIVE_EVIDENCE. Native #28: real
+      gui/501 signed standalone LaunchAgent RunAtLoad; literal direct HTTP 200 /health
+      with ok=true/PID 84031/startIdentity 1798707122:780669/canonical test stateDir/0.39.0,
+      same owned job/plist/kernel generation and sole loopback FD before/after. Exact
+      owned bootout preceded separate public setup --no-login-item; slots/jobs/PIDs/port/fixture
+      roots absent, protected baseline unchanged. Raw archive native-readiness-evidence.tar.gz
+      SHA-256 ab01599842ce15cb9c07f1a3bbd2ec308d3261e0420b3e6277d3d21a59c76ca9 (verified),
+      and earlier same-product Linux activation/teardown receipts retained. Independent
+      FULL peer PASS already bound and validated on same target. No additional launch,
+      Linux/VM run, or unrelated action.'
+  - id: v140.gate
+    name: 'W5: Independent PHASE_GATE / FULL Acceptance Review (17/17 V140 Ledger)'
+    status: done
+    description: 'step_type: gate
+
+      repo_change_policy: no_repo_change
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - Independent `PHASE_GATE` / `FULL` (`gate.report.v2`) over `a19189ca92f37742ed789b78ef19382c6d56bff4..HEAD`,
+      on the identical post-`v140.r5-website-env-inventory` HEAD as `v140.blind-verify`.
+      Certify all 17 V140 obligations (`#5b, #6, #9b, #16-#32`) with no exclusions
+      or DELTA substitution.
+
+      - Verify R1 closure (five blocking findings and one diagnostic warning: CLI
+      redaction, SSE transport, wake-orphan/process identity, receiver backoff, CLI
+      stdio, plugin attribution/discovery), R2 HTTP 200/configure-warning redaction,
+      R3 Shared Hub probe shutdown and R4 Finder rollback. For R4 require signed native
+      real-launcher regression for live unresponsive replacement and launcher failure
+      after startup, existing no-daemon case, peer/profile and original/vacancy controls,
+      and no data/identity/authority regression. Require a passing rerun and real
+      Linux cross-prefix same-/wrong-profile handover proof (#25) and the installed-manager
+      lifecycle proof below (#28).
+
+      - #28 requires both platforms at exact product `d8580936dbe1254849720e70877cd87cec0a2d6f`
+      (Cito 0.39.0, Rust 1.93.1). `Personal:sig_0a3d6c4c72a5483c81e178e3c5d6411e`
+      supersedes `Personal:sig_cbfd1594bb964ecd93f0ceccd992ce7b` for the remaining
+      macOS route only: ONE narrowly owned native observation on `tefx-mbp-personal`
+      in the already logged-in UID 501 `gui/501` domain with HOME matching the local
+      account registration; no VM. Retain the two separate positive Linux raw receipts
+      for actual PAM normal-HOME publication and automatic startup, and for explicit
+      stop followed by product `setup --no-login-item`, respectively; no Linux rerun.
+      Retain the cancelled/reaped macOS VZ history without claiming LaunchAgent proof;
+      reconcile cleanup of the current known owned fixture resources before proceeding
+      or accepting.
+
+      - For the native observation, use only the untouched signed standalone native
+      CLI from the existing verified ad-hoc ZIP (`macos-fixture-candidate.zip`, SHA-256
+      `64a097a6443532809fabfc45f8c92da59eaded94bdbde5a6113dd1664441fe59`) under a
+      task-only root. Use short isolated state/config/Pi HOME paths, a reserved loopback
+      port, clean environment and local-only operation (no listen, sharing or integrations).
+      No candidate app install, registration or UI. Verify the native CLI and its
+      shim are executable within the test root before publication, route to that native
+      binary, and remain available through stop and unpublish; no production fallback.
+
+      - Read-only preflight must establish available `gui/501`, matching registered
+      HOME, no concurrent setup, and absence at both the exact scoped and legacy plist
+      slots and target job identities. If occupied, drifted or ownership uncertain,
+      fail closed without touching any other job or file. Actual product `setup --login-item`
+      must publish the expected plist with `RunAtLoad` and result in its real manager
+      load/start; no observer bootstrap or kickstart. Verify the exact loaded job/plist
+      path and live native executable, PID and start identity matching auth-independent
+      loopback `/health` for PID, start identity, profile and version.
+
+      - Stop with explicit observer bootout of only the positively owned job after
+      revalidating path/profile and PID/generation, then run product `setup --no-login-item`;
+      record these as distinct operations. Verify scoped original baseline restored
+      and no test-owned job, plist, process, listener or fixture files remain, with
+      no protected live-state or UI effects. No production app/state/UI/daemon, account
+      changes, logon/logout, network beyond the reserved loopback health path, Hub,
+      or global `launchctl` settings. Existing evidence does not prove the new native
+      run. Missing proof or unresolved owned cleanup keeps #28 UNPROVEN; no substitutes
+      or exclusions.
+
+      - Verify R5 as a validation/inventory repair only: one exact debug-fixture name
+      classified in the website test, production inputs unchanged, strict equality
+      intact, and the website assertion passes through the real native aggregate.
+      Audit real Producer→Consumer tests and lifecycle siblings under Gate 1-3; no
+      weakened assertions, synthetic seam substitution, duplicate ownership mechanisms
+      or shadow supervisors. Check clean tree, protected path diff, 0.39.0 and no
+      tag/release/version/DLT effects.
+
+      - Verify the exact post-repair product using pinned Rust 1.93.1 for debug and
+      release Clippy (`-D warnings`), native release `--no-run`, full lib and full
+      native Nextest. Keep packaging tests and Ruby syntax checks; Cargo-dependent
+      packaging must use exact product input. Keep Pi bridge and Swift headless proofs
+      with exact attribution and demonstrated unchanged inputs or rerun. Account for
+      skips, including fixture-only child invocations versus real evidence gaps; do
+      not waive unmet checks.
+
+
+      Implementation Notes (Non-Binding):
+
+      - R5 `/tmp/cito-v140-bindings-r5.6zhDqv/{gate.report.json,gate.binding.json,gate-coverage.md,blind-verify.report.json}`
+      at `0ce315e2d32e260bbffe4534880ec346f602a131` (product `8fb6f979e181b7d408a89cdd75d41d03d42d520a`):
+      validated gate CONTRADICTION (15 PROVEN, inventory DISPROVEN, #28 UNPROVEN);
+      peer INCONCLUSIVE (9 PROVEN, 1 UNPROVEN). The exact targeted Node assertion
+      failed; native Nextest exited 100 (271 passed, 1 failed, 4 ignored, 154 runnable
+      not reached). Shared Hub runtime leaves were positive; this was not a Shared
+      Hub runtime failure. Coverage records pinned Clippy debug/release and native
+      release build (`--no-run` only), normalized lib 1041 passed/9 ignored, packaging
+      82 passed/2 Linux-installed tests skipped on macOS, Pi 9, Swift 450, Ruby syntax
+      and 14 focused native passes. Neither those receipts nor earlier aggregates
+      provide full native Nextest PASS on the new target.
+
+      - In R5, #28 was UNPROVEN, not a product defect, exclusion or second patch.
+      That Linux container lacked systemctl and a user bus; alternate-HOME macOS skipped
+      launchctl. Neither provided an installed-manager receipt. For exact current
+      product, `/tmp/cito-v140-bindings-final.RVJENl/cito-v140-28-linux-receipt.txt`
+      proves normal-HOME recognition (`LoadState`/`FragmentPath`) and automatic PAM
+      startup before explicit start, not teardown; `cito-v140-28-linux-teardown-receipt.txt`
+      in the same directory separately proves owned stop and unpublish, not automatic
+      startup. Both are historical and need no rerun. `macos-fixture-settlement.log`
+      records cancelled/reaped VZ, not native service proof; `macos-fixture-provenance.txt`
+      binds the verified ZIP.
+
+      - R4 `/tmp/cito-v140-bindings-r4.aNJcj8/{gate,blind-verify}.report.json` at
+      `ba6f7accece3b25257265df1ab046db0fb2f4fda` (product `f02b59d270a93bfce21b0ad1984d8292a25ac86d`)
+      was a historical gate contradiction (14 PROVEN, #26(c) DISPROVEN, #25 and #28
+      UNPROVEN); blind 9/9 positive only in its original scope. Retain only separately
+      proven positive leaves (including Shared Hub DNS/shutdown, IPv6 advertisement
+      and Telegram interruption) with original target, exact input closure and demonstrated
+      unchanged inputs; rerun affected or unproven checks subject to the explicit
+      #28 scope above. Do not retry or reroute the previously provider-filtered probe.
+
+
+      Boundary:
+
+      - scope.allowed_paths: []
+
+      - scope.blocked_paths: ["plan.yaml", "crates/cito-native/Cargo.toml", "Cargo.lock",
+      "bin/**", "plugins/*/bin/**"]
+
+      - Read-only review; authorized disposable fixtures only, never live `~/.cito`,
+      installed app, host daemon or service-manager mutation except the single positively
+      owned `gui/501` fixture job and plist operations explicitly authorized above.
+      No credential handoff, push, tag, release, version change or DLT. Keep v140
+      and v141 separate and independently PHASE_GATE / FULL; no push before v141 FULL
+      PASS. Report only to upstream Architect `Personal:tefx-52de705d4a410f75` via
+      Orchestrator.
+
+
+      Admit:
+
+      - Validate new gate and peer binding receipts on the identical post-R5 repair
+      HEAD: PHASE_GATE / FULL PASS with 17/17 PROVEN, no exclusions, zero blocking
+      defects and independent blind-verifier PASS in its applicable scope. Independently
+      check the raw #28 receipts and settlement alongside the clean-room blind receipt
+      on the same new HEAD; share the single native observation, not a second run.
+      Document the Plan-only delta from previous binding `878b16fd26e4a6abc5c3cf30f672191af8ffc1c2`.
+      Include the changed website test in the gate binding scope. Record the exact
+      tested product SHA (including the test change) and show any difference from
+      bound lifecycle HEAD is Plan-only. Historical reports keep their original bindings.
+      Do not settle either peer without the same-target pair.
+
+
+      Recovery:
+
+      - On FAIL/UNPROVEN or target drift, report requirement-level evidence and exact
+      mechanism/source or environment prerequisite; defer both peers together without
+      excluding obligations. No code edits or automatic extra review step; any subsequent
+      repair remains subject to scope admission.'
+    verification: 'With pinned Rust 1.93.1 require exact-product receipts for `cargo
+      clippy --locked --all-targets -- -D warnings`; `cargo clippy --locked --release
+      --all-targets -- -D warnings`; `cargo test --locked --release --no-run --test
+      native`; `cargo test --locked --lib`; `cargo nextest run --locked --test native`
+      (full PASS including the website contract; document counts and skips); and Cargo-dependent
+      `python3 -m unittest packaging/test_release.py`. Retain or rerun `node --test
+      crates/cito-native/tests/support/pi-bridge.mjs`, `tests/macos/run_swift_tests.sh
+      --headless` and `ruby -c packaging/homebrew/cito.rb` with exact input attribution.
+      Verify clean status and protected-path/whitespace diff from a19189ca92f37742ed789b78ef19382c6d56bff4,
+      R5 one-file diff and focused receipts, native/runtime receipts including authorized
+      #28, and identical peer HEAD.'
+    evidence_template: 'Validated review.report.binding.v1 + gate.report.v2: PHASE_GATE
+      / FULL, v140, identical post-R5 repair HEAD as validated verifier PASS; exact
+      product SHA including website test; 17/17 per-obligation evidence with zero
+      exclusions; authorized installed-manager platform, correct-profile health and
+      owned cleanup; pinned debug/release/build/full lib/full native and exact-input
+      packaging logs; R5 focused commands/counts, unchanged-input attribution, protected
+      paths/version 0.39.0 and independent v141 push hold.'
+    refs:
+    - crates/cito-native/Cargo.toml
+    - packaging/homebrew/cito.rb
+    - crates/cito-native/tests/support/pi-bridge.mjs
+    - tests/macos/run_swift_tests.sh
+    - crates/cito-native/tests/support/distribution.rs
+    - crates/cito-native/src/core/plugins/tests.rs
+    - crates/cito-native/src/core/setup/launch_agent.rs
+    - packaging/test_release.py
+    - crates/cito-native/tests/support/site-clipboard.mjs
+    - crates/cito-native/tests/support/site-ui.test.mjs
+    - crates/cito-native/src/core/host_hub.rs
+    - crates/cito-native/tests/support/daemon/config_and_hubs.rs
+    - site/docs/hosting.html
+    - rust-toolchain.toml
+    depends_on:
+    - v140.consolidate
+    - v140.r1-gate-fixes
+    - v140.r2-channel-redaction
+    - v140.r3-share-probe-shutdown
+    - v140.r4-relocation-rollback
+    - v140.r5-website-env-inventory
+    agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-31T08:07:19.176373Z'
+    done_at: '2026-12-31T09:04:54.071419+00:00'
+    evidence: 'Independent PHASE_GATE / FULL PASS, 17/17 PROVEN, no exclusions/findings,
+      two nonblocking coverage warnings. git:d541adf0b188ec11f3174b99ed67219f46319551;
+      tested product d8580936dbe1254849720e70877cd87cec0a2d6f and the reused FULL
+      checkpoint differ from bound HEAD only in plan.yaml. /tmp/cito-v140-native-readiness.z8BuPE/gate.report.json
+      SHA-256 f6a075c8b832422e9e23b448478582600d5b5f3f64306a18f92c20569ac2e03c (shasum
+      -a 256 -c OK); review_report_validator.py --kind gate --binding gate.binding.json
+      returned valid=true, binding_checked=true, POSITIVE_GATE_EVIDENCE. Peer blind
+      10/10 PROVEN against the same HEAD, verified digest and binding. Exact-product
+      receipts: debug and release Clippy --locked --all-targets -D warnings passed,
+      release native --no-run passed, lib 1041 passed/9 ignored, native nextest 426
+      passed/4 skipped, website 42/42, packaging 82 passed/2 platform skips, Pi 9/9,
+      Swift headless 450 passed, Ruby syntax OK. #28 signed native macOS real RunAtLoad
+      and matching direct HTTP 200 followed by owned bootout, independent product
+      unpublish and unchanged protected baseline; same-product Linux actual PAM activation
+      and separate teardown corroborated. Aborted VZ and prior HTTP-less native runs
+      not counted. No new platform or historical suite assertion, no live modifications,
+      no push or release.'
+  - id: v140.r1-gate-fixes
+    name: 'W5-R1: Gate-Fix Repair Batch (CLI Redact/Stdio, Transport JSON, Linux PGID
+      Fallback, Receiver Lock Recheck & Claude Bind)'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver:\n1. [V140-CLI-REDACT] `core/cli/args.rs`, `core/setup/cli.rs`,\
+      \ `core/hub/cli.rs`: share `cli::unknown_flag` across `main.rs`, `args.rs`,\
+      \ `setup/cli.rs`, `hub/cli.rs` for unknown `--flag=value` (name-only stderr,\
+      \ zero value leak).\n2. [V140-CLI-REDACT+V140-SSE-TRANSPORT] `core/transport.rs`,\
+      \ `core/transport_tests.rs`, `tests/support/daemon/mcp_and_inbox.rs`: stop rewriting\
+      \ structured JSON object keys, protocol discriminators, or opaque values before\
+      \ typed consumption; redact credentials only in error/warning/diagnostic strings\
+      \ and presentation; keep echoed-secret and 5xx-conflict negative tests plus\
+      \ a real Hub->daemon->CLI test with bearer `\"entries\"`.\n3. [V140-WAKE-ORPHAN+V140-PROCESS-ID]\
+      \ `support/subprocess.rs`: keep Linux 6.9+ `pidfd_send_signal(..., PIDFD_SIGNAL_PROCESS_GROUP)`\
+      \ and add Linux 5.3-6.8 identity-safe fallback on `EINVAL`/`ENOSYS` (`same_process_instance`\
+      \ + PGID check + `kill(-pgid, sig)`).\n4. [V140-RECEIVER-BACKOFF] `core/daemon/poll.rs`,\
+      \ `core/receiver.rs`, `core/daemon/event_tests.rs`: recheck kernel identity\
+      \ and observed probe revision inside the lock/retirement predicate, with a regression\
+      \ holding a competing registration across exit/replace.\n5. [V140-CLI-STDIO]\
+      \ `core/setup/cli.rs`, `core/hub/cli.rs`, `tests/support/daemon/discovery_and_setup.rs`:\
+      \ replace bare `print!`/`println!` in `setup/cli.rs` and sibling `hub/cli.rs`\
+      \ plain-output entry points with broken-pipe-safe stdout writing.\n6. [V140-AGENT-PLUGINS-ATTR-DISCOVERY]\
+      \ `plugins/claude/tests.rs`, `plugin_support/ipc.rs`: stop discarding bind errors\
+      \ (`plugins/claude/tests.rs:258-277`) and inspect `plugin_support/ipc.rs:96-112`\
+      \ for any real race.\n\nImplementation Notes (Non-Binding):\n- `crate::core::cli::unknown_flag`\
+      \ and `crate::core::cli::write_stdout` are already re-exported from `crates/cito-native/src/core/cli/mod.rs`;\
+      \ `main.rs` already calls `cli::unknown_flag`. Check `core/cli/args.rs:606`,\
+      \ `core/setup/cli.rs:403`, and `core/hub/cli.rs:41` for raw `Unknown flag: {arg}`\
+      \ formatting.\n- In `core/transport.rs`, ensure `redact_response` does not mutate\
+      \ structured JSON payloads consumed by daemon/CLI callers; scope credential\
+      \ scrubbing to error/warning/diagnostic strings and presentation boundaries\
+      \ (`core/cli/output.rs` if needed).\n- Run `dse-closure` 1-hop sibling checks\
+      \ across each fixed mechanism so no symmetric peer branch remains unclosed.\n\
+      \nBoundary:\n- scope.allowed_paths:\n  - crates/cito-native/src/core/cli/args.rs\n\
+      \  - crates/cito-native/src/core/cli/output.rs\n  - crates/cito-native/src/core/setup/cli.rs\n\
+      \  - crates/cito-native/src/core/hub/cli.rs\n  - crates/cito-native/src/core/transport.rs\n\
+      \  - crates/cito-native/src/core/transport_tests.rs\n  - crates/cito-native/src/support/subprocess.rs\n\
+      \  - crates/cito-native/src/core/daemon/poll.rs\n  - crates/cito-native/src/core/receiver.rs\n\
+      \  - crates/cito-native/src/core/daemon/event_tests.rs\n  - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs\n\
+      \  - crates/cito-native/tests/support/daemon/discovery_and_setup.rs\n  - plugins/claude/tests.rs\n\
+      \  - crates/cito-native/src/plugin_support/ipc.rs\n- scope.blocked_paths: [\"\
+      plan.yaml\", \"crates/cito-native/Cargo.toml\", \"Cargo.lock\", \"bin/**\",\
+      \ \"plugins/*/bin/**\"]\n- Zero edits outside `allowed_paths`; preserve version\
+      \ `0.39.0`; no `git push`.\n\nAdmit:\n- All 6 items fixed with real Producer->Consumer\
+      \ regressions, `cargo clippy --locked --all-targets -- -D warnings`, `cargo\
+      \ test --locked --lib`, `cargo test --locked --bin cito-plugin-claude`, and\
+      \ targeted `daemon::(mcp_and_inbox|discovery_and_setup)` native tests PASS with\
+      \ zero warnings.\n\nRecovery:\n- If an unforeseen cross-file caller outside\
+      \ `allowed_paths` blocks compilation or test closure, stop and report exact\
+      \ symbol/file anchors rather than editing out-of-scope files."
+    verification: cargo clippy --locked --all-targets -- -D warnings && cargo test
+      --locked --lib && cargo test --locked --bin cito-plugin-claude && cargo nextest
+      run --locked --test native -E 'test(/^daemon::(mcp_and_inbox|discovery_and_setup)::/)'
+    refs:
+    - crates/cito-native/src/core/cli/args.rs
+    - crates/cito-native/src/core/cli/output.rs
+    - crates/cito-native/src/core/setup/cli.rs
+    - crates/cito-native/src/core/hub/cli.rs
+    - crates/cito-native/src/core/transport.rs
+    - crates/cito-native/src/core/transport_tests.rs
+    - crates/cito-native/src/support/subprocess.rs
+    - crates/cito-native/src/core/daemon/poll.rs
+    - crates/cito-native/src/core/receiver.rs
+    - crates/cito-native/src/core/daemon/event_tests.rs
+    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
+    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs
+    - plugins/claude/tests.rs
+    - crates/cito-native/src/plugin_support/ipc.rs
+    depends_on:
+    - v140.consolidate
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-30T22:03:29.777922Z'
+    done_at: '2026-12-30T22:20:30.883198+00:00'
+    evidence: 'Integrated c90783ab820b1658e34316b0c408e75bbf1f3c6a onto local main
+      (worktree removed, branch deleted, disk +2,349 MB, 72 GB free, codegraph synced
+      12 files/577 nodes, git diff --check clean). Closed all 5 PHASE_GATE/FULL blocking
+      findings + real macOS backlog bug: (1) setup/hub CLI reuse cli::unknown_flag
+      (zero secret value leak); (2) transport redaction scoped to diagnostic text,
+      preserving JSON keys/IDs/conflict snapshots (bearer="entries" end-to-end Hub->daemon->find
+      passes); (3) Linux 5.3-6.8 PIDFD_SIGNAL_PROCESS_GROUP EINVAL/ENOSYS identity-safe
+      fallback (unit test added, Linux runtime unexecuted on macOS); (4) single registration
+      lock + kernel identity/revision recheck across probe retirement (contention
+      regression passes); (5) setup/hub stdout use broken-pipe-safe writer (JSON/plain
+      status exit 0, invalid config exits 1); (6) Claude bind retains errno and fixes
+      live full-backlog ECONNREFUSED stale cleanup. Verified: Clippy --all-targets
+      -D warnings 0 warnings, lib 1,039/0/8 ignored, cito-plugin-claude 19/0, nextest
+      mcp_and_inbox|discovery_and_setup 163/0.'
+  - id: v140.r2-channel-redaction
+    name: 'W5-R2: Redact Request Credentials in Hub Channel Diagnostics'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver:\n- [V140-CLI-REDACT] `core/transport.rs`: request\
+      \ credentials echoed in diagnostic text of an HTTP 200 Hub RPC result must not\
+      \ reach the public daemon `/ui` receipt or emitted companion frames. Cover `human_channels_test`\
+      \ `result.error`, `human_channels_configure` `result.inventory_warning`, and\
+      \ reachable same-mechanism diagnostic siblings established by a Hub producer\
+      \ → transport → daemon receipt/frame consumer census. Preserve diagnostic meaning,\
+      \ real warning presence, codes, HTTP and operation status, settlement and commit\
+      \ semantics, protocol fields and values, durable/opaque identity, authoritative\
+      \ snapshots, and original wire-byte accounting. Do not reintroduce broad recursive\
+      \ redaction.\n- `core/transport_tests.rs` and `tests/support/daemon/human_and_channels.rs`:\
+      \ add focused coverage and a before/after regression through a real sandbox\
+      \ Hub, configured Human Channel subprocess and daemon. Check actual `/ui` receipts\
+      \ and correlated companion frames, including test-result and settings frames\
+      \ as applicable; prove diagnostics still exist and only credential text is masked,\
+      \ with both named Hub branches exercised. Keep credential/protocol collisions\
+      \ and the 5xx conflict-cache negative controls.\n\nImplementation Notes (Non-Binding):\n\
+      - R2 `gate.report.json` (`/tmp/cito-v140-bindings-r2/gate.report.json`) is FULL\
+      \ FAIL (9 proven, 1 disproven, 7 unproven); the real test-result leak was observed,\
+      \ and the configure warning is a source-confirmed sibling. The reviewed target\
+      \ `38887df63385f6ffd70bb1e6a8713f7746f5faea` differed from product `c90783ab820b1658e34316b0c408e75bbf1f3c6a`\
+      \ only in `plan.yaml`.\n- Census witnesses under `crates/cito-native/src/core/`:\
+      \ `transport.rs:100-121,671-679`; `hub/channels.rs:350-359,393-415`; `daemon/channels.rs:458-463,701-764`.\
+      \ Preserve existing projection shape; check each affected emitted surface, without\
+      \ adding fields solely for a test.\n- The peer was inconclusive; shared-Hub\
+      \ and Telegram observations and other unproven requirements remain with the\
+      \ existing independent terminal pair. They are not grounds to schedule code\
+      \ changes here.\n\nBoundary:\n- scope.allowed_paths:\n  - crates/cito-native/src/core/transport.rs\n\
+      \  - crates/cito-native/src/core/transport_tests.rs\n  - crates/cito-native/tests/support/daemon/human_and_channels.rs\n\
+      - scope.blocked_paths: [\"plan.yaml\", \"crates/cito-native/Cargo.toml\", \"\
+      Cargo.lock\", \"bin/**\", \"plugins/*/bin/**\"]\n- Keep version `0.39.0`. Sandbox\
+      \ only with dummy credentials; no live state, installation or profile changes,\
+      \ push, tag or release.\n\nAdmit:\n- Focused transport and native Human/Channel\
+      \ tests plus the existing real Hub→daemon→CLI protocol-collision control pass.\
+      \ Record the before/after runtime receipt/frame result and sibling census. This\
+      \ evidence does not replace the independent same-target verifier PASS and FULL\
+      \ gate PASS.\n\nRecovery:\n- If an additional file is proven necessary, report\
+      \ the exact path, caller/producer/consumer and counterexample for scope admission\
+      \ before editing it. Report missing observations separately from reproduced\
+      \ defects. Tear down sandbox processes and state on all exits."
+    verification: 'cargo test --locked --lib core::transport::tests:: && cargo nextest
+      run --locked --test native -E ''test(/^daemon::human_and_channels::/) | test(cli_find_preserves_snapshot_entries_when_the_bearer_matches_the_field_name)''
+      && git diff --check'
+    evidence_template: Product SHA; real sandbox Hub + configured subprocess + daemon
+      before/after commands and sanitized HTTP receipt/companion-frame observations
+      for the test error and configure warning; producer/consumer sibling census with
+      scope rationale; collision, 5xx conflict-cache and focused test results; protected-path,
+      version and sandbox cleanup receipts; remaining observations separately marked
+      unproven.
+    refs:
+    - crates/cito-native/src/core/transport.rs
+    - crates/cito-native/src/core/transport_tests.rs
+    - crates/cito-native/src/core/hub/channels.rs
+    - crates/cito-native/src/core/daemon/channels.rs
+    - crates/cito-native/tests/support/daemon/human_and_channels.rs
+    - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
+    depends_on:
+    - v140.r1-gate-fixes
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-31T03:52:16.880477Z'
+    done_at: '2026-12-31T04:06:28.606244+00:00'
+    evidence: 'Fast-forwarded reviewed product 8844c6f115eee5eef227c11e0b116d4e987b4751;
+      three allowed files only, 0.39.0 unchanged, protected-path and cumulative whitespace
+      checks clean, CodeGraph synced. /tmp/cito-r2-channel.HiHrUE/{before,after}.log:
+      same authenticated_channel_diagnostics_mask_the_bearer_in_receipts_and_frames
+      Nextest probe failed before and passed after, with real token-auth Hub, channel
+      subprocess, daemon /ui and companion frames. Failed Test error/detail and poll-warning
+      row masked in receipt/correlated frames; 200, ok:false, effect_unknown:true
+      and uncommitted settlement preserved. Real post-commit inventory warning masked
+      in Configure HTTP receipt, persisted toggle and committed:true preserved; settings
+      frame still projects only its separate maintenance/inventory diagnostics. Census
+      reviewed configure/disconnect/legacy pair-cancel/list warning paths and preserved
+      non-warning text, opaque IDs, codes/status/snapshots and wire budget. Transport
+      41 passed including 5xx/cache and wire budget; native channel + bearer/field
+      collision selected cone 29 passed; focused Clippy passed with -D warnings; sandbox
+      and build cleanup attested in cleanup.log. Companion protocol frames exercised,
+      not rendered GUI. Independent verifier/FULL and outstanding runtime observations
+      remain separate.'
+  - id: v140.r3-share-probe-shutdown
+    name: 'W5-R3: Settle Shared Hub Advertisement Probes on Daemon Shutdown'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver:\n- [V140-SHARE-HOST / #19a] `core/host_hub.rs:tailscale_advertised_host`\
+      \ and `core/daemon/runtime.rs:run_daemon_inner`: keep Shared Hub probe/query\
+      \ work bounded and nonblocking for callers. Once daemon shutdown is fenced,\
+      \ admit no new advertisement subprocess; on signal/normal and serving-error\
+      \ shutdown, terminate or let settle within the existing cancellation/deadline\
+      \ bound, reap the admitted child, and leave no running probe group before daemon\
+      \ exit. Any worker join occurs outside both service and cache locks. Preserve\
+      \ asynchronous host refresh, pure/nonblocking settings projection, successful\
+      \ advertisement (including IPv6-only LAN), failed Stop semantics, and unrelated\
+      \ Hub progress during a stall.\n- `tests/support/daemon/config_and_hubs.rs`:\
+      \ exercise a real sandbox daemon with a controlled external status discovery\
+      \ collaborator that enters real stalled DNS or blocks behind a synchronization\
+      \ point. Cover idle/no-child removal, successful result/public projection, and\
+      \ SIGTERM with a confirmed in-flight child. Assert prompt daemon/listener exit\
+      \ and child/group settlement by daemon exit, before fixture cleanup, without\
+      \ an unrelated poll stall.\n\nImplementation Notes (Non-Binding):\n- R3 verifier\
+      \ CONTRADICTION (8/9 proven) on acceptance target `cb49901ee742731e1c34933628f7a10335235b14`,\
+      \ plan-only delta from product `8844c6f115eee5eef227c11e0b116d4e987b4751`. `/tmp/cito-v140-bindings-r3.PraTwz/blind-verify.report.json`\
+      \ SHA-256 `45b7cf1b375cc9ec1dca0b77349aa1ffb8e6fbf4fe8d3b37a529b41063e0b797`.\
+      \ `dns-stall-repro.log:10-23` in the same directory: another Hub connected;\
+      \ SIGTERM exited 0 in 32 ms; the probe was sleeping, PPid 1 and retrying DNS\
+      \ 5517 ms after exit, until fixture cleanup. Isolated Linux fixture source:\
+      \ `/tmp/larva-agent-artifacts/cito-v140-r3.nBIIQ2/`.\n- `core/host_hub.rs:38-71,98-133`\
+      \ has a bounded subprocess runner inside a detached worker; `core/daemon/runtime.rs:280-342`\
+      \ joins other workers but not that nested worker. Inspect callers in `core/daemon/host_server.rs`\
+      \ and `core/daemon/projection/settings.rs`; existing owned PGID teardown in\
+      \ `support/subprocess.rs:289-503` is available. Private design is the implementer's\
+      \ choice. No new subprocess engine or change to the unrelated self-join validation\
+      \ `getaddrinfo` thread is required.\n\nBoundary:\n- scope.allowed_paths:\n \
+      \ - crates/cito-native/src/core/host_hub.rs\n  - crates/cito-native/src/core/daemon/runtime.rs\n\
+      \  - crates/cito-native/tests/support/daemon/config_and_hubs.rs\n- scope.blocked_paths:\
+      \ [\"plan.yaml\", \"crates/cito-native/Cargo.toml\", \"Cargo.lock\", \"bin/**\"\
+      , \"plugins/*/bin/**\"]\n- Only the proven advertisement-probe shutdown defect;\
+      \ no unrelated runtime gap work. Keep version `0.39.0`; sandbox only, no real\
+      \ services/credentials, live profiles, app or global network changes, push,\
+      \ tag or release.\n\nAdmit:\n- Focused native test cone, Clippy and whitespace\
+      \ checks pass. Compare the R3 reproduction before and after in an isolated Linux\
+      \ runtime when feasible, binding receipts to both targets. Account for the macOS\
+      \ discovery boundary: report what was actually exercised, and leave unexercised\
+      \ macOS wildcard/DNS behavior unproven; a loopback-only check is not that evidence.\
+      \ Implementation evidence does not replace same-target independent verifier\
+      \ PASS and FULL gate PASS.\n\nRecovery:\n- Before editing outside scope, report\
+      \ the exact necessary path, caller/seam and counterexample for scope admission.\
+      \ Separate untested platform observations from reproduced defects. Clean up\
+      \ all fixture processes/groups and state on every exit."
+    verification: Run the new Shared Hub probe regression and targeted native settings
+      projection, IPv6 wildcard advertisement, and Stop-sharing tests; run focused
+      Clippy with -D warnings and git diff --check. Record isolated R3 before/after
+      runtime receipts as described in Admit.
+    evidence_template: Record exact product SHAs, platform/isolation and commands;
+      baseline child leak and repaired shutdown/child reap bound before fixture cleanup
+      (exit status, elapsed time, child/group identity); idle/no-child, success/projection,
+      unrelated Hub progress, Stop/IPv6 controls; test/Clippy results, macOS proof
+      limits, protected paths and cleanup.
+    refs:
+    - crates/cito-native/src/core/host_hub.rs
+    - crates/cito-native/src/core/daemon/runtime.rs
+    - crates/cito-native/src/core/daemon/host_server.rs
+    - crates/cito-native/src/core/daemon/projection/settings.rs
+    - crates/cito-native/src/support/subprocess.rs
+    - crates/cito-native/tests/support/daemon/config_and_hubs.rs
+    depends_on:
+    - v140.r2-channel-redaction
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-31T04:27:55.987652Z'
+    done_at: '2026-12-31T04:45:59.064287+00:00'
+    evidence: 'Reviewed and fast-forwarded f02b59d270a93bfce21b0ad1984d8292a25ac86d,
+      three allowed paths only. Retired detached advertisement worker; existing daemon-owned
+      host worker hosts 30s status probe, settings only reads cache; existing request_shutdown/host-worker
+      join and run_piped_command progress + owned PGID teardown reused, no supervisor
+      or unrelated self-join change. Clippy scoped -D warnings, rustfmt/diff check
+      clean, required native selection 13/13 and both added cases passed 5 stress
+      iterations. Bound base counterexample cb49901e / product 8844c6f1 in /tmp/cito-v140-bindings-r3.PraTwz/dns-stall-repro.log:
+      exit 0 in 32 ms, reparented probe still active after 5.517 s. Same isolated
+      DNS workload after: unrelated Hub connected 71 ms while DNS unanswered, exit
+      0 in 216 ms, both admitted probe PID and group absent before fixture cleanup
+      (/tmp/cito-v140-r3-implementation-linux-after.log); macOS real daemon with FIFO-blocked
+      status collaborator confirmed explicit idle, successful projection, active SIGTERM
+      with concurrent Hub progress, not real Tailscale/wildcard stalled DNS. Native/Clippy/stress
+      logs /tmp/cito-v140-r3-implementation-{cone,clippy,repeat}.log. No live/remote
+      effects; 0.39.0 and protected paths unchanged, CodeGraph synced. Independent
+      verifier/FULL remain separate.'
+  - id: v140.r4-relocation-rollback
+    name: 'W5-R4: Restore Finder Relocation Rollback and Close Lifecycle Evidence
+      Gaps'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver:\n- [V140-UPDATER-ROLLBACK #26(c)] `core/setup/{relocation,cli,bundle_install}.rs`:\
+      \ if the installed launcher fails after startup or final health fails while\
+      \ the replacement is alive, independently establish authority over that exact\
+      \ profile, process instance and published bundle generation without using health.\
+      \ Settle only that replacement and restore the displaced bundle generation or\
+      \ vacancy. Preserve peer/profile refusal, generation and owner fences, and forward-data\
+      \ protections: never downgrade migrated SQLite, lose new writes, or broaden\
+      \ stop authority.\n- `tests/support/distribution.rs`: signed disposable native\
+      \ Producer→Consumer regression across actual launcher and rollback, observing\
+      \ live unresponsive and launcher-failure-after-startup cases, existing no-daemon\
+      \ failure, peer/profile refusal and original/vacancy controls as applicable.\
+      \ Assert restoration and settlement before fixture cleanup.\n- [V140-PROCESS-ID\
+      \ #25] `core/plugins/tests.rs:handover_preserves_current_and_stops_stale_or_legacy_daemons`:\
+      \ rerun the Linux failure, distinguish product from fixture with bounded native\
+      \ evidence, and prove correct-profile stale handover and wrong-profile refusal\
+      \ across prefixes with real daemon health and identity/authority controls. Change\
+      \ only a demonstrated narrow cause; do not relax assertions.\n- [V140-SETUP-LIFECYCLE\
+      \ #28] Obtain actual manager load, healthy installed daemon and owned teardown\
+      \ receipts through existing observers in a genuinely isolated, authorized manager.\
+      \ Evidence only; no speculative setup change.\n\nImplementation Notes (Non-Binding):\n\
+      - R4 validated FULL contradiction at `ba6f7accece3b25257265df1ab046db0fb2f4fda`\
+      \ (product `f02b59d270a93bfce21b0ad1984d8292a25ac86d`), `/tmp/cito-v140-bindings-r4.aNJcj8/gate.report.json`:\
+      \ 14 PROVEN, 1 DISPROVEN (#26(c)), 2 UNPROVEN (#25/#28). The contradiction is\
+      \ source-reachable, not a runtime incident. `setup/relocation.rs:229-265`, `setup/cli.rs:191-194`,\
+      \ `setup/bundle_install.rs:128-155` and the profile `daemon.lock` show the health-dependent\
+      \ identification: the live replacement is refused as a peer or holds the owner\
+      \ lock, leaving the replacement published and original staged. Reuse existing\
+      \ native lifecycle/ownership mechanisms; no general supervisor, state machine\
+      \ or shim. Do not change post-migration signed-updater policy.\n- #25: `gate-linux-process.log`\
+      \ and `gate-linux-process-runner.log` in the R4 directory each report `Cannot\
+      \ verify daemon home directory (compatible=false)` at `core/plugins/tests.rs:1231`.\
+      \ This is not proof of a product failure. Diagnose using the existing launcher/profile\
+      \ checks and `plugin_support/process.rs`; retain same-user, canonical profile,\
+      \ executable/role and process-instance checks, including boot/pidfd protections.\
+      \ Preserve wrong-profile and unrelated-process stay controls. Do not retry or\
+      \ reroute the previously provider-filtered probe.\n- #28: `packaging/test_release.py:932-966`\
+      \ observes the installed Linux daemon with a reachable isolated systemd user\
+      \ manager. On macOS, `setup/launch_agent.rs:verify_job` deliberately skips launchctl\
+      \ for alternate HOME; use only an authorized disposable account/VM with a real\
+      \ GUI manager domain and matching account HOME. If inaccessible, state the exact\
+      \ observed missing prerequisite, platform and observer; keep it UNPROVEN. Rendered\
+      \ files, alternate HOME and manager stubs do not prove real load/health/teardown.\n\
+      \nBoundary:\n- scope.allowed_paths:\n  - crates/cito-native/src/core/setup/relocation.rs\n\
+      \  - crates/cito-native/src/core/setup/bundle_install.rs\n  - crates/cito-native/src/core/setup/cli.rs\n\
+      \  - crates/cito-native/src/core/setup/removal.rs\n  - crates/cito-native/src/core/plugins/daemon.rs\n\
+      \  - crates/cito-native/src/core/plugins/mod.rs\n  - crates/cito-native/src/plugin_support/process.rs\n\
+      \  - crates/cito-native/src/core/plugins/tests.rs\n  - crates/cito-native/src/core/setup/tests.rs\n\
+      \  - crates/cito-native/tests/support/distribution.rs\n  - crates/cito-native/tests/support/daemon/discovery_and_setup.rs\n\
+      - scope.blocked_paths: [\"plan.yaml\", \"crates/cito-native/Cargo.toml\", \"\
+      Cargo.lock\", \"bin/**\", \"plugins/*/bin/**\"]\n- Limit changes to rollback/ownership\
+      \ and its test cone; #25 changes only for a proven narrow cause, #28 evidence\
+      \ only. Use isolated disposable profiles, bundles and processes; no live `~/.cito`,\
+      \ installed app, host daemon or service-manager mutation. No credential handoff,\
+      \ tag, release, version change or DLT. No push before a separate independent\
+      \ v141 FULL PASS; v140 FULL is not v141 acceptance.\n\nAdmit:\n- Focused signed\
+      \ native relocation and affected setup/launcher/ownership checks pass. Bind\
+      \ before/after and Linux/manager receipts to exact product SHAs, commands, platforms\
+      \ and isolation. Identify any missing prerequisite without treating it as a\
+      \ defect or pass. The peer terminal barrier still requires independent PHASE_GATE\
+      \ / FULL 17/17 and exact-product aggregate verification.\n\nRecovery:\n- Reconcile\
+      \ fixture-owned process/group and staging/manager cleanup on every exit. If\
+      \ process/profile/generation authority is uncertain, fail closed without signaling\
+      \ a peer or overwriting protected state. Report any demonstrated need outside\
+      \ allowed paths before editing; no live-host fallback."
+    verification: Run focused signed macOS native Finder relocation and affected setup/ownership
+      tests; rerun the failing Linux cross-prefix test and exercise real correct/wrong-profile
+      handover; collect authorized isolated installed-manager receipts or document
+      the precise observed missing prerequisite. Run focused Clippy with -D warnings
+      and git diff --check. Full exact-product commands belong to the terminal barrier.
+    evidence_template: Exact base/repair product SHAs, platform/isolation, commands,
+      exits and logs; observed replacement instance/profile/generation, health/failure
+      ordering, settlement before fixture cleanup, original/vacancy restoration and
+      peer/data controls; Linux failure classification and rerun plus real cross-prefix
+      controls; isolated manager job/health/owned teardown or precise missing prerequisite;
+      focused tests, Clippy, whitespace, protected paths and cleanup.
+    refs:
+    - crates/cito-native/src/core/setup/relocation.rs
+    - crates/cito-native/src/core/setup/bundle_install.rs
+    - crates/cito-native/src/core/setup/cli.rs
+    - crates/cito-native/src/core/setup/removal.rs
+    - crates/cito-native/src/core/plugins/daemon.rs
+    - crates/cito-native/src/core/plugins/mod.rs
+    - crates/cito-native/src/plugin_support/process.rs
+    - crates/cito-native/src/core/plugins/tests.rs
+    - crates/cito-native/src/core/setup/tests.rs
+    - crates/cito-native/tests/support/distribution.rs
+    - crates/cito-native/tests/support/daemon/discovery_and_setup.rs
+    - crates/cito-native/src/core/daemon/runtime.rs
+    - crates/cito-native/src/core/setup/launch_agent.rs
+    - packaging/test_release.py
+    depends_on:
+    - v140.r3-share-probe-shutdown
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-31T05:14:20.353075Z'
+    done_at: '2026-12-31T05:55:38.521254+00:00'
+    evidence: 'Fast-forwarded implementation c4fe680597052b8371e7d076972ea0c7ff2578aa
+      and forward fix 8fb6f979e181b7d408a89cdd75d41d03d42d520a onto clean local main;
+      rebase onto recorded base 554ca34d was a no-op. Inspected all seven allowed-file
+      diffs and unchanged protected paths from a19189ca; git diff --check clean. Finder
+      launcher now grants health-independent rollback provenance from actual spawn,
+      checks profile and published generation plus VerifiedProcess/executable/role/lock
+      fences, leaves actual peers alone and preserves SQLite writes. Signed real-launcher
+      macOS repro failed on baseline, then original/vacancy restoration and concurrent-owner
+      controls passed; baseline log and first 5 native PASS / 74 lib PASS (2 ignored),
+      focused Clippy, formatting, exact commands in /tmp/cito-v140-r4-receipt.dlsWo9/RECEIPT.md.
+      Reparenting independently observed on macOS; admission control before fix stopped
+      the independent stale fixture and issued two health requests, after fix startup
+      restriction survived parent exit, refused stale takeover before revalidation,
+      and left owner alive. Final exact 8fb6f979 tests: signed Finder native 2/2 and
+      scoped admission 4/4, Clippy --lib --tests -D warnings plus rustfmt and diff-check
+      pass; /tmp/cito-v140-r4-receipt.dlsWo9/REPARENT.md. Linux fixture readiness-only
+      synchronization fixed checked-in failure; original handover and unrelated-process
+      controls pass on Linux, actual v0.38.0→0.39.0 cross-prefix wrong profile left
+      old PID/identity healthy and correct profile handed over with reaped teardown
+      (linux-after.log). Forward diff is macOS-specific, unchanged Linux inputs. #28
+      actual manager load/health and owned teardown remain UNPROVEN: authorized container
+      is docker-init with no systemctl/user bus; alternate HOME deliberately disables
+      host launchctl and no authorized isolated macOS GUI domain was available. Implementation
+      records this exact prerequisite per step; both terminal peers still require
+      same-HEAD independent FULL evidence and exact-product aggregate commands. No
+      live changes, version bump, push, tag, release or DLT.'
+  - id: v140.r5-website-env-inventory
+    name: 'W5-R5: Classify the Debug-Only Tailscale Fixture in the Website Environment
+      Inventory'
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [V140-SHARE-HOST / R5 inventory] `crates/cito-native/tests/support/site-clipboard.mjs:internalEnv`
+      — classify exactly `CITO_TEST_TAILSCALE_BIN` in the existing internal-name set.
+      Keep the raw-source scanner and strict set equality against the published hosting
+      inventory unchanged; all genuine operator variables must still be checked. Do
+      not publish the key, add a pattern exemption, obscure the lookup, change the
+      Rust hook or test runtime, or weaken the assertion.
+
+
+      Implementation Notes (Non-Binding):
+
+      - `/tmp/cito-v140-bindings-r5.6zhDqv/{gate.report.json,gate.binding.json,gate-coverage.md}`:
+      validated CONTRADICTION on bound HEAD `0ce315e2d32e260bbffe4534880ec346f602a131`,
+      product `8fb6f979e181b7d408a89cdd75d41d03d42d520a` (Cito 0.39.0, Rust pin 1.93.1):
+      15 PROVEN, 1 DISPROVEN, 1 UNPROVEN. The parent reproduced the targeted Node
+      assertion; `distribution.rs:232-250` invokes the website tests and full native
+      Nextest exited 100 (271 passed, 1 failed, 4 ignored, 154 runnable not reached).
+      This is a validation/inventory defect only; the observed Shared Hub runtime
+      leaves are positive.
+
+      - The only product read is in the `#[cfg(debug_assertions)]` block of `crates/cito-native/src/core/host_hub.rs:45-53`;
+      fixture inputs are in `crates/cito-native/tests/support/daemon/config_and_hubs.rs`.
+      This is guard evidence for this exact name, not for all debug reads or all test-prefixed
+      names. #28 is a separate unproven environment prerequisite for both terminal
+      peers, not a second repair or an AGENTS change.
+
+
+      Boundary:
+
+      - scope.allowed_paths: ["crates/cito-native/tests/support/site-clipboard.mjs"]
+
+      - scope.blocked_paths: ["plan.yaml", "crates/cito-native/Cargo.toml", "Cargo.lock",
+      "bin/**", "plugins/*/bin/**"]
+
+      - No production inputs, website content, fixtures outside the allowed file,
+      runtime/manager state, live profile, installed app, credential handoff, tag,
+      release, version or DLT changes. Do not retry or reroute the previously provider-filtered
+      probe. No push before separate v141 PHASE_GATE / FULL PASS.
+
+
+      Admit:
+
+      - Both Node checks pass with exact commands, product SHA, Node version, exits
+      and test/pass/fail/skip counts. Show the diff and attest from Git that all production
+      inputs (including hook, manifests and published site) and remaining fixtures
+      are unchanged from the R5 product. Both pending peers consume this repair on
+      the same new HEAD; the full exact-target native Nextest belongs to v140.gate
+      and is not satisfied by the focused result.
+
+
+      Recovery:
+
+      - If the exact classification does not settle the assertion or the diff exceeds
+      the one-file boundary, stop and report the observed failure without expanding
+      scope or masking it.'
+    verification: Run `node --test --test-name-pattern='hosting environment tables
+      match production environment reads' crates/cito-native/tests/support/site-clipboard.mjs`
+      (one matching test must pass) and the complete focused website suite `node --test
+      crates/cito-native/tests/support/site-clipboard.mjs crates/cito-native/tests/support/site-ui.test.mjs`
+      (unfiltered, no failed tests; account for skips). Report actual counts for both.
+      Run `git diff --check 8fb6f979e181b7d408a89cdd75d41d03d42d520a HEAD` and `git
+      diff --name-only 8fb6f979e181b7d408a89cdd75d41d03d42d520a HEAD`; distinguish
+      Plan-only lifecycle differences from the sole allowed test-file change and verify
+      a clean final tree. Do not run full native Nextest in this step.
+    evidence_template: 'Exact repair product SHA; exact Node commands/version, exits
+      and test/pass/fail/skip counts; whitespace and changed-path receipts; explicit
+      attestation of unchanged production and other fixture inputs; full Nextest and
+      #28 remain terminal obligations.'
+    refs:
+    - crates/cito-native/tests/support/site-clipboard.mjs
+    - crates/cito-native/tests/support/site-ui.test.mjs
+    - crates/cito-native/tests/support/distribution.rs
+    - crates/cito-native/src/core/host_hub.rs
+    - crates/cito-native/tests/support/daemon/config_and_hubs.rs
+    - site/docs/hosting.html
+    - .github/workflows/pages.yml
+    depends_on:
+    - v140.r4-relocation-rollback
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-31T06:30:34.512349Z'
+    done_at: '2026-12-31T06:33:52.452639+00:00'
+    evidence: 'Rebased worker commit 3810e1e22e5a1a7564dfae141f6830eb5379c748 onto
+      dc263c1b8cfc3999e09c2eeb343eeeed18110247 (Plan-only #28 clarification) and fast-forwarded
+      candidate d8580936dbe1254849720e70877cd87cec0a2d6f. Git verified identical non-Plan
+      tree to worker''s tested commit and identical site-clipboard.mjs blob, so exact
+      same test inputs. Only write was adding exact `CITO_TEST_TAILSCALE_BIN` to `internalEnv`
+      in crates/cito-native/tests/support/site-clipboard.mjs:817; raw-source scanner
+      and strict inventory comparison unchanged, debug fixture remains unpublished.
+      `git diff --check 8fb6f979..d8580936` exit 0; non-Plan diff from 8fb6f979 only
+      that single test line, preserving production inputs, user docs, hook and other
+      fixtures. Worker under Node v26.15.0: `node --test --test-name-pattern=''hosting
+      environment tables match production environment reads'' crates/cito-native/tests/support/site-clipboard.mjs`
+      exit 0, 1 passed/0 failed/0 skipped; `node --test crates/cito-native/tests/support/site-clipboard.mjs
+      crates/cito-native/tests/support/site-ui.test.mjs` exit 0, 42 passed/0 failed/0
+      skipped. Parent had reproduced pre-fix targeted exit 1; R5 full Nextest failure
+      receipt retained on prior product. Full exact-target Nextest belongs to terminal
+      gate and remains outstanding; #28 dual real-manager verification lacks approved
+      isolated targets and remains UNPROVEN. No push, tag, release, version, v141,
+      DLT or live state change.'

@@ -261,6 +261,24 @@ fn antigravity_offline_setup_preserves_denies_ownership_and_permissions() {
         7
     );
     assert_eq!(stored["plugins"]["cito"]["enabled"], true);
+    let pretty = format!("{}\n", serde_json::to_string_pretty(&stored).unwrap());
+    fs::write(&config, &pretty).unwrap();
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o4600)).unwrap();
+    assert_eq!(
+        fs::metadata(&config).unwrap().permissions().mode() & 0o7777,
+        0o4600
+    );
+    assert_eq!(apply(false, true)["actions"][0]["status"], "updated");
+    assert_eq!(
+        fs::metadata(&config).unwrap().permissions().mode() & 0o7777,
+        0o4600
+    );
+    assert_eq!(apply(false, false)["actions"][0]["status"], "updated");
+    assert_eq!(
+        fs::metadata(&config).unwrap().permissions().mode() & 0o7777,
+        0o600
+    );
+    assert_eq!(fs::read_to_string(&config).unwrap(), pretty);
     fs::write(
         &mcp,
         r#"{"mcpServers":{"cito":{"command":"/opt/bin/cito-mcp"}}}"#,
@@ -290,7 +308,10 @@ fn antigravity_offline_setup_preserves_denies_ownership_and_permissions() {
         f.plugin(ANTIGRAVITY, json!({"op":"setup_remove"}))["ok"],
         true
     );
-    assert!(activity.exists(), "Shared root must retain unowned directories");
+    assert!(
+        activity.exists(),
+        "Shared root must retain unowned directories"
+    );
     assert!(!plugin.exists() && !hooks.exists());
     denied["userSettings"]["globalPermissionGrants"]["allow"] = json!(["unrelated"]);
     assert_eq!(cito_native::support::read_json(&config).unwrap(), denied);
@@ -304,6 +325,10 @@ fn antigravity_online_setup_reads_first_frame_and_never_falls_back_after_rpc_fai
     let config_path = f.home.join(".gemini/config/config.json");
     fs::create_dir_all(config_path.parent().unwrap()).unwrap();
     fs::write(&config_path, r#"{"diskOnly":true}"#).unwrap();
+    let plugin = config_path.parent().unwrap().join("plugins/cito");
+    let lock = config_path.with_file_name("config.json.lock");
+    let rpc_lock = lock.clone();
+    let rpc_files = plugin.clone();
     let online = json!({"plugins":{"cito":{"enabled":false}},"userSettings":{"globalPermissionGrants":{"allow":["other"],"deny":["preserve"]}}});
     let state = Arc::new(Mutex::new((online.clone(), Vec::new(), 2u8, true)));
     enum Handoff {
@@ -312,6 +337,7 @@ fn antigravity_online_setup_reads_first_frame_and_never_falls_back_after_rpc_fai
         Timeout { remove_record: bool },
         Replace(u16),
         Reply(u16),
+        BlockPublication,
     }
     let record = f.home.join(".gemini/antigravity/daemon/hub_mock.json");
     let aside = record.with_extension("aside");
@@ -331,6 +357,10 @@ fn antigravity_online_setup_reads_first_frame_and_never_falls_back_after_rpc_fai
                 }
                 return ConnectReply::WaitForDisconnect;
             }
+            Handoff::BlockPublication if method == "JetboxSubscribeToState" => {
+                fs::create_dir_all(rpc_files.join("hooks.json")).unwrap();
+                *handoff = Handoff::None;
+            }
             Handoff::Remove if method == "JetboxSubscribeToState" => {
                 fs::rename(&record_rpc, &aside_rpc).unwrap();
                 *handoff = Handoff::None;
@@ -347,10 +377,26 @@ fn antigravity_online_setup_reads_first_frame_and_never_falls_back_after_rpc_fai
             "JetboxSubscribeToState" => {
                 ConnectReply::Frame(*flags, json!({"appState":{},"userConfig":config}))
             }
-            "JetboxWriteState" if *fail => ConnectReply::Json(500, json!({"code":"internal"})),
             "JetboxWriteState" => {
-                *config = req["userConfig"].clone();
-                ConnectReply::Json(200, json!({}))
+                assert!(rpc_lock.is_file());
+                assert!(
+                    cito_native::support::FileLock::try_acquire_exclusive(&rpc_lock)
+                        .unwrap()
+                        .is_none(),
+                    "config.json.lock must be held during the live write"
+                );
+                for file in ["plugin.json", "mcp_config.json", "hooks.json"] {
+                    assert!(
+                        rpc_files.join(file).is_file(),
+                        "Missing {file} at grant commit"
+                    );
+                }
+                if *fail {
+                    ConnectReply::Json(500, json!({"code":"internal"}))
+                } else {
+                    *config = req["userConfig"].clone();
+                    ConnectReply::Json(200, json!({}))
+                }
             }
             "RefreshMcpServers" => {
                 assert_eq!(req, json!({}));
@@ -377,6 +423,7 @@ fn antigravity_online_setup_reads_first_frame_and_never_falls_back_after_rpc_fai
         failed["message"].as_str().unwrap().contains("state frame"),
         "{failed}"
     );
+    assert!(!plugin.exists() && !lock.exists());
     state.lock().unwrap().2 = 0;
     let failed = call("setup_apply", false);
     assert!(
@@ -386,9 +433,13 @@ fn antigravity_online_setup_reads_first_frame_and_never_falls_back_after_rpc_fai
             .contains("state write failed"),
         "{failed}"
     );
-    let plugin = config_path.parent().unwrap().join("plugins/cito");
-    assert!(!plugin.exists());
-    assert!(!config_path.with_file_name("config.json.lock").exists());
+    // A write with an uncertain receipt may have reached the host; keep the
+    // published files and never fall back to mutating offline configuration.
+    assert!(plugin.join("hooks.json").is_file());
+    assert!(lock.exists());
+    assert_eq!(state.lock().unwrap().0, online);
+    fs::remove_dir_all(&plugin).unwrap();
+    fs::remove_file(&lock).unwrap();
     assert_eq!(
         fs::read_to_string(&config_path).unwrap(),
         r#"{"diskOnly":true}"#
@@ -398,6 +449,7 @@ fn antigravity_online_setup_reads_first_frame_and_never_falls_back_after_rpc_fai
         assert_eq!(
             state.1,
             [
+                "JetboxSubscribeToState",
                 "JetboxSubscribeToState",
                 "JetboxSubscribeToState",
                 "JetboxWriteState"
@@ -425,6 +477,14 @@ fn antigravity_online_setup_reads_first_frame_and_never_falls_back_after_rpc_fai
     *handoff.lock().unwrap() = Handoff::None;
     assert_eq!(call("setup_apply", true)["ok"], true);
     assert!(!plugin.exists());
+    *handoff.lock().unwrap() = Handoff::BlockPublication;
+    assert_eq!(call("setup_apply", false)["ok"], false);
+    assert_eq!(state.lock().unwrap().0, online);
+    assert_eq!(
+        std::mem::take(&mut state.lock().unwrap().1),
+        ["JetboxSubscribeToState"; 3]
+    );
+    fs::remove_dir_all(&plugin).unwrap();
     assert_eq!(call("setup_apply", false)["ok"], true);
     assert!(plugin.join("mcp_config.json").exists());
     {
@@ -489,9 +549,13 @@ fn antigravity_online_setup_reads_first_frame_and_never_falls_back_after_rpc_fai
     let verified = verify();
     assert_eq!(verified["error_code"], "BINDING_REQUIRED", "{verified}");
     // No live Desktop record: disk setup is allowed, but a dry run cannot write.
+    let lock_before_preview = fs::metadata(&lock).unwrap().modified().unwrap();
     let offline = call("setup_apply", true);
     assert_eq!(offline["actions"][0]["status"], "updated", "{offline}");
-    assert!(!config_path.with_file_name("config.json.lock").exists());
+    assert_eq!(
+        fs::metadata(&lock).unwrap().modified().unwrap(),
+        lock_before_preview
+    );
     assert_eq!(fs::read(&config_path).unwrap(), br#"{"diskOnly":true}"#);
     assert!(plugin.join("hooks.json").exists());
     fs::rename(&aside, &record).unwrap();
@@ -566,6 +630,7 @@ fn antigravity_online_setup_reads_first_frame_and_never_falls_back_after_rpc_fai
     assert_eq!(
         calls,
         &[
+            "JetboxSubscribeToState",
             "JetboxSubscribeToState",
             "JetboxWriteState",
             "RefreshMcpServers",
@@ -962,6 +1027,11 @@ fn antigravity_agy_hook_discovers_routes_and_coexists_with_desktop() {
     let mut stale = read_json(&endpoint);
     stale["started_at"] = json!("old-process");
     fs::write(&endpoint, stale.to_string()).unwrap();
+    let registration_lock = endpoint.with_file_name(".lock");
+    fs::remove_file(&registration_lock).unwrap();
+    assert_eq!(call(json!({"op":"setup_inspect"}))["configured"], true);
+    assert_eq!(read_json(&endpoint), stale);
+    assert!(!registration_lock.exists());
     assert_eq!(probe("cli-open")["status"], "closed_definitive");
     assert!(
         !endpoint.exists(),
@@ -969,6 +1039,126 @@ fn antigravity_agy_hook_discovers_routes_and_coexists_with_desktop() {
     );
     f.stop(desktop.process);
     f.stop(cli.process);
+}
+
+#[test]
+fn antigravity_cli_fences_replaced_registration_and_checks_all_identity_claims() {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    use std::sync::Arc;
+    let _discovery = discovery_serial();
+    let f = Fixture::new(json!({}));
+    let hook = install_agy_hook(&f, &f.home.join(".gemini"));
+    let rotate = Arc::new(AtomicU8::new(0));
+    let rpc_rotate = rotate.clone();
+    let dir = f.state.join("activity/antigravity/endpoints");
+    let cli = AntigravityMock::start(
+        move |method, _| {
+            assert_eq!(method, "GetConversation");
+            if let change @ 1..=3 = rpc_rotate.swap(0, Ordering::AcqRel) {
+                let path = fs::read_dir(&dir)
+                    .unwrap()
+                    .flatten()
+                    .map(|e| e.path())
+                    .find(|p| p.extension().is_some_and(|ext| ext == "json"))
+                    .unwrap();
+                let mut record = read_json(&path);
+                match change {
+                    2 => {
+                        record["port"] = json!(
+                            u16::try_from(record["port"].as_u64().unwrap()).unwrap() % u16::MAX + 1
+                        )
+                    }
+                    3 => record["token"] = json!("different-token"),
+                    _ => {}
+                }
+                let mtime = fs::metadata(&path).unwrap().modified().unwrap();
+                let target = if change == 1 {
+                    path.with_extension("next")
+                } else {
+                    path.clone()
+                };
+                fs::write(&target, record.to_string()).unwrap();
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open(&target)
+                    .unwrap()
+                    .set_modified(mtime)
+                    .unwrap();
+                if change == 1 {
+                    fs::rename(target, path).unwrap();
+                }
+            }
+            ConnectReply::Json(
+                200,
+                json!({"conversationId":"open","state":{"stepCount":1}}),
+            )
+        },
+        |port| run_agy_hook(&f, port, false, &hook),
+    );
+    let req = json!({"op":"verify","meta":{"antigravity.google/conversation_id":null},"explicit_session_id":"open"});
+    assert_eq!(
+        f.plugin(ANTIGRAVITY, req.clone())["caller"]["session_id"],
+        "open"
+    );
+    let endpoint = endpoint_path(&f, f.pid(cli.process));
+    let original = fs::read(&endpoint).unwrap();
+    for change in 1..=3 {
+        rotate.store(change, Ordering::Release);
+        let result = f.plugin(ANTIGRAVITY, req.clone());
+        assert_eq!(
+            result["error_code"], "BINDING_REQUIRED",
+            "rotation {change}: {result}"
+        );
+        fs::write(&endpoint, &original).unwrap();
+    }
+    let mut f = f;
+    f.env
+        .insert("ANTIGRAVITY_CONVERSATION_ID".into(), "other".into());
+    let conflict = f.plugin(
+        ANTIGRAVITY,
+        json!({"op":"verify","meta":{"antigravity.google/conversation_id":"open"}}),
+    );
+    assert_eq!(conflict["error_code"], "INVALID_INPUT", "{conflict}");
+    assert_eq!(conflict["message"], "Conflicting caller metadata");
+    f.stop(cli.process);
+}
+
+#[test]
+fn antigravity_discovery_bounds_stdout_and_rejects_malformed_database_ids() {
+    let _discovery = discovery_serial();
+    let f = Fixture::new(json!({}));
+    let agy = spawn_named_cat(&f, "agy");
+    let db = antigravity_db(&f);
+    let workspace = json!([format!("file:///{}", "x".repeat(150_000))]);
+    for i in 0..8 {
+        antigravity_insert(&db, &format!("thread-{i}"), workspace.clone(), 0);
+    }
+    let request = json!({"op":"discover_sessions","state_dir":f.state,"env":f.env});
+    let discover = || {
+        let (ok, stdout, stderr) = f.command(ANTIGRAVITY, &[], &format!("{request}\n"));
+        assert!(ok, "{stderr}");
+        assert!(stdout.len() < 1_048_576, "{} bytes", stdout.len());
+        serde_json::from_str::<Value>(&stdout).unwrap()
+    };
+    assert_eq!(
+        discover()["message"],
+        "Antigravity discovery response exceeds its output budget"
+    );
+    db.execute(
+        "DELETE FROM conversation_summaries WHERE conversation_id IN ('thread-0', 'thread-1')",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(discover()["sessions"].as_array().unwrap().len(), 6);
+    db.execute("INSERT INTO conversation_summaries(conversation_id,step_count) VALUES(CAST(x'ff' AS TEXT),1)", &[]).unwrap();
+    let invalid = discover();
+    assert!(
+        invalid["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("UTF-8")),
+        "{invalid}"
+    );
+    f.stop(agy);
 }
 
 #[test]

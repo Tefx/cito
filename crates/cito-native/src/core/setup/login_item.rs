@@ -11,6 +11,27 @@ fn config_path(state: &Path, home: &Path) -> Result<PathBuf, String> {
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(super) fn daemon_port_override() -> Result<Option<u16>, String> {
+    env::var("CITO_DAEMON_PORT")
+        .ok()
+        .filter(|port| !port.trim().is_empty())
+        .as_deref()
+        .map(|port| crate::support::resolve_daemon_port(Some(port), None))
+        .transpose()
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(super) fn pi_home_override(home: &Path) -> Result<Option<PathBuf>, String> {
+    match env::var("CITO_PI_HOME") {
+        Ok(raw) if !raw.trim().is_empty() => {
+            expand_home_dir(&raw, "CITO_PI_HOME", Some(&home.to_string_lossy())).map(Some)
+        }
+        Ok(_) | Err(env::VarError::NotPresent) => Ok(None),
+        Err(error) => Err(format!("Invalid CITO_PI_HOME: {error}")),
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn user_unit(state: &Path, home: &Path) -> Result<super::systemd::UserUnit, String> {
     let xdg = env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
@@ -82,13 +103,9 @@ pub(in crate::core) fn commit_login_item<T>(
     {
         let unit = user_unit(state, home)?;
         let contents = if enabled {
-            let port = env::var("CITO_DAEMON_PORT").ok();
-            let port = port
-                .as_deref()
-                .filter(|port| !port.trim().is_empty())
-                .map(|port| crate::support::resolve_daemon_port(Some(port), None))
-                .transpose()?;
-            let contents = unit.render(config, port)?;
+            let port = daemon_port_override()?;
+            let pi_home = pi_home_override(home)?;
+            let contents = unit.render(config, port, pi_home.as_deref())?;
             super::staging::ensure_cli_shims_native(state, plugins)?;
             Some(contents)
         } else {
@@ -99,7 +116,7 @@ pub(in crate::core) fn commit_login_item<T>(
             .as_ref()
             .is_ok_and(|update| enabled || update.changed)
         {
-            super::systemd::refresh_user_manager(enabled);
+            super::systemd::refresh_user_manager(&unit, enabled);
         }
         Ok((committed, update))
     }

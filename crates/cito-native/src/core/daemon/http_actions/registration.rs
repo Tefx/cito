@@ -210,6 +210,7 @@ impl DaemonService {
                 Ok(detaches.settle(result, !bound))
             }
             "setup_remove_app" => {
+                // The HTTP owner removes the integration. This edit retires its bindings.
                 let id = action["harness"]
                     .as_str()
                     .ok_or("INVALID_INPUT: harness required")?;
@@ -222,31 +223,35 @@ impl DaemonService {
                     .clone()
                     .unwrap_or("Disconnected · Active listeners stopped".into());
                 let mut detach_errors = Vec::new();
+                let mut removed = 0usize;
                 for row in self
                     .state
                     .active()?
                     .into_iter()
                     .filter(|r| r["harness"] == id)
                 {
-                    if let Err(error) = detaches.retire(
+                    match detaches.retire(
                         self,
                         string(&row, "hub"),
                         string(&row, "listener_id"),
                         "disconnected",
                     ) {
-                        detach_errors.push(error);
+                        Ok(retired) => removed += usize::from(retired),
+                        Err(error) => detach_errors.push(error),
                     }
                 }
-                self.caller_cache
-                    .lock()
-                    .map_err(|_| "Caller cache lock poisoned")?
-                    .retain(|_, v| v["harness"] != id);
+                match self.caller_cache.lock() {
+                    Ok(mut cache) => cache.retain(|_, v| v["harness"] != id),
+                    Err(_) => detach_errors.push("Caller cache lock poisoned".into()),
+                }
                 if let Some(activity) = self.discovery.session_activity.as_mut() {
                     activity.remove_candidates(id);
                 }
-                let mut result = json!({"ok":true,"notice":notice,"detach_status":if detach_errors.is_empty(){"complete"}else{"pending"},"warnings":detach_errors});
+                let mut result = json!({"ok":true,"committed":removed != 0,"removed":removed,"notice":notice,"detach_status":"complete","warnings":[]});
                 if !detach_errors.is_empty() {
-                    result["warning"] = json!(detach_errors.join("; "));
+                    result["ok"] = json!(false);
+                    result["error"] = json!(detach_errors.join("; "));
+                    result["detach_status"] = json!("pending");
                 }
                 Ok(detaches.settle(result, false))
             }
@@ -399,7 +404,7 @@ impl DaemonService {
                 Ok(ToolCall::Ready(json!({"ok":true,"committed":true})))
             }
             "setup_disconnect_all" => {
-                let mut result = json!({"ok":true});
+                let mut result = json!({"ok":true,"committed":false});
                 let purge = action["purge_data"] == true;
                 let rows = match self.state.active() {
                     Ok(rows) => rows,
@@ -418,15 +423,17 @@ impl DaemonService {
                     .filter(|row| purge || row["harness"] != "human")
                 {
                     let hub = string(&row, "hub");
-                    if let Err(error) =
-                        detaches.retire(self, hub, string(&row, "listener_id"), "disconnected")
-                    {
-                        // A disabled Hub defers detach after committing local retirement.
-                        // Only the data-retaining variant requires a durable local retirement.
-                        if !purge && coded_error(&error).0 != "DETACH_PENDING" {
-                            return Err(error);
+                    match detaches.retire(self, hub, string(&row, "listener_id"), "disconnected") {
+                        Ok(true) => result["committed"] = json!(true),
+                        Ok(false) => {}
+                        Err(error) if !purge => {
+                            result["ok"] = json!(false);
+                            result["error"] = json!(format!("{hub}: {error}"));
+                            break;
                         }
-                        add_warning(&mut result, "warning", &format!("{hub}: {error}"));
+                        Err(error) => {
+                            add_warning(&mut result, "warning", &format!("{hub}: {error}"))
+                        }
                     }
                 }
                 Ok(detaches.settle(result, false))
@@ -472,7 +479,11 @@ fn companion_listen_rejects_missing_and_replaced_authority_before_enrollment() -
         assert!(s.validate_companion_action(&action).is_err(), "{op}");
     }
     s.validate_companion_action(&listen)?;
-    let queued = s.prepare_action(&listen, None, false)?;
+    let super::prepare::ActionCaller::Resolve(meta) = s.action_caller(&listen)? else {
+        panic!("Expected provider request")
+    };
+    let caller = s.caller(&meta, true)?;
+    let queued = s.prepare_action(&listen, None, false, caller)?;
     let access = s.access.clone();
     s.mutate_config(|raw| {
         raw["hubs"]["work"]["enabled"] = json!(false);

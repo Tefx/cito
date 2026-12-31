@@ -9,10 +9,11 @@ mod usage;
 
 pub use crate::core::control_client::control_request;
 pub use crate::core::presentation::exit_cli_error;
-pub use args::parse_cli;
+pub use args::{parse_cli, unknown_flag};
 pub use sign_in::run_login;
 pub use status::format_status;
 pub(super) use status::project_status;
+pub use terminal::write_stdout;
 pub use usage::{command_usage, USAGE};
 
 use crate::core::{
@@ -84,7 +85,7 @@ pub fn run_cli_command(cmd: &str, args: &[String], config: &NativeConfig, plugin
         };
         let (payload, exit) = cli_settlement(payload);
         if json_output {
-            println!("{payload}");
+            write_stdout(format_args!("{payload}\n"))?;
         } else if envelope_error_code(&payload) == Some("AMBIGUOUS_CALLER") {
             eprint!("{}", format_ambiguous_caller(&payload, &meta));
         } else if exit == 2 {
@@ -110,7 +111,7 @@ pub fn run_cli_command(cmd: &str, args: &[String], config: &NativeConfig, plugin
                     )
                 };
                 // Let the terminal soft-wrap without altering literal data.
-                print!("{}", terminal_text(&text));
+                write_stdout(format_args!("{}", terminal_text(&text)))?;
             } else if payload["settlement"]["execution_status"] == "superseded" {
                 eprintln!("Approved, but not executed because the target or session changed.");
             }

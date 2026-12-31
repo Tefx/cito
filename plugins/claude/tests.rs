@@ -258,7 +258,7 @@ fn concurrent_sidecar_starts_recover_only_the_abandoned_socket() {
     let path = root.0.join("bridge.sock");
     drop(UnixListener::bind(&path).unwrap());
     let gate = std::sync::Barrier::new(4);
-    let listeners = std::thread::scope(|scope| {
+    let results = std::thread::scope(|scope| {
         let starts: Vec<_> = (0..4)
             .map(|_| {
                 scope.spawn(|| {
@@ -269,10 +269,21 @@ fn concurrent_sidecar_starts_recover_only_the_abandoned_socket() {
             .collect();
         starts
             .into_iter()
-            .filter_map(|start| start.join().unwrap().ok())
+            .map(|start| start.join().unwrap())
             .collect::<Vec<_>>()
     });
-    assert_eq!(listeners.len(), 1);
+    let (listeners, errors): (Vec<_>, Vec<_>) = results.into_iter().partition(Result::is_ok);
+    assert_eq!(listeners.len(), 1, "Concurrent bind results: {errors:?}");
+    for error in errors {
+        let error = error.unwrap_err();
+        assert!(
+            error.contains("An existing endpoint already owns the socket")
+                && error.contains("kind=AddrInUse")
+                && error.contains(&format!("errno=Some({})", libc::EADDRINUSE)),
+            "Unexpected concurrent bind error: {error}"
+        );
+    }
+    let listener = listeners.into_iter().next().unwrap().unwrap();
     let inode = fs::metadata(&path).unwrap().ino();
     // No reader responds to probes, but a completed connect proves ownership.
     assert!(bind_bridge(&path).is_err());
@@ -280,12 +291,35 @@ fn concurrent_sidecar_starts_recover_only_the_abandoned_socket() {
     let mut client = UnixStream::connect(&path).unwrap();
     client.write_all(b"winner").unwrap();
     drop(client);
-    listeners[0].set_nonblocking(true).unwrap();
+    listener.set_nonblocking(true).unwrap();
     let mut bytes = Vec::new();
-    while let Ok((mut peer, _)) = listeners[0].accept() {
+    while let Ok((mut peer, _)) = listener.accept() {
         peer.read_to_end(&mut bytes).unwrap();
     }
     assert_eq!(bytes, b"winner");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn saturated_stream_backlog_is_not_an_abandoned_bridge() {
+    use std::os::fd::AsRawFd;
+
+    let root = Sandbox::new();
+    let path = root.0.join("busy.sock");
+    let listener = bind_bridge(&path).unwrap();
+    // SAFETY: the descriptor belongs to the still-open listening Unix socket.
+    assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 1) }, 0);
+    let client = UnixStream::connect(&path).unwrap();
+    assert_eq!(
+        UnixStream::connect(&path).unwrap_err().raw_os_error(),
+        Some(libc::ECONNREFUSED)
+    );
+    let inode = fs::metadata(&path).unwrap().ino();
+    let error = bind_bridge(&path).unwrap_err();
+    assert!(error.contains("already owns the socket"), "{error}");
+    assert_eq!(fs::metadata(&path).unwrap().ino(), inode);
+    drop((client, listener));
+    assert!(bind_bridge(&path).is_ok());
 }
 
 #[test]
@@ -354,8 +388,18 @@ fn old_custom_title_survives_large_transcript_and_valid_rename_wins() {
         json!({"type":"custom-title","customTitle":"Review"})
     )
     .unwrap();
-    write!(file, "{{\"type\":\"custom-title\",\"customTitle\":\"torn").unwrap();
+    write!(
+        file,
+        "{}",
+        json!({"type":"custom-title","customTitle":"Pending"})
+    )
+    .unwrap();
     assert_eq!(title(&req, "session-a", "/repo").as_deref(), Some("Review"));
+    writeln!(file).unwrap();
+    assert_eq!(
+        title(&req, "session-a", "/repo").as_deref(),
+        Some("Pending")
+    );
 }
 
 #[test]
@@ -410,7 +454,7 @@ fn uds_reply_uses_remaining_deadline_and_uncertain_send_is_not_replayed() {
         elapsed < Duration::from_secs(1),
         "Delivery exceeded the remaining budget: {elapsed:?}"
     );
-    assert!(matches!(result.unwrap(), WakeRoute::Unknown));
+    assert_eq!(result.unwrap().response()["outcome"], "unknown");
     let wire = observed.recv().unwrap();
     let frames: Vec<Value> = wire
         .lines()

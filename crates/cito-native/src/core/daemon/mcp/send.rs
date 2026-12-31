@@ -1137,7 +1137,7 @@ impl HubAccess {
                        publication: &Value,
                        context: Option<&OutboundSendContext>| {
             let mut value = json!({
-                "ok": true, "signal_id": self.scoped_signal(hub, signal_id), "seq": seq,
+                "ok": true, "committed": true, "signal_id": self.scoped_signal(hub, signal_id), "seq": seq,
                 "to": self.scoped(hub, public_id), "status": "wake_accepted", "held_reason": null,
                 "expires_at": reservation["expires_at_iso"], "maintenance_warning": warning
             });

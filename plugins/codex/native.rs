@@ -284,24 +284,32 @@ fn setup(req: &Value) -> Result<Value> {
     let action = mutate(req, "codex", &path, |old| {
         let mut d = parse(old)?;
         let entry = mcp_entry(&d);
-        if entry.is_some_and(|entry| entry.get("url").is_some()) {
-            if remove {
-                return Ok(old.map(str::to_owned));
-            }
-            return Err("Cannot replace an external Cito MCP URL with a local command".into());
-        }
+        let external = entry.is_some_and(|entry| entry.get("url").is_some());
         let existing_command = entry.and_then(mcp_command);
         if remove {
-            if !existing_command.is_some_and(|c| is_cito_mcp_command(c, true)) {
-                return Ok(old.map(str::to_owned));
+            let direct_owned =
+                !external && existing_command.is_some_and(|c| is_cito_mcp_command(c, true));
+            if let Some(plugin) = d
+                .get_mut("plugins")
+                .and_then(|plugins| plugins.get_mut("cito@cito"))
+                .filter(|plugin| plugin.is_table_like() && enabled(plugin))
+            {
+                // Keep the installed bundle and per-plugin settings for reconnect.
+                plugin["enabled"] = value(false);
             }
-            if let Some(t) = d.get_mut("mcp_servers").and_then(Item::as_table_like_mut) {
+            if direct_owned {
+                let t = d["mcp_servers"]
+                    .as_table_like_mut()
+                    .ok_or("mcp_servers must be a table")?;
                 t.remove("cito");
                 if t.is_empty() {
                     d.remove("mcp_servers");
                 }
             }
         } else {
+            if external {
+                return Err("Cannot replace an external Cito MCP URL with a local command".into());
+            }
             check_mcp_command(req, existing_command, &command)?;
             if !d.contains_key("mcp_servers") {
                 d["mcp_servers"] = Item::Table(Table::new());
@@ -1018,6 +1026,10 @@ fn row_caller(req: &Value, r: &Value) -> Value {
     let cwd = raw_str_at(r, "cwd")
         .or_else(|| raw_str_at(req, "cwd"))
         .unwrap_or("");
+    let canonical = matches!(req["op"].as_str(), Some("resolve_caller" | "verify"))
+        .then(|| Path::new(cwd).canonicalize().ok())
+        .flatten();
+    let cwd = canonical.as_deref().and_then(Path::to_str).unwrap_or(cwd);
     let sid = raw_str_at(r, "id").unwrap_or("");
     let title = thread_title(r);
     let endpoint = pid(req).filter(|p| process_command(*p).is_ok_and(|cmd| matches_process(&cmd)));
@@ -1241,7 +1253,18 @@ pub fn handle(req: &Value) -> Result<Value> {
             } else {
                 vec![]
             };
-            Ok(json!({"ok":true,"sessions":sessions}))
+            let response = json!({"ok":true,"sessions":sessions});
+            // Include one_shot's newline and never publish a partial inventory:
+            // the daemon uses this result to reconcile retained sessions.
+            if serde_json::to_vec(&response)
+                .map_err(|e| e.to_string())?
+                .len()
+                + 1
+                >= 1_048_576
+            {
+                return Err("Codex discovery response exceeds its output budget".into());
+            }
+            Ok(response)
         }
         "resolve_caller" | "verify" => {
             let explicit = match metadata_id(req) {
@@ -1332,14 +1355,21 @@ pub fn handle(req: &Value) -> Result<Value> {
                 let require_open = req["require_open"] != false;
                 // Generic session mismatches are not authoritative cross-provider
                 // conflicts. Filter them out before counting eligible threads.
+                let cwd = raw_str_at(req, "cwd");
+                let canonical = cwd.and_then(|cwd| Path::new(cwd).canonicalize().ok());
                 let mut eligible = rows.into_iter().filter(|row| {
-                    row["cwd"] == req["cwd"]
-                        && !has_generic_session_mismatch(
-                            req,
-                            raw_str_at(row, "id").unwrap_or(""),
-                            None,
-                        )
-                        && (!require_open || !thread_archived(row))
+                    raw_str_at(row, "cwd").is_some_and(|recorded| {
+                        Some(recorded) == cwd
+                            || canonical.as_ref().is_some_and(|cwd| {
+                                Path::new(recorded)
+                                    .canonicalize()
+                                    .is_ok_and(|root| &root == cwd)
+                            })
+                    }) && !has_generic_session_mismatch(
+                        req,
+                        raw_str_at(row, "id").unwrap_or(""),
+                        None,
+                    ) && (!require_open || !thread_archived(row))
                 });
                 let binding_required =
                     || error("BINDING_REQUIRED", "Codex thread metadata is required");
@@ -1410,7 +1440,10 @@ pub fn handle(req: &Value) -> Result<Value> {
             let text = req["text"].as_str().ok_or("Wake text is required")?;
             let path = activity_ledger_path(req, "codex", sid);
             let batch = str_at(req, "batch_id");
-            let host_queued = req["queue_written"] == true;
+            let host_confirmed = req["queue_confirmed"] == true;
+            // A carried confirmation is authoritative even after the old
+            // endpoint's local receipt disappears. It also proves insertion.
+            let host_queued = req["queue_written"] == true || host_confirmed;
             let unavailable = |reason: &str| json!({"ok":true,"outcome":"driver_unavailable","queue_written":false,"reason":reason});
             let mut batch_error = None;
             // Serialize both effects and their receipts across plugin invocations.
@@ -1418,14 +1451,14 @@ pub fn handle(req: &Value) -> Result<Value> {
                 Ok(guard) => guard,
                 Err(_) if host_queued => {
                     return Ok(
-                        json!({"ok":true,"outcome":"driver_unavailable","queue_written":true,"queue_confirmed":req["queue_confirmed"],"reason":"Cannot guard wake effects"}),
+                        json!({"ok":true,"outcome":"driver_unavailable","queue_written":true,"queue_confirmed":host_confirmed,"reason":"Cannot guard wake effects"}),
                     );
                 }
                 Err(_) => return Ok(unavailable("Cannot guard wake effects")),
             };
             let target = row_for_id(req, sid);
             let (submitted, queue_confirmed) = if host_queued {
-                let confirmed = req["queue_confirmed"] == true
+                let confirmed = host_confirmed
                     || batch.is_some_and(|id| {
                         read_json(&path)
                             .and_then(|ledger| wake_receipts(&ledger))

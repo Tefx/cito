@@ -14,12 +14,23 @@ use std::{
 
 pub(crate) type Generation = (u64, u64);
 
-pub(crate) const CASKS: [&str; 2] = ["/opt/homebrew/Caskroom/cito", "/usr/local/Caskroom/cito"];
+pub(crate) fn cask_roots() -> impl Iterator<Item = PathBuf> {
+    std::env::var_os("HOMEBREW_PREFIX")
+        .map(PathBuf::from)
+        .filter(|prefix| prefix.is_absolute())
+        .into_iter()
+        .chain([PathBuf::from("/opt/homebrew"), PathBuf::from("/usr/local")])
+        .map(|prefix| prefix.join("Caskroom/cito"))
+}
 
-pub(crate) fn cask_owned(app: &Path, casks: &[&Path]) -> bool {
+pub(crate) fn cask_owned(app: &Path, casks: impl IntoIterator<Item = impl AsRef<Path>>) -> bool {
+    let canonical = app.canonicalize().ok();
+    let app = canonical.as_deref().unwrap_or(app);
     let executable = app.join("Contents/MacOS/Cito");
-    casks.iter().any(|cask| {
+    casks.into_iter().any(|cask| {
+        let cask = cask.as_ref();
         app.starts_with(cask)
+            || cask.canonicalize().is_ok_and(|root| app.starts_with(root))
             || fs::read_dir(cask)
                 .into_iter()
                 .flatten()
@@ -51,14 +62,14 @@ pub(crate) fn cask_owned(app: &Path, casks: &[&Path]) -> bool {
 
 /// A filename alone grants no authority to replace or delete an installation.
 pub(super) fn managed_target(target: &Path) -> Result<Option<Generation>, String> {
-    let selected = directory_generation(target).map_err(|e| e.to_string())?;
     let app = crate::support::profile_target(target, |_| {})?;
-    if cask_owned(&app, &CASKS.map(Path::new)) {
+    if cask_owned(&app, cask_roots()) {
         return Err(format!(
             "Homebrew owns {}; use the package manager",
             target.display()
         ));
     }
+    let selected = directory_generation(target).map_err(|e| e.to_string())?;
     if selected.is_some() {
         checked(
             Command::new("/usr/bin/codesign")
@@ -93,18 +104,107 @@ pub(crate) fn directory_generation(target: &Path) -> io::Result<Option<Generatio
     }
 }
 
-pub(crate) fn checked(command: &mut Command) -> Result<Output, String> {
-    let output = command.output().map_err(|e| e.to_string())?;
+pub(crate) fn admit_bundle_daemon() -> Result<Option<fs::File>, String> {
+    let exe = std::env::current_exe()
+        .and_then(fs::canonicalize)
+        .map_err(|e| e.to_string())?;
+    let Some(app) = crate::plugins::native_app_bundle(&exe) else {
+        return Ok(None);
+    };
+    let fence = fs::File::open(app).map_err(|e| e.to_string())?;
+    fence
+        .try_lock_shared()
+        .map_err(|e| format!("Application handover in progress: {e}"))?;
+    // A launch can cross the exchange before opening its bundle directory.
+    // The kernel follows the old generation into staging, unlike argv[0].
+    if crate::support::process_executable_path(std::process::id()).as_ref() != Some(&exe) {
+        return Err("Application changed during daemon startup; launch it again".into());
+    }
+    Ok(Some(fence))
+}
+
+/// A shared bundle is not authority to stop another profile. Report live
+/// peers without reading their environment or searching arbitrary state roots.
+pub(crate) fn refuse_peer_daemons(app: &Path, requester: Option<u32>) -> Result<(), String> {
+    let executable = app.join("Contents/Helpers/cito-native");
+    let mut peers = Vec::new();
+    for pid in crate::support::all_user_processes()? {
+        if Some(pid) == requester
+            || pid == std::process::id()
+            || crate::support::process_executable_path(pid).as_deref() != Some(&executable)
+        {
+            continue;
+        }
+        // An unreadable process still using this executable is not known safe.
+        if crate::support::process_command(pid).map_or_else(
+            |_| crate::support::process_executable_path(pid).as_deref() == Some(&executable),
+            |command| {
+                let mut args = command.split_terminator('\0');
+                let launcher = args.next().and_then(|arg| Path::new(arg).file_name());
+                match args.next() {
+                    Some("daemon") => true,
+                    None => launcher.is_some_and(|name| name == "Cito"),
+                    _ => false,
+                }
+            },
+        ) {
+            peers.push(pid);
+        }
+    }
+    peers.sort_unstable();
+    if peers.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("Other Cito profiles are using this application (daemon PIDs: {}). Stop those profiles before replacing the shared bundle.",
+            peers.iter().map(u32::to_string).collect::<Vec<_>>().join(", ")))
+    }
+}
+
+fn checked_output(program: &std::ffi::OsStr, output: Output) -> Result<Output, String> {
     if output.status.success() {
         Ok(output)
     } else {
         Err(format!(
             "{}: {} ({})",
-            command.get_program().to_string_lossy(),
+            program.to_string_lossy(),
             String::from_utf8_lossy(&output.stderr).trim(),
             output.status
         ))
     }
+}
+
+pub(crate) fn checked(command: &mut Command) -> Result<Output, String> {
+    let output = command.output().map_err(|e| e.to_string())?;
+    checked_output(command.get_program(), output)
+}
+
+pub(crate) fn checked_before(
+    command: &mut Command,
+    deadline: std::time::Instant,
+) -> Result<Output, String> {
+    let program = command.get_program().to_owned();
+    let command = std::mem::replace(command, Command::new(&program));
+    let mut command = command;
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let output = crate::support::run_piped_command(
+        command,
+        None,
+        time_left(deadline)?,
+        [1 << 20, 1 << 20],
+        None,
+    )?
+    .ok_or("Update handover deadline exceeded")?;
+    checked_output(&program, output)
+}
+
+pub(crate) fn time_left(deadline: std::time::Instant) -> Result<std::time::Duration, String> {
+    deadline
+        .checked_duration_since(std::time::Instant::now())
+        .filter(|remaining| !remaining.is_zero())
+        .ok_or_else(|| "Update handover deadline exceeded".to_owned())
 }
 
 pub(crate) enum TrustPolicy<'a> {
@@ -117,7 +217,11 @@ pub(crate) enum TrustPolicy<'a> {
 }
 
 impl TrustPolicy<'_> {
-    fn verify(self, app: &Path) -> Result<(), String> {
+    fn verify(
+        self,
+        app: &Path,
+        checked: impl Fn(&mut Command) -> Result<Output, String>,
+    ) -> Result<(), String> {
         checked(
             Command::new("/usr/bin/codesign")
                 .args(["--verify", "--deep", "--strict"])
@@ -200,7 +304,7 @@ pub(crate) fn clean_interrupted_stages(parent: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn private_stage(parent: &Path) -> Result<Candidate, String> {
+pub(in crate::core) fn private_stage(parent: &Path) -> Result<Candidate, String> {
     let dir = parent.join(format!(".Cito-{}.app", crate::support::try_random_hex(12)?));
     fs::DirBuilder::new()
         .mode(0o700)
@@ -216,6 +320,15 @@ pub(crate) fn stage_app(
     source: &Path,
     policy: TrustPolicy<'_>,
 ) -> Result<Candidate, String> {
+    stage_app_with(parent, source, policy, checked)
+}
+
+pub(crate) fn stage_app_with(
+    parent: &Path,
+    source: &Path,
+    policy: TrustPolicy<'_>,
+    checked: impl Fn(&mut Command) -> Result<Output, String>,
+) -> Result<Candidate, String> {
     let stage = private_stage(parent)?;
     let app = stage.0.join("Cito.app");
     // Let ditto create the root with its original permissions. Preserve
@@ -226,7 +339,7 @@ pub(crate) fn stage_app(
             .arg(source)
             .arg(&app),
     )?;
-    policy.verify(&app)?;
+    policy.verify(&app, checked)?;
     Ok(stage)
 }
 
@@ -241,13 +354,14 @@ fn check_generation(path: &Path, expected: Option<Generation>) -> Result<(), Str
     }
 }
 
-/// Drop to accept publication and discard the old generation. Roll back only
-/// before migration, while still holding the destination lock.
+/// Drop to accept publication and discard the old generation. Rollback restores
+/// only the bundle, under the destination lock. Callers own their migration policy.
 #[derive(Debug)]
 #[must_use]
 pub(crate) struct PublishedApp {
     stage: Candidate,
     target: PathBuf,
+    displaced: PathBuf,
     original: Option<Generation>,
     installed: Generation,
 }
@@ -258,37 +372,47 @@ impl PublishedApp {
         staged: Option<Generation>,
         live: Option<Generation>,
     ) -> Result<(), String> {
-        check_generation(&self.stage.0.join("Cito.app"), staged)?;
+        check_generation(&self.displaced, staged)?;
         check_generation(&self.target, live)
     }
 
-    fn retain(mut self, error: String) -> String {
+    pub(crate) fn retain(mut self, error: String) -> String {
         // Do not guess which generation to delete or attempt a second swap.
-        let dir = std::mem::take(&mut self.stage.0);
-        format!(
-            "{error}; staging retained at {}",
-            dir.join("Cito.app").display()
-        )
+        self.stage.0.clear();
+        format!("{error}; staging retained at {}", self.displaced.display())
+    }
+
+    pub(super) fn check_current(&self) -> Result<(), String> {
+        self.check_pair(self.original, Some(self.installed))
+    }
+
+    pub(super) fn create_launch_receipt(&self) -> io::Result<fs::File> {
+        fs::File::create_new(self.stage.0.join("launcher-receipt"))
+    }
+
+    pub(super) fn commit(self) -> Candidate {
+        self.stage
+    }
+
+    pub(crate) fn rollback_error(self, error: String) -> String {
+        match self.rollback() {
+            Ok(()) => error,
+            Err(rollback) => format!("{error}; rollback failed: {rollback}"),
+        }
     }
 
     fn finish_publish(self) -> Result<Self, String> {
-        match self.check_pair(self.original, Some(self.installed)) {
+        match self.check_current() {
             Ok(()) => Ok(self),
             Err(error) => Err(self.retain(error)),
         }
     }
 
     pub(crate) fn rollback(self) -> Result<(), String> {
-        let result = self
-            .check_pair(self.original, Some(self.installed))
-            .and_then(|()| {
-                publish_directory_generation(
-                    &self.target,
-                    &self.stage.0.join("Cito.app"),
-                    self.original.is_some(),
-                )?;
-                self.check_pair(Some(self.installed), self.original)
-            });
+        let result = self.check_current().and_then(|()| {
+            publish_directory_generation(&self.target, &self.displaced, self.original.is_some())?;
+            self.check_pair(Some(self.installed), self.original)
+        });
         result.map_err(|error| self.retain(error))
     }
 }
@@ -298,7 +422,9 @@ pub(crate) fn publish_app(
     target: &Path,
     selected: Option<Generation>,
 ) -> Result<PublishedApp, String> {
-    let candidate = stage.0.join("Cito.app");
+    let candidate = stage
+        .0
+        .join(target.file_name().ok_or("Missing application filename")?);
     let installed = directory_generation(&candidate)
         .map_err(|e| e.to_string())?
         .ok_or("Missing staged application")?;
@@ -308,25 +434,32 @@ pub(crate) fn publish_app(
     PublishedApp {
         stage,
         target: target.to_owned(),
+        displaced: candidate,
         original: selected,
         installed,
     }
     .finish_publish()
 }
 
-pub(crate) fn standalone(program: &Path) -> io::Result<Command> {
+pub(crate) fn isolated_command(program: &Path) -> io::Result<Command> {
     let mut cmd = crate::plugins::stdio_only_command(program)?;
     for key in ["CITO_STATE_DIR", "CITO_CONFIG_PATH"] {
         if let Some(path) = crate::plugins::env_path(key).map_err(io::Error::other)? {
             cmd.env(key, path);
         }
     }
+    crate::plugins::LoadedPlugins::preserve_search_paths(&mut cmd)?;
     cmd.current_dir("/")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .env_remove("CITO_UI_BINARY")
         .env_remove("CITO_BUILTIN_PLUGINS_DIR");
+    Ok(cmd)
+}
+
+pub(crate) fn standalone(program: &Path) -> io::Result<Command> {
+    let mut cmd = isolated_command(program)?;
     // SAFETY: setsid is async-signal-safe.
     unsafe {
         cmd.pre_exec(move || {
@@ -473,7 +606,7 @@ mod tests {
             bundle_id: info["CFBundleIdentifier"].as_str().unwrap(),
             expected_version: info["CFBundleShortVersionString"].as_str().unwrap(),
         }
-        .verify(app)
+        .verify(app, checked)
         .unwrap_err();
         assert!(error.contains("code failed to satisfy"), "{error}");
     }
@@ -504,6 +637,7 @@ mod tests {
         let error = PublishedApp {
             stage,
             target,
+            displaced: displaced.clone(),
             original,
             installed,
         }

@@ -313,8 +313,11 @@ impl DaemonService {
             else {
                 continue;
             };
+            let Some(approvals) = &sample.management.approvals else {
+                continue;
+            };
             let authority = self.hub_authority(&self.slots[hub]);
-            for mut row in sample.management.approvals.iter().cloned() {
+            for mut row in approvals.iter().cloned() {
                 row["hub"] = json!(hub);
                 row["hub_authority"] = authority.clone();
                 match row["settlement"]["decision_status"].as_str() {

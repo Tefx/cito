@@ -9,7 +9,7 @@ use super::{
         string,
     },
     lease::{attachment_availability, reconcile_registration_state},
-    state::LocalState,
+    state::{current_listener, endpoint_takeover_allowed, handoff_confirmed_dispatch, LocalState},
     transport::HubClient,
 };
 use crate::support::{now_ms, try_random_uuid_v4};
@@ -358,10 +358,6 @@ pub(super) fn register_endpoint_locked(
     caller: &Value,
 ) -> Result<Value, String> {
     let mut result = register_locked(state, client, host, host_name, args, caller)?;
-    // The daemon skips title propagation when the durable title write failed.
-    if let Some(warning) = result.get("warning").cloned() {
-        result["maintenance_warning"] = warning;
-    }
     if caller["endpoint_pid"].as_u64().is_none() || caller["harness"] == "human" {
         return Ok(result);
     }
@@ -611,28 +607,8 @@ pub(super) fn endpoint_pid(row: &Value) -> Option<u32> {
         .filter(|pid| *pid > 0 && *pid <= i32::MAX as u32)
 }
 
-pub(super) fn dead_previous_endpoint(prior: &Value, candidate: &Value) -> bool {
-    let (Some(old), Some(new)) = (endpoint_pid(prior), endpoint_pid(candidate)) else {
-        return false;
-    };
-    if old == new {
-        return false;
-    }
-    // `alive` treats EPERM as evidence the process exists. An unavailable start
-    // time is not evidence of PID reuse, either.
-    !crate::support::alive(old)
-        || prior["process_identity"]
-            .as_str()
-            .and_then(|encoded| serde_json::from_str::<Value>(encoded).ok())
-            .is_some_and(|identity| {
-                identity["started_at"].as_str().is_some_and(|bound| {
-                    crate::support::process_start(old).is_some_and(|current| bound != current)
-                })
-            })
-}
-
 const DISCOVERY_CUTOFF_SQL: &str =
-    "SELECT status,user_stopped,endpoint_pid,process_identity,updated_at FROM local_listeners WHERE harness=?1 AND session_id=?2 AND hub=?4 AND (status='UNLISTENED' OR (status='ACTIVE' AND endpoint_pid>0 AND ?3>0 AND endpoint_pid!=?3))";
+    "SELECT listener_id,status,binding_generation,owner_token,user_stopped,endpoint_pid,process_identity,updated_at FROM local_listeners WHERE harness=?1 AND session_id=?2 AND hub=?4 AND (status='UNLISTENED' OR (status='ACTIVE' AND endpoint_pid>0 AND ?3>0 AND (endpoint_pid!=?3 OR ?5)))";
 
 enum RegistrationCommit {
     Committed { concurrent_title: Option<String> },
@@ -665,12 +641,12 @@ fn register_locked(
     }
     let harness = string(caller, "harness");
     let session = string(caller, "session_id");
-    let takeover_pid = args["_takeover_dead_pid"].as_u64();
+    let expected_takeover = args.get("_takeover_binding");
     let is_dead_takeover = |row: &Value| {
         row["status"] == "ACTIVE"
             && row["user_stopped"] != 1
-            && takeover_pid.is_some_and(|pid| row["endpoint_pid"] == pid)
-            && dead_previous_endpoint(row, caller)
+            && expected_takeover.is_some_and(|stamp| *stamp == binding_stamp(Some(row)))
+            && endpoint_takeover_allowed(row, caller)
     };
     let discovery_cutoff = |connection: &super::database::Connection| -> Result<u64, String> {
         if discovered_at == 0 {
@@ -684,6 +660,7 @@ fn register_locked(
                     json!(session),
                     json!(candidate_pid),
                     json!(hub),
+                    json!(expected_takeover.is_some()),
                 ],
             )?
             .iter()
@@ -743,27 +720,31 @@ fn register_locked(
     {
         return Err("STALE_DISCOVERY: Session was stopped".into());
     }
-    if takeover_pid.is_some()
-        && initial_local.as_ref().is_some_and(|row| {
-            row["status"] == "ACTIVE"
-                && row["endpoint_pid"] != caller["endpoint_pid"]
-                && !is_dead_takeover(row)
-        })
-    {
-        return Err("STALE_DISCOVERY: Endpoint changed before takeover".into());
-    }
-    let listen_mode = if automatic {
-        if restoring {
-            initial_local
-                .as_ref()
-                .and_then(|r| r["listen_mode"].as_str())
-                .unwrap_or("auto")
-        } else {
-            "auto"
-        }
-    } else {
+    let listen_mode = if !automatic {
         "manual"
+    } else if restoring {
+        control
+            .as_ref()
+            .and_then(|row| row["listen_mode"].as_str())
+            .or_else(|| {
+                initial_local
+                    .as_ref()
+                    .and_then(|row| row["listen_mode"].as_str())
+            })
+            .unwrap_or("auto")
+    } else {
+        "auto"
     };
+    if automatic
+        && discovered_at > 0
+        && restoring
+        && listen_mode != "manual"
+        && client.config["autoListen"] != true
+    {
+        return Err(
+            "STALE_DISCOVERY: Auto-Listen is disabled and the attachment is not pinned".into(),
+        );
+    }
     let mut id = initial_local
         .as_ref()
         .map(|row| string(row, "listener_id").to_string())
@@ -830,6 +811,9 @@ fn register_locked(
         }
         let local = local_node(state, client, harness, session)?;
         let takeover = local.as_ref().filter(|row| is_dead_takeover(row));
+        if expected_takeover.is_some() && takeover.is_none() {
+            return Err("STALE_DISCOVERY: Endpoint changed before takeover".into());
+        }
         let previous_scope = previous["scope"].as_str();
         let explicit_scope = requested_scope
             .or_else(|| previous_scope.filter(|_| previous["scope_explicit"] == true));
@@ -945,6 +929,10 @@ fn register_locked(
             if client.closed.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err("HUB_UNAVAILABLE: Hub disconnected during registration".into());
             }
+            // Recheck the takeover pre-image after Hub I/O, before replacing it.
+            if expected_takeover.is_some() && !is_dead_takeover(&current_listener(connection, hub, &id)?) {
+                return Err("STALE_DISCOVERY: Endpoint changed during takeover".into());
+            }
             // Admission and cross-Hub revocation share the same SQLite write lock.
             let cutoff = discovery_cutoff(connection)?;
             let stale = revoked() || cutoff > 0 && discovered_at <= cutoff;
@@ -975,11 +963,13 @@ fn register_locked(
                     && principal_ids_equal(string(row, "principal_id"), string(&client.identity, "principal_id"))
             }) {
                 let handover = previous["status"] == "ACTIVE";
-                let recover_dispatch = handover && dead_previous_endpoint(previous, caller);
+                let recover_dispatch = handover && (takeover.is_some() || endpoint_takeover_allowed(previous, caller));
                 let unread = connection.query("SELECT signal_id,seq,hub_url,principal_id FROM local_signals WHERE hub=?1 AND listener_id=?2 AND binding_generation<=?3 AND acknowledged_at_ms IS NULL AND expires_at_ms>?4 AND (batch_expires_at_ms IS NULL OR batch_expires_at_ms>?4) AND ((state='STORED_PASSIVE' AND COALESCE(held_reason,'') IN ('','driver_unavailable','unlistened','session_switched')) OR (?5 AND state='RECEIVED') OR (?6 AND state='DISPATCHING' AND COALESCE(queue_confirmed,0)=0))", &[json!(hub),json!(id),previous["binding_generation"].clone(),json!(now_ms()),json!(handover),json!(recover_dispatch)])?;
                 if recover_dispatch {
                     // The schema represents an absent lease as zero, not NULL.
                     connection.execute("UPDATE local_listeners SET dispatcher_token=NULL,lease_until_ms=0 WHERE hub=? AND listener_id=?", &[json!(hub),json!(id)])?;
+                    let next = current_listener(connection, hub, &id)?;
+                    handoff_confirmed_dispatch(connection, previous, &next)?;
                 }
                 for signal in unread.iter().filter(|signal| super::state::signal_matches_listener(signal, previous)) {
                     // Retain batch identity and insertion checkpoints; only dispatch authority changes.
@@ -1027,19 +1017,10 @@ fn register_locked(
                 }
                 return Err("STALE_DISCOVERY: Candidate was revoked during registration".into());
             }
-            RegistrationCommit::Committed { concurrent_title } => {
-                if discovered_at == 0
-                    || local
-                        .as_ref()
-                        .is_some_and(|row| row["endpoint_pid"] != caller["endpoint_pid"])
-                {
-                    state.invalidate_discovery(harness)?;
-                }
-                concurrent_title
-            }
+            RegistrationCommit::Committed { concurrent_title } => concurrent_title,
         };
         let committed_title = concurrent_title.as_deref().unwrap_or(title);
-        let mut result = json!({"ok":true,"status":"listening","hub":hub,"listener_id":public,"canonical_listener_id":id,"binding_generation":generation,"user":client.identity["owner_user"],"host_id":host_id,"host_name":host_name,"harness":harness,"session_id":session,"listen_mode":listen_mode,"about":about,"repo":caller["repo"],"branch":caller["branch"],"title":committed_title,"scope":scope,"lease_ttl_seconds":60});
+        let mut result = json!({"ok":true,"committed":true,"status":"listening","hub":hub,"listener_id":public,"canonical_listener_id":id,"binding_generation":generation,"user":client.identity["owner_user"],"host_id":host_id,"host_name":host_name,"harness":harness,"session_id":session,"listen_mode":listen_mode,"about":about,"repo":caller["repo"],"branch":caller["branch"],"title":committed_title,"scope":scope,"lease_ttl_seconds":60});
         let maintenance = if concurrent_title.is_some() {
             sync_custom_title_locked(
                 state,
@@ -1047,10 +1028,10 @@ fn register_locked(
                 host_id,
                 &json!({"harness":harness,"session_id":session,"hub":hub,"listener_id":id,"binding_generation":generation,"owner_token":owner}),
             )
-        } else if let Some(requested) = requested_title {
+        } else if requested_title.is_some() {
             state.db.transaction(|db| {
                 if LocalState::custom_title_on(db, harness, session)? == initial_title {
-                    LocalState::write_custom_title(db, harness, session, requested)?;
+                    LocalState::write_custom_title(db, harness, session, committed_title)?;
                 }
                 Ok(())
             })
@@ -1058,9 +1039,22 @@ fn register_locked(
             Ok(())
         };
         if maintenance.is_err() {
-            result["committed"] = json!(true);
-            result["warning"] =
+            result["maintenance_warning"] =
                 json!("Listening committed; session title maintenance is incomplete");
+            result["warning"] = result["maintenance_warning"].clone();
+        }
+        if (discovered_at == 0
+            || takeover.is_some()
+            || local
+                .as_ref()
+                .is_some_and(|row| row["endpoint_pid"] != caller["endpoint_pid"]))
+            && state.invalidate_discovery(harness).is_err()
+        {
+            let warning = "Listening committed; session discovery could not be refreshed";
+            result["warning"] = json!(result["warning"].as_str().map_or_else(
+                || warning.to_owned(),
+                |previous| format!("{previous}; {warning}")
+            ));
         }
         return Ok(result);
     }

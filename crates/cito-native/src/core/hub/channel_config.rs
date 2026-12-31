@@ -120,9 +120,7 @@ pub(super) fn validate_config(
         .ok_or("INVALID_INPUT: channel config must be an object")?;
     for (key, value) in patch {
         let field = plugin
-            .fields
-            .iter()
-            .find(|f| s(f, "key") == key && s(f, "scope") == scope)
+            .scoped_field(scope, key)
             .ok_or_else(|| format!("INVALID_INPUT: unknown {scope} field: {key}"))?;
         if !(value.is_null()
             || value.is_string()
@@ -374,9 +372,8 @@ pub(super) fn merge_channel_config(
     if let Some(patch) = patch.as_object() {
         for (key, value) in patch {
             let secret = plugin
-                .fields
-                .iter()
-                .any(|f| s(f, "key") == key && s(f, "scope") == scope && s(f, "type") == "secret");
+                .scoped_field(scope, key)
+                .is_some_and(|field| field["type"] == "secret");
             if secret
                 && (value.as_str() == Some(REDACTED_SECRET)
                     || (!configured(value) && !allow_clear_secret))

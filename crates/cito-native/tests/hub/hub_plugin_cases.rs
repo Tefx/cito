@@ -391,6 +391,153 @@ fn native_and_hub_manifests_share_validation_and_script_entrypoint_rules() {
 }
 
 #[test]
+fn manifest_identity_fields_control_channel_config_in_their_declared_scopes() {
+    let root = crate::core::hub::TestDirectory(std::env::temp_dir().join(format!(
+        "cito-channel-identity-{}",
+        crate::support::random_uuid_v4()
+    )));
+    let plugins = root.join("plugins");
+    let dir = plugins.join("sample");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("plugin.json");
+    let valid = json!({
+        "id":"sample","kind":"human-channel","displayName":"Sample","command":["./driver"],
+        "fields":[{"key":"destination","scope":"user","type":"string"},
+                  {"key":"credential","scope":"hub","type":"secret"}],
+        "pairing":{"privateIdentityField":"destination","privateIdentityLabelPrefix":"Room "},
+        "serviceIdentity":{"field":"credential","separator":":"}
+    });
+    let hub = crate::core::hub::TestEngine(crate::hub::HubEngine::open(&root).unwrap());
+    hub.pause_worker();
+    let reload = |manifest: &Value| {
+        fs::write(&path, manifest.to_string()).unwrap();
+        hub.set_plugin_roots(std::slice::from_ref(&plugins))
+            .unwrap();
+    };
+    let owner = crate::core::identity::principal("alice");
+    let configure = |scope: &str, config: Value| {
+        let mut request = json!({"plugin_id":"sample","enabled":false});
+        request[scope] = config;
+        hub.rpc("human_channels_configure", &request, Some(&owner))
+    };
+    let list = || {
+        hub.rpc("human_channels_list", &json!({}), Some(&owner))
+            .unwrap()
+    };
+
+    reload(&valid);
+    configure("user_config", json!({"destination":"west"})).unwrap();
+    configure("hub_config", json!({"credential":"account:secret"})).unwrap();
+    let before = list();
+    assert_eq!(before["channels"][0]["display_label"], "Room west");
+    assert_eq!(before["channels"][0]["service_identity"], "account");
+    for (scope, config, error) in [
+        (
+            "user_config",
+            json!({"credential":"replacement"}),
+            "unknown user field: credential",
+        ),
+        (
+            "hub_config",
+            json!({"destination":"east"}),
+            "unknown hub field: destination",
+        ),
+    ] {
+        assert!(configure(scope, config).unwrap_err().contains(error));
+    }
+    assert_eq!(list(), before);
+
+    for (section, field, wrong_scope) in [
+        ("pairing", "privateIdentityField", "credential"),
+        ("serviceIdentity", "field", "destination"),
+    ] {
+        for bad in [json!("missing"), json!(wrong_scope), Value::Null] {
+            let mut invalid = valid.clone();
+            invalid[section][field] = bad;
+            reload(&invalid);
+            assert!(crate::plugins::parse_manifest_dir(&dir, false)
+                .unwrap_err()
+                .contains(&format!("{section}.{field}")));
+            assert_eq!(list()["channels"], json!([]));
+            assert!(configure("user_config", json!({"destination":"east"}))
+                .unwrap_err()
+                .contains("Unknown human channel plugin"));
+        }
+    }
+    reload(&valid);
+    assert_eq!(
+        list(),
+        before,
+        "Rejected descriptors cannot change saved identity"
+    );
+}
+
+#[test]
+fn manifest_relative_commands_agree_with_native_exec_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = crate::core::hub::TestDirectory(std::env::temp_dir().join(format!(
+        "cito-relative-command-{}",
+        crate::support::random_uuid_v4()
+    )));
+    let plugins = root.join("plugins");
+    let dir = plugins.join("sample");
+    fs::create_dir_all(dir.join("bin")).unwrap();
+    let helper = dir.join("bin/helper");
+    fs::write(
+        &helper,
+        "#!/bin/sh\nread -r request\nprintf '%s\\n' '{\"ok\":true}'\n",
+    )
+    .unwrap();
+    for command in ["bin/helper", "./bin/helper"] {
+        fs::write(
+            dir.join("plugin.json"),
+            json!({
+                "id":"sample","kind":"human-channel","displayName":"Sample","command":[command]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let descriptors = discover(&[(plugins.clone(), false)], None).unwrap();
+        let plugin = &descriptors[0];
+        for mode in [0o755, 0o644, 0o650] {
+            fs::set_permissions(&helper, fs::Permissions::from_mode(mode)).unwrap();
+            let native_exec = Command::new(&helper).output().is_ok();
+            assert_eq!(
+                plugin.command_is_executable_in(&dir),
+                native_exec,
+                "{command} with mode {mode:o}"
+            );
+            let result = crate::plugins::plugin_request(plugin, &json!({}));
+            assert_eq!(
+                result.is_ok(),
+                native_exec,
+                "{command} with mode {mode:o}: {result:?}"
+            );
+            if native_exec {
+                assert_eq!(
+                    Path::new(
+                        crate::plugins::plugin_command(plugin)
+                            .unwrap()
+                            .get_program()
+                    ),
+                    helper
+                );
+                assert_eq!(result.unwrap(), json!({"ok":true}));
+            } else {
+                assert!(result
+                    .unwrap_err()
+                    .starts_with("PLUGIN_EXEC_FAILED: sample:"));
+                let error = ChannelProcess::spawn(plugin, Arc::new(|_| None))
+                    .err()
+                    .expect("a non-executable helper must not start a channel");
+                assert!(error.starts_with("PLUGIN_EXEC_FAILED: sample:"), "{error}");
+            }
+        }
+    }
+}
+
+#[test]
 fn user_root_aliases_retire_staged_copies_without_retiring_builtin_roots() {
     let dir = std::env::temp_dir().join(format!(
         "cito-hub-root-alias-{}",

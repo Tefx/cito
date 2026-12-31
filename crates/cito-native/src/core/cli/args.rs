@@ -3,6 +3,11 @@ use crate::core::primitives::split_scoped_id;
 use crate::plugins::LoadedPlugins;
 use serde_json::{json, Map, Value};
 
+pub fn unknown_flag(raw: &str) -> String {
+    let name = raw.split_once('=').map_or(raw, |(name, _)| name);
+    format!("Unknown flag: {}", super::terminal::terminal_text(name))
+}
+
 pub(super) fn read_value(args: &[String], i: &mut usize, flag: &str) -> Result<String, String> {
     crate::core::cli_value::read(args, i, flag, false).map(str::to_owned)
 }
@@ -256,7 +261,7 @@ pub fn parse_cli(
                 }
             }
             "--json" => {}
-            _ if raw.starts_with('-') => return Err(format!("Unknown flag: {raw}")),
+            _ if raw.starts_with('-') => return Err(unknown_flag(raw)),
             _ => positionals.push(raw.clone()),
         }
         i += 1;
@@ -927,6 +932,24 @@ mod tests {
             parse("grant", &["revoke", "grant-id"]).unwrap(),
             json!({"subcommand":"revoke","id":"grant-id"})
         );
+    }
+
+    #[test]
+    fn unknown_flag_reports_only_the_name() {
+        let plugins = LoadedPlugins {
+            plugins: vec![],
+            rejected_ids: Default::default(),
+        };
+        for args in [
+            vec!["--token=private=value"],
+            vec!["--token", "private=value"],
+        ] {
+            let args = args.into_iter().map(str::to_owned).collect::<Vec<_>>();
+            assert_eq!(
+                parse_cli("find", &args, &plugins).unwrap_err(),
+                "Unknown flag: --token"
+            );
+        }
     }
 
     #[test]

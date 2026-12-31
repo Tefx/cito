@@ -223,7 +223,7 @@ pub fn remove_setup_runtime(
     let runtime = root.join(relative);
     // Drain wake holders and exclude new ones through runtime cleanup.
     if removal_subdir(&root, parent)? {
-        match lock_runtime(&runtime, false) {
+        match lock_runtime(&runtime, File::lock) {
             Ok(_drain) if dedicated => {
                 remove_except(&runtime, &keep).map_err(|e| e.to_string())?;
             }
@@ -297,7 +297,7 @@ pub(crate) fn remove_shared_activity(root: &Path, id: &str, keep: &[PathBuf]) ->
         } else {
             None
         };
-    match lock_runtime(&root.join(&runtime), false) {
+    match lock_runtime(&root.join(&runtime), File::lock) {
         Ok(_drain) => remove_shared_runtime(root, &runtime, keep),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error.to_string()),
@@ -393,24 +393,39 @@ fn remove_shared_runtime(root: &Path, runtime: &Path, keep: &[PathBuf]) -> Resul
     Ok(())
 }
 
-fn lock_runtime(path: &Path, shared: bool) -> std::io::Result<File> {
-    let dir = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(path)?;
-    if shared {
-        dir.try_lock_shared()?;
+fn lock_runtime(
+    path: &Path,
+    mut acquire: impl FnMut(&File) -> std::io::Result<()>,
+) -> std::io::Result<File> {
+    loop {
+        let dir = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(path)?;
+        acquire(&dir)?;
+        if same_inode(&dir.metadata()?, &fs::symlink_metadata(path)?) {
+            return Ok(dir);
+        }
+        // A concurrent cleanup moved the directory while we waited. Drop
+        // the old inode and acquire the directory now named by the path.
+    }
+}
+
+fn same_inode(held: &fs::Metadata, current: &fs::Metadata) -> bool {
+    held.dev() == current.dev() && held.ino() == current.ino()
+}
+
+fn wake_runtime<'a>(path: &Path, parent: &'a Path) -> Option<&'a Path> {
+    let name = path.file_name()?;
+    if parent.ends_with("claude/wakes") && path.extension().is_some_and(|ext| ext == "lock") {
+        // Claude's queue and delivery data are nested below the runtime that
+        // Disconnect locks exclusively, not immediately inside it.
+        parent.parent()
+    } else if name == "wake.lock" || name.as_encoded_bytes().ends_with(b".wake.lock") {
+        Some(parent)
     } else {
-        dir.lock()?;
+        None
     }
-    let held = dir.metadata()?;
-    let current = fs::symlink_metadata(path)?;
-    if (held.dev(), held.ino()) != (current.dev(), current.ino()) {
-        return Err(std::io::Error::other(
-            "Runtime directory changed during lock acquisition",
-        ));
-    }
-    Ok(dir)
 }
 
 // Unlink only while holding the lock. Waiters retry if the path no longer names
@@ -429,6 +444,19 @@ enum LockMode<'a> {
 impl FileLock {
     pub fn acquire(path: &Path) -> Result<Self> {
         Self::acquire_exclusive(path, None)
+    }
+
+    /// Acquire exclusively, polling `check` before waiting and before handing
+    /// back the guard. Return its cancellation or deadline error unchanged.
+    /// `check` should be cheap and nonblocking.
+    pub fn acquire_cancellable(path: &Path, mut check: impl FnMut() -> Result<()>) -> Result<Self> {
+        check()?;
+        let lock = Self::acquire_interruptible(path, &mut || {
+            std::thread::sleep(Duration::from_millis(10));
+            check()
+        })?;
+        check()?;
+        Ok(lock)
     }
 
     pub(crate) fn acquire_interruptible(
@@ -461,31 +489,41 @@ impl FileLock {
             LockMode::Exclusive(Some(_)) | LockMode::TryExclusive => libc::LOCK_EX | libc::LOCK_NB,
             LockMode::Shared => libc::LOCK_SH | libc::LOCK_NB,
         };
-        if let Some(p) = path.parent() {
-            fs::create_dir_all(p).map_err(|e| e.to_string())?;
-        }
-        let runtime = if path.file_name().is_some_and(|name| {
-            name == "wake.lock" || name.as_encoded_bytes().ends_with(b".wake.lock")
-        }) {
-            let parent = path
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or(Path::new("."));
-            match lock_runtime(parent, true) {
-                Ok(dir) => Some(dir),
-                Err(e)
-                    if e.kind() == WouldBlock
-                        && matches!(mode, LockMode::Shared | LockMode::TryExclusive) =>
-                {
-                    return Ok(None)
-                }
-                Err(e) => return Err(e.to_string()),
-            }
-        } else {
-            None
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let runtime_path = wake_runtime(path, parent);
+        let retry = |mode: &mut LockMode<'_>| match mode {
+            LockMode::Exclusive(Some(wait)) => wait(),
+            _ => Ok(()),
         };
         loop {
-            let f = OpenOptions::new()
+            fs::create_dir_all(runtime_path.unwrap_or(parent)).map_err(|e| e.to_string())?;
+            let runtime = if let Some(runtime_path) = runtime_path {
+                match lock_runtime(runtime_path, |dir| Ok(dir.try_lock_shared()?)) {
+                    Ok(dir) => Some(dir),
+                    Err(e) if e.kind() == NotFound => {
+                        retry(&mut mode)?;
+                        continue;
+                    }
+                    Err(e) if e.kind() == WouldBlock => match &mut mode {
+                        LockMode::Shared | LockMode::TryExclusive => return Ok(None),
+                        LockMode::Exclusive(Some(wait)) => {
+                            wait()?;
+                            continue;
+                        }
+                        LockMode::Exclusive(None) => return Err(e.to_string()),
+                    },
+                    Err(e) => return Err(e.to_string()),
+                }
+            } else {
+                None
+            };
+            if runtime_path.is_some_and(|dir| dir != parent) {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            let f = match OpenOptions::new()
                 .create(true)
                 .truncate(false)
                 .read(true)
@@ -493,7 +531,15 @@ impl FileLock {
                 .mode(0o600)
                 .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
                 .open(path)
-                .map_err(|e| format!("Cannot lock {}: {e}", path.display()))?;
+            {
+                Ok(file) => file,
+                Err(e) if e.kind() == NotFound && path.file_name().is_some() => {
+                    drop(runtime);
+                    retry(&mut mode)?;
+                    continue;
+                }
+                Err(e) => return Err(format!("Cannot lock {}: {e}", path.display())),
+            };
             let held = f.metadata().map_err(|e| e.to_string())?;
             if !held.is_file() {
                 return Err("Lock is not a regular file".into());
@@ -502,7 +548,11 @@ impl FileLock {
             if unsafe { libc::flock(f.as_raw_fd(), flags) } != 0 {
                 let error = std::io::Error::last_os_error();
                 match (&mut mode, error.kind()) {
-                    (LockMode::Exclusive(Some(wait)), Interrupted | WouldBlock) => wait()?,
+                    (LockMode::Exclusive(Some(wait)), Interrupted | WouldBlock) => {
+                        drop(f);
+                        drop(runtime);
+                        wait()?;
+                    }
                     (LockMode::Shared | LockMode::TryExclusive, WouldBlock) => return Ok(None),
                     (_, Interrupted) => {}
                     _ => return Err(error.to_string()),
@@ -510,7 +560,7 @@ impl FileLock {
                 continue;
             }
             match fs::symlink_metadata(path) {
-                Ok(m) if m.is_file() && m.dev() == held.dev() && m.ino() == held.ino() => {
+                Ok(m) if m.is_file() && same_inode(&held, &m) => {
                     return Ok(Some(Self {
                         _file: f,
                         _runtime: runtime,
@@ -521,9 +571,9 @@ impl FileLock {
                 Err(e) if e.kind() == NotFound => {}
                 Err(e) => return Err(e.to_string()),
             }
-            if let LockMode::Exclusive(Some(wait)) = &mut mode {
-                wait()?;
-            }
+            drop(f);
+            drop(runtime);
+            retry(&mut mode)?;
         }
     }
 }
@@ -990,6 +1040,128 @@ mod tests {
                 if target == path && source.kind() == std::io::ErrorKind::PermissionDenied)
             );
         }
+    }
+
+    #[test]
+    fn cancellable_publication_lock_never_waits_for_the_holder_to_drop() {
+        use std::sync::mpsc;
+        let root = std::env::temp_dir().join(random_uuid_v4());
+        let path = root.join("auth/cache.lock");
+        let cancelled = || Err("Sign-in cancelled".into());
+        assert!(FileLock::acquire_cancellable(&path, cancelled).is_err());
+        assert!(!root.exists());
+
+        let owner = FileLock::acquire(&path).unwrap();
+        let (waiting_tx, waiting_rx) = mpsc::channel();
+        let (cancel_tx, cancel_rx) = mpsc::channel();
+        let (settled_tx, settled_rx) = mpsc::channel();
+        let worker_path = path.clone();
+        let worker = std::thread::spawn(move || {
+            let mut checks = 0;
+            let result = FileLock::acquire_cancellable(&worker_path, || {
+                checks += 1;
+                if checks == 2 {
+                    waiting_tx.send(()).unwrap();
+                }
+                match cancel_rx.try_recv() {
+                    Ok(()) => cancelled(),
+                    Err(mpsc::TryRecvError::Empty) => Ok(()),
+                    Err(mpsc::TryRecvError::Disconnected) => Err("Test cancelled".into()),
+                }
+            });
+            settled_tx.send(result).unwrap();
+        });
+        let waiting = waiting_rx.recv_timeout(Duration::from_secs(1));
+        let _ = cancel_tx.send(());
+        let settled = settled_rx.recv_timeout(Duration::from_secs(1));
+        drop(owner);
+        worker.join().unwrap();
+        waiting.unwrap();
+        assert!(matches!(settled.unwrap(), Err(error) if error == "Sign-in cancelled"));
+
+        let mut checks = 0;
+        let result = FileLock::acquire_cancellable(&path, || {
+            checks += 1;
+            if checks == 1 {
+                Ok(())
+            } else {
+                cancelled()
+            }
+        });
+        assert!(matches!(result, Err(error) if error == "Sign-in cancelled"));
+        let _guard = FileLock::acquire_cancellable(&path, || Ok(())).unwrap();
+        atomic_write(&root.join("auth/cache"), b"published").unwrap();
+        assert_eq!(fs::read(root.join("auth/cache")).unwrap(), b"published");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn runtime_lock_retries_after_disconnect_replaces_the_open_directory() {
+        let root = std::env::temp_dir().join(random_uuid_v4());
+        let runtime = root.join("runtime");
+        fs::create_dir_all(&runtime).unwrap();
+        let mut attempts = 0;
+        let guard = lock_runtime(&runtime, |opened| {
+            attempts += 1;
+            if attempts == 1 {
+                assert!(remove_except(&runtime, &[])?);
+                fs::create_dir(&runtime)?;
+                assert!(!same_inode(&opened.metadata()?, &fs::metadata(&runtime)?));
+            }
+            opened.lock()
+        });
+        let guard = guard.unwrap();
+        assert_eq!(attempts, 2);
+        assert!(same_inode(
+            &guard.metadata().unwrap(),
+            &fs::metadata(&runtime).unwrap()
+        ));
+        assert!(matches!(
+            File::open(&runtime).unwrap().try_lock_shared(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+        drop(guard);
+        assert!(File::open(&runtime).unwrap().try_lock_shared().is_ok());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn claude_wake_queue_shares_the_disconnect_fence() {
+        let home = std::env::temp_dir().join(random_uuid_v4());
+        let root = home.join(".cito");
+        let runtime = root.join("claude");
+        let queue = runtime.join("wakes/sample.v1.jsonl");
+        let req = json!({"op":"setup_remove","state_dir":root,"env":{"HOME":home}});
+        for extension in ["lock", "delivery.lock"] {
+            let path = queue.with_extension(extension);
+            let guard = FileLock::acquire(&path).unwrap();
+            atomic_write(&queue, b"pending\n").unwrap();
+            assert!(matches!(
+                File::open(&runtime).unwrap().try_lock(),
+                Err(std::fs::TryLockError::WouldBlock)
+            ));
+            drop(guard);
+
+            let disconnect = lock_runtime(&runtime, File::lock).unwrap();
+            assert!(FileLock::try_acquire_exclusive(&path).unwrap().is_none());
+            assert!(FileLock::try_acquire_shared(&path).unwrap().is_none());
+            let cancelled = FileLock::acquire_cancellable(&path, {
+                let mut checks = 0;
+                move || {
+                    checks += 1;
+                    if checks == 1 {
+                        Ok(())
+                    } else {
+                        Err("Disconnected".into())
+                    }
+                }
+            });
+            assert!(matches!(cancelled, Err(error) if error == "Disconnected"));
+            drop(disconnect);
+            remove_setup_runtime(&req, "claude", None).unwrap();
+            assert!(!queue.exists() && !path.exists());
+        }
+        fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

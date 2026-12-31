@@ -28,16 +28,27 @@ if request['op'] in ('discover_sessions', 'resolve_caller') and (root/'delay').e
     time.sleep(json.loads((root/'delay').read_text())[request['op']])
 result = dict(ok=True)
 if request['op'] == 'setup_inspect':
+    gate = root / ('setup-' + harness)
+    if gate.exists():
+        with gate.open('rb', buffering=0) as pending: pending.read(1)
     if harness == 'agent' and (root/'inspect-error').exists(): result.update(ok=False, message='Inspection failed')
     else: result.update(installed=True, configured=harness=='agent' and not (root/'unconfigured').exists(), paths=[])
 elif request['op'] == 'discover_sessions':
-    result['sessions'] = [dict(harness=harness, session_id=(root/'session').read_text(), cwd='/workspace', title='Work')]
+    candidates = root / 'candidates.json'
+    result['sessions'] = json.loads(candidates.read_text()) if candidates.exists() else [dict(harness=harness, session_id=(root/'session').read_text(), cwd='/workspace', title='Work')]
+elif request['op'] == 'setup_remove':
+    installed = root / 'installed'
+    if installed.exists():
+        installed.unlink()
+        result.update(actions=[dict(target=harness, path=str(installed), status='removed', detail='Removed')], warning='Post-removal cleanup incomplete')
+    else:
+        result.update(actions=[dict(target=harness, path=str(installed), status='conflict', detail='Unmanaged installation')])
 elif request['op'] == 'resolve_caller': result['caller'] = dict(harness=harness, session_id='initial', cwd='/workspace')
 elif request['op'] == 'probe':
     gate = root / ('probe-' + request['session_id'])
     if gate.exists():
         with gate.open('rb', buffering=0) as pending: pending.read(1)
-    result['status'] = 'closed_definitive' if request['session_id']=='closed' else 'alive'
+    result['status'] = 'closed_definitive' if request['session_id'] in ('closed', 'old-instance') else 'alive'
 print(json.dumps(result))
 "#).map_err(|e| e.to_string())?;
         fs::write(root.join("session"), "initial").map_err(|e| e.to_string())?;
@@ -120,13 +131,19 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
-        for sid in ["shared", "closed"] {
-            if let Ok(mut gate) = fs::OpenOptions::new()
-                .write(true)
-                .custom_flags(libc::O_NONBLOCK)
-                .open(self.root.join(format!("probe-{sid}")))
-            {
-                let _ = gate.write_all(b"x");
+        if let Ok(entries) = fs::read_dir(&*self.root) {
+            for entry in entries.flatten().filter(|entry| {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                name.starts_with("probe-") || name.starts_with("setup-")
+            }) {
+                if let Ok(mut gate) = fs::OpenOptions::new()
+                    .write(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(entry.path())
+                {
+                    let _ = gate.write_all(b"x");
+                }
             }
         }
         self.service.shutdown();
@@ -1105,6 +1122,206 @@ fn directory_captured_scope_and_rename_fence_replacement_before_writes() -> Resu
 }
 
 #[test]
+fn first_subscription_catches_up_and_poll_management_survives_inventory_failures(
+) -> Result<(), String> {
+    use crate::core::http_boundary::{read_head, write_json, DeadlineStream};
+    use std::io::{BufReader, Read, Write};
+    use std::sync::mpsc;
+
+    let mut f = Fixture::new()?;
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let engine = TestEngine(HubEngine::open(&f.root.join("personal"))?);
+    let hosted = engine.start_server("127.0.0.1", 0, HubAuth::new("none", None, None, None)?)?;
+    let backend = HubClient::new(
+        "personal".into(),
+        json!({"url":format!("http://{}", hosted.address)}),
+        "alice",
+        None,
+    );
+    let hub = "personal";
+    let failed_snapshot = AtomicBool::new(false);
+    let failed_device = AtomicBool::new(false);
+    let faults = AtomicBool::new(false);
+    thread::scope(|scope| -> Result<(), String> {
+        let (stop, stopped) = mpsc::channel::<()>();
+        let (stream, subscription) = mpsc::channel();
+        let producer = &backend;
+        let faults = &faults;
+        let failed_snapshot = &failed_snapshot;
+        let failed_device = &failed_device;
+        let server = scope.spawn(move || -> Result<(), String> {
+            while matches!(stopped.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+                let (mut peer, _) = match listener.accept() {
+                    Ok(socket) => socket,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(1));
+                        continue;
+                    }
+                    Err(error) => return Err(error.to_string()),
+                };
+                peer.set_nonblocking(false).map_err(|e| e.to_string())?;
+                let mut wire = DeadlineStream { stream: &peer, until: Instant::now() + Duration::from_secs(2) };
+                let mut reader = BufReader::new(&mut wire);
+                let Ok(head) = read_head(&mut reader, 16_384) else { continue; };
+                let (status, body) = match head.target.as_str() {
+                    "/v1/events" => {
+                        let _ = stream.send(peer);
+                        continue;
+                    }
+                    "/health" => (200, json!({"ok":true,"auth_mode":"none"})),
+                    "/v1/rpc" => {
+                        let mut body = vec![0; head.length];
+                        if reader.read_exact(&mut body).is_err() { continue; }
+                        let req: Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
+                        let op = string(&req, "op");
+                        let params = &req["params"];
+                        let fail = faults.load(Ordering::Acquire) && match op {
+                            "kv_snapshot" => { failed_snapshot.store(true, Ordering::Release); true }
+                            "device_control_get" if params["host_id"] == "bad" => { failed_device.store(true, Ordering::Release); true }
+                            _ => false,
+                        };
+                        if fail {
+                            (503, json!({"ok":false,"error":{"code":"UNAVAILABLE","message":"Fixture outage"}}))
+                        } else {
+                            match producer.rpc(op, params) {
+                                Ok(result) => (200, json!({"ok":true,"result":result})),
+                                Err(error) => {
+                                    let (code, message) = crate::core::http_boundary::coded_error(&error);
+                                    (400, json!({"ok":false,"error":{"code":code,"message":message.trim_start()}}))
+                                }
+                            }
+                        }
+                    }
+                    _ => (404, json!({})),
+                };
+                peer.set_write_timeout(Some(Duration::from_secs(2)))
+                    .map_err(|e| e.to_string())?;
+                let _ = write_json(&mut peer, status, body.to_string().as_bytes());
+            }
+            Ok(())
+        });
+        let s = &mut f.service;
+        s.mutate_config(|raw| {
+            raw["hubs"][hub] = json!({"url":url,"autoListen":false});
+            Ok(())
+        })?;
+        s.reload_slots()?;
+        let slot = s.slot(hub)?.clone();
+        let mut events = subscription
+            .recv_timeout(Duration::from_secs(3))
+            .map_err(|e| e.to_string())?;
+        if let Some(worker) = s
+            .hub_workers
+            .workers
+            .remove(&(hub.into(), HubWorker::AutoHuman))
+        {
+            worker.join().unwrap();
+        }
+        let poll = |s: &mut DaemonService| -> Result<(), String> {
+            s.poll_current_slots()?;
+            for kind in [HubWorker::Directory, HubWorker::Management] {
+                if let Some(worker) = s.hub_workers.workers.remove(&(hub.into(), kind)) {
+                    worker.join().unwrap();
+                }
+            }
+            Ok(())
+        };
+        let register = |s: &mut DaemonService, sid| {
+            s.listen(
+                hub,
+                &json!({"about":"Work"}),
+                &json!({"harness":"agent","session_id":sid,"title":sid}),
+            )
+        };
+        let target = register(s, "target")?;
+        let requester = register(s, "requester")?;
+        let detachable = register(s, "detach")?;
+        poll(s)?;
+        let human_id = listener_id(string(&slot.identity, "principal_id"), "human", "default");
+        let has_peers = || {
+            slot.cached_directory()
+                .iter()
+                .any(|row| row["channels"]["desk:human"].is_object())
+        };
+        assert!(!has_peers());
+        for peer in ["bad", "desk"] {
+            backend.human_request("human_device_attach", &json!({"node_id":human_id,"host_id":peer,"channel_id":format!("{peer}:human"),
+                "host_name":peer,"owner_token":format!("{peer}-owner"),"binding_generation":1,"remote_management_v1":true,"auto_listen":false}))?;
+        }
+        let revision = slot.event_revision();
+        // No event after the subscription: only the initial handshake can trigger catch-up.
+        events
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")
+            .map_err(|e| e.to_string())?;
+        slot.wait_for_event(revision, Instant::now() + Duration::from_secs(2));
+        poll(s)?;
+        assert!(has_peers(), "mutation before subscription was not fetched");
+
+        faults.store(true, Ordering::Release);
+        backend.rpc("management_policy", &json!({"policy":"ask"}))?;
+        let requester = s
+            .state
+            .listener(hub, string(&requester, "canonical_listener_id"))?
+            .ok_or("Missing requester")?;
+        let pending = backend.rpc("node_control", &json!({"idempotency_key":"rename-request",
+            "caller":{"kind":"native","listener_id":requester["listener_id"],"host_id":requester["host_id"],"owner_token":requester["owner_token"]},
+            "command":{"kind":"node","listener_id":target["canonical_listener_id"],"action":"rename","title":"Reviewed title"}}))?;
+        assert_eq!(pending["decision_status"], "pending");
+        let detach_id = string(&detachable, "canonical_listener_id");
+        let db = crate::core::database::Database::open(&f.root.join("personal/hub.sqlite"))?;
+        db.execute("CREATE TRIGGER refuse_detach BEFORE UPDATE ON hub_kv WHEN json_extract(CAST(OLD.value AS TEXT),'$.session_id')='detach' BEGIN SELECT RAISE(ABORT,'Fixture outage'); END", &[])?;
+        assert!(s
+            .retire_id(hub, detach_id, "user")
+            .unwrap_err()
+            .starts_with("DETACH_PENDING:"));
+        db.execute("DROP TRIGGER refuse_detach", &[])?;
+        assert_eq!(
+            backend
+                .kv_get(detach_id)?
+                .ok_or("Missing remote binding")?
+                .0["state"],
+            "ACTIVE"
+        );
+        s.action(&json!({"op":"set_auto_listen","hub":hub,"enabled":true}))?;
+        let revision = slot.event_revision();
+        events
+            .write_all(b"data: {}\n\n")
+            .map_err(|e| e.to_string())?;
+        slot.wait_for_event(revision, Instant::now() + Duration::from_secs(2));
+        poll(s)?;
+        assert!(failed_snapshot.load(Ordering::Acquire));
+        assert!(failed_device.load(Ordering::Acquire));
+        let status = backend.rpc("device_control_get", &json!({"host_id":s.host_id}))?;
+        assert_eq!(status["desired_auto_listen"], true);
+        assert_eq!(status["desired_revision"], status["applied_revision"]);
+        assert_eq!(
+            backend
+                .kv_get(detach_id)?
+                .ok_or("Missing detached binding")?
+                .0["state"],
+            "UNLISTENED"
+        );
+        let snapshot = s.snapshot()?;
+        assert!(snapshot["pending_approvals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(
+                |row| row["settlement"]["approval_id"] == pending["approval_id"]
+                    && row["hub"] == hub
+            ));
+        let management = slot.management.lock().unwrap();
+        assert!(!management.devices.contains_key("bad"));
+        assert!(management.devices.contains_key("desk"));
+        drop(management);
+        drop(stop);
+        server.join().unwrap()
+    })
+}
+
+#[test]
 fn remote_approval_hints_project_without_changing_activity_or_unread() -> Result<(), String> {
     let mut f = Fixture::new()?;
     let s = &mut f.service;
@@ -1172,7 +1389,8 @@ fn remote_approval_hints_project_without_changing_activity_or_unread() -> Result
     let mut elapsed = slot.clone();
     let mut cached = slot.management.lock().unwrap().clone();
     let deadline = slot.server_now().checked_sub(1).unwrap();
-    Arc::make_mut(&mut cached.approvals)[0]["settlement"]["expires_at_ms"] = json!(deadline);
+    Arc::make_mut(cached.approvals.as_mut().ok_or("No approval observation")?)[0]["settlement"]
+        ["expires_at_ms"] = json!(deadline);
     elapsed.management = Arc::new(Mutex::new(cached));
     let mut samples = s.hub_samples(false);
     samples.insert(
@@ -1569,6 +1787,168 @@ fn hub_saves_cancel_only_the_edited_and_saved_profiles() -> Result<(), String> {
 }
 
 #[test]
+fn discovery_takes_over_reused_pid_and_preserves_confirmed_dispatch() -> Result<(), String> {
+    use crate::core::config::HubTrust;
+    let mut f = Fixture::new()?;
+    let s = &mut f.service;
+    let pid = std::process::id();
+    let identity = crate::support::process_identity(pid)?;
+    let candidate = json!({"harness":"agent","session_id":"initial","endpoint_pid":pid,
+        "process_identity":identity,"cwd":"/workspace","title":"Review"});
+    fs::write(
+        f.root.join("candidates.json"),
+        json!([candidate]).to_string(),
+    )
+    .map_err(|error| error.to_string())?;
+    let state = s.state.clone();
+    let slot = s.slot("local")?.clone();
+    let listen = s
+        .access
+        .listen("local", &json!({"about":"Original about"}), &candidate)?;
+    let id = string(&listen, "canonical_listener_id");
+    let listener = || {
+        state
+            .listener("local", id)?
+            .ok_or_else(|| "Missing listener".to_owned())
+    };
+    let first = listener()?;
+    s.refresh_available()?;
+    assert_eq!(listener()?["owner_token"], first["owner_token"]);
+    #[cfg(target_os = "macos")]
+    let prior_start = "1:0".to_owned();
+    #[cfg(target_os = "linux")]
+    let prior_start = "00000000-0000-0000-0000-000000000000:1".to_owned();
+    let mut prior_identity = identity.clone();
+    prior_identity["started_at"] = json!(prior_start);
+    // Model PID reuse without needing the kernel to cycle through its PID space.
+    state.db.execute("UPDATE local_listeners SET process_identity=?,updated_at=? WHERE hub='local' AND listener_id=?",
+        &[json!(prior_identity.to_string()), json!(now_ms() + 60_000), json!(id)])?;
+    let prior = listener()?;
+    assert!(state.admit("local", &prior, &json!({"signal_id":"confirmed","target_generation":prior["binding_generation"],
+        "from":{"user":"alice","principal_id":"none#alice","host_name":"Desktop"},"message":"Review"}), 1, "now", now_ms()+60_000, &Value::Null)?);
+    let claim = |row| state.claim_wake_batch_for("local", row, false, HubTrust::Trusted);
+    let batch = claim(&prior)?.remove(0);
+    assert!(state.finish_wake_batch(
+        &prior,
+        &batch,
+        "DISPATCHING",
+        None,
+        true,
+        true,
+        false,
+        false
+    )?);
+    s.refresh_available()?;
+    let next = listener()?;
+    assert_ne!(next["owner_token"], prior["owner_token"]);
+    assert_ne!(next["binding_generation"], prior["binding_generation"]);
+    assert_eq!(next["endpoint_pid"], pid);
+    assert_eq!(next["listen_mode"], "manual");
+    assert_eq!(next["process_identity"], identity);
+    assert_eq!(next["about"], "Original about");
+    assert!(next["dispatcher_token"].is_null());
+    let retried = claim(&next)?;
+    assert_eq!(retried.len(), 1);
+    for field in ["signal_id", "batch_id", "batch_card", "batch_expires_at_ms"] {
+        assert_eq!(retried[0][field], batch[field], "{field}");
+    }
+    assert_eq!(retried[0]["queue_confirmed"], 1);
+    assert_eq!(retried[0]["queue_written"], 1);
+    assert_eq!(
+        slot.kv_get(id)?.ok_or("Missing Hub listener")?.0["binding_generation"],
+        next["binding_generation"]
+    );
+    Ok(())
+}
+
+#[test]
+fn discovery_restores_pinned_hard_exit_with_device_auto_listen_off() -> Result<(), String> {
+    let mut f = Fixture::new()?;
+    let s = &mut f.service;
+    let pid = std::process::id();
+    let caller = json!({"harness":"agent","session_id":"initial","cwd":"/workspace",
+        "endpoint_pid":pid,"process_identity":crate::support::process_identity(pid)?});
+    fs::write(f.root.join("candidates.json"), json!([caller]).to_string())
+        .map_err(|error| error.to_string())?;
+    let listen = s
+        .access
+        .listen("local", &json!({"about":"Manual registration"}), &caller)?;
+    let id = string(&listen, "canonical_listener_id");
+    let host = s.host_id.clone();
+    let pin = s.action(
+        &json!({"op":"set_listen_mode","hub":"local","harness":"agent",
+        "session_id":"initial","listener_id":id,"listen_mode":"manual"}),
+    )?;
+    assert_eq!(pin["committed"], true, "{pin}");
+    let mut generation = listen["binding_generation"].clone();
+    for local_auto in [false, true] {
+        s.action(&json!({"op":"set_auto_listen","hub":"local","enabled":local_auto}))?;
+        let slot = s.slot("local")?.clone();
+        // Commit Hub policy directly instead of waiting for async device reconciliation.
+        // A Hub-side toggle may precede the daemon's next policy observation.
+        let off = slot.submit_control(
+            &crate::core::ControlCommand::Device(crate::core::management::DeviceCommand {
+                host_id: host.clone(),
+                action: crate::core::management::DeviceAction::SetAutoListen { enabled: false },
+            }),
+            if local_auto {
+                "disable-again"
+            } else {
+                "disable-first"
+            },
+            None,
+            None,
+        )?;
+        assert_eq!(
+            off.execution_status,
+            crate::core::management::ExecutionStatus::Committed
+        );
+        assert_eq!(
+            slot.rpc("device_control_get", &json!({"host_id":host}))?["desired_auto_listen"],
+            false
+        );
+        assert_eq!(slot.config["autoListen"], local_auto);
+        s.retire_id("local", id, "hard_exit")?;
+        s.refresh_available()?;
+        let row = s
+            .state
+            .listener("local", id)?
+            .ok_or("Missing restored listener")?;
+        assert_eq!(row["status"], "ACTIVE");
+        assert_eq!(row["listen_mode"], "manual");
+        assert_ne!(row["binding_generation"], generation);
+        generation = row["binding_generation"].clone();
+        let remote = slot.kv_get(id)?.ok_or("Missing restored Hub listener")?.0;
+        assert_eq!(
+            remote["channels"][format!("{host}:agent")]["state"],
+            "ACTIVE"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn setup_remove_preserves_committed_config_removal_with_cleanup_warning() -> Result<(), String> {
+    let mut f = Fixture::new()?;
+    let marker = f.root.join("installed");
+    fs::write(&marker, "integration configuration").map_err(|error| error.to_string())?;
+    let action = json!({"op":"setup_remove_app","harness":"agent"});
+    let receipt = f.service.action(&action)?;
+    assert!(!marker.exists());
+    assert_eq!(receipt["ok"], true, "{receipt}");
+    assert_eq!(receipt["committed"], true, "{receipt}");
+    assert!(string(&receipt, "warning").contains("Post-removal cleanup incomplete"));
+    assert!(receipt["warnings"]
+        .as_array()
+        .is_some_and(|warnings| warnings.iter().any(|warning| warning
+            .as_str()
+            .is_some_and(|s| s.contains("Post-removal cleanup incomplete")))));
+    let conflict = f.service.action(&action).unwrap_err();
+    assert!(conflict.contains("Plugin removal conflict"), "{conflict}");
+    Ok(())
+}
+
+#[test]
 fn discovery_demand_restores_only_configured_manual_hard_exits() -> Result<(), String> {
     for (status, stopped, mode, reason, harness, disconnected, enabled, expected) in [
         (
@@ -1866,6 +2246,243 @@ fn shared_endpoint_probes_keep_session_results_and_generation_fences() -> Result
     Ok(())
 }
 
+fn probe_gate(root: &Path, name: &str) -> std::path::PathBuf {
+    let path = root.join(name);
+    let filename = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: the C string lives through the call and points inside the fixture.
+    assert_eq!(unsafe { libc::mkfifo(filename.as_ptr(), 0o600) }, 0);
+    path
+}
+
+fn release_probe_gate(path: &Path) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let until = Instant::now() + Duration::from_secs(2);
+    loop {
+        match fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)
+        {
+            Ok(mut gate) => return gate.write_all(b"x").map_err(|e| e.to_string()),
+            Err(error) if error.raw_os_error() == Some(libc::ENXIO) && Instant::now() < until => {
+                thread::sleep(Duration::from_millis(1));
+            }
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+}
+
+#[test]
+fn probe_rechecks_kernel_instance_after_slow_provider_result() -> Result<(), String> {
+    use std::process::{Command, Stdio};
+    let mut f = Fixture::new()?;
+    let gate = probe_gate(&f.root, "probe-old-instance");
+    let mut endpoint = Command::new("/bin/cat")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let pid = endpoint.id();
+    let run = (|| {
+        let start = crate::support::process_start(pid).ok_or("Missing live process start")?;
+        let slot = f.service.slot("local")?.clone();
+        let enrolled = registration::register_endpoint(
+            &f.service.state,
+            &slot,
+            &f.service.host_id,
+            &json!({"about":"Work"}),
+            &json!({"harness":"agent","session_id":"old-instance","endpoint_pid":pid,"process_identity":{"started_at":start},"cwd":"/workspace","title":"Work"}),
+        )?;
+        let id = string(&enrolled, "canonical_listener_id");
+        f.service.schedule_probes()?;
+        let until = Instant::now() + Duration::from_secs(2);
+        while f.calls("probe").is_empty() {
+            assert!(Instant::now() < until);
+            thread::sleep(Duration::from_millis(1));
+        }
+        drop(endpoint.stdin.take());
+        endpoint.wait().map_err(|e| e.to_string())?;
+        assert!(!crate::support::process_instance_matches(pid, &start));
+        release_probe_gate(&gate)?;
+        for probe in f.service.discovery.probes.values_mut() {
+            if let Some(worker) = probe.worker.take() {
+                worker.join().unwrap();
+            }
+        }
+        let current = f
+            .service
+            .state
+            .listener("local", id)?
+            .ok_or("Missing binding")?;
+        assert_eq!(current["status"], "ACTIVE");
+        assert_eq!(current["consecutive_probe_failures"], 0);
+        Ok(())
+    })();
+    drop(endpoint.stdin.take());
+    let _ = endpoint.wait();
+    run
+}
+
+#[test]
+fn queued_retirement_revalidates_after_registration_and_sqlite_writer_contention(
+) -> Result<(), String> {
+    use std::process::{Command, Stdio};
+
+    let mut f = Fixture::new()?;
+    let gate = probe_gate(&f.root, "probe-old-instance");
+    let mut endpoint = Command::new("/bin/cat")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let result = (|| {
+        let pid = endpoint.id();
+        let start = crate::support::process_start(pid).ok_or("Missing live process start")?;
+        let slot = f.service.slot("local")?.clone();
+        let state = f.service.state.clone();
+        let enrolled = registration::register_endpoint(
+            &state,
+            &slot,
+            &f.service.host_id,
+            &json!({"about":"Work"}),
+            &json!({"harness":"agent","session_id":"old-instance","endpoint_pid":pid,"process_identity":{"started_at":start},"cwd":"/workspace","title":"Work"}),
+        )?;
+        let id = string(&enrolled, "canonical_listener_id");
+        let registration = state.registration_lock("local")?;
+        let before = state.listener("local", id)?.ok_or("Missing binding")?;
+        f.service.schedule_probes()?;
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while f.calls("probe").is_empty() && Instant::now() < deadline {
+            thread::yield_now();
+        }
+        assert_eq!(f.calls("probe").len(), 1);
+        let writer = crate::core::database::Database::open(&f.root.join("state/state.sqlite"))?;
+        let competing_registration = registration.lock().unwrap();
+        writer.transaction(|_| {
+            release_probe_gate(&gate)?;
+            assert!(crate::support::process_instance_matches(pid, &start));
+            drop(competing_registration);
+            // With the provider's reply released, wait for the application to
+            // acquire registration authority. SQLite still prevents its write.
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while registration.try_lock().is_ok() {
+                assert!(
+                    Instant::now() < deadline,
+                    "Probe did not acquire registration authority"
+                );
+                thread::yield_now();
+            }
+            drop(endpoint.stdin.take());
+            endpoint.wait().map_err(|e| e.to_string())?;
+            assert!(!crate::support::process_instance_matches(pid, &start));
+            Ok(())
+        })?;
+        for probe in f.service.discovery.probes.values_mut() {
+            if let Some(worker) = probe.worker.take() {
+                worker.join().unwrap();
+            }
+        }
+        let after = state.listener("local", id)?.ok_or("Missing binding")?;
+        assert_eq!(after["status"], "ACTIVE");
+        assert_eq!(
+            after["consecutive_probe_failures"],
+            before["consecutive_probe_failures"]
+        );
+        Ok(())
+    })();
+    drop(endpoint.stdin.take());
+    let _ = endpoint.wait();
+    result
+}
+
+#[test]
+fn setup_and_probe_share_capacity_and_purge_drain_waits_for_admitted_probes() -> Result<(), String>
+{
+    let mut f = Fixture::new()?;
+    let setup_gate = probe_gate(&f.root, "setup-agent");
+    let slot = f.service.slot("local")?.clone();
+    let mut gates = HashMap::new();
+    for n in 0..SETUP_AND_PROBE_WORKER_LIMIT {
+        let sid = format!("probe-{n}");
+        gates.insert(sid.clone(), probe_gate(&f.root, &format!("probe-{sid}")));
+        registration::register_endpoint(
+            &f.service.state,
+            &slot,
+            &f.service.host_id,
+            &json!({"about":"Work"}),
+            &json!({"harness":"agent","session_id":sid,"cwd":"/workspace","title":"Work"}),
+        )?;
+    }
+    f.service.invalidate_setup("agent");
+    f.service.schedule_probes()?;
+    let until = Instant::now() + Duration::from_secs(3);
+    while f.calls("probe").len() < SETUP_AND_PROBE_WORKER_LIMIT - 1 {
+        assert!(Instant::now() < until);
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(f.service.setup_and_probe_capacity(), 0);
+    assert_eq!(
+        f.service
+            .discovery
+            .probes
+            .values()
+            .filter(|p| p.worker.is_some())
+            .count(),
+        SETUP_AND_PROBE_WORKER_LIMIT - 1
+    );
+    // Admission is symmetric: probes occupying the remaining slots also
+    // prevent another setup inspection from starting.
+    f.service.invalidate_setup("disabled");
+    assert!(f.service.setup.inspections["disabled"].worker.is_none());
+    release_probe_gate(&setup_gate)?;
+    let setup = f
+        .service
+        .setup
+        .inspections
+        .get("agent")
+        .ok_or("Missing inspection")?;
+    while !setup
+        .worker
+        .as_ref()
+        .is_some_and(|(_, worker)| worker.is_finished())
+    {
+        assert!(Instant::now() < until);
+        thread::sleep(Duration::from_millis(1));
+    }
+    f.service.schedule_probes()?;
+    while f.calls("probe").len() < SETUP_AND_PROBE_WORKER_LIMIT {
+        assert!(Instant::now() < until);
+        thread::sleep(Duration::from_millis(1));
+    }
+    // The purge owner closes admission under the service lock, then joins outside it.
+    f.service.lifecycle.fence_purge();
+    for slot in f.service.slots.values() {
+        slot.close_and_drain()?;
+    }
+    let drain = f.service.take_hub_worker_drain();
+    assert!(f.service.discovery.probes.is_empty());
+    assert!(f.service.hub_workers.events.is_empty());
+    assert!(f.service.hub_workers.workers.is_empty());
+    f.service.poll()?;
+    assert!(f.service.discovery.probes.is_empty());
+    let (done, joined) = std::sync::mpsc::channel();
+    let joiner = test_worker(move || {
+        drain.join();
+        done.send(()).unwrap();
+    });
+    assert!(joined.recv_timeout(Duration::from_millis(40)).is_err());
+    for gate in gates.values() {
+        release_probe_gate(gate)?;
+    }
+    joined
+        .recv_timeout(Duration::from_secs(3))
+        .map_err(|e| e.to_string())?;
+    joiner.join().unwrap();
+    Ok(())
+}
+
 #[test]
 fn serves_health_during_setup_and_cleans_up_on_fatal_io() -> Result<(), String> {
     use std::process::{Command, Stdio};
@@ -1907,8 +2524,13 @@ fn serves_health_during_setup_and_cleans_up_on_fatal_io() -> Result<(), String> 
             assert_eq!(health["version"], crate::core::primitives::CITO_VERSION);
             assert_eq!(health["stateDir"], json!(state));
             assert_eq!(health["ok"], true);
-            assert!(health["pid"].is_number());
-            assert_eq!(health.as_object().unwrap().len(), 4);
+            let pid = health["pid"].as_u64().unwrap().try_into().unwrap();
+            let start = health["startIdentity"].as_str().unwrap();
+            assert_eq!(
+                crate::support::same_process_instance(pid, start, pid, start),
+                Some(true)
+            );
+            assert_eq!(health.as_object().unwrap().len(), 5);
             assert!(crate::plugins::read_loopback_secret(&state)?.is_some());
             let migrated = crate::core::login::cache_path(&state, "Work")?;
             assert_eq!(fs::read(migrated).unwrap(), b"legacy");
@@ -2544,6 +3166,8 @@ fn hub_projection_reuses_the_captured_authorization_and_human_observation() -> R
     )?);
     f.service.reconcile_management_locked(slot)?;
     f.service.refresh_management_projection(slot)?;
+    f.service
+        .refresh_management_projection(f.service.slot("local")?)?;
     let samples = f.service.hub_samples(false);
     let replacement = crate::core::hub::PreparedHubServer::prepare(
         server.address,

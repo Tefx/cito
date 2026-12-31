@@ -28,6 +28,7 @@ impl Drop for Temp {
 #[derive(Default)]
 struct ProviderState {
     refresh_requests: usize,
+    required_refresh_token: Option<&'static str>,
     authorization_requests: usize,
     code_requests: usize,
     refresh_status: u16,
@@ -41,6 +42,7 @@ struct ProviderState {
     omit_nonce: bool,
     expires_in: i64,
     authorization_query: String,
+    omit_authorization_endpoint: bool,
     scopes_supported: Option<Vec<String>>,
     requested_scopes: String,
     requested_prompts: Vec<String>,
@@ -52,7 +54,7 @@ struct ProviderState {
     jwks_served: Option<std::sync::mpsc::Sender<()>>,
     token_gate: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
 }
-struct Provider {
+pub(in crate::core) struct Provider {
     issuer: String,
     state: Arc<Mutex<ProviderState>>,
     stop: Arc<AtomicBool>,
@@ -87,7 +89,7 @@ fn reply(stream: &mut TcpStream, status: u16, body: &str, location: Option<&str>
     let _ = write!(stream, "HTTP/1.1 {status} Fixture\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{}\r\n{body}", body.len(), location.map(|url|format!("Location: {url}\r\n")).unwrap_or_default());
 }
 impl Provider {
-    fn new() -> Self {
+    pub(in crate::core) fn new() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let issuer = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
@@ -154,6 +156,9 @@ impl Provider {
                                     let state = state.lock().unwrap();
                                     let supported = state.scopes_supported.clone();
                                     let mut discovery = json!({"issuer":issuer,"authorization_endpoint":format!("{issuer}/authorize{}", state.authorization_query),"token_endpoint":format!("{issuer}/token"),"jwks_uri":format!("{issuer}/jwks")});
+                                    if state.omit_authorization_endpoint {
+                                        discovery.as_object_mut().unwrap().remove("authorization_endpoint");
+                                    }
                                     if let Some(scopes) = supported { discovery["scopes_supported"] = json!(scopes); }
                                     reply(&mut stream,200,&discovery.to_string(),None);
                                 }
@@ -207,6 +212,10 @@ impl Provider {
                                     let mut state = state.lock().unwrap();
                                     if params["grant_type"] == "refresh_token" {
                                         state.refresh_requests += 1;
+                                        if state.required_refresh_token.is_some_and(|required| params["refresh_token"] != required) {
+                                            reply(&mut stream, 400, r#"{"error":"invalid_grant"}"#, None);
+                                            return;
+                                        }
                                         if let Some(error) = state.refresh_error {
                                             reply(&mut stream,state.refresh_status,&json!({"error":error,"error_description":"Private provider detail"}).to_string(),None);
                                             return;
@@ -248,12 +257,27 @@ impl Provider {
             thread: Some(thread),
         }
     }
-    fn config(&self) -> Value {
+    pub(in crate::core) fn config(&self) -> Value {
         json!({"url":"https://hub.example.com/team","issuer":self.issuer,"clientId":"client","redirectPort":0})
     }
+    pub(in crate::core) fn gate_refresh_without_account_selection(
+        &self,
+    ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (arrived, wait) = std::sync::mpsc::channel();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let mut state = self.state.lock().unwrap();
+        state.token_gate = Some((arrived, blocked));
+        state.omit_authorization_endpoint = true;
+        (wait, release)
+    }
+
     fn seed(&self, dir: &Path, expires: u64) -> String {
+        self.seed_for_hub(dir, "https://hub.example.com/team", expires)
+    }
+
+    pub(in crate::core) fn seed_for_hub(&self, dir: &Path, endpoint: &str, expires: u64) -> String {
         let token = sign(&self.issuer, "subject", Some(""), 600, false);
-        let cache = json!({"hub_endpoint":"https://hub.example.com/team","issuer":self.issuer,"client_id":"client","id_token":token,"refresh_token":"refresh-old","token_sha256":hash(&token),"expires_at":expires,"verified_principal_id":format!("{}#subject",self.issuer),"verified_user":"alice"});
+        let cache = json!({"hub_endpoint":endpoint,"issuer":self.issuer,"client_id":"client","id_token":token,"refresh_token":"refresh-old","token_sha256":hash(&token),"expires_at":expires,"verified_principal_id":format!("{}#subject",self.issuer),"verified_user":"alice"});
         crate::support::atomic_write_with_mode(
             &cache_path(dir, "work").unwrap(),
             cache.to_string().as_bytes(),
@@ -712,6 +736,36 @@ fn refresh_identity_and_rejected_bearer_generation() {
 }
 
 #[test]
+fn refresh_keeps_rotation_across_a_jwks_outage_and_retries_with_it() {
+    let dir = Temp::new();
+    let provider = Provider::new();
+    provider.seed(&dir.0, 0);
+    let mut expected = read(&dir.0);
+    {
+        let mut state = provider.state.lock().unwrap();
+        state.required_refresh_token = Some("refresh-old");
+        state.jwks_unavailable = true;
+    }
+    let error = refresh(&dir.0, &provider.config(), None).unwrap_err();
+    assert!(error.starts_with("AUTH_UNAVAILABLE: JWKS"), "{error}");
+    expected["refresh_token"] = json!("refresh-new");
+    assert_eq!(read(&dir.0), expected);
+    {
+        let mut state = provider.state.lock().unwrap();
+        state.required_refresh_token = Some("refresh-new");
+        state.refresh_token = Some("refresh-next");
+        state.jwks_unavailable = false;
+    }
+    let (token, identity) = refresh(&dir.0, &provider.config(), None).unwrap();
+    let cache = read(&dir.0);
+    assert_ne!(cache["id_token"], expected["id_token"]);
+    assert_eq!(cache["id_token"], token);
+    assert_eq!(cache["verified_principal_id"], identity["principal_id"]);
+    assert_eq!(cache["refresh_token"], "refresh-next");
+    assert_eq!(provider.state.lock().unwrap().refresh_requests, 2);
+}
+
+#[test]
 fn empty_refresh_token_preserves_the_previous_credential() {
     let dir = Temp::new();
     let provider = Provider::new();
@@ -824,6 +878,35 @@ fn cache_publication_waits_for_the_config_lock_held_by_another_process() {
     assert_ne!(outcome["token"], previous);
     assert_eq!(read(&dir.0)["id_token"], outcome["token"]);
     assert_eq!(provider.state.lock().unwrap().authorization_requests, 0);
+}
+
+#[test]
+fn cancellation_ends_config_publication_wait_without_the_lock_being_released() {
+    let dir = Temp::new();
+    let provider = Provider::new();
+    provider.seed(&dir.0, 0);
+    let before = read(&dir.0);
+    let (verified, reached) = std::sync::mpsc::channel();
+    provider.state.lock().unwrap().jwks_served = Some(verified);
+    let lock = FileLock::acquire(&dir.0.join("config.json.lock")).unwrap();
+    let process = worker(&dir.0, &provider.config(), None, 4000);
+    reached.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(!crate::support::wait_child_exit(
+        process.child.as_ref().unwrap(),
+        Duration::from_millis(150),
+    )
+    .unwrap());
+    let socket = std::os::unix::net::UnixDatagram::unbound().unwrap();
+    socket.send_to(b"!", dir.0.join("cancel.sock")).unwrap();
+    assert!(crate::support::wait_child_exit(
+        process.child.as_ref().unwrap(),
+        Duration::from_secs(2),
+    )
+    .unwrap());
+    let outcome = result(&dir.0, process);
+    assert_eq!(outcome["error"], "OIDC_LOGIN_TIMEOUT: OIDC login cancelled");
+    assert_eq!(read(&dir.0), before);
+    drop(lock);
 }
 
 #[test]

@@ -78,6 +78,78 @@ fn authorization(bearer: Option<&str>) -> io::Result<Option<String>> {
         .transpose()
 }
 
+const DIRECTORY_BUDGET_EXCEEDED: &str = "HUB_UNAVAILABLE: Directory snapshot budget exceeded";
+
+fn charge_directory_page(remaining: &mut usize, bytes: usize) -> Result<(), RpcError> {
+    *remaining = remaining
+        .checked_sub(bytes)
+        .ok_or_else(|| DIRECTORY_BUDGET_EXCEEDED.to_owned())?;
+    Ok(())
+}
+
+fn redact_credential(text: &mut String, secrets: &[&str]) {
+    for secret in secrets {
+        if text.contains(secret) {
+            *text = text.replace(secret, "[redacted]");
+        }
+    }
+}
+
+// Redact only known presentation fields. IDs, status codes and nested
+// records can legitimately contain the same bytes as the bearer.
+fn redact_rpc_diagnostics(op: &str, result: &mut Value, secrets: &[&str]) {
+    if secrets.is_empty() {
+        return;
+    }
+    let redact_field = |row: &mut Value, key| {
+        if let Some(Value::String(text)) = row.get_mut(key) {
+            redact_credential(text, secrets);
+        }
+    };
+    for key in ["warning", "maintenance_warning"] {
+        redact_field(result, key);
+    }
+    if let Some(Value::Array(warnings)) = result.get_mut("warnings") {
+        for warning in warnings {
+            match warning {
+                Value::String(text) => redact_credential(text, secrets),
+                Value::Object(fields) => {
+                    if let Some(Value::String(text)) = fields.get_mut("message") {
+                        redact_credential(text, secrets);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    match op {
+        "human_channels_test" => {
+            // The Hub forwards the subprocess result, including failed previews
+            // and their optional detail, under an HTTP success envelope.
+            redact_field(result, "error");
+            redact_field(result, "detail");
+        }
+        "human_channels_configure"
+        | "human_channel_disconnect"
+        | "human_channel_pair_cancel"
+        | "human_channels_list" => {
+            if op != "human_channels_list" {
+                redact_field(result, "inventory_warning");
+            }
+            if let Some(channels) = result.get_mut("channels").and_then(Value::as_array_mut) {
+                for channel in channels {
+                    // Inventory also contains ordinary labels and status copy.
+                    // Only warning rows carry a diagnostic in detail.
+                    if channel["warning"] == true {
+                        redact_field(channel, "detail");
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HubAuthState {
     Valid,
@@ -247,7 +319,7 @@ pub(super) struct ManagementObservation {
     pub(super) devices: std::collections::BTreeMap<String, Value>,
     // Naming is independent of the live remote-management binding.
     pub(super) device_names: std::collections::BTreeMap<String, Value>,
-    pub(super) approvals: Arc<[Value]>,
+    pub(super) approvals: Option<Arc<[Value]>>,
     pub(super) summary: Option<Value>,
     pub(super) projection_revision: u64,
 }
@@ -450,7 +522,7 @@ impl HubClient {
 
     fn rpc_inner(&self, op: &str, params: &Value) -> Result<Value, RpcError> {
         let started = Instant::now();
-        let result = self.rpc_until(op, params, started + Duration::from_secs(10))?;
+        let result = self.rpc_until(op, params, started + Duration::from_secs(10), None)?;
         if op == "account_info" && result.is_object() {
             self.observe_scoped_reply_capability(
                 started,
@@ -459,7 +531,13 @@ impl HubClient {
         }
         Ok(result)
     }
-    fn rpc_until(&self, op: &str, params: &Value, until: Instant) -> Result<Value, RpcError> {
+    fn rpc_until(
+        &self,
+        op: &str,
+        params: &Value,
+        until: Instant,
+        directory_remaining: Option<&mut usize>,
+    ) -> Result<Value, RpcError> {
         if self.closed.load(Ordering::SeqCst) {
             return Err("HUB_UNAVAILABLE: Hub disconnected".to_owned().into());
         }
@@ -470,7 +548,13 @@ impl HubClient {
             } else {
                 self.with_current(run)
             };
-            return result.map_err(RpcError::from_legacy);
+            let result = result.map_err(RpcError::from_legacy)?;
+            if let Some(remaining) = directory_remaining {
+                // Embedded RPC has no wire frame; retain its logical page budget.
+                let page = serde_json::to_vec(&result).map_err(|error| error.to_string())?;
+                charge_directory_page(remaining, page.len())?;
+            }
+            return Ok(result);
         }
         let bearer = {
             let credential = self
@@ -515,18 +599,30 @@ impl HubClient {
                 self.reject_request(bearer.as_deref(), false);
             }
             let bytes = response.read_body(RPC_BODY_LIMIT).unwrap_or_default();
-            return self.parse_rpc_response(status, &bytes, &bearer);
+            return self.parse_rpc_response(op, status, &bytes, &bearer);
         }
         deadline.check().map_err(|e| self.disconnected(e))?;
+        let limit = directory_remaining
+            .as_deref()
+            .map_or(RPC_BODY_LIMIT, |remaining| {
+                RPC_BODY_LIMIT.min(*remaining as u64)
+            });
         let bytes = if status == 202 && url.scheme() == "http" {
             Vec::new()
         } else {
-            response
-                .read_body(RPC_BODY_LIMIT)
-                .map_err(|e| self.disconnected(e))?
+            response.read_body(limit).map_err(|e| {
+                if limit < RPC_BODY_LIMIT && e.kind() == io::ErrorKind::FileTooLarge {
+                    DIRECTORY_BUDGET_EXCEEDED.to_owned()
+                } else {
+                    self.disconnected(e)
+                }
+            })?
         };
+        if let Some(remaining) = directory_remaining {
+            charge_directory_page(remaining, bytes.len())?;
+        }
         deadline.check().map_err(|e| self.disconnected(e))?;
-        self.parse_rpc_response(status, &bytes, &bearer)
+        self.parse_rpc_response(op, status, &bytes, &bearer)
     }
     fn request_cancelled(&self) -> bool {
         crate::core::signals::shutdown_requested() || self.closed.load(Ordering::SeqCst)
@@ -539,11 +635,12 @@ impl HubClient {
     }
     fn parse_rpc_response(
         &self,
+        op: &str,
         status: u16,
         bytes: &[u8],
         bearer: &Option<String>,
     ) -> Result<Value, RpcError> {
-        let response = serde_json::from_slice::<Value>(bytes).unwrap_or_default();
+        let mut response = serde_json::from_slice::<Value>(bytes).unwrap_or_default();
         let error = &response["error"];
         let detail = || {
             error["message"]
@@ -551,57 +648,97 @@ impl HubClient {
                 .or_else(|| response["message"].as_str())
                 .unwrap_or("Hub rejected request")
         };
+        // Use the request's captured bearer, not the credential installed when
+        // the reply arrives. Legacy diagnostics may embed another JSON layer.
+        let mut secrets = Vec::new();
+        let escaped;
+        if let Some(secret) = bearer.as_deref().filter(|secret| !secret.is_empty()) {
+            if secret.contains(['"', '\\']) {
+                escaped = Value::String(secret.to_owned()).to_string();
+                secrets.push(&escaped[1..escaped.len() - 1]);
+            }
+            secrets.push(secret);
+        }
+        let diagnostic = |code: &str, detail: &str| {
+            let mut message = detail
+                .strip_prefix(code)
+                .and_then(|suffix| suffix.strip_prefix(':'))
+                .map_or(detail, str::trim_start)
+                .to_owned();
+            redact_credential(&mut message, &secrets);
+            let mut code = code.to_owned();
+            if ErrorCode::from_wire(&code).is_none() {
+                redact_credential(&mut code, &secrets);
+            }
+            hub_error(&code, &message)
+        };
         // A rejected request cannot become an outage or a revision conflict via its body.
         if status == 401 {
             let (_, message) = super::http_boundary::coded_error(detail());
-            return Err(hub_error(ErrorCode::Unauthorized.wire(), message.trim_start()).into());
+            return Err(diagnostic(ErrorCode::Unauthorized.wire(), message.trim_start()).into());
         }
-        let code = error["code"].as_str().and_then(ErrorCode::from_wire);
+        let wire_code = error["code"].as_str();
+        let code = wire_code.and_then(ErrorCode::from_wire);
+        let success = status == 200 && response["ok"] == true && error.is_null();
+        let valid_error = response.get("ok").is_none_or(|ok| ok == false)
+            && response["result"].is_null()
+            && (wire_code.is_some() || error["message"].is_string());
         let role_denial = self.config["authMode"] == "oidc" && oidc_role_denied(status, error);
         if role_denial {
             self.reject_request(bearer.as_deref(), true);
         } else if let Ok(mut state) = self.rpc_status.lock() {
-            let next = if status < 500
+            let connected = status < 500
                 && code != Some(ErrorCode::AuthUnavailable)
-                && (response["ok"] == true
-                    || error["code"].is_string()
-                    || error["message"].is_string())
-            {
-                RpcStatus::Connected
-            } else {
-                RpcStatus::Disconnected
-            };
-            self.set_rpc_status(&mut state, next);
+                && ((success && response.get("result").is_some()) || valid_error);
+            self.set_rpc_status(
+                &mut state,
+                if connected {
+                    RpcStatus::Connected
+                } else {
+                    RpcStatus::Disconnected
+                },
+            );
         }
-        if status != 200 || response["ok"] == false || !error.is_null() {
-            // A truncated body or an outage code must not authorize a local fallback.
-            if status == 403 && code.is_none_or(|code| code.status() != 403) {
-                return Err(hub_error(ErrorCode::Forbidden.wire(), detail()).into());
-            }
-            let fallback = match status {
-                200 | 500..=599 => ErrorCode::HubUnavailable,
-                _ => ErrorCode::InvalidInput,
-            };
-            let message = hub_error(error["code"].as_str().unwrap_or(fallback.wire()), detail());
-            if code == Some(ErrorCode::ControlRevisionConflict) && error["snapshot"].is_object() {
-                return Err(RpcError {
-                    message,
-                    snapshot: Some(error["snapshot"].clone()),
-                });
-            }
-            return Err(RpcError::from_legacy(message));
+        if success {
+            let mut result = response
+                .as_object_mut()
+                .and_then(|fields| fields.remove("result"))
+                .ok_or_else(|| "HUB_UNAVAILABLE: Missing Hub RPC result".to_owned())?;
+            redact_rpc_diagnostics(op, &mut result, &secrets);
+            self.accept_static_token(bearer);
+            return Ok(result);
         }
-        if response["ok"] != true {
+        if status == 200 && !valid_error {
+            if response["ok"] == false && error.is_null() && response["result"].is_null() {
+                return Err(diagnostic(ErrorCode::HubUnavailable.wire(), detail()).into());
+            }
             return Err("HUB_UNAVAILABLE: Invalid Hub RPC envelope"
                 .to_owned()
                 .into());
         }
-        let result = response
-            .get("result")
-            .cloned()
-            .ok_or_else(|| "HUB_UNAVAILABLE: Missing Hub RPC result".to_owned())?;
-        self.accept_static_token(bearer);
-        Ok(result)
+        // Do not let an outage claim a business outcome such as a settled CAS conflict.
+        let code_for_status = match status {
+            403 if code.is_none_or(|code| code.status() != 403) => ErrorCode::Forbidden.wire(),
+            500..=599 => code
+                .filter(|code| code.status() >= 500 || *code == ErrorCode::HubUnavailable)
+                .unwrap_or(ErrorCode::HubUnavailable)
+                .wire(),
+            200 => wire_code.unwrap_or(ErrorCode::HubUnavailable.wire()),
+            _ => wire_code.unwrap_or(ErrorCode::InvalidInput.wire()),
+        };
+        let message = diagnostic(code_for_status, detail());
+        let snapshot = if matches!(status, 200 | 409)
+            && valid_error
+            && code == Some(ErrorCode::ControlRevisionConflict)
+        {
+            error["snapshot"]
+                .as_object()
+                .map(|_| error["snapshot"].clone())
+                .or_else(|| legacy_hub_error(&hub_error(code_for_status, detail())).1)
+        } else {
+            None
+        };
+        Err(RpcError { message, snapshot })
     }
     fn set_rpc_status(&self, current: &mut RpcStatus, next: RpcStatus) {
         match (*current, next) {
@@ -1179,14 +1316,17 @@ impl HubClient {
                             client
                                 .channel_connection_revision
                                 .fetch_add(1, Ordering::Release);
-                            client.mutation();
                         }
+                        // The stream does not replay notifications from before subscription.
+                        client.mutation();
                         let mut reader = BufReader::new(body);
                         let connected = Instant::now();
                         let mut last_input = connected;
-                        // Only the SSE field name matters. Consume each fragment before
-                        // checking cancellation, even for an unterminated data line.
+                        // Hints are payload-agnostic. Track the field name and frame
+                        // boundary without retaining large or unterminated payloads.
                         let mut prefix = Vec::with_capacity(5);
+                        let mut has_data = false;
+                        let mut after_cr = false;
                         while !client.closed.load(Ordering::SeqCst)
                             && last_input.elapsed() < idle_timeout
                         {
@@ -1206,16 +1346,27 @@ impl HubClient {
                                 Err(_) => break,
                             };
                             last_input = Instant::now();
-                            let newline = bytes.iter().position(|b| *b == b'\n');
-                            let n = newline.map_or(bytes.len(), |i| i + 1);
-                            prefix.extend_from_slice(&bytes[..n.min(5 - prefix.len())]);
-                            reader.consume(n);
+                            if std::mem::take(&mut after_cr) && bytes[0] == b'\n' {
+                                reader.consume(1);
+                                continue;
+                            }
+                            let newline = bytes.iter().position(|b| matches!(b, b'\n' | b'\r'));
+                            let line = newline.unwrap_or(bytes.len());
+                            prefix.extend_from_slice(&bytes[..line.min(5 - prefix.len())]);
+                            after_cr = newline.is_some_and(|i| bytes[i] == b'\r');
+                            reader.consume(line + usize::from(newline.is_some()));
                             if newline.is_some() {
-                                if prefix == b"data:" {
+                                let event = if prefix.is_empty() {
+                                    std::mem::take(&mut has_data)
+                                } else {
+                                    has_data |= prefix == b"data:" || prefix == b"data";
+                                    false
+                                };
+                                if event || connected.elapsed() >= Duration::from_secs(30) {
                                     backoff.reset();
+                                }
+                                if event {
                                     client.mutation();
-                                } else if connected.elapsed() >= Duration::from_secs(30) {
-                                    backoff.reset();
                                 }
                                 prefix.clear();
                             }
@@ -1523,18 +1674,20 @@ impl HubClient {
         let mut pages = 0;
         let mut records = 32_768usize;
         let until = Instant::now() + Duration::from_secs(30);
-        let exhausted = "HUB_UNAVAILABLE: Directory snapshot budget exceeded";
+        let exhausted = DIRECTORY_BUDGET_EXCEEDED;
         let server_now = loop {
             if pages >= 128 || Instant::now() >= until {
                 return Err(exhausted.into());
             }
             let raw = self
-                .rpc_until("kv_snapshot", &json!({"after_key":cursor}), until)
+                .rpc_until(
+                    "kv_snapshot",
+                    &json!({"after_key":cursor}),
+                    until,
+                    Some(&mut remaining),
+                )
                 .map_err(|error| error.message)?;
             pages += 1;
-            remaining = remaining
-                .checked_sub(raw.to_string().len())
-                .ok_or(exhausted)?;
             if !raw["next_cursor"].is_null() && !raw["next_cursor"].is_string() {
                 return Err("HUB_UNAVAILABLE: Invalid snapshot cursor".into());
             }

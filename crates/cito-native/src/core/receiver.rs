@@ -178,14 +178,16 @@ fn plugin_request_owned(
         });
     }
     let mut submitted = false;
+    let mut wake_child = None;
     let progress = |_, pid| {
         check_progress()?;
         if !submitted {
             if let (Some((state, row)), Some((client, _))) = (fence, renew) {
                 if let Some(batch) = row.get("wake_batch") {
-                    client.with_current(|| {
+                    let start = client.with_current(|| {
                         state.submit_wake_batch(row, batch, client.route_trust(), pid)
                     })?;
+                    wake_child = Some((pid, start));
                 }
             }
             submitted = true;
@@ -204,10 +206,16 @@ fn plugin_request_owned(
         },
         progress,
     );
-    result.map_err(|message| WakeFailure {
-        message,
-        claim_loss,
-    })
+    let cleanup = match (fence, wake_child) {
+        (Some((state, row)), Some((pid, start))) => state.clear_reaped_wake_child(row, pid, &start),
+        _ => Ok(()),
+    };
+    result
+        .and_then(|response| cleanup.map(|()| response))
+        .map_err(|message| WakeFailure {
+            message,
+            claim_loss,
+        })
 }
 
 const ACK_PAGE: &str = "SELECT hub,listener_id,seq,signal_id,hub_url,principal_id FROM local_signals
@@ -428,12 +436,34 @@ pub fn poll_listener(
     )
 }
 
+pub(super) fn apply_observed_probe(
+    local: &LocalState,
+    client: &HubClient,
+    row: &Value,
+    result: &Value,
+    pid: Option<u32>,
+    start: Option<&str>,
+) -> Result<bool, String> {
+    apply_probe_inner(local, client, row, result, Some((pid, start)))
+}
+
+#[cfg(test)]
 pub(super) fn apply_probe(
     local: &LocalState,
     client: &HubClient,
     row: &Value,
     result: &Value,
 ) -> Result<(), String> {
+    apply_probe_inner(local, client, row, result, None).map(|_| ())
+}
+
+fn apply_probe_inner(
+    local: &LocalState,
+    client: &HubClient,
+    row: &Value,
+    result: &Value,
+    observed: Option<(Option<u32>, Option<&str>)>,
+) -> Result<bool, String> {
     let status = if result["ok"] == true {
         string(result, "status")
     } else {
@@ -449,9 +479,10 @@ pub(super) fn apply_probe(
         "switched" | "closed_definitive" | "session_switched"
     );
     let revoke = definitive || failures >= 3;
-    // Never hold the local database mutex while waiting for registration authority.
+    // For a worker observation, hold the same registration guard from revision
+    // validation through the counter update and any retirement/detach.
     let registration = local.registration_lock(&client.name)?;
-    let _registration = if revoke {
+    let _registration = if observed.is_some() || revoke {
         Some(
             registration
                 .lock()
@@ -460,17 +491,48 @@ pub(super) fn apply_probe(
     } else {
         None
     };
-    let revoked = local.db.transaction(|c| {
+    if observed.is_some() {
+        let Some(current) = local.listener(&client.name, string(row, "listener_id"))? else {
+            return Ok(false);
+        };
+        if current["status"] != "ACTIVE"
+            || [
+                "endpoint_pid",
+                "process_identity",
+                "cwd",
+                "binding_generation",
+                "owner_token",
+                "consecutive_probe_failures",
+            ]
+            .into_iter()
+            .any(|key| current[key] != row[key])
+        {
+            return Ok(false);
+        }
+    }
+    let (applied, revoked) = local.db.transaction(|c| {
         client.check_current()?;
-        c.execute("UPDATE local_listeners SET consecutive_probe_failures=CASE WHEN ?=0 THEN 0 ELSE consecutive_probe_failures+1 END WHERE hub=? AND listener_id=? AND binding_generation=? AND owner_token=? AND status='ACTIVE'", &[json!(failures),row["hub"].clone(),row["listener_id"].clone(),row["binding_generation"].clone(),row["owner_token"].clone()])?;
+        if let Some((Some(pid), start)) = observed {
+            let stale = match start {
+                Some(start) => !crate::support::process_instance_matches(pid, start),
+                None => crate::support::process_start(pid).is_some(),
+            };
+            if stale {
+                return Ok((false, false));
+            }
+        }
+        let changed = c.execute("UPDATE local_listeners SET consecutive_probe_failures=CASE WHEN ?=0 THEN 0 ELSE consecutive_probe_failures+1 END WHERE hub=? AND listener_id=? AND binding_generation=? AND owner_token=? AND status='ACTIVE'", &[json!(failures),row["hub"].clone(),row["listener_id"].clone(),row["binding_generation"].clone(),row["owner_token"].clone()])?;
+        if changed == 0 {
+            return Ok((false, false));
+        }
         if revoke {
             let changed = c.execute("UPDATE local_listeners SET status='UNLISTENED',retirement_reason='hard_exit',dispatcher_token=NULL,lease_until_ms=0,updated_at=?1 WHERE hub=?2 AND listener_id=?3 AND binding_generation=?4 AND owner_token=?5 AND status='ACTIVE' AND (?6 OR (lease_until_ms<=?1 AND NOT EXISTS(SELECT 1 FROM local_signals s WHERE s.hub=?2 AND s.listener_id=?3 AND s.state='DISPATCHING' AND s.dispatcher_token IS NOT NULL AND s.acknowledged_at_ms IS NULL)))", &[json!(now_ms()),row["hub"].clone(),row["listener_id"].clone(),row["binding_generation"].clone(),row["owner_token"].clone(),json!(definitive)])?;
             if changed > 0 {
                 settle_hard_exit(c,row,"unlistened")?;
             }
-            return Ok(changed > 0);
+            return Ok((true, changed > 0));
         }
-        Ok(false)
+        Ok((true, false))
     })?;
     if revoked {
         local.invalidate_discovery(string(row, "harness"))?;
@@ -484,7 +546,7 @@ pub(super) fn apply_probe(
             )?;
         }
     }
-    Ok(())
+    Ok(applied)
 }
 
 fn dispatch_listener(
@@ -497,7 +559,6 @@ fn dispatch_listener(
 ) -> Result<(), String> {
     let id = string(row, "listener_id");
     let hub = &client.name;
-    let channel = format!("{}:{}", string(row, "host_id"), string(row, "harness"));
     let qualify = qualify_reply_ids(state_dir, hub)?;
     let lease_start = Instant::now();
     let batch = client
@@ -508,6 +569,44 @@ fn dispatch_listener(
         client.with_current(|| local.db.execute("UPDATE wake_retries SET retry_at_ms=?1+1500 WHERE hub=?2 AND listener_id=?3 AND retry_at_ms<=?1 AND EXISTS(SELECT 1 FROM local_listeners WHERE hub=?2 AND listener_id=?3 AND binding_generation=?4 AND owner_token=?5 AND ((dispatcher_token IS NOT NULL AND lease_until_ms>?1) OR wake_child_pid IS NOT NULL))", &[json!(now_ms()),json!(hub),json!(id),row["binding_generation"].clone(),row["owner_token"].clone()]))?;
         return Ok(());
     }
+    let result = dispatch_batch(
+        local,
+        client,
+        row,
+        plugin,
+        state_dir,
+        renewal_interval,
+        lease_start,
+        qualify,
+        &batch,
+    );
+    // The child runner has returned and reaped its group. Settlement can lose
+    // the slot or binding at any hop, but resource cleanup must still run.
+    if result.is_err() {
+        let cleanup = local.release_wake_lease(&batch[0]);
+        return result.and(cleanup);
+    }
+    result
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Keep the same lease clock and caller context through dispatch settlement."
+)]
+fn dispatch_batch(
+    local: &LocalState,
+    client: &HubClient,
+    row: &Value,
+    plugin: &PluginDescriptor,
+    state_dir: &std::path::Path,
+    renewal_interval: Duration,
+    lease_start: Instant,
+    qualify: bool,
+    batch: &[Value],
+) -> Result<(), String> {
+    let hub = &client.name;
+    let id = string(row, "listener_id");
+    let channel = format!("{}:{}", string(row, "host_id"), string(row, "harness"));
     let first = &batch[0];
     let ids: Vec<Value> = batch.iter().map(|r| r["signal_id"].clone()).collect();
     let signals: Vec<_> = batch
@@ -551,21 +650,13 @@ fn dispatch_listener(
                 claimed["reason"].as_str(),
                 Some("already_acked" | "missing")
             );
-            local.finish_wake_batch(
-                row,
-                first,
-                if re_batch {
-                    "RECEIVED"
-                } else {
-                    "STORED_PASSIVE"
-                },
-                None,
-                false,
-                false,
-                false,
-                re_batch,
-            )?;
-            local.schedule_wake_retry_for(row, if re_batch { 0 } else { 30_500 })
+            if re_batch {
+                local.finish_wake_batch(row, first, "RECEIVED", None, false, false, false, true)?;
+                local.schedule_wake_retry_for(row, 0)
+            } else {
+                local.defer_lost_wake_claim(row, first)?;
+                Ok(())
+            }
         });
     }
     let queued = batch
@@ -603,6 +694,7 @@ fn dispatch_listener(
                     "parent_seq",
                     "queue_written",
                     "queue_confirmed",
+                    "wake_not_before_ms",
                 ] {
                     row.remove(key);
                 }
@@ -637,6 +729,28 @@ fn dispatch_listener(
             let insertion_confirmed = written
                 && result["insertion_unknown"] != true
                 && result["queue_confirmed"].as_bool().unwrap_or(!queued);
+            let outcome = string(&result, "outcome");
+            if outcome == "unknown"
+                || (outcome == "delivered_unconfirmed"
+                    && result["insertion_unknown"] == true
+                    && result["open_confirmed"] != true)
+            {
+                // An effect may have happened. Keep it unread without adding a
+                // delivery timestamp, fabricating an ACK, or attempting replay.
+                local.finish_wake_batch(
+                    row,
+                    first,
+                    "STORED_PASSIVE",
+                    Some("wake_outcome_unknown"),
+                    written,
+                    written
+                        && result["queue_confirmed"] == true
+                        && result["insertion_unknown"] != true,
+                    false,
+                    false,
+                )?;
+                return Ok(());
+            }
             if result["continue_wake"] == true && written {
                 local.finish_wake_batch(
                     row,
@@ -651,7 +765,7 @@ fn dispatch_listener(
                 local.schedule_wake_retry_for(row, 0)?;
                 return Ok(());
             }
-            match string(&result, "outcome") {
+            match outcome {
                 "delivered" | "delivered_unconfirmed" => {
                     // A retry of a confirmed queue insertion can acknowledge only
                     // when the independent open effect also reports confirmation.
@@ -699,6 +813,8 @@ fn dispatch_listener(
                             row["binding_generation"].as_u64().unwrap_or(0),
                             string(row, "owner_token"),
                         )?;
+                    } else {
+                        local.release_wake_lease(first)?;
                     }
                 }
                 "driver_unavailable" if written => {
@@ -770,24 +886,19 @@ fn dispatch_listener(
             };
             let re_batch = e.claim_loss == Some(ClaimLoss::AlreadyAcked);
             let lost_claim = e.claim_loss == Some(ClaimLoss::AlreadyClaimed);
-            let next = if inactive || lost_claim {
-                "STORED_PASSIVE"
-            } else if re_batch {
-                "RECEIVED"
+            if lost_claim && !inactive {
+                local.defer_lost_wake_claim(row, first)?;
             } else {
-                "DISPATCHING"
-            };
-            local.finish_wake_batch(row, first, next, reason, false, false, false, re_batch)?;
-            local.schedule_wake_retry_for(
-                row,
-                if lost_claim {
-                    30_500
+                let next = if inactive {
+                    "STORED_PASSIVE"
                 } else if re_batch {
-                    0
+                    "RECEIVED"
                 } else {
-                    1500
-                },
-            )?;
+                    "DISPATCHING"
+                };
+                local.finish_wake_batch(row, first, next, reason, false, false, false, re_batch)?;
+                local.schedule_wake_retry_for(row, if re_batch { 0 } else { 1500 })?;
+            }
             return Err(e.message);
         }
         Ok(result) => {

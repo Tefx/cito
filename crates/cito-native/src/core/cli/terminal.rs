@@ -1,5 +1,17 @@
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde_json::Value;
+use std::io::{self, Write};
+
+// A downstream reader may intentionally stop early (for example, `head`).
+// Do not let that replace the command's own exit status.
+pub fn write_stdout(args: std::fmt::Arguments<'_>) -> Result<(), String> {
+    let mut out = io::stdout().lock();
+    match out.write_fmt(args).and_then(|()| out.flush()) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        Err(error) => Err(format!("Cannot write to stdout: {error}")),
+    }
+}
 
 pub(super) fn switch_account_hint(name: &str) -> String {
     format!("Run cito login --hub {name} --switch-account.")

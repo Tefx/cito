@@ -213,14 +213,17 @@ fn failed_worker_boundary(blocked_input: bool) -> (HubEngine, PathBuf, mpsc::Sen
         .unwrap()
         .1;
     let error = error["poll_error"].as_str().unwrap();
-    assert!(
-        error.contains(if blocked_input {
-            "timed out"
-        } else {
-            "No such file"
-        }),
-        "{error}"
-    );
+    if blocked_input {
+        assert!(error.contains("timed out"), "{error}");
+    } else {
+        assert_eq!(
+            error,
+            format!(
+                "PLUGIN_EXEC_FAILED: missing: Plugin command is not executable: {}",
+                dir.join("unavailable").display()
+            )
+        );
+    }
     (hub, dir, resume)
 }
 

@@ -6,7 +6,7 @@ use crate::core::{
     presentation::{envelope_error_code, hub_disabled},
     primitives::split_scoped_id,
 };
-use crate::plugins::{http_post_mcp, NativeConfig};
+use crate::plugins::NativeConfig;
 use serde_json::{json, Value};
 use std::time::Duration;
 
@@ -331,11 +331,7 @@ pub(super) fn mcp_cli_request(
     meta: &Value,
 ) -> Result<Value, String> {
     let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":format!("cito_{cmd}"),"arguments":input,"_meta":meta}});
-    let response = http_post_mcp(
-        config.daemon_port,
-        &body.to_string(),
-        Duration::from_secs(30),
-    )?;
+    let response = config.post_json("/mcp", &body.to_string(), Duration::from_secs(30))?;
     let rpc = crate::extract_jsonrpc_from_http_body(&response.body)
         .ok_or_else(|| format!("HTTP {}", response.status))?;
     decode_mcp_cli_response(rpc)

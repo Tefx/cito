@@ -35,33 +35,67 @@ pub(super) fn tailscale_host_from_status(status: &Value) -> Option<String> {
 #[derive(Debug)]
 struct ProbeError;
 
-fn probe_tailscale_status() -> Result<Value, ProbeError> {
-    let executable = [
-        "/opt/homebrew/bin/tailscale",
-        "/usr/local/bin/tailscale",
-        "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
-    ]
-    .into_iter()
-    .find(|path| std::path::Path::new(path).is_file())
-    .unwrap_or("tailscale");
-    let mut command = Command::new(executable);
+fn tailscale_probe_command() -> Option<Command> {
+    if cfg!(test)
+        || tailscale_host_override().is_some()
+        || std::env::var("CITO_DISABLE_TAILSCALE_PROBE").as_deref() == Ok("1")
+    {
+        return None;
+    }
+    // Exercise the real subprocess boundary in a debug fixture without invoking
+    // an installed Tailscale app or taking the daemon out of headless mode.
+    #[cfg(debug_assertions)]
+    {
+        if let Some(path) = std::env::var_os("CITO_TEST_TAILSCALE_BIN") {
+            return Some(Command::new(path));
+        }
+        if std::env::var("CITO_UI_HEADLESS").as_deref() == Ok("1") {
+            return None;
+        }
+    }
+    Some(Command::new(
+        [
+            "/opt/homebrew/bin/tailscale",
+            "/usr/local/bin/tailscale",
+            "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+        ]
+        .into_iter()
+        .find(|path| std::path::Path::new(path).is_file())
+        .unwrap_or("tailscale"),
+    ))
+}
+
+fn probe_tailscale_status(mut command: Command) -> Result<Value, ProbeError> {
     command
         .args(["status", "--json"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    read_tailscale_status(command)
+    let check_shutdown = || {
+        if super::signals::shutdown_requested() {
+            Err("Daemon is shutting down".into())
+        } else {
+            Ok(())
+        }
+    };
+    // Admission belongs to the daemon's owned worker. The runner's progress
+    // callback cancels an already-admitted probe, then kills and reaps its group.
+    check_shutdown().map_err(|_: String| ProbeError)?;
+    read_tailscale_status(command, Some(&mut |_, _| check_shutdown()))
 }
 
 const TAILSCALE_STATUS_LIMIT: usize = 4 * 1024 * 1024;
 
-fn read_tailscale_status(command: Command) -> Result<Value, ProbeError> {
+fn read_tailscale_status(
+    command: Command,
+    progress: Option<&mut dyn FnMut(Duration, u32) -> Result<(), String>>,
+) -> Result<Value, ProbeError> {
     let output = crate::support::run_piped_command(
         command,
         None,
         Duration::from_millis(500),
         [TAILSCALE_STATUS_LIMIT, 0],
-        None,
+        progress,
     )
     .map_err(|_| ProbeError)?
     .ok_or(ProbeError)?;
@@ -95,41 +129,34 @@ fn retain_confirmed_host(
     }
 }
 
+static TAILSCALE_HOST: Mutex<Option<String>> = Mutex::new(None);
+
+fn tailscale_host_override() -> Option<String> {
+    let host = std::env::var("CITO_TAILSCALE_HOST").ok()?;
+    let host = host.trim().trim_end_matches('.');
+    (!host.is_empty()).then(|| host.to_owned())
+}
+
 pub(super) fn tailscale_advertised_host() -> Option<String> {
-    if let Ok(host) = std::env::var("CITO_TAILSCALE_HOST") {
-        let host = host.trim().trim_end_matches('.');
-        if !host.is_empty() {
-            return Some(host.to_owned());
-        }
-    }
-    // Unit tests use the pure JSON projection; integration fixtures are headless.
-    #[cfg(any(test, debug_assertions))]
-    if cfg!(test) || std::env::var("CITO_UI_HEADLESS").as_deref() == Ok("1") {
+    tailscale_host_override().or_else(|| TAILSCALE_HOST.lock().ok()?.clone())
+}
+
+/// Called only by the daemon's owned host worker, after releasing service locks.
+/// Return the next refresh time only if a probe was attempted.
+pub(super) fn refresh_tailscale_advertisement(
+    wants_probe: impl FnOnce() -> bool,
+) -> Option<Instant> {
+    let command = tailscale_probe_command()?;
+    if !wants_probe() {
         return None;
     }
-    if std::env::var("CITO_DISABLE_TAILSCALE_PROBE").as_deref() == Ok("1") {
-        return None;
+    let next = Instant::now() + Duration::from_secs(30);
+    let probe = probe_tailscale_status(command);
+    if let Ok(mut host) = TAILSCALE_HOST.lock() {
+        *host = retain_confirmed_host(host.take(), probe);
     }
-    // Snapshots and endpoint validation can run under DaemonService. They
-    // consume the last observation without waiting for the subprocess.
-    static CACHE: Mutex<(Option<Instant>, Option<String>)> = Mutex::new((None, None));
-    let mut cached = CACHE.lock().ok()?;
-    if cached
-        .0
-        .is_none_or(|time| time.elapsed() >= Duration::from_secs(30))
-    {
-        cached.0 = Some(Instant::now());
-        let _ = std::thread::Builder::new()
-            .name("cito-tailscale-probe".into())
-            .spawn(|| {
-                let probe = probe_tailscale_status();
-                if let Ok(mut cached) = CACHE.lock() {
-                    cached.1 = retain_confirmed_host(cached.1.take(), probe);
-                }
-                super::signals::wake_daemon();
-            });
-    }
-    cached.1.clone()
+    super::signals::wake_daemon();
+    Some(next)
 }
 
 pub(super) fn unspecified_bind(bind: &str) -> bool {
@@ -150,14 +177,20 @@ pub(super) fn lan_advertised_host(bind: &str) -> String {
     if !unspecified_bind(bind) {
         return bind.into();
     }
-    // A UDP connect selects the default route's source IPv4 without sending traffic.
-    let routed_ip = UdpSocket::bind("0.0.0.0:0")
+    let ipv6 = bind.parse::<IpAddr>().is_ok_and(|ip| ip.is_ipv6());
+    let (wildcard, destination) = if ipv6 {
+        ("[::]:0", "[2001:db8::1]:9")
+    } else {
+        ("0.0.0.0:0", "192.0.2.1:9")
+    };
+    // A UDP connect selects a route's source address without sending traffic.
+    let routed_ip = UdpSocket::bind(wildcard)
         .ok()
         .and_then(|socket| {
-            socket.connect("192.0.2.1:9").ok()?;
+            socket.connect(destination).ok()?;
             socket.local_addr().ok().map(|address| address.ip())
         })
-        .filter(|ip| !ip.is_loopback() && !ip.is_unspecified());
+        .filter(|ip| usable_lan_address(*ip));
     if let Some(ip) = routed_ip {
         return ip.to_string();
     }
@@ -171,18 +204,26 @@ pub(super) fn lan_advertised_host(bind: &str) -> String {
             let mut fallback = None;
             while let Some(interface) = cursor.as_ref() {
                 cursor = interface.ifa_next;
-                if interface.ifa_flags & libc::IFF_UP as u32 != 0
-                    && interface
-                        .ifa_addr
-                        .as_ref()
-                        .is_some_and(|a| a.sa_family as i32 == libc::AF_INET)
-                {
-                    let addr = &*interface.ifa_addr.cast::<libc::sockaddr_in>();
-                    let ip = std::net::Ipv4Addr::from(addr.sin_addr.s_addr.to_ne_bytes());
-                    if !ip.is_loopback() && !ip.is_unspecified() {
-                        fallback = Some(ip);
-                        break;
+                if interface.ifa_flags & libc::IFF_UP as u32 == 0 {
+                    continue;
+                }
+                let Some(address) = interface.ifa_addr.as_ref() else {
+                    continue;
+                };
+                let ip = match address.sa_family as i32 {
+                    libc::AF_INET if !ipv6 => {
+                        let addr = &*interface.ifa_addr.cast::<libc::sockaddr_in>();
+                        IpAddr::from(addr.sin_addr.s_addr.to_ne_bytes())
                     }
+                    libc::AF_INET6 if ipv6 => {
+                        let addr = &*interface.ifa_addr.cast::<libc::sockaddr_in6>();
+                        IpAddr::from(addr.sin6_addr.s6_addr)
+                    }
+                    _ => continue,
+                };
+                if usable_lan_address(ip) {
+                    fallback = Some(ip);
+                    break;
                 }
             }
             libc::freeifaddrs(list);
@@ -191,7 +232,14 @@ pub(super) fn lan_advertised_host(bind: &str) -> String {
             }
         }
     }
-    "127.0.0.1".into()
+    if ipv6 { "::1" } else { "127.0.0.1" }.into()
+}
+
+fn usable_lan_address(ip: IpAddr) -> bool {
+    !ip.is_loopback()
+        && !ip.is_unspecified()
+        && !ip.is_multicast()
+        && !matches!(ip, IpAddr::V6(ip) if ip.is_unicast_link_local() || ip.to_ipv4_mapped().is_some())
 }
 
 pub(super) const OWN_HUB_ERROR: &str = "INVALID_INPUT: This invite code belongs to this host's own shared Hub (already active as 'local'). Use it in Cito on another host to connect.";
@@ -212,7 +260,48 @@ fn reaches(bind: IpAddr, ip: IpAddr) -> bool {
 pub(super) struct HostLookup(String, SocketAddr);
 
 impl HostLookup {
-    pub(super) fn resolve(&self) -> bool {
+    pub(super) const BUDGET: Duration = Duration::from_secs(2);
+
+    /// System DNS has no portable cancellation. Only an owned lookup enters
+    /// a detached call; bound both caller wait and outstanding resolver threads.
+    pub(super) fn resolve_until(&self, deadline: Instant) -> Result<bool, String> {
+        #[cfg(test)]
+        if let Some(ip) = super::daemon::tests::resolve_self_join_host(&self.0, self.1.port()) {
+            return Ok(reaches(self.1.ip(), ip));
+        }
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+        struct Permit;
+        impl Drop for Permit {
+            fn drop(&mut self) {
+                IN_FLIGHT.fetch_sub(1, Relaxed);
+            }
+        }
+        let unavailable = || "UNAVAILABLE: Shared Hub DNS resolution did not finish".to_owned();
+        if Instant::now() >= deadline {
+            return Err(unavailable());
+        }
+        #[allow(
+            deprecated,
+            reason = "Keep compatibility with the pinned Rust toolchain"
+        )]
+        let admission = IN_FLIGHT.fetch_update(Relaxed, Relaxed, |n| (n < 16).then_some(n + 1));
+        admission.map_err(|_| unavailable())?;
+        let permit = Permit;
+        let lookup = self.clone();
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .name("cito-host-dns".into())
+            .spawn(move || {
+                let _permit = permit;
+                let _ = tx.send(lookup.resolve());
+            })
+            .map_err(|_| unavailable())?;
+        rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|_| unavailable())
+    }
+
+    fn resolve(&self) -> bool {
         let (host, port) = (self.0.as_str(), self.1.port());
         #[cfg(test)]
         if let Some(ip) = super::daemon::tests::resolve_self_join_host(host, port) {
@@ -747,7 +836,7 @@ mod probe_tests {
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null());
-            let result = read_tailscale_status(command);
+            let result = read_tailscale_status(command, None);
             if extra == 0 {
                 assert_eq!(result.unwrap(), json!({}));
             } else {

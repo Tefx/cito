@@ -48,6 +48,7 @@ impl UserUnit {
         &self,
         config: &Path,
         port_override: Option<u16>,
+        pi_home: Option<&Path>,
     ) -> Result<String, String> {
         let binary = word(self.state.join("bin/cito").as_os_str())?;
         let mut unit = format!(
@@ -64,6 +65,9 @@ impl UserUnit {
         // independent process override (even if it overrides back to the default).
         if let Some(port) = port_override {
             unit.push_str(&format!("Environment=CITO_DAEMON_PORT={port}\n"));
+        }
+        if let Some(path) = pi_home {
+            unit.push_str(&environment("CITO_PI_HOME", path.as_os_str())?);
         }
         unit.push_str("Restart=no\n\n[Install]\nWantedBy=default.target\n");
         Ok(unit)
@@ -210,6 +214,7 @@ pub(super) fn refresh_advice(
     enabled: bool,
     user_bus_available: bool,
     euid: libc::uid_t,
+    unit: &Path,
     mut run: impl FnMut(&str, &[&str]) -> Option<Vec<u8>>,
 ) -> impl Iterator<Item = &'static str> {
     let reloaded = user_bus_available
@@ -218,6 +223,33 @@ pub(super) fn refresh_advice(
             &["--user", "--no-ask-password", "daemon-reload"],
         )
         .is_some();
+    let loaded = enabled
+        && reloaded
+        && unit
+            .file_name()
+            .and_then(OsStr::to_str)
+            .is_some_and(|name| {
+                run(
+                    "systemctl",
+                    &[
+                        "--user",
+                        "--no-ask-password",
+                        "show",
+                        "--property=LoadState",
+                        "--property=FragmentPath",
+                        "--",
+                        name,
+                    ],
+                )
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+                .is_some_and(|out| {
+                    out.lines().any(|line| line == "LoadState=loaded")
+                        && out
+                            .lines()
+                            .filter_map(|line| line.strip_prefix("FragmentPath="))
+                            .any(|path| Path::new(path) == unit)
+                })
+            });
     // loginctl queries logind on the system bus, independently of the user manager.
     let lingering = enabled
         && run(
@@ -233,12 +265,13 @@ pub(super) fn refresh_advice(
         .is_some_and(|out| out.strip_suffix(b"\n").unwrap_or(&out) == b"yes");
     [
         (!reloaded).then_some("Login item updated on disk; the systemd user manager was not reloaded."),
+        (enabled && reloaded && !loaded).then_some("Login item updated on disk; the systemd user manager did not load the published unit."),
         (enabled && !lingering).then_some(r#"Linger is unconfirmed. To start the user manager at boot without signing in, run: loginctl enable-linger "$USER""#),
     ].into_iter().flatten()
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn refresh_user_manager(enabled: bool) {
+pub(super) fn refresh_user_manager(unit: &UserUnit, enabled: bool) {
     use std::{
         env,
         process::{Command, Stdio},
@@ -249,7 +282,7 @@ pub(super) fn refresh_user_manager(enabled: bool) {
     let bus = user_bus_available(runtime.as_deref(), address.as_deref());
     // SAFETY: geteuid takes no arguments and only reads the caller's effective UID.
     let euid = unsafe { libc::geteuid() };
-    for advice in refresh_advice(enabled, bus, euid, |program, args| {
+    for advice in refresh_advice(enabled, bus, euid, &unit.path, |program, args| {
         let mut command = Command::new(program);
         command
             .args(args)

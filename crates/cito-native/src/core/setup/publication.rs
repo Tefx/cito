@@ -76,11 +76,13 @@ pub(super) fn publish_directory(candidate: &Path, target: &Path) -> Result<(), S
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    publish_directory_generation(
-        candidate,
-        target,
-        target.try_exists().map_err(|e| e.to_string())?,
-    )
+    // The leaf itself is the old generation, even if its symlink target is missing.
+    let replace = match fs::symlink_metadata(target) {
+        Ok(_) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error.to_string()),
+    };
+    publish_directory_generation(candidate, target, replace)
 }
 
 // Pin the publication mode at destination selection, not after the copy finishes.

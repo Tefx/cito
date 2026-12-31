@@ -1083,7 +1083,21 @@ fn cli_and_mcp_send_only_the_current_profile_secret() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     for target in ["/mcp", "/control"] {
-        let secret = publish_loopback_secret(&dir).unwrap();
+        let ambient = publish_loopback_secret(&dir).unwrap();
+        let selected = dir.join("selected");
+        let config = NativeConfig {
+            state_dir: selected.clone(),
+            config_path: selected.join("config.json"),
+            home_dir: dir.clone(),
+            daemon_port: port,
+            user: "alice".into(),
+            default_hub: "local".into(),
+        };
+        let secret = if target == "/mcp" {
+            ambient
+        } else {
+            publish_loopback_secret(&selected).unwrap()
+        };
         thread::scope(|scope| {
             let server = scope.spawn(|| {
                 let mut peer = super::super::http_boundary::accept_test_client(&listener).unwrap();
@@ -1099,7 +1113,7 @@ fn cli_and_mcp_send_only_the_current_profile_secret() {
             let reply = if target == "/mcp" {
                 http_post_mcp(port, "{}", timeout)
             } else {
-                http_post_json(port, target, "{}", timeout)
+                config.post_json(target, "{}", timeout)
             };
             server.join().unwrap();
             assert_eq!(reply.unwrap().status, 200);
@@ -1110,27 +1124,65 @@ fn cli_and_mcp_send_only_the_current_profile_secret() {
 #[test]
 #[ignore = "owned process for daemon shutdown tests"]
 fn daemon_owner() {
-    println!("ready");
+    println!("\nready");
     thread::park_timeout(Duration::from_secs(20));
 }
 
 #[test]
 fn handover_preserves_current_and_stops_stale_or_legacy_daemons() {
     use std::net::TcpListener;
-    for version in [Some(CITO_VERSION), Some("0.0.0"), None] {
+    for (version, wrong_profile) in [
+        (Some(CITO_VERSION), false),
+        (Some("0.0.0"), false),
+        (None, false),
+        #[cfg(target_os = "linux")]
+        (Some("0.0.0"), true),
+    ] {
         let (root, _) = fixture("/bin/cat");
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        let mut child = Command::new(env::current_exe().unwrap())
+        let current_exe = env::current_exe().unwrap();
+        #[cfg(target_os = "linux")]
+        let current_exe = if version == Some("0.0.0") {
+            let alternative = root.join("prefix/bin/cito-native");
+            fs::create_dir_all(alternative.parent().unwrap()).unwrap();
+            fs::copy(&current_exe, &alternative).unwrap();
+            alternative
+        } else {
+            current_exe
+        };
+        let launch_profile = if wrong_profile {
+            let other = root.join("other-profile");
+            fs::create_dir(&other).unwrap();
+            other
+        } else {
+            root.clone()
+        };
+        let mut child = Command::new(current_exe)
+            .env("CITO_STATE_DIR", launch_profile)
             .args([
                 "daemon",
                 "--exact",
                 "--ignored",
+                "--nocapture",
                 "core::plugins::tests::daemon_owner",
             ])
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .spawn()
             .unwrap();
+        // spawn() alone doesn't mean Linux /proc has published the new launch
+        // environment. Wait for the owned executable to enter its fixture body.
+        use std::io::BufRead;
+        let stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+        if !stdout
+            .lines()
+            .map_while(Result::ok)
+            .any(|line| line == "ready")
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("Daemon fixture did not reach readiness");
+        }
         let pid = child.id();
         let config = NativeConfig {
             state_dir: root.clone(),
@@ -1170,15 +1222,27 @@ fn handover_preserves_current_and_stops_stale_or_legacy_daemons() {
                 .unwrap();
             }
         });
-        let result = handover_stale_daemon(&config);
+        let result = if expected_current {
+            handover_stale_daemon(&config)
+                .map(|admitted| assert!(matches!(admitted, DaemonAdmission::Reuse)))
+        } else {
+            probe_daemon_health(&config)
+                .ok_or_else(|| "Missing stale daemon health".to_owned())
+                .and_then(|health| stop_daemon(&config, &health))
+        };
+        let still_alive = child.try_wait().unwrap().is_none();
         if result.is_err() {
             let _ = child.kill();
             let _ = child.wait();
         }
-        assert_eq!(
-            matches!(result.unwrap(), DaemonAdmission::Reuse),
-            expected_current
-        );
+        if wrong_profile {
+            assert!(still_alive);
+            assert!(result.unwrap_err().contains("state directory"));
+            server.join().unwrap();
+            fs::remove_dir_all(root).unwrap();
+            continue;
+        }
+        result.unwrap_or_else(|error| panic!("{error} (compatible={expected_current})"));
         server.join().unwrap();
         if expected_current {
             assert!(child.try_wait().unwrap().is_none());
@@ -1197,6 +1261,100 @@ fn handover_preserves_current_and_stops_stale_or_legacy_daemons() {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "invoked as a detached relocation daemon by the admission test"]
+fn relocation_daemon_admission_worker() {
+    let config = load_native_config_only().unwrap();
+    assert!(matches!(handover_stale_daemon(&config), Err(error)
+        if error == "Another daemon started during application relocation"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn detached_relocation_admission_does_not_stop_a_stale_owner() {
+    use std::io::BufRead;
+    use std::net::{TcpListener, TcpStream};
+
+    let (root, _) = fixture("exit 0");
+    fs::write(root.join("config.json"), "{}").unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let exe = env::current_exe().unwrap();
+    let mut peer = Command::new(&exe)
+        .env("CITO_STATE_DIR", &root)
+        .args([
+            "daemon",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+            "core::plugins::tests::daemon_owner",
+        ])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let ready = std::io::BufReader::new(peer.stdout.take().unwrap())
+        .lines()
+        .map_while(Result::ok)
+        .any(|line| line == "ready");
+    let body = json!({"pid":peer.id(),"ok":true,"stateDir":root,"version":"0.0.0"}).to_string();
+    let server = thread::spawn(move || {
+        let mut count = 0;
+        for _ in 0..2 {
+            use super::super::http_boundary::{accept_test_client, read_head};
+            let mut stream = accept_test_client(&listener).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            // EOF from the test ends the observer when no revalidation occurs.
+            if read_head(&mut std::io::BufReader::new(&stream), 16384).is_err() {
+                break;
+            }
+            count += 1;
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+        count
+    });
+    let output = Command::new(exe)
+        // No relocation launcher is running. The detached child's marker
+        // alone must be enough to refuse stale-owner takeover.
+        .env(RELOCATION_START, super::daemon::RELOCATION_DAEMON)
+        .env("CITO_STATE_DIR", &root)
+        .env("CITO_CONFIG_PATH", root.join("config.json"))
+        .env("CITO_DAEMON_PORT", addr.port().to_string())
+        .args([
+            "daemon",
+            "--exact",
+            "--ignored",
+            "core::plugins::tests::relocation_daemon_admission_worker",
+        ])
+        .output();
+    let _ = TcpStream::connect(addr);
+    let peer_alive = peer.try_wait().unwrap().is_none();
+    if peer_alive {
+        peer.kill().unwrap();
+    }
+    peer.wait().unwrap();
+    let health_calls = server.join().unwrap();
+    fs::remove_dir_all(root).unwrap();
+    let output = output.unwrap();
+    assert!(ready);
+    assert!(
+        peer_alive && output.status.success(),
+        "peer alive: {peer_alive}; health calls: {health_calls}; {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert_eq!(
+        health_calls, 1,
+        "No stale-owner revalidation was authorized"
+    );
+}
+
 #[test]
 fn ensure_rechecks_a_late_incompatible_owner_before_reusing_the_winner() {
     use std::os::unix::process::ExitStatusExt;
@@ -1211,16 +1369,22 @@ fn ensure_rechecks_a_late_incompatible_owner_before_reusing_the_winner() {
         default_hub: "local".into(),
     };
     let _owner = crate::support::FileLock::acquire(&root.join("daemon.lock")).unwrap();
-    let mut child = Command::new(env::current_exe().unwrap())
-        .args([
-            "daemon",
-            "--exact",
-            "--ignored",
-            "core::plugins::tests::daemon_owner",
-        ])
-        .stdout(Stdio::null())
-        .spawn()
-        .unwrap();
+    let start_owner = || {
+        Command::new(env::current_exe().unwrap())
+            .env("CITO_STATE_DIR", &root)
+            .args([
+                "daemon",
+                "--exact",
+                "--ignored",
+                "core::plugins::tests::daemon_owner",
+            ])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let mut child = start_owner();
+    let mut winner = start_owner();
+    let winner_pid = winner.id();
     let pid = child.id();
     let state = root.clone();
     let server = thread::spawn(move || {
@@ -1229,7 +1393,7 @@ fn ensure_rechecks_a_late_incompatible_owner_before_reusing_the_winner() {
             super::super::http_boundary::read_head(&mut std::io::BufReader::new(&peer), 16384)
                 .unwrap();
             let Some(version) = version else { continue };
-            let body=json!({"ok":true,"stateDir":state,"pid":if version==CITO_VERSION {pid+1} else {pid},"version":version}).to_string();
+            let body=json!({"ok":true,"stateDir":state,"pid":if version==CITO_VERSION {winner_pid} else {pid},"version":version}).to_string();
             write!(
                 peer,
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
@@ -1243,9 +1407,13 @@ fn ensure_rechecks_a_late_incompatible_owner_before_reusing_the_winner() {
         let _ = child.kill();
     }
     let signal = child.wait().unwrap().signal();
+    let winner_alive = winner.try_wait().unwrap().is_none();
+    let _ = winner.kill();
+    winner.wait().unwrap();
     server.join().unwrap();
     fs::remove_dir_all(root).unwrap();
     result.unwrap();
+    assert!(winner_alive);
     assert_eq!(signal, Some(libc::SIGTERM));
 }
 
@@ -1270,26 +1438,32 @@ fn forged_health_cannot_signal_an_unrelated_same_user_process() {
         user: "alice".into(),
         default_hub: "local".into(),
     };
-    let body = json!({"ok":true,"pid":pid,"stateDir":root}).to_string();
+    let state = root.clone();
     let server = thread::spawn(move || {
-        let mut peer = super::super::http_boundary::accept_test_client(&listener).unwrap();
-        let head =
-            super::super::http_boundary::read_head(&mut std::io::BufReader::new(&peer), 16384)
-                .unwrap();
-        assert!(!head.headers.contains_key(LOOPBACK_AUTH_HEADER));
-        write!(
-            peer,
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
-            body.len()
-        )
-        .unwrap();
+        for version in [Some(CITO_VERSION), None, None] {
+            let body = json!({"ok":true,"pid":pid,"stateDir":state,"version":version}).to_string();
+            let mut peer = super::super::http_boundary::accept_test_client(&listener).unwrap();
+            let head =
+                super::super::http_boundary::read_head(&mut std::io::BufReader::new(&peer), 16384)
+                    .unwrap();
+            assert!(!head.headers.contains_key(LOOPBACK_AUTH_HEADER));
+            write!(
+                peer,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
     });
-    let stopped = stop_daemon(&config, &DaemonHealth { pid, version: None });
+    let reused = ensure_daemon(&config);
+    let health = probe_daemon_health(&config).unwrap();
+    let stopped = stop_daemon(&config, &health);
     let alive = child.try_wait().unwrap().is_none();
     let _ = child.kill();
     child.wait().unwrap();
     server.join().unwrap();
     fs::remove_dir_all(root).unwrap();
+    assert!(reused.unwrap_err().contains("executable"));
     assert!(stopped.unwrap_err().contains("executable"));
     assert!(alive);
 }

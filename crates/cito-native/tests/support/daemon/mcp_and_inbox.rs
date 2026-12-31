@@ -942,77 +942,75 @@ fn codex_padded_metadata_and_raw_cached_session_have_consistent_fences() {
 }
 
 #[test]
-fn pi_padded_bridge_identity_survives_live_and_cached_resolution() {
+fn pi_padded_bridge_identity_requires_live_resolution_even_with_cache() {
     let f = Fixture::new(json!({}));
     let app = f.dir.join("pi.mjs");
-    fs::write(&app, r#"import fs from 'node:fs';import net from 'node:net';import readline from 'node:readline';
-const dir=process.env.CITO_STATE_DIR+'/sockets';fs.mkdirSync(dir,{recursive:true});
-let failNext=false, session=' selected-session ';
-net.createServer(c=>c.once('data',()=>{
- if(failNext){failNext=false;c.end('unavailable\n');}
- else c.end(JSON.stringify({ok:true,session_id:session,cwd:'/repo',pi_pid:process.pid})+'\n');
-})).listen(dir+'/pi-pid-'+process.pid+'.sock',()=>console.log(JSON.stringify({op:'ready'})));
-readline.createInterface({input:process.stdin}).on('line',line=>{
- const req=JSON.parse(line);failNext=req.failNext;session=req.session;console.log(JSON.stringify({op:'reset',token:req.token}));
-});
-"#).unwrap();
-    let endpoint = f.spawn("node", &[app.to_str().unwrap()], &[]);
+    fs::write(
+        &app,
+        r#"
+import readline from 'node:readline';
+import {pathToFileURL} from 'node:url';
+const {default: bridge} = await import(pathToFileURL(process.argv[2]));
+const events = new Map();
+let session = ' selected-session ';
+bridge({on:(name, fn)=>events.set(name, fn)});
+await events.get('session_start')({}, {cwd:'/repo', ui:{setStatus(){}}, sessionManager:{
+  getSessionId:()=>session, getSessionName:()=> 'Live title',
+}});
+console.log(JSON.stringify({op:'ready'}));
+for await (const line of readline.createInterface({input:process.stdin})) {
+  const req = JSON.parse(line);
+  session = req.session;
+  console.log(JSON.stringify({op:'reset', token:req.token}));
+}
+await events.get('session_shutdown')();
+"#,
+    )
+    .unwrap();
+    let module = root().join("plugins/pi/cito-bridge.ts");
+    let endpoint = f.spawn(
+        "node",
+        &[
+            "--experimental-strip-types",
+            app.to_str().unwrap(),
+            module.to_str().unwrap(),
+        ],
+        &[],
+    );
     wait(|| f.frames_for(endpoint, "ready").next().is_some());
     let pid = f.pid(endpoint);
-    let mut cached = Value::Null;
-    let mut token = 0;
-    for use_cache in [false, true] {
-        for envelope in [None, Some("meta"), Some("_meta")] {
-            token += 1;
-            // A transient lookup failure exercises cached resolution. Preserve a
-            // distinct cached display title so a fresh resolution cannot pass for it.
-            if use_cache {
-                cached["title"] = json!("Prior display title");
-            }
-            f.send(
-                endpoint,
-                json!({"failNext":use_cache,"session":" selected-session ","token":token}),
-            );
-            wait(|| {
-                f.frames(endpoint)
-                    .iter()
-                    .any(|v| v["op"] == "reset" && v["token"] == token)
-            });
-            let mut req = json!({"op":"resolve_caller","require_open":false,
-                "endpoint_pid":pid,"cached_caller":if use_cache {cached.clone()} else {Value::Null}});
-            if let Some(key) = envelope {
-                req[key] = json!({"expected_session_id":" selected-session "});
-            }
+    let request = json!({"op":"resolve_caller","require_open":false,"endpoint_pid":pid});
+    let live = f.plugin(PI, request.clone());
+    assert_eq!(live["caller"]["session_id"], " selected-session ", "{live}");
+    let mut cached = live["caller"].clone();
+    assert!(cached["process_identity"].is_object());
+    cached["title"] = json!("Prior display title");
+    for (token, (session, code)) in [
+        (" selected-session ", None),
+        ("", Some("PI_BRIDGE_UNAVAILABLE")),
+        ("selected-session", Some("INVALID_INPUT")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        f.send(endpoint, json!({"session":session,"token":token}));
+        wait(|| f.frames_for(endpoint, "reset").any(|v| v["token"] == token));
+        for envelope in ["meta", "_meta"] {
+            let mut req = request.clone();
+            req["cached_caller"] = cached.clone();
+            req[envelope] = json!({"expected_session_id":" selected-session "});
             let resolved = f.plugin(PI, req);
-            assert_eq!(
-                resolved["caller"]["session_id"], " selected-session ",
-                "{use_cache}/{envelope:?}: {resolved}"
-            );
-            assert_eq!(resolved["caller"]["endpoint_pid"], pid, "{resolved}");
-            if use_cache {
-                assert_eq!(resolved["caller"], cached);
+            if let Some(code) = code {
+                assert_eq!(resolved["error_code"], code, "{resolved}");
+                assert!(resolved["caller"].is_null(), "{resolved}");
+            } else {
+                assert_eq!(resolved["caller"], live["caller"], "{resolved}");
+                assert_eq!(resolved["caller"]["endpoint_pid"], pid);
             }
-            cached = resolved["caller"].clone();
-            assert!(cached["process_identity"].is_object());
         }
     }
-    // A cache with the same PID and process identity still needs a live session match.
-    token += 1;
-    f.send(
-        endpoint,
-        json!({"failNext":true,"session":"selected-session","token":token}),
-    );
-    wait(|| {
-        f.frames(endpoint)
-            .iter()
-            .any(|v| v["op"] == "reset" && v["token"] == token)
-    });
-    let rejected = f.plugin(PI, json!({"op":"resolve_caller","require_open":false,"endpoint_pid":pid,"cached_caller":cached}));
-    assert_eq!(
-        rejected["error_code"], "PI_BRIDGE_UNAVAILABLE",
-        "{rejected}"
-    );
-    f.stop(endpoint);
+    f.eof(endpoint);
+    wait(|| f.exited(endpoint));
 }
 
 #[test]
@@ -6001,6 +5999,40 @@ fn cli_status_preserves_available_session_paths_in_pipe_and_narrow_pty() {
 }
 
 #[test]
+fn cli_find_preserves_snapshot_entries_when_the_bearer_matches_the_field_name() {
+    let host = Fixture::new(json!({"host_hub":{
+        "enabled":true,"bind":"127.0.0.1","port":0,"auth_mode":"token","token":"entries"
+    }}));
+    host.daemon(&[]);
+    let snapshot = host.snapshot();
+    let url = snapshot["settings"]["host_hub"]["endpoint_url"]
+        .as_str()
+        .unwrap();
+    let client = Fixture::new(json!({"default_hub":"work","hubs":{
+        "work":{"url":url,"authMode":"token","token":"entries","autoListen":false}
+    }}));
+    let meta = client.provider("delivered_unconfirmed");
+    client.daemon(&[]);
+    let enrolled = client.tool(
+        "cito_listen",
+        json!({"hub":"work","about":"Searchable listener","scope":"workspace"}),
+        meta,
+    );
+    let id = enrolled["canonical_listener_id"].as_str().unwrap();
+    let (ok, stdout, stderr) = client.command(NATIVE, &["find", "--hub", "work", "--json"], "");
+    assert!(ok, "{stdout}\n{stderr}");
+    let found: Value = serde_json::from_str(&stdout).unwrap();
+    let listeners = found["listeners"].as_array().unwrap();
+    assert_eq!(found["shown_count"], listeners.len(), "{found}");
+    assert!(
+        listeners.iter().any(|row| row["listener_id"] == id
+            && row["hub"] == "work"
+            && row["about"] == "Searchable listener"),
+        "{found}"
+    );
+}
+
+#[test]
 fn mcp_status_distinguishes_hub_auth_reasons_and_disabled_local() {
     let token_hosts = ["expected-token", "shared-token"].map(|token| {
         let host = Fixture::new(json!({"host_hub":{"enabled":true,"bind":"127.0.0.1","port":0,"auth_mode":"token","token":token}}));
@@ -6500,6 +6532,7 @@ fn local_mcp_listen_find_send_inbox_ack_idempotency_and_channel_detach() {
     let send_retained = || f.tool("cito_send", retained_args.clone(), json!({}));
     // Fixture::tool parses content[0].text as JSON (not structuredContent).
     let retained = send_retained();
+    assert_eq!(retained["committed"], true);
     assert_eq!(retained["status"], "wake_accepted");
     assert_eq!(retained["delivery_hint"], "live_stream");
     wait(|| f.tool("cito_status", json!({}), meta.clone())["unread_count"] == 1);
@@ -6536,9 +6569,12 @@ fn local_mcp_listen_find_send_inbox_ack_idempotency_and_channel_detach() {
         "",
     );
     assert!(ok, "{out} {err}");
+    // A Listen intent is not a rename of an already Hub-managed title.
+    let relisten: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(relisten["title"], "Release audit");
     assert_eq!(
         f.tool("cito_status", json!({}), meta)["title"],
-        "Billing API"
+        relisten["title"]
     );
     let (ok, out, err) = f.command(NATIVE, &["unlisten", "--all", "--json"], "");
     assert!(ok, "{out} {err}");
@@ -8865,6 +8901,38 @@ fn implicit_send_fallback_requires_an_in_process_local_hub() {
 }
 
 #[test]
+fn mcp_listen_propagates_the_hub_winning_title() {
+    let host = Fixture::new(json!({}));
+    let (_, work) = host.hub();
+    let f = Fixture::new(json!({"hubs":{"local":{"url":"local://"},
+        "work":{"url":format!("http://127.0.0.1:{work}"),"authMode":"none"}}}));
+    let meta = f.provider("delivered");
+    f.daemon(&[]);
+    let listen = |hub, title| {
+        f.tool(
+            "cito_listen",
+            json!({"hub":hub,"about":"Review","title":title}),
+            meta.clone(),
+        )
+    };
+    let id = listen("local", "Initial title")["canonical_listener_id"].clone();
+    listen("work", "Initial title");
+    let renamed = f.tool(
+        "cito_manage_node",
+        json!({"hub":"local","target":id,"action":"rename","title":"Winning title"}),
+        meta.clone(),
+    );
+    assert_eq!(renamed["committed"], true, "{renamed}");
+    let receipt = listen("local", "Losing title");
+    assert_eq!(receipt["committed"], true, "{receipt}");
+    assert_eq!(receipt["title"], "Winning title", "{receipt}");
+    let work_status = f.tool("cito_status", json!({"hub":"work"}), meta.clone());
+    assert_eq!(work_status["title"], "Winning title", "{work_status}");
+    let again = f.tool("cito_listen", json!({"hub":"work","about":"Review"}), meta);
+    assert_eq!(again["title"], "Winning title", "{again}");
+}
+
+#[test]
 fn local_stdio_management_preserves_native_attribution_and_approval_receipts() {
     let f = Fixture::new(json!({}));
     let meta = f.provider("delivered_unconfirmed");
@@ -9005,6 +9073,254 @@ fn local_stdio_management_preserves_native_attribution_and_approval_receipts() {
     );
     f.eof(stdio);
     wait(|| f.exited(stdio));
+}
+
+#[test]
+fn cli_rejects_unexpected_flags_and_operands_without_echoing_values() {
+    let f = Fixture::new(json!({}));
+    let secret = "private-value=not-for-output";
+    let flag = format!("--token={secret}");
+    for (args, diagnostic) in [
+        (vec!["find", flag.as_str()], "Unknown flag: --token"),
+        (
+            vec!["find", "--token", secret, "--json"],
+            "Unknown flag: --token",
+        ),
+        (vec![flag.as_str()], "Unknown flag: --token"),
+        (vec!["help", flag.as_str()], "Unknown flag: --token"),
+        (vec!["login", flag.as_str()], "Unknown flag: --token"),
+        (
+            vec!["--version", flag.as_str()],
+            "Unexpected arguments for --version",
+        ),
+        (vec!["-v", secret], "Unexpected arguments for -v"),
+        (
+            vec!["daemon", flag.as_str()],
+            "Unexpected arguments for daemon",
+        ),
+        (
+            vec!["mcp-stdio", "--help", secret],
+            "Unexpected arguments for mcp-stdio",
+        ),
+    ] {
+        let (ok, out, err) = f.command(NATIVE, &args, "");
+        assert!(
+            !ok && out.is_empty() && err.contains(diagnostic),
+            "{out} {err}"
+        );
+        assert!(!err.contains(secret), "{err}");
+        assert!(!f.state.join("daemon.secret").exists());
+    }
+}
+
+#[test]
+fn cli_find_invalid_hub_fails_and_unlisten_reports_an_idle_session() {
+    let f = Fixture::new(json!({}));
+    f.provider("delivered");
+    f.daemon(&[]);
+    for options in [&[][..], &["--json"][..]] {
+        let args = [&["find", "--hub", "missing"][..], options].concat();
+        let (ok, out, err) = f.command(NATIVE, &args, "");
+        assert!(
+            !ok && out.is_empty()
+                && err
+                    .to_ascii_lowercase()
+                    .contains("unknown or disabled hub: missing"),
+            "{out} {err}"
+        );
+    }
+    let (ok, out, err) = f.command(NATIVE, &["find", "--hub", "local", "--json"], "");
+    assert!(
+        ok && serde_json::from_str::<Value>(&out).unwrap()["listeners"].is_array(),
+        "{out} {err}"
+    );
+    let args = ["unlisten", "--harness", "fixture"];
+    let (ok, out, err) = f.command(NATIVE, &[&args[..], &["--json"]].concat(), "");
+    assert!(ok, "{out} {err}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&out).unwrap()["status"],
+        "not_listening"
+    );
+    let (ok, out, err) = f.command(NATIVE, &args, "");
+    assert!(
+        ok && out.contains("This agent session was not listening") && !out.contains("Stopped"),
+        "{out} {err}"
+    );
+}
+
+#[test]
+fn cli_stdout_read_end_can_close_without_a_panic_or_masking_failure() {
+    let f = Fixture::new(json!({}));
+    f.daemon(&[]);
+    let (ok, out, err) = f.command(
+        "python3",
+        &[
+            "-c",
+            r#"
+import os, subprocess, sys
+for args, code in [(['--version'], 0), (['--help'], 0), (['find'], 0),
+                   (['find', '--json'], 0), (['find', '--hub', 'missing', '--json'], 1)]:
+    read, write = os.pipe()
+    os.close(read)
+    try:
+        result = subprocess.run([sys.argv[1], *args], stdin=subprocess.DEVNULL,
+                                stdout=write, stderr=subprocess.PIPE, timeout=8)
+        assert result.returncode == code and b'panicked' not in result.stderr, (args, result)
+    finally:
+        os.close(write)
+"#,
+            NATIVE,
+        ],
+        "",
+    );
+    assert!(ok, "{out} {err}");
+}
+
+#[test]
+fn cli_headless_login_restores_original_terminal_settings_on_signals() {
+    let f = Fixture::new(json!({}));
+    let (_, issuer) = spawn_oidc_role_denied_provider(&f, false);
+    fs::write(
+        &f.config,
+        json!({"default_hub":"work","hubs":{"work":{"url":issuer,
+        "authMode":"oidc","issuer":issuer,"clientId":"client","redirectPort":0}}})
+        .to_string(),
+    )
+    .unwrap();
+    f.daemon(&[]);
+    let (ok, out, err) = f.command("python3", &["-c", r#"
+import os, pty, signal, subprocess, sys, termios
+for sig in [signal.SIGQUIT, signal.SIGINT, signal.SIGTERM, signal.SIGHUP]:
+    master, slave = pty.openpty()
+    try:
+        before = termios.tcgetattr(slave)
+        assert before[3] & termios.ECHO
+        with subprocess.Popen([sys.argv[1], 'login', '--headless'], stdin=slave,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as proc:
+            try:
+                assert any('input is hidden' in line for line in proc.stdout)
+                assert not termios.tcgetattr(slave)[3] & (termios.ECHO | termios.ECHONL)
+                proc.send_signal(sig)
+                out, _ = proc.communicate(timeout=5)
+                assert termios.tcgetattr(slave) == before, sig
+                assert proc.returncode == 1 and 'Sign-in interrupted' in out, (sig, proc.returncode, out)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+    finally:
+        os.close(master)
+        os.close(slave)
+"#, NATIVE], "");
+    assert!(ok, "{out} {err}");
+    assert!(!f.state.join("oidc-token-work.json").exists());
+}
+
+#[test]
+fn stdio_reaps_its_sidecar_when_stdout_closes_idle_or_during_a_write() {
+    // Exercise MCP's sidecar supervision and stdout backpressure, not Claude's
+    // wake producer. A scripted peer emits a valid ready record, then a large
+    // ping so the test can block the output pipe without gating on enrollment,
+    // notification initialization, or a Claude session.
+    let f = Fixture::new(json!({}));
+    let driver = f.dir.join("sidecar");
+    script(
+        &driver,
+        r#"#!/usr/bin/env python3
+import json, os, sys
+import pathlib
+assert json.loads(input())['op'] == 'stdio_sidecar'
+root = pathlib.Path(os.environ['TMPDIR'])
+pid_path = root / 'sidecar-pid'
+tmp = pid_path.with_suffix('.tmp')
+tmp.write_text(str(os.getpid()))
+tmp.replace(pid_path)
+print(json.dumps({'op':'ready','capabilities_patch':{'experimental':{'fixture':{'pid':os.getpid()}}}}), flush=True)
+if (root / 'write-large-frame').exists():
+    print(json.dumps({'jsonrpc':'2.0','method':'ping','params':{'padding':'x' * 900000}}), flush=True)
+sys.stdin.read()
+"#,
+    );
+    install_provider_command(&f, "claude", json!([driver]));
+    f.daemon(&[]);
+    let (ok, out, err) = f.command(
+        "python3",
+        &[
+            "-c",
+            r#"
+import json, os, pathlib, select, subprocess, sys
+root = pathlib.Path(os.environ['TMPDIR'])
+for active in (False, True):
+    marker = root / 'write-large-frame'
+    pid_path = root / 'sidecar-pid'
+    pid_path.unlink(missing_ok=True)
+    if active:
+        marker.touch()
+    with subprocess.Popen([sys.argv[1], 'mcp-stdio'], env=dict(os.environ, CITO_CLAUDE_CHANNEL='1'),
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          bufsize=0) as proc:
+        pid = None
+        try:
+            if active:
+                assert select.select([proc.stdout], [], [], 5)[0], 'Sidecar never started writing'
+                assert proc.stdout.read(1) == b'{'
+            else:
+                proc.stdin.write(b'{"jsonrpc":"2.0","id":1,"method":"initialize"}\n')
+                assert select.select([proc.stdout], [], [], 5)[0], 'MCP never initialized'
+                reply = json.loads(proc.stdout.readline())
+                pid = reply['result']['capabilities']['experimental']['fixture']['pid']
+            assert pid is None or pid == int(pid_path.read_text())
+            pid = int(pid_path.read_text())
+            proc.stdout.close()
+            # Keep stdin open; only the loss of the stdout reader should cause exit.
+            status = proc.wait(timeout=5)
+            err = proc.stderr.read()
+            assert status == 0 and not err, (status, err)
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                pass
+            else:
+                raise AssertionError('Sidecar was not reaped')
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+"#,
+            NATIVE,
+        ],
+        "",
+    );
+    assert!(ok, "{out} {err}");
+}
+
+#[test]
+fn stdio_enforces_daemon_frame_budget_after_injecting_metadata() {
+    let f = Fixture::new(json!({}));
+    f.daemon(&[]);
+    let p = f.spawn(NATIVE, &["mcp-stdio"], &[]);
+    let mut request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"cito_find","arguments":{},"padding":""}});
+    let cap = 1024 * 1024;
+    let padding = cap - request.to_string().len();
+    request["params"]["padding"] = json!("x".repeat(padding));
+    assert_eq!(request.to_string().len(), cap);
+    f.send(p, request.clone());
+    request["id"] = json!(2);
+    request["params"]["padding"] = json!("x".repeat(padding - 4096));
+    f.send(p, request);
+    wait(|| f.frames(p).iter().any(|r| r["id"] == 2));
+    let frames = f.frames(p);
+    assert_eq!(frames.len(), 2, "{frames:?}");
+    assert_eq!(frames[0]["error"]["code"], -32600, "{}", frames[0]);
+    assert_eq!(frames[0]["error"]["message"], "Request body exceeds 1 MiB");
+    assert_eq!(frames[1]["result"]["isError"], false, "{}", frames[1]);
+    f.eof(p);
+    assert!(f
+        .wait_for_exit(p, std::time::Duration::from_secs(5))
+        .success());
 }
 
 #[test]

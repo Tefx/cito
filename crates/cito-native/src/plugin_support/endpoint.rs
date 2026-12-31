@@ -5,7 +5,7 @@ use super::{
 };
 use serde_json::{json, Value};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 // Plugin-side process matching uses the current transport profile.
@@ -275,6 +275,40 @@ pub fn endpoint_identity_changed(
     !str_at(current, "command").is_some_and(matches)
         || str_at(current, "started_at").is_none()
         || (!req["process_identity"].is_null() && req["process_identity"] != *current)
+}
+
+/// Snapshot of a CLI endpoint registration, including the record's filesystem
+/// identity and exact credentials. Compare snapshots from the same path after
+/// rereading the record; independently check that the recorded process is live.
+/// Use metadata from the open file that supplied the record, not a path stat.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CliEndpointFence {
+    inode: (u64, u64),
+    modified: (i64, i64),
+    changed: (i64, i64),
+    pid: u32,
+    started_at: String,
+    port: std::num::NonZeroU16,
+    token: String,
+}
+
+impl CliEndpointFence {
+    /// Capture a validated registration. The provider still owns any
+    /// additional process and credential admission checks.
+    pub fn from_record(metadata: &fs::Metadata, record: &Value) -> Option<Self> {
+        if !metadata.is_file() {
+            return None;
+        }
+        Some(Self {
+            inode: (metadata.dev(), metadata.ino()),
+            modified: (metadata.mtime(), metadata.mtime_nsec()),
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
+            pid: positive_pid(&record["pid"])?,
+            started_at: raw_str_at(record, "started_at")?.to_owned(),
+            port: std::num::NonZeroU16::new(u16::try_from(record["port"].as_u64()?).ok()?)?,
+            token: raw_str_at(record, "token")?.to_owned(),
+        })
+    }
 }
 
 // Process discovery runs in one-shot CLI/plugin invocations or at sidecar startup.
@@ -733,6 +767,55 @@ mod tests {
         }
         assert!(caller_pid_hint(&json!({"pid":101,"nested":{"bridgePID":202}}), true).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn cli_endpoint_fence_rejects_rotation_with_the_same_process_identity() {
+        use std::io::Read;
+        let root = std::env::temp_dir().join(random_uuid_v4());
+        let path = root.join("endpoint.json");
+        let pid = std::process::id();
+        let identity = process_identity(pid).unwrap();
+        let record = json!({"pid":pid,"started_at":identity["started_at"],"port":1010,"token":"opaque token"});
+        let publish = |record: &Value| {
+            super::super::atomic_write(&path, record.to_string().as_bytes()).unwrap();
+        };
+        let read = || {
+            let mut file = fs::File::open(&path).unwrap();
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes).unwrap();
+            let value = serde_json::from_slice(&bytes).unwrap();
+            (file.metadata().unwrap(), value)
+        };
+        publish(&record);
+        let (metadata, decoded) = read();
+        let snapshot = CliEndpointFence::from_record(&metadata, &decoded).unwrap();
+        let current = || {
+            let (metadata, decoded) = read();
+            CliEndpointFence::from_record(&metadata, &decoded)
+        };
+        assert!(current().as_ref() == Some(&snapshot));
+        for (key, value) in [("port", json!(1011)), ("token", json!("opaque token "))] {
+            let mut rotated = record.clone();
+            rotated[key] = value;
+            // Credential rotation is visible even when record metadata is unchanged.
+            assert!(CliEndpointFence::from_record(&metadata, &rotated).as_ref() != Some(&snapshot));
+            publish(&rotated);
+            let request = json!({"process_identity":identity});
+            assert!(!endpoint_identity_changed(
+                &request,
+                &process_identity(pid).unwrap(),
+                |_| true
+            ));
+            assert!(current().is_some_and(|fence| fence != snapshot));
+        }
+        publish(&record); // Identical credentials do not make a new file the old registration.
+        assert!(current().is_some_and(|fence| fence != snapshot));
+        let mut invalid = record;
+        invalid["port"] = json!(0);
+        publish(&invalid);
+        assert!(current().is_none());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

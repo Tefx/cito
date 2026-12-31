@@ -85,6 +85,7 @@ pub(super) fn resolve(address: &str, timeout: Duration) -> io::Result<Vec<std::n
     rx.recv_timeout(timeout.min(Duration::from_secs(3)))
         .map_err(|_| io::ErrorKind::TimedOut)?
 }
+const POLL_REQUEST_TIMEOUT: Duration = Duration::from_secs(35);
 fn agent(poll: bool, timeout: Duration) -> ureq::Agent {
     static POLL: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
     let build = || {
@@ -101,11 +102,11 @@ fn agent(poll: bool, timeout: Duration) -> ureq::Agent {
             })
             .redirects(0)
             .max_idle_connections(if poll { 1 } else { 0 })
-            .timeout_connect(Duration::from_secs(3))
+            .timeout_connect(timeout)
             .timeout_read(Duration::from_secs(if poll { 35 } else { 25 }))
             .build()
     };
-    if poll {
+    if poll && timeout == POLL_REQUEST_TIMEOUT {
         POLL.get_or_init(build).clone()
     } else {
         build()
@@ -141,7 +142,7 @@ fn transport_failure(
 fn incomplete_outcome(method: &str) -> FailureKind {
     match method {
         "sendMessage" => FailureKind::Unknown,
-        "getUpdates" | "editMessageText" => FailureKind::Retry,
+        "getUpdates" | "editMessageText" | "answerCallbackQuery" => FailureKind::Retry,
         _ => FailureKind::Rejected,
     }
 }
@@ -154,7 +155,11 @@ pub(super) fn api(
         config,
         method,
         body,
-        Duration::from_secs(if method == "getUpdates" { 35 } else { 25 }),
+        if method == "getUpdates" {
+            POLL_REQUEST_TIMEOUT
+        } else {
+            Duration::from_secs(25)
+        },
     )
 }
 pub(super) fn api_with_timeout(
@@ -230,29 +235,30 @@ pub(super) fn api_with_timeout(
     } else {
         None
     };
-    let v = match parsed {
-        Some(value) => value,
-        None if method == "getUpdates" => {
-            if !single && bytes.len() > LIMIT {
-                let mut single = body;
-                single["limit"] = json!(1);
-                return api(config, method, single);
-            }
-            return Err(invalid_updates());
-        }
-        None => {
-            return Err(ApiFailure {
-                message: format!("Telegram {method} response was incomplete"),
-                status,
-                kind: incomplete_outcome(method),
-                retry_after: None,
-            })
-        }
+    let result = match parsed {
+        Some(value) => api_result(method, value),
+        None if method == "getUpdates" => Err(invalid_updates()),
+        None => Err(ApiFailure {
+            message: format!("Telegram {method} response was incomplete"),
+            status,
+            kind: incomplete_outcome(method),
+            retry_after: None,
+        }),
     };
-    let mut result = api_result(method, v).map_err(|mut error| {
-        error.status = error.status.or(status);
-        error
-    })?;
+    let mut result = match result {
+        Err(error) if method == "getUpdates" && !single && error.status.is_none() => {
+            let mut isolated = body;
+            isolated["limit"] = json!(1);
+            return api_with_timeout(config, method, isolated, timeout);
+        }
+        result => result.map_err(|mut error| {
+            error.status = error.status.or(status);
+            error
+        })?,
+    };
+    if single && result.as_array().is_none_or(|batch| batch.len() > 1) {
+        return Err(invalid_updates());
+    }
     if single && bytes.len() > LIMIT {
         if result.as_array().is_none_or(|batch| batch.len() != 1) {
             return Err(invalid_updates());
@@ -387,6 +393,11 @@ pub(super) fn api_result(method: &str, mut v: Value) -> std::result::Result<Valu
             kind: FailureKind::Unknown,
             retry_after: None,
         });
+    }
+    if method == "answerCallbackQuery" && v["result"] != true {
+        return Err(ApiFailure::deferred(
+            "Telegram callback answer confirmation is missing",
+        ));
     }
     if method == "editMessageText" && v["result"]["message_id"].as_u64().is_none_or(|id| id == 0) {
         return Err(ApiFailure::deferred(

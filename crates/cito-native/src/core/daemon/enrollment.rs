@@ -153,13 +153,13 @@ impl HubAccess {
             Ok(device) => device,
             Err(e) if HubClient::management_unsupported(&e, "device_control_get") => {
                 let mut cache = slot.management.lock().unwrap_or_else(|e| e.into_inner());
-                *cache = crate::core::transport::ManagementObservation {
-                    ready: Some(revision),
-                    projection_revision: cache
-                        .projection_revision
-                        .wrapping_add(u64::from(cache.supported)),
-                    ..Default::default()
-                };
+                cache.ready = Some(revision);
+                cache.applied_revision = None;
+                if cache.supported || !cache.devices.is_empty() {
+                    cache.supported = false;
+                    cache.devices.clear();
+                    cache.projection_revision = cache.projection_revision.wrapping_add(1);
+                }
                 return Ok(());
             }
             Err(e) => return Err(e),
@@ -317,6 +317,12 @@ impl HubAccess {
     }
 
     pub(super) fn refresh_management_projection(&self, slot: &HubClient) -> Result<(), String> {
+        let approvals = self.refresh_approvals(slot);
+        let devices = self.refresh_peer_devices(slot);
+        approvals.and(devices)
+    }
+
+    fn refresh_peer_devices(&self, slot: &HubClient) -> Result<(), String> {
         if !slot
             .management
             .lock()
@@ -326,8 +332,6 @@ impl HubAccess {
             return Ok(());
         }
         let mut devices = std::collections::BTreeMap::new();
-        let mut approvals = Vec::new();
-        let mut summary = None;
         let directory = slot.cached_directory();
         let hosts: std::collections::BTreeSet<_> = directory
             .iter()
@@ -342,17 +346,43 @@ impl HubAccess {
             .filter(|a| a["availability"] == "ACTIVE" && a["host_id"] != self.host_id)
             .filter_map(|a| a["host_id"].as_str().map(str::to_owned))
             .collect();
+        let mut result = Ok(());
         for host in hosts {
-            let device = DeviceStatus::read(slot, &host)?;
-            devices.insert(host, json!(device));
+            match DeviceStatus::read(slot, &host) {
+                Ok(device) => {
+                    devices.insert(host, json!(device));
+                }
+                Err(error) => result = result.and(Err(error)),
+            }
         }
+        slot.check_current()?;
+        let mut cache = slot.management.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(local) = cache.devices.get(&self.host_id) {
+            devices.insert(self.host_id.clone(), local.clone());
+        }
+        if cache.devices != devices {
+            cache.devices = devices;
+            cache.projection_revision = cache.projection_revision.wrapping_add(1);
+        }
+        result
+    }
+
+    fn refresh_approvals(&self, slot: &HubClient) -> Result<(), String> {
+        let op = "approvals";
+        let mut approvals = Vec::new();
+        let mut summary = None;
         let mut cursor: Option<String> = None;
         let mut remaining = 8 * 1024 * 1024usize;
         loop {
             let params = cursor
                 .as_ref()
                 .map_or_else(|| json!({}), |c| json!({"after_approval_id":c}));
-            let response = slot.rpc("approvals", &params)?;
+            let response = match slot.rpc(op, &params) {
+                Err(error) if cursor.is_none() && HubClient::management_unsupported(&error, op) => {
+                    return Ok(());
+                }
+                result => result?,
+            };
             remaining = remaining
                 .checked_sub(response.to_string().len())
                 .ok_or("HUB_UNAVAILABLE: Approval snapshot budget exceeded")?;
@@ -376,31 +406,25 @@ impl HubAccess {
                     .map_err(|_| "HUB_UNAVAILABLE: Invalid approval entry")?;
                 approvals.push(json!(view));
             }
-            match response["next_cursor"].as_str() {
-                None => break,
-                Some(next)
-                    if cursor.as_deref().is_none_or(|c| next > c) && approvals.len() < 10_000 =>
+            match &response["next_cursor"] {
+                Value::Null => break,
+                Value::String(next)
+                    if cursor.as_ref().is_none_or(|c| next > c) && approvals.len() < 10_000 =>
                 {
-                    cursor = Some(next.into())
+                    cursor = Some(next.clone())
                 }
-                Some(_) => {
+                _ => {
                     return Err(
                         "HUB_UNAVAILABLE: Approval snapshot cursor or budget exceeded".into(),
                     )
                 }
             }
         }
+        slot.check_current()?;
         let mut cache = slot.management.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(local) = cache.devices.get(&self.host_id) {
-            devices.insert(self.host_id.clone(), local.clone());
-        }
-        if cache.summary != summary
-            || cache.devices != devices
-            || cache.approvals.as_ref() != approvals.as_slice()
-        {
+        if cache.summary != summary || cache.approvals.as_deref() != Some(approvals.as_slice()) {
             cache.summary = summary;
-            cache.devices = devices;
-            cache.approvals = approvals.into();
+            cache.approvals = Some(approvals.into());
             cache.projection_revision = cache.projection_revision.wrapping_add(1);
         }
         Ok(())

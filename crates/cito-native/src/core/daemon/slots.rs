@@ -871,6 +871,11 @@ impl DaemonService {
             });
             if let Some(old) = previous.as_ref().filter(|_| retained) {
                 client.inherit_authority(old);
+                if let Some(runtime) = self.hub_workers.hubs.get_mut(&name).filter(|_| {
+                    (old.config["autoListen"] == true) != (client.config["autoListen"] == true)
+                }) {
+                    runtime.observations.remove(&HubWorker::Management);
+                }
             } else {
                 if let Some(old) = same_authority.filter(|_| auth == "oidc") {
                     client.carry_rpc_observation(old);

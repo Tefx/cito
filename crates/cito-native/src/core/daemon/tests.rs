@@ -697,6 +697,57 @@ fn setup_and_daemon_config_writers_share_the_publication_lock() -> Result<(), St
 }
 
 #[test]
+fn external_config_publication_waits_without_owning_service() -> Result<(), String> {
+    let (_dir, service) = TestService::local()?;
+    let path = service.config.config_path.clone();
+    let service = Arc::new(Mutex::new(service.into_inner()));
+    let _cleanup = ServiceCleanup {
+        service: service.clone(),
+    };
+    service.lock().unwrap().mutate_config(|raw| {
+        raw["hubs"]["work"] = json!({"url":"https://hub.example.com","enabled":false});
+        Ok(())
+    })?;
+    for action in [
+        json!({"op":"set_launch_at_login","enabled":false}),
+        json!({"op":"setup_save_hub","name":"local","edit":true,"original_name":"local","config":{"autoListen":true}}),
+        json!({"op":"setup_remove_hub","hub":"work"}),
+    ] {
+        let (entered, started) = mpsc::channel();
+        let (finished, result) = mpsc::channel();
+        let worker = crate::core::config::with_config_lock(&path, || {
+            let owner = service.clone();
+            let input = action.clone();
+            let worker = test_worker(move || {
+                entered.send(()).unwrap();
+                finished
+                    .send(http_actions::dispatch_action(&owner, &input, None))
+                    .unwrap();
+            });
+            started
+                .recv_timeout(Duration::from_secs(2))
+                .map_err(|e| e.to_string())?;
+            assert!(
+                result.recv_timeout(Duration::from_millis(40)).is_err(),
+                "{action}"
+            );
+            assert!(
+                service.try_lock().is_ok(),
+                "Config writer blocked service: {action}"
+            );
+            Ok(worker)
+        })?;
+        worker.join().unwrap();
+        assert_eq!(result.recv().unwrap()?["committed"], true, "{action}");
+    }
+    let saved = service.lock().unwrap().raw_config()?;
+    assert_eq!(saved["launch_at_login"], false);
+    assert_eq!(saved["hubs"]["local"]["autoListen"], true);
+    assert!(saved["hubs"].get("work").is_none());
+    Ok(())
+}
+
+#[test]
 fn action_failures_emit_correlated_settings_without_outer_errors() -> Result<(), String> {
     let dir = TestDirectory(
         std::env::temp_dir().join(format!("cito-frame-settlement-{}", random_uuid_v4())),
@@ -1255,6 +1306,18 @@ fn mcp_http_releases_service_for_directory_enrollment_publication_and_retirement
                                 (revision, Instant::now() + Duration::from_secs(30)),
                             );
                     }
+                    // The relay gates one request at a time. Isolate the
+                    // directory worker from the independent management poll.
+                    let runtime = s.hub_workers.hubs.entry("work".into()).or_default();
+                    runtime.management_inputs =
+                        (old.directory_revision(), old.reconnect_revision());
+                    runtime.observations.insert(
+                        HubWorker::Management,
+                        (
+                            old.event_revision(),
+                            Instant::now() + Duration::from_secs(30),
+                        ),
+                    );
                     s.poll()?;
                     assert!(s
                         .hub_workers
@@ -5986,12 +6049,10 @@ print(json.dumps(v))
                 "endpoint_pid":pid,"process_identity":crate::support::process_identity(pid)?}),
             )
         };
-        let mut first = caller(p1, "Original title")?;
-        if reused_pid {
-            // The PID now belongs to a different incarnation than the enrolled one.
-            first["process_identity"]["started_at"] = json!("previous-invocation");
-        }
+        let first = caller(p1, "Original title")?;
         let second = caller(p2, "Replacement title")?;
+        let previous_start = &second["process_identity"]["started_at"];
+        assert_ne!(first["process_identity"]["started_at"], *previous_start);
         let write = |file: &str, value: &Value| {
             fs::write(dir.join(file), value.to_string()).map_err(|e| e.to_string())
         };
@@ -6046,7 +6107,7 @@ print(json.dumps(v))
             |service: &mut DaemonService, pid| service.tool("cito_status", &json!({}), &meta(pid));
         assert_eq!(status(&mut service, p1)?["registered"], true);
         let mut reused = first.clone();
-        reused["process_identity"]["started_at"] = json!("different-invocation");
+        reused["process_identity"]["started_at"] = previous_start.clone();
         write(&format!("caller-{p1}.json"), &reused)?;
         assert_eq!(status(&mut service, p1)?["registered"], false);
         write(&format!("caller-{p1}.json"), &first)?;
@@ -6056,6 +6117,14 @@ print(json.dumps(v))
             prior_process.0.wait().map_err(|e| e.to_string())?;
         }
         assert_eq!(crate::support::alive(p1), !dead || reused_pid);
+        if reused_pid {
+            // Model the old incarnation in the persisted binding, not a live
+            // provider falsely attributing the running process at enrollment.
+            state.db.execute(
+                "UPDATE local_listeners SET process_identity=? WHERE listener_id=?",
+                &[json!(reused["process_identity"].to_string()), json!(id)],
+            )?;
+        }
         // Deliberately put the old ACTIVE cutoff after the discovery stamp.
         // Only the matching, definitely dead endpoint may bypass that cutoff.
         state.db.execute(
@@ -7101,7 +7170,7 @@ fn local_channel_activity_follows_slot_and_host_lifetimes_before_reload() -> Res
         Some(&owner),
     )?;
     assert_eq!(test()?["ok"], true);
-    service.purge_hub_state("local", &serde_json::Map::new(), "local")?;
+    service.remove_slot("local")?;
     assert!(test().unwrap_err().starts_with("HUB_DISABLED:"));
     service.sync_host_hub(&json!({"enabled":true,"bind":"127.0.0.1","port":0}))?;
     assert_eq!(test()?["ok"], true);
@@ -7524,6 +7593,7 @@ fn stop_sharing_and_purge_recover_broken_preferences_and_report_partial_commit(
         fs::write(&path, "{}").unwrap();
         s.action(&start)?;
         assert!(s.host.server.as_ref().unwrap().is_running());
+        let enabled = fs::read(&path).unwrap();
         fs::write(&path, broken).unwrap();
         let stop = s.action(&json!({"op":"set_host_hub","enabled":false}))?;
         assert_eq!(stop["committed"], true);
@@ -7531,6 +7601,12 @@ fn stop_sharing_and_purge_recover_broken_preferences_and_report_partial_commit(
         if broken == "{" {
             assert_eq!(stop["ok"], false);
             assert_eq!(fs::read(&path).unwrap(), b"{");
+            // Simulate the stale enabled preference becoming readable again.
+            fs::write(&path, enabled).unwrap();
+            for _ in 0..2 {
+                s.reload_slots()?;
+                assert!(s.host.server.is_none());
+            }
         } else {
             assert_eq!(s.raw_config()?["host_hub"]["enabled"], false);
         }
@@ -7552,6 +7628,214 @@ fn stop_sharing_and_purge_recover_broken_preferences_and_report_partial_commit(
     assert_eq!(after["retain"], 7);
     assert_eq!(after["default_hub"], "local");
     assert!(after.get("host_name").is_none() && after.get("daemonPort").is_none());
+    Ok(())
+}
+
+#[test]
+fn denied_control_approval_keeps_a_noncommit_in_the_receipt_and_state_frame() -> Result<(), String>
+{
+    let (_dir, mut service) = TestService::local()?;
+    let agent = |session| json!({"harness":"fixture","session_id":session});
+    let caller = service.listen("local", &json!({"about":"Caller"}), &agent("caller"))?;
+    let target = service.listen("local", &json!({"about":"Target"}), &agent("target"))?;
+    let id = string(&caller, "canonical_listener_id");
+    let owner = service.state.listener("local", id)?.unwrap();
+    let slot = service.slot("local")?.clone();
+    slot.rpc("management_policy", &json!({"policy":"ask"}))?;
+    let pending = slot.rpc("node_control", &json!({"idempotency_key":"review-rename",
+        "caller":{"kind":"native","listener_id":id,"host_id":owner["host_id"],"owner_token":owner["owner_token"]},
+        "command":{"kind":"node","listener_id":target["canonical_listener_id"],"action":"rename","title":"Changed"}}))?;
+    assert_eq!(pending["decision_status"], "pending");
+    let mailbox = Arc::new(UiMailbox::default());
+    service.companion.mailbox = Some(mailbox.clone());
+    let result = service.action(&json!({"op":"approval_decide","hub":"local",
+        "request_id":"deny-rename","decision":"deny","approval_id":pending["approval_id"]}))?;
+    assert_eq!(result["settlement"]["decision_status"], "denied");
+    assert_eq!(result["committed"], false);
+    let mut correlated = None;
+    while !mailbox.pending.lock().unwrap().is_empty() {
+        let frame: Value = serde_json::from_slice(&mailbox.next().unwrap()).unwrap();
+        if frame["request_id"] == "deny-rename" {
+            correlated = Some(frame);
+        }
+    }
+    let frame = correlated.ok_or("Missing approval state receipt")?;
+    assert_eq!(frame["op"], "state");
+    assert_eq!(frame["settlement"], result["settlement"]);
+    assert_eq!(frame["committed"], false);
+    Ok(())
+}
+
+#[test]
+fn caller_resolution_and_purge_probe_drain_leave_service_available() -> Result<(), String> {
+    for gated_op in ["resolve_caller", "probe"] {
+        let dir =
+            TestDirectory(std::env::temp_dir().join(format!("cito-worker-{}", random_uuid_v4())));
+        let config = profile_config(&dir, json!({}));
+        let gate = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = gate.local_addr().unwrap().port();
+        let script = dir.join("provider.py");
+        fs::write(
+            &script,
+            format!(
+                r#"import json, socket, sys
+op = json.load(sys.stdin)['op']
+if op == '{gated_op}':
+    with socket.create_connection(('127.0.0.1', {port}), timeout=5) as gate:
+        gate.recv(1)
+print(json.dumps({{'ok': True, 'configured': False, 'paths': [], 'actions': [],
+                  'caller': {{'harness': 'fixture', 'session_id': 'review', 'cwd': '/workspace'}},
+                  'status': 'alive'}}))
+"#
+            ),
+        )
+        .unwrap();
+        let plugins = test_plugins(vec![script_plugin(&dir, &script)]);
+        let mut service = TestService::open(&config, &plugins)?;
+        let action = if gated_op == "probe" {
+            service.listen(
+                "local",
+                &json!({"about":"Review"}),
+                &json!({"harness":"fixture","session_id":"review"}),
+            )?;
+            service.schedule_probes()?;
+            json!({"op":"setup_disconnect_all","purge_data":true})
+        } else {
+            json!({"op":"listen_session","hub":"local","harness":"fixture","session_id":"review"})
+        };
+        let service = Arc::new(Mutex::new(service.into_inner()));
+        let _cleanup = ServiceCleanup {
+            service: service.clone(),
+        };
+        let mut waiting = (gated_op == "probe")
+            .then(|| crate::core::http_boundary::accept_test_client(&gate))
+            .transpose()?;
+        let worker = test_worker({
+            let service = service.clone();
+            move || http_actions::dispatch_action(&service, &action, None)
+        });
+        if waiting.is_none() {
+            waiting = Some(crate::core::http_boundary::accept_test_client(&gate)?);
+        }
+        let available = if gated_op == "probe" {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                if service.try_lock().is_ok_and(|s| {
+                    s.lifecycle.purge_in_flight()
+                        && s.discovery.probes.is_empty()
+                        && s.state.active().is_ok()
+                }) {
+                    break !worker.is_finished();
+                }
+                if Instant::now() >= deadline || worker.is_finished() {
+                    break false;
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+        } else {
+            service.try_lock().is_ok()
+        };
+        waiting
+            .unwrap()
+            .write_all(b"!")
+            .map_err(|e| e.to_string())?;
+        let receipt = worker.join().unwrap()?;
+        assert!(available, "{gated_op} blocked unrelated service work");
+        assert_eq!(receipt["committed"], true, "{receipt}");
+    }
+    Ok(())
+}
+
+#[test]
+fn profile_auto_listen_edits_stage_the_same_device_checkpoint_as_the_toggle() -> Result<(), String>
+{
+    let (_dir, mut service) = TestService::local()?;
+    for enabled in [true, false] {
+        let receipt = service.action(&json!({"op":"setup_save_hub","name":"local","edit":true,
+            "original_name":"local","config":{"autoListen":enabled}}))?;
+        assert_eq!(receipt["committed"], true, "{receipt}");
+        let pending = service.state.db.query("SELECT pending_key,pending_auto_listen FROM local_device_control WHERE endpoint='local://'", &[])?;
+        assert_eq!(pending.len(), 1, "{pending:?}");
+        assert!(pending[0]["pending_key"].is_string(), "{pending:?}");
+        assert_eq!(pending[0]["pending_auto_listen"], i64::from(enabled));
+        assert_eq!(
+            service.raw_config()?["hubs"]["local"]["autoListen"],
+            enabled
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn uninstall_reports_the_removed_integration_when_local_retirement_fails() -> Result<(), String> {
+    let dir =
+        TestDirectory(std::env::temp_dir().join(format!("cito-remove-app-{}", random_uuid_v4())));
+    let config = profile_config(&dir, json!({}));
+    let installed = dir.join("installed.json");
+    fs::write(&installed, "{}").unwrap();
+    let script = dir.join("provider.py");
+    let installed_path = json!(installed);
+    fs::write(&script, format!(r#"import json, pathlib, sys
+path = pathlib.Path({installed_path})
+request = json.load(sys.stdin)
+actions = []
+if request['op'] == 'setup_remove':
+    path.unlink()
+    actions.append({{'target': 'fixture', 'path': str(path), 'status': 'removed', 'detail': 'Removed integration'}})
+print(json.dumps({{'ok': True, 'actions': actions, 'configured': path.exists(), 'paths': [str(path)]}}))
+"#)).unwrap();
+    let plugins = test_plugins(vec![script_plugin(&dir, &script)]);
+    let mut service = TestService::open(&config, &plugins)?;
+    let binding = service.listen(
+        "local",
+        &json!({"about":"Review"}),
+        &json!({"harness":"fixture","session_id":"review"}),
+    )?;
+    service.state.db.execute("CREATE TRIGGER refuse_retirement BEFORE UPDATE ON local_listeners WHEN NEW.status='UNLISTENED' BEGIN SELECT RAISE(ABORT,'retirement blocked'); END", &[])?;
+    let receipt = service.action(&json!({"op":"setup_remove_app","harness":"fixture"}))?;
+    assert_eq!(receipt["ok"], false, "{receipt}");
+    assert_eq!(receipt["committed"], true, "{receipt}");
+    assert!(string(&receipt, "error").contains("retirement blocked"));
+    assert!(!installed.exists());
+    assert_eq!(
+        service
+            .state
+            .listener("local", string(&binding, "canonical_listener_id"))?
+            .unwrap()["status"],
+        "ACTIVE"
+    );
+    Ok(())
+}
+
+#[test]
+fn disconnect_failure_keeps_the_committed_retirement_prefix() -> Result<(), String> {
+    let (_dir, mut service) = TestService::local()?;
+    let mut ids = Vec::new();
+    for session in ["first", "second"] {
+        let row = service.listen(
+            "local",
+            &json!({"about":"Review"}),
+            &json!({"harness":"fixture","session_id":session}),
+        )?;
+        ids.push(string(&row, "canonical_listener_id").to_owned());
+    }
+    ids.sort();
+    assert!(ids
+        .iter()
+        .all(|id| crate::core::identity::canonical_node_id(id).as_ref() == Ok(id)));
+    service.state.db.execute(&format!("CREATE TRIGGER refuse_retirement BEFORE UPDATE ON local_listeners WHEN NEW.status='UNLISTENED' AND OLD.listener_id='{}' BEGIN SELECT RAISE(ABORT,'retirement blocked'); END", ids[1]), &[])?;
+    let receipt = service.action(&json!({"op":"setup_disconnect_all"}))?;
+    assert_eq!(receipt["committed"], true, "{receipt}");
+    assert_eq!(receipt["ok"], false, "{receipt}");
+    assert!(string(&receipt, "error").contains("retirement blocked"));
+    assert_eq!(
+        service.state.listener("local", &ids[0])?.unwrap()["status"],
+        "UNLISTENED"
+    );
+    assert_eq!(
+        service.state.listener("local", &ids[1])?.unwrap()["status"],
+        "ACTIVE"
+    );
     Ok(())
 }
 
@@ -10529,12 +10813,21 @@ fn queued_composer_send_cannot_publish_under_a_replaced_profile() -> Result<(), 
         assert_eq!(receipt["request_id"], field);
         assert_eq!(receipt["authority_changed"], true);
         assert_eq!(receipt["committed"], false);
+        assert_eq!(receipt["outcome_unknown"], false);
         assert!(receipt["signal_id"].is_null());
         while !mailbox.pending.lock().unwrap().is_empty() {
             let frame: Value = serde_json::from_slice(&mailbox.next().unwrap()).unwrap();
             assert!(frame["request_id"].is_null(), "{frame}");
         }
     }
+    let missing_parent = json!({"op":"send_signal","hub":"local","to":target["listener_id"],
+        "message":"Reply","request_id":"pruned-parent","in_reply_to":"missing-parent","parent_seq":7});
+    let error = service.action(&missing_parent).unwrap_err();
+    assert!(error.starts_with("STALE_GENERATION:"), "{error}");
+    let receipt: Value = serde_json::from_slice(&mailbox.next().unwrap()).unwrap();
+    assert_eq!(receipt["request_id"], "pruned-parent");
+    assert_eq!(receipt["committed"], false);
+    assert_eq!(receipt["outcome_unknown"], false);
     assert!(service
         .state
         .db
@@ -14414,7 +14707,26 @@ fn setup_remove_hub_requires_explicit_hub_and_retires_runtime_on_credential_warn
     assert!(removed["warning"].is_string(), "{removed}");
     assert!(!service.slots.contains_key("work"));
     assert!(service.hub_control("work").is_none());
-    service.reload_slots()?;
+    let token = service.config.state_dir.join("oidc-token-work.json");
+    let before = service.raw_config()?;
+    let generation = string(&before[ConfigSnapshot::PENDING_HUB_REMOVALS], "work");
+    assert_eq!(generation.len(), 32);
+    fs::remove_dir(&token).map_err(|e| e.to_string())?;
+    service.mutate_config(|raw| {
+        raw["hubs"]["work"] = json!({"url":"https://hub.example.com","enabled":false});
+        Ok(())
+    })?;
+    fs::write(&token, b"replacement").map_err(|e| e.to_string())?;
+    let service = Arc::new(Mutex::new(service.into_inner()));
+    let _cleanup = ServiceCleanup {
+        service: service.clone(),
+    };
+    http_actions::reconcile_hub_removals(&service);
+    assert_eq!(fs::read(&token).unwrap(), b"replacement");
+    assert_eq!(
+        service.lock().unwrap().raw_config()?[ConfigSnapshot::PENDING_HUB_REMOVALS]["work"],
+        generation
+    );
     Ok(())
 }
 

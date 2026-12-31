@@ -271,9 +271,10 @@ impl HubAccess {
         registration: std::sync::MutexGuard<'_, ()>,
     ) -> Result<Value, String> {
         // Registration owns the title decision for both manual and automatic enrollment.
+        let slot = self.slot(hub)?;
         let mut result = crate::core::registration::register_endpoint_locked(
             &self.state,
-            self.slot(hub)?,
+            slot,
             &self.host_id,
             &self.host_name,
             args,
@@ -284,13 +285,16 @@ impl HubAccess {
         let mut warnings = Vec::new();
         if caller["endpoint_pid"].is_number() {
             if let Err(error) =
-                DaemonService::reconcile_unlistened(&self.state, self.slot(hub)?, &self.host_id)
+                DaemonService::reconcile_unlistened(&self.state, slot, &self.host_id)
             {
                 warnings.push(error);
             }
         }
-        if caller["harness"] != "human" && result["maintenance_warning"].is_null() {
-            if let Some(title) = args["title"].as_str() {
+        if caller["harness"] != "human"
+            && args["title"].is_string()
+            && result["maintenance_warning"].is_null()
+        {
+            if let Some(title) = result["title"].as_str() {
                 let propagated = self.propagate_session_title(
                     string(caller, "harness"),
                     string(caller, "session_id"),
@@ -307,17 +311,16 @@ impl HubAccess {
                 }
             }
         }
+        if let Some(previous) = result["warning"].as_str() {
+            warnings.insert(0, previous.to_owned());
+        }
         if !warnings.is_empty() {
-            if let Some(previous) = result["warning"].as_str() {
-                warnings.insert(0, previous.to_owned());
-            }
             result["committed"] = json!(true);
             result["warning"] = json!(warnings.join("; "));
             result["warnings"] = json!(warnings);
         }
         // Registration commits the Hub-scoped PID and transition timestamp together.
         // Do not rewrite binding metadata after releasing registration authority.
-        let slot = self.slot(hub)?;
         let _ = slot.directory();
         Ok(self.listen_receipt(slot, result))
     }

@@ -3,7 +3,8 @@ import { chmodSync, closeSync, constants, existsSync, fchmodSync, fstatSync, lin
 import { open, stat } from "node:fs/promises";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 
 /** Structural subset of Pi's public API: no host package is needed to load this file. */
@@ -895,9 +896,11 @@ export default function citoBridge(pi: BridgeAPI): void {
     return payload;
   }
 
-  function update(ctx: BridgeContext): void {
+  function update(ctx: BridgeContext): string | undefined {
+    session.context = ctx;
     const next = ctx.sessionManager.getSessionId();
-    if (next?.trim() && next !== session.sessionId) {
+    if (!next?.trim()) return undefined;
+    if (next !== session.sessionId) {
       session.activeBadge = undefined;
       session.sessionId = next;
       refreshedAbout = false;
@@ -906,18 +909,16 @@ export default function citoBridge(pi: BridgeAPI): void {
       scans.clear();
       lastActiveMs = Date.now();
     }
-    if (next?.trim()) {
-      session.cwd = ctx.cwd;
-      session.sessionName = ctx.sessionManager.getSessionName() ?? "";
-      if (!refreshedAbout || !session.about || session.aboutVersion !== ABOUT_VERSION) {
-        session.about = promptAbout(ctx.sessionManager);
-        session.aboutVersion = ABOUT_VERSION;
-        refreshedAbout = true;
-      }
+    session.cwd = ctx.cwd;
+    session.sessionName = ctx.sessionManager.getSessionName() ?? "";
+    if (!refreshedAbout || !session.about || session.aboutVersion !== ABOUT_VERSION) {
+      session.about = promptAbout(ctx.sessionManager);
+      session.aboutVersion = ABOUT_VERSION;
+      refreshedAbout = true;
     }
-    session.context = ctx;
     session.renderBadge = renderBadge;
     renderBadge();
+    return next;
   }
   let authStatus: string | undefined;
   let renderedStatus: string | undefined;
@@ -979,11 +980,10 @@ export default function citoBridge(pi: BridgeAPI): void {
     } finally { if (lock !== undefined) closeSync(lock); }
   }
   async function handle(req: Record<string, unknown>, signal: AbortSignal): Promise<Record<string, unknown>> {
-    const ctx = session.context;
-    if (ctx) update(ctx);
     if (req.op === "ping") return { ok: true };
     if (req.op !== "identify" && req.op !== "status" && req.op !== "deliver") return { ok: false, error: "INVALID_REQUEST" };
-    const currentId = session.sessionId;
+    const ctx = session.context;
+    const currentId = !shuttingDown && ctx ? update(ctx) : undefined;
     if (!currentId) return { ok: false, error: "SESSION_NOT_READY" };
     if (req.op === "identify") {
       const badge = session.activeBadge;
@@ -1035,16 +1035,16 @@ export default function citoBridge(pi: BridgeAPI): void {
       if (signal.aborted || shuttingDown || session.commandGen !== epoch || manager.getSessionId() !== currentId
         || manager.getSessionFile?.() !== file) return unconfirmed;
       if (result && progress.entryId === row.id && progress.point === before) progress.point = result.point;
-      return result?.written ? { ok: true, delivered: true, persisted_batch_id: batchId, deduplicated } : unconfirmed;
+      if (!result?.written) return unconfirmed;
+      pending.delete(batchId);
+      return { ok: true, delivered: true, persisted_batch_id: batchId, deduplicated };
     };
     if (existing) return confirm(existing, true);
-    // An idle host no longer owns the steering queue (for example after Escape).
-    // While running, suppress repeated injection until settlement, not delivery.
-    if (pending.has(batchId) && !ctx?.isIdle?.()) return unconfirmed;
-    // The API may throw after handing off to the steering queue. Reserve
-    // before crossing that boundary and do not turn a throw into a rejection.
+    // Pi can report idle before settling its steering queue. Never evict an
+    // unresolved reservation to admit a new one; wait for settlement instead.
+    if (pending.has(batchId) || pending.size >= 200) return unconfirmed;
+    // The API may throw after handing off to the steering queue. Reserve first.
     pending.add(batchId);
-    if (pending.size > 200) pending.delete(pending.values().next().value!);
     pi.sendMessage({ customType: "cito-notification", content: req.content, display: true, details: { citoBatchId: batchId } },
       { triggerTurn: req.wake, deliverAs: req.wake ? "steer" : "followUp" });
     lastActiveMs = Date.now();
@@ -1197,12 +1197,13 @@ export default function citoBridge(pi: BridgeAPI): void {
     try {
       const settings = object(JSON.parse(readFileSync(join(piHome, "settings.json"), "utf8")));
       return Array.isArray(settings?.packages) && settings.packages.some((entry: unknown) => {
-        const source = typeof entry === "string" ? entry : object(entry)?.source;
-        if (typeof source !== "string" || !source) return false;
+        const pkg = object(entry);
+        const source = typeof entry === "string" ? entry : pkg?.source;
+        if (typeof source !== "string" || !source || Array.isArray(pkg?.extensions) && !pkg.extensions.length) return false;
         const directory = source === "~" || source.startsWith("~/") ? expandHome(source) : resolve(piHome, source);
         return directory === join(resolvedStateDir, "runtime", "plugins", "pi")
           || directory === join(resolvedStateDir, "plugins", "pi")
-          || existsSync(join(directory, "cito-bridge.ts"));
+          || directory === dirname(fileURLToPath(import.meta.url));
       });
     } catch { return false; } // Missing or unreadable settings cannot authorize a repair.
   }
@@ -1272,7 +1273,7 @@ export default function citoBridge(pi: BridgeAPI): void {
     startStatusRefresh(ctx);
   });
   pi.on("agent_settled", (_event, ctx) => {
-    if (ctx.sessionManager.getSessionId() === session.sessionId) pending.clear();
+    if (!shuttingDown && ctx.sessionManager.getSessionId() === session.sessionId) pending.clear();
   });
   pi.registerCommand?.("cito", {
     description: "Toggle listening on the default Hub, or choose on, private (only-me), team (everyone), or off",
@@ -1290,8 +1291,7 @@ export default function citoBridge(pi: BridgeAPI): void {
     async handler(args, ctx) {
       if (shuttingDown) return;
       lastActiveMs = Date.now();
-      update(ctx);
-      const id = session.sessionId;
+      const id = update(ctx);
       if (!id) { ctx.ui.notify?.("Session not ready", "warning"); return; }
       const epoch = session.commandGen;
       const run = async () => {

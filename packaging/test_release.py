@@ -571,10 +571,11 @@ load ARGV.fetch(0)
 '''
 
 
-def cask_data(path, appdir="/Applications"):
+def cask_data(path, appdir="/Applications", home=None):
     result = subprocess.run(
         ["/usr/bin/ruby", "-e", RUBY_CASK, str(path)],
-        env={**os.environ, "TEST_APPDIR": appdir}, text=True, capture_output=True, check=True,
+        env={**os.environ, "TEST_APPDIR": appdir, "HOME": str(home or path.parent)},
+        text=True, capture_output=True, check=True,
     )
     return json.loads(result.stdout)
 
@@ -1584,18 +1585,26 @@ class ArtifactTests(unittest.TestCase):
     def test_renderer_binds_version_checksum_url_and_both_appdir_links(self):
         source = release.ROOT / "packaging/homebrew/cito.rb"
         template = source.read_text()
-        uninstall = cask_data(source)["uninstall"]
-        self.assertEqual(set(uninstall), {"launchctl", "quit", "delete"})
-        self.assertEqual(uninstall["delete"], f"~/Library/LaunchAgents/{uninstall['launchctl']}.plist")
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "cito.rb"
+            home = Path(directory)
+            agents = home / "Library/LaunchAgents"
+            agents.mkdir(parents=True)
+            legacy = "com.tefx.cito.daemon"
+            labels = [legacy, f"{legacy}.{'0' * 64}", f"{legacy}.{'a' * 64}"]
+            for label in [*labels, f"{legacy}.custom", f"{legacy}.{'A' * 64}", "com.example.other"]:
+                (agents / f"{label}.plist").touch()
+            uninstall = cask_data(source, home=home)["uninstall"]
+            self.assertEqual(set(uninstall), {"launchctl", "quit", "delete"})
+            self.assertEqual(uninstall["launchctl"], labels)
+            self.assertEqual(uninstall["delete"], [f"~/Library/LaunchAgents/{label}.plist" for label in labels])
+            path = home / "cito.rb"
             for version, checksum in (("1.2.3", "a" * 64), ("2.0.1", "b" * 64)):
                 rendered = release.render_cask(template, version, checksum)
                 self.assertRegex(rendered, r'(?m)^ +quit: +\[\n(?: +"[^"\n]+",\n){2} +\],$')
                 path.write_text(rendered)
                 self.assertEqual(release.run(["/usr/bin/ruby", "-c", path]).stdout.strip(), "Syntax OK")
                 for appdir in ("/Applications", "/tmp/custom-applications"):
-                    data = cask_data(path, appdir)
+                    data = cask_data(path, appdir, home=home)
                     self.assertEqual(data["version"], version)
                     self.assertEqual(data["sha256"], [checksum])
                     self.assertEqual(data["url"], [f"https://github.com/Tefx/cito/releases/download/v{version}/{release.ARCHIVE}"])

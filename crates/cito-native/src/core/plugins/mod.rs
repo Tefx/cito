@@ -14,16 +14,19 @@ pub use super::primitives::{
 };
 pub use crate::support::now_ms;
 
-#[cfg(target_os = "macos")]
-pub(super) use daemon::native_app_bundle;
 #[cfg(test)]
 pub use daemon::read_http_response;
 pub use daemon::{
-    daemon_version_satisfies, ensure_daemon, http_post_json, http_post_mcp,
-    http_post_mcp_cancellable, probe_daemon_health, publish_loopback_secret, read_loopback_secret,
-    stop_daemon, verify_daemon_process, DaemonHealth, HttpResponse, LOOPBACK_AUTH_HEADER,
+    daemon_version_satisfies, ensure_daemon, http_post_json, http_post_mcp, probe_daemon_health,
+    publish_loopback_secret, read_loopback_secret, stop_daemon, verify_daemon_process,
+    DaemonHealth, HttpResponse, LOOPBACK_AUTH_HEADER,
+};
+#[cfg(target_os = "macos")]
+pub(super) use daemon::{
+    ensure_daemon_reporting, native_app_bundle, verify_daemon_instance, RELOCATION_START,
 };
 pub(super) use daemon::{handover_stale_daemon, DaemonAdmission, APP_BUNDLE_ID};
+pub(crate) use discovery::stable_path;
 pub use discovery::{
     cleanup_retired_companion, load_plugins, load_plugins_readonly, plugin_roots_for_executable,
     resolve_bundled_plugin_dir, resolve_package_root, resolve_stable_package_root,
@@ -33,7 +36,6 @@ pub(super) use discovery::{
     distribution_override, distribution_plugin, distribution_roots, load_plugins_from_roots,
     same_path,
 };
-pub(crate) use discovery::{stable_path, valid_plugin_command};
 #[cfg(test)]
 pub(super) use manifest::parse_manifest;
 pub(super) use manifest::read_manifest;
@@ -47,6 +49,9 @@ pub use profile::{
     system_home_dir, NativeConfig,
 };
 pub(super) use profile::{env_path, RELOCATION_LOCK};
-pub(crate) use profile::{is_checked_cito_env_key, state_dir_from_env, validate_saved_profile};
+pub(crate) use profile::{
+    is_checked_cito_env_key, state_dir_from_env, validate_saved_profile,
+    validate_saved_profile_for_mutation,
+};
 pub use runtime::{peek_plugin_exit, plugin_command, plugin_request, plugin_request_with_progress};
 pub(super) use runtime::{plugin_request_with_child, stdio_only_command};

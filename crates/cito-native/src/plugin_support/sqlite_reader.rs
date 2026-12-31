@@ -1,5 +1,5 @@
 use super::Result;
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -186,6 +186,8 @@ impl ReadOnlySqlite {
             Err(sqlite_diagnostic(rc))
         }
     }
+    /// Text (including opaque IDs) must be valid UTF-8. A decoding error
+    /// rejects the entire result instead of returning partially decoded rows.
     pub fn rows(&self, sql: &str) -> Result<Vec<Value>> {
         self.rows_params(sql, &[])
     }
@@ -199,6 +201,7 @@ impl ReadOnlySqlite {
                 return Err("Session database deadline exceeded".into());
             }
             let mut rows: Vec<Value> = Vec::new();
+            let mut invalid_utf8 = false;
             let deadline = std::ptr::from_ref(&self.deadline).cast_mut().cast();
             // SAFETY: this owns the connection; SQL and statement remain live
             // until finalize. Column bytes are copied before the next step.
@@ -244,7 +247,10 @@ impl ReadOnlySqlite {
                                 rc = 7; // SQLITE_NOMEM: SQLite could not allocate a name.
                                 break 'step;
                             }
-                            let key = std::ffi::CStr::from_ptr(key).to_string_lossy().into_owned();
+                            let Ok(key) = std::ffi::CStr::from_ptr(key).to_str() else {
+                                invalid_utf8 = true;
+                                break 'step;
+                            };
                             let value = if sqlite3_column_type(stmt, i) == 5 {
                                 Value::Null
                             } else {
@@ -260,9 +266,13 @@ impl ReadOnlySqlite {
                                     p,
                                     sqlite3_column_bytes(stmt, i) as usize,
                                 );
-                                json!(String::from_utf8_lossy(bytes))
+                                let Ok(text) = std::str::from_utf8(bytes) else {
+                                    invalid_utf8 = true;
+                                    break 'step;
+                                };
+                                Value::String(text.to_owned())
                             };
-                            row.insert(key, value);
+                            row.insert(key.to_owned(), value);
                         }
                         rows.push(Value::Object(row));
                     }
@@ -277,6 +287,9 @@ impl ReadOnlySqlite {
                 sqlite3_progress_handler(self.db.get(), 0, None, std::ptr::null_mut());
                 rc
             };
+            if invalid_utf8 {
+                return Err("Session database query returned invalid UTF-8".into());
+            }
             if rc == 0 {
                 return Ok(rows);
             }
@@ -339,5 +352,56 @@ impl Drop for ReadOnlySqlite {
                 sqlite3_close(self.db.get());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::database::Database;
+    use serde_json::json;
+
+    #[test]
+    fn opaque_ids_reject_invalid_text_and_blob_bytes_without_partial_rows() {
+        let dir = std::env::temp_dir().join(crate::support::random_uuid_v4());
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("sessions.sqlite");
+        let writer = Database::open(&path).unwrap();
+        writer
+            .execute("CREATE TABLE sample_sessions (id)", &[])
+            .unwrap();
+        let id = " id\0α\u{fffd} ";
+        writer
+            .execute("INSERT INTO sample_sessions VALUES(?)", &[json!(id)])
+            .unwrap();
+        writer
+            .execute(
+                "INSERT INTO sample_sessions VALUES(CAST(X'20FF' AS TEXT)), (X'20FE')",
+                &[],
+            )
+            .unwrap();
+        let reader = ReadOnlySqlite::open(&path, Duration::from_secs(2)).unwrap();
+        for sql in [
+            "SELECT id FROM sample_sessions ORDER BY rowid",
+            "SELECT id FROM sample_sessions WHERE typeof(id) = 'blob'",
+        ] {
+            assert_eq!(
+                reader.rows(sql).unwrap_err(),
+                "Session database query returned invalid UTF-8"
+            );
+        }
+        assert_eq!(
+            reader
+                .rows_params("SELECT id FROM sample_sessions WHERE id = ?", &[id])
+                .unwrap(),
+            [json!({"id": id})],
+        );
+        assert_eq!(
+            reader.rows("SELECT NULL AS missing, X'' AS empty").unwrap(),
+            [json!({"missing":null,"empty":""})]
+        );
+        drop(reader);
+        drop(writer);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

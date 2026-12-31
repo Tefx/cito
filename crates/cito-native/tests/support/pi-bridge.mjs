@@ -482,9 +482,8 @@ try {
  const badgeWrites=badges.length;
  session=undefined;
  assert.deepEqual(await request({op:'ping'}),{ok:true});
- const resynced=await request({op:'identify'});
- assert.equal(resynced.session_id,recovered.session_id);
- assert.equal(resynced.badge,'listening before start');
+ assert.deepEqual(await request({op:'identify'}),{ok:false,error:'SESSION_NOT_READY'});
+ assert.deepEqual(await request({op:'status',session_id:recovered.session_id,badge:null}),{ok:false,error:'SESSION_NOT_READY'});
  assert.equal(badges.length,badgeWrites,'Heartbeat and identify must not rewrite an unchanged badge');
  session=recovered.session_id;
  assert.equal((await request({...early,session_id:'wrong'})).error,'SESSION_MISMATCH');
@@ -569,18 +568,46 @@ try {
  await checkBadge(null,undefined);
  const delivery={op:'deliver',id:17,session_id:session,batch_id:'one',content:'<card> café',wake:false};assert.equal((await request(delivery,true)).deduplicated,false);assert.equal((await request(delivery)).deduplicated,true);assert.equal(messages.length,1);assert.deepEqual(messages[0],{m:{customType:'cito-notification',content:'<card> café',display:true,details:{citoBatchId:'one'}},o:{triggerTurn:false,deliverAs:'followUp'}});
  assert.equal((await request({...delivery,session_id:'wrong'})).error,'SESSION_MISMATCH');assert.equal((await request({...delivery,batch_id:'invalid',wake:'yes'})).error,'INVALID_REQUEST');
- failSend=true;assert.equal((await request({...delivery,batch_id:'retry'})).error,'BRIDGE_ERROR');failSend=false;assert.equal((await request({...delivery,batch_id:'retry',wake:true})).deduplicated,false);assert.equal(messages.at(-1).o.triggerTurn,true);
- await request({op:'status',session_id:session,badge:'active'});session='session-b';assert.equal((await request({op:'identify'})).session_id,'session-b');assert.equal(badges.at(-1),undefined);
+ const retry={...delivery,batch_id:'retry',wake:true};
+ failSend=true;assert.equal((await request(retry)).error,'BRIDGE_ERROR');failSend=false;
+ assert.equal((await request(retry)).delivered,false,'A throw does not prove Pi rejected the handoff');
+ await handlers.get('agent_settled')({},context);
+ assert.equal((await request(retry)).deduplicated,false);assert.equal(messages.at(-1).o.triggerTurn,true);
+ await request({op:'status',session_id:session,badge:'active'});
+ const previousSession=session;
+ if(pluginBin) assert.equal((await native('resolve_caller')).caller.session_id,previousSession);
+ session='session-b';
+ if(pluginBin) {
+  // Synchronous invocation leaves the live Node endpoint unable to answer.
+  // The Rust driver must not use the cached prior session during that window.
+  const blocked=(op,extra={})=>JSON.parse(execFileSync(pluginBin,[],{timeout:3000,input:JSON.stringify({
+   op, state_dir:state,endpoint_pid:process.pid,session_id:previousSession,
+   env:{CITO_PI_PROCESS_DISCOVERY:'1'},...extra,
+  })+'\n'}));
+  assert.equal(blocked('verify',{_meta:{expected_session_id:previousSession}}).error_code,'PI_BRIDGE_UNAVAILABLE');
+  assert.equal(blocked('probe').status,'transient_error');
+  assert.equal((await native('probe',{session_id:previousSession})).status,'switched');
+  assert.equal((await native('resolve_caller')).caller.session_id,session);
+  assert.deepEqual(await native('update_badge',{session_id:previousSession,badge:null}),{ok:true});
+ }
+ assert.equal((await request({op:'identify'})).session_id,'session-b');assert.equal(badges.at(-1),undefined);
  assert.equal((await request({...delivery,session_id:session})).deduplicated,false);session='session-a';await handlers.get('session_tree')({},context);assert.equal((await request(delivery)).deduplicated,true);
  // A queued wake is not a receipt. Clearing the queue and settling must let
  // the daemon submit the same batch again, even if a new tool is already running.
  const wake={...delivery,batch_id:'during-tool',wake:true};
  const unconfirmed={id:17,ok:true,delivered:false,delivered_unconfirmed:true};
  streaming=true;
- assert.deepEqual(await request(wake),unconfirmed);
+ const deliverWake=pluginBin ? () => native('wake',{batch_id:wake.batch_id,text:wake.content,wake:true}) : () => request(wake);
+ const pendingWake=pluginBin ? {ok:true,outcome:'pending',reason:'Pi has not persisted the notification yet'} : unconfirmed;
+ assert.deepEqual(await deliverWake(),pendingWake);
  assert.equal(messages.at(-1).o.deliverAs,'steer');
- assert.deepEqual(await request(wake),unconfirmed);
+ assert.deepEqual(await deliverWake(),pendingWake);
  assert.equal(steering.length,1,'Retries must not queue duplicate steering messages');
+ const accepted=messages.length;
+ streaming=false; // Pi can look idle before its settlement callback runs.
+ assert.deepEqual(await deliverWake(),pendingWake);
+ assert.equal(messages.length,accepted,'An idle sample must not inject a second turn');
+ streaming=true;
  steering.length=0;
  await handlers.get('agent_settled')({},context);
  assert.deepEqual(await request(wake),unconfirmed);
@@ -820,7 +847,8 @@ try {
  stallHttp=true;
  try {await command.handler('on',context);assert.equal(timeoutRequested,15000);assert.equal(notices.at(-1).t,'error');}
  finally {AbortSignal.timeout=timeout;stallHttp=false;}
- // FB-08: a fresh module must identify the same session before the next session_start.
+ // Reload retains pending turns and UI state, but must not vouch for a
+ // session until the new extension receives an active Pi context.
  session='edd50a9a-982b-447a-8541-bbb3b2c8531a';
  await handlers.get('session_start')({},context);
  const beforeReload={...early,session_id:session,batch_id:'reload'};
@@ -838,9 +866,8 @@ try {
  const reloaded=await import('../../../../plugins/pi/cito-bridge.ts?reload');
  reloaded.default(api);
  await waitForSocket();
- const current=await request({op:'identify'});
+ assert.deepEqual(await request({op:'identify'}),{ok:false,error:'SESSION_NOT_READY'});
  assertHostUnchanged(beforeReloadHost,'Reload');
- assert.deepEqual([current.session_id,current.cwd,current.session_name,current.about,current.about_version,current.badge],[session,'/repo','Work',about,3,'Retained badge']);
  context.sessionManager.getBranch().find(row=>row.message?.role==='user').message.content='Review after reload';
  await handlers.get('session_start')({reason:'reload'},context);
  const refreshed=await request({op:'identify'});
@@ -878,9 +905,10 @@ try {
  holdHttp=false;
  // U2: recover an unlinked socket only while the package remains configured.
  const home=join(process.env.HOME,'.pi','agent');mkdirSync(home,{recursive:true});
- const custom=join(process.env.HOME,'custom-pi');mkdirSync(custom,{recursive:true});
- writeFileSync(join(custom,'cito-bridge.ts'),'');
- writeFileSync(join(home,'settings.json'),JSON.stringify({packages:['~/custom-pi']}));
+ const custom=fs.realpathSync(new URL('../../../../plugins/pi/',import.meta.url));
+ const imposter=join(process.env.HOME,'custom-pi');mkdirSync(imposter,{recursive:true});
+ writeFileSync(join(imposter,'cito-bridge.ts'),'');
+ writeFileSync(join(home,'settings.json'),JSON.stringify({packages:[custom]}));
  assert(watchPaths.has(join(state,'sockets')));
  assert(watchPaths.has(sentinel));
  assert(statSync(sentinel).isFile());
@@ -905,7 +933,7 @@ try {
   unlinkSync(path);
   await handlers.get('session_start')({},context);
  }
- for(const entry of [join(state,'runtime','plugins','pi'),join(state,'plugins','pi'),'~/custom-pi']) {
+ for(const entry of [join(state,'runtime','plugins','pi'),join(state,'plugins','pi'),custom]) {
   writeFileSync(join(home,'settings.json'),JSON.stringify({packages:[entry]}));
   await unlinkAndResume();
   for(let i=0;i<100&&!existsSync(path);i++)await new Promise(r=>setTimeout(r,10));
@@ -922,13 +950,16 @@ try {
   assert(interrupted>=2,'A second unlink during repair must start another bind');
   assert.equal((await request({op:'identify'})).session_id,session);
  } finally {fs.chmodSync=chmod;syncBuiltinESMExports();}
- for(const packages of [[],[join(process.env.HOME,'unrelated-package')]]) {
+ for(const packages of [[{source:custom,extensions:[]}],['~/custom-pi'],[]]) {
+  writeFileSync(join(home,'settings.json'),JSON.stringify({packages:[custom]}));
+  await handlers.get('session_start')({},context);
+  await waitForSocket();
   writeFileSync(join(home,'settings.json'),JSON.stringify({packages}));
-  if(existsSync(path))await unlinkAndResume();
-  await new Promise(r=>setTimeout(r,50));assert.equal(existsSync(path),false);
+  await unlinkAndResume();
+  await new Promise(r=>setTimeout(r,50));assert.equal(existsSync(path),false,JSON.stringify(packages));
  }
  // A still-registered package does not authorize resurrection after its lease is revoked.
- writeFileSync(join(home,'settings.json'),JSON.stringify({packages:[{source:'~/custom-pi',extensions:['cito-bridge.ts']}]}));
+ writeFileSync(join(home,'settings.json'),JSON.stringify({packages:[{source:custom,extensions:['cito-bridge.ts']}]}));
  await handlers.get('session_start')({},context);
  await waitForSocket();
  unlinkSync(sentinel);

@@ -361,6 +361,18 @@ impl HubEngine {
             if let Some(cursor) = numeric(&frame["cursor"]).filter(|n|*n <= i64::MAX as u64) {
                 let previous = numeric(&state["reply_floor"]).unwrap_or(0);
                 let rollover = frame["rollover"] == true;
+                if rollover && frame.get("req_id").is_some() {
+                    let cutoff = frame["cutoff_ms"].as_u64().ok_or("INVALID_INPUT: Missing cursor cutoff")?;
+                    if state["cursor_cutoff_ms"] == cutoff && state["cursor_legacy_cursor"] == frame["legacy_cursor"] {
+                        // Retransmitting an already committed reset must not delete new rows.
+                        return Ok(json!({"op":"cursor_ack","req_id":frame["req_id"],"ok":true}));
+                    }
+                    if cursor != 0 || frame["last_update_ms"].as_u64() != cutoff.checked_add(1)
+                        || !frame["legacy_cursor"].is_u64() || state["cursor_last_update_ms"].as_u64().is_some_and(|seen| seen > cutoff)
+                    {
+                        return Err("INVALID_INPUT: Stale or invalid cursor rollover".into());
+                    }
+                }
                 let floor = if rollover { cursor } else { cursor.max(previous) };
                 state["cursor"]=json!(floor); state["reply_floor"]=json!(floor);
                 if cursor >= previous || rollover {
@@ -370,6 +382,7 @@ impl HubEngine {
                 }
                 if rollover {
                     c.execute("DELETE FROM hub_processed_replies WHERE plugin_id=?", &[json!(id)])?;
+                    c.execute("DELETE FROM hub_approval_updates WHERE plugin_id=?", &[json!(id)])?;
                 } else {
                     c.execute("DELETE FROM hub_processed_replies WHERE plugin_id=? AND update_id!='' AND update_id NOT GLOB '*[^0-9]*' AND CAST(update_id AS INTEGER)<?",&[json!(id),json!(floor)])?;
                 }
@@ -382,7 +395,11 @@ impl HubEngine {
                     fields.remove(key);
                 }
             }
-            c.execute("UPDATE hub_plugin_services SET service_state_json=?,updated_ms=? WHERE plugin_id=?",&[json!(state.to_string()),json!(now_ms()),json!(id)])?;Ok(Value::Null)}),
+            let saved = c.execute("UPDATE hub_plugin_services SET service_state_json=?,updated_ms=? WHERE plugin_id=?",&[json!(state.to_string()),json!(now_ms()),json!(id)])?;
+            if frame.get("req_id").is_none() { return Ok(Value::Null); }
+            if saved != 1 { return Err("STATE_ERROR: Missing cursor service".into()); }
+            Ok(json!({"op":"cursor_ack","req_id":frame["req_id"],"ok":true}))
+        }),
         "health" | "process_exit" => self.inner.db.diagnostic_transaction(|c| {
             let (cfg,mut state)=service(c,id)?;
             let previous = state.clone();
@@ -421,6 +438,8 @@ impl HubEngine {
         }),
         "delivery_check" => return Some(json!({"op":"delivery_permit", "delivery_id":frame["delivery_id"],
             "allowed":self.inner.channels_active.load(Ordering::Acquire) && self.inner.db.read(|c| Self::delivery_allowed(c,id,frame)).unwrap_or(false)})),
+        "approval_check" => return Some(json!({"op":"approval_permit","req_id":frame["req_id"],
+            "allowed":self.approval_allowed(id,frame).unwrap_or(false)})),
         "delivered"=>self.delivery_result(id,frame),
         "pair_redeem"=>self.redeem_pair(id,frame,true),
         "inbound_reply"=>self.inbound_reply(id,frame),
@@ -436,6 +455,9 @@ impl HubEngine {
             Err(err) => {
                 eprintln!("cito hub plugin {id}: {err}");
                 let mut ack = match s(frame, "op") {
+                    "cursor_save" if frame.get("req_id").is_some() => {
+                        json!({"op":"cursor_ack","req_id":frame["req_id"],"ok":false})
+                    }
                     "pair_redeem" => json!({"op":"pair_ack","code":frame["code"],"ok":false}),
                     "approval_decision" => {
                         json!({"op":"approval_decision_ack","update_id":frame["update_id"],"ok":false})

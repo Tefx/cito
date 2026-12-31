@@ -3,6 +3,11 @@ use super::{json, string, DaemonService, HubAccess, Value};
 use crate::core::primitives::split_scoped_id;
 use crate::core::{mcp_protocol as protocol, registration::local_node, transport::HubClient};
 
+// The loopback reader caps the entire JSON-RPC frame, including the echoed
+// ID (which can use almost the full request budget).
+const INVENTORY_TEXT_BUDGET: usize =
+    crate::core::http_client::RPC_BODY_LIMIT as usize - super::super::REQUEST_LIMIT - 1024;
+
 pub(in crate::core::daemon) enum Call {
     Inventory {
         hubs: Vec<String>,
@@ -89,7 +94,11 @@ impl Call {
                 caller,
             } => {
                 let mut rows = Vec::new();
-                let mut remaining = 8 * 1024 * 1024 - 1024;
+                use std::fmt::Write;
+                const TOO_LARGE: &str =
+                    "RESOURCE_LIMIT: Device inventory exceeds response budget; select a Hub";
+                let mut budget = super::TextBudget(INVENTORY_TEXT_BUDGET);
+                write!(budget, "{}", json!({"ok":true,"hubs":[]})).map_err(|_| TOO_LARGE)?;
                 for hub in hubs {
                     let slot = access.slot(hub)?;
                     let mut request = json!({});
@@ -104,12 +113,8 @@ impl Call {
                         return Err("HUB_UNAVAILABLE: Invalid device inventory".into());
                     }
                     row["hub"] = json!(hub);
-                    use std::fmt::Write;
-                    let mut budget = super::TextBudget(remaining);
-                    write!(&mut budget, "{row},").map_err(|_| {
-                        "RESOURCE_LIMIT: Device inventory exceeds response budget; select a Hub"
-                    })?;
-                    remaining = budget.0;
+                    let separator = if rows.is_empty() { "" } else { "," };
+                    write!(budget, "{separator}{row}").map_err(|_| TOO_LARGE)?;
                     rows.push(row);
                 }
                 Ok(json!({"ok":true,"hubs":rows}))
@@ -130,6 +135,26 @@ impl Call {
                 Ok(protocol::management_receipt(hub, settlement))
             }
         }
+    }
+}
+
+#[test]
+fn mcp_devices_reserves_frame_space_for_escaped_inventory_and_request_id() {
+    use std::fmt::Write;
+
+    let id = "x".repeat(super::super::REQUEST_LIMIT - 256);
+    for (size, fits) in [(1_800_000, true), (1_920_000, false)] {
+        // Synthetic already-aggregated JSON to test the daemon frame budget,
+        // not a single device name or the result shape of an approval lookup.
+        let payload = json!({"ok":true,"hubs":[{"padding":"\\".repeat(size)}]});
+        let frame = json!({"jsonrpc":"2.0","id":id,"result":{"isError":false,
+            "content":[{"type":"text","text":payload.to_string()}]}});
+        let mut budget = super::TextBudget(INVENTORY_TEXT_BUDGET);
+        assert_eq!(write!(budget, "{payload}").is_ok(), fits);
+        assert_eq!(
+            frame.to_string().len() < crate::core::http_client::RPC_BODY_LIMIT as usize,
+            fits
+        );
     }
 }
 

@@ -8,7 +8,7 @@ use super::{
     host_server::HostChange,
     mcp::{run_captured, Detaches, SendMode, ToolCall},
     request_shutdown, same_profile_authority, shutdown_requested, wake_daemon, ConfigSnapshot,
-    DaemonService, HubWorker,
+    DaemonService, HubAccess, HubWorker,
 };
 use crate::core::mcp_protocol::{self, validate_tool_input};
 use crate::core::primitives::split_scoped_id;
@@ -17,10 +17,10 @@ use crate::core::{
     config::{
         apply_host_hub_patch, available_hub_name, configured_hub_url, hub_enabled,
         ordered_hub_names, repair_default_hub, resolve_hub_trust, same_effective_hub_config,
-        same_effective_hub_config_ignoring_trust, HubNameUse,
+        same_effective_hub_config_ignoring_trust, unchanged_since_discovery, HubNameUse,
     },
     database::Connection,
-    http_boundary::{coded_error, ErrorCode},
+    http_boundary::ErrorCode,
     identity::{resolve_explicit_hub_name, string},
 };
 use crate::plugins::{apply_hub_url_override, now_ms};
@@ -57,6 +57,115 @@ pub(super) use transport::{handle_http, respond, HttpEndpoint};
 
 fn configured_hubs(snapshot: &ConfigSnapshot) -> Result<Map<String, Value>, String> {
     snapshot.normalized().map(|(_, hubs, _)| hubs)
+}
+
+/// A profile edit must pin disk and runtime authority through publication.
+/// Wait for the config lock without service, and acquire service only at the
+/// rename fence (after staging and taking the account lock). If another action
+/// owns service, unwind both publication locks before trying again.
+fn publish_profile_edit<S: std::borrow::BorrowMut<DaemonService>, T>(
+    owner: &Mutex<S>,
+    path: &Path,
+    target: &Path,
+    mut publish: impl FnMut(&mut dyn FnMut() -> Result<(), String>) -> Result<T, String>,
+    validate: impl Fn(&DaemonService) -> Result<(), String>,
+) -> Result<T, String> {
+    use std::sync::TryLockError;
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let check_wait = || {
+        if shutdown_requested() {
+            Err("Shutting down".into())
+        } else if Instant::now() >= deadline {
+            Err("UNAVAILABLE: Timed out waiting to publish Hub profile".into())
+        } else {
+            Ok(())
+        }
+    };
+    loop {
+        let mut held = None;
+        let mut contended = false;
+        let result = crate::core::config::with_config_lock_cancellable(target, check_wait, || {
+            publish(&mut || {
+                check_wait()?;
+                if crate::support::publication_target(path)? != target {
+                    return Err(STALE_HUB.into());
+                }
+                let mut guard = match owner.try_lock() {
+                    Ok(guard) => guard,
+                    Err(TryLockError::Poisoned(_)) => return Err("Daemon lock poisoned".into()),
+                    Err(TryLockError::WouldBlock) => {
+                        contended = true;
+                        return Err("Daemon profile publication deferred".into());
+                    }
+                };
+                validate((*guard).borrow_mut())?;
+                held = Some(guard);
+                Ok(())
+            })
+        });
+        drop(held);
+        if !contended {
+            return result;
+        }
+        // Do not keep staging and syncing files while the same service action
+        // owns the mutex. This observation reserves nothing; retry the CAS.
+        loop {
+            check_wait()?;
+            match owner.try_lock() {
+                Ok(_) => break,
+                Err(TryLockError::Poisoned(_)) => return Err("Daemon lock poisoned".into()),
+                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+    }
+}
+
+pub(super) fn reconcile_hub_removals(service: &Mutex<DaemonService>) {
+    let path = match service.try_lock() {
+        Ok(s) if s.check_action(None).is_ok() => s.config.config_path.clone(),
+        _ => return,
+    };
+    let scan = || -> Result<(), String> {
+        let raw = ConfigSnapshot::read(&path)?.raw_config()?;
+        let Some(pending) = raw[ConfigSnapshot::PENDING_HUB_REMOVALS].as_object() else {
+            return Ok(());
+        };
+        let target = crate::support::publication_target(&path)?;
+        let deadline = Instant::now() + Duration::from_millis(100);
+        crate::core::config::with_config_lock_cancellable(
+            &target,
+            || {
+                if shutdown_requested() || Instant::now() >= deadline {
+                    return Err("Hub removal reconciliation deferred".into());
+                }
+                Ok(())
+            },
+            || {
+                // Never wait for the service mutex with the config lock held.
+                let Ok(mut s) = service.try_lock() else {
+                    return Ok(());
+                };
+                s.check_action(None)?;
+                for hub in pending.keys() {
+                    let Some(generation) = profiles::removal_generation(&raw, hub)? else {
+                        continue;
+                    };
+                    let fresh = ConfigSnapshot::read(&path)?;
+                    if let Err(error) =
+                        s.reconcile_hub_removal_locked(&fresh, &target, hub, Some(generation))
+                    {
+                        if action_error_code(&error) != Some(ErrorCode::StaleGeneration) {
+                            eprintln!("cito Hub removal: {error}");
+                        }
+                    }
+                }
+                Ok(())
+            },
+        )
+    };
+    // A transient lock or config failure leaves the durable markers queued.
+    let _ = scan();
 }
 
 fn validate_action_flags(action: &Value) -> Result<(), String> {
@@ -488,6 +597,71 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             result,
         );
     }
+    if op == "setup_remove_hub" {
+        drop(guard);
+        let result = profiles::remove_hub(owner, action, ui);
+        guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
+        return DaemonService::finish_action(
+            owner,
+            guard,
+            action,
+            action,
+            (None, Value::Null),
+            None,
+            result,
+        );
+    }
+    if op == "set_launch_at_login" {
+        let enabled = action["enabled"]
+            .as_bool()
+            .ok_or("INVALID_INPUT: enabled must be a boolean")?;
+        let access = s.access.clone();
+        let ingress_ui = s.companion.generation;
+        drop(guard);
+        let (publication, update) = access.mutate_config_with_publisher(
+            |raw| {
+                crate::core::config::write_launch_at_login(
+                    raw.as_object_mut().ok_or("Config must be an object")?,
+                    Some(enabled),
+                );
+                Ok(())
+            },
+            |target, bytes| {
+                crate::setup::commit_login_item(
+                    enabled,
+                    &access.config.state_dir,
+                    &access.config.config_path,
+                    &access.config.home_dir,
+                    &access.plugins,
+                    || {
+                        let mut guard = owner.try_lock().map_err(|_| STALE_HUB)?;
+                        (*guard).borrow_mut().check_action(Some(ingress_ui))?;
+                        drop(guard);
+                        HubAccess::publish_config(target, bytes, |_| Ok(()))
+                    },
+                )
+            },
+        )?;
+        let result = settle_publication(publication, || {
+            update
+                .map(drop)
+                .map_err(|error| format!("Login item update failed: {error}"))
+        })
+        .map(|mut value| {
+            value["request_id"] = action["request_id"].clone();
+            value
+        });
+        guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
+        return DaemonService::finish_action(
+            owner,
+            guard,
+            action,
+            action,
+            (None, Value::Null),
+            None,
+            result,
+        );
+    }
     if op == "confirm_staged_restart" {
         return s.confirm_staged_restart(action, ui);
     }
@@ -588,7 +762,10 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
                 // an unauthenticated health check, never the clipboard payload.
                 if action["resolve_auth"] == true && preview["auth_mode"] == "auto" {
                     let url = string(&preview, "url");
-                    preview["auth_mode"] = if super::host_hub::is_own_host_hub_url(url, address) {
+                    let own = super::host_hub::classify_host(url, address).or_else(|lookup| {
+                        lookup.resolve_until(Instant::now() + super::host_hub::HostLookup::BUDGET)
+                    })?;
+                    preview["auth_mode"] = if own {
                         Value::Null
                     } else if let super::HubProbeOutcome::Healthy { auth_mode, .. } =
                         probe_hub_health(url, true)
@@ -625,19 +802,27 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
         };
         // Refuse a self-invite before contacting its discovery endpoint. The
         // locked save rechecks the entire profile with the then-current port.
+        let path = s.config.config_path.clone();
+        let publication_target = crate::support::publication_target(&path)?;
         let address = s.host.server.as_ref().map(|server| server.address);
         drop(guard);
         let current_checks = resolve_hosts(&before, address)?;
         let mut candidate_checks = super::host_server::HostChecks::new();
         let mut check_candidate = |draft: &Value| -> Result<(), String> {
-            let own = super::host_hub::classify_host(configured_hub_url(draft), address)
-                .unwrap_or_else(|key| {
-                    current_checks.get(&key).copied().unwrap_or_else(|| {
-                        *candidate_checks
-                            .entry(key)
-                            .or_insert_with_key(|key| key.resolve())
-                    })
-                });
+            let own = super::host_hub::classify_host(configured_hub_url(draft), address).or_else(
+                |key| {
+                    if let Some(own) = current_checks
+                        .get(&key)
+                        .or_else(|| candidate_checks.get(&key))
+                    {
+                        return Ok::<_, String>(*own);
+                    }
+                    let own =
+                        key.resolve_until(Instant::now() + super::host_hub::HostLookup::BUDGET)?;
+                    candidate_checks.insert(key, own);
+                    Ok(own)
+                },
+            )?;
             if own && hub_enabled(draft) {
                 return Err(super::host_hub::OWN_HUB_ERROR.into());
             }
@@ -805,10 +990,11 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
             let s = (*guard).borrow_mut();
             s.check_action(ui)?;
-            let Some(hub) = source
-                .as_ref()
-                .filter(|hub| disabling && prepared.is_ok() && s.hub_control(hub).is_some())
-            else {
+            let Some(hub) = source.as_ref().filter(|hub| {
+                submitted["config"]["autoListen"].is_boolean()
+                    && prepared.is_ok()
+                    && s.hub_control(hub).is_some()
+            }) else {
                 break None;
             };
             lock = s.state.registration_lock(hub)?;
@@ -829,7 +1015,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             }
         }
         let mut detaches = Detaches::default();
-        let result = prepared.and_then(|(target, trust_choice, warning, health)| {
+        let plan = prepared.and_then(|(target, trust_choice, warning, health)| {
             if s.host.server.as_ref().map(|server| server.address) != address {
                 return Err("STALE_GENERATION: Shared Hub changed during discovery; retry".into());
             }
@@ -837,25 +1023,78 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             if let Some(name) = edited_hub(&submitted) {
                 s.check_profile_generation(action, &current, &name)?;
             }
-            if current != before {
+            if !unchanged_since_discovery(&before, &current) {
                 return Err("INVALID_INPUT: Configuration changed during discovery; retry".into());
             }
             s.host.checks = current_checks;
             s.reload_current()?;
             s.host.checks.extend(candidate_checks);
-            let saved = s.save_hub(
+            let plan = s.prepare_hub_save(
                 &submitted,
                 &target,
                 replay.as_deref(),
                 &before,
                 trust_choice.as_ref(),
-                review,
             )?;
+            Ok((plan, target, warning, health))
+        });
+        let saved = match plan {
+            Err(error) => Err(error),
+            Ok((plan, target, warning, health)) => {
+                let access = s.access.clone();
+                let generation = s.companion.generation;
+                let publication_ui = if ui.is_none()
+                    && action.get("expected_profile_generation").is_none()
+                    && address.is_none()
+                    && before["host_hub"]["enabled"] != true
+                    && before["hostHub"]["enabled"] != true
+                {
+                    None
+                } else {
+                    Some(generation)
+                };
+                drop(guard);
+                let publication = publish_profile_edit(
+                    owner,
+                    &path,
+                    &publication_target,
+                    |check| {
+                        plan.publish(
+                            &access,
+                            &publication_target,
+                            &target,
+                            &before,
+                            review,
+                            check,
+                        )
+                    },
+                    |s| {
+                        s.check_action(publication_ui)?;
+                        if s.host.server.as_ref().map(|server| server.address) != address {
+                            return Err(STALE_HUB.into());
+                        }
+                        s.check_profile_generation(
+                            action,
+                            &before,
+                            target.original.as_deref().unwrap_or_default(),
+                        )
+                    },
+                );
+                guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
+                let s = (*guard).borrow_mut();
+                publication
+                    .and_then(|publication| s.finish_hub_save(plan, &target, &before, publication))
+                    .map(|saved| (saved, warning, health))
+            }
+        };
+        let s = (*guard).borrow_mut();
+        let result = saved.and_then(|(saved, warning, health)| {
             let maintenance = match saved {
                 HubSave::Durable { maintenance } => maintenance,
                 // The normal reconciler syncs an unverified rename journal
                 // before moving any retained state.
                 HubSave::Unverified(error) => return settle_publication(Err(error), || Ok(())),
+                HubSave::Superseded(error) => return settle_publication(Ok(()), || Err(error)),
             };
             let mut receipt = json!({"ok":true});
             if let Some(warning) = warning {
@@ -926,6 +1165,48 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
         guard = current;
     }
     let s = (*guard).borrow_mut();
+    let caller = match s.action_caller(action)? {
+        prepare::ActionCaller::NotRequired => None,
+        prepare::ActionCaller::Known(known) => Some(known),
+        prepare::ActionCaller::Resolve(meta) => {
+            s.reload_current()?;
+            s.validate_action_authority(action)?;
+            let ingress_ui = s.companion.generation;
+            let access = s.access.clone();
+            let hub = action["hub"]
+                .as_str()
+                .unwrap_or(&s.config.default_hub)
+                .to_owned();
+            drop(guard);
+            let caller = access.caller(&meta, true)?;
+            guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
+            let s = (*guard).borrow_mut();
+            s.check_action(Some(ingress_ui))?;
+            s.reload_current()?;
+            s.validate_action_authority(action)?;
+            let current = action["hub"].as_str().unwrap_or(&s.config.default_hub);
+            if current != hub
+                || access.slots.get(&hub).map(|slot| &slot.authority_id)
+                    != s.slots.get(&hub).map(|slot| &slot.authority_id)
+                || caller.as_ref().is_some_and(|caller| {
+                    let id = string(caller, "harness");
+                    access
+                        .plugins
+                        .find_by_id(id)
+                        .zip(s.plugins.find_by_id(id))
+                        .is_none_or(|(before, after)| {
+                            before.command != after.command
+                                || before.plugin_dir != after.plugin_dir
+                                || before.caller_env != after.caller_env
+                        })
+                })
+            {
+                return Err(STALE_HUB.into());
+            }
+            caller
+        }
+    };
+    let s = (*guard).borrow_mut();
     // Compare the actual file across retirement even if its JSON is damaged.
     let lifecycle = matches!(op, "setup_disconnect_all" | "unlisten_all")
         .then(|| s.config_snapshot())
@@ -943,7 +1224,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
                     .map(|(work, scope)| (work, Some(scope)))
             })
         } else {
-            s.prepare_action(action, ui, recover)
+            s.prepare_action(action, ui, recover, caller)
                 .map(|work| (work, None))
         };
     let mut authority = Value::Null;
@@ -982,6 +1263,8 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             // UI sends publish exactly once; MCP's recovery and poll are specific to tool calls.
             let mut result = if send || matches!(work, ToolCall::HubControl { .. }) {
                 work.execute(&access)
+            } else if op == "setup_remove_app" {
+                receipts::remove_app(owner, &access, &work, action)
             } else {
                 run_captured(owner, access.clone(), &work)
             };
@@ -995,7 +1278,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
                     .filter(|_| op != "unlisten_all" || recover)
                 {
                     if stale
-                        || s.config_snapshot()? != *before
+                        || s.config_snapshot().as_ref() != Ok(before)
                         || s.slots.len() != access.slots.len()
                         || access.slots.iter().any(|(hub, old)| {
                             s.slots
@@ -1003,7 +1286,10 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
                                 .is_none_or(|live| !Arc::ptr_eq(&live.closed, &old.closed))
                         })
                     {
-                        break 'settle Err("STALE_GENERATION: Listener retirement started; setup operation was not completed".into());
+                        break 'settle receipts::fail_after_prefix(
+                            result,
+                            "STALE_GENERATION: Listener retirement did not complete setup".into(),
+                        );
                     }
                 }
                 if let (ToolCall::Find { harness, .. }, Some(scope)) = (&work, directory_scope) {
@@ -1014,6 +1300,10 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
                         break 'settle Err("STALE_GENERATION: Directory query superseded".into());
                     }
                     s.directory_result(action, harness.as_deref(), Some(&scope), result)
+                } else if stale && send && result.is_err() {
+                    // Retirement after dispatch does not turn a transport failure
+                    // into a pre-publication rejection.
+                    result
                 } else if stale {
                     work.degraded(result, STALE_HUB)
                 } else {
@@ -1065,6 +1355,90 @@ fn resolve_hosts(
 ) -> Result<super::host_server::HostChecks, String> {
     PROFILE_HOST_SCANS.set(PROFILE_HOST_SCANS.get() + 1);
     super::host_server::resolve_hosts(raw, address)
+}
+
+#[test]
+fn profile_publication_yields_both_locks_and_rechecks_the_removal_journal() -> Result<(), String> {
+    use std::sync::mpsc;
+
+    let mut fixture = super::event_tests::Fixture::new()?;
+    let s = &mut fixture.service;
+    let hub = "old";
+    let generation = "a".repeat(32);
+    s.mutate_config(|raw| {
+        raw[ConfigSnapshot::PENDING_HUB_REMOVALS] =
+            json!({(hub): generation, "another": "b".repeat(32)});
+        Ok(())
+    })?;
+    let path = s.config.config_path.clone();
+    let target = crate::support::publication_target(&path)?;
+    let before = s.raw_config()?;
+    let action = json!({"op":"setup_save_hub","name":"personal","name_explicit":true,
+        "config":{"url":"http://127.0.0.1:1","enabled":false,"authMode":"none"}});
+    let edited = HubSaveTarget::resolve(&action, &before, None, None)?;
+    let plan = s.prepare_hub_save(&action, &edited, None, &before, None)?;
+    let access = s.access.clone();
+    let owner = Mutex::new(s);
+    let (staged, stage) = mpsc::channel();
+    let (contended, contention) = mpsc::channel();
+    let (release, resume) = mpsc::channel();
+    let timeout = Duration::from_secs(2);
+    std::thread::scope(|scope| -> Result<(), String> {
+        let (owner, path, target) = (&owner, &path, &target);
+        let worker = scope.spawn(move || {
+            let mut first = true;
+            publish_profile_edit(
+                owner,
+                path,
+                target,
+                |check| {
+                    plan.publish(&access, target, &edited, &before, None, || {
+                        if std::mem::take(&mut first) {
+                            staged.send(()).map_err(|e| e.to_string())?;
+                            resume.recv_timeout(timeout).map_err(|e| e.to_string())?;
+                            let result = check();
+                            contended.send(result.is_err()).map_err(|e| e.to_string())?;
+                            result
+                        } else {
+                            check()
+                        }
+                    })
+                },
+                |s| s.check_action(None),
+            )
+        });
+        stage.recv_timeout(timeout).map_err(|e| e.to_string())?;
+        let mut s = owner.try_lock().map_err(|e| e.to_string())?;
+        release.send(()).map_err(|e| e.to_string())?;
+        assert!(contention
+            .recv_timeout(timeout)
+            .map_err(|e| e.to_string())?);
+        crate::core::config::with_config_lock_cancellable(
+            target,
+            {
+                let deadline = Instant::now() + timeout;
+                move || {
+                    (Instant::now() < deadline)
+                        .then_some(())
+                        .ok_or("Config lock not released".into())
+                }
+            },
+            || {
+                let snapshot = ConfigSnapshot::read(path)?;
+                s.reconcile_hub_removal_locked(&snapshot, target, hub, Some(&generation))
+            },
+        )?;
+        drop(s);
+        worker.join().unwrap()?.map_err(|e| e.to_string())?;
+        Ok(())
+    })?;
+    let saved = owner.into_inner().unwrap().raw_config()?;
+    assert_eq!(
+        saved[ConfigSnapshot::PENDING_HUB_REMOVALS],
+        json!({"another": "b".repeat(32)})
+    );
+    assert_eq!(saved["hubs"]["personal"]["enabled"], false);
+    Ok(())
 }
 
 #[test]

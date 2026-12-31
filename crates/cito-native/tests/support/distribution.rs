@@ -716,7 +716,12 @@ fn repository_wrappers_dispatch_relocatably_and_test_runner_isolates_environment
             vec!["--version"],
             vec!["--version"],
         ),
-        (Some("my-cito"), "cito", vec!["--version"], vec!["--version"]),
+        (
+            Some("my-cito"),
+            "cito",
+            vec!["--version"],
+            vec!["--version"],
+        ),
     ] {
         let launcher = bin.join(target);
         let entry = alias.map_or_else(
@@ -1139,6 +1144,40 @@ fn relocatable_signed_app_and_installed_shims_work_without_node() {
     wait(|| unsafe { libc::kill(personal_pid as libc::pid_t, 0) } == -1
         && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH));
 }
+#[cfg(target_os = "macos")]
+#[test]
+fn bundle_build_preserves_homebrew_and_restores_displaced_app_on_shim_failure() {
+    use std::os::unix::fs::{symlink, MetadataExt};
+    let mut f = Fixture::new(json!({}));
+    let app = f.dir.join("Applications/Cito.app");
+    let args = ["setup", "--build-app", app.to_str().unwrap(), "--json"];
+    let (ok, out, err) = f.command(NATIVE, &args, "");
+    assert!(ok, "{out} {err}");
+    let original = app.metadata().unwrap().ino();
+    let prefix = f.dir.join("package-manager");
+    let cellar = f.dir.join("package-store");
+    let cask = cellar.join("cito/1.2.3");
+    fs::create_dir(&prefix).unwrap();
+    fs::create_dir_all(&cask).unwrap();
+    symlink(&cellar, prefix.join("Caskroom")).unwrap();
+    symlink(&app, cask.join("Cito.app")).unwrap();
+    f.env
+        .insert("HOMEBREW_PREFIX".into(), prefix.display().to_string());
+    let (ok, out, err) = f.command(NATIVE, &args, "");
+    assert!(!ok && err.contains("Homebrew owns"), "{out} {err}");
+    assert_eq!(app.metadata().unwrap().ino(), original);
+    f.env.remove("HOMEBREW_PREFIX");
+
+    let bin = f.state.join("bin");
+    fs::rename(&bin, f.state.join("saved-shims")).unwrap();
+    fs::write(&bin, "do not replace").unwrap();
+    let (ok, out, err) = f.command(NATIVE, &args, "");
+    assert!(!ok && err.contains("CLI shim update failed"), "{out} {err}");
+    assert_eq!(app.metadata().unwrap().ino(), original);
+    assert_eq!(fs::read_to_string(&bin).unwrap(), "do not replace");
+    assert_eq!(fs::read_dir(app.parent().unwrap()).unwrap().count(), 1);
+}
+
 // The fixture owns only the consent decision and the system Applications root.
 // The source launcher, filesystem, signer, process handoff and daemon are real.
 #[cfg(target_os = "macos")]
@@ -1162,7 +1201,25 @@ fn relocation_consent_worker() {
     let result = cito_native::setup::handle_bundle_launch(
         &source,
         &home.join("Applications"),
-        |mode, _, _| {
+        |mode, detail, _| {
+            if expected == "health" && mode == "error" {
+                assert!(
+                    detail.contains("Installed daemon health could not be confirmed"),
+                    "{detail}"
+                );
+            }
+            if expected == "launcher" && mode == "error" {
+                assert!(detail.contains("Installed launcher failed"), "{detail}");
+            }
+            if mode == "error" && matches!(expected, "health" | "launcher") {
+                eprintln!("{detail}");
+            }
+            if let Some(pid) = expected.strip_prefix("peer ").filter(|_| mode == "error") {
+                assert!(
+                    detail.contains("Other Cito profiles") && detail.contains(pid),
+                    "{detail}"
+                );
+            }
             assert_ne!(
                 expected, "contended",
                 "Contended launch attempted a modal {mode} alert"
@@ -1170,12 +1227,16 @@ fn relocation_consent_worker() {
             alerts.borrow_mut().push(mode.to_owned());
             match mode {
                 "writable" => Ok("move".into()),
-                "error" | "installed" => Ok("quit".into()),
+                "error" => Ok("quit".into()),
                 other => panic!("Unexpected alert: {other}"),
             }
         },
     );
     match expected {
+        expected if expected.starts_with("peer ") || matches!(expected, "health" | "launcher") => {
+            assert_eq!(alerts.into_inner(), ["writable", "error"]);
+            assert!(result.is_err(), "{result:?}");
+        }
         "contended" => {
             assert!(alerts.into_inner().is_empty());
             assert_eq!(result, Ok(true));
@@ -1292,26 +1353,105 @@ fn finder_setup_relocation_hands_off_only_to_the_installed_bundle() {
         .env
         .insert("CITO_USER".into(), "invalid user".into())
         .unwrap();
-    consent(&f, "installed\n");
-    assert!(source.is_dir() && installed.is_dir());
-    assert_eq!(
-        installed.metadata().unwrap().mode() & 0o777,
-        source.metadata().unwrap().mode() & 0o777
+    consent(&f, "error\n");
+    assert!(source.is_dir() && !installed.exists());
+    // Repeat with a displaced, verified bundle. It must retain the same inode
+    // both when a second profile is live and when the replacement fails.
+    let (ok, out, err) = f.command(
+        "/usr/bin/ditto",
+        &[source.to_str().unwrap(), installed.to_str().unwrap()],
+        "",
     );
-    let alias = Path::new("Contents/Helpers/cito-ui");
-    assert_eq!(
-        fs::read_link(installed.join(alias)).unwrap(),
-        fs::read_link(source.join(alias)).unwrap()
+    assert!(ok, "{out} {err}");
+    let original_installed = installed.metadata().unwrap().ino();
+    let peer = Fixture::new(json!({}));
+    let peer_daemon = peer.spawn(
+        installed
+            .join("Contents/Helpers/cito-native")
+            .to_str()
+            .unwrap(),
+        &["daemon"],
+        &[],
     );
+    wait(|| {
+        assert!(
+            !peer.exited(peer_daemon),
+            "{}",
+            peer.output(peer_daemon, true)
+        );
+        try_http(peer.port, "/health", None)
+            .is_ok_and(|(_, health)| health["pid"] == peer.pid(peer_daemon))
+    });
+    consent(&f, &format!("peer {}\n", peer.pid(peer_daemon)));
+    assert_eq!(
+        http(peer.port, "/health", None).1["pid"],
+        peer.pid(peer_daemon)
+    );
+    assert_eq!(installed.metadata().unwrap().ino(), original_installed);
+    peer.action_ok(json!({"op":"quit"}));
+    assert!(peer
+        .wait_for_exit(peer_daemon, std::time::Duration::from_secs(5))
+        .success());
+    consent(&f, "error\n");
+    assert_eq!(installed.metadata().unwrap().ino(), original_installed);
+    assert!(source.is_dir());
     f.env.insert("CITO_USER".into(), user);
+    // A launcher that exits successfully without producing a healthy daemon
+    // is a separate post-publish failure and must restore the same bundle.
+    let launcher_bytes = fs::read(&launcher).unwrap();
+    for (bytes, fail) in [
+        (&b"#!/bin/sh\nexit 0\n"[..], true),
+        (launcher_bytes.as_slice(), false),
+    ] {
+        fs::write(&launcher, bytes).unwrap();
+        let (ok, out, err) = f.command(
+            "/usr/bin/codesign",
+            &["--force", "--sign", "-", source.to_str().unwrap()],
+            "",
+        );
+        assert!(ok, "{out} {err}");
+        if fail {
+            consent(&f, "health\n");
+            assert_eq!(installed.metadata().unwrap().ino(), original_installed);
+            assert!(source.is_dir());
+        }
+    }
     let (ok, out, err) = f.command(launcher.to_str().unwrap(), &[], "");
     assert!(ok, "{out} {err}");
     let old_pid = http(f.port, "/health", None).1["pid"].clone();
     assert!(fs::read_to_string(f.state.join("bin/cito-mcp"))
         .unwrap()
         .contains(source.to_str().unwrap()));
+    // The detached launcher starts at /, but both user search variables
+    // must retain their original meaning from the Finder worker's cwd.
+    for (root, id) in [
+        ("path plugins", "local-path"),
+        ("dir plugins", "local-dir"),
+        ("extra", "local-extra"),
+    ] {
+        let dir = source.parent().unwrap().join(root).join(id);
+        fs::create_dir_all(&dir).unwrap();
+        script(&dir.join("inspect"), "#!/bin/sh\nprintf '%s\\n' '{\"ok\":true,\"installed\":true,\"configured\":false,\"paths\":[]}'\n");
+        fs::write(
+            dir.join("plugin.json"),
+            json!({"id":id,"kind":"agent-harness","displayName":id,"command":["./inspect"]})
+                .to_string(),
+        )
+        .unwrap();
+    }
+    f.env.insert(
+        "CITO_PLUGIN_PATH".into(),
+        " ../path plugins : : ~/Downloads/extra ".into(),
+    );
+    f.env
+        .insert("CITO_PLUGIN_DIR".into(), "../dir plugins".into());
     consent(&f, "success\n");
     let installed = installed.canonicalize().unwrap();
+    let snapshot = f.snapshot();
+    let apps = snapshot["settings"]["apps"].as_array().unwrap();
+    for id in ["local-path", "local-dir", "local-extra"] {
+        assert!(apps.iter().any(|app| app["id"] == id), "{id}: {apps:?}");
+    }
     assert!(!source.exists());
     let shim = f.state.join("bin/cito-mcp");
     let body = fs::read_to_string(&shim).unwrap();
@@ -1360,6 +1500,212 @@ fn finder_setup_relocation_hands_off_only_to_the_installed_bundle() {
             .http("/control", &json!({"op":"reopen_ui"})),
         (200, json!({"ok":true}))
     );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn finder_relocation_settles_failed_live_replacement_before_restoring_bundle() {
+    use cito_native::support::{process_instance_matches, FileLock};
+    use std::os::unix::fs::MetadataExt;
+    let _desktop = desktop_serial();
+    let _desktop_process = desktop_process_lock();
+    let mut f = Fixture::new(json!({}));
+    f.env.insert("CITO_DISABLE_UI".into(), "0".into());
+    let source = f.home.join("Downloads/Cito.app");
+    let installed = f.home.join("Applications/Cito.app");
+    fs::create_dir_all(installed.parent().unwrap()).unwrap();
+    let (ok, out, err) = f.command(
+        NATIVE,
+        &["setup", "--build-app", source.to_str().unwrap()],
+        "",
+    );
+    assert!(ok, "{out} {err}");
+    let launcher = source.join("Contents/MacOS/Cito");
+    fs::rename(&launcher, source.join("Contents/Resources/Cito-real")).unwrap();
+    // Run the real installed launcher end-to-end, then control only its exit
+    // status and the observation window before it returns to Finder relocation.
+    script(
+        &launcher,
+        r#"#!/bin/sh
+set -eu
+wait_for_file() {
+    for i in $(/usr/bin/seq 400); do
+        if [ -f "$1" ]; then return; fi
+        /bin/sleep 0.025
+    done
+    exit 99
+}
+: > "$HOME/published"
+wait_for_file "$HOME/start"
+"${0%/*}/../Resources/Cito-real" "$@"
+: > "$HOME/admitted"
+wait_for_file "$HOME/finish"
+exit "$(/bin/cat "$HOME/finish")"
+"#,
+    );
+    let (ok, out, err) = f.command(
+        "/usr/bin/codesign",
+        &["--force", "--sign", "-", source.to_str().unwrap()],
+        "",
+    );
+    assert!(ok, "{out} {err}");
+    for (failure, present, concurrent) in [
+        ("health", true, false),
+        ("launcher", false, false),
+        ("launcher", true, true),
+    ] {
+        if present {
+            let (ok, out, err) = f.command(
+                "/usr/bin/ditto",
+                &[source.to_str().unwrap(), installed.to_str().unwrap()],
+                "",
+            );
+            assert!(ok, "{out} {err}");
+        }
+        let inode = || installed.metadata().ok().map(|meta| meta.ino());
+        let original = inode();
+        let worker = f.spawn(
+            std::env::current_exe().unwrap().to_str().unwrap(),
+            &[
+                "--ignored",
+                "--exact",
+                "distribution::relocation_consent_worker",
+                "--nocapture",
+            ],
+            &[],
+        );
+        f.send_raw(worker, format!("{failure}\n").as_bytes());
+        let published = f.home.join("published");
+        let start_gate = f.home.join("start");
+        let admitted = f.home.join("admitted");
+        let finish = f.home.join("finish");
+        let concurrent = concurrent.then(|| {
+            wait(|| {
+                assert!(!f.exited(worker), "{}", f.output(worker, true));
+                published.exists()
+            });
+            assert_ne!(inode(), original);
+            // Exactly the same profile and published executable, but not a
+            // daemon spawned by this relocation. The installed launcher reuses it.
+            let peer = f.spawn(
+                installed
+                    .join("Contents/Helpers/cito-native")
+                    .to_str()
+                    .unwrap(),
+                &["daemon"],
+                &[],
+            );
+            wait(|| {
+                assert!(!f.exited(peer), "{}", f.output(peer, true));
+                try_http(f.port, "/health", None)
+                    .is_ok_and(|(_, health)| health["pid"] == f.pid(peer))
+            });
+            peer
+        });
+        fs::File::create(&start_gate).unwrap();
+        wait(|| {
+            assert!(!f.exited(worker), "{}", f.output(worker, true));
+            admitted.exists()
+        });
+        let (status, health) = http(f.port, "/health", None);
+        assert_eq!(status, 200);
+        assert_eq!(health["stateDir"], json!(f.state));
+        assert_ne!(inode(), original);
+        let pid = u32::try_from(health["pid"].as_u64().unwrap()).unwrap();
+        let start = health["startIdentity"].as_str().unwrap();
+        let owner = f.state.join("daemon.lock");
+        assert!(FileLock::try_acquire_exclusive(&owner).unwrap().is_none());
+        assert_eq!(f.rows("SELECT pid FROM daemon_owner"), [json!({"pid":pid})]);
+        let db = f.db("state.sqlite");
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS fixture_writes (writer INTEGER PRIMARY KEY)",
+            &[],
+        )
+        .unwrap();
+        db.execute("INSERT INTO fixture_writes VALUES (?)", &[json!(pid)])
+            .unwrap();
+        drop(db);
+        if failure == "health" {
+            assert!(process_instance_matches(pid, start));
+            assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGSTOP) }, 0);
+            let elapsed = std::time::Instant::now();
+            // Publish the gate atomically so the waiting launcher sees a full code.
+            cito_native::support::atomic_write(&finish, b"0").unwrap();
+            let unavailable = ureq::AgentBuilder::new()
+                .timeout(std::time::Duration::from_millis(100))
+                .build()
+                .get(&format!("http://127.0.0.1:{}/health", f.port))
+                .call()
+                .is_err();
+            // Keep the process stopped across the final health probe (500 ms).
+            // Resume within the graceful shutdown bound, even on the failing baseline.
+            std::thread::sleep(
+                std::time::Duration::from_millis(1250).saturating_sub(elapsed.elapsed()),
+            );
+            assert!(process_instance_matches(pid, start));
+            assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGCONT) }, 0);
+            assert!(unavailable);
+        } else {
+            cito_native::support::atomic_write(&finish, b"41").unwrap();
+        }
+        let status = f.wait_for_exit(worker, std::time::Duration::from_secs(10));
+        let diagnostic = f.output(worker, true);
+        assert!(status.success(), "{diagnostic}");
+        let stages: Vec<_> = fs::read_dir(installed.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with(".Cito-")
+            })
+            .collect();
+        assert!(source.is_dir());
+        assert_eq!(f.rows("PRAGMA user_version"), [json!({"user_version":8})]);
+        assert_eq!(
+            f.db("state.sqlite")
+                .query(
+                    "SELECT writer FROM fixture_writes WHERE writer=?",
+                    &[json!(pid)]
+                )
+                .unwrap(),
+            [json!({"writer":pid})]
+        );
+        if let Some(peer) = concurrent {
+            assert!(
+                diagnostic.contains("Other Cito profiles") && diagnostic.contains(&pid.to_string()),
+                "{diagnostic}"
+            );
+            assert_eq!(http(f.port, "/health", None).1, health);
+            assert_ne!(inode(), original);
+            assert_eq!(stages.len(), 1);
+            assert_eq!(
+                Some(stages[0].join("Cito.app").metadata().unwrap().ino()),
+                original
+            );
+            eprintln!("Concurrent owner {pid} still healthy; original inode {original:?} retained");
+            f.action_ok(json!({"op":"quit"}));
+            assert!(f
+                .wait_for_exit(peer, std::time::Duration::from_secs(5))
+                .success());
+        } else {
+            assert_eq!(inode(), original, "{failure}: {diagnostic}");
+            assert!(
+                !process_instance_matches(pid, start),
+                "{failure}: {diagnostic}"
+            );
+            assert!(stages.is_empty(), "{stages:?}");
+            eprintln!("{failure}: replacement {pid} settled; restored inode {original:?} (None means vacancy)");
+        }
+        assert!(FileLock::try_acquire_exclusive(&owner).unwrap().is_some());
+        for marker in [published, start_gate, admitted, finish] {
+            fs::remove_file(marker).unwrap();
+        }
+        if present {
+            fs::remove_dir_all(&installed).unwrap();
+        }
+    }
 }
 
 #[test]

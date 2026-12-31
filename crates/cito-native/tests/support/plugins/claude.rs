@@ -6,6 +6,7 @@ fn claude_wake_distinguishes_session_switch_from_transient_socket_failure() {
     for (mode, uds) in [
         ("mismatch", false),
         ("lost_reply", false),
+        ("unconfirmed_uds", false),
         ("rejected", false),
         ("DEADLINE_EXPIRED", false),
         ("DEADLINE_EXPIRED", true),
@@ -38,6 +39,8 @@ fn claude_wake_distinguishes_session_switch_from_transient_socket_failure() {
                     continue;
                 } else if mode == "mismatch" {
                     json!({"ok":false,"error":"SESSION_MISMATCH"})
+                } else if mode == "unconfirmed_uds" {
+                    json!({"ok":true,"via":"uds"})
                 } else if mode == "rejected" {
                     json!({"ok":false,"error":"UNAVAILABLE","message":"Try later"})
                 } else {
@@ -50,16 +53,13 @@ fn claude_wake_distinguishes_session_switch_from_transient_socket_failure() {
         let reply = f.plugin(CLAUDE, request.clone());
         server.join().unwrap();
         assert_eq!(reply["ok"], true, "{reply}");
-        assert_eq!(
-            reply["outcome"],
-            match mode {
-                "mismatch" => "session_switched",
-                "lost_reply" | "DELIVERY_FAILED" => "delivered_unconfirmed",
-                _ => "driver_unavailable",
-            },
-            "{reply}"
-        );
-        if matches!(mode, "lost_reply" | "DELIVERY_FAILED") {
+        let outcome = match mode {
+            "mismatch" => "session_switched",
+            "lost_reply" | "unconfirmed_uds" | "DELIVERY_FAILED" => "unknown",
+            _ => "driver_unavailable",
+        };
+        assert_eq!(reply["outcome"], outcome, "{reply}");
+        if outcome == "unknown" {
             assert_eq!(reply["insertion_unknown"], true, "{reply}");
             assert_eq!(reply["queue_written"], true, "{reply}");
             assert_eq!(reply["queue_confirmed"], false, "{reply}");
@@ -73,6 +73,73 @@ fn claude_wake_distinguishes_session_switch_from_transient_socket_failure() {
         }
         assert!(!f.state.join("claude/wakes/session-a.jsonl").exists());
     }
+}
+
+#[test]
+fn claude_uncertain_uds_submission_stays_unread_in_the_receiver() {
+    use std::io::Read;
+
+    let f = Fixture::new(json!({}));
+    configure_claude(&f);
+    let provider = f.dir.join("provider.sock");
+    let listener = UnixListener::bind(&provider).unwrap();
+    let owner = spawn_hook_parent(
+        &f,
+        &[
+            ("CLAUDE_CODE_MESSAGING_SOCKET", provider.to_str().unwrap()),
+            ("CLAUDE_CODE_MESSAGING_TOKEN", "test-token"),
+        ],
+    );
+    let sid = "session-a";
+    let cwd = fs::canonicalize(&f.dir).unwrap();
+    assert_eq!(
+        parent_hook(
+            &f,
+            owner,
+            json!({"hook_event_name":"SessionStart","session_id":sid,"cwd":cwd})
+        ),
+        json!({})
+    );
+    f.daemon(&[]);
+    let registered = f.tool(
+        "cito_listen",
+        json!({"about":"Review"}),
+        json!({"expected_harness":"claude","endpoint_pid":f.pid(owner),"cwd":cwd}),
+    );
+    assert_eq!(registered["session_id"], sid, "{registered}");
+    let sent = f.tool(
+        "cito_send",
+        json!({"to":registered["listener_id"],"message":"Uncertain submission"}),
+        json!({}),
+    );
+    assert!(sent["signal_id"].is_string(), "{sent}");
+    wait_for_connection(&listener);
+    let (mut stream, _) = listener.accept().unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let mut frame = String::new();
+    stream.read_to_string(&mut frame).unwrap();
+    assert!(frame.contains("Uncertain submission"), "{frame}");
+    // Claude's protocol confirms only by EOF. An unexpected reply arrives
+    // after submission and cannot license a fallback queue write.
+    stream.write_all(b"?").unwrap();
+    drop(stream);
+    let rows = || {
+        f.rows("SELECT state,held_reason,queue_written,queue_confirmed,delivered_at_ms,acknowledged_at_ms FROM local_signals")
+    };
+    wait(|| {
+        rows()
+            .first()
+            .is_some_and(|row| row["state"] == "STORED_PASSIVE")
+    });
+    assert_eq!(
+        rows(),
+        [
+            json!({"state":"STORED_PASSIVE","held_reason":"wake_outcome_unknown","queue_written":1,"queue_confirmed":0,"delivered_at_ms":null,"acknowledged_at_ms":null})
+        ]
+    );
+    assert!(!f.state.join("claude/wakes/session-a.jsonl").exists());
 }
 
 #[test]
@@ -355,7 +422,7 @@ for await (const input of createInterface({input:process.stdin})) {
     fs::write(&bridge_path, "not a socket").unwrap();
     let receive = server("Unconfirmed message", false);
     let uncertain = wake("unknown-batch", "Unconfirmed message");
-    assert_eq!(uncertain["outcome"], "delivered_unconfirmed");
+    assert_eq!(uncertain["outcome"], "unknown");
     assert_eq!(uncertain["insertion_unknown"], true);
     receive.join().unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -1056,7 +1123,7 @@ fn claude_parked_live_endpoint_does_not_deliver_and_restores_after_unpark() {
     drop(stream);
     assert!(f.wait_for_exit(worker, Duration::from_secs(6)).success());
     let reply = f.frames(worker).remove(0);
-    assert_eq!(reply["outcome"], "delivered_unconfirmed", "{reply}");
+    assert_eq!(reply["outcome"], "unknown", "{reply}");
     assert_eq!(reply["queue_written"], true, "{reply}");
     assert_eq!(reply["queue_confirmed"], false, "{reply}");
 }
@@ -1144,10 +1211,142 @@ fn two_unhooked_claude_endpoints_never_adopt_a_shared_workspace_transcript() {
             "{sessions}"
         );
     }
-    for sidecar in sidecars {
-        f.eof(sidecar);
-        wait(|| f.exited(sidecar));
+    f.eof(sidecars[1]);
+    wait(|| f.exited(sidecars[1]));
+    f.stop(owners[1]);
+    // Even the only remaining endpoint cannot claim the most recent file.
+    let pid = f.pid(owners[0]);
+    let identity = socket(
+        &f.state.join(format!("sockets/claude-pid-{pid}.sock")),
+        json!({"op":"identify"}),
+    );
+    assert_eq!(
+        identity["session_id"],
+        format!("claude-{pid}"),
+        "{identity}"
+    );
+    f.eof(sidecars[0]);
+    wait(|| f.exited(sidecars[0]));
+}
+
+#[test]
+fn claude_open_resolution_requires_a_live_peer_and_matches_symlinked_hook_cwd() {
+    let f = Fixture::new(json!({}));
+    let cwd = fs::canonicalize(&f.dir).unwrap().join("project");
+    let link = f.dir.join("linked-project");
+    fs::create_dir(&cwd).unwrap();
+    std::os::unix::fs::symlink(&cwd, &link).unwrap();
+    let slug = cwd
+        .to_str()
+        .unwrap()
+        .replace(|c: char| !c.is_ascii_alphanumeric(), "-");
+    let transcript = f
+        .home
+        .join(".claude/projects")
+        .join(slug)
+        .join("session-a.jsonl");
+    fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    fs::write(
+        &transcript,
+        concat!(
+            "{\"type\":\"custom-title\",\"customTitle\":\"Complete\"}\n",
+            "{\"type\":\"custom-title\",\"customTitle\":\"Pending\"}"
+        ),
+    )
+    .unwrap();
+    let owner = spawn_hook_parent(&f, &[]);
+    let pid = f.pid(owner);
+    assert_eq!(
+        parent_hook(
+            &f,
+            owner,
+            json!({"hook_event_name":"SessionStart","session_id":"session-a","cwd":cwd})
+        ),
+        json!({})
+    );
+    for op in ["resolve_caller", "verify"] {
+        let resolve = |peer| {
+            f.plugin(CLAUDE, json!({"op":op,"require_open":true,"http_transport":true,"http_client_pid":peer,"cwd":link,"explicit_session_id":"session-a","meta":{"expected_harness":"claude"}}))
+        };
+        for peer in [Value::Null, json!(std::process::id())] {
+            let rejected = resolve(peer);
+            assert_eq!(rejected["error_code"], "SESSION_NOT_OPEN", "{rejected}");
+        }
+        let open = resolve(json!(pid));
+        assert_eq!(open["caller"]["endpoint_pid"], pid, "{open}");
+        assert_eq!(open["caller"]["session_id"], "session-a", "{open}");
+        assert_eq!(open["caller"]["title"], "Complete", "{open}");
     }
+    let path = f.state.join(format!("sockets/claude-pid-{pid}.sock"));
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let bridge = UnixListener::bind(&path).unwrap();
+    let request = json!({"op":"verify","require_open":true,"http_client_pid":pid,"cwd":link,"explicit_session_id":"session-a","state_dir":f.state,"env":f.env});
+    let child = f.spawn(CLAUDE, &[], &[]);
+    f.send(child, request);
+    let (mut stream, request) = bridge_request(&bridge);
+    assert_eq!(request["op"], "identify");
+    f.stop(owner);
+    writeln!(stream, "{}", json!({"ok":true,"session_id":"session-a"})).unwrap();
+    drop(stream);
+    assert!(f.wait_for_exit(child, Duration::from_secs(3)).success());
+    let closed = f.frames(child).remove(0);
+    assert_eq!(closed["error_code"], "SESSION_NOT_OPEN", "{closed}");
+}
+
+#[test]
+fn claude_final_deliver_refuses_to_queue_after_bridge_disappears_and_hook_switches() {
+    let f = Fixture::new(json!({}));
+    let owner = spawn_hook_parent(&f, &[]);
+    let pid = f.pid(owner);
+    let path = f.state.join(format!("sockets/claude-pid-{pid}.sock"));
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let bridge = UnixListener::bind(&path).unwrap();
+    let request = json!({"op":"wake","endpoint_pid":pid,"session_id":"session-a","batch_id":"stale","text":"Must not queue","state_dir":f.state,"env":f.env});
+    let child = f.spawn(CLAUDE, &[], &[]);
+    f.send(child, request);
+    let (mut stream, request) = bridge_request(&bridge);
+    assert_eq!(request["op"], "identify");
+    let hook = parent_hook(
+        &f,
+        owner,
+        json!({"hook_event_name":"SessionStart","session_id":"session-b","cwd":"/repo"}),
+    );
+    assert_eq!(hook, json!({}));
+    fs::remove_file(&path).unwrap();
+    writeln!(
+        stream,
+        "{}",
+        json!({"ok":true,"session_id":"session-a","uds":false})
+    )
+    .unwrap();
+    drop(stream);
+    assert!(f.wait_for_exit(child, Duration::from_secs(3)).success());
+    let reply = f.frames(child).remove(0);
+    assert_eq!(reply["outcome"], "session_switched", "{reply}");
+    assert!(!f.state.join("claude/wakes/session-a.jsonl").exists());
+}
+
+#[test]
+fn claude_queue_writer_and_disconnect_contend_on_the_runtime_directory() {
+    let f = Fixture::new(json!({}));
+    let queue = f.state.join("claude/wakes/session-a.jsonl");
+    let runtime = f.state.join("claude");
+    fs::create_dir(&runtime).unwrap();
+    let disconnect = fs::File::open(&runtime).unwrap();
+    disconnect.lock().unwrap();
+    let wake =
+        json!({"op":"wake","session_id":"session-a","batch_id":"queued","text":"After disconnect"});
+    let blocked = f.plugin(CLAUDE, wake.clone());
+    assert_eq!(blocked["error_code"], "PLUGIN_EXEC_FAILED", "{blocked}");
+    assert!(!queue.exists());
+    fs::rename(&runtime, runtime.with_extension("retired")).unwrap();
+    assert_eq!(f.plugin(CLAUDE, wake)["outcome"], "delivered_unconfirmed");
+    assert!(queue.is_file());
+    assert!(!runtime.with_extension("retired").join("wakes").exists());
+    let removed = f.plugin(CLAUDE, json!({"op":"setup_remove"}));
+    assert_eq!(removed["ok"], true, "{removed}");
+    assert!(removed["warning"].is_null(), "{removed}");
+    assert!(!queue.exists());
 }
 
 #[test]
@@ -2651,6 +2850,13 @@ fn claude_sidecar_socket_dedup_session_fencing_and_eof_cleanup() {
         spawn_ready_harness(&f, "node", &[endpoint_script.to_str().unwrap()], &[]);
     let endpoint = f.pid(endpoint_process);
     let path = f.state.join(format!("sockets/claude-pid-{endpoint}.sock"));
+    let request =
+        json!({"op":"stdio_sidecar","state_dir":f.state,"endpoint_pid":endpoint,"cwd":"/repo"});
+    let (ok, stdout, stderr) = f.command(CLAUDE, &[], &request.to_string());
+    assert!(ok, "{stderr}");
+    let malformed: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(malformed["error_code"], "INVALID_INPUT", "{malformed}");
+    assert!(!path.exists());
     let invalid = f.spawn(CLAUDE, &[], &[]);
     f.send(invalid,json!({"op":"stdio_sidecar","state_dir":f.state,"endpoint_pid":endpoint,"explicit_session_id":"bad/id","cwd":"/repo"}));
     wait(|| f.exited(invalid));

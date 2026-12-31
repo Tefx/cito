@@ -1,76 +1,173 @@
 use super::api::{api_with_timeout, ApiFailure, FailureKind};
 use super::approvals::{
-    approval_receipt, approval_status, deliver_approval, edit_approval, ApprovalCallback,
-    ApprovalMessages,
+    approval_receipt, approval_status, deliver_approval, edit_approval, ApprovalMessages,
 };
+use super::bot_identity;
 use super::control::rpc;
-use super::delivery::{delivery_frame, delivery_with_emit, send, OutboundState};
+use super::delivery::{
+    check_approval, delivery_frame, delivery_with_emit, send_message, OutboundState,
+};
+use super::formatting::plain_chunks;
 use super::runtime::Event;
 use crate::support::{emit, now_ms, str_at, try_emit};
 use serde_json::{json, Value};
+use std::collections::{HashSet, VecDeque};
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-pub(super) enum OutboundRequest {
-    Frame(Value, Value),
-    ApprovalAck(Value, ApprovalCallback, Value),
+struct Feedback {
+    config: Value,
+    target: FeedbackTarget,
+    ready: Instant,
+    deadline: Instant,
+}
+enum FeedbackTarget {
+    Chat {
+        chat: String,
+        parts: VecDeque<String>,
+    },
+    Callback {
+        id: String,
+        text: &'static str,
+    },
+}
+impl Feedback {
+    fn run(&mut self, state: &Arc<Mutex<OutboundState>>) -> Result<bool, ApiFailure> {
+        let budget = self.deadline.saturating_duration_since(Instant::now());
+        if budget.is_zero() {
+            return Err("Telegram feedback deadline exceeded".into());
+        }
+        match &mut self.target {
+            FeedbackTarget::Chat { chat, parts } => {
+                if let Some(text) = parts.front() {
+                    send_message(
+                        &self.config,
+                        chat,
+                        text,
+                        &[],
+                        budget.min(Duration::from_secs(8)),
+                        Some(state),
+                        |_| Ok(()),
+                    )?;
+                    parts.pop_front();
+                }
+                Ok(parts.is_empty())
+            }
+            FeedbackTarget::Callback { id, text } => api_with_timeout(
+                &self.config,
+                "answerCallbackQuery",
+                json!({"callback_query_id":id,"text":text}),
+                budget.min(Duration::from_secs(2)),
+            )
+            .map(|_| true),
+        }
+    }
+}
+
+fn feedback_worker(
+    rx: mpsc::Receiver<Feedback>,
+    events: mpsc::Sender<Event>,
+    state: Arc<Mutex<OutboundState>>,
+) {
+    let mut pending: VecDeque<Feedback> = VecDeque::new();
+    loop {
+        pending.extend(rx.try_iter());
+        let now = Instant::now();
+        let mut seen = HashSet::new();
+        let mut wake = None;
+        let next = pending.iter().position(|work| {
+            if let FeedbackTarget::Chat { chat, .. } = &work.target {
+                if !seen.insert((bot_identity(&work.config), chat)) {
+                    return false;
+                }
+            }
+            let at = work.ready.min(work.deadline);
+            wake = Some(wake.map_or(at, |old: Instant| old.min(at)));
+            at <= now
+        });
+        if let Some((index, mut work)) = next.and_then(|i| pending.remove(i).map(|work| (i, work)))
+        {
+            match work.run(&state) {
+                Ok(true) => {}
+                Ok(false) => {
+                    pending.insert(index, work);
+                    continue;
+                }
+                Err(error) => {
+                    let retry = match work.target {
+                        FeedbackTarget::Callback { .. } => error.retryable(),
+                        FeedbackTarget::Chat { .. } => {
+                            error.kind == FailureKind::Deferred
+                                || error.status == Some(429) && error.retryable()
+                        }
+                    };
+                    if retry {
+                        let default = if error.kind == FailureKind::Deferred {
+                            100
+                        } else {
+                            500
+                        };
+                        work.ready = Instant::now()
+                            + error
+                                .retry_after
+                                .map_or(Duration::from_millis(default), |seconds| {
+                                    Duration::from_secs(seconds.min(60))
+                                        .max(Duration::from_millis(default))
+                                });
+                        pending.insert(index, work);
+                        continue;
+                    }
+                    eprintln!("Telegram feedback: {error}");
+                }
+            }
+            let _ = events.send(Event::FeedbackDone);
+        } else if let Some(at) = wake {
+            match rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
+                Ok(work) => pending.push_back(work),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            }
+        } else if let Ok(work) = rx.recv() {
+            pending.push_back(work);
+        } else {
+            return;
+        }
+    }
 }
 pub(super) const OUTBOUND_QUEUE_CAPACITY: usize = 64;
 
 pub(super) struct Outbound {
-    deliveries: mpsc::SyncSender<OutboundRequest>,
-    pub(super) control: mpsc::SyncSender<OutboundRequest>,
-    feedback: mpsc::SyncSender<(Value, String, String)>,
+    deliveries: mpsc::SyncSender<(Value, Value)>,
+    control: mpsc::SyncSender<(Value, Value)>,
+    feedback: mpsc::SyncSender<Feedback>,
     pub(super) feedback_pending: usize,
     pub(super) state: Arc<Mutex<OutboundState>>,
 }
 impl Outbound {
     pub(super) fn new(events: mpsc::Sender<Event>) -> Self {
         let state = Arc::new(Mutex::new(OutboundState::default()));
-        fn worker(state: Arc<Mutex<OutboundState>>) -> mpsc::SyncSender<OutboundRequest> {
-            let (tx, rx) = mpsc::sync_channel::<OutboundRequest>(OUTBOUND_QUEUE_CAPACITY);
+        fn worker(state: Arc<Mutex<OutboundState>>) -> mpsc::SyncSender<(Value, Value)> {
+            let (tx, rx) = mpsc::sync_channel::<(Value, Value)>(OUTBOUND_QUEUE_CAPACITY);
             if let Err(error) = std::thread::Builder::new().spawn(move || {
                 let mut approvals = ApprovalMessages::new();
-                while let Ok(work) = rx.recv() {
-                    let (config, request) = match work {
-                        OutboundRequest::Frame(config, request) => (config, request),
-                        OutboundRequest::ApprovalAck(config, callback, ack) => {
-                            let text = if ack["ok"] == true {
-                                approval_status(&ack["settlement"]).unwrap_or("Decision received")
-                            } else {
-                                "Could not record this decision. Check the approval on the Hub."
-                            };
-                            if let Err(error) = api_with_timeout(
-                                &config,
-                                "answerCallbackQuery",
-                                json!({
-                                    "callback_query_id":callback.query_id,"text":text
-                                }),
-                                Duration::from_secs(2),
-                            ) {
-                                eprintln!("Telegram approval callback: {error}");
-                            }
-                            if ack["ok"] == true {
-                                if let Err(error) =
-                                    edit_approval(&config, &mut approvals, &ack, Some(callback))
-                                {
-                                    eprintln!("Telegram approval settlement: {error}");
-                                }
-                            }
-                            continue;
-                        }
-                    };
+                while let Ok((config, request)) = rx.recv() {
                     match str_at(&request, "op").unwrap_or("") {
                         "deliver_approval" => {
                             approval_receipt(
                                 &request,
-                                deliver_approval(&config, &request, &mut approvals),
+                                deliver_approval(
+                                    &config,
+                                    &request,
+                                    &mut approvals,
+                                    &state,
+                                    |remaining| check_approval(&request, &state, remaining),
+                                ),
                             );
                         }
                         "on_approval_settled" => {
                             approval_receipt(
                                 &request,
-                                edit_approval(&config, &mut approvals, &request, None),
+                                edit_approval(&config, &mut approvals, &request, &state),
                             );
                         }
                         "deliver" => {
@@ -99,16 +196,11 @@ impl Outbound {
         }
         // A confirmation may wait for a destination slot. Keep it off both the
         // control path and the delivery lane that must release that slot.
-        let (feedback, rx) = mpsc::sync_channel::<(Value, String, String)>(OUTBOUND_QUEUE_CAPACITY);
+        let (feedback, rx) = mpsc::sync_channel(OUTBOUND_QUEUE_CAPACITY);
         let shared = state.clone();
-        if let Err(error) = std::thread::Builder::new().spawn(move || {
-            while let Ok((config, chat, text)) = rx.recv() {
-                if let Err(error) = send(&config, &chat, &text, now_ms() + 60_000, Some(&shared)) {
-                    eprintln!("Telegram confirmation: {error}");
-                }
-                let _ = events.send(Event::FeedbackDone);
-            }
-        }) {
+        if let Err(error) =
+            std::thread::Builder::new().spawn(move || feedback_worker(rx, events, shared))
+        {
             eprintln!("Cannot start Telegram feedback worker: {error}");
         }
         Self {
@@ -120,20 +212,43 @@ impl Outbound {
         }
     }
     pub(super) fn confirm(&mut self, config: &Value, chat: String, text: String) {
-        if self.feedback.try_send((config.clone(), chat, text)).is_ok() {
-            self.feedback_pending += 1;
-        } else {
+        let parts = plain_chunks(&text).map(str::to_owned).collect();
+        if !self.enqueue_feedback(config, FeedbackTarget::Chat { chat, parts }) {
             eprintln!("Telegram confirmation worker unavailable");
         }
+    }
+    pub(super) fn answer_callback(&mut self, config: &Value, id: String, ack: &Value) -> bool {
+        let text = if ack["ok"] == true || ack["duplicate"] == true {
+            approval_status(&ack["settlement"]).unwrap_or("Decision received")
+        } else {
+            "Could not record this decision. Check the approval on the Hub."
+        };
+        self.enqueue_feedback(config, FeedbackTarget::Callback { id, text })
+    }
+    fn enqueue_feedback(&mut self, config: &Value, target: FeedbackTarget) -> bool {
+        let ready = Instant::now();
+        if self.feedback_pending == OUTBOUND_QUEUE_CAPACITY
+            || self
+                .feedback
+                .try_send(Feedback {
+                    config: config.clone(),
+                    target,
+                    ready,
+                    deadline: ready + Duration::from_secs(60),
+                })
+                .is_err()
+        {
+            return false;
+        }
+        self.feedback_pending += 1;
+        true
     }
     pub(super) fn submit(&self, config: &Value, mut request: Value) {
         if matches!(
             str_at(&request, "op"),
             Some("on_acked" | "delivery_settled")
         ) {
-            let _ = self
-                .deliveries
-                .try_send(OutboundRequest::Frame(config.clone(), request));
+            let _ = self.deliveries.try_send((config.clone(), request));
             return;
         }
         request["control_deadline_ms"] = json!(now_ms() + 8000);
@@ -142,10 +257,7 @@ impl Outbound {
         } else {
             &self.control
         };
-        if tx
-            .try_send(OutboundRequest::Frame(config.clone(), request.clone()))
-            .is_err()
-        {
+        if tx.try_send((config.clone(), request.clone())).is_err() {
             if request["op"] == "deliver" {
                 let unsettled = request["unsettled_retry"] == true;
                 let failure = ApiFailure {

@@ -1,8 +1,9 @@
 use super::discovery::selected_plugin_dir;
-use super::manifest::PluginDescriptor;
-use super::profile::{expand_home_dir, resolve_state_and_config_paths};
+use super::manifest::{resolve_plugin_command, PluginDescriptor};
+use super::profile::resolve_state_and_config_paths;
 use serde_json::{json, Value};
 use std::env;
+use std::ffi::OsStr;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -10,25 +11,24 @@ use std::time::Duration;
 
 /// Build a subprocess without involving a shell. Relative executable paths belong to the plugin.
 pub fn plugin_command(plugin: &PluginDescriptor) -> Result<Command, String> {
-    let executable = plugin
-        .command
-        .first()
-        .ok_or("PLUGIN_LOAD_ERROR: empty command")?;
-    let relative = executable.starts_with("./") || executable.starts_with("../");
-    let plugin_dir = &plugin.plugin_dir;
-    let executable = if relative {
-        plugin_dir.join(executable)
-    } else if executable.starts_with('~') {
-        expand_home_dir(
-            executable,
-            "plugin command",
-            env::var("HOME").ok().as_deref(),
-        )?
-    } else {
-        PathBuf::from(executable)
-    };
-    let mut command = Command::new(executable);
-    command.args(&plugin.command[1..]).current_dir(plugin_dir);
+    plugin_command_with_path(plugin, None).map_err(|error| execution_error(plugin, &error))
+}
+
+fn execution_error(plugin: &PluginDescriptor, error: &str) -> String {
+    format!("PLUGIN_EXEC_FAILED: {}: {error}", plugin.id)
+}
+
+fn plugin_command_with_path(
+    plugin: &PluginDescriptor,
+    path: Option<&OsStr>,
+) -> Result<Command, String> {
+    let (executable, args) = plugin.command.split_first().ok_or("Empty plugin command")?;
+    let mut command = Command::new(resolve_plugin_command(
+        &plugin.plugin_dir,
+        executable,
+        path,
+    )?);
+    command.args(args).current_dir(&plugin.plugin_dir);
     // Session identity belongs to each request, never to the daemon's launcher.
     // Filter names, not their values: even a blank inherited hint must be removed.
     for key in plugin.launcher_env_keys.iter().chain(&plugin.caller_env) {
@@ -90,7 +90,8 @@ pub(in crate::core) fn plugin_request_with_child(
                 |key| request["env"][key].as_str().map(str::to_owned),
             );
         }
-        let mut command = plugin_command(plugin)?;
+        let path = request["env"]["PATH"].as_str().map(OsStr::new);
+        let mut command = plugin_command_with_path(plugin, path)?;
         if let Some(env) = request["env"].as_object() {
             for (key, value) in env {
                 if let Some(value) = value.as_str() {
@@ -136,7 +137,7 @@ pub(in crate::core) fn plugin_request_with_child(
         }
         Ok(response)
     };
-    execute().map_err(|e| format!("PLUGIN_EXEC_FAILED: {}: {e}", plugin.id))
+    execute().map_err(|error| execution_error(plugin, &error))
 }
 
 pub fn peek_plugin_exit(pid: u32) -> Result<Option<(bool, i32)>, String> {

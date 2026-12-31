@@ -176,6 +176,7 @@ struct HubRuntime {
     channel_inventory: Option<Arc<ChannelInventory>>,
     mcp_health: Option<McpObservation>,
     observations: HashMap<HubWorker, (u64, Instant)>,
+    management_inputs: (u64, u64),
 }
 
 impl HubRuntime {
@@ -206,11 +207,52 @@ fn discovered_after_stop(candidate: &Value, stop: &AtomicU64) -> bool {
             .is_some_and(|at| at > stop)
 }
 
+// Both schedulers run under the service owner, so counting their active
+// handles before admission gives one shared limit without thread-side locks.
+const SETUP_AND_PROBE_WORKER_LIMIT: usize = 8;
+
+#[derive(PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct ProbeEndpoint {
+    harness: String,
+    session: String,
+    cwd: String,
+    pid: Option<u32>,
+    reported_identity: Option<String>,
+    observed_start: Option<String>,
+}
+
+#[derive(PartialEq, Eq)]
+struct ProbeBinding {
+    hub: String,
+    listener: String,
+    generation: u64,
+    owner: String,
+    pending: bool,
+}
+
+type ProbeWorker = thread::JoinHandle<Option<Value>>;
+
 struct EndpointProbe {
     due: Instant,
     calm: u32,
-    bindings: Vec<String>,
-    worker: Option<thread::JoinHandle<Option<Value>>>,
+    bindings: Vec<ProbeBinding>,
+    worker: Option<ProbeWorker>,
+}
+
+pub(super) struct HubWorkerDrain {
+    workers: Vec<thread::JoinHandle<()>>,
+    probes: Vec<ProbeWorker>,
+}
+
+impl HubWorkerDrain {
+    pub(super) fn join(self) {
+        for worker in self.workers {
+            let _ = worker.join();
+        }
+        for probe in self.probes {
+            let _ = probe.join();
+        }
+    }
 }
 
 type SetupResult = Result<(bool, bool, Vec<String>), String>;
@@ -284,6 +326,7 @@ impl std::ops::DerefMut for DaemonService {
 enum HubWorker {
     Listener(String),
     Directory,
+    Management,
     McpHealth,
     Channels,
     AutoHuman,
@@ -306,7 +349,7 @@ struct HubWorkers {
 }
 
 struct DiscoveryState {
-    probes: HashMap<String, EndpointProbe>,
+    probes: HashMap<ProbeEndpoint, EndpointProbe>,
     session_activity: Option<super::session_activity::SessionActivity>,
     revision: u64,
 }
@@ -556,7 +599,24 @@ impl DaemonService {
         self.refresh_setup_inspections();
     }
 
+    fn setup_and_probe_capacity(&self) -> usize {
+        let setup = self.setup.inspections.values().filter_map(|entry| {
+            entry
+                .worker
+                .as_ref()
+                .map(|(_, worker)| worker.is_finished())
+        });
+        let probes = self
+            .discovery
+            .probes
+            .values()
+            .filter_map(|entry| entry.worker.as_ref().map(|worker| worker.is_finished()));
+        SETUP_AND_PROBE_WORKER_LIMIT
+            .saturating_sub(setup.chain(probes).filter(|finished| !finished).count())
+    }
+
     fn refresh_setup_inspections(&mut self) {
+        let mut capacity = self.setup_and_probe_capacity();
         let mut changed = false;
         for (id, entry) in &mut self.setup.inspections {
             if entry.worker.as_ref().is_some_and(|(_, worker)| {
@@ -576,10 +636,15 @@ impl DaemonService {
             } else if entry.done.load(Ordering::SeqCst) {
                 continue;
             }
+            // A superseded completion does not make the pending generation done,
+            // even if the shared pool is full and the replacement must wait.
+            entry.done.store(false, Ordering::SeqCst);
+            if capacity == 0 {
+                continue;
+            }
             // First inspection, explicit invalidation, or superseded worker.
             if let Some(plugin) = self.access.plugins.find_by_id(id).cloned() {
                 let generation = entry.generation;
-                entry.done.store(false, Ordering::SeqCst);
                 let notice = CompletionNotice {
                     done: entry.done.clone(),
                     completion: self.setup.completion.clone(),
@@ -588,7 +653,10 @@ impl DaemonService {
                     let _notice = notice;
                     super::setup::try_inspect_plugin_setup(&plugin)
                 }) {
-                    Ok(worker) => entry.worker = Some((generation, worker)),
+                    Ok(worker) => {
+                        capacity -= 1;
+                        entry.worker = Some((generation, worker));
+                    }
                     Err(error) => {
                         entry.value = Some(Err(format!("Cannot start setup inspection: {error}")));
                         changed = true;
@@ -735,45 +803,46 @@ impl HubAccess {
         }
         let target = crate::support::publication_target(&self.config.config_path)?;
         crate::core::config::with_config_lock(&target, || {
-            let mut raw = ConfigSnapshot::read(&target)?.raw_config()?;
-            let validate = |config: &Value| -> Result<(), String> {
-                let map = config
-                    .as_object()
-                    .ok_or("INVALID_INPUT: Config must be an object")?;
-                crate::core::config::try_normalize_existing_config(Some(&config.to_string()))
-                    .and_then(|(_, hubs, _)| crate::plugins::validate_saved_profile(&hubs, map))
-                    .map_err(|error| format!("INVALID_INPUT: {error}"))?;
-                if let Some(user) = map.get("user").filter(|user| !user.is_null()) {
-                    if !user
-                        .as_str()
-                        .is_some_and(crate::core::primitives::validate_user)
-                    {
-                        return Err("INVALID_INPUT: User must contain 1-64 ASCII letters, numbers, dots, underscores or hyphens".into());
-                    }
-                }
-                Ok(())
-            };
-            // A mutation may remove or replace a profile. Validate the pre-image
-            // before allowing it to discard anything, then admit the candidate.
-            validate(&raw)?;
-            action(&mut raw)?;
-            validate(&raw)?;
-            let has_retired_keys = ["defaultHub", "hostHub", "defaultScope"]
-                .iter()
-                .any(|key| raw.get(*key).is_some())
-                || raw["hubs"].as_object().is_some_and(|hubs| {
-                    hubs.values().any(|hub| {
-                        ["natsUrl", "defaultScope", "default_session_scope"]
-                            .iter()
-                            .any(|key| hub.get(*key).is_some())
-                    })
-                });
-            if has_retired_keys {
-                repair_default_hub(&mut raw);
-            }
-            let rendered = serde_json::to_string_pretty(&raw).map_err(|e| e.to_string())?;
-            publish(&target, rendered.as_bytes())
+            Self::mutate_config_locked(&target, action, publish)
         })
+    }
+
+    fn mutate_config_locked<T>(
+        target: &Path,
+        action: impl FnOnce(&mut Value) -> Result<(), String>,
+        publish: impl FnOnce(&Path, &[u8]) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut raw = ConfigSnapshot::read(target)?.raw_config()?;
+        let validate = |config: &Value| -> Result<(), String> {
+            let map = config
+                .as_object()
+                .ok_or("INVALID_INPUT: Config must be an object")?;
+            crate::core::config::try_normalize_existing_config(Some(&config.to_string()))
+                .and_then(|(_, hubs, _)| {
+                    crate::plugins::validate_saved_profile_for_mutation(&hubs, map)
+                })
+                .map_err(|error| format!("INVALID_INPUT: {error}"))
+        };
+        // A mutation may remove or replace a profile. Validate the pre-image
+        // before allowing it to discard anything, then admit the candidate.
+        validate(&raw)?;
+        action(&mut raw)?;
+        validate(&raw)?;
+        let has_retired_keys = ["defaultHub", "hostHub", "defaultScope"]
+            .iter()
+            .any(|key| raw.get(*key).is_some())
+            || raw["hubs"].as_object().is_some_and(|hubs| {
+                hubs.values().any(|hub| {
+                    ["natsUrl", "defaultScope", "default_session_scope"]
+                        .iter()
+                        .any(|key| hub.get(*key).is_some())
+                })
+            });
+        if has_retired_keys {
+            repair_default_hub(&mut raw);
+        }
+        let rendered = serde_json::to_string_pretty(&raw).map_err(|e| e.to_string())?;
+        publish(target, rendered.as_bytes())
     }
 
     fn publish_config(
@@ -829,6 +898,20 @@ impl DaemonService {
         }
     }
 
+    /// Transfer all Hub/receiver workers to the caller after admission is
+    /// fenced and slots are closed. Join outside the service lock during purge.
+    pub(super) fn take_hub_worker_drain(&mut self) -> HubWorkerDrain {
+        let mut workers = std::mem::take(&mut self.hub_workers.events);
+        workers.extend(self.hub_workers.workers.drain().map(|(_, worker)| worker));
+        let probes = self
+            .discovery
+            .probes
+            .drain()
+            .filter_map(|(_, probe)| probe.worker)
+            .collect();
+        HubWorkerDrain { workers, probes }
+    }
+
     fn shutdown(&mut self) {
         self.lifecycle.begin_shutdown();
         if matches!(self.updates.phase, UpdatePhase::Running { .. }) {
@@ -844,20 +927,10 @@ impl DaemonService {
         for slot in self.slots.values() {
             let _ = slot.close_and_drain();
         }
-        for (_, receiver) in self.hub_workers.workers.drain() {
-            let _ = receiver.join();
-        }
-        for (_, probe) in self.discovery.probes.drain() {
-            if let Some(probe) = probe.worker {
-                let _ = probe.join();
-            }
-        }
+        self.take_hub_worker_drain().join();
         self.local.shutdown_before(|| drop(self.host.server.take()));
         if let Some(ui) = self.companion.mailbox.take() {
             ui.close();
-        }
-        for event in self.hub_workers.events.drain(..) {
-            let _ = event.join();
         }
         let _ = self.state.db.execute(
             "DELETE FROM daemon_owner WHERE pid=?",

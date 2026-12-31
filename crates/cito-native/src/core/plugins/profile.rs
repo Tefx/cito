@@ -256,6 +256,24 @@ pub(crate) fn validate_saved_profile(
     Ok(())
 }
 
+/// A writer must not preserve saved damage that an environment override can hide.
+pub(crate) fn validate_saved_profile_for_mutation(
+    hubs: &serde_json::Map<String, Value>,
+    map: &serde_json::Map<String, Value>,
+) -> Result<(), String> {
+    validate_saved_profile(hubs, map)?;
+    if map
+        .get("user")
+        .is_some_and(|user| !user.is_null() && !user.as_str().is_some_and(validate_user))
+    {
+        return Err(
+            "User must contain 1-64 ASCII letters, numbers, dots, underscores or hyphens".into(),
+        );
+    }
+    crate::support::resolve_daemon_port(None, map.get("daemonPort"))?;
+    Ok(())
+}
+
 pub fn load_native_config() -> Result<(NativeConfig, LoadedPlugins), String> {
     let config = load_native_config_only()?;
     let plugins = load_plugins(&config.state_dir);

@@ -1,6 +1,8 @@
 //! Interactive sign-in, profile capture, cancellation and credential publication.
 use super::*;
-use crate::core::login::{self, HeadlessCallback, LoginMode, MAX_CALLBACK_URL};
+use crate::core::config::with_config_lock_cancellable;
+use crate::core::login::{self, HeadlessCallback, LoginMode, LOGIN_TIMEOUT, MAX_CALLBACK_URL};
+use std::sync::{MutexGuard, TryLockError};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum LoginIntent {
@@ -204,18 +206,112 @@ pub(super) fn login_session(
     }
 }
 
+fn login_preflight<'a>(
+    service: &'a Mutex<DaemonService>,
+    action: &Value,
+    ui_generation: Option<u64>,
+    request: &LoginRequest,
+    hub: &str,
+) -> Result<
+    (
+        MutexGuard<'a, DaemonService>,
+        Result<(), crate::support::AtomicWriteError>,
+    ),
+    String,
+> {
+    let check_action = |s: &DaemonService| {
+        s.check_action(ui_generation)?;
+        // A committed cancellation supersedes requests queued at ingress, even
+        // if the profile has since been restored to the same configuration.
+        if s.hub_control(hub)
+            .and_then(|c| c.login_cancelled_at)
+            .is_some_and(|at| request.received_at <= at)
+        {
+            return Err("STALE_GENERATION: Hub changed during login".into());
+        }
+        Ok(())
+    };
+    let access = {
+        let s = service.lock().map_err(|_| "Daemon lock poisoned")?;
+        check_action(&s)?;
+        s.access.clone()
+    };
+    let enabled = hub_enabled(&request.profile);
+    if !enabled && !matches!(request.mode, RequestedLoginMode::Companion) {
+        return Err(
+            "HUB_DISABLED: Hub is disabled. Enable it explicitly before signing in.".into(),
+        );
+    }
+    let until = Instant::now() + LOGIN_TIMEOUT;
+    let check_wait = || {
+        if Instant::now() >= until {
+            return Err("OIDC_LOGIN_TIMEOUT: OIDC login deadline exceeded".into());
+        }
+        match service.try_lock() {
+            Ok(s) => check_action(&s),
+            Err(TryLockError::WouldBlock) => Ok(()),
+            Err(TryLockError::Poisoned(_)) => Err("Daemon lock poisoned".into()),
+        }
+    };
+    loop {
+        check_wait()?;
+        let mut guard = None;
+        let mut contended = false;
+        let check_profile = |raw: &mut Value| {
+            // Other actions take service before config. Never wait in the reverse
+            // order: let the other action finish before attempting admission again.
+            let s = match service.try_lock() {
+                Ok(s) => s,
+                Err(TryLockError::Poisoned(_)) => return Err("Daemon lock poisoned".into()),
+                Err(TryLockError::WouldBlock) => {
+                    contended = true;
+                    return Err("CONFLICT: Daemon busy during login preflight".into());
+                }
+            };
+            check_action(&s)?;
+            s.check_profile_generation(action, raw, hub)?;
+            if !same_effective_hub_config_ignoring_trust(
+                &request.profile,
+                &login_profile(&access.config.config_path, hub)?,
+            ) {
+                return Err("STALE_GENERATION: Hub changed during login".into());
+            }
+            if !enabled {
+                // The companion's explicit Sign In also enables the Hub.
+                set_profile_enabled(&s, raw, hub, true)?;
+            }
+            guard = Some(s);
+            Ok(())
+        };
+        let publication = if enabled {
+            with_config_lock_cancellable(&access.config.config_path, check_wait, || {
+                let mut check_profile = check_profile;
+                check_profile(&mut access.raw_config()?)
+            })
+            .map(|()| Ok(()))
+        } else {
+            access.mutate_config_outcome(check_profile)
+        };
+        if !contended {
+            let publication = publication?;
+            return Ok((guard.ok_or("Missing login preflight guard")?, publication));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 pub(super) fn run_login(
     service: &Arc<Mutex<DaemonService>>,
     action: &Value,
     ui_generation: Option<u64>,
-    LoginRequest {
-        received_at,
+    request: &LoginRequest,
+) -> Result<Value, String> {
+    let LoginRequest {
         profile: config,
         mode,
         intent,
         ..
-    }: &LoginRequest,
-) -> Result<Value, String> {
+    } = request;
     let cli = !matches!(mode, RequestedLoginMode::Companion);
     let headless_id = match mode {
         RequestedLoginMode::Session(id) => Some(id),
@@ -224,54 +320,18 @@ pub(super) fn run_login(
     if !cli && !hub_enabled(config) {
         super::super::host_server::refresh_host(service)?;
     }
-    let (hub, config_path, state_dir, attempt, force_account_select, recovery) = {
-        let mut s = service.lock().map_err(|_| "Daemon lock poisoned")?;
-        s.check_action(ui_generation)?;
-        let hub = action_hub(action)?.to_owned();
-        let config_path = s.config.config_path.clone();
-        // Even if the profile has since been restored, a committed cancellation
-        // applies to requests already queued at ingress, not just active workers.
-        if s.hub_control(&hub)
-            .and_then(|c| c.login_cancelled_at)
-            .is_some_and(|at| *received_at <= at)
-        {
-            return Err("STALE_GENERATION: Hub changed during login".into());
+    let hub = action_hub(action)?.to_owned();
+    let (config_path, state_dir, attempt, force_account_select, recovery) = {
+        let (mut s, publication) = login_preflight(service, action, ui_generation, request, &hub)?;
+        if publication.is_err() {
+            return super::receipts::settle_publication(publication, || s.reload_current());
         }
+        let config_path = s.config.config_path.clone();
         // RPC and SSE gate a rejected OIDC bearer through the same state.
         // Do not silently refresh that account on an explicit interactive login.
         let force_account_select = s.slot(&hub).is_ok_and(|slot| {
             same_profile_authority(config, &slot.config) && slot.rejection().is_some()
         });
-        let check_profile = || {
-            if !same_effective_hub_config_ignoring_trust(
-                config,
-                &login_profile(&config_path, &hub)?,
-            ) {
-                return Err("STALE_GENERATION: Hub changed during login".to_string());
-            }
-            Ok(())
-        };
-        if hub_enabled(config) {
-            let target = crate::support::publication_target(&config_path)?;
-            crate::core::config::with_config_lock(&target, || {
-                s.check_profile_generation(action, &s.raw_config()?, &hub)?;
-                check_profile()
-            })?;
-        } else if cli {
-            return Err(
-                "HUB_DISABLED: Hub is disabled. Enable it explicitly before signing in.".into(),
-            );
-        } else {
-            // The companion's explicit Sign In action also enables the Hub.
-            let publication = s.mutate_config_outcome(|raw| {
-                s.check_profile_generation(action, raw, &hub)?;
-                check_profile()?;
-                set_profile_enabled(&s, raw, &hub, true)
-            })?;
-            if publication.is_err() {
-                return super::receipts::settle_publication(publication, || s.reload_current());
-            }
-        }
         s.reload_current()?;
         if !same_profile_authority(config, &s.slot(&hub)?.config) {
             return Err("STALE_GENERATION: Hub changed during login".into());
@@ -308,7 +368,6 @@ pub(super) fn run_login(
             recovery.cancelled.store(true, Ordering::SeqCst);
         }
         (
-            hub,
             config_path,
             s.config.state_dir.clone(),
             attempt,
@@ -325,7 +384,7 @@ pub(super) fn run_login(
         .published
         .lock()
         .map_err(|_| "Login lock poisoned")?;
-    let result = {
+    let (result, switch_error) = {
         if let Some(recovery) = recovery {
             let _ = recovery.worker.join();
         }
@@ -365,9 +424,15 @@ pub(super) fn run_login(
         let mut result = recover(select);
         // A switch can arrive during a normal refresh. Only successful account
         // selection (not an ordinary cache publication) satisfies that request.
+        let mut switch_error = None;
         if intent.lock().unwrap().take() == Some(LoginIntent::SelectAccount) && !select {
-            select = true;
-            result = recover(select);
+            match recover(true) {
+                Err(error) if result.is_ok() => switch_error = Some(error),
+                switched => {
+                    result = switched;
+                    select = true;
+                }
+            }
         }
         if result.is_ok() && (select || published.is_none()) {
             *published = Some(if select {
@@ -376,7 +441,7 @@ pub(super) fn run_login(
                 LoginIntent::Login
             });
         }
-        result
+        (result, switch_error)
     };
     // Release per-Hub publication before re-entering the service mutex. Purge
     // may hold service while cancelling and waiting for this publication lock.
@@ -444,13 +509,22 @@ pub(super) fn run_login(
             "credential_saved":true,"daemon_adopted":adopted,"hub_authorization":"unconfirmed"}),
         maintenance,
     );
+    if let Some(error) = switch_error {
+        add_warning(
+            &mut receipt,
+            "warning",
+            &format!("Saved credential retained; account switch failed: {error}"),
+        );
+    }
     let mut frame = json!({"op":"state","ok":true,"committed":true,"source_op":action["op"],"request_id":action["request_id"],"warning":receipt["warning"]});
     let slot = s.slots.get(&hub).filter(|_| adopted).cloned();
     let authority = slot
         .as_ref()
         .map_or(Value::Null, |slot| s.hub_authority(slot));
     correlate_receipt(&mut frame, action, Some(&hub), authority);
-    s.push_ui_receipt(Some(frame), true);
+    if s.validate_ui_generation(ui_generation).is_ok() {
+        s.push_ui_receipt(Some(frame), true);
+    }
     // Probe with the actual adopted credential, outside the global mutex.
     drop(s);
     if let Some(slot) = slot.filter(|_| cli) {
@@ -505,5 +579,221 @@ impl DaemonService {
             // Drain the attempt before moving or deleting its credential cache.
             drop(attempt.published.lock().unwrap_or_else(|e| e.into_inner()));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::{daemon::ui_ipc::UiMailbox, hub::TestDirectory, login::tests::Provider};
+    use std::sync::mpsc;
+    use std::thread;
+
+    struct Fixture {
+        service: Arc<Mutex<DaemonService>>,
+        _dir: TestDirectory,
+    }
+
+    impl Fixture {
+        fn new() -> Result<Self, String> {
+            let dir = TestDirectory(std::env::temp_dir().join(crate::support::random_uuid_v4()));
+            fs::create_dir_all(&*dir).map_err(|e| e.to_string())?;
+            let config = crate::plugins::NativeConfig {
+                state_dir: dir.join("state"),
+                config_path: dir.join("config.json"),
+                home_dir: dir.join("home"),
+                daemon_port: 0,
+                user: "alice".into(),
+                default_hub: "local".into(),
+            };
+            let plugins = crate::plugins::LoadedPlugins {
+                plugins: Vec::new(),
+                rejected_ids: Default::default(),
+            };
+            Ok(Self {
+                service: Arc::new(Mutex::new(DaemonService::open(&config, &plugins)?)),
+                _dir: dir,
+            })
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            self.service
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .shutdown();
+        }
+    }
+
+    fn check_config_preflight(enabled: bool) -> Result<(), String> {
+        let fixture = Fixture::new()?;
+        let service = &fixture.service;
+        let (path, generation) = {
+            let s = service.lock().unwrap();
+            s.mutate_config(|raw| {
+                raw["hubs"]["work"] = json!({"url":"http://127.0.0.1:1","authMode":"oidc","issuer":"http://127.0.0.1:1","clientId":"client","enabled":enabled});
+                Ok(())
+            })?;
+            (s.config.config_path.clone(), s.companion.generation)
+        };
+        let action = json!({"op":"hub_action","action":"login","hub":"work"});
+        let request = LoginRequest::capture(&path, "work", &action)?;
+        thread::scope(|threads| {
+            // This guard must drop before the scope joins even on assertion failure.
+            let config = crate::support::FileLock::acquire(&path.with_extension("json.lock"))?;
+            let (done, result) = mpsc::channel();
+            threads.spawn(move || {
+                let outcome =
+                    super::super::dispatch_login(service, &action, Some(generation), Ok(request));
+                let _ = done.send(outcome);
+            });
+            assert!(matches!(
+                result.recv_timeout(Duration::from_millis(150)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ));
+            let (replaced, replacement) = mpsc::channel();
+            threads.spawn(move || {
+                service
+                    .lock()
+                    .unwrap()
+                    .set_ui(Arc::new(UiMailbox::default()));
+                let _ = replaced.send(());
+            });
+            replacement
+                .recv_timeout(Duration::from_secs(2))
+                .expect("Config wait held the service mutex");
+            if !enabled {
+                // The legacy config writer can now enter, but it must reject the stale UI.
+                drop(config);
+            }
+            assert_eq!(
+                result
+                    .recv_timeout(Duration::from_secs(2))
+                    .unwrap()
+                    .unwrap_err(),
+                "UI connection replaced"
+            );
+            assert_eq!(
+                service.lock().unwrap().raw_config()?["hubs"]["work"]["enabled"],
+                enabled
+            );
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn login_config_preflight_does_not_block_service_and_observes_ui_replacement(
+    ) -> Result<(), String> {
+        check_config_preflight(true)?;
+        check_config_preflight(false)
+    }
+
+    fn refresh_with_queued_switch(replace_ui: bool) -> Result<(), String> {
+        let provider = Provider::new();
+        let fixture = Fixture::new()?;
+        let service = &fixture.service;
+        let mailbox = Arc::new(UiMailbox::default());
+        let mut profile = provider.config();
+        let endpoint = "http://127.0.0.1:1";
+        profile["url"] = json!(endpoint);
+        profile["authMode"] = json!("oidc");
+        let (config, generation, previous) = {
+            let mut s = service.lock().unwrap();
+            s.mutate_config(|raw| {
+                raw["hubs"]["work"] = profile.clone();
+                Ok(())
+            })?;
+            let config = s.config.clone();
+            let previous =
+                provider.seed_for_hub(&config.state_dir, endpoint, now_ms() / 1000 + 600);
+            let profile = login_profile(&config.config_path, "work")?;
+            let verified = login::recover(
+                (&config.state_dir, &config.config_path),
+                "work",
+                &profile,
+                None,
+                LoginMode::Background,
+                false,
+                (&|| false, None),
+            )?;
+            s.reload_slots_with_login(Some(("work", &profile, verified)))?;
+            s.set_ui(mailbox.clone());
+            (config, s.companion.generation, previous)
+        };
+        let action =
+            json!({"op":"hub_action","action":"login","hub":"work","request_id":"original"});
+        let request = LoginRequest::capture(&config.config_path, "work", &action)?;
+        let replacement = Arc::new(UiMailbox::default());
+        let receipt = thread::scope(|threads| {
+            let (reached, resume) = provider.gate_refresh_without_account_selection();
+            let worker = threads.spawn(|| {
+                super::super::dispatch_login(
+                    service,
+                    &action,
+                    Some(generation),
+                    Ok(request.clone()),
+                )
+            });
+            reached.recv_timeout(Duration::from_secs(3)).unwrap();
+            if replace_ui {
+                service.lock().unwrap().set_ui(replacement.clone());
+            } else {
+                assert!(request.coalesce(&json!({"action":"switch_account"})));
+            }
+            resume.send(()).unwrap();
+            worker.join().unwrap()
+        })?;
+        let saved = login::configured_cache(&config.state_dir, "work", &profile).unwrap();
+        assert_ne!(saved["id_token"], previous);
+        assert_eq!(saved["refresh_token"], "refresh-new");
+        assert_eq!(receipt["committed"], true);
+        assert_eq!(receipt["credential_saved"], true);
+        assert_eq!(receipt["daemon_adopted"], true);
+        let correlated = |mailbox: &UiMailbox| {
+            mailbox
+                .pending
+                .lock()
+                .unwrap()
+                .iter()
+                .find_map(|(_, bytes)| {
+                    let frame: Value = serde_json::from_slice(bytes).unwrap();
+                    (frame["request_id"] == "original").then_some(frame)
+                })
+        };
+        if replace_ui {
+            assert!(receipt["warning"]
+                .as_str()
+                .unwrap()
+                .contains("UI connection replaced"));
+            assert!(
+                correlated(&replacement).is_none(),
+                "Stale receipt reached the replacement UI"
+            );
+        } else {
+            let warning = receipt["warning"].as_str().unwrap();
+            assert!(warning.contains("account switch failed"), "{warning}");
+            assert!(
+                warning.contains("Missing authorization_endpoint"),
+                "{warning}"
+            );
+            let frame = correlated(&mailbox).expect("Missing correlated receipt");
+            assert_eq!(frame["committed"], true);
+            assert_eq!(
+                frame["warning"],
+                "Saved credential retained; account switch failed: Missing authorization_endpoint"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn login_queued_switch_failure_reports_the_committed_refresh() -> Result<(), String> {
+        refresh_with_queued_switch(false)
+    }
+
+    #[test]
+    fn login_receipt_does_not_cross_mailbox_generations() -> Result<(), String> {
+        refresh_with_queued_switch(true)
     }
 }

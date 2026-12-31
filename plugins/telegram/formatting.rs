@@ -449,7 +449,10 @@ impl Markdown {
 }
 
 const RENDER_LIMIT: usize = 8 * 1024 * 1024;
-fn monospace_table(alignments: &[Alignment], events: &mut Parser<'_>) -> Option<String> {
+fn monospace_table<'a>(
+    alignments: &[Alignment],
+    events: impl Iterator<Item = MdEvent<'a>>,
+) -> Option<String> {
     let mut cells = 0;
     let mut widths = vec![0; alignments.len()];
     let mut rows = Vec::new();
@@ -457,7 +460,6 @@ fn monospace_table(alignments: &[Alignment], events: &mut Parser<'_>) -> Option<
     let mut cell = String::new();
     for event in events {
         match event {
-            MdEvent::End(TagEnd::Table) => break,
             MdEvent::End(TagEnd::TableHead | TagEnd::TableRow) => {
                 rows.push(std::mem::take(&mut row))
             }
@@ -528,15 +530,24 @@ pub(super) fn render_bounded(header: &str, body: &str) -> Option<(String, Vec<Me
     out.styled(header, EntityKind::Bold);
     out.append("\n\n");
     let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_MATH;
-    let mut events = Parser::new_ext(body, options);
-    while let Some(event) = events.next() {
+    let mut events = Parser::new_ext(body, options).into_offset_iter();
+    while let Some((event, source)) = events.next() {
         match event {
             MdEvent::Start(Tag::Table(alignments)) => {
                 out.separate(2);
-                out.styled(
-                    &monospace_table(&alignments, &mut events)?,
-                    EntityKind::Pre { language: None },
-                );
+                let mut table = events
+                    .by_ref()
+                    .take_while(|(event, _)| !matches!(event, MdEvent::End(TagEnd::Table)));
+                match monospace_table(&alignments, table.by_ref().map(|(event, _)| event)) {
+                    Some(text) if out.text.len() + text.len() + 2 <= RENDER_LIMIT => {
+                        out.styled(&text, EntityKind::Pre { language: None });
+                    }
+                    _ => {
+                        // Drain any cells left after an early budget refusal.
+                        table.for_each(drop);
+                        out.write(body[source].trim_end());
+                    }
+                }
                 out.separate(2);
             }
             MdEvent::Start(tag) => out.start(tag),

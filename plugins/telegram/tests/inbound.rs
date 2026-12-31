@@ -17,6 +17,14 @@ fn mixed_rollover_orders_new_updates_and_retries_only_from_the_first_ack_gap() {
     let old = update(501, runtime.last_update_ms / 1000);
     let batch=api_result("getUpdates",json!({"ok":true,"result":[old,update(12,recent),update(10,recent),update(11,recent),update(10,recent)]})).unwrap();
     runtime.updates(batch, true);
+    assert_eq!(runtime.cursor, 500);
+    assert!(runtime.reply_chats.is_empty());
+    assert!(!runtime.can_poll());
+    let id = recent * 1000;
+    runtime.request(json!({"op":"cursor_ack","req_id":id,"ok":false}));
+    runtime.request(json!({"op":"cursor_ack","req_id":id-1,"ok":true}));
+    assert_eq!(runtime.cursor, 500);
+    runtime.request(json!({"op":"cursor_ack","req_id":id,"ok":true}));
     assert_eq!(runtime.reply_chats.len(), 3);
     assert_eq!(runtime.cursor, 0);
     runtime.request(json!({"op":"reply_ack","update_id":"12","ok":true}));
@@ -126,6 +134,63 @@ fn busy_destination_preserves_pair_reply_and_unsupported_message_feedback() {
 }
 
 #[test]
+fn feedback_cooldown_does_not_hold_the_next_chat() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let config = mock_config(&listener);
+    let (tx, rx) = mpsc::channel();
+    let mut runtime = Runtime::new(config.clone(), tx);
+    runtime
+        .outbound
+        .confirm(&config, "123".into(), "First chat".into());
+    let (stream, body) = mock_request(&listener);
+    assert_eq!(body["chat_id"], "123");
+    mock_reply(
+        stream,
+        "429 Too Many Requests",
+        json!({"ok":false,"error_code":429,"parameters":{"retry_after":30}}),
+    );
+    runtime
+        .outbound
+        .confirm(&config, "222".into(), "Second chat".into());
+    let (stream, body) = mock_request(&listener);
+    assert_eq!(body["chat_id"], "222");
+    mock_reply(
+        stream,
+        "200 OK",
+        json!({"ok":true,"result":{"message_id":1}}),
+    );
+    assert!(matches!(
+        rx.recv_timeout(Duration::from_secs(1)),
+        Ok(Event::FeedbackDone)
+    ));
+    assert_no_sends(&listener);
+}
+
+#[test]
+fn startup_identity_gap_does_not_consume_addressed_start_or_move_rollover_clock() {
+    let mut runtime = Runtime::new(json!({"botToken":"111:first"}), mpsc::channel().0);
+    let recent = now_ms() / 1000;
+    let start = json!({"update_id":11,"message":{"chat":{"id":9,"type":"private"},"from":{"id":9},"text":"/start@ExampleBot","date":recent}});
+    runtime.cursor = 10;
+    runtime.last_update_ms = (recent - 604_800) * 1000;
+    let delayed = json!({"update_id":10,"callback_query":{"message":{"date":recent - 604_800}}});
+    runtime.updates(json!([delayed, start]), true);
+    assert_eq!(runtime.cursor, 11);
+    assert!(runtime.rollover_probe(now_ms()));
+    assert!(runtime.reply_chats.is_empty());
+    runtime
+        .outbound
+        .state
+        .lock()
+        .unwrap()
+        .set_bot_username("111".into(), "ExampleBot".into());
+    runtime.updates(json!([start]), false);
+    assert!(runtime.reply_chats.contains_key("11"));
+    runtime.request(json!({"op":"reply_ack","update_id":"11","ok":true}));
+    assert_eq!(runtime.cursor, 12);
+}
+
+#[test]
 fn addressed_start_requires_the_current_verified_bot() {
     let mut runtime = Runtime::new(json!({"botToken":"111:first"}), mpsc::channel().0);
     let message = |suffix: &str, code: &str| json!({"message":{"chat":{"id":9,"type":"private"},"from":{"id":9},"text":format!("/start@{suffix} {code}")}});
@@ -157,14 +222,17 @@ fn idempotent_pairing_receipt_and_one_week_update_id_rollover() {
     runtime.cursor = 500_000_000;
     runtime.last_update_ms = now_ms() - 604_800_000;
     // A low ID is ignored until polling without the old offset after inactivity.
+    let recent = now_ms() / 1000;
     let batch = json!([
-        {"update_id":100,"message":{"date":now_ms() / 1000,"chat":{"id":9,"type":"private"},"from":{"id":9,"username":"alice"},"text":"/start cito-rollover"}}
+        {"update_id":100,"message":{"date":recent,"chat":{"id":9,"type":"private"},"from":{"id":9,"username":"alice"},"text":"/start cito-rollover"}}
     ]);
     assert!(!runtime.rollover_probe(runtime.last_update_ms + 60_000));
     runtime.updates(batch.clone(), false);
     assert_eq!(runtime.cursor, 500_000_000);
     assert!(runtime.rollover_probe(now_ms()));
     runtime.updates(batch, true);
+    assert_eq!(runtime.cursor, 500_000_000);
+    runtime.request(json!({"op":"cursor_ack","req_id":recent*1000,"ok":true}));
     assert_eq!(runtime.cursor, 0);
     assert!(runtime.pair_chats.contains_key("cito-rollover"));
     // Replay idempotent pairing receipt (duplicate: true) advances cursor without error.

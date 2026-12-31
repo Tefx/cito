@@ -1,8 +1,12 @@
+use super::profile::expand_home_dir;
 use crate::core::http_boundary::strict_url;
 use crate::core::primitives::{reserved_cli_flag, validate_harness_id};
 use serde_json::Value;
 use std::collections::HashSet;
+use std::ffi::{CString, OsStr};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::{env, fs};
 
 #[derive(Clone, Debug)]
 pub struct PluginDescriptor {
@@ -103,6 +107,68 @@ impl PluginDescriptor {
     pub(in crate::core) fn supports_badges(&self) -> bool {
         self.is_agent() && !self.channel.badges_disabled
     }
+
+    pub(crate) fn scoped_field(&self, scope: &str, key: &str) -> Option<&Value> {
+        scoped_field(&self.fields, scope, key)
+    }
+
+    pub(crate) fn command_is_executable_in(&self, dir: &Path) -> bool {
+        self.command
+            .first()
+            .is_some_and(|cmd| valid_plugin_command_in(dir, cmd))
+    }
+}
+
+fn scoped_field<'a>(fields: &'a [Value], scope: &str, key: &str) -> Option<&'a Value> {
+    fields
+        .iter()
+        .find(|field| field["scope"] == scope && field["key"] == key)
+}
+
+fn is_effectively_executable(path: &Path) -> bool {
+    if !fs::metadata(path).is_ok_and(|meta| meta.is_file()) {
+        return false;
+    }
+    let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: path owns a live NUL-terminated string; faccessat does not retain it.
+    unsafe { libc::faccessat(libc::AT_FDCWD, path.as_ptr(), libc::X_OK, libc::AT_EACCESS) == 0 }
+}
+
+/// Share the preflight and spawn lookup. Absolute paths avoid applying the
+/// plugin working directory twice when the descriptor itself uses a relative path.
+pub(super) fn resolve_plugin_command(
+    dir: &Path,
+    cmd: &str,
+    path_override: Option<&OsStr>,
+) -> Result<PathBuf, String> {
+    let dir = std::path::absolute(dir).map_err(|error| error.to_string())?;
+    let resolved = if cmd.starts_with('~') {
+        let path = expand_home_dir(cmd, "plugin command", None)?;
+        is_effectively_executable(&path).then_some(path)
+    } else if cmd.contains('/') {
+        let path = dir.join(cmd);
+        is_effectively_executable(&path).then_some(path)
+    } else {
+        let inherited = env::var_os("PATH");
+        let default = if cfg!(target_os = "macos") {
+            "/usr/bin:/bin:/usr/sbin:/sbin"
+        } else {
+            "/bin:/usr/bin"
+        };
+        let path = path_override
+            .or(inherited.as_deref())
+            .unwrap_or(OsStr::new(default));
+        env::split_paths(path)
+            .map(|path| dir.join(path).join(cmd))
+            .find(|path| is_effectively_executable(path))
+    };
+    resolved.ok_or_else(|| format!("Plugin command is not executable: {cmd}"))
+}
+
+fn valid_plugin_command_in(dir: &Path, cmd: &str) -> bool {
+    resolve_plugin_command(dir, cmd, None).is_ok()
 }
 
 #[derive(Clone, Debug, Default)]
@@ -319,11 +385,9 @@ pub(in crate::core) fn parse_manifest(
         ("serviceIdentity", "field", "hub"),
     ] {
         if let Some(reference) = manifest[section].get(key) {
-            let declared = reference.as_str().is_some_and(|name| {
-                fields
-                    .iter()
-                    .any(|field| field["scope"] == scope && field["key"] == name)
-            });
+            let declared = reference
+                .as_str()
+                .is_some_and(|name| scoped_field(&fields, scope, name).is_some());
             if !declared {
                 return Err(format!(
                     "Invalid {section}.{key}: expected a declared {scope} field"

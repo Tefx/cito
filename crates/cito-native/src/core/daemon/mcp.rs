@@ -26,9 +26,8 @@ use std::time::{Duration, Instant};
 use ureq::serde::{Deserialize, Serialize};
 
 use crate::core::mcp_protocol::{
-    about_snippet, directory_hub_constraint, directory_legacy_alias, directory_tokens,
-    enabled_hub, json_integer_u64, rank_text, validate_tool_input, DirectoryToken, MatchTier,
-    NodeAddress,
+    about_snippet, directory_hub_constraint, directory_legacy_alias, directory_tokens, enabled_hub,
+    json_integer_u64, rank_text, validate_tool_input, DirectoryToken, MatchTier, NodeAddress,
 };
 
 mod directory;
@@ -356,18 +355,14 @@ impl ToolCall {
         reason: &str,
     ) -> Result<Value, String> {
         match result {
-            Ok(value) if value.get("settlement").is_some() && value["committed"] != true => {
-                Ok(value)
-            }
-            // A structured rejection has no commit to preserve on authority change.
-            Ok(value) if matches!(self, Self::RegistrationEdit { .. }) && value["ok"] == false => {
-                Ok(value)
-            }
+            // Pending, rejected or superseded operations are not commits.
+            Ok(value) if value["committed"] == false || value["ok"] == false => Ok(value),
             Ok(_) if matches!(self, Self::Manage(manage::Call::Inventory { .. })) => {
                 Err(reason.to_owned())
             }
             Ok(mut value)
-                if !matches!(self, Self::Find { .. } | Self::McpFind(_) | Self::Ready(_)) =>
+                if value["committed"] == true
+                    || !matches!(self, Self::Find { .. } | Self::McpFind(_) | Self::Ready(_)) =>
             {
                 value["committed"] = json!(true);
                 let warning = if matches!(self, Self::Send { .. } | Self::McpSend { .. }) {
@@ -579,27 +574,6 @@ fn run_captured_tool<S: std::borrow::BorrowMut<DaemonService>>(
         expected_profile,
     } = work
     {
-        let removal = if action["op"] == "setup_remove_app" {
-            let id = action["harness"]
-                .as_str()
-                .ok_or("INVALID_INPUT: harness required")?;
-            let plugin = access
-                .plugins
-                .find_by_id(id)
-                .ok_or("UNSUPPORTED_HARNESS: Unknown harness")?;
-            let removed = crate::setup::remove_plugin_setup(
-                plugin,
-                &access.config.state_dir,
-                &access.config.config_path,
-                &access.config.home_dir,
-            );
-            (*service.lock().map_err(|_| "Daemon lock poisoned")?)
-                .borrow_mut()
-                .invalidate_setup(id);
-            removed?
-        } else {
-            Vec::new()
-        };
         // Take the per-hub guards in sorted order, outside service. Only local
         // intent/config commits run under both; detach I/O follows their release.
         let locks = hubs
@@ -642,16 +616,7 @@ fn run_captured_tool<S: std::borrow::BorrowMut<DaemonService>>(
                 .to_owned();
             break s.apply_registration_edit(action, hub, expected_profile.as_ref())?;
         };
-        let result = drain.execute(&access).map(|mut value| {
-            for action in removal.iter().filter(|action| action.status == "warning") {
-                add_warning(
-                    &mut value,
-                    "warning",
-                    &format!("{}: {}", action.target, action.detail),
-                );
-            }
-            value
-        });
+        let result = drain.execute(&access);
         if result.as_ref().is_ok_and(|value| value["ok"] == false) {
             return result.map_err(Into::into);
         }
@@ -663,12 +628,11 @@ fn run_captured_tool<S: std::borrow::BorrowMut<DaemonService>>(
                     .map_err(Into::into)
             }
         };
-        let value = result?;
+        let mut value = result?;
         let s = (*guard).borrow_mut();
         if !work.revalidate(s, &access, None) {
             return work.degraded(Ok(value), STALE_HUB).map_err(Into::into);
         }
-        let mut value = value;
         let projection = (|| {
             if action["op"] == "set_auto_listen" && action["enabled"] == true {
                 s.auto_listen()?;
@@ -1063,11 +1027,17 @@ fn daemon_mcp_alias_precedence_stays_within_visible_and_owned_targets() -> Resul
             assert_eq!(hidden["listeners"], json!([]), "{hidden}");
         }
         for (id, original) in [(&short, "Legacy"), (&long, "Current")] {
-            let row = service.0.local.rpc("kv_get", &json!({"key":id}), Some(&principal))?;
+            let row = service
+                .0
+                .local
+                .rpc("kv_get", &json!({"key":id}), Some(&principal))?;
             let record: Value =
                 serde_json::from_slice(&STANDARD.decode(string(&row, "value_b64")).unwrap())
                     .unwrap();
-            assert_eq!(record["title"], if id == expected { "Renamed" } else { original });
+            assert_eq!(
+                record["title"],
+                if id == expected { "Renamed" } else { original }
+            );
         }
     }
     Ok(())

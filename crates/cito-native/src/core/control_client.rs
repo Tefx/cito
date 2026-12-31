@@ -48,12 +48,7 @@ fn request_control(
     action: &Value,
     timeout: Duration,
 ) -> Result<Result<Value, ControlRejection>, String> {
-    let response = crate::plugins::http_post_json(
-        config.daemon_port,
-        "/control",
-        &action.to_string(),
-        timeout,
-    )?;
+    let response = config.post_json("/control", &action.to_string(), timeout)?;
     let value: Value = serde_json::from_str(&response.body).map_err(|e| e.to_string())?;
     if response.status != 200 || value["ok"] == false {
         let error = value["error"].as_str().unwrap_or(&response.body).to_owned();

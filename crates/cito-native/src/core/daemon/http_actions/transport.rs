@@ -245,8 +245,11 @@ pub(in crate::core::daemon) struct HttpEndpoint {
 
 impl HttpEndpoint {
     pub(in crate::core::daemon) fn publish(config: &NativeConfig) -> Result<Self, String> {
+        let pid = std::process::id();
+        let start =
+            crate::support::process_start(pid).ok_or("Cannot identify daemon process start")?;
         Ok(Self {
-            health: json!({"ok":true,"pid":std::process::id(),"stateDir":config.state_dir,"version":CITO_VERSION}),
+            health: json!({"ok":true,"pid":pid,"stateDir":config.state_dir,"version":CITO_VERSION,"startIdentity":start}),
             secret: publish_loopback_secret(&config.state_dir)?,
         })
     }

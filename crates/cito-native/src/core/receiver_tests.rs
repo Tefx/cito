@@ -953,16 +953,53 @@ fn losing_channel_stays_unread_until_fallback_then_can_recover_without_business_
     assert!(f.requests()?.is_empty());
     assert_eq!(f.rows()?[0]["state"], "STORED_PASSIVE");
     assert!(f.rows()?[0]["acknowledged_at_ms"].is_null());
-    // Advance persisted deadlines instead of spending 30 seconds of wall time.
-    f.hub_db()?
-        .execute("UPDATE hub_signals SET claim_until_ms=1", &[])?;
+    f.seed("fresh")?;
+    assert!(f.retries()?[0]["retry_at_ms"].as_u64().unwrap() < retry);
     f.state
         .db
         .execute("UPDATE wake_retries SET retry_at_ms=0", &[])?;
     poll_listener(&f.state, &f.client, &f.row, Some(&plugin), &f.dir, |_| {})?;
-    assert_eq!(f.requests()?.len(), 1);
+    assert_eq!(f.requests()?[0]["signals"][0]["signal_id"], "fresh");
+    assert_eq!(f.rows()?[0]["state"], "STORED_PASSIVE");
+    assert_eq!(f.rows()?[0]["wake_not_before_ms"], retry);
+    assert_eq!(f.retries()?[0]["retry_at_ms"], retry);
+    // Advance persisted deadlines instead of spending 30 seconds of wall time.
+    f.hub_db()?
+        .execute("UPDATE hub_signals SET claim_until_ms=1", &[])?;
+    f.state.db.execute("UPDATE wake_retries SET retry_at_ms=0; UPDATE local_signals SET wake_not_before_ms=1 WHERE signal_id='s'", &[])?;
+    poll_listener(&f.state, &f.client, &f.row, Some(&plugin), &f.dir, |_| {})?;
+    assert_eq!(f.requests()?.len(), 2);
+    assert_eq!(f.requests()?[1]["signals"][0]["signal_id"], "s");
     assert_eq!(f.rows()?[0]["state"], "DISPATCHED");
     assert!(f.rows()?[0]["acknowledged_at_ms"].is_null());
+    Ok(())
+}
+
+#[test]
+fn unknown_wake_is_unread_without_delivery_credit_or_replay() -> Result<(), String> {
+    for outcome in ["unknown", "delivered_unconfirmed"] {
+        let f = Fixture::seeded(&["uncertain"])?;
+        let plugin = f.plugin(&format!("print(json.dumps({{'ok':True,'outcome':'{outcome}','queue_written':True,'insertion_unknown':True}}))"));
+        f.dispatch(&plugin)?;
+        let row = &f.rows()?[0];
+        assert_eq!(row["state"], "STORED_PASSIVE");
+        assert_eq!(row["held_reason"], "wake_outcome_unknown");
+        assert_eq!(row["queue_written"], 1);
+        assert_eq!(row["queue_confirmed"], 0);
+        assert!(row["delivered_at_ms"].is_null());
+        assert!(row["acknowledged_at_ms"].is_null());
+        assert!(f.retries()?.is_empty());
+        assert!(f
+            .state
+            .db
+            .query("SELECT * FROM pending_hub_acks", &[])?
+            .is_empty());
+        f.seed("fresh")?;
+        f.state.restore_passive("local", &f.row)?;
+        f.dispatch(&f.plugin(DELIVER))?;
+        assert_eq!(f.requests()?[1]["signals"][0]["signal_id"], "fresh");
+        assert_eq!(f.rows()?[0], *row);
+    }
     Ok(())
 }
 
@@ -1397,10 +1434,13 @@ fn in_flight_rebind_aborts_and_reaps_real_child_without_touching_new_owner() -> 
 fn closed_hub_aborts_owned_child_promptly() -> Result<(), String> {
     let f = Fixture::seeded(&["s"])?;
     let worker = f.start_worker(WAIT)?;
-    f.client
-        .closed
-        .store(true, std::sync::atomic::Ordering::SeqCst);
+    f.client.close_and_drain()?;
     worker.assert_aborted(&f, Duration::from_secs(3))?;
+    let listener = f.listener()?;
+    for field in ["dispatcher_token", "wake_child_pid", "wake_child_start"] {
+        assert!(listener[field].is_null(), "{field}: {listener}");
+    }
+    assert_eq!(listener["lease_until_ms"], 0);
     assert_eq!(f.rows()?[0]["state"], "DISPATCHING");
     Ok(())
 }

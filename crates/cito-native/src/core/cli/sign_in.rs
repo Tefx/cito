@@ -1,6 +1,6 @@
 use super::{
-    args::read_value,
-    terminal::{switch_account_hint, terminal_text},
+    args::{read_value, unknown_flag},
+    terminal::{switch_account_hint, terminal_text, write_stdout},
 };
 use crate::core::{control_client::control_request_for, presentation::presentation_error};
 use crate::plugins::{ensure_daemon, NativeConfig};
@@ -28,6 +28,14 @@ fn parse_login(args: &[String]) -> Result<LoginOptions, String> {
             }
             "--switch-account" if !options.switch_account => options.switch_account = true,
             "--headless" if !options.headless => options.headless = true,
+            _ if arg.starts_with('-')
+                && !matches!(
+                    arg.split('=').next(),
+                    Some("--hub" | "--switch-account" | "--headless")
+                ) =>
+            {
+                return Err(format!("Invalid login option. {}", unknown_flag(arg)));
+            }
             _ => return Err("Invalid login option. Run cito login --help.".into()),
         }
         i += 1;
@@ -71,8 +79,7 @@ pub fn run_login(args: &[String]) -> Result<(), String> {
     }
     let receipt = run_login_session(&config, &action, &session, headless)?;
     let (lines, authorized) = login_outcome(&receipt, hub)?;
-    use std::io::Write;
-    writeln!(std::io::stdout().lock(), "{lines}").map_err(|error| error.to_string())?;
+    write_stdout(format_args!("{lines}\n"))?;
     if let Some(warning) = receipt["warning"].as_str() {
         eprintln!(
             "cito login: {}",
@@ -127,14 +134,14 @@ struct LoginInterrupt(Vec<(libc::c_int, libc::sigaction)>);
 impl LoginInterrupt {
     fn install() -> Result<Self, String> {
         LOGIN_INTERRUPTED.store(false, std::sync::atomic::Ordering::Relaxed);
-        let mut guard = Self(Vec::with_capacity(3));
+        let mut guard = Self(Vec::new());
         // SAFETY: both sigaction buffers are initialized, live and exclusively borrowed.
         // The handler only sets a lock-free atomic flag; it never touches termios.
         unsafe {
             let mut action: libc::sigaction = std::mem::zeroed();
             action.sa_sigaction = interrupt_login as *const () as libc::sighandler_t;
             libc::sigemptyset(&mut action.sa_mask);
-            for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+            for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT] {
                 let mut old = std::mem::zeroed();
                 if libc::sigaction(signal, &action, &mut old) != 0 {
                     return Err(std::io::Error::last_os_error().to_string());

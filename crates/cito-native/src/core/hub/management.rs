@@ -477,7 +477,8 @@ pub(super) fn guard_native_write(
     }
     let now = now_ms();
     for host in active_hosts(reg) {
-        if stop_revision(c, reg, host)?.is_some() {
+        let control = attachment_control(c, reg, host)?;
+        if control["stop_revision"].is_i64() {
             return Err(STOPPED.into());
         }
         for (_, route) in routes(reg, host).filter(|(_, r)| r["state"] == "ACTIVE") {
@@ -498,12 +499,25 @@ pub(super) fn guard_native_write(
             && routes(reg, host).any(|(id, r)| {
                 r["state"] == "ACTIVE"
                     && !routes(previous, host).any(|(old_id, old)| {
-                        old_id == id
-                            && (old == r
-                                || live(old, now)
-                                    && !s(old, "owner_token").is_empty()
-                                    && old["owner_token"] == r["owner_token"]
-                                    && reg["binding_generation"] == previous["binding_generation"])
+                        if old_id != id {
+                            return false;
+                        }
+                        // A retained pin belongs to this attachment, not to a
+                        // new registration claiming to be manual. Stop fences
+                        // and retired-owner checks above still apply to restores.
+                        let restores_pin = host != "hub"
+                            && !s(r, "owner_token").is_empty()
+                            && r["listen_mode"] == "manual"
+                            && control["listen_mode"]
+                                .as_str()
+                                .or_else(|| old["listen_mode"].as_str())
+                                == Some("manual");
+                        old == r
+                            || restores_pin
+                            || live(old, now)
+                                && !s(old, "owner_token").is_empty()
+                                && old["owner_token"] == r["owner_token"]
+                                && reg["binding_generation"] == previous["binding_generation"]
                     })
             })
         {
@@ -2216,7 +2230,8 @@ impl HubEngine {
                 // a process exit) releases the reservation after a bounded lease.
                 c.execute("UPDATE hub_approval_cards SET next_retry_ms=?, attempts=attempts+1 WHERE approval_id=? AND plugin_id=?", &[json!(now+15_000),json!(id),json!(plugin.id)])?;
                 let view = approval_view(&row,now)?;
-                let mut frame = json!({"approval_id":id,"card_id":card_id,"external_chat_id":destination.chat,"external_user_id":destination.user,"consequence":view["consequence"],"expires_at_ms":status.expires_at_ms});
+                let attempt = if card["card_id"] == card_id { n(&card,"attempts") + 1 } else { 1 };
+                let mut frame = json!({"approval_id":id,"card_id":card_id,"external_chat_id":destination.chat,"external_user_id":destination.user,"consequence":view["consequence"],"expires_at_ms":status.expires_at_ms,"attempt":attempt,"claim_until_ms":now+15_000});
                 if pending {
                     frame["op"] = json!("deliver_approval");
                     frame["user_config"] = destination.config;
@@ -2232,6 +2247,27 @@ impl HubEngine {
         Ok(())
     }
 
+    pub(super) fn approval_allowed(&self, id: &str, frame: &Value) -> Result<bool, String> {
+        let plugin = self.plugin(id)?;
+        let approval_id = bounded(frame, "approval_id")?;
+        self.inner.db.read_transaction(|c| {
+            if !self.inner.channels_active.load(Ordering::Acquire) {
+                return Ok(false);
+            }
+            let now = now_ms();
+            let row = approval(c, &approval_id, now)?;
+            let card = issued_card(c, &plugin, &row, frame)?;
+            Ok(
+                settlement(&row, now)?.decision_status == DecisionStatus::Pending
+                    && card["sent"] == 0
+                    && n(&card, "attempts") > 0
+                    && card["attempts"] == frame["attempt"]
+                    && card["next_retry_ms"] == frame["claim_until_ms"]
+                    && n(&card, "next_retry_ms") > now,
+            )
+        })
+    }
+
     pub(super) fn approval_receipt(&self, id: &str, frame: &Value) -> Result<Value, String> {
         let plugin = self.plugin(id)?;
         let approval_id = bounded(frame, "approval_id")?;
@@ -2242,6 +2278,7 @@ impl HubEngine {
             let row = approval(c,&approval_id,now)?;
             let card = issued_card(c,&plugin,&row,frame)?;
             if card["notified"] == 1 || delivery && card["sent"] == 1 { return Ok(Value::Null); }
+            if frame.get("attempt").is_some() && (card["attempts"] != frame["attempt"] || card["next_retry_ms"] != frame["claim_until_ms"]) { return Ok(Value::Null); }
             if !delivery && (card["sent"] != 1 || card["external_message_ref"] != frame["external_message_ref"] || settlement(&row,now)?.decision_status == DecisionStatus::Pending) {
                 return Err("FORBIDDEN: Invalid approval settlement receipt".into());
             }
@@ -2274,12 +2311,20 @@ impl HubEngine {
             let row = approval(c,&approval_id,now)?;
             issued_card(c,&plugin,&row,frame)?;
             let inserted = c.execute("INSERT OR IGNORE INTO hub_approval_updates(plugin_id,update_id,retain_until_ms) VALUES(?,?,?)",&[json!(id),json!(update),json!(now+RETENTION_MS)])?;
-            if inserted == 0 { return Err("INVALID_INPUT: Duplicate approval decision".into()); }
-            decide(c,&row,choice,self.inner.management_default,now,&mut events)
+            let status = settlement(&row, now)?;
+            let duplicate = inserted == 0 || status.decision_status != DecisionStatus::Pending;
+            let receipt = if duplicate {
+                wire(&status)?
+            } else {
+                decide(c,&row,choice,self.inner.management_default,now,&mut events)?
+            };
+            Ok((duplicate, receipt))
         })?;
         for e in events {
             self.emit(e);
         }
-        Ok(json!({"op":"approval_decision_ack","ok":true,"update_id":update,"settlement":receipt}))
+        Ok(
+            json!({"op":"approval_decision_ack","ok":true,"update_id":update,"duplicate":receipt.0,"settlement":receipt.1}),
+        )
     }
 }

@@ -2120,47 +2120,145 @@ fn explicit_locked_startup_recovery_preserves_frozen_rows() -> Result<(), String
 }
 
 #[test]
-fn restart_and_expired_lease_wait_for_the_original_child_only() -> Result<(), String> {
-    use std::os::unix::process::CommandExt;
+fn restart_preserves_live_lease_then_reclaims_verified_wake_group() -> Result<(), String> {
+    use std::io::{BufRead, BufReader, Read};
+    use std::os::{
+        fd::AsRawFd,
+        unix::process::{CommandExt, ExitStatusExt},
+    };
     let f = Fixture::new()?;
     f.seed("s", 1)?;
     let listener = f.listener()?;
     let batch = f.claim_wake_batch()?;
-    let mut child = std::process::Command::new("/bin/cat")
+    let mut child = std::process::Command::new("/bin/sh")
+        .args(["-c", "/bin/sleep 20 & printf 'ready\\n'; wait"])
         .process_group(0)
-        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
         .spawn()
-        .unwrap();
+        .map_err(|e| e.to_string())?;
     let result = (|| -> Result<(), String> {
-        f.state
-            .submit_wake_batch(&listener, &batch[0], HubTrust::Untrusted, child.id())?;
+        let mut output = BufReader::new(child.stdout.take().unwrap());
+        let mut ready = String::new();
+        output.read_line(&mut ready).map_err(|e| e.to_string())?;
+        assert_eq!(ready.trim(), "ready");
+        let start =
+            f.state
+                .submit_wake_batch(&listener, &batch[0], HubTrust::Untrusted, child.id())?;
+        let persisted = f.listener()?;
+        assert_eq!(persisted["wake_child_start"], start);
         let reopened = LocalState::open(&f.dir)?;
         reopened.recover_dispatch_leases()?;
-        assert_eq!(
-            f.listener()?["dispatcher_token"],
+        assert_eq!(f.listener()?, persisted);
+        assert!(f.claim_wake_batch()?.is_empty());
+        f.state
+            .db
+            .execute("UPDATE local_listeners SET lease_until_ms=1", &[])?;
+        let recovered =
+            reopened.claim_wake_batch_for("local", &listener, false, HubTrust::Untrusted)?;
+        assert_eq!(recovered[0]["batch_id"], batch[0]["batch_id"]);
+        assert_ne!(
+            recovered[0]["dispatcher_token"],
             batch[0]["dispatcher_token"]
         );
-        assert!(f.claim_wake_batch()?.is_empty());
-        assert!(reopened
-            .check_dispatch_in_flight(&listener, &batch[0], true)
-            .is_err());
-        assert_eq!(f.listener()?["lease_until_ms"], 0);
+        assert!(f.listener()?["wake_child_pid"].is_null());
+        let fd = output.get_ref().as_raw_fd();
+        // EOF is only possible after both the leader and the helper (which
+        // inherited stdout) die. Checking the leader alone misses PGID leaks.
+        assert!(crate::support::poll_until(
+            &mut [libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0
+            }],
+            Some(std::time::Instant::now() + std::time::Duration::from_secs(2))
+        )?);
+        assert_eq!(output.read(&mut [0]).map_err(|e| e.to_string())?, 0);
+        assert_eq!(
+            child.wait().map_err(|e| e.to_string())?.signal(),
+            Some(libc::SIGKILL)
+        );
         Ok(())
     })();
-    child.wait().unwrap();
-    result?;
-    let recovered = f.claim_wake_batch()?;
-    assert_eq!(recovered[0]["batch_id"], batch[0]["batch_id"]);
-    assert_ne!(
-        recovered[0]["dispatcher_token"],
-        batch[0]["dispatcher_token"]
+    if child.try_wait().map_err(|e| e.to_string())?.is_none() {
+        let _ = crate::support::teardown_child_group(&mut child);
+    }
+    result
+}
+
+#[test]
+fn endpoint_takeover_uses_live_pid_and_start_even_for_a_reused_number() -> Result<(), String> {
+    let pid = std::process::id();
+    let identity = crate::support::process_identity(pid)?;
+    let current = json!({"endpoint_pid":pid,"process_identity":identity});
+    let mut prior = current.clone();
+    prior["process_identity"] = json!(identity.to_string());
+    assert!(!endpoint_takeover_allowed(&prior, &current));
+    #[cfg(target_os = "macos")]
+    let old_start = "0:0".to_owned();
+    #[cfg(target_os = "linux")]
+    let old_start = format!(
+        "00000000-0000-0000-0000-000000000000:{}",
+        identity["started_at"]
+            .as_str()
+            .unwrap()
+            .split_once(':')
+            .unwrap()
+            .1
     );
-    f.state.db.execute(
-        "UPDATE local_listeners SET wake_child_pid=?,wake_child_start='previous-start'",
-        &[json!(std::process::id())],
+    prior["process_identity"] = json!(json!({"started_at":old_start}).to_string());
+    assert!(endpoint_takeover_allowed(&prior, &current));
+    assert!(!endpoint_takeover_allowed(&current, &prior));
+    #[cfg(target_os = "linux")]
+    {
+        prior["process_identity"] = json!(json!({"started_at":"1"}).to_string());
+        assert!(!endpoint_takeover_allowed(&prior, &current));
+    }
+    Ok(())
+}
+
+#[test]
+fn confirmed_dispatch_handoff_preserves_the_frozen_checkpoint() -> Result<(), String> {
+    let f = Fixture::new()?;
+    f.seed("confirmed", 1)?;
+    f.seed("acked", 2)?;
+    let previous = f.listener()?;
+    let batch = f.claim_wake_batch()?;
+    f.state.finish_wake_batch(
+        &previous,
+        &batch[0],
+        "DISPATCHING",
+        None,
+        true,
+        true,
+        false,
+        false,
     )?;
-    f.state.recover_dispatch_leases()?;
-    assert_eq!(f.claim_wake_batch()?[0]["batch_id"], batch[0]["batch_id"]);
+    f.state
+        .acknowledge("local", "c_1", &[json!("acked")], "host:agent")?;
+    f.seed("unsubmitted", 3)?;
+    let count = f.state.db.transaction(|c| {
+        c.execute(
+            "UPDATE local_listeners SET binding_generation=2,owner_token='successor'",
+            &[],
+        )?;
+        let next = current_listener(c, "local", "c_1")?;
+        handoff_confirmed_dispatch(c, &previous, &next)
+    })?;
+    assert_eq!(count, 1);
+    let rows = f.rows()?;
+    assert_eq!(rows[0]["state"], "RECEIVED");
+    assert_eq!(rows[0]["binding_generation"], 2);
+    assert_eq!(rows[1]["binding_generation"], 1);
+    assert_eq!(rows[2]["binding_generation"], 1);
+    assert!(rows[0]["dispatcher_token"].is_null());
+    let retry = f.claim_wake_batch()?;
+    assert_eq!(retry.len(), 1);
+    assert_eq!(retry[0]["signal_id"], "confirmed");
+    assert_eq!(retry[0]["queue_written"], 1);
+    assert_eq!(retry[0]["queue_confirmed"], 1);
+    for field in ["batch_id", "batch_card", "batch_expires_at_ms"] {
+        assert_eq!(retry[0][field], batch[0][field]);
+    }
     Ok(())
 }
 

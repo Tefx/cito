@@ -81,6 +81,86 @@ fn codex_setup_inspect_recognizes_the_marketplace_bundle_without_rewriting_confi
     assert_eq!(fs::read_to_string(&config).unwrap(), enabled);
     fs::write(&config, format!("{enabled}\n[features]\nplugins = false\n")).unwrap();
     assert_eq!(inspect()["configured"], false);
+
+    for direct in [
+        "",
+        "[mcp_servers.cito]\ncommand = 'cito-mcp'\n",
+        "[mcp_servers.cito]\nurl = 'https://example.com/mcp'\n",
+    ] {
+        let text = format!("{enabled}[plugins.\"other@market\"]\nenabled = true\n{direct}");
+        fs::write(&config, &text).unwrap();
+        let remove = |dry_run| f.plugin(CODEX, json!({"op":"setup_remove","dry_run":dry_run}));
+        assert_eq!(remove(true)["actions"][0]["status"], "updated");
+        assert_eq!(fs::read_to_string(&config).unwrap(), text);
+        assert_eq!(remove(false)["actions"][0]["status"], "updated");
+        assert_eq!(inspect()["configured"], false);
+        assert_eq!(remove(false)["actions"][0]["status"], "unchanged");
+        let text = fs::read_to_string(&config).unwrap();
+        assert!(text.contains("[plugins.\"other@market\"]\nenabled = true"));
+        assert_eq!(text.contains("[mcp_servers.cito]"), direct.contains("url"));
+        assert!(root.join(".mcp.json").exists());
+    }
+}
+
+#[test]
+fn codex_discovery_refuses_oversized_stdout_without_slicing_sessions() {
+    let _discovery = discovery_serial();
+    let f = Fixture::new(json!({}));
+    let app = spawn_codex_desktop(&f);
+    let db = cito_native::database::Database::open(&f.home.join(".codex/state_5.sqlite")).unwrap();
+    db.execute(
+        "CREATE TABLE threads(id TEXT, cwd TEXT, archived INTEGER, title TEXT, git_branch TEXT)",
+        &[],
+    )
+    .unwrap();
+    // Quotes expand when serialized, even though the underlying titles fit.
+    let title = "\"".repeat(74_000);
+    for i in 0..8 {
+        db.execute(
+            "INSERT INTO threads VALUES(?, '/repo', 0, ?, NULL)",
+            &[json!(format!("thread-{i}")), json!(title)],
+        )
+        .unwrap();
+    }
+    let request = json!({"op":"discover_sessions","state_dir":f.state,"env":f.env});
+    let discover = || f.command(CODEX, &[], &format!("{request}\n"));
+    let (ok, stdout, stderr) = discover();
+    assert!(ok, "{stderr}");
+    assert!(stdout.len() < 1_048_576, "{} bytes", stdout.len());
+    let reply: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(
+        reply["message"],
+        "Codex discovery response exceeds its output budget"
+    );
+    db.execute("DELETE FROM threads WHERE id = 'thread-0'", &[])
+        .unwrap();
+    let (ok, stdout, stderr) = discover();
+    assert!(ok, "{stderr}");
+    assert!(stdout.len() < 1_048_576, "{} bytes", stdout.len());
+    let reply: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(reply["sessions"].as_array().unwrap().len(), 7);
+    let extra = 1_048_575 - stdout.len();
+    db.execute(
+        "UPDATE threads SET title = title || ? WHERE id = 'thread-1'",
+        &[json!("x".repeat(extra))],
+    )
+    .unwrap();
+    let (ok, stdout, stderr) = discover();
+    assert!(ok, "{stderr}");
+    assert_eq!(stdout.len(), 1_048_575);
+    db.execute(
+        "UPDATE threads SET title = title || 'x' WHERE id = 'thread-1'",
+        &[],
+    )
+    .unwrap();
+    let (ok, stdout, stderr) = discover();
+    assert!(ok, "{stderr}");
+    let reply: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(
+        reply["message"],
+        "Codex discovery response exceeds its output budget"
+    );
+    f.stop(app);
 }
 
 #[test]
@@ -1684,6 +1764,83 @@ fn codex_batch_recovers_insertion_but_requires_authoritative_open_routing() {
         fs::read_to_string(f.home.join("queue-calls")).unwrap(),
         "insert\n"
     );
+}
+
+#[test]
+fn codex_confirmed_insertion_survives_handoff_without_a_local_plugin_receipt() -> Result<(), String>
+{
+    use cito_native::core::{
+        config::HubTrust,
+        state::{endpoint_takeover_allowed, handoff_confirmed_dispatch, LocalState},
+    };
+    use cito_native::support::{activity_ledger_path, now_ms, process_start};
+    let _discovery = discovery_serial();
+    let mut f = Fixture::new(json!({}));
+    let old = spawn_codex_desktop(&f);
+    let new = spawn_codex_desktop(&f);
+    let identity = |child| json!({"started_at":process_start(f.pid(child)).unwrap()}).to_string();
+    let (old_pid, old_identity, new_pid, new_identity) =
+        (f.pid(old), identity(old), f.pid(new), identity(new));
+    let queue = f.dir.join("queue");
+    script(
+        &queue,
+        "#!/bin/sh\nprintf 'insert\\n' >> \"$HOME/queue-calls\"\n",
+    );
+    f.env
+        .insert("CITO_CODEX_BIN".into(), queue.display().to_string());
+    let local = LocalState::open(&f.state)?;
+    local.db.execute("INSERT INTO local_listeners(hub,listener_id,principal_id,owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status,binding_generation,owner_token,hub_url,endpoint_pid,process_identity) VALUES('local','target','none#alice','alice','host','host','codex','thread','','Target','','workspace','ACTIVE',1,'old','local://',?,?)", &[json!(old_pid),json!(old_identity)])?;
+    local.db.execute("INSERT INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_title,message,created_at,expires_at_ms,state,hub_url,principal_id) VALUES('local','signal','target',1,1,'alice','host','','wake','2026-01-01T00:00:00.000Z',?,'RECEIVED','local://','none#alice')", &[json!(now_ms()+60_000)])?;
+    let previous = local.listener("local", "target")?.unwrap();
+    let claimed = local.claim_wake_batch_for("local", &previous, false, HubTrust::Untrusted)?;
+    let batch = &claimed[0];
+    let wake = |batch: &Value| json!({"op":"wake","session_id":"thread","batch_id":batch["batch_id"],"text":batch["batch_card"],"checkpoint_only":true});
+    let receipt = f.plugin(CODEX, wake(batch));
+    assert_eq!(receipt["continue_wake"], true, "{receipt}");
+    assert_eq!(receipt["queue_confirmed"], true, "{receipt}");
+    assert!(local.finish_wake_batch(
+        &previous,
+        batch,
+        "DISPATCHING",
+        None,
+        receipt["queue_written"] == true,
+        receipt["queue_confirmed"] == true,
+        false,
+        false
+    )?);
+    let candidate = json!({"endpoint_pid":new_pid,"process_identity":new_identity});
+    assert!(!endpoint_takeover_allowed(&previous, &candidate));
+    f.stop(old);
+    assert!(endpoint_takeover_allowed(&previous, &candidate));
+    let count = local.db.transaction(|c| {
+        c.execute("UPDATE local_listeners SET binding_generation=2,owner_token='new',endpoint_pid=?,process_identity=?,dispatcher_token=NULL,lease_until_ms=0", &[json!(new_pid), json!(new_identity)])?;
+        let next = &c.query("SELECT * FROM local_listeners", &[])?[0];
+        handoff_confirmed_dispatch(c, &previous, next)
+    })?;
+    assert_eq!(count, 1);
+    let next = local.listener("local", "target")?.unwrap();
+    let retry = local.claim_wake_batch_for("local", &next, false, HubTrust::Untrusted)?;
+    assert_eq!(retry.len(), 1);
+    let retry = &retry[0];
+    for key in ["batch_id", "batch_card", "batch_expires_at_ms"] {
+        assert_eq!(retry[key], batch[key]);
+    }
+    assert_eq!(retry["queue_confirmed"], 1);
+    assert_eq!(retry["queue_written"], 1);
+    let path = activity_ledger_path(&json!({"state_dir":f.state,"env":f.env}), "codex", "thread");
+    fs::remove_file(path).unwrap();
+    let mut resume = wake(retry);
+    // Confirmation alone still proves insertion if the redundant bit is absent.
+    resume["queue_confirmed"] = json!(retry["queue_confirmed"] == 1);
+    let resumed = f.plugin(CODEX, resume);
+    assert_eq!(resumed["open_confirmed"], true, "{resumed}");
+    assert_eq!(resumed["queue_confirmed"], true, "{resumed}");
+    assert_eq!(
+        fs::read_to_string(f.home.join("queue-calls")).unwrap(),
+        "insert\n"
+    );
+    f.stop(new);
+    Ok(())
 }
 
 #[test]

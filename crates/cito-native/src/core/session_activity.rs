@@ -1275,7 +1275,7 @@ fn desired_badges(
              SELECT rowid FROM (SELECT rowid FROM local_listeners WHERE harness!='human' ORDER BY rowid DESC LIMIT ?)
              UNION SELECT a.rowid FROM json_each(?) k CROSS JOIN local_listeners a
              WHERE a.hub=json_extract(k.value,'$[0]') AND a.listener_id=json_extract(k.value,'$[1]'))
-         ORDER BY (status='ACTIVE') DESC,binding_generation DESC,hub ASC,listener_id ASC",
+         ORDER BY (status='ACTIVE') DESC,l.updated_at DESC,l.rowid DESC",
         &[json!(if include_history { HISTORICAL_BADGES } else { 0 }),json!(json!(keys).to_string())],
     )?;
     let is_live = |row: &Value| {
@@ -1303,8 +1303,9 @@ fn desired_badges(
     }
     let mut desired = BTreeMap::new();
     for (key, rows) in groups {
-        // Input ordering preserves the baseline's ACTIVE/generation/hub tie-break.
-        // A live session outranks historical rows sharing a switched endpoint.
+        // A live binding outranks history. Local registration commit time is
+        // comparable across Hubs; their independent generations are not. Use
+        // the local rowid to break same-millisecond ties deterministically.
         let mut live = rows.iter().copied().filter(|row| is_live(row)).peekable();
         let (target, badge) = if let Some(target) = live.peek().copied() {
             let mut unread = 0;
@@ -2541,7 +2542,11 @@ print(json.dumps(response), flush=True)
     fn badge_failure_retries_and_session_switch_serializes_latest_intent() -> Result<(), String> {
         let mut f = Fixture::new()?;
         f.provider("agent", json!({"badge_delay":0.15,"fail_once":true}))?;
-        let old = f.listener("east", "old", Some(42), 1)?;
+        let old = f.listener("east", "old", Some(42), 17)?;
+        f.state.db.execute(
+            "UPDATE local_listeners SET updated_at=100 WHERE hub='east'",
+            &[],
+        )?;
         let mut activity = SessionActivity::new(&f.config, &f.plugins);
         activity.tick(&f.state, std::slice::from_ref(&old))?;
         // A second DB handle remains usable while the actual provider sleeps.
@@ -2550,15 +2555,25 @@ print(json.dumps(response), flush=True)
         pump(&mut activity, &f, std::slice::from_ref(&old), |_| {
             !f.calls("agent", "update_badge").is_empty()
         })?;
-        f.state.db.execute("UPDATE local_listeners SET session_id='new',binding_generation=2,public_id='new-session-abcdefghijkl' WHERE hub='east'",&[])?;
-        let new = f
-            .state
-            .listener("east", "c_abcdefghijkl")?
-            .ok_or("Missing listener")?;
+        let new = f.listener("west", "new", Some(42), 1)?;
+        f.state.db.execute(
+            "UPDATE local_listeners SET updated_at=200 WHERE hub='west'",
+            &[],
+        )?;
+        // Both receivers can still be live during a cross-Hub switch. Only
+        // the newer session should reach the endpoint, not the larger generation.
+        f.seed(
+            "east",
+            "old-batch",
+            "RECEIVED",
+            Value::Null,
+            now_ms() + 60_000,
+        )?;
+        let live = [old, new];
         for _ in 0..5 {
-            activity.tick(&f.state, std::slice::from_ref(&new))?;
+            activity.tick(&f.state, &live)?;
         }
-        pump(&mut activity, &f, std::slice::from_ref(&new), |a| {
+        pump(&mut activity, &f, &live, |a| {
             a.badges
                 .values()
                 .all(|b| b.sent.as_ref() == Some(&b.desired))

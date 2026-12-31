@@ -27,7 +27,7 @@ fn oidc_network_errors_redact_discovery_paths_and_jwks_query_credentials() {
                 let (status, body) = if jwks_failure && index == 0 {
                     ("200 OK", discovery.as_str())
                 } else {
-                    ("403 Forbidden", "private diagnostic")
+                    ("503 Service Unavailable", "private diagnostic")
                 };
                 write!(
                     socket,
@@ -38,9 +38,19 @@ fn oidc_network_errors_redact_discovery_paths_and_jwks_query_credentials() {
             }
         });
         let verifier = OidcVerifier::new(&issuer, "client").unwrap();
-        let error = verifier.refresh(None).unwrap_err();
+        let header = Header::new(Algorithm::EdDSA);
+        let (_, key) = key_material(header.alg);
+        let token = encode(&header, &json!({}), &key).unwrap();
+        let error = verifier.verify(&token).unwrap_err();
         server.join().unwrap();
-        assert!(error.starts_with("AUTH_UNAVAILABLE:"));
+        assert!(
+            error.starts_with(if jwks_failure {
+                "AUTH_UNAVAILABLE: JWKS"
+            } else {
+                "AUTH_UNAVAILABLE: OIDC discovery"
+            }),
+            "{error}"
+        );
         for secret in ["private-issuer", "private-query", "private diagnostic"] {
             assert!(!error.contains(secret), "{error}");
         }

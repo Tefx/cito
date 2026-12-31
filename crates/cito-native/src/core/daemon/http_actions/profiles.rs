@@ -140,7 +140,7 @@ pub(super) fn set_profile_enabled(
 // Resolve against the same snapshot that the locked write must still match.
 pub(super) struct HubSaveTarget {
     pub(super) name: String,
-    original: Option<String>,
+    pub(super) original: Option<String>,
     reset_name: bool,
 }
 
@@ -353,6 +353,162 @@ pub(in crate::core::daemon) fn remove_hub_alias_owner(
     Ok(())
 }
 
+pub(super) fn remove_hub<S: std::borrow::BorrowMut<DaemonService>>(
+    owner: &Mutex<S>,
+    action: &Value,
+    ui: Option<u64>,
+) -> Result<Value, String> {
+    let hub = action_hub(action)?;
+    if hub == "local" {
+        return Err("INVALID_INPUT: Cannot remove the local hub".into());
+    }
+    let (access, ingress, before) = {
+        let mut guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
+        let s = (*guard).borrow_mut();
+        s.check_action(ui)?;
+        let raw = s.raw_config()?;
+        s.check_profile_generation(action, &raw, hub)?;
+        (s.access.clone(), s.companion.generation, raw)
+    };
+    let path = &access.config.config_path;
+    let target = crate::support::publication_target(path)?;
+    let (publication, expected) = if let Some(backup) = action.get("removed_from") {
+        let backup = backup
+            .as_str()
+            .filter(|path| {
+                target
+                    .to_str()
+                    .and_then(|p| path.strip_prefix(p))
+                    .is_some_and(|suffix| {
+                        suffix.starts_with(".bak.") && crate::support::owned_sidecar(suffix)
+                    })
+            })
+            .ok_or("INVALID_INPUT: Invalid Hub removal backup")?;
+        let backup = Path::new(backup);
+        if backup.is_symlink()
+            || !configured_hubs(&ConfigSnapshot::read(backup)?)?.contains_key(hub)
+        {
+            return Err("NOT_FOUND: Unknown hub".into());
+        }
+        // The CLI already published this removal. Also support backup-only
+        // older CLIs, while pinning the generation we observed at ingress.
+        (Ok(()), removal_generation(&before, hub)?.map(str::to_owned))
+    } else {
+        let next = crate::support::try_random_hex(16)?;
+        let publication = publish_profile_edit(
+            owner,
+            path,
+            &target,
+            |check| {
+                HubAccess::mutate_config_locked(
+                    &target,
+                    |raw| {
+                        if !unchanged_since_discovery(&before, raw) {
+                            return Err(STALE_HUB.into());
+                        }
+                        if raw["hubs"].get(hub).is_none() {
+                            return Err("NOT_FOUND: Unknown hub".into());
+                        }
+                        check_last_enabled_hub(raw, hub)?;
+                        raw["hubs"]
+                            .as_object_mut()
+                            .ok_or("Invalid Hubs")?
+                            .remove(hub);
+                        if let Some(order) = raw.get_mut("hub_order").and_then(Value::as_array_mut)
+                        {
+                            order.retain(|entry| entry.as_str() != Some(hub));
+                        }
+                        let pending = raw
+                            .as_object_mut()
+                            .ok_or("Expected config object")?
+                            .entry(ConfigSnapshot::PENDING_HUB_REMOVALS)
+                            .or_insert_with(|| json!({}));
+                        pending
+                            .as_object_mut()
+                            .ok_or("Invalid pending Hub removals")?
+                            .insert(hub.into(), json!(next));
+                        repair_default_hub(raw);
+                        Ok(())
+                    },
+                    |target, bytes| HubAccess::publish_config(target, bytes, |_| check()),
+                )
+            },
+            |s| {
+                s.check_action(
+                    ui.or_else(|| action.get("expected_profile_generation").map(|_| ingress)),
+                )?;
+                s.check_profile_generation(action, &before, hub)
+            },
+        )?;
+        (publication, Some(next))
+    };
+    super::settle_publication(publication, || {
+        // A later setup may have reused the name. Pin the current file through
+        // teardown and never wait for service under a config publication lock.
+        let cleanup = crate::core::config::with_config_lock(&target, || {
+            let mut guard = owner.try_lock().map_err(|_| "Hub cleanup deferred")?;
+            let s = (*guard).borrow_mut();
+            s.check_action(None)?;
+            let snapshot = ConfigSnapshot::read(path)?;
+            s.reconcile_hub_removal_locked(&snapshot, &target, hub, expected.as_deref())
+        });
+        let reload = (*owner.lock().map_err(|_| "Daemon lock poisoned")?)
+            .borrow_mut()
+            .reload_current();
+        match (cleanup, reload) {
+            (Ok(()), result) | (result, Ok(())) => result,
+            (Err(cleanup), Err(reload)) => Err(format!("{cleanup}; {reload}")),
+        }
+    })
+}
+
+pub(super) fn removal_generation<'a>(raw: &'a Value, hub: &str) -> Result<Option<&'a str>, String> {
+    let Some(marker) = raw.get(ConfigSnapshot::PENDING_HUB_REMOVALS) else {
+        return Ok(None);
+    };
+    marker
+        .as_object()
+        .ok_or("Invalid pending Hub removals")?
+        .get(hub)
+        .map(|generation| {
+            generation
+                .as_str()
+                .filter(|generation| {
+                    generation.len() == 32
+                        && generation
+                            .bytes()
+                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                })
+                .ok_or_else(|| "Invalid pending Hub removal generation".into())
+        })
+        .transpose()
+}
+
+fn removal_inventory(
+    snapshot: &ConfigSnapshot,
+    path: &Path,
+    target: &Path,
+    hub: &str,
+) -> Result<(String, Map<String, Value>), String> {
+    snapshot.check_current(path)?;
+    let (default, remaining, _) = snapshot.normalized()?;
+    let raw = snapshot.raw_config()?;
+    if crate::support::publication_target(path)? != target
+        || remaining.contains_key(hub)
+        || crate::core::config::pending_hub_rename(
+            raw.as_object().ok_or("Expected config object")?,
+        )?
+        .is_some_and(|intent| intent.from == hub)
+    {
+        return Err("STALE_GENERATION: Hub changed after removal".into());
+    }
+    let default = std::env::var("CITO_HUB")
+        .ok()
+        .filter(|h| !h.trim().is_empty())
+        .unwrap_or(default);
+    Ok((default, remaining))
+}
+
 fn aliases_at_endpoint(db: &Connection, alias: &str, url: &str) -> Result<Vec<Value>, String> {
     let mut rows = db.query(
         "SELECT hub_url,target_hub FROM local_hub_aliases WHERE alias=? ORDER BY hub_url",
@@ -419,6 +575,79 @@ pub(in crate::core::daemon) fn repoint_hub_aliases(
 pub(super) enum HubSave {
     Durable { maintenance: Result<(), String> },
     Unverified(AtomicWriteError),
+    Superseded(String),
+}
+
+pub(super) struct PreparedHubSave {
+    candidate: Value,
+    saved_config: Value,
+    before_profile: Option<Value>,
+    after: Option<(String, Map<String, Value>, Option<Value>)>,
+    rename: Option<PendingHubRename>,
+    policy: Option<(crate::core::transport::HubClient, bool)>,
+}
+
+impl PreparedHubSave {
+    pub(super) fn publish(
+        &self,
+        access: &HubAccess,
+        config_target: &Path,
+        target: &HubSaveTarget,
+        before: &Value,
+        review: Option<&Value>,
+        validate: impl FnOnce() -> Result<(), String>,
+    ) -> Result<Result<(), AtomicWriteError>, String> {
+        HubAccess::mutate_config_locked(
+            config_target,
+            |raw| {
+                if !unchanged_since_discovery(before, raw) {
+                    return Err(
+                        "INVALID_INPUT: Configuration changed during discovery; retry".into(),
+                    );
+                }
+                let journal = raw.get(ConfigSnapshot::PENDING_HUB_REMOVALS).cloned();
+                *raw = self.candidate.clone();
+                let fields = raw.as_object_mut().ok_or("Expected config object")?;
+                if let Some(journal) = journal {
+                    fields.insert(ConfigSnapshot::PENDING_HUB_REMOVALS.into(), journal);
+                } else {
+                    fields.remove(ConfigSnapshot::PENDING_HUB_REMOVALS);
+                }
+                Ok(())
+            },
+            |path, bytes| {
+                HubAccess::publish_config(path, bytes, |_| {
+                    validate()?;
+                    if self.rename.is_some() {
+                        let token =
+                            crate::core::login::cache_path(&access.config.state_dir, &target.name)?;
+                        match fs::symlink_metadata(token) {
+                            Ok(_) => {
+                                return Err(
+                                    "INVALID_INPUT: Destination Hub credentials already exist"
+                                        .into(),
+                                )
+                            }
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                            Err(error) => return Err(error.to_string()),
+                        }
+                    }
+                    // The config lock still pins the pre-edit account, not the proposed access mode.
+                    if let Some(intent) = review {
+                        let invite = admit_invite_review(intent, before)?;
+                        if invite.oidc_target().is_some() {
+                            invite.check_review(intent, before, &access.config.state_dir)?;
+                        }
+                    }
+                    if let Some((slot, enabled)) = &self.policy {
+                        slot.check_current()?;
+                        access.queue_device_policy(slot, *enabled)?;
+                    }
+                    Ok(())
+                })
+            },
+        )
+    }
 }
 
 impl DaemonService {
@@ -444,12 +673,76 @@ impl DaemonService {
         Ok(())
     }
 
+    /// Reload can observe a removal from a file edit. Pin the fresh file
+    /// before deleting state, without waiting behind a config writer.
     pub(in crate::core::daemon) fn purge_hub_state(
         &mut self,
         hub: &str,
         remaining: &Map<String, Value>,
         default_hub: &str,
     ) -> Result<(), String> {
+        let path = self.config.config_path.clone();
+        let target = crate::support::publication_target(&path)?;
+        let deadline = Instant::now() + Duration::from_millis(10);
+        crate::core::config::with_config_lock_cancellable(
+            &target,
+            || {
+                if Instant::now() >= deadline {
+                    return Err("UNAVAILABLE: Hub removal is waiting for the config lock".into());
+                }
+                Ok(())
+            },
+            || {
+                let snapshot = ConfigSnapshot::read(&path)?;
+                let raw = snapshot.raw_config()?;
+                let (current_default, current) = removal_inventory(&snapshot, &path, &target, hub)?;
+                // Journaled removals belong to the reconciler, including retries
+                // after startup. Reload need only revoke the old live authority.
+                if removal_generation(&raw, hub)?.is_some() {
+                    self.teardown_hub_runtime(hub)?;
+                    self.hub_workers.hubs.remove(hub);
+                    return Ok(());
+                }
+                if &current != remaining || current_default != default_hub {
+                    return Err(STALE_HUB.into());
+                }
+                self.purge_hub_state_locked(hub, remaining, default_hub)
+            },
+        )
+    }
+
+    pub(super) fn reconcile_hub_removal_locked(
+        &mut self,
+        snapshot: &ConfigSnapshot,
+        target: &Path,
+        hub: &str,
+        expected: Option<&str>,
+    ) -> Result<(), String> {
+        let path = self.config.config_path.clone();
+        let (default, remaining) = removal_inventory(snapshot, &path, target, hub)?;
+        if removal_generation(&snapshot.raw_config()?, hub)? != expected {
+            return Err("STALE_GENERATION: Hub removal generation changed".into());
+        }
+        if expected.is_some() {
+            fsync_dir(target.parent().ok_or("Missing config directory")?)
+                .map_err(|e| format!("Cannot sync Hub removal journal: {e}"))?;
+        }
+        self.purge_hub_state_locked(hub, &remaining, &default)?;
+        if let Some(generation) = expected {
+            fsync_dir(&self.config.state_dir)
+                .map_err(|e| format!("Cannot sync Hub credential directory: {e}"))?;
+            snapshot.complete_hub_removal_locked(&path, target, hub, generation)?;
+        }
+        Ok(())
+    }
+
+    fn purge_hub_state_locked(
+        &mut self,
+        hub: &str,
+        remaining: &Map<String, Value>,
+        default_hub: &str,
+    ) -> Result<(), String> {
+        let token = crate::core::login::cache_path(&self.config.state_dir, hub)?;
         self.teardown_hub_runtime(hub)?;
         self.state.db.transaction(|db| {
             self.state.invalidate_activity_snapshots()?;
@@ -459,7 +752,6 @@ impl DaemonService {
             remove_hub_alias_owner(db, hub)?;
             prune_hub_aliases(db, remaining, default_hub)
         })?;
-        let token = crate::core::login::cache_path(&self.config.state_dir, hub)?;
         self.hub_workers.hubs.remove(hub);
         // APFS may resolve a lowercase lookup to another Hub's unmigrated
         // legacy credential. Only the actual directory spelling proves ownership.
@@ -475,15 +767,14 @@ impl DaemonService {
         Ok(())
     }
 
-    pub(super) fn save_hub(
-        &mut self,
+    pub(super) fn prepare_hub_save(
+        &self,
         action: &Value,
         target: &HubSaveTarget,
         replay_destination: Option<&str>,
         before: &Value,
         trust_choice: Option<&Value>,
-        review: Option<&Value>,
-    ) -> Result<HubSave, String> {
+    ) -> Result<PreparedHubSave, String> {
         let editing = target.original.is_some();
         let original = target.original.clone().unwrap_or_default();
         let reset_name = target.reset_name;
@@ -718,42 +1009,77 @@ impl DaemonService {
         } else {
             None
         };
-        let commit = |raw: &mut Value| {
-            self.check_profile_generation(action, raw, &original)?;
-            if before != raw {
-                return Err("INVALID_INPUT: Configuration changed during discovery; retry".into());
-            }
-            *raw = candidate;
-            Ok(())
+        let policy_slot = self
+            .slots
+            .get(if editing { &original } else { &target.name });
+        let policy = if let Some(slot) = policy_slot {
+            self.normalized_hub_profile(&candidate, &target.name)?
+                .filter(|profile| {
+                    same_profile_authority(&slot.config, profile)
+                        && slot.config["user"]
+                            .as_str()
+                            .unwrap_or(&self.config.user)
+                            .eq_ignore_ascii_case(
+                                profile["user"].as_str().unwrap_or(&self.config.user),
+                            )
+                        && (slot.config["autoListen"] == true) != (profile["autoListen"] == true)
+                })
+                .map(|profile| (slot.clone(), profile["autoListen"] == true))
+        } else {
+            None
         };
-        let publication = self.mutate_config_checked(commit, |_| {
-            if editing && original != target.name && source_profile.is_object() {
-                let token = crate::core::login::cache_path(&self.config.state_dir, &target.name)?;
-                match fs::symlink_metadata(token) {
-                    Ok(_) => {
-                        return Err(
-                            "INVALID_INPUT: Destination Hub credentials already exist".into()
-                        )
-                    }
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(error.to_string()),
-                }
-            }
-            // The config lock still pins the pre-edit account, not the proposed access mode.
-            if let Some(intent) = review {
-                let invite = admit_invite_review(intent, before)?;
-                if invite.oidc_target().is_some() {
-                    invite.check_review(intent, before, &self.config.state_dir)?;
-                }
-            }
-            Ok(())
-        })?;
+        Ok(PreparedHubSave {
+            candidate,
+            saved_config,
+            before_profile,
+            after,
+            rename,
+            policy,
+        })
+    }
+
+    pub(super) fn finish_hub_save(
+        &mut self,
+        prepared: PreparedHubSave,
+        target: &HubSaveTarget,
+        before: &Value,
+        publication: Result<(), AtomicWriteError>,
+    ) -> Result<HubSave, String> {
+        let PreparedHubSave {
+            candidate,
+            saved_config,
+            before_profile,
+            after,
+            rename,
+            ..
+        } = prepared;
+        let editing = target.original.is_some();
+        let original = target.original.clone().unwrap_or_default();
+        let source_profile = &before["hubs"][&original];
+        let before_effective = before_profile
+            .as_ref()
+            .and_then(|profile| profile["url"].as_str().map(str::to_owned));
+        let canonical_endpoint =
+            |url: Option<&str>| url.and_then(|url| canonical_hub_endpoint(url).ok());
+        let before_endpoint = canonical_endpoint(before_effective.as_deref());
         match publication {
             Ok(()) => (),
             Err(AtomicWriteError::NotPublished(error)) => return Err(error),
             Err(error @ AtomicWriteError::Published { .. }) => {
                 return Ok(HubSave::Unverified(error));
             }
+        }
+        let maintenance = self.raw_config().and_then(|raw| {
+            if ["hubs", "default_hub", "user"]
+                .iter()
+                .any(|&key| raw[key] != candidate[key])
+            {
+                return Err(STALE_HUB.into());
+            }
+            Ok(())
+        });
+        if let Err(error) = maintenance {
+            return Ok(HubSave::Superseded(error));
         }
         if editing && original != "local" && !source_profile.is_object() {
             // The committed rename was verified above; no runtime work to repeat.
@@ -781,7 +1107,7 @@ impl DaemonService {
                 let after_url = configured_hub_url(&saved_config);
                 let maintenance = self.state.db.transaction(|db| {
                     // A spelling-only edit leaves the renamed profile and its replay receipt valid.
-                    if configured_hub_url(&source_profile) == after_url || !same_effective_hub_config(&source_profile, &saved_config) {
+                    if configured_hub_url(source_profile) == after_url || !same_effective_hub_config(source_profile, &saved_config) {
                         db.execute(
                             "UPDATE local_hub_aliases SET source_config=CASE WHEN route_url='' THEN 'null' END WHERE target_hub=?1",
                             &[json!(name)],
@@ -859,11 +1185,12 @@ impl DaemonService {
         let new_token = crate::core::login::cache_path(&self.config.state_dir, name)?;
         // Keep the marker durable through both commits. An interrupted cleanup
         // replays the same keyed updates and never overwrites a second credential.
-        let publication = self.mutate_config_checked(|raw| {
-            if raw != before { return Err("STALE_GENERATION: Configuration changed during Hub rename".into()); }
-            raw.as_object_mut().unwrap().remove("pending_hub_rename");
-            Ok(())
-        }, |target| {
+        let path = &self.config.config_path;
+        let target = crate::support::publication_target(path)?;
+        let migrate = |target: &Path| {
+            if crate::support::publication_target(path)? != target {
+                return Err(STALE_HUB.into());
+            }
             // The journal may be visible after an earlier publication whose
             // directory sync failed. Make it durable before moving any state.
             let config_dir = target.parent().ok_or("Missing config directory")?;
@@ -912,7 +1239,36 @@ impl DaemonService {
             // Also sync on replay, when the old entry may already be gone.
             fsync_dir(&self.config.state_dir)
                 .map_err(|e| format!("Cannot sync Hub credential directory: {e}"))
-        })?;
+        };
+        // Recovery holds service. An external writer must not block service;
+        // leave the durable intent for the next reload if the file is busy.
+        let deadline = Instant::now() + Duration::from_millis(10);
+        let publication = crate::core::config::with_config_lock_cancellable(
+            &target,
+            || {
+                if Instant::now() >= deadline {
+                    return Err(
+                        "UNAVAILABLE: Hub rename cleanup is waiting for the config lock".into(),
+                    );
+                }
+                Ok(())
+            },
+            || {
+                HubAccess::mutate_config_locked(
+                    &target,
+                    |raw| {
+                        if !unchanged_since_discovery(before, raw) {
+                            return Err(
+                                "STALE_GENERATION: Configuration changed during Hub rename".into(),
+                            );
+                        }
+                        raw.as_object_mut().unwrap().remove("pending_hub_rename");
+                        Ok(())
+                    },
+                    |target, bytes| HubAccess::publish_config(target, bytes, migrate),
+                )
+            },
+        )?;
         if let Err(AtomicWriteError::NotPublished(error)) = publication {
             return Err(error);
         }

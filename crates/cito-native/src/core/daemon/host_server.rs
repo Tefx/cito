@@ -69,11 +69,24 @@ impl HostChange {
 
 pub(super) type HostChecks = HashMap<host_hub::HostLookup, bool>;
 
+// `applied_config` normally contains a settings object. This sentinel pins a
+// stopped listener across failed preference writes; only an explicit enable
+// can resume sharing.
+pub(super) const STOPPED_OVERRIDE: Value = Value::Bool(false);
+
 // Replace observations rather than accumulating historical DNS names. Bind
 // each answer to the exact listener and never resolve while holding service.
 pub(super) fn resolve_hosts(
     raw: &Value,
     address: Option<SocketAddr>,
+) -> Result<HostChecks, String> {
+    scan_hosts(raw, address, true)
+}
+
+fn scan_hosts(
+    raw: &Value,
+    address: Option<SocketAddr>,
+    require_complete: bool,
 ) -> Result<HostChecks, String> {
     let mut checks = HostChecks::new();
     if address.is_some() {
@@ -83,15 +96,23 @@ pub(super) fn resolve_hosts(
             .ok()
             .filter(|h| !h.trim().is_empty())
             .unwrap_or(default);
+        let deadline = std::time::Instant::now() + host_hub::HostLookup::BUDGET;
         for (name, mut profile) in hubs {
             for effective in [false, true] {
                 if effective {
                     crate::plugins::apply_hub_url_override(&name, &default, &mut profile)?;
                 }
                 if let Err(lookup) = host_hub::classify_host(string(&profile, "url"), address) {
-                    checks
-                        .entry(lookup)
-                        .or_insert_with_key(host_hub::HostLookup::resolve);
+                    if let std::collections::hash_map::Entry::Vacant(entry) = checks.entry(lookup) {
+                        match entry.key().resolve_until(deadline) {
+                            Ok(own) => {
+                                entry.insert(own);
+                            }
+                            Err(error) if require_complete => return Err(error),
+                            // Reload defers this endpoint until a later observation.
+                            Err(_) => {}
+                        }
+                    }
                 }
             }
         }
@@ -119,7 +140,7 @@ pub(super) fn refresh_host<S: BorrowMut<DaemonService>>(owner: &Mutex<S>) -> Res
         .as_ref()
         .map(|server| server.address);
     drop(guard);
-    let checks = resolve_hosts(&raw, address)?;
+    let checks = scan_hosts(&raw, address, false)?;
     let mut guard = owner.lock().map_err(|_| "Daemon lock poisoned")?;
     let s = (*guard).borrow_mut();
     if s.host.server.as_ref().map(|server| server.address) == address
@@ -182,6 +203,9 @@ impl DaemonService {
     }
 
     fn prepare_host_reload(&mut self, host: &Value) -> Result<HostChange, String> {
+        if self.host.applied_config.as_ref() == Some(&STOPPED_OVERRIDE) {
+            return Ok(HostChange::Unchanged);
+        }
         let running = self.host.server.as_ref().is_some_and(HubServer::is_running);
         let advertised_config = self
             .host
