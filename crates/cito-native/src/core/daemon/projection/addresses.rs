@@ -26,7 +26,13 @@ pub(in crate::core::daemon) fn include_local_peers(
         "SELECT * FROM local_listeners WHERE hub=? AND status='ACTIVE'",
         &[json!(slot.name)],
     ) {
-        for mut row in rows {
+        for mut row in rows.into_iter().filter(|row| {
+            slot.matches_endpoint(crate::core::identity::string(row, "hub_url"))
+                && crate::core::auth::principal_matches(
+                    crate::core::identity::string(row, "principal_id"),
+                    &slot.identity,
+                )
+        }) {
             if let Some(cached) = peers
                 .iter_mut()
                 .find(|p| p["listener_id"] == row["listener_id"])

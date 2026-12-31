@@ -4,8 +4,8 @@ use super::super::{DaemonService, HubAccess};
 use super::{project_fields, HubSample};
 use crate::core::{
     auth::principal_ids_equal,
-    hub::configured_auth_mode,
-    identity::{hash, string},
+    hub::{configured_auth_mode, HubEngine},
+    identity::string,
     lease::{attachment_availability, evaluate_node_lease, registration_now},
 };
 use crate::plugins::now_ms;
@@ -44,8 +44,8 @@ pub(super) fn agent_message_reachable(row: &Value, connected: bool) -> bool {
         && row.get("node_availability").unwrap_or(&row["availability"]) == "ACTIVE"
 }
 
-pub(in crate::core::daemon) fn scope_generation(listener: &str, revision: u64) -> String {
-    hash(&json!([listener, revision]).to_string())
+pub(in crate::core::daemon) fn scope_generation(reg: &Value) -> String {
+    HubEngine::directory_scope_generation(reg)
 }
 
 impl DaemonService {
@@ -112,26 +112,20 @@ impl DaemonService {
     ) -> Result<(), String> {
         let channel = format!("{}:{}", self.host_id, string(row, "harness"));
         let now = now_ms();
-        let (availability, node_availability) = sample
-            .directory
-            .iter()
-            .find(|remote| {
-                remote["listener_id"] == row["listener_id"]
-                    && principal_ids_equal(
-                        string(remote, "principal_id"),
-                        string(row, "principal_id"),
-                    )
-                    && crate::core::registration::remote_matches_listener(remote, row, &channel)
-            })
-            .map_or(("ACTIVE", "ACTIVE"), |remote| {
-                let node = evaluate_node_lease(remote, now);
-                let device = remote["channels"].as_object().map_or(node, |channels| {
-                    channels.get(&channel).map_or("UNLISTENED", |route| {
-                        attachment_availability(route, registration_now(remote, now))
-                    })
-                });
-                (device, node)
+        let remote = sample.directory.iter().find(|remote| {
+            remote["listener_id"] == row["listener_id"]
+                && principal_ids_equal(string(remote, "principal_id"), string(row, "principal_id"))
+                && crate::core::registration::remote_matches_listener(remote, row, &channel)
+        });
+        let (availability, node_availability) = remote.map_or(("ACTIVE", "ACTIVE"), |remote| {
+            let node = evaluate_node_lease(remote, now);
+            let device = remote["channels"].as_object().map_or(node, |channels| {
+                channels.get(&channel).map_or("UNLISTENED", |route| {
+                    attachment_availability(route, registration_now(remote, now))
+                })
             });
+            (device, node)
+        });
         let explicit = row["hub_title_explicit"] == 1;
         *row = project_fields(row, SESSION_FIELDS);
         row["availability"] = json!(availability);
@@ -145,7 +139,7 @@ impl DaemonService {
             row["host_name"] =
                 json!(sample.device_host_name(&self.host_id, true, string(row, "host_name")));
         }
-        self.project_session_controls(row, sample);
+        self.project_session_controls(row, sample, remote, Some(&self.host_id));
         row["custom_title"] = json!(
             explicit
                 || self
@@ -166,12 +160,18 @@ impl DaemonService {
 }
 
 impl HubAccess {
-    pub(super) fn project_session_controls(&self, row: &mut Value, sample: &HubSample) {
+    pub(super) fn project_session_controls(
+        &self,
+        row: &mut Value,
+        sample: &HubSample,
+        remote: Option<&Value>,
+        selected_host: Option<&str>,
+    ) {
         let slot = self.slots.get(string(row, "hub"));
         let own = slot.is_some_and(|slot| {
             crate::core::auth::principal_matches(string(row, "principal_id"), &slot.identity)
         }) || row["is_self_principal"] == true;
-        let local = (row["host_id"] == self.host_id)
+        let local = (own && selected_host.is_none_or(|host| host == self.host_id))
             .then(|| {
                 self.state
                     .listener(string(row, "hub"), string(row, "listener_id"))
@@ -181,6 +181,18 @@ impl HubAccess {
             .flatten()
             .filter(|listener| {
                 listener["status"] == "ACTIVE"
+                    && listener["host_id"] == self.host_id
+                    && (selected_host.is_some()
+                        || remote.is_some_and(|reg| {
+                            let channel =
+                                format!("{}:{}", self.host_id, string(listener, "harness"));
+                            (reg["channels"][&channel]["host_id"] == self.host_id
+                                || (reg.get("channels").is_none()
+                                    && reg["host_id"] == self.host_id))
+                                && crate::core::registration::remote_matches_listener(
+                                    reg, listener, &channel,
+                                )
+                        }))
                     && slot.is_some_and(|s| {
                         s.matches_endpoint(string(listener, "hub_url"))
                             && crate::core::auth::principal_matches(
@@ -190,7 +202,10 @@ impl HubAccess {
                     })
             });
         if let Some(listener) = &local {
-            row["listen_mode"] = listener["listen_mode"].clone();
+            if selected_host.is_some() || row["attachments"].as_array().is_none_or(|a| a.len() <= 1)
+            {
+                row["listen_mode"] = listener["listen_mode"].clone();
+            }
             row["local_binding"] = crate::core::registration::binding_stamp(Some(listener));
         }
         let connected =
@@ -201,27 +216,60 @@ impl HubAccess {
             device.is_some_and(|status| status["supports_remote_management"] == true);
         let agent = row["harness"] != "human";
         let local_controls = own && local.is_some();
-        let remote_node = own && supports_hub && connected;
-        let available = |row: &Value| {
-            matches!(
-                row["availability"].as_str(),
-                Some("ACTIVE" | "DISCONNECTED_RETAINED")
-            )
+        // The Hub can manage a Node even when this Mac has no enrolled device.
+        let remote_node = remote.filter(|_| {
+            own && connected && agent && (supports_hub || sample.management.summary.is_some())
+        });
+        let now = remote_node.map_or_else(now_ms, |reg| {
+            registration_now(reg, slot.map_or_else(now_ms, |slot| slot.server_now()))
+        });
+        let review = |host: Option<&str>| {
+            remote_node.and_then(|reg| HubEngine::directory_node_review(reg, host, now))
         };
-        let host = string(row, "host_id");
-        let remote_attachment = remote_node
-            && !host.is_empty()
-            && row["attachments"]
-                .as_array()
-                .filter(|routes| !routes.is_empty())
-                .map_or_else(
-                    || available(row),
-                    |routes| {
-                        routes
-                            .iter()
-                            .any(|route| route["host_id"] == host && available(route))
-                    },
-                );
+        let mut remote_attachment = false;
+        let mut selected_mode = None;
+        for attachment in row["attachments"].as_array_mut().into_iter().flatten() {
+            if let Some(host) = attachment["host_id"]
+                .as_str()
+                .filter(|host| !host.is_empty())
+            {
+                let checked = review(Some(host));
+                let local_mode = local
+                    .as_ref()
+                    .filter(|_| host == self.host_id)
+                    .and_then(|local| local["listen_mode"].as_str());
+                let remote_mode = remote.and_then(|reg| {
+                    reg["channels"][string(attachment, "channel_id")]["listen_mode"]
+                        .as_str()
+                        .or_else(|| {
+                            reg["listen_mode"]
+                                .as_str()
+                                .filter(|_| reg["host_id"] == host)
+                        })
+                });
+                // The button label and review must come from the same pre-image.
+                let mode = if checked.is_some() {
+                    remote_mode.or(local_mode)
+                } else {
+                    local_mode.or(remote_mode)
+                };
+                if selected_host == Some(host) {
+                    selected_mode = mode;
+                }
+                if let Some(mode) = mode {
+                    attachment["listen_mode"] = json!(mode);
+                }
+                if let Some(checked) = checked {
+                    remote_attachment = true;
+                    attachment["control_review"] = checked;
+                }
+            }
+        }
+        if let Some(mode) = selected_mode {
+            row["listen_mode"] = json!(mode);
+        }
+        let rename = review(None);
+        row["rename_review"] = json!(rename);
         row["is_self_principal"] = json!(own);
         row["can_message"] = json!(agent_message_reachable(row, connected));
         row["can_set_scope"] = json!(
@@ -229,7 +277,7 @@ impl HubAccess {
                 && slot.is_some_and(|slot| configured_auth_mode(&slot.config) == Some("oidc"))
         );
         row["can_pin"] = json!(agent && (local_controls || remote_attachment));
-        row["can_rename"] = json!(agent && connected && (local_controls || remote_node));
+        row["can_rename"] = json!(agent && connected && (local_controls || rename.is_some()));
         row["can_stop"] = json!(agent && (local_controls || remote_attachment));
         row["can_manage_trust"] = json!(supports_hub && connected);
         row["supports_remote_management"] = json!(supports_device);

@@ -172,6 +172,7 @@ impl DaemonService {
             return Ok(());
         }
         let op = string(action, "op");
+        super::super::hub_control::validate_companion_node_control(action)?;
         if op == "unlisten_all" && action.get("expected_stop").is_none() {
             return Err("INVALID_INPUT: This Mac Stop All requires a review".into());
         }

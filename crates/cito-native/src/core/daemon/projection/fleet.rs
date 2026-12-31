@@ -41,7 +41,7 @@ pub(super) fn project_fleet_counts(hub: &mut Value, fleet: &[Value]) {
     hub["fleet_offline_count"] = json!(offline);
 }
 
-fn device_attachment(
+pub(super) fn device_attachment(
     row: &Value,
     host: &str,
     name: &str,
@@ -142,18 +142,22 @@ impl DaemonService {
                 entry
             };
             let local_name = sample.device_host_name(&self.host_id, true, effective_host_name);
-            let project_device = |entry, mut attachment: Value, mode: &str| {
-                if attachment["is_local"] != true {
-                    let name = sample.device_host_name(string(&attachment, "host_id"), false, "");
-                    if !name.is_empty() {
-                        attachment["host_name"] = json!(name);
-                        attachment["display_name"] = json!(name);
+            let project_device =
+                |entry, mut attachment: Value, mode: &str, remote: Option<&Value>| {
+                    let host = string(&attachment, "host_id").to_owned();
+                    if attachment["is_local"] != true {
+                        let name =
+                            sample.device_host_name(string(&attachment, "host_id"), false, "");
+                        if !name.is_empty() {
+                            attachment["host_name"] = json!(name);
+                            attachment["display_name"] = json!(name);
+                        }
                     }
-                }
-                let mut entry = Self::fleet_device_fields(entry, attachment, mode, local_name);
-                self.project_session_controls(&mut entry, sample);
-                entry
-            };
+                    let mut entry = Self::fleet_device_fields(entry, attachment, mode, local_name);
+                    self.project_session_controls(&mut entry, sample, remote, Some(&host));
+                    entry
+                };
+            let mut owned_nodes = HashMap::new();
             for row in &sample.directory {
                 if !principal_ids_equal(
                     string(row, "principal_id"),
@@ -162,6 +166,7 @@ impl DaemonService {
                     continue;
                 }
                 let node = string(row, "listener_id");
+                owned_nodes.insert(node, row);
                 if row["channels"].is_object() {
                     let mut common = None;
                     for attachment in attachments(row, &self.host_id, now) {
@@ -178,7 +183,7 @@ impl DaemonService {
                         let common = common.get_or_insert_with(|| project_node(row));
                         devices.insert(
                             (node, host),
-                            project_device(common.clone(), attachment, mode),
+                            project_device(common.clone(), attachment, mode, Some(row)),
                         );
                     }
                 } else {
@@ -198,6 +203,7 @@ impl DaemonService {
                                 project_node(row),
                                 attachment,
                                 row["listen_mode"].as_str().unwrap_or("manual"),
+                                Some(row),
                             ),
                         );
                     }
@@ -229,6 +235,7 @@ impl DaemonService {
                         project_node(row),
                         attachment,
                         row["listen_mode"].as_str().unwrap_or("manual"),
+                        owned_nodes.get(string(row, "listener_id")).copied(),
                     ),
                 );
             }

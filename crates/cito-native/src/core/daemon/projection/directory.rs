@@ -1,7 +1,7 @@
 //! Directory membership, peer rows, local candidates, and invalidation.
 
 use super::super::{DaemonService, HubAccess};
-use super::{scope_generation, HubSample};
+use super::{fleet::device_attachment, scope_generation, HubSample};
 use crate::core::{
     hub::configured_auth_mode,
     identity::{hash, iso, string},
@@ -165,7 +165,23 @@ impl HubAccess {
             )
             .as_str());
         }
-        let attachments = attachments(row, &self.host_id, now);
+        let mut attachments = attachments(row, &self.host_id, now);
+        if crate::core::lease::legacy_registration(row) && row["harness"] != "human" {
+            let host = string(row, "host_id");
+            let availability = evaluate_node_lease(row, now);
+            if !host.is_empty()
+                && host != "hub"
+                && matches!(availability, "ACTIVE" | "DISCONNECTED_RETAINED")
+            {
+                attachments.push(device_attachment(
+                    row,
+                    host,
+                    string(row, "host_name"),
+                    availability,
+                    host == self.host_id,
+                ));
+            }
+        }
         // A Human Node has no canonical device. Show the local device or an
         // unambiguous remote device without changing the Node's address.
         if row["harness"] == "human" {
@@ -185,12 +201,9 @@ impl HubAccess {
             .collect::<Vec<_>>());
         result["attachments"] = json!(attachments);
         result["availability"] = json!(evaluate_node_lease(row, now));
-        self.project_session_controls(&mut result, sample);
-        if result["is_self_principal"] == true {
-            if let Some(revision) = row["directory_kv_revision"].as_u64() {
-                result["scope_generation"] =
-                    json!(scope_generation(string(row, "listener_id"), revision));
-            }
+        self.project_session_controls(&mut result, sample, Some(row), None);
+        if result["is_self_principal"] == true && row["directory_kv_revision"].is_u64() {
+            result["scope_generation"] = json!(scope_generation(row));
         }
         if row["harness"] == "human" {
             let human = self.project_human(
@@ -463,7 +476,7 @@ impl DaemonService {
             "SELECT * FROM session_custom_titles ORDER BY harness,session_id",
             &[],
         )?;
-        let listeners = self.state.db.query("SELECT hub, listener_id, status, scope, title, cwd, repo, branch, about, binding_generation, listen_mode, user_stopped FROM local_listeners WHERE harness!='human' AND status!='FENCED_INACTIVE' ORDER BY hub,listener_id", &[])?;
+        let listeners = self.state.db.query("SELECT hub, listener_id, principal_id, owner_user, host_id, owner_token, status, scope, title, cwd, repo, branch, about, binding_generation, listen_mode, user_stopped FROM local_listeners WHERE harness!='human' AND status!='FENCED_INACTIVE' ORDER BY hub,listener_id", &[])?;
         let mut listeners_by_hub = BTreeMap::<&str, Vec<&Value>>::new();
         for row in &listeners {
             listeners_by_hub
@@ -506,6 +519,14 @@ impl DaemonService {
                         caps.status(),
                         caps.auth_valid(),
                         slot.route_trust().as_str(),
+                        slot.identity["principal_id"],
+                        slot.identity["owner_user"],
+                        configured_auth_mode(&slot.config),
+                        slot.local.is_some()
+                            || slot
+                                .management
+                                .lock()
+                                .is_ok_and(|m| m.supported || m.summary.is_some()),
                         availability
                     ])
                 });
@@ -514,6 +535,8 @@ impl DaemonService {
                     &json!([
                         self.hub_authority_epoch(name),
                         enabled.contains(name),
+                        // Only the old and new defaults can change address qualification.
+                        *name == self.config.default_hub,
                         remote,
                         local,
                         local_revision

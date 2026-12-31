@@ -850,6 +850,147 @@ fn directory_scope_preserves_unconstrained_search_with_one_enabled_hub() -> Resu
 }
 
 #[test]
+fn directory_resolver_membership_and_address_revision_follow_only_relevant_hubs(
+) -> Result<(), String> {
+    let mut f = Fixture::new()?;
+    let s = &mut f.service;
+    s.action(&json!({"op":"setup_set_default_hub","hub":"local"}))?;
+    let ui = Arc::new(UiMailbox::default());
+    s.companion.mailbox = Some(ui.clone());
+    let joined = s.listen(
+        "work",
+        &json!({"about":"Membership review","scope":"workspace"}),
+        &json!({"harness":"agent","session_id":"membership"}),
+    )?;
+    let id = string(&joined, "canonical_listener_id");
+    let query = |s: &mut DaemonService, selector: &str| -> Result<Value, String> {
+        s.action(&json!({"op":"query_directory","hub":selector,"query":"Membership review","request_id":selector}))?;
+        ui.pending
+            .lock()
+            .map_err(|error| error.to_string())?
+            .drain(..)
+            .filter_map(|(_, bytes)| serde_json::from_slice::<Value>(&bytes).ok())
+            .find(|frame| frame["request_id"] == selector)
+            .ok_or("Missing Directory projection".into())
+    };
+    let revision = |s: &DaemonService| -> Result<Value, String> {
+        Ok(s.snapshot()?["directory_revision"].clone())
+    };
+    let row = |frame: &Value| -> Result<Value, String> {
+        frame["peers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|row| row["listener_id"] == id)
+            .cloned()
+            .ok_or("Missing searched node".into())
+    };
+    let exact = query(s, "work")?;
+    assert_eq!(
+        exact["directory_membership"],
+        json!({"exact":["work"],"folded":[]})
+    );
+    let folded = query(s, "WORK")?;
+    assert_eq!(
+        folded["directory_membership"],
+        json!({"exact":[],"folded":["work"]})
+    );
+    assert_eq!(folded["effective_scope"]["hubs"], json!(["work"]));
+    let first_row = row(&exact)?;
+    assert_eq!(
+        crate::core::primitives::split_scoped_id(string(&first_row, "display_address"))
+            .map(|(hub, _)| hub),
+        Some("work")
+    );
+    let initial = revision(s)?;
+    let other_engine = TestEngine(HubEngine::open(&f.root.join("other"))?);
+    let other =
+        other_engine.start_server("127.0.0.1", 0, HubAuth::new("none", None, None, None)?)?;
+    s.mutate_config(|raw| {
+        raw["hubs"]["Work"] =
+            json!({"url":format!("http://{}", other.address),"user":"bob","autoListen":false});
+        Ok(())
+    })?;
+    s.reload_slots()?;
+    if let Some(worker) = s
+        .hub_workers
+        .workers
+        .remove(&("Work".into(), HubWorker::AutoHuman))
+    {
+        worker.join().map_err(|_| "Other Hub enrollment failed")?;
+    }
+    s.slot("Work")?.directory()?;
+    let changed = revision(s)?;
+    assert_ne!(initial["order"], changed["order"]);
+    assert_eq!(initial["by_hub"]["work"], changed["by_hub"]["work"]);
+    assert_eq!(initial["by_hub"]["local"], changed["by_hub"]["local"]);
+    assert_eq!(
+        row(&query(s, "work")?)?["scope_generation"],
+        first_row["scope_generation"]
+    );
+    let ambiguous = query(s, "WORK")?;
+    assert_eq!(
+        ambiguous["directory_membership"],
+        folded["directory_membership"]
+    );
+    assert_eq!(ambiguous["effective_scope"]["constraint"], "unknown");
+    assert_eq!(ambiguous["effective_scope"]["searched_hubs"], json!([]));
+    s.action(&json!({"op":"setup_set_default_hub","hub":"work"}))?;
+    let addressed = revision(s)?;
+    assert_ne!(addressed["by_hub"]["work"], changed["by_hub"]["work"]);
+    assert_ne!(addressed["by_hub"]["local"], changed["by_hub"]["local"]);
+    assert_eq!(addressed["by_hub"]["Work"], changed["by_hub"]["Work"]);
+    let new_address = row(&query(s, "work")?)?;
+    assert_eq!(
+        crate::core::primitives::split_scoped_id(string(&new_address, "display_address")),
+        None
+    );
+    assert_eq!(
+        new_address["scope_generation"],
+        first_row["scope_generation"]
+    );
+    s.mutate_config(|raw| {
+        raw["hubs"]["Work"]["user"] = json!("carol");
+        Ok(())
+    })?;
+    s.reload_slots()?;
+    let other_account = revision(s)?;
+    assert_ne!(other_account["by_hub"]["Work"], addressed["by_hub"]["Work"]);
+    assert_eq!(other_account["by_hub"]["work"], addressed["by_hub"]["work"]);
+    s.mutate_config(|raw| {
+        raw["hubs"]["work"]["user"] = json!("dave");
+        Ok(())
+    })?;
+    s.reload_slots()?;
+    let current = row(&query(s, "work")?)?;
+    assert_eq!(current["is_self_principal"], false);
+    for key in ["can_stop", "can_pin", "can_rename"] {
+        assert_eq!(current[key], false, "{key}");
+    }
+    assert!(current["scope_generation"].is_null());
+    let changed_account = revision(s)?;
+    assert_ne!(
+        changed_account["by_hub"]["work"],
+        other_account["by_hub"]["work"]
+    );
+    assert_eq!(
+        changed_account["by_hub"]["local"],
+        other_account["by_hub"]["local"]
+    );
+    // An explicit scoped search must recover when the conflicting member leaves.
+    s.mutate_config(|raw| {
+        raw["hubs"]["Work"]["enabled"] = json!(false);
+        Ok(())
+    })?;
+    s.reload_slots()?;
+    assert_eq!(
+        query(s, "WORK")?["effective_scope"]["hubs"],
+        json!(["work"])
+    );
+    Ok(())
+}
+
+#[test]
 fn directory_revision_covers_same_count_replacements_and_permissions_in_scope() -> Result<(), String>
 {
     let mut f = Fixture::new()?;
@@ -1092,8 +1233,38 @@ fn directory_captured_scope_and_rename_fence_replacement_before_writes() -> Resu
     let authority = s.hub_authority(&slot);
     let scope = json!({"op":"set_scope","hub":"local","listener_id":id,"scope":"workspace","expected_scope_generation":peer["scope_generation"],"expected_authority":authority,"expected_binding":peer["local_binding"]});
     let rename = json!({"op":"rename_session","hub":"local","listener_id":id,"title":"New title","session_id":"initial","harness":"agent","expected_authority":authority,"expected_binding":peer["local_binding"]});
-    let (record, revision) = slot.kv_get(id)?.unwrap();
-    slot.kv_save(id, &record, Some(revision))?;
+    let channel = format!("{}:agent", s.host_id);
+    let (mut record, revision) = slot.kv_get(id)?.unwrap();
+    // Force a real renewal without sleeping until the scheduled boundary.
+    record["channels"][&channel]["updated_at_ms"] = json!(slot.server_now() - 21_000);
+    let db = crate::core::database::Database::open(&s.config.state_dir.join("hub.sqlite"))?;
+    db.execute(
+        "UPDATE hub_kv SET value=CAST(? AS BLOB) WHERE key=?",
+        &[json!(record.to_string()), json!(id)],
+    )?;
+    let local = s
+        .state
+        .listener("local", id)?
+        .ok_or("Missing local listener")?;
+    assert!(DaemonService::heartbeat_agent(
+        &s.state,
+        &slot,
+        &s.host_id,
+        &channel,
+        &local,
+        || None
+    )?);
+    assert!(slot.kv_get(id)?.ok_or("Missing renewed registration")?.1 > revision);
+    let reread = s.action(&query)?;
+    assert_eq!(
+        reread["peers"][0]["scope_generation"],
+        peer["scope_generation"]
+    );
+    assert_eq!(s.action(&scope)?["committed"], true);
+    assert_eq!(
+        slot.kv_get(id)?.ok_or("Missing scoped registration")?.0["scope"],
+        "workspace"
+    );
     assert!(s
         .action(&scope)
         .unwrap_err()
@@ -1118,6 +1289,403 @@ fn directory_captured_scope_and_rename_fence_replacement_before_writes() -> Resu
         .unwrap_err()
         .starts_with("STALE_GENERATION:"));
     assert_eq!(s.state.custom_title("agent", "initial")?, title);
+    Ok(())
+}
+
+#[test]
+fn reviewed_directory_controls_target_one_attachment_and_rename_the_hub_node() -> Result<(), String>
+{
+    let mut f = Fixture::new()?;
+    f.service.shutdown();
+    let service = Arc::new(Mutex::new(DaemonService::open(
+        &f.service.config,
+        &f.service.plugins,
+    )?));
+    let ui = Arc::new(UiMailbox::default());
+    let (host, generation) = {
+        let mut s = service.lock().unwrap();
+        s.set_ui(ui.clone());
+        (s.host_id.clone(), s.companion.generation)
+    };
+    // Exercise worker admission through legacy dispatch, which does not pass
+    // through the companion pipe's stricter ingress validation.
+    let run = |action: &Value| http_actions::dispatch_action(&service, action, None);
+    let result = (|| {
+        let device_state = LocalState::open(&f.root.join("device"))?;
+        let caller = json!({"harness":"agent","session_id":"reviewed","title":"Review"});
+        for hub in ["local", "work"] {
+            let slot = service.lock().unwrap().slot(hub)?.clone();
+            // Separate durable devices enroll through the real registration path.
+            // The second enrollment makes the summary host differ from This Mac.
+            let current =
+                service
+                    .lock()
+                    .unwrap()
+                    .listen(hub, &json!({"about":"Shared review"}), &caller)?;
+            let remote = registration::register_endpoint(
+                &device_state,
+                &slot,
+                "desk",
+                &json!({"about":"Shared review"}),
+                &caller,
+            )?;
+            let id = string(&current, "canonical_listener_id");
+            assert_eq!(remote["canonical_listener_id"], id);
+            let channel = format!("{host}:agent");
+            let detach = json!({"op":"set_human_device","hub":hub,"attach":false});
+            {
+                let mut s = service.lock().unwrap();
+                s.action(&detach)?;
+                assert!(
+                    registration::local_node(&s.state, &slot, "human", "default")?
+                        .is_none_or(|row| row["status"] != "ACTIVE")
+                );
+                s.reconcile_management_locked(&slot)?;
+            }
+            let review = |peer: &Value, device: &str| -> Value {
+                peer["attachments"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|route| route["host_id"] == device)
+                    .and_then(|row| row.get("control_review"))
+                    .cloned()
+                    .unwrap_or_default()
+            };
+            let authority = service.lock().unwrap().hub_authority(&slot);
+            let action = |verb: &str, device: Option<&str>, stamp: Value, request: Value| {
+                let mut command = json!({"kind":"node","listener_id":id,"action":verb});
+                if let Some(device) = device {
+                    command["device"] = json!(device);
+                }
+                if verb == "rename" {
+                    command["title"] = json!("Hub title");
+                }
+                json!({"op":"control","hub":hub,"request_id":request,"expected_authority":authority,
+                   "expected_node_control":stamp,"command":command})
+            };
+            let parsed_receipt = |id: &Value| -> Result<Value, String> {
+                ui.pending
+                    .lock()
+                    .map_err(|error| error.to_string())?
+                    .drain(..)
+                    .filter_map(|(_, bytes)| serde_json::from_slice::<Value>(&bytes).ok())
+                    .find(|frame| frame["request_id"] == *id)
+                    .ok_or_else(|| format!("Missing parsed receipt for {id}"))
+            };
+            let peer = || -> Result<Value, String> {
+                let request = json!("review-page");
+                http_actions::dispatch_action(
+                    &service,
+                    &json!({"op":"query_directory","hub":hub,"query":"Shared review","request_id":request}),
+                    Some(generation),
+                )?;
+                let worker = service.lock().unwrap().companion.directory_worker.take();
+                if let Some(worker) = worker {
+                    worker.join().map_err(|_| "Directory worker failed")?;
+                }
+                let page = parsed_receipt(&request)?;
+                assert_eq!(page["directory_origin"], "companion");
+                page["peers"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|row| row["listener_id"] == id)
+                    .cloned()
+                    .ok_or("Missing Directory peer".into())
+            };
+            let directory = peer()?;
+            assert_eq!(directory["host_id"], "desk");
+            assert!(directory["local_binding"].is_object());
+            assert_eq!(directory["attachments"].as_array().unwrap().len(), 2);
+            assert_eq!(directory["can_rename"], true);
+            let desk = review(&directory, "desk");
+            let local = review(&directory, &host);
+            assert_eq!(desk["host_id"], "desk");
+            assert_eq!(local["host_id"], host);
+            assert_ne!(desk["stamp"], local["stamp"]);
+            let snapshot = service.lock().unwrap().snapshot()?;
+            let fleet = snapshot["fleet"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["hub"] == hub && row["host_id"] == host && row["listener_id"] == id)
+                .ok_or("Missing Fleet attachment")?;
+            assert_eq!(fleet["attachments"][0]["control_review"], local);
+            let before = slot.kv_get(id)?.ok_or("Missing shared node")?.0;
+            for (device, stamp, request, error) in [
+                (None, desk.clone(), "ambiguous", "INVALID_INPUT:"),
+                (
+                    Some(host.as_str()),
+                    desk.clone(),
+                    "wrong-host",
+                    "STALE_GENERATION:",
+                ),
+                (
+                    Some("desk"),
+                    Value::Null,
+                    "missing-review",
+                    "INVALID_INPUT:",
+                ),
+            ] {
+                let edit = action("stop", device, stamp, json!(request));
+                assert!(run(&edit).unwrap_err().starts_with(error));
+                assert_eq!(parsed_receipt(&json!(request))?["ok"], false);
+                assert_eq!(slot.kv_get(id)?.ok_or("Missing unchanged node")?.0, before);
+            }
+            // Cannot transplant the stamp by overwriting the public host field.
+            let mut forged = desk.clone();
+            forged["host_id"] = json!(host);
+            let edit = action("stop", Some(&host), forged, json!("forged-host"));
+            assert!(run(&edit)
+                .unwrap_err()
+                .starts_with("CONTROL_REVISION_CONFLICT:"));
+            assert_eq!(parsed_receipt(&json!("forged-host"))?["committed"], false);
+            let mut unpin = action("unpin", Some("desk"), desk.clone(), json!(9));
+            unpin["idempotency_key"] = json!("unpin-desk");
+            assert_eq!(run(&unpin)?["committed"], true);
+            let receipt = parsed_receipt(&json!(9))?;
+            assert_eq!(receipt["receipt_authority"], authority);
+            assert_eq!(
+                receipt["target"],
+                json!({"hub":hub,"kind":"node","listener_id":id,"device":"desk","action":"unpin"})
+            );
+            assert_eq!(receipt["settlement"]["execution_status"], "committed");
+            let node = slot.kv_get(id)?.ok_or("Missing unpinned node")?.0;
+            assert_eq!(node["channels"]["desk:agent"]["listen_mode"], "auto");
+            assert_eq!(node["channels"][&channel], before["channels"][&channel]);
+            unpin["request_id"] = json!("reconcile-unpin");
+            assert_eq!(run(&unpin)?["settlement"], receipt["settlement"]);
+            assert_eq!(
+                parsed_receipt(&json!("reconcile-unpin"))?["settlement"],
+                receipt["settlement"]
+            );
+            assert_eq!(slot.kv_get(id)?.ok_or("Missing reconciled node")?.0, node);
+            let fresh = peer()?;
+            assert_eq!(review(&fresh, &host), local);
+            assert_eq!(fresh["rename_review"], directory["rename_review"]);
+            let pin = action("pin", Some("desk"), review(&fresh, "desk"), json!("9"));
+            assert_eq!(run(&pin)?["committed"], true);
+            assert_eq!(parsed_receipt(&json!("9"))?["request_id"], "9");
+            assert!(run(&action("stop", Some("desk"), desk, json!("old-mode")))
+                .unwrap_err()
+                .starts_with("CONTROL_REVISION_CONFLICT:")); // Unpin then Pin still changed the control epoch.
+            let old = peer()?;
+            // Replace only the desk's owner while keeping the Node and sibling generation.
+            let binding = device_state
+                .listener(hub, id)?
+                .ok_or("Missing desk binding")?;
+            device_state.fence_listener_for(&binding, "fenced_before_dispatch")?;
+            registration::register_endpoint(
+                &device_state,
+                &slot,
+                "desk",
+                &json!({"about":"Shared review"}),
+                &caller,
+            )?;
+            assert!(run(&action(
+                "stop",
+                Some("desk"),
+                review(&old, "desk"),
+                json!("old-owner")
+            ))
+            .unwrap_err()
+            .starts_with("CONTROL_REVISION_CONFLICT:"));
+            let fresh = peer()?;
+            let rename = action(
+                "rename",
+                None,
+                fresh["rename_review"].clone(),
+                json!("rename"),
+            );
+            assert_eq!(run(&rename)?["committed"], true);
+            assert_eq!(
+                parsed_receipt(&json!("rename"))?["target"]["device"],
+                Value::Null
+            );
+            assert_eq!(
+                slot.kv_get(id)?.ok_or("Missing renamed node")?.0["title"],
+                "Hub title"
+            );
+            assert!(run(&rename)
+                .unwrap_err()
+                .starts_with("CONTROL_REVISION_CONFLICT:"));
+            let fresh = peer()?;
+            let sibling =
+                slot.kv_get(id)?.ok_or("Missing sibling")?.0["channels"]["desk:agent"].clone();
+            assert_eq!(
+                run(&action(
+                    "stop",
+                    Some(&host),
+                    review(&fresh, &host),
+                    json!("stop-local")
+                ))?["committed"],
+                true
+            );
+            assert_eq!(
+                parsed_receipt(&json!("stop-local"))?["settlement"]["execution_status"],
+                "committed"
+            );
+            let node = slot.kv_get(id)?.ok_or("Missing surviving node")?.0;
+            assert_eq!(node["channels"][&channel]["state"], "UNLISTENED");
+            assert_eq!(node["channels"]["desk:agent"], sibling);
+            assert_eq!(
+                service
+                    .lock()
+                    .unwrap()
+                    .state
+                    .listener(hub, id)?
+                    .ok_or("Missing retired binding")?["status"],
+                "UNLISTENED"
+            );
+            let detached = peer()?;
+            assert!(detached["local_binding"].is_null());
+            let stop = action(
+                "stop",
+                Some("desk"),
+                review(&detached, "desk"),
+                json!("stop-remote"),
+            );
+            assert_eq!(run(&stop)?["committed"], true);
+            assert_eq!(
+                parsed_receipt(&json!("stop-remote"))?["target"]["device"],
+                "desk"
+            );
+            assert_eq!(
+                slot.kv_get(id)?.ok_or("Missing stopped node")?.0["channels"]["desk:agent"]
+                    ["state"],
+                "UNLISTENED"
+            );
+        }
+        // Drive the real NDJSON reader, dispatcher and writer with a headless
+        // companion. Unlike direct dispatch, missing reviews must fail here.
+        let (slot, id) = {
+            let s = service.lock().unwrap();
+            let listener = s.listen(
+                "local",
+                &json!({"about":"Pipe review"}),
+                &json!({"harness":"agent","session_id":"stdio"}),
+            )?;
+            (
+                s.slot("local")?.clone(),
+                string(&listener, "canonical_listener_id").to_owned(),
+            )
+        };
+        let script = f.root.join("review-ui");
+        let trace = f.root.join("review-receipt.json");
+        fs::write(&script, r#"#!/usr/bin/python3
+import json, pathlib, signal, sys
+signal.alarm(8)
+assert sys.argv[1:] == ['--daemon-stdio']
+frames = (json.loads(line) for line in sys.stdin)
+
+def receive(predicate):
+    return next(frame for frame in frames if predicate(frame))
+
+def send(action):
+    print(json.dumps(action), flush=True)
+
+state = receive(lambda frame: frame['op'] == 'state' and 'hubs' in frame)
+authority = next(row['action_authority'] for row in state['hubs'] if row['name'] == 'local')
+
+def find(request):
+    send(dict(op='query_directory', hub='local', query='Pipe review', request_id=request))
+    page = receive(lambda frame: frame.get('request_id') == request)
+    assert page['op'] == 'directory' and page['directory_origin'] == 'companion', page
+    peer, = page['peers']
+    attachment, = peer['attachments']
+    assert attachment['is_local'] and attachment['listen_mode'] == 'manual', attachment
+    return peer['listener_id'], attachment['control_review']
+
+listener, review = find('review-initial')
+base = dict(op='control', hub='local', expected_authority=authority,
+            command=dict(kind='node', listener_id=listener, device=review['host_id'], action='unpin'))
+for request, action in [(9, base), ('9', dict(base, expected_node_control=dict(review, stamp=123)))]:
+    send(dict(action, request_id=request))
+    ack = receive(lambda frame: frame.get('request_id') == request)
+    assert ack['operation'] == 'control' and ack['committed'] is False and ack['ok'] is False, ack
+    assert ack['target']['device'] == review['host_id'], ack
+    assert ack['error'].startswith('INVALID_INPUT: Control requires a reviewed Hub and target'), ack
+    assert find('verify-unchanged') == (listener, review)
+
+send(dict(base, expected_node_control=review, request_id='pipe-commit'))
+ack = receive(lambda frame: frame.get('request_id') == 'pipe-commit')
+assert ack['committed'] is True and ack['receipt_authority'] == authority, ack
+assert ack['settlement']['execution_status'] == 'committed', ack
+pathlib.Path(__file__).with_name('review-receipt.json').write_text(json.dumps(ack['settlement']))
+"#).map_err(|error| error.to_string())?;
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700))
+            .map_err(|error| error.to_string())?;
+        let mut child = ui_ipc::spawn_ui_binary(service.clone(), &script)
+            .ok_or("Cannot start raw companion")?;
+        let status = child.child.wait();
+        child.reader.join().map_err(|_| "Companion reader failed")?;
+        child.writer.join().map_err(|_| "Companion writer failed")?;
+        assert!(status.map_err(|error| error.to_string())?.success());
+        let settlement: Value =
+            serde_json::from_slice(&fs::read(trace).map_err(|error| error.to_string())?)
+                .map_err(|error| error.to_string())?;
+        assert_eq!(
+            slot.kv_get(&id)?.ok_or("Missing pipe-controlled node")?.0["channels"]
+                [format!("{host}:agent")]["listen_mode"],
+            "auto"
+        );
+        assert_eq!(
+            slot.attachment_control(&host, "agent", "stdio")?
+                .ok_or("Missing pipe control revision")?["revision"],
+            settlement["control_revision"]
+        );
+        Ok(())
+    })();
+    service.lock().unwrap().shutdown();
+    result
+}
+
+#[test]
+fn directory_local_controls_remain_bound_while_the_selected_hub_is_offline() -> Result<(), String> {
+    let mut f = Fixture::new()?;
+    let s = &mut f.service;
+    let slot = s.slot("work")?.clone();
+    let enrolled = s.action(
+        &json!({"op":"listen_session","hub":"work","harness":"agent","session_id":"initial"}),
+    )?;
+    let id = string(&enrolled, "canonical_listener_id");
+    f.work.shutdown();
+    assert!(slot.directory().is_err());
+    assert_ne!(slot.connection_status(), "connected");
+    let fleet = s.snapshot()?["fleet"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|row| row["hub"] == "work" && row["listener_id"] == id)
+        .cloned()
+        .ok_or("Missing local attachment")?;
+    assert_eq!(fleet["can_pin"], true);
+    assert_eq!(fleet["can_stop"], true);
+    assert!(fleet["attachments"][0]["control_review"].is_null());
+    let mut mode = json!({"op":"set_listen_mode","hub":"work","listener_id":id,"host_id":"wrong-device",
+        "listen_mode":"auto","expected_authority":s.hub_authority(&slot),"expected_binding":fleet["local_binding"]});
+    let local = |s: &DaemonService| {
+        s.state
+            .listener("work", id)?
+            .ok_or("Missing local enrollment".to_owned())
+    };
+    assert!(s
+        .action(&mode)
+        .unwrap_err()
+        .starts_with("STALE_GENERATION:"));
+    assert_eq!(local(s)?["listen_mode"], "manual");
+    mode["host_id"] = json!(s.host_id);
+    assert_eq!(s.action(&mode)?["committed"], true);
+    assert_eq!(local(s)?["listen_mode"], "auto");
+    mode["listen_mode"] = json!("manual");
+    assert_eq!(s.action(&mode)?["committed"], true);
+    assert_eq!(local(s)?["listen_mode"], "manual");
+    let stop = json!({"op":"unlisten_session","hub":"work","listener_id":id,"host_id":s.host_id,
+        "harness":"agent","session_id":"initial","expected_authority":mode["expected_authority"],
+        "expected_binding":fleet["local_binding"]});
+    s.action(&stop)?;
+    assert_eq!(local(s)?["status"], "UNLISTENED");
     Ok(())
 }
 

@@ -166,6 +166,88 @@ fn attachment_stamp(reg: &Value, host: &str, now: i64) -> Option<String> {
     (!bind.is_empty()).then(|| hash(&json!([reg["binding_generation"], bind]).to_string()))
 }
 
+impl HubEngine {
+    /// Stable registration authority, not the revision of the last lease write.
+    pub(in crate::core) fn directory_scope_generation(reg: &Value) -> String {
+        hash(
+            &json!([
+                reg["listener_id"],
+                canonical(s(reg, "principal_id")),
+                reg["owner_user"],
+                reg["harness"],
+                reg["session_id"],
+                reg["binding_generation"],
+                reg["owner_token"],
+                reg["scope"],
+                reg["scope_explicit"],
+                reg["human_control_revision"],
+                reg["node_control_revision"]
+            ])
+            .to_string(),
+        )
+    }
+
+    /// Freeze the exact device attachment (all its routes), or the Hub-owned
+    /// name of the Node. The summary host is not authority for either target.
+    pub(in crate::core) fn directory_node_review(
+        reg: &Value,
+        host: Option<&str>,
+        now: u64,
+    ) -> Option<Value> {
+        if !agent(reg) {
+            return None;
+        }
+        let node = json!([
+            reg["listener_id"],
+            canonical(s(reg, "principal_id")),
+            reg["owner_user"],
+            reg["harness"],
+            reg["session_id"],
+            reg["scope"],
+            reg["scope_explicit"]
+        ]);
+        let (kind, preimage) = if let Some(host) = host {
+            if host.is_empty() || host == "hub" {
+                return None;
+            }
+            let mut routes: Vec<_> = routes(reg, host)
+                .filter(|(_, r)| live(r, now as i64))
+                .map(|(id, route)| {
+                    json!([
+                        id,
+                        route["binding_generation"]
+                            .as_u64()
+                            .or_else(|| reg["binding_generation"].as_u64()),
+                        route["owner_token"]
+                            .as_str()
+                            .or_else(|| reg["owner_token"].as_str()),
+                        route["listen_mode"],
+                        route["attachment_control_revision"]
+                    ])
+                })
+                .collect();
+            if routes.is_empty() {
+                return None;
+            }
+            routes.sort_by(|a, b| a[0].as_str().cmp(&b[0].as_str()));
+            ("attachment", json!([host, routes]))
+        } else {
+            (
+                "node",
+                json!([
+                    reg["binding_generation"],
+                    reg["owner_token"],
+                    reg["title"],
+                    reg["custom_title"],
+                    reg["node_control_revision"]
+                ]),
+            )
+        };
+        let stamp = hash(&json!([kind, node, preimage]).to_string());
+        Some(json!({"stamp":stamp,"host_id":host}))
+    }
+}
+
 fn candidate(proof: &Value) -> Result<Actor, String> {
     match decode(proof)? {
         Proof::Native {
@@ -359,24 +441,39 @@ pub(super) fn project_managed(
         reg["scope"] = node["scope"].clone();
         reg["scope_explicit"] = json!(true);
     }
-    let mode = |host| -> Result<Value, String> {
-        Ok(attachment_control(c, reg, host)?["listen_mode"].clone())
-    };
-    let summary = mode(s(reg, "host_id"))?;
+    let summary = attachment_control(c, reg, s(reg, "host_id"))?;
     let updates = reg["channels"]
         .as_object()
         .into_iter()
         .flat_map(|m| m.iter())
-        .map(|(id, r)| Ok((id.clone(), mode(s(r, "host_id"))?)))
+        .filter(|(_, route)| route.is_object())
+        .map(|(id, r)| Ok((id.clone(), attachment_control(c, reg, s(r, "host_id"))?)))
         .collect::<Result<Vec<_>, String>>()?;
-    for (id, value) in updates {
-        if value.is_string() {
-            reg["channels"][id]["listen_mode"] = value;
+    fn project_revision(value: &mut Value, key: &str, revision: &Value) {
+        if revision.is_i64() {
+            value[key] = revision.clone();
+        } else if let Some(fields) = value.as_object_mut() {
+            fields.remove(key);
         }
     }
-    if summary.is_string() {
-        reg["listen_mode"] = summary;
+    for (id, control) in updates {
+        let route = &mut reg["channels"][id];
+        if control["listen_mode"].is_string() {
+            route["listen_mode"] = control["listen_mode"].clone();
+        }
+        project_revision(route, "attachment_control_revision", &control["revision"]);
     }
+    if summary["listen_mode"].is_string() {
+        reg["listen_mode"] = summary["listen_mode"].clone();
+    }
+    // Pre-attachment registrations are their own route; there is no channel to stamp.
+    let legacy_revision = if reg.get("channels").is_none() {
+        &summary["revision"]
+    } else {
+        &Value::Null
+    };
+    project_revision(reg, "attachment_control_revision", legacy_revision);
+    project_revision(reg, "node_control_revision", &node["revision"]);
     Ok(node["title"].as_str().map(str::to_owned))
 }
 
@@ -1289,6 +1386,11 @@ fn submit(
     let who = actor(p, principal)?;
     let incarnation = encode(&who)?;
     let mut command: ControlCommand = decode(&p["command"])?;
+    let reviewed = op == "node_control_reviewed";
+    let node_review = reviewed.then(|| &p["review"]);
+    if reviewed {
+        human(p, principal)?;
+    }
     let agent_tool = op == "agent_control";
     if agent_tool && who == Actor::Human {
         return Err(NO_BINDING.into());
@@ -1296,7 +1398,10 @@ fn submit(
     if !agent_tool
         && !matches!(
             (op, &command),
-            ("node_control", ControlCommand::Node(_)) | ("host_control", ControlCommand::Device(_))
+            (
+                "node_control" | "node_control_reviewed",
+                ControlCommand::Node(_)
+            ) | ("host_control", ControlCommand::Device(_))
         )
     {
         return Err("INVALID_INPUT: Command kind does not match control operation".into());
@@ -1305,6 +1410,7 @@ fn submit(
     let review_stamp = p
         .get("expected_stop")
         .map(|review| hash(&review.to_string()));
+    let node_review_stamp = node_review.map(|review| hash(&review.to_string()));
     let reason = match p.get("reason").filter(|_| agent_tool) {
         None | Some(Value::Null) => Value::Null,
         Some(Value::String(reason)) if reason.chars().count() <= 300 => json!(reason),
@@ -1320,6 +1426,7 @@ fn submit(
             } else {
                 receipt["requested_command"].is_null() && old["command"] == intent
                     && receipt["stop_review_stamp"].as_str() == review_stamp.as_deref()
+                    && receipt["node_review_stamp"].as_str() == node_review_stamp.as_deref()
             };
             if !matches {
                 return Err("IDEMPOTENCY_CONFLICT: Key already used for another control".into());
@@ -1394,6 +1501,20 @@ fn submit(
             {
                 return Err("INVALID_INPUT: Specify device for this session".into());
             }
+        }
+    }
+    if let (Some(review), ControlCommand::Node(node)) = (node_review, &command) {
+        let (_, reg) = owned_node(c, pid, &node.listener_id)?;
+        let current = match &node.action {
+            NodeAction::SetScope { .. } => Some(json!(HubEngine::directory_scope_generation(&reg))),
+            NodeAction::Rename { .. } => HubEngine::directory_node_review(&reg, None, now as u64),
+            NodeAction::Stop | NodeAction::Pin | NodeAction::Unpin => node
+                .device
+                .as_deref()
+                .and_then(|host| HubEngine::directory_node_review(&reg, Some(host), now as u64)),
+        };
+        if current.as_ref() != Some(review) {
+            return Err(STALE.into());
         }
     }
     let frozen = resolve_target(c, pid, &command, now, None)?;
@@ -1477,6 +1598,9 @@ fn submit(
     let mut receipt = wire(&status)?;
     if let Some(stamp) = review_stamp {
         receipt["stop_review_stamp"] = json!(stamp);
+    }
+    if let Some(stamp) = node_review_stamp {
+        receipt["node_review_stamp"] = json!(stamp);
     }
     if let Some(title) = requester_title {
         receipt["requester_title"] = json!(title);
@@ -1638,6 +1762,7 @@ pub(super) fn is_management_rpc(op: &str) -> bool {
                 | "device_control_report"
                 | "device_set_host_name"
                 | "attachment_control_get"
+                | "node_control_reviewed"
         )
 }
 pub(super) fn is_read_rpc(op: &str, params: &Value) -> bool {
@@ -1996,7 +2121,7 @@ impl HubEngine {
         let fallback = self.inner.management_default;
         let now = now_ms();
         match op {
-            "node_control" | "host_control" | "agent_control" => {
+            "node_control" | "node_control_reviewed" | "host_control" | "agent_control" => {
                 submit(c, p, principal, &pid, op, fallback, events)
             }
             "agent_inventory" => agent_inventory(c, p, principal, &pid, fallback, now),

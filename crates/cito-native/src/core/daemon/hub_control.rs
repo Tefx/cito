@@ -20,6 +20,75 @@ fn current_human_record(slot: &HubClient) -> Option<Value> {
     })
 }
 
+const NODE_REVIEW_REQUIRED: &str = "INVALID_INPUT: Control requires a reviewed Hub and target";
+
+pub(super) fn validate_companion_node_control(action: &Value) -> Result<(), String> {
+    if action["op"] == "control" && action["command"]["kind"] == "node" {
+        let command: ControlCommand = serde_json::from_value(action["command"].clone())
+            .map_err(|_| "INVALID_INPUT: Invalid control command")?;
+        if let ControlCommand::Node(node) = &command {
+            let review = action
+                .get("expected_node_control")
+                .ok_or(NODE_REVIEW_REQUIRED)?;
+            validate_node_control(action, node, Some(review))?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_node_control(
+    action: &Value,
+    node: &NodeCommand,
+    review: Option<&Value>,
+) -> Result<(), String> {
+    let attachment = matches!(
+        node.action,
+        NodeAction::Stop | NodeAction::Pin | NodeAction::Unpin
+    );
+    if attachment && node.device.as_deref().is_none_or(str::is_empty) {
+        return Err("INVALID_INPUT: Attachment control requires an exact device".into());
+    }
+    let Some(review) = review else {
+        return Ok(());
+    };
+    if !action["expected_authority"]["instance"].is_string()
+        || !action["hub"].is_string()
+        || action["expected_authority"]["hub"] != action["hub"]
+    {
+        return Err(NODE_REVIEW_REQUIRED.into());
+    }
+    let host = match node.action {
+        NodeAction::SetScope { .. } => {
+            review
+                .as_str()
+                .filter(|stamp| !stamp.is_empty())
+                .ok_or(NODE_REVIEW_REQUIRED)?;
+            None
+        }
+        _ => {
+            let valid_stamp = review["stamp"]
+                .as_str()
+                .is_some_and(|stamp| !stamp.is_empty());
+            if !valid_stamp || review.as_object().is_none_or(|fields| fields.len() != 2) {
+                return Err(NODE_REVIEW_REQUIRED.into());
+            }
+            match review.get("host_id") {
+                Some(Value::Null) if !attachment => None,
+                Some(Value::String(host)) if attachment && !host.is_empty() => Some(host.as_str()),
+                _ => return Err(NODE_REVIEW_REQUIRED.into()),
+            }
+        }
+    };
+    if host != node.device.as_deref()
+        || action
+            .get("listener_id")
+            .is_some_and(|id| *id != node.listener_id)
+    {
+        return Err(STALE_HUB.into());
+    }
+    Ok(())
+}
+
 impl HubAccess {
     pub(super) fn action_binding(&self, slot: &HubClient, action: &Value) -> Result<Value, String> {
         use crate::core::registration::{binding_stamp, local_node};
@@ -68,6 +137,19 @@ impl HubAccess {
                 string(action, "session_id"),
             )?
         };
+        if matches!(
+            action["op"].as_str(),
+            Some("unlisten_session" | "set_listen_mode" | "rename_session")
+        ) && action.get("expected_authority").is_some()
+            && (action
+                .get("host_id")
+                .is_some_and(|host| *host != self.host_id)
+                || row
+                    .as_ref()
+                    .is_none_or(|row| row["host_id"] != self.host_id))
+        {
+            return Err(STALE_HUB.into());
+        }
         Ok(binding_stamp(row.as_ref()))
     }
 
@@ -168,16 +250,17 @@ impl HubAccess {
                     action: node_action,
                 })
             };
+            let review = action.get("expected_node_control");
             if let ControlCommand::Node(node) = &command {
-                if matches!(
-                    node.action,
-                    NodeAction::Pin | NodeAction::Unpin | NodeAction::Stop
-                ) && node.device.as_deref().is_none_or(str::is_empty)
+                validate_node_control(action, node, review)?;
+                if review.is_some()
+                    && (action["hub"] != slot.name
+                        || action["expected_authority"]["instance"] != slot.authority_id.as_ref())
                 {
-                    return Err("INVALID_INPUT: Attachment control requires an exact device".into());
+                    return Err(STALE_HUB.into());
                 }
             }
-            return self.submit_hub_control_locked(slot, action, &command);
+            return self.submit_hub_control_locked(slot, action, &command, review);
         }
         let human_update = |params: Value| {
             let result = slot.human_request("human_inbox_update", &params)?;
@@ -256,7 +339,7 @@ impl HubAccess {
             if action
                 .get("expected_scope_generation")
                 .is_some_and(|expected| {
-                    *expected != super::projection::scope_generation(id, rev)
+                    *expected != super::projection::scope_generation(&row)
                         || row["listener_id"] != id
                         || !crate::core::auth::principal_matches(
                             string(&row, "principal_id"),
@@ -283,8 +366,17 @@ impl HubAccess {
                         },
                     },
                 });
-                match self.submit_hub_control_locked(slot, action, &command) {
-                    Err(error) if HubClient::management_unsupported(&error, "node_control") => {}
+                let review = action.get("expected_scope_generation");
+                match self.submit_hub_control_locked(slot, action, &command, review) {
+                    Err(error)
+                        if HubClient::management_unsupported(
+                            &error,
+                            if review.is_some() {
+                                "node_control_reviewed"
+                            } else {
+                                "node_control"
+                            },
+                        ) => {}
                     result => return result,
                 }
             }
@@ -331,6 +423,7 @@ impl HubAccess {
         slot: &HubClient,
         action: &Value,
         command: &ControlCommand,
+        node_review: Option<&Value>,
     ) -> Result<Value, String> {
         let fresh_key;
         let key = if let Some(key) = action.get("idempotency_key") {
@@ -369,7 +462,34 @@ impl HubAccess {
                 _ => return Err(upgrade_hub()),
             }
         }
-        let settlement = match slot.submit_control(command, key, expected, review) {
+        let submitted = if let Some(review) = node_review {
+            if !matches!(command, ControlCommand::Node(_)) {
+                return Err("INVALID_INPUT: Node review requires a Node command".into());
+            }
+            if expected.is_some() || action.get("expected_stop").is_some() {
+                return Err("INVALID_INPUT: Conflicting control reviews".into());
+            }
+            // A distinct operation makes an older Hub refuse instead of ignoring
+            // the new review field and committing against a different target.
+            slot.rpc(
+                "node_control_reviewed",
+                &json!({"command":command,"idempotency_key":key,"review":review}),
+            )
+            .and_then(|value| {
+                serde_json::from_value(value)
+                    .map_err(|_| "HUB_UNAVAILABLE: Invalid control settlement".into())
+            })
+        } else {
+            slot.submit_control(command, key, expected, review)
+        };
+        let settlement = match submitted {
+            Err(error)
+                if action["op"] == "control"
+                    && node_review.is_some()
+                    && HubClient::management_unsupported(&error, "node_control_reviewed") =>
+            {
+                return Err("UNSUPPORTED: Upgrade the Hub to use reviewed session controls".into());
+            }
             Err(error)
                 if action["op"] == "unlisten_session"
                     && action["expected_binding"].is_object()
