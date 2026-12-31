@@ -312,7 +312,8 @@ final class AppStore: ObservableObject {
     }
 
     func commit(_ editor: Editor, submitted: Draft, committedText: String? = nil) {
-        guard !draftEditFenceActive, let current = drafts[editor], current.generation == submitted.generation,
+        // A receipt reconciles an admitted edit; it does not edit the frozen restart capture.
+        guard let current = drafts[editor], current.generation == submitted.generation,
               current.original == submitted.original else { return }
         let committed = committedText.map(OpaqueString.init(wrappedValue:)) ?? submitted.text
         drafts[editor] = current.text == submitted.text || current.text == committed ? nil :

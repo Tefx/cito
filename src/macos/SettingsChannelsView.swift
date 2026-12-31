@@ -132,6 +132,8 @@ struct SettingsChannelsView: View {
                 inventoryRecovery(store.channelInventory?.failure?.message ?? "Channel inventory is out of date.")
             } else if store.channelInventory?.status != .current {
                 inventoryRecovery(store.channelInventory?.failure?.message ?? "Channel inventory is unavailable.")
+            } else if store.channelsAwaitingReadback {
+                inventoryRecovery("Refresh to confirm the current Channel settings.")
             }
         case .closed: EmptyView()
         }
@@ -160,7 +162,8 @@ struct SettingsChannelsView: View {
                 CitoCard {
                     ForEach(visible, id: \.id) { row in
                         let target = store.channelTarget(row)
-                        SettingsChannelView(store: store, app: app, row: row, scope: scope, inventoryCurrent: current,
+                        SettingsChannelView(store: store, app: app, row: row, scope: scope,
+                                            inventoryCurrent: current && !store.awaitingChannelReadback(row),
                                             testResult: target.flatMap { tests[$0] },
                                             pairCode: target.flatMap { pairs[$0] })
                             .id(ChannelViewID(hub: store.selectedChannelHub, authority: row.channel_authority?.logicalIdentity, channel: row.id))
@@ -386,7 +389,9 @@ private struct SettingsChannelView: View {
             case .test: ProgressView("Sending test…").controlSize(.small)
             case .save: ProgressView(inventoryCurrent ? "Saving…" : "Waiting for current Channel settings…").controlSize(.small)
             case .cancelPair, .enable, .linkReusable: ProgressView("Updating destination…").controlSize(.small)
-            case .remove: ProgressView(personal ? "Unpairing…" : "Clearing service…").controlSize(.small)
+            case .remove:
+                ProgressView(store.awaitingChannelReadback(row) ? "Service cleared. Waiting for current Channel settings…"
+                             : personal ? "Unpairing…" : "Clearing service…").controlSize(.small)
             }
         } else if inventoryCurrent && store.channelBusy(row) {
             Text(personal ? "A Hub service action is in progress." : "A personal destination action is in progress.")
