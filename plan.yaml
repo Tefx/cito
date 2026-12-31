@@ -123247,7 +123247,7 @@ phases:
       product-state changes.'
   - id: v141.swift-lifecycle
     name: Settle Swift companion lifecycle, native windows, badges and hotkeys
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -123323,6 +123323,27 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-31T11:59:21.518628Z'
+    done_at: '2026-12-31T12:22:31.358103+00:00'
+    evidence: Integrated Lifecycle-only f425d04cca5067a88b884cb7e294be85a454d523 (owner
+      e235322a337f5a7f91d7faa3e1897a0ca43bfdc6, terminal; 9 scoped files diff from
+      its Workspace-stage parent 366999ef; rebased contents verified identical outside
+      separately integrated Settings view/Plan files; git diff --check clean). Confirmed
+      restart consults actual parked drafts on both Workspace stores; both redundant
+      Inbox reassertion calls removed; typed requests, channel preview retained until
+      final Settings, monotonic Reopen/quit/restart and shortcut adapter/codec shipped
+      together. Exact combined candidate bce878ca877cb68ffe0f70697e3fcb39e014bc17,
+      including last notice/test revisions, passed Swift 6.4 `/usr/bin/swiftc -O -warnings-as-errors
+      -target arm64-apple-macos13.0 -typecheck src/macos/*.swift` and SDK/macro-configured
+      driver-generated `AppShellWindowTests.swift` primary-file typecheck against
+      all real expanded production and test declarations excluding production main
+      (both 0 diagnostics; Workspace child tool receipts call_65728ae897874d4aafd32867dee78531
+      production subcommand and call_0df8c941d810456480588d70c1cf6d2e driver-job exit
+      0). No runtime tests implied. Shared compile hit removed Settings/Workspace
+      calls; canonical headless and shipped-companion Rust UI selectors must run at
+      consolidation/verification after migration, including Test preview/final actual
+      mailbox bytes and reopen replay helper generation/monotonic deadline. Foreground
+      focus/sheets/minimized restore/hidden badge/hotkey and real restart/quit evidence
+      remain separately required and unproven here. No live-state changes or push.
   - id: v141.swift-workspace
     name: Restore Directory/Inbox controls, scoped retries and owner-bound drafts
     status: claimed
