@@ -122881,13 +122881,18 @@ phases:
       [REQUIRES_SKILL: dse-closure] [REQUIRES_SKILL: contract-and-simplicity]
 
 
-      Deliver: [33,34a] Stop/Pin/Unpin use reviewed attachment/device and Rename uses
-      correct Hub/target capability; no summary-host guess. Refuse ambiguous, wrong-host
-      or changed-after-review controls. Preserve allowed remote operations while this
-      Mac is detached and valid local-only paths; preserve unrelated devices during
-      reviewed This Mac Stop All. [36a,b] Permission, ownership, scope and default-Hub
-      address changes invalidate relevant projections/control; heartbeat-only KV churn
-      does not revoke intent. Project exact/folded resolver membership; unrelated
+      Deliver: [33,34a] Require reviewed Hub and Node authority for projection-based
+      companion Node Rename/SetScope, and reviewed Hub and exact attachment authority
+      for Stop/Pin/Unpin, at genuine companion ingress; no summary-host guess. Refuse
+      missing, malformed, ambiguous, wrong-host or changed-after-review controls.
+      Standalone CLI/HTTP Node controls with `expected_authority` but no companion
+      projection review retain existing behavior, as do device commands. Validate
+      every supplied Node control review against the current operating Hub and target
+      through the control transaction even off the companion route. Preserve allowed
+      remote operations while this Mac is detached, valid local-only paths, and unrelated
+      devices during reviewed This Mac Stop All. [36a,b] Permission, ownership, scope
+      and default-Hub address changes invalidate relevant projections/control; heartbeat-only
+      KV churn does not revoke intent. Project exact/folded resolver membership; unrelated
       Hub/account changes do not reset scoped state, actual membership changes do.
       Witnesses, not prescribed mechanisms: heartbeat_agent, scope_generation, Hub
       control validation and Directory projection.
@@ -122897,21 +122902,38 @@ phases:
       crates/cito-native/src/core/daemon/projection/directory.rs, crates/cito-native/src/core/daemon/projection/sessions.rs,
       crates/cito-native/src/core/daemon/projection/fleet.rs, crates/cito-native/src/core/daemon/projection/addresses.rs,
       crates/cito-native/src/core/daemon/projection/frames.rs, crates/cito-native/src/core/hub/management.rs,
-      crates/cito-native/src/core/daemon/event_tests.rs]. scope.blocked_paths: [plan.yaml,
-      Cargo.lock, ''bin/**'', ''plugins/*/bin/**'']. Isolated Hub/daemon only.
+      crates/cito-native/src/core/daemon/event_tests.rs, crates/cito-native/src/core/daemon/http_actions/registration.rs].
+      In registration.rs, only `validate_companion_action` admission requiring reviews
+      for `op:control` Node commands may change; exclude other registration, Channel
+      and Stop All behavior. scope.blocked_paths: [plan.yaml, Cargo.lock, ''bin/**'',
+      ''plugins/*/bin/**'']. Isolated Hub/daemon only.
 
       Admit/Evidence: real two-device positive, wrong-host/stale/ambiguous negative,
       generation and membership cross-epoch tests, terminal state and wire handoff.
-      Recovery: reconcile uncertain mutation to original authority before retry.'
+      Nextest run 71b94999-2887-4b1e-8759-dc96cdccff45 failed legacy rename with explicit
+      target and Hub: `INVALID_INPUT: Control requires a reviewed Hub and target`.
+      `core/cli/request.rs` adds Hub authority to management requests; Hub authority
+      alone does not identify companion ingress. Prove reviewed companion control
+      commits and missing/malformed review is rejected before mutation: use the actual
+      companion stdio reader/dispatcher with a projection-derived review, correlated
+      receipts and target-state readback, not direct calls to the validator and dispatcher.
+      Keep new coverage bounded to event_tests.rs and run the existing native pipe
+      cone without edits. Also prove supplied invalid/stale reviews cannot mutate
+      through standalone control. Recovery: reconcile uncertain mutation to original
+      authority before retry.'
     verification: Pinned cargo test --locked --lib selected daemon event and Hub management
       tests; real fixture detached/local/remote actions, heartbeat versus genuine
-      permission/default/scope, exact/folded and unrelated/member-change controls;
-      affected native pipe cone.
+      permission/default/scope, exact/folded and unrelated/member-change controls.
+      Pass the unmodified native `cli_management_projects_real_hub_receipts_and_preserves_rename_fanout`
+      (including explicit target/Hub rename and device controls), affected native
+      pipe tests, and real companion ingress positive and missing/malformed-review
+      negatives with no mutation; record command, exit and receipts/readback.
     refs:
     - crates/cito-native/src/core/daemon/projection/directory.rs
     - crates/cito-native/src/core/daemon/projection/sessions.rs
     - crates/cito-native/src/core/daemon/hub_control.rs
     - crates/cito-native/src/core/daemon/poll.rs
+    - crates/cito-native/src/core/daemon/http_actions/registration.rs
     depends_on:
     - v141.daemon-dispatch
     agent: software-engineer
