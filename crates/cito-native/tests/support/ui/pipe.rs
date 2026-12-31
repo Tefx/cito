@@ -411,8 +411,8 @@ fn companion_decodes_sent_activity_and_publication_settlements() {
     fs::write(options, config.to_string()).unwrap();
     peer_agent["expected_session_id"] = config["session_id"].clone();
     // A headless protocol client owns the companion side of this live pipe.
-    // The fixture drives setup and review pages; only the attached client can
-    // submit the two mutations and request their post-commit readbacks.
+    // HTTP drives the initial pages. Once the attached client owns the visit,
+    // it requests subsequent pages and submits the two protected mutations.
     let client = f.dir.join("activity-client");
     script(
         &client,
@@ -445,6 +445,12 @@ with (home / 'ui-frames').open('x') as log:
         elif request in ('follow-up', 'sent-clear') and frame.get('committed'):
             print(json.dumps(dict(op='query_directory', mode='activity', filter='sent',
                                   request_id='after-' + request)), flush=True)
+        elif request == 'sent-ack' and frame['op'] == 'error':
+            print(json.dumps(dict(op='query_directory', mode='activity', filter='sent',
+                                  request_id='sent-before-clear')), flush=True)
+        elif request == 'after-sent-clear' and frame['op'] == 'directory':
+            print(json.dumps(dict(op='query_directory', mode='activity', filter='all',
+                                  request_id='all-after-clear')), flush=True)
 "#,
     );
     let daemon = f.daemon(&[
@@ -467,15 +473,18 @@ with (home / 'ui-frames').open('x') as log:
         });
         result.unwrap()
     };
-    let query = |id, filter| {
-        f.action_ok(
-            json!({"op":"query_directory","mode":"activity","request_id":id,"filter":filter}),
-        );
+    let page = |id: &str, filter: &str| {
         let result = frame(id);
         assert_eq!(result["op"], "directory", "{result}");
         assert_eq!(result["activity_filter"], filter);
         assert_eq!(result["activity_supports_sent"], true);
         result
+    };
+    let query = |id, filter| {
+        f.action_ok(
+            json!({"op":"query_directory","mode":"activity","request_id":id,"filter":filter}),
+        );
+        page(id, filter)
     };
     assert!(ui_frames(&f)
         .iter()
@@ -613,7 +622,7 @@ with (home / 'ui-frames').open('x') as log:
     assert_eq!(refusal["ok"], false);
     assert_eq!(refusal["error"], "Sent Activity cannot be marked read");
 
-    let sent = query("sent-before-clear", "sent");
+    let sent = page("sent-before-clear", "sent");
     assert_eq!(sent["activity_total"], 2);
     for row in sent["activity"].as_array().unwrap() {
         assert_eq!(row["can_follow_up"], false, "{row}");
@@ -635,7 +644,7 @@ with (home / 'ui-frames').open('x') as log:
     let refreshed = frame("after-sent-clear");
     assert_eq!(refreshed["activity_filter"], "sent");
     assert_eq!(refreshed["activity"], json!([]));
-    let all = query("all-after-clear", "all");
+    let all = page("all-after-clear", "all");
     let remaining = all["activity"].as_array().unwrap();
     assert_eq!(remaining.len(), 2, "{all}");
     assert!(remaining
