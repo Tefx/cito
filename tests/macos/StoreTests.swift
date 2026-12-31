@@ -1,3 +1,4 @@
+import AppKit
 import ApplicationServices
 import CoreFoundation
 import Foundation
@@ -4534,6 +4535,50 @@ private func settingsAppPresentation() throws {
 }
 
 @MainActor
+private func settingsDisconnectConfirmation() throws {
+    let cases: [(response: NSApplication.ModalResponse, canAccept: Bool, expired: Bool, purge: Bool?)] = [
+        (.alertFirstButtonReturn, true, false, nil),
+        (.alertSecondButtonReturn, true, false, false),
+        (.alertThirdButtonReturn, true, false, true),
+        (.cancel, true, false, nil),
+        (.alertSecondButtonReturn, true, true, nil),
+        (.alertThirdButtonReturn, true, true, nil),
+        (.alertSecondButtonReturn, false, false, nil),
+        (.alertThirdButtonReturn, false, false, nil),
+    ]
+    for (response, canAccept, expired, purge) in cases {
+        let f = StoreFixture(), app = f.app, settings = app.settings
+        settings.open(tab: .apps)
+        let owner = settings.diagnosticOwner
+        // Model the Apps view's request without mounting a window or connecting a daemon.
+        let review = ConfirmationRequest(surface: .settings, title: "Disconnect all Agent Apps?", detail: "",
+            acceptTitle: "Disconnect Apps", defaultAction: .cancel, destructive: true,
+            destructiveAlternative: .init(title: "Disconnect & Delete Data") { settings.disconnectApps(purge: true) },
+            isCurrent: {
+                settings.isOpen && settings.tab == .apps && settings.diagnosticOwner == owner &&
+                    !settings.appActionPending && !app.draftEditFenceActive
+            }, complete: { if $0 { settings.disconnectApps(purge: false) } })
+        app.enqueue(review)
+        let context = "Response \(response.rawValue), canAccept: \(canAccept), expired: \(expired)"
+        try expect(app.confirmation?.id == review.id && f.written.isEmpty, context)
+        if expired {
+            settings.open(tab: .hubs)
+            settings.open(tab: .apps) // Same tab, but a different visit owns it now.
+        }
+        let choice = AppShell.confirmationChoice(for: response, request: review, canAccept: canAccept)
+        app.resolveConfirmation(review.id, choice: choice)
+        try expect(app.confirmation == nil && app.alert?.title == (expired ? "Review expired" : nil), context)
+        if let purge {
+            try expect(f.written.count == 1 && settings.disconnectAppsPending, context)
+            let action = try f.action(.setupDisconnectAll)
+            try expect(action["purge_data"] as? Bool == purge, "\(context): expected purge_data = \(purge)")
+        } else {
+            try expect(f.written.isEmpty && !settings.disconnectAppsPending, "\(context): must not dispatch")
+        }
+    }
+}
+
+@MainActor
 private func settingsDiagnosticOwnership() throws {
     let f = StoreFixture(), settings = f.app.settings
     settings.open(tab: .hubs)
@@ -6098,6 +6143,7 @@ func storeTests(headless: Bool) -> [(String, @MainActor () throws -> Void)] {
      ("Directory hides All and Mine only when full results are all yours", directoryScopeVisibility),
      ("Store personal destination, service, Inbox, and attachment independence", channelStore),
      ("Store app presentation and one-time First Signal Guide", settingsAppPresentation),
+     ("Store Disconnect All maps three buttons and refuses expired or unavailable confirmation", settingsDisconnectConfirmation),
      ("Per-Hub Inbox guide and independent OIDC visibility controls", teamVisibilityStore),
      ("Resolved Add Hub defaults and safe invite export", hubInvitesOnboarding),
      ("Getting Started follows live App, listener, Hub and send evidence", gettingStartedStore),
