@@ -1395,7 +1395,9 @@ fn reviewed_directory_controls_target_one_attachment_and_rename_the_hub_node() -
                     worker.join().map_err(|_| "Directory worker failed")?;
                 }
                 let page = parsed_receipt(&request)?;
-                assert_eq!(page["directory_origin"], "companion");
+                assert_eq!(page["op"], "directory");
+                assert_eq!(page["hub"], hub);
+                assert_eq!(page["query"], "Shared review");
                 page["peers"]
                     .as_array()
                     .into_iter()
@@ -1600,8 +1602,9 @@ authority = next(row['action_authority'] for row in state['hubs'] if row['name']
 
 def find(request):
     send(dict(op='query_directory', hub='local', query='Pipe review', request_id=request))
-    page = receive(lambda frame: frame.get('request_id') == request)
-    assert page['op'] == 'directory' and page['directory_origin'] == 'companion', page
+    page = receive(lambda frame: type(frame.get('request_id')) is type(request)
+                   and frame['request_id'] == request)
+    assert (page['op'], page['hub'], page['query']) == ('directory', 'local', 'Pipe review'), page
     peer, = page['peers']
     attachment, = peer['attachments']
     assert attachment['is_local'] and attachment['listen_mode'] == 'manual', attachment

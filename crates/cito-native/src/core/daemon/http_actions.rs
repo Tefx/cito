@@ -273,7 +273,7 @@ pub(super) fn dispatch_action(
             .check_action(ui_generation)
             .and_then(|()| s.queue_directory_request(generation, action))
         {
-            s.emit(json!({"op":"error","ok":false,"committed":false,"error":error,"source_op":action["op"],"request_id":action["request_id"],"hub":action["hub"],"directory_origin":"companion"}));
+            s.emit(json!({"op":"error","ok":false,"committed":false,"error":error,"source_op":action["op"],"request_id":action["request_id"],"hub":action["hub"]}));
             return Err(error);
         }
         if s.companion

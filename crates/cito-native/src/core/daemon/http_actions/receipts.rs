@@ -230,12 +230,6 @@ pub(super) fn settle_action(
     };
     if let Some(error) = failure {
         let op = string(action, "op");
-        if ui_generation.is_none()
-            && matches!(op, "open_directory" | "query_directory")
-            && s.companion.directory_request.is_some()
-        {
-            return result;
-        }
         let has_receipt = match op {
             "open_settings" => s
                 .companion

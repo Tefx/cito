@@ -361,20 +361,34 @@ fn v141_raw_pipe_settings_inventory_does_not_own_find_or_stale_view() {
     let opening = raw_frame(&f, |row| row["request_id"] == 31);
     assert_eq!(opening["settings"]["settings_hub"], "work");
     assert_eq!(opening["settings"]["channel_inventory_status"], "unfetched");
-    peer.send(json!({"op":"open_directory","hub":"local","request_id":"31"}));
+    peer.send(json!({"op":"open_directory","hub":"local","query":"unmatched","request_id":"31"}));
     peer.send(json!({"op":"open_settings","hub":"local","request_id":"switch"}));
     let page = raw_frame(&f, |row| row["request_id"] == "31");
-    assert_eq!(page["directory_origin"], "companion");
+    assert_eq!(page["op"], "directory");
+    assert_eq!(page["hub"], "local");
+    assert_eq!(page["query"], "unmatched");
+    assert_eq!(page["query_outcome"]["status"], "ok");
+    assert_eq!(page["peers"], json!([]));
+    peer.send(json!({"op":"query_directory","hub":"local","harness_mode":"invalid","request_id":32}));
+    let rejected = raw_frame(&f, |row| row["request_id"] == json!(32));
+    assert_eq!(rejected["op"], "error");
+    assert_eq!(rejected["source_op"], "query_directory");
+    assert_eq!(rejected["hub"], "local");
+    assert_eq!(rejected["ok"], false);
+    assert_eq!(rejected["committed"], false);
+    assert_eq!(rejected["error"], "Unknown harness mode");
     let switched = raw_frame(&f, |row| row["request_id"] == "switch");
     assert_eq!(switched["settings"]["settings_hub"], "local");
     assert_eq!(http(proxy, "/status", None).1["waiting"], json!(["open"]));
     let legacy = f.action_ok(
         json!({"op":"query_directory","hub":"local","request_id":"legacy","query":"unmatched"}),
     );
-    assert_eq!(
-        (&legacy["request_id"], &legacy["matched_count"]),
-        (&json!("legacy"), &json!(0))
-    );
+    assert_eq!(legacy["op"], "directory");
+    assert_eq!(legacy["request_id"], "legacy");
+    assert!(page["activity_snapshot"].is_string());
+    for field in ["hub", "query", "matched_count", "peers", "activity_snapshot"] {
+        assert_eq!(legacy[field], page[field], "{field}");
+    }
     assert_eq!(http(proxy, "/release/open", None).0, 200);
     wait_for(REOPEN_TIMEOUT, || {
         http(proxy, "/status", None).1["completed"] == json!(["open"])

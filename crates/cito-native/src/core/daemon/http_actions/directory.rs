@@ -345,6 +345,9 @@ impl DaemonService {
             _ => None,
         };
         self.project_activity_from(&mut frame, &self.address_book(), &samples, selector, continuation)?;
+        if matches!(delivery, DirectoryDelivery::Legacy { publish: false }) {
+            return Ok(frame);
+        }
         // /control retains its legacy warning page. A failed Find is not a
         // replacement page for the companion, even if Activity was readable.
         let mut projection = if let Some(error) = query_error {
@@ -358,17 +361,7 @@ impl DaemonService {
         } else {
             projection["warning_kinds"] = json!({});
         }
-        match delivery {
-            DirectoryDelivery::Companion => {
-                projection["directory_origin"] = json!("companion");
-                self.emit(projection);
-            }
-            DirectoryDelivery::Legacy { publish: true } => {
-                projection["directory_origin"] = json!("legacy_http");
-                self.emit(projection);
-            }
-            DirectoryDelivery::Legacy { publish: false } => {}
-        }
+        self.emit(projection);
         Ok(frame)
     }
 }
@@ -453,6 +446,7 @@ fn dispatcher_legacy_directory_cannot_supersede_a_held_companion_find() -> Resul
     let snapshot = || run(&json!({"op":"get_snapshot","read_only":true}), None);
     let inbox = json!({"op":"query_directory","mode":"activity","hub":"","filter":"me","query":"worksheet"});
     let legacy_inbox = run(&inbox, None)?;
+    assert_eq!(legacy_inbox["op"], "directory");
     assert_eq!(legacy_inbox["activity_total"], 1);
     assert_eq!(snapshot()?["activity_query"], "worksheet");
     // Identical bytes on an attached mailbox, but only generation-bearing
@@ -465,6 +459,8 @@ fn dispatcher_legacy_directory_cannot_supersede_a_held_companion_find() -> Resul
         let query = "  cafe\u{301} ";
         let head = json!({"op":"query_directory","mode":"activity","hub":"local","filter":"unread","query":query,"request_id":91});
         let first = run(&head, None)?;
+        assert_eq!(first["op"], "directory");
+        assert_eq!(first["request_id"], json!(91));
         assert_eq!(first["query"], query);
         assert_eq!(first["activity_query"], query);
         assert_eq!(first["activity_hub"], "local");
@@ -486,6 +482,8 @@ fn dispatcher_legacy_directory_cannot_supersede_a_held_companion_find() -> Resul
         next["activity_offset"] = first["activity_next_offset"].clone();
         next["activity_snapshot"] = first["activity_snapshot"].clone();
         let last = run(&next, None)?;
+        assert_eq!(last["op"], "directory");
+        assert_eq!(last["request_id"], json!(92));
         assert_eq!(last["activity_offset"], 80);
         assert!(last["activity_next_offset"].is_null());
         for field in ["activity_hub", "activity_filter", "activity_query", "activity_total", "activity_unread_count", "unread_count", "activity_snapshot", "activity_bulk"] {
@@ -517,6 +515,9 @@ fn dispatcher_legacy_directory_cannot_supersede_a_held_companion_find() -> Resul
         run(&json!({"op":"open_directory","hub":"work","query":"review","request_id":7}), Some(generation))?;
         reached_hub()?;
         let legacy = run(&json!({"op":"query_directory","hub":"local","query":"legacy","request_id":94}), None)?;
+        assert_eq!(legacy["op"], "directory");
+        assert_eq!(legacy["request_id"], json!(94));
+        assert_eq!(legacy["hub"], "local");
         assert_eq!(legacy["query"], "legacy");
         http_page()
     })();
@@ -534,22 +535,60 @@ fn dispatcher_legacy_directory_cannot_supersede_a_held_companion_find() -> Resul
     assert_eq!(snapshot()?["activity_query"], "");
     let legacy = run(&json!({"op":"query_directory","mode":"activity","hub":"local","query":"other","request_id":95}), None)?;
     assert_eq!(legacy["activity_total"], 81);
-    assert_eq!(snapshot()?["activity_query"], "other");
-    assert!(mailbox.pending.lock().unwrap().iter().any(|(_, bytes)| {
-        let frame: Value = serde_json::from_slice(bytes).unwrap();
-        frame["request_id"] == 95 && frame["directory_origin"] == "legacy_http"
-    }));
+    let attached = snapshot()?;
+    assert_eq!(attached["activity_query"], "other");
+    let delivered = mailbox
+        .pending
+        .lock()
+        .unwrap()
+        .iter()
+        .find_map(|(_, bytes)| {
+            let frame: Value = serde_json::from_slice(bytes).unwrap();
+            (frame["request_id"] == json!(95)).then_some(frame)
+        })
+        .ok_or("Missing legacy Activity page on the attached mailbox")?;
+    // The companion adds display fields; both transports must carry the same page.
+    for field in ["op", "request_id", "query", "activity_hub", "activity_filter", "activity_total", "activity_snapshot"] {
+        assert_eq!(delivered[field], legacy[field], "{field}");
+    }
+    assert_eq!(delivered["op"], "directory");
+    assert_eq!(delivered["activity_snapshot"], attached["activity_snapshot"]);
+    let delivered_rows = delivered["activity"]
+        .as_array()
+        .ok_or("Missing delivered rows")?;
+    let legacy_rows = legacy["activity"].as_array().ok_or("Missing readback rows")?;
+    assert_eq!(delivered_rows.len(), 80);
+    assert_eq!(delivered_rows.len(), legacy_rows.len());
+    for (delivered, legacy) in delivered_rows.iter().zip(legacy_rows) {
+        for field in ["hub", "signal_id", "seq", "message", "unread"] {
+            assert_eq!(delivered[field], legacy[field], "{field}");
+        }
+    }
     let shared = service.clone();
     let late = super::super::test_worker(move || dispatch_action(&shared,
         &json!({"op":"query_directory","hub":"work","query":"late","request_id":96}), None));
     reached_hub()?;
     run(&inbox, Some(generation))?;
     run(&json!({"op":"close_directory"}), Some(generation))?;
+    let reopened = run(&json!({"op":"open_directory","mode":"activity","hub":"local","filter":"unread","query":"worksheet","request_id":"96"}), None)?;
     release_hub()?;
-    assert_eq!(late.join().map_err(|_| "Legacy Find panicked")??["query"], "late");
-    assert!(!mailbox.pending.lock().unwrap().iter().any(|(_, bytes)| {
-        serde_json::from_slice::<Value>(bytes).unwrap()["request_id"] == 96
-    }));
+    let late = late.join().map_err(|_| "Legacy Find panicked")??;
+    assert_eq!(late["op"], "directory");
+    assert_eq!(late["request_id"], json!(96));
+    assert_eq!(late["query"], "late");
+    assert_eq!(snapshot()?["activity_snapshot"], reopened["activity_snapshot"]);
+    let visits: Vec<Value> = mailbox
+        .pending
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, bytes)| serde_json::from_slice(bytes).unwrap())
+        .filter(|frame: &Value| frame["request_id"] == json!(96) || frame["request_id"] == json!("96"))
+        .collect();
+    assert_eq!(visits.len(), 1);
+    assert_eq!(visits[0]["request_id"], json!("96"));
+    assert_eq!(visits[0]["op"], "directory");
+    assert_eq!(visits[0]["activity_snapshot"], reopened["activity_snapshot"]);
 
     run(&inbox, Some(generation))?;
     run(&json!({"op":"query_directory","hub":"work","query":"replaced","request_id":97}), Some(generation))?;
@@ -576,8 +615,11 @@ fn dispatcher_legacy_directory_cannot_supersede_a_held_companion_find() -> Resul
     assert_eq!(correlated.len(), 2, "{correlated:?}");
     for frame in &correlated {
         assert_eq!(frame["op"], "directory");
-        assert_eq!(frame["directory_origin"], "companion");
     }
+    assert_eq!(correlated[0]["activity_total"], 1);
+    assert_eq!(correlated[0]["activity"][0]["signal_id"], "note-82");
+    assert_eq!(correlated[0]["activity"][0]["message"], "worksheet");
+    assert_eq!(correlated[0]["activity_snapshot"], activity["activity_snapshot"]);
     assert_eq!(correlated[1]["query_outcome"]["status"], "ok", "{correlated:?}");
     assert_eq!(
         (
