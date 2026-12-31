@@ -1873,6 +1873,73 @@ fn static_token_epoch_tracks_cli_and_settings_edits_only_in_token_mode() {
 }
 
 #[test]
+fn hub_edit_preview_reports_rust_endpoint_equivalence_without_saving() {
+    let saved = "https://work.example.com";
+    let f = Fixture::new(json!({"hubs":{"work":{
+        "url":saved,"authMode":"none","trust":"trusted","enabled":false
+    }}}));
+    f.daemon(&[]);
+    let before = fs::read(&f.config).unwrap();
+    let preview = |url, comparison| {
+        f.action_ok(json!({"op":"paste_hub_invite","parse_only":true,"original_name":"work",
+            "invite":url,"comparison_url":comparison}))
+    };
+    let mut reviews = Vec::new();
+    for (url, same) in [
+        ("https://work.example.com/", true),
+        ("HTTPS://WORK.example.com:443/a/%2e%2e///", true),
+        ("https://work.example.com/other", false),
+        ("https://work.example.com:8443", false),
+    ] {
+        let result = preview(url, saved);
+        assert_eq!(result["config"]["url"], url);
+        assert_eq!(result["config"]["same_endpoint"], same, "{result}");
+        assert_eq!(result["config"]["trust"], if same { "trusted" } else { "untrusted" });
+        reviews.push(result);
+    }
+    for (a, b, same) in [
+        ("http://[::1]:4291", "HTTP://[0:0:0:0:0:0:0:1]:4291/", true),
+        ("http://[::1]", "HTTP://[0:0:0:0:0:0:0:1]:80/", true),
+        ("https://[2001:db8::1]", "HTTPS://[2001:0DB8:0:0:0:0:0:1]:443/", true),
+        ("https://[::ffff:192.0.2.1]", "https://[0:0:0:0:0:0:FFFF:C000:0201]:443/", true),
+        ("http://[::1]", "http://[::1]:", true),
+        ("http://example.com", "http://example.com:", true),
+        ("https://127.0.0.1/path", "https://127.0.0.1:/path", true),
+        ("http://127.0.0.1", "http://127.1", true),
+        ("http://127.0.0.1", "http://0x7f000001", true),
+        ("http://127.0.0.1", "http://0177.0.0.1", true),
+        ("http://127.0.0.1", "http://2130706433", true),
+        ("http://127.0.0.1", "http://127.1.", true),
+        ("http://127.0.0.1", "http://127.0x.0.1", true),
+        ("http://127.0.0.1", "http://127.0X.0.1", true),
+        ("http://0.0.0.1", "http://0x.0.0.1", true),
+        ("http://0.0.0.0", "http://0x", true),
+        ("http://[::1]:4291", "http://[::2]:4291", false),
+        ("https://[::ffff:192.0.2.1]", "https://192.0.2.1", false),
+        ("http://127.0.0.1", "http://127.0.0.2", false),
+        ("http://127.0.0.1", "http://127.2", false),
+        ("http://127.0.0.1", "http://127.1.example.com", false),
+        ("http://127.0.0.1", "http://127.1%20", false),
+        ("http://127.0.0.1", "http://127.1%00x", false),
+        ("http://127.0.0.1", "http://6425673729", false),
+        ("https://work.example.com/A", "https://work.example.com/a", false),
+        ("https://work.example.com/a//.", "https://work.example.com/a/", false),
+        ("https://work.example.com/a|b", "https://work.example.com/a%7Cb", false),
+        (saved, "https://work.example.com/../../", true),
+        (saved, "https://work.example.com/\u{301}abc", false),
+        ("https://work.example.com/\u{301}abc", "https://work.example.com/%CC%81abc", true),
+    ] {
+        for (before, after) in [(a, b), (b, a)] {
+            assert_eq!(preview(after, before)["config"]["same_endpoint"], same, "{before} / {after}");
+        }
+    }
+    assert_eq!(fs::read(&f.config).unwrap(), before);
+    if let Some(path) = std::env::var_os("CITO_TEST_HUB_ENDPOINT_REVIEWS") {
+        fs::write(path, serde_json::to_vec(&reviews).unwrap()).unwrap();
+    }
+}
+
+#[test]
 fn same_endpoint_auth_mode_change_resets_rpc_observation() {
     let host = Fixture::new(json!({}));
     let (peer, remote) = host.hub();

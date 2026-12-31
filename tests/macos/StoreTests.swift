@@ -1189,13 +1189,13 @@ private func directoryStore() throws {
     let external = try workspace.peers.last.unwrap("No remote result")
     try expect(workspaceLocation(repo: external.repo, branch: external.branch, cwd: external.cwd) == "acme/service @ review")
     try expect(deviceDisplayName(external.host_name) == "cloud")
-    try expect(workspace.showsDeviceFilter && workspace.selectedDeviceFilter == .all)
-    workspace.selectDevice(.device(.init(wrappedValue: "desktop")))
+    try expect(workspace.showsDeviceFilter && workspace.selectedDeviceScope == .all)
+    workspace.selectDeviceScope(.device(.init(wrappedValue: "desktop")))
     try expect(workspace.visiblePeers.count == 1 && f.written.isEmpty)
     var clipboard: [String] = []
     workspace.copyText = { clipboard.append($0); return true }
     try expect(!workspace.copyAddress(external) && clipboard.isEmpty && f.written.isEmpty)
-    workspace.selectDevice(.all)
+    workspace.selectDeviceScope(.all)
     workspace.copyText = { clipboard.append($0); return false }
     try expect(!workspace.copyAddress(external) && f.written.isEmpty)
     workspace.copyText = { clipboard.append($0); return true }
@@ -1229,15 +1229,15 @@ private func directoryStore() throws {
     _ = try f.action(.closeDirectory)
     let filteredVisit = try f.action(.openDirectory)
     try expect(filteredVisit["hub"] as? String == "work" && workspace.queryScope?.visit != priorVisit?.visit)
-    try expect(workspace.selectedDeviceFilter == .device(id) && workspace.showsDeviceFilter)
+    try expect(workspace.selectedDeviceScope == .device(id) && workspace.showsDeviceFilter)
     try f.directory(newVisit, fields: ["peers": [storePeer("stale", host: "studio")]])
     try expect(workspace.visiblePeers.isEmpty)
     try f.directory(filteredVisit, fields: ["peers": [storePeer("only-match", host: "studio")]])
     try expect(workspace.visiblePeers.map(\.session_id) == ["only-match"])
     workspace.refresh()
     try f.directory(f.action(.queryDirectory), fields: ["peers": [storePeer("unrelated")]])
-    try expect(workspace.visiblePeers.isEmpty && workspace.selectedDeviceFilter == .device(id))
-    workspace.selectDevice(.all)
+    try expect(workspace.visiblePeers.isEmpty && workspace.selectedDeviceScope == .device(id))
+    workspace.selectDeviceScope(.all)
     try expect(workspace.visiblePeers.map(\.session_id) == ["unrelated"])
 }
 
@@ -2409,7 +2409,7 @@ private func independentDirectoryAndInbox() throws {
     try f.directory(directoryOpen, fields: ["peers": [peer]])
     let inboxOpen = try f.action(.openDirectory)
     directory.selectDirectory(.peer(.init(wrappedValue: "work:target")))
-    directory.selectDevice(.device(.init(wrappedValue: "studio")))
+    directory.selectDeviceScope(.device(.init(wrappedValue: "studio")))
     try expect(directory.deviceIDs == [.init(wrappedValue: "studio")] && directory.deviceTitle(.init(wrappedValue: "studio")) == "Studio")
     try expect(directory.visiblePeers.map(\.scoped_id) == ["work:target"])
     let raw = storeRow("parent").merging(["body_generation": "body-v1", "message_truncated": true]) { _, update in update }
@@ -4435,7 +4435,7 @@ private func settingsChannelPresentation() throws {
     try expect(try HubServicePresentationState(row(["hub_ready": false])) == .unconfigured)
     try expect(try HubServicePresentationState(row([:]), editing: true) == .editing)
     let setup = try row(["hub_ready": false, "service_save_label": "Register Gateway…"])
-    try expect(HubServicePresentationState.setupTitle(setup) == "Register Gateway…")
+    try expect(setup.serviceSaveTitle == "Register Gateway…")
 
     let offered = base.merging(["reusable_binding": reusable]) { _, new in new }
     func select(_ hub: String, channels: [[String: Any]]) throws {
@@ -4585,7 +4585,7 @@ private func steadySettingsPresentation(verifyBackings: Bool = false) throws {
         try f.receive(.settings, ["settings": storeSettings(hubs: hubs).merging(["apps": rows]) { _, new in new }])
     }
     func appsBitmap() throws -> Data {
-        try settingsBitmap(SettingsAppsView(store: settings, app: f.app, disconnectRequest: .constant(nil)))
+        try settingsBitmap(SettingsAppsView(store: settings, app: f.app))
     }
     try appReadback(detail: "Connected")
     let apps = try appsBitmap()
@@ -5138,9 +5138,9 @@ private func renderedDirectoryDeviceRename() throws {
     let labels = try host.backing().2.filter { $0.0.string.contains("Build Station") }
     try expect(labels.contains { $0.1.midX < 0.52 } && labels.contains { $0.1.midX > 0.52 }, "Missing renamed row or Inspector label")
     let id = OpaqueString(wrappedValue: "fleet-host-01")
-    store.selectDevice(.device(id))
+    store.selectDeviceScope(.device(id))
     host.layout()
-    try expect(store.selectedDeviceFilter == .device(id) && store.deviceTitle(id) == "Build Station" &&
+    try expect(store.selectedDeviceScope == .device(id) && store.deviceTitle(id) == "Build Station" &&
                store.directorySelection == selected && store.visiblePeers.count == peers.count - 1 && f.written.isEmpty)
     try expect(try host.backing().2.filter { $0.0.string.contains("Build Station") }.count >= 2, "Missing renamed filter or Inspector label")
 }

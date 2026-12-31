@@ -82,8 +82,14 @@ fn spawn_ui_and_reopen_over_the_daemon_owned_pipe() {
     let f = Fixture::new(json!({}));
     let cycle = ClosedLoop::new(&f);
     let pid = cycle.companion_pid();
-    cycle.reopen(json!({"op":"reopen_ui"}));
-    assert_eq!(cycle.companion_pid(), pid);
+    for action in [
+        json!({"op":"reopen_ui"}),
+        json!({"op":"reopen_ui","request_id":9}),
+        json!({"op":"reopen_ui","request_id":"9"}),
+    ] {
+        cycle.reopen(action);
+        assert_eq!(cycle.companion_pid(), pid);
+    }
     cycle.shutdown();
     assert!(!cito_native::support::alive(pid));
 }
@@ -561,22 +567,6 @@ fn v141_raw_pipe_disconnect_all_reports_actual_prefix_warnings_and_failure() {
              json!({"listener_id":second["listener_id"],"status":"ACTIVE"}),
              json!({"listener_id":third["listener_id"],"status":"ACTIVE"})]);
     assert_eq!(http(f.port, "/health", None).0, 200);
-}
-
-// Run only in the approved guest after the Swift wire owner lands typed decoding.
-#[test]
-#[ignore = "approved guest desktop with v141 Swift typed correlations"]
-fn v141_built_swift_typed_reopen_tracer() {
-    let _desktop = desktop_process_lock();
-    let f = Fixture::new(json!({}));
-    let cycle = ClosedLoop::new(&f);
-    let companion = cycle.companion_pid();
-    for id in [json!(9), json!("9")] {
-        cycle.reopen(json!({"op":"reopen_ui","request_id":id}));
-    }
-    assert_eq!(cycle.companion_pid(), companion);
-    cycle.shutdown();
-    assert!(!cito_native::support::alive(companion));
 }
 
 mod pipe;

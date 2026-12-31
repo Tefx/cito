@@ -7240,6 +7240,8 @@ fn channel_test_failed_readback_keeps_both_typed_request_ids() -> Result<(), Str
         &[],
     )?;
     let ids = [json!(9), json!("9")];
+    let capture = std::env::var_os("CITO_TEST_CHANNEL_TEST_FRAMES");
+    let mut captured = Vec::new();
     for (id, other) in ids.iter().zip(ids.iter().rev()) {
         mailbox.pending.lock().unwrap().clear();
         let receipt =
@@ -7259,13 +7261,18 @@ fn channel_test_failed_readback_keeps_both_typed_request_ids() -> Result<(), Str
             service.settings_for_hub("work")["channel_inventory_test_request_id"],
             *id
         );
-        let frames: Vec<Value> = mailbox
-            .pending
-            .lock()
-            .unwrap()
+        let pending = mailbox.pending.lock().unwrap();
+        let frames: Vec<Value> = pending
             .iter()
-            .map(|(_, frame)| serde_json::from_slice(frame).unwrap())
-            .filter(|frame: &Value| frame["operation"] == "channel_test")
+            .filter_map(|(_, bytes)| {
+                let frame: Value = serde_json::from_slice(bytes).unwrap();
+                (frame["operation"] == "channel_test").then(|| {
+                    if capture.is_some() {
+                        captured.extend_from_slice(bytes);
+                    }
+                    frame
+                })
+            })
             .collect();
         assert_eq!(frames.len(), 2, "{frames:?}");
         assert_eq!(frames[0]["op"], "channel_test_result");
@@ -7307,6 +7314,9 @@ fn channel_test_failed_readback_keeps_both_typed_request_ids() -> Result<(), Str
     assert_eq!(recovered["channel_inventory_status"], "current");
     assert!(recovered["channel_inventory_test_request_id"].is_null());
     assert_eq!(recovered["channels"][0]["can_test"], true);
+    if let Some(path) = capture {
+        fs::write(path, captured).map_err(|error| error.to_string())?;
+    }
     Ok(())
 }
 

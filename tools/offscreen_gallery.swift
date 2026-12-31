@@ -203,7 +203,7 @@ struct OffscreenGallery {
             }
             workspace.open()
             try receiveReadback()
-            if key == "b04" { workspace.selectDevice(.device(.init(wrappedValue: "device-west"))) }
+            if key == "b04" { workspace.selectDeviceScope(.device(.init(wrappedValue: "device-west"))) }
             if key == "b06" {
                 guard let human = workspace.peers.first(where: { $0.harness == "human" }), !workspace.canMessage(human) else {
                     throw RenderError.fixture("Expected non-messageable Human")
@@ -230,11 +230,11 @@ struct OffscreenGallery {
             }
             if key == "b12" || key == "b13" {
                 let id = OpaqueString(wrappedValue: "device-west")
-                if key == "b13" { workspace.selectDevice(.device(id)) }
+                if key == "b13" { workspace.selectDeviceScope(.device(id)) }
                 guard let name = shot["device_name"] as? String,
                       let peer = workspace.visiblePeers.first(where: { $0.host_id == id.wrappedValue }),
                       workspace.deviceName(for: peer) == name, workspace.deviceTitle(id) == name,
-                      key != "b13" || (workspace.selectedDeviceFilter == .device(id) && workspace.visiblePeers.count < workspace.peers.count) else {
+                      key != "b13" || (workspace.selectedDeviceScope == .device(id) && workspace.visiblePeers.count < workspace.peers.count) else {
                     throw RenderError.fixture("Directory must show the renamed device")
                 }
                 workspace.selectDirectory(.peer(.init(wrappedValue: peer.scoped_id)))

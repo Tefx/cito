@@ -152,6 +152,36 @@ private func inboundFrames() throws {
     try expect(message == large)
 }
 
+private func realChannelTestCorrelation(_ path: String) throws {
+    let lines = try Data(contentsOf: URL(fileURLWithPath: path)).split(separator: 10)
+    try expect(lines.count == 4, "Expected two original mailbox frames per typed ID")
+    let frames = try lines.map { try JSONDecoder().decode(IncomingFrame.Envelope.self, from: Data($0)) }
+    let previewIDs = [frames[0].receipt.requestIdentity, frames[2].receipt.requestIdentity]
+    let finalIDs = [frames[1].receipt.requestIdentity, frames[3].receipt.requestIdentity]
+    let numeric = try JSONDecoder().decode(RequestIdentity.self, from: Data("9".utf8))
+    try expect(previewIDs == [numeric, RequestIdentity("9")] && finalIDs == previewIDs)
+    var previews: [ChannelTestCorrelation] = []
+    var finals: [(ReceiptEnvelope, SettingsPayload)] = []
+    for index in [0, 2] {
+        let preview = frames[index], final = frames[index + 1]
+        guard case .channelTestResult = preview.frame, case .settings(let readback) = final.frame,
+              let settings = readback.settings, let correlation = ChannelTestCorrelation(preview: preview.receipt) else {
+            throw TestFailure(description: "Expected a real Test receipt followed by its Settings inventory diagnostic")
+        }
+        try expect(preview.receipt.ok == true && preview.receipt.committed == true && final.receipt.committed == true)
+        try expect(settings.channel_inventory_status == .error && settings.channels?.first?.can_test == false)
+        previews.append(correlation)
+        finals.append((final.receipt, settings))
+    }
+    for (i, preview) in previews.enumerated() {
+        for (j, final) in finals.enumerated() {
+            let failure = preview.inventoryFailure(final: final.0, settings: final.1)
+            let expected = ChannelInventoryFailure(message: "Hub internal error", testRequestID: preview.request)
+            try expect(failure == (i == j ? expected : nil), "Test inventory diagnostic crossed typed IDs: \(i) → \(j)")
+        }
+    }
+}
+
 @MainActor
 private func roundTrip(_ request: OutboundRequest) throws -> [String: Any] {
     let pipe = Pipe()
@@ -809,6 +839,11 @@ struct CoreFoundationTests {
             ("Activity held reasons remain distinct and readable", activityHeldReasons),
             ("Design-system token contrast in light, dark, and high contrast", designTokens)
         ]
+        if let path = ProcessInfo.processInfo.environment["CITO_TEST_CHANNEL_TEST_FRAMES"] {
+            tests.append(("Original Rust Channel Test frames match both exact ID types and reject both cross-type pairs", { try realChannelTestCorrelation(path) }))
+        } else {
+            print("SKIP Original Rust Channel Test frames (CITO_TEST_CHANNEL_TEST_FRAMES unset)")
+        }
         if !headless {
             tests += [
                 ("Editorial primitives fit compact content with header, disclosure, and actions", editorialPrimitives),
