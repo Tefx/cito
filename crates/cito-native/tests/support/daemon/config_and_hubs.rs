@@ -2747,8 +2747,12 @@ fn lifecycle_hub_edit_keeps_disabled_state_default_and_host_error_rollback() {
     let raw: Value = read_json(&f.config);
     assert_eq!(raw["default_hub"], "local");
     assert!(raw["hubs"].get("work").is_none());
-    assert_eq!(raw["hubs"]["renamed"]["token"], "replacement");
-    assert_eq!(raw["hubs"]["renamed"]["clientSecret"], "retained");
+    let renamed = &raw["hubs"]["renamed"];
+    assert_eq!(renamed["url"], "http://127.0.0.1:2");
+    assert!(renamed["token"] == "replacement", "The repoint must save the replacement token");
+    for key in ["clientSecret", "client_secret", "oidcClientSecret"] {
+        assert!(renamed.get(key).is_none(), "The old endpoint's secret must not survive under {key}");
+    }
     assert_eq!(raw["hubs"]["renamed"]["enabled"], false);
     let snapshot = f.snapshot();
     assert!(!snapshot["hubs"]
