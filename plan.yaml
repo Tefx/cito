@@ -123557,7 +123557,7 @@ phases:
       opener/policy or replay is not real WindowServer evidence.'
   - id: v141.consolidate
     name: Integrate shared regressions and verify the exact candidate
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -123801,6 +123801,32 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-31T14:20:20.157165Z'
+    done_at: '2026-12-31T14:40:14.085120+00:00'
+    evidence: 'Fast-forwarded clean local main from 829c3de66f65ca3935868c9f92c4e3c732a65f9a
+      to product d2e1d0dfdd8b32c3c4b68b3e6c8c847f5d853429, tree eb2765009b41116c879d0eddcbdb710906150bc7;
+      reviewed production Activity ingress/owner/settlement, explicit projector selectors,
+      All Hubs scope fence and native correction hunks. Exact build/provenance/commands
+      and provisional 35-row index at /tmp/cito-v141-consolidate.Rnm7Ze/{handoff.md,exact-provenance.log,exact-build.jsonl}.
+      One ordinary locked debug build (0.39.0 arm64 ad hoc); matching daemon SHA-256
+      3824ec503f53a9324039404f849a73ba0dfb188c59ad0d8c9a96c17d1f16463f and companion
+      f48d38184c48253e5ef06fb911322552c9d0d9b70ffa200b4525ac7feee4f099. All-target
+      Clippy -D warnings and diff check pass; Swift 454 headless and 24 rendered,
+      including real Rust numeric/string types and both opposite-type rejections.
+      Rust lib 1046 passed/9 ignored, independent exact Fleet oracle passes, real
+      legacy/companion interleaved Activity and original excerpt regressions pass.
+      Native split evidence authorized in step: prior 415 passes, 2 failed, 20 skipped;
+      final exact two fixture-only corrections pass (Settings 1.37s; Disconnect all
+      ten routes 7.58s), git diff from prior run only those two hunk files plus Plan;
+      not one all-green run. Unchanged Pi wrapper passed prior suite, timeout cause
+      not established. Original PNGs paired 109 current/frozen, 97 byte-identical;
+      corrected b08 unchanged; b09 remote controls lack suitable fixture and stock
+      fixed sample stays 4.3452:1, no whole-contrast claim. 35-row handoff is a provisional
+      index, not authority (its 4a/4b labels need reconciliation with the Plan service-reset/review
+      requirements; use the matching prior service witnesses, not device-name examples).
+      Daemon-owned reopen and other exact desktop-only actions remain UNPROVEN with
+      no eligible non-daily WindowServer; follow-on independent observers and FULL
+      stay separate. Candidate/evidence held outside worktree; no push, install, release
+      or protected live effect.'
   - id: v141.integration
     name: Independently verify the exact candidate on fixture stdio and observe remaining
       native actions
