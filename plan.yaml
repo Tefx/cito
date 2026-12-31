@@ -122714,7 +122714,7 @@ phases:
   - v140
   steps:
   - id: v141.baseline
-    name: Pin native symptom evidence and exact macOS baseline renders
+    name: Rebind frozen macOS baseline evidence for remediation
     status: pending
     description: 'step_type: verification
 
@@ -122723,29 +122723,37 @@ phases:
       [REQUIRES_SKILL: dse-closure] [REQUIRES_SKILL: ui-craft] (Apple native profile)
 
 
-      Deliver: Before behavioral edits, build exactly b12ab677db51459cee709493a17639a3ebe0b56f
-      in an isolated checkout. Capture original full Light/Dark PNGs of calm/dense/collapsed
-      popover, Directory inspector/pinned composer, held Inbox/Reader, Settings Apps/Channels/Hubs/Add
-      Hub and reachable recovery/confirmation/draft states, using realistic duplicate/long
-      rows and multi-device/account fixtures. Bind fixture recipe for exact final
-      recapture. Witness each issue in native modality (real daemon/Hub and shipped-equivalent
-      companion stdio, actual WindowServer action, same-workload reader numbers);
-      distinguish reproduced/control/unknown, surface contradictions without silent
-      exclusions.
+      Deliver: Rebind the independently validated retained baseline report at /tmp/cito-v141-baseline.kuLCIB/baseline.report.json
+      to this pending step and its new claim, preserving the original claim ref b95324becccd778b561b52ed1c3636b3da71005a
+      and tested product ref b12ab677db51459cee709493a17639a3ebe0b56f (0.39.0, product
+      frozen before edits). Read baseline.binding.json, baseline.report.validation.json,
+      provenance.log, settlement-check.log and window-actions.log. Check retained
+      binaries and the original full Light/Dark PNG manifest (47 paired states), approved
+      reference checksums, fixture recapture recipe, 35-row symptom ledger, Reader
+      corpus/same-workload CPU and real isolated daemon/Hub/raw stdio observations.
+      Preserve exact observation grades and recorded gallery caveats. Signed Swift
+      companion stdio and actual WindowServer actions remain UNPROVEN and are reserved
+      for v141.baseline-live; raw stdio, backing PNGs and preflight do not prove those.
+      The checked retained subset is evidence for starting remediation, not an acceptance
+      waiver or a finding pass.
 
-      Boundary: scope.allowed_paths: []; scope.blocked_paths: ["**"]. Isolated Apple
-      arm64 fixture desktop/processes/state; no real app/data, OS prompts or installs.
-      Select installed Cargo AND rustc 1.93.1 per rust-toolchain.toml with --locked;
-      host PATH Cargo 1.95.0 is not the pin. Swift 6.4 -O -warnings-as-errors -target
-      arm64-apple-macos13.0; record macOS build and Node 26.15.0 if used.
+      Boundary: scope.allowed_paths: []; scope.blocked_paths: ["**"]. Read-only rebinding:
+      no companion launch, protected desktop, live state, installs or credentials.
+      Preserve original provenance: installed Cargo/rustc 1.93.1 --locked, Swift 6.4
+      -O -warnings-as-errors -target arm64-apple-macos13.0, macOS 27.0.1; no mutable
+      product required for rebind.
 
-      Admit/Evidence: baseline product/binary refs and SHA-256, toolchain and lockfile,
-      per-ID native observations/gaps, workloads, original PNG manifest paths/digests,
-      and actual action traces separate from renders. Recovery: block dependent work
-      only on concrete missing authorized access; clean owned fixtures.'
-    verification: Existing Option C gallery, native stdio/real Hub checks, isolated
-      WindowServer screenshots/actions and reader same-workload comparison; verify
-      provenance and per-state digest manifest.
+      Admit/Evidence: new binding, original report binding and tested product/tree;
+      command results and SHA-256/paths of the retained manifest, fixture recipe,
+      ledger, Reader and real wire/daemon receipts, and explicit gap refs for the
+      live owner. Recovery: repair missing provenance only at the exact immutable
+      product under fixture authority; never silently promote unknowns or require
+      the live-baseline task for unrelated work.'
+    verification: Read-only original binding/report and digest verification; verify
+      product provenance and evidence-path availability/manifest, grades and scope;
+      separate validated provenance/gallery/Reader and actual raw daemon/Hub observations
+      from pending signed Swift/WindowServer. Do not rerun settled evidence solely
+      for rebinding.
     refs:
     - docs/UI_CONTRACT.md
     - tools/README.md
@@ -123268,6 +123276,7 @@ phases:
     - tests/macos/AppShellWindowTests.swift
     depends_on:
     - v141.consolidate
+    - v141.baseline-live
     agent: integration-verifier
   - id: v141.blind
     name: Independently verify public controls, protocol and recovery in clean room
@@ -123302,6 +123311,7 @@ phases:
     - tools/README.md
     depends_on:
     - v141.consolidate
+    - v141.baseline-live
     agent: blind-tester
   - id: v141.visual
     name: Blind PNG-first Option C comparison on baseline, approved plates and final
@@ -123342,6 +123352,7 @@ phases:
     - docs/design/v038-approved/settings-hubs-dark.png
     depends_on:
     - v141.consolidate
+    - v141.baseline-live
     agent: uiux-auditor
   - id: v141.gate
     name: Independent V141 FULL acceptance on all 35 obligations
@@ -123383,4 +123394,61 @@ phases:
     - Cargo.lock
     depends_on:
     - v141.consolidate
+    - v141.baseline-live
     agent: gate-reviewer
+  - id: v141.baseline-live
+    name: Witness frozen baseline signed companion and real isolated WindowServer
+    status: pending
+    description: 'step_type: verification
+
+      repo_change_policy: no_repo_change
+
+      [REQUIRES_SKILL: dse-closure] [REQUIRES_SKILL: ui-craft] (Apple native profile)
+
+
+      Deliver: Close only the unresolved live baseline portion of V141-BASELINE-NATIVE-MODALITY
+      in /tmp/cito-v141-baseline.kuLCIB/baseline.report.json, using the bounded witnesses
+      in symptom-ledger.tsv and isolation/settlement observations in window-actions.log
+      and settlement-check.log. On independently authorized disposable native macOS
+      desktop, drive actual signed Swift companion ↔ real fixture daemon/Hub stdio
+      and recorded WindowServer user actions against immutable b12ab677db51459cee709493a17639a3ebe0b56f,
+      0.39.0. Use retained cito-native/cito-ui only after verifying SHA-256 and signing
+      provenance against provenance.log; if unusable, rebuild only that immutable
+      revision with installed pinned Cargo/rustc 1.93.1 --locked plus Swift 6.4 and
+      arm64 macOS 13 deployment target, recording new fingerprints. Record actual
+      PID-bound window/action/receipt evidence for popover, Directory, Inbox/Reader,
+      Settings, focus/reopen/minimize, sheets, shortcut and Copy paths per original
+      obligation; distinguish observed defect/control/unavailable precisely. Do not
+      repeat settled backing-gallery, Reader CPU or raw-wire checks merely to acquire
+      the live proof. This receipt is baseline comparison input, not final-candidate
+      evidence.
+
+      Boundary: scope.allowed_paths: []; scope.blocked_paths: ["**"]. Before any launch
+      or input, require parent-confirmed disposable native desktop with isolated runtime
+      state and verified noncompeting status/shortcut namespace and preauthorized
+      capture/input, no protected login interference. Fresh HOME or PID-0 Screen Recording
+      alone is insufficient. No VM, OS prompts, installation, credential changes,
+      real accounts/apps/state, or push. Any staging/rebuild belongs to an authorized
+      fixture checkout, never the current product or live user workspace.
+
+      Admit/Evidence: independent verifier.report.v2 bound to new claim, original
+      report and exact immutable baseline; product/signature/binary IDs, exercised
+      commands, action/PID/receipt and original WindowServer artifact paths/digests,
+      per-witness results and teardown. Recovery: no launch if fixture access or isolation
+      is unproven; return blocked with the original gap intact and no exclusions.'
+    verification: Verify exact baseline artifact digest/signature or rebuild exact
+      immutable product in fixture; obtain actual signed Swift daemon-owned stdio
+      and WindowServer actions using existing native harness and window capture on
+      approved isolated desktop. Verify owned teardown and retain raw evidence separately
+      from gallery PNGs.
+    refs:
+    - crates/cito-native/tests/support/ui
+    - tests/macos/AppShellWindowTests.swift
+    - tools/window_snapshot.swift
+    - tools/README.md
+    - docs/UI_CONTRACT.md
+    - rust-toolchain.toml
+    - Cargo.lock
+    depends_on:
+    - v141.baseline
+    agent: integration-verifier
