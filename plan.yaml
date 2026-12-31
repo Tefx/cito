@@ -123730,7 +123730,7 @@ phases:
     agent: integration-verifier
   - id: v141.vm-fixture
     name: Prepare and own one isolated macOS VM; prove guest readiness and settlement
-    status: claimed
+    status: pending
     description: 'step_type: implementation
 
       repo_change_policy: runtime_state_only
@@ -123803,8 +123803,6 @@ phases:
     - rust-toolchain.toml
     - docs/UI_CONTRACT.md
     agent: devops-engineer
-    claimed_by: devops-engineer
-    claimed_at: '2026-12-31T09:54:39.922863Z'
   - id: v141.baseline-package
     name: Stage the immutable signed baseline fixture before guest attendance
     status: pending
