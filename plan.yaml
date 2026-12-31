@@ -123082,6 +123082,7 @@ phases:
 
       repo_change_policy: modifies_repo
 
+
       [REQUIRES_SKILL: dse-closure] [REQUIRES_SKILL: contract-and-simplicity] [REQUIRES_SKILL:
       ui-craft] (Apple native profile)
 
@@ -123100,29 +123101,39 @@ phases:
       changed endpoints. Use structured Channel/App details, not business logic driven
       by prose.
 
+
       Boundary: scope.allowed_paths: [src/macos/WireModels.swift, src/macos/IncomingFrame.swift,
       src/macos/SettingsStore.swift]. scope.blocked_paths: [plan.yaml, Cargo.lock,
-      ''bin/**'', ''plugins/*/bin/**'', ''docs/design/**'']. Work on complete affected
-      units inside these large files; no redesign. Hand off precise removed-symbol
-      and fixture caller migration to single shared-test owner; production remains
-      compilable. No live state.
+      ''bin/**'', ''plugins/*/bin/**'', ''docs/design/**'']. Keep all assigned wire
+      model changes except the WireModels Chord shortcut adapter, which remains unchanged
+      here and moves with NativeHelpers.Binding in v141.swift-lifecycle. Work on complete
+      affected units; no redesign or live state. Keep production compilable without
+      dependent lifecycle changes. Do not edit shared tests.
 
-      Admit/Evidence: modeled owner/correlation contract, real daemon frame proof
-      and migration notes for lifecycle, UI, Workspace and regressions. Consume v141.settings-authority
-      Test/refresh-failure witnesses for both ID forms. Send typed, explicitly reviewed
-      Automatic Edit intent independently of Add/name reset and use Rust''s equivalence
-      result and reviewed spelling without transferring credentials. Decode and match
-      structured App status/target/safe detail and partial/unknown outcomes from real
-      daemon receipts, never from English labels or install paths. Carry the optional
-      native key label through the existing WireModels chord adapter while keeping
-      legacy coordinates-only data valid; hand the canonical shape and real readback
-      to swift-lifecycle and downstream fixture owners. Recovery: fail closed on unknown/stale
-      authority, preserve owner draft and retire stale waiter.'
-    verification: Optimized macOS 13+ production Swift typecheck and live daemon frame
-      decode; verify reviewed flags, strict numeric correlation, transient preview
-      vs final, matching drafts, invite equivalence and owner switches. Decode both
-      real Channel Test/failed-refresh diagnostic pairs, verify matching by typed
-      ID and reject cross-type matching even for the same digits.
+
+      Admit/Evidence: Document the precise decoder/correlation contract and hand off
+      affected callers/fixtures to lifecycle, UI, Workspace and the shared-test owner.
+      Use v141.settings-authority''s existing real producer witnesses for both typed
+      Test receipts and failed-refresh diagnostic/revision field extracts; those extracts
+      are not paired raw Swift decoder evidence. Send typed, explicitly reviewed Automatic
+      Edit intent independently of Add/name reset and use Rust''s equivalence result
+      and reviewed spelling without transferring credentials. Decode and match structured
+      App status/target/safe detail and partial/unknown outcomes from real daemon
+      receipt shapes, never from English labels or install paths. Identify the known
+      removed-API callers in tests/macos/StoreTests.swift:3815–3859 and :4438 and
+      give consolidation precise migration notes; do not report the unmigrated shared
+      suite as passing. v141.consolidate must prove the paired raw producer-to-Swift
+      path and carry that evidence into the final candidate record. Recovery: fail
+      closed on unknown/stale authority, preserve owner draft and retire stale waiter.'
+    verification: Completion requires scoped optimized macOS 13+ production Swift
+      typecheck, the existing exact producer typed-field evidence from v141.settings-authority
+      (numeric 9 versus string "9" in Test receipt and post-Test diagnostic/revision),
+      and precise decoder contract and migration notes. Cover reviewed flags, independent
+      receipt/projection, strict ID type matching, preview versus final, owner draft/settlement,
+      invite equivalence and structured outcomes in that contract. Full shared-suite
+      migration and raw producer→Swift positive matches and cross-type rejects are
+      mandatory in v141.consolidate, not prerequisites or passing observations for
+      this slice.
     refs:
     - src/macos/WireModels.swift
     - src/macos/IncomingFrame.swift
@@ -123132,6 +123143,8 @@ phases:
     - docs/design/v038-approved/settings-apps-dark.png
     - docs/design/v038-approved/settings-channels-dark.png
     - docs/design/v038-approved/settings-hubs-dark.png
+    - crates/cito-native/src/core/daemon/tests.rs
+    - tests/macos/StoreTests.swift
     depends_on:
     - v141.directory-authority
     - v141.settings-authority
@@ -123170,10 +123183,13 @@ phases:
       exact-candidate foreground session. Lack of a desktop does not block the implementation
       checks. Recovery: show correct owner and honest pending/unknown/partial outcome;
       preserve recoverable draft.'
-    verification: Swift macOS 13+ production typecheck and affected core/rendered/headless
-      Settings coverage for stale review, tab/Hub/close, committed prefix, errors,
-      recovery and unsaved Delivery Mode. Record actual in-harness coverage distinctly
-      from image-only evidence and unresolved foreground actions.
+    verification: Swift macOS 13+ production typecheck and runnable affected core/rendered/headless
+      Settings checks for stale review, tab/Hub/close, committed prefix, errors, recovery
+      and unsaved Delivery Mode. Run every affected check that compiles independently;
+      record cases blocked by known removed-API callers in tests/macos/StoreTests.swift:3815–3859
+      and :4438 as not run, with mandatory shared-suite coverage at v141.consolidate
+      after migration. Do not edit shared tests. Record actual in-harness coverage
+      distinctly from image-only evidence and unresolved foreground actions.
     refs:
     - docs/UI_CONTRACT.md
     - docs/design/v038-approved/settings-add-hub-sheet-dark.png
@@ -123208,30 +123224,38 @@ phases:
       reopen restores minimized Inbox, not Settings; observable updateFailure reaches
       recovery. Equivalent attached/active/fallback-parent/termination fences for
       confirmation, notice, How Cito Works and update. Retain non-ANSI shortcut label
-      across capture, persistence and reload, with legacy support.
+      across capture, persistence and reload. Land the NativeHelpers.Binding storage/canonical-input
+      validation and WireModels Chord shortcut adapter together in a compile-safe
+      change; preserve legacy coordinates-only input and all existing key/modifier
+      validation.
 
 
       Boundary: scope.allowed_paths: [src/macos/AppStore.swift, src/macos/AppShell.swift,
       src/macos/ReceiptTracker.swift, src/macos/Transport.swift, src/macos/GlobalHotKey.swift,
       src/macos/UpdateSheetView.swift, src/macos/HowCitoWorksView.swift, src/macos/RelocationAlert.swift,
-      tests/macos/AppShellWindowTests.swift, src/macos/NativeHelpers.swift]. scope.blocked_paths:
-      [plan.yaml, Cargo.lock, ''bin/**'', ''plugins/*/bin/**'', ''docs/design/**''].
-      NativeHelpers.swift authority is limited to the shortcut binding value/codec;
-      WireModels chord adapter stays with swift-settings-model. Do not write shared
-      Settings or Workspace stores. Clean isolated fixture dirs and test-only restart;
-      optional WindowServer runner only on an already available isolated non-daily
-      desktop. No foreground prerequisite.
+      tests/macos/AppShellWindowTests.swift, src/macos/NativeHelpers.swift, src/macos/WireModels.swift].
+      scope.blocked_paths: [plan.yaml, Cargo.lock, ''bin/**'', ''plugins/*/bin/**'',
+      ''docs/design/**'']. NativeHelpers.swift authority is limited to the shortcut
+      binding value/codec; WireModels.swift authority is strictly its Chord shortcut
+      adapter/codec only. All other wire models remain with swift-settings-model.
+      Do not write shared Settings or Workspace stores or shared tests. Clean isolated
+      fixture dirs and test-only restart; optional WindowServer runner only on an
+      already available isolated non-daily desktop. No foreground prerequisite.
 
 
       Admit/Evidence: Real stdio ordering, deadline/ACK/fate, expiry and shortcut
-      readback. Consume the reviewed chord shape; daemon readback/reopen preserves
-      the captured non-ANSI label and coordinates without rejecting a legacy unlabeled
-      chord; do not parse display strings for binding identity. Hand off unexercised
-      native presentation/input and handoff actions to exact-candidate independent
-      integration. Recovery: bounded teardown, visible unknown and reconcile before
-      retry.'
-    verification: Swift native typecheck and core/rendered/headless tests; nextest
-      shipped-companion reopen, delayed inventory, stalled pipe/ACK and restart selectors.
+      readback. Verify capture and real daemon readback/reopen preserve the non-ANSI
+      label and registered coordinates; legacy unlabeled chords remain valid, invalid
+      key/modifier values remain rejected. Do not parse display strings for binding
+      identity. Hand off unexercised native presentation/input and handoff actions
+      to exact-candidate independent integration. Recovery: bounded teardown, visible
+      unknown and reconcile before retry.'
+    verification: Swift native production typecheck of both shortcut codec files together
+      and runnable affected core/rendered/headless tests including shortcut capture,
+      readback/reopen and legacy validation; nextest shipped-companion reopen, delayed
+      inventory, stalled pipe/ACK and restart selectors. Record checks blocked by
+      known removed-API callers in tests/macos/StoreTests.swift:3815–3859 and :4438
+      as not run, with mandatory migrated shared-suite coverage at v141.consolidate.
       Run affected AppShellWindowTests requiring WindowServer only if already safely
       available; otherwise record remaining actual focus, sheet, hidden badge, parent/termination,
       shortcut and restore observations for integration, without claiming figures
@@ -123249,6 +123273,8 @@ phases:
     - docs/design/v038-approved/inbox-held-light.png
     - docs/design/v038-approved/menu-popover-dark.png
     - docs/design/v038-approved/settings-add-hub-sheet-dark.png
+    - src/macos/NativeHelpers.swift
+    - src/macos/WireModels.swift
     depends_on:
     - v141.swift-settings-model
     agent: frontend-engineer
@@ -123289,10 +123315,13 @@ phases:
       negatives; pass remaining actual Directory/Inbox draft, selection and confirmation
       interactions to independent exact-candidate integration, not a local desktop
       prerequisite. Recovery: retain owner-specific draft and honest retry/failure.'
-    verification: Swift production typecheck, affected core/rendered/headless tests
-      and real companion Find/control traces. Shared regression cone for dual devices/accounts,
-      scoped retries, matching receipts, Last Sent and removed filter API. Distinguish
-      any unexercised native interactions from proven test paths.
+    verification: Swift production typecheck, runnable affected core/rendered/headless
+      tests and real companion Find/control traces. Run independent cases for dual
+      devices/accounts, scoped retries, matching receipts, Last Sent and removed filter
+      API; record shared cases blocked by known removed-API callers in tests/macos/StoreTests.swift:3815–3859
+      and :4438 as not run, with the shared regression cone mandatory at v141.consolidate
+      after migration. Do not edit shared tests. Distinguish unexercised native interactions
+      from proven test paths.
     refs:
     - src/macos/WorkspaceStore.swift
     - src/macos/QuickSearchInspector.swift
@@ -123337,10 +123366,13 @@ phases:
       off remaining native popover and confirmation interactions to independent exact-candidate
       integration; the desktop is not a prerequisite for this slice. Recovery: reconcile
       unknown effect before retry; retain row-owned draft.'
-    verification: Swift macOS 13+ production profile, affected core/rendered/headless
+    verification: Swift macOS 13+ production profile, runnable affected core/rendered/headless
       tests and native daemon stdio/Hub Stop All, rename races and refused Message…;
-      original realistic calm/dense/collapsed Light/Dark Option C renders. Use test
-      receipts for actual exercised behavior, not renders as action evidence.
+      original realistic calm/dense/collapsed Light/Dark Option C renders. Record
+      tests blocked by known removed-API callers in tests/macos/StoreTests.swift:3815–3859
+      and :4438 as not run, with the migrated shared suite mandatory at v141.consolidate.
+      Do not edit shared tests. Use test receipts for actual exercised behavior, not
+      renders as action evidence.
     refs:
     - src/macos/MenuStore.swift
     - src/macos/MenuPopoverView.swift
@@ -123428,11 +123460,14 @@ phases:
       ui-craft] (Apple native profile)
 
 
-      Deliver: Close shared StoreTests/stdout pipe/gallery caller migrations and add
-      discriminating races/stale/failure/recovery assertions without weakening them.
-      [36d] Remove the legacy HTTP selector save/restore bridge. The single canonical
-      Activity projector takes an explicit selector: legacy HTTP passes its request
-      selector, companion frames pass the companion''s own selector. Preserve exact
+      Deliver: Own the one-pass shared StoreTests/stdout pipe/gallery caller migration,
+      including removed-API callers in tests/macos/StoreTests.swift:3815–3859 and
+      :4438 and related model/view/lifecycle/Workspace/Menu cases. Keep discriminating
+      races/stale/failure/recovery assertions. [36h,37a] Prove unmodified paired real
+      Rust Channel Test/failed-refresh frames through the actual Swift decoder and
+      matcher, both exact-type matches and both cross-type rejects. [36d] Remove the
+      legacy HTTP selector save/restore bridge. The single canonical Activity projector
+      takes explicit legacy HTTP request or companion-owned selectors. Preserve exact
       legacy rows, scoped counts, role/bulk envelopes and continuation without transient
       or lasting Inbox selector mutation or perturbing correlated Find. Bind all 35
       IDs to executable evidence or explicit remaining observations. Update behavior/verification
@@ -123450,21 +123485,28 @@ phases:
       crates/cito-native/src/core/daemon/projection/frames.rs, crates/cito-native/tests/support/ui/pipe.rs,
       crates/cito-native/tests/support/daemon/config_and_hubs.rs, crates/cito-native/tests/support/daemon/mcp_and_inbox.rs,
       tools/offscreen_gallery.swift, tools/capture_screenshots.py, tools/screenshot_fixture.py,
-      tools/README.md, docs/DESIGN.md, docs/EXPERIENCE.md]. scope.blocked_paths: [plan.yaml,
-      docs/UI_CONTRACT.md, ''docs/design/**'', Cargo.lock, rust-toolchain.toml, crates/cito-native/Cargo.toml,
-      ''bin/**'', ''plugins/*/bin/**'']. Three production files authorized only for
-      the Activity cut-set after daemon-dispatch, reader and directory-authority have
-      landed. Use installed pinned Cargo/rustc 1.93.1, locked local inputs and installed
-      Swift for optimized arm64 macOS 13+ profiles. Use clean test/build/output dirs
-      with existing tooling, preserving tracked release outputs and protected apps/daemons/data
-      and focus. No separate baseline build, formal packager, custom sandbox, environment
-      preflight, downloads, installation, release or push. Foreground action gaps
-      do not block consolidation or other independent checks.
+      tools/README.md, docs/DESIGN.md, docs/EXPERIENCE.md, crates/cito-native/src/core/daemon/tests.rs].
+      scope.blocked_paths: [plan.yaml, docs/UI_CONTRACT.md, ''docs/design/**'', Cargo.lock,
+      rust-toolchain.toml, crates/cito-native/Cargo.toml, ''bin/**'', ''plugins/*/bin/**''].
+      Three production files authorized only for the Activity cut-set after daemon-dispatch,
+      reader and directory-authority have landed. In daemon/tests.rs, only the existing
+      typed Channel Test capture/fixture seam (near :7209) may change, and only if
+      necessary to hand actual raw producer bytes to Swift via the existing runner.
+      No handcrafted/reconstructed frames, production Rust change for this seam, new
+      probe, framework or platform. Use installed pinned Cargo/rustc 1.93.1, locked
+      local inputs and installed Swift for optimized arm64 macOS 13+ profiles. Use
+      clean test/build/output dirs with existing tooling, preserving tracked release
+      outputs and protected apps/daemons/data and focus. No separate baseline build,
+      formal packager, custom sandbox, environment preflight, downloads, installation,
+      release or push. Foreground action gaps do not block consolidation or other
+      independent checks.
 
 
       Admit/Evidence: Source/tree and main/Plan refs, exact candidate version/build/profile/toolchain/commands,
       matching daemon/companion paths and SHA-256 (and signature identity if ordinary
-      tooling emits one); logs/exit counts and per-ID proof/limits. Bind the existing
+      tooling emits one); logs/exit counts and per-ID proof/limits. Preserve producer/receipt/delivery
+      provenance and Swift matrix results as final evidence; producer field extracts
+      alone or the distinct typed reopen tracer do not prove this seam. Bind the existing
       Option C offscreen gallery manifest to exact source/build recipe, fixture states/workload,
       appearance and source PNG paths/digests for affected same-workload pairs, including
       recovery/drafts/sheets; reference frozen baseline and approved PNGs without
@@ -123473,13 +123515,24 @@ phases:
       after changes; preserve minimal evidence and exact needed handoff artifacts,
       settle owned processes/scratch on any outcome and report disposition to Orchestrator
       (cleanup/integration owner).'
-    verification: 'Use installed Swift affected arm64 macOS 13+ typechecks, core/rendered
-      suite and tests/macos/run_swift_tests.sh --headless; locked all-target Clippy
-      -D warnings, Rust lib and cargo nextest run --locked --test native at consolidation,
-      real fixture Hub/daemon/companion stdio, ordinary exact-candidate build and
-      git diff --check. Explicitly execute the existing ignored ui::v141_built_swift_typed_reopen_tracer
-      with --ignored --exact under pinned tooling (one PASS, same PID numeric 9 vs
-      string "9"); report any exact-binary/modality gap. Exercise actual Rust activity_excerpts_preserve_literal_markdown_and_full_lookup_bytes.
+    verification: 'Run the migrated full shared Swift suite here, including cases
+      awaiting type-correct StoreTests callers: Settings stale review, tab/Hub/close,
+      committed prefix, errors/recovery and Delivery Mode; lifecycle and shortcut
+      capture/readback/legacy; Workspace device/account/scope transitions, matching
+      receipts, Last Sent and removed filter API; Menu Stop All, rename races and
+      refusal. With the existing runner feed the original raw Channel Test receipt
+      and associated failed inventory-refresh diagnostic/revision frames emitted by
+      the real Rust producer for numeric 9 and string "9" through the actual Swift
+      decoder/Settings matcher. Assert separate typed decode, 9↔9 and "9"↔"9" match,
+      and 9↔"9" and "9"↔9 reject with no false match or wrong-state update; bind raw-pair
+      provenance and all four assertions to final candidate evidence. Use installed
+      Swift affected arm64 macOS 13+ typechecks, core/rendered suite and tests/macos/run_swift_tests.sh
+      --headless; locked all-target Clippy -D warnings, Rust lib and cargo nextest
+      run --locked --test native at consolidation, real fixture Hub/daemon/companion
+      stdio, ordinary exact-candidate build and git diff --check. Separately execute
+      existing ignored ui::v141_built_swift_typed_reopen_tracer with --ignored --exact
+      under pinned tooling (one PASS, same PID numeric 9 vs string "9"); report exact-binary/modality
+      gaps. Exercise actual Rust activity_excerpts_preserve_literal_markdown_and_full_lookup_bytes.
       Interleave legacy HTTP Activity (distinct selector and continuation) with pending
       companion Find: check legacy payload/tokens, unchanged companion Inbox selector/page/unread
       and original correlated Find outcome. Capture/review affected original paired
@@ -123499,6 +123552,7 @@ phases:
     - crates/cito-native/src/core/daemon/projection/activity.rs
     - crates/cito-native/src/core/daemon/projection/frames.rs
     - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
+    - crates/cito-native/src/core/daemon/tests.rs
     depends_on:
     - v141.swift-settings-views
     - v141.swift-lifecycle
