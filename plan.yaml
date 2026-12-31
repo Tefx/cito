@@ -122715,7 +122715,7 @@ phases:
   steps:
   - id: v141.baseline
     name: Rebind frozen macOS baseline evidence for remediation
-    status: pending
+    status: claimed
     description: 'step_type: verification
 
       repo_change_policy: no_repo_change
@@ -122770,6 +122770,8 @@ phases:
     - docs/design/v038-approved/settings-channels-dark.png
     - docs/design/v038-approved/settings-hubs-dark.png
     agent: integration-verifier
+    claimed_by: integration-verifier
+    claimed_at: '2026-12-31T09:48:24.299355Z'
   - id: v141.daemon-dispatch
     name: Compile the shared companion ingress, routing and settlement seam
     status: pending
