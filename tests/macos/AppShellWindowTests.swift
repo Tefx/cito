@@ -243,7 +243,11 @@ func appShellWindowServerActivation() throws {
     var result: Result<Void, Error>?
     Task { @MainActor in
         do {
+            // Preserve the shell case's cold WindowServer startup assumptions.
             try await verifyAppShellWindowServerActivation(app)
+            // Keep the named-pasteboard case under the same desktop lock.
+            try requireUnlockedDesktop()
+            try await readerSelectionCopyGate()
             result = .success(())
         } catch { result = .failure(error) }
         app.stop(nil)

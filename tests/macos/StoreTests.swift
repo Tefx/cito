@@ -2122,36 +2122,217 @@ private func activityStore(headless: Bool) throws {
 }
 
 @MainActor
-private func readerSelectionCopyGate() throws {
+func readerSelectionCopyGate() async throws {
+    struct Document: View {
+        @ObservedObject var workspace: WorkspaceStore
+        let row: ActivityItem
+        let pasteboard: NSPasteboard
+        let copyRaw: () -> Void
+
+        var body: some View {
+            let original = workspace.selectedMessageBody
+            SelectableAttributedText(source: original ?? row.message, truncated: original == nil, target: .init(row),
+                                     pasteboard: pasteboard, canCopyRaw: workspace.canCopyMessage(row), onCopyRaw: copyRaw)
+        }
+    }
+
+    // Forward the real AppKit activation to the installed Reader delegate, but
+    // consume it even on regression so AppKit can never fall back to an opener.
+    final class LinkFence: NSObject, NSTextViewDelegate {
+        let forward: (NSTextView, Any, Int) -> Bool
+        var handled: [Bool] = []
+
+        init(forward: @escaping (NSTextView, Any, Int) -> Bool) { self.forward = forward }
+
+        func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+            handled.append(forward(textView, link, charIndex))
+            return true
+        }
+    }
+
+    let f = StoreFixture(), workspace = f.app.inbox
+    let mixed = "漢字 👩🏽‍💻 e\u{301}"
+    let prefix = "Before **selected text** after\r\n\r\nReview \(mixed)."
+    let preview = prefix + "…"
+    let safe = "https://example.invalid/review"
+    let rejected = [("Local destination", "file:///unused"),
+                    ("Credential destination", "https://alice:example@example.invalid/review")]
+    let links = [("Safe destination", safe)] + rejected
+    let original = ([prefix] + links.map { "[\($0.0)](\($0.1))" }).joined(separator: "\r\n\r\n") + "  \r\n"
+    let rawRow = storeRow("reader").merging(["message": preview, "message_truncated": true, "body_generation": "reader-body"]) { _, new in new }
+    try f.snapshot()
+    workspace.open(mode: .activity)
+    try f.activity(f.action(.openDirectory), rows: [rawRow, storeRow("sibling", seq: 8)])
+    let row = try workspace.activityRows.first.unwrap("Missing Reader row"), target = WorkspaceStore.ActivityBodyTarget(row)
+    workspace.selectActivity(target.row)
+
     let pasteboard = NSPasteboard.withUniqueName()
     defer { pasteboard.releaseGlobally() }
-    let reader = SelectableAttributedText.TextView(frame: .zero)
-    reader.isEditable = false
-    reader.isSelectable = true
-    reader.pasteboard = pasteboard
-    let rendered = MarkdownCore.render("Before **selected text** after")
-    reader.textStorage?.setAttributedString(rendered.text)
-    let visible = "Before selected text after"
-    let selection = NSRange(location: 7, length: 13)
-    reader.setSelectedRange(selection)
+    weak var ownedReader: SelectableAttributedText.TextView?
+    weak var ownedWindow: NSWindow?
+    func ownsTarget() -> Bool {
+        guard let reader = ownedReader, let window = ownedWindow else { return false }
+        return reader.window === window && reader.enclosingScrollView?.documentView === reader && reader.pasteboard === pasteboard &&
+            reader.target == target && workspace.selectedActivity == target.row &&
+            workspace.activityRows.contains { WorkspaceStore.ActivityBodyTarget($0) == target }
+    }
+    func confirmTarget() throws { try expect(ownsTarget(), "Reader row, body generation, window or named pasteboard changed") }
+    var callbackMismatch = false, revisions = 0, writes = 0
+    let host = SurfaceHost(Document(workspace: workspace, row: row, pasteboard: pasteboard, copyRaw: {
+        guard ownsTarget() else { callbackMismatch = true; return }
+        workspace.copyMessage(row)
+    }), width: 740, height: 280)
+    defer { host.window.contentViewController = nil }
+    try expect(host.views(SelectableAttributedText.TextView.self).count == 1)
+    let reader = try host.views(SelectableAttributedText.TextView.self).first.unwrap("Missing mounted Reader document")
+    ownedReader = reader
+    ownedWindow = host.window
+    let previousCopy = workspace.copyText, previousRevision = workspace.clipboardRevision
+    defer { workspace.copyText = previousCopy; workspace.clipboardRevision = previousRevision }
+    workspace.copyText = {
+        guard ownsTarget() else { callbackMismatch = true; return false }
+        writes += 1
+        return copyToPasteboard($0, using: pasteboard)
+    }
+    workspace.clipboardRevision = {
+        guard ownsTarget() else { callbackMismatch = true; return -1 }
+        revisions += 1
+        return pasteboard.changeCount
+    }
+
+    func ranges(in text: String) throws -> [NSRange] {
+        try ["selected text", mixed].map {
+            let range = (text as NSString).range(of: $0, options: .literal)
+            try expect(range.location != NSNotFound, "Selection not found: \($0)")
+            return range
+        }
+    }
+    func expectSelection(_ expected: [NSRange]) throws {
+        try confirmTarget()
+        try expect(reader.selectedRanges.map(\.rangeValue) == expected && reader.selectedRange() == expected[0] &&
+                   host.window.firstResponder === reader, "Reader lost a selection or native focus")
+    }
+    func expectClipboard(_ expected: String) throws {
+        try confirmTarget()
+        let readback = try pasteboard.string(forType: .string).unwrap("Named pasteboard has no text")
+        try expect(readback.utf8.elementsEqual(expected.utf8), "Named pasteboard bytes differ from the expected Copy payload")
+    }
+    func awaitDocument(_ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .milliseconds(500)
+        while !condition(), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(1))
+            host.window.contentView?.layoutSubtreeIfNeeded()
+            try confirmTarget()
+        }
+    }
+
+    try confirmTarget()
+    try expect(reader.truncated && reader.string.utf8.elementsEqual(preview.utf8) && !reader.isEditable && reader.isSelectable)
+    try expect(host.window.makeFirstResponder(reader))
+    let previewRanges = try ranges(in: preview)
+    try confirmTarget()
+    reader.selectedRanges = previewRanges.map(NSValue.init(range:))
+    try expectSelection(previewRanges)
+    workspace.loadMessageBody(row)
+    let read = try f.action(.readActivityMessage)
+    try expect(read["signal_id"] as? String == "reader" && read["seq"] as? Int == 7 && read["expected_body_generation"] as? String == "reader-body")
+    try confirmTarget()
+    try f.receive(.activityMessageBody, ["request_id": read["request_id"]!, "hub": "work", "signal_id": "reader", "seq": 7, "message": original])
+    try await awaitDocument { reader.rendered?.rawSource.utf8.elementsEqual(original.utf8) == true }
+    try confirmTarget()
+    let visible = reader.string
+    try expect(!reader.truncated && !visible.contains("**") && !visible.contains("example.invalid") &&
+               reader.rendered?.rawSource.utf8.elementsEqual(original.utf8) == true, "Original did not replace the literal preview")
+    let selected = try ranges(in: visible)
+    try expectSelection(selected)
+    // OCR only establishes that the mounted document produces a real backing.
+    // Link visibility itself is checked by the native layout on exact ranges.
+    try host.expectLabel("Safe destination")
+
     let event = try NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
                                       windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
         .unwrap("Could not create a context menu event")
     let editCopy = NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+    try confirmTarget()
     let before = pasteboard.changeCount
-
-    reader.canCopyRaw = false
+    let rawItem = try (reader.menu(for: event)?.item(withTitle: "Copy Raw Message")).unwrap("Missing native Copy Raw item")
+    try expect(rawItem.isEnabled && rawItem.target === reader)
+    try confirmTarget()
+    try expect(NSApp.sendAction(try rawItem.action.unwrap("Missing Copy Raw action"), to: reader, from: rawItem))
+    let copy = try f.action(.copyActivityMessage)
+    try expect(copy["signal_id"] as? String == "reader" && copy["seq"] as? Int == 7 && copy["expected_body_generation"] as? String == "reader-body" &&
+               workspace.copyingOriginal && revisions == 1 && writes == 0 && !callbackMismatch)
+    try await awaitDocument { !reader.canCopyRaw }
+    try confirmTarget()
     try expect(reader.menu(for: event)?.item(withTitle: "Copy Selection")?.isEnabled == false)
+    try expect(reader.menu(for: event)?.item(withTitle: "Copy Raw Message")?.isEnabled == false)
     try expect(!reader.validateMenuItem(editCopy) && !reader.validateUserInterfaceItem(editCopy))
+    try confirmTarget()
     reader.copy(editCopy)
-    try expect(pasteboard.changeCount == before && pasteboard.string(forType: .string) == nil)
-    try expect(reader.string == visible && reader.selectedRange() == selection)
+    try confirmTarget()
+    reader.copyRaw(rawItem)
+    try confirmTarget()
+    try expect(pasteboard.changeCount == before && pasteboard.string(forType: .string) == nil && f.written.isEmpty)
+    try expectSelection(selected)
+    try expect(reader.string == visible)
 
-    reader.canCopyRaw = true
-    try expect(reader.menu(for: event)?.item(withTitle: "Copy Selection")?.isEnabled == true)
+    try confirmTarget()
+    try f.receive(.activityMessage, ["request_id": copy["request_id"]!, "message": original])
+    try expectClipboard(original)
+    try expect(!workspace.copyingOriginal && revisions == 2 && writes == 1 && !callbackMismatch && f.written.isEmpty)
+    try await awaitDocument { reader.canCopyRaw }
+    try confirmTarget()
+    let selectionItem = try (reader.menu(for: event)?.item(withTitle: "Copy Selection")).unwrap("Missing native Copy Selection item")
+    try expect(selectionItem.isEnabled && selectionItem.target === reader)
     try expect(reader.validateMenuItem(editCopy) && reader.validateUserInterfaceItem(editCopy))
-    reader.copy(editCopy)
-    try expect(pasteboard.string(forType: .string) == "selected text")
+    try confirmTarget()
+    try expect(NSApp.sendAction(try selectionItem.action.unwrap("Missing Copy Selection action"), to: reader, from: selectionItem))
+    try expectClipboard("selected text\n\(mixed)")
+    try expectSelection(selected)
+    try expect(f.written.isEmpty && writes == 1 && revisions == 2 && reader.string == visible)
+    print("PASS mounted Reader document: Original retained both native ranges and focus; named pasteboard returned exact Raw and Selection bytes")
+
+    let delegate = try reader.delegate.unwrap("Reader has no mounted delegate")
+    try expect(delegate === reader && delegate.responds(to: #selector(NSTextViewDelegate.textView(_:clickedOnLink:at:))))
+    var opened: [String] = []
+    let previousOpen = reader.openLink
+    reader.openLink = { url in
+        guard ownsTarget() else { callbackMismatch = true; return }
+        opened.append(url.absoluteString)
+    }
+    let fence = LinkFence { view, link, index in
+        guard ownsTarget(), view === reader else { callbackMismatch = true; return false }
+        return delegate.textView?(view, clickedOnLink: link, at: index) == true
+    }
+    reader.delegate = fence
+    defer { reader.delegate = delegate; reader.openLink = previousOpen }
+    let storage = try reader.textStorage.unwrap("No mounted attributed text")
+    let manager = try reader.layoutManager.unwrap("No Reader layout manager")
+    let container = try reader.textContainer.unwrap("No Reader text container")
+    for (label, address) in links {
+        let range = (reader.string as NSString).range(of: label)
+        try expect(range.location != NSNotFound, "Missing rendered link label \(label) in \(reader.string.debugDescription)")
+        let glyphs = manager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+        let rect = manager.boundingRect(forGlyphRange: glyphs, in: container)
+            .offsetBy(dx: reader.textContainerOrigin.x, dy: reader.textContainerOrigin.y)
+        try expect(!rect.isEmpty && reader.visibleRect.contains(rect), "Link label is clipped: \(label), glyphs \(rect), viewport \(reader.visibleRect)")
+        var effective = NSRange()
+        let attribute = storage.attribute(.link, at: range.location, effectiveRange: &effective)
+        let url = try URL(string: address).unwrap("Invalid link fixture")
+        try expect(NSIntersectionRange(effective, range) == range, "Link attribute changes within \(label)")
+        if address == safe { try expect(attribute as? URL == url) }
+        else { try expect(attribute == nil, "Rejected link must render as plain text") }
+        try confirmTarget()
+        try expect(reader.delegate === fence)
+        // Rejected labels have no native link to click. Deliver their original
+        // targets to the public AppKit activation API to test the second fence.
+        let prior = fence.handled.count
+        reader.clicked(onLink: attribute ?? url, at: range.location)
+        try expect(fence.handled.count == prior + 1 && fence.handled.last == true && opened == [safe] && !callbackMismatch,
+                   "The mounted Reader must consume each native activation and dispatch only the safe URL once")
+    }
+    try expectSelection(selected)
+    print("PASS mounted Reader document: AppKit dispatched the safe link once to the recorder and the Reader consumed rejected URLs without dispatch")
 }
 
 @MainActor
@@ -6353,7 +6534,6 @@ func storeTests(headless: Bool) -> [(String, @MainActor () throws -> Void)] {
      ("Store exact Remove fences, cancellation, and sibling preservation", removeActivityMessage),
      ("Store sharing Access and Prompt Guard preserve a pending port", sharingChoices),
      ("Store Activity identity, explicit read, bulk proof, and paging", { try activityStore(headless: headless) }),
-     desktop("Native Reader gates Copy Selection without changing visible text or selection", readerSelectionCopyGate),
      ("Inbox unread summary shows global and scoped counts without inventing zero", inboxUnreadSummary),
      ("Activity row menu revalidates its clicked row, authority and pending Remove", inboxActivityMenu),
      ("Activity row menu keeps retained history actions and rejects stale Hub authority", disabledHubActivityMenu),
