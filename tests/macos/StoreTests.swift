@@ -1242,9 +1242,9 @@ private func directoryStore() throws {
     try expect(workspace.visiblePeers.map(\.session_id) == ["unrelated"])
 
     let app = f.app, menu = app.menu
-    func renameRow(_ number: Int, binding: Int, title: String) -> [String: Any] {
+    func renameRow(_ number: Int, binding: Int, title: String, user: String = "alice") -> [String: Any] {
         storeFleet(number, local: true, host: "desktop").merging([
-            "title": title, "can_rename": true,
+            "user": user, "title": title, "can_rename": true,
             "local_binding": ["listener_id": "listener-\(number)", "generation": binding,
                               "status": "ACTIVE", "revision": "binding-\(binding)"]
         ]) { _, new in new }
@@ -1341,7 +1341,7 @@ private func directoryStore() throws {
     let replacementAuthority = storeAuthority().merging(["principal_id": "bob", "epoch": 8]) { _, new in new }
     let replacementHub = storeHub("work", ["user": "bob", "principal_id": "bob", "authority_epoch": 8,
                                             "action_authority": replacementAuthority])
-    let newRow = renameRow(1, binding: 4, title: "Other account title").merging(["user": "bob"]) { _, new in new }
+    let newRow = renameRow(1, binding: 4, title: "Other account title", user: "bob")
     try f.snapshot(hubs: [replacementHub], fields: ["fleet": [newRow]])
     try expect(!app.isPending(staleInspector.id) && workspace.inspectorRename == nil &&
                app.drafts[.rename] == nil && workspace.hasParkedDrafts)
