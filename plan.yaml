@@ -122941,7 +122941,7 @@ phases:
     claimed_at: '2026-12-31T11:19:04.774274Z'
   - id: v141.settings-authority
     name: Bind Hub Service, Settings discovery, restart and shortcut producers
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -123015,6 +123015,29 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-31T11:03:00.286593Z'
+    done_at: '2026-12-31T11:25:59.297212+00:00'
+    evidence: 'Integrated 73ddcd17e6ba3293818ce15da944b0ceb5af0c5e on local main;
+      rebased owner 50b0bfd3004a696f85d46bed084b4ec56d34f8ea when c946cf26..8176d512
+      differed only in plan.yaml; exact non-Plan trees agree, 16 allowlisted Rust
+      files, git diff --check clean. Parent inspected production and test diff plus
+      direct log evidence. Pinned Cargo/rustc 1.93.1, locked/offline two build jobs:
+      selected cargo test --lib 16/16, native Nextest 492ec4e6-0a0a-4471-8414-e797620ac536
+      11/11, selected Clippy --lib --test native -D warnings exit 0; logs /tmp/cito-v141-settings.kmP7D3/{lib-retry.log,native-selected.log,clippy.log}.
+      Real fixtures: Clear sends reset_hub:true/reset_user:false; both bindings resume
+      with original addresses through driver without re-pairing; stale generation/identity
+      rejected before effect, legacy omitted clears caller only and personal Unpair
+      preserved. Verified paired preview/final typed scopes, same-URL Automatic access
+      review and credential/trust fences, Rust equality and reviewed URL spelling
+      (dot segments, IPv4/IPv6 and changed destination/authority), safe structured
+      App accepted prefix vs unknown without diagnostic paths, legacy Disconnect prefix,
+      optional non-ANSI key_label durable write/reopen, restart confirmation/cancel/replaced/disconnect/expiry
+      and worker recovery/failure fixtures. lib-retry.log:14–15 preserves real numeric
+      9 and string "9" separately in Test receipt, masked failed inventory diagnostic
+      and revision arrays, then restores capability on refresh. Owner terminal and
+      heavy processes settled. Downstream Swift-model handoff must consume real producer
+      diagnostic shapes and prove typed no-cross-match; signed restart handover, release-profile
+      guest WindowServer and explicit exact-candidate numeric/string built Swift tracer
+      remain unproven here. No release, push or live state effect.'
   - id: v141.swift-settings-model
     name: Align Swift wire models and Settings transactions with captured authority
     status: pending
