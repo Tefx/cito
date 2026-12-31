@@ -123419,11 +123419,41 @@ phases:
       cases or claiming host-window coverage. Orchestrator syncs CodeGraph/settles
       worktrees after merges.
 
+
+      Native release build boundary, for the independent final candidate only (Personal:sig_25a46fd070454eccbfd648d261f6bf87,
+      reply to Personal:sig_0c23a9f4cd8c4a4187d030294b9e1696; retain Personal:sig_5d5d9633ab0149c0ae9929133a8665e1):
+      Use the exact default frozen commands and pinned installed toolchains, Cargo
+      --locked --offline, trusted locked local inputs verified against checksums,
+      and the actual build scripts and effective configuration reviewed for no external
+      network, live state, credential access or wrappers. Use a clean environment
+      with isolated HOME, Cargo/Swift/Clang caches, outputs and staging. Only during
+      trusted standard native compilation may stock Apple tools naturally manage their
+      own xcrun_db-* discovery cache in the current user''s Darwin temporary directory.
+      It is system-managed, not a project cache. Do not deliberately read, clear,
+      overwrite, roll back, refresh or invalidate it, or use a workaround to do so.
+      Do not layer an extra sandbox-exec over compilation that breaks stock ps or
+      Swift''s own isolation; preserve native protections and the other admitted constraints.
+      Do not claim enforced compilation network denial or experimentally zero traffic.
+      Verify and re-review the exact final candidate''s own inputs, scripts and effective
+      configuration before that build; baseline admission and provenance are not substitutes.
+
+      Packaging boundary, for the independent final candidate only: Do not grant the
+      packager access to that Darwin temporary subtree. Apply strict confinement to
+      packaging, readback verification and any otherwise authorized generated-Cito
+      command: deny all network including loopback before any bytes can flow, confine
+      writes to task-owned roots, protect live home/Cito/Cask/keychains, and prevent
+      service starts and second builds. This adds no VM, GET, CI, distribution, installation,
+      release or online effects and does not change existing regression or independent
+      verification authority.
+
+
       Admit/Evidence: product/bundle/binary fingerprints, per-ID witnesses/limits,
-      command exit/count/logs and protected diff; no proxy substitutes. Export retained
-      evidence and remove owned temporary staging/build/fixture state as authorized;
-      do not delete shared caches or handoff artifacts. Recovery: fail candidate on
-      gaps; rebind evidence after fixes; owned cleanup on all exits.'
+      command exit/count/logs and protected diff; no proxy substitutes. Record compilation
+      admission separately from packaging/readback confinement, and distinguish system
+      Apple cache behavior from task-owned residuals. Export retained evidence and
+      remove owned temporary staging/build/fixture state as authorized; do not delete
+      shared caches or handoff artifacts. Recovery: fail candidate on gaps; rebind
+      evidence after fixes; owned cleanup on all exits.'
     verification: Affected Swift arm64 macOS 13+ profiles and tests/macos/run_swift_tests.sh
       --headless; cargo clippy --locked --all-targets -- -D warnings; cargo clippy
       --locked --release --all-targets -- -D warnings; cargo test --locked --release
@@ -123802,13 +123832,40 @@ phases:
       CI, tag/version changes or push. If the slot, inputs or disk/resource reserve
       cannot be admitted, report blocked rather than touch existing state.
 
+
+      Native release build boundary (Personal:sig_25a46fd070454eccbfd648d261f6bf87,
+      reply to Personal:sig_0c23a9f4cd8c4a4187d030294b9e1696; retain Personal:sig_5d5d9633ab0149c0ae9929133a8665e1):
+      Use the exact default frozen commands and pinned installed toolchains, Cargo
+      --locked --offline, trusted locked local inputs verified against checksums,
+      and the actual build scripts and effective configuration reviewed for no external
+      network, live state, credential access or wrappers. Use a clean environment
+      with isolated HOME, Cargo/Swift/Clang caches, outputs and staging. Only during
+      trusted standard native compilation may stock Apple tools naturally manage their
+      own xcrun_db-* discovery cache in the current user''s Darwin temporary directory.
+      It is system-managed, not a project cache. Do not deliberately read, clear,
+      overwrite, roll back, refresh or invalidate it, or use a workaround to do so.
+      Do not layer an extra sandbox-exec over compilation that breaks stock ps or
+      Swift''s own isolation; preserve native protections and the other admitted constraints.
+      Do not claim enforced compilation network denial or experimentally zero traffic.
+
+      Packaging boundary: Do not grant the packager access to that Darwin temporary
+      subtree. Apply strict confinement to packaging, readback verification and any
+      otherwise authorized generated-Cito command: deny all network including loopback
+      before any bytes can flow, confine writes to task-owned roots, protect live
+      home/Cito/Cask/keychains, and prevent service starts and second builds. This
+      adds no VM, GET, CI, distribution, installation, release or online effects.
+
+
       Admit/Evidence: Publish a sanitized preparation receipt with source commit/tree
       and manifest/lockfile fingerprints verified before build, exact toolchains/profile,
       architecture/target and bundle version/build metadata, complete bundle manifest
       plus SHA-256 of package, daemon, Swift companion and each executable, strict
       nested signature verification and local ad-hoc identity. Record owned evidence/artifact
       paths and named custodian/expiry acknowledged by Orchestrator for the independent
-      v141.baseline-live verifier; no readiness or product-action PASS.
+      v141.baseline-live verifier; no readiness or product-action PASS. Record compilation
+      admission separately from packaging/readback confinement, and distinguish system
+      Apple cache behavior from task-owned residuals.
+
 
       Recovery: Reap owned build processes and remove temporary checkout/build/partial
       outputs on success, failure or cancel. Preserve only verified minimal artifact
