@@ -123965,7 +123965,7 @@ phases:
     agent: gate-reviewer
   - id: v141.settings-legacy-identity
     name: Restore legacy channel service identity conflicts
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -124021,6 +124021,19 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-31T13:34:18.128615Z'
+    done_at: '2026-12-31T13:44:04.096739+00:00'
+    evidence: 'Integrated exact owner commit 4badd0c9dfbb24a1f1e4a833543345a36592b776
+      via fast-forward from 9acbbd96; clean terminal worktree, two allowlisted files
+      and original daemon/legacy assertions unchanged. Parent inspected production
+      classifier, both existing identity check call sites and additive fixture diff;
+      scopes/mode/hub_patch no longer substitute for Save''s captured authority+generation
+      and destructive confirmation remains unchanged. Legacy omission, string exact/malformed/stale
+      and commit-time rotation retain no-write CONFLICT; expected reviewed null/clear/unpair,
+      persisted config and reader liveness checked. `/tmp/cito-v141-settings-legacy-identity.PUMlxc/{rust-lib.command,rust-lib.log,rust-lib.exit,rustfmt.exit,scope-commit.log}`:
+      pinned rustup 1.93.1 Cargo locked/offline -j2 --lib exact four tests, 4 passed/0
+      failed at lines 121-127; scoped rustfmt and git diff --check exit 0. Full merged/native
+      suite and final candidate remain consolidation responsibilities. No live/package/release/push
+      effects.'
   - id: v141.directory-projection-parity
     name: Restore Human Find parity and align Directory authority assertions
     status: claimed
