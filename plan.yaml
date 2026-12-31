@@ -123346,7 +123346,7 @@ phases:
       remain separately required and unproven here. No live-state changes or push.
   - id: v141.swift-workspace
     name: Restore Directory/Inbox controls, scoped retries and owner-bound drafts
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -123402,6 +123402,27 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-31T11:59:21.519704Z'
+    done_at: '2026-12-31T12:22:45.425825+00:00'
+    evidence: 'Integrated cumulative Workspace commits 366999ef0c2d2397b98b31e00a5b23a5085464b9
+      (stable-patch-equivalent owner 44f57c7a1ec8c23a94a349df6c052453ecf85cb8) and
+      bce878ca877cb68ffe0f70697e3fcb39e014bc17, terminal frontend-engineer; five production
+      paths within scope, `git diff --check` clean; no `restoreActivitySelector` usages
+      in production/tests/gallery. Final combined Swift 6.4 optimized typecheck (`/usr/bin/swiftc
+      -O -warnings-as-errors -target arm64-apple-macos13.0 -typecheck src/macos/*.swift`)
+      and driver-configured `AppShellWindowTests.swift` primary-file typecheck passed,
+      zero diagnostics. `queryScope` distinguishes owning Workspace instance via typed
+      .directory/.inbox while preserving global sequence, not a second budget. Selected
+      attachment + precise review/host, row-scoped rename receipts, owner-bound drafts,
+      Last Sent under current authority and DeviceScope now in patch. Menu handoff:
+      `openComposer(hub:target:display:)` Bool false must preserve popover, draft
+      and Last Sent and not present Directory; true presents. Shared Swift suite and
+      offscreen gallery not run after removed DeviceScope callers (`tests/macos/StoreTests.swift:1192-1240,2412,5141-5143`;
+      `tools/offscreen_gallery.swift:206,233,237`); shared regressions must migrate
+      these and Last Sent/authority expectations. Authentic Find/control traces, dual-surface
+      interleave, owner-switch/return and real UI confirmations/navigation remain
+      required at consolidation/integration, not claimed proven. Existing Activity
+      facet preserved; legacy HTTP selector change is explicit consolidation work.
+      No live effects or push.'
   - id: v141.swift-menu
     name: Restore This Mac Stop All, row Rename and Message in the popover
     status: pending
