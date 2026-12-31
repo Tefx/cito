@@ -123965,7 +123965,7 @@ phases:
     agent: gate-reviewer
   - id: v141.settings-legacy-identity
     name: Restore legacy channel service identity conflicts
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -124019,9 +124019,11 @@ phases:
     depends_on:
     - v141.settings-authority
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-31T13:34:18.128615Z'
   - id: v141.directory-projection-parity
     name: Restore Human Find parity and align Directory authority assertions
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -124075,3 +124077,5 @@ phases:
     depends_on:
     - v141.directory-authority
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-31T13:34:18.131820Z'
