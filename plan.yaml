@@ -123783,7 +123783,9 @@ phases:
       uncovered required native actions, use the grouped independent foreground session
       if an isolated non-daily desktop already exists; otherwise emit per-action MISSING_OBSERVATION/UNPROVEN
       without delaying fixture checks or seeking provisioning. Check terminal receipts,
-      not just UI appearance.
+      not just UI appearance. Require exact final consolidation artifacts and tests
+      after both integrated Rust corrections, including the resolved Fleet oracle
+      in final lib evidence.
     refs:
     - tools/README.md
     - docs/UI_CONTRACT.md
@@ -123791,6 +123793,8 @@ phases:
     - tests/macos/AppShellWindowTests.swift
     depends_on:
     - v141.consolidate
+    - v141.settings-legacy-identity
+    - v141.directory-projection-parity
     agent: integration-verifier
   - id: v141.blind
     name: Independently verify public controls, protocol and recovery in clean room
@@ -123828,13 +123832,17 @@ phases:
     verification: Independent documented API and real native/Hub fixture probes for
       positive, legacy, stale, interference, malformed and recovery paths; corroborate
       matching receipt/effect. No private-source oracle, baseline build or desktop
-      dependency.
+      dependency. Require exact final consolidation artifacts and tests after both
+      integrated Rust corrections, including the resolved Fleet oracle in final lib
+      evidence.
     refs:
     - docs/DESIGN.md
     - docs/UI_CONTRACT.md
     - tools/README.md
     depends_on:
     - v141.consolidate
+    - v141.settings-legacy-identity
+    - v141.directory-projection-parity
     agent: blind-tester
   - id: v141.visual
     name: Blind PNG-first Option C comparison on baseline, approved plates and final
@@ -123868,7 +123876,10 @@ phases:
     verification: PNG-first retained baseline + approved plates + same-workload affected
       final comparison; inspect original pixels and manifests. Keep any linked independent
       dynamic action evidence separate; image judgments neither await a desktop nor
-      stand in for unobserved actions.
+      stand in for unobserved actions. Require final gallery evidence from the exact
+      final consolidation product after both integrated Rust corrections and final
+      tests, including the resolved Fleet oracle in final lib evidence. Retained baseline
+      and approved plates stay unchanged.
     refs:
     - docs/UI_CONTRACT.md
     - docs/design/v038-approved/directory-pinned-composer-dark.png
@@ -123881,6 +123892,8 @@ phases:
     - docs/design/v038-approved/settings-hubs-dark.png
     depends_on:
     - v141.consolidate
+    - v141.settings-legacy-identity
+    - v141.directory-projection-parity
     agent: uiux-auditor
   - id: v141.gate
     name: Independent V141 FULL acceptance on all 35 obligations
@@ -123936,7 +123949,9 @@ phases:
       recovery; verify exact final identity and matching independent receipts, full
       Rust/Swift commands, separate gallery/real stdio-Hub/actual action modalities
       and protected-state disposition. A missing required native action is not a passing
-      row or a release authorization.
+      row or a release authorization. Require exact final consolidation artifacts
+      and full tests after both integrated Rust corrections, including the resolved
+      Fleet oracle in final lib evidence; no stale or excluded witness.
     refs:
     - docs/UI_CONTRACT.md
     - docs/DESIGN.md
@@ -123945,4 +123960,118 @@ phases:
     - Cargo.lock
     depends_on:
     - v141.consolidate
+    - v141.settings-legacy-identity
+    - v141.directory-projection-parity
     agent: gate-reviewer
+  - id: v141.settings-legacy-identity
+    name: Restore legacy channel service identity conflicts
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver: [4] hub/channels.rs:human_rpc — restore legacy Configure and daemon
+      scoped channel_save without actual service review metadata: omitted expected_service_identity
+      is optional; supplied identity must be a nonblank JSON string and match exactly,
+      without normalization. Null, blank, non-string and stale identity, including
+      a competing rotation during reader retirement, retain legacy CONFLICT and do
+      not write. Apply the same classification before effects and at commit; hub_patch,
+      inbound_mode or scope alone do not establish review. Preserve explicit reviewed
+      authority/generation/nullable identity and rejection semantics, dedicated Clear
+      and personal Unpair, staged bindings and existing generation CAS.
+
+
+      Boundary: Existing v141.settings-authority owner (software-engineer), isolated
+      worktree. scope.allowed_paths: [crates/cito-native/src/core/hub/channels.rs,
+      crates/cito-native/src/core/hub/regression_tests.rs]. In channels.rs only the
+      Configure/disconnect service-identity classification and its matching pre-effect/commit
+      fence. In regression_tests.rs only additive matrix cases in channel_save_compares_the_persisted_service_before_writing_the_binding
+      or the existing #4 service Clear/stale-revision fixtures as needed; leave existing
+      legacy assertions unchanged. daemon/tests.rs is a read-only test witness; leave
+      open_settings_does_not_link_a_retained_or_rotated_target unchanged. New production
+      evidence outside this scope requires separate admission. scope.blocked_paths:
+      [plan.yaml, Cargo.lock, rust-toolchain.toml, ''bin/**'', ''plugins/*/bin/**''].
+      No Pi/Swift, shared fixture setup, package, release, push or protected state
+      effects.
+
+
+      Admit: /tmp/cito-v141-consolidate.Rnm7Ze/rust-lib.log:1077–1127 on product aaae2fc6,
+      frozen comparison b12ab677db51459cee709493a17639a3ebe0b56f. The daemon witness
+      logs the failed CONFLICT assertion, not the returned error. Recovery: preserve
+      no-write behavior and settle owned fixture processes. Return source/scope and
+      receipts to the parent for integration before rebasing consolidation WIP and
+      running final artifacts/tests. No separate full suite, candidate or baseline
+      here.'
+    verification: Run locked lib channel_save_compares_the_persisted_service_before_writing_the_binding
+      and open_settings_does_not_link_a_retained_or_rotated_target with original assertions,
+      and only nearby existing reviewed/legacy counterparts (service_clear_fences_credential_rotation_and_manual_saves_preserve_pause
+      and stale_channel_revision_keeps_the_live_reader_across_admin_operations). Distinguish
+      omission and exact match, malformed/mismatch/commit-time rotation and no rejected
+      write, from reviewed nullable identity and generation CAS. Pinned Cargo/rustc
+      1.93.1, existing isolated fixtures and safely reusable caches; scoped diff/format
+      checks. Report commands, status and receipt/readback.
+    refs:
+    - crates/cito-native/src/core/hub/channels.rs
+    - crates/cito-native/src/core/hub/regression_tests.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    - crates/cito-native/src/core/daemon/channels.rs
+    depends_on:
+    - v141.settings-authority
+    agent: software-engineer
+  - id: v141.directory-projection-parity
+    name: Restore Human Find parity and align Directory authority assertions
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver: [33/Human] daemon/projection/sessions.rs:project_session_controls —
+      only Agent attachments receive listen_mode enrichment; preserve existing top-level
+      fields and exact Human CLI/Find parity. Keep poll_syncs_human_and_agent_display_names_without_rebinding
+      unchanged. [33/test] daemon/event_tests.rs:directory_device_names_match_for_ordinary_and_raw_snapshot_routes
+      — assert the exact legacy desk:agent display attachment with no local binding
+      or false remote review/control; retain raw bytes/revision, name fallback, cache
+      and cross-Hub/account checks. tests/hub/cases.rs:mcp_set_scope_preserves_registration_and_fences_writes
+      — assert exact preserved fields plus node_control_revision advances on widen/narrow
+      and is unchanged on rejects, keeping receipts, visibility and CAS. These two
+      stale assertions must not change #33 behavior or weaken evidence.
+
+
+      Boundary: Existing v141.directory-authority owner (software-engineer), isolated
+      worktree. scope.allowed_paths: [crates/cito-native/src/core/daemon/projection/sessions.rs,
+      crates/cito-native/src/core/daemon/event_tests.rs, crates/cito-native/tests/hub/cases.rs].
+      Only the attachment listen_mode enrichment hunk and the two named assertion
+      functions are writable. daemon/tests.rs is read-only here; the active consolidation
+      owner retains exclusive write ownership. No shared fixture/setup or typed Channel
+      Test capture changes. scope.blocked_paths: [plan.yaml, Cargo.lock, rust-toolchain.toml,
+      ''bin/**'', ''plugins/*/bin/**'']. No Pi/Swift, package, release, push or protected
+      state effects.
+
+
+      Admit: /tmp/cito-v141-consolidate.Rnm7Ze/rust-lib.log:1077–1127 on product aaae2fc6,
+      frozen comparison b12ab677db51459cee709493a17639a3ebe0b56f. fleet_splits_owned_devices_and_keeps_local_controls_in_passive_frames
+      remains a known red stale oracle, not a passing test or a final exclusion. Hand
+      that exact expectation hunk to the existing consolidation owner for the next
+      safe scope amendment after producer handoff, not authorized by this step: assert
+      exact host-bound control_review and auto in initial/passive travel frames, no
+      local binding/secret, and retain sibling checks. Recovery: settle isolated fixtures;
+      parent integrates both producer receipts before rebasing consolidation WIP for
+      final artifacts/tests. No separate full suite, candidate or baseline here.'
+    verification: 'Run the three in-scope named locked lib tests, including the unchanged
+      Human CLI/Find equality witness and mcp_set_scope_preserves_registration_and_fences_writes
+      (lib corpus), plus only adjacent real #33 counterparts, such as reviewed_directory_controls_target_one_attachment_and_rename_the_hub_node
+      or reviewed_remote_stop_fences_reenrollment_and_disables_only_its_device. Pinned
+      Cargo/rustc 1.93.1, existing isolated fixtures and safely reusable caches; scoped
+      diff/format checks. Report command status, exact payload/receipt and rejected-state
+      assertions; report the known Fleet red as deferred to the final consolidated
+      run, not passed or excluded.'
+    refs:
+    - crates/cito-native/src/core/daemon/projection/sessions.rs
+    - crates/cito-native/src/core/daemon/event_tests.rs
+    - crates/cito-native/tests/hub/cases.rs
+    - crates/cito-native/src/core/daemon/tests.rs
+    depends_on:
+    - v141.directory-authority
+    agent: software-engineer
