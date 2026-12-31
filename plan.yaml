@@ -122873,7 +122873,7 @@ phases:
       desktop run/isolation waiver.'
   - id: v141.directory-authority
     name: Fence Directory membership and selected-attachment controls in Rust
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -122939,6 +122939,31 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-31T11:19:04.774274Z'
+    done_at: '2026-12-31T11:34:13.193916+00:00'
+    evidence: 'Integrated 10163943918d8235ab0dc3991e44d166a37c3cf6 from clean owner
+      c2d271c9e17dcfee0aa66411c6d6ed00b45a4a0a, rebased onto 070be2d79af857e929cb3b7a9ab94d64d12248c0.
+      Base-side Settings+Plan changes disjoint by path from all eight touched Directory
+      files; exact touched files equal tested owner, diff --check clean. Parent reviewed
+      production diff and test evidence, retained byte-identical logs /private/tmp/cito-v141-directory.F0br3Z/{lib-focused.log,lib.log,native.log,clippy.log}.
+      Pinned Rust/Cargo 1.93.1, locked/offline 2 build jobs: lib 16 passed, Nextest
+      90ed796a-d5c6-418d-b860-762e163409a9 5 passed including unmodified prior failing
+      CLI management/rename fanout and both legacy/new pipe fences; scoped Clippy
+      --lib --tests --no-deps -- -D warnings and touched rustfmt pass. Real two-device
+      terminal readback, selected exact Stop/Pin/Unpin, Node rename, detached remote,
+      local-only, transport-independent supplied-review stale/wrong/malformed/ambiguous
+      negatives, idempotent replay, heartbeat-stable owner/scope review and exact/folded
+      membership/default-Hub projections. Real spawned companion NDJSON rejects omitted
+      review with numeric 9 and malformed review with string "9" before effect; unchanged
+      mode/stamp after each and actual committed Unpin revision, owned process/threads
+      settled. Accepted downstream contract: attachments[].control_review={stamp,host_id}
+      with own listen_mode; rename_review={stamp,host_id:null}; echo exact expected_node_control
+      plus expected_authority and typed Node control/device; retain reviewed local
+      expected_binding path, legacy CLI/HTTP without companion review, opaque scope_generation/expected_scope_generation,
+      directory_membership exact/folded, directory_revision order/by_hub, origin/correlation/unknown
+      receipts. Older Hub reviewed controls fail closed without unfenced retry. No
+      dedicated live OIDC issuer, signed Swift/GUI/guest or final combined coverage
+      in this step; preserve these limits and consolidate''s explicit Activity selector
+      obligation.'
   - id: v141.settings-authority
     name: Bind Hub Service, Settings discovery, restart and shortcut producers
     status: done
