@@ -1,4 +1,3 @@
-import Darwin
 import Foundation
 
 // Additive projection fields must not invalidate the enclosing frame when
@@ -72,12 +71,40 @@ enum NodePlacement: Hashable {
     static let remoteMCPTitle = "Remote MCP"
 }
 
+struct NodeControlReview: Codable, Equatable {
+    @OpaqueString var stamp: String
+    @OptionalOpaqueString var host_id: String?
+
+    private enum CodingKeys: String, CodingKey { case stamp, host_id }
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        _stamp = try fields.decode(OpaqueString.self, forKey: .stamp)
+        // Null denotes a Node rename. A missing coordinate is not that review.
+        _host_id = .init(wrappedValue: try fields.decode(String?.self, forKey: .host_id))
+    }
+
+    var renameReview: Self? { host_id == nil && !stamp.isEmpty ? self : nil }
+
+    var wireValue: [String: Any] {
+        ["stamp": stamp, "host_id": host_id as Any? ?? NSNull()]
+    }
+}
+
 struct ChannelAttachment: Codable, Equatable {
     let location: String, display_name: String, availability: String
     let is_local: Bool
     var channel_id: String? = nil
     var host_id: String? = nil
+    enum ListenMode: String { case auto, manual }
+    var listen_mode: String? = nil
+    var listenMode: ListenMode? { listen_mode.flatMap(ListenMode.init(rawValue:)) }
+    var control_review: NodeControlReview? = nil
     var placement: NodePlacement? { .init(hostID: host_id, location: location) }
+    var attachmentReview: NodeControlReview? {
+        guard let control_review, let reviewedHost = control_review.host_id,
+              placement?.deviceID == OpaqueString(wrappedValue: reviewedHost), !control_review.stamp.isEmpty else { return nil }
+        return control_review
+    }
 }
 
 struct DiscoveryState: Decodable, Equatable {
@@ -321,6 +348,8 @@ struct Listener: Decodable, Equatable {
     var reported_display_host_name: String? = nil
     var supports_device_rename: Bool? = nil
     let attachments: [ChannelAttachment]?
+    @OptionalProjection var rename_review: NodeControlReview?
+    var nodeRenameReview: NodeControlReview? { rename_review?.renameReview }
     var is_self_principal: Bool? = nil
     var can_set_scope: Bool? = nil
     var can_pin: Bool? = nil
@@ -411,11 +440,17 @@ struct UpdateState: Decodable, Equatable {
     let install_ownership: Ownership?, current_version: String, latest_version: String?, release_url: String?
     let state: Availability, major_jump: Bool
     let progress: Progress, error: String?
+    enum RestartStatus: String, Decodable {
+        case awaitingConfirmation = "awaiting_confirmation"
+        case confirmed, cancelling, cancelled, recovering, recovered, completed, failed
+    }
     let restart_request: String?
+    @OptionalProjection var restart_status: RestartStatus?
     @OptionalProjection var unmanagedReason: String?
 
     private enum CodingKeys: String, CodingKey {
         case install_ownership, current_version, latest_version, release_url, state, major_jump, progress, error, restart_request
+        case restart_status
         case unmanagedReason = "unmanaged_reason"
     }
 }
@@ -434,6 +469,8 @@ struct RemotePeer: Decodable, Equatable {
     let user: String, host_name: String, harness: String
     @OptionalOpaqueString var session_id: String?
     @OptionalProjection var scope_generation: String?
+    var scopeGeneration: OpaqueString? { scope_generation.map(OpaqueString.init(wrappedValue:)) }
+    @OptionalProjection var rename_review: NodeControlReview?
     let display_address: String
     var copy_address: String? = nil
     var directoryCopyAddress: String { preferredCopyAddress(copy: copy_address, display: display_address) }
@@ -457,6 +494,7 @@ struct RemotePeer: Decodable, Equatable {
     @OptionalProjection var trusted_manager: Bool?
     var host_id: String? = nil
     var attachments: [ChannelAttachment]? = nil
+    var nodeRenameReview: NodeControlReview? { rename_review?.renameReview }
     var display_title: String? = nil
     var use_app_title: Bool? = nil
     var display_about: String? = nil
@@ -477,7 +515,9 @@ struct FleetEntry: Codable, Equatable {
     let host_id: String, host_name: String, harness: String, listen_mode: String
     @OptionalOpaqueString var session_id: String?
     var local_binding: LocalBinding? = nil
-    var scope_generation: String? = nil
+    @OptionalOpaqueString var scope_generation: String?
+    var rename_review: NodeControlReview? = nil
+    var nodeRenameReview: NodeControlReview? { rename_review?.renameReview }
     let user: String?, title: String?, about: String?
     let custom_title: Bool?, cwd: String?, repo: String?, branch: String?, scope: String?
     let display_address: String
@@ -742,6 +782,15 @@ struct ChannelSetupItem: Decodable, Equatable {
     var service_clear_label: String? = nil
     var reusable_binding: ReusableChannelBinding? = nil
 
+    enum DeliveryMode: String, CaseIterable, Hashable {
+        case primary, outboundOnly = "outbound_only"
+    }
+    enum ErrorOrigin: String { case hub, user }
+    var errorOrigin: ErrorOrigin? { error_origin.flatMap(ErrorOrigin.init(rawValue:)) }
+    var deliveryMode: DeliveryMode? {
+        guard supports_outbound_only == true else { return nil }
+        return DeliveryMode(rawValue: inbound_mode_env ?? inbound_mode ?? "primary")
+    }
     var serviceSaveTitle: String { service_save_label ?? "Save Service" }
 }
 struct AppSetupItem: Decodable, Equatable {
@@ -750,10 +799,12 @@ struct AppSetupItem: Decodable, Equatable {
     let tier: String
     @OptionalProjection var installed: Bool?
     let configured: Bool?
+    enum Inspection: String { case checking, error, repairNeeded = "repair_needed", ready, configured }
+    var inspection: Inspection? { Inspection(rawValue: status) }
     var isConfigured: Bool { configured == true }
-    var isKnownConfigured: Bool { isConfigured || status == "repair_needed" }
-    var hasDefinitiveInspection: Bool { configured != nil && status != "checking" && status != "error" }
-    var hasCleanInspection: Bool { isConfigured && (status == "ready" || status == "configured") }
+    var isKnownConfigured: Bool { isConfigured || inspection == .repairNeeded }
+    var hasDefinitiveInspection: Bool { configured != nil && inspection != .checking && inspection != .error }
+    var hasCleanInspection: Bool { isConfigured && (inspection == .ready || inspection == .configured) }
     let needs_reload: Bool?
     let status: String
     let detail: String
@@ -792,82 +843,9 @@ enum HubTrust: String, CaseIterable {
 }
 struct HubFormProfile: Equatable {
     var name: String
-    let url: String, endpoint: String?, auth: HubFormAuthMode, user: String, issuer: String, clientId: String, redirectPort: String
+    let url: String, auth: HubFormAuthMode, user: String, issuer: String, clientId: String, redirectPort: String
     let trust: HubTrust
     var profileGeneration: String? = nil
-
-    func matches(url: String, endpoint: String?) -> Bool {
-        if let own = self.endpoint, let endpoint { return own.utf8.elementsEqual(endpoint.utf8) }
-        return Self.sameDestination(self.url, url)
-    }
-
-    static func sameDestination(_ lhs: String, _ rhs: String) -> Bool {
-        if lhs.utf8.elementsEqual(rhs.utf8) { return !lhs.isEmpty }
-        // Like canonical_hub_endpoint, join before resolving dot segments. Keep
-        // the encoded path (including internal empty segments) case-sensitive.
-        func rpc(_ base: String) -> String? {
-            let joined = base.replacingOccurrences(of: #"/+$"#, with: "", options: .regularExpression) + "/v1/rpc"
-            guard var parts = URLComponents(string: joined), let scheme = parts.scheme?.lowercased(),
-                  ["http", "https"].contains(scheme), let host = parts.host, !host.isEmpty,
-                  parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil else { return nil }
-            parts.scheme = scheme
-            if host.hasPrefix("["), host.hasSuffix("]") {
-                var address = in6_addr()
-                let literal = String(host.dropFirst().dropLast())
-                guard literal.withCString({ inet_pton(AF_INET6, $0, &address) }) == 1 else { return nil }
-                var buffer = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
-                let canonical = buffer.withUnsafeMutableBufferPointer { output in
-                    inet_ntop(AF_INET6, &address, output.baseAddress, socklen_t(output.count))
-                        .flatMap { String(validatingUTF8: $0) }
-                }
-                // Compare numeric IPv6 identity; Darwin and url::Url may print
-                // mapped IPv4 differently. Never rewrite the user's saved URL.
-                guard let canonical else { return nil }
-                parts.host = "[\(canonical)]"
-            } else {
-                parts.host = canonicalIPv4(host) ?? host.lowercased()
-            }
-            // Setting nil also clears the empty delimiter retained by Foundation.
-            if parts.port == nil || parts.port == (scheme == "https" ? 443 : 80) { parts.port = nil }
-            // Split on URL delimiters, not graphemes: a combining mark may
-            // follow '/'. Preserve escapes and punctuation left literal by url.
-            let fields = joined.unicodeScalars.split(separator: "/", maxSplits: 3, omittingEmptySubsequences: false)
-            let allowed = CharacterSet.urlPathAllowed.union(CharacterSet(charactersIn: "%[]^|"))
-            parts.path = ""
-            guard let origin = parts.string, fields.count == 4,
-                  let path = String(fields[3]).addingPercentEncoding(withAllowedCharacters: allowed) else { return nil }
-            var segments: [Substring] = []
-            for segment in path.split(separator: "/", omittingEmptySubsequences: false) {
-                switch segment.replacingOccurrences(of: "%2e", with: ".", options: .caseInsensitive) {
-                case ".": continue
-                case "..": _ = segments.popLast()
-                default: segments.append(segment)
-                }
-            }
-            return origin + "/" + segments.joined(separator: "/")
-        }
-        guard let left = rpc(lhs), let right = rpc(rhs) else { return false }
-        return left.utf8.elementsEqual(right.utf8)
-    }
-
-    private static func canonicalIPv4(_ host: String) -> String? {
-        let literal = host.hasSuffix(".") ? host.dropLast() : host[...]
-        // WHATWG IPv4 numbers interpret an empty hexadecimal part as zero.
-        let parts = literal.split(separator: ".", omittingEmptySubsequences: false).map { $0 == "0x" || $0 == "0X" ? "0" : $0 }
-        // Darwin's inet_aton accepts trailing whitespace and can truncate
-        // overflowing numbers. Require complete, in-range numeric components.
-        guard parts.allSatisfy({ part in
-            if part.hasPrefix("0x") || part.hasPrefix("0X") { return UInt32(part.dropFirst(2), radix: 16) != nil }
-            return UInt32(part, radix: part.hasPrefix("0") ? 8 : 10) != nil
-        }) else { return nil }
-        var address = in_addr()
-        guard parts.joined(separator: ".").withCString({ inet_aton($0, &address) }) == 1 else { return nil }
-        var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
-        return buffer.withUnsafeMutableBufferPointer { output in
-            inet_ntop(AF_INET, &address, output.baseAddress, socklen_t(output.count))
-                .flatMap { String(validatingUTF8: $0) }
-        }
-    }
 }
 extension Hub {
     // Hubs & Network keeps row fields and their authority identity.
@@ -923,7 +901,7 @@ extension Hub {
         return principal != nil || user == other.user
     }
     var formProfile: HubFormProfile {
-        HubFormProfile(name: name, url: saved_url ?? url, endpoint: saved_url.map { $0.utf8.elementsEqual(url.utf8) } == false ? nil : endpoint,
+        HubFormProfile(name: name, url: saved_url ?? url,
                        auth: HubFormAuthMode(rawValue: auth_mode) ?? .none, user: user ?? "",
                        issuer: issuer ?? "", clientId: client_id ?? "", redirectPort: redirect_port.map(String.init) ?? "",
                        trust: HubTrust(projected: trust), profileGeneration: profile_generation)
@@ -943,11 +921,11 @@ enum ChannelInventoryStatus: String, Decodable { case unfetched, stale, current,
 
 struct DirectoryCoverage: Equatable {
     struct Membership: Decodable, Equatable {
-        let exact: Set<String>
-        let folded: Set<String>
+        let exact: Set<OpaqueString>
+        let folded: Set<OpaqueString>
 
         func includes(_ name: String) -> Bool {
-            exact.contains(name) || folded.contains(name.lowercased())
+            exact.contains(.init(wrappedValue: name)) || folded.contains(.init(wrappedValue: name.lowercased()))
         }
     }
     struct Scope: Decodable, Equatable {
@@ -973,9 +951,33 @@ struct DirectoryCoverage: Equatable {
     let hubs: [HubOutcome]
 }
 
+/// The daemon permits JSON strings and numbers. Native waiters submit strings;
+/// a numeric reply must never match a native waiter or become a passive refresh.
+struct RequestIdentity: Decodable, Equatable {
+    private enum Value: Equatable {
+        case string(OpaqueString), unsigned(UInt64), negative(Int64), number(Double)
+    }
+    private let value: Value
+
+    init(_ string: String) { value = .string(.init(wrappedValue: string)) }
+
+    init(from decoder: Decoder) throws {
+        let field = try decoder.singleValueContainer()
+        if let string = try? field.decode(OpaqueString.self) { value = .string(string) }
+        else if let unsigned = try? field.decode(UInt64.self) { value = .unsigned(unsigned) }
+        else if let signed = try? field.decode(Int64.self) { value = .negative(signed) }
+        else { value = .number(try field.decode(Double.self)) }
+    }
+
+    var string: String? {
+        if case .string(let string) = value { return string.wrappedValue }
+        return nil
+    }
+}
+
 struct ChannelInventoryFailure: Equatable {
     let message: String
-    let testRequestID: String?
+    let testRequestID: RequestIdentity?
 }
 
 struct SettingsPayload: Decodable, Equatable {
@@ -983,7 +985,7 @@ struct SettingsPayload: Decodable, Equatable {
     let settings_hub: String?
     var channels: [ChannelSetupItem]?
     var channel_inventory_error: String? = nil
-    @OptionalProjection var channel_inventory_test_request_id: String?
+    @OptionalProjection var channel_inventory_test_request_id: RequestIdentity?
     var inventoryFailure: ChannelInventoryFailure? {
         guard let message = channel_inventory_error, !message.isEmpty else { return nil }
         return .init(message: message, testRequestID: channel_inventory_test_request_id)
@@ -1023,6 +1025,8 @@ struct HubInviteConfig: Decodable, Equatable {
     }
     var review: Review?
     let set_default: Bool?
+    @OptionalProjection var same_endpoint: Bool?
+    let trust: String?
     let url: String?, endpoint: String?, name: String?, resolved_name: String?, user: String?
     private let authMode: String?, auth_mode: String?
     private let issuer: String?, oidcIssuer: String?
@@ -1357,6 +1361,24 @@ struct ReceiptAuthority: Decodable, Equatable {
     let epoch: UInt64?
 }
 
+enum SettingsChannelScope: String, Decodable, Hashable { case personal = "user", service = "hub" }
+enum PairingPhase: String, Decodable { case preview, final }
+
+struct AppIntegrationOutcome: Decodable, Equatable {
+    enum Status: String, Decodable { case created, updated, unchanged, removed, missing, conflict, warning }
+    let target: String
+    let status: Status
+    let detail: String
+}
+
+enum AppDetachStatus: String, Decodable { case complete, pending }
+struct AppDetachOutcome: Decodable, Equatable {
+    let hub: String, listener_id: String
+    let removed: Bool
+    let detach_status: AppDetachStatus
+    let warning: String?
+}
+
 struct ReceiptEnvelope: Decodable {
     struct ErrorCode: RawRepresentable, Decodable, Equatable {
         let rawValue: String
@@ -1372,8 +1394,26 @@ struct ReceiptEnvelope: Decodable {
     }
     @OptionalProjection var error_code: ErrorCode?
     let op: String
-    let request_id: String?
+    let requestIdentity: RequestIdentity?
+    var request_id: String? { requestIdentity?.string }
     var source_op: String?
+    @OptionalProjection var scope: SettingsChannelScope?
+    @OptionalProjection var pairing_phase: PairingPhase?
+    @OptionalProjection var app_outcomes: [AppIntegrationOutcome]?
+    @OptionalProjection var detach_status: AppDetachStatus?
+    @OptionalProjection var outcomes: [AppDetachOutcome]?
+    @OptionalProjection var local_errors: [String]?
+    @OptionalProjection var removed: Int?
+    @OptionalProjection var effect_unknown: Bool?
+    @OptionalProjection var expected_node_control: NodeControlReview?
+    @OptionalProjection var expected_authority: ChannelAuthority?
+    @OptionalProjection var command: ControlCommand?
+    @OptionalProjection var channel_inventory_test_request_id: RequestIdentity?
+    var channel_inventory_error: String?
+    var channelInventoryFailure: ChannelInventoryFailure? {
+        guard let message = channel_inventory_error, !message.isEmpty else { return nil }
+        return .init(message: message, testRequestID: channel_inventory_test_request_id)
+    }
     var hub: String?
     var action: String?
     var operation: String? {
@@ -1392,14 +1432,18 @@ struct ReceiptEnvelope: Decodable {
     @OptionalProjection var device_name: DeviceName?
 
     private enum CodingKeys: String, CodingKey {
-        case op, request_id, source_op, hub, action, channel, channel_id, scoped_id, display_address, signal_id,
+        case requestIdentity = "request_id"
+        case scope, pairing_phase, app_outcomes, detach_status, outcomes, local_errors, removed
+        case effect_unknown, expected_node_control, expected_authority, command
+        case channel_inventory_test_request_id, channel_inventory_error
+        case op, source_op, hub, action, channel, channel_id, scoped_id, display_address, signal_id,
              ok, committed, outcome_unknown, authority_changed, error, error_code, warning, maintenance_warning, target, receipt_authority, origin_authority
         case operationField = "operation"
         case settlement, policy, trust_domain, grants, device_name
     }
 
     init(op: String, request_id: String?, source_op: String? = nil, error: String? = nil) {
-        self.op = op; self.request_id = request_id; self.source_op = source_op; self.error = error
+        self.op = op; self.requestIdentity = request_id.map(RequestIdentity.init); self.source_op = source_op; self.error = error
     }
     private var channel: String?
     private var channel_id: String?
@@ -1411,7 +1455,7 @@ struct ReceiptEnvelope: Decodable {
     @OptionalProjection var signal_id: String?
 
     var composerReference: ComposerReference? {
-        guard op == "composer_result", request_id?.isEmpty == false, ok == true || committed == true,
+        guard op == "composer_result", requestIdentity != nil, request_id?.isEmpty != true, ok == true || committed == true,
               let hub, !hub.isEmpty, let signal_id, !signal_id.isEmpty else { return nil }
         return .init(hub: hub, scopedID: signal_id, advisory: advisoryText)
     }
