@@ -122873,7 +122873,7 @@ phases:
       desktop run/isolation waiver.'
   - id: v141.directory-authority
     name: Fence Directory membership and selected-attachment controls in Rust
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -122915,9 +122915,11 @@ phases:
     depends_on:
     - v141.daemon-dispatch
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-31T10:51:51.893313Z'
   - id: v141.settings-authority
     name: Bind Hub Service, Settings discovery, restart and shortcut producers
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -122974,6 +122976,8 @@ phases:
     depends_on:
     - v141.daemon-dispatch
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-31T10:51:51.893923Z'
   - id: v141.swift-settings-model
     name: Align Swift wire models and Settings transactions with captured authority
     status: pending
