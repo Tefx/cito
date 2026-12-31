@@ -1340,10 +1340,21 @@ fn blocked_companion_stdout_does_not_prevent_eof_exit() {
             .unwrap(),
     );
     let mut input = child.0.stdin.take().unwrap();
-    let output = child.0.stdout.take().unwrap();
-    // A reopen ack echoes the inbound ID verbatim. An adversarial ID below
-    // the request cap produces a write larger than a Darwin pipe can buffer.
-    let action = json!({"op":"reopen_ui","reopen_id":"x".repeat(REQUEST_LIMIT / 2)});
+    let mut output = child.0.stdout.take().unwrap();
+    // Stress the echo with an ID much larger than the daemon's usual nonce,
+    // but still within the outbound frame limit.
+    let marker = "blocked-eof-ack-";
+    let id = format!("{marker}{}", "x".repeat(REQUEST_LIMIT / 2));
+    let generation = 7;
+    let ack_len = json!({"op":"reopen_ack","reopen_id":id,"ui_generation":generation})
+        .to_string()
+        .len()
+        + 1;
+    assert!(ack_len <= REQUEST_LIMIT);
+    let prefix = format!("{{\"op\":\"reopen_ack\",\"reopen_id\":\"{marker}");
+    let started = Instant::now();
+    let budget = REOPEN_TIMEOUT * 3;
+    let action = reopen_frame(&id, generation, budget);
     let writer = std::thread::spawn(move || {
         writeln!(input, "{action}")?;
         Ok::<_, std::io::Error>(input)
@@ -1358,23 +1369,27 @@ fn blocked_companion_stdout_does_not_prevent_eof_exit() {
         panic!("Companion did not consume its stdin frame");
     }
     let input = writer.join().unwrap().unwrap();
-    wait_for(REOPEN_TIMEOUT, || {
+    let fd = output.as_raw_fd();
+    let pending = || {
         let mut available: libc::c_int = 0;
-        // SAFETY: output is a live pipe and ioctl writes one c_int.
-        assert_eq!(
-            unsafe { libc::ioctl(output.as_raw_fd(), libc::FIONREAD, &mut available) },
-            0
-        );
-        if available == 0 {
-            return false;
-        }
-        assert!(
-            (available as usize) < REQUEST_LIMIT / 2,
-            "Write fit in the pipe"
-        );
-        true
-    });
-    // Leave the pipe full; termination must not wait for the writer queue.
+        // SAFETY: fd is the live stdout pipe and ioctl writes one c_int.
+        assert_eq!(unsafe { libc::ioctl(fd, libc::FIONREAD, &mut available) }, 0);
+        usize::try_from(available).unwrap()
+    };
+    wait_for(REOPEN_TIMEOUT, || pending() > prefix.len());
+    // Identify Swift's sorted ACK prefix. This tiny read cannot make room for
+    // the rest of the oversized frame; leave all remaining output undrained.
+    let mut observed = vec![0; prefix.len()];
+    std::io::Read::read_exact(&mut output, &mut observed).unwrap();
+    assert_eq!(observed, prefix.as_bytes());
+    let queued = pending();
+    assert!(
+        queued > 0 && queued + observed.len() < ack_len,
+        "ACK was not partial"
+    );
+    assert!(started.elapsed() < budget, "Reopen expired before EOF");
+    assert!(child.0.try_wait().unwrap().is_none(), "Companion exited before EOF");
+    // Termination must not wait for the still-backpressured writer queue.
     drop(input);
     let mut status = None;
     wait_for(REOPEN_TIMEOUT, || {
@@ -1382,4 +1397,5 @@ fn blocked_companion_stdout_does_not_prevent_eof_exit() {
         status.is_some()
     });
     assert!(status.unwrap().success());
+    assert!(pending() + observed.len() < ack_len, "ACK completed before exit");
 }

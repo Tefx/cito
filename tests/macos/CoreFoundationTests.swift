@@ -308,6 +308,127 @@ private func transportStream() throws {
 }
 
 @MainActor
+private func transportReopenBackpressure() throws {
+    let input = Pipe(), output = Pipe()
+    let inputWriter = input.fileHandleForWriting, inputReader = input.fileHandleForReading
+    let outputReader = output.fileHandleForReading, outputWriter = output.fileHandleForWriting
+    defer {
+        for handle in [inputWriter, inputReader, outputReader, outputWriter] { try? handle.close() }
+    }
+    // Only the test's endpoints are nonblocking. The production writer must
+    // remain blocked on the real pipe until the test releases it.
+    let inFD = inputWriter.fileDescriptor, outFD = outputReader.fileDescriptor
+    for fd in [inFD, outFD] {
+        try expect(fcntl(fd, F_SETFL, O_NONBLOCK) == 0, "Could not make test endpoint nonblocking")
+    }
+
+    func runUntil(_ stage: String, _ ready: () throws -> Bool) throws {
+        let limit = DispatchTime.now() + .seconds(3)
+        while DispatchTime.now() < limit {
+            if try ready() { return }
+            _ = RunLoop.main.run(mode: .default, before: Date() + 0.005)
+        }
+        throw TestFailure(description: "Timed out: \(stage)")
+    }
+    func line(_ fields: [String: Any]) throws -> Data {
+        try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys]) + Data([10])
+    }
+    func queuedBytes() throws -> Int {
+        // Darwin reports the pipe's buffered byte count as its stat size.
+        var status = stat()
+        try expect(fstat(outFD, &status) == 0, "Could not inspect output pipe")
+        return Int(status.st_size)
+    }
+
+    let marker = "blocked-eof-ack-"
+    let id = marker + String(repeating: "x", count: OutboundRequest.requestLimit / 2)
+    let generation: UInt64 = 7
+    let ack = try line(["op": "reopen_ack", "reopen_id": id, "ui_generation": generation])
+    let prefix = Data("{\"op\":\"reopen_ack\",\"reopen_id\":\"\(marker)".utf8)
+    let barrierID = "after-reopen-write"
+    let barrier = try OutboundRequest(.openMenu, fields: ["request_id": barrierID]).prepare()
+    let expected = try ack + line(["op": "open_menu", "request_id": barrierID])
+    let transport = Transport(output: outputWriter)
+    let app = AppStore(transport: transport)
+    var reopens = 0, exits: [Bool] = []
+    app.onReopen = { _ in reopens += 1 }
+    app.onExit = { exits.append($0) }
+    app.start(fd: inputReader.fileDescriptor)
+
+    do {
+        let liveUntil = DispatchTime.now() + .seconds(15)
+        let frame = try line(["op": "reopen_ui", "reopen_id": id, "ui_generation": generation,
+                              "deadline_uptime_ns": liveUntil.uptimeNanoseconds])
+        var sent = 0
+        try runUntil("write reopen frame to stdin") {
+            let n = frame.withUnsafeBytes { Darwin.write(inFD, $0.baseAddress! + sent, $0.count - sent) }
+            if n > 0 { sent += n }
+            else { try expect(n < 0 && (errno == EAGAIN || errno == EINTR), "Reopen input write failed") }
+            return sent == frame.count
+        }
+        try runUntil("partial reopen ACK") { try queuedBytes() > prefix.count }
+        // Read only enough to identify the ACK. POLLOUT must still be absent:
+        // Darwin cannot accept a PIPE_BUF write, let alone this ACK's remainder.
+        var observed = Data(count: prefix.count)
+        let n = observed.withUnsafeMutableBytes { Darwin.read(outFD, $0.baseAddress, $0.count) }
+        try expect(n == prefix.count && observed == prefix, "Queued output was not the distinguished reopen ACK")
+        let queued = try queuedBytes()
+        var writer = pollfd(fd: outputWriter.fileDescriptor, events: Int16(POLLOUT), revents: 0)
+        try expect(poll(&writer, 1, 0) == 0 && queued > 0 && prefix.count + queued + Int(PIPE_BUF) < ack.count,
+                   "The ACK must be incomplete and unable to fit before EOF")
+        try expect(exits.isEmpty && reopens == 0 && DispatchTime.now() < liveUntil)
+        try inputWriter.close()
+        try runUntil("EOF with ACK still blocked") { !exits.isEmpty }
+        let atEOF = try queuedBytes()
+        try expect(exits == [false] && reopens == 0 && atEOF >= queued && prefix.count + atEOF < ack.count,
+                   "EOF must exit once without reopening or draining the ACK")
+
+        // A later real write on the serial writer queue posts its main-loop
+        // callback after the ACK's callback. Wait for it before the ACK expires.
+        var barrierWritten = false
+        transport.write(barrier, onWritten: { barrierWritten = true })
+        var chunk = [UInt8](repeating: 0, count: 8192)
+        try runUntil("drain ACK and settle writer on the main run loop") {
+            while observed.count <= expected.count {
+                let length = min(chunk.count, expected.count + 1 - observed.count)
+                let n = Darwin.read(outFD, &chunk, length)
+                if n > 0 { observed.append(contentsOf: chunk.prefix(n)) }
+                else if n < 0 && errno == EINTR { continue }
+                else {
+                    try expect(n < 0 && errno == EAGAIN, "Output closed or failed before writer teardown")
+                    break
+                }
+            }
+            try expect(observed.count <= expected.count, "Unexpected extra output after ACK")
+            return observed.count == expected.count && barrierWritten
+        }
+        try expect(DispatchTime.now() < liveUntil, "Writer barrier must give the reopen callback a chance before expiry")
+        try expect(exits == [false] && reopens == 0, "Late writer completion reopened or exited again")
+        try expect(observed == expected, "Wrong ACK bytes, ID, generation, or writer barrier")
+        try outputWriter.close()
+        try expect(Darwin.read(outFD, &chunk, 1) == 0, "Expected clean output EOF")
+        print("ACK partial at EOF: \(prefix.count + atEOF)/\(ack.count) bytes (\(prefix.count) read); full ACK verified, generation \(generation), exits \(exits.count), reopens \(reopens), writer barrier before expiry")
+    } catch {
+        // Release a stuck read/write without leaving an in-process worker behind.
+        try? inputWriter.close()
+        try? outputReader.close()
+        let original = error
+        let inputCleanup = Result { try runUntil("cleanup input EOF") { !exits.isEmpty } }
+        var settled = false
+        transport.write(barrier, onWritten: { settled = true }, onFailure: { _ in settled = true })
+        let outputCleanup = Result { try runUntil("cleanup writer queue") { settled } }
+        let cleanupErrors = [inputCleanup, outputCleanup].compactMap { result -> String? in
+            if case .failure(let error) = result { return String(describing: error) }
+            return nil
+        }
+        if !cleanupErrors.isEmpty {
+            throw TestFailure(description: "\(original); \(cleanupErrors.joined(separator: "; "))")
+        }
+        throw original
+    }
+}
+
+@MainActor
 private func receiptSettlement() throws {
     var now = Date(timeIntervalSince1970: 1_000)
     let tracker = ReceiptTracker { now }
@@ -844,11 +965,22 @@ struct CoreFoundationTests {
             return
         }
         let headless = CommandLine.arguments.dropFirst(2).first == "--headless"
+        let backpressureCase: (String, @MainActor () throws -> Void) =
+            ("Reopen ACK backpressure does not block input EOF", transportReopenBackpressure)
+        if headless, CommandLine.arguments.count > 3 {
+            guard Array(CommandLine.arguments.dropFirst(3)) == ["--exact", backpressureCase.0] else {
+                fputs("Unknown exact headless test selection\n", stderr)
+                exit(EXIT_FAILURE)
+            }
+            if run([backpressureCase]) != 0 { exit(EXIT_FAILURE) }
+            return
+        }
         var tests: [(String, @MainActor () throws -> Void)] = [
             ("Inbound wire variants and aliases", inboundFrames), ("Unmanaged update reason decodes across daemon versions", unmanagedUpdateReason),
             ("Outbound operations and preflight", outboundFrames),
             ("Repeated recipient cues stay distinct in the compact row", recipientDisambiguation),
-            ("Real pipe framing and EOF", transportStream), ("Receipt settlement and expiry", receiptSettlement),
+            ("Real pipe framing and EOF", transportStream), backpressureCase,
+            ("Receipt settlement and expiry", receiptSettlement),
             ("Receipt authority and object fences", authorityFences), ("Bounded Directory projection-loss retry", directoryRecovery),
             ("Composer draft pin and protection", composerProtection), ("Device CAS and approval identities", managementModels),
             ("Native geometry, URLs and shortcuts", nativeHelpers), ("Markdown previews and raw copy", markdownPreviews),
