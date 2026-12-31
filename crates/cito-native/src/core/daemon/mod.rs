@@ -354,6 +354,13 @@ struct DiscoveryState {
     revision: u64,
 }
 
+#[derive(Clone, Copy)]
+struct ActivitySelector<'a> {
+    filter: &'a str,
+    hub: &'a str,
+    query: &'a str,
+}
+
 struct CompanionState {
     mailbox: Option<Arc<UiMailbox>>,
     launch: Arc<UiLaunch>,
@@ -362,6 +369,8 @@ struct CompanionState {
     active_settings_hub: Option<String>,
     menu_open: bool,
     directory_open: bool,
+    directory_owned_by_companion: bool,
+    directory_visit: u64,
     directory_request: Option<Arc<()>>,
     directory_pending: Option<http_actions::DirectoryRequest>,
     directory_worker: Option<thread::JoinHandle<()>>,
@@ -370,6 +379,50 @@ struct CompanionState {
     activity_filter: String,
     activity_hub: String,
     activity_query: String,
+}
+
+impl CompanionState {
+    fn activity_selector(&self) -> ActivitySelector<'_> {
+        ActivitySelector {
+            filter: &self.activity_filter,
+            hub: &self.activity_hub,
+            query: &self.activity_query,
+        }
+    }
+
+    fn select_activity(&mut self, selector: ActivitySelector<'_>) {
+        self.activity_filter = selector.filter.into();
+        self.activity_hub = selector.hub.into();
+        self.activity_query = selector.query.into();
+    }
+
+    fn legacy_directory_visit(&self) -> Option<u64> {
+        (!self.directory_owned_by_companion).then_some(self.directory_visit)
+    }
+
+    fn own_directory(&mut self) {
+        if !self.directory_owned_by_companion {
+            self.directory_owned_by_companion = true;
+            self.directory_visit += 1;
+            self.reset_activity_selector();
+        }
+        self.directory_open = true;
+    }
+
+    fn close_directory(&mut self) {
+        if self.directory_owned_by_companion {
+            self.reset_activity_selector();
+        }
+        self.directory_owned_by_companion = false;
+        self.directory_visit += 1;
+        self.directory_open = false;
+        self.directory_request = None;
+        self.directory_pending = None;
+    }
+
+    fn reset_activity_selector(&mut self) {
+        self.select_activity(ActivitySelector { filter: "all", hub: "", query: "" });
+    }
 }
 
 #[derive(Default)]
@@ -557,6 +610,8 @@ impl DaemonService {
                 active_settings_hub: None,
                 menu_open: false,
                 directory_open: false,
+                directory_owned_by_companion: false,
+                directory_visit: 0,
                 directory_request: None,
                 directory_pending: None,
                 directory_worker: None,
@@ -764,9 +819,7 @@ impl DaemonService {
             mailbox.close();
         }
         self.companion.menu_open = false;
-        self.companion.directory_open = false;
-        self.companion.directory_request = None;
-        self.companion.directory_pending = None;
+        self.companion.close_directory();
         self.companion.active_settings_hub = None;
         self.update_discovery_demand();
     }

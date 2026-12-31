@@ -1167,11 +1167,7 @@ fn malformed_frames_do_not_desynchronize_the_companion_and_eof_never_echoes_quit
             f.send_raw(ui, b"{malformed\n");
             f.send(ui, json!({"op":"state","hubs":17,"listeners":[]}));
         }
-        f.send(ui, json!({"op":"reopen_ui","reopen_id":id}));
-        wait_for(REOPEN_TIMEOUT, || {
-            assert!(!f.exited(ui), "{}", f.output(ui, true));
-            f.frames_for(ui, "reopen_ack").any(|f| f["reopen_id"] == id)
-        });
+        reopen_barrier(&f, ui, id);
     }
     f.eof(ui);
     assert!(f.wait_for_exit(ui, REOPEN_TIMEOUT).success());
@@ -1209,11 +1205,7 @@ fn standalone_staged_offer_emits_one_correlated_restart_confirmation() {
     state["update"]["restart_request"] = json!(request);
     f.send(ui, state.clone());
     f.send(ui, state);
-    f.send(ui, json!({"op":"reopen_ui","reopen_id":"barrier"}));
-    wait_for(REOPEN_TIMEOUT, || {
-        f.frames_for(ui, "reopen_ack")
-            .any(|f| f["reopen_id"] == "barrier")
-    });
+    reopen_barrier(&f, ui, "barrier");
     assert_eq!(
         f.frames_for(ui, "confirm_staged_restart")
             .collect::<Vec<_>>(),

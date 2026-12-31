@@ -349,7 +349,7 @@ impl DaemonService {
             }
             "open_directory" | "query_directory" if action["mode"] == "activity" => {
                 return self
-                    .activity_directory_result(action, ui_generation.is_some())
+                    .activity_directory_result(action, DirectoryDelivery::Companion)
                     .map(ToolCall::Ready);
             }
             "quit" | "close_settings" | "close_directory" | "close_menu" => {
@@ -358,11 +358,9 @@ impl DaemonService {
                     "close_settings" => self.companion.active_settings_hub = None,
                     "close_directory"
                         if ui_generation.is_some()
-                            || self.companion.directory_request.is_none() =>
+                            || self.companion.legacy_directory_visit().is_some() =>
                     {
-                        self.companion.directory_open = false;
-                        self.companion.directory_request = None;
-                        self.companion.directory_pending = None;
+                        self.companion.close_directory();
                     }
                     "close_directory" => {}
                     _ => self.companion.menu_open = false,

@@ -149,16 +149,28 @@ fn replay_daemon_frames(fixture: &Fixture, barrier: &str) {
     let _desktop = desktop_process_lock();
     let ui = fixture.spawn(built_ui(), &["--daemon-stdio"], &[]);
     fixture.send_raw(ui, &fs::read(fixture.home.join("ui-frames")).unwrap());
-    fixture.send(ui, json!({"op":"reopen_ui","reopen_id":barrier}));
-    wait_for(REOPEN_TIMEOUT, || {
-        fixture
-            .frames_for(ui, "reopen_ack")
-            .any(|ack| ack["reopen_id"] == barrier)
-    });
+    reopen_barrier(fixture, ui, barrier);
     fixture.eof(ui);
     assert!(fixture.wait_for_exit(ui, REOPEN_TIMEOUT).success());
     let stderr = fixture.output(ui, true);
     assert!(!stderr.contains("cito-ui:"), "{stderr}");
+}
+
+fn reopen_barrier(fixture: &Fixture, ui: usize, barrier: &str) {
+    // Match Swift DispatchTime's uptime, not wall time or a relative deadline.
+    let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: clock_gettime writes into one live, exclusively borrowed timespec.
+    assert_eq!(unsafe { libc::clock_gettime(libc::CLOCK_UPTIME_RAW, &mut time) }, 0);
+    let now = (time.tv_sec as u64) * 1_000_000_000 + time.tv_nsec as u64;
+    let deadline = now + u64::try_from(REOPEN_TIMEOUT.as_nanos()).unwrap();
+    let generation = 1;
+    fixture.send(ui, json!({"op":"reopen_ui","reopen_id":barrier,
+        "ui_generation":generation,"deadline_uptime_ns":deadline}));
+    wait_for(REOPEN_TIMEOUT, || {
+        assert!(!fixture.exited(ui), "{}", fixture.output(ui, true));
+        fixture.frames_for(ui, "reopen_ack")
+            .any(|ack| ack["reopen_id"] == barrier && ack["ui_generation"] == generation)
+    });
 }
 
 // This is a protocol probe, not a Swift substitute. It exercises the real

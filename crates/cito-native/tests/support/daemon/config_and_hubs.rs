@@ -1901,7 +1901,7 @@ fn hub_edit_preview_reports_rust_endpoint_equivalence_without_saving() {
         ("http://[::1]:4291", "HTTP://[0:0:0:0:0:0:0:1]:4291/", true),
         ("http://[::1]", "HTTP://[0:0:0:0:0:0:0:1]:80/", true),
         ("https://[2001:db8::1]", "HTTPS://[2001:0DB8:0:0:0:0:0:1]:443/", true),
-        ("https://[::ffff:192.0.2.1]", "https://[0:0:0:0:0:0:FFFF:C000:0201]:443/", true),
+        ("https://[::ffff:192.0.2.1]", "https://[0:0:0:0:0:FFFF:C000:0201]:443/", true),
         ("http://[::1]", "http://[::1]:", true),
         ("http://example.com", "http://example.com:", true),
         ("https://127.0.0.1/path", "https://127.0.0.1:/path", true),
@@ -1934,8 +1934,11 @@ fn hub_edit_preview_reports_rust_endpoint_equivalence_without_saving() {
         }
     }
     assert_eq!(fs::read(&f.config).unwrap(), before);
-    if let Some(path) = std::env::var_os("CITO_TEST_HUB_ENDPOINT_REVIEWS") {
-        fs::write(path, serde_json::to_vec(&reviews).unwrap()).unwrap();
+    if let Some(directory) = std::env::var_os("CITO_TEST_SNAPSHOT_DIR") {
+        fs::write(
+            std::path::Path::new(&directory).join("hub-endpoint-reviews.json"),
+            serde_json::to_vec(&reviews).unwrap(),
+        ).unwrap();
     }
 }
 

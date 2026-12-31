@@ -245,6 +245,9 @@ pub(super) fn dispatch_action(
     ui_generation: Option<u64>,
 ) -> Result<Value, String> {
     super::action::validate_request_id(action)?;
+    if ui_generation.is_none() && matches!(string(action, "op"), "open_directory" | "query_directory") {
+        return directory::run_legacy_directory_action(service.as_ref(), action, true);
+    }
     if action["op"] == "open_settings" && ui_generation.is_some() {
         let mut s = service.lock().map_err(|_| "Daemon lock poisoned")?;
         s.validate_ui_generation(ui_generation)?;
@@ -1288,30 +1291,17 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
             && lifecycle
                 .as_ref()
                 .is_some_and(|snapshot| configured_hubs(snapshot).is_err());
-    let prepared =
-        if matches!(op, "open_directory" | "query_directory") && action["mode"] != "activity" {
-            s.reload_current().and_then(|()| {
-                if s.companion.directory_request.is_none() {
-                    s.companion.directory_open = true;
-                }
-                s.refresh_directory_discovery(action);
-                s.prepare_directory_call(action)
-                    .map(|(work, scope)| (work, Some(scope)))
-            })
-        } else {
-            s.prepare_action(action, ui, recover, caller)
-                .map(|work| (work, None))
-        };
+    let prepared = s.prepare_action(action, ui, recover, caller);
     let mut authority = Value::Null;
     let (result, authority_changed) = match prepared {
-        Ok((ToolCall::Ready(value), _)) if op == "get_snapshot" && action["read_only"] == true => {
+        Ok(ToolCall::Ready(value)) if op == "get_snapshot" && action["read_only"] == true => {
             return Ok(value)
         }
-        Ok((ToolCall::Ready(value), _)) => (Ok(value), false),
+        Ok(ToolCall::Ready(value)) => (Ok(value), false),
         Err(error) => (Err(error), false),
         // The dispatcher may have reloaded a different profile since submission.
         Ok(_) if send && !s.composer_authority_current(action) => (Err(STALE_HUB.into()), true),
-        Ok((work, directory_scope)) => {
+        Ok(work) => {
             // Capture the same stamp as the displayed row before releasing the
             // service lock. A reload during work can change both epoch and slot.
             let target_hub = match &work {
@@ -1333,11 +1323,6 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
                 .and_then(|hub| s.slots.get(hub))
                 .map_or(Value::Null, |slot| s.hub_authority(slot));
             let access = s.access.clone();
-            let legacy_directory = s
-                .companion
-                .directory_request
-                .is_none()
-                .then_some(s.companion.generation);
             drop(guard);
             // UI sends publish exactly once; MCP's recovery and poll are specific to tool calls.
             let mut result = if send || matches!(work, ToolCall::HubControl { .. }) {
@@ -1371,20 +1356,7 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
                         );
                     }
                 }
-                if let (ToolCall::Find { harness, .. }, Some(scope)) = (&work, directory_scope) {
-                    if stale {
-                        break 'settle Err(STALE_HUB.into());
-                    }
-                    let publish = legacy_directory == Some(s.companion.generation)
-                        && s.companion.directory_request.is_none();
-                    s.find_result(
-                        action,
-                        harness.as_deref(),
-                        &scope,
-                        result,
-                        DirectoryDelivery::Legacy { publish },
-                    )
-                } else if stale && send && result.is_err() {
+                if stale && send && result.is_err() {
                     // Retirement after dispatch does not turn a transport failure
                     // into a pre-publication rejection.
                     result
@@ -1684,7 +1656,12 @@ impl DaemonService {
     }
 
     pub fn action(&mut self, action: &Value) -> Result<Value, String> {
-        execute_action(&Mutex::new(self), action, None)
+        let service = Mutex::new(self);
+        if matches!(string(action, "op"), "open_directory" | "query_directory") {
+            super::action::validate_request_id(action)?;
+            return directory::run_legacy_directory_action(&service, action, false);
+        }
+        execute_action(&service, action, None)
     }
 
     fn set_host_name(&mut self, value: &Value) -> Result<Value, String> {

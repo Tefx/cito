@@ -7240,7 +7240,7 @@ fn channel_test_failed_readback_keeps_both_typed_request_ids() -> Result<(), Str
         &[],
     )?;
     let ids = [json!(9), json!("9")];
-    let capture = std::env::var_os("CITO_TEST_CHANNEL_TEST_FRAMES");
+    let capture = std::env::var_os("CITO_TEST_SNAPSHOT_DIR");
     let mut captured = Vec::new();
     for (id, other) in ids.iter().zip(ids.iter().rev()) {
         mailbox.pending.lock().unwrap().clear();
@@ -7314,8 +7314,9 @@ fn channel_test_failed_readback_keeps_both_typed_request_ids() -> Result<(), Str
     assert_eq!(recovered["channel_inventory_status"], "current");
     assert!(recovered["channel_inventory_test_request_id"].is_null());
     assert_eq!(recovered["channels"][0]["can_test"], true);
-    if let Some(path) = capture {
-        fs::write(path, captured).map_err(|error| error.to_string())?;
+    if let Some(directory) = capture {
+        fs::write(Path::new(&directory).join("channel-test.ndjson"), captured)
+            .map_err(|error| error.to_string())?;
     }
     Ok(())
 }

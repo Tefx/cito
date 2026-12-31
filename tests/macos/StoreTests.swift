@@ -12,8 +12,8 @@ private final class StoreFixture {
     private lazy var transport = Transport(output: pipe.fileHandleForWriting)
     lazy var app = AppStore(now: { [unowned self] in now }, writer: { [weak self] request, _, _ in self?.written.append(request) })
 
-    func action(_ op: OutboundOp) throws -> [String: Any] {
-        guard !written.isEmpty else { throw TestFailure(description: "No outbound \(op.rawValue)") }
+    func action(_ op: OutboundOp, line: UInt = #line) throws -> [String: Any] {
+        guard !written.isEmpty else { throw TestFailure(description: "line \(line): No outbound \(op.rawValue)") }
         transport.write(written.removeFirst())
         let data = pipe.fileHandleForReading.availableData
         let fields = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
@@ -3418,8 +3418,9 @@ private func directoryRevisionScopeInvalidation() throws {
         let f = StoreFixture(), workspace = f.app.workspace
         var hubs = [storeHub("local"), storeHub("work")]
         func revision(_ work: String) throws {
-            try f.snapshot(hubs: hubs, fields: ["directory_revision": ["order": ["local", "work"],
-                                                                       "by_hub": ["local": "local-1", "work": work]]])
+            let names = hubs.compactMap { $0["name"] as? String }
+            let revisions = Dictionary(uniqueKeysWithValues: names.map { ($0, $0 == "work" ? work : "\($0)-1") })
+            try f.snapshot(hubs: hubs, fields: ["directory_revision": ["order": names, "by_hub": revisions]])
         }
         let localScope: [String: Any] = ["constraint": "resolved", "all_hubs": false, "hubs": ["local"], "searched_hubs": ["local"]]
         let allScope: [String: Any] = ["constraint": "resolved", "all_hubs": true, "hubs": ["local", "work"], "searched_hubs": ["local", "work"]]
@@ -3428,7 +3429,8 @@ private func directoryRevisionScopeInvalidation() throws {
         query.text = .init(wrappedValue: "hub:local")
         workspace.changeQuery(query)
         workspace.open()
-        try f.directory(f.action(.openDirectory), fields: ["effective_scope": localScope])
+        try f.directory(f.action(.openDirectory), fields: ["effective_scope": localScope,
+                                                            "directory_membership": ["exact": ["local"], "folded": [String]()]])
         switch reset {
         case .selector:
             var next = query; next.text = .init(wrappedValue: "hub:work")
@@ -3449,7 +3451,12 @@ private func directoryRevisionScopeInvalidation() throws {
         case .hubMap:
             workspace.refresh()
             let stale = try f.action(.queryDirectory)
+            let scope = workspace.queryScope
             hubs.append(storeHub("personal"))
+            try revision("work-1")
+            try expect(workspace.queryPending && workspace.queryScope == scope && f.written.isEmpty,
+                       "An unrelated Hub does not replace a scoped Local search")
+            hubs.removeAll { $0["name"] as? String == "local" }
             try revision("work-1")
             _ = try f.action(.queryDirectory)
             try f.directory(stale, fields: ["effective_scope": localScope])
@@ -3786,78 +3793,49 @@ private func sharingChoices() throws {
 }
 
 @MainActor
-private func promptGuardDestination() throws {
+private func promptGuardDestination(_ path: String) throws {
+    struct Review: Decodable { let ok: Bool; let config: HubInviteConfig }
+    let reviews = try JSONDecoder().decode([Review].self, from: Data(contentsOf: URL(fileURLWithPath: path)))
+    try expect(reviews.count == 4 && reviews.allSatisfy(\.ok))
     let f = StoreFixture(), settings = f.app.settings
     try f.snapshot(hubs: [storeHub("work", ["trust": "trusted"])])
     let original = try f.app.hub("work").unwrap("Missing trusted profile")
     let urlKey = SettingsStore.HubField(name: "work", key: "url")
-    func check(_ url: String, _ trust: HubTrust, override: HubTrust? = nil) throws {
+    var retiredID: String?
+    for (index, review) in reviews.enumerated() {
+        let url = try review.config.url.unwrap("Missing Rust preview URL")
+        let same = index < 2
+        try expect(review.config.same_endpoint == same)
         settings.editHub(urlKey, text: url, original: original.url)
-        try expect(settings.promptGuard(original: original, url: url) == trust)
+        let target = SettingsStore.HubNameTarget(url, original: original, auth: .oidc, comparisonURL: original.url)
+        settings.previewHubName(for: target)
+        let request = try f.action(.pasteHubInvite)
+        let id = try (request["request_id"] as? String).unwrap("Missing URL preview request ID")
+        try expect(request["invite"] as? String == url && request["comparison_url"] as? String == original.url &&
+                   request["original_name"] as? String == "work" && request["parse_only"] as? Bool == true)
+        if let retiredID {
+            settings.applyInvite(reviews[0].config, request: retiredID)
+            try expect(settings.hubNameProposal(for: target) == nil)
+        }
+        try expect(settings.promptGuard(original: original, url: url) == .untrusted)
+        // Use the real typed HTTP config at the store seam, with this visit's ID.
+        settings.applyInvite(review.config, request: id)
+        try expect(settings.hubNameProposal(for: target)?.sameEndpoint == same)
+        try expect(settings.promptGuard(original: original, url: url) == (same ? .trusted : .untrusted))
         try expect(settings.saveHub(original: original, name: "work", url: url, auth: .oidc))
         let save = try f.action(.setupSaveHub)
-        try expect(save["url"] as? String == url)
-        if let override {
-            try expect(save["trust"] as? String == override.rawValue && save["trust_url"] as? String == url)
-        } else {
-            try expect(save["trust"] == nil && save["trust_url"] == nil)
-        }
+        try expect(save["url"] as? String == url && save["trust"] == nil && save["trust_url"] == nil)
         try expect(save["expected_url"] as? String == original.url && save["expected_profile_generation"] as? String == "profile-work")
         try f.receive(.settings, ["request_id": save["request_id"]!, "source_op": "setup_save_hub", "committed": true])
+        retiredID = id
     }
-    try check(original.url + "/", .trusted)
-    try check("HTTPS://WORK.example.com:443/a/%2e%2e///", .trusted)
-    settings.editHub(.init(name: "work", key: "trust"), text: "untrusted", original: "trusted")
-    try check(original.url + "//", .untrusted, override: .untrusted)
-    settings.editHub(.init(name: "work", key: "trust"), text: "trusted", original: "trusted")
-    try check(original.url + "/other", .untrusted)
-    try check(original.url + ":8443", .untrusted)
-    try expect(!HubFormProfile.sameDestination(original.url + "/A", original.url + "/a"))
-    try expect(!HubFormProfile.sameDestination(original.url + "/a//.", original.url + "/a/"))
-    try expect(!HubFormProfile.sameDestination(original.url + "/a|b", original.url + "/a%7Cb"))
-    try expect(HubFormProfile.sameDestination(original.url + "/../../", original.url))
-    try expect(!HubFormProfile.sameDestination(original.url + "/\u{301}abc", original.url))
-    try expect(HubFormProfile.sameDestination(original.url + "/\u{301}abc", original.url + "/%CC%81abc"))
-}
-
-@MainActor
-private func aliasedPromptGuardDestination() throws {
-    let aliases = [
-        ("http://[::1]:4291", "HTTP://[0:0:0:0:0:0:0:1]:4291/"),
-        ("http://[::1]", "HTTP://[0:0:0:0:0:0:0:1]:80/"),
-        ("https://[2001:db8::1]", "HTTPS://[2001:0DB8:0:0:0:0:0:1]:443/"),
-        ("https://[::ffff:192.0.2.1]", "https://[0:0:0:0:0:FFFF:C000:0201]:443/"),
-        ("http://[::1]", "http://[::1]:"),
-        ("http://example.com", "http://example.com:"),
-        ("https://127.0.0.1/path", "https://127.0.0.1:/path"),
-        ("http://127.0.0.1", "http://127.1"),
-        ("http://127.0.0.1", "http://0x7f000001"),
-        ("http://127.0.0.1", "http://0177.0.0.1"),
-        ("http://127.0.0.1", "http://2130706433"),
-        ("http://127.0.0.1", "http://127.1."),
-        ("http://127.0.0.1", "http://127.0x.0.1"),
-        ("http://127.0.0.1", "http://127.0X.0.1"),
-        ("http://0.0.0.1", "http://0x.0.0.1"),
-        ("http://0.0.0.0", "http://0x")
-    ]
-    for (short, long) in aliases + [("http://127.0.0.1", "http://127.0.0.2")] {
-        for (before, after) in [(short, long), (long, short)] {
-            let f = StoreFixture(), settings = f.app.settings
-            try f.snapshot(hubs: [storeHub("work", ["url": before, "trust": "trusted"])])
-            let original = try f.app.hub("work").unwrap("Missing trusted profile")
-            settings.editHub(.init(name: "work", key: "url"), text: after, original: before)
-            let title = long == "http://127.0.0.2" ? "Warn Agents (Default)" : "Trust All"
-            try expect(settings.promptGuard(original: original, url: after).title == title)
-            try expect(settings.saveHub(original: original, name: "work", url: after, auth: .oidc))
-            let save = try f.action(.setupSaveHub)
-            try expect(save["url"] as? String == after && save["trust"] == nil && save["trust_url"] == nil)
-        }
-    }
-    try expect(!HubFormProfile.sameDestination("http://[::1]:4291", "http://[::2]:4291"))
-    try expect(!HubFormProfile.sameDestination("https://[::ffff:192.0.2.1]", "https://192.0.2.1"))
-    for different in ["127.2", "127.1.example.com", "127.1%20", "127.1%00x", "6425673729"] {
-        try expect(!HubFormProfile.sameDestination("http://127.0.0.1", "http://\(different)"))
-    }
+    let firstURL = try reviews[0].config.url.unwrap("Missing original reviewed spelling")
+    settings.editHub(urlKey, text: firstURL, original: original.url)
+    settings.editHub(.init(name: "work", key: "trust"), text: "trusted", original: "untrusted")
+    try expect(settings.promptGuard(original: original, url: firstURL) == .trusted)
+    let changed = try reviews[2].config.url.unwrap("Missing changed spelling")
+    settings.editHub(urlKey, text: changed, original: original.url)
+    try expect(settings.promptGuard(original: original, url: changed) == .untrusted)
 }
 
 @MainActor
@@ -4271,6 +4249,7 @@ private func channelStore() throws {
                                    "configured": true, "status": "ready", "detail": "", "hub_provided": true, "pairing_supported": true,
                                    "can_edit_personal": true, "can_configure_hub": true, "can_clear_hub": true,
                                    "channel_authority": storeAuthority(), "channel_binding_revision": "personal-rev", "service_identity": "service",
+                                   "service_config_generation": "config-before",
                                    "fields": [baseField.merging(["key": "destination", "scope": "user"]) { _, new in new },
                                               baseField.merging(["key": "gateway", "scope": "hub"]) { _, new in new }]]
     try f.receive(.settings, ["request_id": request["request_id"]!, "source_op": "open_settings", "hub": "work",
@@ -4284,20 +4263,69 @@ private func channelStore() throws {
                            "error": "Invalid destination.", "receipt_authority": storeAuthority()])
     try expect(settings.channelFailure(row, scope: .personal) == "Could not save destination. Invalid destination.")
     try expect(settings.channelFailure(row, scope: .service) == nil && settings.tabDiagnostic(in: .channels) == nil)
+    let key = try settings.channelField(row, scope: .personal, key: "destination").unwrap("Missing visible editor identity")
+    let editor = AppStore.Editor.settingsChannelField(key)
+    settings.editChannel(key, text: "alice", original: "old value")
     settings.actOnChannel(.save, scope: .personal, displayed: row, values: ["destination": "alice"])
     try expect(settings.channelFailure(row, scope: .personal) == nil)
     let retry = try f.action(.channelSave)
-    let key = try settings.channelField(row, scope: .personal, key: "destination").unwrap("Missing visible editor identity")
     let target = try settings.channelTarget(row).unwrap("Missing save target")
+    let app = f.app
+    settings.editChannel(key, text: "newer draft", original: "old value")
+    try f.receive(.state, ["update": storeUpdate("restart-save")])
+    app.resolveConfirmation(try app.confirmation.unwrap("Missing restart review").id, accepted: true)
+    let restart = try f.action(.confirmStagedRestart)
+    let captured = try app.capturedRestartDrafts.unwrap("Missing restart pre-image")
+    try expect(app.draftEditFenceActive && captured[editor]?.text.wrappedValue == "newer draft")
     let stale = storeSettings(channels: [], hubs: [hub]).merging(["channel_inventory_status": "stale"]) { _, next in next }
     try f.receive(.settings, ["request_id": retry["request_id"]!, "source_op": "channel_save", "hub": "work", "channel_id": "inbox",
                               "ok": true, "committed": true, "receipt_authority": storeAuthority(), "settings": stale])
     try expect(settings.channelInventory?.status == .stale && settings.pendingActionByChannel[target] == .save)
     try expect(settings.channelField(row, scope: .personal, key: "destination") == key && !settings.channelActionsAvailable(row))
+    try expect(app.draftEditFenceActive && app.capturedRestartDrafts == captured &&
+               app.drafts[editor]?.text.wrappedValue == "newer draft" && app.drafts[editor]?.original.wrappedValue == "alice")
+    try expect(!app.edit(editor, text: "blocked"))
+    app.discard(editor)
+    try expect(app.drafts[editor]?.text.wrappedValue == "newer draft")
+    try f.receive(.state, ["request_id": restart["request_id"]!, "source_op": "confirm_staged_restart", "ok": true, "committed": true,
+                            "update": storeUpdate("restart-save").merging(["restart_status": "confirmed"]) { _, new in new }])
+    try f.receive(.state, ["update": storeUpdate("restart-save").merging(["restart_status": "recovered", "progress": "idle"]) { _, new in new }])
+    try expect(!app.draftEditFenceActive && app.capturedRestartDrafts == nil && app.drafts[editor]?.original.wrappedValue == "alice")
     settings.actOnChannel(.save, scope: .personal, displayed: row, values: ["destination": "not reviewed"])
     try expect(f.written.isEmpty)
-    try f.receive(.settings, ["settings": storeSettings(channels: [channel], hubs: [hub])])
-    try expect(settings.pendingActionByChannel.isEmpty && settings.channelActionsAvailable(row))
+    let current = storeSettings(channels: [channel], hubs: [hub])
+    try f.receive(.settings, ["settings": current])
+    try expect(settings.pendingActionByChannel[target] == .save && !settings.channelActionsAvailable(row))
+    try f.receive(.settings, ["request_id": request["request_id"]!, "source_op": "open_settings", "hub": "work", "settings": current])
+    try expect(settings.pendingActionByChannel[target] == .save)
+    settings.selectChannelHub("work")
+    let refresh = try f.action(.openSettings)
+    let wrongRow = channel.merging(["channel_authority": storeAuthority("personal")]) { _, new in new }
+    try f.receive(.settings, ["request_id": refresh["request_id"]!, "source_op": "open_settings", "hub": "work",
+                              "settings": storeSettings(channels: [wrongRow], hubs: [hub])])
+    try expect(settings.pendingActionByChannel[target] == .save)
+    settings.selectChannelHub("work")
+    let currentRefresh = try f.action(.openSettings)
+    try f.receive(.settings, ["request_id": currentRefresh["request_id"]!, "source_op": "open_settings", "hub": "work", "settings": current])
+    try expect(settings.pendingActionByChannel.isEmpty && settings.channelActionsAvailable(row) && f.written.isEmpty)
+    settings.actOnChannel(.remove, scope: .service, displayed: row)
+    let clearReview = try app.confirmation.unwrap("Missing Clear Service review")
+    try expect(clearReview.defaultAction == .cancel && clearReview.destructive && f.written.isEmpty)
+    app.resolveConfirmation(clearReview.id, accepted: true)
+    let clear = try f.action(.disconnectHumanChannel)
+    try expect(clear["reset_hub"] as? Bool == true && clear["reset_user"] as? Bool == false &&
+               clear["expected_service_config_generation"] as? String == "config-before")
+    try f.receive(.settings, ["request_id": clear["request_id"]!, "source_op": "disconnect_human_channel", "hub": "work",
+                              "channel_id": "inbox", "scope": "hub", "ok": true, "committed": true, "receipt_authority": storeAuthority()])
+    try f.receive(.settings, ["settings": current])
+    try expect(settings.pendingActionByChannel[target] == .remove && !settings.channelActionsAvailable(row))
+    settings.selectChannelHub("work")
+    let clearReadback = try f.action(.openSettings)
+    try f.receive(.settings, ["request_id": clearReadback["request_id"]!, "source_op": "open_settings", "hub": "work",
+                              "settings": storeSettings(channels: [], hubs: [hub])])
+    try expect(settings.pendingActionByChannel.isEmpty && settings.channels(.service).isEmpty && f.written.isEmpty)
+    // A new, current service projection may now be edited independently.
+    try f.receive(.settings, ["settings": current])
     settings.actOnChannel(.save, scope: .service, displayed: row, values: ["destination": "alice", "gateway": "service value"])
     let service = try f.action(.saveHubService)
     try expect(service["reset_user"] == nil && service["scope"] as? String == "hub" && service["values"] as? [String: String] == ["gateway": "service value"])
@@ -4471,16 +4499,27 @@ private func settingsChannelPresentation() throws {
     settings.actOnChannel(.test, scope: .personal, displayed: archive)
     let second = try f.action(.channelTest)
     try expect(settings.pendingActionByChannel == [inboxKey: .test, archiveKey: .test])
-    func result(_ request: [String: Any], hub: String, channel: String, detail: String) throws {
-        try f.receive(.channelTestResult, ["request_id": request["request_id"]!, "hub": hub, "channel_id": channel,
-                                          "receipt_authority": storeAuthority(hub), "detail": detail, "warning": "Delivery delayed"])
+    func testFrame(_ request: [String: Any], hub: String, channel: String) -> [String: Any] {
+        ["request_id": request["request_id"]!, "source_op": "channel_test", "hub": hub, "channel_id": channel,
+         "receipt_authority": storeAuthority(hub)]
     }
-    try result(first, hub: "work", channel: "archive", detail: "Mismatched")
+    func preview(_ request: [String: Any], hub: String, channel: String, detail: String) throws {
+        try f.receive(.channelTestResult, testFrame(request, hub: hub, channel: channel).merging([
+            "ok": true, "detail": detail, "warning": "Delivery delayed"
+        ]) { _, new in new })
+    }
+    func finish(_ request: [String: Any], hub: String, channel: String, fields: [String: Any]) throws {
+        try f.receive(.settings, testFrame(request, hub: hub, channel: channel).merging(fields) { _, new in new })
+    }
+    try preview(first, hub: "work", channel: "archive", detail: "Mismatched")
     try expect(settings.testResultByChannel.isEmpty && settings.pendingActionByChannel.count == 2)
-    try result(second, hub: "work", channel: "archive", detail: "Archive sent")
+    try preview(second, hub: "work", channel: "archive", detail: "Archive sent")
+    try expect(settings.pendingActionByChannel.count == 2)
+    try finish(second, hub: "work", channel: "archive", fields: ["ok": true, "committed": true])
     try expect(settings.pendingActionByChannel == [inboxKey: .test] &&
-               settings.testResultByChannel[archiveKey] == .init(detail: "Archive sent", warning: "Delivery delayed"))
-    try result(first, hub: "work", channel: "inbox", detail: "Work sent")
+               settings.testResultByChannel[archiveKey] == .init(outcome: .sent, detail: "Archive sent", warning: "Delivery delayed"))
+    try preview(first, hub: "work", channel: "inbox", detail: "Work sent")
+    try finish(first, hub: "work", channel: "inbox", fields: ["ok": true, "committed": true])
     try expect(settings.pendingActionByChannel.isEmpty && settings.testResultByChannel[inboxKey]?.detail == "Work sent")
     settings.actOnChannel(.pair, scope: .personal, displayed: archive)
     let pair = try f.action(.channelPair)
@@ -4501,7 +4540,8 @@ private func settingsChannelPresentation() throws {
     settings.actOnChannel(.test, scope: .personal, displayed: try settings.channels(.personal).first.unwrap("Missing personal inbox"))
     let personalRequest = try f.action(.channelTest)
     try expect(settings.pendingActionByChannel == [personalKey: .test] && settings.testResultByChannel[personalKey] == nil)
-    try result(personalRequest, hub: "personal", channel: "inbox", detail: "Personal sent")
+    try preview(personalRequest, hub: "personal", channel: "inbox", detail: "Personal sent")
+    try finish(personalRequest, hub: "personal", channel: "inbox", fields: ["ok": true, "committed": true])
     try expect(settings.testResultByChannel[personalKey]?.detail == "Personal sent" && settings.testResultByChannel[inboxKey]?.detail == "Work sent")
     let sheet = settings.openDiagnosticSheet(.channel(personalKey, .personal))
     let personal = try settings.channels(.personal).first.unwrap("Missing personal inbox")
@@ -4509,10 +4549,22 @@ private func settingsChannelPresentation() throws {
     let failed = try f.action(.channelTest)
     try f.receive(.channelTestResult, ["request_id": failed["request_id"]!, "hub": "personal", "channel_id": "inbox",
         "receipt_authority": storeAuthority("personal"), "ok": false, "error": "Destination unavailable"])
+    try expect(settings.pendingActionByChannel[personalKey] == .test && settings.testResultByChannel[personalKey]?.outcome == .rejected)
+    try finish(failed, hub: "personal", channel: "inbox", fields: ["ok": false, "committed": false, "error": "Destination unavailable"])
     try expect(settings.sheetDiagnostic(for: sheet, operation: .channelTest)?.message == "Could not send test. Destination unavailable")
     try expect(settings.channelFailure(personal, scope: .personal) == nil && settings.tabDiagnostic(in: .channels) == nil)
     settings.dismissDiagnosticSheet(sheet)
-    try expect(settings.sheetDiagnostic(for: sheet) == nil && settings.testResultByChannel[personalKey] == nil)
+    try expect(settings.sheetDiagnostic(for: sheet) == nil)
+    settings.actOnChannel(.test, scope: .personal, displayed: personal)
+    let uncertain = try f.action(.channelTest)
+    let fields = testFrame(uncertain, hub: "personal", channel: "inbox")
+    try f.receive(.channelTestResult, fields.merging(["effect_unknown": true, "ok": false, "detail": "No provider reply"]) { _, new in new })
+    try expect(settings.pendingActionByChannel[personalKey] == .test && settings.testResultByChannel[personalKey]?.outcome == .unknown)
+    try finish(uncertain, hub: "personal", channel: "inbox", fields: ["effect_unknown": true, "ok": false,
+        "channel_inventory_test_request_id": uncertain["request_id"]!, "channel_inventory_error": "Inventory could not be refreshed"])
+    try expect(settings.pendingActionByChannel.isEmpty && settings.testResultByChannel[personalKey] ==
+               .init(outcome: .unknown, detail: nil, warning: "Inventory could not be refreshed"))
+    try expect(settings.channelFailure(personal, scope: .personal) == nil && settings.tabDiagnostic(in: .channels) == nil)
 }
 
 @MainActor
@@ -5386,7 +5438,8 @@ private func renderedChannelEditor(_ appearance: NSAppearance.Name) throws {
     let row: [String: Any] = ["id": "relay", "display_name": "Relay", "sf_symbol": "tray", "tint": "blue",
                              "enabled": false, "configured": true, "status": "ready", "detail": "", "hub_provided": true,
                              "has_hub_service": true, "hub_ready": true, "can_configure_hub": true, "pairing_supported": false,
-                             "channel_authority": storeAuthority(), "service_identity": "service", "service_save_label": "Save Gateway Token",
+                             "channel_authority": storeAuthority(), "channel_binding_revision": "gateway-before",
+                             "service_identity": "service", "service_config_generation": "config-before", "service_save_label": "Save Gateway Token",
                              "fields": [["key": "gateway", "scope": "hub", "label": "Gateway", "type": "text", "placeholder": "",
                                          "configured": true, "required": true, "value": "old-gateway"]]]
     let unpaired = row.merging(["id": "account", "display_name": "Account", "configured": false, "can_pair": true,
@@ -5428,10 +5481,19 @@ private func renderedChannelEditor(_ appearance: NSAppearance.Name) throws {
     var readback = row
     readback["fields"] = [["key": "gateway", "scope": "hub", "label": "Gateway", "type": "text", "placeholder": "",
                            "configured": true, "required": true, "value": "draft-gateway"]]
-    try f.receive(.settings, ["settings": storeSettings(channels: [unpaired, readback])])
+    try f.receive(.settings, ["settings": storeSettings(channels: [unpaired, row], hubs: [hub])])
     host.layout()
-    try expect(settings.pendingActionByChannel[target] == nil && settings.channelInventory?.status == .current,
-               "Current Channel inventory did not settle the save")
+    try expect(settings.pendingActionByChannel[target] == .save && host.views(NSTextField.self).contains { $0 === field },
+               "A passive pre-commit row must not unlock the editor")
+    try host.press("Retry")
+    let refresh = try f.action(.openSettings)
+    readback["channel_binding_revision"] = "gateway-after"
+    try f.receive(.settings, ["request_id": refresh["request_id"]!, "source_op": "open_settings", "hub": "work",
+                              "settings": storeSettings(channels: [unpaired, readback], hubs: [hub])])
+    host.layout()
+    try expect(settings.pendingActionByChannel[target] == nil && settings.channelInventory?.status == .current && f.written.isEmpty,
+               "A correlated Retry must settle the save without sending another write")
+    try expect(settings.channels(.service).first?.fields.first?.value == "draft-gateway")
     try expect(app.drafts[.settingsChannelField(key)]?.dirty != true && settings.channelFailure(service, scope: .service) == nil,
                "Current readback left a dirty or failed Gateway editor")
     try host.expectLabel("Hub service saved")
@@ -5863,8 +5925,6 @@ func storeTests(headless: Bool) -> [(String, @MainActor () throws -> Void)] {
      ("Simultaneous Directory and Inbox keep page, selection and original across Mark Read", independentDirectoryAndInbox),
      ("Store Directory qualification and partial Hub recovery actions", directoryRecovery),
      ("Store last sent publication scope and account replacement", publicationScope),
-     ("Store reviewed Prompt Guard follows canonical Hub destination", promptGuardDestination),
-     ("Store Prompt Guard survives equivalent Hub URL spellings", aliasedPromptGuardDestination),
      ("Store explicit Prompt Guard upgrade binds to the reviewed URL", upgradePromptGuard),
      ("Store Listen refusal, duplicate guard, and confirmed compose handoff", enrollmentStore),
      ("Store committed send and reply advisories outlive their editors", committedSendAdvisory),
@@ -5908,7 +5968,15 @@ func storeTests(headless: Bool) -> [(String, @MainActor () throws -> Void)] {
      ("Store channel projections, canonical reuse, and isolated readbacks", settingsChannelPresentation),
      ("Steady Settings: edit capability does not activate an editor or listener", { try steadySettingsPresentation() }),
      ("Store grant inventory revalidation and reviewed-ID revocation", grantStore)]
-    return tests.compactMap { $0 } + enrollmentTests()
+    let reviews: [Case]
+    if let directory = ProcessInfo.processInfo.environment["CITO_TEST_SNAPSHOT_DIR"] {
+        let path = URL(fileURLWithPath: directory).appendingPathComponent("hub-endpoint-reviews.json").path
+        reviews = [("Store Prompt Guard uses actual Rust endpoint equivalence", { try promptGuardDestination(path) })]
+    } else {
+        print("SKIP Rust endpoint review of Prompt Guard (CITO_TEST_SNAPSHOT_DIR unset)")
+        reviews = []
+    }
+    return tests.compactMap { $0 } + reviews + enrollmentTests()
 }
 
 @MainActor

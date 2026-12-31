@@ -1,5 +1,6 @@
 //! Coalesced Directory queries, Activity selection and correlated results.
 use super::*;
+use super::super::ActivitySelector;
 
 pub(super) fn export_hub_invite(
     hub: &str,
@@ -67,7 +68,7 @@ pub(super) fn run_directory_action(
         };
         let work = &request.work;
         let mut result = run_captured(service, access.clone(), work);
-        let mut guard = service.lock().map_err(|_| "Daemon lock poisoned")?;
+        let guard = service.lock().map_err(|_| "Daemon lock poisoned")?;
         if !request.is_current(&guard) {
             return Ok(());
         }
@@ -101,6 +102,67 @@ pub(super) fn run_directory_action(
     wake_daemon();
 }
 
+/// Legacy Directory controls have their own readback, but may publish to the
+/// mailbox only within the legacy visit captured before any Hub work.
+pub(super) fn run_legacy_directory_action<S: std::borrow::BorrowMut<DaemonService>>(
+    service: &Mutex<S>,
+    action: &Value,
+    report_error: bool,
+) -> Result<Value, String> {
+    let mut guard = service.lock().map_err(|_| "Daemon lock poisoned")?;
+    let daemon = (*guard).borrow_mut();
+    let visit = daemon.companion.legacy_directory_visit();
+    let delivery = |daemon: &DaemonService| DirectoryDelivery::Legacy {
+        publish: visit.is_some() && daemon.companion.legacy_directory_visit() == visit,
+    };
+    let result = if let Err(error) = daemon.check_action(None) {
+        Err(error)
+    } else if action["mode"] == "activity" {
+        daemon.activity_directory_result(action, delivery(daemon))
+    } else {
+        let prepared = daemon.reload_current().and_then(|()| {
+            if visit.is_some() {
+                daemon.companion.directory_open = true;
+                daemon.refresh_directory_discovery(action);
+            }
+            daemon.prepare_directory_call(action)
+        });
+        match prepared {
+            Err(error) => Err(error),
+            Ok((work, scope)) => {
+                let access = daemon.access.clone();
+                drop(guard);
+                let mut result = run_captured(service, access.clone(), &work);
+                guard = service.lock().map_err(|_| "Daemon lock poisoned")?;
+                let daemon = (*guard).borrow_mut();
+                if daemon.check_action(None).is_err() || !work.revalidate(daemon, &access, result.as_mut().ok()) {
+                    Err(STALE_HUB.into())
+                } else if let ToolCall::Find { harness, .. } = &work {
+                    daemon.find_result(action, harness.as_deref(), &scope, result, delivery(daemon))
+                } else {
+                    unreachable!("prepare_directory_call only prepares Find")
+                }
+            }
+        }
+    };
+    let daemon = (*guard).borrow_mut();
+    if matches!(delivery(daemon), DirectoryDelivery::Legacy { publish: true }) {
+        if let Err(error) = &result {
+            if report_error {
+                let hub = action["hub"].as_str();
+                let mut frame = json!({"op":"error","ok":false,"error":error,
+                    "request_id":action["request_id"],"hub":hub,"source_op":action["op"]});
+                correlate_receipt(&mut frame, action, hub, Value::Null);
+                daemon.emit(frame);
+            }
+        }
+        daemon.push_ui();
+    }
+    drop(guard);
+    if report_error { wake_daemon(); }
+    result
+}
+
 impl DaemonService {
     pub(super) fn queue_directory_request(
         &mut self,
@@ -109,7 +171,7 @@ impl DaemonService {
     ) -> Result<(), String> {
         let (work, scope) = self.prepare_directory_call(action)?;
         let owner = Arc::new(());
-        self.companion.directory_open = true;
+        self.companion.own_directory();
         self.refresh_directory_discovery(action);
         self.companion.directory_request = Some(owner.clone());
         self.companion.directory_pending = Some(DirectoryRequest {
@@ -141,20 +203,12 @@ impl DaemonService {
         })
     }
 
-    pub(super) fn set_activity_selector(
-        &mut self,
-        action: &Value,
-        hub: &str,
-    ) -> Result<(), String> {
-        let filter = crate::core::state::ActivityFilter::from_action(action, "all")?;
-        self.companion.activity_hub = hub.into();
-        self.companion.activity_filter = filter.as_str().into();
-        self.companion.activity_query = if action["mode"] == "activity" {
-            string(action, "query").into()
-        } else {
-            String::new()
-        };
-        Ok(())
+    fn requested_activity_selector(action: &Value) -> Result<ActivitySelector<'_>, String> {
+        Ok(ActivitySelector {
+            hub: Self::directory_hub(action)?,
+            filter: crate::core::state::ActivityFilter::from_action(action, "all")?.as_str(),
+            query: if action["mode"] == "activity" { string(action, "query") } else { "" },
+        })
     }
 
     pub(super) fn prepare_directory_call(
@@ -201,86 +255,51 @@ impl DaemonService {
         ))
     }
     pub(super) fn find_result(
-        &mut self,
+        &self,
         action: &Value,
         harness: Option<&str>,
         scope: &super::super::projection::DirectoryScope,
         result: Result<Value, String>,
         delivery: DirectoryDelivery,
     ) -> Result<Value, String> {
-        // The legacy page embeds Activity too. Render that readback with its
-        // original selector, but never replace the Inbox's live selection.
-        self.scoped_activity_result(action, |s| {
-            s.directory_result(action, harness, Some(scope), result, delivery)
-        })
-    }
-
-    fn scoped_activity_result(
-        &mut self,
-        action: &Value,
-        project: impl FnOnce(&Self) -> Result<Value, String>,
-    ) -> Result<Value, String> {
-        let hub = Self::directory_hub(action)?;
-        let filter = crate::core::state::ActivityFilter::from_action(action, "all")?;
-        let query = if action["mode"] == "activity" {
-            string(action, "query")
-        } else {
-            ""
-        };
-        let old_filter = std::mem::replace(
-            &mut self.companion.activity_filter,
-            filter.as_str().to_owned(),
-        );
-        let old_hub = std::mem::replace(&mut self.companion.activity_hub, hub.to_owned());
-        let old_query = std::mem::replace(&mut self.companion.activity_query, query.to_owned());
-        let page = project(self);
-        self.companion.activity_filter = old_filter;
-        self.companion.activity_hub = old_hub;
-        self.companion.activity_query = old_query;
-        page
+        self.directory_result(action, Self::requested_activity_selector(action)?, harness, Some(scope), result, delivery)
     }
 
     pub(super) fn activity_directory_result(
         &mut self,
         action: &Value,
-        companion: bool,
+        delivery: DirectoryDelivery,
     ) -> Result<Value, String> {
-        let project = |s: &Self, delivery| {
-            s.directory_result(
-                action,
-                None,
-                None,
-                Ok(json!({"listeners":[],"matched_count":0,"online_count":0})),
-                delivery,
-            )
-        };
-        if !companion && self.companion.directory_request.is_some() {
-            return self.scoped_activity_result(action, |s| {
-                project(s, DirectoryDelivery::Legacy { publish: false })
-            });
+        let selector = Self::requested_activity_selector(action)?;
+        let result = self.directory_result(
+            action,
+            selector,
+            None,
+            None,
+            Ok(json!({"listeners":[],"matched_count":0,"online_count":0})),
+            delivery,
+        )?;
+        // A malformed continuation must not adopt a selector or claim a visit.
+        match delivery {
+            DirectoryDelivery::Companion => self.companion.own_directory(),
+            DirectoryDelivery::Legacy { publish: true } => self.companion.directory_open = true,
+            DirectoryDelivery::Legacy { publish: false } => return Ok(result),
         }
-        self.set_activity_selector(action, Self::directory_hub(action)?)?;
-        self.companion.directory_open = true;
+        self.companion.select_activity(selector);
         self.refresh_directory_discovery(action);
-        project(
-            self,
-            if companion {
-                DirectoryDelivery::Companion
-            } else {
-                DirectoryDelivery::Legacy { publish: true }
-            },
-        )
+        Ok(result)
     }
 
-    pub(super) fn directory_result(
+    fn directory_result(
         &self,
         action: &Value,
+        selector: ActivitySelector<'_>,
         harness: Option<&str>,
         scope: Option<&super::super::projection::DirectoryScope>,
         result: Result<Value, String>,
         delivery: DirectoryDelivery,
     ) -> Result<Value, String> {
-        let hub = &self.companion.activity_hub;
+        let hub = selector.hub;
         let query_error = result.as_ref().err().cloned();
         let mut result = result.unwrap_or_else(|error| json!({"listeners":[],"matched_count":0,"online_count":0,"warnings":[{"hub":hub,"message":error}]}));
         let shown = super::super::projection::project_directory_peers(
@@ -325,7 +344,7 @@ impl DaemonService {
             }
             _ => None,
         };
-        self.project_activity_from(&mut frame, &self.address_book(), &samples, continuation)?;
+        self.project_activity_from(&mut frame, &self.address_book(), &samples, selector, continuation)?;
         // /control retains its legacy warning page. A failed Find is not a
         // replacement page for the companion, even if Activity was readable.
         let mut projection = if let Some(error) = query_error {
@@ -380,6 +399,15 @@ fn dispatcher_legacy_directory_cannot_supersede_a_held_companion_find() -> Resul
     if let Some(old) = daemon.slots.insert("work".into(), hub) {
         old.close();
     }
+    daemon.state.db.execute("INSERT INTO local_listeners(hub,listener_id,principal_id,hub_url,owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status) VALUES('local','inbox','none#alice','local://','alice','desktop','Desktop','human','default','','Inbox','','self','ACTIVE')", &[])?;
+    daemon.state.db.transaction(|db| {
+        for seq in 1..=82 {
+            db.execute("INSERT INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_title,message,created_at,expires_at_ms,state,hub_url,principal_id) VALUES('local',?,'inbox',?,1,'bob','studio','Sender',?,'2030-01-01T00:00:00Z',?,'RECEIVED','local://','none#alice')", &[
+                json!(format!("note-{seq}")), json!(seq), json!(if seq == 82 { "worksheet" } else { "other cafe\u{301}" }), json!(now_ms() + 60_000),
+            ])?;
+        }
+        Ok(())
+    })?;
     let mailbox = Arc::new(super::super::UiMailbox::default());
     daemon.set_ui(mailbox.clone());
     let generation = daemon.companion.generation;
@@ -388,80 +416,175 @@ fn dispatcher_legacy_directory_cannot_supersede_a_held_companion_find() -> Resul
     let (release, resume) = mpsc::channel::<()>();
     let window = Duration::from_secs(3);
     let server = super::super::test_worker(move || -> Result<(), String> {
-        let mut stream = crate::core::http_boundary::accept_test_client(&listener)?;
-        stream
-            .set_read_timeout(Some(window))
-            .map_err(|e| e.to_string())?;
-        let mut reader = BufReader::new(&mut stream);
-        let head = crate::core::http_boundary::read_head(&mut reader, 16384)
-            .map_err(|(_, error)| error)?;
-        let mut bytes = vec![0; head.length];
-        reader.read_exact(&mut bytes).map_err(|e| e.to_string())?;
-        let request: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-        assert_eq!(request["op"], "kv_snapshot");
-        entered.send(()).map_err(|e| e.to_string())?;
-        let _ = resume.recv_timeout(window);
-        respond(
-            &mut stream,
-            200,
-            &json!({"ok":true,"result":{"entries":[]}}),
-        );
-        Ok(())
+        let mut finds = 0;
+        for _ in 0..12 {
+            let mut stream = crate::core::http_boundary::accept_test_client(&listener)?;
+            stream.set_read_timeout(Some(window)).map_err(|e| e.to_string())?;
+            let mut reader = BufReader::new(&mut stream);
+            let head = crate::core::http_boundary::read_head(&mut reader, 16384)
+                .map_err(|(_, error)| error)?;
+            let mut bytes = vec![0; head.length];
+            reader.read_exact(&mut bytes).map_err(|e| e.to_string())?;
+            let request: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            match request["op"].as_str() {
+                Some("kv_get") => respond(&mut stream, 200, &json!({"ok":true,"result":{"value":null}})),
+                Some("kv_snapshot") => {
+                    entered.send(()).map_err(|e| e.to_string())?;
+                    resume.recv_timeout(window).map_err(|e| e.to_string())?;
+                    respond(&mut stream, 200, &json!({"ok":true,"result":{"entries":[]}}));
+                    finds += 1;
+                    if finds == 3 { return Ok(()); }
+                }
+                _ => return Err(format!("Unexpected fixture RPC: {request}")),
+            }
+        }
+        Err("Expected three held Find calls".into())
     });
-    let outcome = (|| -> Result<(), String> {
-        dispatch_action(
-            &service,
-            &json!({"op":"open_directory","hub":"work","query":"review","request_id":7}),
-            Some(generation),
-        )?;
-        ready.recv_timeout(window).map_err(|e| e.to_string())?;
-        let legacy = dispatch_action(
-            &service,
-            &json!({"op":"query_directory","hub":"local","query":"legacy","request_id":7}),
-            None,
-        )?;
-        assert_eq!(legacy["query"], "legacy");
-        let activity = dispatch_action(
-            &service,
-            &json!({"op":"query_directory","mode":"activity","hub":"local","query":"inbox","request_id":"7"}),
-            Some(generation),
-        )?;
-        assert_eq!(activity["activity_query"], "inbox");
+    let reached_hub = || ready.recv_timeout(window).map_err(|e| e.to_string());
+    let release_hub = || release.send(()).map_err(|e| e.to_string());
+    let join_find = || -> Result<(), String> {
+        let worker = service.lock().map_err(|_| "Daemon lock poisoned")?.companion.directory_worker.take();
+        if let Some(worker) = worker {
+            worker.join().map_err(|_| "Directory worker panicked")?;
+        }
         Ok(())
+    };
+    let run = |action: &Value, owner| dispatch_action(&service, action, owner);
+    let snapshot = || run(&json!({"op":"get_snapshot","read_only":true}), None);
+    let inbox = json!({"op":"query_directory","mode":"activity","hub":"","filter":"me","query":"worksheet"});
+    let legacy_inbox = run(&inbox, None)?;
+    assert_eq!(legacy_inbox["activity_total"], 1);
+    assert_eq!(snapshot()?["activity_query"], "worksheet");
+    // Identical bytes on an attached mailbox, but only generation-bearing
+    // ingress owns the visit. No Find has been sent yet.
+    let mut companion_request = inbox.clone();
+    companion_request["request_id"] = json!("7");
+    let activity = run(&companion_request, Some(generation))?;
+    assert_eq!(activity["activity"], legacy_inbox["activity"]);
+    let http_page = || -> Result<(), String> {
+        let query = "  cafe\u{301} ";
+        let head = json!({"op":"query_directory","mode":"activity","hub":"local","filter":"unread","query":query,"request_id":91});
+        let first = run(&head, None)?;
+        assert_eq!(first["query"], query);
+        assert_eq!(first["activity_query"], query);
+        assert_eq!(first["activity_hub"], "local");
+        assert_eq!(first["activity_filter"], "unread");
+        assert_eq!(first["activity_total"], 81);
+        assert_eq!(first["activity_unread_count"], 81);
+        assert_eq!(first["unread_count"], 82);
+        assert_eq!(first["activity_offset"], 0);
+        assert_eq!(first["activity_next_offset"], 80);
+        assert!(first["activity_snapshot"].is_string());
+        let bulk = &first["activity_bulk"];
+        assert_eq!(bulk["version"], 1);
+        assert_eq!(bulk["mark_read_count"], 81);
+        assert_eq!(bulk["mark_read_accounts"], json!([{"hub":"local","user":"alice","principal_id":"none#alice"}]));
+        assert_eq!(bulk["clear_history_accounts"], bulk["mark_read_accounts"]);
+        assert!(bulk["mark_read_snapshot"].is_string() && bulk["clear_history_snapshot"].is_string());
+        let mut next = head;
+        next["request_id"] = json!(92);
+        next["activity_offset"] = first["activity_next_offset"].clone();
+        next["activity_snapshot"] = first["activity_snapshot"].clone();
+        let last = run(&next, None)?;
+        assert_eq!(last["activity_offset"], 80);
+        assert!(last["activity_next_offset"].is_null());
+        for field in ["activity_hub", "activity_filter", "activity_query", "activity_total", "activity_unread_count", "unread_count", "activity_snapshot", "activity_bulk"] {
+            assert_eq!(last[field], first[field], "{field}");
+        }
+        let mut ids: Vec<_> = [&first, &last].into_iter().flat_map(|page| {
+            page["activity"].as_array().unwrap().iter().map(|row| {
+                assert_eq!(row["for_me"], true);
+                assert_eq!(row["unread"], true);
+                row["seq"].as_u64().unwrap()
+            })
+        }).collect();
+        assert_eq!(first["activity"].as_array().unwrap().len(), 80);
+        assert_eq!(last["activity"].as_array().unwrap().len(), 1);
+        ids.sort_unstable();
+        assert_eq!(ids, (1..=81).collect::<Vec<_>>());
+        next["request_id"] = json!(93);
+        next["activity_snapshot"] = json!("bad token");
+        assert!(run(&next, None).unwrap_err().starts_with("INVALID_INPUT:"));
+        let still = snapshot()?;
+        for field in ["activity_hub", "activity_filter", "activity_query", "activity", "activity_snapshot", "activity_bulk", "activity_total", "activity_unread_count", "unread_count"] {
+            assert_eq!(still[field], activity[field], "{field}");
+        }
+        Ok(())
+    };
+    let outcome = (|| -> Result<(), String> {
+        run(&json!({"op":"close_directory"}), None)?;
+        http_page()?;
+        run(&json!({"op":"open_directory","hub":"work","query":"review","request_id":7}), Some(generation))?;
+        reached_hub()?;
+        let legacy = run(&json!({"op":"query_directory","hub":"local","query":"legacy","request_id":94}), None)?;
+        assert_eq!(legacy["query"], "legacy");
+        http_page()
     })();
-    drop(release);
-    let reply = server.join().map_err(|_| "Directory fixture panicked")?;
-    let worker = service
-        .lock()
-        .map_err(|_| "Daemon lock poisoned")?
-        .companion
-        .directory_worker
-        .take();
-    if let Some(worker) = worker {
-        worker.join().map_err(|_| "Directory worker panicked")?;
-    }
+    release_hub()?;
+    join_find()?;
     let mut frames = Vec::new();
     while !mailbox.pending.lock().unwrap().is_empty() {
         if let Some(bytes) = mailbox.next() {
             frames.push(serde_json::from_slice::<Value>(&bytes).map_err(|e| e.to_string())?);
         }
     }
-    let still_inbox = service.lock().unwrap().companion.activity_query == "inbox";
-    service.lock().unwrap().shutdown();
     outcome?;
-    reply?;
-    assert!(still_inbox);
+    assert_eq!(snapshot()?["activity_query"], "worksheet");
+    run(&json!({"op":"close_directory"}), Some(generation))?;
+    assert_eq!(snapshot()?["activity_query"], "");
+    let legacy = run(&json!({"op":"query_directory","mode":"activity","hub":"local","query":"other","request_id":95}), None)?;
+    assert_eq!(legacy["activity_total"], 81);
+    assert_eq!(snapshot()?["activity_query"], "other");
+    assert!(mailbox.pending.lock().unwrap().iter().any(|(_, bytes)| {
+        let frame: Value = serde_json::from_slice(bytes).unwrap();
+        frame["request_id"] == 95 && frame["directory_origin"] == "legacy_http"
+    }));
+    let shared = service.clone();
+    let late = super::super::test_worker(move || dispatch_action(&shared,
+        &json!({"op":"query_directory","hub":"work","query":"late","request_id":96}), None));
+    reached_hub()?;
+    run(&inbox, Some(generation))?;
+    run(&json!({"op":"close_directory"}), Some(generation))?;
+    release_hub()?;
+    assert_eq!(late.join().map_err(|_| "Legacy Find panicked")??["query"], "late");
+    assert!(!mailbox.pending.lock().unwrap().iter().any(|(_, bytes)| {
+        serde_json::from_slice::<Value>(bytes).unwrap()["request_id"] == 96
+    }));
+
+    run(&inbox, Some(generation))?;
+    run(&json!({"op":"query_directory","hub":"work","query":"replaced","request_id":97}), Some(generation))?;
+    reached_hub()?;
+    let replacement = Arc::new(super::super::UiMailbox::default());
+    service.lock().unwrap().set_ui(replacement.clone());
+    release_hub()?;
+    join_find()?;
+    server.join().map_err(|_| "Directory fixture panicked")??;
+    assert!(mailbox.closed.load(Ordering::Acquire));
+    assert_eq!(snapshot()?["activity_query"], "");
+    run(&json!({"op":"query_directory","mode":"activity","hub":"local","query":"other","request_id":98}), None)?;
+    let replaced: Vec<_> = replacement.pending.lock().unwrap().iter().filter_map(|(_, bytes)| {
+        let frame: Value = serde_json::from_slice(bytes).unwrap();
+        (!frame["request_id"].is_null()).then_some(frame["request_id"].clone())
+    }).collect();
+    assert_eq!(replaced, [json!(98)]);
+    assert_eq!(snapshot()?["activity_query"], "other");
+    service.lock().unwrap().shutdown();
     let correlated: Vec<_> = frames
         .iter()
         .filter(|frame| !frame["request_id"].is_null())
         .collect();
     assert_eq!(correlated.len(), 2, "{correlated:?}");
+    for frame in &correlated {
+        assert_eq!(frame["op"], "directory");
+        assert_eq!(frame["directory_origin"], "companion");
+    }
+    assert_eq!(correlated[1]["query_outcome"]["status"], "ok", "{correlated:?}");
     assert_eq!(
         (
             &correlated[0]["request_id"],
             &correlated[0]["activity_query"]
         ),
-        (&json!("7"), &json!("inbox"))
+        (&json!("7"), &json!("worksheet"))
     );
     assert_eq!(
         (
@@ -497,6 +620,7 @@ fn directory_forbidden_warnings_do_not_request_credential_refresh() -> Result<()
         assert!(!super::super::action::requires_auth_retry(&error));
         fixture.service.directory_result(
             &json!({"request_id":"search"}),
+            fixture.service.companion.activity_selector(),
             None,
             Some(&super::super::projection::DirectoryScope::Constrained(
                 Ok(["work".into()]),

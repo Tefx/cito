@@ -1,7 +1,7 @@
 //! Activity history, pagination, and reply and follow-up presentation.
 
 use super::{
-    super::DaemonService, addresses::same_hub_sender, project_fields, sender_display_address,
+    super::{ActivitySelector, DaemonService}, addresses::same_hub_sender, project_fields, sender_display_address,
     sender_route, HubSample,
 };
 use crate::core::{
@@ -314,39 +314,31 @@ impl DaemonService {
         frame: &mut Value,
         addresses: &HashMap<&str, Vec<Value>>,
         samples: &HashMap<&str, HubSample>,
+        selector: ActivitySelector<'_>,
         continuation: Option<(u64, &str)>,
     ) -> Result<(), String> {
         // Local queries and read-only snapshots bypass slot reload. Credentials
         // can expire or be rejected between polls without replacing the slot.
         self.sync_activity_authorities()?;
         let offset = continuation.map_or(0, |(offset, _)| offset);
-        let page = self.state.query_activity_page(
-            &self.companion.activity_filter,
-            &self.companion.activity_hub,
-            &self.companion.activity_query,
-            continuation,
-        )?;
+        let ActivitySelector { filter, hub, query } = selector;
+        let page = self.state.query_activity_page(filter, hub, query, continuation)?;
         let next = offset.saturating_add(page.rows.len() as u64);
         frame["activity_supports_sent"] = json!(true);
         frame["activity_offset"] = json!(offset);
         frame["activity_next_offset"] = json!((next < page.total).then_some(next));
-        let (total, unread) = if continuation.is_none()
-            && self.companion.activity_filter == "all"
-            && self.companion.activity_hub.is_empty()
-            && self.companion.activity_query.trim().is_empty()
-        {
+        let (total, unread) = if continuation.is_none() && filter == "all" && hub.is_empty() && query.trim().is_empty() {
             (page.total, page.unread)
         } else {
-            self.state
-                .scoped_activity_counts(&self.companion.activity_hub)?
+            self.state.scoped_activity_counts(hub)?
         };
         frame["activity"] = json!(self.activity_dto_from(&page.rows, addresses, samples));
         frame["activity_total"] = json!(page.total);
         frame["activity_unread_count"] = json!(page.unread);
         frame["activity_has_any"] = json!(total > 0);
-        frame["activity_hub"] = json!(self.companion.activity_hub);
-        frame["activity_filter"] = json!(self.companion.activity_filter);
-        frame["activity_query"] = json!(self.companion.activity_query);
+        frame["activity_hub"] = json!(hub);
+        frame["activity_filter"] = json!(filter);
+        frame["activity_query"] = json!(query);
         frame["activity_snapshot"] = json!(page.snapshot);
         // Legacy activity_snapshot is not evidence of the protected bulk contract.
         let mut bulk = json!({

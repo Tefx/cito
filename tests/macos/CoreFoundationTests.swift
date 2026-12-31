@@ -801,6 +801,21 @@ private func statusIconCutoutPixels() throws {
 @main
 struct CoreFoundationTests {
     @MainActor
+    private static func run(_ tests: [(String, @MainActor () throws -> Void)]) -> Int {
+        var failed = 0
+        for (name, test) in tests {
+            do {
+                try autoreleasepool(invoking: test)
+                print("PASS \(name)")
+            } catch {
+                fputs("FAIL \(name): \(error)\n", stderr)
+                failed += 1
+            }
+        }
+        return failed
+    }
+
+    @MainActor
     static func main() async throws {
         let start = DispatchTime.now().uptimeNanoseconds
         if CommandLine.arguments.dropFirst().first == "--window-server" {
@@ -818,7 +833,8 @@ struct CoreFoundationTests {
             do {
                 _ = NSApplication.shared
                 let tests = renderedSurfaceTests()
-                for (name, test) in tests { try autoreleasepool(invoking: test); print("PASS \(name)") }
+                let failed = run(tests)
+                try expect(failed == 0, "\(failed) of \(tests.count) rendered surface cases failed")
                 let seconds = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
                 print(String(format: "PASS %d rendered surface cases; execution %.3f s", tests.count, seconds))
             } catch {
@@ -839,10 +855,11 @@ struct CoreFoundationTests {
             ("Activity held reasons remain distinct and readable", activityHeldReasons),
             ("Design-system token contrast in light, dark, and high contrast", designTokens)
         ]
-        if let path = ProcessInfo.processInfo.environment["CITO_TEST_CHANNEL_TEST_FRAMES"] {
+        if let directory = ProcessInfo.processInfo.environment["CITO_TEST_SNAPSHOT_DIR"] {
+            let path = URL(fileURLWithPath: directory).appendingPathComponent("channel-test.ndjson").path
             tests.append(("Original Rust Channel Test frames match both exact ID types and reject both cross-type pairs", { try realChannelTestCorrelation(path) }))
         } else {
-            print("SKIP Original Rust Channel Test frames (CITO_TEST_CHANNEL_TEST_FRAMES unset)")
+            print("SKIP Original Rust Channel Test frames (CITO_TEST_SNAPSHOT_DIR unset)")
         }
         if !headless {
             tests += [
@@ -859,7 +876,7 @@ struct CoreFoundationTests {
                 try await entityIconCache()
                 print("PASS Entity icon canonical URL, cache hit, and eviction")
             }
-            for (name, test) in tests + stores { try autoreleasepool(invoking: test); print("PASS \(name)") }
+            let failed = run(tests + stores)
             let count = try markdownCorpus(path: CommandLine.arguments[1])
             let scaling = try await scalingCount
             try await markdownOffMain()
@@ -874,6 +891,7 @@ struct CoreFoundationTests {
                 coreCount += 2
                 storeCount += 1
             }
+            try expect(failed == 0, "\(failed) of \(tests.count + stores.count) core and store cases failed")
             let seconds = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
             print(String(format: "PASS %d cases (%d core, %d Markdown corpus, %d scaling families, %d stores); execution %.3f s",
                          coreCount + count + scaling + storeCount, coreCount, count, scaling, storeCount, seconds))
