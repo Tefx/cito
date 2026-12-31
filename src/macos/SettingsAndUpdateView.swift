@@ -7,8 +7,6 @@ struct SettingsAndUpdateView: View {
     let openUpdates: () -> Void
     var openHowCitoWorks: () -> Void = {}
     @State private var lastTab = SettingsStore.Tab.apps
-    @State private var hubToEdit: Hub?
-    @State private var disconnectRequest: String?
     @Environment(\.settingsScrollStore) private var scrollStore
 
     var body: some View {
@@ -27,8 +25,8 @@ struct SettingsAndUpdateView: View {
             } content: {
                 let tab = store.tab == .updates ? lastTab : store.tab
                 ZStack {
-                    // Keep inline Channel editors (including their delivery-mode draft and save state)
-                    // mounted, but only attach the native scroll observer on the active tab.
+                    // Keep inline Channel drawers mounted across tab switches. Drafts live in AppStore.
+                    // Only the active tab attaches its native scroll observer.
                     SettingsChannelsView(store: store, app: app, openHubSettings: openHubSettings)
                         .environment(\.settingsScrollStore, tab == .channels ? scrollStore : nil)
                         .opacity(tab == .channels ? 1 : 0)
@@ -36,9 +34,9 @@ struct SettingsAndUpdateView: View {
                         .allowsHitTesting(tab == .channels)
                         .accessibilityHidden(tab != .channels)
                     if tab == .apps {
-                        SettingsAppsView(store: store, app: app, disconnectRequest: $disconnectRequest)
+                        SettingsAppsView(store: store, app: app)
                     } else if tab == .hubs {
-                        SettingsHubsView(store: store, app: app, requestedEditor: $hubToEdit)
+                        SettingsHubsView(store: store, app: app)
                     }
                 }
             }
@@ -110,19 +108,22 @@ struct SettingsAndUpdateView: View {
     }
 
     private var updatesButton: some View {
-        Button("Updates…", action: openUpdates).fixedSize()
-            .help(app.update.map { "Installed version: \($0.current_version)" } ?? "Software Update")
+        let recovery = store.updateRecovery
+        return Button(action: openUpdates) {
+            if recovery != nil { Label("Updates…", systemImage: "exclamationmark.circle") }
+            else { Text("Updates…") }
+        }.fixedSize()
+            .accessibilityHint(recovery == nil ? "Open Software Update" : "Software Update needs attention")
+            .help(recovery == nil ? (app.update.map { "Installed version: \($0.current_version)" } ?? "Software Update")
+                                  : "Software Update needs attention")
     }
 
     private func openHubSettings(_ hub: Hub, edit: Bool) {
         guard !app.draftEditFenceActive else { return }
-        if edit, app.hasHubProfileDraft(excluding: hub.name) {
-            store.reportDiagnostic("Save or cancel the open Hub profile draft before editing another Hub.",
-                                   operation: .hubAction, owner: store.diagnosticOwner)
-            return
-        }
-        hubToEdit = edit ? hub : nil
-        store.open(tab: .hubs)
+        if edit {
+            guard let live = app.hub(hub.name), ControlFence(live) == ControlFence(hub) else { return }
+            store.manageHub(live.name)
+        } else { store.open(tab: .hubs) }
     }
 
     private func handleTab(_ tab: SettingsStore.Tab) {
@@ -155,8 +156,13 @@ struct SettingsTabDiagnostic: View {
     let tab: SettingsStore.Tab
 
     var body: some View {
-        if let diagnostic = store.tabDiagnostic(in: tab), diagnostic.operation != .setHostHub {
-            SettingsDiagnosticBanner(diagnostic: diagnostic)
+        if let diagnostic = store.tabDiagnostic(in: tab) {
+            switch diagnostic.operation {
+            case .setHostHub, .setupApply, .setupRemoveApp, .setupDisconnectAll:
+                EmptyView() // The owning card or row presents its own outcome.
+            default:
+                SettingsDiagnosticBanner(diagnostic: diagnostic)
+            }
         }
     }
 }

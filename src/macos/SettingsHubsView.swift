@@ -36,14 +36,6 @@ struct SettingsSharedAddress: Identifiable {
     }
 }
 
-enum SharingPresentationState: Equatable {
-    case collapsed, options
-
-    var showsOptions: Bool { self == .options }
-
-    mutating func sharingStopped() { self = .collapsed }
-}
-
 @MainActor
 struct SettingsHubsView: View {
     private enum Sheet: Identifiable {
@@ -54,19 +46,17 @@ struct SettingsHubsView: View {
     @ObservedObject var store: SettingsStore
     @ObservedObject var app: AppStore
     @ObservedObject private var feedback: CopyFeedback
-    @Binding var requestedEditor: Hub?
     @State private var sheet: Sheet?
-    @State private var sharingPresentation = SharingPresentationState.collapsed
+    @State private var sharingOptionsExpanded = false
     @State private var selectedAddress: OpaqueString?
     @State private var managementHub: String?
     @State private var managementExpanded: Bool
     @FocusState private var hostNameFocused: Bool
 
-    init(store: SettingsStore, app: AppStore, requestedEditor: Binding<Hub?> = .constant(nil), managementExpanded: Bool = false) {
+    init(store: SettingsStore, app: AppStore, managementExpanded: Bool = false) {
         self.store = store
         self.app = app
         self.feedback = app.copyFeedback
-        _requestedEditor = requestedEditor
         _managementExpanded = State(initialValue: managementExpanded)
     }
 
@@ -105,31 +95,23 @@ struct SettingsHubsView: View {
             case .edit(let hub): SettingsHubEditor(store: store, app: app, original: hub)
             }
         }
-        .onAppear {
-            openRequestedEditor()
-            openManagementRequest()
-        }
-        .onChange(of: requestedEditor) { _ in openRequestedEditor() }
+        .onAppear(perform: openManagementRequest)
         .onChange(of: store.hubManagementRequest) { _ in openManagementRequest() }
         .onChange(of: store.hubs) { _ in openManagementRequest() }
         .onChange(of: store.hubSavePending) { if !$0 { openManagementRequest() } }
         .onChange(of: app.draftEditFenceActive) { if !$0 { openManagementRequest() } }
-        .onChange(of: store.liveHost?.enabled) { if $0 != true { sharingPresentation.sharingStopped() } }
-        .onChange(of: store.liveHost?.running) { if $0 != true { sharingPresentation.sharingStopped() } }
-    }
-
-    private func openRequestedEditor() {
-        guard let hub = requestedEditor else { return }
-        requestedEditor = nil
-        present(.edit(hub))
+        .onChange(of: store.liveHost?.enabled) { if $0 != true { sharingOptionsExpanded = false } }
+        .onChange(of: store.liveHost?.running) { if $0 != true { sharingOptionsExpanded = false } }
     }
 
     private func openManagementRequest() {
-        guard let request = store.hubManagementRequest,
-              let hub = store.hubs.first(where: { $0.name == request.hub }) else { return }
-        if sheet == nil { present(.edit(hub)) }
-        if case .edit(let displayed) = sheet, displayed.name == hub.name {
+        guard store.isOpen, store.tab == .hubs, let request = store.hubManagementRequest else { return }
+        if case .edit(let displayed) = sheet, displayed.name == request.hub {
             store.consumeHubManagementRequest(request)
+        } else if sheet == nil && !app.draftEditFenceActive && !store.hubSavePending,
+                  let hub = store.hubs.first(where: { $0.name == request.hub }) {
+            store.consumeHubManagementRequest(request)
+            present(.edit(hub))
         }
     }
 
@@ -269,9 +251,7 @@ struct SettingsHubsView: View {
                 if let failure = host.error, failure != (diagnostic?.message ?? host.action_error) {
                     CitoBanner(tone: .warning, message: failure)
                 }
-                CitoDisclosureRow(isExpanded: Binding(get: { sharingPresentation.showsOptions }, set: {
-                    sharingPresentation = $0 ? .options : .collapsed
-                })) {
+                CitoDisclosureRow(isExpanded: $sharingOptionsExpanded) {
                     sharingOptions(host).padding(.top, CitoTokens.Spacing.small)
                 } label: { Text("Sharing Options") }
             } else { CitoInlineRow(title: "Share This Mac", subtitle: "Unavailable") }

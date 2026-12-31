@@ -61,9 +61,13 @@ struct SettingsHubEditor: View {
         diagnosticOwner.flatMap { store.sheetDiagnostic(for: $0, operation: .setupSaveHub) }
     }
     private var target: SettingsStore.HubNameTarget { .init(endpoint, original: original, auth: auth) }
+    private var sameSpelling: Bool { profile?.url.utf8.elementsEqual(endpoint.utf8) == true }
     private var previewTarget: SettingsStore.HubNameTarget? {
-        (!adding || manualSetup) && !builtIn && (name.isEmpty || target.addAccess == .auto) && validEndpoint ? target : nil
+        guard (!adding || manualSetup), !builtIn, validEndpoint else { return nil }
+        return name.isEmpty || auth == .auto || (!adding && !sameSpelling) ? target : nil
     }
+    private var reviewedAccess: HubFormAuthMode { store.manualAccess(for: target) }
+    private var sameEndpoint: Bool { sameSpelling || store.hubNameProposal(for: target)?.sameEndpoint == true }
 
     init(store: SettingsStore, app: AppStore, original: Hub?, reviewRequested: Bool = false) {
         self.store = store
@@ -108,7 +112,7 @@ struct SettingsHubEditor: View {
                 if saveRequested, store.hubSavePending {
                     ProgressView(adding ? "Adding Hub…" : "Saving Hub…").controlSize(.small)
                 } else if saveRequested, saveDiagnostic == nil {
-                    Text(savedProfile ? "Hub profile saved." : "Check Connected Hubs for the saved profile.")
+                    Text(savedProfile ? "Hub profile saved." : "Check Connected Hubs to confirm the current profile.")
                 } else if !isCurrent && !saveRequested {
                     CitoBanner(tone: .warning, message: "This profile changed. Close and reopen it before saving.")
                 }
@@ -145,8 +149,9 @@ struct SettingsHubEditor: View {
             }
             .onChange(of: app.confirmation?.id) { _ in if app.restartIsOffered { dismiss() } }
             .onDisappear {
+                guard let diagnosticOwner, store.diagnosticOwner == diagnosticOwner else { return }
                 store.clearHubNamePreview()
-                if let diagnosticOwner { store.dismissDiagnosticSheet(diagnosticOwner) }
+                store.dismissDiagnosticSheet(diagnosticOwner)
             }
     }
 
@@ -358,7 +363,7 @@ struct SettingsHubEditor: View {
                         Text("The Hub name changed during discovery. Review the updated name before saving.")
                             .foregroundStyle(CitoTokens.foreground(.muted))
                     }
-                } else if let previewTarget, previewTarget.addAccess != .auto {
+                } else if name.isEmpty, auth != .auto, let previewTarget {
                     if store.hubNamePreviewUnavailable(for: previewTarget) {
                         Text("Could not suggest a name. Enter a name or check again.").foregroundStyle(CitoTokens.foreground(.muted))
                         Button("Check Again") { store.previewHubName(for: previewTarget) }
@@ -378,22 +383,29 @@ struct SettingsHubEditor: View {
                                                            set: { binding(.trust).wrappedValue = $0.rawValue }))
                         .disabled(!validEndpoint)
                 }
-                let access = adding ? store.manualAccess(for: target) : auth
-                if auth == .auto, access != .auto {
-                    hubField("Detected access") { Text(accessTitle(access)) }
+                if auth == .auto {
+                    if reviewedAccess != .auto {
+                        hubField("Detected access") { Text(accessTitle(reviewedAccess)) }
+                    } else if let previewTarget {
+                        if store.hubNamePreviewUnavailable(for: previewTarget) || store.hubNameProposal(for: previewTarget) != nil {
+                            accessUnavailable { store.previewHubName(for: previewTarget) }
+                        } else {
+                            ProgressView("Checking Hub access…").controlSize(.small)
+                        }
+                    }
                 }
-                switch access {
+                switch reviewedAccess {
                 case .token:
                     if auth == .token { hubField("User") { editableField(.user, TextField("User", text: binding(.user))) } }
-                    hubField(auth == .auto ? "Access Token (optional)" : "Access Token") {
+                    hubField("Access Token") {
                         editableField(.token, SecureField("Access Token", text: binding(.token),
-                                                          prompt: Text(auth == .auto ? "Only for shared token access" : canKeepToken ? "Leave blank to keep saved token" : "Enter a token for this URL")))
+                                                          prompt: Text(canKeepToken ? "Leave blank to keep saved token" : "Enter a token for this URL")))
                             .disabled(!validEndpoint)
                     }
                     if !token.isEmpty, tokenEndpoint != OpaqueString(wrappedValue: endpoint) {
                         Text("Re-enter the access token for the current URL.").font(CitoTokens.secondary)
                     }
-                    Text("If the Hub URL changes, enter its token again. Cito does not transfer tokens to a different URL.")
+                    Text("Cito does not transfer saved tokens to a different Hub. Enter a new token when changing destinations.")
                         .foregroundStyle(CitoTokens.foreground(.muted))
                 case .oidc where auth == .oidc:
                     if let original { teamVisibility(original) }
@@ -403,12 +415,6 @@ struct SettingsHubEditor: View {
                 if adding {
                     if let enabled = store.manualAutoListen(for: target) {
                         autoListenControl(enabled) { [target] in store.setManualAutoListen($0, for: target) }
-                    } else if let previewTarget {
-                        if store.hubNamePreviewUnavailable(for: previewTarget) || store.hubNameProposal(for: previewTarget) != nil {
-                            accessUnavailable { store.previewHubName(for: previewTarget) }
-                        } else {
-                            ProgressView("Checking Hub access…").controlSize(.small)
-                        }
                     }
                     defaultHubCheckbox($manualSetDefault)
                 }
@@ -493,9 +499,9 @@ struct SettingsHubEditor: View {
         case .trust: store.promptGuard(original: original, url: endpoint).rawValue
         case .user: profile?.user ?? ""
         case .token: ""
-        case .issuer: profile?.issuer ?? ""
-        case .clientID: profile?.clientId ?? ""
-        case .port: profile?.redirectPort ?? ""
+        case .issuer: sameEndpoint ? profile?.issuer ?? "" : ""
+        case .clientID: sameEndpoint ? profile?.clientId ?? "" : ""
+        case .port: sameEndpoint ? profile?.redirectPort ?? "" : ""
         case .defaultSessionScope: (original?.defaultSessionScope ?? .onlyMe).rawValue
         }
     }
@@ -512,7 +518,7 @@ struct SettingsHubEditor: View {
                 app.discard(.settingsHubField(key(.token)))
             }
             if destinationChanged {
-                app.discard(.settingsHubField(key(.trust)))
+                for override in [Field.issuer, .clientID, .port] { app.discard(.settingsHubField(key(override))) }
             }
             if field == .token { tokenEndpoint = .init(wrappedValue: endpoint) }
             store.editHub(key(field), text: text, original: value)
@@ -522,13 +528,14 @@ struct SettingsHubEditor: View {
     private var validEndpoint: Bool { SettingsStore.validInviteURL(endpoint) }
 
     private var canKeepToken: Bool {
-        original?.has_saved_token == true && profile?.url.utf8.elementsEqual(endpoint.utf8) == true
+        original?.has_saved_token == true && sameEndpoint
     }
 
     private var valid: Bool {
-        guard builtIn || validEndpoint else { return false }
+        if builtIn { return true }
+        guard validEndpoint, reviewedAccess != .auto else { return false }
         if adding && store.manualAutoListen(for: target) == nil { return false }
-        if auth == .token {
+        if reviewedAccess == .token {
             if token.trimmedWhitespace.isEmpty { return canKeepToken }
             return tokenEndpoint == OpaqueString(wrappedValue: endpoint)
         }

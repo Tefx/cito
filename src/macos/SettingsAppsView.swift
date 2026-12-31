@@ -4,7 +4,6 @@ import SwiftUI
 struct SettingsAppsView: View {
     @ObservedObject var store: SettingsStore
     @ObservedObject var app: AppStore
-    @Binding var disconnectRequest: String?
     @State private var recording = false
     @State private var recordingError: String?
     @State private var remoteSelection: Endpoint.ID?
@@ -83,13 +82,9 @@ struct SettingsAppsView: View {
         let command = meta?.reload_command.flatMap { $0.trimmedWhitespace.isEmpty ? nil : $0 }
         let state = store.appPresentationState(row)
         let (status, tone) = presentation(row, state: state)
-        let detail = row.detail.trimmedWhitespace
-        let hasDetail = !detail.isEmpty && !detail.localizedCaseInsensitiveContains(status)
-            && !detail.localizedCaseInsensitiveContains("Connected")
-        let subtitle = [state == .healthy && hasDetail ? detail : nil, state == .reloadNeeded ? nil : (row.surfaces ?? meta?.surfaces)]
-            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        let subtitle = state == .reloadNeeded ? nil : row.surfaces ?? meta?.surfaces
         return VStack(alignment: .leading, spacing: 0) {
-            SettingsSummaryRow(title: row.display_name, subtitle: subtitle.isEmpty ? nil : subtitle,
+            SettingsSummaryRow(title: row.display_name, subtitle: subtitle,
                                metadata: row.tier == "experimental" ? "Experimental" : nil, detail: {
                 if state == .reloadNeeded { reloadInstruction(for: row, command: command) }
             }) {
@@ -97,8 +92,10 @@ struct SettingsAppsView: View {
             } actions: {
                 appActions(row, state: state, status: status, tone: tone)
             }.frame(minHeight: 50)
-            if state == .repairNeeded {
-                CitoBanner(tone: tone, message: hasDetail ? detail : "Repair Cito’s integration, then check the app again.")
+            if let result = store.appActionResults[row.id], let feedback = AppActionFeedback(result: result) {
+                feedback.padding(.bottom, CitoTokens.Spacing.small)
+            } else if state == .repairNeeded {
+                CitoBanner(tone: tone, message: "Repair Cito’s integration, then check the app again.")
                     .padding(.bottom, CitoTokens.Spacing.small)
             }
             if showsSeparator { CitoTokens.Hairline().padding(.horizontal, CitoTokens.Spacing.small) }
@@ -127,7 +124,7 @@ struct SettingsAppsView: View {
                     } else {
                         Button(title) { store.configureApp(row) }.buttonStyle(.bordered)
                     }
-                }.disabled(app.draftEditFenceActive || disconnectPending)
+                }.disabled(appActionsBlocked)
             }
             if state.showsActionsMenu { appMenu(row, state: state) }
         }.controlSize(.small)
@@ -142,13 +139,14 @@ struct SettingsAppsView: View {
             }
             Divider()
             Button("Disconnect…", role: .destructive) {
+                let owner = store.diagnosticOwner
                 app.enqueue(.init(surface: .settings, title: "Disconnect \(row.display_name)?",
                                   detail: "Remove Cito’s integration from this app.", acceptTitle: "Disconnect",
                                   defaultAction: .cancel, destructive: true,
-                                  isCurrent: { store.isOpen && store.apps.contains(row) && !app.draftEditFenceActive && !disconnectPending },
-                                  complete: { if $0 { store.configureApp(row, remove: true) } }))
+                                  isCurrent: { canDisconnect(owner) && store.apps.contains(row) },
+                                  complete: { if $0, canDisconnect(owner), store.apps.contains(row) { store.configureApp(row, remove: true) } }))
             }
-        }.help("Actions for \(row.display_name)").disabled(app.draftEditFenceActive || disconnectPending)
+        }.help("Actions for \(row.display_name)").disabled(appActionsBlocked)
     }
 
     private func presentation(_ row: AppSetupItem, state: AppPresentationState) -> (String, CitoTone) {
@@ -157,7 +155,7 @@ struct SettingsAppsView: View {
         case .checking: ("Checking…", .muted)
         case .healthy: ("Connected", .success)
         case .reloadNeeded: ("Reload Needed", .warning)
-        case .repairNeeded: row.status == "error" ? ("Inspection Failed", .danger) : ("Repair Needed", .warning)
+        case .repairNeeded: row.inspection == .error ? ("Inspection Failed", .danger) : ("Repair Needed", .warning)
         }
     }
 
@@ -273,34 +271,29 @@ struct SettingsAppsView: View {
         }
     }
 
-    private var disconnectPending: Bool { disconnectRequest.map(app.isPending) == true }
+    private var appActionsBlocked: Bool { app.draftEditFenceActive || store.appActionPending }
 
     @ViewBuilder private var disconnectControl: some View {
-        if store.payload != nil || disconnectRequest != nil {
-            TimelineView(.periodic(from: .now, by: 1)) { _ in
-                if disconnectPending {
-                    ProgressView("Disconnecting…").controlSize(.small)
-                } else if store.payload != nil {
-                    Button("Disconnect All Apps…", role: .destructive) { disconnectOwner = store.diagnosticOwner }
-                        .buttonStyle(CitoGhostActionStyle(tone: .danger)).disabled(app.draftEditFenceActive)
-                        .confirmationDialog("Disconnect all Agent Apps?", isPresented: Binding(get: { disconnectOwner != nil }, set: {
-                            if !$0 { disconnectOwner = nil }
-                        }), titleVisibility: .visible, presenting: disconnectOwner) { owner in
-                            Button("Disconnect Apps") { disconnect(purge: false, owner: owner) }
-                            Button("Disconnect & Delete Data", role: .destructive) { disconnect(purge: true, owner: owner) }
-                            Button("Cancel", role: .cancel) {}
-                        } message: { _ in
-                            Text("Both choices stop local listeners and remove all Agent App integrations. Disconnect Apps keeps local history and your login preference. Disconnect & Delete Data permanently deletes local history, Inbox data and saved credentials, and resets local preferences.")
-                        }
+        if store.disconnectAppsPending {
+            ProgressView("Disconnecting…").controlSize(.small)
+        } else if store.payload != nil {
+            Button("Disconnect All Apps…", role: .destructive) { disconnectOwner = store.diagnosticOwner }
+                .buttonStyle(CitoGhostActionStyle(tone: .danger)).disabled(appActionsBlocked)
+                .confirmationDialog("Disconnect all Agent Apps?", isPresented: Binding(get: { disconnectOwner != nil }, set: {
+                    if !$0 { disconnectOwner = nil }
+                }), titleVisibility: .visible, presenting: disconnectOwner) { owner in
+                    Button("Disconnect Apps") { if canDisconnect(owner) { store.disconnectApps(purge: false) } }
+                    Button("Disconnect & Delete Data", role: .destructive) { if canDisconnect(owner) { store.disconnectApps(purge: true) } }
+                    Button("Cancel", role: .cancel) {}
+                } message: { _ in
+                    Text("Both choices stop local listeners and remove all Agent App integrations. Disconnect Apps keeps local history and your login preference. Disconnect & Delete Data permanently deletes local history, Inbox data and saved credentials, and resets local preferences.")
                 }
-            }
         }
+        if let result = store.disconnectAppsResult { AppActionFeedback(result: result, bulk: true) }
     }
 
-    private func disconnect(purge: Bool, owner: SettingsStore.DiagnosticOwner) {
-        guard store.isOpen, store.tab == .apps, store.diagnosticOwner == owner,
-              !app.draftEditFenceActive, !disconnectPending else { return }
-        disconnectRequest = app.submit(.init(.setupDisconnectAll, fields: ["purge_data": purge]))
+    private func canDisconnect(_ owner: SettingsStore.DiagnosticOwner) -> Bool {
+        store.isOpen && store.tab == .apps && store.diagnosticOwner == owner && !appActionsBlocked
     }
 
     private func setShortcut(_ preference: GlobalHotKey.Preference) {
@@ -315,6 +308,56 @@ struct SettingsAppsView: View {
         case .failure(let reason): recordingError = reason.rawValue
         }
     }
+}
+
+private struct AppActionFeedback: View {
+    let tone: CitoTone
+    let message: String
+
+    init?(result: SettingsStore.AppActionResult, bulk: Bool = false) {
+        let pending = result.detachStatus == .pending || result.detached.contains { $0.detach_status == .pending }
+        let notable = result.details.filter { detail in
+            switch detail.status {
+            case .conflict, .missing, .warning: true
+            case .created, .updated, .removed, .unchanged: result.outcome == .partial
+            }
+        }
+        var lines: [String] = []
+        switch result.outcome {
+        case .partial:
+            tone = .warning
+            lines.append(result.outcomeUnknown ? "Some changes completed. The remaining outcome is unknown. Review before trying again."
+                                                : "Some changes completed, but the action did not finish. Review before trying again.")
+        case .unknown:
+            tone = .warning
+            lines.append("The outcome is unknown. Review the current setup before trying again.")
+        case .rejected:
+            tone = .danger
+            lines.append(bulk ? "Disconnect All did not complete." : "The app action did not complete.")
+        case .accepted, .committed:
+            let attention = pending || !notable.isEmpty || result.warning != nil || !result.localErrors.isEmpty
+            guard attention || bulk else { return nil }
+            tone = attention ? .warning : .muted
+            if !result.localErrors.isEmpty { lines.append("The action did not finish. Review before trying again.") }
+            else if bulk && result.outcome == .committed { lines.append("Disconnect changes were applied.") }
+            else if bulk && !attention { lines.append("No disconnect changes were confirmed.") }
+        }
+        if let removed = result.removedCount {
+            lines.append(removed == 1 ? "1 local listener stopped." : "\(removed) local listeners stopped.")
+        }
+        if pending { lines.append("Remote cleanup is still pending.") }
+        if !result.localErrors.isEmpty {
+            let failures = result.localErrors.count
+            lines.append(failures == 1 ? "1 local operation failed." : "\(failures) local operations failed.")
+        }
+        lines += notable.map { "\($0.target): \($0.detail)" }
+        if result.warning != nil && !pending && result.localErrors.isEmpty && notable.isEmpty {
+            lines.append("Some follow-up work could not be verified. Review the current setup.")
+        }
+        message = lines.joined(separator: "\n")
+    }
+
+    var body: some View { CitoBanner(tone: tone, message: message) }
 }
 
 @MainActor
