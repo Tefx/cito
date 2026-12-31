@@ -51,14 +51,7 @@ fn directory_candidates_keep_local_title_and_reload_on_an_unreachable_hub() {
     for hub in ["work", "local"] {
         f.action_ok(json!({"op":"query_directory","mode":"directory","hub":hub,
             "harness_mode":"plugin","harness":"fixture","request_id":hub}));
-        let mut frame = None;
-        wait(|| {
-            frame = ui_frames(&f)
-                .into_iter()
-                .find(|row| row["request_id"] == hub);
-            frame.is_some()
-        });
-        let frame = frame.unwrap();
+        let frame = recorded_frame(&f, Duration::from_secs(20), |row| row["request_id"] == hub);
         assert_eq!(frame["op"], "directory", "{frame}");
         let recorded = pages
             .as_array()

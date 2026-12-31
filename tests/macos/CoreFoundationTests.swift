@@ -965,21 +965,12 @@ struct CoreFoundationTests {
             return
         }
         let headless = CommandLine.arguments.dropFirst(2).first == "--headless"
-        let backpressureCase: (String, @MainActor () throws -> Void) =
-            ("Reopen ACK backpressure does not block input EOF", transportReopenBackpressure)
-        if headless, CommandLine.arguments.count > 3 {
-            guard Array(CommandLine.arguments.dropFirst(3)) == ["--exact", backpressureCase.0] else {
-                fputs("Unknown exact headless test selection\n", stderr)
-                exit(EXIT_FAILURE)
-            }
-            if run([backpressureCase]) != 0 { exit(EXIT_FAILURE) }
-            return
-        }
         var tests: [(String, @MainActor () throws -> Void)] = [
             ("Inbound wire variants and aliases", inboundFrames), ("Unmanaged update reason decodes across daemon versions", unmanagedUpdateReason),
             ("Outbound operations and preflight", outboundFrames),
             ("Repeated recipient cues stay distinct in the compact row", recipientDisambiguation),
-            ("Real pipe framing and EOF", transportStream), backpressureCase,
+            ("Real pipe framing and EOF", transportStream),
+            ("Reopen ACK backpressure does not block input EOF", transportReopenBackpressure),
             ("Receipt settlement and expiry", receiptSettlement),
             ("Receipt authority and object fences", authorityFences), ("Bounded Directory projection-loss retry", directoryRecovery),
             ("Composer draft pin and protection", composerProtection), ("Device CAS and approval identities", managementModels),

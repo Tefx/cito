@@ -156,15 +156,24 @@ fn replay_daemon_frames(fixture: &Fixture, barrier: &str) {
     assert!(!stderr.contains("cito-ui:"), "{stderr}");
 }
 
-fn reopen_frame(id: &str, generation: u64, budget: Duration) -> Value {
+fn deadline_uptime_ns(budget: Duration) -> u64 {
     // Match Swift DispatchTime's uptime, not wall time or a relative deadline.
-    let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
     // SAFETY: clock_gettime writes into one live, exclusively borrowed timespec.
-    assert_eq!(unsafe { libc::clock_gettime(libc::CLOCK_UPTIME_RAW, &mut time) }, 0);
-    let now = (time.tv_sec as u64) * 1_000_000_000 + time.tv_nsec as u64;
-    let deadline = now + u64::try_from(budget.as_nanos()).unwrap();
+    assert_eq!(
+        unsafe { libc::clock_gettime(libc::CLOCK_UPTIME_RAW, &mut time) },
+        0
+    );
+    let uptime = (time.tv_sec as u64) * 1_000_000_000 + time.tv_nsec as u64;
+    uptime + u64::try_from(budget.as_nanos()).unwrap()
+}
+
+fn reopen_frame(id: &str, generation: u64, budget: Duration) -> Value {
     json!({"op":"reopen_ui","reopen_id":id,
-        "ui_generation":generation,"deadline_uptime_ns":deadline})
+        "ui_generation":generation,"deadline_uptime_ns":deadline_uptime_ns(budget)})
 }
 
 fn reopen_barrier(fixture: &Fixture, ui: usize, barrier: &str) {
@@ -243,7 +252,7 @@ with selectors.DefaultSelector() as selector, open(os.path.join(os.environ['HOME
         stream.set_nonblocking(false).unwrap();
         stream.set_read_timeout(Some(REOPEN_TIMEOUT)).unwrap();
         stream.set_write_timeout(Some(REOPEN_TIMEOUT)).unwrap();
-        wait_for(REOPEN_TIMEOUT, || !ui_frames(f).is_empty());
+        raw_frame(f, |_| true);
         Self {
             control: BufReader::new(stream),
             daemon,
@@ -262,24 +271,20 @@ with selectors.DefaultSelector() as selector, open(os.path.join(os.environ['HOME
     }
 
     fn quit(&mut self, request_id: Value, budget: Duration) {
-        let mut time = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        // SAFETY: clock_gettime writes into one live, exclusively borrowed timespec.
-        assert_eq!(
-            unsafe { libc::clock_gettime(libc::CLOCK_UPTIME_RAW, &mut time) },
-            0
-        );
-        let uptime = (time.tv_sec as u64) * 1_000_000_000 + time.tv_nsec as u64;
-        let deadline = uptime + u64::try_from(budget.as_nanos()).unwrap();
-        self.send(json!({"op":"quit","request_id":request_id,"deadline_uptime_ns":deadline}));
+        self.send(json!({"op":"quit","request_id":request_id,
+            "deadline_uptime_ns":deadline_uptime_ns(budget)}));
     }
 }
 
+#[track_caller]
 fn raw_frame(f: &Fixture, predicate: impl Fn(&Value) -> bool) -> Value {
+    recorded_frame(f, REOPEN_TIMEOUT, predicate)
+}
+
+#[track_caller]
+fn recorded_frame(f: &Fixture, timeout: Duration, predicate: impl Fn(&Value) -> bool) -> Value {
     let mut found = None;
-    wait_for(REOPEN_TIMEOUT, || {
+    wait_for(timeout, || {
         found = ui_frames(f).into_iter().find(&predicate);
         found.is_some()
     });
