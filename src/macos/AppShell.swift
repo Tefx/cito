@@ -520,7 +520,6 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
             cancel?.performClick(nil)
             return nil
         }
-        let acceptResponse: NSApplication.ModalResponse = request.defaultAction == .accept ? .alertFirstButtonReturn : .alertSecondButtonReturn
         alert.beginSheetModal(for: parent) { [weak self, weak parent, weak responder] result in
             MainActor.assumeIsolated {
                 if let confirmationKeyMonitor { NSEvent.removeMonitor(confirmationKeyMonitor) }
@@ -530,13 +529,25 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
                         parent.makeFirstResponder(responder)
                     }
                     let canAccept = parent?.isVisible == true && parent?.isMiniaturized == false && parent?.attachedSheet == nil
-                    shell.store.resolveConfirmation(request.id, accepted: result == acceptResponse && canAccept)
+                    let choice = Self.confirmationChoice(for: result, request: request, canAccept: canAccept)
+                    shell.store.resolveConfirmation(request.id, choice: choice)
                 }
             }
         }
         alert.window.defaultButtonCell = primary.cell as? NSButtonCell
         alert.window.initialFirstResponder = primary
         alert.window.makeFirstResponder(primary)
+    }
+
+    static func confirmationChoice(for response: NSApplication.ModalResponse, request: ConfirmationRequest,
+                                   canAccept: Bool) -> ConfirmationRequest.Choice {
+        guard canAccept else { return .cancel }
+        let acceptResponse: NSApplication.ModalResponse = request.defaultAction == .accept ? .alertFirstButtonReturn : .alertSecondButtonReturn
+        return switch response {
+        case acceptResponse: .accept
+        case .alertThirdButtonReturn where request.destructiveAlternative != nil: .alternative
+        default: .cancel
+        }
     }
 
     static func makeConfirmationAlert(_ request: ConfirmationRequest) -> (NSAlert, NSButton, NSButton) {
@@ -552,6 +563,11 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
         // system's red-on-red destructive button is illegible in light appearance.
         primary.keyEquivalent = "\r"
         secondary.keyEquivalent = acceptFirst ? "\u{1b}" : ""
+        if let alternative = request.destructiveAlternative {
+            let button = alert.addButton(withTitle: alternative.title)
+            button.hasDestructiveAction = true
+            button.keyEquivalent = ""
+        }
         return (alert, primary, cancel)
     }
 

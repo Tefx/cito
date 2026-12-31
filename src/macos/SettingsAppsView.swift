@@ -8,7 +8,6 @@ struct SettingsAppsView: View {
     @State private var recordingError: String?
     @State private var remoteSelection: Endpoint.ID?
     @State private var setupInstructionsOpen = false
-    @State private var disconnectOwner: SettingsStore.DiagnosticOwner?
 
     var body: some View {
         CitoSettingsPage {
@@ -277,17 +276,17 @@ struct SettingsAppsView: View {
         if store.disconnectAppsPending {
             ProgressView("Disconnecting…").controlSize(.small)
         } else if store.payload != nil {
-            Button("Disconnect All Apps…", role: .destructive) { disconnectOwner = store.diagnosticOwner }
-                .buttonStyle(CitoGhostActionStyle(tone: .danger)).disabled(appActionsBlocked)
-                .confirmationDialog("Disconnect all Agent Apps?", isPresented: Binding(get: { disconnectOwner != nil }, set: {
-                    if !$0 { disconnectOwner = nil }
-                }), titleVisibility: .visible, presenting: disconnectOwner) { owner in
-                    Button("Disconnect Apps") { if canDisconnect(owner) { store.disconnectApps(purge: false) } }
-                    Button("Disconnect & Delete Data", role: .destructive) { if canDisconnect(owner) { store.disconnectApps(purge: true) } }
-                    Button("Cancel", role: .cancel) {}
-                } message: { _ in
-                    Text("Both choices stop local listeners and remove all Agent App integrations. Disconnect Apps keeps local history and your login preference. Disconnect & Delete Data permanently deletes local history, Inbox data and saved credentials, and resets local preferences.")
-                }
+            Button("Disconnect All Apps…", role: .destructive) {
+                let owner = store.diagnosticOwner
+                app.enqueue(.init(surface: .settings, title: "Disconnect all Agent Apps?",
+                                  detail: "Both choices stop local listeners and remove all Agent App integrations. Disconnect Apps keeps local history and your login preference. Disconnect & Delete Data permanently deletes local history, Inbox data and saved credentials, and resets local preferences.",
+                                  acceptTitle: "Disconnect Apps", defaultAction: .cancel, destructive: true,
+                                  destructiveAlternative: .init(title: "Disconnect & Delete Data") {
+                                      store.disconnectApps(purge: true)
+                                  },
+                                  isCurrent: { canDisconnect(owner) },
+                                  complete: { if $0 { store.disconnectApps(purge: false) } }))
+            }.buttonStyle(CitoGhostActionStyle(tone: .danger)).disabled(appActionsBlocked)
         }
         if let result = store.disconnectAppsResult { AppActionFeedback(result: result, bulk: true) }
     }

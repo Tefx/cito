@@ -31,6 +31,11 @@ struct AppAlert: Identifiable {
 struct ConfirmationRequest: Identifiable {
     enum Surface { case directory, inbox, settings }
     enum DefaultAction { case cancel, accept }
+    enum Choice { case cancel, accept, alternative }
+    struct Alternative {
+        let title: String
+        let perform: () -> Void
+    }
     let id = UUID()
     let surface: Surface
     let title: String
@@ -38,6 +43,7 @@ struct ConfirmationRequest: Identifiable {
     let acceptTitle: String
     let defaultAction: DefaultAction
     var destructive = false
+    var destructiveAlternative: Alternative? = nil
     let isCurrent: () -> Bool
     let complete: (Bool) -> Void
 }
@@ -334,11 +340,22 @@ final class AppStore: ObservableObject {
     }
 
     func resolveConfirmation(_ id: UUID, accepted: Bool) {
+        resolveConfirmation(id, choice: accepted ? .accept : .cancel)
+    }
+
+    func resolveConfirmation(_ id: UUID, choice: ConfirmationRequest.Choice) {
         guard let current = confirmation, current.id == id else { return }
         completionInProgress = true
         confirmation = nil
-        if current.isCurrent() { current.complete(accepted) }
-        else if accepted { notice("Review expired", "The target changed. Review it again before continuing.") }
+        if current.isCurrent() {
+            switch choice {
+            case .cancel: current.complete(false)
+            case .accept: current.complete(true)
+            case .alternative: current.destructiveAlternative?.perform()
+            }
+        } else if choice != .cancel {
+            notice("Review expired", "The target changed. Review it again before continuing.")
+        }
         completionInProgress = false
         advanceConfirmation()
     }
