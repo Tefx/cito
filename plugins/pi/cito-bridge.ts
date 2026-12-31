@@ -931,13 +931,9 @@ export default function citoBridge(pi: BridgeAPI): void {
     if (authStatus) {
       status = paintFg(ctx.ui.theme, "warning", authStatus);
     } else if (badge) {
-      // Normalize only a matching predecessor badge; identify still echoes the original.
-      const raw = typeof badge === "string" ? badge : badge.text;
-      const legacyCount = typeof badge === "string" ? / \((\d+)\)\s*$/.exec(raw)
-        : /^Cito · [\w-]{1,12} \(([1-9]\d*)\)$/.exec(raw);
-      const unread = typeof badge === "string" ? Number(legacyCount?.[1] ?? 0) : badge.unreadCount;
-      const text = !legacyCount || Number(legacyCount[1]) !== unread ? raw
-        : unread > 0 ? `◉ Cito · ${unread > 99 ? "99+" : String(unread)}` : idleBadge.text;
+      // Only the footer is projected; identify still echoes the original badge.
+      const unread = typeof badge === "string" ? Number(/\((\d+)\)\s*$/.exec(badge)?.[1] ?? 0) : badge.unreadCount;
+      const text = unread > 0 ? `💬 ${unread > 99 ? "99+" : String(unread)}` : "💬";
       status = paintFg(ctx.ui.theme, unread > 0 ? "accent" : "dim", text);
     }
     if (ctx === renderedContext && status === renderedStatus) return;
