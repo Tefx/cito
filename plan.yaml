@@ -123183,7 +123183,7 @@ phases:
     agent: frontend-engineer
   - id: v141.reader
     name: Keep the native Reader fast, faithful and safe across preview/Original
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -123228,6 +123228,25 @@ phases:
     agent: senior-engineer
     claimed_by: senior-engineer
     claimed_at: '2026-12-31T09:54:39.922364Z'
+    done_at: '2026-12-31T10:29:05.794073+00:00'
+    evidence: 'Integrated product commit 24e353ba6236c60fe297dd705b697ad20e9af447
+      by clean rebase/ff from owner d9b78563bd31063fd18e92c51a90491957e681af; verified
+      product trees identical outside plan.yaml, five allowlisted files, no Rust wire
+      change, diff --check clean. Swift 6.4 optimized warning-free macOS 13 arm64
+      production typecheck plus pinned 450 PASS and expanded 453 PASS; original 320
+      and line-ending/wrapped perturbations display-identical. 45 same-workload scaling
+      measurements within bounds; 1,024 median 234.223→121.160 ms, standalone 213.269→242.226
+      ms still within bound, dense list 308.44→3.76 ms. Exact paths /tmp/cito-v141-reader.MuvoPo/{production-typecheck.log,pinned.log,expanded.log,comparison.tsv,baseline.log,current-inspect.log}.
+      Ran retained wire-probe.py against unchanged real daemon/Hub and inert raw stdio
+      peer; actual emitted 512-byte preview→575-byte exact body transfers four UTF-16
+      ranges incl. emoji/combining accent, literal truncated=false 27-byte ellipsis
+      unchanged; decoded through Swift production Envelope/ActivityItem/body identity;
+      evidence reader.ndjson, wire-probe.ndjson, current-selection.log in same dir.
+      No Rust Cargo selector was independently executed in this worktree: activity_excerpts_preserve_literal_markdown_and_full_lookup_bytes
+      remains in v141.consolidate real Rust suite. Real guest mounted Reader no-flash,
+      multi-selection/clipboard, and actual allowed/inert link click remain unproven
+      here, required in v141.integration, v141.visual and FULL (no exclusion). Headless
+      opener/policy or replay is not real WindowServer evidence.'
   - id: v141.consolidate
     name: Integrate shared regressions and verify the exact candidate
     status: pending
