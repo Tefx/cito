@@ -123512,17 +123512,20 @@ phases:
       crates/cito-native/src/core/daemon/projection/frames.rs, crates/cito-native/tests/support/ui/pipe.rs,
       crates/cito-native/tests/support/daemon/config_and_hubs.rs, crates/cito-native/tests/support/daemon/mcp_and_inbox.rs,
       tools/offscreen_gallery.swift, tools/capture_screenshots.py, tools/screenshot_fixture.py,
-      tools/README.md, docs/DESIGN.md, docs/EXPERIENCE.md, crates/cito-native/src/core/daemon/tests.rs].
-      scope.blocked_paths: [plan.yaml, docs/UI_CONTRACT.md, ''docs/design/**'', Cargo.lock,
-      rust-toolchain.toml, crates/cito-native/Cargo.toml, ''bin/**'', ''plugins/*/bin/**''].
-      Three production files authorized only for the Activity cut-set after daemon-dispatch,
-      reader and directory-authority have landed. In daemon/tests.rs, only the existing
-      typed Channel Test capture/fixture seam (near :7209) may change, and only if
-      necessary to hand actual raw producer bytes to Swift via the existing runner.
-      No handcrafted/reconstructed frames, production Rust change for this seam, new
-      probe, framework or platform. Use installed pinned Cargo/rustc 1.93.1, locked
-      local inputs and installed Swift for optimized arm64 macOS 13+ profiles. Use
-      clean test/build/output dirs with existing tooling, preserving tracked release
+      tools/README.md, docs/DESIGN.md, docs/EXPERIENCE.md, crates/cito-native/src/core/daemon/tests.rs,
+      crates/cito-native/tests/support/ui/mod.rs]. scope.blocked_paths: [plan.yaml,
+      docs/UI_CONTRACT.md, ''docs/design/**'', Cargo.lock, rust-toolchain.toml, crates/cito-native/Cargo.toml,
+      ''bin/**'', ''plugins/*/bin/**'']. Three production files authorized only for
+      the Activity cut-set after daemon-dispatch, reader and directory-authority have
+      landed. In daemon/tests.rs, only the existing typed Channel Test capture/fixture
+      seam (near :7209) may change, and only if necessary to hand actual raw producer
+      bytes to Swift via the existing runner. In tests/support/ui/mod.rs, only fold
+      the duplicate reopen cases into spawn_ui_and_reopen_over_the_daemon_owned_pipe
+      using its existing ClosedLoop and remove the duplicate test and guest-only ignore
+      marker. No handcrafted/reconstructed frames, production Rust change for this
+      seam, new probe, framework or platform. Use installed pinned Cargo/rustc 1.93.1,
+      locked local inputs and installed Swift for optimized arm64 macOS 13+ profiles.
+      Use clean test/build/output dirs with existing tooling, preserving tracked release
       outputs and protected apps/daemons/data and focus. No separate baseline build,
       formal packager, custom sandbox, environment preflight, downloads, installation,
       release or push. Foreground action gaps do not block consolidation or other
@@ -123533,15 +123536,16 @@ phases:
       matching daemon/companion paths and SHA-256 (and signature identity if ordinary
       tooling emits one); logs/exit counts and per-ID proof/limits. Preserve producer/receipt/delivery
       provenance and Swift matrix results as final evidence; producer field extracts
-      alone or the distinct typed reopen tracer do not prove this seam. Bind the existing
-      Option C offscreen gallery manifest to exact source/build recipe, fixture states/workload,
-      appearance and source PNG paths/digests for affected same-workload pairs, including
-      recovery/drafts/sheets; reference frozen baseline and approved PNGs without
-      rerunning/replacing them. Use same-workload Reader measurements; reuse prior
-      evidence only for matching unchanged inputs and behavior. Recovery: rebind receipts
-      after changes; preserve minimal evidence and exact needed handoff artifacts,
-      settle owned processes/scratch on any outcome and report disposition to Orchestrator
-      (cleanup/integration owner).'
+      alone or the normal reopen ACK do not prove this seam. A reopen ACK proves typed
+      decode and daemon handshake, not simultaneous request-ID correlation. Bind the
+      existing Option C offscreen gallery manifest to exact source/build recipe, fixture
+      states/workload, appearance and source PNG paths/digests for affected same-workload
+      pairs, including recovery/drafts/sheets; reference frozen baseline and approved
+      PNGs without rerunning/replacing them. Use same-workload Reader measurements;
+      reuse prior evidence only for matching unchanged inputs and behavior. Recovery:
+      rebind receipts after changes; preserve minimal evidence and exact needed handoff
+      artifacts, settle owned processes/scratch on any outcome and report disposition
+      to Orchestrator (cleanup/integration owner).'
     verification: 'Run the migrated full shared Swift suite here, including cases
       awaiting type-correct StoreTests callers: Settings stale review, tab/Hub/close,
       committed prefix, errors/recovery and Delivery Mode; lifecycle and shortcut
@@ -123556,10 +123560,14 @@ phases:
       Swift affected arm64 macOS 13+ typechecks, core/rendered suite and tests/macos/run_swift_tests.sh
       --headless; locked all-target Clippy -D warnings, Rust lib and cargo nextest
       run --locked --test native at consolidation, real fixture Hub/daemon/companion
-      stdio, ordinary exact-candidate build and git diff --check. Separately execute
-      existing ignored ui::v141_built_swift_typed_reopen_tracer with --ignored --exact
-      under pinned tooling (one PASS, same PID numeric 9 vs string "9"); report exact-binary/modality
-      gaps. Exercise actual Rust activity_excerpts_preserve_literal_markdown_and_full_lookup_bytes.
+      stdio, ordinary exact-candidate build and git diff --check. In the original
+      ui::spawn_ui_and_reopen_over_the_daemon_owned_pipe on the actual built Swift
+      companion with typed decode landed, assert successful ACKs for no-ID, numeric
+      9 and string "9" reopens, the same companion PID after each, and that PID gone
+      after shutdown. Run this check, including during native suite execution, only
+      on an already available eligible isolated non-daily foreground desktop; otherwise
+      record this exact check UNPROVEN, continue other checks and do not substitute
+      a different test. Exercise actual Rust activity_excerpts_preserve_literal_markdown_and_full_lookup_bytes.
       Interleave legacy HTTP Activity (distinct selector and continuation) with pending
       companion Find: check legacy payload/tokens, unchanged companion Inbox selector/page/unread
       and original correlated Find outcome. Capture/review affected original paired
@@ -123580,6 +123588,7 @@ phases:
     - crates/cito-native/src/core/daemon/projection/frames.rs
     - crates/cito-native/tests/support/daemon/mcp_and_inbox.rs
     - crates/cito-native/src/core/daemon/tests.rs
+    - crates/cito-native/tests/support/ui/mod.rs
     depends_on:
     - v141.swift-settings-views
     - v141.swift-lifecycle
