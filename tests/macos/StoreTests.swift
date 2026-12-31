@@ -3115,13 +3115,13 @@ private func committedSendAdvisory() throws {
         try expect(workspace.lastSent == sent && f.written.isEmpty)
         var copied = ""
         workspace.copyText = { copied = $0; return true }
-        func expectHidden(pending: Bool) throws {
+        func expectHidden(pending: Bool, line: UInt = #line) throws {
             workspace.reviewLastSent()
             try expect(workspace.queryPending == pending && workspace.lastSent == nil && f.app.confirmation == nil && copied.isEmpty,
-                       "Expected Last Sent hidden in \(reply ? "Inbox" : "Directory") (refresh pending: \(pending))")
+                       "Expected Last Sent hidden in \(reply ? "Inbox" : "Directory") at call site \(line) (refresh pending: \(pending))")
         }
-        func expectCopyable() throws {
-            try expect(workspace.lastSent == sent, "The committed warning and reference should both be visible in \(reply ? "Inbox" : "Directory")")
+        func expectCopyable(line: UInt = #line) throws {
+            try expect(workspace.lastSent == sent, "The committed warning and reference should both be visible in \(reply ? "Inbox" : "Directory") at call site \(line)")
             workspace.reviewLastSent()
             let review = try f.app.confirmation.unwrap("Missing Last Sent review")
             try expect(review.surface == (reply ? .inbox : .directory))
@@ -3134,7 +3134,12 @@ private func committedSendAdvisory() throws {
         }
         func project(_ action: [String: Any], fields: [String: Any] = [:]) throws {
             if reply { try f.activity(action, rows: [], fields: fields) }
-            else { try f.directory(action, fields: fields) }
+            else {
+                let hub = action["hub"] as? String ?? ""
+                let members = hub.isEmpty ? f.app.hubs.filter(\.enabled).map(\.name) : [hub]
+                let scope: [String: Any] = ["constraint": "resolved", "all_hubs": hub.isEmpty, "hubs": members, "searched_hubs": members]
+                try f.directory(action, fields: ["effective_scope": scope].merging(fields) { _, new in new })
+            }
         }
         let original = workspace.query
         func restoreOriginal() throws {
@@ -3142,12 +3147,16 @@ private func committedSendAdvisory() throws {
             try project(f.action(.queryDirectory))
             try expectCopyable()
         }
+        func expectRetainedWhileRefreshing() throws {
+            try expect(workspace.queryPending)
+            try expectCopyable()
+        }
         if reply {
             // Settling the reply acknowledgement invalidates the Activity page.
             try f.receive(.state, ["request_id": ack["request_id"]!, "source_op": "ack_signals", "committed": true])
             try expect(workspace.activity != nil && workspace.queryPending && !workspace.hasActivitySnapshot)
         } else { workspace.refresh() }
-        try expectHidden(pending: true)
+        try expectRetainedWhileRefreshing()
         try failQuery(f.action(.queryDirectory))
         try expect(workspace.error == "Refresh failed" && workspace.directoryCoverage == nil)
         try expectCopyable()
@@ -3189,24 +3198,24 @@ private func committedSendAdvisory() throws {
             try expect(workspace.directory != nil && workspace.directoryCoverage != nil && workspace.directorySelection != nil &&
                        !workspace.directoryActionsAvailable)
         }
-        try expectHidden(pending: true)
+        try expectRetainedWhileRefreshing()
         try failQuery(f.action(.queryDirectory))
         try expect(workspace.error == "Refresh failed" && workspace.peers.isEmpty && workspace.activityRows.isEmpty)
         try expectCopyable()
         if !reply { try restoreOriginal() }
 
         workspace.refresh()
-        try expectHidden(pending: true)
+        try expectRetainedWhileRefreshing()
         let incompatible = try f.action(.queryDirectory)
         if reply {
             try project(incompatible, fields: ["activity_hub": "personal"])
         } else {
             try project(incompatible, fields: ["effective_scope": ["constraint": "resolved", "hubs": ["personal"], "searched_hubs": ["personal"]]])
         }
-        try expectHidden(pending: false)
+        if reply { try expectCopyable() } else { try expectHidden(pending: false) }
         workspace.refresh()
         try failQuery(f.action(.queryDirectory))
-        try expectHidden(pending: false)
+        if reply { try expectCopyable() } else { try expectHidden(pending: false) }
         workspace.refresh()
         try project(f.action(.queryDirectory))
         try expectCopyable()
@@ -3218,7 +3227,7 @@ private func committedSendAdvisory() throws {
         try project(f.action(.queryDirectory))
         try expectHidden(pending: false)
         try restoreOriginal()
-        for text in ["HUB:personal", "hub:local hub:personal", "different search text"] {
+        for text in reply ? ["HUB:personal", "hub:local hub:personal"] : ["HUB:personal", "hub:local hub:personal", "different search text"] {
             var query = original
             query.text = .init(wrappedValue: text)
             workspace.changeQuery(query)
@@ -3234,8 +3243,8 @@ private func committedSendAdvisory() throws {
                                     ("hub:local\u{200B}", false), ("hub:local hub:LOCAL", true)] {
                 query.text = .init(wrappedValue: text)
                 workspace.changeQuery(query)
-                workspace.reviewLastSent()
-                try expect(workspace.queryPending && workspace.lastSent == nil && f.app.confirmation == nil)
+                try expect(workspace.queryPending)
+                if visible { try expectCopyable() } else { try expectHidden(pending: true) }
                 let request = try f.action(.queryDirectory)
                 try expect(request["query"] as? String == text)
                 try f.activity(request, rows: [])
@@ -3267,7 +3276,10 @@ private func committedSendAdvisory() throws {
             else { workspace.changeQuery(selector) }
             // With user absent from the enabled set, Directory resolves user:@alice as a user filter.
             let members = picker.isEmpty ? ["local", "personal"] : ["local"]
-            let initialScope: [String: Any] = ["effective_scope": ["constraint": "resolved", "hubs": members, "searched_hubs": members]]
+            var initialScope: [String: Any] = [
+                "effective_scope": ["constraint": "resolved", "all_hubs": picker.isEmpty, "hubs": members, "searched_hubs": members]
+            ]
+            if !picker.isEmpty { initialScope["directory_membership"] = ["exact": [picker], "folded": ["user"]] }
             try project(f.action(.queryDirectory), fields: reply ? [:] : initialScope)
             try expectCopyable()
             try f.snapshot(hubs: localAndPersonal + [enabledUser], fields: [
@@ -3276,7 +3288,14 @@ private func committedSendAdvisory() throws {
             ])
             try expect(workspace.query == selector && f.app.hub("user")?.enabled == true &&
                        f.app.hubs.filter { $0.enabled && $0.name != "user" }.map { ControlFence($0) } == fences)
-            try expectInvalidatedByTopology()
+            if reply {
+                try expectRetainedWhileRefreshing()
+                try failQuery(f.action(.queryDirectory))
+                try expect(workspace.error == "Refresh failed" && !workspace.queryPending)
+                try expectCopyable()
+            } else {
+                try expectInvalidatedByTopology()
+            }
             if !reply {
                 // Now the term qualifies the user Hub: conflict with Local, or a user-only result with All Hubs.
                 workspace.refresh()
@@ -3303,9 +3322,12 @@ private func committedSendAdvisory() throws {
             }
             for hubs in [wireHubs, localAndPersonal + [enabledUser], localAndPersonal, [wireHubs[0], otherHub], wireHubs] {
                 try f.snapshot(hubs: hubs)
-                try expectInvalidatedByTopology()
-                workspace.refresh()
-                try project(f.action(.queryDirectory), fields: reply ? [:] : localScope)
+                if reply && picker.isEmpty {
+                    try expectRetainedWhileRefreshing()
+                    try project(f.action(.queryDirectory))
+                } else {
+                    try expect(!workspace.queryPending && f.written.isEmpty, "An off-scope Hub change must not replace the scoped projection")
+                }
                 try expectCopyable()
             }
         }
@@ -3518,8 +3540,16 @@ private func composerAuthority() throws {
         g.app.workspace.editComposer("Preserve this draft")
         try g.snapshot(hubs: [storeHub("local", ["action_authority": authority.merging([key: value]) { _, new in new }])])
         g.app.workspace.sendComposer()
-        guard case .blocked = g.app.workspace.composerStatus else { throw TestFailure(description: "Unfenced \(key) change") }
-        try expect(g.app.workspace.draft?.text == "Preserve this draft" && g.written.isEmpty)
+        try expect(g.written.isEmpty, "Unfenced \(key) change")
+        if key == "epoch" {
+            guard case .blocked = g.app.workspace.composerStatus else { throw TestFailure(description: "Epoch change did not block the current send") }
+            try expect(g.app.workspace.draft?.text == "Preserve this draft")
+        } else {
+            try expect(g.app.workspace.draft == nil && g.app.workspace.hasParkedDrafts, "Different owner must not see the draft after \(key) changes")
+            try g.snapshot(hubs: [local])
+            try expect(g.app.workspace.draft?.text == "Preserve this draft" && !g.app.workspace.hasParkedDrafts && g.written.isEmpty,
+                       "Restoring the owner must restore the draft without sending")
+        }
     }
     let legacy = try decode(Hub.self, storeHub("local", ["action_authority": NSNull(), "principal_id": NSNull(), "auth_mode": "none"]))
     let replaced = try decode(Hub.self, storeHub("local", ["action_authority": NSNull(), "principal_id": NSNull(), "auth_mode": "none", "user": "bob"]))
@@ -3601,7 +3631,7 @@ private func publicationScope() throws {
     try expect(copied)
     copied = false
     workspace.refresh()
-    try expect(workspace.queryPending && workspace.lastSent == nil)
+    try expect(workspace.queryPending && workspace.lastSent?.scopedID == "work:sent")
     try f.receive(.error, ["request_id": f.action(.queryDirectory)["request_id"]!, "source_op": "query_directory", "error": "Refresh failed"])
     let sent = try workspace.lastSent.unwrap("Missing Work reference after failed refresh")
     try expect(sent.advisory == "History unavailable")
@@ -3880,9 +3910,9 @@ private func addHubWithOptionalName() throws {
     settings.clearHubNamePreview()
     settings.editHub(.init(name: "", key: "url"), text: url, original: "")
     settings.editHub(.init(name: "", key: "trust"), text: "trusted", original: "untrusted")
-    try expect(!settings.saveHub(original: nil, name: "Chosen", url: url, auth: .auto) && f.written.isEmpty)
-    settings.previewHubName(for: target)
+    try expect(!settings.saveHub(original: nil, name: "Chosen", url: url, auth: .auto))
     let named = try f.action(.pasteHubInvite)
+    try expect(named["invite"] as? String == url && named["parse_only"] as? Bool == true && named["resolve_auth"] as? Bool == true && f.written.isEmpty)
     try f.receive(.hubInvite, ["request_id": named["request_id"]!, "config": ["resolved_name": "hub", "auth_mode": "none"]])
     try expect(settings.saveHub(original: nil, name: "Chosen", url: url, auth: .auto))
     let explicit = try f.action(.setupSaveHub)
@@ -3941,7 +3971,7 @@ private func editHubNameReset() throws {
     try f.snapshot(hubs: [storeHub("work", ["saved_url": saved, "trust": "trusted"]), storeHub("local", ["is_builtin": true, "url": "local://"])])
     let original = try f.app.hub("work").unwrap("Missing remote Hub")
     let local = try f.app.hub("local").unwrap("Missing built-in Hub")
-    let target = SettingsStore.HubNameTarget(saved, original: original)
+    let target = SettingsStore.HubNameTarget(saved, original: original, auth: .oidc)
     let field = SettingsStore.HubField(name: original.name, key: "name")
     settings.editHub(field, text: "", original: original.name)
     func reset(_ reviewed: OpaqueString?) -> Bool {
@@ -4085,6 +4115,11 @@ private func redactedInviteToken() throws {
     let stale = try f.action(.pasteHubInvite)
     let pending = try store.invite.unwrap("Missing in-flight review")
     try expect(!store.joinInvite(pending, editedURL: next))
+    let comparison = try f.action(.pasteHubInvite)
+    try expect(comparison["invite"] as? String == next && comparison["comparison_url"] as? String == url &&
+               comparison["token_url"] == nil && comparison["changes"] == nil && f.written.isEmpty)
+    try f.receive(.hubInvite, ["request_id": comparison["request_id"]!, "config": ["resolved_name": "team", "same_endpoint": false]])
+    try expect(!store.joinInvite(pending, editedURL: next))
     let changed = try f.action(.pasteHubInvite)
     try expect(changed["invite"] as? String == next && changed["token_url"] == nil && (changed["changes"] as? [String: String])?.isEmpty == true)
     try receive(changed, next)
@@ -4177,7 +4212,7 @@ private func addHubInputReview() throws {
     settings.reviewInvite(json)
     let second = try f.action(.pasteHubInvite)
     try expect(second["invite"] as? String == json)
-    let config: [String: Any] = ["url": url, "endpoint": url, "name": "work", "review": ["revision": "review",
+    let config: [String: Any] = ["url": url, "endpoint": url, "name": "work", "trust": "trusted", "review": ["revision": "review",
         "rejoin": true, "enabled": true, "has_saved_token": false, "has_invite_token": false]]
     try f.receive(.hubInvite, ["request_id": first["request_id"]!, "config": config])
     try expect(settings.invite == nil && settings.inviteReviewPending)
@@ -4552,7 +4587,8 @@ private func settingsChannelPresentation() throws {
     try expect(settings.pendingActionByChannel[personalKey] == .test && settings.testResultByChannel[personalKey]?.outcome == .rejected)
     try finish(failed, hub: "personal", channel: "inbox", fields: ["ok": false, "committed": false, "error": "Destination unavailable"])
     try expect(settings.sheetDiagnostic(for: sheet, operation: .channelTest)?.message == "Could not send test. Destination unavailable")
-    try expect(settings.channelFailure(personal, scope: .personal) == nil && settings.tabDiagnostic(in: .channels) == nil)
+    try expect(settings.channelFailure(personal, scope: .personal) == "Could not send test. Destination unavailable" &&
+               settings.tabDiagnostic(in: .channels) == nil && settings.channelFailure(personal, scope: .service) == nil)
     settings.dismissDiagnosticSheet(sheet)
     try expect(settings.sheetDiagnostic(for: sheet) == nil)
     settings.actOnChannel(.test, scope: .personal, displayed: personal)
@@ -4908,7 +4944,8 @@ private func directoryResizeRefresh() throws {
     try checkAnchor()
     try host.expectLabel("updated")
     try expect(inbox.selectedActivity == .init(message) && inbox.activityRows.first?.unread == false)
-    // Lease-only snapshots do not change the Directory token. A Find must restore Activity afterwards.
+    // Lease-only snapshots do not change the Directory token. A manual Find with no
+    // concurrent Activity invalidation must leave the Inbox projection mounted.
     f.now += 21
     try revision("metadata")
     try expect(f.written.isEmpty && !store.queryPending)
@@ -4918,7 +4955,7 @@ private func directoryResizeRefresh() throws {
     let selfFind = try f.action(.queryDirectory)
     try expect(selfFind["mode"] as? String == "directory" && selfFind["query"] as? String == query.text.wrappedValue)
     try f.directory(selfFind, fields: ["peers": rows])
-    try f.activity(f.action(.queryDirectory), rows: [read], fields: ["activity_snapshot": "read", "unread_count": 0, "activity_unread_count": 0])
+    try expect(inbox.hasActivitySnapshot && inbox.selectedActivity == .init(message) && inbox.activityRows.first?.unread == false && !inbox.queryPending)
     try checkAnchor()
     try expect(!store.queryPending && f.written.isEmpty && store.directoryActionPeer?.branch == "updated")
 }
@@ -5137,7 +5174,10 @@ private func renderedDeviceRename(_ appearance: NSAppearance.Name) throws {
 @MainActor
 private func renderedSessionRenamePrompt(_ appearance: NSAppearance.Name) throws {
     let f = StoreFixture(), menu = f.app.menu
-    let row = storeFleet(1, local: true, host: "desktop").merging(["can_rename": true, "title": "Release Review"]) { _, new in new }
+    let row = storeFleet(1, local: true, host: "desktop").merging([
+        "can_rename": true, "title": "Release Review",
+        "local_binding": ["listener_id": "listener-1", "generation": 1, "status": "ACTIVE", "revision": "binding"]
+    ]) { _, new in new }
     try f.snapshot(fields: ["fleet": [row]])
     menu.setAllDevicesExpanded(true)
     let session = try menu.devices.flatMap(\.sessions).first.unwrap("Missing rename session")
@@ -5496,7 +5536,10 @@ private func renderedChannelEditor(_ appearance: NSAppearance.Name) throws {
     try expect(settings.channels(.service).first?.fields.first?.value == "draft-gateway")
     try expect(app.drafts[.settingsChannelField(key)]?.dirty != true && settings.channelFailure(service, scope: .service) == nil,
                "Current readback left a dirty or failed Gateway editor")
-    try host.expectLabel("Hub service saved")
+    try expect(!host.views(NSTextField.self).contains { $0 === field }, "Confirmed readback did not close the saved editor")
+    try host.press("Manage Service…")
+    try expect(host.views(NSTextField.self).contains { $0.stringValue == "draft-gateway" } && f.written.isEmpty,
+               "Reopened editor must show the confirmed value without another write")
 }
 
 @MainActor
@@ -5732,8 +5775,8 @@ private func hubInvitesOnboarding() throws {
             let target = SettingsStore.HubNameTarget(url)
             let field = SettingsStore.HubField(name: "", key: "url")
             store.editHub(field, text: url, original: "")
-            func resolve(_ value: Any) throws {
-                store.previewHubName(for: target)
+            func resolve(_ value: Any, alreadyRequested: Bool = false) throws {
+                if !alreadyRequested { store.previewHubName(for: target) }
                 let check = try fixture.action(.pasteHubInvite)
                 try expect(check["resolve_auth"] as? Bool == true && store.manualAutoListen(for: target) == nil)
                 try expect(!store.saveHub(original: nil, name: "team", url: url, auth: .auto) && fixture.written.isEmpty)
@@ -5741,7 +5784,7 @@ private func hubInvitesOnboarding() throws {
             }
             try resolve(NSNull())
             try expect(store.manualAutoListen(for: target) == nil && !store.saveHub(original: nil, name: "team", url: url, auth: .auto))
-            try resolve(mode.rawValue)
+            try resolve(mode.rawValue, alreadyRequested: true)
             try expect(store.manualAutoListen(for: target) == initial)
             store.setManualAutoListen(!initial, for: target)
             try resolve(mode.rawValue)
