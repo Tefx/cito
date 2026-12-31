@@ -123598,20 +123598,21 @@ phases:
       crates/cito-native/tests/support/daemon/mcp_and_inbox.rs, tools/offscreen_gallery.swift,
       tools/capture_screenshots.py, tools/screenshot_fixture.py, tools/README.md,
       docs/DESIGN.md, docs/EXPERIENCE.md, crates/cito-native/src/core/daemon/tests.rs,
-      crates/cito-native/tests/support/ui/mod.rs]. scope.blocked_paths: [plan.yaml,
-      docs/UI_CONTRACT.md, ''docs/design/**'', Cargo.lock, rust-toolchain.toml, crates/cito-native/Cargo.toml,
-      ''bin/**'', ''plugins/*/bin/**'']. Production authorization is only for the
-      Activity cut-set after daemon-dispatch, reader and directory-authority have
-      landed. Of the added owners, daemon/mod.rs is limited to Activity/Directory
-      selector ownership state, initialization and companion disconnect/attachment;
-      http_actions/prepare.rs to Activity ingress and close_directory; http_actions.rs
-      to Directory ingress eligibility/capture and legacy Directory delivery settlement
-      across close or replacement. Do not change unrelated dispatch/settlement, public
-      wire or user-visible behavior. The companion Directory request Arc continues
-      to mean a real Find; no sentinel or shadow projector. In daemon/tests.rs, only
-      the existing typed Channel Test capture/fixture seam (near :7209) may change,
-      and only if necessary to hand actual raw producer bytes to Swift via the existing
-      runner. In tests/support/ui/mod.rs, fold the duplicate reopen cases into spawn_ui_and_reopen_over_the_daemon_owned_pipe
+      crates/cito-native/tests/support/ui/mod.rs, crates/cito-native/tests/support/pi-bridge.mjs].
+      scope.blocked_paths: [plan.yaml, docs/UI_CONTRACT.md, ''docs/design/**'', Cargo.lock,
+      rust-toolchain.toml, crates/cito-native/Cargo.toml, ''bin/**'', ''plugins/*/bin/**''].
+      Production authorization is only for the Activity cut-set after daemon-dispatch,
+      reader and directory-authority have landed. Of the added owners, daemon/mod.rs
+      is limited to Activity/Directory selector ownership state, initialization and
+      companion disconnect/attachment; http_actions/prepare.rs to Activity ingress
+      and close_directory; http_actions.rs to Directory ingress eligibility/capture
+      and legacy Directory delivery settlement across close or replacement. Do not
+      change unrelated dispatch/settlement, public wire or user-visible behavior.
+      The companion Directory request Arc continues to mean a real Find; no sentinel
+      or shadow projector. In daemon/tests.rs, only the existing typed Channel Test
+      capture/fixture seam (near :7209) may change, and only if necessary to hand
+      actual raw producer bytes to Swift via the existing runner. In tests/support/ui/mod.rs,
+      fold the duplicate reopen cases into spawn_ui_and_reopen_over_the_daemon_owned_pipe
       using its existing ClosedLoop and remove the duplicate test and guest-only ignore
       marker; also fix only the existing replay_daemon_frames synchronization barrier
       to supply a present ui_generation and real monotonic deadline_uptime_ns in the
@@ -123627,6 +123628,25 @@ phases:
       formal packager, custom sandbox, environment preflight, downloads, installation,
       release or push. Foreground action gaps do not block consolidation or other
       independent checks.
+
+
+      Pi fixture scope only: In crates/cito-native/tests/support/pi-bridge.mjs, use
+      one minimal, temporary, test-only monotonic phase trace on the existing exact
+      plugins::pi_bridge_real_typescript_host_contract_without_npm with the retained
+      Rust test executable and matching already-built Pi binary. Trace earlier shared-server
+      teardown/rebind, start and first footer, each refresh, held HTTP arrival, extension
+      close, HTTP close, and cleanup; distinguish timer scheduling from observed real
+      I/O. Preserve production Pi, the Rust wrapper, existing deadline, real I/O and
+      every behavioral assertion. No rebuild for this diagnostic or targeted check,
+      blind reruns, longer timeout, skips, or weakened checks. Allow only evidence-based
+      repair of this existing fixture and strip the trace before targeted fix verification
+      on the same exact fixture and binaries. If the witness points to a production
+      defect, report the exact witness and path before any edit there; that path is
+      not authorized here. Record commands, source, results and the causal evidence
+      or precise unresolved wait in the existing merged verification; the declaration
+      at line 1003 does not identify the awaited operation. No other Pi path, new
+      workflow, or repair surface is admitted; the six independent Rust failures are
+      outside this amendment.
 
 
       Admit/Evidence: Source/tree and main/Plan refs, exact candidate version/build/profile/toolchain/commands,
@@ -123696,6 +123716,7 @@ phases:
     - crates/cito-native/src/core/daemon/mod.rs
     - crates/cito-native/src/core/daemon/http_actions/prepare.rs
     - crates/cito-native/src/core/daemon/http_actions.rs
+    - crates/cito-native/tests/support/pi-bridge.mjs
     depends_on:
     - v141.swift-settings-views
     - v141.swift-lifecycle
