@@ -123830,7 +123830,7 @@ phases:
   - id: v141.integration
     name: Independently verify the exact candidate on fixture stdio and observe remaining
       native actions
-    status: claimed
+    status: done
     description: 'step_type: verification
 
       repo_change_policy: no_repo_change
@@ -123900,6 +123900,21 @@ phases:
     agent: integration-verifier
     claimed_by: integration-verifier
     claimed_at: '2027-01-01T11:13:50.973788Z'
+    done_at: '2027-01-01T12:28:30.226542+00:00'
+    evidence: 'Validated verifier.report.v2 integration.report.json (sha256=a5cc33a5643197ff06c11883b29f1945d4838f44f5d4ed09f873ca98cb780066,
+      validator exit 0, valid:true, binding_checked:true, evidence_disposition=POSITIVE_EVIDENCE)
+      bound to 806bf2a706a33968755ee65b8c4d53a499bc5aa7 (zero Rust source/test changes
+      through final HEAD 2b55e2cde9ab05b39f346a6a3614b24afc636f4c). Verified 35/35
+      obligations via isolated fixture daemon/Hub/companion stdio probes and retained
+      exact-tree suites: clippy exit 0 (0 warnings), cargo test --locked --lib 1051
+      passed/0 failed/9 ignored, cargo nextest run --locked --test native 433 passed/0
+      failed/4 skipped. Exact-HEAD 2b55e2cd supplements: both Rust snapshot producers
+      ran & passed (channel-test.ndjson sha256=f3ce76135478d3338258ce1a4639aad2c6a267f5da77214e8c365607af9e65b8,
+      hub-endpoint-reviews.json sha256=cdb2844b3e5f6c90513e8ef64e93381ddbc9b917a554f4df2f1ab10a17eb8c1c);
+      companion pipe suite 14/14 passed (incl. spawn_ui_and_reopen_over_the_daemon_owned_pipe,
+      raw_pipe_reopen_and_quit_respect_deadline_and_connection); Swift ./tests/macos/run_swift_tests.sh
+      with CITO_TEST_SNAPSHOT_DIR exported exit 0 (0 SKIPs, 478/25/1); Clippy exit
+      0.'
   - id: v141.blind
     name: Independently verify public controls, protocol and recovery in clean room
     status: claimed
