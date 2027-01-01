@@ -520,18 +520,33 @@ private struct SettingsChannelView: View {
         let configuredHint = field.type == "secret" && field.configured
             ? (field.configured_placeholder.flatMap { $0.trimmedWhitespace.isEmpty ? nil : $0 } ?? "Leave blank to keep saved value")
             : nil
+        let placeholder = field.placeholder.trimmedWhitespace
+        let placeholderHint = field.type != "secret" && field.type != "boolean" && field.help_text == nil
+            && !placeholder.isEmpty && placeholder != label
+            ? placeholder
+            : nil
         switch field.type {
-        case "secret": SecureField(label, text: binding, prompt: Text(field.placeholder))
+        case "secret":
+            VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
+                Text(label).font(CitoTokens.secondary).foregroundStyle(CitoTokens.primary)
+                SecureField("", text: binding).labelsHidden().accessibilityLabel(label)
+            }
         case "boolean":
             Toggle(label, isOn: Binding(get: { binding.wrappedValue.lowercased() == "true" }, set: { binding.wrappedValue = String($0) }))
                 .toggleStyle(CitoToggleStyle(shape: .checkbox))
-        default: TextField(label, text: binding, prompt: Text(field.placeholder))
+        default:
+            VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
+                Text(label).font(CitoTokens.secondary).foregroundStyle(CitoTokens.primary)
+                TextField("", text: binding).labelsHidden().accessibilityLabel(label)
+            }
         }
         if let configuredHint {
             Text(configuredHint).font(CitoTokens.meta).foregroundStyle(CitoTokens.foreground(.muted))
         }
         if let help = field.help_text, help != configuredHint {
             Text(help).font(CitoTokens.meta).foregroundStyle(CitoTokens.foreground(.muted))
+        } else if let placeholderHint {
+            Text(placeholderHint).font(CitoTokens.meta).foregroundStyle(CitoTokens.foreground(.muted))
         }
     }
 
