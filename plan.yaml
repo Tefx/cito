@@ -123830,7 +123830,7 @@ phases:
   - id: v141.integration
     name: Independently verify the exact candidate on fixture stdio and observe remaining
       native actions
-    status: pending
+    status: claimed
     description: 'step_type: verification
 
       repo_change_policy: no_repo_change
@@ -123898,9 +123898,11 @@ phases:
     - v141.settings-legacy-identity
     - v141.directory-projection-parity
     agent: integration-verifier
+    claimed_by: integration-verifier
+    claimed_at: '2027-01-01T11:13:50.973788Z'
   - id: v141.blind
     name: Independently verify public controls, protocol and recovery in clean room
-    status: pending
+    status: claimed
     description: 'step_type: verification
 
       repo_change_policy: no_repo_change
@@ -123946,9 +123948,11 @@ phases:
     - v141.settings-legacy-identity
     - v141.directory-projection-parity
     agent: blind-tester
+    claimed_by: blind-tester
+    claimed_at: '2027-01-01T11:13:50.974571Z'
   - id: v141.visual
     name: Blind PNG-first Option C comparison on baseline, approved plates and final
-    status: pending
+    status: claimed
     description: 'step_type: review
 
       repo_change_policy: no_repo_change
@@ -123997,9 +124001,11 @@ phases:
     - v141.settings-legacy-identity
     - v141.directory-projection-parity
     agent: uiux-auditor
+    claimed_by: uiux-auditor
+    claimed_at: '2027-01-01T11:13:50.975094Z'
   - id: v141.gate
     name: Independent V141 FULL acceptance on all 35 obligations
-    status: pending
+    status: claimed
     description: 'step_type: gate
 
       repo_change_policy: no_repo_change
@@ -124065,6 +124071,8 @@ phases:
     - v141.settings-legacy-identity
     - v141.directory-projection-parity
     agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2027-01-01T11:13:50.975600Z'
   - id: v141.settings-legacy-identity
     name: Restore legacy channel service identity conflicts
     status: done
