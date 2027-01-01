@@ -517,14 +517,22 @@ private struct SettingsChannelView: View {
         let original = field.type == "secret" ? "" : field.value ?? ""
         let binding = app.settingsText(.settingsChannelField(key), original: original) { store.editChannel(key, text: $0, original: original) }
         let label = field.label ?? field.key
+        let configuredHint = field.type == "secret" && field.configured
+            ? (field.configured_placeholder.flatMap { $0.trimmedWhitespace.isEmpty ? nil : $0 } ?? "Leave blank to keep saved value")
+            : nil
         switch field.type {
-        case "secret": SecureField(label, text: binding, prompt: Text(field.configured ? field.configured_placeholder ?? "Leave blank to keep saved value" : field.placeholder))
+        case "secret": SecureField(label, text: binding, prompt: Text(field.placeholder))
         case "boolean":
             Toggle(label, isOn: Binding(get: { binding.wrappedValue.lowercased() == "true" }, set: { binding.wrappedValue = String($0) }))
                 .toggleStyle(CitoToggleStyle(shape: .checkbox))
         default: TextField(label, text: binding, prompt: Text(field.placeholder))
         }
-        if let help = field.help_text { Text(help).font(CitoTokens.meta).foregroundStyle(CitoTokens.foreground(.muted)) }
+        if let configuredHint {
+            Text(configuredHint).font(CitoTokens.meta).foregroundStyle(CitoTokens.foreground(.muted))
+        }
+        if let help = field.help_text, help != configuredHint {
+            Text(help).font(CitoTokens.meta).foregroundStyle(CitoTokens.foreground(.muted))
+        }
     }
 
     private func draftKey(_ field: ChannelFieldItem) -> AppStore.Editor? {
