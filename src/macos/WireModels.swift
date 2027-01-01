@@ -348,8 +348,6 @@ struct Listener: Decodable, Equatable {
     var reported_display_host_name: String? = nil
     var supports_device_rename: Bool? = nil
     let attachments: [ChannelAttachment]?
-    @OptionalProjection var rename_review: NodeControlReview?
-    var nodeRenameReview: NodeControlReview? { rename_review?.renameReview }
     var is_self_principal: Bool? = nil
     var can_set_scope: Bool? = nil
     var can_pin: Bool? = nil
@@ -1092,6 +1090,11 @@ enum ControlCommand: Codable, Equatable {
     case attachment(listenerID: String, hostID: String?, action: AttachmentAction)
     case device(hostID: String, action: DeviceAction)
 
+    var wireValue: [String: Any]? {
+        guard let data = try? JSONEncoder().encode(self) else { return nil }
+        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    }
+
     private enum Verb: String, Codable {
         case setScope = "set_scope", rename, pin, unpin, stop
         case setAutoListen = "set_auto_listen", stopAll = "stop_all"
@@ -1419,9 +1422,7 @@ struct ReceiptEnvelope: Decodable {
     @OptionalProjection var local_errors: [String]?
     @OptionalProjection var removed: Int?
     @OptionalProjection var effect_unknown: Bool?
-    @OptionalProjection var expected_node_control: NodeControlReview?
-    @OptionalProjection var expected_authority: ChannelAuthority?
-    @OptionalProjection var command: ControlCommand?
+    var isOutcomeUnknown: Bool { outcome_unknown == true || effect_unknown == true }
     @OptionalProjection var channel_inventory_test_request_id: RequestIdentity?
     var channel_inventory_error: String?
     var channelInventoryFailure: ChannelInventoryFailure? {
@@ -1448,7 +1449,7 @@ struct ReceiptEnvelope: Decodable {
     private enum CodingKeys: String, CodingKey {
         case requestIdentity = "request_id"
         case scope, pairing_phase, app_outcomes, detach_status, outcomes, local_errors, removed
-        case effect_unknown, expected_node_control, expected_authority, command
+        case effect_unknown
         case channel_inventory_test_request_id, channel_inventory_error
         case op, source_op, hub, action, channel, channel_id, scoped_id, display_address, signal_id,
              ok, committed, outcome_unknown, authority_changed, error, error_code, warning, maintenance_warning, target, receipt_authority, origin_authority

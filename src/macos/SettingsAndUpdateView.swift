@@ -158,7 +158,7 @@ struct SettingsTabDiagnostic: View {
     var body: some View {
         if let diagnostic = store.tabDiagnostic(in: tab) {
             switch diagnostic.operation {
-            case .setHostHub, .setupApply, .setupRemoveApp, .setupDisconnectAll:
+            case .setHostHub:
                 EmptyView() // The owning card or row presents its own outcome.
             default:
                 SettingsDiagnosticBanner(diagnostic: diagnostic)

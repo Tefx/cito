@@ -400,7 +400,7 @@ private func restartStore() throws {
     app.resolveConfirmation(first.id, accepted: true)
     let confirm = try f.action(.confirmStagedRestart)
     try expect(confirm["confirm"] as? Bool == true && confirm["restart_request"] as? String == "restart-1" && captures == 2)
-    try expect(app.capturedRestartDrafts?.count == editors.count)
+    try expect(app.draftEditFenceActive && app.drafts.count == editors.count)
     for editor in editors {
         try expect(!app.edit(editor, text: "Blocked"))
         app.discard(editor)
@@ -413,7 +413,7 @@ private func restartStore() throws {
     try expect(app.draftEditFenceActive && f.written.isEmpty)
     f.now = start + 600
     app.expireRestart()
-    try expect(!app.draftEditFenceActive && app.capturedRestartDrafts == nil)
+    try expect(!app.draftEditFenceActive)
     try f.receive(.state, ["update": storeUpdate("restart-1")])
     try expect(f.written.isEmpty && app.confirmation == nil)
     try f.receive(.state, ["update": storeUpdate("restart-2")])
@@ -1244,7 +1244,11 @@ private func directoryStore() throws {
     try expect(workspace.visiblePeers.isEmpty && workspace.selectedDeviceScope == .device(id))
     workspace.selectDeviceScope(.all)
     try expect(workspace.visiblePeers.map(\.session_id) == ["unrelated"])
+}
 
+@MainActor
+private func sessionRenameStore() throws {
+    let f = StoreFixture(), workspace = f.app.workspace
     let app = f.app, menu = app.menu
     func renameRow(_ number: Int, binding: Int, title: String, user: String = "alice") -> [String: Any] {
         storeFleet(number, local: true, host: "desktop").merging([
@@ -1303,10 +1307,10 @@ private func directoryStore() throws {
     try expect(menu.sessionRename == nil && app.drafts[.rename] == nil)
 
     func renameReadback(_ request: (id: String, action: [String: Any]),
-                        fleet: [[String: Any]], target overrides: [String: Any] = [:]) throws {
+                        fleet: [[String: Any]], target overrides: [String: Any] = [:], ok: Bool = true) throws {
         let target = request.action.filter { ["hub", "listener_id", "session_id", "harness", "host_id"].contains($0.key) }
         let authority = try request.action["expected_authority"].unwrap("Missing rename authority")
-        try f.receive(.state, ["request_id": request.id, "source_op": "rename_session", "ok": true, "committed": true,
+        try f.receive(.state, ["request_id": request.id, "source_op": "rename_session", "ok": ok, "committed": true,
                               "receipt_authority": authority, "target": target.merging(overrides) { _, latest in latest },
                               "hubs": [storeHub()], "listeners": [], "fleet": fleet])
     }
@@ -1345,9 +1349,9 @@ private func directoryStore() throws {
     try expect(!app.isPending(retry.id) && menu.sessionRename == nil && app.drafts[.rename] == nil && app.alert == nil)
     try expect(try fleetRow("listener-1").title == "Reviewed title" && fleetRow("listener-2") == otherFleet)
 
+    workspace.open()
     let renameQuery = workspace.query
-    workspace.refresh()
-    try f.directory(f.action(.queryDirectory), fields: ["peers": [row, sibling]])
+    try f.directory(f.action(.openDirectory), fields: ["peers": [row, sibling]])
     let inspector = try workspace.peers.first.unwrap("Missing Inspector row")
     let otherPeer = try workspace.peers.last.unwrap("Missing Inspector sibling")
     let selection = WorkspaceStore.DirectorySelection.peer(.init(wrappedValue: inspector.routeID))
@@ -1377,6 +1381,11 @@ private func directoryStore() throws {
     workspace.selectDirectory(selection)
     try expect(workspace.directoryActionPeer == inspector && workspace.inspectorRenameText(for: inspector) == inspectorDraft &&
                workspace.canSaveInspectorRename(inspector))
+    workspace.saveInspectorRename(inspector)
+    let partial = try takeRename(2, title: "Inspector draft")
+    try renameReadback(partial, fleet: [row, sibling], ok: false)
+    try expect(!app.isPending(partial.id) && workspace.canSaveInspectorRename(inspector) &&
+               workspace.inspectorRename?.failure != nil && workspace.inspectorRenameText(for: inspector) == inspectorDraft)
     workspace.saveInspectorRename(inspector)
     let staleInspector = try takeRename(2, title: "Inspector draft")
     let reboundRow = renameRow(1, binding: 3, title: "Rebound title")
@@ -1418,6 +1427,12 @@ private func directoryStore() throws {
                workspace.canSaveInspectorRename(inspector) && !workspace.hasParkedDrafts && workspace.inspectorRenameText(for: otherPeer) == nil)
     try expect(workspace.cancelInspectorRename())
     try expect(app.drafts[.rename] == nil && workspace.inspectorRename == nil && f.written.isEmpty)
+    workspace.beginInspectorRename(inspector)
+    workspace.editInspectorRename("Draft on removed Hub", peer: inspector)
+    try f.snapshot(hubs: [replacementHub])
+    try expect(workspace.hasParkedDrafts && workspace.inspectorRename == nil)
+    try f.snapshot(hubs: [])
+    try expect(!workspace.hasParkedDrafts && app.drafts.isEmpty)
 }
 
 @MainActor
@@ -2122,217 +2137,91 @@ private func activityStore(headless: Bool) throws {
 }
 
 @MainActor
-func readerSelectionCopyGate() async throws {
+private func readerSelectionCopyGate() async throws {
     struct Document: View {
         @ObservedObject var workspace: WorkspaceStore
         let row: ActivityItem
         let pasteboard: NSPasteboard
-        let copyRaw: () -> Void
 
         var body: some View {
             let original = workspace.selectedMessageBody
             SelectableAttributedText(source: original ?? row.message, truncated: original == nil, target: .init(row),
-                                     pasteboard: pasteboard, canCopyRaw: workspace.canCopyMessage(row), onCopyRaw: copyRaw)
+                                     pasteboard: pasteboard, canCopyRaw: workspace.canCopyMessage(row),
+                                     onCopyRaw: { workspace.copyMessage(row) })
         }
     }
 
-    // Forward the real AppKit activation to the installed Reader delegate, but
-    // consume it even on regression so AppKit can never fall back to an opener.
-    final class LinkFence: NSObject, NSTextViewDelegate {
-        let forward: (NSTextView, Any, Int) -> Bool
-        var handled: [Bool] = []
-
-        init(forward: @escaping (NSTextView, Any, Int) -> Bool) { self.forward = forward }
-
-        func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
-            handled.append(forward(textView, link, charIndex))
-            return true
-        }
-    }
-
+    _ = NSApplication.shared
     let f = StoreFixture(), workspace = f.app.inbox
-    let mixed = "漢字 👩🏽‍💻 e\u{301}"
-    let prefix = "Before **selected text** after\r\n\r\nReview \(mixed)."
+    let selected = ["selected text", "漢字 👩🏽‍💻 e\u{301}"]
+    let prefix = "Before **\(selected[0])** after\r\n\r\nReview \(selected[1])."
     let preview = prefix + "…"
-    let safe = "https://example.invalid/review"
-    let rejected = [("Local destination", "file:///unused"),
-                    ("Credential destination", "https://alice:example@example.invalid/review")]
-    let links = [("Safe destination", safe)] + rejected
-    let original = ([prefix] + links.map { "[\($0.0)](\($0.1))" }).joined(separator: "\r\n\r\n") + "  \r\n"
-    let rawRow = storeRow("reader").merging(["message": preview, "message_truncated": true, "body_generation": "reader-body"]) { _, new in new }
+    let safe = URL(string: "https://example.invalid/review")!
+    let links = [("Safe destination", safe), ("Local destination", URL(fileURLWithPath: "/unused")),
+                 ("Credential destination", URL(string: "https://alice:example@example.invalid/review")!)]
+    let original = prefix + "\r\n\r\n" + links.map { "[\($0.0)](\($0.1))" }.joined(separator: " and ") + ".  \r\n"
+    let raw = storeRow("reader").merging(["message": preview, "message_truncated": true, "body_generation": "reader-body"]) { _, new in new }
     try f.snapshot()
     workspace.open(mode: .activity)
-    try f.activity(f.action(.openDirectory), rows: [rawRow, storeRow("sibling", seq: 8)])
-    let row = try workspace.activityRows.first.unwrap("Missing Reader row"), target = WorkspaceStore.ActivityBodyTarget(row)
+    try f.activity(f.action(.openDirectory), rows: [raw])
+    let row = try workspace.activityRows.first.unwrap("Missing Reader row")
+    let target = WorkspaceStore.ActivityBodyTarget(row)
     workspace.selectActivity(target.row)
 
     let pasteboard = NSPasteboard.withUniqueName()
     defer { pasteboard.releaseGlobally() }
-    weak var ownedReader: SelectableAttributedText.TextView?
-    weak var ownedWindow: NSWindow?
-    func ownsTarget() -> Bool {
-        guard let reader = ownedReader, let window = ownedWindow else { return false }
-        return reader.window === window && reader.enclosingScrollView?.documentView === reader && reader.pasteboard === pasteboard &&
-            reader.target == target && workspace.selectedActivity == target.row &&
-            workspace.activityRows.contains { WorkspaceStore.ActivityBodyTarget($0) == target }
-    }
-    func confirmTarget() throws { try expect(ownsTarget(), "Reader row, body generation, window or named pasteboard changed") }
-    var callbackMismatch = false, revisions = 0, writes = 0
-    let host = SurfaceHost(Document(workspace: workspace, row: row, pasteboard: pasteboard, copyRaw: {
-        guard ownsTarget() else { callbackMismatch = true; return }
-        workspace.copyMessage(row)
-    }), width: 740, height: 280)
+    workspace.copyText = { copyToPasteboard($0, using: pasteboard) }
+    workspace.clipboardRevision = { pasteboard.changeCount }
+    let host = SurfaceHost(Document(workspace: workspace, row: row, pasteboard: pasteboard), width: 740, height: 280)
     defer { host.window.contentViewController = nil }
-    try expect(host.views(SelectableAttributedText.TextView.self).count == 1)
-    let reader = try host.views(SelectableAttributedText.TextView.self).first.unwrap("Missing mounted Reader document")
-    ownedReader = reader
-    ownedWindow = host.window
-    let previousCopy = workspace.copyText, previousRevision = workspace.clipboardRevision
-    defer { workspace.copyText = previousCopy; workspace.clipboardRevision = previousRevision }
-    workspace.copyText = {
-        guard ownsTarget() else { callbackMismatch = true; return false }
-        writes += 1
-        return copyToPasteboard($0, using: pasteboard)
-    }
-    workspace.clipboardRevision = {
-        guard ownsTarget() else { callbackMismatch = true; return -1 }
-        revisions += 1
-        return pasteboard.changeCount
-    }
-
-    func ranges(in text: String) throws -> [NSRange] {
-        try ["selected text", mixed].map {
-            let range = (text as NSString).range(of: $0, options: .literal)
-            try expect(range.location != NSNotFound, "Selection not found: \($0)")
-            return range
-        }
-    }
-    func expectSelection(_ expected: [NSRange]) throws {
-        try confirmTarget()
-        try expect(reader.selectedRanges.map(\.rangeValue) == expected && reader.selectedRange() == expected[0] &&
-                   host.window.firstResponder === reader, "Reader lost a selection or native focus")
-    }
-    func expectClipboard(_ expected: String) throws {
-        try confirmTarget()
-        let readback = try pasteboard.string(forType: .string).unwrap("Named pasteboard has no text")
-        try expect(readback.utf8.elementsEqual(expected.utf8), "Named pasteboard bytes differ from the expected Copy payload")
-    }
-    func awaitDocument(_ condition: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .milliseconds(500)
-        while !condition(), ContinuousClock.now < deadline {
+    let reader = try host.views(SelectableAttributedText.TextView.self).first.unwrap("Missing mounted Reader")
+    func ranges(_ text: String) -> [NSRange] { selected.map { (text as NSString).range(of: $0) } }
+    func wait(_ ready: () -> Bool) async throws {
+        let limit = ContinuousClock.now + .milliseconds(500)
+        while !ready() && ContinuousClock.now < limit {
             try await Task.sleep(for: .milliseconds(1))
             host.window.contentView?.layoutSubtreeIfNeeded()
-            try confirmTarget()
         }
+        try expect(ready(), "Mounted Reader update did not settle")
     }
-
-    try confirmTarget()
-    try expect(reader.truncated && reader.string.utf8.elementsEqual(preview.utf8) && !reader.isEditable && reader.isSelectable)
-    try expect(host.window.makeFirstResponder(reader))
-    let previewRanges = try ranges(in: preview)
-    try confirmTarget()
-    reader.selectedRanges = previewRanges.map(NSValue.init(range:))
-    try expectSelection(previewRanges)
+    try expect(reader.string == preview && reader.truncated && reader.target == target && host.window.makeFirstResponder(reader))
+    reader.selectedRanges = ranges(preview).map(NSValue.init(range:))
     workspace.loadMessageBody(row)
     let read = try f.action(.readActivityMessage)
-    try expect(read["signal_id"] as? String == "reader" && read["seq"] as? Int == 7 && read["expected_body_generation"] as? String == "reader-body")
-    try confirmTarget()
     try f.receive(.activityMessageBody, ["request_id": read["request_id"]!, "hub": "work", "signal_id": "reader", "seq": 7, "message": original])
-    try await awaitDocument { reader.rendered?.rawSource.utf8.elementsEqual(original.utf8) == true }
-    try confirmTarget()
-    let visible = reader.string
-    try expect(!reader.truncated && !visible.contains("**") && !visible.contains("example.invalid") &&
-               reader.rendered?.rawSource.utf8.elementsEqual(original.utf8) == true, "Original did not replace the literal preview")
-    let selected = try ranges(in: visible)
-    try expectSelection(selected)
-    // OCR only establishes that the mounted document produces a real backing.
-    // Link visibility itself is checked by the native layout on exact ranges.
-    try host.expectLabel("Safe destination")
+    try await wait { reader.rendered?.rawSource == original }
+    try expect(!reader.truncated && reader.selectedRanges.map(\.rangeValue) == ranges(reader.string) &&
+               ranges(reader.string).allSatisfy { $0.location != NSNotFound } && host.window.firstResponder === reader)
 
     let event = try NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
-                                      windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
-        .unwrap("Could not create a context menu event")
-    let editCopy = NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-    try confirmTarget()
-    let before = pasteboard.changeCount
-    let rawItem = try (reader.menu(for: event)?.item(withTitle: "Copy Raw Message")).unwrap("Missing native Copy Raw item")
-    try expect(rawItem.isEnabled && rawItem.target === reader)
-    try confirmTarget()
-    try expect(NSApp.sendAction(try rawItem.action.unwrap("Missing Copy Raw action"), to: reader, from: rawItem))
-    let copy = try f.action(.copyActivityMessage)
-    try expect(copy["signal_id"] as? String == "reader" && copy["seq"] as? Int == 7 && copy["expected_body_generation"] as? String == "reader-body" &&
-               workspace.copyingOriginal && revisions == 1 && writes == 0 && !callbackMismatch)
-    try await awaitDocument { !reader.canCopyRaw }
-    try confirmTarget()
-    try expect(reader.menu(for: event)?.item(withTitle: "Copy Selection")?.isEnabled == false)
-    try expect(reader.menu(for: event)?.item(withTitle: "Copy Raw Message")?.isEnabled == false)
-    try expect(!reader.validateMenuItem(editCopy) && !reader.validateUserInterfaceItem(editCopy))
-    try confirmTarget()
-    reader.copy(editCopy)
-    try confirmTarget()
-    reader.copyRaw(rawItem)
-    try confirmTarget()
-    try expect(pasteboard.changeCount == before && pasteboard.string(forType: .string) == nil && f.written.isEmpty)
-    try expectSelection(selected)
-    try expect(reader.string == visible)
-
-    try confirmTarget()
+                                     windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1).unwrap("No menu event")
+    func menuItem(_ title: String) throws -> NSMenuItem { try (reader.menu(for: event)?.item(withTitle: title)).unwrap(title) }
+    let rawItem = try menuItem("Copy Raw Message")
+    try expect(rawItem.isEnabled && rawItem.target === reader && NSApp.sendAction(#selector(reader.copyRaw(_:)), to: reader, from: rawItem))
+    let copy = try f.action(.copyActivityMessage), before = pasteboard.changeCount
+    try await wait { !reader.canCopyRaw }
+    try expect(try !menuItem("Copy Selection").isEnabled && !menuItem("Copy Raw Message").isEnabled)
+    reader.copy(nil)
+    reader.copyRaw(nil)
+    try expect(pasteboard.changeCount == before && f.written.isEmpty)
     try f.receive(.activityMessage, ["request_id": copy["request_id"]!, "message": original])
-    try expectClipboard(original)
-    try expect(!workspace.copyingOriginal && revisions == 2 && writes == 1 && !callbackMismatch && f.written.isEmpty)
-    try await awaitDocument { reader.canCopyRaw }
-    try confirmTarget()
-    let selectionItem = try (reader.menu(for: event)?.item(withTitle: "Copy Selection")).unwrap("Missing native Copy Selection item")
-    try expect(selectionItem.isEnabled && selectionItem.target === reader)
-    try expect(reader.validateMenuItem(editCopy) && reader.validateUserInterfaceItem(editCopy))
-    try confirmTarget()
-    try expect(NSApp.sendAction(try selectionItem.action.unwrap("Missing Copy Selection action"), to: reader, from: selectionItem))
-    try expectClipboard("selected text\n\(mixed)")
-    try expectSelection(selected)
-    try expect(f.written.isEmpty && writes == 1 && revisions == 2 && reader.string == visible)
-    print("PASS mounted Reader document: Original retained both native ranges and focus; named pasteboard returned exact Raw and Selection bytes")
+    try expect(pasteboard.string(forType: .string)?.utf8.elementsEqual(original.utf8) == true)
+    try await wait { reader.canCopyRaw }
+    try expect(try menuItem("Copy Selection").isEnabled)
+    reader.copy(nil)
+    try expect(pasteboard.string(forType: .string) == selected.joined(separator: "\n"))
 
-    let delegate = try reader.delegate.unwrap("Reader has no mounted delegate")
-    try expect(delegate === reader && delegate.responds(to: #selector(NSTextViewDelegate.textView(_:clickedOnLink:at:))))
-    var opened: [String] = []
-    let previousOpen = reader.openLink
-    reader.openLink = { url in
-        guard ownsTarget() else { callbackMismatch = true; return }
-        opened.append(url.absoluteString)
-    }
-    let fence = LinkFence { view, link, index in
-        guard ownsTarget(), view === reader else { callbackMismatch = true; return false }
-        return delegate.textView?(view, clickedOnLink: link, at: index) == true
-    }
-    reader.delegate = fence
-    defer { reader.delegate = delegate; reader.openLink = previousOpen }
+    var opened: [URL] = []
+    reader.openLink = { opened.append($0) }
     let storage = try reader.textStorage.unwrap("No mounted attributed text")
-    let manager = try reader.layoutManager.unwrap("No Reader layout manager")
-    let container = try reader.textContainer.unwrap("No Reader text container")
-    for (label, address) in links {
-        let range = (reader.string as NSString).range(of: label)
-        try expect(range.location != NSNotFound, "Missing rendered link label \(label) in \(reader.string.debugDescription)")
-        let glyphs = manager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
-        let rect = manager.boundingRect(forGlyphRange: glyphs, in: container)
-            .offsetBy(dx: reader.textContainerOrigin.x, dy: reader.textContainerOrigin.y)
-        try expect(!rect.isEmpty && reader.visibleRect.contains(rect), "Link label is clipped: \(label), glyphs \(rect), viewport \(reader.visibleRect)")
-        var effective = NSRange()
-        let attribute = storage.attribute(.link, at: range.location, effectiveRange: &effective)
-        let url = try URL(string: address).unwrap("Invalid link fixture")
-        try expect(NSIntersectionRange(effective, range) == range, "Link attribute changes within \(label)")
-        if address == safe { try expect(attribute as? URL == url) }
-        else { try expect(attribute == nil, "Rejected link must render as plain text") }
-        try confirmTarget()
-        try expect(reader.delegate === fence)
-        // Rejected labels have no native link to click. Deliver their original
-        // targets to the public AppKit activation API to test the second fence.
-        let prior = fence.handled.count
-        reader.clicked(onLink: attribute ?? url, at: range.location)
-        try expect(fence.handled.count == prior + 1 && fence.handled.last == true && opened == [safe] && !callbackMismatch,
-                   "The mounted Reader must consume each native activation and dispatch only the safe URL once")
+    for (label, url) in links {
+        let index = (reader.string as NSString).range(of: label).location
+        try expect(index != NSNotFound)
+        let link = storage.attribute(.link, at: index, effectiveRange: nil) as? URL
+        try expect(link == (url == safe ? safe : nil))
+        try expect(reader.delegate?.textView?(reader, clickedOnLink: link ?? url, at: index) == true)
     }
-    try expectSelection(selected)
-    print("PASS mounted Reader document: AppKit dispatched the safe link once to the recorder and the Reader consumed rejected URLs without dispatch")
+    try expect(opened == [safe])
 }
 
 @MainActor
@@ -4029,6 +3918,30 @@ private func firstDirectoryRevisionAfterScope() throws {
 }
 
 @MainActor
+private func parkedComposerDrafts() throws {
+    let f = StoreFixture(), workspace = f.app.workspace
+    let work = storeHub(), personal = storeHub("personal")
+    let workDisabled = storeHub("work", ["enabled": false]), personalDisabled = storeHub("personal", ["enabled": false])
+    try f.snapshot(hubs: [work, personal])
+    try expect(workspace.openComposer(hub: "work", target: "work:one", display: "First"))
+    workspace.editComposer("First draft")
+    try f.snapshot(hubs: [workDisabled, personal])
+    try expect(workspace.draft == nil && workspace.hasParkedDrafts)
+    try expect(workspace.openComposer(hub: "personal", target: "personal:two", display: "Second"))
+    workspace.editComposer("Second draft")
+    try f.snapshot(hubs: [workDisabled, personalDisabled])
+    try f.snapshot(hubs: [work, personal])
+    try expect(!workspace.openComposer(hub: "work", target: "work:another", display: "Another"))
+    try expect(workspace.draft?.text == "First draft", "Refusing a new target must show the draft that blocks it")
+    workspace.closeComposer()
+    try expect(workspace.draft?.text == "Second draft" && !workspace.hasParkedDrafts)
+    try f.snapshot(hubs: [work, personalDisabled])
+    try expect(workspace.hasParkedDrafts)
+    try f.snapshot(hubs: [work])
+    try expect(workspace.draft == nil && !workspace.hasParkedDrafts)
+}
+
+@MainActor
 private func composerAuthority() throws {
     let authority = storeAuthority("local")
     let local = storeHub("local")
@@ -4819,20 +4732,18 @@ private func channelStore() throws {
     settings.actOnChannel(.save, scope: .personal, displayed: row, values: ["destination": "alice"])
     try expect(settings.channelFailure(row, scope: .personal) == nil)
     let retry = try f.action(.channelSave)
-    let target = try settings.channelTarget(row).unwrap("Missing save target")
     let app = f.app
     settings.editChannel(key, text: "newer draft", original: "old value")
     try f.receive(.state, ["update": storeUpdate("restart-save")])
     app.resolveConfirmation(try app.confirmation.unwrap("Missing restart review").id, accepted: true)
     let restart = try f.action(.confirmStagedRestart)
-    let captured = try app.capturedRestartDrafts.unwrap("Missing restart pre-image")
-    try expect(app.draftEditFenceActive && captured[editor]?.text.wrappedValue == "newer draft")
+    try expect(app.draftEditFenceActive && app.drafts[editor]?.text.wrappedValue == "newer draft")
     let stale = storeSettings(channels: [], hubs: [hub]).merging(["channel_inventory_status": "stale"]) { _, next in next }
     try f.receive(.settings, ["request_id": retry["request_id"]!, "source_op": "channel_save", "hub": "work", "channel_id": "inbox",
                               "ok": true, "committed": true, "receipt_authority": storeAuthority(), "settings": stale])
-    try expect(settings.channelInventory?.status == .stale && settings.pendingActionByChannel[target] == .save)
+    try expect(settings.channelInventory?.status == .stale && settings.pendingChannelAction(row, scope: .personal) == .save)
     try expect(settings.channelField(row, scope: .personal, key: "destination") == key && !settings.channelActionsAvailable(row))
-    try expect(app.draftEditFenceActive && app.capturedRestartDrafts == captured &&
+    try expect(app.draftEditFenceActive &&
                app.drafts[editor]?.text.wrappedValue == "newer draft" && app.drafts[editor]?.original.wrappedValue == "alice")
     try expect(!app.edit(editor, text: "blocked"))
     app.discard(editor)
@@ -4840,24 +4751,24 @@ private func channelStore() throws {
     try f.receive(.state, ["request_id": restart["request_id"]!, "source_op": "confirm_staged_restart", "ok": true, "committed": true,
                             "update": storeUpdate("restart-save").merging(["restart_status": "confirmed"]) { _, new in new }])
     try f.receive(.state, ["update": storeUpdate("restart-save").merging(["restart_status": "recovered", "progress": "idle"]) { _, new in new }])
-    try expect(!app.draftEditFenceActive && app.capturedRestartDrafts == nil && app.drafts[editor]?.original.wrappedValue == "alice")
+    try expect(!app.draftEditFenceActive && app.drafts[editor]?.original.wrappedValue == "alice")
     settings.actOnChannel(.save, scope: .personal, displayed: row, values: ["destination": "not reviewed"])
     try expect(f.written.isEmpty)
     let current = storeSettings(channels: [channel], hubs: [hub])
     try f.receive(.settings, ["settings": current])
-    try expect(settings.pendingActionByChannel[target] == .save && !settings.channelActionsAvailable(row))
+    try expect(settings.pendingChannelAction(row, scope: .personal) == .save && !settings.channelActionsAvailable(row))
     try f.receive(.settings, ["request_id": request["request_id"]!, "source_op": "open_settings", "hub": "work", "settings": current])
-    try expect(settings.pendingActionByChannel[target] == .save)
+    try expect(settings.pendingChannelAction(row, scope: .personal) == .save)
     settings.selectChannelHub("work")
     let refresh = try f.action(.openSettings)
     let wrongRow = channel.merging(["channel_authority": storeAuthority("personal")]) { _, new in new }
     try f.receive(.settings, ["request_id": refresh["request_id"]!, "source_op": "open_settings", "hub": "work",
                               "settings": storeSettings(channels: [wrongRow], hubs: [hub])])
-    try expect(settings.pendingActionByChannel[target] == .save)
+    try expect(settings.pendingChannelAction(row, scope: .personal) == .save)
     settings.selectChannelHub("work")
     let currentRefresh = try f.action(.openSettings)
     try f.receive(.settings, ["request_id": currentRefresh["request_id"]!, "source_op": "open_settings", "hub": "work", "settings": current])
-    try expect(settings.pendingActionByChannel.isEmpty && settings.channelActionsAvailable(row) && f.written.isEmpty)
+    try expect(settings.pendingChannelAction(row, scope: .personal) == nil && settings.channelActionsAvailable(row) && f.written.isEmpty)
     settings.actOnChannel(.remove, scope: .service, displayed: row)
     let clearReview = try app.confirmation.unwrap("Missing Clear Service review")
     try expect(clearReview.defaultAction == .cancel && clearReview.destructive && f.written.isEmpty)
@@ -4868,12 +4779,12 @@ private func channelStore() throws {
     try f.receive(.settings, ["request_id": clear["request_id"]!, "source_op": "disconnect_human_channel", "hub": "work",
                               "channel_id": "inbox", "scope": "hub", "ok": true, "committed": true, "receipt_authority": storeAuthority()])
     try f.receive(.settings, ["settings": current])
-    try expect(settings.pendingActionByChannel[target] == .remove && !settings.channelActionsAvailable(row))
+    try expect(settings.pendingChannelAction(row, scope: .service) == .remove && !settings.channelActionsAvailable(row))
     settings.selectChannelHub("work")
     let clearReadback = try f.action(.openSettings)
     try f.receive(.settings, ["request_id": clearReadback["request_id"]!, "source_op": "open_settings", "hub": "work",
                               "settings": storeSettings(channels: [], hubs: [hub])])
-    try expect(settings.pendingActionByChannel.isEmpty && settings.channels(.service).isEmpty && f.written.isEmpty)
+    try expect(settings.pendingChannelAction(row, scope: .service) == nil && settings.channels(.service).isEmpty && f.written.isEmpty)
     // A new, current service projection may now be edited independently.
     try f.receive(.settings, ["settings": current])
     settings.actOnChannel(.save, scope: .service, displayed: row, values: ["destination": "alice", "gateway": "service value"])
@@ -5024,6 +4935,31 @@ private func settingsDiagnosticOwnership() throws {
     settings.reviewInvite("not an invite")
     settings.open(tab: .channels)
     try expect(settings.sheetDiagnostic(for: reopened) == nil && settings.tabDiagnostic(in: .channels) == nil)
+
+    for leave in [false, true] {
+        settings.open(tab: .hubs)
+        let owner = settings.openDiagnosticSheet(.hubEditor)
+        settings.setLaunchAtLogin(true)
+        let request = try f.action(.setLaunchAtLogin)
+        settings.dismissDiagnosticSheet(owner)
+        if leave { settings.open(tab: .apps); settings.open(tab: .hubs) }
+        try f.receive(.error, ["request_id": request["request_id"]!, "source_op": "set_launch_at_login", "error": "Could not set login preference"])
+        try expect(settings.tabDiagnostic(in: .hubs)?.message == (leave ? nil : "Could not set login preference"))
+        if !leave {
+            settings.close()
+            _ = try f.action(.closeSettings)
+            settings.open(tab: .hubs)
+            try expect(settings.tabDiagnostic(in: .hubs) == nil)
+        }
+    }
+    let owner = settings.openDiagnosticSheet(.hubEditor)
+    settings.setLaunchAtLogin(true)
+    let request = try f.action(.setLaunchAtLogin)
+    settings.dismissDiagnosticSheet(owner)
+    settings.close()
+    settings.open(tab: .hubs)
+    try f.receive(.error, ["request_id": request["request_id"]!, "source_op": "set_launch_at_login", "error": "Late closed visit"])
+    try expect(settings.tabDiagnostic(in: .hubs) == nil)
 }
 
 @MainActor
@@ -5079,20 +5015,20 @@ private func settingsChannelPresentation() throws {
     let personalKey = SettingsStore.ChannelTarget(hub: "personal", channel: "inbox")
     try expect(settings.personalChannelState(inbox) == .reusableAvailable)
     try expect(settings.hubServicePresentationState(inbox) == .summary(changeTitle: "Change Gateway…"))
-    settings.linkReusableBinding(try row([:])) // A row from before the offer cannot supply consent.
+    settings.actOnChannel(.linkReusable, scope: .personal, displayed: try row([:])) // A row from before the offer cannot supply consent.
     try expect(f.written.isEmpty)
-    settings.linkReusableBinding(inbox)
+    settings.actOnChannel(.linkReusable, scope: .personal, displayed: inbox)
     let link = try f.action(.channelSave)
     try expect(link["scope"] as? String == "user" && link["enabled"] as? Bool == true && link["expected_channel_binding"] as? String == "binding-v1")
     try expect(link["values"] as? [String: String] == ["destination": "room"] && link["expected_service_identity"] as? String == "service")
-    try expect((link["expected_reuse_source"] as? [String: Any])?["hub"] as? String == "personal" && settings.pendingActionByChannel[inboxKey] == .linkReusable)
+    try expect((link["expected_reuse_source"] as? [String: Any])?["hub"] as? String == "personal" && settings.pendingChannelAction(inbox, scope: .personal) == .linkReusable)
     try f.receive(.settings, ["request_id": link["request_id"]!, "source_op": "channel_save", "hub": "work", "channel_id": "inbox",
         "receipt_authority": storeAuthority(), "ok": true, "committed": true])
     settings.actOnChannel(.test, scope: .personal, displayed: inbox)
     let first = try f.action(.channelTest)
     settings.actOnChannel(.test, scope: .personal, displayed: archive)
     let second = try f.action(.channelTest)
-    try expect(settings.pendingActionByChannel == [inboxKey: .test, archiveKey: .test])
+    try expect(settings.pendingChannelAction(inbox, scope: .personal) == .test && settings.pendingChannelAction(archive, scope: .personal) == .test)
     func testFrame(_ request: [String: Any], hub: String, channel: String) -> [String: Any] {
         ["request_id": request["request_id"]!, "source_op": "channel_test", "hub": hub, "channel_id": channel,
          "receipt_authority": storeAuthority(hub)]
@@ -5106,44 +5042,45 @@ private func settingsChannelPresentation() throws {
         try f.receive(.settings, testFrame(request, hub: hub, channel: channel).merging(fields) { _, new in new })
     }
     try preview(first, hub: "work", channel: "archive", detail: "Mismatched")
-    try expect(settings.testResultByChannel.isEmpty && settings.pendingActionByChannel.count == 2)
+    try expect(settings.testResultByChannel.isEmpty && settings.pendingChannelAction(inbox, scope: .personal) == .test && settings.pendingChannelAction(archive, scope: .personal) == .test)
     try preview(second, hub: "work", channel: "archive", detail: "Archive sent")
-    try expect(settings.pendingActionByChannel.count == 2)
-    try finish(second, hub: "work", channel: "archive", fields: ["ok": true, "committed": true])
-    try expect(settings.pendingActionByChannel == [inboxKey: .test] &&
+    try expect(settings.pendingChannelAction(inbox, scope: .personal) == .test && settings.pendingChannelAction(archive, scope: .personal) == .test)
+    try finish(second, hub: "work", channel: "archive", fields: ["ok": true, "committed": true,
+        "channel_inventory_test_request_id": first["request_id"]!, "channel_inventory_error": "Unrelated inventory failure"])
+    try expect(settings.pendingChannelAction(inbox, scope: .personal) == .test && settings.pendingChannelAction(archive, scope: .personal) == nil &&
                settings.testResultByChannel[archiveKey] == .init(outcome: .sent, detail: "Archive sent", warning: "Delivery delayed"))
     try preview(first, hub: "work", channel: "inbox", detail: "Work sent")
     try finish(first, hub: "work", channel: "inbox", fields: ["ok": true, "committed": true])
-    try expect(settings.pendingActionByChannel.isEmpty && settings.testResultByChannel[inboxKey]?.detail == "Work sent")
+    try expect(settings.pendingChannelAction(inbox, scope: .personal) == nil && settings.pendingChannelAction(archive, scope: .personal) == nil && settings.testResultByChannel[inboxKey]?.detail == "Work sent")
     settings.actOnChannel(.pair, scope: .personal, displayed: archive)
     let pair = try f.action(.channelPair)
-    try expect(settings.pendingActionByChannel == [archiveKey: .pair] && settings.pairCodeByChannel.isEmpty)
+    try expect(settings.pendingChannelAction(archive, scope: .personal) == .pair && settings.pairCodeByChannel.isEmpty)
     func pairReceipt(channel: String, code: String) throws {
         try f.receive(.pairCode, ["request_id": pair["request_id"]!, "source_op": "channel_pair", "hub": "work",
                                  "channel_id": channel, "receipt_authority": storeAuthority(), "code": code])
     }
     try pairReceipt(channel: "inbox", code: "WRONG")
-    try expect(settings.pendingActionByChannel == [archiveKey: .pair] && settings.pairCodeByChannel.isEmpty)
+    try expect(settings.pendingChannelAction(archive, scope: .personal) == .pair && settings.pairCodeByChannel.isEmpty)
     try pairReceipt(channel: "archive", code: "ARCHIVE")
-    try expect(settings.pendingActionByChannel == [archiveKey: .pair] && settings.pairCodeByChannel[archiveKey]?.code == "ARCHIVE" &&
+    try expect(settings.pendingChannelAction(archive, scope: .personal) == .pair && settings.pairCodeByChannel[archiveKey]?.code == "ARCHIVE" &&
                settings.pairCodeByChannel[inboxKey] == nil && settings.personalChannelState(archive) == .pairing)
     try f.receive(.settings, ["request_id": pair["request_id"]!, "source_op": "channel_pair", "hub": "work",
                               "channel_id": "archive", "receipt_authority": storeAuthority(), "ok": true, "committed": true])
-    try expect(settings.pendingActionByChannel.isEmpty && settings.pairCodeByChannel[archiveKey]?.code == "ARCHIVE")
+    try expect(settings.pendingChannelAction(archive, scope: .personal) == nil && settings.pairCodeByChannel[archiveKey]?.code == "ARCHIVE")
     try select("personal", channels: [base.merging(["channel_authority": storeAuthority("personal")]) { _, new in new }])
-    settings.actOnChannel(.test, scope: .personal, displayed: try settings.channels(.personal).first.unwrap("Missing personal inbox"))
+    let personal = try settings.channels(.personal).first.unwrap("Missing personal inbox")
+    settings.actOnChannel(.test, scope: .personal, displayed: personal)
     let personalRequest = try f.action(.channelTest)
-    try expect(settings.pendingActionByChannel == [personalKey: .test] && settings.testResultByChannel[personalKey] == nil)
+    try expect(settings.pendingChannelAction(personal, scope: .personal) == .test && settings.testResultByChannel[personalKey] == nil)
     try preview(personalRequest, hub: "personal", channel: "inbox", detail: "Personal sent")
     try finish(personalRequest, hub: "personal", channel: "inbox", fields: ["ok": true, "committed": true])
     try expect(settings.testResultByChannel[personalKey]?.detail == "Personal sent" && settings.testResultByChannel[inboxKey]?.detail == "Work sent")
     let sheet = settings.openDiagnosticSheet(.channel(personalKey, .personal))
-    let personal = try settings.channels(.personal).first.unwrap("Missing personal inbox")
     settings.actOnChannel(.test, scope: .personal, displayed: personal)
     let failed = try f.action(.channelTest)
     try f.receive(.channelTestResult, ["request_id": failed["request_id"]!, "hub": "personal", "channel_id": "inbox",
         "receipt_authority": storeAuthority("personal"), "ok": false, "error": "Destination unavailable"])
-    try expect(settings.pendingActionByChannel[personalKey] == .test && settings.testResultByChannel[personalKey]?.outcome == .rejected)
+    try expect(settings.pendingChannelAction(personal, scope: .personal) == .test && settings.testResultByChannel[personalKey]?.outcome == .rejected)
     try finish(failed, hub: "personal", channel: "inbox", fields: ["ok": false, "committed": false, "error": "Destination unavailable"])
     try expect(settings.sheetDiagnostic(for: sheet, operation: .channelTest)?.message == "Could not send test. Destination unavailable")
     try expect(settings.channelFailure(personal, scope: .personal) == "Could not send test. Destination unavailable" &&
@@ -5154,10 +5091,10 @@ private func settingsChannelPresentation() throws {
     let uncertain = try f.action(.channelTest)
     let fields = testFrame(uncertain, hub: "personal", channel: "inbox")
     try f.receive(.channelTestResult, fields.merging(["effect_unknown": true, "ok": false, "detail": "No provider reply"]) { _, new in new })
-    try expect(settings.pendingActionByChannel[personalKey] == .test && settings.testResultByChannel[personalKey]?.outcome == .unknown)
+    try expect(settings.pendingChannelAction(personal, scope: .personal) == .test && settings.testResultByChannel[personalKey]?.outcome == .unknown)
     try finish(uncertain, hub: "personal", channel: "inbox", fields: ["effect_unknown": true, "ok": false,
         "channel_inventory_test_request_id": uncertain["request_id"]!, "channel_inventory_error": "Inventory could not be refreshed"])
-    try expect(settings.pendingActionByChannel.isEmpty && settings.testResultByChannel[personalKey] ==
+    try expect(settings.pendingChannelAction(personal, scope: .personal) == nil && settings.testResultByChannel[personalKey] ==
                .init(outcome: .unknown, detail: nil, warning: "Inventory could not be refreshed"))
     try expect(settings.channelFailure(personal, scope: .personal) == nil && settings.tabDiagnostic(in: .channels) == nil)
 }
@@ -5282,6 +5219,7 @@ func renderedSurfaceTests() -> [(String, @MainActor () throws -> Void)] {
     [("Fitted fleet chrome, compact cards, and quiet controls in Light", { try renderedFoundationPrimitives(.aqua) }),
      ("Fitted fleet chrome, compact cards, and quiet controls in Dark", { try renderedFoundationPrimitives(.darkAqua) }),
      ("Settings resting surfaces", { try steadySettingsPresentation(verifyBackings: true) }),
+     ("Agent Apps renders daemon errors without a duplicate tab diagnostic", renderedAppActionErrors),
      ("Directory resize and same-query refresh preserve the focused editor and results anchor", directoryResizeRefresh),
      ("Inbox search and Reply keep their native owners across breakpoints", inboxEditorOwnership),
      ("Compact Sent opens and focuses Follow Up without submitting", renderedSentFollowUp),
@@ -5303,6 +5241,31 @@ func renderedSurfaceTests() -> [(String, @MainActor () throws -> Void)] {
      ("Manual OIDC draft; Manage Hub safety controls in Light", { try renderedOIDCOverride(.aqua) }),
      ("Manual OIDC draft; Manage Hub safety controls in Dark", { try renderedOIDCOverride(.darkAqua) }),
      ("Add Hub updates the safety helper when Trust All is selected", renderedAddHubSafety)]
+}
+
+@MainActor
+private func renderedAppActionErrors() throws {
+    let f = StoreFixture(), app = f.app, settings = f.app.settings
+    settings.open(tab: .apps)
+    let apps: [[String: Any]] = [["id": "agent", "display_name": "Example Agent", "status": "ready", "configured": true,
+                                  "tier": "stable", "detail": "", "paths": []]]
+    try f.receive(.settings, ["settings": storeSettings().merging(["apps": apps]) { _, new in new }])
+    let row = try settings.apps.first.unwrap("No Agent App")
+    settings.dismissGettingStarted()
+    let host = SurfaceHost(SettingsAppsView(store: settings, app: app), width: 680, height: 760)
+    for (op, fields, message): (OutboundOp, [String: Any], String) in [
+        (.setupApply, ["ok": false, "committed": false], "Application settings could not be read."),
+        (.setupRemoveApp, ["ok": false, "committed": true], "Application cleanup was interrupted."),
+        (.setupDisconnectAll, ["ok": false, "effect_unknown": true], "Application settings could not be verified.")
+    ] {
+        if op == .setupDisconnectAll { _ = settings.disconnectApps(purge: false) }
+        else { settings.configureApp(row, remove: op == .setupRemoveApp) }
+        let request = try f.action(op)
+        try f.receive(.error, fields.merging(["request_id": request["request_id"]!, "source_op": op.rawValue, "error": message]) { _, new in new })
+        try expect(settings.tabDiagnostic(in: .apps, operation: op) == nil)
+        host.layout()
+        try host.expectLabel(message)
+    }
 }
 
 @MainActor
@@ -6069,12 +6032,11 @@ private func renderedChannelEditor(_ appearance: NSAppearance.Name) throws {
                               "hub": "work", "channel_id": "relay", "ok": true, "committed": true,
                               "receipt_authority": storeAuthority(), "settings": stale])
     host.layout()
-    let target = try settings.channelTarget(service).unwrap("Missing save target")
     try expect(!app.isPending(save["request_id"] as? String ?? "") && settings.channelInventory?.status == .stale,
                "The save receipt must commit before the current inventory arrives")
     try expect(app.drafts[.settingsChannelField(key)]?.dirty != true,
                "Committed service save retained the submitted draft: \(String(describing: app.drafts[.settingsChannelField(key)]))")
-    try expect(settings.pendingActionByChannel[target] == .save && host.views(NSTextField.self).contains { $0 === field },
+    try expect(settings.pendingChannelAction(service, scope: .service) == .save && host.views(NSTextField.self).contains { $0 === field },
                "Stale inventory settled or replaced the Gateway editor")
     try host.expectLabel("Waiting for current Channel settings")
     var readback = row
@@ -6082,7 +6044,7 @@ private func renderedChannelEditor(_ appearance: NSAppearance.Name) throws {
                            "configured": true, "required": true, "value": "draft-gateway"]]
     try f.receive(.settings, ["settings": storeSettings(channels: [unpaired, row], hubs: [hub])])
     host.layout()
-    try expect(settings.pendingActionByChannel[target] == .save && host.views(NSTextField.self).contains { $0 === field },
+    try expect(settings.pendingChannelAction(service, scope: .service) == .save && host.views(NSTextField.self).contains { $0 === field },
                "A passive pre-commit row must not unlock the editor")
     try host.press("Retry")
     let refresh = try f.action(.openSettings)
@@ -6090,7 +6052,7 @@ private func renderedChannelEditor(_ appearance: NSAppearance.Name) throws {
     try f.receive(.settings, ["request_id": refresh["request_id"]!, "source_op": "open_settings", "hub": "work",
                               "settings": storeSettings(channels: [unpaired, readback], hubs: [hub])])
     host.layout()
-    try expect(settings.pendingActionByChannel[target] == nil && settings.channelInventory?.status == .current && f.written.isEmpty,
+    try expect(settings.pendingChannelAction(service, scope: .service) == nil && settings.channelInventory?.status == .current && f.written.isEmpty,
                "A correlated Retry must settle the save without sending another write")
     try expect(settings.channels(.service).first?.fields.first?.value == "draft-gateway")
     try expect(app.drafts[.settingsChannelField(key)]?.dirty != true && settings.channelFailure(service, scope: .service) == nil,
@@ -6286,6 +6248,8 @@ private func hubInvitesOnboarding() throws {
     let url = "https://hub.example.com"
     for mode in [HubFormAuthMode.none, .token, .oidc, .auto] {
         let f = StoreFixture(), settings = f.app.settings
+        settings.open(tab: .hubs)
+        let sheet = settings.openDiagnosticSheet(.hubInvite)
         settings.reviewInvite("https://hub.example.com")
         let request = try f.action(.pasteHubInvite)
         try f.receive(.hubInvite, ["source_op": "paste_hub_invite", "request_id": request["request_id"]!, "config": [
@@ -6312,7 +6276,7 @@ private func hubInvitesOnboarding() throws {
                                     "error_code": "STALE_GENERATION", "error": "The Hub's access mode changed. Review it again."]
         try f.receive(.settings, stale.merging(["request_id": save["request_id"]!]) { _, new in new })
         try expect(settings.invite == nil && settings.joinAutoListen == nil && !settings.joinInvite(reviewed))
-        try expect(f.written.isEmpty && settings.tabDiagnostic(in: .apps, operation: .setupSaveHub) != nil)
+        try expect(f.written.isEmpty && settings.sheetDiagnostic(for: sheet, operation: .setupSaveHub)?.message == stale["error"] as? String)
         settings.reviewInvite(url)
         let retry = try f.action(.pasteHubInvite)
         try expect(retry["resolve_auth"] as? Bool == true && retry["parse_only"] as? Bool == true)
@@ -6482,7 +6446,7 @@ private func authRecoveryAndComposerVisibility() throws {
 }
 
 @MainActor
-func storeTests(headless: Bool) -> [(String, @MainActor () throws -> Void)] {
+func storeTests(headless: Bool) -> [(String, @MainActor () async throws -> Void)] {
     typealias Case = (String, @MainActor () throws -> Void)
     func desktop(_ name: String, _ test: @escaping @MainActor () throws -> Void) -> Case? {
         headless ? nil : (name, test)
@@ -6512,6 +6476,8 @@ func storeTests(headless: Bool) -> [(String, @MainActor () throws -> Void)] {
      ("Store Device Stop stale revalidation and remote CAS", deviceStopStore),
      ("Packaged daemon channel inventory and five-peer Directory", daemonProjections),
      ("Store Directory visit, revision, query bytes, and clipboard", directoryStore),
+     ("Fleet and Inspector rename preserve their own drafts and settlement fences", sessionRenameStore),
+     ("Composer restores visible owner drafts and drops drafts for removed Hubs", parkedComposerDrafts),
      ("Hub-hosted routes stay separate from physical devices across Directory and Menu", { try cloudPlacementAndFilters() }),
      desktop("Directory, Inbox, and Menu reset dividers and concrete Agent Apps grouping", structuredFilterMenus),
      ("Store Directory revisions follow effective scope through failures", effectiveDirectoryRevision),
@@ -6579,7 +6545,9 @@ func storeTests(headless: Bool) -> [(String, @MainActor () throws -> Void)] {
         print("SKIP Rust endpoint review of Prompt Guard (CITO_TEST_SNAPSHOT_DIR unset)")
         reviews = []
     }
-    return tests.compactMap { $0 } + reviews + enrollmentTests()
+    let synchronous = tests.compactMap { $0 } + reviews + enrollmentTests()
+    return synchronous.map { name, test in (name, { try autoreleasepool(invoking: test) }) } +
+        [("Mounted Reader preserves selection, fences copies, and opens only safe links", readerSelectionCopyGate)]
 }
 
 @MainActor

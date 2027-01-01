@@ -68,8 +68,13 @@ enum MarkdownCore {
                     }
                     // Decoded entities, rules and clusters cut by the producer
                     // may have no exact counterpart in the literal prefix.
-                    let source = raw.rangeOfComposedCharacterSequences(for: match.location == NSNotFound
-                        ? NSRange(location: cursor, length: 1) : match)
+                    var matchedSource = match
+                    if match.location == NSNotFound, raw.character(at: cursor) == 38 { // &
+                        matchedSource = raw.range(of: #"&(?:#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});"#,
+                                                  options: [.regularExpression, .anchored], range: available)
+                    }
+                    let source = raw.rangeOfComposedCharacterSequences(for: matchedSource.location == NSNotFound
+                        ? NSRange(location: cursor, length: 1) : matchedSource)
                     spans.append((source, visible.rangeOfComposedCharacterSequences(for: range)))
                     cursor = NSMaxRange(source)
                 }
@@ -192,10 +197,6 @@ enum MarkdownCore {
 
     // Foundation flattens blocks and replaces soft breaks with spaces. Rebuild
     // their boundaries from the parser's intents, importing no HTML or attachments.
-    static func messageBody(_ source: String, excerpt: Bool = false, truncated: Bool = false) -> NSAttributedString {
-        render(parse(source, excerpt: excerpt, truncated: truncated)).text
-    }
-
     static func parse(_ source: String, excerpt: Bool = false, truncated: Bool = false) -> Document {
         func literal() -> Document { .init(rawSource: source, segments: [.init(value: source, style: .literal)]) }
         let options = AttributedString.MarkdownParsingOptions(allowsExtendedAttributes: false, interpretedSyntax: .full,

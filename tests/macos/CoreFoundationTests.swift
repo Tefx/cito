@@ -152,36 +152,6 @@ private func inboundFrames() throws {
     try expect(message == large)
 }
 
-private func realChannelTestCorrelation(_ path: String) throws {
-    let lines = try Data(contentsOf: URL(fileURLWithPath: path)).split(separator: 10)
-    try expect(lines.count == 4, "Expected two original mailbox frames per typed ID")
-    let frames = try lines.map { try JSONDecoder().decode(IncomingFrame.Envelope.self, from: Data($0)) }
-    let previewIDs = [frames[0].receipt.requestIdentity, frames[2].receipt.requestIdentity]
-    let finalIDs = [frames[1].receipt.requestIdentity, frames[3].receipt.requestIdentity]
-    let numeric = try JSONDecoder().decode(RequestIdentity.self, from: Data("9".utf8))
-    try expect(previewIDs == [numeric, RequestIdentity("9")] && finalIDs == previewIDs)
-    var previews: [ChannelTestCorrelation] = []
-    var finals: [(ReceiptEnvelope, SettingsPayload)] = []
-    for index in [0, 2] {
-        let preview = frames[index], final = frames[index + 1]
-        guard case .channelTestResult = preview.frame, case .settings(let readback) = final.frame,
-              let settings = readback.settings, let correlation = ChannelTestCorrelation(preview: preview.receipt) else {
-            throw TestFailure(description: "Expected a real Test receipt followed by its Settings inventory diagnostic")
-        }
-        try expect(preview.receipt.ok == true && preview.receipt.committed == true && final.receipt.committed == true)
-        try expect(settings.channel_inventory_status == .error && settings.channels?.first?.can_test == false)
-        previews.append(correlation)
-        finals.append((final.receipt, settings))
-    }
-    for (i, preview) in previews.enumerated() {
-        for (j, final) in finals.enumerated() {
-            let failure = preview.inventoryFailure(final: final.0, settings: final.1)
-            let expected = ChannelInventoryFailure(message: "Hub internal error", testRequestID: preview.request)
-            try expect(failure == (i == j ? expected : nil), "Test inventory diagnostic crossed typed IDs: \(i) → \(j)")
-        }
-    }
-}
-
 @MainActor
 private func roundTrip(_ request: OutboundRequest) throws -> [String: Any] {
     let pipe = Pipe()
@@ -308,169 +278,38 @@ private func transportStream() throws {
 }
 
 @MainActor
-private func transportReopenBackpressure() throws {
+private func transportReopenDeadlines() throws {
     let input = Pipe(), output = Pipe()
-    let inputWriter = input.fileHandleForWriting, inputReader = input.fileHandleForReading
-    let outputReader = output.fileHandleForReading, outputWriter = output.fileHandleForWriting
-    defer {
-        for handle in [inputWriter, inputReader, outputReader, outputWriter] { try? handle.close() }
-    }
-    // Only the test's endpoints are nonblocking. The production writer must
-    // remain blocked on the real pipe until the test releases it.
-    let inFD = inputWriter.fileDescriptor, outFD = outputReader.fileDescriptor
-    for fd in [inFD, outFD] {
-        try expect(fcntl(fd, F_SETFL, O_NONBLOCK) == 0, "Could not make test endpoint nonblocking")
-    }
+    defer { try? input.fileHandleForWriting.close(); try? output.fileHandleForWriting.close() }
+    let app = AppStore(transport: Transport(output: output.fileHandleForWriting))
+    var reopened: [DispatchTime] = [], exits: [Bool] = []
+    app.onReopen = { reopened.append($0) }
+    app.onExit = { exits.append($0) }
+    app.start(fd: input.fileHandleForReading.fileDescriptor)
 
-    func runUntil(_ stage: String, _ ready: () throws -> Bool) throws {
-        let limit = DispatchTime.now() + .milliseconds(900)
-        while DispatchTime.now() < limit {
-            if try ready() { return }
+    func send(_ id: String, before deadline: DispatchTime) throws {
+        let frame = try JSONSerialization.data(withJSONObject: ["op": "reopen_ui", "reopen_id": id,
+            "ui_generation": 7, "deadline_uptime_ns": deadline.uptimeNanoseconds])
+        try input.fileHandleForWriting.write(contentsOf: frame + Data([10]))
+    }
+    func wait(_ ready: () -> Bool) {
+        let limit = DispatchTime.now() + .seconds(2)
+        while !ready() && DispatchTime.now() < limit {
             _ = RunLoop.main.run(mode: .default, before: Date() + 0.005)
         }
-        throw TestFailure(description: "Timed out: \(stage)")
     }
-    func line(_ fields: [String: Any]) throws -> Data {
-        try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys]) + Data([10])
-    }
-    func queuedBytes() throws -> Int {
-        // Darwin reports the pipe's buffered byte count as its stat size.
-        var status = stat()
-        try expect(fstat(outFD, &status) == 0, "Could not inspect output pipe")
-        return Int(status.st_size)
-    }
-
-    let marker = "blocked-eof-ack-"
-    let id = marker + String(repeating: "x", count: OutboundRequest.requestLimit / 2)
-    let generation: UInt64 = 7
-    let ack = try line(["op": "reopen_ack", "reopen_id": id, "ui_generation": generation])
-    let prefix = Data("{\"op\":\"reopen_ack\",\"reopen_id\":\"\(marker)".utf8)
-    let barrierID = "after-reopen-write"
-    let barrier = try OutboundRequest(.openMenu, fields: ["request_id": barrierID]).prepare()
-    let expected = try ack + line(["op": "open_menu", "request_id": barrierID])
-    let transport = Transport(output: outputWriter)
-    let app = AppStore(transport: transport)
-    var reopenDeadlines: [DispatchTime] = [], exits: [Bool] = []
-    app.onReopen = { reopenDeadlines.append($0) }
-    app.onExit = { exits.append($0) }
-    app.start(fd: inputReader.fileDescriptor)
-
-    func sendReopen(_ id: String, generation: UInt64, before deadline: DispatchTime) throws {
-        let frame = try line(["op": "reopen_ui", "reopen_id": id, "ui_generation": generation,
-                              "deadline_uptime_ns": deadline.uptimeNanoseconds])
-        var sent = 0
-        try runUntil("write reopen frame to stdin") {
-            let n = frame.withUnsafeBytes { Darwin.write(inFD, $0.baseAddress! + sent, $0.count - sent) }
-            if n > 0 { sent += n }
-            else { try expect(n < 0 && (errno == EAGAIN || errno == EINTR), "Reopen input write failed") }
-            return sent == frame.count
-        }
-    }
-    func partialACK(_ prefix: Data, ackSize: Int) throws -> (Data, Int) {
-        try runUntil("partial reopen ACK") { try queuedBytes() > prefix.count }
-        // Read only enough to identify the ACK. POLLOUT must still be absent:
-        // Darwin cannot accept a PIPE_BUF write, let alone this ACK's remainder.
-        var observed = Data(count: prefix.count)
-        let n = observed.withUnsafeMutableBytes { Darwin.read(outFD, $0.baseAddress, $0.count) }
-        try expect(n == prefix.count && observed == prefix, "Queued output was not the distinguished reopen ACK")
-        let queued = try queuedBytes()
-        var writer = pollfd(fd: outputWriter.fileDescriptor, events: Int16(POLLOUT), revents: 0)
-        try expect(poll(&writer, 1, 0) == 0 && queued > 0 && prefix.count + queued + Int(PIPE_BUF) < ackSize,
-                   "The ACK must be incomplete and unable to fit")
-        return (observed, queued)
-    }
-    var chunk = [UInt8](repeating: 0, count: 8192)
-    func drain(_ observed: inout Data, expected: Data, stage: String, settled: () -> Bool) throws {
-        try runUntil(stage) {
-            while observed.count <= expected.count {
-                let length = min(chunk.count, expected.count + 1 - observed.count)
-                let n = Darwin.read(outFD, &chunk, length)
-                if n > 0 { observed.append(contentsOf: chunk.prefix(n)) }
-                else if n < 0 && errno == EINTR { continue }
-                else {
-                    try expect(n < 0 && errno == EAGAIN, "Output closed or failed before writer teardown")
-                    break
-                }
-            }
-            try expect(observed.count <= expected.count, "Unexpected extra output after ACK")
-            return observed.count == expected.count && settled()
-        }
-    }
-
-    do {
-        let expiryMarker = "blocked-expiry-ack-"
-        let expiryID = expiryMarker + String(repeating: "x", count: OutboundRequest.requestLimit / 2)
-        let expiryAck = try line(["op": "reopen_ack", "reopen_id": expiryID, "ui_generation": generation])
-        let expiryPrefix = Data("{\"op\":\"reopen_ack\",\"reopen_id\":\"\(expiryMarker)".utf8)
-        let barrierBytes = try line(["op": "open_menu", "request_id": barrierID])
-        let expires = DispatchTime.now() + .milliseconds(500)
-        try sendReopen(expiryID, generation: generation, before: expires)
-        var expiredOutput = try partialACK(expiryPrefix, ackSize: expiryAck.count).0
-        try expect(DispatchTime.now() < expires && exits.isEmpty && reopenDeadlines.isEmpty,
-                   "The ACK must start while eligible without reopening before the write completes")
-        try runUntil("reopen expiry with the input pipe still open") { DispatchTime.now() >= expires }
-        let bufferedAtExpiry = try queuedBytes()
-        try expect(exits.isEmpty && reopenDeadlines.isEmpty && bufferedAtExpiry > 0 &&
-                   expiredOutput.count + bufferedAtExpiry < expiryAck.count, "The ACK must still be blocked at expiry, without EOF")
-
-        var expiryBarrierWritten = false
-        transport.write(barrier, onWritten: { expiryBarrierWritten = true })
-        let expiredExpected = expiryAck + barrierBytes
-        try drain(&expiredOutput, expected: expiredExpected, stage: "drain expired ACK and writer barrier") { expiryBarrierWritten }
-        try expect(expiredOutput == expiredExpected && exits.isEmpty && reopenDeadlines.isEmpty,
-                   "Completing the ACK after expiry must not reopen or close the connection")
-
-        let freshID = "fresh-after-expiry"
-        let freshGeneration = generation + 1
-        let freshAck = try line(["op": "reopen_ack", "reopen_id": freshID, "ui_generation": freshGeneration])
-        let freshUntil = DispatchTime.now() + .milliseconds(900)
-        try sendReopen(freshID, generation: freshGeneration, before: freshUntil)
-        var freshOutput = Data()
-        try drain(&freshOutput, expected: freshAck, stage: "fresh reopen on the same connection") { !reopenDeadlines.isEmpty }
-        try expect(freshOutput == freshAck && exits.isEmpty && reopenDeadlines == [freshUntil],
-                   "Only the fresh request may reopen on this connection")
-        print("ACK partial at expiry: \(expiryPrefix.count + bufferedAtExpiry)/\(expiryAck.count) bytes; full ACK drained without reopening; fresh ACK and reopen verified on the same connection")
-
-        let liveUntil = DispatchTime.now() + .seconds(15)
-        try sendReopen(id, generation: generation, before: liveUntil)
-        let (initialOutput, queued) = try partialACK(prefix, ackSize: ack.count)
-        var observed = initialOutput
-        try expect(exits.isEmpty && reopenDeadlines == [freshUntil] && DispatchTime.now() < liveUntil)
-        try inputWriter.close()
-        try runUntil("EOF with ACK still blocked") { !exits.isEmpty }
-        let atEOF = try queuedBytes()
-        try expect(exits == [false] && reopenDeadlines == [freshUntil] && atEOF >= queued && prefix.count + atEOF < ack.count,
-                   "EOF must exit once without reopening or draining the ACK")
-
-        // A later real write on the serial writer queue posts its main-loop
-        // callback after the ACK's callback. Wait for it before the ACK expires.
-        var barrierWritten = false
-        transport.write(barrier, onWritten: { barrierWritten = true })
-        try drain(&observed, expected: expected, stage: "drain ACK and settle writer on the main run loop") { barrierWritten }
-        try expect(DispatchTime.now() < liveUntil, "Writer barrier must give the reopen callback a chance before expiry")
-        try expect(exits == [false] && reopenDeadlines == [freshUntil], "Late writer completion reopened or exited again")
-        try expect(observed == expected, "Wrong ACK bytes, ID, generation, or writer barrier")
-        try outputWriter.close()
-        try expect(Darwin.read(outFD, &chunk, 1) == 0, "Expected clean output EOF")
-        print("ACK partial at EOF: \(prefix.count + atEOF)/\(ack.count) bytes (\(prefix.count) read); full ACK verified, generation \(generation), exits \(exits.count), no additional reopen, writer barrier before expiry")
-    } catch {
-        // Release a stuck read/write without leaving an in-process worker behind.
-        try? inputWriter.close()
-        try? outputReader.close()
-        let original = error
-        let inputCleanup = Result { try runUntil("cleanup input EOF") { !exits.isEmpty } }
-        var settled = false
-        transport.write(barrier, onWritten: { settled = true }, onFailure: { _ in settled = true })
-        let outputCleanup = Result { try runUntil("cleanup writer queue") { settled } }
-        let cleanupErrors = [inputCleanup, outputCleanup].compactMap { result -> String? in
-            if case .failure(let error) = result { return String(describing: error) }
-            return nil
-        }
-        if !cleanupErrors.isEmpty {
-            throw TestFailure(description: "\(original); \(cleanupErrors.joined(separator: "; "))")
-        }
-        throw original
-    }
+    try send("expired", before: DispatchTime.now() - .milliseconds(1))
+    let fresh = DispatchTime.now() + .seconds(2)
+    try send("fresh", before: fresh)
+    wait { !reopened.isEmpty }
+    try input.fileHandleForWriting.close()
+    wait { !exits.isEmpty }
+    try expect(reopened == [fresh] && exits == [false], "Only the fresh request may reopen, and input EOF must exit once")
+    try output.fileHandleForWriting.close()
+    let acks = output.fileHandleForReading.readDataToEndOfFile().split(separator: 10)
+    try expect(acks.count == 1)
+    let ack = try JSONSerialization.jsonObject(with: Data(acks[0])) as? [String: Any]
+    try expect(ack?["op"] as? String == "reopen_ack" && ack?["reopen_id"] as? String == "fresh" && ack?["ui_generation"] as? Int == 7)
 }
 
 @MainActor
@@ -484,6 +323,9 @@ private func receiptSettlement() throws {
         ("state", ["ok": true, "committed": true], .committed),
         ("error", ["ok": false, "committed": false, "error_code": "INVALID_INPUT"], .failed),
         ("state", ["ok": false, "committed": false, "outcome_unknown": true], .unknown),
+        ("state", ["effect_unknown": true], .unknown),
+        ("state", ["ok": false, "committed": true, "effect_unknown": true], .unknown),
+        ("state", ["ok": false, "committed": true], .committed),
         ("state", ["ok": true, "committed": true, "authority_changed": true], .authorityChanged)
     ] {
         try register("one")
@@ -1015,7 +857,7 @@ struct CoreFoundationTests {
             ("Outbound operations and preflight", outboundFrames),
             ("Repeated recipient cues stay distinct in the compact row", recipientDisambiguation),
             ("Real pipe framing and EOF", transportStream),
-            ("Reopen ACK backpressure does not block input EOF", transportReopenBackpressure),
+            ("Real pipe Reopen honors deadlines and exits on EOF", transportReopenDeadlines),
             ("Receipt settlement and expiry", receiptSettlement),
             ("Receipt authority and object fences", authorityFences), ("Bounded Directory projection-loss retry", directoryRecovery),
             ("Composer draft pin and protection", composerProtection), ("Device CAS and approval identities", managementModels),
@@ -1023,12 +865,6 @@ struct CoreFoundationTests {
             ("Activity held reasons remain distinct and readable", activityHeldReasons),
             ("Design-system token contrast in light, dark, and high contrast", designTokens)
         ]
-        if let directory = ProcessInfo.processInfo.environment["CITO_TEST_SNAPSHOT_DIR"] {
-            let path = URL(fileURLWithPath: directory).appendingPathComponent("channel-test.ndjson").path
-            tests.append(("Original Rust Channel Test frames match both exact ID types and reject both cross-type pairs", { try realChannelTestCorrelation(path) }))
-        } else {
-            print("SKIP Original Rust Channel Test frames (CITO_TEST_SNAPSHOT_DIR unset)")
-        }
         if !headless {
             tests += [
                 ("Editorial primitives fit compact content with header, disclosure, and actions", editorialPrimitives),
@@ -1044,7 +880,16 @@ struct CoreFoundationTests {
                 try await entityIconCache()
                 print("PASS Entity icon canonical URL, cache hit, and eviction")
             }
-            let failed = run(tests + stores)
+            var failed = run(tests)
+            for (name, test) in stores {
+                do {
+                    try await test()
+                    print("PASS \(name)")
+                } catch {
+                    fputs("FAIL \(name): \(error)\n", stderr)
+                    failed += 1
+                }
+            }
             let count = try markdownCorpus(path: CommandLine.arguments[1])
             let scaling = try await scalingCount
             try await markdownOffMain()

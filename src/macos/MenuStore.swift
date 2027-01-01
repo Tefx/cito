@@ -691,8 +691,9 @@ final class MenuStore: ObservableObject {
         switch target.route {
         case .reviewed(let review):
             op = .control
-            guard let command = controlWire(.node(listenerID: row.listener_id, action: .rename(title: title))) else { return }
-            fields["command"] = command
+            let command = ControlCommand.node(listenerID: row.listener_id, action: .rename(title: title))
+            guard let wire = command.wireValue else { return }
+            fields["command"] = wire
             fields["expected_node_control"] = review.wireValue
         case .local:
             op = .renameSession
@@ -737,7 +738,7 @@ final class MenuStore: ObservableObject {
         if result.outcome == .authorityChanged || renameFence(target) == nil || (matches &&
             (receipt?.error_code == .staleGeneration || receipt?.settlement?.execution_status == .superseded)) {
             sessionRename?.phase = .blocked("The conversation or account changed. Check the current title before trying again. Your draft was kept.")
-        } else if matches, result.outcome == .committed, receipt?.ok == true, receipt?.failed == false, receipt?.effect_unknown != true {
+        } else if matches, result.outcome == .committed, receipt?.ok == true, receipt?.failed == false {
             app.commit(.rename, submitted: submitted)
             if renameDraft(edit) == nil { sessionRename = nil }
             else if !app.draftEditFenceActive, let hub = app.hub(target.row.hub),
@@ -748,7 +749,7 @@ final class MenuStore: ObservableObject {
             } else {
                 sessionRename?.phase = .blocked("The rename was confirmed. Check the current title before saving another change. Your draft was kept.")
             }
-        } else if matches, let receipt, receipt.effect_unknown != true,
+        } else if matches, let receipt, result.outcome != .unknown,
                   (result.outcome == .failed && receipt.committed == false) ||
                   (receipt.settlement?.execution_status == .notExecuted &&
                    receipt.settlement?.isTerminalDecision == true) {
@@ -860,10 +861,10 @@ final class MenuStore: ObservableObject {
         if result.op == .unlistenAll {
             guard let app else { return }
             let receipt = result.receipt
-            if result.outcome == .committed, receipt?.ok == true, receipt?.effect_unknown != true {
+            if result.outcome == .committed, receipt?.ok == true {
                 if let warning = receipt?.advisoryText { app.notice("Stop All completed locally", warning) }
             } else if receipt?.error_code == .staleGeneration, receipt?.committed == false,
-                      receipt?.effect_unknown != true, receipt?.outcome_unknown != true {
+                      result.outcome != .unknown {
                 app.notice("Review expired", "This Mac’s listening settings or sessions changed. Review Stop All again before continuing.")
             } else {
                 let detail = receipt?.error.map(singleLineDisplayText) ?? "Cito could not verify the result."
@@ -941,14 +942,9 @@ final class MenuStore: ObservableObject {
         })
     }
 
-    private func controlWire(_ command: ControlCommand) -> [String: Any]? {
-        guard let data = try? JSONEncoder().encode(command) else { return nil }
-        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-    }
-
     @discardableResult
     private func sendControl(_ command: ControlCommand, hub: Hub, extra: [String: Any] = [:]) -> String? {
-        guard hub.action_authority?.instance != nil, let wire = controlWire(command) else { return nil }
+        guard hub.action_authority?.instance != nil, let wire = command.wireValue else { return nil }
         var fields = extra
         fields["command"] = wire
         return send(.control, hub: hub, fields: fields)

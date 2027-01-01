@@ -152,6 +152,15 @@ func markdownPreviews() throws {
                "Preview selections in \(visible.debugDescription): \(mapped)")
     try expect(MarkdownCore.render(document).rawSource.utf8.elementsEqual(original.utf8))
 
+    for prefix in ["**&copy;copy**", "**&#169;copy**", "**&#xA9;copy**"] {
+        let expanded = MarkdownCore.parse(prefix + " followed by more text")
+        let display = expanded.string
+        let selection = (prefix as NSString).range(of: "copy", options: .backwards)
+        try expect(display.hasPrefix("©copy") &&
+                   expanded.selections([selection], from: prefix, in: display) == [NSRange(location: 1, length: 4)],
+                   "Selecting the word after an entity must preserve the whole word: \(prefix)")
+    }
+
     let cut = "**One** 👩"
     let joined = MarkdownCore.parse(cut + "‍💻 done")
     let partial = NSRange(location: cut.utf16.count - 2, length: 2)

@@ -65,7 +65,12 @@ final class SettingsStore: ObservableObject {
     struct DiagnosticOwner: Equatable {
         let tab: Tab
         let sheet: DiagnosticSheet?
-        fileprivate let visit = UUID()
+        fileprivate let tabVisit: UUID
+        private let presentation = UUID()
+
+        fileprivate init(tab: Tab, sheet: DiagnosticSheet?, tabVisit: UUID = UUID()) {
+            self.tab = tab; self.sheet = sheet; self.tabVisit = tabVisit
+        }
     }
     struct Diagnostic: Equatable {
         enum Kind { case error, status }
@@ -182,7 +187,6 @@ final class SettingsStore: ObservableObject {
         @OpaqueString var url: String
         let profile: ControlFence?
         let auth: HubFormAuthMode
-        var addAccess: HubFormAuthMode? { profile == nil ? auth : nil }
         private let comparison: OpaqueString?
         fileprivate var comparisonURL: String? { comparison?.wrappedValue }
 
@@ -253,10 +257,6 @@ final class SettingsStore: ObservableObject {
             return false
         }
     }
-    private struct ChannelTestReadback: Equatable {
-        let correlation: ChannelTestCorrelation?
-        let result: ChannelTestResult
-    }
     private struct ChannelReadback<Value> {
         let fence: ControlFence
         let value: Value
@@ -307,11 +307,8 @@ final class SettingsStore: ObservableObject {
     @Published private var manualListenChoice: (target: HubNameTarget, access: HubFormAuthMode, enabled: Bool)?
     private var submittedFields: [String: [AppStore.Editor: AppStore.Draft]] = [:]
     @Published private var channelRequests: [ChannelTarget: ChannelRequest] = [:]
-    @Published private var testReadbacks: [ChannelTarget: ChannelReadback<ChannelTestReadback>] = [:]
+    @Published private var testReadbacks: [ChannelTarget: ChannelReadback<(requestID: RequestIdentity?, result: ChannelTestResult)>] = [:]
     @Published private var pairReadbacks: [ChannelTarget: ChannelReadback<PairCodeFrame>] = [:]
-    var pendingActionByChannel: [ChannelTarget: ChannelAction] {
-        channelRequests.filter { isCurrentChannelAuthority($0.key, fence: $0.value.fence) }.mapValues(\.action)
-    }
     var testResultByChannel: [ChannelTarget: ChannelTestResult] {
         channelReadbacks(testReadbacks).mapValues(\.result)
     }
@@ -328,7 +325,7 @@ final class SettingsStore: ObservableObject {
     @Published private(set) var appActionResults: [String: AppActionResult] = [:]
     @Published private(set) var disconnectAppsResult: AppActionResult?
     var disconnectAppsPending: Bool { commandRequests[.setupDisconnectAll] != nil }
-    @Published private var tabActionDiagnostics: [Tab: [Diagnostic]] = [:]
+    @Published private var tabActionDiagnostics: [Diagnostic] = []
     private var selectedHub: String?
     private var scrollOrigins: [Tab: CGPoint] = [:]
 
@@ -490,7 +487,7 @@ final class SettingsStore: ObservableObject {
     func tabDiagnostic(in tab: Tab, operation: OutboundOp? = nil) -> Diagnostic? {
         guard diagnosticOwner.tab == tab, diagnosticOwner.sheet == nil else { return nil }
         if let current = diagnostic(for: diagnosticOwner, operation: operation) { return current }
-        return tabActionDiagnostics[tab]?.last { operation == nil || $0.operation == operation }
+        return tabActionDiagnostics.last { operation == nil || $0.operation == operation }
     }
 
     func sheetDiagnostic(for owner: DiagnosticOwner, operation: OutboundOp? = nil) -> Diagnostic? {
@@ -522,25 +519,28 @@ final class SettingsStore: ObservableObject {
         if diagnostics != next { diagnostics = next }
     }
 
-    private func resetDiagnostics(tab: Tab, sheet: DiagnosticSheet? = nil) {
-        diagnosticOwner = .init(tab: tab, sheet: sheet)
+    private func resetDiagnostics(tab: Tab, sheet: DiagnosticSheet? = nil, newTabVisit: Bool = false) {
+        diagnosticOwner = .init(tab: tab, sheet: sheet, tabVisit: newTabVisit ? UUID() : diagnosticOwner.tabVisit)
         diagnostics.removeAll()
+        if newTabVisit { tabActionDiagnostics.removeAll() }
     }
 
-    private func reportCommandOutcome(_ message: String?, operation: OutboundOp, owner: DiagnosticOwner, kind: Diagnostic.Kind = .error) {
-        // An unmounted sheet cannot present its original result. Keep one per
-        // operation on the originating tab, never on a different sheet.
-        var next = tabActionDiagnostics[owner.tab, default: []].filter { $0.operation != operation }
-        if let message { next.append(.init(owner: owner, operation: operation, kind: kind, message: message)) }
-        tabActionDiagnostics[owner.tab] = next
-        reportDiagnostic(message, operation: operation, owner: owner, kind: kind)
+    private func reportCommandOutcome(_ message: String, operation: OutboundOp, owner: DiagnosticOwner) {
+        if isOpen, diagnosticOwner.tab == owner.tab, diagnosticOwner.tabVisit == owner.tabVisit,
+           diagnosticOwner.sheet == nil, owner.sheet != nil {
+            // The owning sheet was dismissed, but the user is still on its tab visit.
+            tabActionDiagnostics.removeAll { $0.operation == operation }
+            tabActionDiagnostics.append(.init(owner: diagnosticOwner, operation: operation, kind: .error, message: message))
+        } else {
+            reportDiagnostic(message, operation: operation, owner: owner)
+        }
     }
 
     func open(tab: Tab? = nil, hub: String? = nil) {
         app?.noteExplicitNavigation()
         if let tab, self.tab != tab {
             self.tab = tab
-            resetDiagnostics(tab: tab)
+            resetDiagnostics(tab: tab, newTabVisit: true)
         }
         if !isOpen { isOpen = true }
         let preferredHub: String?
@@ -562,7 +562,7 @@ final class SettingsStore: ObservableObject {
         subscription = .closed
         channelAuthority = nil
         channelInventory = nil
-        resetDiagnostics(tab: tab)
+        resetDiagnostics(tab: tab, newTabVisit: true)
         pairReadbacks.removeAll()
         app?.emit(.init(.closeSettings))
     }
@@ -669,7 +669,7 @@ final class SettingsStore: ObservableObject {
                   owned.contains(target.channel) || !present.contains(target.channel) else { continue }
             switch request.readback {
             case .waitingForReceipt where receipt.operation == request.wireOp.rawValue && receipt.committed == true &&
-                !receipt.failed && receipt.effect_unknown != true && matchesChannelReceipt(receipt, request: request):
+                !receipt.failed && !receipt.isOutcomeUnknown && matchesChannelReceipt(receipt, request: request):
                 request.readback = .projected
                 channelRequests[target] = request
             case .waitingForInventory(let expected) where refresh != nil && refresh == expected:
@@ -693,13 +693,13 @@ final class SettingsStore: ObservableObject {
     func settle(_ result: ReceiptTracker.Settlement, resolvedHubName: String?) {
         if let receipt = result.receipt { applyTestInventoryFailure(receipt) }
         if let submitted = submittedFields.removeValue(forKey: result.requestID), result.outcome == .committed,
-           result.receipt?.ok != false, result.receipt?.effect_unknown != true {
+           result.receipt?.ok != false {
             for (editor, draft) in submitted { app?.commit(editor, submitted: draft) }
         }
         if var request = channelRequests.values.first(where: { $0.id == result.requestID }) {
             let target = request.operation.target
             if request.requiresInventory, result.outcome == .committed, result.receipt?.ok != false,
-               result.receipt?.effect_unknown != true, case .waitingForReceipt = request.readback,
+               case .waitingForReceipt = request.readback,
                isCurrentChannelAuthority(target, fence: request.fence) {
                 // Preserve the commit and the original owner's action fence.
                 request.readback = .waitingForInventory(refresh: nil)
@@ -708,14 +708,14 @@ final class SettingsStore: ObservableObject {
             if request.action == .pair, result.outcome != .committed && result.outcome != .accepted { pairReadbacks[target] = nil }
             if isCurrentChannelAuthority(target, fence: request.fence) {
                 let receipt = result.receipt
-                let unknown = result.outcome == .unknown || receipt?.effect_unknown == true
+                let unknown = result.outcome == .unknown
                 let failed = result.outcome == .failed || receipt?.ok == false
                 if request.action == .test && unknown {
                     if let receipt, matchesChannelReceipt(receipt, request: request) {
                         let previous = testReadbacks[target]?.value
                         let warning = previous?.result.warning ?? receipt.channelTestWarning
-                        testReadbacks[target] = .init(fence: request.fence, value: .init(correlation: previous?.correlation,
-                            result: .init(outcome: .unknown, detail: nil, warning: warning)))
+                        testReadbacks[target] = .init(fence: request.fence, value: (previous?.requestID,
+                            .init(outcome: .unknown, detail: nil, warning: warning)))
                     } else if testReadbacks[target]?.value.result.outcome != .unknown {
                         reportChannelFailure("Test confirmation was not received. Refresh before trying again.", operation: request.operation,
                                              wireOp: request.wireOp, fence: request.fence, owner: request.diagnosticOwner)
@@ -777,9 +777,15 @@ final class SettingsStore: ObservableObject {
             submittedInvite = nil
         }
         guard ownsCommand, let command else { return }
-        if let id = command.appID { appActionResults[id] = Self.appActionResult(result) }
-        if result.op == .setupDisconnectAll { disconnectAppsResult = Self.appActionResult(result) }
-        let unknown = result.outcome == .unknown || result.receipt?.effect_unknown == true
+        if let id = command.appID {
+            appActionResults[id] = Self.appActionResult(result)
+            return
+        }
+        if result.op == .setupDisconnectAll {
+            disconnectAppsResult = Self.appActionResult(result)
+            return
+        }
+        let unknown = result.outcome == .unknown
         let unsuccessful = unknown || result.outcome == .failed || result.outcome == .authorityChanged || result.receipt?.ok == false
         if unsuccessful, let origin = command.failureOrigin {
             guard let hub = app?.hub(origin.hub), origin.sharesProfileAuthority(with: ControlFence(hub)) else { return }
@@ -799,8 +805,7 @@ final class SettingsStore: ObservableObject {
 
     private static func appActionResult(_ result: ReceiptTracker.Settlement) -> AppActionResult {
         let receipt = result.receipt
-        let unknown = result.outcome == .unknown || receipt?.outcome_unknown == true
-        return .init(ok: receipt?.ok, committed: receipt?.committed, outcomeUnknown: unknown,
+        return .init(ok: receipt?.ok, committed: receipt?.committed, outcomeUnknown: result.outcome == .unknown,
                      details: receipt?.app_outcomes ?? [], detached: receipt?.outcomes ?? [], removedCount: receipt?.removed,
                      detachStatus: receipt?.detach_status, localErrors: receipt?.local_errors ?? [], warning: receipt?.advisoryText, error: receipt?.error)
     }
@@ -1140,10 +1145,8 @@ final class SettingsStore: ObservableObject {
         return request.action
     }
 
-    func linkReusableBinding(_ displayed: ChannelSetupItem) { actOnChannel(.linkReusable, scope: .personal, displayed: displayed) }
-
     func actOnChannel(_ intent: ChannelAction, scope: ChannelScope, displayed: ChannelSetupItem,
-                      values: [String: String] = [:], inboundMode: String? = nil) {
+                      values: [String: String] = [:]) {
         guard let app, !app.draftEditFenceActive, let name = selectedChannelHub,
               let review = channelReview(.init(hub: name, channel: displayed.id)), sameChannel(displayed, review.row) else { return }
         let row = review.row
@@ -1161,7 +1164,7 @@ final class SettingsStore: ObservableObject {
         let filtered = values.filter { approvedKeys.contains($0.key) }
         let owner = authority.logicalIdentity
         let modeEditor = scope == .service ? deliveryModeField(row).map(AppStore.Editor.settingsChannelField) : nil
-        let mode = modeEditor.flatMap { app.drafts[$0]?.text.wrappedValue } ?? inboundMode
+        let mode = modeEditor.flatMap { app.drafts[$0]?.text.wrappedValue }
         func submittedText(for kind: ChannelField.Kind) -> OpaqueString? {
             switch kind {
             case .plugin(let key): return filtered[key].map(OpaqueString.init(wrappedValue:))
@@ -1307,33 +1310,37 @@ final class SettingsStore: ObservableObject {
     func applyPairCode(_ code: PairCodeFrame, receipt: ReceiptEnvelope) {
         guard receipt.op == "pair_code", receipt.pairing_phase != .final, !receipt.failed,
               [code.code, code.pairing_command, code.pairing_url, code.instruction].contains(where: { $0?.isEmpty == false }),
-              receipt.outcome_unknown != true, let request = channelReadbackRequest(receipt, action: .pair),
+              !receipt.isOutcomeUnknown, let request = channelReadbackRequest(receipt, action: .pair),
               isOpen, selectedChannelHub == request.operation.target.hub,
               request.diagnosticOwner.tab == tab else { return }
         pairReadbacks[request.operation.target] = .init(fence: request.fence, value: code)
     }
 
     func applyTestResult(_ result: ChannelTestFrame, receipt: ReceiptEnvelope) {
-        guard let correlation = ChannelTestCorrelation(preview: receipt),
-              let request = channelReadbackRequest(receipt, action: .test) else { return }
-        let outcome: ChannelTestResult.Outcome = if receipt.effect_unknown == true || receipt.outcome_unknown == true { .unknown }
+        guard let request = channelReadbackRequest(receipt, action: .test) else { return }
+        let outcome: ChannelTestResult.Outcome = if receipt.isOutcomeUnknown { .unknown }
             else if receipt.failed { .rejected }
             else if receipt.ok == true || receipt.committed == true { .sent }
             else { .unknown }
-        testReadbacks[request.operation.target] = .init(fence: request.fence, value: .init(correlation: correlation,
-            result: .init(outcome: outcome, detail: result.detail ?? receipt.error, warning: receipt.channelTestWarning)))
+        testReadbacks[request.operation.target] = .init(fence: request.fence, value: (RequestIdentity(request.id),
+            .init(outcome: outcome, detail: result.detail ?? receipt.error, warning: receipt.channelTestWarning)))
     }
 
     private func applyTestInventoryFailure(_ receipt: ReceiptEnvelope, settings: SettingsPayload? = nil) {
-        guard let hub = receipt.hub, let channel = receipt.channelID else { return }
+        guard receipt.op == "settings", receipt.operation == OutboundOp.channelTest.rawValue,
+              let requestID = receipt.requestIdentity, let hub = receipt.hub, let channel = receipt.channelID,
+              receipt.agreesWithChannel(channel), receipt.scope != .service, receipt.authority_changed != true else { return }
         let target = ChannelTarget(hub: hub, channel: channel)
-        guard let readback = testReadbacks[target], isCurrentChannelAuthority(target, fence: readback.fence),
-              let failure = readback.value.correlation?.inventoryFailure(final: receipt, settings: settings) else { return }
+        guard let readback = testReadbacks[target], readback.value.requestID == requestID,
+              isCurrentChannelAuthority(target, fence: readback.fence) else { return }
+        let inventory = settings.flatMap { payload in
+            payload.settings_hub == hub && payload.channel_inventory_status == .error ? payload.inventoryFailure : nil
+        }
+        let witnesses = [receipt.channelInventoryFailure, inventory].compactMap { $0 }
+        guard let failure = witnesses.first, witnesses.allSatisfy({ $0.testRequestID == requestID }) else { return }
         let previous = readback.value.result
         let next = ChannelTestResult(outcome: previous.outcome, detail: previous.detail, warning: failure.message)
-        if next != previous {
-            testReadbacks[target] = .init(fence: readback.fence, value: .init(correlation: readback.value.correlation, result: next))
-        }
+        if next != previous { testReadbacks[target] = .init(fence: readback.fence, value: (requestID, next)) }
     }
 
     func canDisableOrRemove(_ hub: Hub) -> Bool {
@@ -1862,7 +1869,8 @@ final class SettingsStore: ObservableObject {
         }
         guard let id = app.submit(action, fence: fence) else { return nil }
         commandRequests[action.op] = .init(id: id, failureOrigin: failureOrigin, diagnosticOwner: diagnosticOwner, appID: appID)
-        reportCommandOutcome(nil, operation: action.op, owner: diagnosticOwner)
+        tabActionDiagnostics.removeAll { $0.operation == action.op }
+        reportDiagnostic(nil, operation: action.op, owner: diagnosticOwner)
         return id
     }
 }

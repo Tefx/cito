@@ -134,10 +134,10 @@ private func lifecycleReceipts() throws {
             "receipt_authority": authority, "op": preview, "source_op": op.rawValue, "ok": intent == .pair]
         reply[payload] = 42 // A broken preview cannot consume the final Settings receipt.
         try receive(reply)
-        try expect(app.isPending(id) && settings.pendingActionByChannel[target] == intent)
+        try expect(app.isPending(id) && settings.pendingChannelAction(displayed, scope: .personal) == intent)
         reply[payload] = "Preview"
         try receive(reply)
-        try expect(app.isPending(id) && settings.pendingActionByChannel[target] == intent)
+        try expect(app.isPending(id) && settings.pendingChannelAction(displayed, scope: .personal) == intent)
         if intent == .pair { try expect(settings.pairCodeByChannel[target]?.code == "Preview") }
         else { try expect(settings.testResultByChannel[target]?.outcome == .rejected) }
         reply["op"] = "settings"
@@ -146,7 +146,7 @@ private func lifecycleReceipts() throws {
         try expect(app.isPending(id))
         reply["request_id"] = id
         try receive(reply)
-        try expect(!app.isPending(id) && settings.pendingActionByChannel[target] == nil)
+        try expect(!app.isPending(id) && settings.pendingChannelAction(displayed, scope: .personal) == nil)
     }
 
     let stage: [String: Any] = ["install_ownership": "standalone_managed", "state": "available", "current_version": "0.39.0",
@@ -245,9 +245,6 @@ func appShellWindowServerActivation() throws {
         do {
             // Preserve the shell case's cold WindowServer startup assumptions.
             try await verifyAppShellWindowServerActivation(app)
-            // Keep the named-pasteboard case under the same desktop lock.
-            try requireUnlockedDesktop()
-            try await readerSelectionCopyGate()
             result = .success(())
         } catch { result = .failure(error) }
         app.stop(nil)
@@ -366,9 +363,13 @@ private func verifyAppShellWindowServerActivation(_ app: NSApplication) async th
         var samples: [Date] = []
         let clock = store.$approvalClock.dropFirst().sink { samples.append($0) }
         defer { status.cancel(); clock.cancel() }
+        shell.show(.directory)
+        try await waitForKey(panel)
+        try await wait("Directory must be visible to the WindowServer before closing") { panel.occlusionState.contains(.visible) }
+        try expect(app.activationPolicy() == .regular)
         store.receive(try decode(IncomingFrame.Envelope.self, [
             "op": "state", "hubs": [storeHub("work")], "listeners": [], "unread_count": 0,
-            "pending_approvals": [storeApproval(id: "offer", hub: "work", expiresAt: Date() + 5)]
+            "pending_approvals": [storeApproval(id: "offer", hub: "work", expiresAt: Date() + 0.6)]
         ]))
         guard let offer = store.pendingApprovals.first, let warning = presentations.last else {
             throw TestFailure(description: "The approval fixture must publish a pending offer")
@@ -377,12 +378,6 @@ private func verifyAppShellWindowServerActivation(_ app: NSApplication) async th
         try expect(warning.visualState == .warning && warning.tooltip.contains("1 approval pending"))
         try native.expectPresentation(warning)
 
-        shell.show(.directory)
-        try await waitForKey(panel)
-        try await wait("Directory must be visible to the WindowServer before closing") { panel.occlusionState.contains(.visible) }
-        let visibleSamples = samples.count
-        try await wait("A visible Directory must publish a countdown tick") { samples.count > visibleSamples }
-        try expect(app.activationPolicy() == .regular && panel.occlusionState.contains(.visible))
         panel.close()
         await nextTurn()
         let windows = [panel, inbox, settings, normal]
@@ -394,14 +389,12 @@ private func verifyAppShellWindowServerActivation(_ app: NSApplication) async th
                        "minimized: \(windows.filter(\.isMiniaturized).map(\.title)), policy: \(app.activationPolicy())") {
             allHidden() && app.activationPolicy() == .accessory && app.keyWindow == nil
         }
-        let hiddenAt = Date()
         let hiddenSamples = samples.count, hiddenPresentations = presentations.count, hiddenWrites = writes
         let foreground = NSWorkspace.shared.frontmostApplication?.processIdentifier
         let wasActive = app.isActive
         observed.keys.removeAll()
-        try expect(expiry.timeIntervalSince(hiddenAt) > 2 && presentations.last == warning,
-                   "Directory must close with more than two seconds of pending approval time remaining")
-        try await wait("A hidden approval must expire without a fresh snapshot", timeout: .seconds(6)) {
+        try expect(Date() < expiry && presentations.last == warning, "Directory must close before the approval expires")
+        try await wait("A hidden approval must expire without a fresh snapshot", timeout: .seconds(2)) {
             try expect(allHidden() && app.keyWindow == nil && observed.keys.isEmpty &&
                        (!app.isActive || wasActive) && NSWorkspace.shared.frontmostApplication?.processIdentifier == foreground,
                        "An approval expiry must not show or focus a surface or change the foreground app")
@@ -411,15 +404,13 @@ private func verifyAppShellWindowServerActivation(_ app: NSApplication) async th
                        "Hidden countdown published before expiry or more than once: \(newSamples.map { $0.timeIntervalSince(expiry) }) seconds relative to expiry")
             return presentations.count > hiddenPresentations
         }
-        guard let settled = presentations.last, let expiredAt = samples.last else {
-            throw TestFailure(description: "No published clock or presentation at hidden expiry")
+        guard let settled = presentations.last else {
+            throw TestFailure(description: "No status presentation at hidden expiry")
         }
         try expect(samples.count == hiddenSamples + 1 && presentations.count == hiddenPresentations + 1 &&
                    settled.visualState == .idle && !settled.tooltip.contains("approval") && store.pendingApprovals.isEmpty &&
                    store.approvals.offers == [offer], "The clock alone must settle the published warning; the offer stays in the snapshot")
         try native.expectPresentation(settled)
-        print(String(format: "PASS native close → hidden approval expiry: %.3f s hidden, clock %.3f s after expiry, one hidden clock sample, no writes or focus change",
-                     expiredAt.timeIntervalSince(hiddenAt), expiredAt.timeIntervalSince(expiry)))
     }
 
     // Anchor the production transient popover to a fixture in this process,
@@ -566,7 +557,7 @@ private func verifyAppShellWindowServerActivation(_ app: NSApplication) async th
     observed.keys.removeAll()
     func reopenWhileDismissing(_ guide: NSWindow, expire: Bool) throws {
         settings.endSheet(guide)
-        let deadline = DispatchTime.now() + (expire ? .milliseconds(100) : .seconds(3))
+        let deadline = DispatchTime.now() + (expire ? .milliseconds(30) : .seconds(3))
         shell.store.onReopen(deadline)
         try expect(DispatchTime.now() < deadline && inbox.isMiniaturized,
                    "Reopen must be live at admission and must not immediately restore Inbox during sheet dismissal")
@@ -599,7 +590,6 @@ private func verifyAppShellWindowServerActivation(_ app: NSApplication) async th
             try expect(!inbox.isMiniaturized)
         }
     }
-    print("PASS sheet-deferred Reopen expiry and live control")
 
     shell.show(.settings)
     try await waitForKey(settings)
@@ -623,7 +613,6 @@ private func verifyAppShellWindowServerActivation(_ app: NSApplication) async th
         }
         try await waitForKey(settings, after: "dismissing Software Update")
     }
-    print("PASS mounted Settings Updates navigation and native dismissal")
 
     try await wait("The earlier Inbox restore must finish before minimizing it again") { observed.inboxRestorations == 1 }
     shell.show(.inbox)

@@ -156,31 +156,6 @@ struct PairCodeFrame: Decodable {
 }
 struct ChannelTestFrame: Decodable { let detail: String? }
 
-/// Identity of a Test's first frame; the final Settings receipt may carry
-/// an independent failure to refresh inventory after a successful delivery.
-struct ChannelTestCorrelation: Equatable {
-    let request: RequestIdentity
-    let hub: String, channel: String
-
-    init?(preview: ReceiptEnvelope) {
-        guard preview.op == "channel_test_result", let request = preview.requestIdentity,
-              let hub = preview.hub, let channel = preview.channelID, preview.agreesWithChannel(channel),
-              preview.scope != .service, preview.authority_changed != true else { return nil }
-        self.request = request; self.hub = hub; self.channel = channel
-    }
-
-    func inventoryFailure(final: ReceiptEnvelope, settings: SettingsPayload? = nil) -> ChannelInventoryFailure? {
-        guard final.op == "settings", final.operation == OutboundOp.channelTest.rawValue,
-              final.requestIdentity == request, final.hub == hub, final.channelID == channel,
-              final.agreesWithChannel(channel), final.scope != .service, final.authority_changed != true else { return nil }
-        let inventory = settings.flatMap { payload in
-            payload.settings_hub == hub && payload.channel_inventory_status == .error ? payload.inventoryFailure : nil
-        }
-        let witnesses = [final.channelInventoryFailure, inventory].compactMap { $0 }
-        guard witnesses.allSatisfy({ $0.testRequestID == request }) else { return nil }
-        return witnesses.first
-    }
-}
 struct ActivityMessageBody: Decodable {
     let message: String
     @OptionalProjection var seq: Int64?

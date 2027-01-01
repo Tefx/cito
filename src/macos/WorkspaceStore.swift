@@ -689,10 +689,10 @@ final class WorkspaceStore: ObservableObject {
         if let draft, changed.contains(draft.pin.authority.hub) {
             composerStatus = .blocked("The Hub or account changed. Your draft is preserved.")
         }
-        if activeDraft == nil {
-            let owners = parkedDrafts.keys.filter { currentDraftAuthority($0.hub).flatMap(ComposerAttempts.Owner.init) == $0 }
-            if owners.count == 1, let owner = owners.first { restoreComposer(owner) }
-        }
+        let installed = Set(snapshot.hubs.map(\.name))
+        parkedDrafts = parkedDrafts.filter { installed.contains($0.key.hub) }
+        parkedRenames = parkedRenames.filter { installed.contains($0.key.hub) }
+        restoreAvailableComposer()
         let added = next.keys.filter { authorityByHub[$0] == nil }
         let scopeAuthorityChanged = (changed + added).contains(where: observesHub)
         if let enrollment, next[enrollment.authority.hub] != enrollment.authority { retireEnrollment() }
@@ -1201,8 +1201,7 @@ final class WorkspaceStore: ObservableObject {
             if let host = target.host { command = .attachment(listenerID: listener, hostID: host.wrappedValue, action: verb) }
             else if let title { command = .node(listenerID: listener, action: .rename(title: title)) }
             else { return nil }
-            guard let data = try? JSONEncoder().encode(command),
-                  let wire = try? JSONSerialization.jsonObject(with: data) else { return nil }
+            guard let wire = command.wireValue else { return nil }
             fields["command"] = wire
             fields["expected_node_control"] = review.wireValue
             op = .control
@@ -1337,7 +1336,7 @@ final class WorkspaceStore: ObservableObject {
     private func settleInspectorRename(_ result: ReceiptTracker.Settlement) {
         guard let rename = inspectorRename, let submission = rename.submission, submission.id == result.requestID else { return }
         inspectorRename?.submission = nil
-        if result.outcome == .committed, let receipt = result.receipt,
+        if result.outcome == .committed, let receipt = result.receipt, !receipt.failed, receipt.ok == true,
            receipt.target?.hub == rename.peer.hub,
            receipt.target?.listener_id?.utf8.elementsEqual(rename.target.listener.wrappedValue.utf8) == true {
             app?.commit(.rename, submitted: submission.draft)
@@ -1673,8 +1672,9 @@ final class WorkspaceStore: ObservableObject {
               let authority = currentDraftAuthority(hub), let owner = ComposerAttempts.Owner(authority) else { return false }
         if let activeDraft, draft == nil { parkComposer(activeDraft) }
         if activeDraft == nil, let parked = parkedDrafts[owner] {
-            guard parked.draft.pin.target.utf8.elementsEqual(target.utf8), parked.draft.pin.origin == origin else { return false }
             restoreComposer(owner)
+            guard activeDraft != nil, parked.draft.pin.target.utf8.elementsEqual(target.utf8),
+                  parked.draft.pin.origin == origin else { return false }
         }
         if let draft {
             if draft.pin.authority.hub == hub && draft.pin.target.utf8.elementsEqual(target.utf8) && draft.pin.origin == origin { return true }
@@ -1732,6 +1732,19 @@ final class WorkspaceStore: ObservableObject {
         composerStatus = .ready
     }
 
+    private func restoreAvailableComposer(afterClosing closedHub: String? = nil) {
+        guard activeDraft == nil else { return }
+        let owners = parkedDrafts.keys.filter { currentDraftAuthority($0.hub).flatMap(ComposerAttempts.Owner.init) == $0 }
+        if owners.count == 1, let owner = owners.first {
+            restoreComposer(owner)
+        } else if let closedHub, let owner = owners.first(where: { $0.hub == closedHub }) ??
+            owners.min(by: { $0.hub < $1.hub }) {
+            // Closing a draft advances to another available one. Passive Hub
+            // updates alone don't choose between several different owners.
+            restoreComposer(owner)
+        }
+    }
+
     private func restoreComposer(_ owner: ComposerAttempts.Owner) {
         guard let app, activeDraft == nil, var parked = parkedDrafts[owner],
               let authority = currentDraftAuthority(owner.hub), ComposerAttempts.Owner(authority) == owner,
@@ -1759,6 +1772,7 @@ final class WorkspaceStore: ObservableObject {
         self.draft = nil
         replySource = nil
         composerDisplayTarget = nil
+        restoreAvailableComposer(afterClosing: draft.pin.authority.hub)
     }
 
     var sendProtectionDeadline: Date? { draft?.protectionDeadline }

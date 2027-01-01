@@ -353,6 +353,10 @@ private struct AppActionFeedback: View {
         if result.warning != nil && !pending && result.localErrors.isEmpty && notable.isEmpty {
             lines.append("Some follow-up work could not be verified. Review the current setup.")
         }
+        if [.rejected, .partial, .unknown].contains(result.outcome),
+           let error = result.error?.trimmedWhitespace, !error.isEmpty, !lines.contains(error) {
+            lines.append(error)
+        }
         message = lines.joined(separator: "\n")
     }
 

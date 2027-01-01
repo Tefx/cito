@@ -74,7 +74,7 @@ final class AppStore: ObservableObject {
     }
 
     private struct Restart {
-        enum Phase { case offered, submitted([Editor: Draft]?), handingOver([Editor: Draft]?) }
+        enum Phase { case offered, submitted(fenced: Bool), handingOver(fenced: Bool) }
         let token: OpaqueString
         let deadline: DispatchTime
         let fixtureDeadline: Date?
@@ -133,7 +133,12 @@ final class AppStore: ObservableObject {
     @Published private(set) var alert: AppAlert?
     @Published private(set) var confirmation: ConfirmationRequest?
     @Published private(set) var drafts: [Editor: Draft] = [:]
-    var draftEditFenceActive: Bool { capturedRestartDrafts != nil }
+    var draftEditFenceActive: Bool {
+        switch restart?.phase {
+        case .submitted(true), .handingOver(true): true
+        default: false
+        }
+    }
     @Published private(set) var approvals = ApprovalProjection()
     @Published private(set) var approvalClock = Date()
     @Published private(set) var shortcut: GlobalHotKey.Preference?
@@ -167,12 +172,6 @@ final class AppStore: ObservableObject {
     var restartHandoverInProgress: Bool {
         if case .handingOver = restart?.phase { return true }
         return false
-    }
-    var capturedRestartDrafts: [Editor: Draft]? {
-        switch restart?.phase {
-        case .submitted(let drafts), .handingOver(let drafts): drafts
-        case .offered, nil: nil
-        }
     }
 
     init(transport: Transport = Transport(), now: (() -> Date)? = nil, writer: Writer? = nil) {
@@ -751,15 +750,15 @@ final class AppStore: ObservableObject {
 
     func expireRestart() {
         guard let restart, restartExpired(restart), !restartHandoverInProgress else { return }
-        if capturedRestartDrafts != nil {
+        if draftEditFenceActive {
             notice("Restart outcome unknown", "Restart was not confirmed before the request expired. Review the update status before trying again.")
         }
         retireRestart()
     }
 
     private func observeHandover() {
-        guard let restart, case .submitted(let captured) = restart.phase else { return }
-        self.restart?.phase = .handingOver(captured)
+        guard let restart, case .submitted(let fenced) = restart.phase else { return }
+        self.restart?.phase = .handingOver(fenced: fenced)
         restartTimer?.invalidate()
         restartTimer = nil
     }
@@ -782,7 +781,7 @@ final class AppStore: ObservableObject {
             return
         }
         let id = token.wrappedValue
-        restart?.phase = .submitted(confirm ? drafts : nil)
+        restart?.phase = .submitted(fenced: confirm)
         if submit(.init(.confirmStagedRestart, fields: ["restart_request": id, "request_id": id, "confirm": confirm]),
                   deadline: current.deadline) == nil { retireRestart() }
     }

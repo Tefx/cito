@@ -262,9 +262,9 @@ final class ReceiptTracker {
             if case .directory(let directory) = envelope.frame {
                 projected = value.directoryActivity ? directory.activity.activity != nil : directory.directory != nil
             } else { projected = false }
-            let lost = !projected && !receipt.failed && receipt.authority_changed != true && receipt.outcome_unknown != true
+            let lost = !projected && !receipt.failed && receipt.authority_changed != true && !receipt.isOutcomeUnknown
             if lost && directoryAttempt.fail(id, retryable: true) { followUp = .retryDirectory(scope) }
-            else if !projected || receipt.failed || receipt.authority_changed == true || receipt.outcome_unknown == true {
+            else if !projected || receipt.failed || receipt.authority_changed == true || receipt.isOutcomeUnknown {
                 _ = directoryAttempt.fail(id, retryable: false)
             } else { directoryAttempt.succeed(id) }
             outcome = lost ? .unknown : Self.outcome(receipt, acceptedPayload: projected)
@@ -280,7 +280,7 @@ final class ReceiptTracker {
 
     private static func outcome(_ receipt: ReceiptEnvelope, acceptedPayload: Bool) -> Outcome {
         if receipt.authority_changed == true { return .authorityChanged }
-        if receipt.outcome_unknown == true { return .unknown }
+        if receipt.isOutcomeUnknown { return .unknown }
         if receipt.committed == true { return .committed }
         if receipt.failed { return .failed }
         return receipt.ok == true || acceptedPayload ? .accepted : .unknown
@@ -311,7 +311,7 @@ final class ReceiptTracker {
             (receipt.op == "directory" && pending.op.isDirectoryQuery) ||
             (receipt.op == "settings" && (channel != nil || pending.settingsReceiptAlias || pending.op == .openSettings)) else { return false }
         guard pending.op.isDirectoryQuery || implied != nil || receipt.failed || receipt.ok != nil ||
-            receipt.committed != nil || receipt.outcome_unknown == true || receipt.authority_changed == true ||
+            receipt.committed != nil || receipt.isOutcomeUnknown || receipt.authority_changed == true ||
             (pending.op == .openSettings && receipt.op == "settings") else { return false }
 
         var submitted = pending.target
