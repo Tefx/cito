@@ -123975,7 +123975,7 @@ phases:
       was fixed in 8184c706 (docs/DESIGN.md:460).'
   - id: v141.visual
     name: Blind PNG-first Option C comparison on baseline, approved plates and final
-    status: claimed
+    status: done
     description: 'step_type: review
 
       repo_change_policy: no_repo_change
@@ -124026,6 +124026,19 @@ phases:
     agent: uiux-auditor
     claimed_by: uiux-auditor
     claimed_at: '2027-01-01T11:13:50.975094Z'
+    done_at: '2027-01-01T12:28:36.659253+00:00'
+    evidence: 'Initial visual.report.json (sha256=cb73cffee4cb8468ef45898d29bfb5758d1c1e6c1854b9453a19bf7a3c55e14f,
+      at 806bf2a7) found 1 MUST_FIX contrast defect in d23-light.png (3.4982:1). Fixed
+      across 8184c706 (persistent helper text) and 795fb577 (persistent primary Bot
+      Token label above placeholder-free SecureField and sibling TextField in src/macos/SettingsChannelsView.swift,
+      plus tools/capture_screenshots.py sample pairs). Validated DELTA visual-delta.report.json
+      (sha256=ac72dfb69a458484860f7efafd8376191f78f87971c670a1ea059f00cf7a2727, validator
+      exit 0, valid:true, binding_checked:true, evidence_disposition=POSITIVE_EVIDENCE)
+      at 795fb57793296cb8f55f595d151c0c4906391616 (zero view/UI/gallery/asset changes
+      in 795fb577..2b55e2cd). Independent d23 Light/Dark ratios: Bot Token 12.4496/12.7178,
+      preservation helper 8.3833/9.3253, Save Gateway Token 5.1686/4.9509, Editing
+      6.1544/6.6646. Option C gallery 60/60 shots, 71/71 PNG checksums, 9/9 approved
+      plate checksums, 194/194 contrast checks passed (0 below threshold).'
   - id: v141.gate
     name: Independent V141 FULL acceptance on all 35 obligations
     status: claimed
