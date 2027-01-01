@@ -867,11 +867,17 @@ fn directory_resolver_membership_and_address_revision_follow_only_relevant_hubs(
     s.action(&json!({"op":"setup_set_default_hub","hub":"local"}))?;
     let ui = Arc::new(UiMailbox::default());
     s.companion.mailbox = Some(ui.clone());
-    let joined = s.listen(
-        "work",
+    // Keep Alice's node online independently of this daemon's account switch.
+    let work_slot = s.slot("work")?.clone();
+    let peer_state = LocalState::open(&f.root.join("peer"))?;
+    let joined = registration::register_endpoint(
+        &peer_state,
+        &work_slot,
+        "peer",
         &json!({"about":"Membership review","scope":"workspace"}),
         &json!({"harness":"agent","session_id":"membership"}),
     )?;
+    work_slot.directory()?;
     let id = string(&joined, "canonical_listener_id");
     let query = |s: &mut DaemonService, selector: &str| -> Result<Value, String> {
         s.action(&json!({"op":"query_directory","hub":selector,"query":"Membership review","request_id":selector}))?;
@@ -907,6 +913,8 @@ fn directory_resolver_membership_and_address_revision_follow_only_relevant_hubs(
     );
     assert_eq!(folded["effective_scope"]["hubs"], json!(["work"]));
     let first_row = row(&exact)?;
+    assert_eq!(first_row["is_self_principal"], true);
+    assert!(!first_row["scope_generation"].is_null());
     assert_eq!(
         crate::core::primitives::split_scoped_id(string(&first_row, "display_address"))
             .map(|(hub, _)| hub),
