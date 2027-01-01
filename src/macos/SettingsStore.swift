@@ -1326,18 +1326,25 @@ final class SettingsStore: ObservableObject {
             .init(outcome: outcome, detail: result.detail ?? receipt.error, warning: receipt.channelTestWarning)))
     }
 
-    private func applyTestInventoryFailure(_ receipt: ReceiptEnvelope, settings: SettingsPayload? = nil) {
+    static func testInventoryFailure(for target: ChannelTarget, requestID: RequestIdentity,
+                                     receipt: ReceiptEnvelope, settings: SettingsPayload? = nil) -> ChannelInventoryFailure? {
         guard receipt.op == "settings", receipt.operation == OutboundOp.channelTest.rawValue,
-              let requestID = receipt.requestIdentity, let hub = receipt.hub, let channel = receipt.channelID,
-              receipt.agreesWithChannel(channel), receipt.scope != .service, receipt.authority_changed != true else { return }
-        let target = ChannelTarget(hub: hub, channel: channel)
-        guard let readback = testReadbacks[target], readback.value.requestID == requestID,
-              isCurrentChannelAuthority(target, fence: readback.fence) else { return }
+              receipt.requestIdentity == requestID, receipt.hub == target.hub, receipt.channelID == target.channel,
+              receipt.agreesWithChannel(target.channel), receipt.scope != .service, receipt.authority_changed != true else { return nil }
         let inventory = settings.flatMap { payload in
-            payload.settings_hub == hub && payload.channel_inventory_status == .error ? payload.inventoryFailure : nil
+            payload.settings_hub == target.hub && payload.channel_inventory_status == .error ? payload.inventoryFailure : nil
         }
         let witnesses = [receipt.channelInventoryFailure, inventory].compactMap { $0 }
-        guard let failure = witnesses.first, witnesses.allSatisfy({ $0.testRequestID == requestID }) else { return }
+        guard witnesses.allSatisfy({ $0.testRequestID == requestID }) else { return nil }
+        return witnesses.first
+    }
+
+    private func applyTestInventoryFailure(_ receipt: ReceiptEnvelope, settings: SettingsPayload? = nil) {
+        guard let hub = receipt.hub, let channel = receipt.channelID else { return }
+        let target = ChannelTarget(hub: hub, channel: channel)
+        guard let readback = testReadbacks[target], let requestID = readback.value.requestID,
+              isCurrentChannelAuthority(target, fence: readback.fence),
+              let failure = Self.testInventoryFailure(for: target, requestID: requestID, receipt: receipt, settings: settings) else { return }
         let previous = readback.value.result
         let next = ChannelTestResult(outcome: previous.outcome, detail: previous.detail, warning: failure.message)
         if next != previous { testReadbacks[target] = .init(fence: readback.fence, value: (requestID, next)) }

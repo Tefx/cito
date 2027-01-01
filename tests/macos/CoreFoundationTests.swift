@@ -153,6 +153,91 @@ private func inboundFrames() throws {
 }
 
 @MainActor
+private func realChannelTestCorrelation(_ path: String) throws {
+    let lines = try Data(contentsOf: URL(fileURLWithPath: path)).split(separator: 10)
+    try expect(lines.count == 4, "Expected two original mailbox frames per typed ID")
+    let frames = try lines.map { try JSONDecoder().decode(IncomingFrame.Envelope.self, from: Data($0)) }
+    let numeric9 = try JSONDecoder().decode(RequestIdentity.self, from: Data("9".utf8))
+    let string9 = RequestIdentity("9")
+    let previewIDs = [frames[0].receipt.requestIdentity, frames[2].receipt.requestIdentity]
+    let finalIDs = [frames[1].receipt.requestIdentity, frames[3].receipt.requestIdentity]
+    try expect(previewIDs == [numeric9, string9] && finalIDs == previewIDs)
+
+    let target = SettingsStore.ChannelTarget(hub: "work", channel: "fixture")
+    let warning = "Hub internal error"
+    let finals = try [1, 3].map { index -> SettingsPayload in
+        let preview = frames[index - 1], final = frames[index]
+        guard case .channelTestResult = preview.frame, case .settings(let readback) = final.frame,
+              let payload = readback.settings else {
+            throw TestFailure(description: "Expected a real Test receipt followed by its Settings inventory diagnostic")
+        }
+        try expect(preview.receipt.op == "channel_test_result" && preview.receipt.ok == true && preview.receipt.committed == true)
+        try expect(final.receipt.op == "settings" && final.receipt.committed == true)
+        try expect(payload.channel_inventory_status == .error && payload.channels?.first?.can_test == false)
+        return payload
+    }
+    for (i, id) in [numeric9, string9].enumerated() {
+        for (j, payload) in finals.enumerated() {
+            let failure = SettingsStore.testInventoryFailure(for: target, requestID: id, receipt: frames[2 * j + 1].receipt, settings: payload)
+            let expected = ChannelInventoryFailure(message: warning, testRequestID: id)
+            try expect(failure == (i == j ? expected : nil), "Wrong Test inventory diagnostic for typed ID pair \(i) → \(j)")
+        }
+    }
+
+    // Seed the pre-command inventory; the captured failure no longer has an actionable row.
+    // Use the producer's live authority (which changes on each snapshot capture).
+    guard let authority = finals[1].hubs.first(where: { $0.name == target.hub })?.action_authority,
+          case .channelTestResult(let preview) = frames[2].frame else {
+        throw TestFailure(description: "Missing captured Hub authority or string Test preview")
+    }
+    let hub = storeHub(target.hub, ["url": authority.endpoint, "endpoint": authority.endpoint,
+        "auth_mode": authority.auth_mode, "authority_epoch": authority.epoch,
+        "principal_id": authority.principal_id as Any? ?? NSNull(), "action_authority": authority.wireValue])
+    let row: [String: Any] = ["id": target.channel, "display_name": "Fixture", "sf_symbol": "tray", "tint": "teal",
+        "enabled": true, "configured": true, "status": "ready", "detail": "", "hub_provided": true,
+        "pairing_supported": false, "fields": [], "can_edit_personal": true, "can_test": true,
+        "channel_authority": authority.wireValue, "channel_binding_revision": "fixture-binding"]
+    var requestIDs = ["open-work-settings", "9"].makeIterator()
+    var sent: [OutboundRequest.Prepared] = []
+    let app = AppStore(makeRequestID: { requestIDs.next() ?? "" }, writer: { request, _, _ in sent.append(request) })
+    let settings = app.settings
+    app.receive(try frame("state", ["hubs": [hub], "listeners": [], "composer_reconcile_only": true]))
+    settings.open(tab: .channels, hub: target.hub)
+    try expect(sent.count == 1 && sent.last?.requestID == "open-work-settings")
+    let seed = receiptSettings.merging(["hubs": [hub], "settings_hub": target.hub, "channels": [row]]) { _, new in new }
+    app.receive(try frame("settings", ["request_id": "open-work-settings", "operation": "open_settings", "hub": target.hub, "settings": seed]))
+    guard let displayed = settings.channels(.personal).first, let beforePayload = settings.payload,
+          let beforeInventory = settings.channelInventory else {
+        throw TestFailure(description: "Missing actionable fixture inventory")
+    }
+    settings.actOnChannel(.test, scope: .personal, displayed: displayed)
+    try expect(sent.count == 2 && sent.last?.requestID == "9" && app.isPending("9"))
+    try expect(settings.pendingChannelAction(displayed, scope: .personal) == .test)
+
+    for numericFrame in frames.prefix(2) {
+        app.receive(numericFrame)
+        try expect(app.isPending("9") && settings.pendingChannelAction(displayed, scope: .personal) == .test,
+                   "A numeric receipt must not settle the native string waiter")
+        try expect(settings.testResultByChannel.isEmpty && settings.channelFailure(displayed, scope: .personal) == nil,
+                   "A numeric receipt must not publish a native Test result or diagnostic")
+        try expect(settings.payload == beforePayload && settings.channelInventory == beforeInventory,
+                   "An identified numeric receipt must not become a passive Settings refresh")
+    }
+    // Exercise the Settings ingress guard independently of AppStore's routing guard.
+    settings.apply(finals[0], receipt: frames[1].receipt)
+    try expect(settings.payload == beforePayload && settings.channelInventory == beforeInventory,
+               "Settings must reject an identified numeric receipt even when applied directly")
+
+    app.receive(frames[2])
+    try expect(app.isPending("9") && settings.testResultByChannel[target] ==
+               .init(outcome: .sent, detail: preview.detail, warning: frames[2].receipt.channelTestWarning))
+    app.receive(frames[3])
+    try expect(!app.isPending("9") && settings.pendingChannelAction(displayed, scope: .personal) == nil)
+    try expect(settings.testResultByChannel[target] == .init(outcome: .sent, detail: preview.detail, warning: warning))
+    try expect(settings.payload == finals[1] && settings.channelInventory?.status == .error)
+}
+
+@MainActor
 private func roundTrip(_ request: OutboundRequest) throws -> [String: Any] {
     let pipe = Pipe()
     let transport = Transport(output: pipe.fileHandleForWriting)
@@ -865,6 +950,12 @@ struct CoreFoundationTests {
             ("Activity held reasons remain distinct and readable", activityHeldReasons),
             ("Design-system token contrast in light, dark, and high contrast", designTokens)
         ]
+        if let directory = ProcessInfo.processInfo.environment["CITO_TEST_SNAPSHOT_DIR"] {
+            let path = URL(fileURLWithPath: directory).appendingPathComponent("channel-test.ndjson").path
+            tests.append(("Original Rust Channel Test frames match both exact ID types and reject both cross-type pairs", { try realChannelTestCorrelation(path) }))
+        } else {
+            print("SKIP Original Rust Channel Test frames (CITO_TEST_SNAPSHOT_DIR unset)")
+        }
         if !headless {
             tests += [
                 ("Editorial primitives fit compact content with header, disclosure, and actions", editorialPrimitives),

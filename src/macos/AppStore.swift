@@ -94,6 +94,7 @@ final class AppStore: ObservableObject {
     typealias Writer = @MainActor (OutboundRequest.Prepared, DispatchTime?, (@MainActor @Sendable (String?) -> Void)?) -> Void
     private let transport: Transport
     private let write: Writer
+    private let makeRequestID: () -> String
     let now: () -> Date
     private let fixtureClock: (() -> Date)?
     private var lifecycle = Lifecycle.unstarted
@@ -174,8 +175,10 @@ final class AppStore: ObservableObject {
         return false
     }
 
-    init(transport: Transport = Transport(), now: (() -> Date)? = nil, writer: Writer? = nil) {
+    init(transport: Transport = Transport(), now: (() -> Date)? = nil,
+         makeRequestID: @escaping () -> String = { UUID().uuidString }, writer: Writer? = nil) {
         self.transport = transport
+        self.makeRequestID = makeRequestID
         fixtureClock = now
         self.now = now ?? Date.init
         write = writer ?? { transport.write($0, before: $1, onFailure: $2) }
@@ -373,7 +376,7 @@ final class AppStore: ObservableObject {
         let current = fence?()
         guard fence == nil || current != nil else { return nil }
         var action = request
-        if action.requestID == nil { action.fields["request_id"] = UUID().uuidString }
+        if action.requestID == nil { action.fields["request_id"] = makeRequestID() }
         do {
             let prepared = try receipts.prepare(action, fence: current, directory: directory)
             guard let id = prepared.requestID else { return nil }
