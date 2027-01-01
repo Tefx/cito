@@ -2933,7 +2933,10 @@ fn automatic_hub_edit_admits_workspace_scope_for_reviewed_oidc() -> Result<(), S
         listener,
         [
             (200, json!({"ok":true,"auth_mode":"none"})),
-            (200, json!({"ok":true,"auth_mode":"oidc","oidc":{"issuer":url,"client_id":"client"}})),
+            (
+                200,
+                json!({"ok":true,"auth_mode":"oidc","oidc":{"issuer":url,"client_id":"client"}}),
+            ),
         ],
     );
     let edit = json!({"op":"setup_save_hub","edit":true,"original_name":"work",
@@ -2942,7 +2945,10 @@ fn automatic_hub_edit_admits_workspace_scope_for_reviewed_oidc() -> Result<(), S
     let stale = service.action(&edit);
     let unchanged = service.raw_config()?;
     let saved = service.action(&edit);
-    assert!(matches!(stale, Err(ref error) if error.starts_with("STALE_GENERATION:")), "{stale:?}");
+    assert!(
+        matches!(stale, Err(ref error) if error.starts_with("STALE_GENERATION:")),
+        "{stale:?}"
+    );
     assert_eq!(unchanged, before);
     assert_eq!(saved?["committed"], true);
     server.join().unwrap()?;

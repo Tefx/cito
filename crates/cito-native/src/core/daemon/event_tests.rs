@@ -2542,7 +2542,10 @@ fn failed_setup_remove_emits_partial_settings_receipt() -> Result<(), String> {
     assert_eq!(result["ok"], false, "{result}");
     assert_eq!(result["removed"], 1, "{result}");
     assert_eq!(result["detach_status"], "pending", "{result}");
-    assert!(string(&result, "error").contains("Local stop blocked"), "{result}");
+    assert!(
+        string(&result, "error").contains("Local stop blocked"),
+        "{result}"
+    );
     let frames: Vec<Value> = mailbox
         .pending
         .lock()
@@ -2557,9 +2560,22 @@ fn failed_setup_remove_emits_partial_settings_receipt() -> Result<(), String> {
     assert_eq!(frame["op"], "settings", "{frame}");
     assert_eq!(frame["source_op"], "setup_remove_app");
     assert!(frame["settings"].is_object(), "{frame}");
-    assert_eq!(frame["warning"], "Post-removal cleanup incomplete", "{frame}");
-    assert_eq!(frame["warnings"], json!(["agent: Post-removal cleanup incomplete"]));
-    for key in ["committed", "ok", "removed", "detach_status", "warnings", "error"] {
+    assert_eq!(
+        frame["warning"], "Post-removal cleanup incomplete",
+        "{frame}"
+    );
+    assert_eq!(
+        frame["warnings"],
+        json!(["agent: Post-removal cleanup incomplete"])
+    );
+    for key in [
+        "committed",
+        "ok",
+        "removed",
+        "detach_status",
+        "warnings",
+        "error",
+    ] {
         assert_eq!(frame.get(key), result.get(key), "{key}: {frame}");
     }
     Ok(())
@@ -3995,7 +4011,9 @@ fn dispatcher_legacy_directory_cannot_supersede_a_held_companion_find() -> Resul
         let mut finds = 0;
         for _ in 0..12 {
             let mut stream = crate::core::http_boundary::accept_test_client(&listener)?;
-            stream.set_read_timeout(Some(window)).map_err(|e| e.to_string())?;
+            stream
+                .set_read_timeout(Some(window))
+                .map_err(|e| e.to_string())?;
             let mut reader = BufReader::new(&mut stream);
             let head = crate::core::http_boundary::read_head(&mut reader, 16384)
                 .map_err(|(_, error)| error)?;
@@ -4003,13 +4021,23 @@ fn dispatcher_legacy_directory_cannot_supersede_a_held_companion_find() -> Resul
             reader.read_exact(&mut bytes).map_err(|e| e.to_string())?;
             let request: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
             match request["op"].as_str() {
-                Some("kv_get") => respond(&mut stream, 200, &json!({"ok":true,"result":{"value":null}})),
+                Some("kv_get") => respond(
+                    &mut stream,
+                    200,
+                    &json!({"ok":true,"result":{"value":null}}),
+                ),
                 Some("kv_snapshot") => {
                     entered.send(()).map_err(|e| e.to_string())?;
                     resume.recv_timeout(window).map_err(|e| e.to_string())?;
-                    respond(&mut stream, 200, &json!({"ok":true,"result":{"entries":[]}}));
+                    respond(
+                        &mut stream,
+                        200,
+                        &json!({"ok":true,"result":{"entries":[]}}),
+                    );
                     finds += 1;
-                    if finds == 3 { return Ok(()); }
+                    if finds == 3 {
+                        return Ok(());
+                    }
                 }
                 _ => return Err(format!("Unexpected fixture RPC: {request}")),
             }
@@ -4019,7 +4047,12 @@ fn dispatcher_legacy_directory_cannot_supersede_a_held_companion_find() -> Resul
     let reached_hub = || ready.recv_timeout(window).map_err(|e| e.to_string());
     let release_hub = || release.send(()).map_err(|e| e.to_string());
     let join_find = || -> Result<(), String> {
-        let worker = service.lock().map_err(|_| "Daemon lock poisoned")?.companion.directory_worker.take();
+        let worker = service
+            .lock()
+            .map_err(|_| "Daemon lock poisoned")?
+            .companion
+            .directory_worker
+            .take();
         if let Some(worker) = worker {
             worker.join().map_err(|_| "Directory worker panicked")?;
         }
@@ -4057,9 +4090,14 @@ fn dispatcher_legacy_directory_cannot_supersede_a_held_companion_find() -> Resul
         let bulk = &first["activity_bulk"];
         assert_eq!(bulk["version"], 1);
         assert_eq!(bulk["mark_read_count"], 81);
-        assert_eq!(bulk["mark_read_accounts"], json!([{"hub":"local","user":"alice","principal_id":"none#alice"}]));
+        assert_eq!(
+            bulk["mark_read_accounts"],
+            json!([{"hub":"local","user":"alice","principal_id":"none#alice"}])
+        );
         assert_eq!(bulk["clear_history_accounts"], bulk["mark_read_accounts"]);
-        assert!(bulk["mark_read_snapshot"].is_string() && bulk["clear_history_snapshot"].is_string());
+        assert!(
+            bulk["mark_read_snapshot"].is_string() && bulk["clear_history_snapshot"].is_string()
+        );
         let mut next = head;
         next["request_id"] = json!(92);
         next["activity_offset"] = first["activity_next_offset"].clone();
@@ -4069,16 +4107,28 @@ fn dispatcher_legacy_directory_cannot_supersede_a_held_companion_find() -> Resul
         assert_eq!(last["request_id"], json!(92));
         assert_eq!(last["activity_offset"], 80);
         assert!(last["activity_next_offset"].is_null());
-        for field in ["activity_hub", "activity_filter", "activity_query", "activity_total", "activity_unread_count", "unread_count", "activity_snapshot", "activity_bulk"] {
+        for field in [
+            "activity_hub",
+            "activity_filter",
+            "activity_query",
+            "activity_total",
+            "activity_unread_count",
+            "unread_count",
+            "activity_snapshot",
+            "activity_bulk",
+        ] {
             assert_eq!(last[field], first[field], "{field}");
         }
-        let mut ids: Vec<_> = [&first, &last].into_iter().flat_map(|page| {
-            page["activity"].as_array().unwrap().iter().map(|row| {
-                assert_eq!(row["for_me"], true);
-                assert_eq!(row["unread"], true);
-                row["seq"].as_u64().unwrap()
+        let mut ids: Vec<_> = [&first, &last]
+            .into_iter()
+            .flat_map(|page| {
+                page["activity"].as_array().unwrap().iter().map(|row| {
+                    assert_eq!(row["for_me"], true);
+                    assert_eq!(row["unread"], true);
+                    row["seq"].as_u64().unwrap()
+                })
             })
-        }).collect();
+            .collect();
         assert_eq!(first["activity"].as_array().unwrap().len(), 80);
         assert_eq!(last["activity"].as_array().unwrap().len(), 1);
         ids.sort_unstable();
@@ -4087,7 +4137,17 @@ fn dispatcher_legacy_directory_cannot_supersede_a_held_companion_find() -> Resul
         next["activity_snapshot"] = json!("bad token");
         assert!(run(&next, None).unwrap_err().starts_with("INVALID_INPUT:"));
         let still = snapshot()?;
-        for field in ["activity_hub", "activity_filter", "activity_query", "activity", "activity_snapshot", "activity_bulk", "activity_total", "activity_unread_count", "unread_count"] {
+        for field in [
+            "activity_hub",
+            "activity_filter",
+            "activity_query",
+            "activity",
+            "activity_snapshot",
+            "activity_bulk",
+            "activity_total",
+            "activity_unread_count",
+            "unread_count",
+        ] {
             assert_eq!(still[field], activity[field], "{field}");
         }
         Ok(())
@@ -4095,9 +4155,15 @@ fn dispatcher_legacy_directory_cannot_supersede_a_held_companion_find() -> Resul
     let outcome = (|| -> Result<(), String> {
         run(&json!({"op":"close_directory"}), None)?;
         http_page()?;
-        run(&json!({"op":"open_directory","hub":"work","query":"review","request_id":7}), Some(generation))?;
+        run(
+            &json!({"op":"open_directory","hub":"work","query":"review","request_id":7}),
+            Some(generation),
+        )?;
         reached_hub()?;
-        let legacy = run(&json!({"op":"query_directory","hub":"local","query":"legacy","request_id":94}), None)?;
+        let legacy = run(
+            &json!({"op":"query_directory","hub":"local","query":"legacy","request_id":94}),
+            None,
+        )?;
         assert_eq!(legacy["op"], "directory");
         assert_eq!(legacy["request_id"], json!(94));
         assert_eq!(legacy["hub"], "local");
@@ -4116,7 +4182,10 @@ fn dispatcher_legacy_directory_cannot_supersede_a_held_companion_find() -> Resul
     assert_eq!(snapshot()?["activity_query"], "worksheet");
     run(&json!({"op":"close_directory"}), Some(generation))?;
     assert_eq!(snapshot()?["activity_query"], "");
-    let legacy = run(&json!({"op":"query_directory","mode":"activity","hub":"local","query":"other","request_id":95}), None)?;
+    let legacy = run(
+        &json!({"op":"query_directory","mode":"activity","hub":"local","query":"other","request_id":95}),
+        None,
+    )?;
     assert_eq!(legacy["activity_total"], 81);
     let attached = snapshot()?;
     assert_eq!(attached["activity_query"], "other");
@@ -4131,15 +4200,28 @@ fn dispatcher_legacy_directory_cannot_supersede_a_held_companion_find() -> Resul
         })
         .ok_or("Missing legacy Activity page on the attached mailbox")?;
     // The companion adds display fields; both transports must carry the same page.
-    for field in ["op", "request_id", "query", "activity_hub", "activity_filter", "activity_total", "activity_snapshot"] {
+    for field in [
+        "op",
+        "request_id",
+        "query",
+        "activity_hub",
+        "activity_filter",
+        "activity_total",
+        "activity_snapshot",
+    ] {
         assert_eq!(delivered[field], legacy[field], "{field}");
     }
     assert_eq!(delivered["op"], "directory");
-    assert_eq!(delivered["activity_snapshot"], attached["activity_snapshot"]);
+    assert_eq!(
+        delivered["activity_snapshot"],
+        attached["activity_snapshot"]
+    );
     let delivered_rows = delivered["activity"]
         .as_array()
         .ok_or("Missing delivered rows")?;
-    let legacy_rows = legacy["activity"].as_array().ok_or("Missing readback rows")?;
+    let legacy_rows = legacy["activity"]
+        .as_array()
+        .ok_or("Missing readback rows")?;
     assert_eq!(delivered_rows.len(), 80);
     assert_eq!(delivered_rows.len(), legacy_rows.len());
     for (delivered, legacy) in delivered_rows.iter().zip(legacy_rows) {
@@ -4148,33 +4230,52 @@ fn dispatcher_legacy_directory_cannot_supersede_a_held_companion_find() -> Resul
         }
     }
     let shared = service.clone();
-    let late = super::test_worker(move || http_actions::dispatch_action(&shared,
-        &json!({"op":"query_directory","hub":"work","query":"late","request_id":96}), None));
+    let late = super::test_worker(move || {
+        http_actions::dispatch_action(
+            &shared,
+            &json!({"op":"query_directory","hub":"work","query":"late","request_id":96}),
+            None,
+        )
+    });
     reached_hub()?;
     run(&inbox, Some(generation))?;
     run(&json!({"op":"close_directory"}), Some(generation))?;
-    let reopened = run(&json!({"op":"open_directory","mode":"activity","hub":"local","filter":"unread","query":"worksheet","request_id":"96"}), None)?;
+    let reopened = run(
+        &json!({"op":"open_directory","mode":"activity","hub":"local","filter":"unread","query":"worksheet","request_id":"96"}),
+        None,
+    )?;
     release_hub()?;
     let late = late.join().map_err(|_| "Legacy Find panicked")??;
     assert_eq!(late["op"], "directory");
     assert_eq!(late["request_id"], json!(96));
     assert_eq!(late["query"], "late");
-    assert_eq!(snapshot()?["activity_snapshot"], reopened["activity_snapshot"]);
+    assert_eq!(
+        snapshot()?["activity_snapshot"],
+        reopened["activity_snapshot"]
+    );
     let visits: Vec<Value> = mailbox
         .pending
         .lock()
         .unwrap()
         .iter()
         .map(|(_, bytes)| serde_json::from_slice(bytes).unwrap())
-        .filter(|frame: &Value| frame["request_id"] == json!(96) || frame["request_id"] == json!("96"))
+        .filter(|frame: &Value| {
+            frame["request_id"] == json!(96) || frame["request_id"] == json!("96")
+        })
         .collect();
     assert_eq!(visits.len(), 1);
     assert_eq!(visits[0]["request_id"], json!("96"));
     assert_eq!(visits[0]["op"], "directory");
-    assert_eq!(visits[0]["activity_snapshot"], reopened["activity_snapshot"]);
+    assert_eq!(
+        visits[0]["activity_snapshot"],
+        reopened["activity_snapshot"]
+    );
 
     run(&inbox, Some(generation))?;
-    run(&json!({"op":"query_directory","hub":"work","query":"replaced","request_id":97}), Some(generation))?;
+    run(
+        &json!({"op":"query_directory","hub":"work","query":"replaced","request_id":97}),
+        Some(generation),
+    )?;
     reached_hub()?;
     let replacement = Arc::new(UiMailbox::default());
     service.lock().unwrap().set_ui(replacement.clone());
@@ -4183,11 +4284,20 @@ fn dispatcher_legacy_directory_cannot_supersede_a_held_companion_find() -> Resul
     server.join().map_err(|_| "Directory fixture panicked")??;
     assert!(mailbox.closed.load(Ordering::Acquire));
     assert_eq!(snapshot()?["activity_query"], "");
-    run(&json!({"op":"query_directory","mode":"activity","hub":"local","query":"other","request_id":98}), None)?;
-    let replaced: Vec<_> = replacement.pending.lock().unwrap().iter().filter_map(|(_, bytes)| {
-        let frame: Value = serde_json::from_slice(bytes).unwrap();
-        (!frame["request_id"].is_null()).then_some(frame["request_id"].clone())
-    }).collect();
+    run(
+        &json!({"op":"query_directory","mode":"activity","hub":"local","query":"other","request_id":98}),
+        None,
+    )?;
+    let replaced: Vec<_> = replacement
+        .pending
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|(_, bytes)| {
+            let frame: Value = serde_json::from_slice(bytes).unwrap();
+            (!frame["request_id"].is_null()).then_some(frame["request_id"].clone())
+        })
+        .collect();
     assert_eq!(replaced, [json!(98)]);
     assert_eq!(snapshot()?["activity_query"], "other");
     service.lock().unwrap().shutdown();
@@ -4202,8 +4312,14 @@ fn dispatcher_legacy_directory_cannot_supersede_a_held_companion_find() -> Resul
     assert_eq!(correlated[0]["activity_total"], 1);
     assert_eq!(correlated[0]["activity"][0]["signal_id"], "note-82");
     assert_eq!(correlated[0]["activity"][0]["message"], "worksheet");
-    assert_eq!(correlated[0]["activity_snapshot"], activity["activity_snapshot"]);
-    assert_eq!(correlated[1]["query_outcome"]["status"], "ok", "{correlated:?}");
+    assert_eq!(
+        correlated[0]["activity_snapshot"],
+        activity["activity_snapshot"]
+    );
+    assert_eq!(
+        correlated[1]["query_outcome"]["status"], "ok",
+        "{correlated:?}"
+    );
     assert_eq!(
         (
             &correlated[0]["request_id"],
@@ -4231,8 +4347,8 @@ fn invalid_legacy_directory_open_leaves_directory_closed() -> Result<(), String>
     let service = Arc::new(Mutex::new(daemon));
     let dispatch = |action| http_actions::dispatch_action(&service, &action, None);
     assert!(!service.lock().unwrap().companion.directory_is_open());
-    let error = dispatch(json!({"op":"open_directory","hub":"work","harness_mode":"invalid"}))
-        .unwrap_err();
+    let error =
+        dispatch(json!({"op":"open_directory","hub":"work","harness_mode":"invalid"})).unwrap_err();
     let mut daemon = service.lock().unwrap();
     let open = daemon.companion.directory_is_open();
     daemon.shutdown();
@@ -4242,7 +4358,8 @@ fn invalid_legacy_directory_open_leaves_directory_closed() -> Result<(), String>
 }
 
 #[test]
-fn ui_directory_open_is_async_and_superseded_without_blocking_close_directory() -> Result<(), String> {
+fn ui_directory_open_is_async_and_superseded_without_blocking_close_directory() -> Result<(), String>
+{
     held_companion_find_is_superseded(None)
 }
 
@@ -4254,7 +4371,9 @@ fn ui_directory_activity_supersedes_in_flight_and_queued_find() -> Result<(), St
     Ok(())
 }
 
-fn held_companion_find_is_superseded(activity_with_queued_find: Option<bool>) -> Result<(), String> {
+fn held_companion_find_is_superseded(
+    activity_with_queued_find: Option<bool>,
+) -> Result<(), String> {
     use std::io::{BufReader, Read};
     let mut f = Fixture::new()?;
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;

@@ -181,7 +181,8 @@ fn reopen_barrier(fixture: &Fixture, ui: usize, barrier: &str) {
     fixture.send(ui, reopen_frame(barrier, generation, REOPEN_TIMEOUT));
     wait_for(REOPEN_TIMEOUT, || {
         assert!(!fixture.exited(ui), "{}", fixture.output(ui, true));
-        fixture.frames_for(ui, "reopen_ack")
+        fixture
+            .frames_for(ui, "reopen_ack")
             .any(|ack| ack["reopen_id"] == barrier && ack["ui_generation"] == generation)
     });
 }
@@ -378,7 +379,9 @@ fn raw_pipe_settings_inventory_does_not_own_find_or_stale_view() {
     assert_eq!(page["query"], "unmatched");
     assert_eq!(page["query_outcome"]["status"], "ok");
     assert_eq!(page["peers"], json!([]));
-    peer.send(json!({"op":"query_directory","hub":"local","harness_mode":"invalid","request_id":32}));
+    peer.send(
+        json!({"op":"query_directory","hub":"local","harness_mode":"invalid","request_id":32}),
+    );
     let rejected = raw_frame(&f, |row| row["request_id"] == json!(32));
     assert_eq!(rejected["op"], "error");
     assert_eq!(rejected["source_op"], "query_directory");
@@ -395,7 +398,13 @@ fn raw_pipe_settings_inventory_does_not_own_find_or_stale_view() {
     assert_eq!(legacy["op"], "directory");
     assert_eq!(legacy["request_id"], "legacy");
     assert!(page["activity_snapshot"].is_string());
-    for field in ["hub", "query", "matched_count", "peers", "activity_snapshot"] {
+    for field in [
+        "hub",
+        "query",
+        "matched_count",
+        "peers",
+        "activity_snapshot",
+    ] {
         assert_eq!(legacy[field], page[field], "{field}");
     }
     assert_eq!(http(proxy, "/release/open", None).0, 200);
@@ -585,7 +594,10 @@ fn raw_pipe_disconnect_all_reports_actual_prefix_warnings_and_failure() {
     assert_eq!(result["outcomes"][0]["listener_id"], first["listener_id"]);
     assert_eq!(result["outcomes"][0]["detach_status"], "pending");
     let local_error = result["local_errors"][0].as_str().unwrap();
-    assert!(local_error.contains(second["listener_id"].as_str().unwrap()), "{result}");
+    assert!(
+        local_error.contains(second["listener_id"].as_str().unwrap()),
+        "{result}"
+    );
     assert!(local_error.contains("local stop blocked"), "{result}");
     assert!(result["warnings"][0]
         .as_str()

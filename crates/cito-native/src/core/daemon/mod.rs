@@ -442,7 +442,11 @@ impl CompanionState {
     }
 
     fn reset_activity_selector(&mut self) {
-        self.select_activity(ActivitySelector { filter: "all", hub: "", query: "" });
+        self.select_activity(ActivitySelector {
+            filter: "all",
+            hub: "",
+            query: "",
+        });
     }
 }
 

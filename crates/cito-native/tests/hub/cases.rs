@@ -4005,7 +4005,12 @@ fn pure_hub_rpcs_do_not_require_a_writer_or_run_maintenance() -> Result<(), Stri
             "/seq",
             seq.clone(),
         ),
-        ("sent_receipt", json!({"signal_id":"sample"}), "/seq", seq.clone()),
+        (
+            "sent_receipt",
+            json!({"signal_id":"sample"}),
+            "/seq",
+            seq.clone(),
+        ),
         ("kv_keys", json!({}), "/keys", json!(["target"])),
         (
             "nc_subscribe_check",
@@ -6789,8 +6794,12 @@ fn hosted_mcp_alias_precedence_stays_within_visible_and_owned_targets() -> Resul
         )
     };
     let title = |id: &str| {
-        let row = engine.rpc("kv_get", &json!({"key":id}), Some(&caller)).unwrap();
-        serde_json::from_slice::<Value>(&B64.decode(s(&row, "value_b64")).unwrap()).unwrap()["title"].clone()
+        let row = engine
+            .rpc("kv_get", &json!({"key":id}), Some(&caller))
+            .unwrap();
+        serde_json::from_slice::<Value>(&B64.decode(s(&row, "value_b64")).unwrap()).unwrap()
+            ["title"]
+            .clone()
     };
     for (prefix, short_owned) in [("abcdefabcdef", true), ("bcadefabcdef", false)] {
         let short = format!("c_{prefix}");
@@ -6813,15 +6822,24 @@ fn hosted_mcp_alias_precedence_stays_within_visible_and_owned_targets() -> Resul
             json!({}),
         ));
         assert_eq!(current["listeners"][0]["listener_id"], long, "{current}");
-        assert_eq!(data(send(&alias))["to"], public_listener_id("local", expected));
+        assert_eq!(
+            data(send(&alias))["to"],
+            public_listener_id("local", expected)
+        );
         assert_eq!(data(send(&long))["to"], public_listener_id("local", &long));
         assert_eq!(data(rename(&alias))["committed"], true);
         assert_eq!(title(expected), "Renamed");
         if short_owned {
             assert_eq!(title(&long), "Current");
             let prefix = "local/agent#abcdefabcde";
-            assert_eq!(send(prefix)["structuredContent"]["error_code"], "AMBIGUOUS_REPLY");
-            assert_eq!(rename(prefix)["structuredContent"]["error_code"], "INVALID_INPUT");
+            assert_eq!(
+                send(prefix)["structuredContent"]["error_code"],
+                "AMBIGUOUS_REPLY"
+            );
+            assert_eq!(
+                rename(prefix)["structuredContent"]["error_code"],
+                "INVALID_INPUT"
+            );
         } else {
             assert_eq!(title(&short), "Legacy");
             let hidden = find(&short);

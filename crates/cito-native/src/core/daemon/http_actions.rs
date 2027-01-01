@@ -245,7 +245,9 @@ pub(super) fn dispatch_action(
     ui_generation: Option<u64>,
 ) -> Result<Value, String> {
     super::action::validate_request_id(action)?;
-    if ui_generation.is_none() && matches!(string(action, "op"), "open_directory" | "query_directory") {
+    if ui_generation.is_none()
+        && matches!(string(action, "op"), "open_directory" | "query_directory")
+    {
         return directory::run_legacy_directory_action(service.as_ref(), action, true);
     }
     if action["op"] == "open_settings" && ui_generation.is_some() {

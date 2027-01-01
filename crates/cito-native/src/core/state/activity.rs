@@ -267,14 +267,19 @@ struct ActivityStorageRevision {
 
 impl ActivityStorageRevision {
     fn read(c: &Connection) -> Result<Option<Self>, String> {
-        let rows = c.query("SELECT total_changes() AS writes,
+        let rows = c.query(
+            "SELECT total_changes() AS writes,
             (SELECT data_version FROM pragma_data_version) AS external_commits,
-            (SELECT schema_version FROM pragma_schema_version) AS schema", &[])?;
-        Ok(rows.first().and_then(|row| Some(Self {
-            writes: row["writes"].as_i64()?,
-            external_commits: row["external_commits"].as_i64()?,
-            schema: row["schema"].as_i64()?,
-        })))
+            (SELECT schema_version FROM pragma_schema_version) AS schema",
+            &[],
+        )?;
+        Ok(rows.first().and_then(|row| {
+            Some(Self {
+                writes: row["writes"].as_i64()?,
+                external_commits: row["external_commits"].as_i64()?,
+                schema: row["schema"].as_i64()?,
+            })
+        }))
     }
 }
 

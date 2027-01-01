@@ -1,8 +1,9 @@
 //! Activity history, pagination, and reply and follow-up presentation.
 
 use super::{
-    super::{ActivitySelector, DaemonService}, addresses::same_hub_sender, project_fields, sender_display_address,
-    sender_route, HubSample,
+    super::{ActivitySelector, DaemonService},
+    addresses::same_hub_sender,
+    project_fields, sender_display_address, sender_route, HubSample,
 };
 use crate::core::{
     auth::principal_ids_equal,
@@ -322,12 +323,18 @@ impl DaemonService {
         self.sync_activity_authorities()?;
         let offset = continuation.map_or(0, |(offset, _)| offset);
         let ActivitySelector { filter, hub, query } = selector;
-        let page = self.state.query_activity_page(filter, hub, query, continuation)?;
+        let page = self
+            .state
+            .query_activity_page(filter, hub, query, continuation)?;
         let next = offset.saturating_add(page.rows.len() as u64);
         frame["activity_supports_sent"] = json!(true);
         frame["activity_offset"] = json!(offset);
         frame["activity_next_offset"] = json!((next < page.total).then_some(next));
-        let (total, unread) = if continuation.is_none() && filter == "all" && hub.is_empty() && query.trim().is_empty() {
+        let (total, unread) = if continuation.is_none()
+            && filter == "all"
+            && hub.is_empty()
+            && query.trim().is_empty()
+        {
             (page.total, page.unread)
         } else {
             self.state.scoped_activity_counts(hub)?

@@ -1,6 +1,6 @@
 //! Coalesced Directory queries, Activity selection and correlated results.
-use super::*;
 use super::super::{ActivitySelector, DirectoryOwner};
+use super::*;
 
 pub(super) fn export_hub_invite(
     hub: &str,
@@ -135,12 +135,19 @@ pub(super) fn run_legacy_directory_action<S: std::borrow::BorrowMut<DaemonServic
                 let mut result = run_captured(service, access.clone(), &work);
                 guard = service.lock().map_err(|_| "Daemon lock poisoned")?;
                 let daemon = (*guard).borrow_mut();
-                if daemon.check_action(None).is_err() || !work.revalidate(daemon, &access, result.as_mut().ok()) {
+                if daemon.check_action(None).is_err()
+                    || !work.revalidate(daemon, &access, result.as_mut().ok())
+                {
                     Err(STALE_HUB.into())
                 } else if let ToolCall::Find { harness, .. } = &work {
                     DaemonService::requested_activity_selector(action).and_then(|selector| {
                         daemon.directory_result(
-                            action, selector, harness.as_deref(), Some(&scope), result, delivery(daemon),
+                            action,
+                            selector,
+                            harness.as_deref(),
+                            Some(&scope),
+                            result,
+                            delivery(daemon),
                         )
                     })
                 } else {
@@ -150,7 +157,10 @@ pub(super) fn run_legacy_directory_action<S: std::borrow::BorrowMut<DaemonServic
         }
     };
     let daemon = (*guard).borrow_mut();
-    if matches!(delivery(daemon), DirectoryDelivery::Legacy { publish: true }) {
+    if matches!(
+        delivery(daemon),
+        DirectoryDelivery::Legacy { publish: true }
+    ) {
         if let Err(error) = &result {
             if report_error {
                 let hub = action["hub"].as_str();
@@ -163,7 +173,9 @@ pub(super) fn run_legacy_directory_action<S: std::borrow::BorrowMut<DaemonServic
         daemon.push_ui();
     }
     drop(guard);
-    if report_error { wake_daemon(); }
+    if report_error {
+        wake_daemon();
+    }
     result
 }
 
@@ -209,7 +221,11 @@ impl DaemonService {
         Ok(ActivitySelector {
             hub: Self::directory_hub(action)?,
             filter: crate::core::state::ActivityFilter::from_action(action, "all")?.as_str(),
-            query: if action["mode"] == "activity" { string(action, "query") } else { "" },
+            query: if action["mode"] == "activity" {
+                string(action, "query")
+            } else {
+                ""
+            },
         })
     }
 
@@ -339,7 +355,13 @@ impl DaemonService {
             }
             _ => None,
         };
-        self.project_activity_from(&mut frame, &self.address_book(), &samples, selector, continuation)?;
+        self.project_activity_from(
+            &mut frame,
+            &self.address_book(),
+            &samples,
+            selector,
+            continuation,
+        )?;
         if matches!(delivery, DirectoryDelivery::Legacy { publish: false }) {
             return Ok(frame);
         }

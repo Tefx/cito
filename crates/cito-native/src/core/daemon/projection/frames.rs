@@ -87,7 +87,13 @@ impl DaemonService {
             None => self.directory_invalidation(&order)?,
         };
         self.project_approvals(&mut frame, &order, samples);
-        self.project_activity_from(&mut frame, &addresses, samples, self.companion.activity_selector(), None)?;
+        self.project_activity_from(
+            &mut frame,
+            &addresses,
+            samples,
+            self.companion.activity_selector(),
+            None,
+        )?;
         frame["has_sent_signal"] = json!(self.has_sent_signal()?);
         Ok(frame)
     }

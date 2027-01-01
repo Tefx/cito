@@ -1378,7 +1378,10 @@ fn blocked_companion_stdout_does_not_prevent_eof_exit() {
     let pending = || {
         let mut available: libc::c_int = 0;
         // SAFETY: fd is the live stdout pipe and ioctl writes one c_int.
-        assert_eq!(unsafe { libc::ioctl(fd, libc::FIONREAD, &mut available) }, 0);
+        assert_eq!(
+            unsafe { libc::ioctl(fd, libc::FIONREAD, &mut available) },
+            0
+        );
         usize::try_from(available).unwrap()
     };
     wait_for(REOPEN_TIMEOUT, || pending() > prefix.len());
@@ -1393,7 +1396,10 @@ fn blocked_companion_stdout_does_not_prevent_eof_exit() {
         "ACK was not partial"
     );
     assert!(started.elapsed() < budget, "Reopen expired before EOF");
-    assert!(child.0.try_wait().unwrap().is_none(), "Companion exited before EOF");
+    assert!(
+        child.0.try_wait().unwrap().is_none(),
+        "Companion exited before EOF"
+    );
     // Termination must not wait for the still-backpressured writer queue.
     drop(input);
     let mut status = None;
@@ -1402,5 +1408,8 @@ fn blocked_companion_stdout_does_not_prevent_eof_exit() {
         status.is_some()
     });
     assert!(status.unwrap().success());
-    assert!(pending() + observed.len() < ack_len, "ACK completed before exit");
+    assert!(
+        pending() + observed.len() < ack_len,
+        "ACK completed before exit"
+    );
 }

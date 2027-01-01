@@ -1881,8 +1881,10 @@ fn hub_edit_preview_reports_rust_endpoint_equivalence_without_saving() {
     f.daemon(&[]);
     let before = fs::read(&f.config).unwrap();
     let preview = |url, comparison| {
-        f.action_ok(json!({"op":"paste_hub_invite","parse_only":true,"original_name":"work",
-            "invite":url,"comparison_url":comparison}))
+        f.action_ok(
+            json!({"op":"paste_hub_invite","parse_only":true,"original_name":"work",
+            "invite":url,"comparison_url":comparison}),
+        )
     };
     let mut reviews = Vec::new();
     for (url, same) in [
@@ -1894,14 +1896,25 @@ fn hub_edit_preview_reports_rust_endpoint_equivalence_without_saving() {
         let result = preview(url, saved);
         assert_eq!(result["config"]["url"], url);
         assert_eq!(result["config"]["same_endpoint"], same, "{result}");
-        assert_eq!(result["config"]["trust"], if same { "trusted" } else { "untrusted" });
+        assert_eq!(
+            result["config"]["trust"],
+            if same { "trusted" } else { "untrusted" }
+        );
         reviews.push(result);
     }
     for (a, b, same) in [
         ("http://[::1]:4291", "HTTP://[0:0:0:0:0:0:0:1]:4291/", true),
         ("http://[::1]", "HTTP://[0:0:0:0:0:0:0:1]:80/", true),
-        ("https://[2001:db8::1]", "HTTPS://[2001:0DB8:0:0:0:0:0:1]:443/", true),
-        ("https://[::ffff:192.0.2.1]", "https://[0:0:0:0:0:FFFF:C000:0201]:443/", true),
+        (
+            "https://[2001:db8::1]",
+            "HTTPS://[2001:0DB8:0:0:0:0:0:1]:443/",
+            true,
+        ),
+        (
+            "https://[::ffff:192.0.2.1]",
+            "https://[0:0:0:0:0:FFFF:C000:0201]:443/",
+            true,
+        ),
         ("http://[::1]", "http://[::1]:", true),
         ("http://example.com", "http://example.com:", true),
         ("https://127.0.0.1/path", "https://127.0.0.1:/path", true),
@@ -1922,15 +1935,35 @@ fn hub_edit_preview_reports_rust_endpoint_equivalence_without_saving() {
         ("http://127.0.0.1", "http://127.1%20", false),
         ("http://127.0.0.1", "http://127.1%00x", false),
         ("http://127.0.0.1", "http://6425673729", false),
-        ("https://work.example.com/A", "https://work.example.com/a", false),
-        ("https://work.example.com/a//.", "https://work.example.com/a/", false),
-        ("https://work.example.com/a|b", "https://work.example.com/a%7Cb", false),
+        (
+            "https://work.example.com/A",
+            "https://work.example.com/a",
+            false,
+        ),
+        (
+            "https://work.example.com/a//.",
+            "https://work.example.com/a/",
+            false,
+        ),
+        (
+            "https://work.example.com/a|b",
+            "https://work.example.com/a%7Cb",
+            false,
+        ),
         (saved, "https://work.example.com/../../", true),
         (saved, "https://work.example.com/\u{301}abc", false),
-        ("https://work.example.com/\u{301}abc", "https://work.example.com/%CC%81abc", true),
+        (
+            "https://work.example.com/\u{301}abc",
+            "https://work.example.com/%CC%81abc",
+            true,
+        ),
     ] {
         for (before, after) in [(a, b), (b, a)] {
-            assert_eq!(preview(after, before)["config"]["same_endpoint"], same, "{before} / {after}");
+            assert_eq!(
+                preview(after, before)["config"]["same_endpoint"],
+                same,
+                "{before} / {after}"
+            );
         }
     }
     assert_eq!(fs::read(&f.config).unwrap(), before);
@@ -1938,7 +1971,8 @@ fn hub_edit_preview_reports_rust_endpoint_equivalence_without_saving() {
         fs::write(
             std::path::Path::new(&directory).join("hub-endpoint-reviews.json"),
             serde_json::to_vec(&reviews).unwrap(),
-        ).unwrap();
+        )
+        .unwrap();
     }
 }
 
@@ -2749,9 +2783,15 @@ fn lifecycle_hub_edit_keeps_disabled_state_default_and_host_error_rollback() {
     assert!(raw["hubs"].get("work").is_none());
     let renamed = &raw["hubs"]["renamed"];
     assert_eq!(renamed["url"], "http://127.0.0.1:2");
-    assert!(renamed["token"] == "replacement", "The repoint must save the replacement token");
+    assert!(
+        renamed["token"] == "replacement",
+        "The repoint must save the replacement token"
+    );
     for key in ["clientSecret", "client_secret", "oidcClientSecret"] {
-        assert!(renamed.get(key).is_none(), "The old endpoint's secret must not survive under {key}");
+        assert!(
+            renamed.get(key).is_none(),
+            "The old endpoint's secret must not survive under {key}"
+        );
     }
     assert_eq!(raw["hubs"]["renamed"]["enabled"], false);
     let snapshot = f.snapshot();
