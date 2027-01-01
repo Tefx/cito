@@ -123900,7 +123900,7 @@ phases:
     agent: integration-verifier
   - id: v141.blind
     name: Independently verify public controls, protocol and recovery in clean room
-    status: claimed
+    status: pending
     description: 'step_type: verification
 
       repo_change_policy: no_repo_change
@@ -123946,8 +123946,6 @@ phases:
     - v141.settings-legacy-identity
     - v141.directory-projection-parity
     agent: blind-tester
-    claimed_by: blind-tester
-    claimed_at: '2026-12-31T14:40:28.485867Z'
   - id: v141.visual
     name: Blind PNG-first Option C comparison on baseline, approved plates and final
     status: claimed
