@@ -123999,7 +123999,7 @@ phases:
     agent: uiux-auditor
   - id: v141.gate
     name: Independent V141 FULL acceptance on all 35 obligations
-    status: claimed
+    status: pending
     description: 'step_type: gate
 
       repo_change_policy: no_repo_change
@@ -124065,8 +124065,6 @@ phases:
     - v141.settings-legacy-identity
     - v141.directory-projection-parity
     agent: gate-reviewer
-    claimed_by: gate-reviewer
-    claimed_at: '2026-12-31T14:40:28.486865Z'
   - id: v141.settings-legacy-identity
     name: Restore legacy channel service identity conflicts
     status: done
