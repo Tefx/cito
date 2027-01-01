@@ -284,7 +284,7 @@ pub(super) fn dispatch_action(
             let service = Arc::clone(service);
             let worker = super::spawn_worker(move || {
                 while let Ok(mut guard) = service.lock() {
-                    let Some(request) = guard.companion.directory_pending.take() else {
+                    let Some(request) = guard.companion.directory.pending.take() else {
                         guard.companion.directory_worker.take();
                         break;
                     };
@@ -295,8 +295,7 @@ pub(super) fn dispatch_action(
             match worker {
                 Ok(worker) => s.companion.directory_worker = Some(worker),
                 Err(error) => {
-                    s.companion.directory_pending = None;
-                    s.companion.directory_request = None;
+                    s.companion.own_directory(None);
                     s.emit(json!({"op":"error","error":error,"source_op":action["op"],"request_id":action["request_id"],"hub":action["hub"]}));
                     return Err(error);
                 }
@@ -975,13 +974,13 @@ fn execute_action<S: std::borrow::BorrowMut<DaemonService>>(
                 if let Some(scope) = discarded_scope {
                     merged["defaultSessionScope"] = scope.clone();
                 }
-                if expected_auth_mode.is_some() {
+                if let Some(mode) = expected_auth_mode {
+                    if rediscover_auth {
+                        apply_reviewed_automatic_auth(&mut merged, &patch, mode)?;
+                    }
                     validate_hub_draft(&mut merged)?;
                 }
                 let health = probe(&merged, false)?;
-                if let Some(mode) = expected_auth_mode.filter(|_| rediscover_auth) {
-                    apply_reviewed_automatic_auth(&mut merged, &patch, mode)?;
-                }
                 admit_hub_config(
                     &base,
                     merged,

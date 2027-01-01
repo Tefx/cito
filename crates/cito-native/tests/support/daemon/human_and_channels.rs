@@ -352,7 +352,7 @@ fn disabled_hub_retirement_reaches_durable_agent_and_human_bindings() {
                 assert_eq!(result["committed"], true, "{route}: {result}");
                 assert_eq!(result["detach_status"], "pending", "{route}: {result}");
                 assert_eq!(result["local_errors"], json!([]), "{route}: {result}");
-                assert!(result.get("failed_target").is_none(), "{route}: {result}");
+                assert!(result.get("outcome_unknown").is_none(), "{route}: {result}");
                 let outcomes = result["outcomes"].as_array().unwrap();
                 assert_eq!(result["removed"], expected.len(), "{route}: {result}");
                 assert_eq!(outcomes.len(), expected.len(), "{route}: {result}");

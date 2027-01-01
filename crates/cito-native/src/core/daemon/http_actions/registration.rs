@@ -56,7 +56,6 @@ fn retire_prefix(
     let mut outcomes = Vec::new();
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
-    let mut failed_target = None;
     let mut outcome_unknown = false;
     for row in rows {
         let hub = string(&row, "hub");
@@ -100,7 +99,6 @@ fn retire_prefix(
                     continue;
                 }
                 outcome_unknown |= observed.is_none_or(|current| current["status"] != "ACTIVE");
-                failed_target.get_or_insert_with(|| json!({"hub":hub,"listener_id":id}));
                 errors.push(format!("{hub} ({id}): {error}"));
                 if !best_effort {
                     break;
@@ -113,8 +111,7 @@ fn retire_prefix(
     let mut result = json!({"ok":ok,"committed":!outcomes.is_empty(),"removed":outcomes.len(),
         "outcomes":outcomes,"local_errors":errors,"warnings":warnings,
         "detach_status":if pending {"pending"} else {"complete"}});
-    if let Some(target) = failed_target {
-        result["failed_target"] = target;
+    if !errors.is_empty() || outcome_unknown {
         result["outcome_unknown"] = json!(outcome_unknown);
     }
     if !errors.is_empty() {
@@ -436,7 +433,6 @@ impl DaemonService {
                     match policy {
                         Ok(policy) if policy["ok"] == true => {
                             result["committed"] = json!(true);
-                            result["auto_listen_disabled"] = json!(true);
                         }
                         Ok(policy) => {
                             result["ok"] = json!(false);

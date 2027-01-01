@@ -2509,6 +2509,63 @@ fn discovery_restores_pinned_hard_exit_with_device_auto_listen_off() -> Result<(
 }
 
 #[test]
+fn failed_setup_remove_emits_partial_settings_receipt() -> Result<(), String> {
+    let mut f = Fixture::new()?;
+    let marker = f.root.join("installed");
+    fs::write(&marker, "integration configuration").map_err(|error| error.to_string())?;
+    for session in ["stopped", "blocked"] {
+        f.service.listen(
+            "local",
+            &json!({"about":"Work"}),
+            &json!({"harness":"agent","session_id":session}),
+        )?;
+    }
+    f.service.state.db.execute(
+        "CREATE TRIGGER reject_app_stop BEFORE UPDATE OF status ON local_listeners
+         WHEN NEW.status='UNLISTENED' AND OLD.session_id='blocked'
+         BEGIN SELECT RAISE(ABORT,'Local stop blocked'); END",
+        &[],
+    )?;
+    f.service.shutdown();
+    let mut daemon = DaemonService::open(&f.service.config, &f.service.plugins)?;
+    let mailbox = Arc::new(UiMailbox::default());
+    daemon.set_ui(mailbox.clone());
+    let generation = daemon.companion.generation;
+    let service = Arc::new(Mutex::new(daemon));
+    let result = http_actions::dispatch_action(
+        &service,
+        &json!({"op":"setup_remove_app","harness":"agent","request_id":"remove-app"}),
+        Some(generation),
+    )?;
+    assert!(!marker.exists());
+    assert_eq!(result["committed"], true, "{result}");
+    assert_eq!(result["ok"], false, "{result}");
+    assert_eq!(result["removed"], 1, "{result}");
+    assert_eq!(result["detach_status"], "pending", "{result}");
+    assert!(string(&result, "error").contains("Local stop blocked"), "{result}");
+    let frames: Vec<Value> = mailbox
+        .pending
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, bytes)| serde_json::from_slice(bytes).unwrap())
+        .filter(|frame: &Value| frame["request_id"] == "remove-app")
+        .collect();
+    service.lock().unwrap().shutdown();
+    assert_eq!(frames.len(), 1, "{frames:?}");
+    let frame = &frames[0];
+    assert_eq!(frame["op"], "settings", "{frame}");
+    assert_eq!(frame["source_op"], "setup_remove_app");
+    assert!(frame["settings"].is_object(), "{frame}");
+    assert_eq!(frame["warning"], "Post-removal cleanup incomplete", "{frame}");
+    assert_eq!(frame["warnings"], json!(["agent: Post-removal cleanup incomplete"]));
+    for key in ["committed", "ok", "removed", "detach_status", "warnings", "error"] {
+        assert_eq!(frame.get(key), result.get(key), "{key}: {frame}");
+    }
+    Ok(())
+}
+
+#[test]
 fn setup_remove_preserves_committed_config_removal_with_cleanup_warning() -> Result<(), String> {
     let mut f = Fixture::new()?;
     let marker = f.root.join("installed");
@@ -3260,12 +3317,12 @@ fn status_refresh_and_caller_share_one_deadline() -> Result<(), String> {
 fn disconnected_ui_revokes_all_visibility_demand_before_replacement() -> Result<(), String> {
     let mut f = Fixture::new()?;
     f.service.action(&json!({"op":"open_menu"}))?;
-    f.service.companion.directory_open = true;
+    f.service.companion.directory.owner = DirectoryOwner::Legacy;
     f.service.companion.active_settings_hub = Some("local".into());
     let count = f.calls("discover_sessions").len();
     f.service.disconnect_ui();
     assert!(!f.service.companion.menu_open);
-    assert!(!f.service.companion.directory_open);
+    assert!(!f.service.companion.directory_is_open());
     assert!(f.service.companion.active_settings_hub.is_none());
     f.service
         .discovery
@@ -3308,7 +3365,7 @@ fn replaced_ui_reader_cannot_restore_visibility_demand() -> Result<(), String> {
             );
             let s = service.lock().unwrap();
             assert!(!s.companion.menu_open);
-            assert!(!s.companion.directory_open);
+            assert!(!s.companion.directory_is_open());
             assert!(s.companion.active_settings_hub.is_none());
         }
         http_actions::dispatch_action(
@@ -3342,7 +3399,7 @@ fn visibility_close_actions_emit_no_full_snapshot() -> Result<(), String> {
         match close {
             "close_menu" => f.service.companion.menu_open = true,
             "close_settings" => f.service.companion.active_settings_hub = Some("local".into()),
-            _ => f.service.companion.directory_open = true,
+            _ => f.service.companion.directory.owner = DirectoryOwner::Legacy,
         }
         f.service.push_ui();
         f.service.companion.mailbox.take().unwrap().close();
@@ -3893,8 +3950,311 @@ fn disabled_hub_preserves_active_settings_hub() -> Result<(), String> {
 }
 
 #[test]
-fn ui_directory_open_is_async_and_superseded_without_blocking_close_directory() -> Result<(), String>
-{
+fn dispatcher_legacy_directory_cannot_supersede_a_held_companion_find() -> Result<(), String> {
+    use std::{
+        io::{BufReader, Read},
+        net::TcpListener,
+        sync::mpsc,
+    };
+    let mut f = Fixture::new()?;
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    let mut config = f.service.slot("work")?.config.clone();
+    config["url"] = json!(format!(
+        "http://{}",
+        listener.local_addr().map_err(|e| e.to_string())?
+    ));
+    f.service.shutdown();
+    let mut daemon = DaemonService::open(&f.service.config, &f.service.plugins)?;
+    // The HTTP sibling reconciles actual saved profiles. Keep the fixture's
+    // held slot consistent with disk rather than creating real authority churn.
+    daemon.mutate_config(|raw| {
+        raw["hubs"]["work"]["url"] = config["url"].clone();
+        Ok(())
+    })?;
+    let hub = crate::core::transport::HubClient::new("work".into(), config, "alice", None);
+    if let Some(old) = daemon.slots.insert("work".into(), hub) {
+        old.close();
+    }
+    daemon.state.db.execute("INSERT INTO local_listeners(hub,listener_id,principal_id,hub_url,owner_user,host_id,host_name,harness,session_id,cwd,title,about,scope,status) VALUES('local','inbox','none#alice','local://','alice','desktop','Desktop','human','default','','Inbox','','self','ACTIVE')", &[])?;
+    daemon.state.db.transaction(|db| {
+        for seq in 1..=82 {
+            db.execute("INSERT INTO local_signals(hub,signal_id,listener_id,seq,binding_generation,from_user,from_host_name,from_title,message,created_at,expires_at_ms,state,hub_url,principal_id) VALUES('local',?,'inbox',?,1,'bob','studio','Sender',?,'2030-01-01T00:00:00Z',?,'RECEIVED','local://','none#alice')", &[
+                json!(format!("note-{seq}")), json!(seq), json!(if seq == 82 { "worksheet" } else { "other cafe\u{301}" }), json!(now_ms() + 60_000),
+            ])?;
+        }
+        Ok(())
+    })?;
+    let mailbox = Arc::new(UiMailbox::default());
+    daemon.set_ui(mailbox.clone());
+    let generation = daemon.companion.generation;
+    let service = Arc::new(Mutex::new(daemon));
+    let (entered, ready) = mpsc::channel();
+    let (release, resume) = mpsc::channel::<()>();
+    let window = Duration::from_secs(3);
+    let server = super::test_worker(move || -> Result<(), String> {
+        let mut finds = 0;
+        for _ in 0..12 {
+            let mut stream = crate::core::http_boundary::accept_test_client(&listener)?;
+            stream.set_read_timeout(Some(window)).map_err(|e| e.to_string())?;
+            let mut reader = BufReader::new(&mut stream);
+            let head = crate::core::http_boundary::read_head(&mut reader, 16384)
+                .map_err(|(_, error)| error)?;
+            let mut bytes = vec![0; head.length];
+            reader.read_exact(&mut bytes).map_err(|e| e.to_string())?;
+            let request: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            match request["op"].as_str() {
+                Some("kv_get") => respond(&mut stream, 200, &json!({"ok":true,"result":{"value":null}})),
+                Some("kv_snapshot") => {
+                    entered.send(()).map_err(|e| e.to_string())?;
+                    resume.recv_timeout(window).map_err(|e| e.to_string())?;
+                    respond(&mut stream, 200, &json!({"ok":true,"result":{"entries":[]}}));
+                    finds += 1;
+                    if finds == 3 { return Ok(()); }
+                }
+                _ => return Err(format!("Unexpected fixture RPC: {request}")),
+            }
+        }
+        Err("Expected three held Find calls".into())
+    });
+    let reached_hub = || ready.recv_timeout(window).map_err(|e| e.to_string());
+    let release_hub = || release.send(()).map_err(|e| e.to_string());
+    let join_find = || -> Result<(), String> {
+        let worker = service.lock().map_err(|_| "Daemon lock poisoned")?.companion.directory_worker.take();
+        if let Some(worker) = worker {
+            worker.join().map_err(|_| "Directory worker panicked")?;
+        }
+        Ok(())
+    };
+    let run = |action: &Value, owner| http_actions::dispatch_action(&service, action, owner);
+    let snapshot = || run(&json!({"op":"get_snapshot","read_only":true}), None);
+    let inbox = json!({"op":"query_directory","mode":"activity","hub":"","filter":"me","query":"worksheet"});
+    let legacy_inbox = run(&inbox, None)?;
+    assert_eq!(legacy_inbox["op"], "directory");
+    assert_eq!(legacy_inbox["activity_total"], 1);
+    assert_eq!(snapshot()?["activity_query"], "worksheet");
+    // Identical bytes on an attached mailbox, but only generation-bearing
+    // ingress owns the visit. No Find has been sent yet.
+    let mut companion_request = inbox.clone();
+    companion_request["request_id"] = json!("7");
+    let activity = run(&companion_request, Some(generation))?;
+    assert_eq!(activity["activity"], legacy_inbox["activity"]);
+    let http_page = || -> Result<(), String> {
+        let query = "  cafe\u{301} ";
+        let head = json!({"op":"query_directory","mode":"activity","hub":"local","filter":"unread","query":query,"request_id":91});
+        let first = run(&head, None)?;
+        assert_eq!(first["op"], "directory");
+        assert_eq!(first["request_id"], json!(91));
+        assert_eq!(first["query"], query);
+        assert_eq!(first["activity_query"], query);
+        assert_eq!(first["activity_hub"], "local");
+        assert_eq!(first["activity_filter"], "unread");
+        assert_eq!(first["activity_total"], 81);
+        assert_eq!(first["activity_unread_count"], 81);
+        assert_eq!(first["unread_count"], 82);
+        assert_eq!(first["activity_offset"], 0);
+        assert_eq!(first["activity_next_offset"], 80);
+        assert!(first["activity_snapshot"].is_string());
+        let bulk = &first["activity_bulk"];
+        assert_eq!(bulk["version"], 1);
+        assert_eq!(bulk["mark_read_count"], 81);
+        assert_eq!(bulk["mark_read_accounts"], json!([{"hub":"local","user":"alice","principal_id":"none#alice"}]));
+        assert_eq!(bulk["clear_history_accounts"], bulk["mark_read_accounts"]);
+        assert!(bulk["mark_read_snapshot"].is_string() && bulk["clear_history_snapshot"].is_string());
+        let mut next = head;
+        next["request_id"] = json!(92);
+        next["activity_offset"] = first["activity_next_offset"].clone();
+        next["activity_snapshot"] = first["activity_snapshot"].clone();
+        let last = run(&next, None)?;
+        assert_eq!(last["op"], "directory");
+        assert_eq!(last["request_id"], json!(92));
+        assert_eq!(last["activity_offset"], 80);
+        assert!(last["activity_next_offset"].is_null());
+        for field in ["activity_hub", "activity_filter", "activity_query", "activity_total", "activity_unread_count", "unread_count", "activity_snapshot", "activity_bulk"] {
+            assert_eq!(last[field], first[field], "{field}");
+        }
+        let mut ids: Vec<_> = [&first, &last].into_iter().flat_map(|page| {
+            page["activity"].as_array().unwrap().iter().map(|row| {
+                assert_eq!(row["for_me"], true);
+                assert_eq!(row["unread"], true);
+                row["seq"].as_u64().unwrap()
+            })
+        }).collect();
+        assert_eq!(first["activity"].as_array().unwrap().len(), 80);
+        assert_eq!(last["activity"].as_array().unwrap().len(), 1);
+        ids.sort_unstable();
+        assert_eq!(ids, (1..=81).collect::<Vec<_>>());
+        next["request_id"] = json!(93);
+        next["activity_snapshot"] = json!("bad token");
+        assert!(run(&next, None).unwrap_err().starts_with("INVALID_INPUT:"));
+        let still = snapshot()?;
+        for field in ["activity_hub", "activity_filter", "activity_query", "activity", "activity_snapshot", "activity_bulk", "activity_total", "activity_unread_count", "unread_count"] {
+            assert_eq!(still[field], activity[field], "{field}");
+        }
+        Ok(())
+    };
+    let outcome = (|| -> Result<(), String> {
+        run(&json!({"op":"close_directory"}), None)?;
+        http_page()?;
+        run(&json!({"op":"open_directory","hub":"work","query":"review","request_id":7}), Some(generation))?;
+        reached_hub()?;
+        let legacy = run(&json!({"op":"query_directory","hub":"local","query":"legacy","request_id":94}), None)?;
+        assert_eq!(legacy["op"], "directory");
+        assert_eq!(legacy["request_id"], json!(94));
+        assert_eq!(legacy["hub"], "local");
+        assert_eq!(legacy["query"], "legacy");
+        http_page()
+    })();
+    release_hub()?;
+    join_find()?;
+    let mut frames = Vec::new();
+    while !mailbox.pending.lock().unwrap().is_empty() {
+        if let Some(bytes) = mailbox.next() {
+            frames.push(serde_json::from_slice::<Value>(&bytes).map_err(|e| e.to_string())?);
+        }
+    }
+    outcome?;
+    assert_eq!(snapshot()?["activity_query"], "worksheet");
+    run(&json!({"op":"close_directory"}), Some(generation))?;
+    assert_eq!(snapshot()?["activity_query"], "");
+    let legacy = run(&json!({"op":"query_directory","mode":"activity","hub":"local","query":"other","request_id":95}), None)?;
+    assert_eq!(legacy["activity_total"], 81);
+    let attached = snapshot()?;
+    assert_eq!(attached["activity_query"], "other");
+    let delivered = mailbox
+        .pending
+        .lock()
+        .unwrap()
+        .iter()
+        .find_map(|(_, bytes)| {
+            let frame: Value = serde_json::from_slice(bytes).unwrap();
+            (frame["request_id"] == json!(95)).then_some(frame)
+        })
+        .ok_or("Missing legacy Activity page on the attached mailbox")?;
+    // The companion adds display fields; both transports must carry the same page.
+    for field in ["op", "request_id", "query", "activity_hub", "activity_filter", "activity_total", "activity_snapshot"] {
+        assert_eq!(delivered[field], legacy[field], "{field}");
+    }
+    assert_eq!(delivered["op"], "directory");
+    assert_eq!(delivered["activity_snapshot"], attached["activity_snapshot"]);
+    let delivered_rows = delivered["activity"]
+        .as_array()
+        .ok_or("Missing delivered rows")?;
+    let legacy_rows = legacy["activity"].as_array().ok_or("Missing readback rows")?;
+    assert_eq!(delivered_rows.len(), 80);
+    assert_eq!(delivered_rows.len(), legacy_rows.len());
+    for (delivered, legacy) in delivered_rows.iter().zip(legacy_rows) {
+        for field in ["hub", "signal_id", "seq", "message", "unread"] {
+            assert_eq!(delivered[field], legacy[field], "{field}");
+        }
+    }
+    let shared = service.clone();
+    let late = super::test_worker(move || http_actions::dispatch_action(&shared,
+        &json!({"op":"query_directory","hub":"work","query":"late","request_id":96}), None));
+    reached_hub()?;
+    run(&inbox, Some(generation))?;
+    run(&json!({"op":"close_directory"}), Some(generation))?;
+    let reopened = run(&json!({"op":"open_directory","mode":"activity","hub":"local","filter":"unread","query":"worksheet","request_id":"96"}), None)?;
+    release_hub()?;
+    let late = late.join().map_err(|_| "Legacy Find panicked")??;
+    assert_eq!(late["op"], "directory");
+    assert_eq!(late["request_id"], json!(96));
+    assert_eq!(late["query"], "late");
+    assert_eq!(snapshot()?["activity_snapshot"], reopened["activity_snapshot"]);
+    let visits: Vec<Value> = mailbox
+        .pending
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, bytes)| serde_json::from_slice(bytes).unwrap())
+        .filter(|frame: &Value| frame["request_id"] == json!(96) || frame["request_id"] == json!("96"))
+        .collect();
+    assert_eq!(visits.len(), 1);
+    assert_eq!(visits[0]["request_id"], json!("96"));
+    assert_eq!(visits[0]["op"], "directory");
+    assert_eq!(visits[0]["activity_snapshot"], reopened["activity_snapshot"]);
+
+    run(&inbox, Some(generation))?;
+    run(&json!({"op":"query_directory","hub":"work","query":"replaced","request_id":97}), Some(generation))?;
+    reached_hub()?;
+    let replacement = Arc::new(UiMailbox::default());
+    service.lock().unwrap().set_ui(replacement.clone());
+    release_hub()?;
+    join_find()?;
+    server.join().map_err(|_| "Directory fixture panicked")??;
+    assert!(mailbox.closed.load(Ordering::Acquire));
+    assert_eq!(snapshot()?["activity_query"], "");
+    run(&json!({"op":"query_directory","mode":"activity","hub":"local","query":"other","request_id":98}), None)?;
+    let replaced: Vec<_> = replacement.pending.lock().unwrap().iter().filter_map(|(_, bytes)| {
+        let frame: Value = serde_json::from_slice(bytes).unwrap();
+        (!frame["request_id"].is_null()).then_some(frame["request_id"].clone())
+    }).collect();
+    assert_eq!(replaced, [json!(98)]);
+    assert_eq!(snapshot()?["activity_query"], "other");
+    service.lock().unwrap().shutdown();
+    let correlated: Vec<_> = frames
+        .iter()
+        .filter(|frame| !frame["request_id"].is_null())
+        .collect();
+    assert_eq!(correlated.len(), 2, "{correlated:?}");
+    for frame in &correlated {
+        assert_eq!(frame["op"], "directory");
+    }
+    assert_eq!(correlated[0]["activity_total"], 1);
+    assert_eq!(correlated[0]["activity"][0]["signal_id"], "note-82");
+    assert_eq!(correlated[0]["activity"][0]["message"], "worksheet");
+    assert_eq!(correlated[0]["activity_snapshot"], activity["activity_snapshot"]);
+    assert_eq!(correlated[1]["query_outcome"]["status"], "ok", "{correlated:?}");
+    assert_eq!(
+        (
+            &correlated[0]["request_id"],
+            &correlated[0]["activity_query"]
+        ),
+        (&json!("7"), &json!("worksheet"))
+    );
+    assert_eq!(
+        (
+            &correlated[1]["request_id"],
+            &correlated[1]["query"],
+            &correlated[1]["hub"]
+        ),
+        (&json!(7), &json!("review"), &json!("work")),
+        "{correlated:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn invalid_legacy_directory_open_leaves_directory_closed() -> Result<(), String> {
+    let mut f = Fixture::new()?;
+    f.service.shutdown();
+    let daemon = DaemonService::open(&f.service.config, &f.service.plugins)?;
+    let service = Arc::new(Mutex::new(daemon));
+    let dispatch = |action| http_actions::dispatch_action(&service, &action, None);
+    assert!(!service.lock().unwrap().companion.directory_is_open());
+    let error = dispatch(json!({"op":"open_directory","hub":"work","harness_mode":"invalid"}))
+        .unwrap_err();
+    let mut daemon = service.lock().unwrap();
+    let open = daemon.companion.directory_is_open();
+    daemon.shutdown();
+    assert!(error.starts_with("INVALID_INPUT:"), "{error}");
+    assert!(!open, "Rejected Directory request left the surface open");
+    Ok(())
+}
+
+#[test]
+fn ui_directory_open_is_async_and_superseded_without_blocking_close_directory() -> Result<(), String> {
+    held_companion_find_is_superseded(None)
+}
+
+#[test]
+fn ui_directory_activity_supersedes_in_flight_and_queued_find() -> Result<(), String> {
+    for queued in [false, true] {
+        held_companion_find_is_superseded(Some(queued))?;
+    }
+    Ok(())
+}
+
+fn held_companion_find_is_superseded(activity_with_queued_find: Option<bool>) -> Result<(), String> {
     use std::io::{BufReader, Read};
     let mut f = Fixture::new()?;
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
@@ -3920,7 +4280,7 @@ fn ui_directory_open_is_async_and_superseded_without_blocking_close_directory() 
     };
     let (entered_tx, entered_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel();
-    let server = super::test_worker(move || -> Result<(), String> {
+    let server = super::test_worker(move || -> Result<TcpListener, String> {
         let mut stream = crate::core::http_boundary::accept_test_client(&listener)?;
         stream
             .set_read_timeout(Some(Duration::from_secs(3)))
@@ -3938,7 +4298,7 @@ fn ui_directory_open_is_async_and_superseded_without_blocking_close_directory() 
             200,
             &json!({"ok":true,"result":{"entries":[]}}),
         );
-        Ok(())
+        Ok(listener)
     });
     let start = Instant::now();
     http_actions::dispatch_action(
@@ -3954,25 +4314,53 @@ fn ui_directory_open_is_async_and_superseded_without_blocking_close_directory() 
     entered_rx
         .recv_timeout(Duration::from_secs(3))
         .map_err(|e| e.to_string())?;
-    let close_start = Instant::now();
-    http_actions::dispatch_action(&service, &json!({"op":"close_directory"}), Some(ui_gen))?;
+    if activity_with_queued_find == Some(true) {
+        http_actions::dispatch_action(
+            &service,
+            &json!({"op":"query_directory","hub":"work","query":"queued","request_id":"queued"}),
+            Some(ui_gen),
+        )?;
+    }
+    let switch_to_activity = activity_with_queued_find.is_some();
+    let transition = if switch_to_activity {
+        json!({"op":"query_directory","mode":"activity","query":"inbox","request_id":"activity"})
+    } else {
+        json!({"op":"close_directory"})
+    };
+    let transition_start = Instant::now();
+    http_actions::dispatch_action(&service, &transition, Some(ui_gen))?;
     assert!(
-        close_start.elapsed() < Duration::from_millis(300),
-        "close_directory blocked behind open_directory: {:?}",
-        close_start.elapsed()
+        transition_start.elapsed() < Duration::from_millis(300),
+        "Directory transition blocked behind open_directory: {:?}",
+        transition_start.elapsed()
     );
-    assert!(!service.lock().unwrap().companion.directory_open);
     release_tx.send(()).map_err(|e| e.to_string())?;
-    server.join().unwrap()?;
+    let listener = server.join().unwrap()?;
     let worker = service.lock().unwrap().companion.directory_worker.take();
     if let Some(worker) = worker {
         worker.join().unwrap();
     }
+    listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+    assert!(
+        matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
+        "Superseded Find sent another Hub RPC"
+    );
+    assert_eq!(
+        service.lock().unwrap().companion.directory_is_open(),
+        switch_to_activity
+    );
+    let mut activity_pages = 0;
     while !mailbox.pending.lock().unwrap().is_empty() {
         let frame: Value = serde_json::from_slice(&mailbox.next().unwrap()).unwrap();
         assert_ne!(frame["request_id"], "open-1", "{frame}");
-        assert_ne!(frame["op"], "directory", "{frame}");
+        assert_ne!(frame["request_id"], "queued", "{frame}");
+        if frame["op"] == "directory" {
+            activity_pages += 1;
+            assert_eq!(frame["request_id"], "activity", "{frame}");
+            assert_eq!(frame["activity_query"], "inbox", "{frame}");
+        }
     }
+    assert_eq!(activity_pages, usize::from(switch_to_activity));
     // Keep the profile enabled but retire its slot before a new query is
     // admitted. No remote read can occur, and this is not a healthy empty page.
     {

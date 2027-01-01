@@ -2920,6 +2920,39 @@ fn expected_access_forces_live_discovery_even_for_metadata_edits() -> Result<(),
 }
 
 #[test]
+fn automatic_hub_edit_admits_workspace_scope_for_reviewed_oidc() -> Result<(), String> {
+    let (_dir, mut service) = TestService::local()?;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    service.mutate_config(|raw| {
+        raw["hubs"]["work"] = json!({"url":url,"authMode":"none","autoListen":false});
+        Ok(())
+    })?;
+    let before = service.raw_config()?;
+    let server = serve_responses(
+        listener,
+        [
+            (200, json!({"ok":true,"auth_mode":"none"})),
+            (200, json!({"ok":true,"auth_mode":"oidc","oidc":{"issuer":url,"client_id":"client"}})),
+        ],
+    );
+    let edit = json!({"op":"setup_save_hub","edit":true,"original_name":"work",
+        "rediscover_auth":true,"expected_auth_mode":"oidc",
+        "config":{"defaultSessionScope":"workspace"}});
+    let stale = service.action(&edit);
+    let unchanged = service.raw_config()?;
+    let saved = service.action(&edit);
+    assert!(matches!(stale, Err(ref error) if error.starts_with("STALE_GENERATION:")), "{stale:?}");
+    assert_eq!(unchanged, before);
+    assert_eq!(saved?["committed"], true);
+    server.join().unwrap()?;
+    let config = service.raw_config()?;
+    assert_eq!(config["hubs"]["work"]["authMode"], "oidc");
+    assert_eq!(config["hubs"]["work"]["defaultSessionScope"], "workspace");
+    Ok(())
+}
+
+#[test]
 fn invite_preview_and_save_reject_invalid_drafts_before_discovery() -> Result<(), String> {
     let (_dir, mut service) = TestService::local()?;
     let before = service.raw_config()?;
@@ -5897,7 +5930,7 @@ print(json.dumps(result))
         }
         assert!(
             !service.companion.menu_open
-                && !service.companion.directory_open
+                && !service.companion.directory_is_open()
                 && service.companion.active_settings_hub.is_none()
         );
         assert_eq!(service.slot("local")?.config["autoListen"], false);
@@ -7297,13 +7330,6 @@ fn channel_test_failed_readback_keeps_both_typed_request_ids() -> Result<(), Str
         assert_eq!(settings["channels"][0]["configured"], true);
         assert_eq!(settings["channels"][0]["can_test"], false);
         assert!(settings["channels"][0]["channel_binding_revision"].is_null());
-        eprintln!(
-            "settings Test readback: {}",
-            json!({"revision":observation,"receipt":{"op":frames[0]["op"],"request_id":id,
-            "ok":true,"committed":true,"hub":"work","channel_id":"fixture"},"diagnostic":{"op":frames[1]["op"],
-            "request_id":frames[1]["request_id"],"channel_inventory_test_request_id":settings["channel_inventory_test_request_id"],
-            "channel_inventory_status":settings["channel_inventory_status"],"channel_inventory_error":settings["channel_inventory_error"]}})
-        );
     }
     db.execute(
         "ALTER TABLE hub_pairing_codes RENAME COLUMN fixture_instruction TO instruction",

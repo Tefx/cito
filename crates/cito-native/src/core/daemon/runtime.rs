@@ -329,7 +329,7 @@ pub(super) fn run_daemon_inner(
         // Never join an approved helper here: it waits for daemon exit.
         s.updates.cancel_staged_restart();
         s.companion.launch.attached.notify_all();
-        s.companion.directory_pending = None;
+        s.companion.close_directory();
         s.cancel_logins();
         s.companion.directory_worker.take()
     });

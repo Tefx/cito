@@ -252,10 +252,6 @@ pub(super) fn settle_action(
                     true
                 }),
             "set_host_hub" => true,
-            "setup_disconnect_all" | "setup_apply" => {
-                s.emit_settings_receipt(action, &result, None);
-                true
-            }
             "setup_save_hub" => {
                 // The companion correlates the receipt to the current form, or
                 // presents it as a standalone error if no form owns the request.
@@ -267,6 +263,10 @@ pub(super) fn settle_action(
                 }
             }
             "send_signal" => s.composer_owns_action(action),
+            _ if refreshes_setup(action) => {
+                s.emit_settings_receipt(action, &result, None);
+                true
+            }
             _ => {
                 channel_action_kind(action)
                     == Some(super::super::channels::ChannelActionKind::Mutation)
@@ -575,9 +575,7 @@ impl DaemonService {
                     "outcomes",
                     "local_errors",
                     "policy_errors",
-                    "failed_target",
                     "outcome_unknown",
-                    "auto_listen_disabled",
                     "durability",
                     "settlement",
                     "device_name",
@@ -632,7 +630,6 @@ impl DaemonService {
                     "outcomes",
                     "detach_status",
                     "local_errors",
-                    "failed_target",
                     "outcome_unknown",
                 ] {
                     if let Some(field) = value.get(key) {
@@ -672,7 +669,7 @@ impl DaemonService {
     }
 
     fn composer_owns_action(&self, action: &Value) -> bool {
-        self.companion.directory_open && super::super::action::has_request_id(action)
+        self.companion.directory_is_open() && super::super::action::has_request_id(action)
     }
 
     pub(super) fn composer_authority_current(&self, action: &Value) -> bool {

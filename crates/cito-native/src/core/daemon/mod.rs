@@ -361,6 +361,23 @@ struct ActivitySelector<'a> {
     query: &'a str,
 }
 
+#[derive(Default)]
+enum DirectoryOwner {
+    #[default]
+    Closed,
+    Legacy,
+    Companion,
+    CompanionFind,
+}
+
+#[derive(Default)]
+struct DirectoryState {
+    owner: DirectoryOwner,
+    // A legacy visit or a companion Find uses this stamp until superseded.
+    epoch: u64,
+    pending: Option<http_actions::DirectoryRequest>,
+}
+
 struct CompanionState {
     mailbox: Option<Arc<UiMailbox>>,
     launch: Arc<UiLaunch>,
@@ -368,11 +385,7 @@ struct CompanionState {
     last_push: Instant,
     active_settings_hub: Option<String>,
     menu_open: bool,
-    directory_open: bool,
-    directory_owned_by_companion: bool,
-    directory_visit: u64,
-    directory_request: Option<Arc<()>>,
-    directory_pending: Option<http_actions::DirectoryRequest>,
+    directory: DirectoryState,
     directory_worker: Option<thread::JoinHandle<()>>,
     last_revision: Mutex<Option<Value>>,
     last_frame: Mutex<Option<Value>>,
@@ -396,28 +409,36 @@ impl CompanionState {
         self.activity_query = selector.query.into();
     }
 
-    fn legacy_directory_visit(&self) -> Option<u64> {
-        (!self.directory_owned_by_companion).then_some(self.directory_visit)
+    fn directory_is_open(&self) -> bool {
+        !matches!(self.directory.owner, DirectoryOwner::Closed)
     }
 
-    fn own_directory(&mut self) {
-        if !self.directory_owned_by_companion {
-            self.directory_owned_by_companion = true;
-            self.directory_visit += 1;
+    fn legacy_directory_visit(&self) -> Option<u64> {
+        match self.directory.owner {
+            DirectoryOwner::Closed | DirectoryOwner::Legacy => Some(self.directory.epoch),
+            DirectoryOwner::Companion | DirectoryOwner::CompanionFind => None,
+        }
+    }
+
+    fn own_directory(&mut self, find: Option<http_actions::DirectoryRequest>) {
+        if self.legacy_directory_visit().is_some() {
             self.reset_activity_selector();
         }
-        self.directory_open = true;
+        self.directory.owner = if find.is_some() {
+            DirectoryOwner::CompanionFind
+        } else {
+            DirectoryOwner::Companion
+        };
+        self.directory.pending = find;
     }
 
     fn close_directory(&mut self) {
-        if self.directory_owned_by_companion {
+        if self.legacy_directory_visit().is_none() {
             self.reset_activity_selector();
         }
-        self.directory_owned_by_companion = false;
-        self.directory_visit += 1;
-        self.directory_open = false;
-        self.directory_request = None;
-        self.directory_pending = None;
+        self.directory.owner = DirectoryOwner::Closed;
+        self.directory.epoch += 1;
+        self.directory.pending = None;
     }
 
     fn reset_activity_selector(&mut self) {
@@ -609,11 +630,7 @@ impl DaemonService {
                 last_push: Instant::now() - Duration::from_secs(1),
                 active_settings_hub: None,
                 menu_open: false,
-                directory_open: false,
-                directory_owned_by_companion: false,
-                directory_visit: 0,
-                directory_request: None,
-                directory_pending: None,
+                directory: DirectoryState::default(),
                 directory_worker: None,
                 last_revision: Mutex::new(None),
                 last_frame: Mutex::new(None),

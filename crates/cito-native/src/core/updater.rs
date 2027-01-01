@@ -781,24 +781,14 @@ mod mac {
                     Ok(pair) => pair,
                     Err(error) => {
                         let recover = || -> Result<(), Error> {
-                            if bundle_install::directory_generation(&app)? != Some(selected)
-                                || bundle_install::identity(&executable)? != generation
-                            {
-                                return Err("Original installation not restored".into());
-                            }
-                            time_left(deadline)?;
-                            atomic_write_with_mode(
-                                &work.join(START_VERSION),
-                                CITO_VERSION.as_bytes(),
-                                Some(0o600),
-                            )?;
-                            wait_launcher(start(&app)?, deadline)?;
+                            let recovery_deadline =
+                                restart_original(&app, &dir, (selected, generation), deadline)?;
                             matching_daemon(
                                 &config,
                                 &executable,
                                 CITO_VERSION,
                                 generation,
-                                deadline,
+                                recovery_deadline,
                             )?;
                             Ok(())
                         };
@@ -846,6 +836,29 @@ mod mac {
             settled
         };
         run().map_err(|e| e.to_string())
+    }
+
+    fn restart_original(
+        app: &Path,
+        dir: &Path,
+        (bundle, executable): (bundle_install::Generation, bundle_install::Generation),
+        deadline: Instant,
+    ) -> Result<Instant, Error> {
+        if bundle_install::directory_generation(app)? != Some(bundle)
+            || bundle_install::identity(&app.join("Contents/Helpers/cito-native"))? != executable
+        {
+            return Err("Original installation not restored".into());
+        }
+        // The candidate may have consumed the entire handover budget before
+        // rolling back. Give the restored installation time to start and attest.
+        let recovery_deadline = deadline.max(Instant::now() + Duration::from_secs(15));
+        atomic_write_with_mode(
+            &dir.join(WORK).join(START_VERSION),
+            CITO_VERSION.as_bytes(),
+            Some(0o600),
+        )?;
+        wait_launcher(start(app)?, recovery_deadline)?;
+        Ok(recovery_deadline)
     }
 
     fn matching_daemon(
@@ -932,6 +945,7 @@ mod mac {
                 version.as_bytes(),
                 Some(0o600),
             )?;
+            time_left(deadline)?;
             drop(owner); // The directory fence still admits only the published version.
             Ok(launch(app)?)
         })();
@@ -1133,6 +1147,58 @@ mod mac {
                 started.elapsed() < Duration::from_millis(3900),
                 "{} ms elapsed",
                 started.elapsed().as_millis()
+            );
+        }
+
+        #[test]
+        fn version_probe_timeout_restores_and_restarts_original_launcher() {
+            let root = sandbox();
+            let app = root.join("Cito.app");
+            fs::create_dir(root.join(WORK)).unwrap();
+            let launcher = |app: &Path, script| {
+                let program = app.join("Contents/MacOS/Cito");
+                fs::create_dir_all(program.parent().unwrap()).unwrap();
+                fs::write(&program, script).unwrap();
+                fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+                program
+            };
+            let original = launcher(
+                &app,
+                "#!/bin/sh\ntest \"$*\" = 'setup --open-app' || exit 1\necho restored > \"$0.restarted\"\n",
+            );
+            let executable = app.join("Contents/Helpers/cito-native");
+            fs::create_dir(executable.parent().unwrap()).unwrap();
+            fs::write(&executable, "original daemon").unwrap();
+            let bundle_id = bundle_install::identity(&app).unwrap();
+            let exe_id = bundle_install::identity(&executable).unwrap();
+            let staged = bundle_install::private_stage(&root).unwrap();
+            let probe_marker = root.join("probed-version");
+            launcher(
+                &staged.0.join("Cito.app"),
+                &format!(
+                    "#!/bin/sh\ntest \"$1\" = --version || exit 1\necho started > {}\nexec /bin/sleep 60\n",
+                    crate::support::shell_quote(&probe_marker.to_string_lossy())
+                ),
+            );
+            let expired = Instant::now() + Duration::from_millis(500);
+            let error = publish_and_start(staged, &app, bundle_id, "1.2.3", &root, expired, |_| {
+                panic!("Unverified launcher must not run setup")
+            })
+            .unwrap_err();
+            assert!(probe_marker.exists());
+            assert!(error.to_string().contains("deadline exceeded"), "{error}");
+            assert!(Instant::now() >= expired);
+            assert_eq!(bundle_install::identity(&app).unwrap(), bundle_id);
+            assert_eq!(bundle_install::identity(&executable).unwrap(), exe_id);
+            assert!(!root.join(WORK).join(START_VERSION).exists());
+            restart_original(&app, &root, (bundle_id, exe_id), expired).unwrap();
+            assert_eq!(
+                fs::read_to_string(original.with_extension("restarted")).unwrap(),
+                "restored\n"
+            );
+            assert_eq!(
+                fs::read_to_string(root.join(WORK).join(START_VERSION)).unwrap(),
+                CITO_VERSION
             );
         }
 

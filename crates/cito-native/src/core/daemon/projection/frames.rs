@@ -192,7 +192,7 @@ impl DaemonService {
             "activity_revision": self.discovery.revision,
             "directory_revision": self.directory_invalidation(&order)?,
             "menu_open": self.companion.menu_open,
-            "directory_open": self.companion.directory_open,
+            "directory_open": self.companion.directory_is_open(),
             "settings_hub": settings_hub,
         });
         let raw = self.raw_config().unwrap_or_default();
@@ -348,7 +348,7 @@ impl DaemonService {
             .and_then(|frame| frame.clone());
         let full = refresh
             || self.companion.menu_open
-            || self.companion.directory_open
+            || self.companion.directory_is_open()
             || self.companion.active_settings_hub.is_some()
             || cached.is_none();
         // Publish the Directory revision used by the admission check. Fresh

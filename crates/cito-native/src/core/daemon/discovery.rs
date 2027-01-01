@@ -498,7 +498,7 @@ impl DaemonService {
             .map(|plugin| plugin.id.clone())
             .collect();
         let background = self.companion.menu_open
-            || self.companion.directory_open
+            || self.companion.directory_is_open()
             || self.companion.active_settings_hub.is_some()
             || self
                 .slots

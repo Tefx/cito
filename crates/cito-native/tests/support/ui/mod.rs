@@ -292,7 +292,7 @@ fn recorded_frame(f: &Fixture, timeout: Duration, predicate: impl Fn(&Value) -> 
 }
 
 #[test]
-fn v141_raw_pipe_reopen_and_quit_respect_deadline_and_connection() {
+fn raw_pipe_reopen_and_quit_respect_deadline_and_connection() {
     let f = Fixture::new(json!({}));
     let mut peer = RawPeer::start(&f);
     let client = f.daemon_client();
@@ -350,7 +350,7 @@ fn v141_raw_pipe_reopen_and_quit_respect_deadline_and_connection() {
 }
 
 #[test]
-fn v141_raw_pipe_settings_inventory_does_not_own_find_or_stale_view() {
+fn raw_pipe_settings_inventory_does_not_own_find_or_stale_view() {
     let host = Fixture::new(json!({}));
     let plugin = host.state.join("hub/plugins/remote-channel");
     fs::create_dir_all(&plugin).unwrap();
@@ -451,7 +451,7 @@ fn listen_fixture(f: &Fixture, hub: &str, harness: &str) {
 }
 
 #[test]
-fn v141_raw_pipe_reviewed_local_stop_preserves_other_hubs_and_devices() {
+fn raw_pipe_reviewed_local_stop_preserves_other_hubs_and_devices() {
     let hub = Fixture::new(json!({}));
     let (_, upstream) = hub.hub();
     let config = json!({"hubs":{"local":{"url":"local://","autoListen":false},
@@ -517,7 +517,6 @@ fn v141_raw_pipe_reviewed_local_stop_preserves_other_hubs_and_devices() {
     let result = raw_frame(&f, |row| row["request_id"] == "current-review");
     assert_eq!(result["committed"], true, "{result}");
     assert_eq!(result["removed"], 2, "{result}");
-    assert_eq!(result["auto_listen_disabled"], true, "{result}");
     assert_eq!(read_json(&f.config)["hubs"]["work"]["autoListen"], false);
     assert_eq!(
         read_json(&sibling.config)["hubs"]["work"]["autoListen"],
@@ -544,7 +543,7 @@ fn v141_raw_pipe_reviewed_local_stop_preserves_other_hubs_and_devices() {
 }
 
 #[test]
-fn v141_raw_pipe_disconnect_all_reports_actual_prefix_warnings_and_failure() {
+fn raw_pipe_disconnect_all_reports_actual_prefix_warnings_and_failure() {
     let f = Fixture::new(json!({"hubs":{"local":{"url":"local://","autoListen":false}}}));
     for id in ["alpha", "bravo", "charlie"] {
         registration_provider(&f, id);
@@ -585,14 +584,9 @@ fn v141_raw_pipe_disconnect_all_reports_actual_prefix_warnings_and_failure() {
     assert_eq!(result["removed"], 1, "{result}");
     assert_eq!(result["outcomes"][0]["listener_id"], first["listener_id"]);
     assert_eq!(result["outcomes"][0]["detach_status"], "pending");
-    assert_eq!(
-        result["failed_target"]["listener_id"],
-        second["listener_id"]
-    );
-    assert!(result["local_errors"][0]
-        .as_str()
-        .unwrap()
-        .contains("local stop blocked"));
+    let local_error = result["local_errors"][0].as_str().unwrap();
+    assert!(local_error.contains(second["listener_id"].as_str().unwrap()), "{result}");
+    assert!(local_error.contains("local stop blocked"), "{result}");
     assert!(result["warnings"][0]
         .as_str()
         .unwrap()
