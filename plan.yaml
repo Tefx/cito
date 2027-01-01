@@ -122694,7 +122694,7 @@ phases:
       DLT or live state change.'
 - id: v141
   name: V141 Final macOS Correctness Remediation (Option C, no release)
-  status: in_progress
+  status: done
   gate: 'Architect authorization Personal:sig_b0fbdf4658de4f01b1133dfb03ebae07; v140
     sign-off Personal:sig_52e4d6f93f0243c894b0d330b1ebace2; latest binding Personal:sig_f0b1fb2dd2ba4de4a519652962c06e1a.
     Frozen baseline b12ab677db51459cee709493a17639a3ebe0b56f; dispatch origin/main
@@ -124041,7 +124041,7 @@ phases:
       plate checksums, 194/194 contrast checks passed (0 below threshold).'
   - id: v141.gate
     name: Independent V141 FULL acceptance on all 35 obligations
-    status: claimed
+    status: done
     description: 'step_type: gate
 
       repo_change_policy: no_repo_change
@@ -124109,6 +124109,24 @@ phases:
     agent: gate-reviewer
     claimed_by: gate-reviewer
     claimed_at: '2027-01-01T11:13:50.975600Z'
+    done_at: '2027-01-01T12:28:39.890835+00:00'
+    evidence: 'Initial gate-final.report.json (FULL, sha256=665fe3eb655e3e347937809ff93c1fc852b6cd9b129d315f02b1dd83449a4445,
+      at 795fb577) returned FAIL (33/35 PROVEN, 36h/37a DISPROVEN due to deleted realChannelTestCorrelation
+      matrix). Closed under Architect-approved Option A (Personal:sig_f0121d592f744fefa217b702f052f951)
+      in commit 2b55e2cde9ab05b39f346a6a3614b24afc636f4c (extracted SettingsStore.testInventoryFailure,
+      restored realChannelTestCorrelation consuming unmodified Rust channel-test.ndjson
+      across all 4 typed-ID pairs plus end-to-end AppStore.receive/SettingsStore.apply
+      string-only native waiter fence proof; zero shadow helper; WireModels.swift:966
+      unchanged). Validated DELTA gate-delta.report.json (sha256=1ad4ce08f1adaf9c78a7f8467d790fc074d05d2feccd5042b1c159c65aafdf37,
+      validator exit 0, valid:true, binding_checked:true, evidence_disposition=POSITIVE_GATE_EVIDENCE)
+      at git:2b55e2cde9ab05b39f346a6a3614b24afc636f4c (tree 253bc142c4aa19700bb37d26b9f73b9985616189):
+      PASS 35/35 requirements PROVEN, zero blocking findings, Prompt Guard replay
+      executed & passed. Exact binary SHA-256: cito-native e0ee6c6c8836f4bab5b036d3aa7f65d63c814d3d7192de1ca30ffa1446c2ac72,
+      cito-ui 2ce494d48f49b3603e97744ac0d19c50fb2bcbd6f121927072e6ad7f2db9d16d. Disclosed
+      non-blocking exclusions: expired /tmp/cito-v141-baseline.kuLCIB, clean-room
+      blind-tester limits, standalone d23 dark outer canvas in offscreen_gallery.swift,
+      untested live typing/masking/VoiceOver, and out-of-scope second WindowServer/VM/signed
+      handoff.'
   - id: v141.settings-legacy-identity
     name: Restore legacy channel service identity conflicts
     status: done
