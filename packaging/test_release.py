@@ -3,7 +3,7 @@
 import contextlib
 import hashlib
 import http.client
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import importlib.util
 import io
 import json
@@ -14,6 +14,7 @@ import pty
 import select
 import shutil
 import socket
+import socketserver
 import subprocess
 import sys
 import tarfile
@@ -829,13 +830,17 @@ class LinuxInstalledTests(unittest.TestCase):
             def log_message(self, *_args):
                 pass
 
-        server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
+        class Server(socketserver.ThreadingTCPServer):
+            allow_reuse_address = True
+            daemon_threads = True
+
+        server = Server(("127.0.0.1", 0), Model)
         self.addCleanup(server.server_close)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         self.addCleanup(lambda: (server.shutdown(), thread.join(timeout=5)))
         (self.pi_home / "models.json").write_text(json.dumps({"providers": {"fixture": {
-            "baseUrl": f"http://127.0.0.1:{server.server_port}/v1", "api": "openai-completions",
+            "baseUrl": f"http://127.0.0.1:{server.server_address[1]}/v1", "api": "openai-completions",
             "apiKey": "fixture", "models": [{"id": "smoke"}],
         }}}))
         sessions = self.root / "sessions"

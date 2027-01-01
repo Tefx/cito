@@ -163,17 +163,18 @@ pub(super) fn unspecified_bind(bind: &str) -> bool {
     bind.is_empty() || bind.parse::<IpAddr>().is_ok_and(|ip| ip.is_unspecified())
 }
 
-pub(super) fn advertised_hub_host(bind: &str) -> String {
-    if !unspecified_bind(bind) {
-        return bind.into();
-    }
-    if let Some(host) = tailscale_advertised_host() {
-        return host;
-    }
-    lan_advertised_host(bind)
+pub(super) fn advertised_hub_hosts(bind: &str) -> (String, Option<String>, String) {
+    let lan = lan_advertised_host(bind);
+    // Only wildcard listeners can offer a Tailscale alternative. Use the same
+    // probe snapshot for that alternative and the preferred endpoint.
+    let tailscale = unspecified_bind(bind)
+        .then(tailscale_advertised_host)
+        .flatten();
+    let endpoint = tailscale.clone().unwrap_or_else(|| lan.clone());
+    (endpoint, tailscale, lan)
 }
 
-pub(super) fn lan_advertised_host(bind: &str) -> String {
+fn lan_advertised_host(bind: &str) -> String {
     if !unspecified_bind(bind) {
         return bind.into();
     }

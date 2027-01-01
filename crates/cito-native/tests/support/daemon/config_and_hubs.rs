@@ -129,6 +129,7 @@ printf '%s\n' '{"BackendState":"Running","Self":{"Online":true,"DNSName":"device
     let host = f.snapshot()["settings"]["host_hub"].clone();
     assert_eq!(host["running"], true);
     assert!(host["tailscale_url"].is_null());
+    assert_eq!(host["endpoint_url"], host["lan_url"]);
     quit(daemon, host["port"].as_u64().unwrap() as u16);
     assert!(!called.exists(), "Explicit bind must not start discovery");
 
@@ -142,12 +143,15 @@ printf '%s\n' '{"BackendState":"Running","Self":{"Online":true,"DNSName":"device
     let mut snapshot = Value::Null;
     wait_for(Duration::from_secs(3), || {
         snapshot = f.snapshot();
+        let host = &snapshot["settings"]["host_hub"];
+        assert_eq!(host["running"], true, "{host}");
+        let tailscale = host["tailscale_url"].as_str();
         assert_eq!(
-            snapshot["settings"]["host_hub"]["running"], true,
-            "{}",
-            snapshot["settings"]["host_hub"]
+            host["endpoint_url"].as_str(),
+            tailscale.or_else(|| host["lan_url"].as_str()),
+            "{host}"
         );
-        snapshot["settings"]["host_hub"]["tailscale_url"].is_string()
+        tailscale.is_some()
     });
     let host = &snapshot["settings"]["host_hub"];
     let shared = host["port"].as_u64().unwrap() as u16;
@@ -2021,7 +2025,7 @@ fn legacy_oidc_hub_renames_durably_without_forwarding_its_bearer_to_a_repoint() 
     let legacy = "a".repeat(33);
     let issuer = renewable_oidc_issuer(&f);
     let remote = f.spawn("python3", &["-u", "-c", r#"
-import http.server,json,sys
+import http.server,json,socketserver,sys
 issuer=sys.argv[1]
 class Hub(http.server.BaseHTTPRequestHandler):
  def log_message(self,*args): pass
@@ -2040,9 +2044,12 @@ class Hub(http.server.BaseHTTPRequestHandler):
    self.reply(200,'application/json',b'{"ok":true,"result":{"sub":"shared"}}')
  def do_GET(self): self.route()
  def do_POST(self): self.rfile.read(int(self.headers['Content-Length'])); self.route()
-s=http.server.ThreadingHTTPServer(('127.0.0.1',0),Hub)
-print(json.dumps('http://127.0.0.1:'+str(s.server_port)),flush=True)
-s.serve_forever()
+class Server(socketserver.ThreadingTCPServer):
+ allow_reuse_address=True
+ daemon_threads=True
+with Server(('127.0.0.1',0),Hub) as server:
+ print(json.dumps('http://127.0.0.1:'+str(server.server_address[1])),flush=True)
+ server.serve_forever()
 "#, &issuer], &[]);
     wait(|| !f.frames(remote).is_empty());
     let base = f.frames(remote)[0].as_str().unwrap().to_owned();

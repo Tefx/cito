@@ -1,5 +1,5 @@
 use super::{
-    host_hub::{advertised_hub_host, tailscale_host_from_status},
+    host_hub::{advertised_hub_hosts, tailscale_host_from_status},
     mcp::{default_session_title, SendMode},
     projection::{address_peers, sender_display_address},
     ui_ipc::resolve_ui_binary,
@@ -12775,7 +12775,15 @@ fn invalid_host_hub_reload_preserves_running_server() -> Result<(), String> {
             }
         }
     }
-    assert_eq!(advertised_hub_host("127.0.0.1"), "127.0.0.1");
+    let bind = "127.0.0.1";
+    let (endpoint, tailscale, lan) = advertised_hub_hosts(bind);
+    assert_eq!(tailscale, None);
+    assert_eq!(endpoint, bind);
+    assert_eq!(lan, bind);
+    for bind in ["0.0.0.0", "::"] {
+        let (endpoint, tailscale, lan) = advertised_hub_hosts(bind);
+        assert_eq!(endpoint, tailscale.as_deref().unwrap_or(&lan));
+    }
     let dir = TestDirectory(
         std::env::temp_dir().join(format!("cito-host-validation-{}", random_uuid_v4())),
     );

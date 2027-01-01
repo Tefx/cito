@@ -1,9 +1,7 @@
 //! Profile, Hub, application, and channel settings.
 
 use super::super::{
-    host_hub::{advertised_hub_host, lan_advertised_host, tailscale_advertised_host},
-    host_server::host_hub_auth_mode,
-    DaemonService, HubAccess,
+    host_hub::advertised_hub_hosts, host_server::host_hub_auth_mode, DaemonService, HubAccess,
 };
 use super::{own_inbox, sample::InventorySample, HubSample, InventoryStatus};
 use crate::core::{
@@ -574,7 +572,10 @@ impl DaemonService {
             };
             format!("http://{authority}:{port}")
         };
-        let endpoint_url = endpoint(&advertised_hub_host(string(host, "bind")));
+        let (preferred, tailscale, lan) = advertised_hub_hosts(string(host, "bind"));
+        let endpoint_url = endpoint(&preferred);
+        let tailscale_url = tailscale.as_deref().map(endpoint);
+        let lan_url = endpoint(&lan);
         let invite = |url: &str| {
             let name = hub_name_from_url(url);
             let mut command = format!("cito setup --hub {name} --url {url}");
@@ -592,14 +593,6 @@ impl DaemonService {
             command
         };
         let invite_command = invite(&endpoint_url);
-        // Explicit binds only accept traffic on that interface. A Tailscale
-        // alternative is valid only when the listener accepts all interfaces.
-        let tailscale_url = if super::super::host_hub::unspecified_bind(string(host, "bind")) {
-            tailscale_advertised_host().map(|host| endpoint(&host))
-        } else {
-            None
-        };
-        let lan_url = endpoint(&lan_advertised_host(string(host, "bind")));
         let tailscale_invite_command = tailscale_url.as_deref().map(invite);
         let lan_invite_command = invite(&lan_url);
         let mcp = |base: &str| {

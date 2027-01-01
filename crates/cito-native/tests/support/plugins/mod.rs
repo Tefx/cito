@@ -2048,7 +2048,8 @@ fn app_built_through_another_profiles_shim_includes_unstaged_builtins() {
 
 #[test]
 fn setup_rejects_padded_inline_issuer_and_exits_on_remove_conflicts() {
-    let f = Fixture::new(json!({}));
+    let f = Fixture::new_dedicated(json!({}));
+    install_provider_command(&f, "pi", json!([PI]));
     let (ok, _, err) = f.command(
         NATIVE,
         &[
@@ -2426,7 +2427,7 @@ fn setup_cli_exposes_removal_receipts_and_post_save_reload_errors() {
 
     // Fault injection only drops replies. The native daemon supplies health,
     // authorization, side effects and every receipt observed by the CLI.
-    let relay = f.spawn("python3", &["-c", r#"import contextlib,http.client,http.server,json,os,sys
+    let relay = f.spawn("python3", &["-c", r#"import contextlib,http.client,http.server,json,os,socketserver,sys
 class Relay(http.server.BaseHTTPRequestHandler):
  def log_message(self,*args): pass
  def forward(self):
@@ -2445,8 +2446,11 @@ class Relay(http.server.BaseHTTPRequestHandler):
   self.end_headers()
   self.wfile.write(raw)
  do_GET=do_POST=forward
-with http.server.ThreadingHTTPServer(('127.0.0.1',0),Relay) as server:
- print(json.dumps({'op':'ready','port':server.server_port}),flush=True)
+class Server(socketserver.ThreadingTCPServer):
+ allow_reuse_address=True
+ daemon_threads=True
+with Server(('127.0.0.1',0),Relay) as server:
+ print(json.dumps({'op':'ready','port':server.server_address[1]}),flush=True)
  server.serve_forever()
 "#, &f.port.to_string()], &[]);
     wait(|| f.frames_for(relay, "ready").next().is_some());
@@ -2576,12 +2580,14 @@ with http.server.ThreadingHTTPServer(('127.0.0.1',0),Relay) as server:
 #[test]
 fn setup_rebuild_does_not_signal_an_impostor_daemon() {
     let f = Fixture::new(json!({}));
-    let daemon = f.spawn("python3", &["-c", r#"import http.server,json,os
+    let daemon = f.spawn("python3", &["-c", r#"import http.server,json,os,socketserver
 class Handler(http.server.BaseHTTPRequestHandler):
  def do_GET(self):
   raw=json.dumps(dict(ok=True,pid=os.getpid(),stateDir=os.environ['CITO_STATE_DIR'],version='0.0.0')).encode()
   self.send_response(200);self.send_header('Content-Length',str(len(raw)));self.end_headers();self.wfile.write(raw)
-with http.server.HTTPServer(('127.0.0.1',int(os.environ['CITO_DAEMON_PORT'])),Handler) as server:
+class Server(socketserver.TCPServer):
+ allow_reuse_address=True
+with Server(('127.0.0.1',int(os.environ['CITO_DAEMON_PORT'])),Handler) as server:
  print('ready',flush=True)
  server.serve_forever()
 "#], &[]);
