@@ -9,7 +9,7 @@ Requires **Apple Silicon and macOS Ventura 13 or later**. Install with Homebrew 
 ```sh
 brew install --cask tefx/tap/cito
 cito --version
-# -> cito v0.39.0
+# -> cito v0.40.0
 ```
 
 On first launch, Cito opens **Settings → Agent Apps** once if inspection confirms no configured apps and you have not already navigated. Auto-Listen defaults on for the built-in `local://` Hub only when there was no `config.json`; existing profiles keep their behavior (off unless previously enabled), including when they omit the built-in Hub.
