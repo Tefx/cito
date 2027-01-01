@@ -258,24 +258,33 @@ sys.exit(1)
     Ok(())
 }
 
+fn in_quit_test_child(hub_url: Option<&str>) -> Result<bool, String> {
+    // Shutdown and the endpoint override are both process-wide.
+    if std::env::var_os("CITO_QUIT_CHILD").is_some() {
+        return Ok(true);
+    }
+    let test = std::thread::current();
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    child
+        .args(["--exact", test.name().unwrap(), "--nocapture"])
+        .env("CITO_QUIT_CHILD", "1");
+    if let Some(url) = hub_url {
+        child.env("CITO_HUB_URL", url);
+    }
+    let output = child.output().map_err(|e| e.to_string())?;
+    assert!(
+        output.status.success(),
+        "{} {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    Ok(false)
+}
+
 #[test]
 fn quit_survives_settings_eof_and_override_preserves_the_saved_profile() -> Result<(), String> {
-    // Shutdown and the endpoint override are both process-wide.
-    if std::env::var_os("CITO_QUIT_CHILD").is_none() {
-        let test = std::thread::current();
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", test.name().unwrap(), "--nocapture"])
-            .env("CITO_QUIT_CHILD", "1")
-            .env("CITO_HUB_URL", "http://127.0.0.1:1")
-            .output()
-            .map_err(|e| e.to_string())?;
-        assert!(
-            output.status.success(),
-            "{} {}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    if !in_quit_test_child(Some("http://127.0.0.1:1"))? {
         return Ok(());
     }
     let dir = TestDirectory(std::env::temp_dir().join(format!("cito-quit-{}", random_uuid_v4())));
@@ -305,6 +314,52 @@ fn quit_survives_settings_eof_and_override_preserves_the_saved_profile() -> Resu
     ui.child.wait().unwrap();
     ui.reader.join().unwrap();
     ui.writer.join().unwrap();
+    assert!(shutdown_requested());
+    Ok(())
+}
+
+#[test]
+fn quit_legacy_accepts_closed_outbound_mailbox_only_for_active_generation() -> Result<(), String> {
+    if !in_quit_test_child(None)? {
+        return Ok(());
+    }
+    let (_dir, service) = TestService::local()?;
+    let service = Arc::new(Mutex::new(service.into_inner()));
+    let _cleanup = ServiceCleanup {
+        service: service.clone(),
+    };
+    let attach = |mailbox: &Arc<UiMailbox>| {
+        let mut s = service.lock().unwrap();
+        s.set_ui(mailbox.clone());
+        s.companion.generation
+    };
+    let old = Arc::new(UiMailbox::default());
+    let stale = attach(&old);
+    let mailbox = Arc::new(UiMailbox::default());
+    let active = attach(&mailbox);
+    let legacy = json!({"op":"quit"});
+    let replaced = Some("UI connection replaced".to_owned());
+    assert_eq!(
+        ui_ipc::admit_quit(&service, &mailbox, stale, &legacy).err(),
+        replaced
+    );
+
+    // Writer EPIPE closes outbound delivery without disconnecting the reader.
+    mailbox.close();
+    assert_eq!(
+        ui_ipc::admit_quit(&service, &old, stale, &legacy).err(),
+        replaced
+    );
+    let modern = json!({"op":"quit", "request_id":"quit", "deadline_uptime_ns":1});
+    assert_eq!(
+        ui_ipc::admit_quit(&service, &mailbox, active, &modern).err(),
+        replaced
+    );
+    assert!(!shutdown_requested());
+    assert!(matches!(
+        ui_ipc::admit_quit(&service, &mailbox, active, &legacy)?,
+        ui_ipc::QuitAdmission::Legacy
+    ));
     assert!(shutdown_requested());
     Ok(())
 }

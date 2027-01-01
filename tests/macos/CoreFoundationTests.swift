@@ -330,9 +330,29 @@ private func outboundFrames() throws {
 }
 
 @MainActor
+private func runMainLoopUntil(timeout: TimeInterval, _ ready: () -> Bool) -> Bool {
+    let deadline = Date().addingTimeInterval(timeout)
+    // A headless run loop can return immediately without a source or timer.
+    let timer = Timer(fire: deadline, interval: 0, repeats: false) { _ in
+        CFRunLoopStop(CFRunLoopGetMain())
+    }
+    RunLoop.main.add(timer, forMode: .default)
+    defer { timer.invalidate() }
+    while !ready() && Date() < deadline {
+        _ = RunLoop.main.run(mode: .default, before: deadline)
+    }
+    return ready()
+}
+
+@MainActor
 private func transportStream() throws {
     let input = Pipe()
     let output = Pipe()
+    defer {
+        try? input.fileHandleForReading.close()
+        try? output.fileHandleForWriting.close()
+        try? output.fileHandleForReading.close()
+    }
     let transport = Transport(output: output.fileHandleForWriting)
     var seen: [String] = []
     var eof = false
@@ -342,7 +362,7 @@ private func transportStream() throws {
                       "{\"op\":\"settings\",\"request_id\":\"projection-loss\",\"settings\":[] }\n" +
                       "{\"op\":\"state\",\"request_id\":\"trailing\"}").utf8)
     transport.start(fd: input.fileHandleForReading.fileDescriptor) { envelope, _ in
-        if case .activityMessage(let delivered) = envelope.frame, delivered == text { seen.append("large") }
+        if case .activityMessage(let delivered) = envelope.frame, delivered.utf8.elementsEqual(text.utf8) { seen.append("large") }
         else if let id = envelope.receipt.request_id { seen.append(id) }
     } onEOF: {
         eof = true
@@ -350,14 +370,11 @@ private func transportStream() throws {
     }
     DispatchQueue.global().async {
         let handle = input.fileHandleForWriting
+        defer { try? handle.close() }
         try? handle.write(contentsOf: batch)
-        try? handle.close()
     }
-    let deadline = Date().addingTimeInterval(1)
-    while !eof && Date() < deadline {
-        _ = RunLoop.main.run(mode: .default, before: deadline)
-    }
-    try expect(eof && seen == (0..<20).map(String.init) + ["large", "projection-loss"], "stream order and clean EOF")
+    try expect(runMainLoopUntil(timeout: 5) { eof }, "Timed out waiting for stream EOF")
+    try expect(seen == (0..<20).map(String.init) + ["large", "projection-loss"], "stream order and clean EOF")
     try output.fileHandleForWriting.close()
     try expect(output.fileHandleForReading.readDataToEndOfFile().isEmpty, "EOF wrote a response")
 }
@@ -368,8 +385,14 @@ private func transportReopenDeadlines() throws {
     defer { try? input.fileHandleForWriting.close(); try? output.fileHandleForWriting.close() }
     let app = AppStore(transport: Transport(output: output.fileHandleForWriting))
     var reopened: [DispatchTime] = [], exits: [Bool] = []
-    app.onReopen = { reopened.append($0) }
-    app.onExit = { exits.append($0) }
+    app.onReopen = {
+        reopened.append($0)
+        CFRunLoopStop(CFRunLoopGetMain())
+    }
+    app.onExit = {
+        exits.append($0)
+        CFRunLoopStop(CFRunLoopGetMain())
+    }
     app.start(fd: input.fileHandleForReading.fileDescriptor)
 
     func send(_ id: String, before deadline: DispatchTime) throws {
@@ -377,19 +400,13 @@ private func transportReopenDeadlines() throws {
             "ui_generation": 7, "deadline_uptime_ns": deadline.uptimeNanoseconds])
         try input.fileHandleForWriting.write(contentsOf: frame + Data([10]))
     }
-    func wait(_ ready: () -> Bool) {
-        let limit = DispatchTime.now() + .seconds(2)
-        while !ready() && DispatchTime.now() < limit {
-            _ = RunLoop.main.run(mode: .default, before: Date() + 0.005)
-        }
-    }
     try send("expired", before: DispatchTime.now() - .milliseconds(1))
     let fresh = DispatchTime.now() + .seconds(2)
     try send("fresh", before: fresh)
-    wait { !reopened.isEmpty }
+    let didReopen = runMainLoopUntil(timeout: 2) { !reopened.isEmpty }
     try input.fileHandleForWriting.close()
-    wait { !exits.isEmpty }
-    try expect(reopened == [fresh] && exits == [false], "Only the fresh request may reopen, and input EOF must exit once")
+    try expect(runMainLoopUntil(timeout: 2) { !exits.isEmpty }, "Timed out waiting for Reopen stream EOF")
+    try expect(didReopen && reopened == [fresh] && exits == [false], "Only the fresh request may reopen, and input EOF must exit once")
     try output.fileHandleForWriting.close()
     let acks = output.fileHandleForReading.readDataToEndOfFile().split(separator: 10)
     try expect(acks.count == 1)

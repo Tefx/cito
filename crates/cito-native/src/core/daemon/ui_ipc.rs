@@ -226,23 +226,29 @@ impl UiMailbox {
     }
 }
 
-enum QuitAdmission {
+pub(super) enum QuitAdmission {
     Legacy,
     AwaitDelivery,
 }
 
-fn admit_quit(
+pub(super) fn admit_quit(
     service: &Mutex<DaemonService>,
     mailbox: &UiMailbox,
     generation: u64,
     action: &Value,
 ) -> Result<QuitAdmission, String> {
     let s = service.lock().map_err(|_| "Daemon lock poisoned")?;
-    s.check_action(Some(generation))?;
     if action["request_id"].is_null() && action.get("deadline_uptime_ns").is_none() {
+        // Legacy quit has no receipt: the writer can hit EPIPE before the
+        // reader drains the request, without replacing the companion.
+        if generation != s.companion.generation {
+            return Err("UI connection replaced".into());
+        }
+        s.check_action(None)?;
         super::request_shutdown();
         return Ok(QuitAdmission::Legacy);
     }
+    s.check_action(Some(generation))?;
     if action["request_id"].is_null() {
         return Err("INVALID_INPUT: Quit requires a request ID".into());
     }
