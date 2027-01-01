@@ -1361,7 +1361,9 @@ mod mac {
                 fence.try_lock(),
                 Err(fs::TryLockError::WouldBlock)
             ));
-            drop(admission);
+            if let Some(gate) = admission {
+                gate.unlock().unwrap();
+            }
             fence.try_lock().unwrap();
             fs::create_dir(root.join(WORK)).unwrap();
             assert!(admit_start(&root, CITO_VERSION).is_err());
@@ -1417,6 +1419,7 @@ mod mac {
             assert!(setup.wait().unwrap().success());
             assert!(admit_start(&root, "1.2.2").unwrap().is_none());
             assert!(admit_start(&root, "1.2.1").is_err());
+            fence.unlock().unwrap();
             drop(fence);
             assert!(admit_start(&root, "1.2.1").unwrap().is_some());
         }

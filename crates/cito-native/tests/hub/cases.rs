@@ -6349,6 +6349,7 @@ fn hosted_mcp_unnamed_hub_accepts_issued_selectors_after_upgrade() {
             ureq::get(&format!("{base}/health"))
                 .timeout(Duration::from_secs(2))
                 .call()
+                .map_err(|error| error.to_string())
         };
         let deadline = Instant::now() + Duration::from_secs(5);
         let before: Value = loop {

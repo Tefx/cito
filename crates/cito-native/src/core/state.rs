@@ -1803,14 +1803,14 @@ fn push_trusted_body(card: &mut String, body: &str) {
         }
         let tail = &start[run..];
         match open_fence {
-            Some((_, opener_marker, opener_run)) => {
+            Some((_, opener_marker, opener_run))
                 if marker == opener_marker
                     && run >= opener_run
-                    && tail.trim_end_matches([' ', '\t']).is_empty()
-                {
-                    open_fence = None;
-                }
+                    && tail.trim_end_matches([' ', '\t']).is_empty() =>
+            {
+                open_fence = None;
             }
+            Some(_) => {}
             None if marker == b'~' || !tail.contains('`') => {
                 open_fence = Some((&line[..indent + run], marker, run));
             }

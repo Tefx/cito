@@ -365,10 +365,10 @@ fn run_login_session(
                 input = LoginProgress::Cancelling("Sign-in interrupted".into());
             }
             match &mut input {
-                LoginProgress::Cancelling(reason) => {
-                    if control("cancel", None).is_ok_and(|reply| reply["active"] == true) {
-                        input = LoginProgress::Draining(std::mem::take(reason));
-                    }
+                LoginProgress::Cancelling(reason)
+                    if control("cancel", None).is_ok_and(|reply| reply["active"] == true) =>
+                {
+                    input = LoginProgress::Draining(std::mem::take(reason));
                 }
                 LoginProgress::WaitingForUrl => {
                     let start = (|| {

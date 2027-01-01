@@ -119,7 +119,7 @@ private func lifecycleReceipts() throws {
     guard let open = lastRequestID else { throw TestFailure(description: "Missing Open Settings request") }
     let channel: [String: Any] = ["id": "inbox", "display_name": "Inbox", "sf_symbol": "tray", "tint": "teal",
         "enabled": false, "configured": false, "status": "hub_ready", "detail": "", "hub_provided": true, "hub_ready": true,
-        "fields": [], "can_test": true, "can_pair": true, "channel_authority": authority, "channel_binding_revision": "binding"]
+        "fields": [], "can_test": true, "can_pair": true, "pairing_supported": true, "channel_authority": authority, "channel_binding_revision": "binding"]
     try receive(["op": "settings", "request_id": open, "source_op": "open_settings", "hub": "work", "ok": true,
         "settings": ["apps": [], "hubs": hubs, "launch_at_login": false, "settings_hub": "work", "channels": [channel],
                      "channel_inventory_status": "current", "host_hub": ["enabled": false, "running": false, "port": 4310,
