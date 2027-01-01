@@ -123917,7 +123917,7 @@ phases:
       0.'
   - id: v141.blind
     name: Independently verify public controls, protocol and recovery in clean room
-    status: claimed
+    status: done
     description: 'step_type: verification
 
       repo_change_policy: no_repo_change
@@ -123965,6 +123965,14 @@ phases:
     agent: blind-tester
     claimed_by: blind-tester
     claimed_at: '2027-01-01T11:13:50.974571Z'
+    done_at: '2027-01-01T12:28:33.469767+00:00'
+    evidence: 'Validated verifier.report.v2 blind.report.json (sha256=645c56cd9fc4e994f417986cae9f29e6afbfb374dc9070dc12994a4dd3592922,
+      validator exit 0, valid:true, binding_checked:true, evidence_disposition=INCONCLUSIVE,
+      0 product contradictions) bound to 806bf2a706a33968755ee65b8c4d53a499bc5aa7.
+      Clean-room results: 18/35 PROVEN, 10 UNPROVEN (covered by v141.integration and
+      exact-HEAD suites except out-of-scope true foreground/signed behavior), 7 NOT_APPLICABLE
+      foreground-only rows. Minor documentation gap on paste_hub_invite parse_only:true
+      was fixed in 8184c706 (docs/DESIGN.md:460).'
   - id: v141.visual
     name: Blind PNG-first Option C comparison on baseline, approved plates and final
     status: claimed
