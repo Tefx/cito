@@ -123948,7 +123948,7 @@ phases:
     agent: blind-tester
   - id: v141.visual
     name: Blind PNG-first Option C comparison on baseline, approved plates and final
-    status: claimed
+    status: pending
     description: 'step_type: review
 
       repo_change_policy: no_repo_change
@@ -123997,8 +123997,6 @@ phases:
     - v141.settings-legacy-identity
     - v141.directory-projection-parity
     agent: uiux-auditor
-    claimed_by: uiux-auditor
-    claimed_at: '2026-12-31T14:40:28.486369Z'
   - id: v141.gate
     name: Independent V141 FULL acceptance on all 35 obligations
     status: claimed
