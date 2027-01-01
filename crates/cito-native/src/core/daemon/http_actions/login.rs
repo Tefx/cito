@@ -4,6 +4,10 @@ use crate::core::config::with_config_lock_cancellable;
 use crate::core::login::{self, HeadlessCallback, LoginMode, LOGIN_TIMEOUT, MAX_CALLBACK_URL};
 use std::sync::{MutexGuard, TryLockError};
 
+pub(super) const BROWSER_HANDOFF_UNAVAILABLE: &str =
+    "AUTH_UNAVAILABLE: Cannot hand off sign-in to the companion";
+const LOGIN_CANCELLED: &str = "OIDC_LOGIN_TIMEOUT: OIDC login cancelled";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum LoginIntent {
     Login,
@@ -25,7 +29,7 @@ enum RequestedLoginMode {
 }
 
 pub(in crate::core::daemon) struct LoginRequest {
-    pub(super) received_at: Instant,
+    received_at: Instant,
     pub(super) profile: Value,
     mode: RequestedLoginMode,
     expected_profile_generation: Option<Value>,
@@ -94,6 +98,49 @@ impl LoginRequest {
         }
         true
     }
+
+    fn is_headless(&self) -> bool {
+        matches!(self.mode, RequestedLoginMode::Session(_))
+    }
+
+    pub(super) fn cancellation_error(
+        &self,
+        control: &super::super::HubControl,
+    ) -> Option<&'static str> {
+        let supersedes = |at: Instant| self.received_at <= at;
+        if control.login_authority_changed_at.is_some_and(supersedes) {
+            return Some("STALE_GENERATION: Hub changed during login");
+        }
+        (!self.is_headless() && control.login_cancelled_at.is_some_and(supersedes))
+            .then_some(LOGIN_CANCELLED)
+    }
+
+    pub(in crate::core::daemon) fn cancel(&self) -> bool {
+        !self.is_headless() && self.intent.lock().unwrap().take().is_some()
+    }
+}
+
+pub(in crate::core::daemon) fn cancel_companion_login(
+    service: &Mutex<DaemonService>,
+    generation: u64,
+    action: &Value,
+    seal_pending: impl FnOnce(&str) -> bool,
+) -> Result<(), String> {
+    let mut s = service.lock().map_err(|_| "Daemon lock poisoned")?;
+    s.check_action(Some(generation))?;
+    let hub = action_hub(action)?;
+    let pending = seal_pending(hub);
+    let active = s
+        .hub_control(hub)
+        .and_then(|control| control.login.as_ref())
+        .filter(|attempt| attempt.headless.is_none());
+    if let Some(attempt) = active {
+        attempt.cancelled.store(true, Ordering::SeqCst);
+    }
+    if pending || active.is_some() {
+        s.hub_control_mut(hub).login_cancelled_at = Some(Instant::now());
+    }
+    Ok(())
 }
 
 pub(super) fn login_profile(path: &Path, hub: &str) -> Result<Value, String> {
@@ -209,7 +256,7 @@ pub(super) fn login_session(
 fn login_preflight<'a>(
     service: &'a Mutex<DaemonService>,
     action: &Value,
-    ui_generation: Option<u64>,
+    (ui_generation, handoff): (Option<u64>, bool),
     request: &LoginRequest,
     hub: &str,
 ) -> Result<
@@ -220,14 +267,18 @@ fn login_preflight<'a>(
     String,
 > {
     let check_action = |s: &DaemonService| {
+        if handoff {
+            s.validate_ui_generation(ui_generation)
+                .map_err(|_| BROWSER_HANDOFF_UNAVAILABLE)?;
+        }
         s.check_action(ui_generation)?;
         // A committed cancellation supersedes requests queued at ingress, even
         // if the profile has since been restored to the same configuration.
-        if s.hub_control(hub)
-            .and_then(|c| c.login_cancelled_at)
-            .is_some_and(|at| request.received_at <= at)
+        if let Some(error) = s
+            .hub_control(hub)
+            .and_then(|control| request.cancellation_error(control))
         {
-            return Err("STALE_GENERATION: Hub changed during login".into());
+            return Err(error.into());
         }
         Ok(())
     };
@@ -290,7 +341,12 @@ fn login_preflight<'a>(
             })
             .map(|()| Ok(()))
         } else {
-            access.mutate_config_outcome(check_profile)
+            let target = crate::support::publication_target(&access.config.config_path)?;
+            with_config_lock_cancellable(&target, check_wait, || {
+                HubAccess::mutate_config_locked(&target, check_profile, |target, bytes| {
+                    HubAccess::publish_config(target, bytes, |_| Ok(()))
+                })
+            })
         };
         if !contended {
             let publication = publication?;
@@ -305,6 +361,7 @@ pub(super) fn run_login(
     action: &Value,
     ui_generation: Option<u64>,
     request: &LoginRequest,
+    handoff: bool,
 ) -> Result<Value, String> {
     let LoginRequest {
         profile: config,
@@ -321,11 +378,22 @@ pub(super) fn run_login(
         super::super::host_server::refresh_host(service)?;
     }
     let hub = action_hub(action)?.to_owned();
-    let (config_path, state_dir, attempt, force_account_select, recovery) = {
-        let (mut s, publication) = login_preflight(service, action, ui_generation, request, &hub)?;
+    let (config_path, state_dir, attempt, force_account_select, recovery, mailbox) = {
+        let (mut s, publication) =
+            login_preflight(service, action, (ui_generation, handoff), request, &hub)?;
         if publication.is_err() {
             return super::receipts::settle_publication(publication, || s.reload_current());
         }
+        let mailbox = if handoff {
+            Some(
+                s.companion
+                    .mailbox
+                    .clone()
+                    .ok_or(BROWSER_HANDOFF_UNAVAILABLE)?,
+            )
+        } else {
+            None
+        };
         let config_path = s.config.config_path.clone();
         // RPC and SSE gate a rejected OIDC bearer through the same state.
         // Do not silently refresh that account on an explicit interactive login.
@@ -337,11 +405,10 @@ pub(super) fn run_login(
             return Err("STALE_GENERATION: Hub changed during login".into());
         }
         let control = s.hub_control_mut(&hub);
-        if let Some(retired) = control
-            .login
-            .as_ref()
-            .filter(|attempt| !same_profile_authority(&attempt.profile, config))
-        {
+        if let Some(retired) = control.login.as_ref().filter(|attempt| {
+            attempt.cancelled.load(Ordering::SeqCst)
+                || !same_profile_authority(&attempt.profile, config)
+        }) {
             retired.cancelled.store(true, Ordering::SeqCst);
             control.login = None;
         }
@@ -373,7 +440,31 @@ pub(super) fn run_login(
             attempt,
             force_account_select,
             recovery,
+            mailbox,
         )
+    };
+    let open = |url: &url::Url| {
+        // Replacing the UI closes this generation's mailbox under its queue lock.
+        // Enqueue there directly: purge and profile changes may hold service
+        // while draining the publication lock held by this worker.
+        if mailbox.as_ref().is_some_and(|mailbox| {
+            mailbox.emit_login_browser(
+                json!({
+                    "op":"login_browser","hub":hub,"request_id":action["request_id"],
+                    "source_op":"hub_action","url":url.as_str()
+                }),
+                &attempt.cancelled,
+            )
+        }) {
+            Ok(())
+        } else {
+            Err(BROWSER_HANDOFF_UNAVAILABLE.into())
+        }
+    };
+    let mode = match &attempt.headless {
+        Some((_, callback)) => LoginMode::Headless(callback),
+        None if mailbox.is_some() => LoginMode::BrowserHandoff(&open),
+        None => LoginMode::Browser,
     };
     let config = &attempt.profile;
     let authority_current = || login_authority_current(&config_path, &hub, config);
@@ -403,12 +494,7 @@ pub(super) fn run_login(
                 &hub,
                 config,
                 rejected,
-                attempt
-                    .headless
-                    .as_ref()
-                    .map_or(LoginMode::Browser, |(_, callback)| {
-                        LoginMode::Headless(callback)
-                    }),
+                mode,
                 select && *published != Some(LoginIntent::SelectAccount),
                 (
                     // Checked again immediately before atomic publication.
@@ -469,11 +555,18 @@ pub(super) fn run_login(
     let (token, identity) = match result {
         Ok(credentials) => credentials,
         Err(error) => {
+            if cancelled
+                && s.hub_control(&hub)
+                    .and_then(|c| request.cancellation_error(c))
+                    == Some(LOGIN_CANCELLED)
+            {
+                return Err(LOGIN_CANCELLED.into());
+            }
             let _ = s.reload_current();
             return Err(if !authority_current() {
                 "OIDC_LOGIN_TIMEOUT: Hub changed during login".into()
             } else if cancelled {
-                "OIDC_LOGIN_TIMEOUT: OIDC login cancelled".into()
+                LOGIN_CANCELLED.into()
             } else {
                 error
             });
@@ -573,7 +666,7 @@ impl DaemonService {
 
     pub(super) fn cancel_hub_interaction(&mut self, hub: &str) {
         let control = self.hub_control_mut(hub);
-        control.login_cancelled_at = Some(Instant::now());
+        control.login_authority_changed_at = Some(Instant::now());
         if let Some(attempt) = control.login.take() {
             attempt.cancelled.store(true, Ordering::SeqCst);
             // Drain the attempt before moving or deleting its credential cache.
@@ -687,6 +780,232 @@ mod tests {
     ) -> Result<(), String> {
         check_config_preflight(true)?;
         check_config_preflight(false)
+    }
+
+    #[test]
+    fn login_cancel_fences_config_preflight_before_registration() -> Result<(), String> {
+        for enabled in [true, false] {
+            let fixture = Fixture::new()?;
+            let service = &fixture.service;
+            let (path, generation) = {
+                let mut s = service.lock().unwrap();
+                s.mutate_config(|raw| {
+                    raw["hubs"]["work"] = json!({"url":"http://127.0.0.1:1","authMode":"oidc",
+                        "issuer":"http://127.0.0.1:1","clientId":"client","enabled":enabled});
+                    Ok(())
+                })?;
+                s.set_ui(Arc::new(UiMailbox::default()));
+                (s.config.config_path.clone(), s.companion.generation)
+            };
+            let action = json!({"op":"hub_action","action":"login","hub":"work"});
+            let cancel = json!({"op":"hub_action","action":"cancel_login","hub":"work"});
+            let request = LoginRequest::capture(&path, "work", &action)?;
+            thread::scope(|threads| -> Result<(), String> {
+                let _config = crate::support::FileLock::acquire(&path.with_extension("json.lock"))?;
+                let (done, result) = mpsc::channel();
+                let action_for_worker = &action;
+                let request_for_worker = request.clone();
+                threads.spawn(move || {
+                    let outcome = super::super::dispatch_login(
+                        service,
+                        action_for_worker,
+                        Some(generation),
+                        Ok(request_for_worker),
+                    );
+                    let _ = done.send(outcome);
+                });
+                assert!(matches!(
+                    result.recv_timeout(Duration::from_millis(100)),
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                ));
+                assert!(service
+                    .lock()
+                    .unwrap()
+                    .hub_control("work")
+                    .is_none_or(|c| c.login.is_none()));
+                cancel_companion_login(service, generation, &cancel, |_| request.cancel())?;
+                assert!(!request.coalesce(&action));
+                assert_eq!(
+                    result
+                        .recv_timeout(Duration::from_millis(750))
+                        .unwrap()
+                        .unwrap_err(),
+                    LOGIN_CANCELLED
+                );
+                let s = service.lock().unwrap();
+                assert!(
+                    s.hub_control("work").unwrap().login_cancelled_at.unwrap()
+                        >= request.received_at
+                );
+                assert_eq!(s.raw_config()?["hubs"]["work"]["enabled"], enabled);
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    #[derive(Clone, Copy)]
+    enum LoginInterruption {
+        CloseMailbox,
+        ReplaceCompanion,
+        Cancel,
+    }
+
+    fn interrupt_queued_login(interruption: LoginInterruption) -> Result<(), String> {
+        let provider = Provider::new();
+        let fixture = Fixture::new()?;
+        let service = &fixture.service;
+        let mailbox = Arc::new(UiMailbox::default());
+        let (path, generation, attempt) = {
+            let mut s = service.lock().unwrap();
+            let mut profile = provider.config();
+            profile["url"] = json!("http://127.0.0.1:1");
+            profile["authMode"] = json!("oidc");
+            s.mutate_config(|raw| {
+                raw["hubs"]["work"] = profile;
+                Ok(())
+            })?;
+            s.reload_current()?;
+            s.set_ui(mailbox.clone());
+            let path = s.config.config_path.clone();
+            let attempt = Arc::new(InteractiveLogin {
+                profile: login_profile(&path, "work")?,
+                ..Default::default()
+            });
+            s.hub_control_mut("work").login = Some(attempt.clone());
+            (path, s.companion.generation, attempt)
+        };
+        let action = json!({"op":"hub_action","action":"login","hub":"work",
+                "browser_handoff":true,"request_id":"original"});
+        let request = LoginRequest::capture(&path, "work", &action)?;
+        let replacement = Arc::new(UiMailbox::default());
+        thread::scope(|threads| {
+            let published = attempt.published.lock().unwrap();
+            let (done, result) = mpsc::channel();
+            let (original_action, original_request) = (&action, request.clone());
+            threads.spawn(move || {
+                // The Cargo test runner sets CITO_BROWSER_BIN for legacy
+                // tests. Exercise the opted-in worker policy explicitly here.
+                let outcome = run_login(
+                    service,
+                    original_action,
+                    Some(generation),
+                    &original_request,
+                    true,
+                );
+                let _ = done.send(settle_action(
+                    service,
+                    original_action,
+                    Some(generation),
+                    outcome,
+                    Some(&original_request),
+                ));
+            });
+            let until = Instant::now() + Duration::from_secs(2);
+            // The worker has captured the mailbox and joined this attempt,
+            // but cannot reach OIDC discovery while publication is gated.
+            while Arc::strong_count(&attempt) != 3 {
+                if let Ok(outcome) = result.try_recv() {
+                    panic!("Login settled before joining the gated attempt: {outcome:?}");
+                }
+                assert!(Instant::now() < until, "Login did not join the attempt");
+                thread::sleep(Duration::from_millis(2));
+            }
+            let expected_error = match interruption {
+                LoginInterruption::CloseMailbox => {
+                    mailbox.close();
+                    BROWSER_HANDOFF_UNAVAILABLE
+                }
+                LoginInterruption::ReplaceCompanion => {
+                    service.lock().unwrap().set_ui(replacement.clone());
+                    BROWSER_HANDOFF_UNAVAILABLE
+                }
+                LoginInterruption::Cancel => {
+                    let cancel = json!({"op":"hub_action","action":"cancel_login","hub":"work"});
+                    let (ack, cancelled) = mpsc::channel();
+                    let (cancel_action, original_request) = (cancel.clone(), request.clone());
+                    threads.spawn(move || {
+                        let outcome =
+                            cancel_companion_login(service, generation, &cancel_action, |_| {
+                                original_request.cancel()
+                            });
+                        let _ = ack.send(outcome);
+                    });
+                    cancelled
+                        .recv_timeout(Duration::from_millis(750))
+                        .unwrap()?;
+                    assert!(!request.coalesce(&action));
+                    let mut retry = action.clone();
+                    retry["request_id"] = json!("retry");
+                    let fresh = LoginRequest::capture(&path, "work", &retry)?;
+                    let (done, settled) = mpsc::channel();
+                    let fresh_request = fresh.clone();
+                    threads.spawn(move || {
+                        let outcome =
+                            run_login(service, &retry, Some(generation), &fresh_request, true);
+                        let _ = done.send(outcome);
+                    });
+                    let until = Instant::now() + Duration::from_millis(750);
+                    loop {
+                        let fresh_attempt = service
+                            .lock()
+                            .unwrap()
+                            .hub_control("work")
+                            .and_then(|c| c.login.as_ref())
+                            .is_some_and(|a| !Arc::ptr_eq(a, &attempt));
+                        if fresh_attempt {
+                            break;
+                        }
+                        assert!(
+                            Instant::now() < until,
+                            "Retry is still queued on the cancelled worker"
+                        );
+                        thread::sleep(Duration::from_millis(2));
+                    }
+                    cancel_companion_login(service, generation, &cancel, |_| fresh.cancel())?;
+                    assert_eq!(
+                        settled
+                            .recv_timeout(Duration::from_millis(750))
+                            .unwrap()
+                            .unwrap_err(),
+                        LOGIN_CANCELLED
+                    );
+                    LOGIN_CANCELLED
+                }
+            };
+            drop(published);
+            assert_eq!(
+                result
+                    .recv_timeout(Duration::from_secs(1))
+                    .unwrap()
+                    .unwrap_err(),
+                expected_error
+            );
+            Ok::<_, String>(())
+        })?;
+        for mailbox in [&mailbox, &replacement] {
+            for (_, bytes) in mailbox.pending.lock().unwrap().iter() {
+                let frame: Value = serde_json::from_slice(bytes).unwrap();
+                assert!(
+                    !(frame["request_id"] == "original" && frame["op"] == "login_browser"),
+                    "{frame}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn login_browser_handoff_fails_when_its_mailbox_is_lost_before_publication(
+    ) -> Result<(), String> {
+        interrupt_queued_login(LoginInterruption::CloseMailbox)?;
+        interrupt_queued_login(LoginInterruption::ReplaceCompanion)
+    }
+
+    #[test]
+    fn login_retry_does_not_wait_for_cancelled_attempt_to_release_publication() -> Result<(), String>
+    {
+        interrupt_queued_login(LoginInterruption::Cancel)
     }
 
     fn refresh_with_queued_switch(replace_ui: bool) -> Result<(), String> {

@@ -57,7 +57,8 @@ struct OffscreenGallery {
         }
         let now = Date(timeIntervalSince1970: 1_780_000_000)
         var writes: [OutboundRequest.Prepared] = []
-        let app = AppStore(now: { now }, writer: { action, _, _ in writes.append(action) })
+        let app = AppStore(now: { now }, writer: { action, _, _ in writes.append(action) },
+                           browserOpener: { _, completion in completion(true) })
         let workspace = app.workspace
         func receive(_ fields: JSON) throws {
             let frame = try JSONDecoder().decode(IncomingFrame.Envelope.self, from: JSONSerialization.data(withJSONObject: fields))
@@ -349,6 +350,16 @@ struct OffscreenGallery {
             }
             app.settings.open(tab: tab, hub: key == "d18" ? "work" : "personal")
             try receiveReadback()
+            if let browserURL = shot["login_browser"] as? String {
+                guard tab == .hubs, let hub = app.hub("work"), let action = hub.authenticationAction else {
+                    throw RenderError.fixture("Expected an interactive sign-in Hub for \(key)")
+                }
+                app.settings.accessHub(hub, action: action)
+                try receiveReadback(["op": "login_browser", "hub": hub.name, "source_op": "hub_action", "url": browserURL])
+                guard app.settings.hubAuthState(for: hub.name)?.browserURL?.absoluteString == browserURL else {
+                    throw RenderError.fixture("No pending browser handoff for \(key)")
+                }
+            }
             if key == "d18" {
                 guard app.settings.tabIsHealthy(.channels), let inbox = app.settings.sharedInbox, inbox.canSetScope,
                       app.hub(inbox.hub)?.auth_mode == "oidc", inbox.scope.flatMap(SessionVisibility.init(rawValue:)) != nil else {

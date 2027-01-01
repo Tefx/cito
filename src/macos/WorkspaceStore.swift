@@ -81,6 +81,11 @@ final class WorkspaceStore: ObservableObject {
             case .authenticate(let fence, let action): "\(action.title) · \(fence.hub)"
             }
         }
+
+        @MainActor func title(in settings: SettingsStore) -> String {
+            if case .authenticate(let fence, _) = self, settings.hubAuthState(for: fence.hub) != nil { return "Signing In…" }
+            return title
+        }
     }
     struct AuthRecoveryBanner: Equatable {
         enum Action: Equatable {
@@ -92,6 +97,14 @@ final class WorkspaceStore: ObservableObject {
                 case .switchAccount: "Switch Account"
                 case .manage: "Manage…"
                 case .openHubs: "Open Hubs…"
+                }
+            }
+
+            @MainActor func title(in settings: SettingsStore) -> String {
+                switch self {
+                case .signIn(let fence), .switchAccount(let fence):
+                    settings.hubAuthState(for: fence.hub) == nil ? title : "Signing In…"
+                case .manage, .openHubs: title
                 }
             }
         }
@@ -994,7 +1007,11 @@ final class WorkspaceStore: ObservableObject {
             app.settings.manageHub(fence.hub)
         case .signIn(let fence), .switchAccount(let fence):
             guard let hub = app.hub(fence.hub), ControlFence(hub) == fence, let recovery = hub.readiness.recovery else { return }
-            app.settings.accessHub(hub, action: recovery)
+            if let auth = app.settings.hubAuthState(for: hub.name), !auth.canOpenBrowser || auth.browserOpenFailed {
+                app.settings.showHubs()
+            } else {
+                app.settings.accessHub(hub, action: recovery)
+            }
         }
     }
 

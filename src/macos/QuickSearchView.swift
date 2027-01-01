@@ -15,7 +15,7 @@ struct QuickSearchView: View {
 
     var body: some View {
         if let app = store.app {
-            QuickSearchContent(store: store, app: app, copyAddress: copyAddress, close: close, installEscape: installEscape)
+            QuickSearchContent(store: store, app: app, settings: app.settings, copyAddress: copyAddress, close: close, installEscape: installEscape)
         }
     }
 }
@@ -24,6 +24,7 @@ struct QuickSearchView: View {
 private struct QuickSearchContent: View {
     @ObservedObject var store: WorkspaceStore
     @ObservedObject var app: AppStore
+    @ObservedObject var settings: SettingsStore
     let copyAddress: (RemotePeer) -> Bool
     let close: () -> Void
     let installEscape: ((() -> Void)?) -> Void
@@ -144,7 +145,7 @@ private struct QuickSearchContent: View {
             }.frame(height: drilledIn ? 0 : nil).clipped().opacity(drilledIn ? 0 : 1)
                 .accessibilityHidden(drilledIn).allowsHitTesting(!drilledIn)
             if active {
-                WorkspaceAuthRecoveryStrip(store: store, disabled: app.draftEditFenceActive)
+                WorkspaceAuthRecoveryStrip(store: store, settings: settings, disabled: app.draftEditFenceActive)
                 SendAdvisory(store: store)
                 if let feedback = store.enrollmentFeedback {
                     CitoBanner(tone: feedback.confirmed ? .success : .warning, message: feedback.message,
@@ -241,7 +242,7 @@ private struct QuickSearchContent: View {
                 VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
                     Text(verbatim: notice)
                     ForEach(Array(store.directoryRecoveries.enumerated()), id: \.offset) { _, recovery in
-                        Button(recovery.title) { store.recoverDirectory(recovery) }
+                        Button(recovery.title(in: settings)) { store.recoverDirectory(recovery) }
                             .disabled(app.draftEditFenceActive)
                     }
                     ForEach(coverage.details.indices, id: \.self) { index in

@@ -42,7 +42,9 @@ pub(super) use receipts::settle_publication;
 mod registration;
 pub(super) use directory::DirectoryRequest;
 use directory::{run_directory_action, DirectoryDelivery};
-pub(super) use login::{login_authority_current, InteractiveLogin, LoginRequest};
+pub(super) use login::{
+    cancel_companion_login, login_authority_current, InteractiveLogin, LoginRequest,
+};
 use login::{login_profile, login_session, run_login};
 use profiles::{
     apply_reviewed_endpoint_spelling, check_last_enabled_hub, edited_hub, preview_hub_invite,
@@ -170,6 +172,13 @@ pub(super) fn reconcile_hub_removals(service: &Mutex<DaemonService>) {
 }
 
 fn validate_action_flags(action: &Value) -> Result<(), String> {
+    if interactive_login(action)
+        && action
+            .get("browser_handoff")
+            .is_some_and(|v| !v.is_boolean())
+    {
+        return Err("INVALID_INPUT: browser_handoff must be a boolean".into());
+    }
     for raw in [
         action,
         &action["config"],
@@ -348,10 +357,14 @@ pub(super) fn dispatch_login(
     ui_generation: Option<u64>,
     request: Result<Arc<LoginRequest>, String>,
 ) -> Result<Value, String> {
+    let handoff = ui_generation.is_some()
+        && action.get("login_mode").is_none()
+        && action["browser_handoff"] == true
+        && std::env::var_os("CITO_BROWSER_BIN").is_none();
     let result = request
         .as_ref()
         .map_err(Clone::clone)
-        .and_then(|request| run_login(service, action, ui_generation, request));
+        .and_then(|request| run_login(service, action, ui_generation, request, handoff));
     settle_action(
         service,
         action,

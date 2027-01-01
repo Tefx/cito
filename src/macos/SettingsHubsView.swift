@@ -128,6 +128,7 @@ struct SettingsHubsView: View {
 
     private func hubRow(_ hub: Hub, index: Int) -> some View {
         let title = displayName(hub)
+        let auth = store.hubAuthState(for: hub.name)
         let quickAuth = hub.readiness.recovery?.hubAction != nil ? hub.readiness.recovery : nil
         let canDisable = !hub.enabled || store.canDisableOrRemove(hub)
         let context: [String?]
@@ -143,15 +144,22 @@ struct SettingsHubsView: View {
             SettingsSummaryRow(title: title, subtitle: subtitle.isEmpty ? nil : subtitle, selectableIdentity: true) { } actions: {
                 HStack(spacing: CitoTokens.Spacing.small) {
                     HubReadinessPill(hub: hub)
-                    if let quickAuth {
+                    if let auth {
+                        ProgressView().controlSize(.small).accessibilityHidden(true)
+                        Text(auth.statusTitle).font(CitoTokens.secondary).foregroundStyle(CitoTokens.foreground(.muted)).fixedSize()
+                        Button("Cancel") { store.cancelHubAuth(auth.hub) }.buttonStyle(CitoGhostActionStyle())
+                            .disabled(auth.cancelling)
+                    } else if let quickAuth {
                         Button(quickAuth.title) { store.accessHub(hub, action: quickAuth) }.disabled(app.draftEditFenceActive)
                     } else {
                         Button("Manage…") { present(.edit(hub)) }.disabled(app.draftEditFenceActive || store.hubSavePending)
                     }
                     CitoOverflowMenu(label: "Options for \(title)") {
-                        if quickAuth != nil { Button("Manage…") { present(.edit(hub)) }.disabled(app.draftEditFenceActive || store.hubSavePending) }
-                        else if let action = hub.authenticationAction {
-                            Button(action.title) { store.accessHub(hub, action: action) }.disabled(app.draftEditFenceActive)
+                        if quickAuth != nil || auth != nil {
+                            Button("Manage…") { present(.edit(hub)) }.disabled(app.draftEditFenceActive || store.hubSavePending)
+                        }
+                        if let action = auth?.action ?? (quickAuth == nil ? hub.authenticationAction : nil) {
+                            Button(action.title) { store.accessHub(hub, action: action) }.disabled(auth != nil || app.draftEditFenceActive)
                         }
                         Button(hub.enabled ? "Disable" : "Enable") { store.setHubEnabled(hub, enabled: !hub.enabled) }
                             .disabled(!canDisable || app.draftEditFenceActive)
@@ -171,9 +179,47 @@ struct SettingsHubsView: View {
                     }.help("Options for \(title)")
                 }.controlSize(.small)
             }
-            if hub.connectionHealth == .attention, let detail = hub.diagnostic, detail != hub.readiness.label {
+            if let auth { signInStrip(auth) }
+            else if hub.connectionHealth == .attention, let detail = hub.diagnostic, detail != hub.readiness.label {
                 CitoBanner(tone: .warning, message: detail)
             }
+        }
+    }
+
+    private func signInStrip(_ auth: SettingsStore.HubAuthState) -> some View {
+        let warning = auth.browserOpenFailed && !auth.cancelling
+        let tone: CitoTone = warning ? .warning : .muted
+        let message = auth.cancelling ? "Stopping this sign-in attempt…"
+            : warning ? "Could not open your browser automatically."
+            : auth.browserURL != nil ? "Finish signing in with your browser." : "Preparing sign-in…"
+        let status = Label(message, systemImage: warning ? "exclamationmark.triangle" : "info.circle")
+            .font(CitoTokens.secondary).foregroundStyle(CitoTokens.foreground(tone))
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: CitoTokens.Spacing.small) {
+                status.fixedSize()
+                Spacer(minLength: 0)
+                signInBrowserActions(auth)
+            }
+            VStack(alignment: .leading, spacing: CitoTokens.Spacing.tiny) {
+                status.fixedSize(horizontal: false, vertical: true)
+                signInBrowserActions(auth)
+            }
+        }.padding(CitoTokens.Spacing.small)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(CitoTokens.palette(tone).background, in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    @ViewBuilder private func signInBrowserActions(_ auth: SettingsStore.HubAuthState) -> some View {
+        if auth.canOpenBrowser, let key = store.hubAuthCopyKey(for: auth) {
+            HStack(spacing: CitoTokens.Spacing.small) {
+                if !auth.browserOpenFailed {
+                    Button("Open Browser") { store.reopenHubAuthBrowser(auth.hub) }.buttonStyle(.bordered)
+                }
+                let result = feedback.result(for: key)
+                Button(result == .copied ? "Copied" : result == .failed ? "Retry Copy" : "Copy Link") {
+                    store.copyHubAuthLink(auth.hub)
+                }.buttonStyle(CitoGhostActionStyle()).help("Copy sign-in link")
+            }.controlSize(.small).fixedSize()
         }
     }
 

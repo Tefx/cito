@@ -509,6 +509,7 @@ pub fn recover_cancellable(
 pub(super) enum LoginMode<'a> {
     Background,
     Browser,
+    BrowserHandoff(&'a dyn Fn(&url::Url) -> Result<(), String>),
     Headless(&'a HeadlessCallback),
 }
 
@@ -728,13 +729,18 @@ fn recover_inner(
             redirect: redirect_url,
             state,
         };
-        let mut browser = None;
         deadline.remaining()?;
-        if let Some(headless) = headless {
-            headless.start(&url, &challenge)?;
-        } else {
-            browser = Some(BrowserGuard::open(&url)?);
-        }
+        let mut browser = match mode {
+            LoginMode::BrowserHandoff(open) => {
+                open(&url)?;
+                None
+            }
+            LoginMode::Headless(callback) => {
+                callback.start(&url, &challenge)?;
+                None
+            }
+            _ => Some(BrowserGuard::open(&url)?),
+        };
         let code = wait_for_callback(&listener, &challenge, headless, browser.as_mut(), deadline)?;
         drop(listener);
         let response = deadline.request(

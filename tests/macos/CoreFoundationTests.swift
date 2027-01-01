@@ -121,6 +121,11 @@ private func inboundFrames() throws {
     guard case .channelTestResult(let channel) = test.frame else { throw TestFailure(description: "channel_test_result variant") }
     try expect(channel.detail == "Test sent" && test.receipt.operation == "channel_test" && test.receipt.channelID == "inbox")
     try expect(test.receipt.channelTestWarning == "advisory")
+    let browser = try frame("login_browser", ["hub": "work", "url": "https://id.example.com/authorize",
+                                               "request_id": "login", "source_op": "hub_action"])
+    guard case .loginBrowser(let login) = browser.frame else { throw TestFailure(description: "login_browser variant") }
+    try expect(login.hub == "work" && login.url == "https://id.example.com/authorize" &&
+               browser.receipt.request_id == "login" && browser.receipt.source_op == "hub_action")
     let composer = try frame("composer_result", ["source_op": "send_signal", "action": "legacy", "ok": true, "hub": "work",
                                                   "request_id": "send", "signal_id": "work:note", "warning": "same",
                                                   "maintenance_warning": "same"])
@@ -139,7 +144,7 @@ private func inboundFrames() throws {
     try expect(error.receipt.failed && error.receipt.ok == false && error.receipt.committed == true &&
                error.receipt.outcome_unknown == true && error.receipt.authority_changed == false)
     try expect(error.receipt.error_code?.rawValue == "NEW_CODE" && error.receipt.advisoryText == "a\nb")
-    try expect(Set(IncomingFrame.Op.allCases.map(\.rawValue)) == Set("state directory settings hub_invite pair_code channel_test_result composer_result export_hub_invite activity_message activity_message_body reopen_ui error".split(separator: " ").map(String.init)))
+    try expect(Set(IncomingFrame.Op.allCases.map(\.rawValue)) == Set("state directory settings hub_invite pair_code channel_test_result login_browser composer_result export_hub_invite activity_message activity_message_body reopen_ui error".split(separator: " ").map(String.init)))
     for json in ["{", "{\"op\":\"state\"", "{\"op\":7}", "{\"op\":\"unknown\"}", "{\"op\":\"activity_message\"}"] {
         try expect((try? JSONDecoder().decode(IncomingFrame.self, from: Data(json.utf8))) == nil, json)
     }

@@ -14,7 +14,7 @@ struct MenuPopoverView: View {
     var body: some View {
         Group {
             if let app = store.app {
-                MenuPopoverContent(store: store, app: app, workspace: app.workspace, feedback: app.copyFeedback,
+                MenuPopoverContent(store: store, app: app, workspace: app.workspace, settings: app.settings, feedback: app.copyFeedback,
                                    openDirectory: openDirectory, openInbox: openInbox, openSettings: openSettings, quit: quit,
                                    openHowCitoWorks: openHowCitoWorks)
             } else { Text("Waiting for Cito…").frame(maxWidth: .infinity, minHeight: 40) }
@@ -30,6 +30,7 @@ private struct MenuPopoverContent: View {
     @ObservedObject var store: MenuStore
     @ObservedObject var app: AppStore
     @ObservedObject var workspace: WorkspaceStore
+    @ObservedObject var settings: SettingsStore
     @ObservedObject var feedback: CopyFeedback
     let openDirectory: (MenuStore.DirectoryDevice?) -> Void
     let openInbox: () -> Void
@@ -207,7 +208,8 @@ private struct MenuPopoverContent: View {
                         }.disabled(app.draftEditFenceActive)
                     }
                     Button("Channels…") { navigate(.channels, hub: hub.name) }
-                    if let action = hub.authenticationAction { Button(action.title) { access(hub, action: action) } }
+                    if settings.hubAuthState(for: hub.name) != nil { Button("Signing In…") {}.disabled(true) }
+                    else if let action = hub.authenticationAction { Button(action.title) { access(hub, action: action) } }
                     Button("Hub Settings…") { navigate(.hubs, hub: hub.name) }
                     if hub.this_mac_human?.can_detach == true {
                         Divider()
@@ -260,7 +262,9 @@ private struct MenuPopoverContent: View {
                 Text(verbatim: status).font(CitoTokens.secondary).lineLimit(2).help(status)
                 Spacer(minLength: 0)
                 if let hub = store.currentHub, hub.name == attention.hub {
-                    if let recovery = attention.readiness?.recovery {
+                    if let auth = settings.hubAuthState(for: hub.name) {
+                        Button("Signing In…") { access(hub, action: auth.action) }
+                    } else if let recovery = attention.readiness?.recovery {
                         Button(recovery.title) { access(hub, action: recovery) }
                     } else if attention.thisMacDetached, hub.this_mac_human?.can_attach == true {
                         Button("Attach This Mac") { changeAttachment(hub, attach: true) }.disabled(app.draftEditFenceActive)
@@ -744,7 +748,9 @@ private struct MenuPopoverContent: View {
     }
 
     private func access(_ hub: Hub, action: HubReadiness.Recovery) {
-        if action.hubAction != nil { app.settings.accessHub(hub, action: action) }
+        if let auth = settings.hubAuthState(for: hub.name), !auth.canOpenBrowser || auth.browserOpenFailed {
+            navigate(.hubs, hub: hub.name)
+        } else if action.hubAction != nil { settings.accessHub(hub, action: action) }
         else { navigate(.hubs, hub: hub.name) }
     }
 

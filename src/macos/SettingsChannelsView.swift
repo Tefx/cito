@@ -39,7 +39,16 @@ struct SettingsChannelsView: View {
 
     private var sharedInbox: some View {
         VStack(alignment: .leading, spacing: CitoTokens.Spacing.small) {
-            if let inbox = store.sharedInbox {
+            if let hub = selectedHub, let auth = store.hubAuthState(for: hub.name) {
+                SettingsSummaryRow(title: "Shared Inbox") { } actions: {
+                    HStack(spacing: CitoTokens.Spacing.small) {
+                        HubReadinessPill(hub: hub)
+                        Button(auth.statusTitle) {}.disabled(true)
+                        Button("Cancel") { store.cancelHubAuth(auth.hub) }.buttonStyle(CitoGhostActionStyle())
+                            .disabled(auth.cancelling)
+                    }.controlSize(.small)
+                }
+            } else if let inbox = store.sharedInbox {
                 SettingsSummaryRow(title: "Shared Inbox") { } actions: {
                     HStack(spacing: CitoTokens.Spacing.small) {
                         CitoStatusPill(tone: inbox.paused == true ? .warning : inbox.paused == nil ? .muted : .success,

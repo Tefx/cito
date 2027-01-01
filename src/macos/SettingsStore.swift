@@ -317,11 +317,36 @@ final class SettingsStore: ObservableObject {
     @Published private var grantRequest: GrantRequest?
     private struct CommandRequest {
         let id: String
-        let failureOrigin: ControlFence?
         let diagnosticOwner: DiagnosticOwner
         let appID: String?
     }
     @Published private var commandRequests: [OutboundOp: CommandRequest] = [:]
+
+    struct HubAuthState {
+        let hub: String
+        let action: HubReadiness.Recovery
+        fileprivate(set) var browserURL: URL? = nil
+        fileprivate(set) var cancelling = false
+        fileprivate(set) var browserOpenFailed = false
+
+        var canOpenBrowser: Bool { browserURL != nil && !cancelling }
+        var statusTitle: String { cancelling ? "Cancelling…" : "Signing In…" }
+    }
+    private struct HubAuthRequest {
+        let id: String
+        let failureOrigin: ControlFence
+        let diagnosticOwner: DiagnosticOwner
+        var state: HubAuthState
+        var browserAttempt: UUID?
+    }
+    @Published private var hubAuthRequests: [String: HubAuthRequest] = [:]
+
+    func hubAuthState(for hub: String) -> HubAuthState? { hubAuthRequests[hub]?.state }
+
+    func resetHubAuth() {
+        for request in hubAuthRequests.values { app?.retire(request.id) }
+        hubAuthRequests.removeAll()
+    }
     @Published private(set) var appActionResults: [String: AppActionResult] = [:]
     @Published private(set) var disconnectAppsResult: AppActionResult?
     var disconnectAppsPending: Bool { commandRequests[.setupDisconnectAll] != nil }
@@ -732,6 +757,8 @@ final class SettingsStore: ObservableObject {
             }
         }
         settleGrants(result)
+        let auth = result.op == .hubAction ? hubAuthRequests.first { $0.value.id == result.requestID } : nil
+        if let auth { hubAuthRequests[auth.key] = nil }
         let command = commandRequests[result.op]
         let ownsCommand = command?.id == result.requestID
         if ownsCommand {
@@ -776,8 +803,8 @@ final class SettingsStore: ObservableObject {
             }
             submittedInvite = nil
         }
-        guard ownsCommand, let command else { return }
-        if let id = command.appID {
+        guard let owner = auth?.value.diagnosticOwner ?? (ownsCommand ? command?.diagnosticOwner : nil) else { return }
+        if let id = command?.appID {
             appActionResults[id] = Self.appActionResult(result)
             return
         }
@@ -787,8 +814,10 @@ final class SettingsStore: ObservableObject {
         }
         let unknown = result.outcome == .unknown
         let unsuccessful = unknown || result.outcome == .failed || result.outcome == .authorityChanged || result.receipt?.ok == false
-        if unsuccessful, let origin = command.failureOrigin {
-            guard let hub = app?.hub(origin.hub), origin.sharesProfileAuthority(with: ControlFence(hub)) else { return }
+        if unsuccessful, let request = auth?.value {
+            let origin = request.failureOrigin
+            guard !request.state.cancelling, let hub = app?.hub(origin.hub),
+                  origin.sharesProfileAuthority(with: ControlFence(hub)) else { return }
         }
         let message: String?
         if unsuccessful {
@@ -800,7 +829,7 @@ final class SettingsStore: ObservableObject {
         } else {
             message = result.receipt?.advisoryText
         }
-        if let message { reportCommandOutcome(message, operation: result.op, owner: command.diagnosticOwner) }
+        if let message { reportCommandOutcome(message, operation: result.op, owner: owner) }
     }
 
     private static func appActionResult(_ result: ReceiptTracker.Settlement) -> AppActionResult {
@@ -1371,18 +1400,75 @@ final class SettingsStore: ObservableObject {
     func setDefaultHub(_ hub: Hub) { if hub.enabled && !hub.is_default { profileAction(.setupSetDefaultHub, hub) } }
     func moveHub(_ hub: Hub, up: Bool) { profileAction(.setupReorderHub, hub, fields: ["direction": up ? "up" : "down"]) }
     func accessHub(_ hub: Hub, action: HubReadiness.Recovery) {
-        guard let verb = action.hubAction else { return }
+        if let auth = hubAuthState(for: hub.name) {
+            if auth.canOpenBrowser { reopenHubAuthBrowser(hub.name) }
+            return
+        }
+        guard let verb = action.hubAction, let app, !app.draftEditFenceActive else { return }
         let origin = ControlFence(hub)
         // The Settings payload can outlive a visit. Authenticate only against
         // the live Hub, including when Directory opens Settings before dispatch.
-        guard let live = app?.hub(hub.name), ControlFence(live) == origin else {
+        guard let live = app.hub(hub.name), ControlFence(live) == origin else {
             reportDiagnostic("\(hub.name) changed. Review its current profile before trying again.", operation: .hubAction, owner: diagnosticOwner)
             return
         }
-        var fields: [String: Any] = ["hub": live.name, "action": verb]
+        var fields: [String: Any] = ["hub": live.name, "action": verb, "browser_handoff": true]
         fields["expected_profile_generation"] = live.profile_generation
         // Sign-in may replace the account on success. Scope only its failure.
-        send(.init(.hubAction, fields: fields), failureOrigin: origin)
+        let owner = diagnosticOwner
+        guard let id = app.submit(.init(.hubAction, fields: fields)), app.isPending(id) else { return }
+        hubAuthRequests[live.name] = .init(id: id, failureOrigin: origin, diagnosticOwner: owner,
+                                          state: .init(hub: live.name, action: action))
+        clearCommandDiagnostic(.hubAction, owner: owner)
+    }
+
+    func applyLoginBrowser(_ frame: LoginBrowserFrame, requestID: String) {
+        guard let request = hubAuthRequests[frame.hub], request.id == requestID, !request.state.cancelling,
+              let url = Self.signInURL(frame.url) else { return }
+        hubAuthRequests[frame.hub]?.state.browserURL = url
+        reopenHubAuthBrowser(frame.hub)
+    }
+
+    private static func signInURL(_ raw: String) -> URL? {
+        guard raw == raw.trimmingCharacters(in: .whitespacesAndNewlines),
+              let url = URL(string: raw), let host = url.host?.lowercased(), !host.isEmpty,
+              url.user == nil, url.password == nil, url.fragment == nil else { return nil }
+        switch url.scheme?.lowercased() {
+        case "https": return url
+        case "http" where ["127.0.0.1", "localhost", "[::1]", "::1"].contains(host): return url
+        default: return nil
+        }
+    }
+
+    func reopenHubAuthBrowser(_ hub: String) {
+        guard let app, let request = hubAuthRequests[hub], !request.state.cancelling,
+              let url = request.state.browserURL else { return }
+        let attempt = UUID()
+        hubAuthRequests[hub]?.browserAttempt = attempt
+        hubAuthRequests[hub]?.state.browserOpenFailed = false
+        app.openBrowser(url) { [weak self] opened in
+            guard !opened, let self, let current = hubAuthRequests[hub], current.id == request.id,
+                  current.browserAttempt == attempt, !current.state.cancelling else { return }
+            hubAuthRequests[hub]?.state.browserOpenFailed = true
+        }
+    }
+
+    func hubAuthCopyKey(for auth: HubAuthState) -> CopyFeedbackKey? {
+        auth.browserURL.map { .init(endpoint: .url(.init(wrappedValue: $0.absoluteString)), action: .field("signInLink")) }
+    }
+
+    func copyHubAuthLink(_ hub: String) {
+        guard let auth = hubAuthState(for: hub), auth.canOpenBrowser, let url = auth.browserURL,
+              let key = hubAuthCopyKey(for: auth) else { return }
+        app?.copyFeedback.perform(key) { copyToPasteboard(url.absoluteString) }
+    }
+
+    func cancelHubAuth(_ hub: String) {
+        guard let app, let auth = hubAuthState(for: hub), !auth.cancelling else { return }
+        hubAuthRequests[hub]?.state.cancelling = true
+        if !app.emit(.init(.hubAction, fields: ["hub": hub, "action": "cancel_login"])) {
+            hubAuthRequests[hub]?.state.cancelling = false
+        }
     }
 
     func showHubs() {
@@ -1867,17 +1953,20 @@ final class SettingsStore: ObservableObject {
     }
 
     @discardableResult
-    private func send(_ action: OutboundRequest, fence: (() -> ControlFence?)? = nil, failureOrigin: ControlFence? = nil,
-                      appID: String? = nil) -> String? {
+    private func send(_ action: OutboundRequest, fence: (() -> ControlFence?)? = nil, appID: String? = nil) -> String? {
         guard let app, !app.draftEditFenceActive else { return nil }
         guard commandRequests[action.op] == nil else {
             app.notice("Settings action not sent", "This action is still running. Try again when it finishes.")
             return nil
         }
         guard let id = app.submit(action, fence: fence) else { return nil }
-        commandRequests[action.op] = .init(id: id, failureOrigin: failureOrigin, diagnosticOwner: diagnosticOwner, appID: appID)
-        tabActionDiagnostics.removeAll { $0.operation == action.op }
-        reportDiagnostic(nil, operation: action.op, owner: diagnosticOwner)
+        commandRequests[action.op] = .init(id: id, diagnosticOwner: diagnosticOwner, appID: appID)
+        clearCommandDiagnostic(action.op, owner: diagnosticOwner)
         return id
+    }
+
+    private func clearCommandDiagnostic(_ operation: OutboundOp, owner: DiagnosticOwner) {
+        tabActionDiagnostics.removeAll { $0.operation == operation }
+        reportDiagnostic(nil, operation: operation, owner: owner)
     }
 }

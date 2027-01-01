@@ -528,6 +528,204 @@ with open(os.path.join(os.environ['HOME'], 'ui-frames'), 'w') as out:
 }
 
 #[test]
+fn ui_login_hands_off_the_browser_and_cancel_allows_immediate_retry() {
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+
+    let mut f = Fixture::new(json!({}));
+    f.env.remove("CITO_BROWSER_BIN");
+    let (_, issuer) = spawn_oidc_role_denied_provider(&f, false);
+    fs::write(&f.config, json!({"default_hub":"work","hubs":{"local":{"url":"local://"},
+        "work":{"url":issuer,"issuer":issuer,"authMode":"oidc","clientId":"client","redirectPort":0}}}).to_string()).unwrap();
+    let ui = f.dir.join("ui.py");
+    script(
+        &ui,
+        r#"#!/usr/bin/env python3
+import pathlib, sys, threading
+home = pathlib.Path.home()
+def send_actions():
+    with (home / 'ui-actions').open() as actions:
+        for line in actions:
+            print(line, end='', flush=True)
+threading.Thread(target=send_actions, daemon=True).start()
+with (home / 'ui-frames').open('w') as out:
+    for line in sys.stdin:
+        out.write(line)
+        out.flush()
+"#,
+    );
+    let fifo = f.home.join("ui-actions");
+    assert!(
+        f.command("/usr/bin/mkfifo", &[fifo.to_str().unwrap()], "")
+            .0
+    );
+    let mut actions = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(fifo)
+        .unwrap();
+    let env = [
+        ("CITO_DISABLE_UI", "0"),
+        ("CITO_UI_BINARY", ui.to_str().unwrap()),
+    ];
+    #[cfg(target_os = "macos")]
+    let daemon = {
+        // Fail closed on a browser-spawn regression without opening a real window.
+        let child = f.spawn(
+            "/usr/bin/sandbox-exec",
+            &[
+                "-p",
+                r#"(version 1) (allow default) (deny process-exec (literal "/usr/bin/open"))"#,
+                NATIVE,
+                "daemon",
+            ],
+            &env,
+        );
+        wait(|| {
+            assert!(!f.exited(child), "{}", f.output(child, true));
+            try_http(f.port, "/health", None).is_ok_and(|(status, _)| status == 200)
+        });
+        child
+    };
+    #[cfg(not(target_os = "macos"))]
+    let daemon = {
+        script(
+            &f.home.join("bin/xdg-open"),
+            "#!/bin/sh\ntouch \"$HOME/browser-was-launched\"\nexit 1\n",
+        );
+        f.env.insert(
+            "PATH".into(),
+            format!("{}:{}", f.home.join("bin").display(), f.env["PATH"]),
+        );
+        f.daemon(&env)
+    };
+    let send = |verb: &str, request_id: &str| {
+        json!({"op":"hub_action","action":verb,
+        "hub":"work","request_id":request_id,"browser_handoff":true})
+    };
+    let frame = |id: &str, predicate: &dyn Fn(&Value) -> bool| {
+        fs::read_to_string(f.home.join("ui-frames"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find(|frame| frame["request_id"] == id && predicate(frame))
+    };
+    let wait_frame = |id: &str, op: &str| {
+        wait_for(Duration::from_secs(4), || {
+            frame(id, &|f| f["op"] == op).is_some()
+        });
+        frame(id, &|f| f["op"] == op).unwrap()
+    };
+    let browser = |id: &str, select: bool| {
+        let matches = |f: &Value| {
+            f["op"] == "login_browser"
+                && (f["url"].as_str().unwrap().contains("prompt=select_account") == select)
+        };
+        wait_for(Duration::from_secs(4), || frame(id, &matches).is_some());
+        let frame = frame(id, &matches).unwrap();
+        let raw = frame["url"].as_str().unwrap();
+        let url = url::Url::parse(raw).unwrap();
+        let query: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+        let mut expected = url::Url::parse(&format!("{issuer}/authorize")).unwrap();
+        expected.query_pairs_mut().extend_pairs([
+            ("response_type", "code"),
+            ("client_id", "client"),
+            ("redirect_uri", &query["redirect_uri"]),
+            ("scope", "openid profile email offline_access"),
+            ("state", &query["state"]),
+            ("nonce", &query["nonce"]),
+            ("code_challenge", &query["code_challenge"]),
+            ("code_challenge_method", "S256"),
+        ]);
+        if select {
+            expected
+                .query_pairs_mut()
+                .append_pair("prompt", "select_account");
+        }
+        assert_eq!(
+            frame,
+            json!({"op":"login_browser","hub":"work","request_id":id,
+            "source_op":"hub_action","url":expected.as_str()})
+        );
+        for key in ["state", "nonce", "code_challenge"] {
+            assert_eq!(query[key].len(), 43, "{key}");
+        }
+        let mut redirect = url::Url::parse(&query["redirect_uri"]).unwrap();
+        assert_eq!(redirect.host_str(), Some("127.0.0.1"));
+        assert_eq!(redirect.path(), "/callback");
+        redirect
+            .query_pairs_mut()
+            .append_pair("state", &query["state"])
+            .append_pair("code", &query["nonce"]);
+        (redirect, query["state"].clone())
+    };
+    let callback = |redirect: &url::Url, query: &str| {
+        let mut socket =
+            std::net::TcpStream::connect(("127.0.0.1", redirect.port().unwrap())).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        write!(socket, "GET /callback?{query} HTTP/1.1\r\n\r\n").unwrap();
+        socket.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut response = String::new();
+        std::io::Read::read_to_string(&mut socket, &mut response).unwrap();
+        response
+    };
+    writeln!(actions, "{}", send("login", "first")).unwrap();
+    let (first, first_state) = browser("first", false);
+    assert!(callback(&first, "state=invalid").starts_with("HTTP/1.1 400"));
+    let mut invalid = send("login", "invalid");
+    invalid["browser_handoff"] = json!("true");
+    writeln!(actions, "{invalid}").unwrap();
+    assert_eq!(
+        wait_frame("invalid", "error")["error_code"],
+        "INVALID_INPUT"
+    );
+    let start = Instant::now();
+    write!(
+        actions,
+        "{}\n{}\n",
+        send("cancel_login", "cancel"),
+        send("login", "retry")
+    )
+    .unwrap();
+    wait_for(Duration::from_millis(750), || {
+        frame("first", &|f| f["op"] == "error").is_some()
+    });
+    let cancelled = wait_frame("first", "error");
+    assert!(
+        cancelled["error"].as_str().unwrap().contains("cancelled"),
+        "{cancelled}"
+    );
+    assert!(start.elapsed() < Duration::from_secs(1));
+    let receipt = wait_frame("cancel", "settings");
+    assert_eq!(receipt["ok"], true, "{receipt}");
+    assert_eq!(receipt["source_op"], "hub_action", "{receipt}");
+    assert_eq!(receipt["hub"], "work", "{receipt}");
+    let (retry, retry_state) = browser("retry", false);
+    assert_ne!(retry_state, first_state);
+    assert!(frame("retry", &|f| f["coalesced"] == true).is_none());
+    writeln!(actions, "{}", send("switch_account", "switch")).unwrap();
+    assert_eq!(wait_frame("switch", "settings")["coalesced"], true);
+    assert!(callback(&retry, retry.query().unwrap()).starts_with("HTTP/1.1 200"));
+    let (switched, switched_state) = browser("retry", true);
+    assert_ne!(switched_state, retry_state);
+    assert!(callback(&switched, switched.query().unwrap()).starts_with("HTTP/1.1 200"));
+    assert_eq!(wait_frame("retry", "state")["committed"], true);
+    assert_eq!(
+        read_json(f.state.join("oidc-token-work.json"))["verified_user"],
+        "alice"
+    );
+    assert!(!f.home.join("browser-was-launched").exists());
+    writeln!(actions, "{}", send("cancel_login", "idle")).unwrap();
+    assert_eq!(wait_frame("idle", "settings")["ok"], true);
+    let (status, receipt) = f.action(send("cancel_login", "http"));
+    assert_eq!(status, 400, "{receipt}");
+    assert_eq!(receipt["error"], "INVALID_INPUT: Unknown hub action");
+    f.stop(daemon);
+}
+
+#[test]
 fn paused_cli_status_reads_cache_while_mcp_status_resolves_the_caller() {
     let f = Fixture::new(json!({"hubs":{"local":{"url":"local://","autoListen":false}}}));
     f.provider("delivered_unconfirmed");

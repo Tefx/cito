@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import Foundation
 
@@ -93,7 +94,9 @@ final class AppStore: ObservableObject {
     }
     typealias Writer = @MainActor (OutboundRequest.Prepared, DispatchTime?, (@MainActor @Sendable (String?) -> Void)?) -> Void
     private let transport: Transport
+    typealias BrowserOpener = @MainActor (URL, @escaping @MainActor @Sendable (Bool) -> Void) -> Void
     private let write: Writer
+    let openBrowser: BrowserOpener
     private let makeRequestID: () -> String
     let now: () -> Date
     private let fixtureClock: (() -> Date)?
@@ -176,8 +179,10 @@ final class AppStore: ObservableObject {
     }
 
     init(transport: Transport = Transport(), now: (() -> Date)? = nil,
-         makeRequestID: @escaping () -> String = { UUID().uuidString }, writer: Writer? = nil) {
+         makeRequestID: @escaping () -> String = { UUID().uuidString }, writer: Writer? = nil,
+         browserOpener: BrowserOpener? = nil) {
         self.transport = transport
+        openBrowser = browserOpener ?? Self.openForegroundBrowser
         self.makeRequestID = makeRequestID
         fixtureClock = now
         self.now = now ?? Date.init
@@ -186,6 +191,17 @@ final class AppStore: ObservableObject {
         workspace.app = self
         inbox.app = self
         settings.app = self
+    }
+
+    private static func openForegroundBrowser(_ url: URL, completion: @escaping @MainActor @Sendable (Bool) -> Void) {
+        let workspace = NSWorkspace.shared
+        guard workspace.urlForApplication(toOpen: url) != nil else { completion(false); return }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        workspace.open(url, configuration: configuration) { application, error in
+            let opened = application != nil && error == nil
+            Task { @MainActor in completion(opened) }
+        }
     }
 
     func loadLocalPreferences(_ preferences: UserDefaults) {
@@ -291,6 +307,7 @@ final class AppStore: ObservableObject {
         quitTimer?.invalidate()
         quitTimer = nil
         retireRestart()
+        settings.resetHubAuth()
         workspace.resetActivityMutations()
         inbox.resetActivityMutations()
         workspace.stopComposerReconciliation()
@@ -489,6 +506,10 @@ final class AppStore: ObservableObject {
             if accepted { settings.applyInviteExport(invite, request: receipt.request_id) }
         case .pairCode(let pair):
             if let id = receipt.request_id, isPending(id) { settings.applyPairCode(pair, receipt: receipt) }
+        case .loginBrowser(let login):
+            if receipt.source_op == OutboundOp.hubAction.rawValue, let id = receipt.request_id, isPending(id) {
+                settings.applyLoginBrowser(login, requestID: id)
+            }
         case .channelTestResult(let result):
             if let id = receipt.request_id, isPending(id) { settings.applyTestResult(result, receipt: receipt) }
         case .composerResult:

@@ -11,7 +11,9 @@ private final class StoreFixture {
     var written: [OutboundRequest.Prepared] = []
     private lazy var pipe = Pipe()
     private lazy var transport = Transport(output: pipe.fileHandleForWriting)
-    lazy var app = AppStore(now: { [unowned self] in now }, writer: { [weak self] request, _, _ in self?.written.append(request) })
+    var browserOpener: AppStore.BrowserOpener?
+    lazy var app = AppStore(now: { [unowned self] in now }, writer: { [weak self] request, _, _ in self?.written.append(request) },
+                            browserOpener: browserOpener)
 
     func action(_ op: OutboundOp, line: UInt = #line) throws -> [String: Any] {
         guard !written.isEmpty else { throw TestFailure(description: "line \(line): No outbound \(op.rawValue)") }
@@ -1886,6 +1888,101 @@ private func directoryRecovery() throws {
     try expect(f.action(.openSettings)["hub"] as? String == "work")
     try expect(settings.tab == .hubs && settings.tabDiagnostic(in: .hubs, operation: .hubAction)?.message == "work changed. Review its current profile before trying again." &&
                workspace.error == nil && f.written.isEmpty)
+}
+
+@MainActor
+private func interactiveHubSignIn() throws {
+    let f = StoreFixture()
+    var opens: [(url: URL, finish: @MainActor @Sendable (Bool) -> Void)] = []
+    f.browserOpener = { opens.append(($0, $1)) }
+    let app = f.app, settings = app.settings
+    let auth: [String: Any] = ["status": "auth_required", "capabilities": ["auth_reason": "oidc_sign_in"]]
+    try f.snapshot(hubs: [storeHub("work", auth), storeHub("personal")])
+    settings.open(tab: .hubs)
+    _ = try f.action(.openSettings)
+    let work = try app.hub("work").unwrap("Missing work Hub")
+    let personal = try app.hub("personal").unwrap("Missing personal Hub")
+    let banner = try app.workspace.authRecoveryBanner.unwrap("Missing sign-in recovery")
+    let recovery = WorkspaceStore.DirectoryRecovery.authenticate(ControlFence(work), .signIn)
+    settings.accessHub(work, action: .signIn)
+    let workWire = try f.action(.hubAction)
+    let workID = try (workWire["request_id"] as? String).unwrap("Missing work request ID")
+    try expect(workWire["hub"] as? String == "work" && workWire["action"] as? String == "login" &&
+               workWire["browser_handoff"] as? Bool == true && workWire["expected_profile_generation"] as? String == "profile-work")
+    try expect(banner.action.title(in: settings) == "Signing In…" && recovery.title(in: settings) == "Signing In…")
+    settings.accessHub(work, action: .signIn)
+    try expect(app.alert == nil && f.written.isEmpty && opens.isEmpty)
+
+    settings.accessHub(personal, action: .switchAccount)
+    let personalWire = try f.action(.hubAction)
+    let personalID = try (personalWire["request_id"] as? String).unwrap("Missing personal request ID")
+    try expect(personalID != workID && personalWire["hub"] as? String == "personal" &&
+               personalWire["action"] as? String == "switch_account" && personalWire["browser_handoff"] as? Bool == true)
+    func handoff(_ url: String, hub: String = "work", id: String? = nil, source: String = "hub_action") throws {
+        try f.receive(.loginBrowser, ["hub": hub, "request_id": id ?? workID, "source_op": source, "url": url])
+    }
+    let https = "https://id.example.com/authorize?state=first"
+    try handoff(https, hub: "personal") // An ID never authorizes another Hub.
+    try handoff(https, source: "setup_save_hub")
+    for invalid in ["file:///etc/hosts", "javascript:alert(1)", "http://example.com/", "http://localhost.example.com/",
+                    "https:///authorize", "https://bob@id.example.com/", "https://id.example.com/#fragment"] {
+        try handoff(invalid)
+    }
+    try expect(opens.isEmpty && settings.hubAuthState(for: "work")?.browserURL == nil && app.isPending(workID))
+
+    // Even a receipt-shaped or malformed provisional frame cannot settle the action.
+    let provisional: [String: Any] = ["op": "login_browser", "source_op": "hub_action", "operation": "hub_action",
+        "ok": false, "error": "Preview", "hub": "work", "request_id": workID]
+    app.receive(try decode(IncomingFrame.Envelope.self, provisional))
+    try expect(app.isPending(workID) && opens.isEmpty)
+
+    try handoff(https)
+    try expect(opens.map(\.url.absoluteString) == [https] && app.isPending(workID) &&
+               settings.hubAuthState(for: "work")?.browserURL?.absoluteString == https)
+    app.workspace.recoverAuthentication(banner)
+    try expect(opens.map(\.url.absoluteString) == [https, https] && app.alert == nil && f.written.isEmpty)
+    let loopback = "http://127.0.0.1:8090/authorize"
+    try handoff(loopback) // A daemon-side switch-account upgrade issues a replacement URL.
+    opens[1].finish(false)
+    try expect(settings.hubAuthState(for: "work")?.browserOpenFailed == false &&
+               settings.hubAuthState(for: "work")?.browserURL?.absoluteString == loopback)
+    opens[2].finish(false)
+    try expect(settings.hubAuthState(for: "work")?.browserOpenFailed == true && app.isPending(workID))
+    for local in ["http://localhost:8090/authorize", "http://[::1]:8090/authorize"] {
+        try handoff(local, hub: "personal", id: personalID)
+        try expect(opens.last?.url.absoluteString == local && settings.hubAuthState(for: "personal")?.browserURL?.absoluteString == local)
+    }
+
+    settings.cancelHubAuth("work")
+    settings.cancelHubAuth("work")
+    let cancel = try f.action(.hubAction)
+    try expect(cancel["hub"] as? String == "work" && cancel["action"] as? String == "cancel_login" && cancel["request_id"] == nil)
+    try expect(settings.hubAuthState(for: "work")?.cancelling == true && settings.hubAuthState(for: "personal")?.cancelling == false)
+    let openingCount = opens.count
+    try handoff(https)
+    settings.accessHub(work, action: .signIn)
+    try expect(opens.count == openingCount && f.written.isEmpty && app.isPending(workID) && app.isPending(personalID))
+    try f.receive(.error, ["request_id": workID, "source_op": "hub_action", "operation": "hub_action", "ok": false,
+        "target": ["hub": "work", "action": "login"], "error": "OIDC_LOGIN_TIMEOUT: OIDC login cancelled"])
+    try expect(settings.hubAuthState(for: "work") == nil && !app.isPending(workID) && app.isPending(personalID) &&
+               settings.tabDiagnostic(in: .hubs, operation: .hubAction) == nil && app.alert == nil)
+    try f.receive(.state, ["request_id": personalID, "source_op": "hub_action", "operation": "hub_action", "ok": true,
+        "target": ["hub": "personal", "action": "switch_account"], "committed": true])
+    opens.last?.finish(false)
+    try expect(settings.hubAuthState(for: "personal") == nil && !app.isPending(personalID))
+
+    settings.accessHub(work, action: .signIn)
+    let retry = try f.action(.hubAction)
+    let timeout = "OIDC_LOGIN_TIMEOUT: OIDC login deadline exceeded"
+    try f.receive(.error, ["request_id": retry["request_id"]!, "source_op": "hub_action", "operation": "hub_action", "ok": false,
+        "target": ["hub": "work", "action": "login"], "error": timeout])
+    try expect(settings.hubAuthState(for: "work") == nil && settings.tabDiagnostic(in: .hubs, operation: .hubAction)?.message == timeout)
+
+    settings.accessHub(work, action: .signIn)
+    let disconnected = try (f.action(.hubAction)["request_id"] as? String).unwrap("Missing disconnect request ID")
+    settings.resetHubAuth()
+    try handoff(https, id: disconnected)
+    try expect(settings.hubAuthState(for: "work") == nil && !app.isPending(disconnected) && opens.count == openingCount)
 }
 
 @MainActor
@@ -6492,6 +6589,7 @@ func storeTests(headless: Bool) -> [(String, @MainActor () async throws -> Void)
      ("Store Directory effective coverage and scoped recovery", directoryCoverage),
      ("Simultaneous Directory and Inbox keep page, selection and original across Mark Read", independentDirectoryAndInbox),
      ("Store Directory qualification and partial Hub recovery actions", directoryRecovery),
+     ("Store interactive Hub sign-in, browser handoff, and cancellation", interactiveHubSignIn),
      ("Store last sent publication scope and account replacement", publicationScope),
      ("Store explicit Prompt Guard upgrade binds to the reviewed URL", upgradePromptGuard),
      ("Store Listen refusal, duplicate guard, and confirmed compose handoff", enrollmentStore),

@@ -197,6 +197,9 @@ pub(super) fn settle_action(
                 Ok(value) if value["committed"] == true => {
                     Ok(committed_projection(value, Err(error)))
                 }
+                Err(primary) if primary == super::login::BROWSER_HANDOFF_UNAVAILABLE => {
+                    Err(primary)
+                }
                 _ => Err(error),
             };
         }
@@ -214,8 +217,8 @@ pub(super) fn settle_action(
         }
         let hub = string(action, "hub");
         s.hub_control(hub)
-            .and_then(|control| control.login_cancelled_at)
-            .is_none_or(|at| request.received_at > at)
+            .and_then(|control| request.cancellation_error(control))
+            .is_none()
             && login_profile(&s.config.config_path, hub)
                 .is_ok_and(|current| same_profile_authority(&current, &request.profile))
     }) {
@@ -277,6 +280,11 @@ pub(super) fn settle_action(
                 .as_str()
                 .or_else(|| (op == "open_settings").then_some(s.config.default_hub.as_str()));
             let mut frame = json!({"op":"error","ok":false,"error":error,"request_id":action["request_id"],"hub":hub});
+            if interactive_login(action) && action.get("browser_handoff").is_some() {
+                if let Some(code) = action_error_code(error) {
+                    frame["error_code"] = json!(code.wire());
+                }
+            }
             let origin = action
                 .get("expected_authority")
                 .filter(|_| authority_bound_action(action));

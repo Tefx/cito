@@ -291,8 +291,8 @@ final class ReceiptTracker {
         // An ordinary state refresh is never publication or settlement proof.
         if receipt.op == "state", receipt.operation == nil || pending.op == .sendSignal { return false }
         // Preview opcodes remain provisional even when their payload is malformed
-        // or reports an error. The daemon follows them with a Settings receipt.
-        if ["pair_code", "channel_test_result", "reopen_ui"].contains(receipt.op) { return false }
+        // or reports an error. They are not final action receipts.
+        if ["pair_code", "channel_test_result", "login_browser", "reopen_ui"].contains(receipt.op) { return false }
         if pending.op == .channelPair, receipt.pairing_phase == .preview { return false }
         if let operation = receipt.operation, operation != pending.op.rawValue { return false }
         let implied: OutboundOp? = switch receipt.op {

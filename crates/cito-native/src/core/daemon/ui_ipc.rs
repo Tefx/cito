@@ -1,5 +1,7 @@
 use super::{
-    http_actions::{dispatch_action, dispatch_login, interactive_login, LoginRequest},
+    http_actions::{
+        cancel_companion_login, dispatch_action, dispatch_login, interactive_login, LoginRequest,
+    },
     ui_launch_enabled, wake_daemon, DaemonService, REQUEST_LIMIT,
 };
 use crate::core::identity::string;
@@ -104,10 +106,20 @@ impl UiMailbox {
         } else {
             Delivery::Ordinary
         };
-        self.enqueue(frame, delivery)
+        self.enqueue(frame, delivery, || true)
     }
 
-    fn enqueue(&self, frame: Value, delivery: Delivery) -> bool {
+    pub(super) fn emit_login_browser(
+        &self,
+        frame: Value,
+        cancelled: &crate::core::login::Cancellation,
+    ) -> bool {
+        self.enqueue(frame, Delivery::Ordinary, || {
+            !cancelled.load(Ordering::SeqCst)
+        })
+    }
+
+    fn enqueue(&self, frame: Value, delivery: Delivery, current: impl FnOnce() -> bool) -> bool {
         let mut bytes = match serde_json::to_vec(&frame) {
             Ok(bytes) => bytes,
             Err(error) => {
@@ -121,7 +133,7 @@ impl UiMailbox {
         let Ok(mut pending) = self.pending.lock() else {
             return false;
         };
-        if self.closed.load(Ordering::SeqCst) {
+        if self.closed.load(Ordering::SeqCst) || !current() {
             return false;
         }
         pending.retain(|(old, _)| {
@@ -188,7 +200,7 @@ impl UiMailbox {
         if let Some(value) = request_id {
             frame["request_id"] = value.clone();
         }
-        let handled = self.enqueue(frame, Delivery::Reopen(deadline))
+        let handled = self.enqueue(frame, Delivery::Reopen(deadline), || true)
             && rx.recv_timeout(deadline.remaining()).is_ok();
         self.reopens.lock().unwrap().remove(&id);
         handled
@@ -266,6 +278,7 @@ pub(super) fn admit_quit(
         "request_id":action["request_id"],"ui_generation":generation,
         "deadline_uptime_ns":deadline.0,"ok":true,"quit_status":"accepted"}),
         Delivery::Quit(deadline),
+        || true,
     ) {
         return Err("UNAVAILABLE: Quit receipt could not be delivered".into());
     }
@@ -436,6 +449,36 @@ pub(super) fn spawn_ui_binary(
                             continue;
                         }
                     }
+                }
+                if action["op"] == "hub_action" && action["action"] == "cancel_login" {
+                    let result = cancel_companion_login(&service, ui_generation, &action, |hub| {
+                        let mut sealed = false;
+                        for (name, request, _) in &logins {
+                            if name == hub && request.as_ref().is_some_and(|r| r.cancel()) {
+                                sealed = true;
+                            }
+                        }
+                        sealed
+                    });
+                    if result.is_err() || !action["request_id"].is_null() {
+                        let mut frame = json!({"op":"settings","ok":true,"committed":false,
+                            "source_op":"hub_action","request_id":action["request_id"],"hub":action["hub"]});
+                        if let Err(error) = result {
+                            let (code, detail) = crate::core::http_boundary::coded_error(&error);
+                            frame["op"] = json!("error");
+                            frame["ok"] = json!(false);
+                            frame["error"] = json!(detail);
+                            frame["error_code"] = json!(code);
+                        }
+                        super::companion_projection::correlate_receipt(
+                            &mut frame,
+                            &action,
+                            action["hub"].as_str(),
+                            Value::Null,
+                        );
+                        mailbox.emit(frame);
+                    }
+                    continue;
                 }
                 if let (true, Some(hub)) = (
                     interactive_login(&action),

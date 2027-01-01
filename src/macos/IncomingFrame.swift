@@ -155,6 +155,7 @@ struct PairCodeFrame: Decodable {
     @OptionalProjection var expires_at_ms: UInt64?
 }
 struct ChannelTestFrame: Decodable { let detail: String? }
+struct LoginBrowserFrame: Decodable { let hub: String, url: String }
 
 struct ActivityMessageBody: Decodable {
     let message: String
@@ -178,7 +179,7 @@ struct ErrorFrame: Decodable {
 enum IncomingFrame: Decodable {
     enum Op: String, CaseIterable, Decodable {
         case state, directory, settings, hubInvite = "hub_invite", pairCode = "pair_code"
-        case channelTestResult = "channel_test_result", composerResult = "composer_result"
+        case channelTestResult = "channel_test_result", loginBrowser = "login_browser", composerResult = "composer_result"
         case exportHubInvite = "export_hub_invite"
         case activityMessage = "activity_message", activityMessageBody = "activity_message_body"
         case reopenUI = "reopen_ui", error
@@ -186,6 +187,7 @@ enum IncomingFrame: Decodable {
 
     case state(StateFrame), directory(DirectoryFrame), settings(SettingsFrame)
     case hubInvite(HubInviteConfig), exportHubInvite(HubInviteExport), pairCode(PairCodeFrame), channelTestResult(ChannelTestFrame), composerResult
+    case loginBrowser(LoginBrowserFrame)
     case activityMessage(String), activityMessageBody(ActivityMessageBody), reopenUI(String), error(ErrorFrame)
 
     init(from decoder: Decoder) throws {
@@ -218,6 +220,7 @@ enum IncomingFrame: Decodable {
         case .exportHubInvite: self = .exportHubInvite(try HubInviteExport(from: decoder))
         case .pairCode: self = .pairCode(try PairCodeFrame(from: decoder))
         case .channelTestResult: self = .channelTestResult(try ChannelTestFrame(from: decoder))
+        case .loginBrowser: self = .loginBrowser(try LoginBrowserFrame(from: decoder))
         case .composerResult: self = .composerResult
         case .activityMessage: self = .activityMessage(try fields.decode(String.self, forKey: .message))
         case .activityMessageBody: self = .activityMessageBody(try ActivityMessageBody(from: decoder))

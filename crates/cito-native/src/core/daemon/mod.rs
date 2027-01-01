@@ -115,6 +115,7 @@ struct HubControl {
     static_token_hash: Option<String>,
     profile: Option<slots::ProfileRevision>,
     login_cancelled_at: Option<Instant>,
+    login_authority_changed_at: Option<Instant>,
     login: Option<Arc<InteractiveLogin>>,
     recovery: Option<OidcRecovery>,
     backoff: crate::support::RetryBackoff,

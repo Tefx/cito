@@ -230,12 +230,13 @@ private struct ComposerFocus: NSViewRepresentable {
 @MainActor
 struct WorkspaceAuthRecoveryStrip: View {
     @ObservedObject var store: WorkspaceStore
+    @ObservedObject var settings: SettingsStore
     let disabled: Bool
 
     var body: some View {
         if let banner = store.authRecoveryBanner {
             WorkspaceWarningStrip(symbol: "exclamationmark.triangle", message: banner.message,
-                                  action: .init(title: banner.action.title, perform: { store.recoverAuthentication(banner) }),
+                                  action: .init(title: banner.action.title(in: settings), perform: { store.recoverAuthentication(banner) }),
                                   disabled: disabled)
                 .padding(.horizontal, CitoTokens.Spacing.small).padding(.vertical, CitoTokens.Spacing.tiny)
         }
