@@ -184,11 +184,7 @@ private func shortcutReadback() throws {
 
 @MainActor
 private func firstRunAgentApps() throws {
-    let name = "cito-first-run-tests-\(UUID().uuidString)"
-    guard let defaults = UserDefaults(suiteName: name) else {
-        throw TestFailure(description: "First-run test preferences unavailable")
-    }
-    defer { defaults.removePersistentDomain(forName: name) }
+    let defaults = InMemoryTestDefaults()
     func inspect(_ shell: AppShell, status: String, configured: Bool?) throws {
         var row: [String: Any] = ["id": "agent", "display_name": "Agent", "tier": "stable",
                                   "status": status, "detail": "", "paths": []]
@@ -247,6 +243,8 @@ func appShellWindowServerActivation() throws {
             try await verifyAppShellWindowServerActivation(app)
             result = .success(())
         } catch { result = .failure(error) }
+        // Demote on both outcomes, before stopping the application event loop.
+        app.setActivationPolicy(.accessory)
         app.stop(nil)
         // stop takes effect after AppKit processes another event.
         if let wake = NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [],
@@ -358,7 +356,7 @@ private func verifyAppShellWindowServerActivation(_ app: NSApplication) async th
         var presentations: [StatusItemPresentation] = []
         let status = store.$statusItemPresentation.dropFirst().sink { presentation in
             presentations.append(presentation)
-            CitoStatusIcon.apply(presentation, to: native.item, dockTile: app.dockTile)
+            CitoStatusIcon.apply(presentation, to: native.button, dockTile: app.dockTile)
         }
         var samples: [Date] = []
         let clock = store.$approvalClock.dropFirst().sink { samples.append($0) }
@@ -807,24 +805,17 @@ private func scrollViews(_ view: NSView) -> [NSScrollView] {
 
 @MainActor
 private struct StatusItemObservation {
-    private let bar = NSStatusBar.system
     private let dockTile = NSApplication.shared.dockTile
     private let originalBadge: String?
-    let item: NSStatusItem
+    // Use the real AppKit button without asking Control Center to register
+    // a system status item for the temporary test executable.
+    let button = NSStatusBarButton(frame: .zero)
 
-    init() {
-        originalBadge = dockTile.badgeLabel
-        item = bar.statusItem(withLength: 0)
-        item.isVisible = false
-    }
+    init() { originalBadge = dockTile.badgeLabel }
 
-    func restore() {
-        dockTile.badgeLabel = originalBadge
-        bar.removeStatusItem(item)
-    }
+    func restore() { dockTile.badgeLabel = originalBadge }
 
     func expectPresentation(_ presentation: StatusItemPresentation) throws {
-        guard let button = item.button else { throw TestFailure(description: "Missing native status button") }
         let badge = presentation.badgeText
         try expect(dockTile.badgeLabel == presentation.dockBadgeLabel && button.attributedTitle.string == (badge.map { " \($0)" } ?? ""))
         try expect(button.image === CitoStatusIcon.image(presentation.visualState) && button.toolTip == presentation.tooltip)
@@ -838,8 +829,7 @@ private func statusItemBadge() throws {
     let app = NSApplication.shared
     let native = StatusItemObservation()
     defer { native.restore() }
-    let item = native.item
-    guard let button = item.button else { throw TestFailure(description: "Missing native status button") }
+    let button = native.button
     for state in StatusItemPresentation.VisualState.allCases {
         let image = CitoStatusIcon.image(state)
         try expect(image.isTemplate && image.size == NSSize(width: 20, height: 20))
@@ -860,13 +850,13 @@ private func statusItemBadge() throws {
     try expect(StatusItemPresentation(detachedHubs: ["work"]).visualState == .warning)
     let initial = StatusItemPresentation(connectedHubCount: 1, unreadCount: 2)
     let changedTooltip = StatusItemPresentation(connectedHubCount: 2, unreadCount: 2)
-    CitoStatusIcon.apply(initial, to: item, dockTile: app.dockTile)
+    CitoStatusIcon.apply(initial, to: button, dockTile: app.dockTile)
     // A collateral rewrite would replace these independently owned values.
     let originalImage = NSImage(size: .init(width: 20, height: 20))
     button.image = originalImage
     button.title = "Existing badge"
     app.dockTile.badgeLabel = "Existing Dock badge"
-    CitoStatusIcon.apply(changedTooltip, to: item, dockTile: app.dockTile, previous: initial)
+    CitoStatusIcon.apply(changedTooltip, to: button, dockTile: app.dockTile, previous: initial)
     try expect(button.image === originalImage && button.title == "Existing badge" && app.dockTile.badgeLabel == "Existing Dock badge")
     try expect(button.toolTip == changedTooltip.tooltip)
     for unread in [1, 99, 100, 200, 0, -1] {
@@ -874,7 +864,7 @@ private func statusItemBadge() throws {
         let badge = unread <= 0 ? nil : unread >= 100 ? "99+" : String(unread)
         try expect(presentation.visualState == (unread == 100 ? .warning : unread > 0 ? .active : .idle))
         try expect(presentation.badgeText == badge && presentation.dockBadgeLabel == badge)
-        CitoStatusIcon.apply(presentation, to: item, dockTile: app.dockTile)
+        CitoStatusIcon.apply(presentation, to: button, dockTile: app.dockTile)
         try native.expectPresentation(presentation)
         if badge != nil {
             let font = button.attributedTitle.attribute(.font, at: 0, effectiveRange: nil) as? NSFont

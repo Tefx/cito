@@ -137,7 +137,7 @@ final class AppShell: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopov
         }.store(in: &subscriptions)
         store.$statusItemPresentation.sink { [weak self] presentation in
             guard let self else { return }
-            CitoStatusIcon.apply(presentation, to: status, dockTile: NSApp.dockTile, previous: appliedStatus)
+            CitoStatusIcon.apply(presentation, to: status.button, dockTile: NSApp.dockTile, previous: appliedStatus)
             appliedStatus = presentation
         }.store(in: &subscriptions)
         store.start()

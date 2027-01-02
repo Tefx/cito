@@ -938,6 +938,7 @@ struct CoreFoundationTests {
                 try appShellWindowServerActivation()
                 let seconds = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
                 print(String(format: "PASS 1 WindowServer case (popover dismissal, sheet stacking, and guarded key focus); execution %.3f s", seconds))
+                NSApplication.shared.terminate(nil)
             } catch {
                 fputs("FAIL \(error)\n", stderr)
                 exit(EXIT_FAILURE)

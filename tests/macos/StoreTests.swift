@@ -5947,12 +5947,14 @@ private func renderedRecipientCollisions() throws {
     let policy = app.activationPolicy()
     let canReadAX = AXIsProcessTrusted()
     if canReadAX {
-        try expect(app.setActivationPolicy(.accessory), "Could not publish the test window to accessibility")
+        if policy != .accessory {
+            try expect(app.setActivationPolicy(.accessory), "Could not publish the test window to accessibility")
+        }
         app.finishLaunching()
     } else {
         print("SKIP Inbox AX attributes: test process is not trusted for Accessibility")
     }
-    defer { if canReadAX { app.setActivationPolicy(policy) } }
+    defer { if canReadAX && app.activationPolicy() != policy { app.setActivationPolicy(policy) } }
     func attribute(_ node: AXUIElement, _ key: String) -> CFTypeRef? {
         var value: CFTypeRef?
         return AXUIElementCopyAttributeValue(node, key as CFString, &value) == .success ? value : nil
@@ -6292,11 +6294,19 @@ private func privateInboxHub(_ name: String = "work", grants: Bool = true) -> [S
                     "human_control_revision": 4, "default_session_scope": "workspace", "supports_scoped_reply_grant": grants])
 }
 
+// Exercise the stores' actual read/write API without registering a defaults domain.
+final class InMemoryTestDefaults: UserDefaults, @unchecked Sendable {
+    private var values: [String: Any] = [:]
+
+    override func bool(forKey key: String) -> Bool { values[key] as? Bool ?? false }
+    override func stringArray(forKey key: String) -> [String]? { values[key] as? [String] }
+    override func set(_ value: Bool, forKey key: String) { values[key] = value }
+    override func set(_ value: Any?, forKey key: String) { values[key] = value }
+}
+
 @MainActor
 private func teamVisibilityStore() throws {
-    let name = "cito-visibility-tests-\(UUID().uuidString)"
-    let defaults = try UserDefaults(suiteName: name).unwrap("Test preferences unavailable")
-    defer { defaults.removePersistentDomain(forName: name) }
+    let defaults = InMemoryTestDefaults()
     let f = StoreFixture(), settings = f.app.settings, menu = f.app.menu
     let work = privateInboxHub(), personal = privateInboxHub("personal")
     f.app.loadLocalPreferences(defaults)

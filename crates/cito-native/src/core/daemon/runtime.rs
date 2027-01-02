@@ -113,7 +113,22 @@ pub(super) fn run_daemon_inner(
     let mut ui_backoff = crate::support::RetryBackoff::default();
     let mut ui_retry = ui_launch_enabled().then(Instant::now);
     let mut ui_started = Instant::now();
+    #[cfg(debug_assertions)]
+    let test_owner = std::env::var("CITO_TEST_OWNER_PID")
+        .ok()
+        .and_then(|pid| pid.parse::<u32>().ok())
+        .and_then(|pid| libc::pid_t::try_from(pid).ok())
+        .filter(|&pid| pid > 0);
     let serving = 'running: loop {
+        #[cfg(debug_assertions)]
+        if test_owner.is_some_and(|pid| {
+            // SAFETY: a positive PID and signal zero only query process existence.
+            (unsafe { libc::kill(pid, 0) } != 0
+                && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH))
+                || !config.state_dir.exists()
+        }) {
+            break Ok(());
+        }
         if shutdown_requested() {
             break Ok(());
         }

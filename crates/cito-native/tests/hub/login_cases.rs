@@ -319,6 +319,16 @@ impl Drop for Worker {
     }
 }
 fn worker(dir: &Path, config: &Value, rejected: Option<&str>, timeout: u64) -> Worker {
+    worker_with_lock_dir(dir, dir, config, rejected, timeout)
+}
+
+fn worker_with_lock_dir(
+    dir: &Path,
+    lock_dir: &Path,
+    config: &Value,
+    rejected: Option<&str>,
+    timeout: u64,
+) -> Worker {
     fs::write(dir.join("config.json"), config.to_string()).unwrap();
     let opener = dir.join("browser.py");
     fs::write(&opener,"#!/usr/bin/env python3\n# purpose: Follow the fixture's real HTTP PKCE callback.\n# usage: browser.py AUTHORIZATION_URL\n# effects: Loopback HTTP only.\n# requires: python3 standard library.\nimport os, sys, time, urllib.request\nwith open(__file__+'.pid','w') as record: record.write(str(os.getpid()))\nif os.environ.get('CITO_LOGIN_TEST_BROWSER_WAIT') == '1': time.sleep(60)\nwith urllib.request.urlopen(sys.argv[-1], timeout=5) as response: response.read()\n").unwrap();
@@ -336,6 +346,13 @@ fn worker(dir: &Path, config: &Value, rejected: Option<&str>, timeout: u64) -> W
         ])
         .env("HOME", dir.join("home"))
         .env("CITO_STATE_DIR", dir)
+        .env("CITO_TEST_OIDC_LOCK_DIR", lock_dir)
+        .env("CITO_TEST_OWNER_PID", std::process::id().to_string())
+        .env(
+            "PYTHONPATH",
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/watchdog"),
+        )
+        .env("PYTHONDONTWRITEBYTECODE", "1")
         .env("CITO_CONFIG_PATH", dir.join("config.json"))
         .env("CITO_BROWSER_BIN", opener)
         .env(
@@ -1461,9 +1478,12 @@ fn queued_fixed_port_cancellation_opens_no_browser() {
         at: Instant::now() + LOGIN_TIMEOUT,
         cancelled: &|| false,
     };
-    // SAFETY: geteuid has no preconditions and does not access Rust memory.
-    let uid = unsafe { libc::geteuid() };
-    let lock_path = PathBuf::from(format!("/tmp/cito-oidc-callback-{uid}-{port}.lock"));
+    let parent = if cfg!(debug_assertions) {
+        &dir.0
+    } else {
+        Path::new("/tmp")
+    };
+    let lock_path = callback_lock_path(parent, port);
     let _lock = deadline.lock(&lock_path).unwrap();
     let mut config = provider.config();
     config["redirectPort"] = json!(port);
@@ -1540,7 +1560,7 @@ fn fixed_port_serializes_independent_state_directories() {
     // The owner has already closed its callback listener. Prove a second login
     // can bind now, so a bind collision cannot be mistaken for serialization.
     drop(TcpListener::bind(("127.0.0.1", port)).unwrap());
-    let queued = result(&b.0, worker(&b.0, &two, None, 800));
+    let queued = result(&b.0, worker_with_lock_dir(&b.0, &a.0, &two, None, 800));
     assert!(
         queued["error"]
             .as_str()
@@ -1553,7 +1573,7 @@ fn fixed_port_serializes_independent_state_directories() {
 
     release.send(()).unwrap();
     let one = result(&a.0, one_process);
-    let two = result(&b.0, worker(&b.0, &two, None, 4000));
+    let two = result(&b.0, worker_with_lock_dir(&b.0, &a.0, &two, None, 4000));
     assert!(one.get("error").is_none(), "{one}");
     assert!(two.get("error").is_none(), "{two}");
     assert_eq!(first.state.lock().unwrap().authorization_requests, 1);

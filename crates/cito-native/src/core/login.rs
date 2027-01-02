@@ -566,6 +566,12 @@ fn authorization_url(
     Ok(url)
 }
 
+fn callback_lock_path(parent: &Path, port: u16) -> PathBuf {
+    // SAFETY: geteuid has no preconditions and does not access Rust memory.
+    let uid = unsafe { libc::geteuid() };
+    parent.join(format!("cito-oidc-callback-{uid}-{port}.lock"))
+}
+
 fn recover_inner(
     dir: &Path,
     hub: &str,
@@ -688,14 +694,14 @@ fn recover_inner(
         let scopes = settings.scopes(&discovery)?;
         let authorization = endpoint(&discovery, "authorization_endpoint")?;
         if settings.port != 0 {
-            // /tmp is host-local and independent of each process's HOME, stateDir and TMPDIR.
-            // SAFETY: geteuid has no preconditions and does not access Rust memory.
-            let uid = unsafe { libc::geteuid() };
-            let lock_path = PathBuf::from(format!(
-                "/tmp/cito-oidc-callback-{uid}-{}.lock",
-                settings.port
-            ));
-            _port_lock = Some(deadline.lock(&lock_path)?);
+            // /tmp is host-local and independent of HOME, stateDir and TMPDIR.
+            let parent = Path::new("/tmp");
+            #[cfg(debug_assertions)]
+            let test_parent =
+                std::env::var_os("CITO_TEST_OIDC_LOCK_DIR").filter(|dir| !dir.is_empty());
+            #[cfg(debug_assertions)]
+            let parent = test_parent.as_deref().map_or(parent, Path::new);
+            _port_lock = Some(deadline.lock(&callback_lock_path(parent, settings.port))?);
         }
         deadline.remaining()?;
         let listener = TcpListener::bind(("127.0.0.1", settings.port))

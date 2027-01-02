@@ -416,6 +416,31 @@ impl Fixture {
         ] {
             env.insert(k.into(), v);
         }
+        // Populate the sandbox environment once, including for shebangs, exec
+        // wrappers and runtime processes launched indirectly by the daemon.
+        let watchdog = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/watchdog");
+        let python_path = std::env::join_paths(
+            std::iter::once(watchdog.clone()).chain(
+                env.get("PYTHONPATH")
+                    .into_iter()
+                    .flat_map(std::env::split_paths),
+            ),
+        )
+        .unwrap();
+        env.insert("PYTHONPATH".into(), python_path.into_string().unwrap());
+        env.insert("PYTHONDONTWRITEBYTECODE".into(), "1".into());
+        let node_preload = watchdog.join("owner-watchdog.cjs");
+        let node_preload = node_preload
+            .to_str()
+            .unwrap()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"");
+        env.insert(
+            "NODE_OPTIONS".into(),
+            format!("--require=\"{node_preload}\""),
+        );
+        env.insert("CITO_TEST_OWNER_PID".into(), std::process::id().to_string());
+        env.insert("CITO_TEST_OIDC_LOCK_DIR".into(), dir.display().to_string());
         for key in ["CITO_OPEN_BIN", "CITO_BROWSER_BIN"] {
             env.insert(key.into(), mock.display().to_string());
         }
@@ -721,6 +746,56 @@ fn fixture_teardown_failure_worker() {
         fixture.dir.to_str().unwrap(),
     )
     .unwrap();
+    #[cfg(debug_assertions)]
+    if mode == "owner-sigkill" {
+        let (ok, out, err) = fixture.command(NATIVE, &["status", "--json"], "");
+        assert!(ok, "{out}\n{err}");
+        let (_, health) = http(fixture.port, "/health", None);
+        assert_eq!(health["stateDir"], json!(fixture.state));
+        let daemon = u32::try_from(health["pid"].as_u64().unwrap()).unwrap();
+        assert_ne!(daemon, std::process::id());
+        let python = fixture.spawn(
+            "python3",
+            &[
+                "-c",
+                r#"
+import socketserver
+with socketserver.TCPServer(('127.0.0.1', 0), socketserver.BaseRequestHandler) as server:
+    print('ready', flush=True)
+    server.serve_forever()
+"#,
+            ],
+            &[],
+        );
+        let mut pids = vec![daemon, fixture.pid(python)];
+        let mut servers = vec![python];
+        match fixture.command_builder("node", &["--version"]).output() {
+            Ok(output) => {
+                assert!(
+                    output.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                let node = fixture.spawn("node", &["-e", "require('net').createServer().listen(0, '127.0.0.1', () => console.log('ready'))"], &[]);
+                servers.push(node);
+                pids.push(fixture.pid(node));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(error) => panic!("Cannot start Node: {error}"),
+        }
+        wait(|| {
+            servers
+                .iter()
+                .all(|&server| fixture.output(server, false) == "ready\n")
+        });
+        for server in servers {
+            assert!(fixture.output(server, true).is_empty());
+        }
+        println!("{}", json!({"op":"ready","pids":pids}));
+        // EOF is the fallback cleanup path if the caller cannot reach SIGKILL.
+        io::copy(&mut io::stdin(), &mut io::sink()).unwrap();
+        return;
+    }
     if mode == "command-fast-exit" {
         assert!(fixture.command("/bin/sh", &["-c", "exit 0"], "").0);
         return;
@@ -868,6 +943,78 @@ fn fixture_teardown_settles_children_and_preserves_primary_failures() {
             "Fixture directory survived: {child_dir}"
         );
     }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn fixture_teardown_children_self_exit_after_owner_sigkill() {
+    use cito_native::support::{alive, process_instance_matches, process_start};
+    use std::os::unix::process::ExitStatusExt;
+
+    let fixture = Fixture::new(json!({}));
+    let marker = fixture.dir.join("child-directory");
+    let owner = fixture.spawn(
+        std::env::current_exe().unwrap().to_str().unwrap(),
+        &[
+            "--exact",
+            "support::fixture_teardown_failure_worker",
+            "--ignored",
+            "--nocapture",
+        ],
+        &[
+            ("CITO_TEARDOWN_CASE", "owner-sigkill"),
+            ("CITO_TEARDOWN_PATH", marker.to_str().unwrap()),
+        ],
+    );
+    let startup = Instant::now() + Duration::from_secs(10);
+    let ready = loop {
+        if let Some(frame) = fixture.frames_for(owner, "ready").next() {
+            break frame;
+        }
+        if fixture.exited(owner) || Instant::now() >= startup {
+            fixture.eof(owner);
+            fixture.wait_for_exit(owner, Duration::from_secs(25));
+            panic!("Owner startup failed: {}", fixture.output(owner, true));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let children: Vec<_> = ready["pids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| {
+            let pid = u32::try_from(value.as_u64().unwrap()).unwrap();
+            (
+                pid,
+                process_start(pid).expect("Child must be live when owner is killed"),
+            )
+        })
+        .collect();
+    // Keep the state directory in place until the liveness assertion has
+    // been made; otherwise the daemon could pass via the state-dir fallback.
+    fixture.signal(owner, libc::SIGKILL);
+    assert_eq!(
+        fixture
+            .wait_for_exit(owner, Duration::from_secs(2))
+            .signal(),
+        Some(libc::SIGKILL)
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while children.iter().any(|(pid, _)| alive(*pid)) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let mut survivors = Vec::new();
+    for (pid, start) in children {
+        if process_instance_matches(pid, &start) {
+            survivors.push(pid);
+            // SAFETY: only signal a verified invocation from the test worker.
+            unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        }
+    }
+    assert!(
+        survivors.is_empty(),
+        "Children survived their owner: {survivors:?}"
+    );
 }
 
 #[test]

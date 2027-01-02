@@ -80,10 +80,10 @@ enum CitoStatusIcon {
         return image
     }
 
-    static func apply(_ presentation: StatusItemPresentation, to item: NSStatusItem, dockTile: NSDockTile,
+    static func apply(_ presentation: StatusItemPresentation, to button: NSStatusBarButton?, dockTile: NSDockTile,
                       previous: StatusItemPresentation? = nil) {
         if previous == nil || previous?.dockBadgeLabel != presentation.dockBadgeLabel { dockTile.badgeLabel = presentation.dockBadgeLabel }
-        guard let button = item.button else { return }
+        guard let button else { return }
         if previous?.visualState != presentation.visualState { button.image = image(presentation.visualState) }
         if previous == nil || previous?.badgeText != presentation.badgeText {
             button.attributedTitle = NSAttributedString(string: presentation.badgeText.map { " \($0)" } ?? "",
